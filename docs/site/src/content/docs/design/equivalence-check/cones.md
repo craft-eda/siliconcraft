@@ -135,16 +135,16 @@ A section is about one step from any state or about a step of the reset phase. I
 
 ## Evidence
 
-Our measurement: the netlist check on netlists of our own synthesis (sky130) with its record, 16 threads, CaDiCaL 3.0.1 and lrat-trim 0.2.1. The host has 20 cores and 28 threads and had a load of 12 to 23 from other jobs when the runs started, so the CPU time is an upper bound. Efficiency is CPU over wall time times threads.
+Our measurement: the netlist check on netlists of our own synthesis (sky130) with its record, 16 threads, CaDiCaL 3.0.1 and lrat-trim 0.2.1. The host has 20 cores and 28 threads and had a load of 50 to 63 from other jobs, so the wall and CPU times are upper bounds. `cvfpu.full` ran beside another run. Efficiency is CPU over wall time times threads.
 
 | Design | Claims | Open | Outputs proved | Wall | CPU | Peak memory | Efficiency |
 |---|---|---|---|---|---|---|---|
-| `ibex.minimal` | 2,401 | 0 | 394 of 394 | 4.0 s | 29 s | 433 MiB | 0.45 |
-| `cv32e40p.default` | 2,644 | 0 | 232 of 232 | 4.7 s | 39 s | 506 MiB | 0.52 |
-| `cva6.default` | 39,470 | 0 | 10,499 of 10,499 | 119 s | 1,283 s | 2,908 MiB | 0.67 |
-| `cvfpu.full` | 6,994 | 168 | 4 of 73 | not measured alone | | 3,415 MiB | |
+| `ibex.minimal` | 2,401 | 0 | 394 of 394 | 6.6 s | 36 s | 437 MiB | 0.34 |
+| `cv32e40p.default` | 2,644 | 0 | 232 of 232 | 7.6 s | 44 s | 519 MiB | 0.36 |
+| `cva6.default` | 39,470 | 0 | 10,499 of 10,499 | 170 s | 1,470 s | 3,206 MiB | 0.54 |
+| `cvfpu.full` | 6,994 | 168 | 4 of 73 | not measured alone | | 3,530 MiB | |
 
-The checker alone, on the files of these runs:
+The checker alone, at a load of 12 to 23:
 
 | Design | Steps | Steps for the solver | Solver calls | Wall | CPU | Its own CPU | Peak memory |
 |---|---|---|---|---|---|---|---|
@@ -152,7 +152,7 @@ The checker alone, on the files of these runs:
 | `cv32e40p.default` | 83,566 | 9,204 | 144 | 2.2 s | 26 s | 0.7 s | 75 MiB |
 | `cva6.default` | 744,565 | 123,039 | 2,253 | 71 s | 930 s | 14 s | 550 MiB |
 
-On `cva6.default` the check takes 1.5 times the wall time of the search and 2.6 times its CPU time. Nearly all of it is CaDiCaL. 5 % of the calls take about half of the time: 64 steps over 60,000 to 90,000 variables. Smaller lists (16 or 32 steps in a CNF), logic cut near the step, and other options of CaDiCaL made it no faster. On 8 threads the check of `cva6.default` takes 651 s of CPU and 101 s: with 16 the solvers share cores.
+On `cva6.default` the check takes more than half of the CPU time of the run. Nearly all of it is CaDiCaL. 5 % of the calls take about half of the time: 64 steps over 60,000 to 90,000 variables. Smaller lists (16 or 32 steps in a CNF), logic cut near the step, and other options of CaDiCaL made it no faster. On 8 threads the check of `cva6.default` takes 651 s of CPU and 101 s: with 16 the solvers share cores.
 
 The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and 282 s of CPU for `cv32e40p.default`, with 8 threads and with its certificate.
 
@@ -162,10 +162,10 @@ The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and
 - **Undefined bits.** `cva6.default` has 485,292 of them. As free variables they cost the engine nothing: a value for each, chosen by simulation so that gold looks like the netlist, left as many claims open on `cvfpu.full` (163) and none on the others.
 - **Without the record** the first three designs are proved too, with entries from the samples (44, 284 and 5,600 bits). `cvfpu.full` proves no output: 4,580 claims fail and 920 register bits have no entry.
 - **Seeded errors.** One wrong gate, three places in each of the first three designs: no run is `equivalent`. Two are `different` with a replayed trace, the others are undecided, because the bounded search does not reach the difference. That search holds the miter with x rails: 10.4 GB on `cva6.default` against 3.1 GB for a proof.
-- **Threads.** The verdict, `points.tsv`, the certificate and the log of the checker are the same at 1 and 16 threads on `ibex.minimal` and `cv32e40p.default`.
-- **Random modules** (`tests/it/cones_random.rs`): small modules of gold with every operator that is allowed, cells that are not modelled, clock gates, resets of both kinds and levels and drivers of a net, against netlists that are right or wrong, and with wrong entries of the map. The miter is decided by enumeration of its reachable states. In 43,308 decided modules no proved bit has a reachable difference and no bit called never defined is defined, and the checker accepts every certificate of the engine. 66,626 certificates got one to three random errors and were checked for all bits: 62,160 are refused, and none of the others is about a module with a reachable difference (an error can be harmless, like a step that nothing needs). Each bit that counts as compared has a reachable state that defines it. The test shares the x rules of the encoder with the engine, so it says nothing about those; [Semantics](/design/equivalence-check/semantics/#mutation-controls) has their tests.
+- **Threads.** The verdict, `points.tsv`, the certificate, the log of the checker and the runs from reset are the same at 1 and 16 threads on `ibex.minimal` and `cv32e40p.default`.
+- **Random modules** (`tests/it/cones_random.rs`): small modules of gold with every operator that is allowed, cells that are not modelled, clock gates, resets of both kinds and levels and drivers of a net, against netlists that are right or wrong, and with wrong entries of the map. The miter is decided by enumeration of its reachable states. In 90,436 decided modules no proved bit has a reachable difference and no bit called never defined is defined, and the checker accepts every certificate of the engine. 138,922 certificates got one to three random errors and were checked for all bits: 129,517 are refused, and none of the others is about a module with a reachable difference (an error can be harmless, like a step that nothing needs). Each bit that counts as compared has a reachable state that defines it, and no proved bit with such a state stays open. In 2.4 % of the modules a proved bit that no reachable state defines stays open, because no proof was found. The test shares the x rules of the encoder with the engine, so it says nothing about those; [Semantics](/design/equivalence-check/semantics/#mutation-controls) has their tests.
 - **Random proofs** (`cones_fuzz.rs` of `sc-equiv-cert`): 250,000 lists of random steps of all rules against the truth tables of their nodes. No list with a false step is accepted.
-- **Bits that gold defines.** On `ibex.minimal`, `cv32e40p.default`, `cva6.default` and `cvfpu.full` one replayed run defines every compared bit (394, 232, 10,499 and 73), so nothing is left for the proof or the search and no bit is open. The same holds for `ibex.full` (394), `cvfpu.fp32_fma` (44) and `spi_host.default` (52).
+- **Bits that gold defines.** On `ibex.minimal`, `cv32e40p.default`, `cva6.default` and `cvfpu.full` one replayed run defines every compared bit (394, 232, 10,499 and 73), so nothing is left for the proof or the search and no bit is open. The same holds for `ibex.full` (394), `cvfpu.fp32_fma` (44) and `spi_host.default` (52). The cover model and its runs take 15 s of the 170 s and 0.4 GB of the peak memory on `cva6.default`: the same check without them, measured just before, takes 155 s, 1,445 s of CPU and 2,800 MiB. The encoding of the model is serial and takes most of the time.
 - **Copied flops.** No netlist of our flow needs them. The count `netlist-without-partner` of `stats.json` is the number of flops of the netlist that a claim reads and that no entry names. It is 0 with and without the record on `ibex.minimal`, `cv32e40p.default`, `cva6.default` and `cvfpu.full`, and 0 on `cvfpu.fp32_fma` and `spi_host.default` with it. On `ibex.full` it is 256: the search finds no entry for 256 bits of gold, and as many flops are left over. Of the tests of the engine `induct` none has a copied flop; the ones that `cones` leaves open need the enum values of a register (a fact of the reachable states, two tests), a second reading of a stored x (three) or a way back from a wrong entry of the record (one). So a claim for copied flops would be trusted code without a use, and there is none.
 - **Oracle** (`tests/it/cones_oracle.rs`): the register maps of 866 accepted certificates are inductive invariants of the miter for the split checker, and certifaiger agrees on 6 right and 6 wrong ones.
 - **Aggregates.** None of the four designs has a `?:` over an unpacked array with a condition that may be x (`TwoState`), so the plain merge changes nothing for them.
