@@ -735,16 +735,37 @@ fn a_constant_at_a_port_is_given_to_the_block() {
 }
 
 #[test]
-fn instances_with_other_constants_are_tim0842() {
+fn instances_with_other_constants_leave_the_port_free() {
     SPLIT_J.with(|s| s.set(true));
     let db = top_db(
         &[("b1", false), ("b2", false)],
         "set_case_analysis 1 [get_ports c]\n",
     );
     SPLIT_J.with(|s| s.set(false));
-    let (c, m) = refused(&db);
-    assert_eq!(c, "TIM0842", "{m}");
-    assert!(m.contains("`j`") && m.contains("`blk`"), "{m}");
+    let c = make(&db).unwrap_or_else(|d| panic!("{d:?}"));
+    assert!(
+        c.cmds
+            .iter()
+            .all(|k| !matches!(k.cmd, Cmd::SetCaseAnalysis { .. })),
+        "no case value for a port the instances differ at: {:?}",
+        c.cmds
+    );
+    assert_eq!(c.free_constants, 1);
+}
+
+#[test]
+fn equal_constants_in_every_instance_are_given_and_not_counted() {
+    let db = top_db(
+        &[("b1", false), ("b2", false)],
+        "set_case_analysis 1 [get_ports c]\n",
+    );
+    let c = make(&db).unwrap_or_else(|d| panic!("{d:?}"));
+    let n = c
+        .cmds
+        .iter()
+        .filter(|k| matches!(k.cmd, Cmd::SetCaseAnalysis { value: true, .. }))
+        .count();
+    assert_eq!((n, c.free_constants), (1, 0));
 }
 
 /// A top with an AND gate between the clock port and the clock port of the block, with the

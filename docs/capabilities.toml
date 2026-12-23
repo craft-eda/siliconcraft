@@ -95,7 +95,7 @@ need = "Hierarchical design with module-level views"
 reference = "odb dbModule (hierarchical netlist)"
 status = "done"
 issues = []
-note = "The `uniquify` stage of `synthesize` (after the map, a design where every module has one instance is not touched) gives each use of a block a module of its own; `uniquify` stage, `design.flatten` and `design.block` give a flat view with the instance tree recorded, and a hierarchical netlist can be rebuilt from the flat design."
+note = "The `uniquify` stage of `synthesize` (after the map, a design where every module has one instance is not touched) keeps a block that several instances use shared when the constraints of the block and the port-time exchange carry it and no choice of the run needs a module for each instance, and otherwise gives each use a module of its own; `uniquify` stage, `design.flatten` and `design.block` give a flat view with the instance tree recorded, and a hierarchical netlist can be rebuilt from the flat design."
 
 [[capability]]
 guide = "floorplanning/blockages-and-halos#blockages-in-the-database"

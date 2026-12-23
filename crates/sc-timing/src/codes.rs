@@ -503,12 +503,12 @@ pub const BLOCK_PORT_CLOCKS: Code = Code::error("TIM0839");
 pub const BLOCK_PIN_CLOCK_CMD: Code = Code::error("TIM0840");
 /// A generated clock of the top has a period or an edge that is no whole number of femtoseconds.
 pub const BLOCK_CLOCK_INEXACT: Code = Code::error("TIM0841");
-/// The instances of a block have another constant at a port, or a constant that cannot be given.
-pub const BLOCK_CONSTANT: Code = Code::error("TIM0842");
 /// A clock reaches a port of a block through logic that the top reads as data.
 pub const BLOCK_CLOCK_AS_DATA: Code = Code::error("TIM0843");
 /// Finding the commands that name a pin of a block ran out of its steps.
 pub const BLOCK_NAME_SCAN: Code = Code::error("TIM0844");
+/// Port bits of a block that are constant in some instance are timed as free inputs.
+pub const BLOCK_CONSTANT_FREE: Code = Code::note("TIM0845");
 /// A step is given a knob that its timing model fixes.
 pub const STEP_MODEL_FIXES: Code = Code::note("APP1439");
 /// The design has no scenario in the mode a timer is asked for.
@@ -2362,11 +2362,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A generated clock of the top reaches the block, which has no source for it, so the constraints of the block declare it with its resolved period and edges. A `create_clock` counts in whole femtoseconds, so a period or an edge that is not (a division by 3, say) would give the block a clock table that differs from the top (`TIM0830`). The message names the clock and the value. Time the block with the copies of its instances, or give the generated clock an exact period. Severity: error.",
     },
     CodeInfo {
-        code: BLOCK_CONSTANT,
-        summary: "a constant at a port of a block cannot be given to the block",
-        explanation: "A port of the block is tied to a constant in the top (`set_case_analysis`, a tie cell, or logic of constants), and the constraints of the block cannot say so: the instances hold different values or one holds none, or the value comes from logic and not from a case value or a tie. The message names the port. Use the same value on every instance, or time the block with the copies of its instances. Severity: error.",
-    },
-    CodeInfo {
         code: BLOCK_CLOCK_AS_DATA,
         summary: "a clock reaches a port of a block through logic read as data",
         explanation: "A clock of the top ends at a gate input and starts again as data there, because the gate leads to no clock pin of the top (the cut pin of the block has no cell arc), but the gate output reaches a port of the block. The block would have no clock at that port, and its registers would be timed with no clock. The message names the port and the pin where the clock turns into data. Time the block with the copies of its instances, or put the gate inside the block. Severity: error.",
@@ -2375,6 +2370,11 @@ pub const CODES: &[CodeInfo] = &[
         code: BLOCK_NAME_SCAN,
         summary: "the search for commands that name a block ran out of steps",
         explanation: "Finding the commands of the top that name a pin of an instance of the block, or an object below one, matches their patterns against the names of the pins within a step budget. The budget ran out, so a command might name the block without being seen. The message names the pattern. Use a simpler pattern, or time the block with the copies of its instances. Severity: error.",
+    },
+    CodeInfo {
+        code: BLOCK_CONSTANT_FREE,
+        summary: "port bits of a block that are constant in some instance are timed as free inputs",
+        explanation: "A block is made once for all its instances, so a constant at one of its ports can be given to it (`set_case_analysis`) only when every instance holds the same constant as a case value or a tie. A port bit that is constant in some instance but not in the same way in all of them (the instances differ, or the constant comes from logic) is left as an ordinary input of the block. The block keeps the paths that a constant would cut, so its timing is equal to the flat design or pessimistic, never optimistic. The message gives the number of such port bits. Severity: note.",
     },
     CodeInfo {
         code: STEP_MODEL_FIXES,
@@ -2444,7 +2444,7 @@ mod tests {
                 "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821",
                 "TIM0822", "TIM0823", "TIM0824", "TIM0825", "TIM0826", "TIM0827", "TIM0828",
                 "TIM0829", "TIM0830", "TIM0832", "TIM0833", "TIM0835", "TIM0836", "TIM0837",
-                "TIM0838", "TIM0839", "TIM0840", "TIM0841", "TIM0842", "TIM0843", "TIM0844"
+                "TIM0838", "TIM0839", "TIM0840", "TIM0841", "TIM0843", "TIM0844", "TIM0845"
             ]
         );
     }

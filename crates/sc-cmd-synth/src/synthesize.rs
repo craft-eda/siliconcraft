@@ -192,6 +192,12 @@ pub(crate) struct SynthesizeParams {
     /// `APP1464`.
     #[serde(default)]
     pub def_out: Option<String>,
+    /// Make the stage `uniquify` copy each block that several instances share, as it does for
+    /// the choices that need a module for each instance. For a flow that runs the stage
+    /// `buffer` in another `synthesize` call than `uniquify` and writes the trial placement
+    /// there. Not given: the stage keeps the blocks shared when it can.
+    #[serde(default)]
+    pub copy_blocks: bool,
 }
 
 /// The output of `synthesize`: the output of each stage that ran.
@@ -256,12 +262,12 @@ fn with_pass_knobs<T>(
 fn run_stage(
     stage: StageName,
     ctx: &mut Ctx,
-    scan: bool,
-    logical: bool,
+    cx: UniquifyContext,
     ports: &ScanPorts,
     def_out: Option<&str>,
     out: &mut Synthesis,
 ) -> Result<(), Diagnostic> {
+    let scan = cx.scan;
     match stage {
         StageName::Lower => out.lower = Some(LowerCmd.run(ctx, LowerParams::default())?),
         StageName::Dce => out.dce = Some(RemoveUnreadCmd.run(ctx, RemoveUnreadParams::default())?),
@@ -276,10 +282,7 @@ fn run_stage(
         }
         StageName::Map => out.map = Some(MapCmd.run(ctx, MapParams { scan })?),
         StageName::Uniquify => {
-            out.uniquify = Some(crate::uniquify::run_with(
-                ctx,
-                UniquifyContext { scan, logical },
-            )?);
+            out.uniquify = Some(crate::uniquify::run_with(ctx, cx)?);
         }
         StageName::Scan => {
             // The pipeline of the step may leave the pass out; the stage did not run then.
@@ -501,7 +504,7 @@ fn meta_of(stages: &[StageName]) -> CommandMeta {
     )
     .with_description(
         "Runs the default synthesis pipeline on the design: the Word IR is lowered to the Bit IR, the registers that hold a constant, are equal to another register or are not read are removed, the logic is optimized, clock gates are inserted, the architecture of every adder is chosen under the constraints, the logic is mapped to library cells, the timing remap runs on the paths that limit the period, tie cells replace the constant nets and, before any placement, buffer trees are built on a trial placement and the design rules are repaired.\n\n\
-        `buffering` chooses the end of the pipeline: `off` stops after the tie cells, `logical` builds the logical buffer trees and `full` (the default) runs the stage `buffer`, the buffering on a trial placement; `def_out` writes that placement to a DEF file. `from` and `to` run a part of the pipeline, for a flow that puts a step between two stages. With `scan` on the netlist is made scan complete: the map is test-ready (the flops map to scan cells) and the stage `scan` stitches the chains after `uniquify`; `scan_ports` names the test ports. The constraints (`io.read_sdc`) come before the command: the choice of the adders reads them.\n\n\
+        `buffering` chooses the end of the pipeline: `off` stops after the tie cells, `logical` builds the logical buffer trees and `full` (the default) runs the stage `buffer`, the buffering on a trial placement; `def_out` writes that placement to a DEF file; `copy_blocks` makes the stage `uniquify` copy the blocks that several instances share, for a flow that writes that file in a later call. `from` and `to` run a part of the pipeline, for a flow that puts a step between two stages. With `scan` on the netlist is made scan complete: the map is test-ready (the flops map to scan cells) and the stage `scan` stitches the chains after `uniquify`; `scan_ports` names the test ports. The constraints (`io.read_sdc`) come before the command: the choice of the adders reads them.\n\n\
         Every stage is a pass or a pipeline of passes of the registered kinds; the knobs, the codes and the metrics are those of the stages. A stage that fails ends the command, and the design is as it was before the command.",
     )
     .with_examples(const { &[
@@ -566,6 +569,7 @@ impl Command<Ctx> for SynthesizeCmd {
             buffering,
             scan_ports,
             def_out,
+            copy_blocks,
             ..
         } = params;
         // The commits of the stages, to take back when a later stage fails.
@@ -576,8 +580,12 @@ impl Command<Ctx> for SynthesizeCmd {
             run_stage(
                 stage,
                 ctx,
-                scan,
-                buffering == Buffering::Logical,
+                UniquifyContext {
+                    scan,
+                    logical: buffering == Buffering::Logical,
+                    def_out: def_out.is_some(),
+                    copy_blocks,
+                },
                 &scan_ports,
                 def_out.as_deref(),
                 &mut out,

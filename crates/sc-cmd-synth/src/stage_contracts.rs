@@ -157,8 +157,7 @@ fn uniquify_contract_and_knobs() {
             "run.self_check",
             "opt.buffer",
             "timing",
-            "wire",
-            "kernel.backend.sta"
+            "wire"
         ]
     );
     assert_eq!(Uniquify::META.name, "uniquify");

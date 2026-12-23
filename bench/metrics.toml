@@ -1291,7 +1291,7 @@ better = "none"
 [[metric]]
 key = "uniquify.units"
 stage = "synth"
-label = "uniquify: blocks kept as units, as the length of a list longer than the row keeps"
+label = "uniquify: the list of blocks kept as units, counted by its length"
 unit = ""
 digits = 0
 better = "none"

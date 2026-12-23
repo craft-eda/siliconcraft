@@ -1507,6 +1507,42 @@ fn logical_buffering_gets_copies_and_the_note_names_the_choice() {
     );
 }
 
+/// The setup repair of the stage `buffer` (`opt.buffer.setup`), the buffered timing model
+/// (`timing.buffered`) and `copy_blocks` each make the stage copy the blocks, with the choice
+/// named in the note. Mutation: a stage that ignores one of them keeps the block as a unit.
+#[test]
+fn the_setup_repair_the_buffered_model_and_copy_blocks_get_copies() {
+    let reg = registry();
+    for (knob, want, params) in [
+        (
+            Some(("opt.buffer.setup", KnobValue::Bool(true))),
+            "`opt.buffer.setup` is on",
+            json!({"buffering": "off"}),
+        ),
+        (
+            Some(("timing.buffered", KnobValue::Str("on".into()))),
+            "`timing.buffered` is `on`",
+            json!({"buffering": "off"}),
+        ),
+        (
+            None,
+            "`copy_blocks` is given",
+            json!({"buffering": "off", "copy_blocks": true}),
+        ),
+    ] {
+        let mut c = block_synth_ctx(&reg, block_three_times(), THREE_USES_SDC);
+        if let Some((k, v)) = knob {
+            c.env.knobs.insert(k.to_owned(), v);
+        }
+        let (out, notes, _) = synthesize(&reg, &mut c, params);
+        assert_eq!(out["uniquify"]["copies"], 2, "{want} {out}");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].0, "APP1473", "{notes:?}");
+        assert!(notes[0].1.contains(want), "{want} {notes:?}");
+        assert_eq!(live_module_names(&c).len(), 4, "{want}");
+    }
+}
+
 const PIN_BLOCK_SYNTHESIZE: &str =
     "85461e7271ef72e2729df44eb2711352f6e43d9dcc55b8ec6b88832893a9bb27";
 

@@ -100,6 +100,10 @@ pub struct Seeds {
 pub struct Units {
     /// The copies, ascending by block module.
     pub copies: Vec<BlockCopy>,
+    /// The port bits of the blocks that are constant in some instance and are timed as free
+    /// inputs, since a block is made once (`sc_timing::BlockConstraints::free_constants`, the
+    /// note `TIM0845`).
+    pub free_constants: usize,
     /// The seeds a block is remapped and read with: the times of the top at its ports, with the
     /// required times of the top on the paths across a block.
     pub block_seed: Seeding,
@@ -145,12 +149,14 @@ impl Units {
         let _phase = env.live.phase("unit_boundary");
         let snap = db.snapshot();
         let mut copies: Vec<BlockCopy> = Vec::with_capacity(defs.len());
+        let mut free_constants = 0;
         {
             let (mut top, _) =
                 Timer::new_cut_blocks(&snap, &gk, &wk, &env.job).map_err(names_inside)?;
             top.update(&env.job).map_err(names_inside)?;
             for &m in defs {
                 let mut c = sc_timing::block_constraints(&top, &snap.design, m)?;
+                free_constants += c.free_constants;
                 if drop_clock {
                     c.cmds
                         .retain(|c| !matches!(c.cmd, sc_db::constraints::Cmd::CreateClock { .. }));
@@ -164,6 +170,7 @@ impl Units {
         let first = exchange_of(env, &snap, &copies, (&gk, &wk))?;
         Ok(Units {
             copies,
+            free_constants,
             block_seed: first.top_seeding(),
             top_seed: first.block_seeding(),
             gk,

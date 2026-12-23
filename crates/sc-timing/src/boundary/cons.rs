@@ -35,8 +35,7 @@ use sc_text::glob::Pattern;
 use super::{Boundary, PortTimes};
 use crate::codes::{
     BLOCK_CLOCK_AS_DATA, BLOCK_CLOCK_INEXACT, BLOCK_CLOCK_INSIDE, BLOCK_CLOCK_INVERTED,
-    BLOCK_CONSTANT, BLOCK_NAME_SCAN, BLOCK_NAMES_INSIDE, BLOCK_PIN_CLOCK_CMD, BLOCK_PORT_CLOCKS,
-    INVARIANT,
+    BLOCK_NAME_SCAN, BLOCK_NAMES_INSIDE, BLOCK_PIN_CLOCK_CMD, BLOCK_PORT_CLOCKS, INVARIANT,
 };
 use crate::cons::{ExcKind, PointSet, Resolved, Target};
 use crate::graph::ArcKind;
@@ -54,6 +53,11 @@ pub struct BlockConstraints {
     pub mode: String,
     /// The commands, in the order that gives the block the clock table of the top.
     pub cmds: Vec<Constraint>,
+    /// The port bits of the block that are constant in some instance but get no case value:
+    /// the instances differ, or the constant is no case value and no tie. Each is an ordinary
+    /// input of the block, which is timed with more paths than any instance has, so its
+    /// timing is equal to the flat one or pessimistic.
+    pub free_constants: usize,
 }
 
 /// A pin of an instance of the block in the top.
@@ -169,7 +173,8 @@ pub fn block_constraints_within(
         power: None,
     }];
     cmds.extend(create_clocks(res, &ports));
-    cmds.extend(constants(top, &pins, &name)?);
+    let (case_cmds, free_constants) = constants(top, &pins);
+    cmds.extend(case_cmds);
     cmds.extend(latencies(res, &cut, &pin_name, &spec)?);
     cmds.extend(transitions_and_groups(res, &spec));
     cmds.extend(drc_limits(res, &spec));
@@ -181,6 +186,7 @@ pub fn block_constraints_within(
         .cloned()
         .unwrap_or_else(|| sc_db::constraints::DEFAULT_MODE.to_owned());
     Ok(BlockConstraints {
+        free_constants,
         file: format!("block_{name}.sdc"),
         mode,
         cmds: cmds
@@ -566,9 +572,12 @@ fn constant_at(top: &Timer, v: VertexId) -> Result<Option<bool>, ()> {
 }
 
 /// `set_case_analysis` on the ports of the block whose cut pins hold the same constant in
-/// every instance; `TIM0842` when the instances differ or the constant is not a case value or
-/// a tie.
-fn constants(top: &Timer, pins: &[CutPin], name: &str) -> Result<Vec<Cmd>, Diagnostic> {
+/// every instance, and the number of port bits that are constant in some instance but get no
+/// case value (the instances differ, or the constant is no case value and no tie). A block is
+/// made once for all its instances, so such a bit stays an ordinary input: the paths a
+/// constant would cut stay in the block, which makes its timing pessimistic or equal, never
+/// optimistic, against the flat design.
+fn constants(top: &Timer, pins: &[CutPin]) -> (Vec<Cmd>, usize) {
     let mut at: BTreeMap<&str, Vec<Result<Option<bool>, ()>>> = BTreeMap::new();
     for p in pins.iter().filter(|p| p.kind == PinKind::CellIn) {
         at.entry(&p.port)
@@ -576,18 +585,14 @@ fn constants(top: &Timer, pins: &[CutPin], name: &str) -> Result<Vec<Cmd>, Diagn
             .push(constant_at(top, p.vertex));
     }
     let mut cmds = Vec::new();
+    let mut free = 0;
     for (port, vals) in at {
         let first = vals[0];
         if vals.iter().any(|v| *v != first) || first == Err(()) {
-            if vals.iter().all(|v| *v == Ok(None)) {
-                continue;
+            if vals.iter().any(|v| *v != Ok(None)) {
+                free += 1;
             }
-            return Err(Diagnostic::new(
-                BLOCK_CONSTANT,
-                format!(
-                    "the port `{port}` of the block `{name}` is not tied to the same case value or tie in every instance"
-                ),
-            ));
+            continue;
         }
         if let Ok(Some(value)) = first {
             cmds.push(Cmd::SetCaseAnalysis {
@@ -600,7 +605,7 @@ fn constants(top: &Timer, pins: &[CutPin], name: &str) -> Result<Vec<Cmd>, Diagn
             });
         }
     }
-    Ok(cmds)
+    (cmds, free)
 }
 
 /// Refuses a cut pin that has no clock but whose combinational fan-in cone holds a pin where

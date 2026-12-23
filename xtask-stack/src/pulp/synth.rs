@@ -307,14 +307,13 @@ const LEGACY_STEPS: [&str; 14] = [
 
 /// The steps whose printed output is also kept as `<step>.output.json`, which the buffering
 /// columns read. Every step prints its output (`siliconcraft run --print-output`) for the row's `outputs`.
-const OUTPUT_STEPS: [&str; 7] = [
+const OUTPUT_STEPS: [&str; 6] = [
     "datapath",
     "remap",
     TREES_LOGICAL,
     "drc_before",
     "buffer",
     "drc_after",
-    "uniquify",
 ];
 
 /// True when the flow in `mode` runs a step that the modes `modes` run. `DelayMap` runs none:
@@ -993,6 +992,10 @@ fn back_steps_with(
         } else if command == "synthesize:uniquify" && mode == Buffering::Logical {
             // The logical trees have no unit mode: the stage makes the copies for them.
             serde_json::json!({"buffering": "logical"})
+        } else if command == "synthesize:uniquify" && signoff {
+            // The stage `buffer` writes the trial placement of the flat design, which needs a
+            // module for each instance; the stage runs in a window of its own and is told.
+            serde_json::json!({"copy_blocks": true})
         } else if command == "synthesize:logical_trees" {
             // The stage runs in the logical buffering mode only.
             serde_json::json!({"buffering": "logical"})
@@ -4439,8 +4442,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
-    fn the_stage_uniquify_gets_the_logical_mode_and_its_output_is_kept() {
-        assert!(OUTPUT_STEPS.contains(&"uniquify"));
+    fn the_stage_uniquify_gets_the_logical_mode_and_the_signoff_copies() {
+        assert!(!OUTPUT_STEPS.contains(&"uniquify"));
         let text = |m| back_steps(Path::new("/c.sdc"), None, m, false).unwrap();
         let step = |t: &str| {
             let at = t.find("from = \"uniquify\"").unwrap();
@@ -4449,6 +4452,14 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         // The logical trees have no unit mode, so the stage is told and makes the copies.
         assert!(step(&text(Buffering::Logical)).contains("buffering = \"logical\""));
         assert!(!step(&text(Buffering::Full)).contains("buffering"));
+        assert!(!step(&text(Buffering::Full)).contains("copy_blocks"));
+        // The signoff run writes the trial placement in a later window: the stage is told.
+        let signoff = back_steps(Path::new("/c.sdc"), None, Buffering::Full, true).unwrap();
+        assert!(
+            step(&signoff).contains("copy_blocks = true"),
+            "{}",
+            step(&signoff)
+        );
     }
 
     #[test]
