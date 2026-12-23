@@ -551,6 +551,7 @@ fn a_copied_flop_is_open() {
     let f = models(g, imp);
     assert_eq!(f.proved, [false], "{}", f.table);
     assert!(f.table.contains("output\ty\tfails\tfirst\t"), "{}", f.table);
+    assert_eq!(f.without_partner, 1, "the copy");
 }
 
 /// Wrong entries of the register map. None may give `equivalent`, and an output that reads no

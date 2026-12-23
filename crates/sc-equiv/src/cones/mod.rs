@@ -296,6 +296,22 @@ impl Run<'_> {
     }
 }
 
+/// The register bits of the netlist that a claim reads on its side and that no entry of the map
+/// names.
+fn without_partner(step: &Step, map: &RegisterMap, points: &[Point]) -> Vec<usize> {
+    let mut named = vec![false; step.aig.num_vars() as usize + 1];
+    for e in (0..step.gold.len()).filter_map(|k| map.entry(k)) {
+        named[e.to.var() as usize] = true;
+    }
+    let read = view::reached(step, points.iter().map(|p| p.imp));
+    (0..step.imp.len())
+        .filter(|k| {
+            let v = step.imp[*k].var() as usize;
+            read[v] && !named[v]
+        })
+        .collect()
+}
+
 /// Encodes the step again with some gold register bits that read as x.
 pub(crate) type Encode<'a> = &'a mut dyn FnMut(&BTreeSet<RegBitRef>) -> Result<Step, Diagnostic>;
 
@@ -435,6 +451,10 @@ pub(crate) fn check(
         ("map-without-entry", run.map.without_entry() as u64),
         ("points", end.points.list.len() as u64),
         ("points-free-register-bits", end.points.free.len() as u64),
+        (
+            "netlist-without-partner",
+            without_partner(step, &run.map, &end.points.list).len() as u64,
+        ),
         ("points-rounds", u64::from(rounds)),
         ("prove-leaves", run.work.leaves),
         ("prove-gates", run.work.gates),
@@ -487,6 +507,8 @@ pub mod testing {
         pub defined: Vec<bool>,
         /// The compared bits that only the bounded search defines.
         pub searched: u64,
+        /// The register bits of the netlist that a claim reads and that no entry of the map names.
+        pub without_partner: u64,
         /// The pairs of the register map whose starts the check chose.
         pub pairs: Vec<StartPair>,
         /// The claims of the reset phase that were asked and those that folding decided.
@@ -626,6 +648,7 @@ pub mod testing {
             never_defined: out.defined.iter().map(|d| *d == Defined::Never).collect(),
             pairs,
             searched: count("defined-by-search"),
+            without_partner: count("netlist-without-partner"),
             base: (count("base-asked"), count("base-folded")),
             table,
             held: out.held,
