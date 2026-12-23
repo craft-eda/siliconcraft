@@ -5,3 +5,4 @@ mod block_tie;
 mod function;
 mod names;
 mod occurrence;
+mod overlay_block_pins;

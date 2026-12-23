@@ -8,6 +8,7 @@ mod async_checks;
 mod block_constraints;
 mod block_cut;
 mod block_exchange;
+mod block_placed;
 mod ccs_measure;
 mod ceff_measure;
 mod ceff_sky130;

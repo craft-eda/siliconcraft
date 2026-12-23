@@ -531,15 +531,27 @@ pub fn sink_caps(w: &WireIn<'_>, s: u32) -> [f64; 2] {
     caps_of(w.lib, w.res, w.info, s)
 }
 
-/// [`sink_caps`] from its tables.
-fn caps_of(lib: &PackedLib, res: &Resolved, info: &[VInfo], s: u32) -> [f64; 2] {
+/// [`sink_caps`] from its tables; the one lookup of the capacitance of a sink, also read by the
+/// stage model (`Timer::net_stage`).
+pub(crate) fn caps_of(lib: &PackedLib, res: &Resolved, info: &[VInfo], s: u32) -> [f64; 2] {
     let i = &info[s as usize];
-    Rf::ALL.map(|rf| match i.cell {
-        Some(c) => lib.pin_cap_ff(c, i.pin, rf),
-        None => res
-            .out_load
+    // A cut input pin of a block has no library cell: it carries the load of the block.
+    let seeded = if res.seed_cap.is_empty() {
+        [0.0; 2]
+    } else {
+        res.seed_cap
             .binary_search_by_key(&VertexId(s), |l| l.0)
-            .map_or(0.0, |k| res.out_load[k].1[El::Late.idx()]),
+            .map_or([0.0; 2], |k| res.seed_cap[k].1)
+    };
+    Rf::ALL.map(|rf| {
+        seeded[rf.idx()]
+            + match i.cell {
+                Some(c) => lib.pin_cap_ff(c, i.pin, rf),
+                None => res
+                    .out_load
+                    .binary_search_by_key(&VertexId(s), |l| l.0)
+                    .map_or(0.0, |k| res.out_load[k].1[El::Late.idx()]),
+            }
     })
 }
 

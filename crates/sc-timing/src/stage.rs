@@ -156,17 +156,11 @@ impl Timer {
             let i = self.info[s as usize];
             let src = self.graph.vertex_src[s as usize];
             let loc = self.src.location(src, &placed);
-            let cap_ff = match i
-                .cell
-                .and_then(|c| self.sv[self.cur].lib.pins_of(c).get(usize::from(i.pin)))
-            {
-                Some(p) => p.cap_ff[0].max(p.cap_ff[1]),
-                None => self
-                    .res
-                    .out_load
-                    .binary_search_by_key(&VertexId(s), |l| l.0)
-                    .map_or(0.0, |k| self.res.out_load[k].1[El::Late.idx()]),
-            };
+            // The one lookup of the wire model, with the load of the other side of a cut pin.
+            let cap_ff =
+                crate::prop::wire::caps_of(&self.sv[self.cur].lib, &self.res, &self.info, s)
+                    .into_iter()
+                    .fold(0.0_f64, f64::max);
             sinks.push(StageSink {
                 at: loc.or(at).unwrap_or(Point { x: 0, y: 0 }),
                 cap_ff,

@@ -476,6 +476,7 @@ fn the_block_copy_has_the_clock_table_of_the_top() {
         &snap,
         &knobs(),
         &sc_timing::WireKnobs::default(),
+        &sc_db::DesignPlacement::new(&snap),
         (false, Seeding::Ports(Arc::new(first))),
         &sc_kernel::Job::new(None),
     )
@@ -495,10 +496,12 @@ fn the_block_copy_has_the_clock_table_of_the_top() {
 }
 
 fn seeded_on(copy: &BlockCopy, first: sc_timing::Boundary) -> Result<sc_timing::Timer, Diagnostic> {
+    let snap = copy.db().snapshot();
     let (t, _) = sc_timing::Timer::new_seeded(
-        &copy.db().snapshot(),
+        &snap,
         &knobs(),
         &sc_timing::WireKnobs::default(),
+        &sc_db::DesignPlacement::new(&snap),
         (false, Seeding::Ports(Arc::new(first))),
         &sc_kernel::Job::new(None),
     )?;

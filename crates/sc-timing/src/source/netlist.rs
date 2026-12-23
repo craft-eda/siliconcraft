@@ -391,8 +391,12 @@ impl NetlistSource {
         }
         let cell = self.leaf_pin(pin.0)?;
         let inst = self.flat.cell_inst[cell as usize];
-        let place = at.view.inst_place(InstId::new(inst))?;
         let own = *d.insts.master.get(inst);
+        if matches!(own, MasterRef::Module(_)) {
+            // A cut block has no place of its own: its pins are where the view puts them.
+            return at.view.block_pin(sc_core::id::PinId::new(pin.0));
+        }
+        let place = at.view.inst_place(InstId::new(inst))?;
         let master = match at.master(InstId::new(inst), own) {
             m if m == own => self.master_of(inst)?.1,
             MasterRef::LibCell(c) => self.libs()?.master(c),

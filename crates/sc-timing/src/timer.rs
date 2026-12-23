@@ -555,17 +555,20 @@ impl Timer {
     ///
     /// # Errors
     /// As [`Timer::new`]; `TIM0829` for a propagated clock, `TIM0830` when the clock tables
-    /// differ, `TIM0832` with a wire model or a buffered-net model.
+    /// differ, `TIM0832` with a buffered-net model, with a wire model and a timer rooted at a
+    /// block, or with a wire model and a cut pin that `placement` gives no location
+    /// (`PlacementView::block_pin`); the placement is the overlay of a trial or the committed one.
     pub fn new_seeded(
         snap: &Snapshot,
         knobs: &TimingKnobs,
         wire: &WireKnobs,
+        placement: &dyn PlacementView,
         (cut_blocks, seeding): (bool, crate::boundary::Seeding),
         job: &Job,
     ) -> Result<(Timer, Vec<Diagnostic>), Diagnostic> {
         Timer::new_scoped_packed(
             snap,
-            &DesignPlacement::new(snap),
+            placement,
             &mut Estimator::new(),
             (knobs, wire, None),
             (false, ModeSel::Design),
@@ -842,10 +845,18 @@ impl Timer {
             &cfg.knobs
         };
         let wire = &cfg.wire;
-        if cfg.seeding.is_some() && (knobs.wire == "steiner" || cfg.buffered.is_some()) {
+        if cfg.seeding.is_some() && cfg.buffered.is_some() {
             return Err(Diagnostic::new(
                 crate::codes::BOUNDARY_LUMPED,
-                "boundary seeds are given to a timer with a wire model or a buffered-net model",
+                "boundary seeds are given to a timer with a buffered-net model",
+            ));
+        }
+        if matches!(cfg.seeding, Some(crate::boundary::Seeding::Ports(_)))
+            && knobs.wire == "steiner"
+        {
+            return Err(Diagnostic::new(
+                crate::codes::BOUNDARY_LUMPED,
+                "boundary seeds are given to a timer rooted at a block with a wire model",
             ));
         }
         let mode = DelayMode::from_knob(&knobs.delay_calc)
@@ -1115,6 +1126,21 @@ impl Timer {
             Some(s) => crate::boundary::resolve(s, &*src, (&graph, &info, &res), &clock_modes)?,
             None => crate::boundary::BoundarySeeds::default(),
         };
+        if cfg.seeding.is_some() && knobs.wire == "steiner" {
+            // A wire model reads the load of the other side as the capacitance of the cut pin
+            // it is placed at, so every cut pin needs a location.
+            if let Some(pin) =
+                crate::boundary::unlocated_cut_pin(&*src, &graph, &Placed::of(wires.placement))
+            {
+                return Err(Diagnostic::new(
+                    crate::codes::BOUNDARY_LUMPED,
+                    format!(
+                        "boundary seeds are given to a timer with a wire model, and the cut pin `{pin}` has no location"
+                    ),
+                ));
+            }
+            res.seed_cap.clone_from(&bseeds.caps);
+        }
         drop(phase);
         // Loads and drivers of the nets.
         let phase = live.phase("tables");
@@ -1344,7 +1370,7 @@ impl Timer {
         }
         // Stored parasitics are read whatever the wire knob, and no wire model reads a load that
         // comes from the other side of a block boundary.
-        if cfg.seeding.is_some() && wire_model.is_some() {
+        if cfg.seeding.is_some() && stored.is_some() {
             return Err(Diagnostic::new(
                 crate::codes::BOUNDARY_LUMPED,
                 "boundary seeds are given to a timer that reads stored parasitics",

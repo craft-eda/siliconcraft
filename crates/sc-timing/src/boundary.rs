@@ -40,16 +40,25 @@
 //! leaves the times at the ports as they were, at most [`MAX_ROUNDS`] rounds (`TIM0835` refuses
 //! the result and counts the ports that still change).
 //!
-//! Late is never more optimistic than the flat time in a result: an exchange that has not settled
+//! With `timing.wire = none` late is never more optimistic than the flat time in a result (with
+//! a wire model see the limits below): an exchange that has not settled
 //! at the last round is an error (`TIM0835`), not a result.
 //!
-//! Limits, each refused or counted: ideal clocks only (`TIM0829`); lumped nets only, no wire
-//! model, no buffered-net model and no stored parasitics (`TIM0832`), because a load that comes from the other side
-//! is added to the pin and port load of the net and no wire model reads it; a port with no
+//! Limits, each refused or counted: ideal clocks only (`TIM0829`); no buffered-net model and no
+//! stored parasitics (`TIM0832`); a wire model (`timing.wire = steiner`) only for the top with
+//! cut blocks and only when every cut pin has a location (`PlacementView::block_pin`;
+//! `TIM0832` otherwise), where the load of the other side is folded into the capacitance of the
+//! cut input pin ([`Resolved::seed_cap`](crate::cons::Resolved::seed_cap)) because a wire model
+//! reads pin capacitances and not the loads added to a net; a port with no
 //! context stays untimed, as in flat timing, and is counted (`TIM0828`). A through delay is
 //! the delay of the block timed in the merged context of all its instances (the merged
 //! slews), per edge pair at the ports. An arrival that crosses a latch of a block is not
 //! marked. The rounds run block after block, each build in parallel inside.
+//!
+//! The design rules of the top at the cut pins are the slew of [`PortTimes::Start`] at a cut
+//! input pin and the load of [`PortTimes::End`] at a cut output pin of
+//! [`Timer::cut_boundary`], the worst over the instances;
+//! [`block_rule_constraints`] gives them to the constraints of a block.
 
 mod cons;
 
@@ -78,7 +87,9 @@ use crate::source::{CellModel, GraphInput, PinKind, TimingSource};
 use crate::timer::Timer;
 use crate::types::{El, Rf, Scenario, VertexId};
 
-pub use cons::{BlockConstraints, block_constraints, block_constraints_within};
+pub use cons::{
+    BlockConstraints, block_constraints, block_constraints_within, block_rule_constraints,
+};
 
 /// The most rounds of [`exchange`].
 pub const MAX_ROUNDS: usize = 8;
@@ -297,6 +308,10 @@ pub struct BoundarySeeds {
     pub(crate) end: BTreeMap<VertexId, Vec<(Tag, Arr)>>,
     /// The load added to a net by the seeded endpoints on it, in vertex order.
     pub(crate) loads: Vec<(usize, NetLoad)>,
+    /// The capacitance by edge that each seeded cut input pin puts on its net (the pin load plus
+    /// the late port load), sorted by vertex: what a wire model reads at the pin
+    /// ([`Resolved::seed_cap`](crate::cons::Resolved::seed_cap)).
+    pub(crate) caps: Vec<(VertexId, [f64; 2])>,
     /// The through arcs of the cut cells, the table of [`ArcModel::Through`].
     pub(crate) through: Vec<Through>,
 }
@@ -378,6 +393,11 @@ pub(crate) fn resolve(
             if let Some(n) = sink_net(v) {
                 out.loads.push((n, *load));
             }
+            if kind == PinKind::CellIn {
+                let late = load.port[El::Late.idx()];
+                out.caps
+                    .push((VertexId(v), Rf::ALL.map(|rf| load.pin[rf.idx()] + late)));
+            }
         }
         _ => {}
     };
@@ -413,7 +433,33 @@ pub(crate) fn resolve(
         }
     }
     out.loads.sort_by_key(|l| l.0);
+    out.caps.sort_by_key(|c| c.0);
     Ok(out)
+}
+
+/// The first cut pin of the blocks of `src` that has no location in `at`, by name: `None` when
+/// every cut pin has one (a wire model can then read the seeds of a top with cut blocks). Only a
+/// pin with a vertex on a live net counts: a block port that nothing connects puts no load on
+/// a net and needs no place.
+pub(crate) fn unlocated_cut_pin(
+    src: &dyn TimingSource,
+    graph: &Graph,
+    at: &crate::para::Placed<'_>,
+) -> Option<String> {
+    let nl = src.as_netlist()?;
+    let on_net = |v: u32| {
+        graph
+            .fanin
+            .row(v as usize)
+            .iter()
+            .chain(graph.fanout.row(v as usize))
+            .any(|a| matches!(graph.arcs.kind[a.0 as usize], ArcKind::Net(_)))
+    };
+    nl.block_pin_refs()
+        .into_iter()
+        .filter(|r| graph.vertex(r.pin).is_some_and(on_net))
+        .find(|r| src.location(r.pin, at).is_none())
+        .map(|r| src.names().pin(r.pin))
 }
 
 /// Gives the cells of the blocks of the graph input their through arcs: for each pair of port
@@ -592,6 +638,7 @@ pub fn exchange_rounds(
                 snap,
                 knobs,
                 wire,
+                &sc_db::DesignPlacement::new(snap),
                 (false, Seeding::Ports(Arc::clone(&seeds))),
                 job,
             )?;
@@ -609,6 +656,7 @@ pub fn exchange_rounds(
             top,
             knobs,
             wire,
+            &sc_db::DesignPlacement::new(top),
             (true, Seeding::Blocks(Arc::clone(&last_merged))),
             job,
         )?;
@@ -796,7 +844,20 @@ impl Timer {
         let sn = usize::from(self.one_scenario(sc)?);
         let load = match self.drives[v.0 as usize] {
             crate::graph::NONE => NetLoad::default(),
-            n => self.sv[sn].loads[n as usize],
+            n => {
+                let l = self.sv[sn].loads[n as usize];
+                // Behind a wire model the net costs its wire as well: the pin load holds the
+                // pi model of the net, less the port load that the pi counts too.
+                if let crate::prop::NetHop::Wire(Some(nw)) = self.net_hop(n as usize) {
+                    NetLoad {
+                        pin: Rf::ALL
+                            .map(|rf| (nw.pi[rf.idx()].total() - l.port[El::Late.idx()]).max(0.0)),
+                        ..l
+                    }
+                } else {
+                    l
+                }
+            }
         };
         let table = self.tags(sc)?;
         let mut kept: Vec<(Tag, Arr)> = Vec::new();

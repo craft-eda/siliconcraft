@@ -291,6 +291,11 @@ pub struct Resolved {
     /// The `[min, max]` load in fF of every output port, ordered by port. It is added to the
     /// pin capacitance of the net; ports only.
     pub out_load: Vec<(VertexId, [f64; 2])>,
+    /// The capacitance by edge, in fF, that the seeded cut input pins of a top with cut blocks
+    /// put on their nets, ordered by vertex: set by the timer after the resolution, only when a
+    /// wire model reads the seeds (`boundary::Seeding::Blocks` with a placed Steiner wire), and
+    /// no part of the stored constraints. It is added to the pin capacitance of the pin.
+    pub seed_cap: Vec<(VertexId, [f64; 2])>,
     /// The clock uncertainties.
     pub uncertainty: Uncertainty,
     /// The clock latencies.

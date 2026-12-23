@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sc_core::geom::{Dbu, Orient, Point, Rect};
-use sc_core::id::{InstId, LayerId, PortId};
+use sc_core::id::{InstId, LayerId, PinId, PortId};
 
 use crate::{Design, PlaceStatus};
 
@@ -96,6 +96,12 @@ pub trait PlacementView: Send + Sync {
     /// The `generation` of the design the view is of: compaction renumbers instances, so a
     /// view of another generation names other instances.
     fn generation(&self) -> u32;
+    /// The location of pin `p` of an instance of a block that a timer keeps as one cell
+    /// without contents (a cut block), if the view has one: such an instance has no place of
+    /// its own that a pin could be derived from. `None` for every other pin, and by default.
+    fn block_pin(&self, _p: PinId) -> Option<Point> {
+        None
+    }
 }
 
 /// Die, rows, I/O pins and instance places held outside the committed design.
@@ -112,6 +118,9 @@ pub struct PlacementOverlay {
     /// Hard placement blockages of the trial, such as its tap cells: area the trial keeps
     /// free. Set before the first move, never moved.
     blockages: Vec<Rect>,
+    /// The locations of the pins of the instances of cut blocks, sorted by pin. Set before the
+    /// first move, never moved.
+    block_pins: Vec<(PinId, Point)>,
     generation: u32,
     /// The place of each instance slot (by instance ID); `None` for an instance that is not in
     /// the trial. It grows when `place` names a slot beyond it, so it may be longer than the
@@ -136,6 +145,7 @@ impl Clone for PlacementOverlay {
             rows: self.rows.clone(),
             io: self.io.clone(),
             blockages: self.blockages.clone(),
+            block_pins: self.block_pins.clone(),
             generation: self.generation,
             inst: self.inst.clone(),
             version: self.version,
@@ -166,6 +176,7 @@ impl PlacementOverlay {
             rows,
             io,
             blockages: Vec::new(),
+            block_pins: Vec::new(),
             generation,
             inst: vec![None; insts],
             version: 0,
@@ -208,6 +219,38 @@ impl PlacementOverlay {
     /// the floorplan, not a move: the version does not change.
     pub fn add_blockages(&mut self, rects: impl IntoIterator<Item = Rect>) {
         self.blockages.extend(rects);
+    }
+
+    /// Sets the locations of the pins of the instances of cut blocks (a block is one fixed
+    /// area of the trial and its pins lie on its edge). They are part of the floorplan, not a
+    /// move: the version does not change, so call it before the first move. A pin named twice
+    /// keeps the last location.
+    ///
+    /// # Panics
+    /// In a debug build, when an instance has been placed already (version above zero): a
+    /// reader that derived something from the pins before would not see the change.
+    pub fn set_block_pins(&mut self, pins: impl IntoIterator<Item = (PinId, Point)>) {
+        debug_assert!(
+            self.version == 0,
+            "set_block_pins after the first move (version {})",
+            self.version
+        );
+        self.block_pins = pins.into_iter().collect();
+        self.block_pins.sort_by_key(|p| p.0);
+        let mut out: Vec<(PinId, Point)> = Vec::with_capacity(self.block_pins.len());
+        for p in self.block_pins.drain(..) {
+            match out.last_mut() {
+                Some(l) if l.0 == p.0 => *l = p,
+                _ => out.push(p),
+            }
+        }
+        self.block_pins = out;
+    }
+
+    /// The locations of the pins of cut blocks, sorted by pin.
+    #[must_use]
+    pub fn block_pins(&self) -> &[(PinId, Point)] {
+        &self.block_pins
     }
 
     /// The `generation` of the design the overlay was made for.
@@ -301,6 +344,13 @@ impl PlacementView for PlacementOverlay {
 
     fn generation(&self) -> u32 {
         self.generation
+    }
+
+    fn block_pin(&self, p: PinId) -> Option<Point> {
+        self.block_pins
+            .binary_search_by_key(&p, |e| e.0)
+            .ok()
+            .map(|k| self.block_pins[k].1)
     }
 }
 

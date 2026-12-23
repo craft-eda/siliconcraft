@@ -485,7 +485,7 @@ pub const BOUNDARY_NO_CONTEXT: Code = Code::note("TIM0828");
 pub const BOUNDARY_PROPAGATED: Code = Code::error("TIM0829");
 /// The clock tables of the two sides of a boundary exchange differ.
 pub const BOUNDARY_CLOCKS: Code = Code::error("TIM0830");
-/// Boundary seeds given to a timer with a wire model or a buffered-net model.
+/// Boundary seeds given to a timer whose wire model cannot read them.
 pub const BOUNDARY_LUMPED: Code = Code::error("TIM0832");
 /// A timing exception reaches a tag that crosses a block boundary.
 pub const BOUNDARY_EXC_TAGS: Code = Code::error("TIM0833");
@@ -2318,8 +2318,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: BOUNDARY_LUMPED,
-        summary: "boundary seeds with a wire model or stored parasitics",
-        explanation: "The load that comes from the other side of a boundary exchange is added to the pin and port load of a net. A timer with a wire model (`timing.wire = steiner`) or a buffered-net model does not read that load, so the seeds would be partly void. Time the exchange with `timing.wire = none` and no buffered-net model; stored parasitics of the RC corner are read whatever the wire knob, so a design that has them is refused too. Severity: error.",
+        summary: "boundary seeds that the wire model of the timer cannot read",
+        explanation: "The load that comes from the other side of a boundary exchange is a pin capacitance at a cut pin of the top, which a wire model reads when it is placed at that pin. A timer with a wire model (`timing.wire = steiner`) reads the seeds of a top with cut blocks only when every cut pin has a location (`PlacementView::block_pin`); it does not read the seeds of a timer rooted at a block, a buffered-net model never reads them, and stored parasitics of the RC corner are read whatever the wire knob. The message names the case. Time the exchange with `timing.wire = none` and no buffered-net model, or give every cut pin a location. Severity: error.",
     },
     CodeInfo {
         code: BOUNDARY_EXC_TAGS,

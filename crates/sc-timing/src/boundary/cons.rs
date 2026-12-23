@@ -27,11 +27,12 @@ use sc_core::id::ModuleId;
 use sc_core::names::NameLookup;
 use sc_db::Design;
 use sc_db::constraints::{
-    ClockSel, Cmd, Constraint, EarlyLate, GroupKind, MinMax, ObjSpec, PathSpec, Query, QueryKind,
-    RiseFall, SrcSpan, Unit,
+    ClockSel, Cmd, Constraint, EarlyLate, GroupKind, LoadKind, MinMax, ObjSpec, PathSpec, Query,
+    QueryKind, RiseFall, SrcSpan, Unit,
 };
 use sc_text::glob::Pattern;
 
+use super::{Boundary, PortTimes};
 use crate::codes::{
     BLOCK_CLOCK_AS_DATA, BLOCK_CLOCK_INEXACT, BLOCK_CLOCK_INSIDE, BLOCK_CLOCK_INVERTED,
     BLOCK_CONSTANT, BLOCK_NAME_SCAN, BLOCK_NAMES_INSIDE, BLOCK_PIN_CLOCK_CMD, BLOCK_PORT_CLOCKS,
@@ -191,6 +192,76 @@ pub fn block_constraints_within(
             })
             .collect(),
     })
+}
+
+/// [`block_constraints`] with the slew and the load of the top at the cut pins of the block.
+/// The design limits (`set_max_transition`, `set_max_capacitance`, `set_max_fanout`) come from
+/// [`block_constraints`] itself.
+///
+/// - `set_input_transition` (`-max`) gives each input port bit the late slew of its cut pins
+///   in `ctx`, per edge, the worst over the instances, and `set_load` (`-max`, total) each
+///   output port bit the load that the top puts on the net of its cut pins, the worst over the
+///   instances. `ctx` is what [`Timer::cut_boundary`] reads on the timer of the top; a port
+///   `ctx` has no value for gets no command, and the block keeps the constraints it has.
+///
+/// # Errors
+/// As [`block_constraints`].
+pub fn block_rule_constraints(
+    top: &Timer,
+    design: &Design,
+    module: ModuleId,
+    ctx: &Boundary,
+) -> Result<BlockConstraints, Diagnostic> {
+    let mut out = block_constraints(top, design, module)?;
+    let name = design
+        .name(*design.modules.name.get(module.raw()))
+        .to_owned();
+    let mut cmds = Vec::new();
+    let port = |p: &str| {
+        vec![ObjSpec::Query(Query::plain(
+            QueryKind::Ports,
+            vec![escape(p)],
+            AT,
+        ))]
+    };
+    for (p, t) in ctx.blocks.get(&name).into_iter().flatten() {
+        match t {
+            PortTimes::Start { slew, .. } => {
+                for rf in Rf::ALL {
+                    let value = slew[El::Late.idx()][rf.idx()];
+                    if value.is_finite() {
+                        cmds.push(Cmd::SetInputTransition {
+                            value,
+                            rf: rise_fall(rf),
+                            mm: MinMax::Max,
+                            ports: port(p),
+                        });
+                    }
+                }
+            }
+            PortTimes::End { load, .. } => {
+                let late = load.port[El::Late.idx()];
+                let value = Rf::ALL
+                    .iter()
+                    .map(|rf| load.pin[rf.idx()] + late)
+                    .fold(0.0_f64, f64::max);
+                if value.is_finite() && value > 0.0 {
+                    cmds.push(Cmd::SetLoad {
+                        value,
+                        mm: MinMax::Max,
+                        kind: LoadKind::Total,
+                        objects: port(p),
+                    });
+                }
+            }
+        }
+    }
+    out.cmds.extend(cmds.into_iter().map(|cmd| Constraint {
+        file: 0,
+        at: AT,
+        cmd,
+    }));
+    Ok(out)
 }
 
 /// The `create_clock` of every clock of the top, in table order, on the ports it reaches.

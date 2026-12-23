@@ -373,10 +373,12 @@ pub(crate) fn flat_timer(db: &Db) -> Timer {
 }
 
 pub(crate) fn seeded(db: &Db, cut: bool, s: Seeding) -> Result<Timer, sc_api::diag::Diagnostic> {
+    let snap = db.snapshot();
     let (mut t, _) = Timer::new_seeded(
-        &db.snapshot(),
+        &snap,
         &knobs(),
         &WireKnobs::default(),
+        &sc_db::DesignPlacement::new(&snap),
         (cut, s),
         &Job::new(None),
     )?;
@@ -653,10 +655,12 @@ fn seeds_are_refused_where_they_do_not_hold() {
         wire: "steiner".to_owned(),
         ..knobs()
     };
+    let snap = top.snapshot();
     let e = Timer::new_seeded(
-        &top.snapshot(),
+        &snap,
         &steiner,
         &WireKnobs::default(),
+        &sc_db::DesignPlacement::new(&snap),
         (true, Seeding::Blocks(Arc::new(first))),
         &Job::new(None),
     )
