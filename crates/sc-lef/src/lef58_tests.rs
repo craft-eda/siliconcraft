@@ -323,13 +323,24 @@ fn width_table_pitch_on_grid_and_rect_only() {
 
 #[test]
 fn a_property_on_the_wrong_layer_kind() {
-    one_error(
-        &layer(
-            "ROUTING",
-            "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ;\" ;",
-        ),
-        "LEF0005",
-        "only valid on a `CUT` layer",
+    // The property of the other kind is not applied, with one note.
+    let (r, d) = rules(&layer(
+        "ROUTING",
+        "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ;\" ;",
+    ));
+    assert_eq!(r.cut_classes.len(), 0);
+    assert_eq!(
+        notes(&d),
+        note("LEF0003", "LAYER PROPERTY OTHER KIND", "CUTCLASS")
+    );
+    let (r, d) = rules(&layer(
+        "CUT",
+        "  PROPERTY LEF58_EOLKEEPOUT \"EOLKEEPOUT 0.1 EXTENSION 0 0 0 ;\" ;",
+    ));
+    assert_eq!(r.eol_keepout.len(), 0);
+    assert_eq!(
+        notes(&d),
+        note("LEF0003", "LAYER PROPERTY OTHER KIND", "EOLKEEPOUT")
     );
     // The cut and routing forms of a shared name are lost as a whole.
     let (_, d) = rules(&layer(
@@ -422,11 +433,19 @@ fn cut_classes_and_their_references() {
 
 #[test]
 fn cut_spacing_table_is_row_major() {
-    let (r, d) = cut(
-        "LEF58_SPACINGTABLE",
-        "SPACINGTABLE DEFAULT 0.3 SAMEMETAL LAYER v0 NOSTACK CENTERTOCENTER a TO b PRL 0.1 MAXXY \
-         a TO b 0.2 CUTCLASS a SIDE a END b a 0.1 - - 0.2 0.3 0.4 b - - 0.5 0.6 - - ;",
+    let src = two_cuts(
+        &cut_layer(
+            "v0",
+            &classes("CUTCLASS a WIDTH 0.1 ; CUTCLASS b WIDTH 0.1 LENGTH 0.2 ;"),
+        ),
+        &cut_layer(
+            "x",
+            "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ; CUTCLASS b WIDTH 0.1 LENGTH 0.2 ;\" ;\n  PROPERTY LEF58_SPACINGTABLE \"SPACINGTABLE DEFAULT 0.3 SAMEMETAL LAYER v0 NOSTACK CENTERTOCENTER a TO b PRL 0.1 MAXXY \
+             a TO b 0.2 CUTCLASS a SIDE a END b a 0.1 - - 0.2 0.3 0.4 b - - 0.5 0.6 - - ;\" ;",
+        ),
     );
+    let (lef, d) = ok(&src);
+    let r = lef.layers[1].rules.clone();
     assert!(d.is_empty(), "{d:?}");
     let [t] = &r.cut_spacing_tables[..] else {
         panic!()
@@ -765,4 +784,131 @@ fn pin_antenna_bad_values() {
 fn pin_antenna_statements_still_ignored_are_notes() {
     let (_, d) = ok(&pin("    ANTENNASIZE 1 LAYER m1 ;"));
     assert_eq!(notes(&d), note("LEF0003", "PIN", "ANTENNASIZE"));
+}
+
+/// A file of two cut layers `v0` and `v1`: `v0` has the classes `p` and `q`, `v1` has `r`.
+fn two_cuts(first: &str, second: &str) -> String {
+    format!("VERSION 5.8 ;\n{first}\n{second}\n")
+}
+
+fn cut_layer(name: &str, body: &str) -> String {
+    format!("LAYER {name}\n  TYPE CUT ;\n{body}\nEND {name}\n")
+}
+
+fn classes(list: &str) -> String {
+    format!("  PROPERTY LEF58_CUTCLASS \"{list}\" ;")
+}
+
+const V0: &str = "CUTCLASS p WIDTH 0.1 ; CUTCLASS q WIDTH 0.2 ;";
+const V1_TABLE: &str = "SPACINGTABLE LAYER v0 CENTERTOCENTER r TO q PRL 0.1 r TO p 0.3 \
+                        CUTCLASS r s p 0.1 0.2 0.3 0.4 q 0.5 0.6 0.7 0.8 ;";
+
+#[test]
+fn a_cut_table_between_layers_reads_its_rows_in_the_second_layer() {
+    let src = two_cuts(
+        &cut_layer("v0", &classes(V0)),
+        &cut_layer(
+            "v1",
+            &format!(
+                "{}\n  PROPERTY LEF58_SPACINGTABLE \"{V1_TABLE}\" ;",
+                classes("CUTCLASS r WIDTH 0.1 ; CUTCLASS s WIDTH 0.3 ;")
+            ),
+        ),
+    );
+    let (lef, d) = ok(&src);
+    assert!(d.is_empty(), "{d:?}");
+    let [t] = &lef.layers[1].rules.cut_spacing_tables[..] else {
+        panic!()
+    };
+    let c = |class| CutClassRef { class, edge: None };
+    // The columns are classes of `v1` (`r`, `s`), the rows of `v0` (`p`, `q`).
+    assert_eq!(t.cols, [c(0), c(1)]);
+    assert_eq!(t.rows, [c(0), c(1)]);
+    // `r TO q`: the first class is of `v1`, the second of `v0`.
+    assert_eq!(t.center_to_center, [(c(0), c(1))]);
+    assert_eq!(t.prl.as_ref().unwrap().pairs, [(c(0), c(0), 0.3)]);
+}
+
+#[test]
+fn a_class_defined_later_is_found_at_the_end_of_the_file() {
+    // The second layer comes after the table.
+    let table = format!(
+        "{}\n  PROPERTY LEF58_SPACINGTABLE \"{V1_TABLE}\" ;",
+        classes("CUTCLASS r WIDTH 0.1 ; CUTCLASS s WIDTH 0.3 ;")
+    );
+    let src = two_cuts(&cut_layer("v1", &table), &cut_layer("v0", &classes(V0)));
+    let (lef, d) = ok(&src);
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(lef.layers[0].name, "v1");
+    assert_eq!(lef.layers[0].rules.cut_spacing_tables[0].rows.len(), 2);
+    // The classes of the layer itself come after the table.
+    let (r, d) = rules(&layer(
+        "CUT",
+        "  PROPERTY LEF58_ENCLOSURE \"ENCLOSURE CUTCLASS b 0.1 0.2 ;\" ;\n  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ; CUTCLASS b WIDTH 0.2 ;\" ;",
+    ));
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(r.cut_enclosure[0].cut_class, Some(1));
+}
+
+#[test]
+fn a_class_that_is_never_defined_is_an_error_at_the_end() {
+    let table = format!(
+        "{}\n  PROPERTY LEF58_SPACINGTABLE \"{V1_TABLE}\" ;",
+        classes("CUTCLASS r WIDTH 0.1 ; CUTCLASS s WIDTH 0.3 ;")
+    );
+    // `q` and `p` are classes of the second layer, not of this one.
+    let src = two_cuts(
+        &cut_layer("v0", &classes("CUTCLASS p WIDTH 0.1 ;")),
+        &cut_layer("v1", &table),
+    );
+    one_error(&src, "LEF0005", "unknown cut class `q` of layer `v0`");
+    // The second layer is not in the file.
+    one_error(
+        &two_cuts("", &cut_layer("v1", &table)),
+        "LEF0005",
+        "unknown cut class `q` of layer `v0`: the layer is not defined",
+    );
+}
+
+#[test]
+fn prl_usedefault_and_two_keep_out_widths_are_lost_with_a_note() {
+    let (r, d) = cut(
+        "LEF58_SPACINGTABLE",
+        "SPACINGTABLE LAYER v0 PRL USEDEFAULT MAXXY a TO b -0.1 CUTCLASS a b a 0.1 0.2 0.3 0.4 ;",
+    );
+    assert_eq!(r.cut_spacing_tables.len(), 0);
+    assert_eq!(
+        notes(&d),
+        note("LEF0003", "LEF58_SPACINGTABLE", "USEDEFAULT")
+    );
+    let (r, d) = routing(
+        "LEF58_EOLKEEPOUT",
+        "EOLKEEPOUT 0.1 0.2 EXTENSION 0 0.1 0.2 CORNERONLY ; EOLKEEPOUT 0.3 EXTENSION 0 0.1 0.2 ;",
+    );
+    assert_eq!(r.eol_keepout.len(), 1);
+    assert_eq!(r.eol_keepout[0].eol_width, 0.3);
+    assert_eq!(
+        notes(&d),
+        note("LEF0003", "LEF58_EOLKEEPOUT TWO WIDTHS", "EOLKEEPOUT")
+    );
+    // A word the parser does not know before `EXTENSION` drops the rule with a warning.
+    let (r, d) = routing(
+        "LEF58_EOLKEEPOUT",
+        "EOLKEEPOUT 0.1 SOMEWORD EXTENSION 0 0.1 0.2 ;",
+    );
+    assert_eq!(r.eol_keepout.len(), 0);
+    assert_eq!(notes(&d), note("LEF0004", "LEF58_EOLKEEPOUT", "SOMEWORD"));
+}
+
+#[test]
+fn a_cut_table_may_name_its_own_layer() {
+    let (lef, d) = ok(&cut_layer(
+        "v0",
+        &format!(
+            "{}\n  PROPERTY LEF58_SPACINGTABLE \"SPACINGTABLE LAYER v0 CENTERTOCENTER p TO q CUTCLASS p q p 0.1 0.2 0.3 0.4 q 0.5 0.6 0.7 0.8 ;\" ;",
+            classes(V0)
+        ),
+    ));
+    assert_eq!(d.len(), 0, "{d:?}");
+    assert_eq!(lef.layers[0].rules.cut_spacing_tables[0].rows.len(), 2);
 }

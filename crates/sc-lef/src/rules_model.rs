@@ -282,10 +282,12 @@ pub enum CutEdge {
     End,
 }
 
-/// A cut class in a cut spacing table: its index in the layer's cut classes and the edge.
+/// A cut class in a cut spacing table: its index in the cut classes of a layer and the edge.
+/// The layer is the layer of the table, except for the rows and the second class of a pair of
+/// a table with a `LAYER` clause: those are classes of that second layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CutClassRef {
-    /// The index into [`crate::route_model::LayerRules::cut_classes`].
+    /// The index into [`crate::route_model::LayerRules::cut_classes`] of the layer.
     pub class: u32,
     /// `SIDE` or `END`.
     pub edge: Option<CutEdge>,
@@ -302,7 +304,9 @@ pub enum CutSameKind {
     Via,
 }
 
-/// `LAYER secondLayerName [NOSTACK] [NONZEROENCLOSURE]` of a cut spacing table.
+/// `LAYER secondLayerName [NOSTACK] [NONZEROENCLOSURE]` of a cut spacing table. The rows of the
+/// table and the second class of each `class1 TO class2` pair name classes of the second layer;
+/// the columns and the first class of a pair name classes of the layer of the table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CutTableLayer {
     /// The second cut layer.

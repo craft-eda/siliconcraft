@@ -564,3 +564,15 @@ VIRTUAL	LEF58_TYPE	6.0	LEF/DEF 6.0 p320, Layer (Masterslice or Overlap)
 BOUNDARYTAP	LEF58_TYPE	6.0	LEF/DEF 6.0 p320, Layer (Masterslice or Overlap)	
 RCBLOCKAGE	LEF58_TYPE	6.0	LEF/DEF 6.0 p320, Layer (Masterslice or Overlap)	
 LAYER	PIN ANTENNA	6.0	LEF/DEF 6.0 p65, Macro Pin Statement	
+USEDEFAULT	LEF58_SPACINGTABLE	extra	a form in technology LEF files that no LEF/DEF reference and not the pinned OpenROAD parser defines	
+EOLKEEPOUT	LEF58_EOLKEEPOUT TWO WIDTHS	extra	a form in technology LEF files that no LEF/DEF reference and not the pinned OpenROAD parser defines	
+SPACING	LAYER PROPERTY OTHER KIND	extra	lefinReader::layer of the OpenROAD odb reader at the pinned commit parses a property only on the layer kinds it names; no published reference defines it	
+EOLKEEPOUT	LAYER PROPERTY OTHER KIND	extra	lefinReader::layer of the OpenROAD odb reader at the pinned commit parses a property only on the layer kinds it names; no published reference defines it	
+CORNERSPACING	LAYER PROPERTY OTHER KIND	extra	lefinReader::layer of the OpenROAD odb reader at the pinned commit parses a property only on the layer kinds it names; no published reference defines it	
+WIDTHTABLE	LAYER PROPERTY OTHER KIND	extra	lefinReader::layer of the OpenROAD odb reader at the pinned commit parses a property only on the layer kinds it names; no published reference defines it	
+PITCH	LAYER PROPERTY OTHER KIND	extra	lefinReader::layer of the OpenROAD odb reader at the pinned commit parses a property only on the layer kinds it names; no published reference defines it	
+RIGHTWAYONGRIDONLY	LAYER PROPERTY OTHER KIND	extra	lefinReader::layer of the OpenROAD odb reader at the pinned commit parses a property only on the layer kinds it names; no published reference defines it	
+RECTONLY	LAYER PROPERTY OTHER KIND	extra	lefinReader::layer of the OpenROAD odb reader at the pinned commit parses a property only on the layer kinds it names; no published reference defines it	
+CUTCLASS	LAYER PROPERTY OTHER KIND	extra	lefinReader::layer of the OpenROAD odb reader at the pinned commit parses a property only on the layer kinds it names; no published reference defines it	
+SPACINGTABLE	LAYER PROPERTY OTHER KIND	extra	lefinReader::layer of the OpenROAD odb reader at the pinned commit parses a property only on the layer kinds it names; no published reference defines it	
+ENCLOSURE	LAYER PROPERTY OTHER KIND	extra	lefinReader::layer of the OpenROAD odb reader at the pinned commit parses a property only on the layer kinds it names; no published reference defines it	

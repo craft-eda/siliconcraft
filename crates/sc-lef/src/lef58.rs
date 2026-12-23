@@ -19,11 +19,17 @@ use crate::{
 };
 
 use super::super::{Bad, Frame, Reader, bad, clip};
-use super::{Cur, Fail, Rules};
+use super::{Cur, Fail, Later, Rules};
 use crate::constructs;
 use crate::coverage::Support;
 use crate::scan::{Kind, Tok};
 use crate::{Span, num};
+
+/// The context of the properties that a layer of another kind does not apply.
+const OTHER_KIND: &str = "LAYER PROPERTY OTHER KIND";
+
+/// The context of a keep-out rule with two widths before `EXTENSION`.
+const KEEPOUT_WIDTHS: &str = "LEF58_EOLKEEPOUT TWO WIDTHS";
 
 /// The `LEF58_TYPE` keywords of the LEF/DEF 5.8 reference: masterslice and overlap layers
 /// (p312), routing layers (p319) and cut layers (p101); and those that the 6.0 reference adds
@@ -192,13 +198,6 @@ impl Reader<'_> {
             .strip_prefix("LEF58_")
             .or_else(|| name.strip_prefix("LEF_CDN_"))
             .unwrap_or(name);
-        let need = |want: On, what: &str| -> Result<(), Fail> {
-            if on == want {
-                Ok(())
-            } else {
-                Err(bad(format!("`{name}` is only valid on a `{what}` layer"), span).into())
-            }
-        };
         // Forms of a property name that belong to the other layer kind are lost as a whole.
         let lost_form = match (base, on) {
             ("SPACING", On::Cut) => Some(("LEF58_SPACING CUT", "SPACING")),
@@ -210,34 +209,85 @@ impl Reader<'_> {
         {
             return Err(Fail::Lost(ctx, row, span));
         }
-        match base {
-            "TYPE" => {}
+        // The database reader parses a property only on the layer kinds it names; on any other
+        // kind the property is not applied (`lefinReader::layer`).
+        let want = match base {
+            "TYPE" => None,
             "SPACING" | "EOLKEEPOUT" | "CORNERSPACING" | "WIDTHTABLE" | "PITCH"
-            | "RIGHTWAYONGRIDONLY" | "RECTONLY" => need(On::Routing, "ROUTING")?,
-            _ => need(On::Cut, "CUT")?,
+            | "RIGHTWAYONGRIDONLY" | "RECTONLY" => Some(On::Routing),
+            _ => Some(On::Cut),
+        };
+        if want.is_some_and(|w| w != on)
+            && let Some(row) = constructs::find(OTHER_KIND, base)
+        {
+            return Err(Fail::Lost(OTHER_KIND, row, span));
         }
-        let mut rules = match self.stack.last_mut() {
-            Some(Frame::Layer(l)) => std::mem::take(&mut l.rules),
+        let (own_name, mut rules) = match self.stack.last_mut() {
+            Some(Frame::Layer(l)) => (l.name.clone(), std::mem::take(&mut l.rules)),
             _ => return Ok(()),
         };
-        let c = &mut Cur::new(stmt, span);
-        let res = match base {
-            "TYPE" => self.p_type(c, &mut rules),
-            "SPACING" => self.p_eol(c, &mut rules),
-            "EOLKEEPOUT" => self.p_keepout(c, &mut rules),
-            "CORNERSPACING" => self.p_corner(c, &mut rules),
-            "WIDTHTABLE" => self.p_width_table(c, &mut rules),
-            "PITCH" => self.p_pitch(c, &mut rules),
-            "RIGHTWAYONGRIDONLY" => self.p_right_way(c, &mut rules),
-            "RECTONLY" => self.p_rect_only(c, &mut rules),
-            "CUTCLASS" => self.p_cut_class(c, &mut rules),
-            "SPACINGTABLE" => self.p_cut_table(c, &mut rules),
-            _ => self.p_enclosure(c, &mut rules),
-        };
+        let res = self.lef58_rule(base, &own_name, &mut rules, stmt, span);
         if let Some(Frame::Layer(l)) = self.stack.last_mut() {
             l.rules = rules;
         }
-        res
+        match res {
+            // A class or a layer that is not read yet may come later in the file: the rule is
+            // read again at the end of the file.
+            Err(Fail::Unresolved(..)) => {
+                self.later58.push(Later {
+                    layer: self.lef.layers.len(),
+                    base,
+                    stmt: stmt.to_vec(),
+                    span,
+                });
+                Ok(())
+            }
+            res => res,
+        }
+    }
+
+    /// Reads the rules that waited for a class or a layer defined later in the file. The layers
+    /// are all read now, so what is still unknown is an error.
+    pub(crate) fn read_later58(&mut self) {
+        for l in std::mem::take(&mut self.later58) {
+            let Some(layer) = self.lef.layers.get_mut(l.layer) else {
+                continue;
+            };
+            let own_name = layer.name.clone();
+            let mut rules = std::mem::take(&mut layer.rules);
+            let res = self.lef58_rule(l.base, &own_name, &mut rules, &l.stmt, l.span);
+            if let Some(layer) = self.lef.layers.get_mut(l.layer) {
+                layer.rules = rules;
+            }
+            if let Err(b) = self.settle(res) {
+                self.report(b);
+            }
+        }
+    }
+
+    /// One statement of the property `base` on a layer with the rules `rules`.
+    fn lef58_rule(
+        &self,
+        base: &str,
+        own_name: &str,
+        rules: &mut Rules,
+        stmt: &[Tok],
+        span: Span,
+    ) -> Result<(), Fail> {
+        let c = &mut Cur::new(stmt, span);
+        match base {
+            "TYPE" => self.p_type(c, rules),
+            "SPACING" => self.p_eol(c, rules),
+            "EOLKEEPOUT" => self.p_keepout(c, rules),
+            "CORNERSPACING" => self.p_corner(c, rules),
+            "WIDTHTABLE" => self.p_width_table(c, rules),
+            "PITCH" => self.p_pitch(c, rules),
+            "RIGHTWAYONGRIDONLY" => self.p_right_way(c, rules),
+            "RECTONLY" => self.p_rect_only(c, rules),
+            "CUTCLASS" => self.p_cut_class(c, rules),
+            "SPACINGTABLE" => self.p_cut_table(c, rules, own_name),
+            _ => self.p_enclosure(c, rules),
+        }
     }
 
     /// A word that does not fit: a lost or rejected clause, a bad value or an unknown word.
@@ -431,6 +481,15 @@ impl Reader<'_> {
         const CTX: &str = "LEF58_EOLKEEPOUT";
         self.first58(c, CTX, "EOLKEEPOUT")?;
         let eol_width = self.c_num(c)?;
+        if self.c_at_num(c)
+            && let Some(row) = constructs::find(KEEPOUT_WIDTHS, "EOLKEEPOUT")
+        {
+            return Err(Fail::Lost(KEEPOUT_WIDTHS, row, c.here()));
+        }
+        // Another word before `EXTENSION` is a clause the parser does not know.
+        if self.c_peek(c).is_some() && self.c_peek(c) != Some("EXTENSION") {
+            return Err(self.stray58(c, CTX));
+        }
         self.c_want(c, "EXTENSION")?;
         let (backward, side, forward) = (self.c_num(c)?, self.c_num(c)?, self.c_num(c)?);
         let except_within = if self.c_eat(c, "EXCEPTWITHIN") {
@@ -643,16 +702,13 @@ impl Reader<'_> {
     fn class_index(&self, c: &mut Cur<'_>, r: &Rules) -> Result<u32, Fail> {
         let at = c.here();
         let name = self.c_word(c)?;
-        r.cut_classes
-            .iter()
-            .position(|k| k.name == name)
-            .and_then(|i| u32::try_from(i).ok())
-            .ok_or_else(|| bad(format!("unknown cut class `{}`", clip(&name)), at).into())
+        find_class(&name, at, &Classes::of(r))
     }
 
-    /// A cut class with an optional `SIDE` or `END`.
-    fn class_ref(&self, c: &mut Cur<'_>, r: &Rules) -> Result<CutClassRef, Fail> {
-        let class = self.class_index(c, r)?;
+    /// A class name with an optional `SIDE` or `END`, not looked up yet.
+    fn raw_class(&self, c: &mut Cur<'_>) -> Result<RawClass, Bad> {
+        let at = c.here();
+        let name = self.c_word(c)?;
         let edge = if self.c_eat(c, "SIDE") {
             Some(CutEdge::Side)
         } else if self.c_eat(c, "END") {
@@ -660,24 +716,43 @@ impl Reader<'_> {
         } else {
             None
         };
-        Ok(CutClassRef { class, edge })
+        Ok(RawClass { name, at, edge })
     }
 
-    /// `{class1 TO class2}...`: at least one pair.
+    /// A cut class with an optional `SIDE` or `END`.
+    fn class_ref(&self, c: &mut Cur<'_>, k: &Classes<'_>) -> Result<CutClassRef, Fail> {
+        let raw = self.raw_class(c)?;
+        raw.find(k)
+    }
+
+    /// True when a pair `class [SIDE | END] TO` starts here.
+    fn at_pair(&self, c: &Cur<'_>) -> bool {
+        let word = |i: usize| {
+            c.toks
+                .get(c.i + i)
+                .and_then(|t| std::str::from_utf8(self.sc.bytes(*t)).ok())
+        };
+        match word(1) {
+            Some("TO") => true,
+            Some("SIDE" | "END") => word(2) == Some("TO"),
+            _ => false,
+        }
+    }
+
+    /// `{class1 TO class2}...`: at least one pair. The first class of a pair is of the layer of
+    /// the table, the second of the `LAYER` of the table when it has one.
     fn class_pairs(
         &self,
         c: &mut Cur<'_>,
-        r: &Rules,
+        own: &Classes<'_>,
+        second: &Classes<'_>,
     ) -> Result<Vec<(CutClassRef, CutClassRef)>, Fail> {
         let mut out = Vec::new();
         loop {
-            let a = self.class_ref(c, r)?;
+            let a = self.class_ref(c, own)?;
             self.c_want(c, "TO")?;
-            out.push((a, self.class_ref(c, r)?));
-            if self
-                .c_peek(c)
-                .is_none_or(|w| r.cut_classes.iter().all(|k| k.name != w))
-            {
+            out.push((a, self.class_ref(c, second)?));
+            if !self.at_pair(c) {
                 return Ok(out);
             }
         }
@@ -693,7 +768,7 @@ impl Reader<'_> {
         clippy::too_many_lines,
         reason = "one clause after another of one grammar"
     )]
-    fn p_cut_table(&self, c: &mut Cur<'_>, r: &mut Rules) -> Result<(), Fail> {
+    fn p_cut_table(&self, c: &mut Cur<'_>, r: &mut Rules, own_name: &str) -> Result<(), Fail> {
         const CTX: &str = "LEF58_SPACINGTABLE";
         self.first58(c, CTX, "SPACINGTABLE")?;
         if self.c_eat(c, "ORTHOGONAL") {
@@ -730,18 +805,40 @@ impl Reader<'_> {
         } else {
             None
         };
+        // The columns and the first class of a pair are classes of this layer; the rows and the
+        // second class of a pair are classes of the `LAYER` of the table, as the checker of the
+        // reference router reads them (`io.cpp`, the first column against the first row).
+        let own = Classes::of(r);
+        let second_layer = layer.as_ref().map(|l| l.layer.as_str());
+        let second = match second_layer {
+            // A table between a layer and itself reads both sets of classes from this layer.
+            Some(name) if name == own_name => Classes::of(r),
+            Some(name) => Classes {
+                list: self
+                    .lef
+                    .layers
+                    .iter()
+                    .find(|l| l.name == name)
+                    .map(|l| l.rules.cut_classes.as_slice()),
+                layer: Some(name),
+            },
+            None => Classes::of(r),
+        };
         let center_to_center = if self.c_eat(c, "CENTERTOCENTER") {
-            self.class_pairs(c, r)?
+            self.class_pairs(c, &own, &second)?
         } else {
             Vec::new()
         };
         let center_and_edge = if self.c_eat(c, "CENTERANDEDGE") {
             let no_prl = self.c_eat(c, "NOPRL");
-            Some((no_prl, self.class_pairs(c, r)?))
+            Some((no_prl, self.class_pairs(c, &own, &second)?))
         } else {
             None
         };
         let prl = if self.c_eat(c, "PRL") {
+            if self.c_peek(c) == Some("USEDEFAULT") {
+                return Err(self.stray58(c, CTX));
+            }
             let prl = self.c_num(c)?;
             let horizontal = if self.c_eat(c, "HORIZONTAL") {
                 Some(true)
@@ -752,13 +849,10 @@ impl Reader<'_> {
             };
             let max_xy = self.c_eat(c, "MAXXY");
             let mut pairs = Vec::new();
-            while self
-                .c_peek(c)
-                .is_some_and(|w| r.cut_classes.iter().any(|k| k.name == w))
-            {
-                let a = self.class_ref(c, r)?;
+            while self.at_pair(c) {
+                let a = self.class_ref(c, &own)?;
                 self.c_want(c, "TO")?;
-                let b = self.class_ref(c, r)?;
+                let b = self.class_ref(c, &second)?;
                 pairs.push((a, b, self.c_num(c)?));
             }
             Some(CutTablePrl {
@@ -777,7 +871,7 @@ impl Reader<'_> {
         // ends them, and its row class is the last name.
         let mut heads = Vec::new();
         while self.c_peek(c).is_some_and(|w| !is_entry(w)) {
-            heads.push(self.class_ref(c, r)?);
+            heads.push(self.raw_class(c)?);
         }
         let Some(first_row) = heads.pop() else {
             return Err(bad("`CUTCLASS` needs the column classes", c.here()).into());
@@ -785,8 +879,11 @@ impl Reader<'_> {
         if heads.is_empty() {
             return Err(bad("`CUTCLASS` needs a column class and a row", c.here()).into());
         }
-        let cols = heads;
-        let mut rows = vec![first_row];
+        let cols = heads
+            .iter()
+            .map(|h| h.find(&own))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut rows = vec![first_row.find(&second)?];
         let mut entries = Vec::new();
         loop {
             for _ in 0..cols.len() {
@@ -797,7 +894,7 @@ impl Reader<'_> {
             if c.done() {
                 break;
             }
-            rows.push(self.class_ref(c, r)?);
+            rows.push(self.class_ref(c, &second)?);
         }
         r.cut_spacing_tables.push(CutSpacingTable {
             default,
@@ -900,6 +997,56 @@ impl Reader<'_> {
         });
         Ok(())
     }
+}
+
+/// A class name read from a table, before it is looked up.
+struct RawClass {
+    name: String,
+    at: Span,
+    edge: Option<CutEdge>,
+}
+
+impl RawClass {
+    fn find(&self, k: &Classes<'_>) -> Result<CutClassRef, Fail> {
+        Ok(CutClassRef {
+            class: find_class(&self.name, self.at, k)?,
+            edge: self.edge,
+        })
+    }
+}
+
+/// The cut classes a name is looked up in: those of a layer, or none yet when the layer is not
+/// read (`list` is `None`).
+struct Classes<'a> {
+    list: Option<&'a [CutClass]>,
+    /// The name of the layer when it is not the layer of the rule.
+    layer: Option<&'a str>,
+}
+
+impl<'a> Classes<'a> {
+    fn of(r: &'a Rules) -> Self {
+        Self {
+            list: Some(&r.cut_classes),
+            layer: None,
+        }
+    }
+}
+
+/// The index of the class `name`. A class that is not there may be defined later in the file
+/// (`Fail::Unresolved`).
+fn find_class(name: &str, at: Span, k: &Classes<'_>) -> Result<u32, Fail> {
+    let shown = clip(name);
+    let msg = |why: &str| match k.layer {
+        Some(l) => format!("unknown cut class `{shown}` of layer `{}`{why}", clip(l)),
+        None => format!("unknown cut class `{shown}`{why}"),
+    };
+    let Some(list) = k.list else {
+        return Err(Fail::Unresolved(msg(": the layer is not defined"), at));
+    };
+    list.iter()
+        .position(|c| c.name == name)
+        .and_then(|i| u32::try_from(i).ok())
+        .ok_or_else(|| Fail::Unresolved(msg(""), at))
 }
 
 /// True for `-` or a number: an entry of a cut table row.

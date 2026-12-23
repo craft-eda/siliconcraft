@@ -97,6 +97,13 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("LEF58_SPACINGTABLE", "cut spacing table lost: the clause is not modelled";
         "SAMEMASK", "PRLFORALIGNEDCUT", "ENDEXTENSION", "SIDEEXTENSION", "EXACTALIGNEDSPACING",
         "NONOPPOSITEENCLOSURESPACING", "OPPOSITEENCLOSURERESIZESPACING");
+    Ignored("LEF58_SPACINGTABLE", "cut spacing table lost: the meaning of `PRL USEDEFAULT` is in no \
+        published source"; "USEDEFAULT");
+    Ignored("LEF58_EOLKEEPOUT TWO WIDTHS", "keep-out rule lost: the form with two widths before \
+        `EXTENSION` is in no published source"; "EOLKEEPOUT");
+    Ignored("LAYER PROPERTY OTHER KIND", "the property is not applied on a layer of this kind";
+        "SPACING", "EOLKEEPOUT", "CORNERSPACING", "WIDTHTABLE", "PITCH", "RIGHTWAYONGRIDONLY",
+        "RECTONLY", "CUTCLASS", "SPACINGTABLE", "ENCLOSURE");
     Ignored("LEF58_SPACINGTABLE ROUTING", "routing spacing table in a property lost";
         "SPACINGTABLE");
     Supported("LEF58_ENCLOSURE", "a clause of a cut enclosure rule"; "ENCLOSURE", "CUTCLASS",

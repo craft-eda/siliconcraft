@@ -52,6 +52,19 @@ enum Fail {
     Lost(&'static str, &'static crate::coverage::Construct, Span),
     /// A clause the construct table rejects: context, name and span (`LEF0002`).
     Rejected(&'static str, &'static str, Span),
+    /// A cut class or a layer that is not defined yet; the message says which. The rule is read
+    /// again at the end of the file, and the message is the error then.
+    Unresolved(String, Span),
+}
+
+/// A `LEF58_*` rule that waited for a class or a layer defined later in the file.
+pub(super) struct Later {
+    /// The index of its layer in `Lef::layers`.
+    layer: usize,
+    /// The property name without its prefix.
+    base: &'static str,
+    stmt: Vec<Tok>,
+    span: Span,
 }
 
 impl From<Bad> for Fail {
@@ -239,6 +252,7 @@ impl Reader<'_> {
                 self.not_supported(ctx, name, at);
                 Ok(())
             }
+            Err(Fail::Unresolved(msg, at)) => Err(bad(msg, at)),
         }
     }
 

@@ -205,6 +205,8 @@ struct Reader<'a> {
     pending: BTreeMap<(String, String), (u64, Span)>,
     /// The tokens of the statement `skip_stmt` skipped last.
     skipped: Vec<Tok>,
+    /// The `LEF58_*` rules that wait for a class or a layer defined later in the file.
+    later58: Vec<rules::Later>,
 }
 
 impl<'a> Reader<'a> {
@@ -223,6 +225,7 @@ impl<'a> Reader<'a> {
             folds: Folds::default(),
             pending: BTreeMap::new(),
             skipped: Vec::new(),
+            later58: Vec::new(),
         }
     }
 
@@ -1622,6 +1625,7 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Lef> {
     let mut r = Reader::new(src, file);
     // A syntax error is already in `r.diags`.
     let _ = r.run();
+    r.read_later58();
     let note = r.unchecked_note();
     let mut diags = r.diags;
     diags.extend(r.folds.finish(file));
