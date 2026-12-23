@@ -73,16 +73,34 @@ impl From<Bad> for Fail {
     }
 }
 
+/// A note that a rule gives and keeps its place in the library: a clause that is lost while the
+/// rule is kept, or a value that the reference defines as a default.
+enum Event {
+    /// A clause that the library does not store: context, the row of the construct table and
+    /// the span (`LEF0003`).
+    Lost(&'static str, &'static crate::coverage::Construct, Span),
+    /// A clause that takes the default of the reference: context, name, span and the message
+    /// (`LEF0015`).
+    Default(&'static str, &'static str, Span, String),
+}
+
 /// A cursor over the tokens of one statement.
 struct Cur<'t> {
     toks: &'t [Tok],
     i: usize,
     span: Span,
+    /// The notes of the statement, reported when the rule is stored.
+    events: Vec<Event>,
 }
 
 impl<'t> Cur<'t> {
     fn new(toks: &'t [Tok], span: Span) -> Self {
-        Self { toks, i: 0, span }
+        Self {
+            toks,
+            i: 0,
+            span,
+            events: Vec::new(),
+        }
     }
 
     fn done(&self) -> bool {

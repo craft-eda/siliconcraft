@@ -1,4 +1,4 @@
-//! Diagnostic codes of the LEF reader (`LEF0001` to `LEF0014`).
+//! Diagnostic codes of the LEF reader (`LEF0001` to `LEF0015`).
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -31,6 +31,8 @@ pub const LEF0012: Code = Code::note("LEF0012");
 pub const LEF0013: Code = Code::error("LEF0013");
 /// A LEF `UNITS` factor other than 1 that the reader does not apply (note, folded per unit).
 pub const LEF0014: Code = Code::note("LEF0014");
+/// A LEF rule clause that takes the default value of the reference (note, folded per construct).
+pub const LEF0015: Code = Code::note("LEF0015");
 
 /// Every code of this crate, in code order.
 pub const CODES: &[CodeInfo] = &[
@@ -145,6 +147,14 @@ pub const CODES: &[CodeInfo] = &[
                       are, read as nanoseconds, picofarads and ohms. One note per unit, with \
                       a count. Severity: note.",
     },
+    CodeInfo {
+        code: LEF0015,
+        summary: "LEF rule clause takes the default of the reference",
+        explanation: "A clause of a `LEF58_*` rule names the default of the reference instead of \
+                      a value, such as `PRL USEDEFAULT` in a cut spacing table. The reader \
+                      stores the value that the reference gives for the default and the note \
+                      names it. One note per construct, with a count. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -162,6 +172,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 14);
+        assert_eq!(CODES.len(), 15);
     }
 }

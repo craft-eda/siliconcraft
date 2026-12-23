@@ -2,13 +2,15 @@
 //!
 //! A property value is a string that holds one or more rule statements, each closed by `;`.
 //! The reader splits the string into words with file offsets and reads each statement by the
-//! grammar of its property. The LEF/DEF 5.8 reference gives the grammar of `LEF58_TYPE`,
-//! `LEF58_WIDTHTABLE` and `LEF58_RECTONLY` (p312, p374, p373); it does not define the other
-//! properties, and their grammar is that of the parsers of the reference router's database
-//! (`OpenROAD` `src/odb/src/lefin`, the commit pinned in `nix/openroad-rev.nix`), one file per
-//! property. Each clause has a row in the construct table under the property name: a clause
-//! the library does not model drops its statement with a "rule lost" note (`LEF0003`), an
-//! unknown word drops it with `LEF0004`, and a bad value is `LEF0005`.
+//! grammar of its property. The LEF/DEF 5.8 and 6.0 references of November 2024 give the grammar
+//! of `LEF58_TYPE`, `LEF58_WIDTHTABLE`, `LEF58_RECTONLY` and `LEF58_EOLKEEPOUT`, and the clauses
+//! of the cut properties that the construct table cites; the grammar of the other properties is
+//! that of the parsers of the reference router's database (`OpenROAD` `src/odb/src/lefin`, the
+//! commit pinned in `nix/openroad-rev.nix`), one file per property. Each clause has a row in the
+//! construct table under the property name: a clause the library does not model drops its
+//! statement with a "rule lost" note (`LEF0003`), or, when the rule stays right without it, is
+//! noted and the rule is kept (the note says in which way the rule is then wrong). An unknown
+//! word drops the statement with `LEF0004`, and a bad value is `LEF0005`.
 
 use crate::{
     ConvexOnly, CornerKind, CornerSpacing, CornerSpacingRow, CutClass, CutClassRef, CutEdge,
@@ -19,7 +21,8 @@ use crate::{
 };
 
 use super::super::{Bad, Frame, Reader, bad, clip};
-use super::{Cur, Fail, Later, Rules};
+use super::{Cur, Event, Fail, Later, Rules};
+use crate::codes::{LEF0003, LEF0015};
 use crate::constructs;
 use crate::coverage::Support;
 use crate::scan::{Kind, Tok};
@@ -28,8 +31,15 @@ use crate::{Span, num};
 /// The context of the properties that a layer of another kind does not apply.
 const OTHER_KIND: &str = "LAYER PROPERTY OTHER KIND";
 
-/// The context of a keep-out rule with two widths before `EXTENSION`.
+/// The context of the properties that the references define for a layer of another kind, with
+/// a grammar that the reader does not model.
+const OTHER_KIND_DEFINED: &str = "LAYER PROPERTY OTHER KIND DEFINED";
+
+/// The context of a keep-out rule with a lower and an upper end of line width.
 const KEEPOUT_WIDTHS: &str = "LEF58_EOLKEEPOUT TWO WIDTHS";
+
+/// The context of the run length of a `class1 TO class2 ccPrl` pair of a cut table.
+const PRL_PAIR: &str = "LEF58_SPACINGTABLE PRL PAIR";
 
 /// The `LEF58_TYPE` keywords of the LEF/DEF 5.8 reference: masterslice and overlap layers
 /// (p312), routing layers (p319) and cut layers (p101); and those that the 6.0 reference adds
@@ -99,6 +109,22 @@ fn tokens(text: &[u8], offset: usize) -> Vec<Tok> {
     out
 }
 
+/// True when the references of November 2024 define the property `base` for the layer type
+/// `kind` (`MASTERSLICE`, `OVERLAP`, `IMPLANT`, `ROUTING` or `CUT`), each with its own grammar
+/// (LEF/DEF 5.8 of November 2024, the `Layer` chapters; 6.0 the same).
+fn defined_on(base: &str, kind: &str) -> bool {
+    match base {
+        "TYPE" | "SPACING" => true,
+        "ENCLOSURE" => matches!(kind, "CUT" | "MASTERSLICE" | "OVERLAP"),
+        "RECTONLY" => matches!(kind, "ROUTING" | "MASTERSLICE" | "OVERLAP"),
+        "CORNERSPACING" => matches!(kind, "ROUTING" | "IMPLANT"),
+        "SPACINGTABLE" => matches!(kind, "ROUTING" | "CUT"),
+        "EOLKEEPOUT" | "WIDTHTABLE" | "PITCH" | "RIGHTWAYONGRIDONLY" => kind == "ROUTING",
+        "CUTCLASS" => kind == "CUT",
+        _ => false,
+    }
+}
+
 /// The kind of layer a property is on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum On {
@@ -157,6 +183,10 @@ impl Reader<'_> {
             }
             _ => On::Other,
         };
+        let kind = match self.stack.last() {
+            Some(Frame::Layer(l)) => l.kind.clone(),
+            _ => String::new(),
+        };
         let toks = tokens(self.sc.bytes(v), v.start + 1);
         let mut start = 0;
         for (i, t) in toks.iter().enumerate() {
@@ -169,7 +199,7 @@ impl Reader<'_> {
                 continue;
             };
             let span = Span::from_range(first.start, t.end);
-            let res = self.lef58_stmt(name, on, stmt, span);
+            let res = self.lef58_stmt(name, on, &kind, stmt, span);
             if let Err(b) = self.settle(res) {
                 self.report(b);
             }
@@ -183,7 +213,7 @@ impl Reader<'_> {
         if !CLOSED_BY_END.contains(&name) {
             return Err(bad(format!("`{name}`: a rule is not closed by `;`"), span));
         }
-        let res = self.lef58_stmt(name, on, &toks[start..], span);
+        let res = self.lef58_stmt(name, on, &kind, &toks[start..], span);
         self.settle(res)
     }
 
@@ -191,6 +221,7 @@ impl Reader<'_> {
         &mut self,
         name: &'static str,
         on: On,
+        kind: &str,
         stmt: &[Tok],
         span: Span,
     ) -> Result<(), Fail> {
@@ -209,18 +240,22 @@ impl Reader<'_> {
         {
             return Err(Fail::Lost(ctx, row, span));
         }
-        // The database reader parses a property only on the layer kinds it names; on any other
-        // kind the property is not applied (`lefinReader::layer`).
+        // A property is read on the layer kinds the grammar here serves. On another kind the
+        // references of November 2024 define it with their own grammar (`DEFINED`), or do not
+        // define it, and the database reader does not apply it there (`lefinReader::layer`).
         let want = match base {
             "TYPE" => None,
             "SPACING" | "EOLKEEPOUT" | "CORNERSPACING" | "WIDTHTABLE" | "PITCH"
             | "RIGHTWAYONGRIDONLY" | "RECTONLY" => Some(On::Routing),
             _ => Some(On::Cut),
         };
-        if want.is_some_and(|w| w != on)
-            && let Some(row) = constructs::find(OTHER_KIND, base)
-        {
-            return Err(Fail::Lost(OTHER_KIND, row, span));
+        if want.is_some_and(|w| w != on) {
+            let ctx = if defined_on(base, kind) {
+                OTHER_KIND_DEFINED
+            } else {
+                OTHER_KIND
+            };
+            return Err(Self::lost_fail(ctx, base, span));
         }
         let (own_name, mut rules) = match self.stack.last_mut() {
             Some(Frame::Layer(l)) => (l.name.clone(), std::mem::take(&mut l.rules)),
@@ -231,6 +266,10 @@ impl Reader<'_> {
             l.rules = rules;
         }
         match res {
+            Ok(events) => {
+                self.emit58(events);
+                Ok(())
+            }
             // A class or a layer that is not read yet may come later in the file: the rule is
             // read again at the end of the file.
             Err(Fail::Unresolved(..)) => {
@@ -242,7 +281,21 @@ impl Reader<'_> {
                 });
                 Ok(())
             }
-            res => res,
+            Err(f) => Err(f),
+        }
+    }
+
+    /// Reports the notes of a rule that was stored.
+    fn emit58(&mut self, events: Vec<Event>) {
+        for e in events {
+            match e {
+                Event::Lost(ctx, row, at) => {
+                    self.tally.ignored(LEF0003, ctx, row.name, at, row.note);
+                }
+                Event::Default(ctx, name, at, msg) => {
+                    self.folds.add(LEF0015, ctx, name, at, || msg);
+                }
+            }
         }
     }
 
@@ -259,6 +312,7 @@ impl Reader<'_> {
             if let Some(layer) = self.lef.layers.get_mut(l.layer) {
                 layer.rules = rules;
             }
+            let res = res.map(|events| self.emit58(events));
             if let Err(b) = self.settle(res) {
                 self.report(b);
             }
@@ -273,9 +327,9 @@ impl Reader<'_> {
         rules: &mut Rules,
         stmt: &[Tok],
         span: Span,
-    ) -> Result<(), Fail> {
+    ) -> Result<Vec<Event>, Fail> {
         let c = &mut Cur::new(stmt, span);
-        match base {
+        let res = match base {
             "TYPE" => self.p_type(c, rules),
             "SPACING" => self.p_eol(c, rules),
             "EOLKEEPOUT" => self.p_keepout(c, rules),
@@ -287,7 +341,8 @@ impl Reader<'_> {
             "CUTCLASS" => self.p_cut_class(c, rules),
             "SPACINGTABLE" => self.p_cut_table(c, rules, own_name),
             _ => self.p_enclosure(c, rules),
-        }
+        };
+        res.map(|()| std::mem::take(&mut c.events))
     }
 
     /// A word that does not fit: a lost or rejected clause, a bad value or an unknown word.
@@ -475,16 +530,43 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// `EOLKEEPOUT eolWidth EXTENSION backwardExt sideExt forwardExt [EXCEPTWITHIN low high]
-    /// [CORNERONLY] ;` (`lefTechLayerEolKeepOutRuleParser.cpp`).
+    /// `EOLKEEPOUT {eolWidth | minEolWidth maxEolWidth} [RIGHTWAYONLY | WRONGWAYONLY] EXTENSION
+    /// backwardExt sideExt forwardExt [EXCEPTWITHIN lowSideExt highSideExt] [CLASS className
+    /// [OTHERENDEOL]] [CORNERONLY [EXCEPTFROM {BACKEDGE [FORWARDGAP forwardGap] [EXACTALIGNED
+    /// exactForwardExt] [EXTRAFORWARDKEEPOUT minForwardExt maxForwardExt] | FRONTEDGE}
+    /// [OTHEREOL [minEolWidth maxEolWidth]] [MASK maskNum [TWOSIDES] [SAMEMASK] | DIFFMASK |
+    /// SAMEMASK] [EXCEPTSAMESIDEMETAL b s f] [EXCEPTNOOPPSIDEMETAL b s f] [EXCEPTLINEENDSPACING
+    /// spacing | EXCEPTLINEENDGAP] [EOLWITHINCUT withinCut [FROMABOVE | FROMBELOW]]
+    /// [EXCEPTEOLSPACING eolSpacing]]] [EXCEPTSAMEMETAL] ;` (LEF/DEF 5.8 of November 2024
+    /// p647 to p659; 6.0 p650 to p661, without `FORWARDGAP`).
+    ///
+    /// The rule keeps the upper end of line width, the three extensions, `EXCEPTWITHIN` and
+    /// `CORNERONLY`. A clause that only narrows where the keep-out applies is lost with a note
+    /// and the rule is kept, stricter than the reference: the lower width, the direction, the
+    /// `EXCEPT*` and mask clauses and `OTHEREOL`. `EXTRAFORWARDKEEPOUT` adds a window, so
+    /// without it the rule is weaker. `CLASS` makes a violation only when every rule of the
+    /// class fails, and `FORWARDGAP` and `EXACTALIGNED` change the window in a way that is
+    /// stricter for some layouts and weaker for others: a rule with one of these is lost.
     fn p_keepout(&self, c: &mut Cur<'_>, r: &mut Rules) -> Result<(), Fail> {
         const CTX: &str = "LEF58_EOLKEEPOUT";
         self.first58(c, CTX, "EOLKEEPOUT")?;
-        let eol_width = self.c_num(c)?;
-        if self.c_at_num(c)
-            && let Some(row) = constructs::find(KEEPOUT_WIDTHS, "EOLKEEPOUT")
-        {
-            return Err(Fail::Lost(KEEPOUT_WIDTHS, row, c.here()));
+        let first = self.c_num(c)?;
+        // `eolWidth`, or `minEolWidth maxEolWidth`: the model has the upper width only.
+        let eol_width = if self.c_at_num(c) {
+            let at = c.here();
+            let max = self.c_num(c)?;
+            Self::lose(c, KEEPOUT_WIDTHS, "EOLKEEPOUT", at)?;
+            max
+        } else {
+            first
+        };
+        // The first clause that makes the rule wrong to keep; the statement is read to its end.
+        let mut dropped: Option<Fail> = None;
+        for w in ["RIGHTWAYONLY", "WRONGWAYONLY"] {
+            let at = c.here();
+            if self.c_eat(c, w) {
+                Self::lose(c, CTX, w, at)?;
+            }
         }
         // Another word before `EXTENSION` is a clause the parser does not know.
         if self.c_peek(c).is_some() && self.c_peek(c) != Some("EXTENSION") {
@@ -497,8 +579,36 @@ impl Reader<'_> {
         } else {
             None
         };
+        let at = c.here();
+        if self.c_eat(c, "CLASS") {
+            self.c_word(c)?;
+            dropped.get_or_insert(Self::lost_fail(CTX, "CLASS", at));
+            let at = c.here();
+            if self.c_eat(c, "OTHERENDEOL") {
+                dropped.get_or_insert(Self::lost_fail(CTX, "OTHERENDEOL", at));
+            }
+        }
         let corner_only = self.c_eat(c, "CORNERONLY");
+        if corner_only {
+            self.keepout_except_from(c, &mut dropped)?;
+        }
+        let at = c.here();
+        if self.c_eat(c, "EXCEPTSAMEMETAL") {
+            Self::lose(c, CTX, "EXCEPTSAMEMETAL", at)?;
+        }
+        // A word of the grammar in the wrong place does not fit; any other word is unknown.
+        if let Some(w) = self.c_peek(c)
+            && constructs::find(CTX, w).is_some()
+        {
+            return Err(Fail::Bad(bad(
+                format!("`{}` does not fit here in `{CTX}`", clip(w)),
+                c.here(),
+            )));
+        }
         self.end58(c, CTX)?;
+        if let Some(f) = dropped {
+            return Err(f);
+        }
         r.eol_keepout.push(EolKeepOut {
             eol_width,
             backward,
@@ -507,6 +617,133 @@ impl Reader<'_> {
             except_within,
             corner_only,
         });
+        Ok(())
+    }
+
+    /// The clauses after `CORNERONLY` of a keep-out rule, from `EXCEPTFROM` on. The words that
+    /// follow `EXCEPTFROM {BACKEDGE ... | FRONTEDGE}` may come in any order, each at most once.
+    fn keepout_except_from(&self, c: &mut Cur<'_>, dropped: &mut Option<Fail>) -> Result<(), Fail> {
+        const CTX: &str = "LEF58_EOLKEEPOUT";
+        let at = c.here();
+        if !self.c_eat(c, "EXCEPTFROM") {
+            return Ok(());
+        }
+        Self::lose(c, CTX, "EXCEPTFROM", at)?;
+        if !self.c_eat(c, "FRONTEDGE") {
+            if !self.c_eat(c, "BACKEDGE") {
+                return Err(bad("expected `BACKEDGE` or `FRONTEDGE`", c.here()).into());
+            }
+            let mut seen = Vec::new();
+            loop {
+                let at = c.here();
+                let Some(w) = self.c_peek(c).map(str::to_owned) else {
+                    break;
+                };
+                match w.as_str() {
+                    "FORWARDGAP" | "EXACTALIGNED" | "EXTRAFORWARDKEEPOUT" => {}
+                    _ => break,
+                }
+                Self::once(c, &mut seen, &w)?;
+                if w == "EXTRAFORWARDKEEPOUT" {
+                    self.c_num(c)?;
+                    self.c_num(c)?;
+                    Self::lose(c, CTX, "EXTRAFORWARDKEEPOUT", at)?;
+                } else {
+                    self.c_num(c)?;
+                    let name = if w == "FORWARDGAP" {
+                        "FORWARDGAP"
+                    } else {
+                        "EXACTALIGNED"
+                    };
+                    dropped.get_or_insert(Self::lost_fail(CTX, name, at));
+                }
+            }
+        }
+        let mut seen = Vec::new();
+        loop {
+            let at = c.here();
+            let Some(w) = self.c_peek(c).map(str::to_owned) else {
+                return Ok(());
+            };
+            match w.as_str() {
+                "OTHEREOL" => {
+                    Self::once(c, &mut seen, &w)?;
+                    if self.c_at_num(c) {
+                        self.c_num(c)?;
+                        self.c_num(c)?;
+                    }
+                }
+                "MASK" => {
+                    Self::once(c, &mut seen, &w)?;
+                    let num = c.here();
+                    // `maskNum` is a positive integer.
+                    if self.c_int(c)? == 0 {
+                        return Err(Fail::Bad(bad(
+                            "the mask number of `MASK` must be positive, got 0",
+                            num,
+                        )));
+                    }
+                    self.c_eat(c, "TWOSIDES");
+                    self.c_eat(c, "SAMEMASK");
+                }
+                "DIFFMASK" | "SAMEMASK" | "EXCEPTLINEENDGAP" => {
+                    Self::once(c, &mut seen, &w)?;
+                }
+                "EXCEPTSAMESIDEMETAL" | "EXCEPTNOOPPSIDEMETAL" => {
+                    Self::once(c, &mut seen, &w)?;
+                    self.c_nums_n(c, 3)?;
+                }
+                "EXCEPTLINEENDSPACING" | "EXCEPTEOLSPACING" => {
+                    Self::once(c, &mut seen, &w)?;
+                    self.c_num(c)?;
+                }
+                "EOLWITHINCUT" => {
+                    Self::once(c, &mut seen, &w)?;
+                    self.c_num(c)?;
+                    if !self.c_eat(c, "FROMABOVE") {
+                        self.c_eat(c, "FROMBELOW");
+                    }
+                }
+                _ => return Ok(()),
+            }
+            Self::lose(c, CTX, &w, at)?;
+        }
+    }
+
+    /// Notes that the clause `kw` of `ctx` is lost and that the rule is kept.
+    fn lose(c: &mut Cur<'_>, ctx: &'static str, kw: &str, at: Span) -> Result<(), Fail> {
+        match constructs::find(ctx, kw) {
+            Some(row) => {
+                c.events.push(Event::Lost(ctx, row, at));
+                Ok(())
+            }
+            None => Err(Fail::Unknown(ctx, clip(kw), at)),
+        }
+    }
+
+    /// The failure of a rule that is lost as a whole because of the clause `kw` of `ctx`.
+    fn lost_fail(ctx: &'static str, kw: &str, at: Span) -> Fail {
+        match constructs::find(ctx, kw) {
+            Some(row) => Fail::Lost(ctx, row, at),
+            None => Fail::Unknown(ctx, clip(kw), at),
+        }
+    }
+
+    /// Records that the clause `w` is read; a second one in the same group is an error.
+    fn once(c: &mut Cur<'_>, seen: &mut Vec<String>, w: &str) -> Result<(), Bad> {
+        if seen.iter().any(|s| s == w) {
+            return Err(bad(format!("`{w}` is given twice"), c.here()));
+        }
+        seen.push(w.to_owned());
+        c.i += 1;
+        Ok(())
+    }
+
+    /// Exactly `n` numbers.
+    fn c_nums_n(&self, c: &mut Cur<'_>, n: usize) -> Result<(), Bad> {
+        for _ in 0..n {
+            self.c_num(c)?;
+        }
         Ok(())
     }
 
@@ -797,10 +1034,23 @@ impl Reader<'_> {
         };
         let layer = if self.c_eat(c, "LAYER") {
             let layer = self.c_word(c)?;
+            let no_stack = self.c_eat(c, "NOSTACK");
+            let non_zero_enclosure = self.c_eat(c, "NONZEROENCLOSURE");
+            // The cuts of this layer with an enclosure up to the value are exempt from the
+            // spacing to the second layer; the model has no such clause, so the spacing also
+            // applies to those cuts and the table is stricter.
+            let at = c.here();
+            if self.c_eat(c, "EXCEPTENCLOSURE") {
+                self.c_num(c)?;
+                if !self.c_eat(c, "ABOVE") {
+                    self.c_eat(c, "BELOW");
+                }
+                Self::lose(c, CTX, "EXCEPTENCLOSURE", at)?;
+            }
             Some(CutTableLayer {
                 layer,
-                no_stack: self.c_eat(c, "NOSTACK"),
-                non_zero_enclosure: self.c_eat(c, "NONZEROENCLOSURE"),
+                no_stack,
+                non_zero_enclosure,
             })
         } else {
             None
@@ -836,10 +1086,25 @@ impl Reader<'_> {
             None
         };
         let prl = if self.c_eat(c, "PRL") {
-            if self.c_peek(c) == Some("USEDEFAULT") {
-                return Err(self.stray58(c, CTX));
-            }
-            let prl = self.c_num(c)?;
+            let at = c.here();
+            let use_default = self.c_peek(c) == Some("USEDEFAULT");
+            let prl = if self.c_eat(c, "USEDEFAULT") {
+                // The run length of a table without a `PRL` clause: the second spacing applies
+                // when the cuts have a parallel edge overlap greater than 0 (LEF/DEF 5.8 of
+                // November 2024, p406 and p403; 6.0 p410).
+                c.events.push(Event::Default(
+                    CTX,
+                    "USEDEFAULT",
+                    at,
+                    "`PRL USEDEFAULT` takes the default run length 0: the second spacing applies \
+                     to the class pairs without a `ccPrl` when the cuts have a parallel edge \
+                     overlap greater than 0"
+                        .to_owned(),
+                ));
+                0.0
+            } else {
+                self.c_num(c)?
+            };
             let horizontal = if self.c_eat(c, "HORIZONTAL") {
                 Some(true)
             } else if self.c_eat(c, "VERTICAL") {
@@ -850,10 +1115,27 @@ impl Reader<'_> {
             let max_xy = self.c_eat(c, "MAXXY");
             let mut pairs = Vec::new();
             while self.at_pair(c) {
-                let a = self.class_ref(c, &own)?;
+                let from = self.class_ref(c, &own)?;
                 self.c_want(c, "TO")?;
-                let b = self.class_ref(c, &second)?;
-                pairs.push((a, b, self.c_num(c)?));
+                let to = self.class_ref(c, &second)?;
+                let run = self.c_num(c)?;
+                // The direction of one pair: the run length is measured along it only. Without
+                // it the pair also counts the other direction, so the table is stricter.
+                for w in ["HORIZONTAL", "VERTICAL"] {
+                    let at = c.here();
+                    if self.c_eat(c, w) {
+                        Self::lose(c, PRL_PAIR, w, at)?;
+                    }
+                }
+                pairs.push((from, to, run));
+            }
+            // `USEDEFAULT` is given only along with the `ccPrl` of a class pair (LEF/DEF 5.8 of
+            // November 2024, p406).
+            if use_default && pairs.is_empty() {
+                return Err(Fail::Bad(bad(
+                    "`PRL USEDEFAULT` needs a `class1 TO class2 ccPrl` pair",
+                    at,
+                )));
             }
             Some(CutTablePrl {
                 prl,
@@ -968,6 +1250,24 @@ impl Reader<'_> {
         } else {
             return Err(self.stray58(c, CTX));
         };
+        // Part of the cut has no enclosure requirement; the model has no such clause, so the
+        // whole cut needs the enclosure and the rule is stricter.
+        let at = c.here();
+        if self.c_peek(c) == Some("HOLLOW") {
+            // The grammar has `HOLLOW` after the overhangs, not after `EOL`.
+            if matches!(kind, CutEnclosureKind::Eol { .. }) {
+                return Err(Fail::Bad(bad(
+                    "`HOLLOW` does not fit here in `LEF58_ENCLOSURE`",
+                    c.here(),
+                )));
+            }
+            self.c_eat(c, "HOLLOW");
+            if !self.c_eat(c, "HORIZONTAL") && !self.c_eat(c, "VERTICAL") {
+                return Err(bad("expected `HORIZONTAL` or `VERTICAL`", c.here()).into());
+            }
+            self.c_num(c)?;
+            Self::lose(c, CTX, "HOLLOW", at)?;
+        }
         let width = if self.c_eat(c, "WIDTH") {
             let width = self.c_num(c)?;
             let except_extra_cut = self.opt_num(c, "EXCEPTEXTRACUT")?;
@@ -1009,7 +1309,7 @@ struct RawClass {
 impl RawClass {
     fn find(&self, k: &Classes<'_>) -> Result<CutClassRef, Fail> {
         Ok(CutClassRef {
-            class: find_class(&self.name, self.at, k)?,
+            class: find_table_class(&self.name, self.at, k)?,
             edge: self.edge,
         })
     }
@@ -1047,6 +1347,20 @@ fn find_class(name: &str, at: Span, k: &Classes<'_>) -> Result<u32, Fail> {
         .position(|c| c.name == name)
         .and_then(|i| u32::try_from(i).ok())
         .ok_or_else(|| Fail::Unresolved(msg(""), at))
+}
+
+/// The index of a class named in a cut table. `ALL` stands for every class of a layer that has
+/// no cut class of its own (LEF/DEF 5.8 of November 2024, p404); the model has no such class, so
+/// a table that uses it is lost. A class named `ALL` in the file is that class.
+fn find_table_class(name: &str, at: Span, k: &Classes<'_>) -> Result<u32, Fail> {
+    match find_class(name, at, k) {
+        Err(Fail::Unresolved(..)) if name == "ALL" => constructs::find("LEF58_SPACINGTABLE", "ALL")
+            .map_or_else(
+                || Err(Fail::Unknown("LEF58_SPACINGTABLE", clip(name), at)),
+                |row| Err(Fail::Lost("LEF58_SPACINGTABLE", row, at)),
+            ),
+        res => res,
+    }
 }
 
 /// True for `-` or a number: an entry of a cut table row.

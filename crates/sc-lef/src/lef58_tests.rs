@@ -359,6 +359,85 @@ fn a_property_on_the_wrong_layer_kind() {
 }
 
 #[test]
+fn a_property_of_another_kind_is_lost_with_the_note_of_its_case() {
+    // The references define these properties for other layer kinds, with their own grammar.
+    for (kind, prop, value, construct) in [
+        ("MASTERSLICE", "LEF58_SPACING", "SPACING 0.1 ;", "SPACING"),
+        ("OVERLAP", "LEF58_SPACING", "SPACING 0.1 ;", "SPACING"),
+        ("IMPLANT", "LEF58_SPACING", "SPACING 0.1 ;", "SPACING"),
+        (
+            "IMPLANT",
+            "LEF58_CORNERSPACING",
+            "CORNERSPACING 0.15 ;",
+            "CORNERSPACING",
+        ),
+        ("MASTERSLICE", "LEF58_RECTONLY", "RECTONLY ;", "RECTONLY"),
+        (
+            "OVERLAP",
+            "LEF58_ENCLOSURE",
+            "ENCLOSURE 0.1 LAYER m ;",
+            "ENCLOSURE",
+        ),
+    ] {
+        let (r, d) = rules(&layer(kind, &format!("  PROPERTY {prop} \"{value}\" ;")));
+        assert!(
+            r.eol_spacing.is_empty() && r.rect_only.is_none(),
+            "{kind} {prop}"
+        );
+        assert!(
+            r.cut_enclosure.is_empty() && r.corner_spacing.is_empty(),
+            "{kind} {prop}"
+        );
+        assert_eq!(
+            notes(&d),
+            note("LEF0003", "LAYER PROPERTY OTHER KIND DEFINED", construct),
+            "{kind} {prop}"
+        );
+        assert!(
+            d[0].message.contains("defines it there"),
+            "{}",
+            d[0].message
+        );
+    }
+    // The references do not define these for the kind.
+    for (kind, prop, value, construct) in [
+        (
+            "MASTERSLICE",
+            "LEF58_EOLKEEPOUT",
+            "EOLKEEPOUT 0.1 EXTENSION 0 0 0 ;",
+            "EOLKEEPOUT",
+        ),
+        ("IMPLANT", "LEF58_RECTONLY", "RECTONLY ;", "RECTONLY"),
+        (
+            "MASTERSLICE",
+            "LEF58_CORNERSPACING",
+            "CORNERSPACING 0.15 ;",
+            "CORNERSPACING",
+        ),
+        ("CUT", "LEF58_RECTONLY", "RECTONLY ;", "RECTONLY"),
+        (
+            "ROUTING",
+            "LEF58_ENCLOSURE",
+            "ENCLOSURE 0.1 0.2 ;",
+            "ENCLOSURE",
+        ),
+        (
+            "IMPLANT",
+            "LEF58_SPACINGTABLE",
+            "SPACINGTABLE DEFAULT 0.1 CUTCLASS a a 0.1 0.2 ;",
+            "SPACINGTABLE",
+        ),
+    ] {
+        let (_, d) = rules(&layer(kind, &format!("  PROPERTY {prop} \"{value}\" ;")));
+        assert_eq!(
+            notes(&d),
+            note("LEF0003", "LAYER PROPERTY OTHER KIND", construct),
+            "{kind} {prop}"
+        );
+    }
+}
+
+#[test]
 fn layer_type() {
     let (r, d) = rules(&layer(
         "MASTERSLICE",
@@ -870,34 +949,394 @@ fn a_class_that_is_never_defined_is_an_error_at_the_end() {
     );
 }
 
+/// The construct names of the notes, in order.
+fn names(d: &[Diagnostic]) -> Vec<String> {
+    notes(d).into_iter().map(|n| n.2).collect()
+}
+
+/// The keep-out rules of a routing layer with the statement `rule`.
+fn keepout(rule: &str) -> (LayerRules, Vec<Diagnostic>) {
+    routing("LEF58_EOLKEEPOUT", rule)
+}
+
 #[test]
-fn prl_usedefault_and_two_keep_out_widths_are_lost_with_a_note() {
-    let (r, d) = cut(
-        "LEF58_SPACINGTABLE",
-        "SPACINGTABLE LAYER v0 PRL USEDEFAULT MAXXY a TO b -0.1 CUTCLASS a b a 0.1 0.2 0.3 0.4 ;",
+fn keep_out_with_two_widths_keeps_the_upper_one_and_says_it_is_stricter() {
+    let (r, d) = keepout(
+        "EOLKEEPOUT 0.1 0.2 EXTENSION 0 0.1 0.3 CORNERONLY ; EOLKEEPOUT 0.3 EXTENSION 0 0.1 0.2 ;",
     );
-    assert_eq!(r.cut_spacing_tables.len(), 0);
-    assert_eq!(
-        notes(&d),
-        note("LEF0003", "LEF58_SPACINGTABLE", "USEDEFAULT")
-    );
-    let (r, d) = routing(
-        "LEF58_EOLKEEPOUT",
-        "EOLKEEPOUT 0.1 0.2 EXTENSION 0 0.1 0.2 CORNERONLY ; EOLKEEPOUT 0.3 EXTENSION 0 0.1 0.2 ;",
-    );
-    assert_eq!(r.eol_keepout.len(), 1);
-    assert_eq!(r.eol_keepout[0].eol_width, 0.3);
+    let widths: Vec<_> = r.eol_keepout.iter().map(|k| k.eol_width).collect();
+    assert_eq!(widths, [0.2, 0.3]);
+    assert_eq!(r.eol_keepout[0].forward, 0.3);
+    assert!(r.eol_keepout[0].corner_only);
     assert_eq!(
         notes(&d),
         note("LEF0003", "LEF58_EOLKEEPOUT TWO WIDTHS", "EOLKEEPOUT")
     );
-    // A word the parser does not know before `EXTENSION` drops the rule with a warning.
-    let (r, d) = routing(
-        "LEF58_EOLKEEPOUT",
-        "EOLKEEPOUT 0.1 SOMEWORD EXTENSION 0 0.1 0.2 ;",
+    let m = &d[0].message;
+    assert!(
+        m.contains("lower width lost") && m.contains("stricter"),
+        "{m}"
+    );
+    assert_eq!(d[0].payload["count"], 1);
+}
+
+#[test]
+fn keep_out_direction_is_lost_with_a_note_and_the_rule_is_kept() {
+    for w in ["RIGHTWAYONLY", "WRONGWAYONLY"] {
+        let (r, d) = keepout(&format!("EOLKEEPOUT 0.1 {w} EXTENSION 0.2 0.3 0.4 ;"));
+        let k = &r.eol_keepout[0];
+        assert_eq!(
+            (k.eol_width, k.backward, k.side, k.forward),
+            (0.1, 0.2, 0.3, 0.4)
+        );
+        assert_eq!(notes(&d), note("LEF0003", "LEF58_EOLKEEPOUT", w));
+        assert!(d[0].message.contains("stricter"), "{}", d[0].message);
+    }
+    // A bad value after the word is still an error.
+    one_error(
+        &layer(
+            "ROUTING",
+            "  PROPERTY LEF58_EOLKEEPOUT \"EOLKEEPOUT 0.1 WRONGWAYONLY EXTENSION 0 x 0 ;\" ;",
+        ),
+        "LEF0005",
+        "`x` is not a finite number",
+    );
+}
+
+#[test]
+fn keep_out_corner_clauses_are_noted_and_the_rule_is_kept() {
+    let (r, d) = keepout(
+        "EOLKEEPOUT 0.2 EXTENSION 0.1 0.2 0.3 EXCEPTWITHIN 0.01 0.02 CORNERONLY \
+         EXCEPTFROM BACKEDGE EXTRAFORWARDKEEPOUT 0.05 0.15 OTHEREOL 0.1 0.3 MASK 2 TWOSIDES \
+         SAMEMASK EXCEPTSAMESIDEMETAL 0 0.1 0.2 EXCEPTNOOPPSIDEMETAL 0 0.1 0.2 \
+         EXCEPTLINEENDSPACING 0.05 EOLWITHINCUT 0.04 FROMABOVE EXCEPTEOLSPACING 0.06 \
+         EXCEPTSAMEMETAL ;",
+    );
+    let [k] = &r.eol_keepout[..] else { panic!() };
+    assert_eq!(
+        (k.eol_width, k.backward, k.side, k.forward),
+        (0.2, 0.1, 0.2, 0.3)
+    );
+    assert_eq!((k.except_within, k.corner_only), (Some((0.01, 0.02)), true));
+    assert_eq!(
+        names(&d),
+        [
+            "EXCEPTFROM",
+            "EXTRAFORWARDKEEPOUT",
+            "OTHEREOL",
+            "MASK",
+            "EXCEPTSAMESIDEMETAL",
+            "EXCEPTNOOPPSIDEMETAL",
+            "EXCEPTLINEENDSPACING",
+            "EOLWITHINCUT",
+            "EXCEPTEOLSPACING",
+            "EXCEPTSAMEMETAL"
+        ]
+    );
+    assert!(d.iter().all(|d| d.code().as_str() == "LEF0003"));
+    // The extra window adds a check: without it the rule is weaker; every other clause only
+    // narrows the rule.
+    for d in &d {
+        let weaker = d.payload["construct"] == "EXTRAFORWARDKEEPOUT";
+        let m = &d.message;
+        assert_eq!(m.contains("weaker"), weaker, "{m}");
+        assert_eq!(m.contains("stricter"), !weaker, "{m}");
+    }
+    // The other alternatives of the group.
+    let (r, d) = keepout(
+        "EOLKEEPOUT 0.2 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM FRONTEDGE DIFFMASK \
+         EXCEPTLINEENDGAP OTHEREOL ; EOLKEEPOUT 0.2 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM \
+         FRONTEDGE SAMEMASK EOLWITHINCUT 0.1 FROMBELOW ;",
+    );
+    assert_eq!(r.eol_keepout.len(), 2);
+    assert_eq!(
+        names(&d),
+        [
+            "EXCEPTFROM",
+            "DIFFMASK",
+            "EXCEPTLINEENDGAP",
+            "OTHEREOL",
+            "SAMEMASK",
+            "EOLWITHINCUT"
+        ]
+    );
+    assert_eq!(d[0].payload["count"], 2);
+}
+
+#[test]
+fn keep_out_class_and_unsafe_clauses_drop_the_rule() {
+    // The published example of a class: a violation needs all three rules to fail.
+    let (r, d) = keepout(
+        "EOLKEEPOUT 0.06 EXTENSION 0.00 0.08 0.12 CLASS A CORNERONLY EXCEPTFROM FRONTEDGE ; \
+         EOLKEEPOUT 0.06 EXTENSION 0.04 0.08 0.00 CLASS A CORNERONLY EXCEPTFROM BACKEDGE ; \
+         EOLKEEPOUT 0.06 EXTENSION 0.04 0.06 0.12 CLASS A CORNERONLY ;",
     );
     assert_eq!(r.eol_keepout.len(), 0);
+    assert_eq!(notes(&d), note("LEF0003", "LEF58_EOLKEEPOUT", "CLASS"));
+    assert_eq!(d[0].payload["count"], 3);
+    assert!(
+        d[0].message.contains("every rule of the class"),
+        "{}",
+        d[0].message
+    );
+    let (r, d) = keepout("EOLKEEPOUT 0.1 EXTENSION 0 0 0 CLASS A OTHERENDEOL CORNERONLY ;");
+    assert_eq!(r.eol_keepout.len(), 0);
+    assert_eq!(names(&d), ["CLASS"]);
+    // `OTHERENDEOL` goes with the class; the first word that drops the rule is the one named.
+    let (r, d) =
+        keepout("EOLKEEPOUT 0.1 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM BACKEDGE FORWARDGAP 0.15 ;");
+    assert_eq!(r.eol_keepout.len(), 0);
+    assert_eq!(notes(&d), note("LEF0003", "LEF58_EOLKEEPOUT", "FORWARDGAP"));
+    // The published example of two aligned line ends.
+    let (r, d) = keepout(
+        "EOLKEEPOUT 0.09 EXTENSION 0 0.01 0.11 CORNERONLY EXCEPTFROM BACKEDGE EXACTALIGNED 0.1 ;",
+    );
+    assert_eq!(r.eol_keepout.len(), 0);
+    assert_eq!(
+        notes(&d),
+        note("LEF0003", "LEF58_EOLKEEPOUT", "EXACTALIGNED")
+    );
+}
+
+#[test]
+fn keep_out_clauses_in_the_wrong_place_are_errors() {
+    let bad = |rule: &str, part: &str| {
+        one_error(
+            &layer(
+                "ROUTING",
+                &format!("  PROPERTY LEF58_EOLKEEPOUT \"{rule}\" ;"),
+            ),
+            "LEF0005",
+            part,
+        );
+    };
+    // `EXCEPTFROM` and what follows it need `CORNERONLY`.
+    bad(
+        "EOLKEEPOUT 0.1 EXTENSION 0 0 0 EXCEPTFROM BACKEDGE ;",
+        "`EXCEPTFROM` does not fit here",
+    );
+    bad(
+        "EOLKEEPOUT 0.1 EXTENSION 0 0 0 OTHEREOL ;",
+        "`OTHEREOL` does not fit here",
+    );
+    // The clauses of `BACKEDGE` do not follow `FRONTEDGE`.
+    bad(
+        "EOLKEEPOUT 0.1 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM FRONTEDGE EXACTALIGNED 0.1 ;",
+        "`EXACTALIGNED` does not fit here",
+    );
+    bad(
+        "EOLKEEPOUT 0.1 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM SIDE ;",
+        "expected `BACKEDGE` or `FRONTEDGE`",
+    );
+    bad(
+        "EOLKEEPOUT 0.1 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM BACKEDGE OTHEREOL OTHEREOL ;",
+        "`OTHEREOL` is given twice",
+    );
+    bad(
+        "EOLKEEPOUT 0.1 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM BACKEDGE MASK x ;",
+        "`x` is not a non-negative integer",
+    );
+    bad(
+        "EOLKEEPOUT 0.1 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM BACKEDGE EXCEPTSAMESIDEMETAL 0 0 ;",
+        "expected a number",
+    );
+    // A word that no edition has is unknown, as before.
+    let (r, d) = keepout("EOLKEEPOUT 0.1 SOMEWORD EXTENSION 0 0.1 0.2 ;");
+    assert_eq!(r.eol_keepout.len(), 0);
     assert_eq!(notes(&d), note("LEF0004", "LEF58_EOLKEEPOUT", "SOMEWORD"));
+    let (r, d) = keepout("EOLKEEPOUT 0.1 EXTENSION 0 0.1 0.2 CORNERONLY SOMEWORD ;");
+    assert_eq!(r.eol_keepout.len(), 0);
+    assert_eq!(notes(&d), note("LEF0004", "LEF58_EOLKEEPOUT", "SOMEWORD"));
+}
+
+#[test]
+fn prl_usedefault_takes_the_default_run_length_and_notes_it() {
+    let (r, d) = cut(
+        "LEF58_SPACINGTABLE",
+        "SPACINGTABLE PRL USEDEFAULT MAXXY a TO b -0.1 CUTCLASS a b a 0.1 0.2 0.3 0.4 b 0.5 0.6 \
+         0.7 0.8 ;",
+    );
+    let [t] = &r.cut_spacing_tables[..] else {
+        panic!()
+    };
+    let c = |class| CutClassRef { class, edge: None };
+    let p = t.prl.as_ref().unwrap();
+    assert_eq!(p.prl, 0.0);
+    assert_eq!((p.horizontal, p.max_xy), (None, true));
+    assert_eq!(p.pairs, [(c(0), c(1), -0.1)]);
+    assert_eq!(
+        notes(&d),
+        note("LEF0015", "LEF58_SPACINGTABLE", "USEDEFAULT")
+    );
+    let m = &d[0].message;
+    assert!(
+        m.contains("default run length 0") && m.contains("overlap greater than 0"),
+        "{m}"
+    );
+    // The direction after it, and a table of two layers.
+    let (r, d) = cut(
+        "LEF58_SPACINGTABLE",
+        "SPACINGTABLE LAYER x PRL USEDEFAULT HORIZONTAL b TO a 0.3 CUTCLASS a b a 0.1 0.2 0.3 \
+         0.4 b 0.5 0.6 0.7 0.8 ;",
+    );
+    let p = r.cut_spacing_tables[0].prl.as_ref().unwrap();
+    assert_eq!((p.prl, p.horizontal, p.max_xy), (0.0, Some(true), false));
+    assert_eq!(p.pairs, [(c(1), c(0), 0.3)]);
+    assert_eq!(names(&d), ["USEDEFAULT"]);
+    // The default is given only along with the run length of a class pair.
+    one_error(
+        &layer(
+            "CUT",
+            "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ;\" ;\n  PROPERTY LEF58_SPACINGTABLE \"SPACINGTABLE PRL USEDEFAULT MAXXY CUTCLASS a a 0.1 0.2 ;\" ;",
+        ),
+        "LEF0005",
+        "`PRL USEDEFAULT` needs a `class1 TO class2 ccPrl` pair",
+    );
+    // A number is not the default: no note.
+    let (r, d) = cut(
+        "LEF58_SPACINGTABLE",
+        "SPACINGTABLE PRL 0.25 CUTCLASS a b a 0.1 0.2 0.3 0.4 b 0.5 0.6 0.7 0.8 ;",
+    );
+    assert_eq!(r.cut_spacing_tables[0].prl.as_ref().unwrap().prl, 0.25);
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn prl_pair_direction_is_lost_with_a_note_and_the_table_is_kept() {
+    let (r, d) = cut(
+        "LEF58_SPACINGTABLE",
+        "SPACINGTABLE PRL 0.1 a TO b 0.2 HORIZONTAL b TO a 0.3 VERTICAL a TO a 0.4 CUTCLASS a b \
+         a 0.1 0.2 0.3 0.4 b 0.5 0.6 0.7 0.8 ;",
+    );
+    let pairs = &r.cut_spacing_tables[0].prl.as_ref().unwrap().pairs;
+    let values: Vec<_> = pairs.iter().map(|p| p.2).collect();
+    assert_eq!(values, [0.2, 0.3, 0.4]);
+    assert_eq!(
+        notes(&d),
+        [
+            note("LEF0003", "LEF58_SPACINGTABLE PRL PAIR", "HORIZONTAL"),
+            note("LEF0003", "LEF58_SPACINGTABLE PRL PAIR", "VERTICAL")
+        ]
+        .concat()
+    );
+    assert!(d[0].message.contains("stricter"), "{}", d[0].message);
+}
+
+#[test]
+fn except_enclosure_is_lost_with_a_note_and_the_table_is_kept() {
+    for tail in ["", " ABOVE", " BELOW"] {
+        let (r, d) = cut(
+            "LEF58_SPACINGTABLE",
+            &format!(
+                "SPACINGTABLE LAYER x NOSTACK EXCEPTENCLOSURE 0.05{tail} CUTCLASS a b a 0.1 0.2 \
+                 0.3 0.4 b 0.5 0.6 0.7 0.8 ;"
+            ),
+        );
+        let t = &r.cut_spacing_tables[0];
+        let l = t.layer.as_ref().unwrap();
+        assert_eq!(
+            (l.layer.as_str(), l.no_stack, l.non_zero_enclosure),
+            ("x", true, false)
+        );
+        assert_eq!(t.entries.len(), 4);
+        assert_eq!(
+            notes(&d),
+            note("LEF0003", "LEF58_SPACINGTABLE", "EXCEPTENCLOSURE")
+        );
+        assert!(d[0].message.contains("stricter"), "{}", d[0].message);
+    }
+    one_error(
+        &layer(
+            "CUT",
+            "  PROPERTY LEF58_CUTCLASS \"CUTCLASS a WIDTH 0.1 ;\" ;\n  PROPERTY LEF58_SPACINGTABLE \
+             \"SPACINGTABLE LAYER x EXCEPTENCLOSURE ABOVE CUTCLASS a a 0.1 0.2 ;\" ;",
+        ),
+        "LEF0005",
+        "`ABOVE` is not a finite number",
+    );
+}
+
+#[test]
+fn the_class_all_loses_the_table_unless_the_file_defines_it() {
+    let (r, d) = cut(
+        "LEF58_SPACINGTABLE",
+        "SPACINGTABLE CENTERTOCENTER ALL TO ALL CUTCLASS a a 0.1 0.2 ;",
+    );
+    assert_eq!(r.cut_spacing_tables.len(), 0);
+    assert_eq!(notes(&d), note("LEF0003", "LEF58_SPACINGTABLE", "ALL"));
+    let (r, d) = cut(
+        "LEF58_SPACINGTABLE",
+        "SPACINGTABLE PRL 0.1 a TO ALL 0.2 CUTCLASS a a 0.1 0.2 ;",
+    );
+    assert_eq!(r.cut_spacing_tables.len(), 0);
+    assert_eq!(notes(&d), note("LEF0003", "LEF58_SPACINGTABLE", "ALL"));
+    // A class of that name is that class.
+    let (r, d) = rules(&layer(
+        "CUT",
+        "  PROPERTY LEF58_CUTCLASS \"CUTCLASS ALL WIDTH 0.1 ;\" ;\n  PROPERTY LEF58_SPACINGTABLE \
+         \"SPACINGTABLE CENTERTOCENTER ALL TO ALL CUTCLASS ALL ALL 0.1 0.2 ;\" ;",
+    ));
+    assert!(d.is_empty(), "{d:?}");
+    let c = CutClassRef {
+        class: 0,
+        edge: None,
+    };
+    let t = &r.cut_spacing_tables[0];
+    assert_eq!(
+        (t.cols.clone(), t.center_to_center.clone()),
+        (vec![c], vec![(c, c)])
+    );
+}
+
+#[test]
+fn hollow_is_lost_with_a_note_and_the_enclosure_is_kept() {
+    // The published example.
+    let (r, d) = cut(
+        "LEF58_ENCLOSURE",
+        "ENCLOSURE BELOW 0 0.03 HOLLOW HORIZONTAL 0.02 ;",
+    );
+    let e = &r.cut_enclosure[0];
+    assert_eq!(e.side, Some(EnclosureSide::Below));
+    assert_eq!(
+        e.kind,
+        CutEnclosureKind::Plain {
+            overhang1: 0.0,
+            overhang2: 0.03
+        }
+    );
+    assert_eq!(notes(&d), note("LEF0003", "LEF58_ENCLOSURE", "HOLLOW"));
+    assert!(d[0].message.contains("stricter"), "{}", d[0].message);
+    // Another direction, and a width clause after it.
+    let (r, d) = cut(
+        "LEF58_ENCLOSURE",
+        "ENCLOSURE 0.01 0.02 HOLLOW VERTICAL 0.03 WIDTH 0.1 ;",
+    );
+    assert_eq!(r.cut_enclosure[0].width.as_ref().unwrap().width, 0.1);
+    assert_eq!(names(&d), ["HOLLOW"]);
+    let (r, d) = cut(
+        "LEF58_ENCLOSURE",
+        "ENCLOSURE END 0.01 SIDE 0.02 HOLLOW VERTICAL 0.03 ;",
+    );
+    assert_eq!(r.cut_enclosure.len(), 1);
+    assert_eq!(names(&d), ["HOLLOW"]);
+    // Bad forms.
+    let bad = |rule: &str, part: &str| {
+        one_error(
+            &layer("CUT", &format!("  PROPERTY LEF58_ENCLOSURE \"{rule}\" ;")),
+            "LEF0005",
+            part,
+        );
+    };
+    bad(
+        "ENCLOSURE 0.1 0.2 HOLLOW SIDEWAYS 0.1 ;",
+        "expected `HORIZONTAL` or `VERTICAL`",
+    );
+    bad("ENCLOSURE 0.1 0.2 HOLLOW HORIZONTAL ;", "expected a number");
+    // The grammar has it after the overhangs, not after `EOL`.
+    bad(
+        "ENCLOSURE EOL 0.1 0.2 0.3 HOLLOW HORIZONTAL 0.1 ;",
+        "`HOLLOW` does not fit here",
+    );
 }
 
 #[test]
@@ -911,4 +1350,24 @@ fn a_cut_table_may_name_its_own_layer() {
     ));
     assert_eq!(d.len(), 0, "{d:?}");
     assert_eq!(lef.layers[0].rules.cut_spacing_tables[0].rows.len(), 2);
+}
+
+#[test]
+fn a_keep_out_mask_number_is_positive() {
+    let rule = |mask: &str| {
+        layer(
+            "ROUTING",
+            &format!(
+                "  PROPERTY LEF58_EOLKEEPOUT \"EOLKEEPOUT 0.1 EXTENSION 0.1 0.2 0.3 CORNERONLY \
+                 EXCEPTFROM FRONTEDGE MASK {mask} ;\" ;"
+            ),
+        )
+    };
+    one_error(
+        &rule("0"),
+        "LEF0005",
+        "the mask number of `MASK` must be positive",
+    );
+    let (r, d) = rules(&rule("1"));
+    assert_eq!(r.eol_keepout.len(), 1, "{d:?}");
 }
