@@ -209,8 +209,8 @@ pub enum Action {
         /// `--cpu-limit` too.
         #[arg(long, value_name = "SECONDS")]
         equiv_time: Option<u64>,
-        /// `equiv.engine` of each check: `induct`, `ric3` or `both`. The default is `induct`,
-        /// so rIC3 runs in no corpus sign-off path.
+        /// `equiv.engine` of each check: `induct`, `ric3`, `both` or `cones` (which makes no
+        /// certificate). The default is `induct`, so rIC3 runs in no corpus sign-off path.
         #[arg(long, value_name = "ENGINE", default_value = "induct")]
         equiv_engine: String,
         /// The technology kit: `sky130` (`sky130_fd_sc_hd`, target `sc-synth-sky130`) or `asap7`

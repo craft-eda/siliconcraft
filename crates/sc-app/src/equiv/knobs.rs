@@ -56,10 +56,12 @@ sc_api::knobs! {
         /// The memory of the run, in MiB, for the processes it starts.
         memory_mb: i64 = 8192, range(64, 16_777_216), proposed, experimental, semantic;
         /// The worker threads of the budget of the run; 0 is the available parallelism. The
-        /// searches are single threaded; the own certificate checker (`checker`) uses them all.
+        /// searches are single threaded; the own certificate checker (`checker`) uses them all. The
+        /// engine `cones` runs on the threads of the run (`run.threads`).
         /// The verdict does not depend on it.
         jobs: i64 = 0, range(0, 4096), proposed, experimental, non_semantic;
-        /// The simulation rounds of the candidate lemmas and of the x rate.
+        /// The simulation rounds of the candidate lemmas, of the samples of the engine `cones` and
+        /// of the x rate.
         sim_rounds: i64 = 8, range(1, 1_000_000), proposed, experimental, semantic;
         /// The seed of the random streams of the simulation.
         seed: i64 = 1, range(0, 9_007_199_254_740_991), proposed, experimental, semantic;
@@ -72,10 +74,13 @@ sc_api::knobs! {
         /// `EQV0127`.
         unroll_cap: i64 = 65_536, range(1, 4_294_967_295), proposed, experimental, semantic;
         /// The engine of the proof: `induct` (our induction on candidate lemmas), `ric3` (the
-        /// pinned rIC3 on the whole model) or `both` (our induction on the register pairs, then
-        /// rIC3). Every engine is untrusted: certifaiger decides a proof, the trace check a
-        /// difference.
-        engine: String = "induct", one_of("induct", "ric3", "both"), proposed, experimental, semantic;
+        /// pinned rIC3 on the whole model), `both` (our induction on the register pairs, then
+        /// rIC3) or `cones` (a fixed register map and one claim of one step for each cone, on the
+        /// shared proof engine). The first three are untrusted: the certificate checker decides a
+        /// proof. `cones` makes no certificate, its proof is the answer of our engine and its
+        /// solver, and the result says so (`EQV0032`). The trace check decides a difference with
+        /// every engine.
+        engine: String = "induct", one_of("induct", "ric3", "both", "cones"), proposed, experimental, semantic;
         /// The certificate checker that decides a proof: `own` (the split checker of
         /// `sc-equiv-cert`, with CaDiCaL and lrat-trim) or `certifaiger` (the pinned checker,
         /// unmodified, the independent oracle of the tests).
@@ -206,7 +211,7 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
         x_rate_limit: (num, X_RATE_DEN),
         unroll_cap: u32::try_from(k.unroll_cap).unwrap_or(u32::MAX),
         reset_steps: u32::try_from(ports.reset_steps).unwrap_or(u32::MAX),
-        // The knob accepts the three names only (`one_of`).
+        // The knob accepts the four names only (`one_of`).
         engine: Engine::from_name(&k.engine).unwrap_or(Engine::Induct),
         // The knob accepts the two names only (`one_of`).
         checker: Checker::from_name(&k.checker).unwrap_or_default(),

@@ -86,13 +86,14 @@ pub(crate) const EQUIV_STEP: &str = "equiv";
 pub(crate) const TIMING_STEP: &str = "timing_summary";
 
 /// The files of the run of the netlist check that are kept in the log folder.
-const EQUIV_KEPT: [&str; 6] = [
+const EQUIV_KEPT: [&str; 7] = [
     "verdict.json",
     "stats.json",
     "report.txt",
     "rounds.jsonl",
     "drops.tsv",
     "register-unmatched.txt",
+    "points.tsv",
 ];
 
 /// The step that writes the sign-off record (`io.write_equiv_record`) of a flow with `--equiv`,
@@ -4731,7 +4732,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 "report.txt",
                 "rounds.jsonl",
                 "drops.tsv",
-                "register-unmatched.txt"
+                "register-unmatched.txt",
+                "points.tsv",
             ]
         );
         let dir = std::env::temp_dir().join(format!("sc-equiv-kept-{}", std::process::id()));
