@@ -359,7 +359,9 @@ pub fn pattern_provider_with(
         grid,
         cost: Box::new(base),
         topology: Box::new(global_topology(
-            spec.full.as_ref().map_or("maze", |(g, _)| g.engine.as_str()),
+            spec.full
+                .as_ref()
+                .map_or("maze", |(g, _)| g.engine.as_str()),
             spec.pd_degree,
             spec.pd_alpha,
         )?),
