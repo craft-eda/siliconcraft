@@ -221,3 +221,20 @@ fn a_neck_of_cell_shapes_alone_is_not_non_sufficient_metal() {
         )]
     );
 }
+
+#[test]
+fn metal_of_a_net_on_an_obstruction_is_a_short_and_on_a_pin_of_the_net_it_is_not() {
+    let t = tech(0, |_| {});
+    let obs = cell(M1, OBS_A, 1000, 0, 1170, 330);
+    // The pad of a net lands in an isolated obstruction: the obstruction is no net's metal.
+    let pad = wire(M1, 3, 1000, 100, 1170, 270);
+    let got = check_all(&t, &[obs, pad]);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!((got[0].0.as_str(), got[0].1), ("DRC0001", Rule::Short));
+    assert_eq!(got[0].2, M1);
+    assert_eq!(got[0].3, rect(1000, 100, 1170, 270));
+    assert_eq!(got[0].4, [Some(Owner::Net(3)), Some(OBS_A)]);
+    // The same rectangle as a pin of the net it lands on is no short.
+    let pin = cell(M1, Owner::Net(3), 1000, 0, 1170, 330);
+    assert_eq!(check_all(&t, &[pin, pad]), []);
+}
