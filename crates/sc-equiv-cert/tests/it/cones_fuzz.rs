@@ -16,7 +16,8 @@ use crate::Dpll;
 use sc_equiv_cert::aiger::Aig;
 use sc_equiv_cert::cones::design::Design;
 use sc_equiv_cert::cones::file::{
-    Adder, Certificate, Claims, Compare, Compared, Cut, Linear, Parity, Rule, Section, Step, Word,
+    Adder, Certificate, Choices, Claims, Compare, Compared, Cut, Linear, Parity, Rule, Section,
+    Step, Word,
 };
 use sc_equiv_cert::cones::logic::Name;
 use sc_equiv_cert::cones::{Options, Refusal, check};
@@ -228,6 +229,7 @@ fn word(r: &mut R, n: u32, (a, b): (u32, u32), k: u32) -> Word {
 /// A design with one claim, which no section has to do with.
 fn design() -> Design {
     let claims = Claims {
+        undefined: Vec::new(),
         ports: vec![1],
         compares: vec![Compare {
             kind: Compared::Output(0),
@@ -268,6 +270,7 @@ fn a_false_step_is_never_accepted() {
         }
         let s = l.section;
         let c = Certificate {
+            choices: Choices::default(),
             map: vec![],
             sections: vec![s.clone()],
         };

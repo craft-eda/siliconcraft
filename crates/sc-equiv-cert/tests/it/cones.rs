@@ -7,8 +7,8 @@
 use sc_equiv_cert::aiger::{Aig, Latch};
 use sc_equiv_cert::cones::design::{Design, What};
 use sc_equiv_cert::cones::file::{
-    Adder, Cell, Certificate, Claims, Compare, Compared, Cut, Entry, FileError, Linear, Parity,
-    Register, Rule, Section, Step, Word,
+    Adder, Cell, Certificate, Choices, Claims, Compare, Compared, Cut, Entry, FileError, Linear,
+    Parity, Register, Rule, Section, Step, Word,
 };
 use sc_equiv_cert::cones::logic::{Lit, Name, TRUE};
 use sc_equiv_cert::cones::{Options, Refusal, Stats, check};
@@ -90,6 +90,7 @@ fn outputs(g: G, pairs: &[(Lit, Lit)]) -> Design {
         netlist: *netlist,
     });
     let claims = Claims {
+        undefined: Vec::new(),
         ports: vec![u32::try_from(pairs.len()).unwrap()],
         compares: compares.collect(),
         ..Claims::default()
@@ -99,6 +100,7 @@ fn outputs(g: G, pairs: &[(Lit, Lit)]) -> Design {
 
 fn one(section: Section) -> Certificate {
     Certificate {
+        choices: Choices::default(),
         map: Vec::new(),
         sections: vec![section],
     }
@@ -560,6 +562,7 @@ fn registers() -> (Aig, Claims, Certificate) {
         netlist,
     };
     let claims = Claims {
+        undefined: Vec::new(),
         reset_steps: 1,
         ports: vec![1],
         pin_bits: 1,
@@ -601,6 +604,7 @@ fn registers() -> (Aig, Claims, Certificate) {
         s.0
     };
     let cert = Certificate {
+        choices: Choices::default(),
         map: vec![Some(Entry::Latch(1, false))],
         sections: vec![proof(None), proof(Some(0))],
     };
@@ -703,6 +707,7 @@ fn a_register_that_only_the_reset_sets_needs_its_level() {
         g.0.latches[0] = Latch { next: x, reset: 1 };
         g.0.latches[1] = Latch { next: y, reset: f };
         let claims = Claims {
+            undefined: Vec::new(),
             reset_steps: 2,
             ports: vec![1],
             register_bits: 1,
@@ -723,6 +728,7 @@ fn a_register_that_only_the_reset_sets_needs_its_level() {
         Design::new(g.0, claims).unwrap()
     };
     let cert = Certificate {
+        choices: Choices::default(),
         map: vec![Some(Entry::Latch(1, false))],
         sections: vec![],
     };
@@ -744,6 +750,7 @@ fn an_undefined_bit_that_reaches_a_defined_one_is_open() {
         let (t, e) = (g.and(x, free), g.and(x ^ 1, a));
         let gold = g.and(t ^ 1, e ^ 1) ^ 1;
         let claims = Claims {
+            undefined: Vec::new(),
             ports: vec![1],
             compares: vec![Compare {
                 kind: Compared::Output(0),
@@ -900,4 +907,373 @@ fn a_changed_file_never_panics() {
     let count = [&b"sc-cone-cert 1\n"[..], &[0xff; 9], &[1]].concat();
     let e = Certificate::read(&count[..]).unwrap_err().to_string();
     assert!(e.contains("ends early"), "{e}");
+}
+
+// ---------------------------------------------------------------------- the choices
+
+/// Inputs of the designs with an undefined bit.
+const A: u32 = 0;
+const SEL: u32 = 1;
+const UNDEFINED: u32 = 2;
+const CELL: u32 = 3;
+const RESET: u32 = 4;
+
+/// `s ? t : e` as gates that no fold takes apart, not even for `t == e`.
+fn mux(g: &mut G, s: Lit, t: Lit, e: Lit) -> Lit {
+    let (on, off) = (g.and(s, t), g.and(s ^ 1, e));
+    g.and(on ^ 1, off ^ 1) ^ 1
+}
+
+/// Gold is `sel ? x : a`. The netlist is `netlist(a, sel, x)`, and the value of x is the input
+/// [`UNDEFINED`]. There is a cell without inputs and a reset.
+fn with_x(netlist: impl Fn(&mut G, [Lit; 3]) -> Lit) -> (Aig, Claims) {
+    let mut g = G::new(5, 2);
+    let [a, sel, x] = [A, SEL, UNDEFINED].map(G::input);
+    let gold = mux(&mut g, sel, x, a);
+    let netlist = netlist(&mut g, [a, sel, x]);
+    for k in [0, 1] {
+        let own = g.latch(k);
+        g.0.latches[k as usize] = Latch {
+            next: own,
+            reset: own,
+        };
+    }
+    let claims = Claims {
+        ports: vec![1],
+        register_bits: 1,
+        resets: vec![(G::input(RESET), true)],
+        compares: vec![Compare {
+            kind: Compared::Output(0),
+            gold,
+            undefined: sel,
+            netlist,
+        }],
+        registers: vec![Register {
+            latch: 0,
+            undefined: 0,
+            has_init: false,
+        }],
+        cells: vec![Cell {
+            inputs: vec![],
+            outputs: vec![G::input(CELL)],
+        }],
+        undefined: vec![x],
+        ..Claims::default()
+    };
+    (g.0, claims)
+}
+
+/// The certificate with only the value `leaf` for the input `bit`.
+fn choose(bit: u32, leaf: Name) -> Certificate {
+    Certificate {
+        map: vec![None],
+        sections: Vec::new(),
+        choices: Choices {
+            leaves: vec![leaf],
+            gates: Vec::new(),
+            bits: vec![(bit, S::leaf(0))],
+        },
+    }
+}
+
+#[test]
+fn a_claim_can_rest_on_the_value_of_an_undefined_bit() {
+    let (aig, claims) = with_x(|g, [a, sel, _]| mux(g, sel, a, a));
+    let d = Design::new(aig, claims).unwrap();
+    let c = choose(UNDEFINED, Name::Input(A, 0));
+    let s = verdict(&d, &c).unwrap();
+    // Both sides are `sel ? a : a` then: no step is needed, and the claim counts as one on a choice.
+    assert_eq!((s.points, s.folded, s.chosen, s.steps), (1, 0, 1, 0));
+    refused(&d, &c, "1 claims are not proved", |c| {
+        c.choices.bits.clear();
+    });
+    // Any other value is allowed too, but does not show it.
+    refused(&d, &c, "1 claims are not proved", |c| {
+        c.choices.bits[0].1 ^= 1;
+    });
+    refused(&d, &c, "1 claims are not proved", |c| {
+        c.choices.leaves[0] = Name::State(1);
+    });
+
+    // A claim that a section proves for all values does not count.
+    let mut free = Certificate {
+        map: vec![None],
+        sections: vec![S::inputs(3).0],
+        choices: Choices::default(),
+    };
+    let t = &mut S(std::mem::take(&mut free.sections[0]));
+    let [a, sel, x] = [A, SEL, UNDEFINED].map(S::leaf);
+    let (on, off) = (t.and(sel, x), t.and(sel ^ 1, a));
+    let gold = t.and(on ^ 1, off ^ 1) ^ 1;
+    let (on, off) = (t.and(sel, a), t.and(sel ^ 1, a));
+    let netlist = t.and(on ^ 1, off ^ 1) ^ 1;
+    let (p, q) = (t.and(gold ^ 1, sel ^ 1), t.and(netlist ^ 1, sel ^ 1));
+    t.step(q, p, Rule::Sat);
+    free.sections[0] = std::mem::take(&mut t.0);
+    assert_eq!(verdict(&d, &free).unwrap().chosen, 0);
+    let mut both = free.clone();
+    both.choices = c.choices.clone();
+    assert_eq!(verdict(&d, &both).unwrap().chosen, 0);
+    // The section is about the other kind of claim.
+    refused(&d, &free, "1 claims are not proved", |c| {
+        c.sections[0].chosen = true;
+    });
+}
+
+/// The most important one: a value for an input that is no undefined bit would make a claim about
+/// less than all inputs.
+#[test]
+fn a_value_for_a_real_input_is_refused() {
+    // The netlist is `a ^ i` with a real input `i`: right for `i = 0` only.
+    for (bit, name) in [(SEL, "sel"), (CELL, "cell"), (RESET, "reset"), (A, "a")] {
+        let (aig, claims) = with_x(|g, [a, _, _]| {
+            let other = if bit == A {
+                G::input(SEL)
+            } else {
+                G::input(bit)
+            };
+            g.xor(a, other)
+        });
+        let d = Design::new(aig, claims).unwrap();
+        for value in [Name::Input(A, 0), Name::State(1)] {
+            let mut c = choose(bit, value);
+            // The constant 0 makes both sides one.
+            c.choices.bits[0].1 = 0;
+            c.choices.bits.push((UNDEFINED, S::leaf(0)));
+            let e = verdict(&d, &c).expect_err(name).to_string();
+            assert!(
+                e.contains(&format!(
+                    "a value for input {bit}, which is no undefined bit"
+                )),
+                "{e}"
+            );
+        }
+    }
+    let (aig, claims) = with_x(|g, [a, sel, _]| mux(g, sel, a, a));
+    let d = Design::new(aig.clone(), claims.clone()).unwrap();
+    let c = choose(UNDEFINED, Name::Input(A, 0));
+    refused(
+        &d,
+        &c,
+        "a value for input 5, which is no undefined bit",
+        |c| {
+            c.choices.bits[0].0 = 5;
+        },
+    );
+    // The list of the design names inputs of their own, no reset and no output of a cell.
+    for l in [
+        G::input(CELL),
+        G::input(RESET),
+        G::input(UNDEFINED),
+        2 * aig.first_latch(),
+        0,
+        3,
+    ] {
+        let mut wrong = claims.clone();
+        wrong.undefined.push(l);
+        let e = Design::new(aig.clone(), wrong)
+            .expect_err("a list")
+            .to_string();
+        assert!(
+            e.contains(&format!("the undefined bit {l} is no input of its own")),
+            "{e}"
+        );
+    }
+}
+
+/// The netlist has one value for each of its inputs. A value for one that it reads would change it.
+#[test]
+fn a_value_for_a_bit_that_the_netlist_reads_is_refused() {
+    let (aig, claims) = with_x(|g, [a, _, x]| g.xor(a, x));
+    let d = Design::new(aig, claims).unwrap();
+    let mut c = choose(UNDEFINED, Name::Input(A, 0));
+    c.choices.bits[0].1 = 0;
+    let e = verdict(&d, &c).unwrap_err().to_string();
+    assert!(
+        e.contains("a value for input 2, which the netlist reads"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_value_reads_the_netlist_and_the_inputs_only() {
+    let (aig, claims) = with_x(|g, [a, sel, _]| mux(g, sel, a, a));
+    let d = Design::new(aig, claims).unwrap();
+    let c = choose(UNDEFINED, Name::Input(A, 0));
+    let why = "leaf 0 of the choices is no register bit of the netlist and no input of the design";
+    for leaf in [
+        Name::Input(UNDEFINED, 0),
+        Name::Input(CELL, 0),
+        Name::Input(5, 0),
+        Name::Input(A, 1),
+        Name::State(0),
+        Name::State(2),
+        Name::Free(0, 0),
+        Name::Start(1),
+    ] {
+        refused(&d, &c, why, |c| c.choices.leaves[0] = leaf);
+    }
+    // In memory only; the reader has no such graph.
+    let check = |c: &Certificate| check(&d, c, &Dpll::default(), &Options::default());
+    let mut later = c.clone();
+    later.choices.gates.push((false, [2 * 2, 2]));
+    let e = check(&later).unwrap_err().to_string();
+    assert!(
+        e.contains("a gate of the choices reads a later node"),
+        "{e}"
+    );
+    let mut none = c;
+    none.choices.bits[0].1 = 4;
+    let e = check(&none).unwrap_err().to_string();
+    assert!(
+        e.contains("the value of the undefined bit 2 is no node"),
+        "{e}"
+    );
+}
+
+/// Gold is `s ? x : a` in one output and `s ? x : b` in another with the same x: one value cannot
+/// be both.
+#[test]
+fn a_bit_has_one_value_for_all_claims() {
+    let (aig, mut claims) = with_x(|g, [a, sel, _]| mux(g, sel, a, a));
+    let mut g = G(aig);
+    let [a, sel, x] = [A, SEL, UNDEFINED].map(G::input);
+    let gold = mux(&mut g, sel, x, a ^ 1);
+    let netlist = mux(&mut g, sel, a ^ 1, a ^ 1);
+    claims.compares.push(Compare {
+        gold,
+        netlist,
+        ..claims.compares[0]
+    });
+    claims.ports = vec![2];
+    let d = Design::new(g.0, claims).unwrap();
+    let mut c = choose(UNDEFINED, Name::Input(A, 0));
+    let e = verdict(&d, &c).unwrap_err();
+    assert_eq!(e, Refusal::Open(1, vec![What::Compare(1)]));
+    c.choices.bits.push((UNDEFINED, S::leaf(0) ^ 1));
+    let e = verdict(&d, &c).unwrap_err().to_string();
+    assert!(e.contains("two values for the undefined bit 2"), "{e}");
+}
+
+/// A gold register that loads `sel ? x : a` while the reset is at the level `at` and holds its value
+/// else, and a flop that loads `load(a, sel, flop)`. Gold starts at 0, the flop at any value, so the phase has to ask.
+fn loads_x(steps: u32, at: bool, load: impl Fn(&mut G, [Lit; 3]) -> Lit) -> Design {
+    let mut g = G::new(5, 2);
+    let [a, sel, x, rst] = [A, SEL, UNDEFINED, RESET].map(G::input);
+    let (q, f) = (g.latch(0), g.latch(1));
+    let when = rst ^ u32::from(!at);
+    let value = mux(&mut g, sel, x, a);
+    let gold = mux(&mut g, when, value, q);
+    let value = load(&mut g, [a, sel, f]);
+    let netlist = mux(&mut g, when, value, f);
+    let undefined = g.and(when, sel);
+    g.0.latches[0] = Latch {
+        next: gold,
+        reset: 0,
+    };
+    g.0.latches[1] = Latch {
+        next: netlist,
+        reset: f,
+    };
+    let claims = Claims {
+        reset_steps: steps,
+        ports: vec![1],
+        register_bits: 1,
+        resets: vec![(rst, true)],
+        compares: vec![Compare {
+            kind: Compared::Output(0),
+            gold: q,
+            undefined: 0,
+            netlist: f,
+        }],
+        registers: vec![Register {
+            latch: 0,
+            undefined,
+            has_init: true,
+        }],
+        undefined: vec![x],
+        ..Claims::default()
+    };
+    Design::new(g.0, claims).unwrap()
+}
+
+#[test]
+fn the_reset_phase_has_the_values_of_each_step() {
+    let mut c = choose(UNDEFINED, Name::Input(A, 0));
+    c.map = vec![Some(Entry::Latch(1, false))];
+    let d = loads_x(1, true, |g, [a, sel, _]| mux(g, sel, a, a));
+    let s = verdict(&d, &c).unwrap();
+    assert_eq!(
+        (s.points, s.chosen, s.reset_claims, s.reset_chosen),
+        (2, 1, 1, 1)
+    );
+    let none = "claims are not proved";
+    refused(&d, &c, none, |c| c.choices.bits.clear());
+
+    // The flop holds the value of the step before: that is no value of `a` in this step.
+    let mut state = c.clone();
+    state.choices.leaves[0] = Name::State(1);
+    let e = verdict(&d, &state).unwrap_err();
+    assert_eq!(e, Refusal::Open(1, vec![What::Register(0)]));
+
+    // A netlist that loads its own value there: the choice reads the flop, in the phase its start.
+    let own = loads_x(1, true, |g, [a, sel, f]| mux(g, sel, f, a));
+    let s = verdict(&own, &state).unwrap();
+    assert_eq!((s.chosen, s.reset_chosen), (1, 1));
+
+    // The two registers hold their starts in the phase: the claims about one step rest on a choice and
+    // hold, and the map does not.
+    let d = loads_x(1, false, |g, [a, sel, _]| mux(g, sel, a, a));
+    let e = verdict(&d, &c).unwrap_err();
+    assert_eq!(e, Refusal::Reset(1, vec![What::Register(0)]));
+
+    // Without a reset step the starts differ, whatever the values are.
+    let d = loads_x(0, true, |g, [a, sel, _]| mux(g, sel, a, a));
+    let e = verdict(&d, &c).unwrap_err();
+    assert_eq!(e, Refusal::Reset(1, vec![What::Register(0)]));
+}
+
+/// `q0' = (q0 & !q1) ? x : a`, `q1' = a`, and a flop that loads `a` stands for both. `q0` starts at 1 and
+/// the others at 0, so `q0` is right after the second step only, and only when x was 0 in the first.
+/// The rail is wrong, it says that `q0` is defined: the check of the second step rests on the value of
+/// the first, and it has to be counted there.
+#[test]
+fn a_value_of_an_earlier_step_is_counted() {
+    let mut g = G::new(3, 3);
+    let [a, x] = [A, UNDEFINED].map(G::input);
+    let [q0, q1, f] = [0, 1, 2].map(|k| g.latch(k));
+    let when = g.and(q0, q1 ^ 1);
+    let next = mux(&mut g, when, x, a);
+    for (k, (next, reset)) in [(next, 1), (a, 0), (a, 0)].into_iter().enumerate() {
+        g.0.latches[k] = Latch { next, reset };
+    }
+    let register = |latch| Register {
+        latch,
+        undefined: 0,
+        has_init: true,
+    };
+    let claims = Claims {
+        reset_steps: 2,
+        ports: vec![1],
+        register_bits: 2,
+        compares: vec![Compare {
+            kind: Compared::Output(0),
+            gold: q0,
+            undefined: 0,
+            netlist: f,
+        }],
+        registers: vec![register(0), register(1)],
+        undefined: vec![x],
+        ..Claims::default()
+    };
+    let d = Design::new(g.0, claims).unwrap();
+    let mut c = choose(UNDEFINED, Name::Input(A, 0));
+    c.map = vec![Some(Entry::Latch(2, false)); 2];
+    c.choices.bits[0].1 = 0;
+    let s = verdict(&d, &c).unwrap();
+    assert_eq!(s.chosen, 0);
+    assert!(s.reset_chosen > 0, "{s:?}");
+    refused(&d, &c, "not proved after the reset phase", |c| {
+        c.choices.bits.clear();
+    });
 }

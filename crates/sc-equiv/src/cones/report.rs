@@ -19,6 +19,9 @@ use crate::codes::EQV0036;
 /// The failures that are replayed on the graph of the step.
 const REPLAYS: usize = 64;
 
+/// The note of a claim that rests on a chosen value.
+const CHOSEN: &str = "with chosen values of undefined bits";
+
 /// The names at 1 that a failure lists.
 const SHOWN: usize = 64;
 
@@ -64,8 +67,10 @@ pub(crate) struct Row {
     pub(crate) first: bool,
     /// What stands for the register bit, and where that comes from.
     pub(crate) entry: String,
-    /// The variables at 1 in a state that shows a failure.
+    /// The variables at 1 in a state that shows a failure, or that the claim rests on a chosen value.
     pub(crate) note: String,
+    /// Whether the claim is proved for the chosen values of the undefined bits only.
+    pub(crate) chosen: bool,
 }
 
 /// Whether a run from reset defines a compared bit of gold.
@@ -144,6 +149,8 @@ impl Outcome {
             let n = self.rows.iter().filter(|r| r.status == s).count() as u64;
             self.counts.push((format!("points-{}", s.as_str()), n));
         }
+        let n = self.rows.iter().filter(|r| r.chosen).count() as u64;
+        self.counts.push(("points-chosen".to_owned(), n));
         let n = self.causes().filter(|r| r.first).count() as u64;
         self.counts.push(("points-look-first".to_owned(), n));
     }
@@ -208,8 +215,8 @@ fn own_status(end: &Asked) -> Vec<Status> {
                 What::Compare(k) => pins.contains(&k),
             };
             match a {
-                Answer::Holds if in_base => Status::Base,
-                Answer::Holds => Status::Holds,
+                Answer::Holds | Answer::Chosen if in_base => Status::Base,
+                Answer::Holds | Answer::Chosen => Status::Holds,
                 Answer::Fails(_) => Status::Fails,
                 Answer::Open => Status::Open,
             }
@@ -356,6 +363,10 @@ pub(super) fn make(run: &Run<'_>, end: &Asked) -> Outcome {
                 Replay::Leaks => leaks.push(name.clone()),
             }
         }
+        let chosen = *a == Answer::Chosen;
+        if chosen {
+            CHOSEN.clone_into(&mut note);
+        }
         out.rows.push(Row {
             kind,
             name,
@@ -363,8 +374,10 @@ pub(super) fn make(run: &Run<'_>, end: &Asked) -> Outcome {
             first: first[i],
             entry,
             note,
+            chosen,
         });
     }
+    leaks.extend(end.leaks.iter().map(|p| describe(run, p.what).1));
     if !leaks.is_empty() {
         let why = Diagnostic::new(
             EQV0036,

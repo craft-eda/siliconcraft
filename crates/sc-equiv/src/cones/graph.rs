@@ -259,6 +259,18 @@ impl Graph {
         self.gates[node] == Gate::Leaf
     }
 
+    /// Calls `f` for each gate marked in `live`, in order: its node, whether it is an XOR, and its
+    /// operands.
+    pub(super) fn gates(&self, live: &[bool], f: &mut dyn FnMut(usize, bool, Edge, Edge)) {
+        for (n, g) in self.gates.iter().enumerate().filter(|(n, _)| live[*n]) {
+            match *g {
+                Gate::Zero | Gate::Leaf => {}
+                Gate::And(a, b) => f(n, false, a, b),
+                Gate::Xor(a, b) => f(n, true, a, b),
+            }
+        }
+    }
+
     /// Copies the gates marked in `live` to `cone`. `at` holds the literal of `cone` for each node
     /// of the graph; those of the leaves are set before.
     pub(super) fn copy(

@@ -8,7 +8,8 @@
 //! a point that holds holds for each of its values.
 //!
 //! An undefined bit of gold is a free variable too, so a point holds for every value of it: a value
-//! that has no meaning reaches nothing that is defined.
+//! that has no meaning reaches nothing that is defined. A point that stays open is asked again with
+//! a chosen value for these bits (`fill`).
 //!
 //! The checker makes the set of points again and takes nothing from here.
 
@@ -26,6 +27,7 @@ use sc_prove::{
 };
 
 use super::certify;
+use super::fill::Choices;
 use super::graph::{Edge, Graph, literal};
 use super::map::RegisterMap;
 use super::view::{Logic, get, next_of, reached, run};
@@ -162,12 +164,21 @@ const KEPT: usize = 1024;
 pub(super) enum Answer {
     /// The claim holds for every state of the netlist and every input.
     Holds,
+    /// It does with the chosen values of the undefined bits that it reads. Nothing proved it for
+    /// all values.
+    Chosen,
     /// It fails for these values of the variables of the step that it reads. The state of the
     /// netlist may be out of reach. The values are kept for the first [`KEPT`] failures of a run:
     /// each holds a value for every register bit and input.
     Fails(Option<Vec<(u32, bool)>>),
     /// The budget was used.
     Open,
+}
+
+impl Answer {
+    pub(super) fn is_proved(&self) -> bool {
+        matches!(self, Answer::Holds | Answer::Chosen)
+    }
 }
 
 /// The effort of a run of the proof engine.
@@ -273,20 +284,33 @@ struct Question {
     leaves: Vec<u32>,
 }
 
-fn question(step: &Step, map: &RegisterMap, points: &[Point]) -> Result<Question, Diagnostic> {
+/// The question of `points`. An undefined bit of gold with a value in `choices` is that value.
+fn question(
+    step: &Step,
+    map: &RegisterMap,
+    points: &[Point],
+    choices: Option<&Choices>,
+) -> Result<Question, Diagnostic> {
     let roots = |second: bool| {
         points
             .iter()
             .flat_map(move |p| [if second { p.imp } else { p.gold }, p.undefined])
     };
-    let live = [reached(step, roots(false)), reached(step, roots(true))];
+    let mut live = [reached(step, roots(false)), reached(step, roots(true))];
+    // Both sides have the chosen values, one for "undefined".
+    let chosen = |v: u32| choices.is_some_and(|c| c.has(v));
+    for live in &mut live {
+        for v in choices.iter().flat_map(|c| c.leaves()) {
+            live[*v as usize] = true;
+        }
+    }
     // The variable that stands for a variable that is no gate.
     let stands = |v: u32| map.stands_for(v).unwrap_or(Lit::new(v, false));
     let mut number = vec![u32::MAX; live[0].len()];
     let mut leaves = Vec::new();
     for v in 1..u32::try_from(live[0].len()).unwrap_or(u32::MAX) {
         let gate = matches!(step.aig.node(v), Some(Node::And(..)));
-        if gate || !(live[0][v as usize] || live[1][v as usize]) {
+        if gate || chosen(v) || !(live[0][v as usize] || live[1][v as usize]) {
             continue;
         }
         let l = stands(v);
@@ -298,12 +322,17 @@ fn question(step: &Step, map: &RegisterMap, points: &[Point]) -> Result<Question
     let side = |live: &[bool]| {
         let mut graph = Graph::new();
         let nodes: Vec<Edge> = leaves.iter().map(|_| graph.leaf()).collect();
-        let vals = run(step, live, &mut graph, &mut |g, v| {
+        let leaf = |v: u32| {
             let l = stands(v);
             if l.is_const() {
-                return g.constant(l == Lit::TRUE);
+                return Edge::FALSE.flip(l == Lit::TRUE);
             }
             nodes[number[l.var() as usize] as usize].flip(l.is_negated())
+        };
+        let values = choices.map(|c| (c, c.values(&mut graph, &mut |_, v| leaf(v))));
+        let vals = run(step, live, &mut graph, &mut |g, v| {
+            let value = values.as_ref().and_then(|(c, x)| c.get(g, x, v));
+            value.unwrap_or_else(|| leaf(v))
         });
         Side { graph, vals }
     };
@@ -387,7 +416,7 @@ pub(super) struct Proved {
     pub(super) work: Work,
 }
 
-/// Asks all `points` in one run of the engine.
+/// Asks all `points` in one run of the engine, with the values of `choices` for the undefined bits.
 ///
 /// # Errors
 /// A diagnostic of the job, or of a question that is too large.
@@ -395,10 +424,11 @@ pub(super) fn prove(
     step: &Step,
     map: &RegisterMap,
     points: &[Point],
+    choices: Option<&Choices>,
     effort: &Effort,
     job: &Job,
 ) -> Result<Proved, Diagnostic> {
-    let q = question(step, map, points)?;
+    let q = question(step, map, points, choices)?;
     let (verdicts, proof, work) = ask(&q.cone, &q.goals, effort, job)?;
     let mut kept = 0;
     let answers = verdicts
@@ -408,7 +438,7 @@ pub(super) fn prove(
     let name = |i: u32| certify::name(step, q.leaves[i as usize], 0);
     Ok(Proved {
         answers,
-        section: certify::section(&q.cone, proof, name, None),
+        section: certify::section(&q.cone, proof, name, (None, choices.is_some())),
         work,
     })
 }

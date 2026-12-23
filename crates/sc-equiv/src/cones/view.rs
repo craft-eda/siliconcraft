@@ -40,6 +40,22 @@ impl Logic for Word {
     }
 }
 
+/// Whether a signal reads a variable of a set.
+pub(super) struct Any;
+
+impl Logic for Any {
+    type V = bool;
+    fn constant(&mut self, _: bool) -> bool {
+        false
+    }
+    fn not(&self, v: &bool) -> bool {
+        *v
+    }
+    fn and(&mut self, a: &bool, b: &bool) -> bool {
+        *a || *b
+    }
+}
+
 /// The value of literal `l`.
 pub(super) fn get<L: Logic>(g: &L, vals: &[L::V], l: Lit) -> L::V {
     let v = &vals[l.var() as usize];
@@ -78,6 +94,19 @@ pub(super) fn run<L: Logic>(
     g: &mut L,
     leaf: &mut dyn FnMut(&mut L, u32) -> L::V,
 ) -> Vec<L::V> {
+    run_with(step, live, g, &mut |g, v, _| leaf(g, v))
+}
+
+/// Gives the value of a variable that is no gate, from those of the variables before it.
+type Leaf<'a, L> = &'a mut dyn FnMut(&mut L, u32, &[<L as Logic>::V]) -> <L as Logic>::V;
+
+/// [`run`] where `leaf` can read the values of the variables before it.
+pub(super) fn run_with<L: Logic>(
+    step: &Step,
+    live: &[bool],
+    g: &mut L,
+    leaf: Leaf<'_, L>,
+) -> Vec<L::V> {
     let zero = g.constant(false);
     let mut vals = vec![zero; live.len()];
     for v in 1..live.len() {
@@ -89,7 +118,7 @@ pub(super) fn run<L: Logic>(
             let (a, b) = (get(g, &vals, a), get(g, &vals, b));
             g.and(&a, &b)
         } else {
-            leaf(g, var)
+            leaf(g, var, &vals)
         };
         vals[v] = x;
     }

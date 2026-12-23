@@ -18,6 +18,10 @@
 //! The input pins of the library cells that are not modelled are claims of every step, the reset
 //! phase included: their outputs are shared only while both sides fed them the same values so far.
 //!
+//! With chosen values for undefined bits the phase follows the run of gold that has them, in every
+//! step the same functions of the state and the inputs of the step. A claim is asked with free values
+//! first, and with those of the step when it stays open.
+//!
 //! Cost: a step without a question costs one walk over the graph. A step with questions adds the
 //! logic they read, which the constants of the resets fold.
 
@@ -36,6 +40,7 @@ use sc_prove::{Cone, Goal, Verdict};
 use super::Run;
 use super::certify;
 use super::exact::Walk;
+use super::fill::Choices;
 use super::graph::{Edge, Graph, literal};
 use super::map::RegisterMap;
 use super::points::{Effort, Point, What, Work, ask};
@@ -115,13 +120,17 @@ pub(super) fn cone_of(
 struct Unrolled {
     graph: Graph,
     names: BTreeMap<usize, Name>,
+    /// The leaf of each name: a step reads an input more than once, and it is one variable.
+    leaves: BTreeMap<Name, Edge>,
 }
 
 impl Unrolled {
     fn leaf(&mut self, name: Name) -> Edge {
-        let e = self.graph.leaf();
-        self.names.insert(e.node(), name);
-        e
+        *self.leaves.entry(name).or_insert_with(|| {
+            let e = self.graph.leaf();
+            self.names.insert(e.node(), name);
+            e
+        })
     }
 }
 
@@ -152,8 +161,11 @@ struct Phase<'a> {
     step: &'a Step,
     map: &'a RegisterMap,
     points: &'a [Point],
+    choices: &'a Choices,
     effort: &'a Effort,
     job: &'a Job,
+    /// Whether the claims for free values are left out, for a test.
+    open_for_free: bool,
     /// The active level of each reset input, by variable.
     levels: BTreeMap<u32, bool>,
 }
@@ -241,39 +253,23 @@ impl Phase<'_> {
             .flat_map(|p| self.points[*p].lits())
             .chain(netlist_next().map(|n| n.1));
         let live = reached(self.step, roots);
-        let vals = run(self.step, &live, graph, &mut |g, v| {
-            self.leaf(g, state, holds, (v, t))
-        });
-        let rows: Vec<[Edge; 3]> = open
-            .iter()
-            .map(|p| self.points[*p].lits().map(|l| get(graph, &vals, l)))
-            .collect();
-        let mut claims = Vec::new();
-        for (k, [gold, undefined, imp]) in rows.iter().enumerate() {
-            let g = &mut graph.graph;
-            let sides = (g.or(*gold, *undefined), g.or(*imp, *undefined));
-            if sides.0 == sides.1 {
-                out.folded += 1;
-            } else {
-                claims.push((k, sides.0, sides.1));
-            }
-        }
-        let mut wrong = Vec::new();
-        if !claims.is_empty() {
-            let (cone, goals, leaves) = cone_of(&graph.graph, &claims)?;
-            let (verdicts, proof, work) = ask(&cone, &goals, self.effort, self.job)?;
-            let name = |i: u32| graph.names[&leaves[i as usize]];
-            out.sections
-                .push(certify::section(&cone, proof, name, Some(t)));
-            out.asked += goals.len() as u64;
-            out.work = out.work.plus(work);
-            wrong.extend(
-                claims
-                    .iter()
-                    .zip(&verdicts)
-                    .filter(|(_, v)| !matches!(v, Verdict::Proved { .. }))
-                    .map(|(c, _)| c.0),
-            );
+        let mut leaf = |g: &mut Unrolled, v: u32| self.leaf(g, state, holds, (v, t));
+        let mut vals = run(self.step, &live, graph, &mut leaf);
+        let rows = |graph: &Unrolled, vals: &[Edge]| -> Vec<[Edge; 3]> {
+            let points = open.iter().map(|p| self.points[*p].lits());
+            points.map(|p| p.map(|l| get(graph, vals, l))).collect()
+        };
+        let mut now = rows(graph, &vals);
+        let mut wrong: Vec<usize> = (0..open.len()).collect();
+        wrong = self.ask(graph, &now, &wrong, (t, false), out)?;
+        if !self.choices.is_empty() {
+            let values = self.choices.values(graph, &mut leaf);
+            vals = run(self.step, &live, graph, &mut |g, v| {
+                let value = self.choices.get(g, &values, v);
+                value.unwrap_or_else(|| leaf(g, v))
+            });
+            now = rows(graph, &vals);
+            wrong = self.ask(graph, &now, &wrong, (t, true), out)?;
         }
         let mut next = State::default();
         if !last {
@@ -283,13 +279,53 @@ impl Phase<'_> {
             for k in &wrong {
                 if let What::Register(bit) = self.points[open[*k]].what {
                     // An undefined value is the one of the netlist.
-                    let [gold, undefined, imp] = rows[*k];
+                    let [gold, undefined, imp] = now[*k];
                     let e = graph.mux(&undefined, &imp, &gold);
                     next.gold.insert(index(bit), e);
                 }
             }
         }
         Ok((wrong, next))
+    }
+}
+
+impl Phase<'_> {
+    /// Asks the claims `which` of `rows` in step `t`; gives those that are not proved.
+    fn ask(
+        &self,
+        graph: &mut Unrolled,
+        rows: &[[Edge; 3]],
+        which: &[usize],
+        (t, chosen): (u32, bool),
+        out: &mut Base,
+    ) -> Result<Vec<usize>, Diagnostic> {
+        let mut claims = Vec::new();
+        for k in which {
+            let [gold, undefined, imp] = rows[*k];
+            let g = &mut graph.graph;
+            let sides = (g.or(gold, undefined), g.or(imp, undefined));
+            if sides.0 == sides.1 {
+                out.folded += u64::from(!chosen);
+            } else {
+                claims.push((*k, sides.0, sides.1));
+            }
+        }
+        if claims.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.open_for_free && !chosen && !self.choices.is_empty() {
+            return Ok(claims.into_iter().map(|c| c.0).collect());
+        }
+        let (cone, goals, leaves) = cone_of(&graph.graph, &claims)?;
+        let (verdicts, proof, work) = ask(&cone, &goals, self.effort, self.job)?;
+        let name = |i: u32| graph.names[&leaves[i as usize]];
+        let section = certify::section(&cone, proof, name, (Some(t), chosen));
+        out.sections.push(section);
+        out.asked += goals.len() as u64;
+        out.work = out.work.plus(work);
+        let open = |v: &Verdict| !matches!(v, Verdict::Proved { .. });
+        let wrong = claims.iter().zip(&verdicts).filter(|(_, v)| open(v));
+        Ok(wrong.map(|(c, _)| c.0).collect())
     }
 }
 
@@ -305,8 +341,10 @@ pub(super) fn check(this: &Run<'_>, points: &[Point], proved: &[bool]) -> Result
         step,
         map,
         points,
+        choices: &this.choices,
         effort: &this.effort,
         job: this.job,
+        open_for_free: this.cfg.faults.contains(&super::Fault::OpenForFree),
         levels: step.resets.iter().map(|r| (r.2.var(), r.1)).collect(),
     };
     let mut out = Base::default();
@@ -325,6 +363,7 @@ pub(super) fn check(this: &Run<'_>, points: &[Point], proved: &[bool]) -> Result
     let mut graph = Unrolled {
         graph: Graph::new(),
         names: BTreeMap::new(),
+        leaves: BTreeMap::new(),
     };
     let mut state = phase.start(&mut graph, &bits, &holds);
     for t in 0..reset_steps {

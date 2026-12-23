@@ -243,6 +243,8 @@ pub struct Verdict {
     model_hashes: Vec<(String, String)>,
     tools: Vec<ToolIdentity>,
     held: Held,
+    /// The claims of the engine `cones` that hold for chosen values of undefined bits only.
+    chosen: u64,
 }
 
 impl Verdict {
@@ -298,7 +300,16 @@ impl Verdict {
             model_hashes,
             tools,
             held: Held::default(),
+            chosen: 0,
         }
+    }
+
+    /// The same verdict of a run in which `n` claims rest on chosen values of undefined bits of gold,
+    /// by the count of the checker. The summary and `verdict.json` say so when there is one.
+    #[must_use]
+    pub fn with_chosen(mut self, n: u64) -> Self {
+        self.chosen = n;
+        self
     }
 
     /// The same verdict with the held inputs and the ports left out of the run: the equivalence
@@ -368,6 +379,10 @@ impl Verdict {
         // Only a run with held inputs has the key, so the bytes of every other run stay.
         if !self.held.is_empty() {
             value["held"] = held_json(&self.held);
+        }
+        // Likewise only a run with such claims.
+        if self.chosen > 0 {
+            value["claims_on_chosen_values"] = json!(self.chosen);
         }
         String::from_utf8_lossy(&canonical_bytes(&value)).into_owned()
     }
@@ -492,6 +507,14 @@ fn summary_message(v: &Verdict) -> String {
         head
     } else {
         format!("{head}: {list}")
+    };
+    let head = if v.chosen > 0 {
+        format!(
+            "{head}; {} on chosen values of undefined bits",
+            noun(v.chosen, "claim rests", "claims rest")
+        )
+    } else {
+        head
     };
     // The claim holds under the held inputs: the summary says so.
     if v.held.constants.is_empty() {

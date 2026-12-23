@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 
 use sc_equiv_model::aig::aig::Node;
 use sc_equiv_model::aig::{Aig, Lit};
+use sc_equiv_model::blast::fill::Kind;
 use sc_equiv_model::ir::{Base, Bits4, Dir, Edge, Level, Op, Port};
 use sc_equiv_model::ir::{DeclName, Model, SelectForm};
 use sc_equiv_model::miter::{MiterSpec, RegBitRef};
@@ -71,7 +72,7 @@ fn claims(
     fill: &mut dyn FnMut() -> bool,
     free: &dyn Fn(u32) -> bool,
 ) -> Vec<(bool, bool)> {
-    let is_fill: BTreeSet<u32> = s.undefined.iter().map(|l| l.var()).collect();
+    let is_fill: BTreeSet<u32> = s.fills.bits.iter().map(|b| b.var.var()).collect();
     let v = eval(&s.aig, &mut |k| {
         if is_fill.contains(&k) {
             fill()
@@ -114,10 +115,11 @@ fn design(rng: &mut Rng) -> Model {
     model(vec![b.0])
 }
 
-/// An undefined bit changes no "undefined" literal and no defined value, whatever it holds.
+/// An undefined bit changes no "undefined" literal and no defined value, whatever it holds: the
+/// gates that keep it there are what lets the check choose any function for it.
 pub fn check_fills(rules: &Rules) -> Res {
     let mut rng = Rng(0x6669_6c6c);
-    let (mut free, mut hidden, mut refused) = (0u32, 0u32, 0u32);
+    let (mut free, mut hidden, mut seen, mut refused) = (0u32, 0u32, [0u32; 4], 0u32);
     for round in 0..4000 {
         let m = design(&mut rng);
         if m.modules[0].nodes.iter().any(|n| n.op == Op::TwoState) {
@@ -130,7 +132,15 @@ pub fn check_fills(rules: &Rules) -> Res {
         let Ok(s) = one_step(&m, &m, &spec(true), rules, &none()) else {
             continue;
         };
-        free += s.undefined.len() as u32;
+        free += s.fills.bits.len() as u32;
+        for p in &s.fills.places {
+            seen[match p.kind {
+                Kind::Read => 0,
+                Kind::Slice => 1,
+                Kind::Arm => 2,
+                Kind::Const => 3,
+            }] += 1;
+        }
         for _ in 0..16 {
             let key = rng.next();
             let value =
@@ -151,9 +161,10 @@ pub fn check_fills(rules: &Rules) -> Res {
             }
         }
     }
-    if free < 5000 || hidden < 1000 || refused < 100 {
+    // A chain of reads needs its own design, see `an_array_read_keeps_its_rows`.
+    if free < 5000 || hidden < 1000 || refused < 100 || seen[1..].iter().any(|n| *n < 200) {
         return Err(format!(
-            "{free} undefined bits, {hidden} values that they change"
+            "{free} undefined bits, {hidden} values that they change, places {seen:?}"
         ));
     }
     Ok(())
@@ -162,6 +173,51 @@ pub fn check_fills(rules: &Rules) -> Res {
 #[test]
 fn an_undefined_bit_reaches_no_defined_bit() {
     assert_eq!(check_fills(&Rules::exact()), Ok(()));
+}
+
+/// `y = i == 0 ? a : i == 1 ? b : i == 2 ? c : x`: the read of an array of three rows.
+#[test]
+fn an_array_read_keeps_its_rows() {
+    let mut b = B::new("t");
+    let i = b.input("i", 2);
+    let rows = [b.input("a", 2), b.input("b", 2), b.input("c", 2)];
+    let mut y = b.konst(Bits4::repeat(sc_equiv_model::ir::Bit4::X, 2));
+    for (k, r) in rows.iter().enumerate().rev() {
+        let key = b.konst(Bits4::from_u64(2, k as u64));
+        let hit = b.node(Op::Eq, &[i, key], 1);
+        let form = SelectForm::Cond;
+        y = b.node(Op::Mux { form }, &[hit, *r, y], 2);
+    }
+    b.output("y", y);
+    let m = model(vec![b.0]);
+    let s = one_step(&m, &m, &spec(false), &Rules::exact(), &none()).unwrap();
+    let input = |name: &str| {
+        let v = s.aig.inputs().find(|(n, _)| *n == name).unwrap().1;
+        Lit::new(v, false)
+    };
+    let read = s
+        .fills
+        .places
+        .iter()
+        .find(|p| p.kind == Kind::Read)
+        .unwrap();
+    assert_eq!(read.idx, [input("i[0]"), input("i[1]")]);
+    let mut keys: Vec<u64> = read.rows.iter().map(|r| r.0).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, [0, 1, 2]);
+    for (k, name) in ["a", "b", "c"].iter().enumerate() {
+        let row = read.rows.iter().find(|r| r.0 == k as u64).unwrap();
+        assert_eq!(
+            row.1,
+            [input(&format!("{name}[0]")), input(&format!("{name}[1]"))]
+        );
+    }
+    // Every undefined bit is made after what its place reads.
+    for b in &s.fills.bits {
+        let p = &s.fills.places[b.place as usize];
+        let reads = p.idx.iter().chain(p.rows.iter().flat_map(|r| &r.1));
+        assert!(reads.map(|l| l.var()).all(|v| v < b.var.var()));
+    }
 }
 
 /// A gold register has no x latch, starts at any value without an initial value or for an x in
@@ -274,7 +330,7 @@ fn a_slice_is_defined_inside_the_value() {
     b.output("y", y);
     let m = model(vec![b.0]);
     let s = one_step(&m, &m, &spec(false), &Rules::exact(), &none()).unwrap();
-    assert_eq!(s.undefined.len(), 1);
+    assert_eq!(s.fills.bits.len(), 1);
     let names: Vec<(String, u32)> = s.aig.inputs().map(|(n, v)| (n.to_owned(), v)).collect();
     for k in 0..32u32 {
         let of = |fill: bool| {

@@ -9,16 +9,20 @@
 //! - **The reset phase** (`Phase`). From every start and with the resets active, the map holds after
 //!   the last step, and the input pins of the cells that are not modelled agree in every step.
 //!
-//! An undefined bit has a free input in the graph (`sc-equiv` makes one for each), and nothing here
-//! treats it apart from another input. So the claims hold for every value of it, and no value that
-//! the search chose for it has to be trusted.
+//! An undefined bit has a free input in the graph (`sc-equiv` makes one for each). A claim is made
+//! first with this input free, so it holds for every value of it. A claim that nothing proves then is
+//! made again with the values that the certificate chooses (`super::choice`): it says that gold has
+//! a run with the values of the netlist when it takes these values. In the reset phase the values are
+//! those of the same functions on the state and the inputs of each step, so gold has one run all
+//! along.
 
+use super::choice::{Chosen, Values};
 use super::file::{Certificate, Claims, Compared, Entry, FileError};
 use super::logic::{FALSE, Graph, Lit, Name, TRUE, node};
 use crate::aiger::{Aig, Latch, Node};
 
 /// A gold register bit whose latch is not known.
-const NONE: u32 = u32::MAX;
+pub(super) const NONE: u32 = u32::MAX;
 
 /// A design that was checked for its form.
 #[derive(Debug, Clone)]
@@ -31,6 +35,8 @@ pub struct Design {
     level: Vec<Option<bool>>,
     /// For each input the cell whose output it is, by position, or [`NONE`].
     cell_of: Vec<u32>,
+    /// For each input whether it is an undefined bit of gold.
+    undefined: Vec<bool>,
 }
 
 /// What a claim is about.
@@ -47,6 +53,13 @@ pub enum What {
 pub(super) struct Point {
     pub(super) what: What,
     pub(super) lits: [Lit; 3],
+}
+
+impl Point {
+    /// Whether the claim reads one of the variables `of`.
+    fn reads(&self, of: &[bool]) -> bool {
+        self.lits.iter().any(|l| of[node(*l) as usize])
+    }
 }
 
 fn index(k: usize) -> u32 {
@@ -105,6 +118,20 @@ impl Design {
             }
         }
 
+        let mut undefined = vec![false; aig.inputs as usize];
+        for l in &claims.undefined {
+            match input(*l) {
+                Some(i) if level[i].is_none() && cell_of[i] == NONE && !undefined[i] => {
+                    undefined[i] = true;
+                }
+                _ => {
+                    return bad(format!(
+                        "the undefined bit {l} is no input of its own, or listed twice"
+                    ));
+                }
+            }
+        }
+
         let mut widths = vec![0u32; claims.ports.len()];
         let mut pins = 0u64;
         for (c, k) in claims.compares.iter().zip(0usize..) {
@@ -130,7 +157,67 @@ impl Design {
             register_of,
             level,
             cell_of,
+            undefined,
         })
+    }
+
+    pub(super) fn inputs(&self) -> usize {
+        self.undefined.len()
+    }
+
+    /// Whether input `k` is an undefined bit of gold.
+    pub(super) fn is_undefined(&self, k: u32) -> bool {
+        self.undefined.get(k as usize) == Some(&true)
+    }
+
+    /// Whether input `k` is one of the design: no undefined bit and no output of a cell.
+    pub(super) fn is_design_input(&self, k: u32) -> bool {
+        self.undefined.get(k as usize) == Some(&false) && self.cell_of[k as usize] == NONE
+    }
+
+    /// Whether latch `j` is a register bit of the netlist.
+    pub(super) fn is_netlist(&self, j: u32) -> bool {
+        self.register_of.get(j as usize) == Some(&NONE)
+    }
+
+    /// For each input whether the netlist reads it in an output, a cell input or a next state. All
+    /// are not when `ask` is not set.
+    pub(super) fn netlist_reads(&self, ask: bool) -> Vec<bool> {
+        let mut out = vec![false; self.inputs()];
+        if ask {
+            let next = self.aig.latches.iter().zip(0..);
+            let next = next
+                .filter(|(_, j)| self.is_netlist(*j))
+                .map(|(l, _)| l.next);
+            let live = self.live(next.chain(self.claims.compares.iter().map(|c| c.netlist)));
+            for (_, n) in live.iter().zip(0..).filter(|(live, _)| **live) {
+                if let Node::Input(k) = self.aig.kind(n) {
+                    out[k as usize] = true;
+                }
+            }
+        }
+        out
+    }
+
+    /// For each of `points` whether it reads an input with a chosen value.
+    pub(super) fn rests(&self, points: &[Point], chosen: &Chosen<'_>) -> Vec<bool> {
+        let reads = self.reading(&|n| matches!(n, Node::Input(k) if chosen.has(k)));
+        points.iter().map(|p| p.reads(&reads)).collect()
+    }
+
+    /// The variables that read a latch or an input for which `is` holds.
+    fn reading(&self, is: &dyn Fn(Node) -> bool) -> Vec<bool> {
+        let mut reads = vec![false; self.aig.maxvar() as usize + 1];
+        for n in 1..=self.aig.maxvar() {
+            reads[n as usize] = match self.aig.kind(n) {
+                Node::And(k) => {
+                    let of = self.aig.ands[k as usize];
+                    of.iter().any(|l| reads[node(*l) as usize])
+                }
+                other => is(other),
+            };
+        }
+        reads
     }
 
     /// The number of compared bits.
@@ -314,11 +401,17 @@ impl Design {
     }
 
     /// The question whether `points` hold for a step from any state of the netlist: two literals of
-    /// the graph for each point, which have to be equal.
-    pub(super) fn question(&self, map: &[Option<Entry>], points: &[Point]) -> Question {
+    /// the graph for each point, which have to be equal. The undefined bits have the values of
+    /// `chosen`, or are free without it.
+    pub(super) fn question(
+        &self,
+        map: &[Option<Entry>],
+        points: &[Point],
+        chosen: Option<&Chosen<'_>>,
+    ) -> Question {
         let mut graph = Graph::new();
         let live = self.live(points.iter().flat_map(|p| p.lits));
-        let v = self.values(&mut graph, &live, &mut |g, n| match n {
+        let mut leaf = |g: &mut Graph, n: Node| match n {
             Node::Input(k) => g.leaf(Name::Input(k, 0)),
             Node::Latch(j) => match self.register(j) {
                 None => g.leaf(Name::State(j)),
@@ -329,9 +422,21 @@ impl Design {
                 },
             },
             Node::Const | Node::And(_) => FALSE,
+        };
+        let values = chosen.map(|c| c.values(&mut graph, &mut leaf));
+        let v = self.values(&mut graph, &live, &mut |g, n| {
+            put(values.as_ref(), n).unwrap_or_else(|| leaf(g, n))
         });
         let pairs = points.iter().map(|p| sides(&mut graph, &v, p)).collect();
         Question { graph, pairs }
+    }
+}
+
+/// The chosen value of a leaf of the design, when it has one.
+fn put(values: Option<&Values<'_>>, n: Node) -> Option<Lit> {
+    match n {
+        Node::Input(k) => values?.get(k),
+        _ => None,
     }
 }
 
@@ -357,15 +462,23 @@ pub(super) struct Question {
 /// Every other bit is asked about on logic from the starts. When that is not proved the bit is not in
 /// `H` and has its own value from then on, the one of the netlist where it is undefined: gold may
 /// store any value there.
+///
+/// With choices the phase follows the run of gold that takes them, from the first step on. A claim
+/// proved for free values holds for the chosen ones, and the claims about one step that rest on a
+/// choice are about the same values, those of the state and the inputs of the step. So both kinds
+/// say that a step keeps the map in this run.
 pub(super) struct Phase<'a> {
     design: &'a Design,
     map: &'a [Option<Entry>],
     points: &'a [Point],
+    chosen: &'a Chosen<'a>,
     graph: Graph,
     /// For each latch of the netlist its value before the step.
     netlist: Vec<Lit>,
     /// For each gold register bit its own value when it is not in `H`.
     own: Vec<Option<Lit>>,
+    /// For each of them whether that value rests on a chosen one.
+    carried: Vec<bool>,
     /// The next step.
     step: u32,
 }
@@ -376,6 +489,13 @@ pub(super) struct Asked {
     pub(super) points: Vec<usize>,
     /// For each of them the two literals that have to be equal.
     pub(super) pairs: Vec<(Lit, Lit)>,
+    /// The same with the chosen values of this step, when there are any.
+    pub(super) chosen: Option<Vec<(Lit, Lit)>>,
+    /// For each claim whether it reads a chosen value of an earlier step, in a register bit that is
+    /// not in `H`: it rests on a choice also when it is proved for free values of this step.
+    pub(super) carried: Vec<bool>,
+    /// For each claim whether it reads a chosen value, of this step or an earlier one.
+    pub(super) rests: Vec<bool>,
     /// The values of all variables that the step needs.
     values: Vec<Lit>,
 }
@@ -386,6 +506,7 @@ impl<'a> Phase<'a> {
         design: &'a Design,
         map: &'a [Option<Entry>],
         points: &'a [Point],
+        chosen: &'a Chosen<'a>,
     ) -> Phase<'a> {
         let mut graph = Graph::new();
         let start = |graph: &mut Graph, latch: u32| {
@@ -426,8 +547,10 @@ impl<'a> Phase<'a> {
             design,
             map,
             points,
+            chosen,
             graph,
             netlist,
+            carried: vec![false; own.len()],
             own,
             step: 0,
         }
@@ -459,6 +582,15 @@ impl<'a> Phase<'a> {
         for (of, n) in d.aig.ands.iter().zip(d.aig.first_and()..) {
             reads[n as usize] = of.iter().any(|l| reads[node(*l) as usize]);
         }
+        let carried = d.reading(&|n| match n {
+            Node::Latch(j) => d.register(j).is_some_and(|k| self.carried[k]),
+            _ => false,
+        });
+        let rests = d.reading(&|n| match n {
+            Node::Latch(j) => d.register(j).is_some_and(|k| self.carried[k]),
+            Node::Input(k) => self.chosen.has(k),
+            _ => false,
+        });
         let asked = |p: &Point| match p.what {
             What::Register(_) => true,
             What::Compare(k) => d.claims.compares[k as usize].kind == Compared::Pin,
@@ -474,7 +606,7 @@ impl<'a> Phase<'a> {
         let roots = points.iter().flat_map(|p| self.points[*p].lits);
         let live = d.live(roots.chain(next.map(|(l, _)| l.next)));
         let (map, own, netlist, t) = (self.map, &self.own, &self.netlist, self.step);
-        let values = d.values(&mut self.graph, &live, &mut |g, n| match n {
+        let mut leaf = |g: &mut Graph, n: Node| match n {
             Node::Input(k) => match d.level[k as usize] {
                 Some(high) => u32::from(high),
                 None => g.leaf(Name::Input(k, t)),
@@ -491,14 +623,28 @@ impl<'a> Phase<'a> {
                 },
             },
             Node::Const | Node::And(_) => FALSE,
+        };
+        let graph = &mut self.graph;
+        let mut values = d.values(graph, &live, &mut leaf);
+        let all = self.points;
+        let of = |graph: &mut Graph, values: &[Lit]| -> Vec<(Lit, Lit)> {
+            let asked = points.iter().map(|p| &all[*p]);
+            asked.map(|p| sides(graph, values, p)).collect()
+        };
+        let pairs = of(graph, &values);
+        let chosen = (!self.chosen.is_empty()).then(|| {
+            let put_in = self.chosen.values(graph, &mut leaf);
+            values = d.values(graph, &live, &mut |g, n| {
+                put(Some(&put_in), n).unwrap_or_else(|| leaf(g, n))
+            });
+            of(graph, &values)
         });
-        let pairs = points
-            .iter()
-            .map(|p| sides(&mut self.graph, &values, &self.points[*p]))
-            .collect();
         Some(Asked {
-            points,
             pairs,
+            chosen,
+            carried: { points.iter() }.map(|p| all[*p].reads(&carried)).collect(),
+            rests: { points.iter() }.map(|p| all[*p].reads(&rests)).collect(),
+            points,
             values,
         })
     }
@@ -510,7 +656,8 @@ impl<'a> Phase<'a> {
     /// both sides from here on.
     pub(super) fn take(&mut self, asked: &Asked, holds: &[bool]) -> Result<(), What> {
         self.own.fill(None);
-        for (p, holds) in asked.points.iter().zip(holds) {
+        self.carried.fill(false);
+        for ((p, holds), rests) in asked.points.iter().zip(holds).zip(&asked.rests) {
             let p = &self.points[*p];
             match p.what {
                 _ if *holds => {}
@@ -518,6 +665,7 @@ impl<'a> Phase<'a> {
                 What::Register(k) => {
                     let [gold, undefined, netlist] = p.lits.map(|l| value(&asked.values, l));
                     self.own[k as usize] = Some(self.graph.mux(undefined, netlist, gold));
+                    self.carried[k as usize] = *rests;
                 }
             }
         }

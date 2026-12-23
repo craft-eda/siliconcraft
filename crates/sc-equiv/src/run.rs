@@ -228,6 +228,7 @@ pub const OPTIONAL_PHASES: &[&str] = &[
     "map",
     "points",
     "base",
+    "last",
     "defined",
     "hunt",
     "check",
@@ -239,7 +240,7 @@ pub const OPTIONAL_PHASES: &[&str] = &[
 /// simulation before the proof), `sim-model` (the kernel model of an AIG, inside `x-rate` and
 /// `candidates`), `prune` and `candidates` (of the induction), `bmc-search` and
 /// `bmc-claims` (of the counterexample search), `cover-bmc-search` and `cover-induct` (of
-/// the cover traces) and `step`, `cover-model`, `map`, `points`, `base`, `defined`, `hunt` and
+/// the cover traces) and `step`, `cover-model`, `map`, `points`, `base`, `last`, `defined`, `hunt` and
 /// `check`
 /// (of the engine `cones`).
 pub const SUB_PHASES: &[&str] = &[
@@ -259,6 +260,7 @@ pub const SUB_PHASES: &[&str] = &[
     "map",
     "points",
     "base",
+    "last",
     "defined",
     "hunt",
     "check",
@@ -780,6 +782,8 @@ struct State {
     model_hashes: Vec<(String, String)>,
     tools: Vec<ToolIdentity>,
     counts: Vec<(String, u64)>,
+    /// The claims of the engine `cones` that rest on chosen values, by the checker.
+    chosen: u64,
     /// The text of `register-unmatched.txt`, set when the candidates of a netlist run are made.
     register_unmatched: Option<String>,
     /// The record file of the run (`equiv-record`), read with the netlist.
@@ -979,7 +983,8 @@ fn run(
         std::mem::take(&mut st.model_hashes),
         std::mem::take(&mut st.tools),
     )
-    .with_held(std::mem::take(&mut st.held));
+    .with_held(std::mem::take(&mut st.held))
+    .with_chosen(st.chosen);
     // A refusal says so itself (`EQV0005` with its reasons); the summary of a verdict adds the
     // hint for an empty set of bits only when nothing was refused.
     let mut diagnostics = std::mem::take(&mut st.diags);
@@ -2198,8 +2203,11 @@ fn certify_cones(
     );
     match checked {
         Ok(s) => {
+            st.chosen = s.chosen + s.reset_chosen;
             for (name, n) in [
                 ("cert-points", s.points),
+                ("cert-chosen", s.chosen),
+                ("cert-reset-chosen", s.reset_chosen),
                 ("cert-reset-claims", s.reset_claims),
                 ("cert-steps", s.steps),
                 ("cert-asked", s.asked),

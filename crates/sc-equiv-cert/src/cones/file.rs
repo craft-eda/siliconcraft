@@ -11,7 +11,8 @@
 //! ```text
 //! map       <n>, for each gold register bit: 0 no entry, 1 the constant 0, 2 the constant 1,
 //!           else 3 + twice the latch + the complement
-//! sections  <n>, for each: <0 for one step, or 1 + the step of the reset phase>
+//! sections  <n>, for each: <0 for one step, or 1 + the step of the reset phase>,
+//!           <whether it is about the claims with the choices put in>
 //!   leaves    <n>, for each: <kind> <number> <step>
 //!   gates     <n>, for each: twice the distance of the first operand + the XOR flag, the distance
 //!             of the second (from the literal of the gate)
@@ -19,6 +20,10 @@
 //!   cuts      <n>, for each: the points and two lists of gates
 //!   parities  <n>, for each: the equations and the rest
 //!   words     <n>, for each: the number of steps it reads, the bits and the adders
+//! choices   the values of undefined bits, one graph for all
+//!   leaves    as in a section
+//!   gates     as in a section
+//!   bits      <n>, for each: <the input that is the undefined bit> <the literal of its value>
 //! ```
 //!
 //! The nodes of a section are the constant 0, the leaves, then the gates. A reader never allocates by
@@ -124,6 +129,8 @@ pub struct Claims {
     pub registers: Vec<Register>,
     /// The cells that are not modelled.
     pub cells: Vec<Cell>,
+    /// The inputs that are undefined bits of gold. No other input may get a value by a choice.
+    pub undefined: Vec<Lit>,
 }
 
 impl Claims {
@@ -165,6 +172,9 @@ impl Claims {
                 write!(w, " {x}")?;
             }
             writeln!(w)?;
+        }
+        for l in &self.undefined {
+            writeln!(w, "undefined {l}")?;
         }
         writeln!(w, "end")
     }
@@ -212,6 +222,7 @@ impl Claims {
                     out.register_bits = u64::from(k);
                 }
                 ("port", &[k]) => out.ports.push(k),
+                ("undefined", &[l]) => out.undefined.push(l),
                 ("reset", &[l, high]) => out.resets.push((l, flag(high)?)),
                 ("output", &[p, gold, undefined, netlist]) => out.compares.push(Compare {
                     kind: Compared::Output(p),
@@ -382,6 +393,8 @@ pub struct Cut {
 pub struct Section {
     /// `None` for the claims about one step from any state, else the step of the reset phase.
     pub reset_step: Option<u32>,
+    /// Whether it is about the claims with the choices put in.
+    pub chosen: bool,
     /// The leaves: nodes 1 and on.
     pub leaves: Vec<Name>,
     /// The gates after the leaves: whether it is an XOR, and the operands.
@@ -396,6 +409,18 @@ pub struct Section {
     pub words: Vec<Word>,
 }
 
+/// A value for some of the undefined bits of gold, as functions of the state of the netlist and the
+/// inputs of the same step.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choices {
+    /// The leaves of the graph: nodes 1 and on.
+    pub leaves: Vec<Name>,
+    /// The gates after the leaves, as in a [`Section`].
+    pub gates: Vec<(bool, [Lit; 2])>,
+    /// The inputs that are undefined bits, by position, each with its value.
+    pub bits: Vec<(u32, Lit)>,
+}
+
 /// A certificate.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Certificate {
@@ -403,6 +428,8 @@ pub struct Certificate {
     pub map: Vec<Option<Entry>>,
     /// The proofs.
     pub sections: Vec<Section>,
+    /// The values of undefined bits, one for each in the whole certificate.
+    pub choices: Choices,
 }
 
 struct Out<'a, W>(&'a mut W);
@@ -432,9 +459,8 @@ impl<W: Write> Out<'_, W> {
         v.iter().try_for_each(|x| each(self, x))
     }
 
-    fn section(&mut self, s: &Section) -> std::io::Result<()> {
-        self.num(s.reset_step.map_or(0, |t| u64::from(t) + 1))?;
-        self.list(&s.leaves, |o, n| {
+    fn graph(&mut self, leaves: &[Name], gates: &[(bool, [Lit; 2])]) -> std::io::Result<()> {
+        self.list(leaves, |o, n| {
             let (kind, number, step) = match *n {
                 Name::State(k) => (0, k, 0),
                 Name::Input(k, t) => (1, k, t),
@@ -443,12 +469,24 @@ impl<W: Write> Out<'_, W> {
             };
             o.nums(&[kind, number, step])
         })?;
-        self.num(s.gates.len() as u64)?;
-        for ((xor, [a, b]), k) in s.gates.iter().zip(0u64..) {
-            let own = 2 * (1 + s.leaves.len() as u64 + k);
+        self.num(gates.len() as u64)?;
+        for ((xor, [a, b]), k) in gates.iter().zip(0u64..) {
+            let own = 2 * (1 + leaves.len() as u64 + k);
             self.num(own.wrapping_sub(u64::from(*a)) << 1 | u64::from(*xor))?;
             self.num(own.wrapping_sub(u64::from(*b)))?;
         }
+        Ok(())
+    }
+
+    fn choices(&mut self, c: &Choices) -> std::io::Result<()> {
+        self.graph(&c.leaves, &c.gates)?;
+        self.list(&c.bits, |o, (k, l)| o.nums(&[*k, *l]))
+    }
+
+    fn section(&mut self, s: &Section) -> std::io::Result<()> {
+        self.num(s.reset_step.map_or(0, |t| u64::from(t) + 1))?;
+        self.num(u64::from(s.chosen))?;
+        self.graph(&s.leaves, &s.gates)?;
         self.list(&s.steps, |o, s| {
             o.nums(&[s.a, s.b])?;
             match s.by {
@@ -657,18 +695,43 @@ impl<R: BufRead> In<R> {
         })
     }
 
-    fn section(&mut self) -> Got<Section> {
-        let reset_step = self.num()?.checked_sub(1);
+    /// The leaves and gates of a graph, and the number of its nodes.
+    #[allow(
+        clippy::type_complexity,
+        reason = "the two lists of a graph, as its owner has them"
+    )]
+    fn graph(&mut self) -> Got<(Vec<Name>, Vec<(bool, [Lit; 2])>, u32)> {
         let leaves = self.list(Self::leaf)?;
         let gates = self.gates(leaves.len())?;
         let nodes = 1 + leaves.len() + gates.len();
         if nodes > MAX_NODES {
-            return Err(self.bad("a section has too many nodes"));
+            return Err(self.bad("a graph has too many nodes"));
         }
-        let nodes = u32::try_from(nodes).unwrap_or(u32::MAX);
+        Ok((leaves, gates, u32::try_from(nodes).unwrap_or(u32::MAX)))
+    }
+
+    fn choices(&mut self) -> Got<Choices> {
+        let (leaves, gates, nodes) = self.graph()?;
+        let bits = self.list(|s| Ok((s.num()?, s.lit(nodes)?)))?;
+        Ok(Choices {
+            leaves,
+            gates,
+            bits,
+        })
+    }
+
+    fn section(&mut self) -> Got<Section> {
+        let reset_step = self.num()?.checked_sub(1);
+        let chosen = match self.num()? {
+            0 => false,
+            1 => true,
+            _ => return Err(self.bad("an unknown kind of section")),
+        };
+        let (leaves, gates, nodes) = self.graph()?;
         let pair = |s: &mut Self| Ok([s.lit(nodes)?, s.lit(nodes)?]);
         let out = Section {
             reset_step,
+            chosen,
             leaves,
             gates,
             steps: self.list(|s| s.step(nodes))?,
@@ -715,7 +778,8 @@ impl Certificate {
                 Some(Entry::Latch(k, inverted)) => 3 + 2 * u64::from(*k) + u64::from(*inverted),
             })
         })?;
-        o.list(&self.sections, Out::section)
+        o.list(&self.sections, Out::section)?;
+        o.choices(&self.choices)
     }
 
     /// Reads the file. Every number that names a node, a step before or an entry is in range
@@ -739,9 +803,14 @@ impl Certificate {
             })
         })?;
         let sections = s.list(In::section)?;
+        let choices = s.choices()?;
         if s.byte()?.is_some() {
-            return Err(s.bad("more after the last section"));
+            return Err(s.bad("more after the choices"));
         }
-        Ok(Certificate { map, sections })
+        Ok(Certificate {
+            map,
+            sections,
+            choices,
+        })
     }
 }

@@ -20,6 +20,9 @@
 //! map, the proof steps and the reset phase go to the checker as a certificate (`certify`), and it
 //! makes the claims itself (`sc_equiv_cert::cones`).
 //!
+//! A point that stays open for free values of the undefined bits is asked once more with chosen ones
+//! (`fill`). The checker makes that claim itself too.
+//!
 //! A guess of the samples whose point fails is taken back and the points that read it are asked
 //! again, a bounded number of times.
 //!
@@ -33,6 +36,7 @@ mod base;
 pub(crate) mod certify;
 pub(crate) mod cover;
 mod exact;
+mod fill;
 pub(crate) mod graph;
 mod guess;
 pub(crate) mod hunt;
@@ -54,6 +58,7 @@ use sc_equiv_search::record::Record;
 use sc_kernel::Job;
 
 use base::Base;
+use fill::Choices;
 use map::{Entry, RegisterMap, Source};
 use points::{Answer, Effort, Point, Points, What, Work};
 use report::{Defined, Outcome, name_of};
@@ -116,6 +121,12 @@ pub enum Fault {
     OtherInput,
     /// The certificate has no proof steps.
     LostSteps,
+    /// When a claim reads an undefined bit, no claim is proved for all values.
+    OpenForFree,
+    /// The chosen values are random functions of the netlist and the inputs, by this seed.
+    AnyChoice(u64),
+    /// Every point that rests on a chosen value counts as one that changes with it.
+    Leak,
 }
 
 /// The position of the register bit with the declared name `name`, for the seeded errors.
@@ -153,6 +164,9 @@ fn spoil_map(step: &Step, map: &mut RegisterMap, faults: &[Fault]) {
             Fault::NoRegisterPoint { .. }
             | Fault::NoComparePoint { .. }
             | Fault::OtherInput
+            | Fault::OpenForFree
+            | Fault::AnyChoice(_)
+            | Fault::Leak
             | Fault::LostSteps => continue,
         };
         let source = Source::Seeded;
@@ -178,6 +192,9 @@ fn spoil_points(step: &Step, points: &mut Points, faults: &[Fault]) {
             | Fault::Constant { .. }
             | Fault::NoEntry { .. }
             | Fault::OtherInput
+            | Fault::OpenForFree
+            | Fault::AnyChoice(_)
+            | Fault::Leak
             | Fault::LostSteps => continue,
         }
         assert!(points.list.len() < n, "no point to drop for {f:?}");
@@ -199,6 +216,8 @@ struct Asked {
     points: Points,
     answers: Vec<Answer>,
     base: Base,
+    /// The points that read a chosen value and change with it where gold is defined.
+    leaks: Vec<Point>,
 }
 
 /// The state of a run.
@@ -213,6 +232,8 @@ struct Run<'a> {
     /// change since.
     sections: Vec<Section>,
     work: Work,
+    /// The values of undefined bits, for the points that stayed open without.
+    choices: Choices,
 }
 
 impl Run<'_> {
@@ -227,7 +248,18 @@ impl Run<'_> {
             .filter(|p| !self.known.contains_key(&slot(p.what)))
             .copied()
             .collect();
-        let r = points::prove(step, &self.map, &ask, &self.effort, self.job)?;
+        let mut r = points::prove(step, &self.map, &ask, None, &self.effort, self.job)?;
+        if self.cfg.faults.contains(&Fault::OpenForFree) {
+            let undefined: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
+            if self
+                .reads(&ask, &|v| undefined.contains(&v))
+                .contains(&true)
+            {
+                r.section.steps.clear();
+                let holds = r.answers.iter_mut().filter(|a| **a == Answer::Holds);
+                holds.for_each(|a| *a = Answer::Open);
+            }
+        }
         self.work = self.work.plus(r.work);
         self.sections.push(r.section);
         for (p, a) in ask.iter().zip(r.answers) {
@@ -282,18 +314,98 @@ impl Run<'_> {
             let (points, answers) = self.ask()?;
             drop(phase);
             let phase = live.phase("base");
-            let proved: Vec<bool> = answers.iter().map(|a| *a == Answer::Holds).collect();
+            let proved: Vec<bool> = answers.iter().map(Answer::is_proved).collect();
             let base = base::check(self, &points.list, &proved)?;
             drop(phase);
             let asked = Asked {
                 points,
                 answers,
                 base,
+                leaks: Vec::new(),
             };
             if rounds == TRIES || !self.take_back(&asked) {
                 return Ok((asked, rounds));
             }
         }
+    }
+
+    /// Asks the points that stayed open once more, with the carries inside the words: for free values
+    /// of the undefined bits first, and those that are still open for chosen ones. A failure for
+    /// those says nothing: the point stays open. Then the base again, for the run of gold with these
+    /// values.
+    fn last(&mut self, asked: &mut Asked) -> Result<(), Diagnostic> {
+        let step = self.step;
+        let list = &asked.points.list;
+        let open: Vec<usize> = (0..list.len())
+            .filter(|k| asked.answers[*k] == Answer::Open)
+            .collect();
+        let points: Vec<Point> = open.iter().map(|k| list[*k]).collect();
+        self.choices = fill::choices(step, &self.map, &points, self.effort.seed)?;
+        for f in self.cfg.faults {
+            if let Fault::AnyChoice(seed) = f {
+                self.choices.randomize(step, *seed);
+            }
+        }
+        let free = Effort {
+            carries: true,
+            ..self.effort
+        };
+        let more = Effort {
+            escalation: self.effort.escalation.saturating_mul(4),
+            ..free
+        };
+        let mut passes = vec![(false, free), (true, more)];
+        if self.choices.is_empty() {
+            passes = vec![(false, more)];
+        } else if self.cfg.faults.contains(&Fault::OpenForFree) {
+            passes.remove(0);
+        }
+        for (chosen, effort) in passes {
+            let open: Vec<usize> = (0..list.len())
+                .filter(|k| asked.answers[*k] == Answer::Open)
+                .collect();
+            if open.is_empty() {
+                break;
+            }
+            let points: Vec<Point> = open.iter().map(|k| list[*k]).collect();
+            let choices = chosen.then_some(&self.choices);
+            let r = points::prove(step, &self.map, &points, choices, &effort, self.job)?;
+            self.work = self.work.plus(r.work);
+            self.sections.push(r.section);
+            let rests = self.reads(&points, &|v| chosen && self.choices.has(v));
+            for ((k, a), rests) in open.into_iter().zip(r.answers).zip(rests) {
+                match a {
+                    Answer::Holds if rests => asked.answers[k] = Answer::Chosen,
+                    Answer::Holds => asked.answers[k] = Answer::Holds,
+                    // A failure for all values is one of the design.
+                    Answer::Fails(_) if !chosen => asked.answers[k] = a,
+                    _ => {}
+                }
+            }
+        }
+        // Simulation: does a defined bit change with one of these bits all the same? All points that
+        // read one are looked at: a claim of the reset phase can rest on a value too.
+        let reads = self.reads(list, &|v| self.choices.has(v));
+        let chosen: Vec<Point> = { list.iter().zip(reads) }
+            .filter(|(_, reads)| *reads)
+            .map(|(p, _)| *p)
+            .collect();
+        let mut leaks = fill::leaks(step, &self.map, &self.choices, &chosen, self.effort.seed)?;
+        if self.cfg.faults.contains(&Fault::Leak) {
+            leaks = (0..chosen.len()).collect();
+        }
+        asked.leaks = leaks.into_iter().map(|k| chosen[k]).collect();
+        let proved: Vec<bool> = asked.answers.iter().map(Answer::is_proved).collect();
+        asked.base = base::check(self, list, &proved)?;
+        Ok(())
+    }
+
+    /// For each of `points` whether it reads a variable that is no gate and for which `is` holds.
+    fn reads(&self, points: &[Point], is: &dyn Fn(u32) -> bool) -> Vec<bool> {
+        let live = view::reached(self.step, points.iter().flat_map(Point::lits));
+        let read = view::run(self.step, &live, &mut view::Any, &mut |_, v| is(v));
+        let any = |p: &Point| p.lits().iter().any(|l| read[l.var() as usize]);
+        points.iter().map(any).collect()
     }
 }
 
@@ -387,7 +499,7 @@ fn defined(
     Ok(())
 }
 
-/// Runs the check. `live` opens the phases `map`, `points`, `base`, `defined` and
+/// Runs the check. `live` opens the phases `map`, `points`, `base`, `last`, `defined` and
 /// `hunt`.
 ///
 /// # Errors
@@ -423,8 +535,17 @@ pub(crate) fn check(
         known: Answers::new(),
         sections: Vec::new(),
         work: Work::default(),
+        choices: Choices::default(),
     };
     let (mut end, rounds) = run.rounds(live)?;
+    // With a claim that fails the netlist is not proved, whatever a hard claim beside it says.
+    let fails = end.answers.iter().any(|a| matches!(a, Answer::Fails(_)));
+    let ask = !fails || cfg.faults.contains(&Fault::OpenForFree);
+    if ask && end.answers.contains(&Answer::Open) {
+        let phase = live.phase("last");
+        run.last(&mut end)?;
+        drop(phase);
+    }
 
     let mut out = report::make(&run, &end);
     if out.refused.is_some() {
@@ -433,6 +554,7 @@ pub(crate) fn check(
     out.certificate = Certificate {
         map: certify::map(step, &run.map),
         sections: std::mem::take(&mut run.sections),
+        choices: run.choices.certificate(step),
     };
     out.certificate.sections.append(&mut end.base.sections);
     if cfg.faults.contains(&Fault::LostSteps) {

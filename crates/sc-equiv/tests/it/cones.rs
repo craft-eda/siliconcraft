@@ -748,6 +748,47 @@ fn the_choice_of_an_undefined_bit_hides_no_error() {
     }
 }
 
+/// The same netlists when no claim is proved for all values of the undefined bits: the right one is
+/// equivalent on chosen values, and the verdict and the report say so; the wrong ones differ.
+#[test]
+fn a_claim_on_a_chosen_value_is_counted_and_hides_no_error() {
+    let open = [Fault::OpenForFree];
+    let r = map_run(MAP, &open);
+    assert_eq!(r.verdict.status(), RunStatus::Equivalent);
+    let m = message(&r, "EQV0001");
+    assert!(m.contains(" on chosen values of undefined bits"), "{m}");
+    assert!(
+        r.verdict
+            .to_canonical_json()
+            .contains("\"claims_on_chosen_values\":")
+    );
+    let count = |r: &Report, name: &str| {
+        let found = r.stats.counts.iter().find(|c| c.0 == name);
+        found.map_or(0, |c| c.1)
+    };
+    let n = count(&r, "points-chosen");
+    assert!(n > 0);
+    assert_eq!(count(&r, "cert-chosen"), n);
+    // Free values are enough here, and then nothing is counted or said.
+    let free = map_run(MAP, &[]);
+    assert_eq!(count(&free, "points-chosen"), 0);
+    assert_eq!(count(&free, "cert-chosen"), 0);
+    assert!(!message(&free, "EQV0001").contains("chosen"));
+
+    let hi = MAP.replace(".LO(lo)", ".HI(lo)");
+    assert_eq!(map_run(&hi, &open).verdict.status(), RunStatus::Equivalent);
+    for wrong in [".A0(lo)", ".A0(v_i[2])"] {
+        let text = hi.replace(".A0(v_i[0])", wrong);
+        let r = map_run(&text, &open);
+        assert_eq!(r.verdict.status(), RunStatus::Different, "{wrong}");
+    }
+    // A defined bit that changes with the value of an undefined one: nothing is proved.
+    let r = map_run(MAP, &[Fault::OpenForFree, Fault::Leak]);
+    assert_eq!(r.verdict.status(), RunStatus::InternalError);
+    assert_eq!(r.verdict.counts().proved, 0);
+    message(&r, "EQV0036");
+}
+
 /// An encoder that lets the chosen value reach a defined bit (a seeded fault) is found before a
 /// claim counts: with it, a netlist that reads 1 everywhere has the value of gold.
 #[test]
@@ -1049,4 +1090,38 @@ fn a_run_that_finds_a_difference_opens_known_phases() {
     ] {
         assert!(phases.iter().any(|x| x == p), "no `{p}` in {phases:?}");
     }
+}
+
+/// A gold register that loads `s ? x : a & b` in the reset phase, and a flop that loads `a & b`. The
+/// value of x reads the inputs of that step, the same ones that gold and the netlist read there.
+#[test]
+fn a_chosen_value_in_the_reset_phase_reads_the_inputs_of_the_step() {
+    let side = |gold: bool| {
+        let (mut b, clk, a) = top();
+        let (c, s) = (b.input("b", 1), b.input("s", 1));
+        let x = b.bit(Bit4::X);
+        let both = b.node(Op::And, &[a, c], 1);
+        let value = if gold {
+            b.node(crate::cones_random::MUX, &[s, x, both], 1)
+        } else {
+            both
+        };
+        let q = b.sig(1);
+        let d = b.node(crate::cones_random::MUX, &[RST, value, q], 1);
+        let r = b.reg("q", clk, d, q);
+        if gold {
+            r.init = Some(Bits4::from_u64(1, 0));
+        }
+        b.output("y", q);
+        b
+    };
+    let mut chosen = 0;
+    for seed in 0..40 {
+        let faults = [Fault::OpenForFree, Fault::AnyChoice(seed)];
+        let f = models_with(side(true), side(false), ("rst", Level::High), &faults);
+        assert_eq!(f.proved, [true], "{seed}: {}", f.table);
+        let s = f.files.check(&f.files.certificate, &f.proved).unwrap();
+        chosen += s.reset_chosen;
+    }
+    assert!(chosen > 20, "{chosen}");
 }

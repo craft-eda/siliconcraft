@@ -364,7 +364,8 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0036,
         summary: "an undefined bit reaches a defined one",
         explanation: "The engine `cones` asks its claims for every value of each undefined bit of \
-                      gold. A bit of gold that is defined changed with such a value, so the \
+                      gold, and looks by simulation at those that it proves for chosen values \
+                      only. A bit of gold that is defined changed with such a value, so the \
                       encoding of gold is wrong and no claim about it counts. This is an \
                       internal error, never a difference in the design. The message names the \
                       bits. Report it with the run directory. Severity: error.",

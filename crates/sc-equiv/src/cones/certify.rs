@@ -81,6 +81,9 @@ pub(crate) fn claims(step: &Step, reset_steps: u32) -> Result<cert::Claims, Stri
                 .collect::<Result<_, _>>()?,
         });
     }
+    for l in &step.undefined {
+        out.undefined.push(lit(*l)?);
+    }
     Ok(out)
 }
 
@@ -129,7 +132,7 @@ pub(super) fn section(
     cone: &Cone,
     proof: Proof,
     names: impl Fn(u32) -> Name,
-    reset_step: Option<u32>,
+    (reset_step, chosen): (Option<u32>, bool),
 ) -> cert::Section {
     let end = u32::try_from(cone.len()).unwrap_or(u32::MAX);
     // The nodes of a section are the constant, the leaves and then the gates.
@@ -184,6 +187,7 @@ pub(super) fn section(
     };
     cert::Section {
         reset_step,
+        chosen,
         leaves,
         gates,
         steps: steps.collect(),

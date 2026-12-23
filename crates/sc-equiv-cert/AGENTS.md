@@ -13,6 +13,7 @@ Layer 3, see `xtask/layers.toml`. The certificate stage: the driver and judge of
   - A step is checked with the classes by the steps before it only (`Proof::find` with the number of the step). A read of a later class makes the induction over the list wrong.
   - Every clause of a CNF is true for all values of the leaves, given the steps before the first claim in it, or stands behind the guard of a claim. A claim set apart is proved alone from everything before it.
   - The checker takes no list of claims from the certificate. `Design::new` compares the list of literals with the counts of the models.
+  - `choice.rs` checks the values that a certificate chooses for undefined bits. A value for any other input, or a second one for a bit, makes a claim about less than it has to say: that is a wrong accept. The claims are asked with free values first, and those that need a choice are counted.
   - A leaf has a name, and two leaves with one name are one variable. Anything that is not known is a refusal.
 
 ## Dependency rule

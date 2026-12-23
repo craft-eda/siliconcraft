@@ -2,7 +2,9 @@
 
 #![allow(clippy::unwrap_used, reason = "test code: one list of errors")]
 
-use sc_equiv::cert::checker::cones::file::{Certificate, Entry, Linear, Rule, Section, Step};
+use sc_equiv::cert::checker::cones::file::{
+    Certificate, Choices, Entry, Linear, Rule, Section, Step,
+};
 use sc_equiv::cert::checker::cones::logic::Name;
 
 /// Puts one error into `cert`, and tells what it is. `None` when the place that was drawn has nothing
@@ -33,12 +35,67 @@ pub fn spoil(below: &mut dyn FnMut(usize) -> usize, cert: &mut Certificate) -> O
         cert.sections[k].reset_step = [None, Some(0), Some(1)][below(3)];
         return Some(format!("section {k} is about another step"));
     }
+    if !cert.choices.bits.is_empty() && below(3) == 0 {
+        return in_choices(below, &mut cert.choices);
+    }
+    if below(20) == 0 {
+        let k = pick(below, cert.sections.len())?;
+        cert.sections[k].chosen ^= true;
+        return Some(format!("section {k} is about the other kind of claim"));
+    }
     let k = pick(below, cert.sections.len())?;
     if below(2) == 0 {
         in_steps(below, &mut cert.sections[k])
     } else {
         in_entries(below, &mut cert.sections[k])
     }
+}
+
+/// An error in the values of the undefined bits.
+fn in_choices(below: &mut dyn FnMut(usize) -> usize, c: &mut Choices) -> Option<String> {
+    let small = |n: usize| u32::try_from(n).unwrap();
+    let nodes = 1 + c.leaves.len() + c.gates.len();
+    let k = pick(below, c.bits.len())?;
+    let input = small(below(12));
+    Some(match below(7) {
+        0 => {
+            c.bits[k].1 ^= 1;
+            format!("value {k} is the complement")
+        }
+        1 => {
+            c.bits[k].1 = small(below(2 * nodes));
+            format!("value {k} is another literal")
+        }
+        2 => {
+            // Nearly always a real input: a value for one makes a claim too weak.
+            c.bits[k].0 = input;
+            format!("value {k} is for input {input}")
+        }
+        3 => {
+            c.bits.push((input, small(below(2 * nodes))));
+            format!("a value for input {input} is new")
+        }
+        4 => {
+            let value = c.bits[k].1;
+            c.bits.push((c.bits[k].0, value ^ 1));
+            format!("value {k} is there twice")
+        }
+        5 => {
+            let l = pick(below, c.leaves.len())?;
+            c.leaves[l] = [
+                Name::State(input),
+                Name::Input(input, 0),
+                Name::Start(input),
+                Name::Free(input, 0),
+            ][below(4)];
+            format!("leaf {l} of the choices is another variable")
+        }
+        _ => {
+            let g = pick(below, c.gates.len())?;
+            c.gates[g].0 ^= true;
+            format!("gate {g} of the choices is of the other kind")
+        }
+    })
 }
 
 fn pick(below: &mut dyn FnMut(usize) -> usize, n: usize) -> Option<usize> {

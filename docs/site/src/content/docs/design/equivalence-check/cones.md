@@ -2,10 +2,9 @@
 title: One check for each cone
 description: "The engine `cones`: a fixed register map, one claim of one step for each cone and a check of the reset phase, why that proves the netlist, what is trusted, and the measured cost."
 ---
-
 The engine `cones` (`equiv.engine = cones`) proves a netlist against the RTL without a joint induction. It fixes what stands for each register of the RTL in a state of the netlist, asks one claim about one clock step for each cone, and checks that the correspondence holds after the reset. No claim needs the proof of another one, so all of them go to the proof engine `sc-prove` in one run and an open claim takes nothing else down but what reads it.
 
-The proof goes to the checker of `sc-equiv-cert` as a certificate ([The certificate](#the-certificate)). A bit is proved only when the checker accepts it, so a fault in `sc-prove` or in the search for the register map can cost a proof but never hide a difference at a bit that gold defines. That gold defines the bit is shown by a run from reset that is replayed ([Bits that gold defines](#bits-that-gold-defines)). The engine is off by default.
+The proof goes to the checker of `sc-equiv-cert` as a certificate ([The certificate](#the-certificate)). A bit is proved only when the checker accepts it, so a fault in `sc-prove`, in the search for the register map or in the choice of values can cost a proof but never hide a difference at a bit that gold defines. That gold defines the bit is shown by a run from reset that is replayed ([Bits that gold defines](#bits-that-gold-defines)). The engine is off by default.
 
 ## The claims
 
@@ -22,7 +21,7 @@ Gold is encoded with registers that hold a 0 or a 1 (`sc_equiv_model::step`). A 
 
 A gold bit without an entry is a free variable: a claim that holds, holds for each of its values. Such bits are counted and named (`EQV0035`).
 
-An undefined bit of gold is a free input of the graph, one for each bit that an x constant or a slice outside its value makes. So a claim is a claim for every value of these bits, and a proved one says that no value that has no meaning reaches a defined bit. `EQV0036` names a claim that fails for this reason: it is a defect of the encoding of gold.
+An undefined bit of gold is a free input of the graph, one for each bit that an x constant or a slice outside its value makes. So a claim is a claim for every value of these bits, and a proved one says that no value that has no meaning reaches a defined bit. `EQV0036` names a claim that fails for this reason: it is a defect of the encoding of gold. A claim that nothing proves this way is asked again with [chosen values](#chosen-values).
 
 The set of points is bookkeeping that no solver sees. The checker does not take it from the engine: it collects the points from the graph and the register map.
 
@@ -37,6 +36,23 @@ The phase is taken step by step. $H$ is the set of register bits for which the m
 3. A register bit that is not proved leaves $H$ and carries its own logic on, with the value of the netlist where it is undefined.
 
 After the phase every register bit that a cone reads must be in $H$. It is not enough to check the entries that no start satisfies: a register can read a wrong start in the first reset step and keep the result. The inputs of cells that are not modelled are compared in every step of the phase, because their later outputs depend on what they were fed.
+
+With chosen values the phase follows the run of gold that takes them: in every step the same functions, on the state and the inputs of that step.
+
+## Chosen values
+
+Where gold is x the netlist may take any value, so gold may take a value too. Synthesis picked one, and a gold with the same value shares its logic with the netlist: the operands of a sum are equal in every state, and two sums are one word. With free values they are equal only where gold is defined, and no engine here proves two multiply-adds equal under such a condition.
+
+So when no claim fails, one that stays open is asked again with more effort: with the [carries inside the words](/design/frontend-and-synthesis/equivalence/#the-self-check) for free values, and then with a function $c_k(n,i)$ of the state of the netlist and the inputs in place of each undefined bit $k$ that has one:
+
+- **What it says.** Let $\kappa$ be these functions. A claim with them says that $u \lor v = o$ holds in the run of gold that takes the value $c_k$ at each undefined bit, and the value of the netlist in a register whose next value is undefined. A claim for free values holds for $\kappa$ too. So when each claim is proved in one of the two ways, all hold for $\kappa$, and the theorem below is about one run of gold: its second reading, gold that chooses its undefined bits, needs nothing more.
+- **Why it is the same claim where the encoder is right.** The encoder has two properties: (a) no literal $u$ depends on an undefined bit, and (b) $u$ is 1 wherever $v$ depends on one. With (a) and (b) neither $u$ nor a defined value changes with $\kappa$, so the claim with $\kappa$ is the claim for all values. Both are needed: with $v = 1$, $o = 0$ and $u$ itself an undefined bit, the value 1 would prove a wrong netlist. The encoder is trusted already, and its test compares both for random modules (`check_fills` of `sc-equiv-model`). What is lost is a second look at each design.
+- **What the checker refuses.** A value for an input that `step.claims` does not list as an undefined bit: a claim about less than all inputs would be wrong. A value for a bit that the netlist reads. Two values for one bit, because there is one run. A value that reads anything but register bits of the netlist and inputs of the design in the same step: no undefined bit, so there is no cycle, no output of a cell, no register bit of gold.
+- **The reset phase.** The bits of $H$ need no question after a step whose claims are proved: these claims hold for $\kappa$ on every state and input, so on those of the step, with the resets active. A bit outside $H$ carries its value of the run with $\kappa$, which is the value of the netlist where it is undefined. A claim that is asked is asked for free values of the step first and then for $\kappa$.
+- **Leaks.** For all claims that read a bit with a chosen value the engine compares gold and its rail $u$ with the chosen values and with random ones, on 1024 random inputs and states: half of them states of the map, half any state of gold, as the reset phase has them. A defined bit or a rail that changes is `EQV0036`, an internal error, and nothing is proved. This is simulation, no proof.
+- **How it is reported.** The number of these claims, by the checker, with those of the reset phase that read a chosen value of an earlier step, is in the summary, in `verdict.json` and in the counts, and `equiv/points.tsv` marks each. A run without one says nothing.
+
+The values are found by simulation (`cones/fill.rs`): a constant, one of the rows of an array read, or a tree over the low bits of its index, whichever makes the most signals of gold equal to a signal of the netlist. They are not trusted.
 
 ## Why the claims prove the netlist
 
@@ -124,14 +140,14 @@ Three files in `equiv/cert/`:
 | File | Trusted | Content |
 |---|---|---|
 | `step.aig` | yes | the graph of one step, AIGER 1.9 |
-| `step.claims` | yes | text: which literal is which output, cell input, register bit, reset and cell output, with the widths and counts of the models |
-| `cones.cert` | no | the register map, and sections: a graph with named leaves and a list of equalities, each with the rule that proves it |
+| `step.claims` | yes | text: which literal is which output, cell input, register bit, reset, cell output and undefined bit, with the widths and counts of the models |
+| `cones.cert` | no | the register map, sections (a graph with named leaves and a list of equalities, each with the rule that proves it) and the values of undefined bits, one graph for all |
 
 A section is about one step from any state or about a step of the reset phase. Its leaves say which variable they are, so nothing has to agree on a numbering. The checker (`sc-equiv-cert`, `src/cones/`) uses no code of the engine:
 
 1. **Claims.** It makes the points and their graph from the first two files and the map. The list of literals has to have every output bit, cell input bit and register bit that the models count.
 2. **Steps.** It checks each equality of a section under the assumption that those before it hold, so by induction over the list all of them hold. The classes keep the number of the step that merged them, so the state before any step can be read at any time and the steps are checked in parallel.
-3. **Meeting.** It reads the graph of the claims into the classes of the section, gate by gate by kind and operands. A claim is proved when its two sides land in one class. A claim that the engine forgot, or proved for another map, does not.
+3. **Meeting.** It reads the graph of the claims into the classes of the section, gate by gate by kind and operands. A claim is proved when its two sides land in one class. A claim that the engine forgot, or proved for another map, does not. The claims that are left are made again with the chosen values put in, and meet the sections that are about those.
 4. **Reset phase.** It unrolls the phase itself by the rules of [The base](#the-base). What one step does not decide needs a section for that step.
 
 | Rule of a step | What the checker does |
@@ -150,14 +166,14 @@ A section is about one step from any state or about a step of the reset phase. I
 
 ## Evidence
 
-Our measurement: the netlist check on netlists of our own synthesis (sky130) with its record, 16 threads, CaDiCaL 3.0.1 and lrat-trim 0.2.1. The host has 20 cores and 28 threads and had a load of 50 to 63 from other jobs, so the wall and CPU times are upper bounds. `cvfpu.full` ran beside another run. Efficiency is CPU over wall time times threads.
+Our measurement: the netlist check on netlists of our own synthesis (sky130) with its record, 16 threads, CaDiCaL 3.0.1 and lrat-trim 0.2.1. The host has 20 cores and 28 threads and had a load of 50 to 63 from other jobs, so the wall and CPU times are upper bounds. `cvfpu.full` ran beside other runs, at a load of 25 to 106. Efficiency is CPU over wall time times threads.
 
 | Design | Claims | Open | Outputs proved | Wall | CPU | Peak memory | Efficiency |
 |---|---|---|---|---|---|---|---|
 | `ibex.minimal` | 2,401 | 0 | 394 of 394 | 6.6 s | 36 s | 437 MiB | 0.34 |
 | `cv32e40p.default` | 2,644 | 0 | 232 of 232 | 7.6 s | 44 s | 519 MiB | 0.36 |
 | `cva6.default` | 39,470 | 0 | 10,499 of 10,499 | 170 s | 1,470 s | 3,206 MiB | 0.54 |
-| `cvfpu.full` | 6,994 | 168 | 4 of 73 | not measured alone | | 3,530 MiB | |
+| `cvfpu.full` | 7,039 | 0 | 73 of 73 | 1,571 s | 6,060 s | 3,568 MiB | 0.24 |
 
 The checker alone, at a load of 12 to 23:
 
@@ -172,10 +188,20 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and 282 s of CPU for `cv32e40p.default`, with 8 threads and with its certificate.
 
 - **The base.** On `cva6.default` and `cv32e40p.default` the constants of the reset decide all 20,795 and 2,410 claims of the phase that one step leaves. `ibex.minimal` asks 177.
-- **`cvfpu.full`** stays open. The 168 open claims are not decided within their conflict budget; 158 register bits have no entry. The checker accepts the proof of the 4 outputs that do not read them.
+- **`cvfpu.full`** has multiply-adds and sums of products whose adders are not those of the source. 165 of its claims rest on chosen values: 68 output bits and 97 register bits. The others hold for free values. The checker takes about three minutes of the run: 983,797 steps, 141 words with 549,782 adders. What it needs, on the question of all claims with chosen values (8 threads, load 30 to 60):
+
+  | Without | Open claims |
+  |---|---|
+  | nothing | 0 (521 s, 1,714 s of CPU) |
+  | the carries inside a word | 163 |
+  | the adders that the difference of two words names | 91 |
+  | a quarter of the conflicts for repeated calls (4,096,000 in place of 16,384,000) | 26 |
+  | chosen values (all undefined bits free, the whole run) | 163 |
+
+  Asking open pairs over the nearest gates only, on their own logic apart from the rest, or with more conflicts for the ones that others wait for made it no faster, so none of it is there.
 - **`ibex.full`** stays open, with 13 of 394 outputs proved after 1,140 s: 733 claims fail, 55,524 run out of their conflict budget, 256 register bits have no entry, and 18 entries do not hold after one reset step.
-- **Undefined bits.** `cva6.default` has 485,292 of them. As free variables they cost the engine nothing: a value for each, chosen by simulation so that gold looks like the netlist, left as many claims open on `cvfpu.full` (163) and none on the others.
-- **Without the record** the first three designs are proved too, with entries from the samples (44, 284 and 5,600 bits). `cvfpu.full` proves no output: 4,580 claims fail and 920 register bits have no entry.
+- **Undefined bits.** `cva6.default` has 485,292 of them. As free variables they cost the engine nothing. The first three designs have no claim on a chosen value, and the work of the proof engine is the same with and without the code for it (within 1 %).
+- **Without the record** the first three designs are proved too, with entries from the samples (44, 284 and 5,600 bits), and `cvfpu.full` too: 73 of 73 outputs in 1,255 s and 5,720 s of CPU. It has 1,890 open bits, and in the samples 1,777 agree with the flop that the record names and 113 need no entry. When gold runs on its own registers in the samples, some 700 of them find no flop.
 - **Seeded errors.** 15 netlists with one error for each of the first three designs. No run is `equivalent`, and every `different` has a replayed trace from reset (6 threads, load 40 to 130):
 
   | Error | `ibex.minimal` | `cv32e40p.default` | `cva6.default` |
@@ -188,8 +214,8 @@ The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and
   | peak memory | 385 MiB | 788 MiB | 2,526 MiB |
 
   A run that is not `different` names the register bit with its values, and says whether a run from reset gets there (for example a counter carry after 101 steps that no output shows). On `cva6.default` random inputs seldom make instructions that reach the place of the error, and a few steps of the solver are too few from there.
-- **Threads.** The verdict, `points.tsv`, the certificate, the log of the checker and the runs from reset are the same at 1 and 16 threads on `ibex.minimal` and `cv32e40p.default`.
-- **Random modules** (`tests/it/cones_random.rs`): small modules of gold with every operator that is allowed, cells that are not modelled, clock gates, resets of both kinds and levels and drivers of a net, against netlists that are right or wrong, and with wrong entries of the map. The miter is decided by enumeration of its reachable states. In 90,436 decided modules no proved bit has a reachable difference and no bit called never defined is defined, and the checker accepts every certificate of the engine. 138,922 certificates got one to three random errors and were checked for all bits: 129,517 are refused, and none of the others is about a module with a reachable difference (an error can be harmless, like a step that nothing needs). Each bit that counts as compared has a reachable state that defines it, and no proved bit with such a state stays open. In 2.4 % of the modules a proved bit that no reachable state defines stays open, because no proof was found. The test shares the x rules of the encoder with the engine, so it says nothing about those; [Semantics](/design/equivalence-check/semantics/#mutation-controls) has their tests.
+- **Threads.** The verdict, `points.tsv`, the certificate, the log of the checker and the runs from reset are the same at 1 and 16 threads on `ibex.minimal` and `cv32e40p.default`; the verdict, `points.tsv` and the certificate of `cvfpu.full` at 8 and 16.
+- **Random modules** (`tests/it/cones_random.rs`): small modules of gold with every operator that is allowed, cells that are not modelled, clock gates, resets of both kinds and levels and drivers of a net, against netlists that are right or wrong, and with wrong entries of the map. The miter is decided by enumeration of its reachable states. In half of them no claim counts as proved for free values, so it has to rest on chosen ones: those of the simulation, or random functions of the netlist and the inputs. In 90,289 decided modules no proved bit has a reachable difference and no bit called never defined is defined, and the checker accepts every certificate of the engine. 7,404 of them have a proved claim on a chosen value, 416 one of the reset phase, 1,997 a cell beside it and 1,400 a reachable difference. 140,914 certificates got one to three random errors and were checked for all bits: 130,068 are refused, and none of the others is about a module with a reachable difference (an error can be harmless, like a step that nothing needs). In 10,798 the error is in the choices, such as a value for a real input or a second value for a bit. Each bit that counts as compared has a reachable state that defines it, and no proved bit with such a state stays open. In 2.7 % of the modules a proved bit that no reachable state defines stays open, because no proof was found. The test shares the x rules of the encoder with the engine, so it says nothing about those; [Semantics](/design/equivalence-check/semantics/#mutation-controls) has their tests.
 - **Random proofs** (`cones_fuzz.rs` of `sc-equiv-cert`): 250,000 lists of random steps of all rules against the truth tables of their nodes. No list with a false step is accepted.
 - **Bits that gold defines.** On `ibex.minimal`, `cv32e40p.default`, `cva6.default` and `cvfpu.full` one replayed run defines every compared bit (394, 232, 10,499 and 73), so nothing is left for the proof or the search and no bit is open. The same holds for `ibex.full` (394), `cvfpu.fp32_fma` (44) and `spi_host.default` (52). The cover model and its runs take 15 s of the 170 s and 0.4 GB of the peak memory on `cva6.default`: the same check without them, measured just before, takes 155 s, 1,445 s of CPU and 2,800 MiB. The encoding of the model is serial and takes most of the time.
 - **Copied flops.** No netlist of our flow needs them. The count `netlist-without-partner` of `stats.json` is the number of flops of the netlist that a claim reads and that no entry names. It is 0 with and without the record on `ibex.minimal`, `cv32e40p.default`, `cva6.default` and `cvfpu.full`, and 0 on `cvfpu.fp32_fma` and `spi_host.default` with it. On `ibex.full` it is 256: the search finds no entry for 256 bits of gold, and as many flops are left over. Of the tests of the engine `induct` none has a copied flop; the ones that `cones` leaves open need the enum values of a register (a fact of the reachable states, two tests), a second reading of a stored x (three) or a way back from a wrong entry of the record (one). So a claim for copied flops would be trusted code without a use, and there is none.
@@ -198,5 +224,7 @@ The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and
 
 ## What would change it
 
+- A design with more undefined bits in its arithmetic than the values here find: then a better search for them, or a claim that carries its condition through the logic, which has no need of a choice. On `cvfpu.full` 3,617 claims have a condition of their own, with up to 740,000 gates, so it would take 22 million gates.
+- A core whose errors random inputs do not reach: then inputs from a list of legal instructions, or the search from states that a program reaches.
 - A flow that copies registers, or netlists of another tool: then the certificate needs entries that say that a flop of the netlist equals another one, its complement or a constant, each with a claim of one step and one in the reset phase, like an entry of the register map. Retimed registers need more than that.
 - A design whose netlist relies on facts of the reachable states needs invariants, each proved by its own induction.

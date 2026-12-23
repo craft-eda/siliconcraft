@@ -804,6 +804,14 @@ fn reachable(aig: &Aig) -> Vec<bool> {
 #[derive(Default, Debug)]
 pub struct Count {
     spoiled: u32,
+    /// The runs with a proved claim that rests on a chosen value: about one step, in the reset phase,
+    /// in a design with a cell, and in one with a reachable difference.
+    chosen: u32,
+    chosen_reset: u32,
+    chosen_cell: u32,
+    chosen_differ: u32,
+    /// The certificates with a spoiled choice.
+    spoiled_choice: u32,
     refused: u32,
     decided: u32,
     all_proved: u32,
@@ -952,6 +960,7 @@ fn spoiled(
             continue;
         }
         n.spoiled += 1;
+        n.spoiled_choice += u32::from(cert.choices != found.files.certificate.choices);
         if found.files.check(&cert, &all).is_err() {
             n.refused += 1;
             continue;
@@ -1035,7 +1044,16 @@ fn one(seed: u64, n: &mut Count) {
     let (g, imp, mut sp, s, faults) = (case.gold, case.imp, case.spec, case.alone, case.faults);
     let (mut rng, rules) = (case.rng, Rules::exact());
     let r = &mut rng;
-    let found: Found = check_models(&g, &imp, &sp, &rules, seed, &faults)
+    // In half of the runs a claim that reads an undefined bit is left open for free values.
+    let mut with = faults.clone();
+    if r.below(2) == 0 {
+        with.push(Fault::OpenForFree);
+        // Any function is right for an undefined bit.
+        if r.below(3) > 0 {
+            with.push(Fault::AnyChoice(seed));
+        }
+    }
+    let found: Found = check_models(&g, &imp, &sp, &rules, seed, &with)
         .unwrap_or_else(|d| panic!("seed {seed}: {d:?}"));
     sp.start_pairs.clone_from(&found.pairs);
     let m = build(&g, &imp, &sp, &rules).unwrap_or_else(|d| panic!("seed {seed}: {d:?}"));
@@ -1072,11 +1090,17 @@ fn one(seed: u64, n: &mut Count) {
         );
     }
     let accepted = found.files.check(&found.files.certificate, &found.proved);
-    if let Err(why) = &accepted {
-        panic!(
+    match &accepted {
+        Err(why) => panic!(
             "seed {seed}: the certificate is refused: {why}\n{}",
             found.table
-        );
+        ),
+        Ok(s) => {
+            n.chosen += u32::from(s.chosen > 0);
+            n.chosen_reset += u32::from(s.reset_chosen > 0);
+            n.chosen_cell += u32::from(s.chosen > 0 && !both.boxes.is_empty());
+            n.chosen_differ += u32::from(s.chosen > 0 && bad.contains(&true));
+        }
     }
     spoiled(r, &found, (&g, &imp, &sp, &rules), &bad, (seed, n));
     let proved = found.proved.iter().filter(|p| **p).count();
@@ -1126,6 +1150,11 @@ fn a_proved_bit_has_no_reachable_difference() {
         ("with a sub-module", n.sub_module / 5),
         ("with a certificate that is refused", n.refused / 100),
         ("with a certificate that is spoiled", n.spoiled / 200),
+        ("with a chosen value", n.chosen / 4),
+        ("with a chosen value in the reset phase", 4 * n.chosen_reset),
+        ("with a chosen value and a cell", n.chosen_cell),
+        ("with a chosen value and a difference", n.chosen_differ),
+        ("with a spoiled choice", n.spoiled_choice / 8),
     ] {
         assert!(k >= least / 2, "too few runs {what}: {n:?}");
     }

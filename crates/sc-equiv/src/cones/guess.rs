@@ -575,7 +575,7 @@ pub(super) fn complete(
         if list.is_empty() {
             break;
         }
-        let r = points::prove(step, map, &list, effort, job)?;
+        let r = points::prove(step, map, &list, None, effort, job)?;
         let mut wrong = Vec::new();
         let mut states = Vec::new();
         for (k, a) in bits.into_iter().zip(r.answers) {

@@ -13,6 +13,9 @@
 //! The certificate is accepted when every claim is proved, every step of every section that is used
 //! holds, and the map holds after the reset phase.
 //!
+//! A claim that nothing proves for all values of the undefined bits of gold is made again with the
+//! values that the certificate chooses for them (`choice`), and is counted.
+//!
 //! What is trusted beside this module and the solver with lrat-trim: the two files of the design,
 //! which the encoder writes.
 //!
@@ -31,6 +34,7 @@ pub mod design;
 pub mod file;
 pub mod logic;
 
+mod choice;
 mod closed;
 mod cnf;
 mod poly;
@@ -42,6 +46,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::pool;
 use crate::solver::{Answer, SolveError, Solver};
+use choice::Chosen;
 use closed::Closed;
 use cnf::Asked;
 use design::{Design, Phase, Point, What};
@@ -77,6 +82,11 @@ pub struct Stats {
     pub reset_claims: u64,
     /// See `reset_claims`.
     pub reset_folded: u64,
+    /// The claims about one step, and those of the reset phase, that hold for the chosen values of the
+    /// undefined bits only.
+    pub chosen: u64,
+    /// See `chosen`.
+    pub reset_chosen: u64,
     /// The steps of the proofs.
     pub steps: u64,
     /// The steps that went to the solver.
@@ -294,12 +304,12 @@ impl Run<'_> {
         Ok(Closed::new(&proof))
     }
 
-    /// For each pair of a question whether it is proved, by the graph alone or by the sections with
-    /// the step `reset_step`.
+    /// For each pair of a question whether it is proved, by the graph alone or by the sections of
+    /// `kind`: the step of the reset phase, and whether the choices are put in.
     fn decide(
         &mut self,
         cert: &Certificate,
-        reset_step: Option<u32>,
+        kind: (Option<u32>, bool),
         graph: &logic::Graph,
         pairs: &[(logic::Lit, logic::Lit)],
     ) -> Result<(Vec<bool>, u64), Refusal> {
@@ -315,7 +325,7 @@ impl Run<'_> {
             if left.is_empty() {
                 break;
             }
-            if s.reset_step != reset_step {
+            if (s.reset_step, s.chosen) != kind {
                 continue;
             }
             let mut closed = self.section(at, s)?;
@@ -332,11 +342,24 @@ impl Run<'_> {
         design: &Design,
         cert: &Certificate,
         points: &[Point],
+        chosen: &Chosen<'_>,
     ) -> Result<(), Refusal> {
-        let q = design.question(&cert.map, points);
-        let (holds, folded) = self.decide(cert, None, &q.graph, &q.pairs)?;
+        let q = design.question(&cert.map, points, None);
+        let (mut holds, folded) = self.decide(cert, (None, false), &q.graph, &q.pairs)?;
         self.stats.points = points.len() as u64;
         self.stats.folded = folded;
+        let left: Vec<usize> = (0..points.len()).filter(|k| !holds[*k]).collect();
+        if !left.is_empty() && !chosen.is_empty() {
+            drop(q);
+            let again: Vec<Point> = left.iter().map(|k| points[*k]).collect();
+            let q = design.question(&cert.map, &again, Some(chosen));
+            let (now, _) = self.decide(cert, (None, true), &q.graph, &q.pairs)?;
+            let rests = design.rests(&again, chosen);
+            for ((k, now), rests) in left.into_iter().zip(now).zip(rests) {
+                holds[k] = now;
+                self.stats.chosen += u64::from(now && rests);
+            }
+        }
         let open = points.iter().zip(&holds).filter(|(_, h)| !**h);
         match listed(open.map(|(p, _)| p.what)) {
             (0, _) => Ok(()),
@@ -349,11 +372,25 @@ impl Run<'_> {
         design: &Design,
         cert: &Certificate,
         points: &[Point],
+        chosen: &Chosen<'_>,
     ) -> Result<(), Refusal> {
-        let mut phase = Phase::new(design, &cert.map, points);
+        let mut phase = Phase::new(design, &cert.map, points, chosen);
         while let Some(asked) = phase.ask() {
             let t = phase.step();
-            let (holds, folded) = self.decide(cert, Some(t), phase.graph(), &asked.pairs)?;
+            let kind = (Some(t), false);
+            let (mut holds, folded) = self.decide(cert, kind, phase.graph(), &asked.pairs)?;
+            let carried = holds.iter().zip(&asked.carried);
+            self.stats.reset_chosen += carried.filter(|(h, c)| **h && **c).count() as u64;
+            if let Some(pairs) = asked.chosen.as_ref().filter(|_| holds.contains(&false)) {
+                let left: Vec<usize> = (0..holds.len()).filter(|k| !holds[*k]).collect();
+                let pairs: Vec<_> = left.iter().map(|k| pairs[*k]).collect();
+                let kind = (Some(t), true);
+                let (now, _) = self.decide(cert, kind, phase.graph(), &pairs)?;
+                for (k, now) in left.into_iter().zip(now) {
+                    holds[k] = now;
+                    self.stats.reset_chosen += u64::from(now && asked.rests[k]);
+                }
+            }
             self.stats.reset_claims += holds.len() as u64;
             self.stats.reset_folded += folded;
             phase.take(&asked, &holds).map_err(|w| Refusal::Pin(t, w))?;
@@ -378,6 +415,7 @@ pub fn check(
     opts: &Options<'_>,
 ) -> Result<Stats, Refusal> {
     design.check_map(cert).map_err(Refusal::File)?;
+    let chosen = Chosen::new(design, &cert.choices).map_err(Refusal::File)?;
     let want = |k: usize| opts.want.is_none_or(|w| w.get(k) == Some(&true));
     let points = design.points(&cert.map, &want).map_err(Refusal::File)?;
     let mut run = Run {
@@ -385,8 +423,8 @@ pub fn check(
         opts: *opts,
         stats: Stats::default(),
     };
-    run.points(design, cert, &points)?;
-    run.reset_phase(design, cert, &points)?;
+    run.points(design, cert, &points, &chosen)?;
+    run.reset_phase(design, cert, &points, &chosen)?;
     Ok(run.stats)
 }
 
