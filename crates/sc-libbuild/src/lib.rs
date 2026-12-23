@@ -13,6 +13,7 @@ mod fit;
 mod function;
 #[cfg(any(test, feature = "testing"))]
 pub mod fuzz;
+mod gzip;
 mod knobs;
 mod lef_rules;
 mod lowpower;

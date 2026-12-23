@@ -510,6 +510,8 @@ pub const LB0162: Code = Code::error("LB0162");
 pub const LB0163: Code = Code::note("LB0163");
 /// A `row` line of a netlist text is malformed.
 pub const LB0164: Code = Code::error("LB0164");
+/// A gzip-compressed Liberty or LEF input does not decompress.
+pub const LB0165: Code = Code::error("LB0165");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1730,6 +1732,11 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0164,
         summary: "a row line of a netlist text is malformed",
         explanation: "A `row <name> <site> <x> <y> <orientation> <count> <step x> <step y>` line (the fields of a DEF `ROW` statement: the origin and the step are integers in database units, the count is a whole number of at least 1, the orientation is N, S, E, W, FN, FS, FE or FW) has the wrong number of fields or a field that does not read. The message names the line and the field. Nothing runs. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0165,
+        summary: "a gzip-compressed input does not decompress",
+        explanation: "An input file of the build starts with the gzip magic bytes (1f 8b), so it is read as gzip, and the stream is damaged: a bad header, a failed checksum or length check, bad compressed data, or a file that ends before the end of the stream. The message names the file and what the decoder found. A file is taken as gzip by its first two bytes, never by its name, and all its members are read one after the other. The file is not read as plain text and no library is built. Compress the file again from its source. Severity: error.",
     },
 ];
 

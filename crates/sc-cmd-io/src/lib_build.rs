@@ -106,14 +106,14 @@ impl Command<Ctx> for LibBuildCmd {
         )
         .with_description(
             "Builds a compiled library (a `.sclib` file) from a Liberty file (or several of one corner, with `extra_liberty`), a technology LEF file and the cell LEF files. A cell LEF file may define the sites its macros use. A technology LEF without layer resistance and capacitance gets them from `layer_rc` and `via_rc`; the LEF file is not changed. The compiled library holds the cells, pins, timing tables, delay fits and geometry that the other commands use.\n\n\
-            Run it once per library and corner, then load the result with `lib.load`. The output file is deterministic: the same inputs and the same tool version give the same bytes. The result reports the digest of the library, which is its identity.\n\n\
+            Run it once per library and corner, then load the result with `lib.load`. A Liberty or LEF file that is gzip-compressed (found by its first bytes, not its name) is read as the text it holds, and the library and the input hash are those of the plain file (`LB0165` for a damaged stream). The output file is deterministic: the same inputs and the same tool version give the same bytes. The result reports the digest of the library, which is its identity.\n\n\
             It writes a file and changes no design state. Notes about Liberty and LEF settings that the reader ignores go to standard error.",
         )
         .with_examples(const { &[
             Example::command("Build the sky130 high-density library", "lib build --liberty $HD/sky130_fd_sc_hd__tt_025C_1v80.lib --tech-lef $HD/sky130_fd_sc_hd__nom.tlef --cell-lefs $HD/cells/*.lef --out out/help/example.sclib 2>out/help/lib-build.log"),
         ]})
         .with_see_also(&["lib.load"])
-        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0004", "LB0006", "LB0013", "LB0012", "LB0073", "LB0156", "LB0157", "LB0075", "LB0076", "LB0077", "LB0078", "LB0079", "LB0080", "LB0158", "LB0159"])
+        .with_diagnostics(&["LIB0001", "LEF0001", "LB0003", "LB0004", "LB0006", "LB0013", "LB0012", "LB0073", "LB0156", "LB0157", "LB0075", "LB0076", "LB0077", "LB0078", "LB0079", "LB0080", "LB0158", "LB0159", "LB0165"])
         .with_outputs(&["out"])
         .with_plain_strings(&["layer_rc[].layer", "via_rc[].layer", "vt_classes"])
     }

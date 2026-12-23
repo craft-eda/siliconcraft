@@ -5671,6 +5671,7 @@ name = "sc-libbuild"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "flate2",
  "libm",
  "proptest",
  "rayon",

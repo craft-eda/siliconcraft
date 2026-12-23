@@ -130,7 +130,7 @@ need = "Read cell timing, power and function"
 reference = "OpenSTA liberty reader"
 status = "done"
 issues = [46]
-note = "Reads cell timing, functions and power data, including leakage per state and internal power tables, also in bus and bundle groups; unsupported parts are ignored with a note or a diagnostic. Files of one build may have other time, capacitance and power units and other slew thresholds: each is converted to the units of the first and its cells keep their own thresholds and slew derate."
+note = "Reads cell timing, functions and power data, including leakage per state and internal power tables, also in bus and bundle groups; unsupported parts are ignored with a note or a diagnostic. Liberty and LEF inputs may be gzip-compressed, found by content. Files of one build may have other time, capacitance and power units and other slew thresholds: each is converted to the units of the first and its cells keep their own thresholds and slew derate."
 
 [[capability]]
 guide = "preparing/kits-and-libraries#reading-liberty"

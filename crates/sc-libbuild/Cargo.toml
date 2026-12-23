@@ -21,6 +21,8 @@ sc-liberty = { path = "../sc-liberty" }
 sc-text = { path = "../sc-text" }
 sc-verilog = { path = "../sc-verilog" }
 blake3 = "1.8.7"
+# Gzip-compressed Liberty and LEF inputs (`gzip.rs`).
+flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 # Pure-Rust ln and pow, so fits give the same bits on every host.
 libm = { workspace = true }
 # The fit of the rows of an arc runs in parallel (`driver_fit.rs`).

@@ -73,6 +73,8 @@ These lines are an excerpt of the log and are not checked when the docs are buil
 - `LB0019` and the other notes that say a default was used name the value and where the default comes from. Check that the default is what your library means.
 - `LB0043` reports how well the fitted delay model matches the tables of the library. The timer of the placement and optimisation loops uses the fit; the reports can read the tables.
 
+A Liberty or LEF file may be gzip-compressed (`.lib.gz`, `.lef.gz`). `lib.build` reads it as it is, with no unpacking step first; it takes a file as gzip by its first two bytes, not by its name, and the library is the same as that of the unpacked file. An `include_file` of a Liberty file is read as plain text.
+
 The library takes the units of its Liberty file. With `extra_liberty`, a corner can come in several Liberty files; each is converted to the units of the first. `siliconcraft explain <code>` tells you what a code means. The [Liberty coverage](/coverage/liberty/) lists every construct of the format and what the reader does with it.
 </GuideSection>
 

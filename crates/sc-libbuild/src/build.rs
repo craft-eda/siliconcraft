@@ -9,6 +9,7 @@ use sc_db::library::format::{self, Meta};
 use sc_db::library::model::{DelayKind, InputDigest, InputRole, Library};
 use sc_format::IO0002;
 
+use crate::codes::LB0165;
 use crate::ctx::Ctx;
 use crate::fit::{FitKnobs, FitSummary};
 use crate::techrc::TechRc;
@@ -588,7 +589,10 @@ fn io_error(path: &Path, what: &str, e: &std::io::Error) -> Diagnostic {
 }
 
 fn source(path: &Path) -> Result<SourceFile, Diagnostic> {
-    let bytes = std::fs::read(path).map_err(|e| io_error(path, "read", &e))?;
+    let raw = std::fs::read(path).map_err(|e| io_error(path, "read", &e))?;
+    let bytes = crate::gzip::decoded(raw).map_err(|e| {
+        Diagnostic::new(LB0165, format!("cannot decompress {}: {e}", path.display()))
+    })?;
     Ok(SourceFile {
         path: path.display().to_string(),
         bytes,
