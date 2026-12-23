@@ -952,10 +952,11 @@ fn the_parallel_source_and_input_equal_the_serial_walks() {
     assert_eq!(errors, 2);
 }
 
-/// The class of a net whose lowest member is in a module the top does not reach: a net of the
-/// class that qualifies gets the flat net, named after that lowest member.
+/// An instance in a module the top does not reach joins nothing: the net of its pin and the port
+/// net of the module it instantiates stay apart, and the net of a reached module that is on
+/// the flat net is named after its lowest member that the top reaches.
 #[test]
-fn a_class_whose_root_is_not_reached_keeps_its_nets() {
+fn an_instance_in_an_unreached_module_joins_no_nets() {
     let fx = generated(1, 40, false);
     let src = NetlistSource::new(&fx.snap()).unwrap();
     let d = src.design();
@@ -968,7 +969,7 @@ fn a_class_whose_root_is_not_reached_keeps_its_nets() {
     );
     assert_eq!(src.flat.flat_net[of("t0") as usize], inner);
     assert_eq!(src.flat.flat_net[of("low") as usize], u32::MAX);
-    assert_eq!(src.flat.net_root[inner as usize], of("low"));
+    assert_eq!(src.flat.net_root[inner as usize], of("inner"));
 }
 
 /// A source that counts the names asked of it.

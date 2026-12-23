@@ -272,6 +272,23 @@ fn falls_back(e: &Diagnostic) -> bool {
     ) || ("TIM0836"..="TIM0844").contains(&c)
 }
 
+/// An error of the build of the top with cut blocks, as the units read it: the top has no cell of
+/// a block, so a name of the constraints that lies inside one resolves to nothing there
+/// (`TIM0201`), which is `TIM0838` for the units and sends the trial to the copies.
+fn names_inside(e: Diagnostic) -> Diagnostic {
+    if e.code() == sc_timing::codes::QUERY_EMPTY {
+        Diagnostic::new(
+            sc_timing::codes::BLOCK_NAMES_INSIDE,
+            format!(
+                "a command names an object that the top with its blocks cut lacks: {}",
+                e.message
+            ),
+        )
+    } else {
+        e
+    }
+}
+
 /// Times the trial as units: the top with its blocks cut and each block as a design of its own,
 /// the times at the ports exchanged ([`sc_timing::exchange`]), the timing remap run on each unit,
 /// the times exchanged again and one seeded timer of each unit built for the reads.
@@ -302,8 +319,9 @@ fn time_units(
     let snap = fork.snapshot();
     let mut copies: Vec<BlockCopy> = Vec::with_capacity(defs.len());
     {
-        let (mut top, _) = Timer::new_cut_blocks(&snap, &gk, &wk, &env.job)?;
-        top.update(&env.job)?;
+        let (mut top, _) =
+            Timer::new_cut_blocks(&snap, &gk, &wk, &env.job).map_err(names_inside)?;
+        top.update(&env.job).map_err(names_inside)?;
         for &m in defs {
             let mut c = sc_timing::block_constraints(&top, &snap.design, m)?;
             if faults.clock_dropped {

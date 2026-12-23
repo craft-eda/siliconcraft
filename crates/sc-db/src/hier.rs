@@ -524,7 +524,14 @@ pub fn join_nets_with_storage<E>(
             let MasterRef::Module(sub) = *d.insts.master.get(inst.raw()) else {
                 return;
             };
-            if !*d.pins.alive.get(p) || !d.insts.is_alive(inst) || prefix[sub.index()].is_none() {
+            // An instance of a module the top does not reach joins nothing: with a block copy
+            // (`BlockCopy`) the old top stays in the design, and its instances of the block
+            // would join the ports of the block with each other.
+            if !*d.pins.alive.get(p)
+                || !d.insts.is_alive(inst)
+                || prefix[sub.index()].is_none()
+                || prefix[d.insts.parent.get(inst.raw()).index()].is_none()
+            {
                 return;
             }
             let Some(outer) = *d.pins.net.get(p) else {
@@ -710,6 +717,52 @@ mod tests {
         let levels = walk(Some(&[false, true])).unwrap();
         assert_eq!(levels.prefix, [Some(String::new()), None]);
         assert_eq!(levels.depth[0], 0);
+    }
+
+    /// The old top stays in the design when a block becomes the top (a block copy): its
+    /// instances of the block, with the inputs crossed, join no nets of the block.
+    #[test]
+    fn instances_in_a_module_the_top_does_not_reach_join_nothing() {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let sub = t.add_module("sub");
+        t.set_top(Some(top)).unwrap();
+        let (a, b) = (
+            t.add_net(crate::ROOT_SCOPE, "a", top).unwrap(),
+            t.add_net(crate::ROOT_SCOPE, "b", top).unwrap(),
+        );
+        let (pa, pb) = (
+            t.add_net(crate::ROOT_SCOPE, "pa", sub).unwrap(),
+            t.add_net(crate::ROOT_SCOPE, "pb", sub).unwrap(),
+        );
+        for (name, net) in [("p", pa), ("q", pb)] {
+            let port = t.add_port(sub, name, None, PortDir::Input).unwrap();
+            t.connect_port(port, Some(net)).unwrap();
+        }
+        for (name, (x, y)) in [("u1", (a, b)), ("u2", (b, a))] {
+            let u = t
+                .add_inst(crate::ROOT_SCOPE, name, top, MasterRef::Module(sub))
+                .unwrap();
+            for (port, net) in [("p", x), ("q", y)] {
+                let pin = t.add_pin(u, port).unwrap();
+                t.connect(pin, Some(net)).unwrap();
+            }
+        }
+        t.set_top(Some(sub)).unwrap();
+        let _ = t.commit("t");
+        let d = db.snapshot().design;
+        let levels = module_levels_with_storage(
+            &d,
+            || Ok::<(), std::convert::Infallible>(()),
+            &UnboundedStorage,
+            None,
+        )
+        .unwrap();
+        assert_eq!(levels.prefix, [None, Some(String::new())]);
+        let classes = join_nets(&d, &levels.prefix);
+        // Nets 2 and 3 are `pa` and `pb` of the block: they stay two nets.
+        assert_ne!(classes.find(2), classes.find(3));
     }
 
     #[test]
