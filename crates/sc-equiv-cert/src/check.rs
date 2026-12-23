@@ -61,6 +61,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use rustc_hash::FxHasher;
 
 use crate::aiger::{Aig, Lit, Node, ReadError};
+use crate::pool;
 use crate::solver::{Answer, Cnf, SolveError, Solver};
 
 type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
@@ -1002,77 +1003,16 @@ impl Ctx<'_> {
     }
 }
 
-type Slot = Mutex<Option<Result<Vec<u32>, CheckError>>>;
-
-/// Runs `job` for each of `n` units on `opts.threads` workers; each result goes to the slot
-/// of its unit. A worker passes its own index as the solver slot.
-fn run_pool<F>(n: usize, opts: &Options<'_>, job: F) -> Vec<Slot>
-where
-    F: Fn(usize, usize) -> Result<Vec<u32>, CheckError> + Sync,
-{
-    let next = AtomicUsize::new(0);
-    let stop = AtomicBool::new(false);
-    let results: Vec<Slot> = (0..n).map(|_| Mutex::new(None)).collect();
-    let threads = opts.threads.max(1).min(n.max(1));
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "results go to the slot of their unit, so they do not depend on the thread \
-                  count or the order in which threads finish; sc_kernel is out of reach of \
-                  this closed crate"
-    )]
-    std::thread::scope(|s| {
-        for slot in 0..threads {
-            let (next, stop, results, job) = (&next, &stop, &results, &job);
-            s.spawn(move || {
-                loop {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= n {
-                        return;
-                    }
-                    let r = if opts.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                        Err(CheckError::Cancelled)
-                    } else {
-                        job(i, slot)
-                    };
-                    if r.is_err() {
-                        stop.store(true, Ordering::Relaxed);
-                    }
-                    if let Ok(mut g) = results[i].lock() {
-                        *g = Some(r);
-                    }
-                }
-            });
-        }
-    });
-    results
-}
-
-/// The results of a pool in unit order: the first error in unit order, or `Cancelled` when
-/// a unit was skipped.
-fn collect(results: Vec<Slot>) -> Result<Vec<Vec<u32>>, CheckError> {
-    let mut out = Vec::with_capacity(results.len());
-    let mut first_err = None;
-    let mut skipped = false;
-    for r in results {
-        match r.into_inner().ok().flatten() {
-            Some(Ok(f)) => out.push(f),
-            Some(Err(e)) => {
-                first_err.get_or_insert(e);
-            }
-            // Skipped after an error or a cancellation.
-            None => skipped = true,
-        }
-    }
-    if let Some(e) = first_err {
-        return Err(e);
-    }
-    if skipped {
-        return Err(CheckError::Cancelled);
-    }
-    Ok(out)
+/// [`pool::run`] with the errors of a check.
+fn run_pool(
+    n: usize,
+    opts: &Options<'_>,
+    job: impl Fn(usize, usize) -> Result<Vec<u32>, CheckError> + Sync,
+) -> Result<Vec<Vec<u32>>, CheckError> {
+    pool::run(n, opts.threads, opts.cancel, job).map_err(|e| match e {
+        pool::Stop::Cancelled => CheckError::Cancelled,
+        pool::Stop::Failed(e) => e,
+    })
 }
 
 /// `f` for each item, on `threads` workers in blocks; the results in item order. Each worker
@@ -1301,8 +1241,8 @@ fn sweep(
         let res = run_pool(chunks.len(), opts, |i, slot| {
             ctx.run_points(chunks[i], slot, stats)
                 .map_err(CheckError::Solve)
-        });
-        for (c, bad) in chunks.iter().zip(collect(res)?) {
+        })?;
+        for (c, bad) in chunks.iter().zip(res) {
             let mut bad = bad.into_iter().peekable();
             for (k, q) in c.iter().enumerate() {
                 if bad.peek() == Some(&u32::try_from(k).unwrap_or(u32::MAX)) {
@@ -1438,8 +1378,8 @@ pub fn check(
     let res = run_pool(units.len(), opts, |i, slot| {
         ctx.run(&units[i], slot, &shared_stats)
             .map_err(CheckError::Solve)
-    });
-    for (u, f) in units.iter().zip(collect(res)?) {
+    })?;
+    for (u, f) in units.iter().zip(res) {
         failed.extend(f.into_iter().map(|index| Claim {
             kind: u.kind,
             index,

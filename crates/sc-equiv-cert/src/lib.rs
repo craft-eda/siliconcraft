@@ -8,3 +8,5 @@ pub mod aiger;
 pub mod certifaiger;
 pub mod check;
 pub mod solver;
+
+mod pool;
