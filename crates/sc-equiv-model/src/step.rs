@@ -19,7 +19,6 @@ use sc_core::hier_name::HierPath;
 use sc_equiv_aig::NameTable;
 
 use crate::aig::{Aig, Init, Lit};
-use crate::blast::fill::Fills;
 use crate::ir::{Dir, Model, Op};
 use crate::miter::{BadKind, Held, MiterSpec, RegBitRef, internal, internal_msg, sides};
 use crate::rules::{Rules, ValueRail};
@@ -99,8 +98,8 @@ pub struct Step {
     pub imp_bits: Vec<RegBitRef>,
     /// The library cells that are not modelled.
     pub boxes: Vec<BlackBox>,
-    /// The undefined bits of gold.
-    pub fills: Fills,
+    /// The free inputs that stand for the undefined bits of gold ([`crate::blast::fill`]).
+    pub undefined: Vec<Lit>,
     /// The names of the register bits.
     pub names: NameTable,
     /// The reset inputs: the name, the active level (`true` is high) and the input itself. An
@@ -239,7 +238,7 @@ pub fn one_step(
 
     let boxes = black_boxes(&s.ge.cells, &compares)?;
     let names = s.names();
-    let fills = s.shared.take_fills();
+    let undefined = s.shared.take_fills().0;
     let b = std::mem::take(&mut s.b);
     let mut bits = Vec::new();
     for (ri, r) in s.ge.regs.iter().enumerate() {
@@ -289,7 +288,7 @@ pub fn one_step(
         imp: imps,
         imp_bits,
         boxes,
-        fills,
+        undefined,
         names,
         resets: std::mem::take(&mut s.reset_inputs),
         held: s.held(),

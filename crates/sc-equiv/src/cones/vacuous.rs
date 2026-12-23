@@ -27,12 +27,11 @@ use sc_kernel::{Job, try_map};
 use sc_prove::Verdict;
 
 use super::base::cone_of;
-use super::fill::{Forms, Word};
 use super::graph::{Edge, Graph, mix};
 use super::map::RegisterMap;
 use super::points::{Effort, ask};
 use super::report::Defined;
-use super::view::{Logic, get, reached, run};
+use super::view::{Logic, Word, get, reached, run};
 
 /// The words of 64 states.
 const WORDS: u64 = 16;
@@ -96,12 +95,11 @@ fn decide(
     effort: &Effort,
     job: &Job,
 ) -> Result<Vec<Defined>, Diagnostic> {
-    let forms = Forms::zero(step);
-    let live = reached(step, &forms, all.iter().copied());
+    let live = reached(step, all.iter().copied());
     let words: Vec<u64> = (0..WORDS).collect();
     let resets: Vec<(u32, bool)> = step.resets.iter().map(|r| (r.2.var(), r.1)).collect();
     let seen = try_map(&words, |_, w| {
-        let vals = run(step, &forms, &live, &mut Word, &mut |g, v| {
+        let vals = run(step, &live, &mut Word, &mut |g, v| {
             stands(g, map, v, &mut |_, v| {
                 match resets.iter().find(|r| r.0 == v) {
                     // The resets are inactive in all words but one.
@@ -125,9 +123,9 @@ fn decide(
         .filter(|k| seen.iter().all(|s| s[*k]))
         .collect();
     let mut graph = Graph::new();
-    let live = reached(step, &forms, left.iter().map(|k| all[*k]));
+    let live = reached(step, left.iter().map(|k| all[*k]));
     let mut leaves = BTreeMap::new();
-    let vals = run(step, &forms, &live, &mut graph, &mut |g, v| {
+    let vals = run(step, &live, &mut graph, &mut |g, v| {
         stands(g, map, v, &mut |g, v| {
             *leaves.entry(v).or_insert_with(|| g.leaf())
         })
@@ -143,8 +141,8 @@ fn decide(
         }
     }
     if !claims.is_empty() {
-        let (cone, goals) = cone_of(&graph, &claims)?;
-        let (verdicts, _) = ask(&cone, &goals, effort, job)?;
+        let (cone, goals, _) = cone_of(&graph, &claims)?;
+        let (verdicts, _, _) = ask(&cone, &goals, effort, job)?;
         for ((k, _, _), v) in claims.iter().zip(verdicts) {
             answers[*k] = match v {
                 Verdict::Proved { .. } => Defined::Never,

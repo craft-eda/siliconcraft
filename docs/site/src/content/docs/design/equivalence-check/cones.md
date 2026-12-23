@@ -5,7 +5,7 @@ description: "The engine `cones`: a fixed register map, one claim of one step fo
 
 The engine `cones` (`equiv.engine = cones`) proves a netlist against the RTL without a joint induction. It fixes what stands for each register of the RTL in a state of the netlist, asks one claim about one clock step for each cone, and checks that the correspondence holds after the reset. No claim needs the proof of another one, so all of them go to the proof engine `sc-prove` in one run and an open claim takes nothing else down but what reads it.
 
-It makes no certificate. A proved result says so (`EQV0032`, `"certificate": "none"` in `verdict.json`) and rests on our proof engine and its solver. The engine is off by default for that reason: the default engine has an independent check of every proof.
+The proof goes to the checker of `sc-equiv-cert` as a certificate ([The certificate](#the-certificate)). A bit is proved only when the checker accepts it, so a fault in `sc-prove` or in the search for the register map can cost a proof but never hide a difference at a bit that gold defines. Whether gold defines a bit at all (`vacuous`) is a result of the engine without a certificate. The engine is off by default.
 
 ## The claims
 
@@ -22,7 +22,9 @@ Gold is encoded with registers that hold a 0 or a 1 (`sc_equiv_model::step`). A 
 
 A gold bit without an entry is a free variable: a claim that holds, holds for each of its values. Such bits are counted and named (`EQV0035`).
 
-The set of points is bookkeeping that no solver sees. A second walk over the finished list (`cones/complete.rs`) requires a point with the right literals for every compared bit, for every register bit that is read, and an entry in the list of free bits for the others, and compares the counts with those of the models. A gap is an internal error (`EQV0034`).
+An undefined bit of gold is a free input of the graph, one for each bit that an x constant or a slice outside its value makes. So a claim is a claim for every value of these bits, and a proved one says that no value that has no meaning reaches a defined bit. `EQV0036` names a claim that fails for this reason: it is a defect of the encoding of gold.
+
+The set of points is bookkeeping that no solver sees. The checker does not take it from the engine: it collects the points from the graph and the register map.
 
 ## The base
 
@@ -50,7 +52,7 @@ Seen from the side of gold: gold has a run with equal outputs when it may choose
 
 | Assumption | Where it is ensured |
 |---|---|
-| Every register bit that a cone reads has its point | `points.rs`, and the second walk in `complete.rs` |
+| Every register bit that a cone reads has its point | the checker collects the points itself |
 | The points use the encoder of the miter | `step::one_step` and `miter::build` share `miter::sides` |
 | Free values of the netlist stand for each value | the two-valued encoding makes them inputs |
 | Cells that are not modelled pair one to one, with the same clock edges | `pair_cells`, `EQV0344`, `EQV0348` |
@@ -81,35 +83,72 @@ The run reads its inputs again for the search and for the report. Files with oth
 
 Every entry is a guess and its point decides. A guess that fails is taken back and what reads it is asked again.
 
-## The value of an undefined bit
+## The certificate
 
-A value under an x has no meaning, so gold may take any function there. Synthesis takes one too, and the two sides share more logic when it is the same. The blaster makes a free input for each bit that a source of x makes undefined and keeps its place: the index and the rows of an array read, a slice outside its value, or the other arms (`blast/fill.rs`). By the lemmas above no defined bit depends on such an input; a slice gates it by "outside the value". That gate is trusted, so a simulation gives every undefined bit random values and stops the run when a defined bit changes (`EQV0036`). `cones/fill.rs` tries 0, 1, a tree of the rows, the row at the low index bits, and the first and last row for each place, and takes the one for which the most signals of gold above the place have the values of some signal of the netlist.
+Three files in `equiv/cert/`:
+
+| File | Trusted | Content |
+|---|---|---|
+| `step.aig` | yes | the graph of one step, AIGER 1.9 |
+| `step.claims` | yes | text: which literal is which output, cell input, register bit, reset and cell output, with the widths and counts of the models |
+| `cones.cert` | no | the register map, and sections: a graph with named leaves and a list of equalities, each with the rule that proves it |
+
+A section is about one step from any state or about a step of the reset phase. Its leaves say which variable they are, so nothing has to agree on a numbering. The checker (`sc-equiv-cert`, `src/cones/`) uses no code of the engine:
+
+1. **Claims.** It makes the points and their graph from the first two files and the map. The list of literals has to have every output bit, cell input bit and register bit that the models count.
+2. **Steps.** It checks each equality of a section under the assumption that those before it hold, so by induction over the list all of them hold. The classes keep the number of the step that merged them, so the state before any step can be read at any time and the steps are checked in parallel.
+3. **Meeting.** It reads the graph of the claims into the classes of the section, gate by gate by kind and operands. A claim is proved when its two sides land in one class. A claim that the engine forgot, or proved for another map, does not.
+4. **Reset phase.** It unrolls the phase itself by the rules of [The base](#the-base). What one step does not decide needs a section for that step.
+
+| Rule of a step | What the checker does |
+|---|---|
+| structure | compares kind and operands with the gate that the step names, or applies an identity of one gate |
+| truth table | evaluates the listed gates over at most 6 points; a table that does not close goes to the solver |
+| parity | adds the listed equations over GF(2); the solver proves that the rest is 0 |
+| word | expands the difference of the two words modulo $2^w$ to 0 with the listed adders; the solver proves each adder |
+| solver | CaDiCaL, with the proof checked by lrat-trim |
+
+**Many steps in one CNF.** One solver process for each step would not scale. The steps of a list rest on each other, so one CNF asks for the first of up to 64 steps that fails: $d_i$ means that step $i$ fails and everything before it holds, and the clause is $d_1 \lor d_2 \lor \dots$ If some step is wrong for some values of the leaves, take such values and the first step that fails for them. The clauses use gates and the classes before the first step of the CNF only, so these values satisfy it. A CNF without a solution proves all its steps. The adders of a word are asked the same way, 128 at a time, first with their inputs as free variables. A step that fails there is asked alone with all of its logic.
+
+**What stays trusted.** The readers and the encoder up to the first two files, the checker, CaDiCaL with lrat-trim, and the argument above. The reports of bits that gold never defines, the x rate and the samples that show that a bit can be defined are results of the engine without a certificate.
+
+**certifaiger as the oracle.** For a reset phase of one step the register map is an inductive invariant of the miter from reset: after the first step a gold register bit is x or has the value of its entry. That is a witness for certifaiger, on a model that has the x rail in the registers, so it looks at the whole argument and not at the claims alone. `tests/it/cones_oracle.rs` makes it for random modules; `agree.rs` of `sc-equiv-cert` runs certifaiger on some of them. In a longer phase a register can differ from its entry in between, and what it holds then is no function of the state. It is an oracle for small designs: one property over all registers and no proof steps do not scale.
 
 ## Evidence
 
-Our measurement: `equiv.netlist` in the corpus flow (`cargo xtask bench corpus synth --kit sky130 --equiv --equiv-engine cones --threads 16`), netlists of our own synthesis, with its record. The host has 16 cores and no other job ran. Efficiency is CPU over wall time times threads.
+Our measurement: the netlist check on netlists of our own synthesis (sky130) with its record, 16 threads, CaDiCaL 3.0.1 and lrat-trim 0.2.1. The host has 20 cores and 28 threads and had a load of 12 to 23 from other jobs when the runs started, so the CPU time is an upper bound. Efficiency is CPU over wall time times threads.
 
 | Design | Claims | Open | Outputs proved | Wall | CPU | Peak memory | Efficiency |
 |---|---|---|---|---|---|---|---|
-| `ibex.minimal` | 2,401 | 0 | 394 of 394 | 2.8 s | 8 s | 504 MiB | 0.18 |
-| `cv32e40p.default` | 2,644 | 0 | 232 of 232 | 3.4 s | 11 s | 554 MiB | 0.21 |
-| `cva6.default` | 39,470 | 0 | 10,499 of 10,499 | 59 s | 332 s | 3,344 MiB | 0.35 |
-| `cvfpu.full` | 6,994 | 163 | 4 of 73 | 78 s | 572 s | 3,006 MiB | 0.46 |
+| `ibex.minimal` | 2,401 | 0 | 394 of 394 | 4.0 s | 29 s | 433 MiB | 0.45 |
+| `cv32e40p.default` | 2,644 | 0 | 232 of 232 | 4.7 s | 39 s | 506 MiB | 0.52 |
+| `cva6.default` | 39,470 | 0 | 10,499 of 10,499 | 119 s | 1,283 s | 2,908 MiB | 0.67 |
+| `cvfpu.full` | 6,994 | 168 | 4 of 73 | not measured alone | | 3,415 MiB | |
+
+The checker alone, on the files of these runs:
+
+| Design | Steps | Steps for the solver | Solver calls | Wall | CPU | Its own CPU | Peak memory |
+|---|---|---|---|---|---|---|---|
+| `ibex.minimal` | 81,346 | 9,593 | 151 | 2.4 s | 25 s | 0.7 s | 64 MiB |
+| `cv32e40p.default` | 83,566 | 9,204 | 144 | 2.2 s | 26 s | 0.7 s | 75 MiB |
+| `cva6.default` | 744,565 | 123,039 | 2,253 | 71 s | 930 s | 14 s | 550 MiB |
+
+On `cva6.default` the check takes 1.5 times the wall time of the search and 2.6 times its CPU time. Nearly all of it is CaDiCaL. 5 % of the calls take about half of the time: 64 steps over 60,000 to 90,000 variables. Smaller lists (16 or 32 steps in a CNF), logic cut near the step, and other options of CaDiCaL made it no faster. On 8 threads the check of `cva6.default` takes 651 s of CPU and 101 s: with 16 the solvers share cores.
 
 The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and 282 s of CPU for `cv32e40p.default`, with 8 threads and with its certificate.
 
-Of the wall time of `cva6.default` the claims take 47 %, the map 11 %, the encoding of the step 9 %, reading the netlist and mapping the RTL 5 %, the undefined bits 2 % and the base less than 1 %; the rest is outside the phases of the check, in the command around it. The encoding of the step and the building of the questions run on one thread and grow with the design. They are the first thing to divide.
-
 - **The base.** On `cva6.default` and `cv32e40p.default` the constants of the reset decide all 20,795 and 2,410 claims of the phase that one step leaves. `ibex.minimal` asks 177.
-- **`cvfpu.full`** stays open. The 163 open claims are not decided within their conflict budget; 158 register bits have no entry.
+- **`cvfpu.full`** stays open. The 168 open claims are not decided within their conflict budget; 158 register bits have no entry. The checker accepts the proof of the 4 outputs that do not read them.
+- **Undefined bits.** `cva6.default` has 485,292 of them. As free variables they cost the engine nothing: a value for each, chosen by simulation so that gold looks like the netlist, left as many claims open on `cvfpu.full` (163) and none on the others.
 - **Without the record** the first three designs are proved too, with entries from the samples (44, 284 and 5,600 bits). `cvfpu.full` proves no output: 4,580 claims fail and 920 register bits have no entry.
 - **Seeded errors.** One wrong gate, three places in each of the first three designs: no run is `equivalent`. Two are `different` with a replayed trace, the others are undecided, because the bounded search does not reach the difference. That search holds the miter with x rails: 10.4 GB on `cva6.default` against 3.1 GB for a proof.
-- **Threads.** The verdict and `points.tsv` are the same at 1 and 8 threads on the three designs.
-- **Random modules** (`tests/it/cones_random.rs`): small modules of gold with every operator that is allowed, cells that are not modelled, clock gates, resets of both kinds and levels and drivers of a net, against netlists that are right or wrong, and with wrong entries of the map. The miter is decided by enumeration of its reachable states. In 1,264,725 decided modules no proved bit has a reachable difference and no bit called never defined is defined. In about 1 % of them the engine calls a design equivalent that has an output with no reachable defined state (a stored x). The test shares the x rules of the encoder with the engine, so it says nothing about those; [Semantics](/design/equivalence-check/semantics/#mutation-controls) has their tests.
+- **Threads.** The verdict, `points.tsv`, the certificate and the log of the checker are the same at 1 and 16 threads on `ibex.minimal` and `cv32e40p.default`.
+- **Random modules** (`tests/it/cones_random.rs`): small modules of gold with every operator that is allowed, cells that are not modelled, clock gates, resets of both kinds and levels and drivers of a net, against netlists that are right or wrong, and with wrong entries of the map. The miter is decided by enumeration of its reachable states. In 43,308 decided modules no proved bit has a reachable difference and no bit called never defined is defined, and the checker accepts every certificate of the engine. 66,626 certificates got one to three random errors and were checked for all bits: 62,160 are refused, and none of the others is about a module with a reachable difference (an error can be harmless, like a step that nothing needs). In about 1 % of the modules the engine calls a design equivalent that has an output with no reachable defined state (a stored x). The test shares the x rules of the encoder with the engine, so it says nothing about those; [Semantics](/design/equivalence-check/semantics/#mutation-controls) has their tests.
+- **Random proofs** (`cones_fuzz.rs` of `sc-equiv-cert`): 250,000 lists of random steps of all rules against the truth tables of their nodes. No list with a false step is accepted.
+- **Oracle** (`tests/it/cones_oracle.rs`): the register maps of 866 accepted certificates are inductive invariants of the miter for the split checker, and certifaiger agrees on 6 right and 6 wrong ones.
 - **Aggregates.** None of the four designs has a `?:` over an unpacked array with a condition that may be x (`TwoState`), so the plain merge changes nothing for them.
 
 ## What would change it
 
-- A certificate for the claims and the base, checked by `sc-equiv-cert`, removes the trust in the proof engine. Until then the engine is not the default.
 - A netlist with copied or retimed registers needs relations between flops of the netlist with claims of their own.
 - A design whose netlist relies on facts of the reachable states needs invariants, each proved by its own induction.

@@ -809,7 +809,7 @@ reference = "none"
 status = "in-progress"
 issues = [569]
 own = true
-note = "`siliconcraft equiv netlist` proves a gate-level netlist equal to the RTL, with a certificate checked by an external checker; one clock only. The engine `cones` proves larger designs, one cone at a time, without a certificate."
+note = "`siliconcraft equiv netlist` proves a gate-level netlist equal to the RTL, with a certificate checked by an external checker; one clock only. The engine `cones` proves larger designs, one cone at a time."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#proofs-and-certificates"

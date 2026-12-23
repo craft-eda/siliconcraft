@@ -65,8 +65,8 @@ pub const EQV0030: Code = Code::note("EQV0030");
 /// A file of the log of the sweep calls (`equiv.sweep_log`) cannot be written.
 pub const EQV0031: Code = Code::warning("EQV0031");
 
-/// Every output bit is proved by the check of one cone at a time, without a certificate.
-pub const EQV0032: Code = Code::note("EQV0032");
+// `EQV0032` (equivalent without a checked certificate) is retired and never reused: every engine has a
+// certificate.
 /// Points of the check of one cone at a time are not proved.
 pub const EQV0033: Code = Code::note("EQV0033");
 /// The set of points of the check of one cone at a time is not complete.
@@ -326,15 +326,6 @@ pub const CODES: &[CodeInfo] = &[
                       log is incomplete. Check the folder and the space. Severity: warning.",
     },
     CodeInfo {
-        code: EQV0032,
-        summary: "equivalent, no certificate checked",
-        explanation: "The engine `cones` proved every output bit: each cone for one step \
-                      from every state that the register map allows, and the map after the \
-                      reset phase. The proof is the answer of our proof engine and its solver. \
-                      No certificate was made and no independent checker looked at it. For a \
-                      certified result use another value of `equiv.engine`. Severity: note.",
-    },
-    CodeInfo {
         code: EQV0033,
         summary: "cones that are not proved",
         explanation: "The engine `cones` did not prove some claims of one step. The message \
@@ -370,9 +361,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0036,
         summary: "an undefined bit reaches a defined one",
-        explanation: "The engine `cones` gives each undefined bit of gold a value. It tried \
-                      random values, and a bit of gold that is defined changed with them, so \
-                      the encoding of gold is wrong and no claim about it counts. This is an \
+        explanation: "The engine `cones` asks its claims for every value of each undefined bit of \
+                      gold. A bit of gold that is defined changed with such a value, so the \
+                      encoding of gold is wrong and no claim about it counts. This is an \
                       internal error, never a difference in the design. The message names the \
                       bits. Report it with the run directory. Severity: error.",
     },
@@ -412,7 +403,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 36);
+        assert_eq!(seen.len(), 35);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -444,7 +435,6 @@ mod tests {
             (EQV0029, Severity::Note),
             (EQV0030, Severity::Note),
             (EQV0031, Severity::Warning),
-            (EQV0032, Severity::Note),
             (EQV0033, Severity::Note),
             (EQV0034, Severity::Error),
             (EQV0035, Severity::Note),

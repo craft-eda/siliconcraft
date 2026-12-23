@@ -125,6 +125,24 @@ impl Layout {
         self.root.join("cert/witness.aig")
     }
 
+    /// `equiv/cert/step.aig`: one step of the two designs, for the checker of the engine `cones`.
+    #[must_use]
+    pub fn cone_step(&self) -> PathBuf {
+        self.root.join("cert/step.aig")
+    }
+
+    /// `equiv/cert/step.claims`: what the literals of `step.aig` are.
+    #[must_use]
+    pub fn cone_claims(&self) -> PathBuf {
+        self.root.join("cert/step.claims")
+    }
+
+    /// `equiv/cert/cones.cert`: the register map and the proofs of the engine `cones`.
+    #[must_use]
+    pub fn cone_certificate(&self) -> PathBuf {
+        self.root.join("cert/cones.cert")
+    }
+
     /// `equiv/cert/model-partial.aig`: the cone of influence of the bads of a partial proof in
     /// `model.aig`.
     #[must_use]

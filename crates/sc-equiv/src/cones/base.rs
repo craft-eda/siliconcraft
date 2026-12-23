@@ -26,14 +26,16 @@ use std::collections::BTreeMap;
 use sc_api::diag::Diagnostic;
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Init, Lit};
+use sc_equiv_cert::cones::file::Section;
+use sc_equiv_cert::cones::logic::Name;
 use sc_equiv_model::miter::BadKind;
 use sc_equiv_model::step::Step;
 use sc_kernel::Job;
 use sc_prove::{Cone, Goal, Verdict};
 
 use super::Run;
+use super::certify;
 use super::exact::Walk;
-use super::fill::Forms;
 use super::graph::{Edge, Graph, literal};
 use super::map::RegisterMap;
 use super::points::{Effort, Point, What, Work, ask};
@@ -51,6 +53,8 @@ pub(super) struct Base {
     /// The claims that folding decided.
     pub(super) folded: u64,
     pub(super) work: Work,
+    /// The proofs of the claims that were asked, for the checker.
+    pub(super) sections: Vec<Section>,
 }
 
 /// Whether the start of gold bit `k` agrees with its entry in step 0.
@@ -79,11 +83,11 @@ fn starts_right(step: &Step, map: &RegisterMap, k: usize) -> bool {
     }
 }
 
-/// The question of claims over one graph.
+/// The question of claims over one graph, and the node of the graph behind each leaf.
 pub(super) fn cone_of(
     graph: &Graph,
     claims: &[(usize, Edge, Edge)],
-) -> Result<(Cone, Vec<Goal>), Diagnostic> {
+) -> Result<(Cone, Vec<Goal>, Vec<usize>), Diagnostic> {
     let too_large = |e: sc_prove::ConeError| {
         Diagnostic::new(
             crate::codes::EQV0004,
@@ -104,7 +108,34 @@ pub(super) fn cone_of(
         .iter()
         .map(|(_, a, b)| Goal::Equal(literal(&at, *a), literal(&at, *b)))
         .collect();
-    Ok((cone, goals))
+    Ok((cone, goals, leaves))
+}
+
+/// The graph of the unrolled logic, and the names of its variables, by node.
+struct Unrolled {
+    graph: Graph,
+    names: BTreeMap<usize, Name>,
+}
+
+impl Unrolled {
+    fn leaf(&mut self, name: Name) -> Edge {
+        let e = self.graph.leaf();
+        self.names.insert(e.node(), name);
+        e
+    }
+}
+
+impl Logic for Unrolled {
+    type V = Edge;
+    fn constant(&mut self, one: bool) -> Edge {
+        self.graph.constant(one)
+    }
+    fn not(&self, v: &Edge) -> Edge {
+        !*v
+    }
+    fn and(&mut self, a: &Edge, b: &Edge) -> Edge {
+        self.graph.and(*a, *b)
+    }
 }
 
 /// The state of the unrolling before a step.
@@ -120,7 +151,6 @@ struct State {
 struct Phase<'a> {
     step: &'a Step,
     map: &'a RegisterMap,
-    forms: &'a Forms,
     points: &'a [Point],
     effort: &'a Effort,
     job: &'a Job,
@@ -128,34 +158,47 @@ struct Phase<'a> {
     levels: BTreeMap<u32, bool>,
 }
 
-fn start_of(graph: &mut Graph, i: Init) -> Edge {
+fn start_of(graph: &mut Unrolled, i: Init, latch: u32) -> Edge {
     match i {
         Init::Zero => Edge::FALSE,
         Init::One => Edge::TRUE,
-        Init::Free => graph.leaf(),
+        Init::Free => graph.leaf(Name::Start(latch)),
     }
 }
 
 impl Phase<'_> {
     /// The state before step 0. `holds` says which gold bits start where the map says.
-    fn start(&self, graph: &mut Graph, bits: &[usize], holds: &[bool]) -> State {
+    fn start(&self, graph: &mut Unrolled, bits: &[usize], holds: &[bool]) -> State {
         let mut state = State::default();
         for l in &self.step.imp {
-            let init = match self.step.aig.node(l.var()) {
-                Some(Node::Latch(id)) => self.step.aig.latch(id).map_or(Init::Free, |l| l.init),
-                _ => Init::Free,
-            };
-            state.netlist.insert(l.var(), start_of(graph, init));
+            state.netlist.insert(l.var(), self.start_of(graph, l.var()));
         }
         for k in bits.iter().filter(|k| !holds[**k]) {
-            let e = start_of(graph, self.step.gold[*k].start);
+            let e = self.start_of(graph, self.step.gold[*k].latch.var());
             state.gold.insert(index(*k), e);
         }
         state
     }
 
-    /// The value of register bit or input `v` in a step from `state`.
-    fn leaf(&self, graph: &mut Graph, state: &State, holds: &[bool], v: u32) -> Edge {
+    /// The start of the register bit of variable `v`.
+    fn start_of(&self, graph: &mut Unrolled, v: u32) -> Edge {
+        match self.step.aig.node(v) {
+            Some(Node::Latch(id)) => {
+                let init = self.step.aig.latch(id).map_or(Init::Free, |l| l.init);
+                start_of(graph, init, index(id.index()))
+            }
+            _ => start_of(graph, Init::Free, u32::MAX),
+        }
+    }
+
+    /// The value of register bit or input `v` in step `t` from `state`.
+    fn leaf(
+        &self,
+        graph: &mut Unrolled,
+        state: &State,
+        holds: &[bool],
+        (v, t): (u32, u32),
+    ) -> Edge {
         let Some(k) = self.map.bit(v) else {
             if let Some(e) = state.netlist.get(&v) {
                 return *e;
@@ -163,27 +206,27 @@ impl Phase<'_> {
             return match self.levels.get(&v) {
                 Some(true) => Edge::TRUE,
                 Some(false) => Edge::FALSE,
-                None => graph.leaf(),
+                None => graph.leaf(certify::name(self.step, v, t)),
             };
         };
         match self.map.entry(k) {
             // A bit without an entry is any value in every step.
-            None => graph.leaf(),
+            None => graph.leaf(certify::name(self.step, v, t)),
             Some(_) if !holds[k] => state.gold[&index(k)],
             Some(e) if e.to.is_const() => Edge::FALSE.flip(e.to == Lit::TRUE),
             Some(e) => state.netlist[&e.to.var()].flip(e.to.is_negated()),
         }
     }
 
-    /// Takes one step from `state` and asks the points `open` on it. Returns the position in
+    /// Takes step `t` from `state` and asks the points `open` on it. Returns the position in
     /// `open` of each claim that is not proved, and the next state, which is empty in the last step.
     fn take(
         &self,
-        graph: &mut Graph,
+        graph: &mut Unrolled,
         state: &State,
         holds: &[bool],
         open: &[usize],
-        last: bool,
+        (t, last): (u32, bool),
         out: &mut Base,
     ) -> Result<(Vec<usize>, State), Diagnostic> {
         let netlist_next = || {
@@ -197,9 +240,9 @@ impl Phase<'_> {
             .iter()
             .flat_map(|p| self.points[*p].lits())
             .chain(netlist_next().map(|n| n.1));
-        let live = reached(self.step, self.forms, roots);
-        let vals = run(self.step, self.forms, &live, graph, &mut |g, v| {
-            self.leaf(g, state, holds, v)
+        let live = reached(self.step, roots);
+        let vals = run(self.step, &live, graph, &mut |g, v| {
+            self.leaf(g, state, holds, (v, t))
         });
         let rows: Vec<[Edge; 3]> = open
             .iter()
@@ -207,7 +250,8 @@ impl Phase<'_> {
             .collect();
         let mut claims = Vec::new();
         for (k, [gold, undefined, imp]) in rows.iter().enumerate() {
-            let sides = (graph.or(*gold, *undefined), graph.or(*imp, *undefined));
+            let g = &mut graph.graph;
+            let sides = (g.or(*gold, *undefined), g.or(*imp, *undefined));
             if sides.0 == sides.1 {
                 out.folded += 1;
             } else {
@@ -216,8 +260,11 @@ impl Phase<'_> {
         }
         let mut wrong = Vec::new();
         if !claims.is_empty() {
-            let (cone, goals) = cone_of(graph, &claims)?;
-            let (verdicts, work) = ask(&cone, &goals, self.effort, self.job)?;
+            let (cone, goals, leaves) = cone_of(&graph.graph, &claims)?;
+            let (verdicts, proof, work) = ask(&cone, &goals, self.effort, self.job)?;
+            let name = |i: u32| graph.names[&leaves[i as usize]];
+            out.sections
+                .push(certify::section(&cone, proof, name, Some(t)));
             out.asked += goals.len() as u64;
             out.work = out.work.plus(work);
             wrong.extend(
@@ -253,11 +300,10 @@ impl Phase<'_> {
 pub(super) fn check(this: &Run<'_>, points: &[Point], proved: &[bool]) -> Result<Base, Diagnostic> {
     let (step, map) = (this.step, &this.map);
     let reset_steps = this.cfg.reset_steps;
-    let walk = Walk::new(step, &this.forms, points);
+    let walk = Walk::new(step, points);
     let phase = Phase {
         step,
         map,
-        forms: &this.forms,
         points,
         effort: &this.effort,
         job: this.job,
@@ -276,7 +322,10 @@ pub(super) fn check(this: &Run<'_>, points: &[Point], proved: &[bool]) -> Result
     for k in &bits {
         holds[*k] = starts_right(step, map, *k);
     }
-    let mut graph = Graph::new();
+    let mut graph = Unrolled {
+        graph: Graph::new(),
+        names: BTreeMap::new(),
+    };
     let mut state = phase.start(&mut graph, &bits, &holds);
     for t in 0..reset_steps {
         let wrong = bits.iter().filter(|k| !holds[**k]);
@@ -296,7 +345,7 @@ pub(super) fn check(this: &Run<'_>, points: &[Point], proved: &[bool]) -> Result
             break;
         }
         let last = t + 1 == reset_steps;
-        let (wrong, next) = phase.take(&mut graph, &state, &holds, &open, last, &mut out)?;
+        let (wrong, next) = phase.take(&mut graph, &state, &holds, &open, (t, last), &mut out)?;
         state = next;
         holds.fill(true);
         for k in wrong {

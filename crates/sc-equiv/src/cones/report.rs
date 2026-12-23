@@ -6,12 +6,14 @@ use std::fmt::Write as _;
 use sc_api::diag::Diagnostic;
 use sc_equiv_aig::Lit;
 use sc_equiv_aig::aig::Node;
+use sc_equiv_cert::cones::file::Certificate;
 use sc_equiv_model::miter::BadKind;
 use sc_equiv_model::step::Step;
 
-use super::points::{self, Answer, Point, What};
+use super::points::{self, Answer, Point, Replay, What};
 use super::samples::Samples;
 use super::{Asked, Run, exact, view};
+use crate::codes::EQV0036;
 
 /// The failures that are replayed on the graph of the step.
 const REPLAYS: usize = 64;
@@ -99,6 +101,8 @@ pub(crate) struct Outcome {
     /// The gold register bits without an entry that a cone reads.
     pub(crate) free: Vec<String>,
     pub(crate) counts: Vec<(String, u64)>,
+    /// What the checker has to repeat.
+    pub(crate) certificate: Certificate,
 }
 
 impl Outcome {
@@ -274,17 +278,11 @@ fn look_first(run: &Run<'_>, list: &[Point], own: &[Status]) -> Vec<bool> {
         }
     }
     let roots = (0..list.len()).filter(open).flat_map(|i| list[i].lits());
-    let live = view::reached(step, &run.forms, roots);
-    let reads = view::run(
-        step,
-        &run.forms,
-        &live,
-        &mut Join,
-        &mut |_, v| match run.map.bit(v) {
-            Some(k) if bad[v as usize] => Reads::One(k),
-            _ => Reads::None,
-        },
-    );
+    let live = view::reached(step, roots);
+    let reads = view::run(step, &live, &mut Join, &mut |_, v| match run.map.bit(v) {
+        Some(k) if bad[v as usize] => Reads::One(k),
+        _ => Reads::None,
+    });
     let of = |p: &Point| {
         let [g, u, i] = p.lits().map(|l| view::get(&Join, &reads, l));
         view::Logic::and(&mut Join, &view::Logic::and(&mut Join, &g, &u), &i)
@@ -309,7 +307,7 @@ pub(super) fn make(run: &Run<'_>, end: &Asked, samples: &Samples) -> Outcome {
     let open: Vec<usize> = (0..own.len())
         .filter(|k| own[*k] != Status::Holds)
         .collect();
-    let walk = exact::Walk::new(step, &run.forms, list);
+    let walk = exact::Walk::new(step, list);
     let first = look_first(run, list, &own);
     let mut gone = walk.lost(&open);
     if !end.base.pins.is_empty() {
@@ -334,6 +332,7 @@ pub(super) fn make(run: &Run<'_>, end: &Asked, samples: &Samples) -> Outcome {
         .map(|k| run.map.entry(k).map(|e| e.to))
         .collect();
     let mut replays = 0;
+    let mut leaks = Vec::new();
     for (i, (p, a)) in list.iter().zip(&end.answers).enumerate() {
         let status = match own[i] {
             Status::Holds if gone[i] => Status::Lost,
@@ -349,10 +348,10 @@ pub(super) fn make(run: &Run<'_>, end: &Asked, samples: &Samples) -> Outcome {
             && replays < REPLAYS
         {
             replays += 1;
-            if points::replay(step, &run.map, &run.forms, p, values) {
-                note = failure(run, p, values);
-            } else {
-                out.unconfirmed.push(name.clone());
+            match points::replay(step, &run.map, p, values) {
+                Replay::Fails => note = failure(run, p, values),
+                Replay::Holds => out.unconfirmed.push(name.clone()),
+                Replay::Leaks => leaks.push(name.clone()),
             }
         }
         out.rows.push(Row {
@@ -364,12 +363,22 @@ pub(super) fn make(run: &Run<'_>, end: &Asked, samples: &Samples) -> Outcome {
             note,
         });
     }
+    if !leaks.is_empty() {
+        let why = Diagnostic::new(
+            EQV0036,
+            format!(
+                "defined bits change with the value of an undefined bit: {}",
+                first_names(leaks.iter().map(String::as_str))
+            ),
+        );
+        return Outcome::refused(step, samples, why);
+    }
     out
 }
 
 /// The variables at 1 among those that the point reads, as evidence of a failure.
 fn failure(run: &Run<'_>, p: &Point, values: &[(u32, bool)]) -> String {
-    let live = view::reached(run.step, &run.forms, p.lits().into_iter());
+    let live = view::reached(run.step, p.lits().into_iter());
     let mut read = vec![false; live.len()];
     for v in (1..live.len()).filter(|v| live[*v]) {
         let var = u32::try_from(v).unwrap_or(u32::MAX);

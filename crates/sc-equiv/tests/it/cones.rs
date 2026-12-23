@@ -9,7 +9,7 @@
     reason = "test code"
 )]
 
-use crate::common::{self, cones_run, netlist_job, no_runner, runner};
+use crate::common::{self, checker, cones_run, netlist_job, no_runner, runner};
 use crate::cones_random::{B, MUX, model};
 
 use sc_equiv::cones::Fault;
@@ -41,7 +41,7 @@ fn job(d: &tempfile::TempDir, gold: &str, text: &str) -> NetlistJob {
 }
 
 fn run(j: &NetlistJob, faults: &[Fault]) -> Report {
-    run_netlist_with_faults(j, &no_runner(), &meter(), &Rules::exact(), faults)
+    run_netlist_with_faults(j, &checker(), &meter(), &Rules::exact(), faults)
 }
 
 fn message(r: &Report, code: &str) -> String {
@@ -92,8 +92,10 @@ fn map_run(text: &str, faults: &[Fault]) -> Report {
     r
 }
 
+/// A proof counts only with the checker: it writes the three files, and without the tools or with a
+/// checker that cannot decide no bit is proved.
 #[test]
-fn a_proof_says_that_no_certificate_was_checked() {
+fn a_proof_needs_an_accepted_certificate() {
     let d = tempfile::tempdir().unwrap();
     let r = run(&map_job(&d, MAP), &[]);
     assert_eq!(
@@ -102,17 +104,11 @@ fn a_proof_says_that_no_certificate_was_checked() {
         "{:?}",
         r.diagnostics
     );
-    assert!(!r.verdict.certified());
-    let m = message(&r, "EQV0032");
-    assert!(m.ends_with("no certificate was checked"), "{m}");
-    assert!(
-        r.diagnostics.iter().all(|d| d.code().as_str() != "EQV0001"),
-        "the summary of a certified proof"
-    );
+    message(&r, "EQV0001");
+    assert!(count(&r, "cert-points") > 0);
     let eq = d.path().join("equiv");
-    let v = std::fs::read_to_string(eq.join("verdict.json")).unwrap();
-    assert!(v.contains("\"certificate\":\"none\""), "{v}");
-    let t = std::fs::read_to_string(eq.join("points.tsv")).unwrap();
+    let read = |f: &str| std::fs::read_to_string(eq.join(f)).unwrap();
+    let t = read("points.tsv");
     for row in [
         "register\tgold.a_q\tholds\t\timpl.a_q_reg (name)\t",
         "register\tgold.c_q\tholds\t\t0 (samples)\t",
@@ -120,14 +116,26 @@ fn a_proof_says_that_no_certificate_was_checked() {
     ] {
         assert!(t.lines().any(|l| l == row), "no `{row}` in\n{t}");
     }
-    // The other engine gives the verdict without the key.
-    let rn = runner(d.path(), "accept");
-    let mut j = map_job(&d, MAP);
-    j.engine = Engine::Induct;
-    let r = run_netlist(&j, &rn, &meter());
-    assert_eq!(r.verdict.status(), RunStatus::Equivalent);
-    let v = std::fs::read_to_string(eq.join("verdict.json")).unwrap();
-    assert!(!v.contains("certificate"), "{v}");
+    assert!(read("cert/checker.log").contains("outcome: accepted"));
+    for f in ["step.aig", "step.claims", "cones.cert"] {
+        assert!(eq.join("cert").join(f).is_file(), "{f}");
+    }
+
+    // No tools: every claim holds, and nothing is proved.
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(&map_job(&d, MAP), &no_runner(), &meter());
+    assert_eq!(r.verdict.status(), RunStatus::Undecided);
+    assert_eq!(count(&r, "points-open"), 0);
+    message(&r, "EQV0008");
+    let m = message(&r, "EQV0004");
+    assert!(m.contains("no accepted certificate"), "{m}");
+    // A certificate that lost its steps: a defect of the run, and nothing is proved.
+    let d = tempfile::tempdir().unwrap();
+    let r = run(&map_job(&d, MAP), &[Fault::LostSteps]);
+    assert_eq!(r.verdict.status(), RunStatus::InternalError);
+    assert_eq!(r.verdict.counts().proved, 0);
+    let m = message(&r, "EQV0006");
+    assert!(m.contains("claims are not proved: "), "{m}");
 }
 
 /// A gate, a reset value and a loaded value that differ: `different` with a trace, on the output
@@ -486,30 +494,27 @@ fn a_register_bit_without_an_entry_is_named() {
     );
 }
 
-/// A point that is missing from the list is an internal error, whatever the others say.
+/// The checker makes the claims itself. `u_q` loads another value in this netlist, and the search
+/// forgets the claim that shows it, so it calls every output proved.
 #[test]
-fn a_missing_point_is_an_internal_error() {
-    let cases = [
-        (
-            Fault::NoRegisterPoint {
-                gold: "u_q".to_owned(),
-            },
-            "is read and has no point of its own",
-        ),
-        (
-            Fault::NoComparePoint {
-                bit: "s_o".to_owned(),
-            },
-            "`s_o` has 0 points",
-        ),
-    ];
-    for (fault, text) in cases {
-        let r = map_run(MAP, &[fault]);
-        assert_eq!(r.verdict.status(), RunStatus::InternalError);
-        assert_eq!(r.verdict.counts().proved, 0);
-        let m = message(&r, "EQV0034");
-        assert!(m.contains(text), "{m}");
-    }
+fn a_forgotten_claim_is_refused() {
+    let gold = "u_q".to_owned();
+    let wrong = MAP.replace(
+        "dfxtp_1 u_q_reg (.CLK(clk_i), .D(e_i)",
+        "dfxtp_1 u_q_reg (.CLK(clk_i), .D(d_i)",
+    );
+    assert_ne!(wrong, MAP);
+    let r = map_run(&wrong, &[Fault::NoRegisterPoint { gold }]);
+    assert_eq!(count(&r, "points-holds"), count(&r, "points"));
+    assert_eq!(r.verdict.status(), RunStatus::InternalError);
+    assert_eq!(r.verdict.counts().proved, 0);
+    let m = message(&r, "EQV0006");
+    assert!(m.contains("1 claims are not proved: register bit"), "{m}");
+    // The search does not say that a compared bit without a claim is proved.
+    let bit = "s_o".to_owned();
+    let r = map_run(MAP, &[Fault::NoComparePoint { bit }]);
+    assert_eq!(r.verdict.status(), RunStatus::Undecided);
+    assert_eq!(r.verdict.counts().proved, 3);
 }
 
 /// The undefined bit of a read outside the value may be anything, inside the value nothing is
@@ -530,24 +535,12 @@ fn the_choice_of_an_undefined_bit_hides_no_error() {
 #[test]
 fn a_choice_that_reaches_a_defined_bit_is_an_internal_error() {
     let rules = Rules::mutated(Mutation::FillInsideTheValue);
-    let one = MAP.replace(".LO(lo)", ".HI(lo)").replace(
-        ".A0(v_i[0]), .A1(v_i[1]), .A2(v_i[2])",
-        ".A0(lo), .A1(lo), .A2(lo)",
-    );
-    for text in [one.as_str(), MAP] {
-        let d = tempfile::tempdir().unwrap();
-        let j = map_job(&d, text);
-        let r = run_netlist_with_faults(&j, &no_runner(), &meter(), &rules, &[]);
-        assert_eq!(
-            r.verdict.status(),
-            RunStatus::InternalError,
-            "{:?}",
-            status(&r)
-        );
-        let m = message(&r, "EQV0036");
-        assert!(m.ends_with(": s_o"), "{m}");
-    }
-    assert_eq!(map_run(&one, &[]).verdict.status(), RunStatus::Different);
+    let d = tempfile::tempdir().unwrap();
+    let j = map_job(&d, MAP);
+    let r = run_netlist_with_faults(&j, &checker(), &meter(), &rules, &[]);
+    assert_eq!(r.verdict.status(), RunStatus::InternalError);
+    let m = message(&r, "EQV0036");
+    assert!(m.ends_with(": s_o"), "{m}");
 }
 
 /// `p_q <= q_q` after `q_q <= x`: the netlist stores 0 in `q_q` and 1 in `p_q`. The documented
@@ -784,7 +777,7 @@ fn frontend_cases_agree() {
             j.resets = vec![("rst_ni".to_owned(), Level::Low)];
         }
         j.engine = Engine::Cones;
-        let r = run_frontend(&j, &no_runner(), &meter());
+        let r = run_frontend(&j, &checker(), &meter());
         let s = r.verdict.status();
         if s != want {
             wrong.push(format!(

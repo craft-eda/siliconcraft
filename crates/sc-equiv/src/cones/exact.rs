@@ -11,7 +11,6 @@
 use sc_equiv_aig::Lit;
 use sc_equiv_model::step::Step;
 
-use super::fill::Forms;
 use super::graph::{Readers, gate_reads};
 use super::points::{Point, What};
 
@@ -19,7 +18,7 @@ use super::points::{Point, What};
 pub(super) struct Walk<'a> {
     step: &'a Step,
     points: &'a [Point],
-    /// The gates and undefined bits that read each variable.
+    /// The gates that read each variable.
     gates: Readers,
     /// The points that each variable is a root of.
     roots: Readers,
@@ -28,15 +27,9 @@ pub(super) struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    pub(super) fn new(step: &'a Step, forms: &Forms, points: &'a [Point]) -> Walk<'a> {
+    pub(super) fn new(step: &'a Step, points: &'a [Point]) -> Walk<'a> {
         let n = step.aig.num_vars() as usize + 1;
-        let gates = Readers::new(n, |f| {
-            gate_reads(&step.aig, f);
-            for b in &step.fills.bits {
-                let v = b.var.var();
-                forms.reads(step, v, &mut |l| f(l.var(), v));
-            }
-        });
+        let gates = Readers::new(n, |f| gate_reads(&step.aig, f));
         let roots = Readers::new(n, |f| {
             for (p, k) in points.iter().zip(0..) {
                 for l in p.lits() {

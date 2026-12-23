@@ -247,7 +247,7 @@ build-allow = []
 "sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-slang", "sc-worker"]
 "sc-equiv-search" = ["sc-api", "sc-core", "sc-aiger", "sc-sat", "sc-check", "sc-kernel", "sc-sim"]
 # `sc-prove` is the proof engine that synthesis uses too. The application asks it for the engine
-# `cones`, whose result says that no certificate was checked; the crates that give the designs their
+# `cones`, whose proof the checker of `sc-equiv-cert` repeats with its own code; the crates that give the designs their
 # meaning (`-model`, `-rtl`, `-word`, `-net`) may not depend on it.
 "sc-equiv" = ["sc-api", "sc-liberty", "sc-verilog", "sc-worker", "sc-kernel", "sc-prove"]
 
@@ -391,21 +391,26 @@ why = "sc-check may suggest patterns, never decide or rewrite: its comparison is
 
 [isolated.equiv.paths.sc-prove]
 allow = [
+  "Adder",
   "Budget",
   "Cause",
   "Cone",
   "ConeError",
   "Goal",
+  "Linear",
   "Lit",
   "MEMBER_TRIES",
+  "Output",
+  "Proof",
   "ProveError",
   "ProveOpts",
+  "Rule",
   "SharedOpts",
   "Task",
   "Verdict",
   "prove_shared",
 ]
-why = "the check of one cone at a time asks the shared engine about graphs it built itself; the parts of the engine that synthesis uses (linear forms, patterns, the proof list) are not part of the question"
+why = "the check of one cone at a time asks the shared engine about graphs it built itself; the parts of the engine that synthesis uses (linear forms, patterns) are not part of the question, and the proof list only goes to the certificate, which the checker repeats"
 
 [isolated.equiv.paths.sc-sat]
 allow = [

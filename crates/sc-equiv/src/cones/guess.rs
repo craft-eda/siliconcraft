@@ -32,12 +32,11 @@ use sc_equiv_aig::Lit;
 use sc_equiv_model::step::Step;
 use sc_kernel::{Job, try_map};
 
-use super::fill::{Forms, Word};
 use super::graph::mix;
 use super::map::{Entry, RegisterMap, Source, constant};
 use super::points::{self, Answer, Effort, Point};
 use super::samples::Trail;
-use super::view::{get, next_of, reached, run};
+use super::view::{Word, get, next_of, reached, run};
 
 /// The words of 64 states of one round.
 const WORDS: usize = 16;
@@ -326,7 +325,6 @@ enum States<'a> {
 struct Refine<'a> {
     step: &'a Step,
     map: &'a RegisterMap,
-    forms: Forms,
     seed: u64,
     classes: Classes,
     /// All spares of each open bit.
@@ -359,7 +357,6 @@ impl<'a> Refine<'a> {
         let live: Vec<usize> = (0..step.imp.len())
             .filter(|k| size[&classes.flops[*k].class] > 1 || spare.contains(&Some(*k)))
             .collect();
-        let forms = Forms::zero(step);
         let roots = live
             .iter()
             .filter_map(|k| next_of(&step.aig, step.imp[*k].var()))
@@ -367,11 +364,10 @@ impl<'a> Refine<'a> {
                 let g = &step.gold[*k];
                 [g.next, g.undefined]
             }));
-        let reached = reached(step, &forms, roots);
+        let reached = reached(step, roots);
         Refine {
             step,
             map,
-            forms,
             seed,
             live,
             at,
@@ -442,7 +438,7 @@ impl<'a> Refine<'a> {
                 .map(|r| (r.2.var(), if r.1 { 0 } else { u64::MAX }))
                 .collect();
             let flop = |v: u32| this.at.get(&v).map(|k| of(this.classes.flops[*k]));
-            let vals = run(step, &this.forms, &this.reached, &mut Word, &mut |_, v| {
+            let vals = run(step, &this.reached, &mut Word, &mut |_, v| {
                 if let Some(x) = flop(v) {
                     return x;
                 }
@@ -537,8 +533,7 @@ pub(super) fn complete(
     effort: &Effort,
     job: &Job,
 ) -> Result<Guessed, Diagnostic> {
-    let forms = Forms::zero(step);
-    let open = points::without_entry(step, map, &forms);
+    let open = points::without_entry(step, map);
     let mut out = Guessed {
         open: open.len() as u64,
         ..Guessed::default()
@@ -565,7 +560,7 @@ pub(super) fn complete(
         if list.is_empty() {
             break;
         }
-        let r = points::prove(step, map, &forms, &list, effort, job)?;
+        let r = points::prove(step, map, &list, effort, job)?;
         let mut wrong = Vec::new();
         let mut states = Vec::new();
         for (k, a) in bits.into_iter().zip(r.answers) {

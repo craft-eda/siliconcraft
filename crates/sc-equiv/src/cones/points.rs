@@ -7,19 +7,25 @@
 //! state of the netlist. A gold register bit without an entry is a free variable of its own, so
 //! a point that holds holds for each of its values.
 //!
-//! The set of points is trusted bookkeeping, and [`super::complete`] looks at it a second time.
+//! An undefined bit of gold is a free variable too, so a point holds for every value of it: a value
+//! that has no meaning reaches nothing that is defined.
+//!
+//! The checker makes the set of points again and takes nothing from here.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_aig::Lit;
 use sc_equiv_aig::aig::Node;
+use sc_equiv_cert::cones::file::Section;
 use sc_equiv_model::step::Step;
 use sc_kernel::Job;
 use sc_prove::{
-    Budget, Cone, Goal, MEMBER_TRIES, ProveError, ProveOpts, SharedOpts, Task, Verdict,
+    Budget, Cone, Goal, MEMBER_TRIES, Proof, ProveError, ProveOpts, SharedOpts, Task, Verdict,
     prove_shared,
 };
 
-use super::fill::Forms;
+use super::certify;
 use super::graph::{Edge, Graph, literal};
 use super::map::RegisterMap;
 use super::view::{Logic, get, next_of, reached, run};
@@ -87,16 +93,16 @@ pub(super) struct Points {
 
 /// The points of the compared bits, then those of the gold register bits that a cone reads,
 /// directly or through the point of another register bit. In the order of the step.
-pub(super) fn collect(step: &Step, map: &RegisterMap, forms: &Forms) -> Points {
+pub(super) fn collect(step: &Step, map: &RegisterMap) -> Points {
     let compares: Vec<Point> = (0..step.compares.len())
         .map(|k| Point::compare(step, k))
         .collect();
-    closure(step, map, forms, compares)
+    closure(step, map, compares)
 }
 
 /// The gold register bits without an entry that a cone reads, through the logic of such bits too:
 /// the bits for which an entry would help.
-pub(super) fn without_entry(step: &Step, map: &RegisterMap, forms: &Forms) -> Vec<usize> {
+pub(super) fn without_entry(step: &Step, map: &RegisterMap) -> Vec<usize> {
     let mut found = Vec::new();
     let mut seen = vec![false; step.aig.num_vars() as usize + 1];
     let mut stack: Vec<u32> = (0..step.compares.len())
@@ -115,8 +121,6 @@ pub(super) fn without_entry(step: &Step, map: &RegisterMap, forms: &Forms) -> Ve
             if map.entry(k).is_none() {
                 found.push(k);
             }
-        } else {
-            forms.reads(step, v, &mut |l| stack.push(l.var()));
         }
     }
     found.sort_unstable();
@@ -124,7 +128,7 @@ pub(super) fn without_entry(step: &Step, map: &RegisterMap, forms: &Forms) -> Ve
 }
 
 /// `list` and the points of every gold register bit that a cone reads.
-fn closure(step: &Step, map: &RegisterMap, forms: &Forms, mut list: Vec<Point>) -> Points {
+fn closure(step: &Step, map: &RegisterMap, mut list: Vec<Point>) -> Points {
     let mut seen = vec![false; step.aig.num_vars() as usize + 1];
     let mut read = vec![false; step.gold.len()];
     let mut stack: Vec<u32> = list.iter().flat_map(Point::lits).map(Lit::var).collect();
@@ -138,8 +142,6 @@ fn closure(step: &Step, map: &RegisterMap, forms: &Forms, mut list: Vec<Point>) 
             read[k] = true;
             let p = Point::register(step, map, k);
             stack.extend(p.iter().flat_map(Point::lits).map(Lit::var));
-        } else {
-            forms.reads(step, v, &mut |l| stack.push(l.var()));
         }
     }
     let mut free = Vec::new();
@@ -210,13 +212,13 @@ fn job_error(e: ProveError) -> Diagnostic {
     }
 }
 
-/// Asks the engine, with one answer for each goal: `None` for a goal that holds.
+/// Asks the engine, with one answer for each goal and the proof.
 pub(super) fn ask(
     cone: &Cone,
     goals: &[Goal],
     effort: &Effort,
     job: &Job,
-) -> Result<(Vec<Verdict>, Work), Diagnostic> {
+) -> Result<(Vec<Verdict>, Proof, Work), Diagnostic> {
     let opts = ProveOpts {
         sim_words: 16,
         budget: Budget::conflicts(effort.conflicts),
@@ -241,7 +243,7 @@ pub(super) fn ask(
         hashed: u64::from(out.stats.hashed),
         units: job.progress().done.saturating_sub(before),
     };
-    Ok((out.verdicts, work))
+    Ok((out.verdicts, out.proof, work))
 }
 
 /// One side of the points with its own hashing. Both sides number the leaves alike.
@@ -265,28 +267,20 @@ struct Question {
     leaves: Vec<u32>,
 }
 
-fn question(
-    step: &Step,
-    map: &RegisterMap,
-    forms: &Forms,
-    points: &[Point],
-) -> Result<Question, Diagnostic> {
+fn question(step: &Step, map: &RegisterMap, points: &[Point]) -> Result<Question, Diagnostic> {
     let roots = |second: bool| {
         points
             .iter()
             .flat_map(move |p| [if second { p.imp } else { p.gold }, p.undefined])
     };
-    let live = [
-        reached(step, forms, roots(false)),
-        reached(step, forms, roots(true)),
-    ];
-    // The variable that stands for a variable that is no gate and no undefined bit.
+    let live = [reached(step, roots(false)), reached(step, roots(true))];
+    // The variable that stands for a variable that is no gate.
     let stands = |v: u32| map.stands_for(v).unwrap_or(Lit::new(v, false));
     let mut number = vec![u32::MAX; live[0].len()];
     let mut leaves = Vec::new();
     for v in 1..u32::try_from(live[0].len()).unwrap_or(u32::MAX) {
         let gate = matches!(step.aig.node(v), Some(Node::And(..)));
-        if gate || forms.is_undefined(v) || !(live[0][v as usize] || live[1][v as usize]) {
+        if gate || !(live[0][v as usize] || live[1][v as usize]) {
             continue;
         }
         let l = stands(v);
@@ -298,7 +292,7 @@ fn question(
     let side = |live: &[bool]| {
         let mut graph = Graph::new();
         let nodes: Vec<Edge> = leaves.iter().map(|_| graph.leaf()).collect();
-        let vals = run(step, forms, live, &mut graph, &mut |g, v| {
+        let vals = run(step, live, &mut graph, &mut |g, v| {
             let l = stands(v);
             if l.is_const() {
                 return g.constant(l == Lit::TRUE);
@@ -382,6 +376,8 @@ fn answer(v: Verdict, leaves: &[u32], kept: &mut usize) -> Answer {
 pub(super) struct Proved {
     /// One answer for each point.
     pub(super) answers: Vec<Answer>,
+    /// The proof for the checker.
+    pub(super) section: Section,
     pub(super) work: Work,
 }
 
@@ -392,30 +388,44 @@ pub(super) struct Proved {
 pub(super) fn prove(
     step: &Step,
     map: &RegisterMap,
-    forms: &Forms,
     points: &[Point],
     effort: &Effort,
     job: &Job,
 ) -> Result<Proved, Diagnostic> {
-    let q = question(step, map, forms, points)?;
-    let (verdicts, work) = ask(&q.cone, &q.goals, effort, job)?;
+    let q = question(step, map, points)?;
+    let (verdicts, proof, work) = ask(&q.cone, &q.goals, effort, job)?;
     let mut kept = 0;
     let answers = verdicts
         .into_iter()
         .map(|v| answer(v, &q.leaves, &mut kept))
         .collect();
-    Ok(Proved { answers, work })
+    let name = |i: u32| certify::name(step, q.leaves[i as usize], 0);
+    Ok(Proved {
+        answers,
+        section: certify::section(&q.cone, proof, name, None),
+        work,
+    })
 }
 
-/// Whether the values of a failed point show the failure on the graph of the step itself, which
-/// shares no code with the building of the question but the reading of the step.
+/// What the values of a failed point show on the graph of the step.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Replay {
+    /// The two sides differ.
+    Fails,
+    /// They do not: a defect of this check.
+    Holds,
+    /// Gold is defined and changes with the value of an undefined bit: a defect of its encoding.
+    Leaks,
+}
+
+/// Looks at the values of a failed point on the graph of the step itself, which shares no code with
+/// the building of the question but the reading of the step.
 pub(super) fn replay(
     step: &Step,
     map: &RegisterMap,
-    forms: &Forms,
     point: &Point,
     values: &[(u32, bool)],
-) -> bool {
+) -> Replay {
     struct Bits;
     impl Logic for Bits {
         type V = bool;
@@ -429,15 +439,25 @@ pub(super) fn replay(
             *a && *b
         }
     }
-    let of: std::collections::BTreeMap<u32, bool> = values.iter().copied().collect();
-    let live = reached(step, forms, point.lits().into_iter());
-    let vals = run(step, forms, &live, &mut Bits, &mut |_, v| {
-        let l = map.stands_for(v).unwrap_or(Lit::new(v, false));
-        let x = !l.is_const() && of.get(&l.var()).copied().unwrap_or(false);
-        x != l.is_negated()
-    });
-    let [g, u, i] = point.lits().map(|l| get(&Bits, &vals, l));
-    !u && g != i
+    let of: BTreeMap<u32, bool> = values.iter().copied().collect();
+    let live = reached(step, point.lits().into_iter());
+    let hidden: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
+    let see = |with_hidden: bool| {
+        let vals = run(step, &live, &mut Bits, &mut |_, v| {
+            let l = map.stands_for(v).unwrap_or(Lit::new(v, false));
+            let x = !l.is_const() && of.get(&l.var()).copied().unwrap_or(false);
+            x != l.is_negated() && (with_hidden || !hidden.contains(&v))
+        });
+        point.lits().map(|l| get(&Bits, &vals, l))
+    };
+    let [g, u, i] = see(true);
+    if u || g == i {
+        Replay::Holds
+    } else if see(false) == [g, u, i] {
+        Replay::Fails
+    } else {
+        Replay::Leaks
+    }
 }
 
 #[cfg(test)]

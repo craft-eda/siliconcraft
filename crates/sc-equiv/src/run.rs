@@ -95,6 +95,8 @@ use crate::runner::{Limits, Runner, Tool, ToolIdentity};
 use crate::verdict::{
     BitStatus, CoverStatus, OutputBit, Stats, Verdict, diagnostics as verdict_diagnostics,
 };
+use sc_equiv_cert::cones::file::Certificate;
+use sc_equiv_model::step::Step;
 
 /// The steps of each simulation round of the cover rows and the x rate.
 const SIM_STEPS: u32 = 16;
@@ -220,10 +222,10 @@ pub const OPTIONAL_PHASES: &[&str] = &[
     "cover-induct",
     "step",
     "map",
-    "fill",
     "points",
     "base",
     "defined",
+    "check",
 ];
 
 /// The steps inside a phase, which a run opens nested in it when it reaches them: `gold` and
@@ -231,7 +233,7 @@ pub const OPTIONAL_PHASES: &[&str] = &[
 /// simulation before the proof), `sim-model` (the kernel model of an AIG, inside `x-rate` and
 /// `candidates`), `prune` and `candidates` (of the induction), `bmc-search` and
 /// `bmc-claims` (of the counterexample search), `cover-bmc-search` and `cover-induct` (of
-/// the cover traces) and `step`, `map`, `fill`, `points`, `base` and `defined`
+/// the cover traces) and `step`, `map`, `points`, `base`, `defined` and `check`
 /// (of the engine `cones`).
 pub const SUB_PHASES: &[&str] = &[
     "gold",
@@ -247,10 +249,10 @@ pub const SUB_PHASES: &[&str] = &[
     "cover-induct",
     "step",
     "map",
-    "fill",
     "points",
     "base",
     "defined",
+    "check",
 ];
 
 /// The engine of the proof. The certificate check decides in every case.
@@ -264,7 +266,7 @@ pub enum Engine {
     /// prove every bad.
     Both,
     /// One claim of one step for each cone, with a fixed register map, on the shared proof engine
-    /// (`cones`). It makes no certificate.
+    /// (`cones`). Its certificate has a form and a checker of its own (`sc_equiv_cert::cones`).
     Cones,
 }
 
@@ -969,11 +971,6 @@ fn run(
         std::mem::take(&mut st.tools),
     )
     .with_held(std::mem::take(&mut st.held));
-    let verdict = if job.engine == Engine::Cones {
-        verdict.without_certificate()
-    } else {
-        verdict
-    };
     // A refusal says so itself (`EQV0005` with its reasons); the summary of a verdict adds the
     // hint for an empty set of bits only when nothing was refused.
     let mut diagnostics = std::mem::take(&mut st.diags);
@@ -2007,11 +2004,7 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
     let record = st.record.take();
     let cfg = cones::Config {
         rounds: job.sim_rounds,
-        reset_steps: if job.clock == &ClockSpec::None {
-            0
-        } else {
-            job.reset_steps
-        },
+        reset_steps: cone_reset_steps(job),
         seed: job.seed,
         conflicts: job.budget.conflicts.unwrap_or(CONE_CONFLICTS),
         record: record.as_ref(),
@@ -2032,7 +2025,7 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
         cones::check(&step, &cfg, job, cx.live, &mut encode)
     });
     drop(again);
-    let found = match result {
+    let mut found = match result {
         Ok(o) => o,
         Err(d) => {
             if guard.timed_out() {
@@ -2059,9 +2052,117 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
         .iter()
         .map(|b| b.status == BitStatus::Proved)
         .collect();
-    drop((step, record));
+    drop(record);
+    // A bit is proved by an accepted certificate only.
+    let certificate = std::mem::take(&mut found.certificate);
+    if proved.contains(&true) && !certify_cones(cx, st, step, certificate, &proved) {
+        for b in st.bits.iter_mut().filter(|b| b.status == BitStatus::Proved) {
+            b.status = BitStatus::Undecided;
+        }
+    }
     if found.may_differ() && !proved.iter().all(|p| *p) {
         cone_difference(cx, st, &proved);
+    }
+}
+
+/// Whether the checker accepts the proof of the engine `cones` for the compared bits in `proved`.
+/// It reads the step, what its literals are and the certificate from their files.
+fn certify_cones(
+    cx: &Ctx<'_>,
+    st: &mut State,
+    step: Step,
+    certificate: Certificate,
+    proved: &[bool],
+) -> bool {
+    let _phase = cx.live.phase("check");
+    let tool = match cx.runner.identify(Tool::Certifaiger) {
+        Ok(t) => t,
+        Err(d) => {
+            st.diags.push(d);
+            return false;
+        }
+    };
+    if !st.tools.contains(&tool) {
+        st.tools.push(tool.clone());
+    }
+    let files = [
+        cx.layout.cone_step(),
+        cx.layout.cone_claims(),
+        cx.layout.cone_certificate(),
+    ];
+    // The two files of the design go to the verdict with their hashes, like the models of the other
+    // engines.
+    let claims = cones::certify::claims(&step, cone_reset_steps(cx.p));
+    let written = claims
+        .map_err(|why| Diagnostic::new(EQV0034, why))
+        .and_then(|claims| {
+            let (mut list, mut cert) = (Vec::new(), Vec::new());
+            let made = claims
+                .write(&mut list)
+                .and_then(|()| certificate.write(&mut cert));
+            made.map_err(|e| {
+                Diagnostic::new(EQV0013, format!("cannot make the certificate: {e}"))
+            })?;
+            st.model_hashes
+                .push(("step.claims".to_owned(), hash(&list)));
+            write_file(&files[1], &list)?;
+            write_file(&files[2], &cert)
+        });
+    if let Err(d) = written {
+        st.internal_errors += 1;
+        st.diags.push(d);
+        return false;
+    }
+    if !put_model(st, "step.aig", &files[0], &step.aig) {
+        return false;
+    }
+    // The checker reads its own copies.
+    drop((step, certificate));
+    let limits = Limits {
+        time: cx.remaining(),
+        memory_bytes: cx.p.budget.memory_bytes,
+    };
+    let checked = crate::cert::check_cones(
+        (&tool.path, cx.runner),
+        [&files[0], &files[1], &files[2]],
+        &cx.layout.checker_log(),
+        &limits,
+        cx.p.budget.jobs.get(),
+        proved,
+    );
+    match checked {
+        Ok(s) => {
+            for (name, n) in [
+                ("cert-points", s.points),
+                ("cert-reset-claims", s.reset_claims),
+                ("cert-steps", s.steps),
+                ("cert-asked", s.asked),
+                ("cert-words", s.words),
+                ("cert-adders", s.adders),
+                ("cert-calls", s.calls),
+                ("cert-calls-again", s.again),
+            ] {
+                st.counts.push((name.to_owned(), n));
+            }
+            flush_stats(cx, st);
+            true
+        }
+        Err(d) => {
+            if is_defect(&d) {
+                st.internal_errors += 1;
+            }
+            st.diags.push(d);
+            false
+        }
+    }
+}
+
+/// The steps of the reset phase of the engine `cones`: none without a clock.
+fn cone_reset_steps(job: &Params<'_>) -> u32 {
+    if job.clock == &ClockSpec::None {
+        0
+    } else {
+        job.reset_steps
     }
 }
 

@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sc_api::diag::Diagnostic;
+use sc_equiv_cert::solver::{Answer, Cnf, SolveError, Solver};
 
 use crate::budget::Meter;
 use crate::codes::{EQV0004, EQV0008};
@@ -24,6 +25,55 @@ pub struct FakeRunner {
     identities: BTreeMap<Tool, ToolIdentity>,
     files: BTreeMap<(Tool, Vec<OsString>), Files>,
     calls: Mutex<Vec<Invocation>>,
+    solver: Option<EngineSolver>,
+}
+
+/// The solver of the certificate checker in this process: our proof engine on the CNF, without a proof
+/// for lrat-trim. It is for tests of what the checker asks, never for a proof.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EngineSolver;
+
+impl Solver for EngineSolver {
+    fn solve(&self, cnf: &Cnf, _slot: usize) -> Result<Answer, SolveError> {
+        use sc_prove::{Budget, Cone, Goal, Lit, ProveOpts, Task, Verdict};
+        let fail = |e: &dyn std::fmt::Display| SolveError::Tool(e.to_string());
+        let mut c = Cone::new(cnf.vars, cnf.lits.len());
+        let mut var = vec![Lit::FALSE];
+        for k in 0..cnf.vars {
+            var.push(c.leaf(k).map_err(|e| fail(&e))?);
+        }
+        let mut all = Lit::TRUE;
+        for clause in cnf.lits.split(|l| *l == 0).take(cnf.clauses as usize) {
+            let mut none = Lit::TRUE;
+            for l in clause {
+                let x = var[l.unsigned_abs() as usize].flip(*l > 0);
+                none = c.and(none, x).map_err(|e| fail(&e))?;
+            }
+            all = c.and(all, !none).map_err(|e| fail(&e))?;
+        }
+        let opts = ProveOpts {
+            sim_words: 1,
+            budget: Budget::conflicts(1_000_000),
+            escalation: 0,
+            members: 1,
+            local: false,
+            seed: 1,
+        };
+        let task = Task {
+            cone: &c,
+            goals: &[Goal::BothZero(all, all)],
+            hints: &[],
+            opts: &opts,
+            stop_at_open: false,
+        };
+        let job = sc_kernel::Job::new(None);
+        let out = sc_prove::prove_shared(&task, &sc_prove::SharedOpts::default(), &job);
+        match out.map_err(|e| fail(&e))?.verdicts.first() {
+            Some(Verdict::Proved { .. }) => Ok(Answer::Unsat),
+            Some(Verdict::Refuted(_)) => Ok(Answer::Sat),
+            _ => Err(SolveError::Stopped),
+        }
+    }
 }
 
 impl FakeRunner {
@@ -62,6 +112,18 @@ impl FakeRunner {
         self
     }
 
+    /// A runner that has the tools of the certificate checker of the engine `cones` in this process.
+    #[must_use]
+    pub fn checking(mut self) -> Self {
+        self.solver = Some(EngineSolver);
+        let identity = ToolIdentity {
+            path: "/in/process/check".into(),
+            version: "test".to_owned(),
+            blake3: String::new(),
+        };
+        self.with_identity(Tool::Certifaiger, identity)
+    }
+
     /// The invocations made so far, in order.
     #[must_use]
     pub fn calls(&self) -> Vec<Invocation> {
@@ -84,6 +146,10 @@ impl Runner for FakeRunner {
         self.identities.get(&tool).cloned().ok_or_else(|| {
             Diagnostic::new(EQV0008, format!("the fake runner has no tool {tool:?}"))
         })
+    }
+
+    fn solver(&self) -> Option<&dyn Solver> {
+        self.solver.as_ref().map(|s| s as &dyn Solver)
     }
 
     fn run(&self, inv: &Invocation, _limits: &Limits) -> Result<ProcessResult, Diagnostic> {

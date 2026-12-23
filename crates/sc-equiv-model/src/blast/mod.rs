@@ -493,27 +493,9 @@ fn comb_inner(
         }
         let n = eff.get(&i).unwrap_or(&m.nodes[i]);
         let first_var = aig.num_vars();
-        let arms = match fills.as_deref_mut() {
-            Some(f) => {
-                let around = fill::Around {
-                    module: m,
-                    def: &def,
-                    users: &users,
-                    values: &values,
-                };
-                f.arms(&around, i, n, aig)
-            }
-            None => BTreeMap::new(),
-        };
         let args: Vec<&[XLit]> = reads(i)
             .iter()
-            .enumerate()
-            .map(|(k, s)| {
-                arms.get(&k)
-                    .or_else(|| values.get(s))
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
-            })
+            .map(|s| values.get(s).map(Vec::as_slice).unwrap_or_default())
             .collect();
         let width = m.sigs.get(n.out.index()).map_or(0, |s| s.width);
         let arg_z: Vec<Vec<bool>> = n.args.iter().map(|a| bits_of(m, &zmap, *a)).collect();

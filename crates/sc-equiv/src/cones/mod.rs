@@ -3,36 +3,34 @@
 //!
 //! 1. The map gives what stands for each gold register bit in a state of the netlist (`map`,
 //!    `guess`).
-//! 2. The value of the undefined bits of gold is chosen by simulation (`fill`).
-//! 3. The points are the compared bits and the gold register bits that a cone reads
-//!    (`points`); a second look checks that none is missing (`complete`).
-//! 4. One run of the proof engine `sc-prove` decides all points together.
-//! 5. The base checks that the map holds after the reset phase (`base`).
-//! 6. A walk over the graph takes out what rests on a point that is not proved (`exact`).
-//! 7. The compared bits that gold never defines are named, because a proof says nothing about them
+//! 2. The points are the compared bits and the gold register bits that a cone reads
+//!    (`points`). An undefined bit of gold is a free variable of them.
+//! 3. One run of the proof engine `sc-prove` decides all points together.
+//! 4. The base checks that the map holds after the reset phase (`base`).
+//! 5. A walk over the graph takes out what rests on a point that is not proved (`exact`).
+//! 6. The compared bits that gold never defines are named, because a proof says nothing about them
 //!    (`vacuous`).
 //!
 //! Why this proves the netlist: with the base and all points, gold can follow each run of the
 //! netlist. It starts where the map says, and where a register bit or an output is undefined it
 //! takes the value of the netlist. So gold has a run with the same outputs.
 //!
-//! What is trusted: the graph of the step and its lists (`sc_equiv_model::step`), the reading of it
-//! (`view`), the building of the questions, the base, the walk, and the proof engine with its
-//! solver. No certificate is checked, and the verdict says so. The map, the samples and the choice
-//! of the undefined values are guesses.
+//! What is trusted here: the graph of the step and its lists (`sc_equiv_model::step`) and the file
+//! that says what its literals are (`certify::claims`). Everything else only has to find a proof: the
+//! map, the proof steps and the reset phase go to the checker as a certificate (`certify`), and it
+//! makes the claims itself (`sc_equiv_cert::cones`).
 //!
 //! A guess of the samples whose point fails is taken back and the points that read it are asked
 //! again, a bounded number of times.
 //!
-//! Parallel: the samples, the guesses, the choice of the undefined values and the proof. Serial:
+//! Parallel: the samples, the guesses and the proof. Serial:
 //! the encoding, the building of the two sides of the question (one task each), the walks. They
 //! grow with the design with a small constant for each gate; the design page has the measured
 //! share.
 
 mod base;
-mod complete;
+pub(crate) mod certify;
 mod exact;
-mod fill;
 mod graph;
 mod guess;
 mod map;
@@ -46,17 +44,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
+use sc_equiv_cert::cones::file::{Certificate, Section};
 use sc_equiv_model::miter::RegBitRef;
 use sc_equiv_model::step::Step;
 use sc_equiv_search::record::Record;
 use sc_kernel::Job;
 
-use crate::codes::{EQV0034, EQV0036};
 use base::Base;
-use fill::Forms;
 use map::{Entry, RegisterMap, Source};
 use points::{Answer, Effort, Point, Points, What, Work};
-use report::{Defined, Outcome, first_names, name_of};
+use report::{Defined, Outcome, name_of};
 
 /// The times that all points are asked at most: again only when a guess of the samples failed.
 const TRIES: u32 = 4;
@@ -112,6 +109,8 @@ pub enum Fault {
     },
     /// The netlist has other content when the run reads it again.
     OtherInput,
+    /// The certificate has no proof steps.
+    LostSteps,
 }
 
 /// The position of the register bit with the declared name `name`, for the seeded errors.
@@ -146,9 +145,10 @@ fn spoil_map(step: &Step, map: &mut RegisterMap, faults: &[Fault]) {
                 map.remove(gold_named(step, gold));
                 continue;
             }
-            Fault::NoRegisterPoint { .. } | Fault::NoComparePoint { .. } | Fault::OtherInput => {
-                continue;
-            }
+            Fault::NoRegisterPoint { .. }
+            | Fault::NoComparePoint { .. }
+            | Fault::OtherInput
+            | Fault::LostSteps => continue,
         };
         let source = Source::Seeded;
         map.set(gold_named(step, gold), Entry { to, source });
@@ -172,7 +172,8 @@ fn spoil_points(step: &Step, points: &mut Points, faults: &[Fault]) {
             Fault::Entry { .. }
             | Fault::Constant { .. }
             | Fault::NoEntry { .. }
-            | Fault::OtherInput => continue,
+            | Fault::OtherInput
+            | Fault::LostSteps => continue,
         }
         assert!(points.list.len() < n, "no point to drop for {f:?}");
     }
@@ -202,32 +203,28 @@ struct Run<'a> {
     effort: Effort,
     job: &'a Job,
     map: RegisterMap,
-    forms: Forms,
     known: Answers,
+    /// The proofs of the points so far. One of an earlier round still has the points that did not
+    /// change since.
+    sections: Vec<Section>,
     work: Work,
 }
 
-/// What [`Run::ask`] gives: the points with their answers, or the faults of the set of points.
-type Answered = Result<(Points, Vec<Answer>), Vec<String>>;
-
 impl Run<'_> {
     /// Collects the points and asks those that have no answer.
-    fn ask(&mut self) -> Result<Answered, Diagnostic> {
-        let (step, forms) = (self.step, &self.forms);
-        let mut points = points::collect(step, &self.map, forms);
+    fn ask(&mut self) -> Result<(Points, Vec<Answer>), Diagnostic> {
+        let step = self.step;
+        let mut points = points::collect(step, &self.map);
         spoil_points(step, &mut points, self.cfg.faults);
-        let faults = complete::faults(step, &self.map, forms, &points);
-        if !faults.is_empty() {
-            return Ok(Err(faults));
-        }
         let ask: Vec<Point> = points
             .list
             .iter()
             .filter(|p| !self.known.contains_key(&slot(p.what)))
             .copied()
             .collect();
-        let r = points::prove(step, &self.map, forms, &ask, &self.effort, self.job)?;
+        let r = points::prove(step, &self.map, &ask, &self.effort, self.job)?;
         self.work = self.work.plus(r.work);
+        self.sections.push(r.section);
         for (p, a) in ask.iter().zip(r.answers) {
             self.known.insert(slot(p.what), a);
         }
@@ -237,7 +234,7 @@ impl Run<'_> {
             .iter()
             .map(|p| answer(p).unwrap_or(Answer::Open))
             .collect();
-        Ok(Ok((points, answers)))
+        Ok((points, answers))
     }
 
     /// Takes back the guesses of the samples that failed, with the answers that read them.
@@ -257,7 +254,7 @@ impl Run<'_> {
         if wrong.is_empty() {
             return false;
         }
-        let walk = exact::Walk::new(self.step, &self.forms, &asked.points.list);
+        let walk = exact::Walk::new(self.step, &asked.points.list);
         let reads = walk.reading(wrong.iter().map(|k| self.step.gold[*k].latch));
         for (p, r) in asked.points.list.iter().zip(reads) {
             let gone = matches!(p.what, What::Register(k) if wrong.contains(&k));
@@ -272,16 +269,12 @@ impl Run<'_> {
     }
 
     /// Asks the points and the base until no guess has to be taken back, with the number of rounds.
-    /// The inner error is the faults of the set of points.
-    fn rounds(&mut self, live: &Live) -> Result<Result<(Asked, u32), Vec<String>>, Diagnostic> {
+    fn rounds(&mut self, live: &Live) -> Result<(Asked, u32), Diagnostic> {
         let mut rounds = 0;
         loop {
             rounds += 1;
             let phase = live.phase("points");
-            let (points, answers) = match self.ask()? {
-                Ok(r) => r,
-                Err(faults) => return Ok(Err(faults)),
-            };
+            let (points, answers) = self.ask()?;
             drop(phase);
             let phase = live.phase("base");
             let proved: Vec<bool> = answers.iter().map(|a| *a == Answer::Holds).collect();
@@ -293,7 +286,7 @@ impl Run<'_> {
                 base,
             };
             if rounds == TRIES || !self.take_back(&asked) {
-                return Ok(Ok((asked, rounds)));
+                return Ok((asked, rounds));
             }
         }
     }
@@ -340,7 +333,7 @@ fn defined(
         .collect())
 }
 
-/// Runs the check. `live` opens the phases `map`, `fill`, `points`, `base` and `defined`.
+/// Runs the check. `live` opens the phases `map`, `points`, `base` and `defined`.
 ///
 /// # Errors
 /// A diagnostic of the job (a cancel), or of a question that is too large.
@@ -365,44 +358,33 @@ pub(crate) fn check(
     spoil_map(step, &mut map, cfg.faults);
     drop(phase);
 
-    let phase = live.phase("fill");
-    let forms = fill::choose(step, &|v| map.stands_for(v), cfg.seed)?;
-    drop(phase);
-
-    let reached = fill::reaches_defined(step, &forms, cfg.seed)?;
-    if !reached.is_empty() {
-        let d = Diagnostic::new(
-            EQV0036,
-            format!(
-                "defined bits change with the value of an undefined bit: {}",
-                first_names(reached.iter().map(String::as_str))
-            ),
-        );
-        return Ok(Outcome::refused(step, &samples, d));
-    }
-
     let mut run = Run {
         step,
         cfg,
         effort,
         job,
         map,
-        forms,
         known: Answers::new(),
+        sections: Vec::new(),
         work: Work::default(),
     };
-    let (end, rounds) = match run.rounds(live)? {
-        Ok(r) => r,
-        Err(faults) => {
-            let d = Diagnostic::new(
-                EQV0034,
-                format!("the claims do not cover the design: {}", faults.join("; ")),
-            );
-            return Ok(Outcome::refused(step, &samples, d));
-        }
-    };
+    let (mut end, rounds) = run.rounds(live)?;
 
     let mut out = report::make(&run, &end, &samples);
+    if out.refused.is_some() {
+        return Ok(out);
+    }
+    out.certificate = Certificate {
+        map: certify::map(step, &run.map),
+        sections: std::mem::take(&mut run.sections),
+    };
+    out.certificate.sections.append(&mut end.base.sections);
+    if cfg.faults.contains(&Fault::LostSteps) {
+        out.certificate
+            .sections
+            .iter_mut()
+            .for_each(|s| s.steps.clear());
+    }
     let phase = live.phase("defined");
     out.defined = defined(&run, &out, &samples, encode)?;
     drop(phase);
@@ -425,14 +407,9 @@ pub(crate) fn check(
         ("base-folded", base.folded),
         ("base-gates", base.work.gates),
         ("base-work", base.work.units),
-        ("undefined-places", step.fills.places.len() as u64),
-        ("undefined-bits", step.fills.bits.len() as u64),
+        ("undefined-bits", step.undefined.len() as u64),
     ] {
         out.counts.push((name.to_owned(), n));
-    }
-    for (form, n) in run.forms.census() {
-        let name = format!("undefined-{}", format!("{form:?}").to_lowercase());
-        out.counts.push((name, n));
     }
     out.count_rows();
     Ok(out)
@@ -446,14 +423,18 @@ pub mod testing {
     use sc_api::diag::Diagnostic;
     use sc_api::live::Live;
     use sc_equiv_aig::Init;
+    use sc_equiv_cert::cones::design::Design;
+    use sc_equiv_cert::cones::file::{Certificate, Claims};
+    use sc_equiv_cert::cones::{Options, Refusal, Stats};
     use sc_equiv_model::ir::Model;
     use sc_equiv_model::miter::{MiterSpec, RegBitRef, StartPair};
     use sc_equiv_model::rules::Rules;
-    use sc_equiv_model::step::one_step;
+    use sc_equiv_model::step::{Step, one_step};
     use sc_kernel::Job;
 
     use super::report::Defined;
     use super::{Config, Fault, check};
+    use crate::testing::EngineSolver;
 
     /// What the check found.
     #[derive(Clone, Debug)]
@@ -471,6 +452,57 @@ pub mod testing {
         pub base: (u64, u64),
         /// The rows of the report.
         pub table: String,
+        /// What the checker reads.
+        pub files: Files,
+        /// For each gold register bit whether its entry of the map holds.
+        pub held: Vec<bool>,
+    }
+
+    /// The design and the certificate of a check, as the checker reads them from their files.
+    #[derive(Clone, Debug)]
+    pub struct Files {
+        /// The design.
+        pub design: Design,
+        /// The certificate.
+        pub certificate: Certificate,
+    }
+
+    impl Files {
+        /// Whether the checker accepts `certificate` for the compared bits in `want`, with the solver
+        /// in this process.
+        ///
+        /// # Errors
+        /// Why it does not.
+        pub fn check(&self, certificate: &Certificate, want: &[bool]) -> Result<Stats, Refusal> {
+            let opts = Options {
+                threads: 1,
+                cancel: None,
+                want: Some(want),
+            };
+            sc_equiv_cert::cones::check(&self.design, certificate, &EngineSolver, &opts)
+        }
+    }
+
+    /// The files of `step` written and read again.
+    fn files(step: &Step, reset_steps: u32, certificate: &Certificate) -> Files {
+        let mut graph = Vec::new();
+        let mut list = Vec::new();
+        let mut cert = Vec::new();
+        let mut write = || -> std::io::Result<()> {
+            sc_equiv_aig::write(&step.aig, &mut graph, sc_equiv_aig::Form::Binary)?;
+            let claims = super::certify::claims(step, reset_steps);
+            claims.unwrap_or_else(|e| panic!("{e}")).write(&mut list)?;
+            certificate.write(&mut cert)
+        };
+        write().unwrap_or_else(|e| panic!("{e}"));
+        let graph = sc_equiv_cert::aiger::read(&graph[..]).unwrap_or_else(|e| panic!("{e}"));
+        let claims = Claims::read(&list[..]).unwrap_or_else(|e| panic!("{e}"));
+        let read = Certificate::read(&cert[..]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(read, *certificate);
+        Files {
+            design: Design::new(graph, claims).unwrap_or_else(|e| panic!("{e}")),
+            certificate: read,
+        }
     }
 
     /// Runs the check on `gold` and `imp`.
@@ -530,6 +562,7 @@ pub mod testing {
             })
             .collect();
         Ok(Found {
+            files: files(&step, spec.reset_steps, &out.certificate),
             defined: out
                 .defined
                 .iter()
@@ -539,6 +572,7 @@ pub mod testing {
             pairs,
             base: (count("base-asked"), count("base-folded")),
             table,
+            held: out.held,
             proved: out.proved,
         })
     }

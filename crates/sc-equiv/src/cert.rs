@@ -13,6 +13,10 @@ use crate::runner::{Capture, Invocation, Limits, Runner, StopReason, Tool};
 
 pub use sc_equiv_cert as checker;
 use sc_equiv_cert::certifaiger::{CertOutcome, CertReport, Obligation, invocation, judge};
+use sc_equiv_cert::cones::Stats;
+use sc_equiv_cert::solver::ProcessSolver;
+#[cfg(not(any(test, feature = "testing")))]
+use sc_equiv_cert::solver::Solver;
 
 /// Standard output of the checker is kept up to this size, after the witness lines (`v `) of
 /// the SAT solver are dropped. A larger output is `EQV0014`.
@@ -224,6 +228,38 @@ pub fn check(
     }
 }
 
+/// A fresh directory for the work files of one check: one per run under `checker-tmp`, so two runs on
+/// the same output directory never share a CNF file or a proof pipe. It is removed with the second
+/// value.
+fn work_dir(log: &Path) -> Result<(PathBuf, TmpDir), Diagnostic> {
+    let cert_dir = log
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_owned);
+    let base = cert_dir.join(TMP_DIR);
+    std::fs::create_dir_all(&base).map_err(|e| io_diag("create", &base, &e))?;
+    let mut n = 0u32;
+    loop {
+        let t = base.join(format!("own-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&t) {
+            Ok(()) => return Ok((t.clone(), TmpDir(t))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(e) => return Err(io_diag("create", &t, &e)),
+        }
+    }
+}
+
+/// The solver and the proof checker next to the pinned certifaiger script, until the time limit.
+fn process_solver(check_script: &Path, tmp: PathBuf, limits: &Limits) -> ProcessSolver {
+    let mut solver = ProcessSolver::beside(check_script, tmp);
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the deadline only stops the check, it never reaches a verdict"
+    )]
+    let now = std::time::Instant::now();
+    solver.deadline = now.checked_add(limits.time);
+    solver
+}
+
 /// Checks `witness` against `model` with the own split checker of `sc-equiv-cert`
 /// (`equiv.checker = own`), on `threads` workers, with the `CaDiCaL` and lrat-trim next to the
 /// pinned certifaiger script `check_script`, and writes the checker log to `log`.
@@ -255,32 +291,9 @@ pub fn check_own(
     use std::fmt::Write as _;
 
     use sc_equiv_cert::check::{Kind, Options, check_files};
-    use sc_equiv_cert::solver::ProcessSolver;
 
-    let cert_dir = log
-        .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_owned);
-    // One fresh directory per run under `checker-tmp`, so two runs on the same output
-    // directory never share a CNF file or a proof pipe.
-    let base = cert_dir.join(TMP_DIR);
-    std::fs::create_dir_all(&base).map_err(|e| io_diag("create", &base, &e))?;
-    let mut n = 0u32;
-    let tmp = loop {
-        let t = base.join(format!("own-{}-{n}", std::process::id()));
-        match std::fs::create_dir(&t) {
-            Ok(()) => break t,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
-            Err(e) => return Err(io_diag("create", &t, &e)),
-        }
-    };
-    let _guard = TmpDir(tmp.clone());
-    let mut solver = ProcessSolver::beside(check_script, tmp);
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the deadline only stops the check, it never reaches a verdict"
-    )]
-    let now = std::time::Instant::now();
-    solver.deadline = Some(now + limits.time);
+    let (tmp, _guard) = work_dir(log)?;
+    let solver = process_solver(check_script, tmp, limits);
     let opts = Options {
         threads,
         points,
@@ -312,6 +325,61 @@ pub fn check_own(
     }
     std::fs::write(log, text).map_err(|e| io_diag("write the checker log", log, &e))?;
     out
+}
+
+/// Checks the files of the engine `cones` (`step.aig`, `step.claims` and `cones.cert`) for the compared
+/// bits in `want`, on `threads` workers, with the `CaDiCaL` and lrat-trim next to the pinned
+/// certifaiger script `check_script`, and writes the checker log to `log`.
+///
+/// # Errors
+///
+/// - `EQV0006` when the checker does not accept the certificate.
+/// - `EQV0009` when a solver or proof checker process fails.
+/// - `EQV0010` when the time limit passes, `EQV0013` when a file cannot be written.
+/// - `EQV0019` when it cannot read the design.
+pub fn check_cones(
+    (check_script, runner): (&Path, &dyn Runner),
+    files: [&Path; 3],
+    log: &Path,
+    limits: &Limits,
+    threads: usize,
+    want: &[bool],
+) -> Result<Stats, Diagnostic> {
+    use sc_equiv_cert::cones::file::FileError;
+    use sc_equiv_cert::cones::{Options, Refusal, check_files};
+    use sc_equiv_cert::solver::SolveError;
+
+    let (tmp, _guard) = work_dir(log)?;
+    let solver = process_solver(check_script, tmp, limits);
+    let opts = Options {
+        threads,
+        cancel: None,
+        want: Some(want),
+    };
+    #[cfg(any(test, feature = "testing"))]
+    let solver = runner.solver().unwrap_or(&solver);
+    #[cfg(not(any(test, feature = "testing")))]
+    let (solver, _): (&dyn Solver, _) = (&solver, runner);
+    let res = check_files(files, solver, &opts);
+    let line = match &res {
+        Ok(_) => "accepted".to_owned(),
+        Err(why) => format!("not accepted: {why}"),
+    };
+    let text = format!("checker: cones\noutcome: {line}\ncounts: {res:?}\n");
+    std::fs::write(log, text).map_err(|e| io_diag("write the checker log", log, &e))?;
+    res.map_err(|why| {
+        let code = match &why {
+            Refusal::File(FileError::Graph(_) | FileError::Claims(_) | FileError::Io(_)) => EQV0019,
+            Refusal::Solve(SolveError::Stopped) => EQV0010,
+            Refusal::Solve(SolveError::Tool(_)) => EQV0009,
+            Refusal::Cancelled => EQV0015,
+            _ => EQV0006,
+        };
+        Diagnostic::new(
+            code,
+            format!("the checker of the engine `cones` did not accept the proof: {why}"),
+        )
+    })
 }
 
 /// The failed claims of a report as text: per obligation the number of claims and the

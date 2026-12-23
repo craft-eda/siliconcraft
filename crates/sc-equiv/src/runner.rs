@@ -112,4 +112,11 @@ pub trait Runner: Sync {
     /// `EQV0008` when the tool cannot be started, or `EQV0018` when the requested tree
     /// memory limit is unsupported on the platform.
     fn run(&self, inv: &Invocation, limits: &Limits) -> Result<ProcessResult, Diagnostic>;
+
+    /// A solver in this process for the checker of the engine `cones`, in place of the pinned tools:
+    /// for tests that have none. Without a proof checker behind it, it certifies nothing.
+    #[cfg(any(test, feature = "testing"))]
+    fn solver(&self) -> Option<&dyn sc_equiv_cert::solver::Solver> {
+        None
+    }
 }

@@ -1,14 +1,12 @@
 //! The one reading of the graph of a step: what each variable stands for.
 //!
 //! The simulation, the points and the unrolling of the reset phase all read the graph of
-//! [`Step`] through [`run`]: a gate is a gate, an undefined bit is the form chosen for its place,
-//! and every other variable is what the caller says.
+//! [`Step`] through [`run`]: a gate is a gate, and every other variable is what the caller says. An
+//! undefined bit of gold is an input like any other, so what is proved holds for every value of it.
 
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Lit};
 use sc_equiv_model::step::Step;
-
-use super::fill::Forms;
 
 /// Values with the operations of a gate: literals of a graph, or words of patterns.
 pub(super) trait Logic {
@@ -26,6 +24,22 @@ pub(super) trait Logic {
     }
 }
 
+/// One word of 64 patterns.
+pub(super) struct Word;
+
+impl Logic for Word {
+    type V = u64;
+    fn constant(&mut self, one: bool) -> u64 {
+        if one { u64::MAX } else { 0 }
+    }
+    fn not(&self, v: &u64) -> u64 {
+        !v
+    }
+    fn and(&mut self, a: &u64, b: &u64) -> u64 {
+        a & b
+    }
+}
+
 /// The value of literal `l`.
 pub(super) fn get<L: Logic>(g: &L, vals: &[L::V], l: Lit) -> L::V {
     let v = &vals[l.var() as usize];
@@ -40,9 +54,9 @@ pub(super) fn next_of(aig: &Aig, v: u32) -> Option<Lit> {
     }
 }
 
-/// The variables that `roots` read inside the step: through the gates, and at an undefined bit
-/// through what its form reads. A register or an input is an end.
-pub(super) fn reached(step: &Step, forms: &Forms, roots: impl Iterator<Item = Lit>) -> Vec<bool> {
+/// The variables that `roots` read inside the step, through the gates. A register or an input is an
+/// end.
+pub(super) fn reached(step: &Step, roots: impl Iterator<Item = Lit>) -> Vec<bool> {
     let mut seen = vec![false; step.aig.num_vars() as usize + 1];
     let mut stack: Vec<u32> = roots.map(Lit::var).collect();
     while let Some(v) = stack.pop() {
@@ -51,8 +65,6 @@ pub(super) fn reached(step: &Step, forms: &Forms, roots: impl Iterator<Item = Li
         }
         if let Some(Node::And(a, b)) = step.aig.node(v) {
             stack.extend([a.var(), b.var()]);
-        } else {
-            forms.reads(step, v, &mut |l| stack.push(l.var()));
         }
     }
     seen
@@ -62,7 +74,6 @@ pub(super) fn reached(step: &Step, forms: &Forms, roots: impl Iterator<Item = Li
 /// register or an input; a variable that is not live has the value 0.
 pub(super) fn run<L: Logic>(
     step: &Step,
-    forms: &Forms,
     live: &[bool],
     g: &mut L,
     leaf: &mut dyn FnMut(&mut L, u32) -> L::V,
@@ -77,8 +88,6 @@ pub(super) fn run<L: Logic>(
         let x = if let Some(Node::And(a, b)) = step.aig.node(var) {
             let (a, b) = (get(g, &vals, a), get(g, &vals, b));
             g.and(&a, &b)
-        } else if let Some(x) = forms.value(step, var, g, &vals) {
-            x
         } else {
             leaf(g, var)
         };

@@ -216,6 +216,12 @@ pub fn no_runner() -> FakeRunner {
     FakeRunner::new()
 }
 
+/// A runner without a tool that can be started. The checker of the engine `cones` has its solver in
+/// this process.
+pub fn checker() -> FakeRunner {
+    FakeRunner::new().checking()
+}
+
 /// The Sky130 Liberty file (needs `SC_SKY130_HD`, which `nix develop` sets).
 pub fn sky130_lib() -> PathBuf {
     let dir = std::env::var("SC_SKY130_HD").expect("SC_SKY130_HD (run inside nix develop)");
@@ -372,10 +378,9 @@ pub fn cones_run(job: &sc_equiv::run::NetlistJob) -> sc_equiv::run::Report {
     let mut j = job.clone();
     d.path().clone_into(&mut j.run_dir);
     j.engine = sc_equiv::run::Engine::Cones;
-    let r = sc_equiv::run::run_netlist(&j, &no_runner(), &CountingMeter::new(u64::MAX));
+    let r = sc_equiv::run::run_netlist(&j, &checker(), &CountingMeter::new(u64::MAX));
     let c = r.verdict.counts();
     assert_eq!(c.internal_errors, 0, "{:?}", r.diagnostics);
-    assert!(!r.verdict.certified());
     r
 }
 

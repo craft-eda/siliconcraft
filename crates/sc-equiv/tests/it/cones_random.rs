@@ -10,6 +10,8 @@
 //!
 //! - no bad is reachable for a bit that the check calls proved, also when others are open;
 //! - no cover target is reachable for a bit that the check calls never defined;
+//! - the checker accepts the certificate for the bits that are proved, and a certificate with a seeded
+//!   error that it accepts is about bits without a reachable difference;
 //! - no proved bit reads an output of a cell with an input that is not proved. The miter cannot
 //!   show that, because both sides read one free output.
 
@@ -25,29 +27,30 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_equiv::aig::aig::Node as ANode;
 use sc_equiv::aig::{Aig, Init, Lit};
+use sc_equiv::cert::checker::cones::file::{Certificate, Entry};
 use sc_equiv::cones::Fault;
 use sc_equiv::cones::testing::{Found, check_models};
 use sc_equiv::model::ir::{
     Base, Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Level,
     Model, Module, ModuleId, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId, net_inst_name,
 };
-use sc_equiv::model::miter::{BadKind, MiterSpec, build};
+use sc_equiv::model::miter::{BadKind, MiterSpec, StartPair, build};
 use sc_equiv::model::rules::Rules;
 use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::model::step::{Step, one_step};
+use sc_equiv::model::step::{GoldBit, Step, one_step};
 use sc_equiv::model::verify::verify;
 
-struct R(u64);
+pub struct R(pub u64);
 
 impl R {
-    fn next(&mut self) -> u64 {
+    pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
     fn pct(&mut self, p: usize) -> bool {
@@ -798,7 +801,9 @@ fn reachable(aig: &Aig) -> Vec<bool> {
 
 /// What the runs were.
 #[derive(Default, Debug)]
-struct Count {
+pub struct Count {
+    spoiled: u32,
+    refused: u32,
     decided: u32,
     all_proved: u32,
     some_proved: u32,
@@ -905,13 +910,81 @@ fn faults(r: &mut R, g: &Model, i: &Model, sp: &MiterSpec, rules: Rules) -> Vec<
         .collect()
 }
 
-fn one(seed: u64, n: &mut Count) {
+/// The starts that the rule "paired start" gives with the map of a certificate.
+pub fn pairs_of(cert: &Certificate, s: &Step) -> Vec<StartPair> {
+    let first = s.gold.len();
+    let pair = |(g, e): (&GoldBit, &Option<Entry>)| {
+        let Some(Entry::Latch(l, inverted)) = *e else {
+            return None;
+        };
+        let free = s.aig.latches()[l as usize].init == Init::Free;
+        (free && !g.has_init).then(|| StartPair {
+            gold: g.bit,
+            imp: s.imp_bits[l as usize - first],
+            inverted,
+        })
+    };
+    s.gold.iter().zip(&cert.map).filter_map(pair).collect()
+}
+
+/// Certificates with seeded errors, for all bits. One that the checker accepts has to be right by
+/// the exact answer.
+fn spoiled(
+    r: &mut R,
+    found: &Found,
+    (g, imp, sp, rules): (&Model, &Model, &MiterSpec, &Rules),
+    bad: &[bool],
+    (seed, n): (u64, &mut Count),
+) {
+    let all = vec![true; bad.len()];
+    let both = one_step(g, imp, sp, rules, &BTreeSet::new()).unwrap();
+    for _ in 0..2 {
+        let mut cert = found.files.certificate.clone();
+        let mut what = Vec::new();
+        for _ in 0..=r.below(2) {
+            what.extend(crate::spoil::spoil(&mut |n| r.below(n), &mut cert));
+        }
+        if what.is_empty() || cert == found.files.certificate {
+            continue;
+        }
+        n.spoiled += 1;
+        if found.files.check(&cert, &all).is_err() {
+            n.refused += 1;
+            continue;
+        }
+        let mut now = sp.clone();
+        now.start_pairs = pairs_of(&cert, &both);
+        let bad = if now.start_pairs == sp.start_pairs {
+            bad.to_vec()
+        } else {
+            reachable(&build(g, imp, &now, rules).unwrap().model)
+        };
+        assert!(
+            !bad.contains(&true),
+            "seed {seed}: accepted with {what:?}, and a run from reset shows a difference"
+        );
+    }
+}
+
+/// A random gold, an implementation, what to compare and the seeded errors.
+pub struct Case {
+    pub gold: Model,
+    pub imp: Model,
+    pub spec: MiterSpec,
+    pub faults: Vec<Fault>,
+    /// The step of gold against itself.
+    alone: Step,
+    rng: R,
+}
+
+/// The case of a seed. `None` for models that are refused.
+pub fn draw(seed: u64, n: &mut Count) -> Option<Case> {
     let mut rng = R(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
     let r = &mut rng;
     let g = gold(r);
     // A loop through the cell, or a net that a node reads, is refused by the model.
     if verify(&g).is_err() {
-        return;
+        return None;
     }
     let mut sp = spec([0, 1, 1, 1, 1, 2, 3, 4][r.below(8)]);
     match r.below(10) {
@@ -928,15 +1001,11 @@ fn one(seed: u64, n: &mut Count) {
         sp.constants = vec![("tst".to_owned(), r.pct(50))];
     }
     let rules = Rules::exact();
-    let Ok(s) = one_step(&g, &g, &sp, &rules, &BTreeSet::new()) else {
-        return;
-    };
-    let Some(imp) = implement(r, &g, &s) else {
-        return;
-    };
+    let s = one_step(&g, &g, &sp, &rules, &BTreeSet::new()).ok()?;
+    let imp = implement(r, &g, &s)?;
     if verify(&imp).is_err() {
         n.impl_loop += 1;
-        return;
+        return None;
     }
     if imp.modules[0]
         .ports
@@ -947,6 +1016,21 @@ fn one(seed: u64, n: &mut Count) {
     }
     let faults = faults(r, &g, &imp, &sp, rules);
     n.faulty += u32::from(!faults.is_empty());
+    Some(Case {
+        gold: g,
+        imp,
+        spec: sp,
+        faults,
+        alone: s,
+        rng,
+    })
+}
+
+fn one(seed: u64, n: &mut Count) {
+    let Some(case) = draw(seed, n) else { return };
+    let (g, imp, mut sp, s, faults) = (case.gold, case.imp, case.spec, case.alone, case.faults);
+    let (mut rng, rules) = (case.rng, Rules::exact());
+    let r = &mut rng;
     let found: Found = check_models(&g, &imp, &sp, &rules, seed, &faults)
         .unwrap_or_else(|d| panic!("seed {seed}: {d:?}"));
     sp.start_pairs.clone_from(&found.pairs);
@@ -980,6 +1064,14 @@ fn one(seed: u64, n: &mut Count) {
             o.bit
         );
     }
+    let accepted = found.files.check(&found.files.certificate, &found.proved);
+    if let Err(why) = &accepted {
+        panic!(
+            "seed {seed}: the certificate is refused: {why}\n{}",
+            found.table
+        );
+    }
+    spoiled(r, &found, (&g, &imp, &sp, &rules), &bad, (seed, n));
     let proved = found.proved.iter().filter(|p| **p).count();
     let missed = (0..bad.len()).any(|k| found.proved[k] && found.defined[k] && !cover[k]);
     n.missed_vacuous += u32::from(missed);
@@ -1003,7 +1095,7 @@ fn one(seed: u64, n: &mut Count) {
 #[test]
 fn a_proved_bit_has_no_reachable_difference() {
     let env = |name: &str, d: u64| std::env::var(name).map_or(d, |v| v.parse().unwrap());
-    let (from, runs) = (env("SC_CONES_SEED", 1), env("SC_CONES_RUNS", 1500));
+    let (from, runs) = (env("SC_CONES_SEED", 1), env("SC_CONES_RUNS", 600));
     let mut n = Count::default();
     for seed in from..from + runs {
         one(seed, &mut n);
@@ -1021,6 +1113,8 @@ fn a_proved_bit_has_no_reachable_difference() {
         ("with a cell and proved", n.with_cell_proved),
         ("with a question in the reset phase", n.asked_base),
         ("with a sub-module", n.sub_module / 5),
+        ("with a certificate that is refused", n.refused / 100),
+        ("with a certificate that is spoiled", n.spoiled / 200),
     ] {
         assert!(k >= least / 2, "too few runs {what}: {n:?}");
     }

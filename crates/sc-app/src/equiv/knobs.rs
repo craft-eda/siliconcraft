@@ -76,14 +76,13 @@ sc_api::knobs! {
         /// The engine of the proof: `induct` (our induction on candidate lemmas), `ric3` (the
         /// pinned rIC3 on the whole model), `both` (our induction on the register pairs, then
         /// rIC3) or `cones` (a fixed register map and one claim of one step for each cone, on the
-        /// shared proof engine). The first three are untrusted: the certificate checker decides a
-        /// proof. `cones` makes no certificate, its proof is the answer of our engine and its
-        /// solver, and the result says so (`EQV0032`). The trace check decides a difference with
-        /// every engine.
+        /// shared proof engine). All are untrusted: the certificate checker decides a proof, and the
+        /// trace check a difference.
         engine: String = "induct", one_of("induct", "ric3", "both", "cones"), proposed, experimental, semantic;
         /// The certificate checker that decides a proof: `own` (the split checker of
         /// `sc-equiv-cert`, with CaDiCaL and lrat-trim) or `certifaiger` (the pinned checker,
-        /// unmodified, the independent oracle of the tests).
+        /// unmodified, the independent oracle of the tests). A proof of the engine `cones` has a
+        /// form of its own, which `own` reads whatever this says.
         checker: String = "own", one_of("certifaiger", "own"), proposed, experimental, semantic;
         /// The architecture the gold model builds `*` in: `dadda_bk` (the architecture
         /// synthesis lowers `mul` in, page Multiplier architecture) or `array` (rows added by
