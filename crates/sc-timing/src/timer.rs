@@ -471,6 +471,25 @@ pub(crate) fn notes_of(ds: &[Diagnostic]) -> Vec<(String, String)> {
 }
 
 impl Timer {
+    /// The load of net `n` in scenario `sn` less what this timer was seeded with at sinks of the
+    /// net: the other side's own, which does not go back to it (a net that loops back through
+    /// blocks settles).
+    pub(crate) fn load_without_seeds(&self, sn: usize, n: usize) -> NetLoad {
+        let mut l = self.sv[sn].loads[n];
+        let first = self.bseeds.loads.partition_point(|s| s.0 < n);
+        for (_, s) in self.bseeds.loads[first..].iter().take_while(|s| s.0 == n) {
+            for rf in Rf::ALL {
+                l.pin[rf.idx()] -= s.pin[rf.idx()];
+            }
+            for el in El::ALL {
+                l.port[el.idx()] -= s.port[el.idx()];
+            }
+        }
+        l
+    }
+}
+
+impl Timer {
     /// The wire model the timer times with, `timing.wire` after `auto` is resolved: `steiner`
     /// or `none`.
     #[must_use]

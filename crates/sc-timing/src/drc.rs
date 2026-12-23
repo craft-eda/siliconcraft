@@ -94,8 +94,8 @@ pub enum DrcNets {
 /// What a check leaves to another timer of the same design: the units of a design with blocks
 /// (`crate::boundary`) check each net at its driver in the unit of the driver, and each sink pin
 /// in the unit that holds it, so every pin of the flat design is checked once. The fanout of a
-/// net that crosses a block is read by no unit (each lacks the sinks on the other side) and
-/// [`DrcReport::crossing_fanouts`] counts such nets.
+/// net that crosses a block is the sum of both sides: the sinks of the unit and, at each pin of
+/// a cut point, the fanout the exchange carried (`PortTimes::End::fanout`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrcSkip {
     /// Nothing.
@@ -122,9 +122,6 @@ struct Own<'a> {
     /// The vertices (sorted) of the pins of the cut cells, which are no sinks: the sinks behind
     /// them belong to the block.
     cut_sinks: &'a [u32],
-    /// The net crosses a block (a sink is a pin of a cut cell, or an output port): the other side
-    /// holds sinks that this timer does not see, so the fanout of the net is not read.
-    crossing: bool,
 }
 
 /// A limit and where it comes from.
@@ -290,10 +287,6 @@ pub struct DrcReport {
     pub untimed_unsettled: u64,
     /// The sink terminals of checked fanouts that had no `fanout_load` and counted 1.
     pub assumed_fanout_loads: u64,
-    /// The drivers with a fanout limit on a net that crosses a block, which a unit of a design
-    /// with blocks does not check (the sinks on the other side are not in its timer): see
-    /// [`DrcSkip`].
-    pub crossing_fanouts: u64,
 }
 
 impl DrcReport {
@@ -654,23 +647,71 @@ impl Timer {
 
     /// The fanout load of the sinks of net `n` and how many of its sinks had no `fanout_load`
     /// (the pin's own, else the library's) and counted 1: an output port or a pin of a library
-    /// that gives none. The 1 is our assumption, not a published default.
-    pub(crate) fn fanout_load(&self, n: usize) -> (f64, u64) {
+    /// that gives none. The 1 is our assumption, not a published default. A seeded pin of a cut
+    /// point counts as the fanout the other side gave it (`PortTimes::End::fanout`) and, behind
+    /// a feedthrough of the block (the output port is on the net of the input port), the fanout
+    /// of the net that the same instance drives there. A seeded output port of a block timer
+    /// counts only with `own_seeds`: a read of the fanout for the other side leaves it out, so
+    /// the values the other side gave never come back to it (a net that loops back through
+    /// blocks settles).
+    pub(crate) fn fanout_load(&self, n: usize, own_seeds: bool) -> (f64, u64) {
+        self.fanout_load_of(n, own_seeds, &mut Vec::new())
+    }
+
+    /// [`Timer::fanout_load`] with the nets being summed (`open`), so a loop of feedthroughs ends.
+    fn fanout_load_of(&self, net: usize, own_seeds: bool, open: &mut Vec<usize>) -> (f64, u64) {
+        if open.contains(&net) {
+            return (0.0, 0);
+        }
+        open.push(net);
         let mut sum = 0.0;
         let mut assumed = 0;
-        for &s in self.graph.nets.sinks.row(n) {
-            let i = self.info[s as usize];
-            let given = i
+        for &sink in self.graph.nets.sinks.row(net) {
+            let info = self.info[sink as usize];
+            let given = info
                 .cell
-                .and_then(|c| self.sv[self.cur].lib.pins_of(c).get(usize::from(i.pin)))
-                .and_then(|p| p.limits.fanout_load);
-            if let Some(l) = given {
-                sum += l.value;
+                .and_then(|cell| {
+                    self.sv[self.cur]
+                        .lib
+                        .pins_of(cell)
+                        .get(usize::from(info.pin))
+                })
+                .and_then(|pin| pin.limits.fanout_load);
+            // A seeded pin of a cut point is the sinks behind it on the other side.
+            let seeded = self
+                .bseeds
+                .fanouts
+                .binary_search_by_key(&sink, |entry| entry.0.0)
+                .ok()
+                .map(|at| &self.bseeds.fanouts[at].1);
+            if seeded.is_some() && !own_seeds && info.kind == PinKind::OutPort {
+                continue;
+            }
+            if let Some(fan) = seeded {
+                sum += fan.load;
+                assumed += fan.assumed;
+                if let Ok(at) = self
+                    .bseeds
+                    .feeds
+                    .binary_search_by_key(&sink, |entry| entry.0.0)
+                {
+                    for out_pin in &self.bseeds.feeds[at].1 {
+                        let behind = self.drives[out_pin.0 as usize];
+                        if behind != NONE {
+                            let (load, extra) = self.fanout_load_of(behind as usize, true, open);
+                            sum += load;
+                            assumed += extra;
+                        }
+                    }
+                }
+            } else if let Some(lim) = given {
+                sum += lim.value;
             } else {
                 sum += 1.0;
                 assumed += 1;
             }
         }
+        open.pop();
         (sum, assumed)
     }
 
@@ -1049,16 +1090,8 @@ impl Timer {
         };
         let own = |n: usize| {
             let d = self.graph.nets.driver[n];
-            let sinks = self.graph.nets.sinks.row(n);
             Own {
                 cut_sinks: &cut,
-                crossing: match skip {
-                    DrcSkip::None => false,
-                    DrcSkip::CutDriven => sinks.iter().any(|s| cut.binary_search(s).is_ok()),
-                    DrcSkip::PortDriven => sinks
-                        .iter()
-                        .any(|&s| self.info[s as usize].kind == PinKind::OutPort),
-                },
                 sinks_only: d != NONE
                     && match skip {
                         DrcSkip::None => false,
@@ -1165,11 +1198,10 @@ impl Timer {
             }
         }
         match nl.fanout {
-            Some(_) if own.crossing => rep.crossing_fanouts += 1,
             Some((limit, source)) => {
                 rep.checked[class_ix(DrcClass::Fanout)] += 1;
                 rep.fallback_fanout_limits += u64::from(source == LimitSource::Fallback);
-                let (value, assumed) = self.fanout_load(n);
+                let (value, assumed) = self.fanout_load(n, true);
                 rep.assumed_fanout_loads += assumed;
                 if value > limit {
                     rep.records.push(DrcRecord {

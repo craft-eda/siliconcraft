@@ -15,7 +15,7 @@ use sc_kernel::Ctx;
 use sc_word::{OpKind, OpSpec, ValueId, WModuleId, WordIr};
 use serde_json::{Value, json};
 
-use super::synth_blocks::{call, ctx_of, input, nary, read_sdc, registry, steps};
+use super::synth_blocks::{call, ctx_of_libs, input, nary, read_sdc, registry, steps};
 
 /// The constraints of the flow: a clock, equal input delays on `a` and `b`, output delays.
 pub(crate) fn sdc_equal(extra: &str) -> String {
@@ -29,6 +29,12 @@ pub(crate) fn sdc_equal(extra: &str) -> String {
 /// `adder(clk, a, b)`: a register on `a + b` as `y`; `top` has `uses` instances of it, `u0` to
 /// `u{uses-1}` (`u1` has `a` and `b` swapped), and `loads` gates of its own on each `y`.
 pub(crate) fn design(uses: usize, loads: usize) -> (WordIr, WModuleId) {
+    design_with(uses, loads, 0, false)
+}
+
+/// [`design`] with `extra` more gates of the top on `y` of the first instance, or of every
+/// instance with `all`: another context of the block (more sinks behind its output).
+fn design_with(uses: usize, loads: usize, extra: usize, all: bool) -> (WordIr, WModuleId) {
     let mut ir = WordIr::new();
     let m = ir.add_module("adder").unwrap();
     let clk = input(&mut ir, m, "clk", 1);
@@ -95,8 +101,11 @@ pub(crate) fn design(uses: usize, loads: usize) -> (WordIr, WModuleId) {
         )
         .unwrap();
         // The loads: `y` XORed with an input of its own, each read by an output.
-        for (l, &other) in others.iter().enumerate() {
-            let g = nary(&mut ir, top, OpKind::Xor, &[y, other]);
+        let n = loads + if all || k == 0 { extra } else { 0 };
+        for l in 0..n {
+            let other = others[l % loads];
+            let kind = [OpKind::Xor, OpKind::And, OpKind::Or][(l / loads) % 3];
+            let g = nary(&mut ir, top, kind, &[y, other]);
             let out = format!("z{k}_{l}");
             ir.add_op(
                 top,
@@ -116,7 +125,23 @@ pub(crate) fn design(uses: usize, loads: usize) -> (WordIr, WModuleId) {
 /// The flow up to the map with the block `adder` marked, with the constraints `sdc`, and with the
 /// stage `uniquify` after it when `uniquified` is set.
 pub(crate) fn flow(reg: &Registry, d: (WordIr, WModuleId), sdc: &str, uniquified: bool) -> Ctx {
-    let mut c = ctx_of(reg, &[], d);
+    flow_libs(
+        reg,
+        d,
+        sdc,
+        uniquified,
+        crate::synth_lower::sky130().clone(),
+    )
+}
+
+fn flow_libs(
+    reg: &Registry,
+    d: (WordIr, WModuleId),
+    sdc: &str,
+    uniquified: bool,
+    libs: sc_db::LibSet,
+) -> Ctx {
+    let mut c = ctx_of_libs(reg, &[], d, libs);
     read_sdc(reg, &mut c, sdc);
     call(reg, &mut c, "design.block", json!({"module": "adder"})).unwrap();
     steps(reg, &mut c, &["lower", "map"]);
@@ -419,24 +444,182 @@ fn the_pins_of_a_cut_cell_are_checked_in_the_block_only() {
     assert!(flagged.is_empty(), "{flagged:?}");
 }
 
-/// The fanout of a net that crosses a block has sinks in two units: a limit on it ends the check
-/// with `APP1472`, and the design with a copy per instance is checked.
+/// The fanout limit of the fanout tests: a net of the block, with its sinks on both sides of the
+/// cut, breaks it only when the top puts extra gates behind it.
+const FANOUT: &str = "set_max_fanout 3 [current_design]\n";
+
+/// The units of the shared design, the one named `module`.
+fn unit<'a>(drc: &'a Value, module: &str) -> &'a Value {
+    drc["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["module"] == module)
+        .unwrap()
+}
+
+/// The fanout of a net that crosses a block has sinks on both sides: the units carry it through the
+/// exchange and check it in the unit of the driver, so the counts are those of the copies.
 #[test]
-fn a_fanout_limit_on_a_crossing_net_is_refused() {
+fn a_fanout_limit_gives_the_counts_of_the_uniquified_run() {
     let reg = registry();
-    let sdc = sdc_equal("set_max_fanout 100 [current_design]\n");
-    let mut shared = flow(&reg, design(2, 4), &sdc, false);
-    let e = fail(&reg, &mut shared, "timing.drc", json!({}));
-    assert_eq!(e.code().as_str(), "APP1472", "{}", e.message);
-    assert!(
-        e.message
-            .contains("run `synthesize -from uniquify -to uniquify` first"),
-        "{}",
-        e.message
-    );
-    let mut copies = flow(&reg, design(2, 4), &sdc, true);
+    let sdc = sdc_equal(FANOUT);
+    let mut shared = flow(&reg, design(3, 4), &sdc, false);
+    let mut copies = flow(&reg, design(3, 4), &sdc, true);
+    let s = run(&reg, &mut shared, "timing.drc");
     let c = run(&reg, &mut copies, "timing.drc");
     assert!(c["fanout"]["checked"].as_u64().unwrap() > 0, "{c}");
+    assert!(c["fanout"]["violations"].as_u64().unwrap() > 0, "{c}");
+    assert_eq!(counts(&s), counts(&c), "{s} {c}");
+}
+
+/// The worst over the instances: the block with one instance that has more sinks behind its output
+/// has the violations of the block with more sinks behind every instance, and more than the one
+/// where none has them.
+#[test]
+fn unequal_contexts_give_the_worst_fanout_of_the_block() {
+    let reg = registry();
+    let sdc = sdc_equal(FANOUT);
+    let run_of = |d| {
+        let mut c = flow(&reg, d, &sdc, false);
+        run(&reg, &mut c, "timing.drc")
+    };
+    let light = run_of(design(3, 2));
+    let one = run_of(design_with(3, 2, 4, false));
+    let all = run_of(design_with(3, 2, 4, true));
+    let v = |d: &Value| unit(d, "adder")["fanout"]["violations"].as_u64().unwrap();
+    assert!(v(&all) > v(&light), "{light} {all}");
+    assert!(v(&all) > 0, "{all}");
+    assert_eq!(v(&one), v(&all), "{one} {all}");
+}
+
+/// A limit of the library (`default_max_fanout`) is read as the one of the constraints is.
+#[test]
+fn a_library_fanout_limit_gives_the_counts_of_the_uniquified_run() {
+    use sc_db::{LibSet, LoadedLib};
+    let reg = registry();
+    let sdc = sdc_equal("");
+    let mut lib = (*crate::synth_lower::sky130().libs[0].library).clone();
+    lib.design_rules.max_fanout = Some(3.0);
+    let set = LibSet::from_libraries(
+        "tt",
+        vec![LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: std::sync::Arc::new(lib),
+        }],
+    )
+    .unwrap();
+    let with_limit = |uniquified: bool| {
+        let mut c = flow_libs(&reg, design(3, 4), &sdc, uniquified, set.clone());
+        run(&reg, &mut c, "timing.drc")
+    };
+    let s = with_limit(false);
+    let c = with_limit(true);
+    assert!(c["fanout"]["violations"].as_u64().unwrap() > 0, "{c}");
+    assert_eq!(counts(&s), counts(&c), "{s} {c}");
+}
+
+/// The clock net across a block carries its fanout too: the net of the clock port of the top has
+/// the register pins of every block behind it, and the check of the clock nets gives the counts of
+/// the uniquified run.
+#[test]
+fn a_fanout_limit_on_the_clock_nets_gives_the_counts_of_the_uniquified_run() {
+    let reg = registry();
+    let sdc = sdc_equal(FANOUT);
+    let drc = |uniquified: bool| {
+        let mut c = flow(&reg, design(3, 2), &sdc, uniquified);
+        call(&reg, &mut c, "timing.drc", json!({"nets": "clock"})).unwrap()
+    };
+    let (s, c) = (drc(false), drc(true));
+    // The clock net of the top drives 3 instances of 16 registers: over the limit only when the
+    // block side counts.
+    assert!(c["fanout"]["violations"].as_u64().unwrap() > 0, "{c}");
+    assert_eq!(counts(&s), counts(&c), "{s} {c}");
+    let top = unit(&s, "top")["fanout"]["violations"].as_u64().unwrap();
+    assert!(top > 0, "{s}");
+}
+
+/// `adder(i)` with the output `z` the input `i` itself, and a chain of two instances in the top,
+/// each net read by a gate of the top: a net that loops back through blocks.
+fn feedthrough() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("adder").unwrap();
+    let i = input(&mut ir, m, "a", 1);
+    ir.add_op(
+        m,
+        OpSpec::Output {
+            name: "z",
+            value: i,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("top").unwrap();
+    let clk = input(&mut ir, top, "clk", 1);
+    let a = input(&mut ir, top, "a", 1);
+    let mut x = a;
+    for k in 0..2 {
+        let name = format!("u{k}");
+        let u = ir
+            .add_op(
+                top,
+                OpSpec::Inst {
+                    callee: m,
+                    name: &name,
+                    args: &[x],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        x = ValueId::new(ir.op_results(u).start);
+        for l in 0..3 {
+            let g = nary(&mut ir, top, OpKind::And, &[x, clk]);
+            let out = format!("z{k}_{l}");
+            ir.add_op(
+                top,
+                OpSpec::Output {
+                    name: &out,
+                    value: g,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        }
+    }
+    ir.add_op(
+        top,
+        OpSpec::Output {
+            name: "y",
+            value: x,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    (ir, top)
+}
+
+/// A net that goes through a block (its output is its input) and into the next one settles in
+/// the exchange, and the fanout checks of the shared design are those of the uniquified one.
+#[test]
+fn a_net_through_blocks_settles_and_gives_the_counts_of_the_uniquified_run() {
+    let reg = registry();
+    let sdc = format!(
+        "create_clock -name clk -period 1 [get_ports clk]\n\
+         set_input_delay 0.1 -clock clk [get_ports a]\n\
+         set_output_delay 0.1 -clock clk [all_outputs]\n{FANOUT}"
+    );
+    let mut shared = flow(&reg, feedthrough(), &sdc, false);
+    let mut copies = flow(&reg, feedthrough(), &sdc, true);
+    let s = run(&reg, &mut shared, "timing.drc");
+    let c = run(&reg, &mut copies, "timing.drc");
+    assert!(c["fanout"]["checked"].as_u64().unwrap() > 0, "{c}");
+    assert_eq!(counts(&s), counts(&c), "{s} {c}");
+    run(&reg, &mut shared, "timing.summary");
 }
 
 #[test]

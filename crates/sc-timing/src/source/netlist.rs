@@ -56,6 +56,8 @@ const KINDS: ObjKinds = ObjKinds::none()
 pub(crate) struct BlockPinRef {
     /// The pin.
     pub pin: SrcPin,
+    /// The instance the pin is on.
+    pub inst: u32,
     /// The module of the block.
     pub module: String,
     /// The port bit the pin is on.
@@ -277,6 +279,7 @@ impl NetlistSource {
                 }
                 out.push(BlockPinRef {
                     pin: SrcPin(p.raw()),
+                    inst: i,
                     module: module.clone(),
                     port,
                 });

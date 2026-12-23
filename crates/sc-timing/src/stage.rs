@@ -201,7 +201,7 @@ impl Timer {
             at,
             sinks,
             sink_ports,
-            fanout_load: self.fanout_load(n as usize).0,
+            fanout_load: self.fanout_load(n as usize, true).0,
             sink_vertex: self.graph.nets.sinks.row(n as usize).to_vec(),
         })
     }

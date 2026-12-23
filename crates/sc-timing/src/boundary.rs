@@ -55,6 +55,17 @@
 //! slews), per edge pair at the ports. An arrival that crosses a latch of a block is not
 //! marked. The rounds run block after block, each build in parallel inside.
 //!
+//! The fanout across a cut point travels with the load: [`PortTimes::End::fanout`] is the fanout
+//! load of the sinks of the net behind the port on the side that read it (a block input port:
+//! the sinks inside the block; the net of an output pin of a cut cell: the sinks in the top),
+//! worst over the instances, and a seeded pin counts in the fanout of its net with that weight
+//! (`Timer::fanout_load`). A block timer reads the net of an input port without its seeded output
+//! ports and names those ports (`SinkFanout::feed`, a feedthrough `assign z = i`); the top adds
+//! the fanout of the net that the same instance drives at each of them, so the values of the
+//! other side never come back to it and a net that loops back through blocks settles; a block
+//! output that feeds another block input needs one more round. The ports of the clock network carry the fanout too. A net is checked for fanout in
+//! the unit of its driver with the sum of both sides, as the uniquified design gives it.
+//!
 //! The design rules of the top at the cut pins are the slew of [`PortTimes::Start`] at a cut
 //! input pin and the load of [`PortTimes::End`] at a cut output pin of
 //! [`Timer::cut_boundary`], the worst over the instances;
@@ -82,7 +93,7 @@ use crate::prop::bwd::merge_req;
 use crate::prop::clock::ClockModes;
 use crate::prop::tags::{ExcState, Tag};
 use crate::prop::{ArcDelay, Arr, NAN_ARR, NetLoad, VInfo, merge_into};
-use crate::source::netlist::NetlistSource;
+use crate::source::netlist::{BlockPinRef, NetlistSource};
 use crate::source::{CellModel, GraphInput, PinKind, TimingSource};
 use crate::timer::Timer;
 use crate::types::{El, Rf, Scenario, VertexId};
@@ -121,7 +132,24 @@ pub enum PortTimes {
         required: Vec<(Tag, Arr)>,
         /// The pin and port load of the net.
         load: NetLoad,
+        /// The fanout of the sinks of the net on this side: what the other side adds to the
+        /// fanout of the net.
+        fanout: SinkFanout,
     },
+}
+
+/// The fanout of the sinks of a net on one side of a cut point, in the units of the library
+/// (`fanout_load` of each sink pin), of the real sinks of the side that read it: a seeded pin of
+/// that side is left out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SinkFanout {
+    /// The sum of the fanout loads.
+    pub load: f64,
+    /// How many sink terminals had no `fanout_load` and counted 1 (`DrcReport::assumed_fanout_loads`).
+    pub assumed: u64,
+    /// The output ports of the block on the net of the input port, whose net in the top has
+    /// sinks that count in the fanout of the net of the input pin (a feedthrough, `assign z = i`).
+    pub feed: Vec<String>,
 }
 
 impl PortTimes {
@@ -152,13 +180,22 @@ impl PortTimes {
                 }
             }
             (
-                PortTimes::End { required, load },
+                PortTimes::End {
+                    required,
+                    load,
+                    fanout,
+                },
                 PortTimes::End {
                     required: r2,
                     load: l2,
+                    fanout: f2,
                 },
             ) => {
                 merge_rows(required, r2, merge_req);
+                // The pair of the instance with the larger load, not each maximum alone.
+                if f2.load > fanout.load {
+                    fanout.clone_from(f2);
+                }
                 for rf in Rf::ALL {
                     load.pin[rf.idx()] = load.pin[rf.idx()].max(l2.pin[rf.idx()]);
                 }
@@ -312,6 +349,14 @@ pub struct BoundarySeeds {
     /// the late port load), sorted by vertex: what a wire model reads at the pin
     /// ([`Resolved::seed_cap`](crate::cons::Resolved::seed_cap)).
     pub(crate) caps: Vec<(VertexId, [f64; 2])>,
+    /// The fanout load that the other side puts behind each seeded endpoint, sorted by vertex
+    /// ([`PortTimes::End::fanout`]): the design-rule check counts a seeded pin as a sink of this
+    /// weight.
+    pub(crate) fanouts: Vec<(VertexId, SinkFanout)>,
+    /// For a seeded cut input pin with a feedthrough, the cut output pins of the same instance
+    /// that carry its net, sorted by vertex: the sinks of their nets count in the fanout of the
+    /// net of the input pin.
+    pub(crate) feeds: Vec<(VertexId, Vec<VertexId>)>,
     /// The through arcs of the cut cells, the table of [`ArcModel::Through`].
     pub(crate) through: Vec<Through>,
 }
@@ -331,6 +376,38 @@ fn clock_table(res: &Resolved) -> Vec<ClockSig> {
             name: c.name.clone(),
             period: c.period,
             edges: c.edges.clone(),
+        })
+        .collect()
+}
+
+/// The cut output pins of the instance of each seeded pin that names a feedthrough
+/// ([`SinkFanout::feed`]), by the cut pins `refs` of the graph.
+fn feeds_of(
+    fanouts: &[(VertexId, SinkFanout)],
+    refs: &[BlockPinRef],
+    graph: &Graph,
+) -> Vec<(VertexId, Vec<VertexId>)> {
+    let mut pins: Vec<(u32, &str, u32)> = refs
+        .iter()
+        .filter_map(|r| Some((r.inst, r.port.as_str(), graph.vertex(r.pin)?)))
+        .collect();
+    pins.sort_unstable();
+    fanouts
+        .iter()
+        .filter(|(_, fo)| !fo.feed.is_empty())
+        .filter_map(|(vx, fo)| {
+            let inst = pins.iter().find(|p| p.2 == vx.0)?.0;
+            let outs: Vec<VertexId> = fo
+                .feed
+                .iter()
+                .filter_map(|name| {
+                    let at = pins
+                        .binary_search_by(|p| (p.0, p.1).cmp(&(inst, name.as_str())))
+                        .ok()?;
+                    Some(VertexId(pins[at].2))
+                })
+                .collect();
+            Some((*vx, outs))
         })
         .collect()
 }
@@ -377,7 +454,14 @@ pub(crate) fn resolve(
             out.start
                 .insert(VertexId(v), StartSeed { tags, slew: *slew });
         }
-        (PinKind::CellIn | PinKind::OutPort, PortTimes::End { required, load }) => {
+        (
+            PinKind::CellIn | PinKind::OutPort,
+            PortTimes::End {
+                required,
+                load,
+                fanout,
+            },
+        ) => {
             let mut rows = required.clone();
             if through && kind == PinKind::OutPort {
                 // The marked arrivals of the paths across the block end here too (reads only).
@@ -390,6 +474,7 @@ pub(crate) fn resolve(
                 rows.sort_by_key(|r| r.0);
             }
             out.end.insert(VertexId(v), rows);
+            out.fanouts.push((VertexId(v), fanout.clone()));
             if let Some(n) = sink_net(v) {
                 out.loads.push((n, *load));
             }
@@ -404,7 +489,8 @@ pub(crate) fn resolve(
     match seeding {
         Seeding::Blocks(b) => {
             same_clocks(b, res)?;
-            for r in nl.block_pin_refs() {
+            let cut_pins = nl.block_pin_refs();
+            for r in &cut_pins {
                 let Some(v) = graph.vertex(r.pin) else {
                     continue;
                 };
@@ -413,6 +499,7 @@ pub(crate) fn resolve(
                 }
             }
             out.through.clone_from(&b.through);
+            out.feeds = feeds_of(&out.fanouts, &cut_pins, graph);
         }
         Seeding::Ports(b) => {
             same_clocks(b, res)?;
@@ -434,6 +521,8 @@ pub(crate) fn resolve(
     }
     out.loads.sort_by_key(|l| l.0);
     out.caps.sort_by_key(|c| c.0);
+    out.fanouts.sort_by_key(|c| c.0);
+    out.feeds.sort_by_key(|c| c.0);
     Ok(out)
 }
 
@@ -776,18 +865,36 @@ impl Timer {
             ..Boundary::default()
         };
         let mut exc: Option<(String, usize)> = None;
+        // The clock ports that carry only a fanout.
+        let mut clock_only: BTreeSet<(String, String)> = BTreeSet::new();
         for (module, port, v) in ports {
-            if self.is_clock_port(v) {
-                continue;
-            }
-            let mut dropped = 0_usize;
-            let Some(t) = self.read_port(sc, v, &mut dropped)? else {
+            let t = if self.is_clock_port(v) {
+                // A clock net has no times to exchange, but its sinks count in the fanout of the
+                // net across the block.
+                if !matches!(
+                    self.info[v.0 as usize].kind,
+                    PinKind::CellOut | PinKind::InPort
+                ) {
+                    continue;
+                }
+                clock_only.insert((module.clone(), port.clone()));
+                Some(PortTimes::End {
+                    required: Vec::new(),
+                    load: NetLoad::default(),
+                    fanout: self.read_fanout(v),
+                })
+            } else {
+                let mut dropped = 0_usize;
+                let t = self.read_port(sc, v, &mut dropped)?;
+                if dropped > 0 {
+                    let e = exc.get_or_insert_with(|| (format!("{module}.{port}"), 0));
+                    e.1 += dropped;
+                }
+                t
+            };
+            let Some(t) = t else {
                 continue;
             };
-            if dropped > 0 {
-                let e = exc.get_or_insert_with(|| (format!("{module}.{port}"), 0));
-                e.1 += dropped;
-            }
             let slot = out.blocks.entry(module).or_default();
             match slot.get_mut(&port) {
                 Some(have) => have.merge(&t),
@@ -806,9 +913,9 @@ impl Timer {
         }
         let empty = out
             .blocks
-            .values()
-            .flat_map(BTreeMap::values)
-            .filter(|t| t.is_empty())
+            .iter()
+            .flat_map(|(m, ps)| ps.iter().map(move |(p, t)| (m, p, t)))
+            .filter(|(m, p, t)| t.is_empty() && !clock_only.contains(&((*m).clone(), (*p).clone())))
             .count();
         let mut notes = Vec::new();
         if empty > 0 {
@@ -818,6 +925,35 @@ impl Timer {
             ));
         }
         Ok((out, notes))
+    }
+
+    /// The fanout of the sinks of the net that `v` drives, for the other side: the seeded pins of
+    /// this timer are left out (what the other side gave never goes back to it).
+    fn read_fanout(&self, v: VertexId) -> SinkFanout {
+        match self.drives[v.0 as usize] {
+            crate::graph::NONE => SinkFanout::default(),
+            n => {
+                let (load, assumed) = self.fanout_load(n as usize, false);
+                // The output ports on the net of an input port of a block timer.
+                let feed = if self.info[v.0 as usize].kind == PinKind::InPort {
+                    self.graph
+                        .nets
+                        .sinks
+                        .row(n as usize)
+                        .iter()
+                        .filter(|&&s| self.info[s as usize].kind == PinKind::OutPort)
+                        .map(|&s| self.src.names().pin(self.graph.vertex_src[s as usize]))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                SinkFanout {
+                    load,
+                    assumed,
+                    feed,
+                }
+            }
+        }
     }
 
     /// The times at port pin `v`: arrival and slew at a sink-type pin, required time and load at a
@@ -842,10 +978,11 @@ impl Timer {
         };
         let slew = if sink { self.slew(v, sc)? } else { NAN_ARR };
         let sn = usize::from(self.one_scenario(sc)?);
+        let fanout = self.read_fanout(v);
         let load = match self.drives[v.0 as usize] {
             crate::graph::NONE => NetLoad::default(),
             n => {
-                let l = self.sv[sn].loads[n as usize];
+                let l = self.load_without_seeds(sn, n as usize);
                 // Behind a wire model the net costs its wire as well: the pin load holds the
                 // pi model of the net, less the port load that the pi counts too.
                 if let crate::prop::NetHop::Wire(Some(nw)) = self.net_hop(n as usize) {
@@ -911,6 +1048,7 @@ impl Timer {
             PortTimes::End {
                 required: kept,
                 load,
+                fanout,
             }
         }))
     }

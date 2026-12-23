@@ -1186,3 +1186,221 @@ fn the_slack_on_boundary_endpoints_is_a_part_of_the_total() {
     }
     assert!(boundary_total < 0.0, "no boundary endpoint violates");
 }
+
+/// The fanout of a net behind a cut point travels with the exchange: the net of a top register
+/// that drives a cut input pin has the sinks of the block input as the pin, the net of the block
+/// behind an output port has the sinks of the top, and each is checked in the unit of its driver
+/// with the sum of both sides.
+#[test]
+fn the_fanout_of_the_other_side_is_carried_and_checked_at_the_driver() {
+    use sc_timing::cons::DrcClass;
+    use sc_timing::drc::{DrcNets, DrcSkip};
+    let top = top_db(
+        &[("b1", true), ("b2", false)],
+        "set_max_fanout 2.5 [current_design]\n",
+    );
+    let block = block_db(&format!("{BLOCK_SDC}set_max_fanout 0.5 [current_design]\n"));
+    let mut x = exchange(&top, &block).unwrap();
+    // What each side reads at the cut: the block input `i` has the sinks of `g1` and `rb`, the
+    // net behind the cut output pin `o` the sink of `r1`.
+    let (inside, _) = x.block.port_boundary(SC).unwrap();
+    let PortTimes::End { fanout, .. } = &inside.blocks["blk"]["i"] else {
+        panic!("an input port has an end");
+    };
+    assert_eq!((fanout.load, fanout.assumed), (2.0, 0), "{fanout:?}");
+    let PortTimes::End { fanout, .. } = &x.first.blocks["blk"]["o"] else {
+        panic!("an output pin has an end");
+    };
+    assert_eq!((fanout.load, fanout.assumed), (1.0, 0), "{fanout:?}");
+    // The top: the port `c` drives the input `j` of both instances (2 sinks each, 4), the net of
+    // the input `i` of `b1` has one more sink (3 against the limit 2.5) and that of `b2` has
+    // none (2); the nets behind its cut outputs belong to the block.
+    let top_rep = x
+        .top
+        .drc_ready(SC)
+        .unwrap()
+        .ready()
+        .design_rules_skipping(DrcNets::All, DrcSkip::CutDriven);
+    let values: Vec<f64> = top_rep.of(DrcClass::Fanout).map(|r| r.value).collect();
+    assert_eq!(values, [4.0, 3.0], "{values:?}");
+    // The block, in its worst context: the net behind an output port has the sinks of the top
+    // (the sink of `r1`, 1) and every net has its limit, so each fanout is read; the one assumed
+    // sink is the output port `z2` of the top behind `k`, which the top carried.
+    let blk_rep = x
+        .block
+        .drc_ready(SC)
+        .unwrap()
+        .ready()
+        .design_rules_skipping(DrcNets::All, DrcSkip::PortDriven);
+    assert!(blk_rep.checked[DrcClass::Fanout as usize] > 0);
+    assert_eq!(blk_rep.assumed_fanout_loads, 1);
+    // The nets of `g1`, `g2`, `g3` and `rb` each have one sink of fanout 1: the port behind them
+    // for the first three (the sink of `r1`, of `r2` and the port of the top), `g2` for `rb`.
+    let mut over: Vec<f64> = blk_rep.of(DrcClass::Fanout).map(|r| r.value).collect();
+    over.sort_by(f64::total_cmp);
+    assert_eq!(over, [1.0; 4], "{over:?}");
+}
+
+/// The block `ft`: its input `i` is its output `z` (one net, an `assign z = i`), and the net has
+/// two sinks of its own, the buffer `g` and the register `rb`.
+fn add_feedthrough(t: &mut Txn<'_>, m: sc_core::id::ModuleId) {
+    let n: Vec<NetId> = ["clk", "n", "w", "bq"]
+        .iter()
+        .map(|x| net(t, m, x))
+        .collect();
+    port(t, m, "clk", PortDir::Input, n[0]);
+    port(t, m, "i", PortDir::Input, n[1]);
+    port(t, m, "z", PortDir::Output, n[1]);
+    leaf(t, m, "g", "buf_1", &[("A", n[1]), ("X", n[2])]);
+    leaf(
+        t,
+        m,
+        "rb",
+        "dfxtp_1",
+        &[("CLK", n[0]), ("D", n[1]), ("Q", n[3])],
+    );
+}
+
+fn feedthrough_block_db() -> Db {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(common::sky130().clone()).unwrap();
+    let m = t.add_module("ft");
+    t.set_top(Some(m)).unwrap();
+    add_feedthrough(&mut t, m);
+    t.add_constraints("b.sdc", "default", common::sdc(BLOCK_SDC, "b.sdc"))
+        .unwrap();
+    let _ = t.commit("block");
+    db
+}
+
+/// `r0 -> u0 (i -> z) -> u1 (i -> z) -> r1`: the net of the second block input is the output of
+/// the first, and each block passes its input through to its output.
+fn feedthrough_top_db(sdc: &str) -> Db {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(common::sky130().clone()).unwrap();
+    let top = t.add_module("top");
+    let ft = t.add_module("ft");
+    t.set_top(Some(top)).unwrap();
+    add_feedthrough(&mut t, ft);
+    let clk = net(&mut t, top, "clk");
+    top_port(&mut t, top, "clk", PortDir::Input, clk);
+    let d = net(&mut t, top, "d");
+    top_port(&mut t, top, "d", PortDir::Input, d);
+    let y = net(&mut t, top, "y");
+    top_port(&mut t, top, "y", PortDir::Output, y);
+    let n: Vec<NetId> = ["n0", "n1", "n2"]
+        .iter()
+        .map(|x| net(&mut t, top, x))
+        .collect();
+    leaf(
+        &mut t,
+        top,
+        "r0",
+        "dfxtp_1",
+        &[("CLK", clk), ("D", d), ("Q", n[0])],
+    );
+    leaf(
+        &mut t,
+        top,
+        "r1",
+        "dfxtp_1",
+        &[("CLK", clk), ("D", n[2]), ("Q", y)],
+    );
+    for (name, i, z) in [("u0", n[0], n[1]), ("u1", n[1], n[2])] {
+        let u = t
+            .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::Module(ft))
+            .unwrap();
+        for (p, x) in [("clk", clk), ("i", i), ("z", z)] {
+            let pin = t.add_pin(u, p).unwrap();
+            t.connect(pin, Some(x)).unwrap();
+        }
+        place(&mut t, u);
+    }
+    t.set_extension(Arc::new(HierRecord::default().with_block("ft")))
+        .unwrap();
+    let text = format!(
+        "create_clock -name clk -period 10 [get_ports clk]\n\
+         set_input_delay 1 -clock clk [get_ports d]\n\
+         set_output_delay 1 -clock clk [get_ports y]\n{sdc}"
+    );
+    t.add_constraints("t.sdc", "default", common::sdc(&text, "t.sdc"))
+        .unwrap();
+    let _ = t.commit("top");
+    db
+}
+
+/// A net that loops back through blocks (the output of a block is its input, and it feeds the
+/// input of the next) has a fanout that settles: a timer hands the other side only the sinks of
+/// its own, never the pins the other side seeded, so the values do not feed back each round.
+#[test]
+fn the_fanout_of_a_net_through_blocks_settles() {
+    use sc_timing::cons::DrcClass;
+    use sc_timing::drc::{DrcNets, DrcSkip};
+    let top = feedthrough_top_db("set_max_fanout 1.5 [current_design]\n");
+    let (k, w) = (knobs(), WireKnobs::default());
+    let mut x = exchange_rounds(
+        &top.snapshot(),
+        &[&feedthrough_block_db().snapshot()],
+        (&k, &w),
+        (SC, MAX_ROUNDS),
+        &Job::new(None),
+    )
+    .unwrap();
+    assert!(x.rounds < MAX_ROUNDS, "{} rounds", x.rounds);
+    assert!(
+        x.notes.iter().all(|n| n.code().as_str() != "TIM0835"),
+        "{:?}",
+        x.notes
+    );
+    // The block hands over the two sinks of its input (`g` and `rb`; the output port `z` is
+    // seeded and left out). The net `n0` of the register has them, and behind the feedthrough
+    // the net of `u0.z` (the sinks of `u1`: the same two and, behind its feedthrough, the
+    // register `r1`): 2 + 2 + 1. The nets behind the cut outputs belong to the blocks.
+    let mut blk = x.blocks.remove(0);
+    let (inside, _) = blk.port_boundary(SC).unwrap();
+    let PortTimes::End { fanout, .. } = &inside.blocks["ft"]["i"] else {
+        panic!("an input port has an end");
+    };
+    assert_eq!((fanout.load, fanout.assumed), (2.0, 0), "{fanout:?}");
+    let rep = x
+        .top
+        .drc_ready(SC)
+        .unwrap()
+        .ready()
+        .design_rules_skipping(DrcNets::All, DrcSkip::CutDriven);
+    let values: Vec<f64> = rep.of(DrcClass::Fanout).map(|r| r.value).collect();
+    assert_eq!(values, [5.0], "{values:?}");
+}
+
+/// The fanout of a cut output pin that the instances read differently is the pair of the
+/// instance with the larger load: `b1` has the register and a port behind its output (2, one of
+/// them assumed), `b2` three registers (3, none assumed).
+#[test]
+fn the_worst_fanout_over_instances_is_one_pair() {
+    let mut top = top_db(&[("b1", false), ("b2", false)], "");
+    let (clk, o1, o2) = {
+        let g = |n: &str| net_of(&top, "top", n);
+        (g("clk"), g("o_b1"), g("o_b2"))
+    };
+    let mut t = top.begin();
+    // The extra sinks hang on the nets of the outputs of the instances.
+    top_port(&mut t, clk.0, "ox_b1", PortDir::Output, o1.1);
+    for k in 0..2 {
+        let q = net(&mut t, clk.0, &format!("xq{k}"));
+        leaf(
+            &mut t,
+            clk.0,
+            &format!("xr{k}"),
+            "dfxtp_1",
+            &[("CLK", clk.1), ("D", o2.1), ("Q", q)],
+        );
+    }
+    let _ = t.commit("extra sinks");
+    let first = cut_timer(&top).cut_boundary(SC).unwrap().0;
+    let PortTimes::End { fanout, .. } = &first.blocks["blk"]["o"] else {
+        panic!("an output pin has an end");
+    };
+    assert_eq!((fanout.load, fanout.assumed), (3.0, 0), "{fanout:?}");
+}

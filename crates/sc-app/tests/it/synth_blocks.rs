@@ -126,6 +126,16 @@ pub(crate) fn ctx_of(
     set: &[(&str, KnobValue)],
     design: (WordIr, WModuleId),
 ) -> Ctx {
+    ctx_of_libs(reg, set, design, crate::synth_lower::sky130().clone())
+}
+
+/// [`ctx_of`] with the libraries `libs`.
+pub(crate) fn ctx_of_libs(
+    reg: &Registry,
+    set: &[(&str, KnobValue)],
+    design: (WordIr, WModuleId),
+    libs: sc_db::LibSet,
+) -> Ctx {
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
@@ -139,7 +149,7 @@ pub(crate) fn ctx_of(
     c.env.knobs = knobs;
     let (word, top) = design;
     let mut t = c.db.begin();
-    t.set_libs(crate::synth_lower::sky130().clone()).unwrap();
+    t.set_libs(libs).unwrap();
     crate::synth_lower::link_sets(&mut t, &word, crate::synth_lower::SETS);
     t.set_extension(Arc::new(word.golden())).unwrap();
     t.set_extension(Arc::new(word)).unwrap();
