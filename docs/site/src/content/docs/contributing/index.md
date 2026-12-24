@@ -77,13 +77,25 @@ The memory request is given in GiB and converted to the unit the site sets in `L
 
 ### Build cache
 
-The jobs build through mbx, a Cargo build cache ([Build cache](/design/platform/build-cache/) gives the choice and the measurements). The dev shell carries it (`nix/mbx.nix`). With `SILICONCRAFT_BUILD_CACHE=mbx`, which the job script sets, the shell puts the Cargo shim of mbx first on `PATH` and unsets the sccache wrapper, so every `cargo` of the run, nested shells included, goes through mbx; the shell prints one line that names mbx and the store. Any other value of the variable, or an mbx that does not run, ends the shell with an error, never with a silent fallback to sccache. Each host has one store (`<scratch>/mbx-store`), shared by all jobs on it; mbx keeps it under its budget by itself. `mbx cache stats`, `mbx stats` and `mbx gc --dry-run` inspect it, run on that host with `MBX_CACHE_DIR` set to the store.
+The dev shell builds through mbx, a Cargo build cache ([Build cache](/design/platform/build-cache/) gives the choice and the measurements), and carries it (`nix/mbx.nix`). It puts the Cargo shim of mbx first on `PATH` and unsets the sccache wrapper, so every `cargo` of the run, nested shells included, goes through mbx; the shell prints one line that names mbx and the store.
 
-The same works on a workstation: `SILICONCRAFT_BUILD_CACHE=mbx nix develop`, with the store in `~/.cache/mbx` unless `MBX_CACHE_DIR` names another local folder.
+`SILICONCRAFT_BUILD_CACHE` picks the cache by hand:
+
+| Value | Build cache |
+| --- | --- |
+| unset | sccache in a GitHub Actions job (`GITHUB_ACTIONS=true`), mbx everywhere else |
+| `mbx` | mbx; the script of a batch job sets it |
+| `sccache` | sccache |
+
+Any other value, or an mbx that does not run, ends the shell with an error, never with a silent fallback to sccache.
+
+- **Store.** `~/.cache/mbx` on a workstation, unless `MBX_CACHE_DIR` names another local folder; `<scratch>/mbx-store` on a pool host. All checkouts of the host share it, and mbx keeps it under its budget by itself. Put it on the file system of the checkouts, so that a restore is a copy-on-write clone.
+- **Target folder.** The shell sets `MBX_TARGET_VIEWS=0`, so `target/` stays a folder of the checkout. With the default of mbx, `target/` is a link into its cache, and mbx deletes the least recently used ones, also while a program started from it runs.
+- **Inspect.** `mbx cache stats`, `mbx stats` and `mbx gc --dry-run`; on a pool host, run them there with `MBX_CACHE_DIR` set to the store.
 
 ### GitHub runner host
 
-`dev` runs the GitHub runner. Its builds go through one sccache server, from the dev shell's sccache (the `nixpkgs` of `flake.lock`), as a user service. `RUSTC_WRAPPER` comes from the dev shell: a small wrapper that runs an incremental compilation (a workspace crate in the dev profile, which sccache cannot cache) with rustc directly and every other call through sccache; a client that finds no server starts one itself (sccache has no setting against it), so the cache settings live in the sccache config file, which every server reads, and not only in the unit:
+`dev` runs the GitHub runner. Its builds go through one sccache server, from the dev shell's sccache (the `nixpkgs` of `flake.lock`), as a user service. `RUSTC_WRAPPER` comes from the dev shell, which picks sccache in a GitHub Actions job: a small wrapper that runs an incremental compilation (a workspace crate in the dev profile, which sccache cannot cache) with rustc directly and every other call through sccache; a client that finds no server starts one itself (sccache has no setting against it), so the cache settings live in the sccache config file, which every server reads, and not only in the unit:
 
 ```sh
 nix build --inputs-from . nixpkgs#sccache --out-link ~/.local/state/gcroots/sccache
