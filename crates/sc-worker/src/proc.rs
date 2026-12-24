@@ -313,7 +313,8 @@ pub struct Watching {
 ///
 /// The memory is the sum of the resident sets of the child and every process below it, read
 /// from `/proc` every [`MEMORY_POLL`]. A process that has lost its parent, or that is slower
-/// to show up than the poll, is not counted.
+/// to show up than the poll, is not counted. The first [`MEMORY_POLL`] after the start is not
+/// judged: `/proc` can still show the memory of this process as that of the child.
 ///
 /// # Errors
 ///
@@ -362,7 +363,11 @@ pub fn watch(p: &mut Process, w: &Watch<'_>) -> std::io::Result<Watching> {
         {
             last_sample = Some(std::time::Instant::now());
             let tree = p.track();
-            if let Some(cap) = w.memory_bytes {
+            // Until the `exec` of the child is over, `/proc` shows the memory of this process as
+            // that of the child, so the sample at the start only tracks the tree.
+            if let Some(cap) = w.memory_bytes
+                && start.elapsed() >= MEMORY_POLL
+            {
                 let rss = rss_of(&tree);
                 peak = Some(peak.map_or(rss, |q| q.max(rss)));
                 if rss > cap {
@@ -689,6 +694,35 @@ mod tests {
         assert!(Hold::Pid(start).signal(pid, Signal::KILL));
         child.wait().unwrap();
         assert!(!Hold::Pid(start).signal(pid, Signal::KILL));
+    }
+
+    /// Between the start of a child and the end of its `exec`, `/proc` shows the memory of this
+    /// process as that of the child. A cap that any process exceeds must not stop it then.
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test measures how long the child ran before the cap stopped it"
+    )]
+    fn the_memory_of_a_child_is_not_judged_at_its_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = File::create(dir.path().join("out")).unwrap();
+        let err = File::create(dir.path().join("err")).unwrap();
+        let start = std::time::Instant::now();
+        let mut process =
+            Process::spawn(&path_of("sleep"), ["60"], dir.path(), None, out, err).unwrap();
+        let watching = watch(
+            &mut process,
+            &Watch {
+                job: &Job::default(),
+                wall: Duration::from_secs(60),
+                memory_bytes: Some(1),
+                kill_leftovers: false,
+            },
+        )
+        .unwrap();
+        assert!(matches!(watching.ended, Watched::OverMemory));
+        assert!(start.elapsed() >= MEMORY_POLL, "{:?}", start.elapsed());
     }
 
     #[test]
