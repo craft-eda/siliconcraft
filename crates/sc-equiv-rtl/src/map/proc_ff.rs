@@ -191,6 +191,17 @@ fn is_automatic(ast: &Ast, sym: NodeId) -> R<bool> {
     )
 }
 
+/// Takes the automatic variables out of the result of a clocked block (see [`is_automatic`]).
+fn drop_automatic(ast: &Ast, lowered: &mut Lowered) -> R<()> {
+    let syms: Vec<NodeId> = lowered.syms.keys().copied().collect();
+    for sym in syms {
+        if is_automatic(ast, sym)? {
+            lowered.syms.remove(&sym);
+        }
+    }
+    Ok(())
+}
+
 /// The `if` condition of `n`, a `Conditional` with one plain condition.
 fn if_condition<'a>(ast: &'a Ast, n: &Node) -> R<&'a Node> {
     match n.get("conditions") {
@@ -431,7 +442,8 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> Result<(), Vec<Diagnosti
     match evs.as_slice() {
         [clock] => {
             let clk = clock_signal(&mut bm.ctx, block, clock.expr)?;
-            let lowered = lower_stmts_held(&mut bm.ctx, &[stmt], mode)?;
+            let mut lowered = lower_stmts_held(&mut bm.ctx, &[stmt], mode)?;
+            drop_automatic(ast, &mut lowered)?;
             let plans: Vec<Plan> = lowered
                 .syms
                 .iter()
@@ -597,11 +609,7 @@ fn async_block(
     let mut tail: Vec<&Node> = reset.decls.clone();
     tail.extend(else_branch);
     let mut held = lower_stmts_held(&mut bm.ctx, &tail, mode)?;
-    for sym in held.syms.keys().copied().collect::<Vec<_>>() {
-        if is_automatic(ast, sym)? {
-            held.syms.remove(&sym);
-        }
-    }
+    drop_automatic(ast, &mut held)?;
     let mut syms: Vec<NodeId> = resets.keys().copied().collect();
     syms.extend(
         held.syms

@@ -45,7 +45,8 @@
 //! - A bit that is written on some path of a combinational block and assigned on every path
 //!   infers no latch; the others are `EQV0122` if anything reads the variable and are dropped
 //!   with the note `EQV0192` if nothing does (`BodyMap::settle_latches`). A bit read before the
-//!   block has assigned it, and assigned later, makes its value depend on its own previous value: `EQV0147`.
+//!   block has assigned it, and assigned later, makes its value depend on its own previous value: `EQV0147`. An automatic variable starts
+//!   fresh (`Lower::declaration`), and in a clocked block the bit reads the register.
 //! - Definedness (see `ExprCtx::mark_defined`): a bit of a variable is defined only if every
 //!   path assigns a defined value and every selector on the way is defined. The lowering keeps a
 //!   mask for it and marks the signal of the variable only when the mask is full.
@@ -648,10 +649,11 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
     let lowered = if proc_ff::assign_mode(ast, body) == Assign::Blocking
         || !proc_ff::has_nonblocking(ast, body)
     {
-        lower_stmts(&mut bm.ctx, &[body], Assign::Blocking)?
+        lower_stmts(&mut bm.ctx, &[body], Assign::Blocking)
     } else {
-        lower_stmts_mixed(&mut bm.ctx, &[body])?
-    };
+        lower_stmts_mixed(&mut bm.ctx, &[body])
+    }
+    .map_err(|d| crate::ast::place_unplaced(block, d))?;
     // A variable some path leaves unassigned is a latch if anything reads it. Whether anything
     // does is known once the whole body is mapped, so the decision waits ([`BodyMap::settle_latches`])
     // and the variable is not driven.
@@ -1232,10 +1234,11 @@ impl Lower<'_, '_> {
     }
 
     /// A variable declaration among the statements. An automatic variable is initialised on each
-    /// entry to its block or call (6.21, p. 133): it starts fresh, so a loop body starts it
-    /// afresh in each iteration, and its initial value (or, for an unpacked struct, the member
-    /// defaults of 7.2.2) is a blocking write at the place of the declaration, whose initial value
-    /// is read after the variable is fresh (a read of the variable itself is early, `EQV0147`). A
+    /// entry to its block or call (6.21, p. 133): it starts at the default of its type (Table 6-7:
+    /// x, or 0 for a two-state type), so a loop body starts it afresh in each iteration, no read
+    /// of it sees an earlier pass, and a bit the block has not written reads the default. Its
+    /// initial value (or, for an unpacked struct, the member defaults of 7.2.2) is a blocking
+    /// write at the place of the declaration, read after the variable is fresh. A
     /// static variable with an initial value is initialised once, not on each entry: `EQV0124` in
     /// a subroutine, `EQV0101` in a block.
     fn declaration(&mut self, n: &Node) -> R<()> {
@@ -1318,6 +1321,7 @@ impl Lower<'_, '_> {
                 self.blocking.insert(id);
             }
         }
+        self.start_fresh(id)?;
         let value = if has_init {
             Some(self.read(child(ast, var, "initializer")?)?)
         } else if let Some(bits) = init::member_defaults(self.ctx, var)? {
@@ -1402,14 +1406,21 @@ impl Lower<'_, '_> {
     /// Maps the expression `e`. For blocking assignments each variable the block has written is
     /// bound to its current value while `e` is mapped; the bits of such a variable that no path
     /// has assigned read the signal of the variable (another driver owns them, or the read is
-    /// early and is reported when the block ends).
+    /// early and is reported when the block ends). In a block that holds state (a clocked one)
+    /// they read the register. A variable of an index whose current value is one constant is that
+    /// constant ([`Lower::index_knowns`]), so `s[4*i + j - 1]` after a loop over `j` reads one bit,
+    /// and not every bit of `s` that the block assigns later.
     pub(super) fn read(&mut self, e: &Node) -> R<SigId> {
         if self.mode == Assign::NonBlocking {
             return map_expr(self.ctx, e);
         }
-        let saved = self.bind(&[e])?;
-        let r = map_expr(self.ctx, e);
-        self.unbind(saved);
+        let knowns = self.index_knowns(&select_indices(self.ctx.ast, e));
+        let r = self.bind(&[e]).and_then(|saved| {
+            let r = map_expr(self.ctx, e);
+            self.unbind(saved);
+            r
+        });
+        self.release(&knowns);
         r
     }
 
@@ -1436,6 +1447,11 @@ impl Lower<'_, '_> {
         // The bits to read from the signal of the variable, for each variable in the env.
         let mut need: BTreeMap<NodeId, Vec<bool>> = BTreeMap::new();
         for (sym, lo, w) in &reads {
+            // A block that holds state starts each variable at its register, so a bit that no
+            // path has assigned is already the value of the register (10.4.1).
+            if self.hold {
+                break;
+            }
             let Some(st) = self.env.get(sym) else {
                 self.early.push((*sym, *lo, *w));
                 continue;
@@ -1671,6 +1687,28 @@ impl Lower<'_, '_> {
         self.ctx.consts.remove(&sym);
         self.known_depth.remove(&sym);
         self.known_loop.remove(&sym);
+    }
+
+    /// Gives the automatic variable `sym` the default of its type: every bit has a value on every
+    /// path, and none is written yet.
+    fn start_fresh(&mut self, sym: NodeId) -> R<()> {
+        let Some(&sig) = self.ctx.symbols.get(&sym) else {
+            return Ok(());
+        };
+        let width = self.ctx.width(sig);
+        let cur = self.fill(sym, width)?;
+        let n = width as usize;
+        let def = self.ctx.is_defined(cur);
+        self.put(
+            sym,
+            SymState {
+                cur,
+                written: vec![false; n],
+                assigned: vec![true; n],
+                def: vec![def; n],
+            },
+        );
+        Ok(())
     }
 
     pub(super) fn put(&mut self, sym: NodeId, st: SymState) {
@@ -2799,6 +2837,39 @@ impl Lower<'_, '_> {
         }
         Ok(st)
     }
+}
+
+/// The index expressions of every select in the expression `e`, not those of a called body.
+fn select_indices<'a>(ast: &'a Ast, e: &'a Node) -> Vec<&'a Node> {
+    let mut out = Vec::new();
+    let mut stack = vec![e];
+    while let Some(n) = stack.pop() {
+        let keys: &[&str] = match n.kind.as_str() {
+            "ElementSelect" => &["selector"],
+            "RangeSelect" => &["left", "right"],
+            _ => &[],
+        };
+        for k in keys {
+            if let Ok(Some(c)) = ast.child(n, k) {
+                out.push(c);
+            }
+        }
+        let mut values: Vec<&Value> = n
+            .fields
+            .iter()
+            .filter(|(k, _)| k != "type")
+            .map(|(_, v)| v)
+            .collect();
+        while let Some(v) = values.pop() {
+            match v {
+                Value::Node(id) => stack.extend(ast.node(*id)),
+                Value::List(items) => values.extend(items),
+                Value::Obj(items) => values.extend(items.iter().map(|(_, i)| i)),
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// The index and bound expressions of an lvalue, outermost select first.

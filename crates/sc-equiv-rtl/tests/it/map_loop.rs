@@ -19,7 +19,7 @@ use sc_equiv_model::blast::{self, Encoding, XLit};
 use sc_equiv_model::ir::{Dir, Model, Module};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0123, EQV0127, EQV0147};
+use sc_equiv_rtl::codes::{EQV0123, EQV0127};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::{MapOptions, map_with as map_opts};
 
@@ -596,10 +596,10 @@ fn branch_write_does_not_leak_a_stale_value_into_the_other_branch() {
 
 #[test]
 fn automatic_variable_starts_fresh_in_each_iteration() {
-    // t is read in iteration 1 before that iteration writes it: its value would be the one
-    // of iteration 0 if it were kept.
-    let d = err("loop_auto");
-    assert_eq!(*d[0].code(), EQV0147, "{d:?}");
+    // t is read in iteration 1 before that iteration writes it: a[0] would be the value of
+    // iteration 0 if it were kept, and an `int` starts at 0 (Table 6-7).
+    let m = ok("loop_auto");
+    assert_eq!(out(&m, &[("a", "1111")], "y"), "0000");
 }
 
 #[test]

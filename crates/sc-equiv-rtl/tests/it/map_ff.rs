@@ -21,7 +21,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0121, EQV0126, EQV0147, EQV0154, EQV0155, EQV0156};
+use sc_equiv_rtl::codes::{EQV0101, EQV0121, EQV0126, EQV0154, EQV0155, EQV0156};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_ff::SUPPORTED;
 
@@ -351,11 +351,19 @@ fn an_automatic_local_with_an_initial_value_in_a_clocked_block() {
 }
 
 #[test]
-fn an_automatic_initial_value_that_reads_its_variable_in_a_clocked_block_is_early() {
+fn an_automatic_initial_value_that_reads_its_variable_in_a_clocked_block_is_x() {
     // The variable is fresh on each entry (6.21): no accumulator through a register.
-    let d = err("ff_auto_self");
-    assert_eq!(*d[0].code(), EQV0147, "{d:?}");
-    assert!(d[0].message.contains("`acc`"), "{}", d[0].message);
+    let m = ok("ff_auto_self");
+    assert_eq!(top(&m).regs.len(), 1);
+    let got = run(&m, "clk", &[&[("d", "0011")], &[("d", "0001")]]);
+    assert_eq!(got[1]["q"], "xxxx");
+}
+
+/// A register that its clocked block reads and writes with blocking assignments (10.4.1).
+#[test]
+fn registers_written_with_blocking_assignments_match_the_simulator() {
+    let rows = crate::map_stream::table("ff_blocking_state", &Rules::exact());
+    assert_eq!(rows, Ok(48));
 }
 
 #[test]

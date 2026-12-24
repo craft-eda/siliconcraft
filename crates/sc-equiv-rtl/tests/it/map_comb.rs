@@ -759,11 +759,10 @@ fn an_automatic_local_takes_its_initial_value_at_each_entry_6_21() {
 }
 
 #[test]
-fn an_automatic_initial_value_that_reads_its_variable_is_an_early_read() {
-    // The variable is fresh on entry (6.21): the read is not the last iteration's value.
-    let d = err("comb_auto_self");
-    assert_eq!(*d[0].code(), EQV0147, "{d:?}");
-    assert!(d[0].message.contains("`t`"), "{}", d[0].message);
+fn an_automatic_initial_value_that_reads_its_variable_reads_the_default_of_its_type() {
+    // The variable is fresh on entry (6.21), so it is x and not the last iteration's value.
+    let m = ok("comb_auto_self");
+    assert_eq!(out(&m, &[("a", "0011")], "z"), "xxxx");
 }
 
 #[test]
@@ -974,4 +973,32 @@ fn a_read_of_a_nonblocking_variable_in_its_combinational_block_is_eqv0147() {
     }
     let d = err("comb_nb_both");
     assert_eq!(*d[0].code(), sc_equiv_rtl::codes::EQV0156, "{d:?}");
+}
+
+/// A read through an index that is a constant at its place reads its own bits only.
+#[test]
+fn a_read_through_a_constant_index_is_not_early() {
+    let rows = crate::map_stream::table("early_index", &Rules::exact());
+    assert_eq!(rows, Ok(64));
+    let d = err("early_index_sig");
+    assert_eq!(*d[0].code(), EQV0147, "{d:?}");
+    assert!(d[0].message.contains("`z`"), "{}", d[0].message);
+}
+
+/// Table 6-7: a bit of an automatic variable that no path wrote is x in a four-state variable and
+/// 0 in a two-state one. By hand: the inverse of a permutation, and a bit written on one path.
+#[test]
+fn an_automatic_variable_starts_at_the_default_of_its_type() {
+    let m = ok("auto_fresh");
+    for v in 0..32u32 {
+        let (key, at) = (v & 3, v >> 2);
+        let ins = [("m", format!("{key:02b}")), ("i", format!("{at:03b}"))];
+        let ins: Vec<(&str, &str)> = ins.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        let want = at ^ (key << 1 | key >> 1);
+        assert_eq!(out(&m, &ins, "y"), format!("{want:03b}"), "{v}");
+    }
+    assert_eq!(out(&m, &[("a", "011")], "two"), "01");
+    assert_eq!(out(&m, &[("a", "010")], "two"), "00");
+    assert_eq!(out(&m, &[("a", "011")], "four"), "x1");
+    assert_eq!(out(&m, &[("a", "010")], "four"), "xx");
 }

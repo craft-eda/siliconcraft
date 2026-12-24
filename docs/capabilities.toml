@@ -799,7 +799,7 @@ reference = "none"
 status = "done"
 issues = [564]
 own = true
-note = "`siliconcraft equiv frontend` proves the frozen Word IR equal to the RTL, with a certificate checked by an external checker; one clock only. The RTL reader maps streaming concatenations of a fixed size in both directions and arrays of interface instances, and unrolls loops whose condition reads a signal when a bound shows in the condition, and assignment patterns of packed and unpacked structs and arrays with a default for every member. Types may come from type parameters of a package and from the body of an interface, and the pattern of a wildcard comparison may be a concatenation of literals and signals. A combinational block may use nonblocking assignments, and a block with an asynchronous reset may declare locals with initial values."
+note = "`siliconcraft equiv frontend` proves the frozen Word IR equal to the RTL, with a certificate checked by an external checker; one clock only. The RTL reader maps streaming concatenations of a fixed size in both directions and arrays of interface instances, and unrolls loops whose condition reads a signal when a bound shows in the condition, and assignment patterns of packed and unpacked structs and arrays with a default for every member. Types may come from type parameters of a package and from the body of an interface, and the pattern of a wildcard comparison may be a concatenation of literals and signals. A combinational block may use nonblocking assignments, and a block with an asynchronous reset may declare locals with initial values. A clocked block may read a register that it writes with blocking assignments."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#rtl-against-a-netlist"
