@@ -1,0 +1,26 @@
+sc.word 1
+module "sign_ext_power" {
+  %0 = input "a" : i3 loc "sign_ext_power.sv" 297..298
+  %1 = input "c" : i5 loc "sign_ext_power.sv" 320..321
+  %2 = const 0x0 : i2 loc "sign_ext_power.sv" 480..485
+  %3 = concat %2, %0 : i5 loc "sign_ext_power.sv" 479..489
+  %4 = extract %0, 2 : i1 loc "sign_ext_power.sv" 510..514
+  %5 = extract %0, 2 : i1 loc "sign_ext_power.sv" 516..520
+  %6 = concat %4, %5, %0 : i5 loc "sign_ext_power.sv" 509..524
+  %7 = zext %0 : i5 loc "sign_ext_power.sv" 546..547
+  %8 = mul %7, %7 : i5 loc "sign_ext_power.sv" 546..552
+  %9 = add %8, %1 : i5 loc "sign_ext_power.sv" 545..557
+  %10 = mul %3, %3 : i5 loc "sign_ext_power.sv" 578..585
+  %11 = add %10, %1 : i5 loc "sign_ext_power.sv" 578..589
+  %12 = sext %0 : i5 loc "sign_ext_power.sv" 613..614
+  %13 = mul %12, %12 : i5 loc "sign_ext_power.sv" 613..619
+  %14 = mul %12, %13 : i5 loc "sign_ext_power.sv" 613..619
+  %15 = add %14, %1 : i5 loc "sign_ext_power.sv" 612..624
+  %16 = mul %6, %6 : i5 loc "sign_ext_power.sv" 647..654
+  %17 = mul %16, %6 : i5 loc "sign_ext_power.sv" 647..659
+  %18 = add %17, %1 : i5 loc "sign_ext_power.sv" 647..663
+  output "dut_pow" %9 loc "sign_ext_power.sv" 344..351
+  output "ref_pow" %11 loc "sign_ext_power.sv" 353..360
+  output "dut_s_pow" %15 loc "sign_ext_power.sv" 383..392
+  output "ref_s_pow" %18 loc "sign_ext_power.sv" 394..403
+}

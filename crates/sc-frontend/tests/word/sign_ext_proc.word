@@ -1,0 +1,332 @@
+sc.word 1
+module "sign_ext_proc" {
+  %0 = input "a" : i3 loc "sign_ext_proc.sv" 302..303
+  %1 = input "c" : i5 loc "sign_ext_proc.sv" 325..326
+  %2 = const 0x1 : i5 loc "sign_ext_proc.sv" 2269..2273
+  %3 = or %1, %2 : i5 loc "sign_ext_proc.sv" 2265..2273
+  %4 = const 0x0 : i2 loc "sign_ext_proc.sv" 2339..2344
+  %5 = concat %4, %0 : i5 loc "sign_ext_proc.sv" 2338..2348
+  %6 = extract %0, 2 : i1 loc "sign_ext_proc.sv" 2369..2373
+  %7 = extract %0, 2 : i1 loc "sign_ext_proc.sv" 2375..2379
+  %8 = concat %6, %7, %0 : i5 loc "sign_ext_proc.sv" 2368..2383
+  %9 = divs %8, %3 : i5 loc "sign_ext_proc.sv" 3350..3357
+  %10 = divu %5, %3 : i5 loc "sign_ext_proc.sv" 2848..2854
+  %11 = modu %5, %3 : i5 loc "sign_ext_proc.sv" 2873..2879
+  %12 = sext %0 : i5 loc "sign_ext_proc.sv" 5919..5920
+  %13 = zext %0 : i5 loc "sign_ext_proc.sv" 5976..5977
+  %14 = zext %0 : i5 loc "sign_ext_proc.sv" 6036..6037
+  %15 = zext %0 : i5 loc "sign_ext_proc.sv" 6040..6041
+  %16 = add %14, %15 : i5 loc "sign_ext_proc.sv" 6036..6041
+  %17 = add %5, %5 : i5 loc "sign_ext_proc.sv" 6068..6075
+  %18 = sext %0 : i5 loc "sign_ext_proc.sv" 5643..5644
+  %19 = zext %0 : i5 loc "sign_ext_proc.sv" 5769..5770
+  %20 = xor %19, %1 : i5 loc "sign_ext_proc.sv" 5769..5774
+  %21 = xor %5, %1 : i5 loc "sign_ext_proc.sv" 6197..6203
+  %22 = const 0x0 : i2 loc "sign_ext_proc.sv" 6437..6442
+  %23 = concat %0, %22 : i5 loc "sign_ext_proc.sv" 6433..6443
+  %24 = zext %0 : i5 loc "sign_ext_proc.sv" 6527..6528
+  %25 = add %24, %1 : i5 loc "sign_ext_proc.sv" 6527..6532
+  %26 = add %5, %1 : i5 loc "sign_ext_proc.sv" 6554..6560
+  %27 = const 0x4 : i5 loc "sign_ext_proc.sv" 6591..6594
+  %28 = add %1, %27 : i5 loc "sign_ext_proc.sv" 6587..6594
+  %29 = const 0x7 : i5 loc "sign_ext_proc.sv" 6597..6602
+  %30 = add %28, %29 : i5 loc "sign_ext_proc.sv" 6587..6602
+  %31 = const 0xb : i5 loc "sign_ext_proc.sv" 6633..6638
+  %32 = add %1, %31 : i5 loc "sign_ext_proc.sv" 6629..6638
+  %33 = extract %23, 2 : i3 loc "sign_ext_proc.sv" 6662..6665
+  %34 = zext %33 : i5 loc "sign_ext_proc.sv" 6662..6665
+  %35 = add %34, %1 : i5 loc "sign_ext_proc.sv" 6662..6669
+  %36 = add %5, %1 : i5 loc "sign_ext_proc.sv" 6693..6699
+  %37 = zext %0 : i5 loc "sign_ext_proc.sv" 6723..6725
+  %38 = add %37, %1 : i5 loc "sign_ext_proc.sv" 6723..6729
+  %39 = add %5, %1 : i5 loc "sign_ext_proc.sv" 6753..6759
+  %40 = zext %0 : i5 loc "sign_ext_proc.sv" 6845..6851
+  %41 = add %40, %1 : i5 loc "sign_ext_proc.sv" 6845..6855
+  %42 = add %5, %1 : i5 loc "sign_ext_proc.sv" 6877..6883
+  %43 = sext %0 : i5 loc "sign_ext_proc.sv" 6907..6913
+  %44 = add %43, %1 : i5 loc "sign_ext_proc.sv" 6907..6917
+  %45 = add %8, %1 : i5 loc "sign_ext_proc.sv" 6941..6947
+  %46 = sext %0 : i5 loc "sign_ext_proc.sv" 7015..7016
+  %47 = zext %0 : i5 loc "sign_ext_proc.sv" 7021..7022
+  %48 = concat %46, %47 : i10 loc "sign_ext_proc.sv" 7010..7023
+  %49 = extract %48, 5 : i5 loc "sign_ext_proc.sv" 7050..7053
+  %50 = extract %48, 0 : i5 loc "sign_ext_proc.sv" 7109..7112
+  %51 = zext %0 : i5 loc "sign_ext_proc.sv" 2444..2445
+  %52 = add %1, %51 : i5 loc "sign_ext_proc.sv" 2430..2445
+  %53 = add %1, %5 : i5 loc "sign_ext_proc.sv" 2464..2470
+  %54 = const 0x0 : i3 loc "sign_ext_proc.sv" 2494..2500
+  %55 = concat %54, %1 : i8 loc "sign_ext_proc.sv" 2493..2504
+  %56 = zext %0 : i8 loc "sign_ext_proc.sv" 2528..2529
+  %57 = zext %1 : i8 loc "sign_ext_proc.sv" 2532..2533
+  %58 = add %56, %57 : i8 loc "sign_ext_proc.sv" 2528..2533
+  %59 = add %55, %58 : i8 loc "sign_ext_proc.sv" 2510..2533
+  %60 = const 0x0 : i3 loc "sign_ext_proc.sv" 2557..2563
+  %61 = concat %60, %1 : i8 loc "sign_ext_proc.sv" 2556..2567
+  %62 = const 0x0 : i5 loc "sign_ext_proc.sv" 2571..2579
+  %63 = concat %62, %0 : i8 loc "sign_ext_proc.sv" 2570..2583
+  %64 = add %61, %63 : i8 loc "sign_ext_proc.sv" 2556..2583
+  %65 = const 0x0 : i3 loc "sign_ext_proc.sv" 2587..2593
+  %66 = concat %65, %1 : i8 loc "sign_ext_proc.sv" 2586..2597
+  %67 = add %64, %66 : i8 loc "sign_ext_proc.sv" 2556..2597
+  %68 = zext %0 : i5 loc "sign_ext_proc.sv" 2637..2638
+  %69 = mul %1, %68 : i5 loc "sign_ext_proc.sv" 2623..2638
+  %70 = mul %1, %5 : i5 loc "sign_ext_proc.sv" 2657..2663
+  %71 = zext %0 : i5 loc "sign_ext_proc.sv" 2689..2705
+  %72 = shru %1, %71 : i5 loc "sign_ext_proc.sv" 2689..2705
+  %73 = zext %0 : i5 loc "sign_ext_proc.sv" 2724..2730
+  %74 = shru %1, %73 : i5 loc "sign_ext_proc.sv" 2724..2730
+  %75 = zext %0 : i5 loc "sign_ext_proc.sv" 2925..2940
+  %76 = divu %75, %3 : i5 loc "sign_ext_proc.sv" 2925..2940
+  %77 = extract %76, 0 : i3 loc "sign_ext_proc.sv" 2925..2940
+  %78 = extract %10, 0 : i3 loc "sign_ext_proc.sv" 2959..2969
+  %79 = zext %0 : i5 loc "sign_ext_proc.sv" 2995..3010
+  %80 = modu %79, %3 : i5 loc "sign_ext_proc.sv" 2995..3010
+  %81 = extract %80, 0 : i3 loc "sign_ext_proc.sv" 2995..3010
+  %82 = extract %11, 0 : i3 loc "sign_ext_proc.sv" 3029..3039
+  %83 = extract %1, 0 : i2 loc "sign_ext_proc.sv" 3152..3158
+  %84 = zext %83 : i3 loc "sign_ext_proc.sv" 3135..3158
+  %85 = shrs %0, %84 : i3 loc "sign_ext_proc.sv" 3135..3158
+  %86 = extract %1, 1 : i1 loc "sign_ext_proc.sv" 3178..3182
+  %87 = extract %0, 2 : i1 loc "sign_ext_proc.sv" 3186..3190
+  %88 = extract %0, 2 : i1 loc "sign_ext_proc.sv" 3192..3196
+  %89 = extract %0, 2 : i1 loc "sign_ext_proc.sv" 3198..3202
+  %90 = concat %87, %88, %89 : i3 loc "sign_ext_proc.sv" 3185..3203
+  %91 = extract %1, 0 : i1 loc "sign_ext_proc.sv" 3206..3210
+  %92 = extract %0, 2 : i1 loc "sign_ext_proc.sv" 3214..3218
+  %93 = extract %0, 1 : i2 loc "sign_ext_proc.sv" 3220..3226
+  %94 = concat %92, %93 : i3 loc "sign_ext_proc.sv" 3213..3227
+  %95 = mux %91, %94, %0 : i3 loc "sign_ext_proc.sv" 3206..3231
+  %96 = mux %86, %90, %95 : i3 loc "sign_ext_proc.sv" 3178..3231
+  %97 = sext %0 : i5 loc "sign_ext_proc.sv" 3421..3422
+  %98 = add %1, %97 : i5 loc "sign_ext_proc.sv" 3405..3422
+  %99 = add %1, %8 : i5 loc "sign_ext_proc.sv" 3443..3449
+  %100 = sext %0 : i5 loc "sign_ext_proc.sv" 3477..3495
+  %101 = divs %100, %3 : i5 loc "sign_ext_proc.sv" 3477..3495
+  %102 = extract %101, 0 : i3 loc "sign_ext_proc.sv" 3477..3495
+  %103 = extract %9, 0 : i3 loc "sign_ext_proc.sv" 3516..3524
+  %104 = zext %0 : i5 loc "sign_ext_proc.sv" 3650..3651
+  %105 = icmp eq %1, %104 : i1 loc "sign_ext_proc.sv" 3635..3742
+  %106 = const 0x3 : i5 loc "sign_ext_proc.sv" 3635..3742
+  %107 = icmp eq %1, %106 : i1 loc "sign_ext_proc.sv" 3635..3742
+  %108 = const 0x1 : i2 loc "sign_ext_proc.sv" 3664..3668
+  %109 = const 0x2 : i2 loc "sign_ext_proc.sv" 3693..3697
+  %110 = const 0x0 : i2 loc "sign_ext_proc.sv" 3725..3729
+  %111 = mux %107, %109, %110 : i2 loc "sign_ext_proc.sv" 3635..3742
+  %112 = mux %105, %108, %111 : i2 loc "sign_ext_proc.sv" 3635..3742
+  %113 = icmp eq %1, %5 : i1 loc "sign_ext_proc.sv" 3758..3765
+  %114 = const 0x1 : i2 loc "sign_ext_proc.sv" 3768..3772
+  %115 = const 0x3 : i5 loc "sign_ext_proc.sv" 3780..3784
+  %116 = icmp eq %1, %115 : i1 loc "sign_ext_proc.sv" 3775..3784
+  %117 = const 0x2 : i2 loc "sign_ext_proc.sv" 3787..3791
+  %118 = const 0x0 : i2 loc "sign_ext_proc.sv" 3794..3798
+  %119 = mux %116, %117, %118 : i2 loc "sign_ext_proc.sv" 3775..3798
+  %120 = mux %113, %114, %119 : i2 loc "sign_ext_proc.sv" 3758..3798
+  %121 = const 0x5 : i5 loc "sign_ext_proc.sv" 3804..3938
+  %122 = icmp eq %1, %121 : i1 loc "sign_ext_proc.sv" 3804..3938
+  %123 = const 0x3 : i5 loc "sign_ext_proc.sv" 3804..3938
+  %124 = icmp eq %1, %123 : i1 loc "sign_ext_proc.sv" 3804..3938
+  %125 = const 0x1 : i2 loc "sign_ext_proc.sv" 3845..3849
+  %126 = const 0x2 : i2 loc "sign_ext_proc.sv" 3883..3887
+  %127 = const 0x0 : i2 loc "sign_ext_proc.sv" 3921..3925
+  %128 = or %122, %124 : i1 loc "sign_ext_proc.sv" 3804..3938
+  %129 = not %128 : i1 loc "sign_ext_proc.sv" 3804..3938
+  %130 = concat %129, %124, %122 : i3 loc "sign_ext_proc.sv" 3804..3938
+  %131 = onehot_mux %130, %125, %126, %127 : i2 loc "sign_ext_proc.sv" 3804..3938
+  %132 = const 0x5 : i5 loc "sign_ext_proc.sv" 3965..3973
+  %133 = icmp eq %1, %132 : i1 loc "sign_ext_proc.sv" 3960..3973
+  %134 = const 0x1 : i2 loc "sign_ext_proc.sv" 3976..3980
+  %135 = const 0x3 : i5 loc "sign_ext_proc.sv" 3988..3996
+  %136 = icmp eq %1, %135 : i1 loc "sign_ext_proc.sv" 3983..3996
+  %137 = const 0x2 : i2 loc "sign_ext_proc.sv" 3999..4003
+  %138 = const 0x0 : i2 loc "sign_ext_proc.sv" 4006..4010
+  %139 = mux %136, %137, %138 : i2 loc "sign_ext_proc.sv" 3983..4010
+  %140 = mux %133, %134, %139 : i2 loc "sign_ext_proc.sv" 3960..4010
+  %141 = zext %0 : i5 loc "sign_ext_proc.sv" 4022..4023
+  %142 = const 0x5 : i5 loc "sign_ext_proc.sv" 4016..4176
+  %143 = icmp eq %141, %142 : i1 loc "sign_ext_proc.sv" 4016..4176
+  %144 = const 0x1d : i5 loc "sign_ext_proc.sv" 4016..4176
+  %145 = icmp eq %141, %144 : i1 loc "sign_ext_proc.sv" 4016..4176
+  %146 = icmp eq %141, %1 : i1 loc "sign_ext_proc.sv" 4016..4176
+  %147 = const 0x1 : i2 loc "sign_ext_proc.sv" 4056..4060
+  %148 = const 0x2 : i2 loc "sign_ext_proc.sv" 4093..4097
+  %149 = const 0x3 : i2 loc "sign_ext_proc.sv" 4123..4127
+  %150 = const 0x0 : i2 loc "sign_ext_proc.sv" 4159..4163
+  %151 = mux %146, %149, %150 : i2 loc "sign_ext_proc.sv" 4016..4176
+  %152 = mux %145, %148, %151 : i2 loc "sign_ext_proc.sv" 4016..4176
+  %153 = mux %143, %147, %152 : i2 loc "sign_ext_proc.sv" 4016..4176
+  %154 = const 0x5 : i3 loc "sign_ext_proc.sv" 4201..4207
+  %155 = icmp eq %0, %154 : i1 loc "sign_ext_proc.sv" 4196..4207
+  %156 = const 0x1 : i2 loc "sign_ext_proc.sv" 4210..4214
+  %157 = icmp eq %5, %1 : i1 loc "sign_ext_proc.sv" 4217..4224
+  %158 = const 0x3 : i2 loc "sign_ext_proc.sv" 4227..4231
+  %159 = const 0x0 : i2 loc "sign_ext_proc.sv" 4234..4238
+  %160 = mux %157, %158, %159 : i2 loc "sign_ext_proc.sv" 4217..4238
+  %161 = mux %155, %156, %160 : i2 loc "sign_ext_proc.sv" 4196..4238
+  %162 = sext %0 : i5 loc "sign_ext_proc.sv" 4259..4260
+  %163 = icmp eq %1, %162 : i1 loc "sign_ext_proc.sv" 4244..4360
+  %164 = const 0x1d : i5 loc "sign_ext_proc.sv" 4244..4360
+  %165 = icmp eq %1, %164 : i1 loc "sign_ext_proc.sv" 4244..4360
+  %166 = const 0x1 : i2 loc "sign_ext_proc.sv" 4275..4279
+  %167 = const 0x2 : i2 loc "sign_ext_proc.sv" 4309..4313
+  %168 = const 0x0 : i2 loc "sign_ext_proc.sv" 4343..4347
+  %169 = mux %165, %167, %168 : i2 loc "sign_ext_proc.sv" 4244..4360
+  %170 = mux %163, %166, %169 : i2 loc "sign_ext_proc.sv" 4244..4360
+  %171 = icmp eq %1, %8 : i1 loc "sign_ext_proc.sv" 4378..4385
+  %172 = const 0x1 : i2 loc "sign_ext_proc.sv" 4388..4392
+  %173 = const 0x1d : i5 loc "sign_ext_proc.sv" 4400..4408
+  %174 = icmp eq %1, %173 : i1 loc "sign_ext_proc.sv" 4395..4408
+  %175 = const 0x2 : i2 loc "sign_ext_proc.sv" 4411..4415
+  %176 = const 0x0 : i2 loc "sign_ext_proc.sv" 4418..4422
+  %177 = mux %174, %175, %176 : i2 loc "sign_ext_proc.sv" 4395..4422
+  %178 = mux %171, %172, %177 : i2 loc "sign_ext_proc.sv" 4378..4422
+  %179 = zext %0 : i5 loc "sign_ext_proc.sv" 4435..4436
+  %180 = const 0x1e : i5 loc "sign_ext_proc.sv" 4428..4550
+  %181 = and %179, %180 : i5 loc "sign_ext_proc.sv" 4428..4550
+  %182 = const 0x4 : i5 loc "sign_ext_proc.sv" 4428..4550
+  %183 = icmp eq %181, %182 : i1 loc "sign_ext_proc.sv" 4428..4550
+  %184 = const 0x1e : i5 loc "sign_ext_proc.sv" 4428..4550
+  %185 = and %179, %184 : i5 loc "sign_ext_proc.sv" 4428..4550
+  %186 = const 0x1e : i5 loc "sign_ext_proc.sv" 4428..4550
+  %187 = icmp eq %185, %186 : i1 loc "sign_ext_proc.sv" 4428..4550
+  %188 = const 0x1 : i2 loc "sign_ext_proc.sv" 4466..4470
+  %189 = const 0x2 : i2 loc "sign_ext_proc.sv" 4500..4504
+  %190 = const 0x0 : i2 loc "sign_ext_proc.sv" 4533..4537
+  %191 = mux %187, %189, %190 : i2 loc "sign_ext_proc.sv" 4428..4550
+  %192 = mux %183, %188, %191 : i2 loc "sign_ext_proc.sv" 4428..4550
+  %193 = extract %5, 1 : i4 loc "sign_ext_proc.sv" 4567..4574
+  %194 = const 0x2 : i4 loc "sign_ext_proc.sv" 4578..4585
+  %195 = icmp eq %193, %194 : i1 loc "sign_ext_proc.sv" 4567..4585
+  %196 = const 0x1 : i2 loc "sign_ext_proc.sv" 4588..4592
+  %197 = const 0x0 : i2 loc "sign_ext_proc.sv" 4595..4599
+  %198 = mux %195, %196, %197 : i2 loc "sign_ext_proc.sv" 4567..4599
+  %199 = zext %0 : i5 loc "sign_ext_proc.sv" 4611..4612
+  %200 = const 0x4 : i5 loc "sign_ext_proc.sv" 4628..4632
+  %201 = const 0x6 : i5 loc "sign_ext_proc.sv" 4633..4637
+  %202 = icmp uge %199, %200 : i1 loc "sign_ext_proc.sv" 4605..4747
+  %203 = icmp ule %199, %201 : i1 loc "sign_ext_proc.sv" 4605..4747
+  %204 = and %202, %203 : i1 loc "sign_ext_proc.sv" 4605..4747
+  %205 = icmp eq %199, %1 : i1 loc "sign_ext_proc.sv" 4605..4747
+  %206 = const 0x1 : i2 loc "sign_ext_proc.sv" 4658..4662
+  %207 = const 0x2 : i2 loc "sign_ext_proc.sv" 4691..4695
+  %208 = const 0x0 : i2 loc "sign_ext_proc.sv" 4730..4734
+  %209 = mux %205, %207, %208 : i2 loc "sign_ext_proc.sv" 4605..4747
+  %210 = mux %204, %206, %209 : i2 loc "sign_ext_proc.sv" 4605..4747
+  %211 = const 0x4 : i5 loc "sign_ext_proc.sv" 4776..4780
+  %212 = icmp uge %5, %211 : i1 loc "sign_ext_proc.sv" 4770..4780
+  %213 = const 0x6 : i5 loc "sign_ext_proc.sv" 4790..4794
+  %214 = icmp ule %5, %213 : i1 loc "sign_ext_proc.sv" 4784..4794
+  %215 = and %212, %214 : i1 loc "sign_ext_proc.sv" 4770..4794
+  %216 = const 0x1 : i2 loc "sign_ext_proc.sv" 4797..4801
+  %217 = icmp eq %5, %1 : i1 loc "sign_ext_proc.sv" 4804..4811
+  %218 = const 0x2 : i2 loc "sign_ext_proc.sv" 4814..4818
+  %219 = const 0x0 : i2 loc "sign_ext_proc.sv" 4821..4825
+  %220 = mux %217, %218, %219 : i2 loc "sign_ext_proc.sv" 4804..4825
+  %221 = mux %215, %216, %220 : i2 loc "sign_ext_proc.sv" 4770..4825
+  %222 = zext %0 : i5 loc "sign_ext_proc.sv" 4862..4863
+  %223 = sub %222, %1 : i5 loc "sign_ext_proc.sv" 4862..4867
+  %224 = or_r %223 : i1 loc "sign_ext_proc.sv" 4862..4867
+  %225 = const 0x1 : i1 loc "sign_ext_proc.sv" 4878..4882
+  %226 = const 0x0 : i1 loc "sign_ext_proc.sv" 4902..4906
+  %227 = mux %224, %225, %226 : i1 loc "sign_ext_proc.sv" 4858..4907
+  %228 = icmp ne %5, %1 : i1 loc "sign_ext_proc.sv" 4921..4928
+  %229 = const 0x0 : i5 loc "sign_ext_proc.sv" 4945..4949
+  %230 = const 0x0 : i5 loc "sign_ext_proc.sv" 4966..4970
+  %231 = extract %1, 0 : i1 loc "sign_ext_proc.sv" 5020..5024
+  %232 = zext %0 : i5 loc "sign_ext_proc.sv" 5037..5038
+  %233 = add %232, %229 : i5 loc "sign_ext_proc.sv" 5037..5049
+  %234 = mux %231, %233, %229 : i5 loc "sign_ext_proc.sv" 5016..5050
+  %235 = extract %1, 0 : i1 loc "sign_ext_proc.sv" 5061..5065
+  %236 = add %5, %230 : i5 loc "sign_ext_proc.sv" 5078..5091
+  %237 = mux %235, %236, %230 : i5 loc "sign_ext_proc.sv" 5057..5092
+  %238 = extract %1, 1 : i1 loc "sign_ext_proc.sv" 5020..5024
+  %239 = zext %0 : i5 loc "sign_ext_proc.sv" 5037..5038
+  %240 = add %239, %234 : i5 loc "sign_ext_proc.sv" 5037..5049
+  %241 = mux %238, %240, %234 : i5 loc "sign_ext_proc.sv" 5016..5050
+  %242 = extract %1, 1 : i1 loc "sign_ext_proc.sv" 5061..5065
+  %243 = add %5, %237 : i5 loc "sign_ext_proc.sv" 5078..5091
+  %244 = mux %242, %243, %237 : i5 loc "sign_ext_proc.sv" 5057..5092
+  %245 = extract %1, 2 : i1 loc "sign_ext_proc.sv" 5020..5024
+  %246 = zext %0 : i5 loc "sign_ext_proc.sv" 5037..5038
+  %247 = add %246, %241 : i5 loc "sign_ext_proc.sv" 5037..5049
+  %248 = mux %245, %247, %241 : i5 loc "sign_ext_proc.sv" 5016..5050
+  %249 = extract %1, 2 : i1 loc "sign_ext_proc.sv" 5061..5065
+  %250 = add %5, %244 : i5 loc "sign_ext_proc.sv" 5078..5091
+  %251 = mux %249, %250, %244 : i5 loc "sign_ext_proc.sv" 5057..5092
+  %252 = const 0x6 : i3 loc "sign_ext_proc.sv" 5259..5266
+  %253 = zext %252 : i5 loc "sign_ext_proc.sv" 5328..5329
+  %254 = add %253, %1 : i5 loc "sign_ext_proc.sv" 5328..5333
+  %255 = const 0x0 : i5 loc "sign_ext_proc.sv" 5310..5324
+  %256 = add %255, %254 : i5 loc "sign_ext_proc.sv" 5310..5333
+  %257 = const 0x7 : i3 loc "sign_ext_proc.sv" 5299..5302
+  %258 = zext %257 : i5 loc "sign_ext_proc.sv" 5328..5329
+  %259 = add %258, %1 : i5 loc "sign_ext_proc.sv" 5328..5333
+  %260 = add %256, %259 : i5 loc "sign_ext_proc.sv" 5310..5333
+  %261 = const 0xd : i5 loc "sign_ext_proc.sv" 5356..5361
+  %262 = add %261, %1 : i5 loc "sign_ext_proc.sv" 5356..5365
+  %263 = add %262, %1 : i5 loc "sign_ext_proc.sv" 5356..5369
+  %264 = sext %0 : i5 loc "sign_ext_proc.sv" 6290..6295
+  output "dut_add_eq" %52 loc "sign_ext_proc.sv" 349..359
+  output "ref_add_eq" %53 loc "sign_ext_proc.sv" 361..371
+  output "dut_add_eq_sum" %59 loc "sign_ext_proc.sv" 394..408
+  output "ref_add_eq_sum" %67 loc "sign_ext_proc.sv" 410..424
+  output "dut_mul_eq" %69 loc "sign_ext_proc.sv" 447..457
+  output "ref_mul_eq" %70 loc "sign_ext_proc.sv" 459..469
+  output "dut_shr_eq" %72 loc "sign_ext_proc.sv" 492..502
+  output "ref_shr_eq" %74 loc "sign_ext_proc.sv" 504..514
+  output "dut_div_eq" %77 loc "sign_ext_proc.sv" 544..554
+  output "ref_div_eq" %78 loc "sign_ext_proc.sv" 556..566
+  output "dut_mod_eq" %81 loc "sign_ext_proc.sv" 596..606
+  output "ref_mod_eq" %82 loc "sign_ext_proc.sv" 608..618
+  output "dut_ashr_eq" %85 loc "sign_ext_proc.sv" 648..659
+  output "ref_ashr_eq" %96 loc "sign_ext_proc.sv" 661..672
+  output "dut_s_add_eq" %98 loc "sign_ext_proc.sv" 702..714
+  output "ref_s_add_eq" %99 loc "sign_ext_proc.sv" 716..728
+  output "dut_s_div_eq" %102 loc "sign_ext_proc.sv" 758..770
+  output "ref_s_div_eq" %103 loc "sign_ext_proc.sv" 772..784
+  output "dut_case" %112 loc "sign_ext_proc.sv" 807..815
+  output "ref_case" %120 loc "sign_ext_proc.sv" 817..825
+  output "dut_case_const" %131 loc "sign_ext_proc.sv" 848..862
+  output "ref_case_const" %140 loc "sign_ext_proc.sv" 864..878
+  output "dut_case_sel" %153 loc "sign_ext_proc.sv" 901..913
+  output "ref_case_sel" %161 loc "sign_ext_proc.sv" 915..927
+  output "dut_s_case" %170 loc "sign_ext_proc.sv" 950..960
+  output "ref_s_case" %178 loc "sign_ext_proc.sv" 962..972
+  output "dut_casez" %192 loc "sign_ext_proc.sv" 995..1004
+  output "ref_casez" %198 loc "sign_ext_proc.sv" 1006..1015
+  output "dut_case_inside" %210 loc "sign_ext_proc.sv" 1038..1053
+  output "ref_case_inside" %221 loc "sign_ext_proc.sv" 1055..1070
+  output "dut_if" %227 loc "sign_ext_proc.sv" 1087..1093
+  output "ref_if" %228 loc "sign_ext_proc.sv" 1095..1101
+  output "dut_loop" %248 loc "sign_ext_proc.sv" 1124..1132
+  output "ref_loop" %251 loc "sign_ext_proc.sv" 1134..1142
+  output "dut_loop_const" %260 loc "sign_ext_proc.sv" 1165..1179
+  output "ref_loop_const" %263 loc "sign_ext_proc.sv" 1181..1195
+  output "dut_arg_s" %12 loc "sign_ext_proc.sv" 1218..1227
+  output "ref_arg_s" %8 loc "sign_ext_proc.sv" 1229..1238
+  output "dut_arg_u" %13 loc "sign_ext_proc.sv" 1261..1270
+  output "ref_arg_u" %5 loc "sign_ext_proc.sv" 1272..1281
+  output "dut_arg_expr" %16 loc "sign_ext_proc.sv" 1304..1316
+  output "ref_arg_expr" %17 loc "sign_ext_proc.sv" 1318..1330
+  output "dut_ret_s" %18 loc "sign_ext_proc.sv" 1353..1362
+  output "ref_ret_s" %8 loc "sign_ext_proc.sv" 1364..1373
+  output "dut_ret_expr" %20 loc "sign_ext_proc.sv" 1396..1408
+  output "ref_ret_expr" %21 loc "sign_ext_proc.sv" 1410..1422
+  output "dut_out_arg" %264 loc "sign_ext_proc.sv" 1445..1456
+  output "ref_out_arg" %8 loc "sign_ext_proc.sv" 1458..1469
+  output "dut_enum" %25 loc "sign_ext_proc.sv" 1492..1500
+  output "ref_enum" %26 loc "sign_ext_proc.sv" 1502..1510
+  output "dut_enum_name" %30 loc "sign_ext_proc.sv" 1533..1546
+  output "ref_enum_name" %32 loc "sign_ext_proc.sv" 1548..1561
+  output "dut_member" %35 loc "sign_ext_proc.sv" 1584..1594
+  output "ref_member" %36 loc "sign_ext_proc.sv" 1596..1606
+  output "dut_struct" %38 loc "sign_ext_proc.sv" 1629..1639
+  output "ref_struct" %39 loc "sign_ext_proc.sv" 1641..1651
+  output "dut_elem" %41 loc "sign_ext_proc.sv" 1674..1682
+  output "ref_elem" %42 loc "sign_ext_proc.sv" 1684..1692
+  output "dut_s_elem" %44 loc "sign_ext_proc.sv" 1715..1725
+  output "ref_s_elem" %45 loc "sign_ext_proc.sv" 1727..1737
+  output "dut_pattern_s" %49 loc "sign_ext_proc.sv" 1760..1773
+  output "ref_pattern_s" %8 loc "sign_ext_proc.sv" 1775..1788
+  output "dut_pattern_u" %50 loc "sign_ext_proc.sv" 1811..1824
+  output "ref_pattern_u" %5 loc "sign_ext_proc.sv" 1826..1839
+}

@@ -43,6 +43,8 @@ mod proc;
 #[cfg(test)]
 mod select_tests;
 mod seqname;
+#[cfg(test)]
+mod sign_tests;
 mod split;
 mod state;
 mod stmt;

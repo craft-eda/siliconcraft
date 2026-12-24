@@ -1,0 +1,94 @@
+sc.word 1
+module "sign_ext_hier_u" {
+  %0 = input "i" : i5 loc "sign_ext_hier.sv" 2421..2422
+  %1 = const 0x0 : i5 loc "sign_ext_hier.sv" 2467..2468
+  %2 = xor %0, %1 : i5 loc "sign_ext_hier.sv" 2463..2468
+  output "o" %2 loc "sign_ext_hier.sv" 2445..2446
+}
+module "sign_ext_hier_s" {
+  %0 = input "i" : i5 loc "sign_ext_hier.sv" 2579..2580
+  %1 = const 0x0 : i5 loc "sign_ext_hier.sv" 2625..2626
+  %2 = xor %0, %1 : i5 loc "sign_ext_hier.sv" 2621..2626
+  output "o" %2 loc "sign_ext_hier.sv" 2603..2604
+}
+module "sign_ext_hier_u_1" {
+  %0 = input "i" : i5 loc "sign_ext_hier.sv" 2421..2422
+  %1 = const 0x1d : i5 loc "sign_ext_hier.sv" 2467..2468
+  %2 = xor %0, %1 : i5 loc "sign_ext_hier.sv" 2463..2468
+  output "o" %2 loc "sign_ext_hier.sv" 2445..2446
+}
+module "sign_ext_hier_u_2" {
+  %0 = input "i" : i5 loc "sign_ext_hier.sv" 2421..2422
+  %1 = const 0x7 : i5 loc "sign_ext_hier.sv" 2467..2468
+  %2 = xor %0, %1 : i5 loc "sign_ext_hier.sv" 2463..2468
+  output "o" %2 loc "sign_ext_hier.sv" 2445..2446
+}
+module "sign_ext_hier_s_1" {
+  %0 = input "i" : i5 loc "sign_ext_hier.sv" 2579..2580
+  %1 = const 0x5 : i5 loc "sign_ext_hier.sv" 2625..2626
+  %2 = xor %0, %1 : i5 loc "sign_ext_hier.sv" 2621..2626
+  output "o" %2 loc "sign_ext_hier.sv" 2603..2604
+}
+module "sign_ext_hier" {
+  %0 = input "a" : i3 loc "sign_ext_hier.sv" 215..216
+  %1 = input "c" : i5 loc "sign_ext_hier.sv" 238..239
+  %2 = const 0x0 : i2 loc "sign_ext_hier.sv" 1113..1118
+  %3 = concat %2, %0 : i5 loc "sign_ext_hier.sv" 1112..1122
+  %4 = extract %0, 2 : i1 loc "sign_ext_hier.sv" 1143..1147
+  %5 = extract %0, 2 : i1 loc "sign_ext_hier.sv" 1149..1153
+  %6 = concat %4, %5, %0 : i5 loc "sign_ext_hier.sv" 1142..1157
+  %7 = const 0x0 : i5 loc "sign_ext_hier.sv" 1666..1670
+  %8 = add %3, %1 : i5 loc "sign_ext_hier.sv" 1718..1724
+  %9 = const 0x1d : i5 loc "sign_ext_hier.sv" 1754..1759
+  %10 = const 0x1d : i5 loc "sign_ext_hier.sv" 1789..1797
+  %11 = const 0x5 : i5 loc "sign_ext_hier.sv" 1827..1832
+  %12 = const 0x5 : i5 loc "sign_ext_hier.sv" 1862..1870
+  %13 = const 0x1d : i5 loc "sign_ext_hier.sv" 1930..1938
+  %14 = xor %1, %13 : i5 loc "sign_ext_hier.sv" 1926..1938
+  %15 = const 0x5 : i5 loc "sign_ext_hier.sv" 1994..2002
+  %16 = xor %1, %15 : i5 loc "sign_ext_hier.sv" 1990..2002
+  %17 = const 0x6 : i5 loc "sign_ext_hier.sv" 2035..2040
+  %18 = xor %39, %17 : i5 loc "sign_ext_hier.sv" 2030..2040
+  %19 = const 0x5 : i5 loc "sign_ext_hier.sv" 2043..2050
+  %20 = xor %18, %19 : i5 loc "sign_ext_hier.sv" 2030..2050
+  %21 = const 0x7 : i5 loc "sign_ext_hier.sv" 2082..2090
+  %22 = xor %1, %21 : i5 loc "sign_ext_hier.sv" 2078..2090
+  %23 = const 0x6 : i5 loc "sign_ext_hier.sv" 2093..2101
+  %24 = xor %22, %23 : i5 loc "sign_ext_hier.sv" 2078..2101
+  %25 = const 0x5 : i5 loc "sign_ext_hier.sv" 2104..2112
+  %26 = xor %24, %25 : i5 loc "sign_ext_hier.sv" 2078..2112
+  %27 = sext %0 : i5 loc "sign_ext_hier.sv" 1227..1228
+  %28 = inst "sign_ext_hier_u" "u0" (%27) : i5 loc "sign_ext_hier.sv" 1220..1238
+  %29 = zext %0 : i5 loc "sign_ext_hier.sv" 1265..1266
+  %30 = inst "sign_ext_hier_s" "u1" (%29) : i5 loc "sign_ext_hier.sv" 1258..1276
+  %31 = zext %0 : i5 loc "sign_ext_hier.sv" 1303..1304
+  %32 = zext %0 : i5 loc "sign_ext_hier.sv" 1307..1308
+  %33 = xor %31, %32 : i5 loc "sign_ext_hier.sv" 1303..1308
+  %34 = inst "sign_ext_hier_u" "u2" (%33) : i5 loc "sign_ext_hier.sv" 1296..1318
+  %35 = zext %0 : i5 loc "sign_ext_hier.sv" 1345..1346
+  %36 = add %35, %1 : i5 loc "sign_ext_hier.sv" 1345..1350
+  %37 = inst "sign_ext_hier_s" "u3" (%36) : i5 loc "sign_ext_hier.sv" 1338..1360
+  %38 = inst "sign_ext_hier_u_1" "u4" (%1) : i5 loc "sign_ext_hier.sv" 1391..1409
+  %39 = inst "sign_ext_hier_u_2" "u5" (%1) : i5 loc "sign_ext_hier.sv" 1447..1465
+  %40 = inst "sign_ext_hier_s_1" "u6" (%1) : i5 loc "sign_ext_hier.sv" 1499..1517
+  output "dut_in_s" %28 loc "sign_ext_hier.sv" 262..270
+  output "ref_in_s" %6 loc "sign_ext_hier.sv" 272..280
+  output "dut_in_u" %30 loc "sign_ext_hier.sv" 303..311
+  output "ref_in_u" %3 loc "sign_ext_hier.sv" 313..321
+  output "dut_in_expr" %34 loc "sign_ext_hier.sv" 344..355
+  output "ref_in_expr" %7 loc "sign_ext_hier.sv" 357..368
+  output "dut_in_op" %37 loc "sign_ext_hier.sv" 391..400
+  output "ref_in_op" %8 loc "sign_ext_hier.sv" 402..411
+  output "dut_param_from_s" %9 loc "sign_ext_hier.sv" 434..450
+  output "ref_param_from_s" %10 loc "sign_ext_hier.sv" 452..468
+  output "dut_param_from_u" %11 loc "sign_ext_hier.sv" 491..507
+  output "ref_param_from_u" %12 loc "sign_ext_hier.sv" 509..525
+  output "dut_param_set" %38 loc "sign_ext_hier.sv" 548..561
+  output "ref_param_set" %14 loc "sign_ext_hier.sv" 563..576
+  output "dut_param_s" %40 loc "sign_ext_hier.sv" 599..610
+  output "ref_param_s" %16 loc "sign_ext_hier.sv" 612..623
+  output "dut_param_expr" %20 loc "sign_ext_hier.sv" 646..660
+  output "ref_param_expr" %26 loc "sign_ext_hier.sv" 662..676
+  output "dut_gen" %1 loc "sign_ext_hier.sv" 699..706
+  output "ref_gen" %1 loc "sign_ext_hier.sv" 708..715
+}

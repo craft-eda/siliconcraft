@@ -1728,15 +1728,27 @@ uint32_t Emitter::emitConversion(const ConversionExpression& c, const Expression
     if (!e.type->isIntegral() || !c.operand().type->isIntegral())
         return pushUnsup(useAttr("cast:unpacked", sp), *ty, sp);
     uint32_t a = expr(c.operand());
-    bool resize = e.type->getBitWidth() != c.operand().type->getBitWidth();
-    return push({Node::Plain,
-                 simpleExpr("conv", [&](JsonWriter& w) {
-                     w.key("kind");
-                     w.str(resize ? "resize" : "keep");
-                     w.key("a");
-                     w.u64(a);
-                 }, *ty, sp),
-                 *ty});
+    auto conv = [&](const char* kind, uint32_t node, uint32_t to) {
+        return push({Node::Plain,
+                     simpleExpr("conv", [&](JsonWriter& w) {
+                         w.key("kind");
+                         w.str(kind);
+                         w.key("a");
+                         w.u64(node);
+                     }, to, sp),
+                     to});
+    };
+    const Type& ft = *c.operand().type;
+    // A `resize` extends by the sign of its operand, which is the rule of an assignment, a port
+    // and a cast (IEEE 1800-2023 11.8.3, 6.24.1). An operand that takes the type of its
+    // expression is converted to that type first, so it extends by the sign of the expression
+    // (11.8.2, page 303): the change of the sign is a `keep` below the `resize`.
+    if (c.conversionKind == ConversionKind::Propagated && e.type->getBitWidth() > ft.getBitWidth() &&
+        e.type->isSigned() != ft.isSigned())
+        a = conv("keep", a,
+                 bitsType(static_cast<uint32_t>(ft.getBitWidth()), e.type->isSigned(),
+                          ft.isFourState()));
+    return conv(e.type->getBitWidth() != ft.getBitWidth() ? "resize" : "keep", a, *ty);
 }
 
 // ---------------------------------------------------------------------------------------

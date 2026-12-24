@@ -26,7 +26,7 @@ fn recorded(name: &str) -> Exchange {
     crate::exchange::read(&bytes).unwrap_or_else(|d| panic!("{name}: {d:?}"))
 }
 
-fn built(name: &str) -> Built {
+pub(super) fn built(name: &str) -> Built {
     let ex = recorded(name);
     let l = lower(&ex, &LowerOptions::defaults(), None).unwrap_or_else(|d| panic!("{d:#?}"));
     Built {
