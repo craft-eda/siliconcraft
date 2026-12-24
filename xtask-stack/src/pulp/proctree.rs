@@ -747,7 +747,10 @@ mod tests {
         .unwrap();
         assert_eq!(m.killed, Some(Killed::CpuLimit), "{m:?}");
         let most = cpu_kill_at(Duration::from_secs(2)).as_secs_f64() + 1.0;
-        assert!(m.cpu_s <= most && m.wall_s < 20.0, "{m:?}");
+        assert!(m.cpu_s <= most, "{m:?}");
+        // The kill is the one of the CPU limit, not the one at the end of the grace. The wall time
+        // itself depends on the load of the host.
+        assert!(m.stop_s.is_some_and(|s| s < 120.0), "{m:?}");
     }
 
     #[test]
