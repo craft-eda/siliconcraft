@@ -14,6 +14,9 @@ use crate::tiles::valid_cid;
 use crate::webfiles::{Recorder, answer_file};
 use crate::webnet::{Lookup, Store};
 
+/// The error code of a request that a snapshot holds no answer to.
+const NOT_IN_SNAPSHOT: &str = "not_in_snapshot";
+
 /// Why a call failed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fail {
@@ -39,6 +42,8 @@ impl std::fmt::Display for Fail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Fail::Disconnected(m) => write!(f, "disconnected: {m}"),
+            // Not an error of a server: the message says it all.
+            Fail::Http { code, message, .. } if code == NOT_IN_SNAPSHOT => write!(f, "{message}"),
             Fail::Http {
                 status,
                 code,
@@ -371,7 +376,7 @@ fn snapshot_call(
 ) -> Result<(u16, Vec<u8>), Fail> {
     let not_served = || {
         let reply =
-            json!({"error": {"code": "not_in_snapshot", "message": "not served in this snapshot"}});
+            json!({"error": {"code": NOT_IN_SNAPSHOT, "message": "not served in this snapshot"}});
         Ok((404, reply.to_string().into_bytes()))
     };
     let Some(name) = answer_file(method, path, body) else {

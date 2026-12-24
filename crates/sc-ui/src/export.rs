@@ -433,6 +433,31 @@ mod tests {
     }
 
     #[test]
+    fn a_pick_the_snapshot_does_not_hold_says_so_and_is_not_asked_again() {
+        let base = tempfile::tempdir().unwrap();
+        let (out, _, _) = exported(base.path());
+        let (store, asked) = store_of(&out);
+        land_first_view(&store, &out);
+        let session = Session::open_snapshot(store, Arc::new(|| {})).unwrap();
+        let mut c = Connected::new(session, Arc::new(|| {}));
+        for (kind, id) in [("net", 0), ("instance", 3)] {
+            c.select(kind, id);
+            assert_eq!(c.props_failed, None);
+            for n in 0..60 {
+                c.clock += f64::from(n);
+                c.pump();
+                deliver(&out, &asked);
+            }
+            assert_eq!(
+                c.props_failed.as_deref(),
+                Some("not served in this snapshot"),
+                "{kind}"
+            );
+            assert_eq!(c.links.failure_text(), None, "{kind}");
+        }
+    }
+
+    #[test]
     fn the_tiles_of_a_snapshot_come_through_the_web_source() {
         use crate::tiles::{TileSource, WebSource};
         let base = tempfile::tempdir().unwrap();

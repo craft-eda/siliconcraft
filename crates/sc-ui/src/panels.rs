@@ -233,7 +233,10 @@ fn properties(ui: &mut egui::Ui, c: &mut Connected) {
     }
     let Some(p) = c.props.clone() else {
         match &c.pick {
-            Some(k) => ui.weak(format!("{} {}: loading...", k.kind, k.id)),
+            Some(k) => {
+                let what = c.props_failed.as_deref().unwrap_or("loading...");
+                ui.weak(format!("{} {}: {what}", k.kind, k.id))
+            }
             None => ui.weak(
                 "Click a hierarchy in the tree or a cluster on the canvas. Cmd-click adds to the selection.",
             ),

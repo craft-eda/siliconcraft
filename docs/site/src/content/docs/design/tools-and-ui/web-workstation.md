@@ -7,7 +7,7 @@ The workstation runs in the browser over a snapshot of one design: a folder of p
 
 ## Why a snapshot works
 
-The query routes of `siliconcraft serve` carry the content id in the path, and the answer to a request never changes. A file can therefore stand in for a request. A snapshot holds what the window asks for on a first look at a design: the metadata and status, the tiles of the layout groups, the pages of the hierarchy to a depth, and the timing summary and first paths when the server has a timer. A request without a file is answered with `404 not_in_snapshot` ("not served in this snapshot"), which the panels already show as "not served". A clicked cell shows what the tile pick data holds.
+The query routes of `siliconcraft serve` carry the content id in the path, and the answer to a request never changes. A file can therefore stand in for a request. A snapshot holds what the window asks for on a first look at a design: the metadata and status, the tiles of the layout groups, the pages of the hierarchy to a depth, and the timing summary and first paths when the server has a timer. A request without a file is answered with `404 not_in_snapshot` ("not served in this snapshot"), and the panel says so; nothing asks for it again. A clicked cell or net is marked on the canvas from the pick data of the tile, and its properties are not in the snapshot.
 
 ## Files
 
@@ -15,7 +15,7 @@ The query routes of `siliconcraft serve` carry the content id in the path, and t
 
 ## Export
 
-`sc-ui --local CHECKPOINT --export-web DIR` opens the checkpoint through the same `Session` and `Connected` as the window, with a recording client under the session (`Api::recording`), and works the panels as a user does: the hierarchy opened to `--hier-depth`, the timing panel shown, the first `--paths` paths selected. Whatever the panels ask is saved. The tiles of the layout groups are walked from the top tile down; a tile with no content has none below it. The export refuses a file that holds the checkpoint path, its own folder or the home folder, and two requests that get one file name.
+`sc-ui --local CHECKPOINT --export-web DIR` opens the checkpoint through the same `Session` and `Connected` as the window, with a recording client under the session (`Api::recording`), and works the panels as a user does: the hierarchy opened to `--hier-depth`, the timing panel shown, the first `--paths` paths selected. Whatever the panels ask is saved. An answer that only says that a job is still running is asked again until the job has ended, and the export fails if it does not end: a page over files would show it running for ever. The tiles of the layout groups are walked from the top tile down; a tile with no content has none below it. The export refuses a file that holds the checkpoint path, its own folder or the home folder, and two requests that get one file name.
 
 ## Transport and driver
 
@@ -23,24 +23,28 @@ A browser has no threads and no blocking fetch, and the session is not rewritten
 
 ## Decisions
 
-- **Static files, no server.** Cloudflare static assets allow 20,000 files per version on the free plan and 100,000 on the paid plan, 25 MiB per file, and answer a `Range` request with the whole file (so a packed file with an offset table does not work there). One file per tile and group therefore fits a design up to that many tiles; a larger design stores all groups of a tile in one file in the frame format of `sc_tiles::frames`. The counts are below.
+- **Static files, no server.** Cloudflare static assets allow 20,000 files per version on the free plan and 100,000 on the paid plan, 25 MiB per file, and answer a `Range` request with the whole file (so a packed file with an offset table does not work there). One file per tile and group therefore fits a design up to that many tiles with content, summed over the groups; a routed Ibex has 939.
 - **A pending failure and a rerun, not async.** The blocking client and the panels stay as they are. The cost is that a request with several dependent files runs once per file; each run is a few map lookups.
 - **One path.** The web build has no other user interface and no second fetch layer: `Api` and `TileSource` have a snapshot implementation next to the HTTP one.
 - **Crates.** `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys` and `web-sys` (MIT or Apache-2.0) are in the lock file through eframe's web runner; `wasm-bindgen-cli` of the dev shell is the version of the lock file, and `cargo xtask web` checks that.
 
 ## Evidence
 
-Measured on 24 Dec 2026 with the two designs of the test fixtures of `sc-server` (the checkpoints of the benchmark designs predate the format that the current build loads, so none could be exported). Chromium 156 headless on a software GPU, files served by a local static server on 127.0.0.1.
+Measured on 2026-12-24. Ibex is `ibex.minimal` of the PULP corpus on sky130, routed, the last checkpoint of `cargo xtask bench corpus pnr` at `b95d28ad1`: 31,147 cells with the tap and fill cells, 11 metal and via layers. The other two are test fixtures of `sc-server`. Chromium 156 headless on a software GPU, files served by a local static server on 127.0.0.1.
 
 | | Files | Size | Largest file | Tiles |
 | --- | --- | --- | --- | --- |
-| Demo (120 rows, 51 000 cells, one metal) | 823 | 1.8 MB | 40 KB (a tile) | 816 |
-| Hierarchy fixture (25 201 cells, two modules) | 282 | 63 KB | 2.3 KB | 273 |
+| Ibex, routed | 958 | 8.1 MB | 119 KB (a tile) | 939 |
+| Demo fixture (120 rows, 51,000 cells, one metal) | 823 | 1.8 MB | 40 KB (a tile) | 816 |
+| Hierarchy fixture (25,201 cells, two modules) | 282 | 63 KB | 2.3 KB | 273 |
 
-One file per tile and group is one file per tile with content for each group. A design with about 10 technology layers and a few thousand tiles per layer is therefore above the 20,000 files of the free plan; the file per tile with all groups would be about a tenth of that, at the price of fetching hidden groups too. That layout is not built. The page is `app/sc-ui_bg.wasm` of 19 MB (5.9 MB gzip; the limit is 25 MiB per file, so the bundle has little room left) and `sc-ui.js` of 154 KB. The page is up (the window is created and the design is shown) in 0.5 to 0.9 s from a local server and has the first sharp tiles within a few seconds on a software GPU.
+- Ibex was driven with the mouse: the routing layers, a zoom, a click on a net, and the worst timing path in the Path Inspector and on the canvas.
+- The page is `app/sc-ui_bg.wasm` of 19 MB (5.9 MB with gzip, 4.4 MB with brotli; the limit is 25 MiB per file) and `sc-ui.js` of 154 KB. The window is up 0.5 to 1.7 s after the start of the load from the local server.
+- No real GPU was used.
 
 WebGL2 was exercised through all of this. WebGPU starts, and then `wgpu` 30 fails on the first buffer that is created mapped (`createBuffer failed, size (36960) is too large for the implementation when mappedAtCreation == true`) in this headless Chromium with SwiftShader, although a page script creates such buffers and an `r8uint` texture on the same adapter without a failure. The cause is not found, so the page draws with WebGL2 unless the address has `?webgpu`.
 
 ## What would change it
 
-A design with more tiles than a host allows, or a first view that needs more round trips than is bearable, makes the batch file per tile or a precomputed first view the next step.
+- A design with more tiles than a host allows: one file per tile with all its groups (the frame format of `sc_tiles::frames`) has about a tenth of the files and fetches hidden layers too.
+- A first view that needs more round trips than is bearable: a precomputed first view.

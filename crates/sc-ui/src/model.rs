@@ -68,7 +68,8 @@ pub struct Pick {
 
 /// What an answer is for.
 enum Wait {
-    Props,
+    /// The properties of the object `(kind, row)`.
+    Props(String, u32),
     NetLookup(String),
     Net,
     NetPoints {
@@ -142,6 +143,8 @@ pub struct Connected {
     pub pick: Option<Pick>,
     /// Its properties.
     pub props: Option<Props>,
+    /// Why the properties of the pick did not come.
+    pub props_failed: Option<String>,
     /// The net on the overlay.
     pub highlight: Option<Highlight>,
     /// The wires, pins and fly-lines of the selection.
@@ -258,6 +261,7 @@ impl Connected {
             table_notes: table_notes(&meta),
             pick: None,
             props: None,
+            props_failed: None,
             highlight: None,
             links: crate::netview::NetView::default(),
             timing: crate::timing::Timing::new(&meta.cid),
@@ -400,6 +404,7 @@ impl Connected {
             rect: None,
         });
         self.props = None;
+        self.props_failed = None;
         self.links_select(kind, id);
         let cid = self.cid();
         self.send(
@@ -408,7 +413,7 @@ impl Connected {
                 kind: kind.to_owned(),
                 id,
             },
-            Wait::Props,
+            Wait::Props(kind.to_owned(), id),
         );
     }
 
@@ -823,7 +828,7 @@ impl Connected {
     #[allow(clippy::too_many_lines, reason = "one arm per kind of answer")]
     fn apply(&mut self, wait: Wait, resp: Resp) {
         match (wait, resp) {
-            (Wait::Props, Resp::Properties(p)) => {
+            (Wait::Props(..), Resp::Properties(p)) => {
                 let wanted = self
                     .pick
                     .as_ref()
@@ -929,6 +934,24 @@ impl Connected {
                 }
             }
             (Wait::Console, Resp::Cancelled) => self.output.push("cancel requested".into()),
+            (Wait::Props(kind, id), Resp::Failed(e)) => {
+                if self
+                    .pick
+                    .as_ref()
+                    .is_some_and(|k| k.id == id && k.kind == kind)
+                {
+                    self.props_failed = Some(e.clone());
+                }
+                self.errors.push(e);
+            }
+            // What a snapshot does not hold never comes: nothing asks for it again.
+            (
+                Wait::NetShapes { .. } | Wait::NetPoints { .. } | Wait::Conns { .. },
+                Resp::Failed(e),
+            ) if self.session.api().store().is_some() => {
+                self.links.clear();
+                self.errors.push(e);
+            }
             (wait, Resp::Failed(e)) => match wait {
                 Wait::Console => self.output.push(e),
                 Wait::NetShapes { cid, id, window } => {

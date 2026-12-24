@@ -24,7 +24,10 @@ pub fn start() {
     spawn_local(async {
         match run().await {
             Ok(()) => say(""),
-            Err(e) => say(&e),
+            Err(e) => {
+                web_sys::console::error_1(&e.as_str().into());
+                say(&e);
+            }
         }
     });
 }
@@ -42,9 +45,6 @@ fn say(text: &str) {
         {
             let _ = style.set_property("display", if text.is_empty() { "none" } else { "block" });
         }
-    }
-    if !text.is_empty() {
-        web_sys::console::error_1(&text.into());
     }
 }
 
