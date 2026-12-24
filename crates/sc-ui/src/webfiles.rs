@@ -132,8 +132,9 @@ fn still_running(status: u16, bytes: &[u8]) -> bool {
 }
 
 impl Recorder {
-    /// Keeps the answer to a request, when the request is one of the JSON routes. A repeated
-    /// request keeps its last answer.
+    /// Keeps the answer to a request, when the request is one of the JSON routes. A command
+    /// (`POST`) keeps its first answer, or the first after those that say its job still runs; a
+    /// route of a state (`GET`) keeps its last.
     pub fn note(&self, method: &str, path: &str, body: Option<&Value>, status: u16, bytes: &[u8]) {
         let Some(name) = answer_file(method, path, body) else {
             return;
@@ -145,6 +146,7 @@ impl Recorder {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match i.files.get(&name) {
             Some(first) if first.asked != asked => i.clashes.push(name),
+            Some(first) if method == "POST" && !still_running(first.status, &first.bytes) => {}
             _ => {
                 let bytes = bytes.to_vec();
                 i.files.insert(
@@ -396,6 +398,20 @@ mod tests {
             .0 = "other".into();
         r.note("GET", "/v1/meta", None, 200, b"three");
         assert!(r.files().unwrap_err().contains("a/meta.json"));
+    }
+
+    #[test]
+    fn a_command_keeps_its_first_answer_and_a_state_its_last() {
+        let r = Recorder::default();
+        let cmd = format!("/v1/{CID}/cmd/view.colour");
+        let body = json!({"since": 4});
+        let state = format!("/v1/{CID}/job/timing/state");
+        for n in [b"1", b"2"] {
+            r.note("POST", &cmd, Some(&body), 200, n);
+            r.note("GET", &state, None, 200, n);
+        }
+        let kept: Vec<_> = r.files().unwrap().into_iter().map(|f| f.2).collect();
+        assert_eq!(kept, vec![b"1".to_vec(), b"2".to_vec()]);
     }
 
     #[test]

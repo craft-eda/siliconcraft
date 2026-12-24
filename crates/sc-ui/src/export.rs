@@ -4,7 +4,10 @@
 //! works the panels the way a user opens them (the hierarchy to a depth, the timing summary and
 //! its first paths), with a recording client under the session. Whatever the UI asks for is
 //! therefore what is saved; no request is written a second time here. The tiles of the layout
-//! groups are walked from the top level down and saved as the server sends them. The files are
+//! groups are walked from the top level down and saved as the server sends them. The colours of
+//! the hierarchy are states of the server: the export applies each level of "Colour by depth" and
+//! "Clear colours" through the methods of the panel, and for each state saves the answer of the
+//! command, the poll of its version, the colours of the rows and the tiles of its group. The files are
 //! named by `webfiles`, which the browser transport (`webnet`) reads back.
 //!
 //! The output is bounded (`Options`) and does not depend on the order or the speed of the
@@ -17,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use sc_tiles::TileId;
 
+use crate::hier::wire::{Ask, Reply, poll_params, serve};
 use crate::model::Connected;
 use crate::session::{LocalSpec, Session};
 use crate::tiles::{HttpSource, TileSource};
@@ -37,17 +41,26 @@ pub struct Options {
     pub title: String,
     /// The levels of the hierarchy that are opened.
     pub hier_depth: u32,
+    /// The most nodes the opening of the hierarchy makes known: a level is opened whole or not at
+    /// all, in tree order.
+    pub hier_nodes: usize,
+    /// The most levels of "Colour by depth" that are saved (levels 1 to the last level of the
+    /// hierarchy, as far as this).
+    pub colour_depths: u32,
     /// How many of the first timing paths are opened in full.
     pub paths: usize,
 }
 
 impl Default for Options {
-    /// Three levels of the hierarchy and twenty paths, into no folder yet.
+    /// Every level of the hierarchy up to 4,000 known nodes, the colours of up to eight levels and
+    /// twenty paths, into no folder yet.
     fn default() -> Self {
         Self {
             out: PathBuf::new(),
             title: String::new(),
-            hier_depth: 3,
+            hier_depth: u32::MAX,
+            hier_nodes: 4000,
+            colour_depths: 8,
             paths: 20,
         }
     }
@@ -85,7 +98,9 @@ fn settle(
     let mut calm = 0;
     loop {
         c.clock = start.elapsed().as_secs_f64();
+        // What drawing the panels does: they are on screen, and the tree asks for its rows.
         c.hier.touch(c.clock);
+        let _ = c.hier.rows();
         c.timing.touch(c.clock);
         c.pump();
         if done(c) && c.idle() {
@@ -107,6 +122,7 @@ fn settle(
 /// attempt (the server has no timer, or it failed). `settle` also waits for the requests to end.
 fn timing_done(c: &mut Connected) -> bool {
     match &c.timing.state {
+        _ if c.timing.error.is_some() => true,
         Some(s) if s.state == "ready" => c.timing.summary.is_some(),
         Some(s) => !s.is_running() && s.state != "not_run",
         // The first state has not come, or the server has no timer: the wait is for idle.
@@ -114,26 +130,27 @@ fn timing_done(c: &mut Connected) -> bool {
     }
 }
 
-/// Walks the pyramid of `group` from its top tile down, keeping the tiles that have content. A
-/// tile without content has none below it.
-fn walk_group(
+/// Walks the pyramid of the group `name` from its top tile down, keeping the tiles that have
+/// content. A tile without content has none below it. Returns how many tiles were kept.
+fn walk_named(
     source: &HttpSource,
     cid: &str,
-    group: u16,
+    name: &str,
     zmax: u8,
     out: &Path,
     index: &mut Index,
     report: &mut Report,
-) -> Result<(), String> {
-    let name = sc_tiles::group_name(group);
+) -> Result<usize, String> {
+    let mut kept = 0;
     let mut stack = vec![TileId { z: 0, x: 0, y: 0 }];
     while let Some(id) = stack.pop() {
-        let Some(bytes) = source.get(cid, group, id)? else {
+        let Some(bytes) = source.get_named(cid, name, id)? else {
             continue;
         };
-        let file = out.join(tile_file(&name, id.z, id.x, id.y));
+        kept += 1;
+        let file = out.join(tile_file(name, id.z, id.x, id.y));
         write(&file, &bytes)?;
-        index.add_tile(&name, id.z, id.x, id.y);
+        index.add_tile(name, id.z, id.x, id.y);
         report.tiles += 1;
         report.tile_bytes += bytes.len() as u64;
         if id.z < zmax {
@@ -146,7 +163,7 @@ fn walk_group(
             }
         }
     }
-    Ok(())
+    Ok(kept)
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -202,17 +219,18 @@ pub fn export_session(
     let cid = c.cid();
     let meta = c.core.meta().clone();
 
+    let mut index = Index::new(&cid, &o.title);
+    let mut report = Report::default();
     drive_panels(&mut c, o)?;
+    colour_states(&mut c, &source, o, meta.world.zmax, &mut index, &mut report)?;
     finish_answers(&c, rec, TIMING_PATIENCE)?;
 
     // The tiles of the layout groups.
-    let mut index = Index::new(&cid, &o.title);
-    let mut report = Report::default();
     for group in &meta.groups {
-        walk_group(
+        walk_named(
             &source,
             &cid,
-            *group,
+            &sc_tiles::group_name(*group),
             meta.world.zmax,
             &o.out,
             &mut index,
@@ -234,15 +252,80 @@ fn drive_panels(c: &mut Connected, o: &Options) -> Result<(), String> {
     // The hierarchy, opened to a depth, as the button of the tree does.
     // A design without a hierarchy answers with a failure, which is also an end.
     settle(c, "the top of the hierarchy", PATIENCE, |_| true)?;
-    c.hier.expand_to(o.hier_depth);
-    settle(c, "the hierarchy", PATIENCE, |_| true)?;
+    c.hier.expand_to_within(o.hier_depth, o.hier_nodes);
+    settle(c, "the hierarchy", PATIENCE, |c| c.hier.shown_known())?;
 
     // The timing: the summary and the list of paths come when the panel is shown; the first
     // paths are opened in full, as a click on a row does.
     settle(c, "the timing", TIMING_PATIENCE, timing_done)?;
+    if let Some(e) = &c.timing.error {
+        return Err(format!("the timing: {e}"));
+    }
     for n in 0..o.paths.min(c.timing.rows.len()) {
         c.timing.select(n);
         settle(c, "a timing path", PATIENCE, |_| true)?;
+    }
+    Ok(())
+}
+
+/// The states of the colours of the hierarchy, saved one after the other: the state the design
+/// starts in, "Colour by depth" at every level the hierarchy has (to `colour_depths`), and "Clear
+/// colours". Each is made by the method the panel calls, and waited for until the colours of every
+/// row are known. A state is the state of the one server, so the states are made one at a time
+/// and nothing else runs while one is saved.
+fn colour_states(
+    c: &mut Connected,
+    source: &HttpSource,
+    o: &Options,
+    zmax: u8,
+    index: &mut Index,
+    report: &mut Report,
+) -> Result<(), String> {
+    save_state(c, source, zmax, &o.out, index, report)?;
+    let levels = c.hier.levels().unwrap_or(0);
+    let mut applied = false;
+    for depth in 1..levels.min(o.colour_depths.saturating_add(1)) {
+        let before = c.hier.colours.version;
+        if !c.hier.colour_depth_from(&depth.to_string()) {
+            return Err(format!("the panel does not take the depth {depth}"));
+        }
+        applied = true;
+        let what = format!("the colours of depth {depth}");
+        settle(c, &what, PATIENCE, |c| {
+            c.hier.colours.version != before && c.hier.shown_known()
+        })?;
+        save_state(c, source, zmax, &o.out, index, report)?;
+    }
+    if applied {
+        let before = c.hier.colours.version;
+        c.hier.clear_all();
+        settle(c, "the colours after Clear", PATIENCE, |c| {
+            c.hier.colours.version != before && c.hier.shown_known()
+        })?;
+        save_state(c, source, zmax, &o.out, index, report)?;
+    }
+    Ok(())
+}
+
+/// Saves what the state the panel is in needs besides the answers the panel asked itself: the
+/// poll of its version and the tiles of its group.
+fn save_state(
+    c: &Connected,
+    source: &HttpSource,
+    zmax: u8,
+    out: &Path,
+    index: &mut Index,
+    report: &mut Report,
+) -> Result<(), String> {
+    let poll = Ask::Colour {
+        cid: c.cid(),
+        params: poll_params(c.hier.colours.version),
+    };
+    if let Reply::Down(e) | Reply::Failed(e) = serve(c.session.api(), poll).reply {
+        return Err(e);
+    }
+    if let Some(name) = crate::hier::tilelayer::group_name(&c.hier) {
+        walk_named(source, &c.cid(), &name, zmax, out, index, report)?;
     }
     Ok(())
 }
@@ -340,9 +423,12 @@ mod tests {
 
     /// Exports the hierarchy fixture; returns the folder of the files and the content id.
     fn exported(base: &Path) -> (PathBuf, Report, String) {
-        let ckpt = testing::write_hier_checkpoint(base);
+        exported_of(base, &testing::write_hier_checkpoint(base))
+    }
+
+    fn exported_of(base: &Path, ckpt: &Path) -> (PathBuf, Report, String) {
         let run = testing::run_dir(base, "run");
-        let server = testing::start(&testing::options(&ckpt, &run));
+        let server = testing::start(&testing::options(ckpt, &run));
         let rec = Arc::new(Recorder::default());
         let session =
             Session::open_socket_recording(&server.sock, Arc::new(|| {}), Some(Arc::clone(&rec)))
@@ -351,10 +437,10 @@ mod tests {
         let o = Options {
             out: out.clone(),
             title: "fixture".into(),
-            hier_depth: 2,
             paths: 0,
+            ..Options::default()
         };
-        let marks = private_marks(&ckpt, &out);
+        let marks = private_marks(ckpt, &out);
         let report = export_session(session, &rec, &o, &marks).unwrap();
         (out, report, server.cid.clone())
     }
@@ -486,6 +572,168 @@ mod tests {
         assert!(asked.lock().unwrap().is_empty());
         // Another content id is refused.
         assert!(source.get(&"0".repeat(64), g, top).is_err());
+    }
+
+    /// Pumps the model over the snapshot, delivering the files it asks for, until `done`.
+    fn run_until(
+        c: &mut Connected,
+        out: &Path,
+        asked: &Asked,
+        what: &str,
+        done: impl Fn(&mut Connected) -> bool,
+    ) {
+        for _ in 0..600 {
+            c.clock += 1.5;
+            c.hier.touch(c.clock);
+            let _ = c.hier.rows();
+            c.pump();
+            deliver(out, asked);
+            if done(c) {
+                return;
+            }
+        }
+        let rows = c.hier.rows().len();
+        let (known, error) = (c.hier.shown_known(), c.hier.error.clone());
+        panic!(
+            "the snapshot never reached: {what} ({rows} rows, colours known {known}, {error:?}, {:?})",
+            c.errors
+        );
+    }
+
+    /// The rows of the tree that are nodes (a page on its way has a row too).
+    fn nodes_shown(c: &mut Connected) -> usize {
+        let node = |r: &&crate::hier::TreeRow| matches!(r, crate::hier::TreeRow::Node { .. });
+        c.hier.rows().iter().filter(node).count()
+    }
+
+    fn id_of(c: &mut Connected, name: &str) -> u32 {
+        let rows = c.hier.rows();
+        rows.iter()
+            .find_map(|r| match r {
+                crate::hier::TreeRow::Node { id, .. }
+                    if c.hier.node(*id).is_some_and(|n| n.name == name) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no row {name}"))
+    }
+
+    /// Every coloured row of the state shows its own colour: the colour of a node is the server's.
+    fn own_colours_show(c: &Connected) {
+        assert_ne!(c.hier.colours.colours, Vec::new());
+        for r in &c.hier.colours.colours {
+            let shown = c
+                .hier
+                .colour_of(r.node)
+                .expect("a coloured row shows a colour");
+            assert_eq!((shown.slot, shown.from), (r.slot, r.node), "{r:?}");
+        }
+    }
+
+    /// The panel works the colours of the hierarchy over the files of a snapshot: Apply of two
+    /// levels, a state of a lower version than the one before, and Clear colours, each with the
+    /// colours of its rows, its digest and the tile of its group.
+    #[test]
+    fn the_colours_of_the_hierarchy_are_states_of_the_snapshot() {
+        use crate::tiles::{TileSource, WebSource};
+        let base = tempfile::tempdir().unwrap();
+        let ckpt = testing::write_deep_hier_checkpoint(base.path());
+        let (out, _, cid) = exported_of(base.path(), &ckpt);
+        let (store, asked) = store_of(&out);
+        land_first_view(&store, &out);
+        let source = WebSource::new(Arc::clone(&store));
+        let session = Session::open_snapshot(Arc::clone(&store), Arc::new(|| {})).unwrap();
+        let mut c = Connected::new(session, Arc::new(|| {}));
+        run_until(&mut c, &out, &asked, "the first level", |c| {
+            nodes_shown(c) == 3
+        });
+        c.hier.expand_to(8);
+        run_until(&mut c, &out, &asked, "the tree", |c| {
+            nodes_shown(c) == 4 && c.hier.shown_known()
+        });
+        let (blk, inner) = (id_of(&mut c, "blk"), id_of(&mut c, "inner"));
+        let start = c.hier.colours.version;
+        assert_eq!(c.hier.colours.colours, Vec::new());
+        assert_eq!(crate::hier::tilelayer::group_name(&c.hier), None);
+
+        // Depth 1: blk and rest have a colour; inner shows that of blk.
+        assert!(c.hier.colour_depth_from("1"));
+        run_until(&mut c, &out, &asked, "depth 1", |c| {
+            c.hier.colours.depth == Some(1) && c.hier.shown_known()
+        });
+        own_colours_show(&c);
+        let (v1, d1) = (c.hier.colours.version, c.hier.colours.digest.clone());
+        assert!(v1 > start);
+        assert_eq!(
+            c.hier.colour_of(inner).map(|s| s.from),
+            Some(blk),
+            "inner shows the colour of blk"
+        );
+        let tile = |c: &Connected, digest: &str| {
+            let top = TileId { z: 0, x: 0, y: 0 };
+            let name = format!("hier-{digest}");
+            for _ in 0..50 {
+                match source.get_named(&c.cid(), &name, top) {
+                    Err(e) if e == crate::webnet::PENDING => {
+                        deliver(&out, &asked);
+                    }
+                    other => return other.unwrap(),
+                }
+            }
+            panic!("the tile of {name} never came");
+        };
+        let t1 = tile(&c, &d1).expect("the group of depth 1 has a top tile");
+        assert_eq!(
+            t1,
+            std::fs::read(out.join(format!("t/hier-{d1}/0/0/0"))).unwrap()
+        );
+
+        // Depth 2: inner has a colour of its own now, and the group is another one.
+        assert!(c.hier.colour_depth_from("2"));
+        run_until(&mut c, &out, &asked, "depth 2", |c| {
+            c.hier.colours.depth == Some(2) && c.hier.shown_known()
+        });
+        own_colours_show(&c);
+        let (v2, d2) = (c.hier.colours.version, c.hier.colours.digest.clone());
+        assert!(v2 > v1 && d2 != d1);
+        assert_eq!(c.hier.colour_of(inner).map(|s| s.from), Some(inner));
+        assert_ne!(tile(&c, &d2).unwrap(), t1);
+
+        // Back to depth 1: a lower version, and nothing of depth 2 stays on a row.
+        assert!(c.hier.colour_depth_from("1"));
+        run_until(&mut c, &out, &asked, "depth 1 again", |c| {
+            c.hier.colours.version == v1 && c.hier.shown_known()
+        });
+        assert_eq!(c.hier.colours.digest, d1);
+        assert_eq!(c.hier.colour_of(inner).map(|s| s.from), Some(blk));
+        own_colours_show(&c);
+
+        // Clear colours: nothing is coloured and there is no group.
+        c.hier.clear_all();
+        run_until(&mut c, &out, &asked, "Clear", |c| {
+            c.hier.colours.colours.is_empty() && c.hier.shown_known()
+        });
+        assert_eq!(c.hier.colours.digest, "0");
+        assert_eq!(crate::hier::tilelayer::group_name(&c.hier), None);
+        assert!(c.hier.colour_of(blk).is_none() && c.hier.colour_of(inner).is_none());
+        // The poll of each state has a file that says nothing moved.
+        let end = c.hier.colours.version;
+        for v in [start, v1, v2, end] {
+            let name = crate::webfiles::answer_file(
+                "POST",
+                &format!("/v1/{cid}/cmd/view.colour"),
+                Some(&crate::hier::wire::poll_params(v)),
+            )
+            .unwrap();
+            let a: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(out.join(name)).unwrap()).unwrap();
+            assert_eq!(
+                (a["unchanged"].as_bool(), a["version"].as_u64()),
+                (Some(true), Some(v))
+            );
+        }
     }
 
     #[test]

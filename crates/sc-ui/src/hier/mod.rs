@@ -18,8 +18,10 @@
 //!   command, the answer is the new state, and the state is asked again once a second with the
 //!   version the window has, so a change of the command line shows up and a poll that finds
 //!   nothing new costs nothing. The colour each shown row, the node in Properties and the palette
-//!   show is the server's (`view.colour` with `nodes`, at most [`wire::SHOWN_MAX`] at a time), asked
-//!   again when the version moves; the hues in use, the counts and the level are the state's. The
+//!   show is the server's (`view.colour` with `shown_from`: a fixed block of [`wire::SHOWN_MAX`]
+//!   nodes and the version, so the request of a state does not depend on the rows on screen), asked
+//!   again when the version moves, and dropped when the version goes down (a snapshot, or a
+//!   server that started again); the hues in use, the counts and the level are the state's. The
 //!   coloured rows of the Layers group come a page at a time.
 //! - The rows of the table are made when something changed, not every frame.
 //! - One request of a kind is on its way at a time; a failure waits before the next.
@@ -38,7 +40,7 @@ pub use wire::{Answer, Ask, Reply, Why};
 
 use crate::kit::axis::group;
 use crate::slot::Slot;
-use wire::{ColourRow, ColourWire, Hit, Node, SHOWN_MAX, Slack, Sort};
+use wire::{ColourRow, ColourWire, Hit, Node, Slack, Sort};
 
 /// The shortest time between two polls of the colours.
 pub const POLL_SECS: f64 = 1.0;
@@ -214,6 +216,8 @@ pub struct Hier {
     more_next: Option<u32>,
     /// A page came of a newer version than the state: no page is asked until the state comes.
     page_behind: bool,
+    /// The colours shown came of a newer version than the state: none are asked until it comes.
+    shown_behind: bool,
     /// How many coloured rows the Layers group shows.
     pub layer_rows: usize,
     /// A click on a cell waits for the colours of its nodes: the row, why and the nodes. Kept apart
@@ -232,6 +236,8 @@ pub struct Hier {
     /// Where the palette is shown: its top left corner on screen.
     pub palette_at: [f32; 2],
     expand_depth: Option<u32>,
+    /// With a depth to open: the most nodes the opening makes known.
+    expand_cap: Option<usize>,
     /// The node in full when one is selected.
     pub details: Option<Details>,
     /// The timing of its subtree: the node and the answer (none: not run).
@@ -301,6 +307,7 @@ impl Hier {
             shown: BTreeMap::new(),
             more_rows: Vec::new(),
             page_behind: false,
+            shown_behind: false,
             more_next: None,
             layer_rows: wire::PAGE as usize,
             pending_pick: None,
@@ -311,6 +318,7 @@ impl Hier {
             palette_depth: "1".to_owned(),
             palette_at: [0.0; 2],
             expand_depth: None,
+            expand_cap: None,
             details: None,
             slack: None,
             timer: None,
@@ -432,25 +440,21 @@ impl Hier {
             self.s_colour.inflight = true;
             out.push(Ask::Colour {
                 cid: cid.clone(),
-                params: serde_json::json!({"since": self.colours.version}),
+                params: wire::poll_params(self.colours.version),
             });
         }
-        // The colours of the nodes on screen that are not known for this version.
-        if self.s_shown.ready(now) {
-            let v = self.colours.version;
-            let want: Vec<u32> = self
-                .shown_wanted()
-                .into_iter()
-                .filter(|id| self.shown.get(id).is_none_or(|e| e.0 < v))
-                .take(SHOWN_MAX)
-                .collect();
-            if !want.is_empty() {
-                self.s_shown.inflight = true;
-                out.push(Ask::Shown {
-                    cid: cid.clone(),
-                    nodes: want,
-                });
-            }
+        // The colours of the nodes on screen that are not known for this version: one block of
+        // nodes at a time, the first that holds a wanted node.
+        if self.s_shown.ready(now)
+            && !self.shown_behind
+            && let Some(from) = self.shown_missing_block()
+        {
+            self.s_shown.inflight = true;
+            out.push(Ask::Shown {
+                cid: cid.clone(),
+                from,
+                version: self.colours.version,
+            });
         }
         // The next page of coloured rows when the Layers group shows more than there are.
         if self.layer_rows > self.colours.colours.len() + self.more_rows.len()
@@ -528,17 +532,22 @@ impl Hier {
         }
         if let Some(d) = self.expand_depth {
             let before = self.open.len();
-            let next: Vec<u32> = self
+            let mut next: Vec<u32> = self
                 .nodes
                 .values()
-                .filter(|n| n.depth < d && n.children > 0)
+                .filter(|n| n.depth < d && n.children > 0 && !self.open.contains(&n.id))
                 .map(|n| n.id)
                 .collect();
+            let settled = !self.kids.values().any(|k| k.inflight);
+            let next_left = !next.is_empty();
+            if let Some(cap) = self.expand_cap {
+                next = self.within_cap(next, cap, settled);
+            }
             self.open.extend(next);
             if self.open.len() != before {
                 self.rows_dirty = true;
             }
-            if self.open.len() == before && !self.kids.values().any(|k| k.inflight) {
+            if self.open.len() == before && settled && !(self.expand_cap.is_some() && next_left) {
                 self.expand_depth = None;
             }
         }
@@ -753,6 +762,7 @@ impl Hier {
                     self.page_behind = false;
                 }
                 if c.unchanged {
+                    self.shown_behind = false;
                     return;
                 }
                 if c.selection != self.colours.selection {
@@ -768,16 +778,34 @@ impl Hier {
                 if c.version != self.colours.version {
                     self.more_rows.clear();
                     self.more_next = None;
-                    // The colours shown stay until the new ones come; older ones go, so the map
-                    // holds the nodes shown in two versions at most.
+                    self.shown_behind = false;
                     let old = self.colours.version;
-                    self.shown.retain(|_, e| e.0 >= old);
+                    if c.version < old {
+                        // The state went back (a snapshot has states, not a history, and a
+                        // server that started again counts from 0): nothing known is of this
+                        // state, and a colour of a higher version must not stand for it.
+                        self.shown.clear();
+                    } else {
+                        // The colours shown stay until the new ones come; older ones go, so the
+                        // map holds the nodes shown in two versions at most.
+                        self.shown.retain(|_, e| e.0 >= old);
+                    }
                 }
                 self.colours = c;
                 self.zoom_when_known();
             }
-            (Ask::Shown { .. }, Reply::Colour(c)) => {
+            (Ask::Shown { version, .. }, Reply::Colour(c)) => {
                 self.s_shown.ok();
+                // An answer of another state than the window has is dropped. When the window
+                // asked for the state it still has, the server moved on: the next ask waits for
+                // the poll that brings the window there. Otherwise the window moved on itself.
+                if c.version != self.colours.version {
+                    if version == self.colours.version {
+                        self.last_poll = f64::NEG_INFINITY;
+                        self.shown_behind = true;
+                    }
+                    return;
+                }
                 for w in &c.shown {
                     let s = w.slot.map(|slot| Shown {
                         slot,
@@ -895,6 +923,23 @@ impl Hier {
                 params: serde_json::json!({"op": if add { "add" } else { "set" }, "nodes": [pick]}),
             });
         }
+    }
+
+    /// The first node of the first block of shown colours with a wanted node whose colour is not
+    /// known for this version.
+    fn shown_missing_block(&self) -> Option<u32> {
+        let v = self.colours.version;
+        self.shown_wanted()
+            .into_iter()
+            .find(|id| self.shown.get(id).is_none_or(|e| e.0 < v))
+            .map(wire::block_of)
+    }
+
+    /// Whether the colour of every node the window shows is known for the state it has.
+    #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn shown_known(&self) -> bool {
+        self.shown_missing_block().is_none()
     }
 
     /// The nodes whose colours the window shows: the rows of the tree, the node in Properties, the
@@ -1073,6 +1118,56 @@ impl Hier {
     /// Opens every node above level `depth`, loading what is needed.
     pub fn expand_to(&mut self, depth: u32) {
         self.expand_depth = Some(depth);
+        self.expand_cap = None;
+    }
+
+    /// Opens the nodes above level `depth` a level at a time, in tree order, and stops when the
+    /// nodes of the next one to open would make more than `cap` nodes known (a node shows its
+    /// first page of children). What is opened depends on the design and not on the order the
+    /// answers come in.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn expand_to_within(&mut self, depth: u32, cap: usize) {
+        self.expand_depth = Some(depth);
+        self.expand_cap = Some(cap);
+    }
+
+    /// The part of `next` that is opened under a cap of `cap` known nodes: nothing while an answer
+    /// is on its way, else the nodes of the shallowest level that fit; when not all fit, the
+    /// expansion ends.
+    fn within_cap(&mut self, next: Vec<u32>, cap: usize, settled: bool) -> Vec<u32> {
+        let asked = self.open.iter().all(|id| {
+            self.nodes.get(id).is_none_or(|n| n.children == 0)
+                || self.kids.get(id).is_some_and(|k| k.asked)
+        });
+        if !settled || !asked {
+            return Vec::new();
+        }
+        let Some(level) = next
+            .iter()
+            .filter_map(|id| self.nodes.get(id).map(|n| n.depth))
+            .min()
+        else {
+            return Vec::new();
+        };
+        let mut known = self.nodes.len() + 1;
+        let mut out = Vec::new();
+        let mut cut = false;
+        for id in next {
+            let Some(n) = self.nodes.get(&id).filter(|n| n.depth == level) else {
+                continue;
+            };
+            let add = (n.children as usize).min(wire::PAGE as usize);
+            if known + add > cap {
+                cut = true;
+                break;
+            }
+            known += add;
+            out.push(id);
+        }
+        if cut {
+            self.expand_depth = None;
+        }
+        out
     }
 
     /// Closes every node but the top.

@@ -1524,6 +1524,56 @@ fn more_than_500_colours_page_and_the_colour_of_any_node_is_asked_by_number() {
     assert_eq!(code(&mut f, json!({"nodes": [99_999]})), INSPECT_INVALID);
 }
 
+/// A window asks the colours of the nodes in fixed blocks, so the request of a state is the same
+/// whatever rows are on screen: the block starts at a node, is clipped at the end of the
+/// hierarchy and gives what `nodes` gives for the same nodes, in full also with `since`.
+#[test]
+fn a_block_of_shown_colours_is_clipped_and_equals_the_nodes_it_covers() {
+    let mut f = fixture(600);
+    let out = f
+        .run("view.colour", json!({"op": "depth", "depth": 1}))
+        .unwrap();
+    let version = out["version"].as_u64().unwrap();
+    let block = f
+        .run(
+            "view.colour",
+            json!({"shown_from": 0, "since": version, "limit": 1}),
+        )
+        .unwrap();
+    let rows = block["shown"].as_array().unwrap();
+    assert_eq!(rows.len(), 200);
+    assert_eq!(rows[0]["node"], 0);
+    assert_eq!(rows[199]["node"], 199);
+    let ids: Vec<u32> = (0..200).collect();
+    let by_nodes = f
+        .run("view.colour", json!({"nodes": ids, "limit": 1}))
+        .unwrap();
+    assert_eq!(block["shown"], by_nodes["shown"]);
+    assert_eq!(block["version"], by_nodes["version"]);
+    // The last block ends with the hierarchy.
+    let len = f.run("view.colour", json!({"shown_from": 600})).unwrap()["shown"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(len > 0 && len < 200, "{len}");
+    // `since` does not choose the state: the answer names its own version.
+    let other = f
+        .run("view.colour", json!({"shown_from": 0, "since": 9999}))
+        .unwrap();
+    assert_eq!(other["version"], version);
+    // Bounds.
+    let code = |f: &mut Fixture, p: Value| f.run("view.colour", p).unwrap_err().code().clone();
+    assert_eq!(code(&mut f, json!({"shown_from": 99_999})), INSPECT_INVALID);
+    assert_eq!(
+        code(&mut f, json!({"shown_from": 0, "nodes": [1]})),
+        INSPECT_INVALID
+    );
+    assert_eq!(
+        code(&mut f, json!({"op": "clear_all", "shown_from": 0})),
+        INSPECT_INVALID
+    );
+}
+
 /// A flattened design with the names of the top of CVA6: `ex_unit_stage` comes first in tree
 /// order and also holds the characters of `ex_st`, so a list in tree order would put it first.
 fn cva6_like() -> Fixture {

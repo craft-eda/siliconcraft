@@ -109,7 +109,8 @@ fn shown(h: &mut Hier, nodes: &[(u32, Option<(u8, u32)>)]) {
         Answer {
             ask: Ask::Shown {
                 cid: CID.into(),
-                nodes: nodes.iter().map(|n| n.0).collect(),
+                from: super::wire::block_of(nodes[0].0),
+                version,
             },
             reply: Reply::Colour(ColourWire {
                 version,
@@ -382,10 +383,10 @@ fn a_new_order_loads_the_pages_again() {
 fn the_colours_of_the_rows_on_screen_are_asked_of_the_server_once_per_version() {
     let mut h = model();
     tree3(&mut h);
-    let shown_asks = |asks: &[Ask]| -> Vec<Vec<u32>> {
+    let shown_asks = |asks: &[Ask]| -> Vec<(u32, u64)> {
         asks.iter()
             .filter_map(|a| match a {
-                Ask::Shown { nodes, .. } => Some(nodes.clone()),
+                Ask::Shown { from, version, .. } => Some((*from, *version)),
                 _ => None,
             })
             .collect()
@@ -393,8 +394,8 @@ fn the_colours_of_the_rows_on_screen_are_asked_of_the_server_once_per_version() 
     let _ = h.rows();
     assert_eq!(
         shown_asks(&h.tick(2.0)),
-        [vec![0, 1, 2, 3]],
-        "the rows on screen"
+        [(0, 0)],
+        "the block of the rows on screen, for the version"
     );
     assert!(h.colour_of(1).is_none(), "nothing known yet");
     shown(&mut h, &[(0, None), (1, None), (2, None), (3, None)]);
@@ -408,7 +409,7 @@ fn the_colours_of_the_rows_on_screen_are_asked_of_the_server_once_per_version() 
     s.colours_total = 600;
     s.used = (0..12).collect();
     set_state(&mut h, s);
-    assert_eq!(shown_asks(&h.tick(3.0)), [vec![0, 1, 2, 3]]);
+    assert_eq!(shown_asks(&h.tick(3.0)), [(0, 1)]);
     assert!(h.colour_of(1).is_none());
     shown(
         &mut h,
@@ -437,7 +438,7 @@ fn the_colours_of_the_rows_on_screen_are_asked_of_the_server_once_per_version() 
         None,
     );
     let _ = h.rows();
-    assert_eq!(shown_asks(&h.tick(4.0)), [vec![4, 5]]);
+    assert_eq!(shown_asks(&h.tick(4.0)), [(0, 1)]);
     shown(&mut h, &[(4, Some((3, 1))), (5, Some((3, 1)))]);
     let inh = h.colour_of(4).unwrap();
     assert!(!inh.own(4) && inh.from == 1 && inh.slot == 3);
@@ -973,6 +974,179 @@ fn the_node_in_properties_is_asked_for_with_its_timing_once() {
     assert!(h.details.is_none() && h.slack.is_none());
 }
 
+/// The shown colours are asked in fixed blocks with the version in the request: the same state
+/// gives the same request whatever rows are on screen, another state another one, so a snapshot
+/// of files holds one answer for each.
+#[test]
+fn the_request_for_shown_colours_is_the_same_for_a_state_whatever_rows_are_on_screen() {
+    let first = |h: &mut Hier| {
+        h.tick(2.0)
+            .into_iter()
+            .find(|a| matches!(a, Ask::Shown { .. }))
+    };
+    let mut open = model();
+    tree3(&mut open);
+    let mut closed = model();
+    tree3(&mut closed);
+    closed.toggle(0);
+    assert_ne!(open.rows().len(), closed.rows().len());
+    let (a, b) = (first(&mut open), first(&mut closed));
+    assert!(a.is_some());
+    assert_eq!(a, b);
+    // The request that goes out holds the version, and a name of a file differs with it.
+    let name = |version: u64| {
+        crate::webfiles::answer_file(
+            "POST",
+            &format!("/v1/{}/cmd/view.colour", "0".repeat(64)),
+            Some(&super::wire::shown_params(0, version)),
+        )
+    };
+    assert_eq!(name(3), name(3));
+    assert_ne!(name(3), name(4));
+    assert_eq!(super::wire::block_of(199), 0);
+    assert_eq!(super::wire::block_of(200), 200);
+    assert_eq!(super::wire::block_of(437), 400);
+}
+
+/// A snapshot has states, not a history: after a state of a lower version than the one shown, what
+/// was known of the higher one is dropped, and an answer of the higher one that was on its way is
+/// not taken for the state.
+#[test]
+fn a_state_of_a_lower_version_drops_what_is_known() {
+    let mut h = model();
+    tree3(&mut h);
+    let _ = h.rows();
+    set_state(&mut h, state(5, &[(1, 3, false)], &[]));
+    shown(
+        &mut h,
+        &[(0, None), (1, Some((3, 1))), (2, None), (3, None)],
+    );
+    assert_eq!(h.colour_of(1).map(|c| c.slot), Some(3));
+    assert!(h.shown_known());
+    // The window goes back to version 2, where nothing is known yet.
+    set_state(&mut h, state(2, &[(2, 7, false)], &[]));
+    assert!(
+        h.colour_of(1).is_none(),
+        "the colours of version 5 are gone"
+    );
+    assert!(!h.shown_known());
+    let asks = h.tick(5.0);
+    assert!(
+        asks.contains(&Ask::Shown {
+            cid: CID.into(),
+            from: 0,
+            version: 2
+        }),
+        "{asks:?}"
+    );
+    // The answer of version 5 that was on its way is dropped; the ask is made again.
+    h.apply(
+        5.1,
+        CID,
+        Answer {
+            ask: Ask::Shown {
+                cid: CID.into(),
+                from: 0,
+                version: 5,
+            },
+            reply: Reply::Colour(ColourWire {
+                version: 5,
+                shown: vec![super::wire::ShownWire {
+                    node: 1,
+                    slot: Some(3),
+                    from: Some(1),
+                }],
+                ..ColourWire::default()
+            }),
+        },
+    );
+    assert!(h.colour_of(1).is_none() && !h.shown_known());
+    assert!(
+        h.tick(6.5)
+            .iter()
+            .any(|a| matches!(a, Ask::Shown { version: 2, .. }))
+    );
+    // The answer of version 2 is taken.
+    let mut at2 = h.colours.clone();
+    at2.version = 2;
+    h.apply(
+        6.6,
+        CID,
+        Answer {
+            ask: Ask::Shown {
+                cid: CID.into(),
+                from: 0,
+                version: 2,
+            },
+            reply: Reply::Colour(ColourWire {
+                shown: vec![super::wire::ShownWire {
+                    node: 2,
+                    slot: Some(7),
+                    from: Some(2),
+                }],
+                ..at2
+            }),
+        },
+    );
+    assert_eq!(h.colour_of(2).map(|c| c.slot), Some(7));
+}
+
+/// A cell whose chain of nodes spans two blocks waits for both: the answer of the first block
+/// does not decide the pick.
+#[test]
+fn a_pick_waits_until_every_block_of_its_chain_is_known() {
+    let mut h = model();
+    tree3(&mut h);
+    set_state(&mut h, state(1, &[(1, 2, false)], &[]));
+    h.pick_cell(9, false);
+    let ask = Ask::Owner {
+        cid: CID.into(),
+        row: 9,
+        why: Why::Pick(false),
+    };
+    assert!(h.tick(2.0).contains(&ask));
+    let chain = vec![
+        node(0, "top", None, 0, 3, 1000),
+        node(1, "a", Some(0), 1, 2, 600),
+        node(250, "deep", Some(1), 2, 0, 400),
+    ];
+    h.apply(
+        2.1,
+        CID,
+        Answer {
+            ask,
+            reply: Reply::Chain(chain),
+        },
+    );
+    let block = |asks: &[Ask]| {
+        asks.iter()
+            .filter_map(|a| match a {
+                Ask::Shown { from, .. } => Some(*from),
+                _ => None,
+            })
+            .collect::<Vec<u32>>()
+    };
+    let is_select = |asks: &[Ask]| asks.iter().any(|a| matches!(a, Ask::Select { .. }));
+    assert_eq!(block(&h.tick(2.2)), [0]);
+    // The first block comes: the node 250 is not known, so the pick does not go on.
+    shown(
+        &mut h,
+        &[(0, None), (1, Some((2, 1))), (2, None), (3, None)],
+    );
+    let asks = h.tick(2.3);
+    assert!(!is_select(&asks), "{asks:?}");
+    assert_eq!(block(&asks), [200], "the next block is asked");
+    shown(&mut h, &[(250, Some((2, 1)))]);
+    let asks = h.tick(2.4);
+    assert!(
+        asks.contains(&Ask::Select {
+            cid: CID.into(),
+            params: json!({"op": "set", "nodes": [1]})
+        }),
+        "{asks:?}"
+    );
+}
+
 #[test]
 fn a_click_on_a_cell_selects_the_hierarchy_of_its_cluster() {
     let mut h = model();
@@ -1003,8 +1177,7 @@ fn a_click_on_a_cell_selects_the_hierarchy_of_its_cluster() {
     // The colours of the chain are asked first; the pick waits for them.
     let asks = h.tick(2.15);
     assert!(
-        asks.iter()
-            .any(|a| matches!(a, Ask::Shown { nodes, .. } if nodes.contains(&4))),
+        asks.iter().any(|a| matches!(a, Ask::Shown { from: 0, .. })),
         "{asks:?}"
     );
     assert!(!asks.iter().any(|a| matches!(a, Ask::Select { .. })));

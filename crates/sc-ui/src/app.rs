@@ -378,10 +378,12 @@ impl Workstation {
     pub fn open_snapshot(&mut self, store: Arc<crate::webnet::Store>) -> Result<(), String> {
         let session = crate::session::Session::open_snapshot(store, Arc::clone(&self.repaint))?;
         self.model.snapshot = true;
-        self.model.conn = Some(crate::model::Connected::new(
-            session,
-            Arc::clone(&self.repaint),
-        ));
+        let mut conn = crate::model::Connected::new(session, Arc::clone(&self.repaint));
+        // The first view of a visitor: the routed layout, not the solid colour of the placement.
+        conn.layers
+            .apply_preset("Routing", &crate::layers::SavedPresets::default());
+        conn.apply_layers();
+        self.model.conn = Some(conn);
         self.model.fit_pending = true;
         Ok(())
     }

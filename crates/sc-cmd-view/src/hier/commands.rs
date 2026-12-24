@@ -69,6 +69,11 @@ pub(crate) struct ColourParams {
     /// a window shows).
     #[serde(default)]
     pub nodes: Vec<u32>,
+    /// `get`: the block of nodes whose shown colour the answer gives in `shown`: the nodes from this
+    /// one on, at most [`MAX_SHOWN`], clipped at the end of the hierarchy. A window that asks the
+    /// blocks it needs asks the same request for a state as long as the state is the same.
+    #[serde(default)]
+    pub shown_from: Option<u32>,
     /// `get`: the rows of the coloured nodes start after this node (tree order), for the next page.
     #[serde(default)]
     pub after: Option<u32>,
@@ -81,7 +86,7 @@ pub(crate) struct ColourParams {
 /// the page after).
 pub(crate) const MAX_ROWS: usize = 500;
 /// The most nodes `nodes` may name.
-pub(crate) const MAX_SHOWN: usize = 200;
+pub(crate) const MAX_SHOWN: u32 = 200;
 
 /// The colour a node shows.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -301,7 +306,7 @@ impl Command<Ctx> for ColourCmd {
         meta(
             "view.colour",
             "Colour the hierarchy of the design",
-            "Colours the nodes of the recorded hierarchy (the instance tree that `design.flatten` records; a node is a number of `design.find` with kind `hier_node`, 0 is the top). A hierarchy is drawn in its own colour, else in that of its nearest coloured ancestor, else uncoloured, and a deeper colour wins. The palette has 12 hues (`slot` 0 to 11); with more coloured hierarchies than hues they repeat. `op` is `get` (the state, the default), `set` (`node` and `slot`), `children` (every child of `node` without a colour of its own takes the hue its siblings use least, the lowest first, so the unused hues come first), `depth` (clears all colours, then colours every node at level `depth` in the order of their area, the largest first; with `node`, clears the colours below it and colours the nodes `depth` levels below it with the hues in least use), `clear` (`node`), `clear_below` (the colours below `node`), `clear_all`, and `visible` (`node` and `on`: a hidden colour draws its cells uncoloured and keeps its hue). The answer is the state: its `version`, its `digest` (the name of the tile group `hier-<digest>`) and the coloured nodes. A node that is not in the hierarchy, a slot above 11, a node without children or a level the hierarchy does not reach is `APP1415`; a design without a recorded hierarchy is `APP1423` and one whose record is not a tree `APP1424`. `visible` without `node` shows or hides every colour in one change, and `get` with `since` answers `unchanged` (only the version and the digest) while the version has not moved; the answer also gives the cells no colour reaches, the share of the top's own cells and the cells of the selection (a nested hierarchy counted once), the hues in use (`used`), the number of colours shown (`visible_total`) and the level of the colours when they are all at one (`depth`). With `get`, `nodes` (at most 200) gives the colour each of those nodes shows (`shown`: the hue and the node it is set on, none for a hidden colour), and `after` and `limit` (1 to 500, 500 without it) page the coloured rows: `next` is the `after` of the next page. The commands change the state of the view, not the design.\n\n\
+            "Colours the nodes of the recorded hierarchy (the instance tree that `design.flatten` records; a node is a number of `design.find` with kind `hier_node`, 0 is the top). A hierarchy is drawn in its own colour, else in that of its nearest coloured ancestor, else uncoloured, and a deeper colour wins. The palette has 12 hues (`slot` 0 to 11); with more coloured hierarchies than hues they repeat. `op` is `get` (the state, the default), `set` (`node` and `slot`), `children` (every child of `node` without a colour of its own takes the hue its siblings use least, the lowest first, so the unused hues come first), `depth` (clears all colours, then colours every node at level `depth` in the order of their area, the largest first; with `node`, clears the colours below it and colours the nodes `depth` levels below it with the hues in least use), `clear` (`node`), `clear_below` (the colours below `node`), `clear_all`, and `visible` (`node` and `on`: a hidden colour draws its cells uncoloured and keeps its hue). The answer is the state: its `version`, its `digest` (the name of the tile group `hier-<digest>`) and the coloured nodes. A node that is not in the hierarchy, a slot above 11, a node without children or a level the hierarchy does not reach is `APP1415`; a design without a recorded hierarchy is `APP1423` and one whose record is not a tree `APP1424`. `visible` without `node` shows or hides every colour in one change, and `get` with `since` answers `unchanged` (only the version and the digest) while the version has not moved; the answer also gives the cells no colour reaches, the share of the top's own cells and the cells of the selection (a nested hierarchy counted once), the hues in use (`used`), the number of colours shown (`visible_total`) and the level of the colours when they are all at one (`depth`). With `get`, `nodes` (at most 200) gives the colour each of those nodes shows (`shown`: the hue and the node it is set on, none for a hidden colour), `shown_from` gives the same for the block of at most 200 nodes that starts at that node (clipped at the end of the hierarchy; not with `nodes`; an answer with a page is in full, also with `since`), and `after` and `limit` (1 to 500, 500 without it) page the coloured rows: `next` is the `after` of the next page. The commands change the state of the view, not the design.\n\n\
             The viewer server keeps the state per content id, so the window and the command line show the same colours; a session keeps it for the call only.",
         )
         .with_examples(const { &[
@@ -330,14 +335,21 @@ impl Command<Ctx> for ColourCmd {
                 p.node.map_or(Op::VisibleAll(on), |n| Op::Visible(n, on))
             }
         };
-        let paged = !p.nodes.is_empty() || p.after.is_some() || p.limit.is_some();
+        let paged =
+            !p.nodes.is_empty() || p.shown_from.is_some() || p.after.is_some() || p.limit.is_some();
         if paged && op != Op::Get {
             return Err(Diagnostic::new(
                 INSPECT_INVALID,
-                "`nodes`, `after` and `limit` go with `op = \"get\"` only",
+                "`nodes`, `shown_from`, `after` and `limit` go with `op = \"get\"` only",
             ));
         }
-        if p.nodes.len() > MAX_SHOWN {
+        if p.shown_from.is_some() && !p.nodes.is_empty() {
+            return Err(Diagnostic::new(
+                INSPECT_INVALID,
+                "`nodes` and `shown_from` name the same thing, give one",
+            ));
+        }
+        if p.nodes.len() > MAX_SHOWN as usize {
             return Err(Diagnostic::new(
                 INSPECT_INVALID,
                 format!("`nodes` names {} nodes, at most {MAX_SHOWN}", p.nodes.len()),
@@ -372,7 +384,13 @@ impl Command<Ctx> for ColourCmd {
             }
             Err(e) => return Err(e),
         };
-        if let Some(n) = p.nodes.iter().chain(&p.after).find(|n| **n >= h.len()) {
+        if let Some(n) = p
+            .nodes
+            .iter()
+            .chain(&p.after)
+            .chain(&p.shown_from)
+            .find(|n| **n >= h.len())
+        {
             return Err(Diagnostic::new(
                 INSPECT_INVALID,
                 format!("the hierarchy has {} nodes, no node {n}", h.len()),
@@ -387,10 +405,18 @@ impl Command<Ctx> for ColourCmd {
             }
             (store.version(), store.current_entry())
         };
+        let block: Vec<u32>;
+        let nodes: &[u32] = match p.shown_from {
+            Some(from) => {
+                block = (from..h.len().min(from.saturating_add(MAX_SHOWN))).collect();
+                &block
+            }
+            None => &p.nodes,
+        };
         let page = Page {
             after: p.after,
             limit,
-            nodes: &p.nodes,
+            nodes,
         };
         Ok(out(h, version, &entry, &page))
     }

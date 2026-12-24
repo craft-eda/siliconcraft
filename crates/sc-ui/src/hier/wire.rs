@@ -223,8 +223,27 @@ pub struct ShownWire {
     pub from: Option<u32>,
 }
 
-/// The most nodes one ask of shown colours names (the server's bound).
-pub const SHOWN_MAX: usize = 200;
+/// The most nodes one ask of shown colours covers (the server's bound): the size of a block.
+pub const SHOWN_MAX: u32 = 200;
+
+/// The first node of the block of shown colours that holds `node`.
+#[must_use]
+pub fn block_of(node: u32) -> u32 {
+    node - node % SHOWN_MAX
+}
+
+/// The parameters of the ask of the shown colours of the block at `from` for `version`.
+#[must_use]
+pub fn shown_params(from: u32, version: u64) -> Value {
+    json!({"shown_from": from, "since": version, "limit": 1})
+}
+
+/// The parameters of the poll of the colours: the version the window has. One function for the
+/// window and the export, so the request of a state is written once.
+#[must_use]
+pub fn poll_params(version: u64) -> Value {
+    json!({"since": version})
+}
 
 /// The check of one kind of the endpoints of a subtree.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
@@ -301,8 +320,15 @@ pub enum Ask {
     Colour { cid: String, params: Value },
     /// `view.select` with `params`.
     Select { cid: String, params: Value },
-    /// The colours the nodes show (`view.colour` with `nodes`).
-    Shown { cid: String, nodes: Vec<u32> },
+    /// The colours the nodes of the block that starts at node `from` show (`view.colour` with
+    /// `shown_from`), for the state of `version`. The blocks are fixed ([`block_of`]) and the
+    /// request holds the version, so it is the same request for the same state whatever rows are
+    /// on screen.
+    Shown {
+        cid: String,
+        from: u32,
+        version: u64,
+    },
     /// The page of coloured rows after the node `after` (`view.colour` with `after`).
     ColourPage { cid: String, after: u32 },
     /// A node in full with the path to it.
@@ -461,11 +487,11 @@ pub fn serve(api: &Api, ask: Ask) -> Answer {
         Ask::Colour { cid, params } => cmd(api, cid, "view.colour", params, colour_reply),
         Ask::Select { cid, params } => cmd(api, cid, "view.select", params, colour_reply),
         // One row is enough: the answer is read for `shown`.
-        Ask::Shown { cid, nodes } => cmd(
+        Ask::Shown { cid, from, version } => cmd(
             api,
             cid,
             "view.colour",
-            &json!({"nodes": nodes, "limit": 1}),
+            &shown_params(*from, *version),
             colour_reply,
         ),
         Ask::ColourPage { cid, after } => cmd(

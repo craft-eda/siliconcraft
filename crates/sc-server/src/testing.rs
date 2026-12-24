@@ -398,16 +398,22 @@ pub fn write_hier_checkpoint(dir: &Path) -> PathBuf {
 /// 100). The die holds them (at least 10000 x 10000). With more than 24 000 cells in all, the
 /// coarse levels of the hierarchy layer are rasters.
 pub fn write_hier_checkpoint_with(dir: &Path, per: usize) -> PathBuf {
-    hier_checkpoint(dir, per, [300, 400])
+    hier_checkpoint(dir, per, [300, 400], false)
+}
+
+/// [`write_hier_checkpoint`] with a third level: `blk` holds the hierarchy `inner` (module `I`:
+/// `i0` to `i3`), so the hierarchy has the levels `top`, `blk` and `rest`, `inner`.
+pub fn write_deep_hier_checkpoint(dir: &Path) -> PathBuf {
+    hier_checkpoint(dir, 4, [300, 400], true)
 }
 
 /// [`write_hier_checkpoint_with`] with the cells side by side (a pitch of 100 x 200, the size of a
 /// cell), so a bin inside a hierarchy is covered whole.
 pub fn write_hier_checkpoint_packed(dir: &Path, per: usize) -> PathBuf {
-    hier_checkpoint(dir, per, [100, 200])
+    hier_checkpoint(dir, per, [100, 200], false)
 }
 
-fn hier_checkpoint(dir: &Path, per: usize, [px, py]: [i32; 2]) -> PathBuf {
+fn hier_checkpoint(dir: &Path, per: usize, [px, py]: [i32; 2], deep: bool) -> PathBuf {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libset(dir)).unwrap();
@@ -425,7 +431,16 @@ fn hier_checkpoint(dir: &Path, per: usize, [px, py]: [i32; 2]) -> PathBuf {
         t.add_inst(sc_db::ROOT_SCOPE, &format!("r{i}"), r, cell)
             .unwrap();
     }
-    let cells = i32::try_from(2 * per + 1).unwrap();
+    if deep {
+        let i = t.add_module("I");
+        t.add_inst(sc_db::ROOT_SCOPE, "inner", b, MasterRef::Module(i))
+            .unwrap();
+        for k in 0..per {
+            t.add_inst(sc_db::ROOT_SCOPE, &format!("i{k}"), i, cell)
+                .unwrap();
+        }
+    }
+    let cells = i32::try_from((if deep { 3 } else { 2 }) * per + 1).unwrap();
     t.set_die(Some(Rect::new(
         Point { x: 0, y: 0 },
         Point {

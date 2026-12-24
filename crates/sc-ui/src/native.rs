@@ -8,8 +8,8 @@
 //! generated|classic` and `--preset NAME` override either.
 //!
 //! With `--export-web DIR` there is no window either: the design of `--local CHECKPOINT` is
-//! written to `DIR` as the files of a static snapshot (`--title TEXT` names it, `--hier-depth N`
-//! and `--paths N` bound what is saved). The browser build of this binary is `sc_ui::web`.
+//! written to `DIR` as the files of a static snapshot (`--title TEXT` names it, `--hier-depth N`,
+//! `--hier-nodes N`, `--colour-depths N` and `--paths N` bound what is saved). The browser build of this binary is `sc_ui::web`.
 
 use sc_ui::snapshot::{Look, Options, Overlay};
 use sc_ui::{LocalSpec, OpenSpec, RemoteSpec, RemoteStart};
@@ -78,6 +78,16 @@ fn export_flag(
             o.hier_depth = value("a number of levels")?
                 .parse()
                 .map_err(|_| "--hier-depth is a number")?;
+        }
+        "--hier-nodes" => {
+            o.hier_nodes = value("a number of nodes")?
+                .parse()
+                .map_err(|_| "--hier-nodes is a number")?;
+        }
+        "--colour-depths" => {
+            o.colour_depths = value("a number of levels")?
+                .parse()
+                .map_err(|_| "--colour-depths is a number")?;
         }
         "--paths" => {
             o.paths = value("a number of paths")?

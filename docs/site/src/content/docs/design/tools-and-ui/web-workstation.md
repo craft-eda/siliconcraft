@@ -15,7 +15,15 @@ The query routes of `siliconcraft serve` carry the content id in the path, and t
 
 ## Export
 
-`sc-ui --local CHECKPOINT --export-web DIR` opens the checkpoint through the same `Session` and `Connected` as the window, with a recording client under the session (`Api::recording`), and works the panels as a user does: the hierarchy opened to `--hier-depth`, the timing panel shown, the first `--paths` paths selected. Whatever the panels ask is saved. An answer that only says that a job is still running is asked again until the job has ended, and the export fails if it does not end: a page over files would show it running for ever. The tiles of the layout groups are walked from the top tile down; a tile with no content has none below it. The export refuses a file that holds the checkpoint path, its own folder or the home folder, and two requests that get one file name.
+`sc-ui --local CHECKPOINT --export-web DIR` opens the checkpoint through the same `Session` and `Connected` as the window, with a recording client under the session (`Api::recording`), and works the panels as a user does: the hierarchy opened a level at a time down to `--hier-depth` levels (every level by default) as long as at most `--hier-nodes` nodes are known (4,000 by default; a level is opened whole or not at all, in tree order, so the result does not depend on the order of the answers), the colours of the hierarchy (below), the timing panel shown, the first `--paths` paths selected. Whatever the panels ask is saved. An answer that only says that a job is still running is asked again until the job has ended, and the export fails if it does not end: a page over files would show it running for ever. The tiles of the layout groups are walked from the top tile down; a tile with no content has none below it. The export refuses a file that holds the checkpoint path, its own folder or the home folder, and two requests that get one file name.
+
+## Colours of the hierarchy
+
+The colours are the state of the one server, and a command changes it, so a snapshot holds them as states. The export runs "Colour by depth" at every level the hierarchy has (1 up to the last level, at most `--colour-depths`, 8 by default) and then "Clear colours", through `Hier::colour_depth_from` and `Hier::clear_all` that the buttons call, one after the other with nothing else running. Each state saves the answer of its command, the poll of its version, the colours of the rows and the tiles of its group `hier-<digest>` (a named group in the index; the groups are at most as many as the levels). A state that is made again in the browser (Apply 3, Apply 1, Apply 3) answers from the same files. The client never derives a colour; it reads the answers.
+
+A request names one state and nothing else. The colour a row shows is asked as a fixed block of 200 nodes (`view.colour` with `shown_from`, the first node of the block) with the version of the state in `since`, by the desktop window too: a list of the rows on screen could never match a saved file. The recorder keeps the first answer to a command, so an answer that was on its way while the next state was made does not replace the one of its state.
+
+In a snapshot the versions do not only grow. A state of a lower version than the window shows drops everything the window knew of the colours (this is also right for a server that started again), and an answer for a version other than the window's is dropped (older) or waits for the poll (newer).
 
 ## Transport and driver
 
@@ -23,7 +31,7 @@ A browser has no threads and no blocking fetch, and the session is not rewritten
 
 ## Decisions
 
-- **Static files, no server.** Cloudflare static assets allow 20,000 files per version on the free plan and 100,000 on the paid plan, 25 MiB per file, and answer a `Range` request with the whole file (so a packed file with an offset table does not work there). One file per tile and group therefore fits a design up to that many tiles with content, summed over the groups; a routed Ibex has 939.
+- **Static files, no server.** Cloudflare static assets allow 20,000 files per version on the free plan and 100,000 on the paid plan, 25 MiB per file, and answer a `Range` request with the whole file (so a packed file with an offset table does not work there). One file per tile and group therefore fits a design up to that many tiles with content, summed over the groups; a routed Ibex has 1,301, of which 362 are the colours of its hierarchy.
 - **A pending failure and a rerun, not async.** The blocking client and the panels stay as they are. The cost is that a request with several dependent files runs once per file; each run is a few map lookups.
 - **One path.** The web build has no other user interface and no second fetch layer: `Api` and `TileSource` have a snapshot implementation next to the HTTP one.
 - **Crates.** `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys` and `web-sys` (MIT or Apache-2.0) are in the lock file through eframe's web runner; `wasm-bindgen-cli` of the dev shell is the version of the lock file, and `cargo xtask web` checks that.
@@ -34,11 +42,11 @@ Measured on 2026-12-24. Ibex is `ibex.minimal` of the PULP corpus on sky130, rou
 
 | | Files | Size | Largest file | Tiles |
 | --- | --- | --- | --- | --- |
-| Ibex, routed | 958 | 8.1 MB | 119 KB (a tile) | 939 |
+| Ibex, routed, with the colours of its six levels | 1,349 | 8.8 MB | 119 KB (a tile) | 1,301 |
 | Demo fixture (120 rows, 51,000 cells, one metal) | 823 | 1.8 MB | 40 KB (a tile) | 816 |
 | Hierarchy fixture (25,201 cells, two modules) | 282 | 63 KB | 2.3 KB | 273 |
 
-- Ibex was driven with the mouse: the routing layers, a zoom, a click on a net, and the worst timing path in the Path Inspector and on the canvas.
+- Ibex was driven with the mouse: the routing layers, a zoom, a click on a net, "Colour by depth" at levels 1 and 3, "Clear colours", and the worst timing path in the Path Inspector and on the canvas.
 - The page is `app/sc-ui_bg.wasm` of 19 MB (5.9 MB with gzip, 4.4 MB with brotli; the limit is 25 MiB per file) and `sc-ui.js` of 154 KB. The window is up 0.5 to 1.7 s after the start of the load from the local server.
 - No real GPU was used.
 
