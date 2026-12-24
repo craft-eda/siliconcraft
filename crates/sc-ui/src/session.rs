@@ -788,7 +788,7 @@ fn wait_for_socket(path: &Path, owned: &mut Owned, cancel: &AtomicBool) -> Resul
         if cancel.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
-        if std::os::unix::net::UnixStream::connect(path).is_ok() {
+        if sc_tiles::http::Conn::connect(&sc_tiles::http::Target::Unix(path.to_owned())).is_ok() {
             return Ok(());
         }
         if let Some(child) = owned.children.last_mut()

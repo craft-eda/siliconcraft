@@ -25,6 +25,7 @@ mod session;
 mod settings;
 mod slot;
 mod snap;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod snapshot;
 #[cfg(test)]
 mod testwait;
@@ -33,7 +34,9 @@ mod timing;
 mod toolbar;
 pub mod view_style;
 mod vruler;
-pub use app::{Workstation, native_options};
+pub use app::Workstation;
+#[cfg(not(target_arch = "wasm32"))]
+pub use app::native_options;
 pub use model::OpenSpec;
 pub use session::{LocalSpec, RemoteSpec, RemoteStart};
 

@@ -1329,6 +1329,7 @@ impl Core {
 
     /// The GPU state is new (a snapshot paints each frame with a fresh one): every decoded blob is
     /// uploaded again from its cached bytes, as after a cleared GPU. The pick data stays.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub fn gpu_lost(&mut self) {
         for p in std::iter::once(&mut self.active).chain(self.staging.as_mut()) {
             p.reupload_decoded();
@@ -1336,6 +1337,7 @@ impl Core {
     }
 
     /// Decodes for an upload after [`Core::gpu_lost`] are still on their way.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     #[must_use]
     pub fn reuploading(&self) -> bool {
         !self.active.reupload.is_empty()
@@ -1800,6 +1802,7 @@ pub fn pick(tile: &Tile, p: [f64; 2], tol: f64, shows: &dyn Fn(Kind) -> bool) ->
     None
 }
 
+#[cfg(any(test, not(target_arch = "wasm32")))]
 pub(crate) mod offscreen;
 #[cfg(test)]
 mod render;

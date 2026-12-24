@@ -5,6 +5,7 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
@@ -89,7 +90,15 @@ impl Conn {
                 s.set_nodelay(true)?;
                 Box::new(s)
             }
+            #[cfg(unix)]
             Target::Unix(p) => Box::new(UnixStream::connect(p)?),
+            #[cfg(not(unix))]
+            Target::Unix(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Unix sockets are not available on this target",
+                ));
+            }
         };
         Ok(Conn {
             io: BufReader::new(s),

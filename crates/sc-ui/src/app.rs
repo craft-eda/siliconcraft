@@ -42,13 +42,10 @@ impl TitlebarIcon {
         let (mark, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
         let texture = self
             .texture
-            .get_or_init(|| match eframe::icon_data::from_png_bytes(bytes) {
-                Ok(icon) => Ok(ui.ctx().load_texture(
+            .get_or_init(|| match decode_icon(bytes) {
+                Ok(([width, height], rgba)) => Ok(ui.ctx().load_texture(
                     "siliconcraft-titlebar",
-                    egui::ColorImage::from_rgba_unmultiplied(
-                        [icon.width as usize, icon.height as usize],
-                        &icon.rgba,
-                    ),
+                    egui::ColorImage::from_rgba_unmultiplied([width, height], &rgba),
                     egui::TextureOptions::LINEAR,
                 )),
                 Err(error) => {
@@ -142,10 +139,35 @@ impl Tool {
     }
 }
 
+/// The size and the RGBA pixels of a PNG icon.
+#[cfg(not(target_arch = "wasm32"))]
+fn decode_icon(bytes: &[u8]) -> Result<([usize; 2], Vec<u8>), String> {
+    let icon = eframe::icon_data::from_png_bytes(bytes).map_err(|e| e.to_string())?;
+    Ok(([icon.width as usize, icon.height as usize], icon.rgba))
+}
+
+/// The size and the RGBA pixels of a PNG icon (the browser build has no `eframe::icon_data`).
+#[cfg(target_arch = "wasm32")]
+fn decode_icon(bytes: &[u8]) -> Result<([usize; 2], Vec<u8>), String> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let mut buf = vec![0; reader.output_buffer_size().ok_or("the icon is too large")?];
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    let px = &buf[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => px.to_vec(),
+        png::ColorType::Rgb => px.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        other => return Err(format!("unsupported icon colour type {other:?}")),
+    };
+    Ok(([info.width as usize, info.height as usize], rgba))
+}
+
 /// The same native viewport is used by the app and the review capture.
 ///
 /// # Errors
 /// Returns the PNG decode error if the committed application icon is invalid.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn native_options() -> Result<eframe::NativeOptions, Box<dyn std::error::Error>> {
     let icon = eframe::icon_data::from_png_bytes(sc_craft_adapter::brand::APP_ICON_PNG)?;
     Ok(eframe::NativeOptions {

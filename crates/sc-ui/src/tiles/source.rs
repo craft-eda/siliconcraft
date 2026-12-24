@@ -327,11 +327,11 @@ const MAX_TILE_FILE: u64 = 64 << 20;
 
 /// Creates `folder` and its parents; the ones made here are for the user only.
 fn make_private_dirs(folder: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)
+    let mut dirs = fs::DirBuilder::new();
+    dirs.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dirs, 0o700);
+    dirs.create(folder)
 }
 
 fn folder_size(dir: &Path) -> u64 {

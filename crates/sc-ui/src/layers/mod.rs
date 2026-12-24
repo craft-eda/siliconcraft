@@ -12,7 +12,9 @@ mod tests;
 pub mod view;
 
 pub use command::{is_layers as is_layers_line, parse as parse_command};
-pub use presets::{BUILTIN, SavedPresets};
+#[cfg(not(target_arch = "wasm32"))]
+pub use presets::BUILTIN;
+pub use presets::SavedPresets;
 pub use project::Projection;
 
 use sc_tiles::Kind;
