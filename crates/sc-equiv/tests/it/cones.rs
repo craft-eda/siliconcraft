@@ -1416,6 +1416,32 @@ fn a_false_enum_fact_proves_nothing() {
     assert!(m.contains("claims are not proved: fact 0"), "{m}");
 }
 
+/// The fact that the two bits of register `reg` of the top are 0, 1 or 2.
+fn three_states_of(reg: u32) -> Facts {
+    let bit = |bit| RegLit {
+        reg,
+        bit,
+        inverted: false,
+    };
+    let fact = Fact {
+        kind: FactKind::Enum,
+        source: "the state".to_owned(),
+        bits: vec![bit(0), bit(1)],
+        allowed: [[0, 0], [1, 0], [0, 1]]
+            .map(|v| {
+                Bits4::new(
+                    v.map(|b| if b == 1 { Bit4::One } else { Bit4::Zero })
+                        .to_vec(),
+                )
+            })
+            .to_vec(),
+    };
+    Facts {
+        modules: vec![vec![fact]],
+        ..Facts::default()
+    }
+}
+
 /// `q` needs a chosen value and reads no fact, and `z` reads one and is wrong. So the certificate for `y`
 /// has no fact, and the proof for `q` that was made with the fact is still in it.
 #[test]
@@ -1460,28 +1486,7 @@ fn a_proof_beside_a_fact_that_nothing_needs_is_kept() {
         b.output("z", z);
         model(vec![b.0])
     };
-    let bit = |bit| RegLit {
-        reg: 1,
-        bit,
-        inverted: false,
-    };
-    let fact = Fact {
-        kind: FactKind::Enum,
-        source: "the state".to_owned(),
-        bits: vec![bit(0), bit(1)],
-        allowed: [[0, 0], [1, 0], [0, 1]]
-            .map(|v| {
-                Bits4::new(
-                    v.map(|b| if b == 1 { Bit4::One } else { Bit4::Zero })
-                        .to_vec(),
-                )
-            })
-            .to_vec(),
-    };
-    let said = Facts {
-        modules: vec![vec![fact]],
-        ..Facts::default()
-    };
+    let said = three_states_of(1);
     let spec = spec_after(1, ("rst", Level::High));
     for facts in [&Facts::default(), &said] {
         let with = (&[Fault::OpenForFree][..], None, facts);
@@ -1491,4 +1496,66 @@ fn a_proof_beside_a_fact_that_nothing_needs_is_kept() {
         let s = f.files.check(&f.files.certificate, &f.proved).unwrap();
         assert_eq!((s.chosen, s.on_facts), (1, 0));
     }
+}
+
+/// Gold of the tests below: `s` goes 0, 1, 2, 0 when `on` is 1, `y` is `x` in the state 1 and a product of
+/// the inputs else, and `z` says whether the state is 2. The netlist has 0 for `x` in `y`, and `z` is the high
+/// bit of the state when it `needs` the fact.
+fn state_and_choice(netlist: bool, needs: bool) -> B {
+    let mut b = B::new("top");
+    let clk = b.input("clk", 1);
+    let rst = b.input("rst", 1);
+    let [a, c, e, on] = ["a", "c", "e", "on"].map(|n| b.input(n, 1));
+    let s = b.sig(2);
+    let two = |v: u8| {
+        let bit = |b| if b == 1 { Bit4::One } else { Bit4::Zero };
+        Bits4::new([v & 1, v >> 1].map(bit).to_vec())
+    };
+    let values = [0, 1, 2].map(|v| b.konst(two(v)));
+    let [is0, is1, is2] = [0, 1, 2].map(|k| b.node(Op::Eq, &[s, values[k]], 1));
+    let next = b.node(MUX, &[is1, values[2], values[0]], 2);
+    let next = b.node(MUX, &[is0, values[1], next], 2);
+    let next = b.node(MUX, &[on, next, s], 2);
+    b.reg("s[1:0]", clk, next, s).sync_rst = Some((rst, two(0)));
+    let (first, last) = if netlist { ([c, e], a) } else { ([a, c], e) };
+    let product = b.node(Op::And, &first, 1);
+    let product = b.node(Op::And, &[product, last], 1);
+    let x = b.bit(if netlist { Bit4::Zero } else { Bit4::X });
+    let y = b.node(MUX, &[is1, x, product], 1);
+    b.output("y", y);
+    let high = b.node(Op::Slice { lo: 1, width: 1 }, &[s], 1);
+    b.output("z", if netlist && needs { high } else { is2 });
+    b
+}
+
+/// The check of [`state_and_choice`] with what the RTL says about the state. No claim fails, and those
+/// that read an undefined bit are open for free values.
+fn state_and_choice_run(needs: bool) -> (Found, sc_equiv::cert::checker::cones::Stats) {
+    let [gold, imp] = [false, true].map(|n| model(vec![state_and_choice(n, needs).0]));
+    let spec = spec_after(1, ("rst", Level::High));
+    let faults = [Fault::OpenForFree, Fault::FailuresAreOpen];
+    let said = three_states_of(0);
+    let with = (&faults[..], None, &said);
+    let f = check_with((&gold, &imp), &spec, &Rules::exact(), 1, with).unwrap();
+    assert_eq!(f.proved, [true, true], "{}", f.table);
+    let s = f.files.check(&f.files.certificate, &f.proved).unwrap();
+    (f, s)
+}
+
+/// Every claim is open for free values and holds for chosen ones, and each reads the state. Facts would hold
+/// too, but none is asked.
+#[test]
+fn no_fact_is_asked_when_chosen_values_are_enough() {
+    let (f, s) = state_and_choice_run(false);
+    assert_eq!(f.files.certificate.facts, [], "{}", f.table);
+    assert_eq!((s.chosen, s.facts, s.on_facts, f.again), (1, 0, 0, 0));
+}
+
+/// `z` needs the fact and `y` a chosen value. `y` and the two bits of the state were proved in the question with
+/// chosen values and read the fact too, so their proofs are made again.
+#[test]
+fn a_fact_that_comes_last_redoes_what_reads_it() {
+    let (f, s) = state_and_choice_run(true);
+    assert_eq!(f.files.certificate.facts.len(), 1, "{}", f.table);
+    assert_eq!((s.chosen, s.facts, f.again), (1, 1, 3));
 }

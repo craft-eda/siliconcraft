@@ -1089,6 +1089,10 @@ pub struct Count {
     on_facts_chosen: u32,
     on_facts_both: u32,
     on_facts_cell: u32,
+    /// Those of `on_facts` where the engine asks for facts after the chosen values, and those of them where
+    /// it proves a point for chosen values twice.
+    on_facts_late: u32,
+    on_facts_again: u32,
     /// With a claim on a fact beside a bit that is not proved, and with a reachable difference.
     on_facts_partly: u32,
     on_facts_differ: u32,
@@ -1494,6 +1498,11 @@ fn one(seed: u64, case: Option<Case>, n: &mut Count) {
             with.push(Fault::AnyChoice(seed));
         }
     }
+    // The facts come after the chosen values when no claim fails.
+    let known = !facts.modules.iter().all(Vec::is_empty);
+    if known && r.below(2) == 0 {
+        with.push(Fault::FailuresAreOpen);
+    }
     let run = |facts: &Facts| -> Found {
         check_with((&g, &imp), &sp, &rules, seed, (&with, None, facts))
             .unwrap_or_else(|d| panic!("seed {seed}: {d:?}"))
@@ -1560,6 +1569,9 @@ fn one(seed: u64, case: Option<Case>, n: &mut Count) {
                 n.on_facts_chosen += u32::from(all && s.chosen > 0);
                 n.on_facts_both += u32::from(all && s.chosen > 0 && flop);
                 n.on_facts_cell += u32::from(all && !both.boxes.is_empty());
+                let late = with.contains(&Fault::FailuresAreOpen);
+                n.on_facts_late += u32::from(all && late);
+                n.on_facts_again += u32::from(all && found.again > 0);
                 if all {
                     let without = run(&Facts::default()).proved.contains(&false);
                     n.on_facts_needed += u32::from(without);
@@ -1568,7 +1580,6 @@ fn one(seed: u64, case: Option<Case>, n: &mut Count) {
         }
     }
     let models = (&g, &imp, &sp, &rules, &facts);
-    let known = !facts.modules.iter().all(Vec::is_empty);
     n.with_facts += u32::from(known);
     n.false_facts += u32::from(found.facts_dropped > 0);
     n.open_with_facts += u32::from(known && !bad.contains(&true) && found.proved.contains(&false));
@@ -1692,6 +1703,8 @@ fn a_bit_proved_on_a_fact_has_no_reachable_difference() {
         ("and a chosen value", n.on_facts_chosen),
         ("and both", n.on_facts_both),
         ("and a cell", n.on_facts_cell),
+        ("after the chosen values", n.on_facts_late),
+        ("and a second proof for chosen values", n.on_facts_again),
         ("beside an open bit", n.on_facts_partly),
         ("beside a difference", n.on_facts_differ),
     ] {

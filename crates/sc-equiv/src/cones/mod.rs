@@ -26,6 +26,7 @@
 //! A point that is not proved for every state of the netlist is asked again for those in which the facts
 //! of the RTL hold that it reads (`facts`): that a register has one of the values of its enum type. The
 //! facts are points themselves, proved together for a step and in the base, and a false one is dropped.
+//! They come at once when a point fails, and after the chosen values when one is only open.
 //!
 //! A guess of the samples whose point fails is taken back and the points that read it are asked
 //! again, a bounded number of times.
@@ -157,6 +158,8 @@ pub enum Fault {
     LostSteps,
     /// When a claim reads an undefined bit, no claim but those about flops is proved for all values.
     OpenForFree,
+    /// A claim about every state that fails counts as open, as if the solver had given up.
+    FailuresAreOpen,
     /// The chosen values are random functions of the netlist and the inputs, by this seed.
     AnyChoice(u64),
     /// Every point that rests on a chosen value counts as one that changes with it.
@@ -219,6 +222,7 @@ fn spoil_map(step: &Step, map: &mut RegisterMap, faults: &[Fault]) {
             | Fault::NoComparePoint { .. }
             | Fault::OtherInput
             | Fault::OpenForFree
+            | Fault::FailuresAreOpen
             | Fault::AnyChoice(_)
             | Fault::Leak
             | Fault::LostSteps => continue,
@@ -256,6 +260,7 @@ fn spoil_points(step: &Step, points: &mut Points, faults: &[Fault]) {
             | Fault::NoEntry { .. }
             | Fault::OtherInput
             | Fault::OpenForFree
+            | Fault::FailuresAreOpen
             | Fault::AnyChoice(_)
             | Fault::Leak
             | Fault::LostSteps => continue,
@@ -310,6 +315,10 @@ struct Run<'a> {
     work: Work,
     /// The values of undefined bits, for the points that stayed open without.
     choices: Choices,
+    /// The points whose proof is in a question with chosen values, also those that read none.
+    beside_choices: BTreeSet<(u8, usize)>,
+    /// The points of `beside_choices` that were proved again for the states of facts.
+    again: u64,
 }
 
 impl Run<'_> {
@@ -332,16 +341,14 @@ impl Run<'_> {
             self.answer(&flops, false, false)?;
         }
         self.answer(&others, of_fault, false)?;
-        if self.map.facts().is_empty() && !self.candidates.is_empty() {
+        // Only a fact can help a point that fails. The others may be proved for chosen values (`last`).
+        let answers = self.answers(&points);
+        let fails = answers.iter().any(|a| matches!(a, Answer::Fails(_)));
+        if fails && self.map.facts().is_empty() && !self.candidates.is_empty() {
             let open = self.open(&points);
             self.find_facts(&open)?;
             if !self.map.facts().is_empty() {
-                // The facts read flops of their own, with entries that have points too.
-                points = points::collect(step, &self.map);
-                spoil_points(step, &mut points, self.cfg.faults);
-                let is_new = |p: &&Point| !self.known.contains_key(&slot(p.what));
-                let new: Vec<Point> = points.list.iter().filter(is_new).copied().collect();
-                self.answer(&new, of_fault, false)?;
+                points = self.with_new_points()?;
                 let open = self.open(&points);
                 self.answer(&open, of_fault, true)?;
             }
@@ -492,6 +499,11 @@ impl Run<'_> {
                 let holds = r.answers.iter_mut().filter(|a| **a == Answer::Holds);
                 holds.for_each(|a| *a = Answer::Open);
             }
+        }
+        if !facts && self.cfg.faults.contains(&Fault::FailuresAreOpen) {
+            let fails = r.answers.iter_mut();
+            let fails = fails.filter(|a| matches!(a, Answer::Fails(_)));
+            fails.for_each(|a| *a = Answer::Open);
         }
         self.work = self.work.plus(r.work);
         self.sections.push(r.section);
@@ -664,66 +676,23 @@ impl Run<'_> {
 
     /// Asks the points that stayed open once more, with the carries inside the words: for free values
     /// of the undefined bits first, and those that are still open for chosen ones. A failure for
-    /// those says nothing: the point stays open. Then the base again, for the run of gold with these
-    /// values.
+    /// those says nothing: the point stays open. Facts come after that, when a point is still open. Then the
+    /// base again, for the run of gold with these values.
     fn last(&mut self, asked: &mut Asked) -> Result<(), Diagnostic> {
         let step = self.step;
-        let list = &asked.points.list;
-        let open: Vec<usize> = (0..list.len())
-            .filter(|k| asked.answers[*k] == Answer::Open)
+        let list = asked.points.list.iter().zip(&asked.answers);
+        let open: Vec<Point> = list
+            .filter(|(_, a)| **a == Answer::Open)
+            .map(|(p, _)| *p)
             .collect();
-        let points: Vec<Point> = open.iter().map(|k| list[*k]).collect();
         // The map is final here: the values read it, and no entry comes or goes after them.
-        self.choices = fill::choices(step, &self.map, &points, self.effort.seed)?;
-        for f in self.cfg.faults {
-            if let Fault::AnyChoice(seed) = f {
-                self.choices.randomize(step, &self.map, *seed);
-            }
+        self.choose(&open)?;
+        self.passes(asked)?;
+        let is_open = asked.answers.iter().any(|a| !a.is_proved());
+        if is_open && self.map.facts().is_empty() && !self.candidates.is_empty() {
+            self.facts_after_all(asked, &open)?;
         }
-        let free = Effort {
-            carries: true,
-            ..self.effort
-        };
-        let more = Effort {
-            again: 4 * self.effort.again,
-            ..free
-        };
-        let mut passes = vec![(false, free), (true, more)];
-        // With facts every question is about their states.
-        let facts = !self.map.facts().is_empty();
-        if self.choices.is_empty() {
-            passes = vec![(false, more)];
-        } else if self.cfg.faults.contains(&Fault::OpenForFree) {
-            passes.remove(0);
-        }
-        for (chosen, effort) in passes {
-            let open: Vec<usize> = (0..list.len())
-                .filter(|k| asked.answers[*k] == Answer::Open)
-                .collect();
-            if open.is_empty() {
-                break;
-            }
-            let points: Vec<Point> = open.iter().map(|k| list[*k]).collect();
-            let choices = chosen.then_some(&self.choices);
-            let how = (choices, facts);
-            let r = points::prove(step, &self.map, &points, how, &effort, self.job)?;
-            self.work = self.work.plus(r.work);
-            self.sections.push(r.section);
-            let rests = self.reads(&points, &|v| chosen && self.choices.has(v));
-            for ((k, a), rests) in open.into_iter().zip(r.answers).zip(rests) {
-                if facts && a == Answer::Holds {
-                    asked.on_facts[k] = true;
-                    self.on_facts.insert(slot(list[k].what));
-                }
-                match a {
-                    Answer::Holds if rests => asked.answers[k] = Answer::Chosen,
-                    Answer::Holds => asked.answers[k] = Answer::Holds,
-                    // A failure for all values is one of the design.
-                    Answer::Fails(_) if !chosen => asked.answers[k] = a,
-                    _ => {}
-                }
-            }
-        }
+        let list = &asked.points.list;
         // Simulation: does a defined bit change with one of these bits all the same? All points that
         // read one are looked at: a claim of the reset phase can rest on a value too.
         let reads = self.reads(list, &|v| self.choices.has(v));
@@ -739,6 +708,154 @@ impl Run<'_> {
         let proved: Vec<bool> = asked.answers.iter().map(Answer::is_proved).collect();
         asked.base = base::check(self, list, (&proved, &asked.on_facts))?;
         Ok(())
+    }
+
+    /// Chooses the values of the undefined bits that `points` read, with the present facts.
+    fn choose(&mut self, points: &[Point]) -> Result<(), Diagnostic> {
+        self.choices = fill::choices(self.step, &self.map, points, self.effort.seed)?;
+        for f in self.cfg.faults {
+            if let Fault::AnyChoice(seed) = f {
+                self.choices.randomize(self.step, &self.map, *seed);
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks the open points for free values and then for the chosen ones, for the states of the facts when
+    /// the map has some.
+    fn passes(&mut self, asked: &mut Asked) -> Result<(), Diagnostic> {
+        let step = self.step;
+        let list = &asked.points.list;
+        let free = Effort {
+            carries: true,
+            ..self.effort
+        };
+        let more = Effort {
+            again: 4 * self.effort.again,
+            ..free
+        };
+        let mut passes = vec![(false, free), (true, more)];
+        let facts = !self.map.facts().is_empty();
+        if self.choices.is_empty() {
+            passes = vec![(false, more)];
+        } else if self.cfg.faults.contains(&Fault::OpenForFree) {
+            passes.remove(0);
+        }
+        // A failure in a state that no fact allows is no last word.
+        let hide = !facts && self.cfg.faults.contains(&Fault::FailuresAreOpen);
+        for (chosen, effort) in passes {
+            let open: Vec<usize> = (0..list.len())
+                .filter(|k| asked.answers[*k] == Answer::Open)
+                .collect();
+            if open.is_empty() {
+                break;
+            }
+            let points: Vec<Point> = open.iter().map(|k| list[*k]).collect();
+            let choices = chosen.then_some(&self.choices);
+            let how = (choices, facts);
+            let r = points::prove(step, &self.map, &points, how, &effort, self.job)?;
+            self.work = self.work.plus(r.work);
+            self.sections.push(r.section);
+            let rests = self.reads(&points, &|v| chosen && self.choices.has(v));
+            for ((k, a), rests) in open.into_iter().zip(r.answers).zip(rests) {
+                let of = slot(list[k].what);
+                if facts && a == Answer::Holds {
+                    asked.on_facts[k] = true;
+                    self.on_facts.insert(of);
+                }
+                if chosen && a == Answer::Holds {
+                    self.beside_choices.insert(of);
+                }
+                match a {
+                    Answer::Holds if rests => asked.answers[k] = Answer::Chosen,
+                    Answer::Holds => asked.answers[k] = Answer::Holds,
+                    // A failure for all values is one of the design.
+                    Answer::Fails(_) if !chosen && !hide => asked.answers[k] = a,
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks for the facts that the open points read, and these points again. `chosen_for` are the points
+    /// whose undefined bits have values.
+    ///
+    /// The checker asks for chosen values in the states of the facts. A proof that was made before in a
+    /// question with chosen values is one of the same claim when neither the point nor one of its values
+    /// reads a fact. The other ones are made again. When all of that proves no more points than before, nothing changes.
+    fn facts_after_all(
+        &mut self,
+        asked: &mut Asked,
+        chosen_for: &[Point],
+    ) -> Result<(), Diagnostic> {
+        let proved = |a: &Asked| {
+            let points = a.points.list.iter().zip(&a.answers);
+            let of_both = |w: What| matches!(w, What::Compare(_) | What::Register(_));
+            points
+                .filter(|(p, a)| of_both(p.what) && a.is_proved())
+                .count()
+        };
+        for (p, a) in asked.points.list.iter().zip(&asked.answers) {
+            self.known.insert(slot(p.what), a.clone());
+        }
+        let open = self.open(&asked.points);
+        let sections = self.sections.len();
+        let mut now = None;
+        for _ in 0..FACT_TRIES {
+            self.find_facts(&open)?;
+            if self.map.facts().is_empty() {
+                break;
+            }
+            let points = self.with_new_points()?;
+            let answers = self.answers(&points);
+            let with = self.with_base(points, answers)?;
+            if with.base.facts.is_empty() || !with.base.pins.is_empty() {
+                now = Some(with);
+                break;
+            }
+            self.drop_facts(&with.base.facts);
+        }
+        if let Some(mut now) = now {
+            let choices = self.choices.clone();
+            self.choose(chosen_for)?;
+            let map = &self.map;
+            let of_facts = self.choices.reading(&|v| map.fact_at(v).is_some());
+            let reads = self.reads(&now.points.list, &|v| {
+                map.fact_of(v).is_some() || of_facts.contains(&v)
+            });
+            let mut again = 0;
+            let points = now.points.list.iter().zip(reads);
+            for (a, (p, reads)) in now.answers.iter_mut().zip(points) {
+                // A failure was one for a state that the facts may not allow.
+                let redo = reads && self.beside_choices.contains(&slot(p.what));
+                again += u64::from(redo);
+                if redo || matches!(a, Answer::Fails(_)) {
+                    *a = Answer::Open;
+                }
+            }
+            self.passes(&mut now)?;
+            if proved(&now) > proved(asked) {
+                self.again += again;
+                *asked = now;
+                return Ok(());
+            }
+            self.choices = choices;
+        }
+        self.sections.truncate(sections);
+        self.without_facts();
+        Ok(())
+    }
+
+    /// The points with those that the facts of the map add, which are asked.
+    fn with_new_points(&mut self) -> Result<Points, Diagnostic> {
+        // The facts read flops of their own, with entries that have points too.
+        let mut points = points::collect(self.step, &self.map);
+        spoil_points(self.step, &mut points, self.cfg.faults);
+        let is_new = |p: &&Point| !self.known.contains_key(&slot(p.what));
+        let new: Vec<Point> = points.list.iter().filter(is_new).copied().collect();
+        self.answer(&new, self.cfg.faults.contains(&Fault::OpenForFree), false)?;
+        Ok(points)
     }
 
     /// For each of `points` whether it reads a variable that is no gate and for which `is` holds.
@@ -853,6 +970,7 @@ fn count(run: &Run<'_>, end: &Asked, out: &mut Outcome) {
         ("map-flops", run.map.flops().count() as u64),
         ("facts-dropped", run.dropped_facts.len() as u64),
         ("facts", run.map.facts().len() as u64),
+        ("points-again-for-facts", run.again),
         (
             "points-on-facts",
             end.on_facts.iter().filter(|x| **x).count() as u64,
@@ -923,6 +1041,8 @@ pub(crate) fn check(
         sections: Vec::new(),
         work: Work::default(),
         choices: Choices::default(),
+        beside_choices: BTreeSet::new(),
+        again: 0,
     };
     let (mut end, rounds) = run.rounds(live)?;
     // With a claim that fails the netlist is not proved, whatever a hard claim beside it says.
@@ -953,6 +1073,10 @@ pub(crate) fn check(
     if run.map.facts().is_empty() {
         let sections = out.certificate.sections.iter_mut();
         sections.for_each(|s| s.facts = false);
+    } else {
+        // The checker asks for chosen values in the states of the facts (`Run::facts_after_all`).
+        let sections = out.certificate.sections.iter_mut();
+        sections.filter(|s| s.chosen).for_each(|s| s.facts = true);
     }
     out.certificate.sections.append(&mut end.base.sections);
     if cfg.faults.contains(&Fault::LostSteps) {
@@ -1042,6 +1166,8 @@ pub mod testing {
         pub flops_held: Vec<u32>,
         /// The facts of the certificate that hold, by position.
         pub facts_held: Vec<usize>,
+        /// The points that were proved for chosen values and again for the states of facts.
+        pub again: u64,
         /// The facts about flops that the check dropped.
         pub facts_dropped: u64,
     }
@@ -1185,6 +1311,7 @@ pub mod testing {
             held: out.held,
             flops_held: super::certify::latches(&step, &out.flops_held),
             facts_held: out.facts_held,
+            again: count("points-again-for-facts"),
             facts_dropped: count("facts-dropped"),
             proved: out.proved,
         })

@@ -636,6 +636,16 @@ impl Choices {
         self.value.get(&v).map(|l| at(g, values, *l))
     }
 
+    /// The variables whose value reads a leaf for which `is` holds.
+    pub(super) fn reading(&self, is: &dyn Fn(u32) -> bool) -> BTreeSet<u32> {
+        let reads = self.values(&mut view::Any, &mut |_, v| is(v));
+        let of = self
+            .value
+            .iter()
+            .filter(|(_, l)| reads[(**l >> 1) as usize]);
+        of.map(|(v, _)| *v).collect()
+    }
+
     /// Random functions in place of the values, for a test: any function is right where the encoder is.
     pub(super) fn randomize(&mut self, step: &Step, map: &RegisterMap, seed: u64) {
         let mut at = seed;
