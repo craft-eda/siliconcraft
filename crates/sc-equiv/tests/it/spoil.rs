@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, reason = "test code: one list of errors")]
 
 use sc_equiv::cert::checker::cones::file::{
-    Certificate, Choices, Entry, Linear, Rule, Section, Step,
+    Certificate, Choices, Entry, Fact, Linear, Rule, Section, Step,
 };
 use sc_equiv::cert::checker::cones::logic::Name;
 
@@ -11,6 +11,9 @@ use sc_equiv::cert::checker::cones::logic::Name;
 /// to spoil. `below(n)` draws a number below `n`.
 pub fn spoil(below: &mut dyn FnMut(usize) -> usize, cert: &mut Certificate) -> Option<String> {
     let small = |n: usize| u32::try_from(n).unwrap();
+    if !cert.facts.is_empty() && below(3) == 0 {
+        return in_facts(below, cert);
+    }
     if below(8) == 0 {
         return Some(in_flops(below, cert));
     }
@@ -60,6 +63,90 @@ pub fn spoil(below: &mut dyn FnMut(usize) -> usize, cert: &mut Certificate) -> O
     } else {
         in_entries(below, &mut cert.sections[k])
     }
+}
+
+/// A fact about one to three flops with random values.
+pub fn random_fact(below: &mut dyn FnMut(usize) -> usize, cert: &Certificate) -> Fact {
+    let bits = 1 + below(3);
+    let flops = (0..bits).map(|_| u32::try_from(cert.map.len() + below(5)).unwrap());
+    let flops = flops.collect();
+    let mut value = |_| [Some(false), Some(true), Some(false), Some(true), None][below(5)];
+    let values = (0..1 << bits).map(|_| (0..bits).map(&mut value).collect());
+    Fact {
+        flops,
+        values: values.take(1 + (bits - 1) * 2).collect(),
+    }
+}
+
+/// An error in the facts.
+fn in_facts(below: &mut dyn FnMut(usize) -> usize, cert: &mut Certificate) -> Option<String> {
+    let k = pick(below, cert.facts.len())?;
+    let small = |n: usize| u32::try_from(n).unwrap();
+    let other = small(cert.map.len() + below(5));
+    if below(6) == 0 {
+        let n = pick(below, cert.sections.len())?;
+        cert.sections[n].facts ^= true;
+        return Some(format!("section {n} is about other states"));
+    }
+    if below(8) == 0 {
+        let mut f = random_fact(below, cert);
+        std::mem::swap(&mut cert.facts[k], &mut f);
+        return Some(format!("fact {k} is {:?}", cert.facts[k]));
+    }
+    // An entry that names a flop of a fact, or a flop of a fact with one.
+    if below(8) == 0 {
+        let f = &cert.facts[k].flops;
+        let to = f[below(f.len())];
+        let (l, to) = if below(3) == 0 {
+            (to, other)
+        } else {
+            (other, to)
+        };
+        cert.flops.retain(|f| f.0 != l);
+        cert.flops.push((l, Entry::Latch(to, below(3) == 0)));
+        return Some(format!("flop {l} has the entry {to}"));
+    }
+    // A value of an undefined bit reads a flop of the fact.
+    if !cert.choices.leaves.is_empty() && below(4) == 0 {
+        let f = &cert.facts[k].flops;
+        let (l, to) = (below(cert.choices.leaves.len()), f[below(f.len())]);
+        cert.choices.leaves[l] = Name::State(to);
+        return Some(format!("leaf {l} of the choices is flop {to} of a fact"));
+    }
+    let f = &mut cert.facts[k];
+    let (v, b) = (pick(below, f.values.len())?, pick(below, f.flops.len())?);
+    Some(match below(8) {
+        0 => {
+            cert.facts.remove(k);
+            format!("fact {k} is dropped")
+        }
+        1 | 2 => {
+            f.values.remove(v);
+            format!("fact {k} has no value {v}")
+        }
+        3 => {
+            let mut new = f.values[v].clone();
+            new[b] = new[b].map(|x| !x);
+            f.values.push(new);
+            format!("fact {k} has another value")
+        }
+        4 => {
+            f.values[v][b] = f.values[v][b].map(|x| !x);
+            format!("value {v} of fact {k} is another one")
+        }
+        5 => {
+            f.values[v][b] = None;
+            format!("value {v} of fact {k} has any bit {b}")
+        }
+        6 => {
+            f.flops[b] = other;
+            format!("bit {b} of fact {k} is flop {other}")
+        }
+        _ => {
+            f.values.swap(0, v);
+            format!("fact {k} has another first value")
+        }
+    })
 }
 
 /// An error in the values of the undefined bits.

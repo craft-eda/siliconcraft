@@ -25,6 +25,9 @@ const CHOSEN: &str = "with chosen values of undefined bits";
 /// The names at 1 that a failure lists.
 const SHOWN: usize = 64;
 
+/// The values of a fact that its row lists.
+const VALUES: usize = 16;
+
 /// How a point ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Status {
@@ -98,6 +101,8 @@ pub(crate) struct Outcome {
     pub(super) held: Vec<bool>,
     /// The flops of the netlist whose entry holds, by variable, for the tests.
     pub(super) flops_held: Vec<u32>,
+    /// The facts of the map that hold, by position, for the tests.
+    pub(super) facts_held: Vec<usize>,
     /// One row for each point.
     pub(crate) rows: Vec<Row>,
     /// A defect of this check that was found before a claim counted. Nothing is proved with one.
@@ -217,6 +222,7 @@ fn own_status(end: &Asked) -> Vec<Status> {
                 What::Register(k) => registers.contains(&k),
                 What::Compare(k) => pins.contains(&k),
                 What::Flop(v) => flops.contains(&v),
+                What::Fact(k) => end.base.facts.contains(&k),
             };
             match a {
                 Answer::Holds | Answer::Chosen if in_base => Status::Base,
@@ -254,6 +260,24 @@ fn describe(run: &Run<'_>, what: What) -> (&'static str, String, String) {
             });
             ("flop", name_of(step, v), entry)
         }
+        What::Fact(k) => {
+            let held = &run.map.facts()[k];
+            // The highest bit first, as a number is written.
+            let flops = held.fact.flops.iter().rev().map(|v| name_of(step, *v));
+            let bit = |b: &Option<bool>| b.map_or('-', |b| if b { '1' } else { '0' });
+            let values = held.fact.values.iter();
+            let values = values.map(|v| v.iter().rev().map(bit).collect::<String>());
+            let mut values: Vec<String> = values.collect();
+            values.sort_unstable();
+            let more = values.len().saturating_sub(VALUES);
+            values.truncate(VALUES);
+            let flops: Vec<String> = flops.collect();
+            let mut entry = format!("{}: {}", flops.join(" "), values.join(" "));
+            if more > 0 {
+                let _ = write!(entry, " and {more} more");
+            }
+            ("fact", held.source.clone(), entry)
+        }
     }
 }
 
@@ -290,10 +314,11 @@ impl view::Logic for Join {
 fn look_first(run: &Run<'_>, list: &[Point], own: &[Status]) -> Vec<bool> {
     let step = run.step;
     let open = |i: &usize| own[*i] != Status::Holds;
+    // An open fact is dropped, so none is a reason.
     let own_var = |w: What| match w {
         What::Register(k) => Some(step.gold[k].latch.var()),
         What::Flop(v) => Some(v),
-        What::Compare(_) => None,
+        What::Compare(_) | What::Fact(_) => None,
     };
     let mut bad = vec![false; step.aig.num_vars() as usize + 1];
     for v in (0..list.len())
@@ -302,7 +327,9 @@ fn look_first(run: &Run<'_>, list: &[Point], own: &[Status]) -> Vec<bool> {
     {
         bad[v as usize] = true;
     }
-    let roots = (0..list.len()).filter(open).flat_map(|i| list[i].lits());
+    let roots = (0..list.len())
+        .filter(open)
+        .flat_map(|i| list[i].roots(&run.map));
     let live = view::reached(step, roots);
     let reads = view::run(step, &live, &mut Join, &mut |_, v| {
         if bad[v as usize] {
@@ -312,8 +339,8 @@ fn look_first(run: &Run<'_>, list: &[Point], own: &[Status]) -> Vec<bool> {
         }
     });
     let of = |p: &Point| {
-        let [g, u, i] = p.lits().map(|l| view::get(&Join, &reads, l));
-        view::Logic::and(&mut Join, &view::Logic::and(&mut Join, &g, &u), &i)
+        let of = p.roots(&run.map).map(|l| view::get(&Join, &reads, l));
+        of.fold(Reads::None, |a, b| view::Logic::and(&mut Join, &a, &b))
     };
     (0..list.len())
         .map(|i| {
@@ -335,7 +362,7 @@ pub(super) fn make(run: &Run<'_>, end: &Asked) -> Outcome {
     let open: Vec<usize> = (0..own.len())
         .filter(|k| own[*k] != Status::Holds)
         .collect();
-    let walk = exact::Walk::new(step, list);
+    let walk = exact::Walk::new(step, &run.map, list);
     let first = look_first(run, list, &own);
     let mut gone = walk.lost(&open);
     if !end.base.pins.is_empty() {
@@ -370,7 +397,8 @@ pub(super) fn make(run: &Run<'_>, end: &Asked) -> Outcome {
             What::Compare(k) => out.proved[k] = status == Status::Holds,
             What::Register(k) => out.held[k] = status == Status::Holds,
             What::Flop(v) if status == Status::Holds => out.flops_held.push(v),
-            What::Flop(_) => {}
+            What::Fact(k) if status == Status::Holds => out.facts_held.push(k),
+            What::Flop(_) | What::Fact(_) => {}
         }
         let (kind, name, entry) = describe(run, p.what);
         let mut note = String::new();
@@ -414,7 +442,7 @@ pub(super) fn make(run: &Run<'_>, end: &Asked) -> Outcome {
 
 /// The variables at 1 among those that the point reads.
 fn at_one(run: &Run<'_>, p: &Point, values: &[(u32, bool)]) -> Vec<u32> {
-    let live = view::reached(run.step, p.lits().into_iter());
+    let live = view::reached(run.step, p.roots(&run.map));
     let mut read = vec![false; live.len()];
     for v in (1..live.len()).filter(|v| live[*v]) {
         let var = u32::try_from(v).unwrap_or(u32::MAX);
@@ -463,9 +491,10 @@ pub(super) fn look(run: &Run<'_>, end: &Asked, out: &Outcome) -> Option<String> 
             name_of(step, step.gold[s.gold].latch.var())
         )
     });
-    // A claim about a flop is about the netlist alone: no mismatch of the two sides.
+    // A claim about flops is about the netlist alone: no mismatch of the two sides.
     let shown = |i: &usize| {
-        matches!(end.answers[*i], Answer::Fails(Some(_))) && !matches!(list[*i].what, What::Flop(_))
+        matches!(end.answers[*i], Answer::Fails(Some(_)))
+            && !matches!(list[*i].what, What::Flop(_) | What::Fact(_))
     };
     let fails = || (0..list.len()).filter(shown);
     let of_split = |i: &usize| split.is_some_and(|s| list[*i].what == What::Register(s.gold));
@@ -488,7 +517,7 @@ pub(super) fn look(run: &Run<'_>, end: &Asked, out: &Outcome) -> Option<String> 
     }
     let (what, entry) = match p.what {
         What::Register(_) => ("the next value of", format!(" (`{entry}`)")),
-        What::Compare(_) | What::Flop(_) => ("the value of", String::new()),
+        What::Compare(_) | What::Flop(_) | What::Fact(_) => ("the value of", String::new()),
     };
     Some(format!(
         "{what} `{name}` is {gold} in gold and {imp} in the netlist{entry} when these of the \

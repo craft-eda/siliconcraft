@@ -27,6 +27,7 @@ use sc_prove::{
 };
 
 use super::certify;
+use super::facts::Fact;
 use super::fill::Choices;
 use super::graph::{Edge, Graph, literal};
 use super::map::RegisterMap;
@@ -41,6 +42,8 @@ pub(super) enum What {
     Register(usize),
     /// A flop of the netlist with an entry, by variable.
     Flop(u32),
+    /// A fact about flops of the netlist, by position in the map.
+    Fact(usize),
 }
 
 /// One claim, in literals of the graph of the step.
@@ -54,8 +57,28 @@ pub(super) struct Point {
 }
 
 impl Point {
+    /// The three values. For a fact they say nothing: see [`Point::roots`].
     pub(super) fn lits(&self) -> [Lit; 3] {
         [self.gold, self.undefined, self.imp]
+    }
+
+    /// What the claim reads: the three values, or the next values of the flops of a fact.
+    pub(super) fn roots<'a>(&self, map: &'a RegisterMap) -> impl Iterator<Item = Lit> + use<'a> {
+        let (lits, next) = match self.what {
+            What::Fact(k) => (None, map.facts()[k].next.as_slice()),
+            What::Compare(_) | What::Register(_) | What::Flop(_) => (Some(self.lits()), &[][..]),
+        };
+        lits.into_iter().flatten().chain(next.iter().copied())
+    }
+
+    /// The point of a fact of the map: a step gives its flops one of its values.
+    pub(super) fn fact(k: usize) -> Point {
+        Point {
+            what: What::Fact(k),
+            gold: Lit::TRUE,
+            undefined: Lit::FALSE,
+            imp: Lit::FALSE,
+        }
     }
 
     /// The point of a compared bit.
@@ -110,8 +133,8 @@ pub(super) struct Points {
 }
 
 /// The points of the compared bits, then those of the gold register bits that a cone reads,
-/// directly or through the point of another register bit, then those of the flops with an entry that a
-/// cone reads. In the order of the step.
+/// directly or through the point of another register bit, then those of the flops with an entry and of
+/// the facts that a cone reads. In the order of the step.
 pub(super) fn collect(step: &Step, map: &RegisterMap) -> Points {
     let compares: Vec<Point> = (0..step.compares.len())
         .map(|k| Point::compare(step, k))
@@ -151,6 +174,7 @@ fn closure(step: &Step, map: &RegisterMap, mut list: Vec<Point>) -> Points {
     let mut seen = vec![false; step.aig.num_vars() as usize + 1];
     let mut read = vec![false; step.gold.len()];
     let mut flops = Vec::new();
+    let mut facts = vec![false; map.facts().len()];
     let mut stack: Vec<u32> = list.iter().flat_map(Point::lits).map(Lit::var).collect();
     while let Some(v) = stack.pop() {
         if std::mem::replace(&mut seen[v as usize], true) {
@@ -158,7 +182,14 @@ fn closure(step: &Step, map: &RegisterMap, mut list: Vec<Point>) -> Points {
         }
         if let Some(Node::And(a, b)) = step.aig.node(v) {
             stack.extend([a.var(), b.var()]);
-        } else if let Some(k) = map.bit(v) {
+            continue;
+        }
+        if let Some(k) = map.fact_of(v)
+            && !std::mem::replace(&mut facts[k], true)
+        {
+            stack.extend(Point::fact(k).roots(map).map(Lit::var));
+        }
+        if let Some(k) = map.bit(v) {
             read[k] = true;
             let p = Point::register(step, map, k);
             stack.extend(p.iter().flat_map(Point::lits).map(Lit::var));
@@ -176,6 +207,7 @@ fn closure(step: &Step, map: &RegisterMap, mut list: Vec<Point>) -> Points {
     }
     flops.sort_unstable_by_key(|f| f.0);
     list.extend(flops.into_iter().map(|f| f.1));
+    list.extend((0..facts.len()).filter(|k| facts[*k]).map(Point::fact));
     Points { list, free }
 }
 
@@ -310,6 +342,27 @@ impl Side {
     fn lit(&self, l: Lit) -> Edge {
         get(&self.graph, &self.vals, l)
     }
+
+    /// The literals of the points on this side: `undefined | value`, and for a fact 1 on the first side
+    /// and whether the next values are one of its values on the second.
+    fn outs(&mut self, map: &RegisterMap, points: &[Point], second: bool) -> Vec<Edge> {
+        let mut out = Vec::with_capacity(points.len());
+        for p in points {
+            out.push(match p.what {
+                What::Fact(_) if !second => Edge::TRUE,
+                What::Fact(k) => {
+                    let next: Vec<Edge> = p.roots(map).map(|l| self.lit(l)).collect();
+                    map.facts()[k].fact.holds(&mut self.graph, &next)
+                }
+                What::Compare(_) | What::Register(_) | What::Flop(_) => {
+                    let (v, u) = (if second { p.imp } else { p.gold }, p.undefined);
+                    let (v, u) = (self.lit(v), self.lit(u));
+                    self.graph.or(v, u)
+                }
+            });
+        }
+        out
+    }
 }
 
 /// The question of a list of points: the first side is `undefined | gold`, the second
@@ -321,26 +374,15 @@ struct Question {
     leaves: Vec<u32>,
 }
 
-/// The question of `points`. An undefined bit of gold with a value in `choices` is that value.
-fn question(
+/// The variables behind the leaves of a question whose two sides read the variables `live`, and by
+/// variable the position there. A variable with a value (`chosen`) is none.
+fn leaves_of(
     step: &Step,
     map: &RegisterMap,
-    points: &[Point],
-    choices: Option<&Choices>,
-) -> Result<Question, Diagnostic> {
-    let roots = |second: bool| {
-        points
-            .iter()
-            .flat_map(move |p| [if second { p.imp } else { p.gold }, p.undefined])
-    };
-    let mut live = [reached(step, roots(false)), reached(step, roots(true))];
-    // Both sides have the chosen values, one for "undefined".
-    let chosen = |v: u32| choices.is_some_and(|c| c.has(v));
-    for live in &mut live {
-        for v in choices.iter().flat_map(|c| c.leaves()) {
-            live[*v as usize] = true;
-        }
-    }
+    live: &[Vec<bool>; 2],
+    chosen: &dyn Fn(u32) -> bool,
+    facts: bool,
+) -> (Vec<u32>, Vec<u32>) {
     // The variable that stands for a variable that is no gate.
     let stands = |v: u32| map.stands_for(v).unwrap_or(Lit::new(v, false));
     let mut number = vec![u32::MAX; live[0].len()];
@@ -351,44 +393,86 @@ fn question(
             continue;
         }
         let l = stands(v);
-        if !l.is_const() && number[l.var() as usize] == u32::MAX {
-            number[l.var() as usize] = u32::try_from(leaves.len()).unwrap_or(u32::MAX);
-            leaves.push(l.var());
+        if l.is_const() {
+            continue;
+        }
+        // The legal value of a flop reads all flops of its fact.
+        let fact = map.fact_at(l.var()).filter(|_| facts);
+        let group = fact.map_or(&[][..], |(k, _)| map.facts()[k].fact.flops.as_slice());
+        for v in std::iter::once(&l.var()).chain(group) {
+            if number[*v as usize] == u32::MAX {
+                number[*v as usize] = u32::try_from(leaves.len()).unwrap_or(u32::MAX);
+                leaves.push(*v);
+            }
         }
     }
+    (leaves, number)
+}
+
+/// The question of `points`. An undefined bit of gold with a value in `choices` is that value. With
+/// `facts` a flop of a fact is read as its legal value ([`super::facts::Fact::legal`]), so the question
+/// is about the states in which the facts of the map hold.
+fn question(
+    step: &Step,
+    map: &RegisterMap,
+    points: &[Point],
+    choices: Option<&Choices>,
+    facts: bool,
+) -> Result<Question, Diagnostic> {
+    let roots = |second: bool| {
+        points.iter().flat_map(move |p| {
+            let own = [if second { p.imp } else { p.gold }, p.undefined];
+            // The logic of a fact is that of the netlist.
+            let next = matches!(p.what, What::Fact(_)).then(|| p.roots(map));
+            own.into_iter()
+                .chain(next.into_iter().flatten().filter(move |_| second))
+        })
+    };
+    let mut live = [reached(step, roots(false)), reached(step, roots(true))];
+    // Both sides have the chosen values, one for "undefined".
+    let chosen = |v: u32| choices.is_some_and(|c| c.has(v));
+    for live in &mut live {
+        for v in choices.iter().flat_map(|c| c.leaves()) {
+            live[*v as usize] = true;
+        }
+    }
+    let stands = |v: u32| map.stands_for(v).unwrap_or(Lit::new(v, false));
+    let (leaves, number) = leaves_of(step, map, &live, &chosen, facts);
     let side = |live: &[bool]| {
         let mut graph = Graph::new();
         let nodes: Vec<Edge> = leaves.iter().map(|_| graph.leaf()).collect();
-        let leaf = |v: u32| {
+        let node = |v: u32| nodes[number[v as usize] as usize];
+        let mut legal: BTreeMap<usize, Vec<Edge>> = BTreeMap::new();
+        let mut leaf = |g: &mut Graph, v: u32| {
             let l = stands(v);
             if l.is_const() {
                 return Edge::FALSE.flip(l == Lit::TRUE);
             }
-            nodes[number[l.var() as usize] as usize].flip(l.is_negated())
+            let own = match map.fact_at(l.var()).filter(|_| facts) {
+                Some((k, at)) => legal.entry(k).or_insert_with(|| {
+                    let f = &map.facts()[k].fact;
+                    let bits: Vec<Edge> = f.flops.iter().map(|v| node(*v)).collect();
+                    f.legal(g, &bits)
+                })[at],
+                None => node(l.var()),
+            };
+            own.flip(l.is_negated())
         };
-        let values = choices.map(|c| (c, c.values(&mut graph, &mut |_, v| leaf(v))));
+        // The values read the flops themselves, and no flop with an entry.
+        let values = choices.map(|c| (c, c.values(&mut graph, &mut |_, v| node(v))));
         let vals = run(step, live, &mut graph, &mut |g, v| {
             let value = values.as_ref().and_then(|(c, x)| c.get(g, x, v));
-            value.unwrap_or_else(|| leaf(v))
+            value.unwrap_or_else(|| leaf(g, v))
         });
         Side { graph, vals }
     };
     // The two sides are apart: one task each.
     let sides = sc_kernel::try_map(&live, |_, l| Ok(side(l)))?;
     let [mut first, mut second] = <[Side; 2]>::try_from(sides).unwrap_or_else(|_| unreachable!());
-    let outs = |s: &mut Side, second: bool| -> Vec<Edge> {
-        points
-            .iter()
-            .map(|p| {
-                let (v, u) = (
-                    s.lit(if second { p.imp } else { p.gold }),
-                    s.lit(p.undefined),
-                );
-                s.graph.or(v, u)
-            })
-            .collect()
-    };
-    let (a, b) = (outs(&mut first, false), outs(&mut second, true));
+    let (a, b) = (
+        first.outs(map, points, false),
+        second.outs(map, points, true),
+    );
     let too_large = |_| job_error(ProveError::TooLarge);
     let live = [
         first.graph.reached(a.iter().copied()),
@@ -453,7 +537,9 @@ pub(super) struct Proved {
     pub(super) work: Work,
 }
 
-/// Asks all `points` in one run of the engine, with the values of `choices` for the undefined bits.
+/// Asks all `points` in one run of the engine, with the values of `choices` for the undefined bits, and with
+/// `facts` for the states in which the facts of the map hold. The values of a failure are of such a
+/// state then.
 ///
 /// # Errors
 /// A diagnostic of the job, or of a question that is too large.
@@ -461,23 +547,52 @@ pub(super) fn prove(
     step: &Step,
     map: &RegisterMap,
     points: &[Point],
-    choices: Option<&Choices>,
+    (choices, facts): (Option<&Choices>, bool),
     effort: &Effort,
     job: &Job,
 ) -> Result<Proved, Diagnostic> {
-    let q = question(step, map, points, choices)?;
+    let q = question(step, map, points, choices, facts)?;
     let (verdicts, proof, work) = ask(&q.cone, &q.goals, effort, job)?;
     let mut kept = 0;
-    let answers = verdicts
+    let mut answers: Vec<Answer> = verdicts
         .into_iter()
         .map(|v| answer(v, &q.leaves, &mut kept))
         .collect();
+    // The question reads the legal values of the facts.
+    let places = if facts {
+        legal_places(map, &q.leaves)
+    } else {
+        Vec::new()
+    };
+    for a in &mut answers {
+        let Answer::Fails(Some(values)) = a else {
+            continue;
+        };
+        for (f, of) in &places {
+            let bits: Vec<bool> = of.iter().map(|k| values[*k].1).collect();
+            for (k, x) in of.iter().zip(f.legal(&mut Bits, &bits)) {
+                values[*k].1 = x;
+            }
+        }
+    }
     let name = |i: u32| certify::name(step, q.leaves[i as usize], 0);
     Ok(Proved {
         answers,
-        section: certify::section(&q.cone, proof, name, (None, choices.is_some())),
+        section: certify::section(&q.cone, proof, name, (None, choices.is_some(), facts)),
         work,
     })
+}
+
+/// The positions in `leaves` of the flops of each fact of `map` that has all of them there.
+fn legal_places<'a>(map: &'a RegisterMap, leaves: &[u32]) -> Vec<(&'a Fact, Vec<usize>)> {
+    let at: BTreeMap<u32, usize> = { leaves.iter().copied().zip(0..) }
+        .filter(|(v, _)| map.fact_at(*v).is_some())
+        .collect();
+    let of = |f: &'a Fact| {
+        let places: Option<Vec<usize>> = f.flops.iter().map(|v| at.get(v).copied()).collect();
+        Some((f, places?))
+    };
+    map.facts().iter().filter_map(|h| of(&h.fact)).collect()
 }
 
 /// What the values of a failed point show on the graph of the step.
@@ -519,28 +634,48 @@ pub(super) fn values(
     values: &[(u32, bool)],
     with_undefined: bool,
 ) -> [bool; 3] {
-    struct Bits;
-    impl Logic for Bits {
-        type V = bool;
-        fn constant(&mut self, one: bool) -> bool {
-            one
-        }
-        fn not(&self, v: &bool) -> bool {
-            !v
-        }
-        fn and(&mut self, a: &bool, b: &bool) -> bool {
-            *a && *b
-        }
+    let roots: Vec<Lit> = point.roots(map).collect();
+    let is = evaluate(step, map, &roots, values, with_undefined);
+    match (point.what, &is[..]) {
+        (What::Fact(k), next) => [true, false, map.facts()[k].fact.has(next)],
+        (_, &[gold, undefined, imp]) => [gold, undefined, imp],
+        _ => [false; 3],
     }
+}
+
+/// One pattern.
+struct Bits;
+
+impl Logic for Bits {
+    type V = bool;
+    fn constant(&mut self, one: bool) -> bool {
+        one
+    }
+    fn not(&self, v: &bool) -> bool {
+        !v
+    }
+    fn and(&mut self, a: &bool, b: &bool) -> bool {
+        *a && *b
+    }
+}
+
+/// The values of `roots` for values of the variables of the step. See [`values`].
+pub(super) fn evaluate(
+    step: &Step,
+    map: &RegisterMap,
+    roots: &[Lit],
+    values: &[(u32, bool)],
+    with_undefined: bool,
+) -> Vec<bool> {
     let of: BTreeMap<u32, bool> = values.iter().copied().collect();
-    let live = reached(step, point.lits().into_iter());
+    let live = reached(step, roots.iter().copied());
     let hidden: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
     let vals = run(step, &live, &mut Bits, &mut |_, v| {
         let l = map.stands_for(v).unwrap_or(Lit::new(v, false));
         let x = !l.is_const() && of.get(&l.var()).copied().unwrap_or(false);
         x != l.is_negated() && (with_undefined || !hidden.contains(&v))
     });
-    point.lits().map(|l| get(&Bits, &vals, l))
+    roots.iter().map(|l| get(&Bits, &vals, *l)).collect()
 }
 
 #[cfg(test)]

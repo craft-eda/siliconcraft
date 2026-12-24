@@ -14,7 +14,7 @@ use sc_equiv_model::miter::BadKind;
 use sc_equiv_model::step::Step;
 use sc_prove::{Cone, Linear, Output, Proof, Rule};
 
-use super::map::{Entry, RegisterMap};
+use super::map::{Entry, Held, RegisterMap};
 
 /// What the literals of `step.aig` are.
 ///
@@ -143,12 +143,22 @@ pub(super) fn flops(step: &Step, map: &RegisterMap) -> Vec<(u32, cert::Entry)> {
     out
 }
 
+/// The facts about flops of the netlist.
+pub(super) fn facts(step: &Step, map: &RegisterMap) -> Vec<cert::Fact> {
+    let latch = |v: &u32| latch_of(step, Lit::new(*v, false)).unwrap_or(u32::MAX);
+    let of = |h: &Held| cert::Fact {
+        flops: h.fact.flops.iter().map(latch).collect(),
+        values: h.fact.values.clone(),
+    };
+    map.facts().iter().map(of).collect()
+}
+
 /// A proof with its graph. `names` gives the name of each leaf of the cone.
 pub(super) fn section(
     cone: &Cone,
     proof: Proof,
     names: impl Fn(u32) -> Name,
-    (reset_step, chosen): (Option<u32>, bool),
+    (reset_step, chosen, facts): (Option<u32>, bool, bool),
 ) -> cert::Section {
     let end = u32::try_from(cone.len()).unwrap_or(u32::MAX);
     // The nodes of a section are the constant, the leaves and then the gates.
@@ -204,7 +214,7 @@ pub(super) fn section(
     cert::Section {
         reset_step,
         chosen,
-        facts: false,
+        facts,
         leaves,
         gates,
         steps: steps.collect(),

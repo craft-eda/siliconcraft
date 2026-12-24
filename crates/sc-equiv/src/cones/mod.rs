@@ -23,6 +23,10 @@
 //! A point that stays open for free values of the undefined bits is asked once more with chosen ones
 //! (`fill`). The checker makes that claim itself too.
 //!
+//! A point that is not proved for every state of the netlist is asked again for those in which the facts
+//! of the RTL hold that it reads (`facts`): that a register has one of the values of its enum type. The
+//! facts are points themselves, proved together for a step and in the base, and a false one is dropped.
+//!
 //! A guess of the samples whose point fails is taken back and the points that read it are asked
 //! again, a bounded number of times.
 //!
@@ -36,6 +40,7 @@ mod base;
 pub(crate) mod certify;
 pub(crate) mod cover;
 mod exact;
+mod facts;
 mod fill;
 pub(crate) mod graph;
 mod guess;
@@ -53,12 +58,14 @@ use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_equiv_aig::Lit;
 use sc_equiv_cert::cones::file::{Certificate, Section};
+use sc_equiv_model::facts::Facts;
 use sc_equiv_model::miter::{BadKind, Cover, RegBitRef};
 use sc_equiv_model::step::Step;
 use sc_equiv_search::record::Record;
 use sc_kernel::Job;
 
 use base::Base;
+use facts::{Candidate, Fact};
 use fill::Choices;
 use map::{Entry, RegisterMap, Source};
 use points::{Answer, Effort, Point, Points, What, Work};
@@ -66,6 +73,15 @@ use report::{Defined, Outcome, name_of};
 
 /// The times that all points are asked at most: again only when a guess of the samples failed.
 const TRIES: u32 = 4;
+
+/// The times that the facts are asked for a step at most, and the failures that are looked at each time to
+/// tell which part of a joined fact is false. What is left after the last time is dropped.
+const FACT_ROUNDS: usize = 32;
+const FACT_FAILURES: usize = 64;
+
+/// The times that facts are dropped at most because they do not hold after the reset phase. Then there are
+/// none.
+const FACT_TRIES: u32 = 8;
 
 /// The settings of the check.
 #[derive(Clone, Copy, Debug)]
@@ -77,6 +93,8 @@ pub(crate) struct Config<'a> {
     /// The conflicts of a first call of the solver.
     pub(crate) conflicts: u64,
     pub(crate) record: Option<&'a Record>,
+    /// The facts that the RTL mapping reads off the source.
+    pub(crate) facts: &'a Facts,
     /// The search for a run from reset that defines a compared bit.
     pub(crate) search: cover::Search,
     /// Seeded errors of a test.
@@ -125,6 +143,9 @@ pub enum Fault {
     },
     /// The points of the flops with an entry are dropped after the points are collected.
     NoFlopPoints,
+    /// Every fact counts as proved, for a step and after the reset phase, and the points of the facts are
+    /// dropped after the points are collected.
+    NoFactPoints,
     /// The point of the compared bit is dropped after the points are collected.
     NoComparePoint {
         /// The bit as the report names it.
@@ -194,6 +215,7 @@ fn spoil_map(step: &Step, map: &mut RegisterMap, faults: &[Fault]) {
             }
             Fault::NoRegisterPoint { .. }
             | Fault::NoFlopPoints
+            | Fault::NoFactPoints
             | Fault::NoComparePoint { .. }
             | Fault::OtherInput
             | Fault::OpenForFree
@@ -219,6 +241,10 @@ fn spoil_points(step: &Step, points: &mut Points, faults: &[Fault]) {
                 points.list.retain(|p| !matches!(p.what, What::Flop(_)));
                 continue;
             }
+            Fault::NoFactPoints => {
+                points.list.retain(|p| !matches!(p.what, What::Fact(_)));
+                continue;
+            }
             Fault::NoComparePoint { bit } => {
                 points.list.retain(
                     |p| !matches!(p.what, What::Compare(k) if step.compares[k].bit == *bit),
@@ -241,11 +267,15 @@ fn spoil_points(step: &Step, points: &mut Points, faults: &[Fault]) {
 /// The answers so far, by what a point is about.
 type Answers = BTreeMap<(u8, usize), Answer>;
 
+/// The kind of the answers about facts.
+const FACT: u8 = 3;
+
 fn slot(w: What) -> (u8, usize) {
     match w {
         What::Compare(k) => (0, k),
         What::Register(k) => (1, k),
         What::Flop(v) => (2, v as usize),
+        What::Fact(k) => (FACT, k),
     }
 }
 
@@ -253,6 +283,8 @@ fn slot(w: What) -> (u8, usize) {
 struct Asked {
     points: Points,
     answers: Vec<Answer>,
+    /// The points that were asked for the states of the facts only.
+    on_facts: Vec<bool>,
     base: Base,
     /// The points that read a chosen value and change with it where gold is defined.
     leaks: Vec<Point>,
@@ -266,6 +298,12 @@ struct Run<'a> {
     job: &'a Job,
     map: RegisterMap,
     known: Answers,
+    /// The answers that are about the states of the facts of the map only.
+    on_facts: BTreeSet<(u8, usize)>,
+    /// The facts of the RTL, and those about flops that are not asked again: they are false, share a
+    /// flop with one that is not proved after the reset phase, or are too hard.
+    candidates: Vec<Candidate>,
+    dropped_facts: BTreeSet<Fact>,
     /// The proofs of the points so far. One of an earlier round still has the points that did not
     /// change since.
     sections: Vec<Section>,
@@ -291,23 +329,162 @@ impl Run<'_> {
         let (flops, others): (Vec<Point>, Vec<Point>) =
             (ask.into_iter()).partition(|p| of_fault && matches!(p.what, What::Flop(_)));
         if !flops.is_empty() {
-            self.answer(&flops, false)?;
+            self.answer(&flops, false, false)?;
         }
-        self.answer(&others, of_fault)?;
-        let answer = |p: &Point| self.known.get(&slot(p.what)).cloned();
-        let answers = points
-            .list
-            .iter()
-            .map(|p| answer(p).unwrap_or(Answer::Open))
-            .collect();
+        self.answer(&others, of_fault, false)?;
+        if self.map.facts().is_empty() && !self.candidates.is_empty() {
+            let open = self.open(&points);
+            self.find_facts(&open)?;
+            if !self.map.facts().is_empty() {
+                // The facts read flops of their own, with entries that have points too.
+                points = points::collect(step, &self.map);
+                spoil_points(step, &mut points, self.cfg.faults);
+                let is_new = |p: &&Point| !self.known.contains_key(&slot(p.what));
+                let new: Vec<Point> = points.list.iter().filter(is_new).copied().collect();
+                self.answer(&new, of_fault, false)?;
+                let open = self.open(&points);
+                self.answer(&open, of_fault, true)?;
+            }
+        }
+        let answers = self.answers(&points);
         Ok((points, answers))
     }
 
-    /// Asks `ask` and keeps the answers. With `open` none of them is proved when one reads an undefined
-    /// bit.
-    fn answer(&mut self, ask: &[Point], open: bool) -> Result<(), Diagnostic> {
+    /// The answers of `points`.
+    fn answers(&self, points: &Points) -> Vec<Answer> {
+        let answer = |p: &Point| self.known.get(&slot(p.what)).cloned();
+        let points = points.list.iter();
+        points.map(|p| answer(p).unwrap_or(Answer::Open)).collect()
+    }
+
+    /// Those of `points` that are not proved.
+    fn open(&self, points: &Points) -> Vec<Point> {
+        let is_open = |p: &&Point| !(self.known.get(&slot(p.what))).is_some_and(Answer::is_proved);
+        points.list.iter().filter(is_open).copied().collect()
+    }
+
+    /// Puts the facts that the logic of the points `open` reads into the map, without those that a step
+    /// does not keep.
+    ///
+    /// All facts are asked together, for the states in which all of them hold. The false ones are taken out
+    /// and the others asked again, until a step keeps all of them.
+    fn find_facts(&mut self, open: &[Point]) -> Result<(), Diagnostic> {
         let step = self.step;
-        let mut r = points::prove(step, &self.map, ask, None, &self.effort, self.job)?;
+        // The facts about flops, each with the constructs that say it.
+        let mut all: BTreeMap<Fact, BTreeSet<&str>> = BTreeMap::new();
+        for c in &self.candidates {
+            if let Some(f) = c
+                .on_flops(&self.map)
+                .filter(|f| !self.dropped_facts.contains(f))
+            {
+                all.entry(f).or_default().insert(&c.source);
+            }
+        }
+        let sources: Vec<String> = { all.values() }
+            .map(|s| s.iter().copied().collect::<Vec<_>>().join(" and "))
+            .collect();
+        let all: Vec<Fact> = all.into_keys().collect();
+        let mut which = facts::select(step, &self.map, open.iter(), &all);
+        for round in 0.. {
+            if round == FACT_ROUNDS {
+                self.dropped_facts
+                    .extend(which.iter().map(|k| all[*k].clone()));
+                which.clear();
+            }
+            let joined = facts::join(&all, &which);
+            let source = |parts: &[usize]| {
+                let of: Vec<&str> = parts.iter().map(|k| sources[*k].as_str()).collect();
+                of.join(" and ")
+            };
+            let new = joined.iter().map(|j| (j.fact.clone(), source(&j.parts)));
+            self.map.set_facts(step, new.collect());
+            if joined.is_empty() {
+                return Ok(());
+            }
+            let ask: Vec<Point> = (0..joined.len()).map(Point::fact).collect();
+            let how = (None, true);
+            let mut r = points::prove(step, &self.map, &ask, how, &self.effort, self.job)?;
+            self.work = self.work.plus(r.work);
+            if self.cfg.faults.contains(&Fault::NoFactPoints) {
+                r.answers.fill(Answer::Holds);
+            }
+            let mut wrong = BTreeSet::new();
+            let mut looked_at = 0;
+            for (k, a) in r
+                .answers
+                .iter()
+                .enumerate()
+                .filter(|a| *a.1 != Answer::Holds)
+            {
+                let parts = &joined[k].parts;
+                let mut fails: Vec<usize> = Vec::new();
+                if let Answer::Fails(Some(values)) = a
+                    && parts.len() > 1
+                    && looked_at < FACT_FAILURES
+                {
+                    looked_at += 1;
+                    let next = &self.map.facts()[k].next;
+                    let next = points::evaluate(step, &self.map, next, values, true);
+                    let flops = &joined[k].fact.flops;
+                    let has = |f: &Fact| {
+                        let at = f.flops.iter().filter_map(|v| flops.binary_search(v).ok());
+                        f.has(&at.map(|n| next[n]).collect::<Vec<bool>>())
+                    };
+                    fails.extend(parts.iter().filter(|p| !has(&all[**p])));
+                }
+                // Without a state that shows which part is false, all of them go.
+                wrong.extend(if fails.is_empty() {
+                    parts.clone()
+                } else {
+                    fails
+                });
+            }
+            if wrong.is_empty() {
+                for (p, a) in ask.iter().zip(r.answers) {
+                    self.known.insert(slot(p.what), a);
+                    self.on_facts.insert(slot(p.what));
+                }
+                self.sections.push(r.section);
+                return Ok(());
+            }
+            self.dropped_facts
+                .extend(wrong.iter().map(|k| all[*k].clone()));
+            which.retain(|k| !wrong.contains(k));
+        }
+        Ok(())
+    }
+
+    /// Takes all facts out of the map, with the answers that are about their states.
+    fn without_facts(&mut self) {
+        for s in std::mem::take(&mut self.on_facts) {
+            self.known.remove(&s);
+        }
+        self.map.set_facts(self.step, Vec::new());
+    }
+
+    /// Drops the facts `broken`, which do not hold after the reset phase, and takes the others out of the
+    /// map to be asked again.
+    fn drop_facts(&mut self, broken: &[usize]) {
+        // Each fact that shares a flop with one of them was joined to it, or left out for it.
+        let flops = { broken.iter() }.flat_map(|k| &self.map.facts()[*k].fact.flops);
+        let flops: BTreeSet<u32> = flops.copied().collect();
+        let all = { self.candidates.iter() }.filter_map(|c| c.on_flops(&self.map));
+        let wrong: Vec<Fact> = all
+            .filter(|f| f.flops.iter().any(|v| flops.contains(v)))
+            .collect();
+        self.dropped_facts.extend(wrong);
+        self.without_facts();
+    }
+
+    /// Asks `ask` and keeps the answers. With `open` none of them is proved when one reads an undefined
+    /// bit. With `facts` the points are asked for the states of the facts of the map.
+    fn answer(&mut self, ask: &[Point], open: bool, facts: bool) -> Result<(), Diagnostic> {
+        if ask.is_empty() {
+            return Ok(());
+        }
+        let step = self.step;
+        let how = (None, facts);
+        let mut r = points::prove(step, &self.map, ask, how, &self.effort, self.job)?;
         if open {
             let undefined: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
             if (self.reads(ask, &|v| undefined.contains(&v))).contains(&true) {
@@ -320,6 +497,9 @@ impl Run<'_> {
         self.sections.push(r.section);
         for (p, a) in ask.iter().zip(r.answers) {
             self.known.insert(slot(p.what), a);
+            if facts {
+                self.on_facts.insert(slot(p.what));
+            }
         }
         Ok(())
     }
@@ -331,7 +511,7 @@ impl Run<'_> {
     /// one, and there are few rounds. So in the `last` one every entry of a flop goes that rests on an
     /// open claim: one wrong entry costs no more than the entries that rest on it.
     fn take_back(&mut self, asked: &Asked, last: bool) -> bool {
-        let walk = exact::Walk::new(self.step, &asked.points.list);
+        let walk = exact::Walk::new(self.step, &self.map, &asked.points.list);
         let after_reset: BTreeSet<usize> = asked.base.registers.iter().copied().collect();
         let apart: BTreeSet<u32> = asked.base.flops.iter().copied().collect();
         let mut wrong = BTreeSet::new();
@@ -340,7 +520,7 @@ impl Run<'_> {
             let in_base = match p.what {
                 What::Register(k) => after_reset.contains(&k),
                 What::Flop(v) => apart.contains(&v),
-                What::Compare(_) => false,
+                What::Compare(_) | What::Fact(_) => false,
             };
             *a != Answer::Holds || in_base
         };
@@ -367,6 +547,8 @@ impl Run<'_> {
         if wrong.is_empty() && flops.is_empty() {
             return false;
         }
+        // The facts are about the flops that the entries name.
+        self.without_facts();
         // The gold bits whose entry was read through one of the flops have another entry now.
         let other = if flops.is_empty() {
             Vec::new()
@@ -380,7 +562,7 @@ impl Run<'_> {
             let gone = match p.what {
                 What::Register(k) => changed.contains(&k),
                 What::Flop(v) => flops.contains(&v),
-                What::Compare(_) => false,
+                What::Compare(_) | What::Fact(_) => false,
             };
             if r || gone {
                 self.known.remove(&slot(p.what));
@@ -392,24 +574,88 @@ impl Run<'_> {
         true
     }
 
+    /// The points with their answers and the base.
+    fn with_base(&self, points: Points, answers: Vec<Answer>) -> Result<Asked, Diagnostic> {
+        let proved: Vec<bool> = answers.iter().map(Answer::is_proved).collect();
+        let on_facts = points.list.iter();
+        let on_facts = on_facts.map(|p| self.on_facts.contains(&slot(p.what)));
+        let on_facts: Vec<bool> = on_facts.collect();
+        Ok(Asked {
+            base: base::check(self, &points.list, (&proved, &on_facts))?,
+            points,
+            answers,
+            on_facts,
+            leaks: Vec::new(),
+        })
+    }
+
+    /// Takes the facts out of the map that no proved point needs, and the base again without them. A fact
+    /// makes the points that read it rest on its own point, and on what that rests on.
+    fn only_needed_facts(&mut self, asked: Asked) -> Result<Asked, Diagnostic> {
+        let step = self.step;
+        let facts: Vec<Fact> = self.map.facts().iter().map(|h| h.fact.clone()).collect();
+        let points = asked.points.list.iter().zip(&asked.answers);
+        let needs = points
+            .zip(&asked.on_facts)
+            .filter(|((p, a), on)| **on && a.is_proved() && !matches!(p.what, What::Fact(_)));
+        let needs = needs.map(|((p, _), _)| p);
+        let needed = facts::select(step, &self.map, needs, &facts);
+        if needed.len() == facts.len() {
+            return Ok(asked);
+        }
+        let new = needed.iter().map(|k| {
+            let h = &self.map.facts()[*k];
+            (h.fact.clone(), h.source.clone())
+        });
+        let new = new.collect();
+        self.map.set_facts(step, new);
+        let of_facts: Vec<Answer> = needed
+            .iter()
+            .filter_map(|k| self.known.get(&(FACT, *k)).cloned())
+            .collect();
+        // The other answers stay: those that `last` found are in `asked` only.
+        let points = asked.points.list.iter().zip(asked.answers);
+        for (p, a) in points {
+            self.known.insert(slot(p.what), a);
+        }
+        self.known.retain(|s, _| s.0 != FACT);
+        self.on_facts.retain(|s| s.0 != FACT);
+        if needed.is_empty() {
+            self.on_facts.clear();
+        }
+        for (a, k) in of_facts.into_iter().zip(0..) {
+            self.known.insert((FACT, k), a);
+            self.on_facts.insert((FACT, k));
+        }
+        let mut points = points::collect(step, &self.map);
+        spoil_points(step, &mut points, self.cfg.faults);
+        let answers = self.answers(&points);
+        let leaks = asked.leaks;
+        let new = self.with_base(points, answers)?;
+        Ok(Asked { leaks, ..new })
+    }
+
     /// Asks the points and the base until no guess has to be taken back, with the number of rounds.
     fn rounds(&mut self, live: &Live) -> Result<(Asked, u32), Diagnostic> {
         let mut rounds = 0;
+        let mut fact_rounds = 0;
         loop {
             rounds += 1;
             let phase = live.phase("points");
             let (points, answers) = self.ask()?;
             drop(phase);
             let phase = live.phase("base");
-            let proved: Vec<bool> = answers.iter().map(Answer::is_proved).collect();
-            let base = base::check(self, &points.list, &proved)?;
+            let asked = self.with_base(points, answers)?;
             drop(phase);
-            let asked = Asked {
-                points,
-                answers,
-                base,
-                leaks: Vec::new(),
-            };
+            if asked.base.pins.is_empty() && !asked.base.facts.is_empty() {
+                fact_rounds += 1;
+                rounds -= 1;
+                self.drop_facts(&asked.base.facts);
+                if fact_rounds == FACT_TRIES {
+                    self.candidates.clear();
+                }
+                continue;
+            }
             if rounds == TRIES || !self.take_back(&asked, rounds + 1 == TRIES) {
                 return Ok((asked, rounds));
             }
@@ -443,6 +689,8 @@ impl Run<'_> {
             ..free
         };
         let mut passes = vec![(false, free), (true, more)];
+        // With facts every question is about their states.
+        let facts = !self.map.facts().is_empty();
         if self.choices.is_empty() {
             passes = vec![(false, more)];
         } else if self.cfg.faults.contains(&Fault::OpenForFree) {
@@ -457,11 +705,16 @@ impl Run<'_> {
             }
             let points: Vec<Point> = open.iter().map(|k| list[*k]).collect();
             let choices = chosen.then_some(&self.choices);
-            let r = points::prove(step, &self.map, &points, choices, &effort, self.job)?;
+            let how = (choices, facts);
+            let r = points::prove(step, &self.map, &points, how, &effort, self.job)?;
             self.work = self.work.plus(r.work);
             self.sections.push(r.section);
             let rests = self.reads(&points, &|v| chosen && self.choices.has(v));
             for ((k, a), rests) in open.into_iter().zip(r.answers).zip(rests) {
+                if facts && a == Answer::Holds {
+                    asked.on_facts[k] = true;
+                    self.on_facts.insert(slot(list[k].what));
+                }
                 match a {
                     Answer::Holds if rests => asked.answers[k] = Answer::Chosen,
                     Answer::Holds => asked.answers[k] = Answer::Holds,
@@ -484,15 +737,15 @@ impl Run<'_> {
         }
         asked.leaks = leaks.into_iter().map(|k| chosen[k]).collect();
         let proved: Vec<bool> = asked.answers.iter().map(Answer::is_proved).collect();
-        asked.base = base::check(self, list, &proved)?;
+        asked.base = base::check(self, list, (&proved, &asked.on_facts))?;
         Ok(())
     }
 
     /// For each of `points` whether it reads a variable that is no gate and for which `is` holds.
     fn reads(&self, points: &[Point], is: &dyn Fn(u32) -> bool) -> Vec<bool> {
-        let live = view::reached(self.step, points.iter().flat_map(Point::lits));
+        let live = view::reached(self.step, points.iter().flat_map(|p| p.roots(&self.map)));
         let read = view::run(self.step, &live, &mut view::Any, &mut |_, v| is(v));
-        let any = |p: &Point| p.lits().iter().any(|l| read[l.var() as usize]);
+        let any = |p: &Point| p.roots(&self.map).any(|l| read[l.var() as usize]);
         points.iter().map(any).collect()
     }
 }
@@ -591,6 +844,43 @@ fn defined(
     Ok(())
 }
 
+/// Adds what the run `run` did and how it ended to the counts of `out`.
+fn count(run: &Run<'_>, end: &Asked, out: &mut Outcome) {
+    let step = run.step;
+    let base = &end.base;
+    for (name, n) in [
+        ("map-without-entry", run.map.without_entry() as u64),
+        ("map-flops", run.map.flops().count() as u64),
+        ("facts-dropped", run.dropped_facts.len() as u64),
+        ("facts", run.map.facts().len() as u64),
+        (
+            "points-on-facts",
+            end.on_facts.iter().filter(|x| **x).count() as u64,
+        ),
+        ("points", end.points.list.len() as u64),
+        ("points-free-register-bits", end.points.free.len() as u64),
+        (
+            "netlist-without-partner",
+            without_partner(step, &run.map, &end.points.list).len() as u64,
+        ),
+        ("prove-leaves", run.work.leaves),
+        ("prove-gates", run.work.gates),
+        ("prove-merged", run.work.merged),
+        ("prove-hashed", run.work.hashed),
+        ("prove-work", run.work.units),
+        ("base-asked", base.asked),
+        ("base-folded", base.folded),
+        ("base-gates", base.work.gates),
+        ("base-work", base.work.units),
+        ("hunt-runs", out.hunt.runs),
+        ("hunt-asked", out.hunt.asked),
+        ("hunt-trails", out.hunt.trails.len() as u64),
+        ("undefined-bits", step.undefined.len() as u64),
+    ] {
+        out.counts.push((name.to_owned(), n));
+    }
+}
+
 /// Runs the check. `live` opens the phases `map`, `points`, `base`, `last`, `defined` and
 /// `hunt`.
 ///
@@ -618,6 +908,8 @@ pub(crate) fn check(
     spoil_map(step, &mut map, cfg.faults);
     drop(phase);
 
+    let (candidates, too_many) = facts::candidates(step, cfg.facts);
+    let found = candidates.len() as u64;
     let mut run = Run {
         step,
         cfg,
@@ -625,6 +917,9 @@ pub(crate) fn check(
         job,
         map,
         known: Answers::new(),
+        on_facts: BTreeSet::new(),
+        candidates,
+        dropped_facts: BTreeSet::new(),
         sections: Vec::new(),
         work: Work::default(),
         choices: Choices::default(),
@@ -638,6 +933,9 @@ pub(crate) fn check(
         run.last(&mut end)?;
         drop(phase);
     }
+    if !run.map.facts().is_empty() {
+        end = run.only_needed_facts(end)?;
+    }
 
     let mut out = report::make(&run, &end);
     if out.refused.is_some() {
@@ -646,10 +944,16 @@ pub(crate) fn check(
     out.certificate = Certificate {
         map: certify::map(step, &run.map),
         flops: certify::flops(step, &run.map),
-        facts: Vec::new(),
+        facts: certify::facts(step, &run.map),
         sections: std::mem::take(&mut run.sections),
         choices: run.choices.certificate(step),
     };
+    // Without a fact the claims are about every state. A proof that was made while there were facts stays
+    // right for a point that reads none, because its question was the same.
+    if run.map.facts().is_empty() {
+        let sections = out.certificate.sections.iter_mut();
+        sections.for_each(|s| s.facts = false);
+    }
     out.certificate.sections.append(&mut end.base.sections);
     if cfg.faults.contains(&Fault::LostSteps) {
         out.certificate
@@ -668,34 +972,15 @@ pub(crate) fn check(
         out.look = report::look(&run, &end, &out);
         drop(phase);
     }
-    let base = &end.base;
+    count(&run, &end, &mut out);
     for (name, n) in [
         ("map-names-and-record", named as u64),
         ("map-open", guessed.open),
         ("map-guessed", guessed.made),
         ("map-rounds", guessed.rounds),
-        ("map-without-entry", run.map.without_entry() as u64),
-        ("map-flops", run.map.flops().count() as u64),
-        ("points", end.points.list.len() as u64),
-        ("points-free-register-bits", end.points.free.len() as u64),
-        (
-            "netlist-without-partner",
-            without_partner(step, &run.map, &end.points.list).len() as u64,
-        ),
+        ("facts-candidates", found),
+        ("facts-too-many", too_many),
         ("points-rounds", u64::from(rounds)),
-        ("prove-leaves", run.work.leaves),
-        ("prove-gates", run.work.gates),
-        ("prove-merged", run.work.merged),
-        ("prove-hashed", run.work.hashed),
-        ("prove-work", run.work.units),
-        ("base-asked", base.asked),
-        ("base-folded", base.folded),
-        ("base-gates", base.work.gates),
-        ("base-work", base.work.units),
-        ("hunt-runs", out.hunt.runs),
-        ("hunt-asked", out.hunt.asked),
-        ("hunt-trails", out.hunt.trails.len() as u64),
-        ("undefined-bits", step.undefined.len() as u64),
     ] {
         out.counts.push((name.to_owned(), n));
     }
@@ -713,6 +998,7 @@ pub mod testing {
     use sc_equiv_cert::cones::design::Design;
     use sc_equiv_cert::cones::file::{Certificate, Claims};
     use sc_equiv_cert::cones::{Options, Refusal, Stats};
+    use sc_equiv_model::facts::Facts;
     use sc_equiv_model::ir::Model;
     use sc_equiv_model::miter::{MiterSpec, RegBitRef};
     use sc_equiv_model::rules::Rules;
@@ -754,6 +1040,10 @@ pub mod testing {
         pub held: Vec<bool>,
         /// The flops of the netlist whose entry of the map holds, by latch.
         pub flops_held: Vec<u32>,
+        /// The facts of the certificate that hold, by position.
+        pub facts_held: Vec<usize>,
+        /// The facts about flops that the check dropped.
+        pub facts_dropped: u64,
     }
 
     /// The design and the certificate of a check, as the checker reads them from their files.
@@ -806,10 +1096,10 @@ pub mod testing {
     /// Runs the check on `gold` and `imp` without a record.
     ///
     /// # Errors
-    /// As [`check_with_record`].
+    /// As [`check_with`].
     ///
     /// # Panics
-    /// As [`check_with_record`].
+    /// As [`check_with`].
     pub fn check_models(
         gold: &Model,
         imp: &Model,
@@ -818,7 +1108,8 @@ pub mod testing {
         seed: u64,
         faults: &[Fault],
     ) -> Result<Found, Vec<Diagnostic>> {
-        check_with_record((gold, imp), spec, rules, seed, (faults, None))
+        let none = Facts::default();
+        check_with((gold, imp), spec, rules, seed, (faults, None, &none))
     }
 
     /// Runs the check on gold and the netlist.
@@ -828,12 +1119,12 @@ pub mod testing {
     ///
     /// # Panics
     /// When the set of points is not complete, which no design may reach.
-    pub fn check_with_record(
+    pub fn check_with(
         (gold, imp): (&Model, &Model),
         spec: &MiterSpec,
         rules: &Rules,
         seed: u64,
-        (faults, record): (&[Fault], Option<&Record>),
+        (faults, record, facts): (&[Fault], Option<&Record>, &Facts),
     ) -> Result<Found, Vec<Diagnostic>> {
         let none = BTreeSet::new();
         let step = one_step(gold, imp, spec, rules, &none)?;
@@ -845,6 +1136,7 @@ pub mod testing {
             seed,
             conflicts: 1000,
             record,
+            facts,
             search: super::cover::Search {
                 depth: 8,
                 budget: SearchBudget {
@@ -892,6 +1184,8 @@ pub mod testing {
             table,
             held: out.held,
             flops_held: super::certify::latches(&step, &out.flops_held),
+            facts_held: out.facts_held,
+            facts_dropped: count("facts-dropped"),
             proved: out.proved,
         })
     }

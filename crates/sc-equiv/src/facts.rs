@@ -10,8 +10,8 @@ use std::fmt::Write as _;
 
 use sc_equiv_aig::aig::Lit;
 use sc_equiv_aig::names::Side;
-use sc_equiv_model::facts::{FactKind, Facts};
-use sc_equiv_model::ir::{Bit4, ModuleId};
+use sc_equiv_model::facts::{Fact, FactKind, Facts};
+use sc_equiv_model::ir::{Bit4, Bits4, ModuleId};
 use sc_equiv_model::miter::{Miter, RegBitRef};
 use sc_equiv_search::candidate::Candidate;
 use sc_equiv_search::prune::Reduced;
@@ -54,6 +54,32 @@ pub struct FactRow {
     pub proposed: u64,
 }
 
+/// The first register of each instance in the flattened design, by module, in flat order. `origins` has
+/// the module of each register and its position there.
+pub(crate) fn first_registers(origins: &[(ModuleId, u32)]) -> BTreeMap<ModuleId, Vec<u32>> {
+    let mut bases: BTreeMap<ModuleId, Vec<u32>> = BTreeMap::new();
+    for (i, &(module, local)) in origins.iter().enumerate() {
+        if local == 0 {
+            bases
+                .entry(module)
+                .or_default()
+                .push(u32::try_from(i).unwrap_or(u32::MAX));
+        }
+    }
+    bases
+}
+
+/// The cubes of a fact with `None` for a bit of either value.
+pub(crate) fn cubes(f: &Fact) -> Vec<Vec<Option<bool>>> {
+    let bit = |b: &Bit4| match b {
+        Bit4::Zero => Some(false),
+        Bit4::One => Some(true),
+        Bit4::X | Bit4::Z => None,
+    };
+    let cube = |c: &Bits4| c.bits().iter().map(bit).collect();
+    f.allowed.iter().map(cube).collect()
+}
+
 /// Puts the facts of the gold model on the search AIG `red` of the miter `m`. A flat gold
 /// register `i` with origin `(module, local)` belongs to the instance whose first register is
 /// `i - local` (the flattening keeps the registers of a path together, in module order).
@@ -69,16 +95,7 @@ pub fn expand(m: &Miter, facts: &Facts, red: &Reduced) -> Expanded {
             gold.insert(r, lit);
         }
     }
-    // The first flat register of each instance, by module, in flat order.
-    let mut bases: BTreeMap<ModuleId, Vec<u32>> = BTreeMap::new();
-    for (i, &(module, local)) in m.gold_reg_origins.iter().enumerate() {
-        if local == 0 {
-            bases
-                .entry(module)
-                .or_default()
-                .push(u32::try_from(i).unwrap_or(u32::MAX));
-        }
-    }
+    let bases = first_registers(&m.gold_reg_origins);
     let mut out = Expanded::default();
     let mut seen: HashSet<Candidate> = HashSet::new();
     for (mi, module_facts) in facts.modules.iter().enumerate() {
@@ -93,21 +110,7 @@ pub fn expand(m: &Miter, facts: &Facts, red: &Reduced) -> Expanded {
                 instances: inst.len() as u64,
                 proposed: 0,
             });
-            let cubes: Vec<Vec<Option<bool>>> = f
-                .allowed
-                .iter()
-                .map(|c| {
-                    c.bits()
-                        .iter()
-                        .map(|b| match b {
-                            Bit4::Zero => Some(false),
-                            Bit4::One => Some(true),
-                            Bit4::X | Bit4::Z => None,
-                        })
-                        .collect()
-                })
-                .collect();
-            let Ok(clauses) = template(f.bits.len(), &cubes) else {
+            let Ok(clauses) = template(f.bits.len(), &cubes(f)) else {
                 out.too_wide += 1;
                 continue;
             };

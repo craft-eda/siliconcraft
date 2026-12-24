@@ -2031,12 +2031,14 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
         return;
     }
     let record = st.record.take();
+    let facts = std::mem::take(&mut st.facts);
     let cfg = cones::Config {
         rounds: job.sim_rounds,
         reset_steps: cone_reset_steps(job),
         seed: job.seed,
         conflicts: job.budget.conflicts.unwrap_or(CONE_CONFLICTS),
         record: record.as_ref(),
+        facts: &facts,
         search: cones::cover::Search {
             depth: job.bmc_depth,
             budget: cx.bmc_budget(st, "cover-bmc"),
@@ -2209,6 +2211,8 @@ fn certify_cones(
                 ("cert-chosen", s.chosen),
                 ("cert-reset-chosen", s.reset_chosen),
                 ("cert-reset-claims", s.reset_claims),
+                ("cert-facts", s.facts),
+                ("cert-on-facts", s.on_facts),
                 ("cert-steps", s.steps),
                 ("cert-asked", s.asked),
                 ("cert-words", s.words),

@@ -20,7 +20,7 @@ use sc_equiv_aig::NameTable;
 
 use crate::aig::{Aig, Init, Lit};
 use crate::blast::fill::Fills;
-use crate::ir::{Dir, Model, Op};
+use crate::ir::{Dir, Model, ModuleId, Op};
 use crate::miter::{BadKind, Held, MiterSpec, RegBitRef, internal, internal_msg, sides};
 use crate::rules::{Rules, ValueRail};
 use crate::seq::CellPin;
@@ -89,6 +89,8 @@ pub struct Step {
     pub aig: Aig,
     /// The last variable of the gold side.
     pub gold_end: u32,
+    /// For each register of the flattened gold design the module it is from and its position there.
+    pub gold_origins: Vec<(ModuleId, u32)>,
     /// The compared bits: the output bits in port then bit order, then the cell input bits.
     pub compares: Vec<Compare>,
     /// The gold register bits, in register then bit order.
@@ -286,6 +288,7 @@ pub fn one_step(
     s.check_free_impl(&read_by(&aig, &compares, &gold_bits))?;
     Ok(Step {
         gold_end: s.gold_end,
+        gold_origins: std::mem::take(&mut s.gold_reg_origins),
         compares,
         gold: gold_bits,
         imp: imps,

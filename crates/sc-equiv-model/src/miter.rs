@@ -760,7 +760,7 @@ pub(crate) struct Sides<'a> {
     gold_inputs: std::ops::Range<usize>,
     /// The last variable of the gold side.
     pub(crate) gold_end: u32,
-    gold_reg_origins: Vec<(ModuleId, u32)>,
+    pub(crate) gold_reg_origins: Vec<(ModuleId, u32)>,
     /// The input bits of the library cells of gold that are not modelled, counted before the
     /// encoding.
     pub(crate) cell_input_bits: u64,

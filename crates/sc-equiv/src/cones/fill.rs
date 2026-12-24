@@ -721,6 +721,7 @@ pub(super) fn choices(
     let reads = reached(step, &forms, bits().map(|v| Lit::new(v, false)));
     let mut graph = Graph::new();
     let mut leaves: BTreeMap<u32, Edge> = BTreeMap::new();
+    let mut legal: BTreeMap<usize, Vec<Edge>> = BTreeMap::new();
     // A bit whose value reads a banned variable is 0, and so is not banned for those above it.
     let mut taint = banned;
     let mut zero = vec![false; taint.len()];
@@ -743,7 +744,17 @@ pub(super) fn choices(
         if l.is_const() {
             return Edge::FALSE.flip(l == Lit::TRUE);
         }
-        let e = *leaves.entry(l.var()).or_insert_with(|| g.leaf());
+        // A claim about the states of the facts reads the legal value of a flop, and a value reads the
+        // flop itself. So a value makes the legal one of it for the two to agree.
+        let mut own = |g: &mut Graph, v: u32| *leaves.entry(v).or_insert_with(|| g.leaf());
+        let e = match map.fact_at(l.var()) {
+            Some((k, at)) => legal.entry(k).or_insert_with(|| {
+                let f = &map.facts()[k].fact;
+                let bits: Vec<Edge> = f.flops.iter().map(|v| own(g, *v)).collect();
+                f.legal(g, &bits)
+            })[at],
+            None => own(g, l.var()),
+        };
         e.flip(l.is_negated())
     });
     let roots: Vec<(u32, Edge)> = bits().map(|v| (v, vals[v as usize])).collect();

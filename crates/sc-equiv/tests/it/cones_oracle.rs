@@ -22,17 +22,18 @@ use sc_equiv::aig::aig::Node;
 use sc_equiv::aig::{Aig, Form, Init, Lit, Side, write};
 use sc_equiv::cert::checker::check::{Options, check};
 use sc_equiv::cert::checker::cones::file::{Certificate, Entry};
-use sc_equiv::cones::testing::{Found, check_models};
+use sc_equiv::cones::testing::{Found, check_with};
 use sc_equiv::model::miter::Miter;
 use sc_equiv::model::rules::Rules;
 use sc_equiv::model::step::{Step, one_step};
 use sc_equiv::testing::EngineSolver;
 
-use crate::cones_random::{Case, Count, Starts, draw};
+use crate::cones_random::{Case, Count, Starts, draw, draw_states};
 
-/// The witness of `cert` for `m`: the bads of the miter, and one for each gold register bit in
-/// `held`, each flop with an entry in `read` and each initial value.
-fn witness(m: &Miter, step: &Step, cert: &Certificate, held: &[bool], read: &[u32]) -> Aig {
+/// The witness of `cert` for `m`: the bads of the miter, and one for each gold register bit whose entry
+/// `found` holds, each flop with an entry and each fact that a claim reads, and each initial value.
+fn witness(m: &Miter, step: &Step, cert: &Certificate, found: &Found) -> Aig {
+    let (held, read) = (&found.held, &found.flops_held);
     let first = m.first.unwrap();
     let mut b = Aig::builder();
     let mut ids = Vec::new();
@@ -101,6 +102,24 @@ fn witness(m: &Miter, step: &Step, cert: &Certificate, held: &[bool], read: &[u3
         let bad = b.and(!first, bad);
         b.bad(format!("entry of flop {l}"), bad);
     }
+    for k in &found.facts_held {
+        let f = &cert.facts[*k];
+        let mut none = Lit::TRUE;
+        for v in &f.values {
+            let mut all = Lit::TRUE;
+            for (l, one) in f.flops.iter().zip(v) {
+                let q = flop(*l);
+                match one {
+                    Some(true) => all = b.and(all, q),
+                    Some(false) => all = b.and(all, !q),
+                    None => {}
+                }
+            }
+            none = b.and(none, !all);
+        }
+        let bad = b.and(!first, none);
+        b.bad(format!("fact {k}"), bad);
+    }
     b.finish().unwrap()
 }
 
@@ -114,23 +133,28 @@ fn bytes(aig: &Aig) -> Vec<u8> {
 /// register bit is mapped to a flop and the reset phase is short; with `other`, the entry of the first
 /// such bit is the complement.
 fn pair(seed: u64, other: bool) -> Option<[Vec<u8>; 2]> {
+    of_case(draw(seed, &mut Count::default())?, seed, other).map(|x| x.0)
+}
+
+/// The same for a case, and the number of facts in the witness, at its end.
+fn of_case(case: Case, seed: u64, other: bool) -> Option<([Vec<u8>; 2], usize)> {
     let Case {
         gold,
         imp,
         spec,
         faults,
+        facts,
         ..
-    } = draw(seed, &mut Count::default())?;
+    } = case;
     if spec.reset_steps > 1 {
         return None;
     }
     let rules = Rules::exact();
-    let found: Found = check_models(&gold, &imp, &spec, &rules, seed, &faults).unwrap();
+    let with = (&faults[..], None, &facts);
+    let found: Found = check_with((&gold, &imp), &spec, &rules, seed, with).unwrap();
     let all = vec![true; found.proved.len()];
     let mut cert = found.files.certificate.clone();
-    if found.files.check(&cert, &all).is_err() {
-        return None;
-    }
+    found.files.check(&cert, &all).ok()?;
     let flop = |k: &usize| found.held[*k] && matches!(cert.map[*k], Some(Entry::Latch(..)));
     let k = (0..found.held.len()).find(flop)?;
     let step = one_step(
@@ -149,8 +173,8 @@ fn pair(seed: u64, other: bool) -> Option<[Vec<u8>; 2]> {
             return None;
         }
     }
-    let w = witness(&m, &step, &cert, &found.held, &found.flops_held);
-    Some([bytes(&m.model), bytes(&w)])
+    let w = witness(&m, &step, &cert, &found);
+    Some(([bytes(&m.model), bytes(&w)], found.facts_held.len()))
 }
 
 /// Every certificate that the checker of the claims accepts is an inductive invariant of the miter.
@@ -179,6 +203,33 @@ fn an_accepted_certificate_is_an_invariant_of_the_miter() {
         accepted >= least && refused >= least / 2,
         "{accepted} {refused}"
     );
+}
+
+/// The same for claims that rest on facts: the entries and the facts together are inductive. Without the
+/// facts most are not.
+#[test]
+fn facts_are_a_part_of_the_invariant() {
+    let env = |name: &str, d: u64| std::env::var(name).map_or(d, |v| v.parse().unwrap());
+    let (from, runs) = (env("SC_CONES_SEED", 1), env("SC_CONES_RUNS", 100));
+    let (mut accepted, mut needed) = (0, 0);
+    for seed in from..from + runs {
+        let Some(case) = draw_states(seed, &mut Count::default()) else {
+            continue;
+        };
+        let Some((files, facts @ 1..)) = of_case(case, seed, false) else {
+            continue;
+        };
+        let [m, w] = files.map(|f| sc_equiv::cert::checker::aiger::read(&f[..]).unwrap());
+        let r = check(&m, &w, &EngineSolver, &Options::default()).unwrap();
+        assert!(r.accepted(), "seed {seed}: {:?}", r.failed);
+        accepted += 1;
+        let mut without = w.clone();
+        without.props.truncate(without.props.len() - facts);
+        let r = check(&m, &without, &EngineSolver, &Options::default()).unwrap();
+        needed += u32::from(!r.accepted());
+    }
+    println!("{accepted} accepted, {needed} of them not without the facts");
+    assert!(accepted >= 4 && needed >= 2, "{accepted} {needed}");
 }
 
 /// Some of these pairs are fixtures of `sc-equiv-cert`, where certifaiger itself decides them

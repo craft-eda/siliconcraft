@@ -22,6 +22,8 @@ use sc_equiv_search::names::name_pairs;
 use sc_equiv_search::record::{Record, seeds_of};
 use sc_equiv_search::regpair::register_pairs;
 
+use super::facts::Fact;
+
 /// Where an entry comes from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Source {
@@ -54,6 +56,16 @@ pub(super) struct Entry {
     pub(super) source: Source,
 }
 
+/// A fact that the claims assume, which is a claim itself.
+#[derive(Clone, Debug)]
+pub(super) struct Held {
+    pub(super) fact: Fact,
+    /// The next values of its flops.
+    pub(super) next: Vec<Lit>,
+    /// Where it comes from, for a reader.
+    pub(super) source: String,
+}
+
 /// The map, by position in [`Step::gold`].
 #[derive(Clone, Debug)]
 pub(super) struct RegisterMap {
@@ -62,6 +74,9 @@ pub(super) struct RegisterMap {
     at: Vec<u32>,
     /// The entries of flops of the netlist, by variable. None names a flop with an entry.
     flops: BTreeMap<u32, Entry>,
+    facts: Vec<Held>,
+    /// For each flop of a fact, by variable, the fact and the position there.
+    fact_at: BTreeMap<u32, (usize, usize)>,
 }
 
 /// `to`, or its complement.
@@ -80,10 +95,50 @@ impl RegisterMap {
             entries: vec![None; step.gold.len()],
             at,
             flops: BTreeMap::new(),
+            facts: Vec::new(),
+            fact_at: BTreeMap::new(),
         }
     }
 
-    /// The same map on `to`, another encoding of the designs of `from`, without the entries of flops.
+    /// The facts that the claims assume.
+    pub(super) fn facts(&self) -> &[Held] {
+        &self.facts
+    }
+
+    /// Puts `facts` in place of the facts. No two of them name one flop, and none a flop with an entry.
+    pub(super) fn set_facts(&mut self, step: &Step, facts: Vec<(Fact, String)>) {
+        self.fact_at.clear();
+        for ((f, _), k) in facts.iter().zip(0..) {
+            let flops = f.flops.iter().zip(0..);
+            self.fact_at.extend(flops.map(|(v, at)| (*v, (k, at))));
+        }
+        let held = |(fact, source): (Fact, String)| {
+            let next = |v: &u32| super::view::next_of(&step.aig, *v).unwrap_or(Lit::FALSE);
+            Held {
+                next: fact.flops.iter().map(next).collect(),
+                fact,
+                source,
+            }
+        };
+        self.facts = facts.into_iter().map(held).collect();
+    }
+
+    /// The fact about the flop of variable `v`, and the position of the flop there.
+    pub(super) fn fact_at(&self, v: u32) -> Option<(usize, usize)> {
+        self.fact_at.get(&v).copied()
+    }
+
+    /// The fact that a claim reads with variable `v`, as the flop itself or as what stands for it.
+    pub(super) fn fact_of(&self, v: u32) -> Option<usize> {
+        if self.facts.is_empty() {
+            return None;
+        }
+        let v = self.stands_for(v).map_or(v, Lit::var);
+        Some(self.fact_at(v)?.0)
+    }
+
+    /// The same map on `to`, another encoding of the designs of `from`, without the entries of flops and
+    /// without facts.
     pub(super) fn carry(&self, from: &Step, to: &Step) -> RegisterMap {
         let at: BTreeMap<u32, usize> = from.imp.iter().map(|l| l.var()).zip(0..).collect();
         let mut out = RegisterMap::empty(to);
@@ -156,6 +211,8 @@ impl RegisterMap {
     pub(super) fn without_flops(&self) -> RegisterMap {
         RegisterMap {
             flops: BTreeMap::new(),
+            facts: Vec::new(),
+            fact_at: BTreeMap::new(),
             ..self.clone()
         }
     }

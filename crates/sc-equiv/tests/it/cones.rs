@@ -13,7 +13,8 @@ use crate::common::{self, checker, cones_run, netlist_job, no_runner, runner};
 use crate::cones_random::{B, MUX, model};
 
 use sc_equiv::cones::Fault;
-use sc_equiv::cones::testing::{Found, check_models, check_with_record};
+use sc_equiv::cones::testing::{Found, check_models, check_with};
+use sc_equiv::model::facts::{Fact, FactKind, Facts, RegLit};
 use sc_equiv::model::ir::{Bit4, Bits4, Edge, Level, Op, SigId};
 use sc_equiv::model::miter::MiterSpec;
 use sc_equiv::model::rules::{Mutation, Rules};
@@ -806,8 +807,9 @@ fn a_chain_of_wrong_merges_costs_no_output() {
     text.extend((0..N).map(|k| format!("merge p{k} q{k} same")));
     let record = sc_equiv::search::record::parse((text.join("\n") + "\n").as_bytes());
     let spec = spec_after(1, ("rst", Level::High));
-    let with = (&[][..], Some(&record));
-    let f = check_with_record((&side(), &side()), &spec, &Rules::exact(), 1, with).unwrap();
+    let none = Facts::default();
+    let with = (&[][..], Some(&record), &none);
+    let f = check_with((&side(), &side()), &spec, &Rules::exact(), 1, with).unwrap();
     assert_eq!(f.proved, [true, true], "{}", f.table);
     assert!(!f.table.contains("flop\t"), "{}", f.table);
 }
@@ -831,8 +833,9 @@ fn a_merge_of_the_record_relates_two_flops_that_the_netlist_keeps() {
     let run = |record: &str| {
         let record = sc_equiv::search::record::parse(record.as_bytes());
         let spec = spec_after(1, ("rst", Level::High));
-        let with = (&[][..], Some(&record));
-        check_with_record((&gold, &imp), &spec, &Rules::exact(), 1, with).unwrap()
+        let none = Facts::default();
+        let with = (&[][..], Some(&record), &none);
+        check_with((&gold, &imp), &spec, &Rules::exact(), 1, with).unwrap()
     };
     let f = run("equiv-record 1\n");
     assert_eq!(f.proved, [false], "{}", f.table);
@@ -1325,4 +1328,167 @@ fn a_chosen_value_in_the_reset_phase_reads_the_inputs_of_the_step() {
         chosen += s.reset_chosen;
     }
     assert!(chosen > 20, "{chosen}");
+}
+
+/// The rows of the table of the points that are about facts, and the counts of the checker.
+fn facts_of(d: &tempfile::TempDir, r: &Report) -> (String, [u64; 2]) {
+    let t = std::fs::read_to_string(d.path().join("equiv/points.tsv")).unwrap();
+    let rows = t.lines().filter(|l| l.starts_with("fact\t"));
+    let rows = rows.flat_map(|l| [l, "\n"]).collect();
+    (rows, ["cert-facts", "cert-on-facts"].map(|n| count(r, n)))
+}
+
+/// A state register with three of four values: the netlist reads the high bit where gold compares with
+/// the last value. Only the states of the enum type make the two equal.
+#[test]
+fn a_netlist_can_rely_on_the_values_of_an_enum() {
+    let d = tempfile::tempdir().unwrap();
+    let r = run(&job(&d, "net_facts", common::NET_FACTS), &[]);
+    let status = r.verdict.status();
+    assert_eq!(status, RunStatus::Equivalent, "{:?}", r.diagnostics);
+    let (rows, counts) = facts_of(&d, &r);
+    assert_eq!(
+        rows,
+        "fact\tenum `st_e` of `s_q` bits 0..2 in `net_facts` at net_facts.sv:6:9\tholds\t\t\
+         impl.s_q_reg[1] impl.s_q_reg[0]: 00 01 10\t\n"
+    );
+    // The register that loads the comparison and the fact itself need the fact.
+    assert_eq!(counts, [1, 2]);
+    // Two flops that start as 3 are no such register.
+    let wrong = common::NET_FACTS.replace("dfrtp_1 \\s_q", "dfstp_1 \\s_q");
+    let wrong = wrong.replace(".RESET_B(rst_ni), .Q(s_q", ".SET_B(rst_ni), .Q(s_q");
+    let d = tempfile::tempdir().unwrap();
+    let r = run(&job(&d, "net_facts", &wrong), &[]);
+    assert_eq!(r.verdict.status(), RunStatus::Different);
+}
+
+/// Two registers of an array of enums, the first counts and the second loads it. The netlist has another
+/// next value of the first for the states that the type does not have. The table that the second reads is
+/// undefined there, so its fact is not needed and not in the certificate.
+#[test]
+fn a_fact_of_an_array_is_there_only_where_it_is_needed() {
+    let d = tempfile::tempdir().unwrap();
+    let r = run(&job(&d, "net_facts_arr", common::NET_FACTS_ARR), &[]);
+    let status = r.verdict.status();
+    assert_eq!(status, RunStatus::Equivalent, "{:?}", r.diagnostics);
+    let (rows, counts) = facts_of(&d, &r);
+    assert!(
+        rows.contains("impl.p_q_reg[0]: 000 001 010 011 100"),
+        "{rows}"
+    );
+    assert!(counts[0] == 1 && counts[1] > 1, "{counts:?}");
+}
+
+/// The port of an enum type gives a plain register its values. Gold is undefined for the others, so the
+/// claims hold for every state and nothing rests on the fact.
+#[test]
+fn a_fact_that_no_claim_needs_is_not_used() {
+    let d = tempfile::tempdir().unwrap();
+    let r = run(&job(&d, "net_facts_port", common::NET_FACTS_PORT), &[]);
+    let status = r.verdict.status();
+    assert_eq!(status, RunStatus::Equivalent, "{:?}", r.diagnostics);
+    assert_eq!(count(&r, "facts-candidates"), 1);
+    assert_eq!(facts_of(&d, &r), (String::new(), [0, 0]));
+}
+
+/// The state is loaded from an input, so it has all four values. A netlist that needs the fact is not
+/// proved, and one that does not need it is.
+#[test]
+fn a_false_enum_fact_proves_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let r = run(&job(&d, "net_facts_cast", common::NET_FACTS_CAST), &[]);
+    let status = r.verdict.status();
+    assert_eq!(status, RunStatus::Equivalent, "{:?}", r.diagnostics);
+    assert_eq!(count(&r, "facts-candidates"), 1);
+    assert_eq!(facts_of(&d, &r), (String::new(), [0, 0]));
+    // An OR is the parity for 0, 1 and 2.
+    let wrong = common::NET_FACTS_CAST.replace("xor2_1", "or2_1");
+    let d = tempfile::tempdir().unwrap();
+    let r = run(&job(&d, "net_facts_cast", &wrong), &[]);
+    let status = r.verdict.status();
+    assert_eq!(status, RunStatus::Different, "{:?}", r.diagnostics);
+    assert_eq!((count(&r, "facts-dropped"), count(&r, "facts")), (1, 0));
+    // An engine that takes the fact for true.
+    let d = tempfile::tempdir().unwrap();
+    let r = run(&job(&d, "net_facts_cast", &wrong), &[Fault::NoFactPoints]);
+    assert_eq!(r.verdict.status(), RunStatus::InternalError);
+    let m = message(&r, "EQV0006");
+    assert!(m.contains("claims are not proved: fact 0"), "{m}");
+}
+
+/// `q` needs a chosen value and reads no fact, and `z` reads one and is wrong. So the certificate for `y`
+/// has no fact, and the proof for `q` that was made with the fact is still in it.
+#[test]
+fn a_proof_beside_a_fact_that_nothing_needs_is_kept() {
+    let side = |netlist: bool| {
+        let mut b = B::new("top");
+        let clk = b.input("clk", 1);
+        let rst = b.input("rst", 1);
+        let [a, c, e, sel] = ["a", "c", "e", "sel"].map(|n| b.input(n, 1));
+        // The two sides build the product in another order, so the claim needs a step of the proof.
+        let (first, last) = if netlist { ([c, e], a) } else { ([a, c], e) };
+        let two = b.node(Op::And, &first, 1);
+        let a = b.node(Op::And, &[two, last], 1);
+        let (q, s) = (b.sig(1), b.sig(2));
+        let x = b.bit(Bit4::X);
+        let load = if netlist {
+            a
+        } else {
+            b.node(MUX, &[sel, x, a], 1)
+        };
+        b.reg("q", clk, load, q);
+        // The state goes 0, 1, 2, 0 in gold and 0, 2, 0 in the netlist, so no claim about it is proved.
+        let two = |v: u8| {
+            Bits4::new(
+                [v & 1, v >> 1]
+                    .map(|b| if b == 1 { Bit4::One } else { Bit4::Zero })
+                    .to_vec(),
+            )
+        };
+        let values = [0, 1, 2].map(|v| b.konst(two(v)));
+        let [is0, is1] = [0, 1].map(|k| b.node(Op::Eq, &[s, values[k]], 1));
+        let next = b.node(MUX, &[is1, values[2], values[0]], 2);
+        let next = b.node(MUX, &[is0, values[1 + usize::from(netlist)], next], 2);
+        b.reg("s[1:0]", clk, next, s).sync_rst = Some((rst, two(0)));
+        let high = b.node(Op::Slice { lo: 1, width: 1 }, &[s], 1);
+        let z = if netlist {
+            b.node(Op::Not, &[high], 1)
+        } else {
+            b.node(Op::Eq, &[s, values[2]], 1)
+        };
+        b.output("y", q);
+        b.output("z", z);
+        model(vec![b.0])
+    };
+    let bit = |bit| RegLit {
+        reg: 1,
+        bit,
+        inverted: false,
+    };
+    let fact = Fact {
+        kind: FactKind::Enum,
+        source: "the state".to_owned(),
+        bits: vec![bit(0), bit(1)],
+        allowed: [[0, 0], [1, 0], [0, 1]]
+            .map(|v| {
+                Bits4::new(
+                    v.map(|b| if b == 1 { Bit4::One } else { Bit4::Zero })
+                        .to_vec(),
+                )
+            })
+            .to_vec(),
+    };
+    let said = Facts {
+        modules: vec![vec![fact]],
+        ..Facts::default()
+    };
+    let spec = spec_after(1, ("rst", Level::High));
+    for facts in [&Facts::default(), &said] {
+        let with = (&[Fault::OpenForFree][..], None, facts);
+        let f = check_with((&side(false), &side(true)), &spec, &Rules::exact(), 1, with).unwrap();
+        assert_eq!(f.proved, [true, false], "{}", f.table);
+        assert_eq!(f.files.certificate.facts, []);
+        let s = f.files.check(&f.files.certificate, &f.proved).unwrap();
+        assert_eq!((s.chosen, s.on_facts), (1, 0));
+    }
 }

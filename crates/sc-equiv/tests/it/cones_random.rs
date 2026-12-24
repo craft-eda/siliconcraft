@@ -31,7 +31,8 @@ use sc_equiv::aig::{Aig, Init, Lit, Side};
 use sc_equiv::cert::checker::cones::file::{Certificate, Entry};
 use sc_equiv::cert::checker::cones::logic::Name;
 use sc_equiv::cones::Fault;
-use sc_equiv::cones::testing::{Found, check_models};
+use sc_equiv::cones::testing::{Found, check_models, check_with};
+use sc_equiv::model::facts::{Fact, FactKind, Facts, RegLit};
 use sc_equiv::model::ir::{
     Base, Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Level,
     Model, Module, ModuleId, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId, net_inst_name,
@@ -317,8 +318,51 @@ fn child(r: &mut R) -> Module {
     b.0
 }
 
-/// A random gold model and the number of its cells.
-fn gold(r: &mut R) -> Model {
+/// The next value of the state register `q`: from two or three of its four values a step goes to one of
+/// them, sometimes to another one, and the default is any value.
+fn next_state(b: &mut B, r: &mut R, pool: &[SigId], q: SigId) -> (SigId, Bits4) {
+    let two = |v: usize| {
+        let bit = |k: usize| {
+            if v >> k & 1 == 1 {
+                Bit4::One
+            } else {
+                Bit4::Zero
+            }
+        };
+        Bits4::new(vec![bit(0), bit(1)])
+    };
+    let mut states: Vec<usize> = (0..4).collect();
+    states.remove(r.below(4));
+    if r.pct(40) {
+        states.remove(r.below(3));
+    }
+    let leaves = r.pct(12);
+    let mut args = vec![q];
+    for s in &states {
+        args.push(b.konst(two(*s)));
+        let on = b.pick(r, pool, 1);
+        let to = [0, 1].map(|_| {
+            let any = leaves && r.pct(40);
+            let v = if any {
+                r.below(4)
+            } else {
+                states[r.below(states.len())]
+            };
+            b.konst(two(v))
+        });
+        args.push(b.node(MUX, &[on, to[0], to[1]], 2));
+    }
+    let other = constant(r, 2, 40);
+    args.push(b.konst(other));
+    let op = Op::Select {
+        form: SelectForm::Case,
+        wild: Vec::new(),
+    };
+    (b.node(op, &args, 2), two(states[0]))
+}
+
+/// A random gold model. With `state` its first register is a state register.
+fn gold(r: &mut R, state: bool) -> Model {
     let mut b = B::new("top");
     let clk = b.input("clk", 1);
     let rst = b.input("rst", 1);
@@ -332,7 +376,11 @@ fn gold(r: &mut R) -> Model {
     let boxed = r.pct(35).then(|| b.sig(1));
     let boxed2 = boxed.filter(|_| r.pct(50)).map(|_| b.sig(1));
     let held = r.pct(20).then(|| b.input("tst", 1));
-    let widths = [vec![1], vec![2], vec![1, 1], vec![2, 1], vec![1, 1, 1]][r.below(5)].clone();
+    let widths = if state {
+        [vec![2], vec![2, 1], vec![2, 1, 1], vec![2, 2]][r.below(4)].clone()
+    } else {
+        [vec![1], vec![2], vec![1, 1], vec![2, 1], vec![1, 1, 1]][r.below(5)].clone()
+    };
     let qs: Vec<SigId> = widths.iter().map(|w| b.sig(*w)).collect();
     let mut pool = early.clone();
     pool.extend(boxed);
@@ -354,6 +402,21 @@ fn gold(r: &mut R) -> Model {
         } else {
             format!("q{i}[{}:0]", w - 1)
         };
+        if state && i == 0 {
+            let (d, first) = next_state(&mut b, r, &pool, qs[0]);
+            let en = r.pct(30).then(|| b.pick(r, &pool, 1));
+            let how = r.below(10);
+            let value = b.konst(first.clone());
+            let reg = b.reg(&name, clk, d, qs[0]);
+            reg.en = en;
+            match how {
+                0..=4 => reg.sync_rst = Some((rst, first)),
+                5..=7 => reg.async_rst = Some((rst, Level::High, value)),
+                8 => reg.init = Some(first),
+                _ => {}
+            }
+            continue;
+        }
         // Sometimes a copy of the register before or a constant.
         if i > 0 && widths[i - 1] == *w && r.pct(25) {
             let mut p = b.0.regs[i - 1].clone();
@@ -520,9 +583,108 @@ fn gold_reg(m: &Model, s: &Step, k: usize) -> Option<Reg> {
     m.modules[0].regs.get(s.gold[k].bit.reg as usize).cloned()
 }
 
+/// The states of the flops that a run has after `steps` steps from any state with the reset active: the
+/// next value of each flop is a table over the inputs and the state. The oracle does not rest on it.
+fn after_reset(
+    next: &[Vec<bool>],
+    inputs: usize,
+    rst: Option<(usize, bool)>,
+    steps: u32,
+) -> Vec<bool> {
+    let count = 1usize << next.len();
+    let step = |s: usize, i: usize| {
+        let at = |t: &Vec<bool>| usize::from(t[s << inputs | i]);
+        next.iter().zip(0..).map(|(t, k)| at(t) << k).sum::<usize>()
+    };
+    let mut now = vec![true; count];
+    for t in 0..steps as usize + count {
+        // After the phase the states add up.
+        let phase = t < steps as usize;
+        let mut to = if phase {
+            vec![false; count]
+        } else {
+            now.clone()
+        };
+        for s in (0..count).filter(|s| now[*s]) {
+            for i in 0..1 << inputs {
+                if phase && rst.is_some_and(|(k, high)| (i >> k & 1 == 1) != high) {
+                    continue;
+                }
+                to[step(s, i)] = true;
+            }
+        }
+        now = to;
+    }
+    now
+}
+
+/// Facts about the register bits `flops` of the top of gold, from the states `reached` of the flops,
+/// which are complemented where `kept` says so. Some of them are false.
+fn facts(r: &mut R, s: &Step, (flops, kept): (&[usize], &[Kept]), reached: &[bool]) -> Facts {
+    let of_top = |k: &usize| s.gold_origins[s.gold[*k].bit.reg as usize].0 == ModuleId(0);
+    let top: Vec<usize> = (0..flops.len()).filter(|k| of_top(&flops[*k])).collect();
+    let mut out = Vec::new();
+    for all in [true, false, false] {
+        let group = top.iter().copied().filter(|_| all || r.pct(60));
+        let group: Vec<usize> = group.collect();
+        if group.is_empty() || (all && r.pct(30)) {
+            continue;
+        }
+        let of = |state: usize| -> usize {
+            let bit = |k: &usize| (state >> k & 1 == 1) != (kept[flops[*k]] == Kept::Flop(true));
+            let bits = group.iter().zip(0..);
+            bits.map(|(k, at)| usize::from(bit(k)) << at).sum()
+        };
+        let states = (0..reached.len()).filter(|x| reached[*x]);
+        let mut values: BTreeSet<usize> = states.map(of).collect();
+        if r.pct(20) {
+            let v = r.below(1 << group.len());
+            if !values.remove(&v) {
+                values.insert(v);
+            }
+        }
+        let inverted = r.pct(20);
+        let bits = group.iter().map(|k| {
+            let bit = s.gold[flops[*k]].bit;
+            RegLit {
+                reg: s.gold_origins[bit.reg as usize].1,
+                bit: bit.bit,
+                inverted,
+            }
+        });
+        let value = |v: &usize| {
+            let bit = |k: usize| {
+                if (v >> k & 1 == 1) == inverted {
+                    Bit4::Zero
+                } else {
+                    Bit4::One
+                }
+            };
+            Bits4::new((0..group.len()).map(bit).collect())
+        };
+        out.push(Fact {
+            kind: FactKind::Enum,
+            source: format!("fact {}", out.len()),
+            bits: bits.collect(),
+            allowed: values.iter().map(value).collect(),
+        });
+    }
+    Facts {
+        modules: vec![out],
+        ..Facts::default()
+    }
+}
+
 /// The implementation of gold by truth tables over the inputs, the cell output and the flops, and the
-/// entry of a flop that is a copy of another one: each table reads one of the two.
-fn implement(r: &mut R, m: &Model, s: &Step) -> Option<(Model, Option<Fault>)> {
+/// entry of a flop that is a copy of another one: each table reads one of the two. With `rare`, the
+/// steps of the reset phase and the level of the reset, the tables have other values where the reset is
+/// inactive for the states that no run has after it, and there are facts about them.
+fn implement(
+    r: &mut R,
+    m: &Model,
+    s: &Step,
+    rare: Option<(u32, bool)>,
+) -> Option<(Model, Option<Fault>, Facts)> {
     let bits = s.gold.len();
     let inputs: Vec<(String, u32)> = s
         .aig
@@ -536,7 +698,10 @@ fn implement(r: &mut R, m: &Model, s: &Step) -> Option<(Model, Option<Fault>)> {
     let mut kept: Vec<Kept> = Vec::new();
     for k in 0..bits {
         let before = (0..k).rev().find(|j| matches!(kept[*j], Kept::Flop(_)));
-        kept.push(match (r.below(100), before) {
+        // With facts most registers are kept, so that not nearly every netlist is wrong.
+        let way = r.below(100);
+        let way = if rare.is_some() { way * 4 } else { way };
+        kept.push(match (way, before) {
             (0..10, Some(j)) => Kept::Is(j, r.pct(20)),
             (10..18, _) => Kept::Constant(r.pct(50)),
             (18..30, _) => Kept::Flop(true),
@@ -592,7 +757,31 @@ fn implement(r: &mut R, m: &Model, s: &Step) -> Option<(Model, Option<Fault>)> {
             }
         }
     }
-    for _ in 0..[0, 0, 0, 1, 1, 2][r.below(6)] {
+    let mut said = Facts::default();
+    if let Some((steps, high)) = rare {
+        let of = |k: &usize| -> Vec<bool> {
+            let flip = matches!(kept[*k], Kept::Flop(true));
+            let t = &tables[s.compares.len() + k];
+            t.iter().map(|x| *x != flip).collect()
+        };
+        let next: Vec<Vec<bool>> = flops.iter().map(of).collect();
+        let rst = inputs.iter().position(|i| i.0 == "rst").map(|k| (k, high));
+        let reached = after_reset(&next, inputs.len(), rst, steps);
+        said = facts(r, s, (&flops, &kept), &reached);
+        let most = [0, 30, 50][r.below(3)];
+        for t in &mut tables {
+            for (x, at) in t.iter_mut().zip(0..) {
+                // The reset takes every state to one of them, so it stays as it is.
+                let resets = rst.is_some_and(|(k, high)| (at >> k & 1 == 1) == high);
+                if !resets && !reached[at >> inputs.len()] && r.pct(most) {
+                    *x ^= true;
+                }
+            }
+        }
+    }
+    let errors = [0, 0, 0, 1, 1, 2][r.below(6)];
+    let few = rare.is_some() && r.pct(70);
+    for _ in 0..if few { 0 } else { errors } {
         let t = r.below(tables.len());
         let at = r.below(size);
         tables[t][at] ^= true;
@@ -690,6 +879,7 @@ fn implement(r: &mut R, m: &Model, s: &Step) -> Option<(Model, Option<Fault>)> {
         let mut asy = None;
         if let Some((_, l, _)) = g.as_ref().and_then(|g| g.async_rst.as_ref())
             && r.pct(50)
+            && (rare.is_none() || r.pct(10))
         {
             let v = b.bit([Bit4::Zero, Bit4::One][r.below(2)]);
             asy = Some((*of_name.get("rst").unwrap(), *l, v));
@@ -776,7 +966,7 @@ fn implement(r: &mut R, m: &Model, s: &Step) -> Option<(Model, Option<Fault>)> {
         let y = table(&mut b, &tables[k], false, None);
         b.output("so", y);
     }
-    Some((model(vec![b.0]), entry))
+    Some((model(vec![b.0]), entry, said))
 }
 
 /// Which bads of `aig` some run from a start reaches.
@@ -886,6 +1076,31 @@ pub struct Count {
     /// The certificates with an error in which a value reads a flop with an entry.
     choice_reads_entry: u32,
     no_reset: u32,
+    /// With facts of the RTL, and with one that the engine took for false.
+    with_facts: u32,
+    false_facts: u32,
+    /// With all bits proved and a claim that rests on a fact, and those where not all are without it.
+    on_facts: u32,
+    on_facts_needed: u32,
+    /// Those of `on_facts` with a claim of a fact in the reset phase, with a claim about a flop, with one on
+    /// a chosen value, with both, with a cell.
+    on_facts_reset: u32,
+    on_facts_flop: u32,
+    on_facts_chosen: u32,
+    on_facts_both: u32,
+    on_facts_cell: u32,
+    /// With a claim on a fact beside a bit that is not proved, and with a reachable difference.
+    on_facts_partly: u32,
+    on_facts_differ: u32,
+    /// The certificates with an error in the facts, and those that are accepted.
+    spoiled_facts: u32,
+    spoiled_facts_accepted: u32,
+    /// With facts that the engine did not prove, and those of them where it proves all others and the
+    /// checker refuses.
+    silent_facts: u32,
+    silent_facts_refused: u32,
+    /// Without a reachable difference, and not proved, with a true fact about all flops.
+    open_with_facts: u32,
 }
 
 /// For each compared bit whether it reads, through the register bits that have a claim, an output
@@ -928,8 +1143,14 @@ fn reads_open_cell(s: &Step, found: &Found) -> Vec<bool> {
 }
 
 /// Sometimes wrong entries of the register map.
-fn faults(r: &mut R, g: &Model, i: &Model, sp: &MiterSpec, rules: Rules) -> Vec<Fault> {
-    if r.pct(60) {
+fn faults(
+    r: &mut R,
+    (g, i): (&Model, &Model),
+    sp: &MiterSpec,
+    rules: Rules,
+    few: bool,
+) -> Vec<Fault> {
+    if r.pct(60) || few && r.pct(60) {
         return vec![];
     }
     let s = one_step(g, i, sp, &rules, &BTreeSet::new()).unwrap();
@@ -1063,7 +1284,7 @@ fn with_starts(aig: &Aig, starts: &BTreeMap<u32, bool>) -> Aig {
 fn spoiled(
     r: &mut R,
     found: &Found,
-    (g, imp, sp, rules): (&Model, &Model, &MiterSpec, &Rules),
+    (g, imp, sp, rules, facts): Models<'_>,
     (starts, bad): (&Starts, &[bool]),
     (seed, n): (u64, &mut Count),
 ) {
@@ -1075,6 +1296,11 @@ fn spoiled(
         for _ in 0..=r.below(2) {
             what.extend(crate::spoil::spoil(&mut |n| r.below(n), &mut cert));
         }
+        if !facts.modules.is_empty() && r.pct(20) {
+            let new = crate::spoil::random_fact(&mut |n| r.below(n), &cert);
+            what.push(format!("{new:?} is new"));
+            cert.facts.push(new);
+        }
         if what.is_empty() || cert == found.files.certificate {
             continue;
         }
@@ -1084,10 +1310,13 @@ fn spoiled(
             |l: &Name| matches!(l, Name::State(j) if cert.flops.iter().any(|f| f.0 == *j));
         let reads_entry = cert.choices.leaves.iter().any(is_entry);
         n.choice_reads_entry += u32::from(reads_entry);
+        let in_facts = u32::from(cert.facts != found.files.certificate.facts);
+        n.spoiled_facts += in_facts;
         if found.files.check(&cert, &all).is_err() {
             n.refused += 1;
             continue;
         }
+        n.spoiled_facts_accepted += in_facts;
         assert!(
             !reads_entry,
             "seed {seed}: accepted with {what:?}, and a chosen value reads a flop with an entry"
@@ -1108,11 +1337,7 @@ fn spoiled(
 /// Certificates of an engine that takes two flops for equal, or one for a constant, and does not say so:
 /// the claims about the flops are missing and everything else is proved. One that the checker accepts has
 /// to be right by the exact answer.
-fn silent(
-    r: &mut R,
-    (g, imp, sp, rules): (&Model, &Model, &MiterSpec, &Rules),
-    (seed, n): (u64, &mut Count),
-) {
+fn silent(r: &mut R, (g, imp, sp, rules, _): Models<'_>, (seed, n): (u64, &mut Count)) {
     let both = one_step(g, imp, sp, rules, &BTreeSet::new()).unwrap();
     let name = |l: Lit| {
         let id = both.aig.latches().iter().position(|x| x.var == l.var());
@@ -1149,12 +1374,45 @@ fn silent(
     );
 }
 
+/// The same for an engine that takes every fact of the RTL for true and does not say so.
+fn silent_facts(r: &mut R, (g, imp, sp, rules, facts): Models<'_>, (seed, n): (u64, &mut Count)) {
+    if facts.modules.is_empty() || r.pct(30) {
+        return;
+    }
+    let mut faults = vec![Fault::NoFactPoints];
+    if r.pct(50) {
+        faults.push(Fault::OpenForFree);
+    }
+    let found = check_with((g, imp), sp, rules, seed, (&faults, None, facts)).unwrap();
+    let cert = &found.files.certificate;
+    if cert.facts.is_empty() {
+        return;
+    }
+    n.silent_facts += 1;
+    let all = vec![true; found.proved.len()];
+    if found.files.check(cert, &all).is_err() {
+        n.silent_facts_refused += u32::from(!found.proved.contains(&false));
+        return;
+    }
+    let both = one_step(g, imp, sp, rules, &BTreeSet::new()).unwrap();
+    let m = Starts::of(cert, &both).miter(g, imp, sp, *rules);
+    assert!(
+        !reachable(&m.model).contains(&true),
+        "seed {seed}: accepted with {faults:?}, and a run from reset shows a difference"
+    );
+}
+
+/// Gold, the netlist, what to compare, the rules and the facts of the RTL.
+type Models<'a> = (&'a Model, &'a Model, &'a MiterSpec, &'a Rules, &'a Facts);
+
 /// A random gold, an implementation, what to compare and the seeded errors.
 pub struct Case {
     pub gold: Model,
     pub imp: Model,
     pub spec: MiterSpec,
     pub faults: Vec<Fault>,
+    /// What the RTL says about its registers, not always the truth.
+    pub facts: Facts,
     /// The step of gold against itself.
     alone: Step,
     rng: R,
@@ -1162,9 +1420,18 @@ pub struct Case {
 
 /// The case of a seed. `None` for models that are refused.
 pub fn draw(seed: u64, n: &mut Count) -> Option<Case> {
-    let mut rng = R(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+    draw_from(R(seed.wrapping_mul(0x2545_F491_4F6C_DD1D)), false, n)
+}
+
+/// A case whose gold has a state register and whose netlist can have other values in the states that no
+/// run has.
+pub fn draw_states(seed: u64, n: &mut Count) -> Option<Case> {
+    draw_from(R(seed.wrapping_mul(0x9E6C_63D0_876A_3F6B)), true, n)
+}
+
+fn draw_from(mut rng: R, state: bool, n: &mut Count) -> Option<Case> {
     let r = &mut rng;
-    let g = gold(r);
+    let g = gold(r, state);
     // A loop through the cell, or a net that a node reads, is refused by the model.
     if verify(&g).is_err() {
         return None;
@@ -1185,7 +1452,8 @@ pub fn draw(seed: u64, n: &mut Count) -> Option<Case> {
     }
     let rules = Rules::exact();
     let s = one_step(&g, &g, &sp, &rules, &BTreeSet::new()).ok()?;
-    let (imp, copied) = implement(r, &g, &s)?;
+    let rare = state.then_some((sp.reset_steps, sp.resets.first()?.1 == Level::High));
+    let (imp, copied, facts) = implement(r, &g, &s, rare)?;
     if verify(&imp).is_err() {
         n.impl_loop += 1;
         return None;
@@ -1197,7 +1465,7 @@ pub fn draw(seed: u64, n: &mut Count) -> Option<Case> {
     {
         sp.ignored_outputs = vec!["so".to_owned()];
     }
-    let mut faults = faults(r, &g, &imp, &sp, rules);
+    let mut faults = faults(r, (&g, &imp), &sp, rules, state);
     faults.extend(copied.filter(|_| r.pct(85)));
     n.faulty += u32::from(!faults.is_empty());
     Some(Case {
@@ -1205,13 +1473,15 @@ pub fn draw(seed: u64, n: &mut Count) -> Option<Case> {
         imp,
         spec: sp,
         faults,
+        facts,
         alone: s,
         rng,
     })
 }
 
-fn one(seed: u64, n: &mut Count) {
-    let Some(case) = draw(seed, n) else { return };
+fn one(seed: u64, case: Option<Case>, n: &mut Count) {
+    let Some(case) = case else { return };
+    let facts = case.facts;
     let (g, imp, sp, s, faults) = (case.gold, case.imp, case.spec, case.alone, case.faults);
     let (mut rng, rules) = (case.rng, Rules::exact());
     let r = &mut rng;
@@ -1224,8 +1494,11 @@ fn one(seed: u64, n: &mut Count) {
             with.push(Fault::AnyChoice(seed));
         }
     }
-    let found: Found = check_models(&g, &imp, &sp, &rules, seed, &with)
-        .unwrap_or_else(|d| panic!("seed {seed}: {d:?}"));
+    let run = |facts: &Facts| -> Found {
+        check_with((&g, &imp), &sp, &rules, seed, (&with, None, facts))
+            .unwrap_or_else(|d| panic!("seed {seed}: {d:?}"))
+    };
+    let found = run(&facts);
     let both = one_step(&g, &imp, &sp, &rules, &BTreeSet::new()).unwrap();
     let starts = Starts::of(&found.files.certificate, &both);
     let m = starts.miter(&g, &imp, &sp, rules);
@@ -1277,9 +1550,28 @@ fn one(seed: u64, n: &mut Count) {
             n.flop_chosen += u32::from(s.chosen > 0 && flop);
             n.flop_chosen_reset += u32::from(s.chosen > 0 && flop && s.reset_claims > 0);
             n.chosen_differ += u32::from(s.chosen > 0 && bad.contains(&true));
+            if s.on_facts > 0 {
+                let all = !found.proved.contains(&false);
+                n.on_facts += u32::from(all);
+                n.on_facts_partly += u32::from(!all);
+                n.on_facts_differ += u32::from(bad.contains(&true));
+                n.on_facts_reset += u32::from(all && s.reset_claims > 0);
+                n.on_facts_flop += u32::from(all && flop);
+                n.on_facts_chosen += u32::from(all && s.chosen > 0);
+                n.on_facts_both += u32::from(all && s.chosen > 0 && flop);
+                n.on_facts_cell += u32::from(all && !both.boxes.is_empty());
+                if all {
+                    let without = run(&Facts::default()).proved.contains(&false);
+                    n.on_facts_needed += u32::from(without);
+                }
+            }
         }
     }
-    let models = (&g, &imp, &sp, &rules);
+    let models = (&g, &imp, &sp, &rules, &facts);
+    let known = !facts.modules.iter().all(Vec::is_empty);
+    n.with_facts += u32::from(known);
+    n.false_facts += u32::from(found.facts_dropped > 0);
+    n.open_with_facts += u32::from(known && !bad.contains(&true) && found.proved.contains(&false));
     spoiled(r, &found, models, (&starts, &bad), (seed, n));
     // Whether the choice of a constant start matters: some proved bit has a difference without it.
     if !starts.fixed.is_empty() && found.proved.contains(&true) {
@@ -1292,6 +1584,7 @@ fn one(seed: u64, n: &mut Count) {
         n.fixed_start_needed += u32::from((0..bad.len()).any(|k| found.proved[k] && free[k]));
     }
     silent(r, models, (seed, n));
+    silent_facts(r, models, (seed, n));
     let proved = found.proved.iter().filter(|p| **p).count();
     let open = |k: &usize| found.proved[*k] && !found.defined[*k] && !found.never_defined[*k];
     n.open_defined += u32::from((0..bad.len()).any(|k| open(&k) && cover[k]));
@@ -1321,7 +1614,8 @@ fn a_proved_bit_has_no_reachable_difference() {
     let (from, runs) = (env("SC_CONES_SEED", 1), env("SC_CONES_RUNS", 600));
     let mut n = Count::default();
     for seed in from..from + runs {
-        one(seed, &mut n);
+        let case = draw(seed, &mut n);
+        one(seed, case, &mut n);
     }
     println!("{n:?}");
     // A bit that some run defines stays open only when the samples and the search miss it.
@@ -1357,6 +1651,55 @@ fn a_proved_bit_has_no_reachable_difference() {
     assert!(runs < 5000 || n.chosen_reset > 0, "{n:?}");
     assert!(runs < 5000 || n.flop_chosen > 0, "{n:?}");
     assert!(runs < 5000 || n.choice_reads_entry > 0, "{n:?}");
+}
+
+/// The same for netlists that need what the RTL says about the values of its registers, some of it false.
+#[test]
+fn a_bit_proved_on_a_fact_has_no_reachable_difference() {
+    let env = |name: &str, d: u64| std::env::var(name).map_or(d, |v| v.parse().unwrap());
+    let (from, runs) = (env("SC_CONES_SEED", 1), env("SC_CONES_RUNS", 100));
+    let mut n = Count::default();
+    for seed in from..from + runs {
+        let case = draw_states(seed, &mut n);
+        one(seed, case, &mut n);
+    }
+    println!("{n:?}");
+    let least = u32::try_from(runs / 100).unwrap();
+    for (what, k) in [
+        ("decided", n.decided / 50),
+        ("with a fact that the engine drops", n.false_facts / 10),
+        ("proved on a fact", n.on_facts / 5),
+        ("that a fact alone proves", n.on_facts_needed / 4),
+        (
+            "with a question about a fact in the reset phase",
+            n.on_facts_reset / 4,
+        ),
+        (
+            "with a certificate with an error in a fact",
+            n.spoiled_facts / 10,
+        ),
+        (
+            "refused for the claim of a fact alone",
+            n.silent_facts_refused / 2,
+        ),
+    ] {
+        assert!(k >= least, "too few runs {what}: {n:?}");
+    }
+    // Rarer ones, so a short range can have none.
+    let many = u64::from(u32::MAX) * u64::from(runs < 1000);
+    for (what, k) in [
+        ("and the entry of a flop", n.on_facts_flop),
+        ("and a chosen value", n.on_facts_chosen),
+        ("and both", n.on_facts_both),
+        ("and a cell", n.on_facts_cell),
+        ("beside an open bit", n.on_facts_partly),
+        ("beside a difference", n.on_facts_differ),
+    ] {
+        assert!(
+            u64::from(k) + many >= runs / 500,
+            "too few runs with a fact {what}: {n:?}"
+        );
+    }
 }
 
 /// Every op is monotone: a defined result bit stays when an x of an operand becomes 0 or 1. The
