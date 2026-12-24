@@ -10,6 +10,7 @@
 //! variant without a row has none.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -732,6 +733,11 @@ pub(crate) struct Macro {
 pub(crate) struct Clock {
     pub name: String,
     pub port: String,
+    /// The frequency in MHz that the package states for the clock (`frequency_mhz` of its
+    /// `[[variant.clock.reference]]`, for another process). Only its ratio to the first clock is
+    /// used, to scale a generated constraint file ([`Variant::period_sdc`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_mhz: Option<u64>,
 }
 
 /// One variant of the package.
@@ -855,6 +861,57 @@ impl Variant {
             .filter(|u| u.kit.as_deref().is_none_or(|k| k == kit))
             .map(|u| (u.pattern.clone(), u.reason.clone()))
             .collect()
+    }
+
+    /// The clock period in ps of `kit` (`sky130` or `asap7`) and the periods file's source, when
+    /// the variant has one.
+    pub(crate) fn period_for(&self, kit: &str) -> Option<(u64, &str)> {
+        let ps = match kit {
+            "sky130" => self.sky130_period_ps,
+            _ => self.asap7_period_ps,
+        }?;
+        Some((ps, self.period_source.as_deref()?))
+    }
+
+    /// The constraint file of a variant whose package lists none: one `create_clock` for each
+    /// clock port (times in ns, the unit of an SDC file). The first clock has `period_ps`; each
+    /// further clock keeps the ratio of the frequencies the package states (the period of the
+    /// first times its frequency over the frequency of the clock), rounded to a whole ps.
+    ///
+    /// # Errors
+    /// The variant has no clock, or a clock after the first has no stated frequency.
+    pub(crate) fn period_sdc(&self, period_ps: u64) -> Result<String> {
+        let main = self
+            .clocks
+            .first()
+            .with_context(|| format!("{} has no clock to give a period", self.id))?;
+        let mut text = format!(
+            "# The clocks of {}: {} ps on {}, the others in the ratio of the frequencies the package states.\n",
+            self.id, period_ps, main.name
+        );
+        for (i, c) in self.clocks.iter().enumerate() {
+            let ps = if i == 0 {
+                period_ps
+            } else {
+                let (Some(m), Some(f)) = (main.reference_mhz, c.reference_mhz) else {
+                    bail!(
+                        "{}: clock {} has no frequency in the package to scale its period by",
+                        self.id,
+                        c.name
+                    );
+                };
+                (period_ps * m + f / 2) / f
+            };
+            let _ = writeln!(
+                text,
+                "create_clock -name {} -period {}.{:03} [get_ports {{{}}}]",
+                c.name,
+                ps / 1000,
+                ps % 1000,
+                c.port
+            );
+        }
+        Ok(text)
     }
 
     /// The directory of the design in the package `pkg`.
@@ -990,6 +1047,21 @@ struct DesignFile {
 struct DesignVariant {
     id: String,
     synth: DesignSynth,
+    #[serde(default)]
+    clock: Vec<DesignClock>,
+}
+
+/// A `[[variant.clock]]` of `design.toml`: the name and the first reference frequency.
+#[derive(Debug, Deserialize)]
+struct DesignClock {
+    name: String,
+    #[serde(default)]
+    reference: Vec<DesignReference>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DesignReference {
+    frequency_mhz: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1040,7 +1112,7 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
                 .with_context(|| format!("parsing {}", path.display()))?;
             designs.insert(v.design.clone(), d);
         }
-        let synth = &designs[&v.design]
+        let dv = designs[&v.design]
             .variant
             .iter()
             .find(|d| d.id == v.variant)
@@ -1049,8 +1121,17 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
                     "designs/{}/design.toml has no variant {}",
                     v.design, v.variant
                 )
-            })?
-            .synth;
+            })?;
+        let synth = &dv.synth;
+        let mut clocks = v.clocks;
+        for c in &mut clocks {
+            c.reference_mhz = dv
+                .clock
+                .iter()
+                .find(|d| d.name == c.name)
+                .and_then(|d| d.reference.first())
+                .map(|r| r.frequency_mhz);
+        }
         let mut parameters = BTreeMap::new();
         for (k, val) in &synth.parameters {
             parameters.insert(k.clone(), parameter_text(&v.design, k, val)?);
@@ -1072,7 +1153,7 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             slang_flags: synth.slang_flags.clone(),
             parameters,
             macros: v.macros,
-            clocks: v.clocks,
+            clocks,
             resets: v.resets,
             sky130_period_ps: p.and_then(|e| e.sky130_period_ps),
             asap7_period_ps: p.and_then(|e| e.asap7_period_ps),
@@ -1163,6 +1244,62 @@ pub(crate) fn run(root: &Path, pkg: &Path, check: bool) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_occamy_blocks_variant_gets_two_clocks_from_its_own_row() {
+        let path = crate::xtask_dir()
+            .join("..")
+            .join("bench/corpus/rtl-bench.toml");
+        let m = Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let v = m
+            .variant
+            .iter()
+            .find(|v| v.id == "occamy.q2c2_blocks")
+            .unwrap();
+        let (ps, source) = v.period_for("sky130").unwrap();
+        assert_eq!(ps, 43000);
+        assert!(source.contains("snitch_cluster.occamy"), "{source}");
+        let sdc = v.period_sdc(ps).unwrap();
+        println!("{sdc}");
+        assert!(sdc.contains("create_clock -name clk_i -period 43.000 [get_ports {clk_i}]"));
+        assert!(
+            sdc.contains(
+                "create_clock -name clk_periph_i -period 143.333 [get_ports {clk_periph_i}]"
+            ),
+            "{sdc}"
+        );
+        assert_eq!(v.period_for("asap7").unwrap().0, 2000);
+    }
+
+    #[test]
+    fn a_period_gives_every_clock_one_create_clock_in_the_ratio_of_the_package() {
+        let mut v = variant("a.v");
+        let clock = |n: &str, mhz| Clock {
+            name: n.into(),
+            port: format!("{n}_p"),
+            reference_mhz: mhz,
+        };
+        v.clocks = vec![clock("clk_i", Some(1000)), clock("clk_periph_i", Some(300))];
+        let text = v.period_sdc(43000).unwrap();
+        assert!(
+            text.contains("create_clock -name clk_i -period 43.000 [get_ports {clk_i_p}]\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "create_clock -name clk_periph_i -period 143.333 [get_ports {clk_periph_i_p}]\n"
+            ),
+            "{text}"
+        );
+        v.clocks[1].reference_mhz = None;
+        let e = format!("{:#}", v.period_sdc(43000).unwrap_err());
+        assert!(
+            e.contains("a.v: clock clk_periph_i has no frequency in the package"),
+            "{e}"
+        );
+        v.clocks.clear();
+        assert!(v.period_sdc(1).is_err());
+    }
+
     fn variant(id: &str) -> Variant {
         let (design, _) = id.split_once('.').unwrap();
         Variant {
@@ -1189,6 +1326,7 @@ mod tests {
                 reason: None,
             }],
             clocks: vec![Clock {
+                reference_mhz: None,
                 name: "clk".into(),
                 port: "clk_i".into(),
             }],

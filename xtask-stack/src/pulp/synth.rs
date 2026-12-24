@@ -2091,6 +2091,20 @@ fn rtl_bench_constraints(env: &Env, id: &str) -> Result<Option<(Constraints, Vec
     Ok(Some((cons, names)))
 }
 
+/// The clock period in ps of the variant for the kit of the run, its source and the variant, when
+/// the package lists no constraint file for it and `bench/corpus/rtl-bench-periods.toml` has a
+/// period. None otherwise: the clocks of the package files, or no clock.
+fn rtl_bench_period(env: &Env, id: &str) -> Result<Option<(u64, String, rtl_bench::Variant)>> {
+    let mv = rtl_bench::variant_of(env.root, id)?;
+    if !mv.sdc.is_empty() {
+        return Ok(None);
+    }
+    Ok(mv
+        .period_for(env.o.kit.technology())
+        .map(|(ps, source)| (ps, source.to_owned()))
+        .map(|(ps, source)| (ps, source, mv)))
+}
+
 /// The inputs of a variant of the rtl-bench corpus, the way `elaborate` reads them: the job from
 /// the manifest, one library and one black box for each macro view, and the constraint files of
 /// the package when it lists some for the variant (an empty one when it lists none).
@@ -2105,7 +2119,17 @@ fn rtl_bench_inputs(
     std::fs::write(&sdc, EMPTY_SDC)?;
     let cons = match rtl_bench_constraints(env, &v.id)? {
         Some((cons, _)) => cons,
-        None => Constraints::one(&sdc),
+        None => match rtl_bench_period(env, &v.id)? {
+            // The package lists no constraint file: the clocks get the period of the periods file.
+            Some((ps, _, mv)) => {
+                std::fs::write(&sdc, mv.period_sdc(ps)?)?;
+                Constraints {
+                    timed: true,
+                    ..Constraints::one(&sdc)
+                }
+            }
+            None => Constraints::one(&sdc),
+        },
     };
     let mut libs = FlowLibs {
         sclibs: env.sclibs.to_vec(),
@@ -2557,10 +2581,18 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     );
     let load_start = load_average();
     let work = env.logs.join(&v.id);
-    // The rtl-bench corpus has no clock period yet: its flow reads an empty constraint file.
+    // An rtl-bench variant without a constraint file in the package takes the period of the periods
+    // file; without one its flow reads an empty constraint file.
     let period = match env.o.corpus {
         Corpus::Pulp => v.period_ps(env.o.kit, env.o.period_ps),
-        Corpus::RtlBench | Corpus::Epfl => Ok(None),
+        Corpus::RtlBench => rtl_bench_period(env, &v.id).map(|p| {
+            p.map(|(ps, source, _)| super::manifest::Period {
+                ps,
+                source,
+                in_sdc: false,
+            })
+        }),
+        Corpus::Epfl => Ok(None),
     };
     let prepared = match &period {
         Ok(p) => prepare(env, v, p.as_ref().filter(|p| p.in_sdc).map(|p| p.ps)),

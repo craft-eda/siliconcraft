@@ -410,12 +410,12 @@ reason = "run 20261217T105639Z at one job: the whole flow with run.self_check co
 [[cpu_limit]]
 variant = "occamy.q2c2_blocks"
 kit = "sky130"
-measured_cpu_s = 9681
+measured_cpu_s = 26446
 margin_percent = 125
-commit = "4d48782057"
-date = "2026-12-23"
-loadavg = "7.33/3.00"
-reason = "run 20261223T164239Z at one job: the whole flow with run.self_check and the block kept as one unit costs about 9681 CPU s for 7.2 million cells, above the default of 2200 s (buffer 3390, check 3028, opt 1493, map 589)"
+commit = "bd6139e7b3"
+date = "2026-12-24"
+loadavg = "7.96/2.64"
+reason = "run 20261224T144803Z at one job: the whole flow with run.self_check, the block kept as one unit and a clock of 43 ns costs about 26446 CPU s for 7.1 million cells, above the default of 2200 s (buffer 18802, check 2991, remap 593); the buffer step repairs timing as well as design rules once the design has a clock"
 
 [[cpu_limit]]
 variant = "occamy.full_blocks"

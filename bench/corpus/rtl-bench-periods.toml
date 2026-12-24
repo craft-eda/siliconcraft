@@ -7,12 +7,20 @@
 #   source = "rtl-bench v0.1.0 design.toml, period_ps of <clock>: <its source>"
 #
 # A row starts from the `period_ps` of the package (value copied, its `source` cited). The package
-# v0.1.0 sets no `period_ps` in any variant, so there are no rows; a variant without a row has no
-# period and the flows that need one stop with that reason. A published frequency of
-# `[[variant.clock.reference]]` (wally.rv64gc) is for another process and is not a period here.
+# sets no `period_ps` in any variant; a variant without a row has no period and the flows that need
+# one stop with that reason. A published frequency of `[[variant.clock.reference]]` (wally.rv64gc,
+# occamy) is for another process and is not a period here. For a variant whose package lists no
+# constraint file (occamy) the flow writes one `create_clock` per clock port: the first clock gets the
+# period, each other clock the period scaled by the ratio of the stated reference frequencies.
 
 [[period]]
 variant = "opentitan.earlgrey"
 sky130_period_ps = 10000
 asap7_period_ps = 10000
 source = "upstream MAIN_TCK_TARGET_PERIOD (chip_earlgrey_asic.sdc:40), 100 MHz chosen for these PDKs; other clocks keep the upstream ratios"
+
+[[period]]
+variant = "occamy.q2c2_blocks"
+sky130_period_ps = 43000
+asap7_period_ps = 2000
+source = "occamy designs/occamy/design.toml (rtl-bench 0.2.0-rc1): clk_i 1000 MHz and clk_periph_i 300 MHz for GF12LP+, not a period for these PDKs; chosen for these PDKs: the periods of snitch_cluster.occamy (same cluster tile; 43 ns sky130 from bench/corpus/pulp-periods.toml, 2 ns ASAP7 from the constraint file of its package), not measured; clk_periph_i keeps the upstream ratio of 1000 to 300"
