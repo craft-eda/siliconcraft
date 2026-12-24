@@ -25,6 +25,9 @@ use crate::webfiles::{INDEX_FILE, Index, Recorder, tile_file};
 /// The seconds to wait for one step of the panels.
 const PATIENCE: Duration = Duration::from_secs(300);
 
+/// The seconds to wait for the timer of the design to be ready.
+const TIMING_PATIENCE: Duration = Duration::from_secs(120);
+
 /// What the export saves.
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -63,6 +66,7 @@ pub struct Report {
 fn settle(
     c: &mut Connected,
     what: &str,
+    patience: Duration,
     done: impl Fn(&mut Connected) -> bool,
 ) -> Result<(), String> {
     let start = Instant::now();
@@ -80,7 +84,7 @@ fn settle(
         } else {
             calm = 0;
         }
-        if start.elapsed() > PATIENCE {
+        if start.elapsed() > patience {
             return Err(format!("timed out waiting for {what}"));
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -88,12 +92,13 @@ fn settle(
 }
 
 /// The timing panel has what it will get: the summary of a timer that is ready, or the end of the
-/// attempt (the server has no timer, or it failed).
+/// attempt (the server has no timer, or it failed). `settle` also waits for the requests to end.
 fn timing_done(c: &mut Connected) -> bool {
     match &c.timing.state {
         Some(s) if s.state == "ready" => c.timing.summary.is_some(),
         Some(s) => !s.is_running() && s.state != "not_run",
-        None => c.timing.error.is_some(),
+        // The first state has not come, or the server has no timer: the wait is for idle.
+        None => true,
     }
 }
 
@@ -187,18 +192,21 @@ pub fn export_session(
     let meta = c.core.meta().clone();
 
     // The hierarchy, opened to a depth, as the button of the tree does.
-    settle(&mut c, "the top of the hierarchy", |c| {
-        !c.hier.as_text().is_empty()
-    })?;
+    // A design without a hierarchy answers with a failure, which is also an end.
+    settle(&mut c, "the top of the hierarchy", PATIENCE, |_| true)?;
     c.hier.expand_to(o.hier_depth);
-    settle(&mut c, "the hierarchy", |_| true)?;
+    settle(&mut c, "the hierarchy", PATIENCE, |_| true)?;
 
     // The timing: the summary and the list of paths come when the panel is shown; the first
     // paths are opened in full, as a click on a row does.
-    settle(&mut c, "the timing", timing_done)?;
+    // A timer that does not become ready in time is saved as it is: a panel that shows it
+    // running says so.
+    if let Err(e) = settle(&mut c, "the timing", TIMING_PATIENCE, timing_done) {
+        eprintln!("export-web: {e}; the timing is saved as it stands");
+    }
     for n in 0..o.paths.min(c.timing.rows.len()) {
         c.timing.select(n);
-        settle(&mut c, "a timing path", |_| true)?;
+        settle(&mut c, "a timing path", PATIENCE, |_| true)?;
     }
 
     // The tiles of the layout groups.
@@ -241,7 +249,12 @@ fn tally(dir: &Path, report: &mut Report) -> Result<(), String> {
             report.files += 1;
             report.bytes += len;
             if len > report.largest.0 {
-                report.largest = (len, e.path().display().to_string());
+                report.largest = (
+                    len,
+                    e.path()
+                        .strip_prefix(dir)
+                        .map_or_else(|_| String::new(), |p| p.display().to_string()),
+                );
             }
         }
     }

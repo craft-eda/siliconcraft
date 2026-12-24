@@ -125,8 +125,7 @@ impl Recorder {
         let mut i = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match i.files.get(&name) {
             Some((first, ..)) if *first != request => i.clashes.push(name),
-            Some(_) => {}
-            None => {
+            _ => {
                 i.files.insert(name, (request, status, bytes.to_vec()));
             }
         }
@@ -297,13 +296,13 @@ mod tests {
     }
 
     #[test]
-    fn the_recorder_keeps_the_first_answer_and_reports_a_clash() {
+    fn the_recorder_keeps_the_last_answer_and_reports_a_clash() {
         let r = Recorder::default();
         r.note("GET", "/v1/meta", None, 200, b"one");
         r.note("GET", "/v1/meta", None, 200, b"two");
         r.note("GET", "/v1/t/x/p/0/0/0", None, 200, b"tile");
         let files = r.files().unwrap();
-        assert_eq!(files, vec![("a/meta.json".to_owned(), 200, b"one".to_vec())]);
+        assert_eq!(files, vec![("a/meta.json".to_owned(), 200, b"two".to_vec())]);
         // A different request under a name that was taken is an error, not an overwrite.
         r.inner.lock().unwrap().files.get_mut("a/meta.json").unwrap().0 = "other".into();
         r.note("GET", "/v1/meta", None, 200, b"three");

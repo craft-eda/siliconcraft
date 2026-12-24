@@ -4,7 +4,7 @@
 //! the snapshot next to the page), fetches its index, metadata and status, and starts the same
 //! `Workstation` the desktop runs on the canvas of the page, with `Session::open_snapshot` as its
 //! design. Every later file is fetched by the transport of the store when a request needs it.
-//! `?webgl` forces the WebGL2 backend of wgpu; otherwise WebGPU is used where the browser has it.
+//! The page draws with WebGL2; `?webgpu` lets wgpu use WebGPU where the browser has it.
 
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -103,7 +103,7 @@ fn fetcher(base: String) -> Fetch {
 
 fn web_options() -> eframe::WebOptions {
     let mut options = eframe::WebOptions::default();
-    if query_param("webgl").is_some()
+    if query_param("webgpu").is_none()
         && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
     {
         create.instance_descriptor.backends = eframe::wgpu::Backends::GL;

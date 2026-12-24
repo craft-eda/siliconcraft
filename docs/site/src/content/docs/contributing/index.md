@@ -173,6 +173,10 @@ cargo xtask docs serve
 
 `cargo xtask docs build` builds the static site into `docs/site/dist`.
 
+## The workstation in the browser
+
+`cargo xtask web --out DIR --design NAME=CHECKPOINT` builds the wasm page of the workstation (`sc-ui` for `wasm32-unknown-unknown`, bound with the `wasm-bindgen` of the dev shell, which must be the version of `Cargo.lock`) and writes each design with `sc-ui --export-web` into `DIR/NAME/`. The folder is plain files for any static host; the page opens `?design=NAME`. `cargo xtask web --check` only checks that the browser build compiles; `cargo xtask ci` runs it when `sc-ui` changed. The design is on the [Workstation in the browser](/design/tools-and-ui/web-workstation/) page.
+
 ## Scheduled benchmark runs
 
 The workflow `bench-nightly.yml` runs the PULP corpus benchmark on a Compute Engine spot VM when an input changed; a systemd timer on the NAS starts it every day at 07:17 UTC (`gh workflow run`, with a login that may dispatch workflows of this repository); `bench-merge.yml` merges the pull request with the results. The design is on the [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/) page. The jobs other than `bench` run on the runner scale set `home`, which needs nix. The jobs `plan`, `cleanup` and (in `bench-merge.yml`) `merge` build into the `target/` folder of their own checkout (`CARGO_TARGET_DIR: target`), because the scale set's runners check out into different folders and the target claim refuses a folder that names another tree. sccache keeps the rebuilds cheap. The owner sets it up once, by hand, in this order.
