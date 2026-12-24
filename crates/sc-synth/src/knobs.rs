@@ -282,7 +282,8 @@ sc_api::knobs! {
         compare_rules: bool = true, any, proposed, experimental, semantic;
         /// Rule 12b also for a sum that other ops read: the sum stays for them and the compare
         /// no longer waits for the carry (a timing rule). Off: measured on the design page
-        /// "Word IR optimisation": the longest path of one design grows.
+        /// "Word IR optimisation": it gains slack at some points that miss their period and
+        /// costs area where the period is met.
         add_eq_shared: bool = false, any, proposed, experimental, semantic;
         /// Narrow ops by known bits, value ranges and demanded bits (the pass `width_reduce`). Off,
         /// the pass narrows only the dividends of guarded divisions. The pass is in the

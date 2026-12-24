@@ -226,40 +226,47 @@ The share itself pays where the operands are wide variables. Two exclusive 32-bi
 
 ### Equality of a sum that other ops read
 
-`synth.word.add_eq_shared` is off by default. On, the rule `add_eq_carry_free` also takes a sum with other readers: the sum stays for them and the compare gets a row and an AND of its own. `ibex.minimal` has one such compare, the branch decision of the ALU: `eq(extract(add(zext(x), zext(y)), 1, 32), 0)` on the 34-bit adder that the ALU shares between its operations (the operands are selects, bit 0 carries the carry in). `cv32e40p.default` has none, and every number of it is the same with the switch on and off.
+`synth.word.add_eq_shared` is off by default. On, the rule `add_eq_carry_free` also takes a sum with other readers: the sum stays for them and the compare gets a row and an AND of its own. `ibex.minimal` has one such compare of 32 bits, the branch decision of the ALU: `eq(extract(add(zext(x), zext(y)), 1, 32), 0)` on the 34-bit adder that the ALU shares between its operations (the operands are selects, bit 0 carries the carry in).
 
-`bench corpus synth --threads 8`, one binary, the switch off against on (`--set synth.word.add_eq_shared=true`), each point at its period and at one picosecond more and less, median and range; `synth.check` proves every output in every run (5982 of `ibex.minimal`). Areas in um2, the longest path in ns from the report without wires after `synthesize`:
+The reason for the default is area where the period is met. `bench corpus pnr` to the legal placement (the steps to `legalize_new`), one process, 16 threads, `run.self_check` on, one binary, the switch off against on (`--set synth.word.add_eq_shared=true`). Each point is five periods (the target, 0.5 % and 1 % above and below); a cell is the median with its range. The slack is the worst setup slack in ps, after the stage `remap` of `synthesize` (the step model) and at the end of the placed flow (0 when the period is met); the areas are in um2, the percent is the median against the median with the switch off. The last column is the placed slack with the switch on less the one with it off for each of the five periods, lowest period first: positive is better. `synth.check` proves every output in all 60 runs (6616 of `cv32e40p.default`, 5982 of `ibex.minimal`), and a run repeats to the last digit.
 
-| kit, period (ps) | switch | AND nodes after `lower` stage | map area | area after `buffer` | longest path |
-|---|---|---|---|---|---|
-| ASAP7, 2000 | off | 19056 | 1642.0 | 1704.4 [1704.0..1704.6] | 1.518 [1.502..1.540] |
-| ASAP7, 2000 | on | 19215 | 1652.6 | 1679.2 [1678.3..1679.2] | 1.461 [1.457..1.461] |
-| ASAP7, 1000 | off | 19056 | 1647.4 | 1756.6 [1756.6..1839.2] | 1.477 [1.447..1.477] |
-| ASAP7, 1000 | on | 19215 | 1656.4 | 1757.7 [1756.6..1757.7] | 1.538 [1.538..1.547] |
-| sky130, 13000 | off | 19056 | 102304.4 | 107842.2 | 10.321 |
-| sky130, 13000 | on | 19215 | 102904.9 | 108724.3 | 9.551 |
+| kit, design, period (ps) | arm | slack after `remap` | area after `remap` | placed slack | placed area | placed slack, arm less off, by period |
+|---|---|---|---|---|---|--- |
+| asap7, `cv32e40p.default`, 1000 | off | -503 [-513..-405] | 2446.7 [2411.5..2470.7] | -229 [-240..-148] | 2632.3 [2574.8..2676.3]  | |
+| asap7, `cv32e40p.default`, 1000 | on | -462 [-528..-430] | 2457.0 [2438.9..2478.4] | -173 [-207..-141] | 2674.0 [2624.8..2693.4] +1.58 % | +27, +67, +99, -35, +41 |
+| asap7, `ibex.minimal`, 700 | off | -872 [-878..-832] | 1735.3 [1734.8..1745.5] | -569 [-581..-525] | 1932.5 [1923.3..1963.1]  | |
+| asap7, `ibex.minimal`, 700 | on | -787 [-818..-781] | 1776.6 [1744.4..1777.8] | -558 [-625..-518] | 1958.5 [1954.3..1977.8] +1.35 % | -44, +1, +21, +27, +4 |
+| asap7, `ibex.minimal`, 1000 | off | -562 [-600..-556] | 1764.4 [1741.7..1812.2] | -309 [-398..-297] | 1964.0 [1933.3..1990.8]  | |
+| asap7, `ibex.minimal`, 1000 | on | -499 [-547..-467] | 1775.8 [1711.9..1778.8] | -268 [-291..-231] | 1939.3 [1900.8..1954.9] -1.25 % | +7, +65, +167, +96, +41 |
+| asap7, `ibex.minimal`, 1600 | off | -181 [-198..-26] | 1624.4 [1623.5..1697.7] | 0 [0..0] | 1719.7 [1717.7..1787.9]  | |
+| asap7, `ibex.minimal`, 1600 | on | 0 [-25..4] | 1672.2 [1657.6..1679.5] | 0 [0..0] | 1756.8 [1744.1..1766.8] +2.16 % | +0, +0, +0, +0, +0 |
+| sky130, `ibex.minimal`, 8000 | off | 3 [-116..70] | 108115 [107976..110209] | -12 [-24..0] | 120153 [118092..121423]  | |
+| sky130, `ibex.minimal`, 8000 | on | -118 [-162..2] | 106996 [106550..108335] | -1 [-36..0] | 120090 [119287..122026] -0.05 % | +13, -23, +10, +0, +6 |
+| sky130, `ibex.minimal`, 13000 | off | 1723 [1593..1853] | 100139 [100139..100139] | 0 [0..0] | 103557 [103546..103602]  | |
+| sky130, `ibex.minimal`, 13000 | on | 2935 [2805..3065] | 100456 [100456..100456] | 0 [0..0] | 104024 [103998..104056] +0.45 % | +0, +0, +0, +0, +0 |
 
-The period is met at ASAP7 2000 and at sky130 13000, so only ASAP7 1000 shows what the flow can reach. There, over eleven periods from 992 to 1008, the longest path is 1.474 [1.397..1.524] off and 1.546 [1.524..1.551] on, and the area after `buffer` 1835.5 [1756.6..1841.6] off and 1756.6 [1728.9..1782.8] on.
+- Where the period is missed by hundreds of ps (ASAP7 at 1000) the switch gains 41 ps of placed slack in the median on both designs. On `ibex.minimal` all five pairs gain, by 7 to 167 ps; on `cv32e40p.default` four gain and one loses.
+- At ASAP7 700 and sky130 8000 the pairs go both ways and the medians are inside the range.
+- Where the period is met the row of the compare is area and nothing else: 0.45 % in every pair at sky130 13000, 2.2 % in the median at ASAP7 1600 (three pairs of five larger). So the switch is a choice by timing and not a form that is always better.
 
-The endpoints behind the branch decision arrive earlier. Period less slack of the worst endpoint of each group, in ps, same runs (three periods):
+The endpoints behind the branch decision arrive earlier with the switch on, but they are not the longest paths. In the trial map of the stage `datapath` at ASAP7 the slack of the compare is more than 400 ps above the slack of the adder region it reads, at 700 ps and at 1000 ps: the sum of the ALU adder is later on its other readers than on the compare. The movement of the worst slack comes from two side effects. The `datapath` stage no longer chooses the architecture of the ALU adder: the row of the compare reads `x & y` and `x ^ y`, the lowering makes each one gate with the generate and propagate gates of the adder (a gate inside an adder region is shared with the logic around it), so the region is read from outside its outputs and keeps the adder of the lowering (`read_from_outside`). And the operand nets of the adder carry the load of the row.
 
-| endpoints | ASAP7 1000 off | ASAP7 1000 on | sky130 13000 off | sky130 13000 on |
-|---|---|---|---|---|
-| `id_stage_i/g_branch_set_flop.branch_set_raw_q` | 1150 [1150..1183] | 1037 [1036..1037] | 7578 | 6571 |
-| `id_stage_i/branch_jump_set_done_q` | 1285 [1285..1321] | 1160 [1159..1160] | 8950 | 7609 |
-| `id_stage_i/id_fsm_q` | 1179 [1179..1224] | 1084 [1083..1084] | 7728 | 6728 |
-| `id_stage_i/controller_i/ctrl_fsm_cs` | 1353 [1353..1377] | 1251 [1249..1251] | 9187 | 8259 |
-| `if_stage_i/instr_valid_id_q` | 1311 [1311..1338] | 1162 [1161..1162] | 9510 | 8272 |
-| `if_stage_i/compressed_decoder_i/cm_state_q` | 1424 [1424..1466] | 1340 [1339..1340] | 10344 | 9280 |
-| valid bits of the fetch FIFO | 1362 [1362..1392] | 1279 [1278..1279] | 10424 | 9676 |
-| clock gate enables | 1385 [1385..1403] | 1316 [1315..1316] | 10458 | 9577 |
-| register file | 1500 [1445..1500] | 1563 [1563..1571] | 9056 | 8744 |
+A choice for each compare by its slack was measured and is not in the code. The stage `datapath` found each AND tree over the sum bits of an adder region (a compare of the sum with a constant), read its slack in the trial map and, below a slack of 0, replaced it by the carry-free test on the operands of the adder, in gates of its own outside the region. Same binary, points and periods:
 
-The register file is the reason for the default: at the one point where the period is not met, its worst endpoint, at the end of the multiplier, is later than in every run with the switch off, and it is the longest path of the design. Two things differ on the way there. The `datapath` stage no longer chooses the architecture of the ALU adder: the row of the compare reads `x & y` and `x ^ y`, the lowering makes each one gate with the generate and propagate gates of the adder (a gate inside an adder region is shared with the logic around it), so the region is read from outside its outputs and keeps the adder of the lowering (`read_from_outside`; off, the stage picks another prefix graph there and gains 78 ps in its trial). And in the pair of runs at 1000 the two longest paths differ before the multiplier, not after it: the launching flop (bit 24 of the instruction register, the read address of the register file) drives more load and one more buffer with the switch on, 219 ps against 143 ps to the first gate of the address decode, while the multiplier and the write-back take the same time.
+| kit, design, period (ps) | compares built | placed slack against off, by period | placed area against off |
+|---|---|---|---|
+| asap7, `cv32e40p.default`, 1000 | 0 of 1 | 0 in all five | 0 |
+| asap7, `ibex.minimal`, 700 | 4 of 4 | -125, -100, -84, -128, -143 | -5.3 % |
+| asap7, `ibex.minimal`, 1000 | 1 of 4 | +70, +77, +163, +199, +74 | +0.35 % |
+| asap7, `ibex.minimal`, 1600 | 0 of 4 | 0 in all five | 0 |
+| sky130, `ibex.minimal`, 8000 | 0 of 4 | 0 in all five | 0 |
+| sky130, `ibex.minimal`, 13000 | 0 of 4 | 0 in all five | 0 |
+
+It builds nothing where the period is met, so the area cost is gone, and a run that builds nothing is the run with the switch off to the last digit. But one rule gives a gain of 77 ps in the median at 1000 ps and a loss of 125 ps at 700 ps, both outside the range, on the same design and the same compare. A threshold at the worst slack plus the critical range builds nothing at any of the six points: where the period is missed the compare is more than 400 ps above the worst slack, and elsewhere its slack is positive. So no rule on the slack of the compare was found that wins at every point, and the gain at 1000 ps is not the compare leaving a critical path.
 
 ## What would change it
 
-- `synth.word.add_eq_shared` is turned on when the longest path of `ibex.minimal` at ASAP7 1000 is within the range of the runs with it off. Two changes can bring that: an adder whose sum an equality reads keeps its choice in the `datapath` stage (the boundary of the region allows readers of the first gate level, or the row gets gates of its own), and the buffering of the launch nets of the longest path no longer moves with logic elsewhere.
+- `synth.word.add_eq_shared`: a choice for each compare by timing that is not worse on the placed worst slack than the switch off at every point that misses its period, beyond the range of the five periods, and not larger at the points that meet it. Then the choice is a pass of its own and the switch goes. Two things can bring that: a design whose compare of a shared sum is within the critical range of its worst slack (none of the corpus has one), or a row that shares the generate and propagate gates of the adder without closing its region to the `datapath` stage, so that building it costs no load on the operands.
 - A design with registers or ports whose ranges are known: sequential ranges as inductive claims, and the facts that every instance gives about an input port, with the change to the self-check that draws the inputs of a module under them.
 - A measured loss on area or on the critical path that the merge causes through a longer addend tree: the rule that keeps a value out of the merge when an `add` reads it.
 - A design where duplicates sit in different modules: a numbering across the instance tree, with the port facts of the whole view.
