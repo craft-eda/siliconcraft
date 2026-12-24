@@ -162,12 +162,18 @@
             # The command line tool that binds the wasm bundle of `cargo xtask web` to the page; its
             # version must be the `wasm-bindgen` version of Cargo.lock (the task checks it).
             wasm-bindgen-cli
+            # The linker of the wasm target (`wasm-ld`).
+            lld
             vale
             nodejs_24
             pnpm
             # Lean 4 with Lake: the Word IR semantics library (`crates/sc-word-lean/lean`).
             lean4
           ] ++ nativeLibraries;
+          # The C compiler and archiver of the wasm target (zstd-sys builds C for the browser page
+          # of `cargo xtask web`); the wrapped compiler of the shell does not target wasm.
+          CC_wasm32_unknown_unknown = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+          AR_wasm32_unknown_unknown = "${pkgs.llvmPackages.bintools-unwrapped}/bin/llvm-ar";
           # The sky130_fd_sc_hd Liberty file, tech LEF and per-cell LEF files.
           SC_SKY130_HD = self.packages.${pkgs.stdenv.hostPlatform.system}.sky130-hd;
           # The ASAP7 TT Liberty files of the three Vt classes, the tech LEF and the cell LEF files (`nix/asap7.nix`).

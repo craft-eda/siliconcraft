@@ -331,6 +331,7 @@ impl Connected {
     }
 
     /// True when no request of the panels is on its way.
+    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn idle(&self) -> bool {
         self.waiting.is_empty()
