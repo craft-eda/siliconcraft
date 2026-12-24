@@ -73,12 +73,12 @@ sc_api::knobs! {
         /// The most loop iterations one procedural block of the RTL unrolls; one more is
         /// `EQV0127`.
         unroll_cap: i64 = 65_536, range(1, 4_294_967_295), proposed, experimental, semantic;
-        /// The engine of the proof: `induct` (our induction on candidate lemmas), `ric3` (the
-        /// pinned rIC3 on the whole model), `both` (our induction on the register pairs, then
-        /// rIC3) or `cones` (a fixed register map and one claim of one step for each cone, on the
-        /// shared proof engine). All are untrusted: the certificate checker decides a proof, and the
+        /// The engine of the proof: `cones` (a fixed register map and one claim of one step for
+        /// each cone, on the shared proof engine), `induct` (our induction on candidate lemmas),
+        /// `ric3` (the pinned rIC3 on the whole model) or `both` (our induction on the register
+        /// pairs, then rIC3). All are untrusted: the certificate checker decides a proof, and the
         /// trace check a difference.
-        engine: String = "induct", one_of("induct", "ric3", "both", "cones"), proposed, experimental, semantic;
+        engine: String = "cones", one_of("cones", "induct", "ric3", "both"), proposed, experimental, semantic;
         /// The certificate checker that decides a proof: `own` (the split checker of
         /// `sc-equiv-cert`, with CaDiCaL and lrat-trim) or `certifaiger` (the pinned checker,
         /// unmodified, the independent oracle of the tests). A proof of the engine `cones` has a
@@ -211,7 +211,7 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
         unroll_cap: u32::try_from(k.unroll_cap).unwrap_or(u32::MAX),
         reset_steps: u32::try_from(ports.reset_steps).unwrap_or(u32::MAX),
         // The knob accepts the four names only (`one_of`).
-        engine: Engine::from_name(&k.engine).unwrap_or(Engine::Induct),
+        engine: Engine::from_name(&k.engine).unwrap_or(Engine::Cones),
         // The knob accepts the two names only (`one_of`).
         checker: Checker::from_name(&k.checker).unwrap_or_default(),
         // The knob accepts the two names only (`one_of`).

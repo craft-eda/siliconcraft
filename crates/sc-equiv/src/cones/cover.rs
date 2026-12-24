@@ -421,6 +421,22 @@ impl Runs {
         Ok(())
     }
 
+    /// A seeded error of a test: the runs end after their first step and are replayed again.
+    pub(super) fn cut(&mut self, job: &Job) -> Result<(), Diagnostic> {
+        // The status, the bits, the start and one step.
+        let first = |t: &String| {
+            t.lines()
+                .take(4)
+                .flat_map(|l| [l, "\n"])
+                .collect::<String>()
+                + ".\n"
+        };
+        let runs = self.shows.runs.iter().map(first).collect();
+        self.shows.runs.clear();
+        self.shows.defined.fill(false);
+        self.replay(runs, job)
+    }
+
     /// Looks for runs that define the bits `open`, step by step from reset.
     ///
     /// # Errors

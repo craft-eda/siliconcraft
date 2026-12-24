@@ -1,4 +1,4 @@
-//! Helpers of the run tests: recorded gold ASTs, Word IR texts and a fake certifaiger.
+//! Helpers of the run tests: recorded gold ASTs, Word IR texts and runners.
 #![allow(
     dead_code,
     clippy::unwrap_used,
@@ -15,9 +15,7 @@ use sc_api::live::testing::PhaseLog;
 use sc_equiv::budget::Budget;
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::FrontendJob;
-use sc_equiv::runner::{ProcessResult, Tool, ToolIdentity};
 use sc_equiv::testing::{CountingMeter, FakeRunner};
-use sc_equiv::verdict::RunStatus;
 
 pub fn ast(name: &str) -> Vec<u8> {
     let p = Path::new(crate::manifest_dir())
@@ -133,7 +131,7 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
         sim_scope: sc_equiv::search::signature::SimScope::Latches,
-        engine: sc_equiv::run::Engine::Induct,
+        engine: sc_equiv::run::Engine::Cones,
         checker: sc_equiv::run::Checker::Certifaiger,
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
         constants: vec![],
@@ -142,82 +140,13 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
     }
 }
 
-pub fn certifaiger_result(name: &str) -> ProcessResult {
-    let dir = Path::new(crate::manifest_dir()).join("../sc-equiv-cert/tests/fixtures");
-    let read = |ext: &str| std::fs::read(dir.join(format!("{name}.{ext}"))).unwrap();
-    ProcessResult {
-        exit: Some(
-            String::from_utf8(read("exit"))
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap(),
-        ),
-        stdout: read("stdout"),
-        stderr: read("stderr"),
-        truncated: false,
-        wall: Duration::ZERO,
-        peak_rss_bytes: None,
-        stopped: None,
-    }
-}
-
-/// A runner whose certifaiger answers with the recorded output `name`.
-pub fn runner(dir: &Path, name: &str) -> FakeRunner {
-    runner_with(dir, certifaiger_result(name))
-}
-
-/// A runner whose certifaiger answers with `result`.
-pub fn runner_with(dir: &Path, result: ProcessResult) -> FakeRunner {
-    let eq = dir.join("equiv/cert");
-    let abs = |p: PathBuf| std::path::absolute(p).unwrap();
-    FakeRunner::new()
-        .with_identity(
-            Tool::Certifaiger,
-            ToolIdentity {
-                path: PathBuf::from("/nix/store/x/bin/check"),
-                version: "10.4.0".to_owned(),
-                blake3: "00".repeat(32),
-            },
-        )
-        .with_run(
-            Tool::Certifaiger,
-            [abs(eq.join("model.aig")), abs(eq.join("witness.aig"))],
-            result,
-        )
-}
-
-/// A runner whose certifaiger answers the partial check (`model-partial.aig` with
-/// `witness-partial.aig`) with the recorded output `name`.
-pub fn partial_runner(dir: &Path, name: &str) -> FakeRunner {
-    let eq = dir.join("equiv/cert");
-    let abs = |p: PathBuf| std::path::absolute(p).unwrap();
-    FakeRunner::new()
-        .with_identity(
-            Tool::Certifaiger,
-            ToolIdentity {
-                path: PathBuf::from("/nix/store/x/bin/check"),
-                version: "10.4.0".to_owned(),
-                blake3: "00".repeat(32),
-            },
-        )
-        .with_run(
-            Tool::Certifaiger,
-            [
-                abs(eq.join("model-partial.aig")),
-                abs(eq.join("witness-partial.aig")),
-            ],
-            certifaiger_result(name),
-        )
-}
-
 /// A runner that must not be called.
 pub fn no_runner() -> FakeRunner {
     FakeRunner::new()
 }
 
-/// A runner without a tool that can be started. The checker of the engine `cones` has its solver in
-/// this process.
+/// A runner without a tool that can be started: the certificate checker has its solver in this
+/// process.
 pub fn checker() -> FakeRunner {
     FakeRunner::new().checking()
 }
@@ -358,20 +287,30 @@ pub fn with_phase_log<T>(f: impl FnOnce(&Live) -> T) -> (T, Vec<String>) {
     (r, log.paths())
 }
 
-/// The run of `job` with the engine `cones`, in a folder of its own.
+/// The run of `job` in a folder of its own.
 pub fn cones_run(job: &sc_equiv::run::NetlistJob) -> sc_equiv::run::Report {
     let d = tempfile::tempdir().unwrap();
     let mut j = job.clone();
     d.path().clone_into(&mut j.run_dir);
-    j.engine = sc_equiv::run::Engine::Cones;
     let r = sc_equiv::run::run_netlist(&j, &checker(), &CountingMeter::new(u64::MAX));
     let c = r.verdict.counts();
     assert_eq!(c.internal_errors, 0, "{:?}", r.diagnostics);
     r
 }
 
-/// The engine `cones` gives the verdict `want` of the present engine on `job`.
-pub fn cones_agree(job: &sc_equiv::run::NetlistJob, want: RunStatus) {
-    let r = cones_run(job);
-    assert_eq!(r.verdict.status(), want, "cones: {:?}", r.diagnostics);
+/// Whether the checker accepted the certificate of the run in the folder `d`.
+pub fn accepted(d: &Path) -> bool {
+    let log = std::fs::read_to_string(d.join("equiv/cert/checker.log")).unwrap_or_default();
+    log.contains("outcome: accepted\n")
+}
+
+/// The text of a trace with every input 0 in every step.
+#[allow(clippy::needless_pass_by_value, reason = "the hook has this type")]
+pub fn zero_inputs(t: String) -> String {
+    let zero = |(k, l): (usize, &str)| match k {
+        0..3 => l.to_owned(),
+        _ => l.replace('1', "0"),
+    };
+    let lines: Vec<String> = t.lines().enumerate().map(zero).collect();
+    lines.join("\n") + "\n"
 }

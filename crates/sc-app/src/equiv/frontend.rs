@@ -284,14 +284,10 @@ fn check(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests")]
 pub(super) mod tests {
-    use std::path::PathBuf;
     use std::sync::Arc;
-    use std::time::Duration;
 
     use sc_api::knob::KnobValue;
     use sc_db::Db;
-    use sc_equiv::runner::ProcessResult;
-    use sc_equiv::runner::{Tool, ToolIdentity};
     use sc_equiv::testing::FakeRunner;
 
     use super::super::knobs::all_defs;
@@ -308,22 +304,18 @@ pub(super) mod tests {
     /// What `elaborate` recorded, with a parameter override that nothing else knows.
     const RECORD: &[u8] = b"{\"tops\":[\"run_mux\"],\"params\":[[\"W\",\"8\"]]}";
 
-    /// The recorded AST `ast` and a certifaiger with the recorded answer `cert`, or none.
+    /// The recorded AST `ast` and a certificate checker that has its solver in this process, or no
+    /// tools.
     pub(in crate::equiv) struct Fake {
-        pub(in crate::equiv) out: PathBuf,
         pub(in crate::equiv) ast: &'static str,
-        pub(in crate::equiv) cert: Option<&'static str>,
-        /// rIC3 answers UNSAT and writes a certificate, which certifaiger checks.
-        ric3: bool,
+        pub(in crate::equiv) tools: bool,
         pub(in crate::equiv) seen: std::cell::RefCell<Vec<u8>>,
     }
 
-    pub(in crate::equiv) fn fake(out: &Path) -> Fake {
+    pub(in crate::equiv) fn fake() -> Fake {
         Fake {
-            out: out.into(),
             ast: "run_mux",
-            cert: Some("accept"),
-            ric3: false,
+            tools: true,
             seen: std::cell::RefCell::default(),
         }
     }
@@ -341,64 +333,8 @@ pub(super) mod tests {
         }
 
         fn runner(&self, _: Job) -> Result<Box<dyn Runner>, Diagnostic> {
-            let Some(name) = self.cert else {
-                return Ok(Box::new(FakeRunner::new()));
-            };
-            let fx = Path::new(crate::manifest_dir()).join("../sc-equiv-cert/tests/fixtures");
-            let read = |ext: &str| std::fs::read(fx.join(format!("{name}.{ext}"))).unwrap();
-            let result = ProcessResult {
-                exit: Some(
-                    String::from_utf8(read("exit"))
-                        .unwrap()
-                        .trim()
-                        .parse()
-                        .unwrap(),
-                ),
-                stdout: read("stdout"),
-                stderr: read("stderr"),
-                truncated: false,
-                wall: Duration::ZERO,
-                peak_rss_bytes: None,
-                stopped: None,
-            };
-            let eq = std::path::absolute(self.out.join("equiv/cert")).unwrap();
-            let id = |name: &str| ToolIdentity {
-                path: PathBuf::from(format!("/nix/store/x/bin/{name}")),
-                version: "1".to_owned(),
-                blake3: "00".repeat(32),
-            };
-            let witness = if self.ric3 {
-                eq.join("witness-ric3.aig")
-            } else {
-                eq.join("witness.aig")
-            };
-            let r = FakeRunner::new()
-                .with_identity(Tool::Certifaiger, id("check"))
-                .with_identity(Tool::Ric3, id("ric3"))
-                .with_run(
-                    Tool::Certifaiger,
-                    [eq.join("model.aig"), witness.clone()],
-                    result,
-                );
-            let r = if self.ric3 {
-                r.with_run_writing(
-                    Tool::Ric3,
-                    sc_equiv::ric3::invocation(&eq.join("model.aig"), &witness),
-                    ProcessResult {
-                        exit: Some(0),
-                        stdout: b"UNSAT\n".to_vec(),
-                        stderr: Vec::new(),
-                        truncated: false,
-                        wall: Duration::ZERO,
-                        peak_rss_bytes: None,
-                        stopped: None,
-                    },
-                    vec![(witness, b"cert".to_vec())],
-                )
-            } else {
-                r
-            };
-            Ok(Box::new(r))
+            let r = FakeRunner::new();
+            Ok(Box::new(if self.tools { r.checking() } else { r }))
         }
     }
 
@@ -407,10 +343,6 @@ pub(super) mod tests {
         for d in all_defs() {
             c.env.knobs.insert(d.name, d.default);
         }
-        // The fake runner records the answers of certifaiger, not of the own checker's tools.
-        c.env
-            .knobs
-            .insert("equiv.checker".into(), KnobValue::Str("certifaiger".into()));
         c.env.knobs.insert(
             "equiv.clock".into(),
             KnobValue::List(clock.iter().map(|s| (*s).to_owned()).collect()),
@@ -453,7 +385,7 @@ pub(super) mod tests {
     fn missing_word_golden_is_error() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx(None, &["none"]);
-        let e = run_with(&mut c, &params(d.path()), &fake(d.path())).unwrap_err();
+        let e = run_with(&mut c, &params(d.path()), &fake()).unwrap_err();
         assert_eq!(e.code().as_str(), "APP1005");
     }
 
@@ -461,7 +393,7 @@ pub(super) mod tests {
     fn missing_bundle_record_is_refused() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx_with(Some(MUX), None, &["none"]);
-        let h = fake(d.path());
+        let h = fake();
         let e = run_with(&mut c, &params(d.path()), &h).unwrap_err();
         assert_eq!(e.code().as_str(), "APP1006");
         assert!(h.seen.borrow().is_empty(), "the worker must not run");
@@ -471,7 +403,7 @@ pub(super) mod tests {
     fn missing_clock_knob_is_error() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx(Some(MUX), &[]);
-        let e = run_with(&mut c, &params(d.path()), &fake(d.path())).unwrap_err();
+        let e = run_with(&mut c, &params(d.path()), &fake()).unwrap_err();
         assert_eq!(e.code().as_str(), "APP1001");
         assert!(
             !d.path().join("word.golden.txt").exists(),
@@ -483,7 +415,7 @@ pub(super) mod tests {
     fn clock_none_accepted() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx(Some(MUX), &["none"]);
-        let out = run_with(&mut c, &params(d.path()), &fake(d.path())).unwrap();
+        let out = run_with(&mut c, &params(d.path()), &fake()).unwrap();
         assert_eq!((out.outputs, out.proved), (2, 2));
     }
 
@@ -493,7 +425,7 @@ pub(super) mod tests {
         let mut c = ctx(Some(MUX), &["none"]);
         let mut p = params(d.path());
         p.liberty = vec![d.path().join("absent.lib").to_string_lossy().into_owned()];
-        let e = run_with(&mut c, &p, &fake(d.path())).unwrap_err();
+        let e = run_with(&mut c, &p, &fake()).unwrap_err();
         assert_eq!(e.code().as_str(), "EQV0005");
         assert!(e.message.contains("absent.lib"), "{e:?}");
     }
@@ -505,13 +437,13 @@ pub(super) mod tests {
         c.env
             .knobs
             .insert("equiv.bmc_depth".into(), KnobValue::Int(7));
-        run_with(&mut c, &params(d.path()), &fake(d.path())).unwrap();
+        run_with(&mut c, &params(d.path()), &fake()).unwrap();
         let notes: Vec<String> = diags(&mut c)
             .into_iter()
             .filter(|x| x.code().as_str() == "APP1003")
             .map(|x| x.message)
             .collect();
-        assert_eq!(notes.len(), all_defs().len() - 3, "{notes:?}");
+        assert_eq!(notes.len(), all_defs().len() - 2, "{notes:?}");
         assert!(
             notes
                 .iter()
@@ -522,68 +454,58 @@ pub(super) mod tests {
 
     #[test]
     fn exit_status_zero_only_for_equivalent() {
-        let run = |golden: &str, ast: &'static str, cert: Option<&'static str>, top: &str| {
+        let run = |golden: &str, ast: &'static str, tools: bool, top: &str| {
             let d = tempfile::tempdir().unwrap();
             let mut c = ctx(Some(golden), &["none"]);
-            let mut h = fake(d.path());
+            let mut h = fake();
             h.ast = ast;
-            h.cert = cert;
+            h.tools = tools;
             let mut p = params(d.path());
             p.top = top.into();
             run_with(&mut c, &p, &h).map_err(|e| e.code().as_str().to_owned())
         };
-        assert!(run(MUX, "run_mux", Some("accept"), "run_mux").is_ok());
+        assert!(run(MUX, "run_mux", true, "run_mux").is_ok());
         // Different: the inputs of the multiplexer are swapped.
         assert_eq!(
-            run(MUX_SWAPPED, "run_mux", None, "run_mux").unwrap_err(),
+            run(MUX_SWAPPED, "run_mux", false, "run_mux").unwrap_err(),
             "EQV0002"
         );
-        // Undecided: no certifaiger is available for the proof.
-        assert_eq!(run(MUX, "run_mux", None, "run_mux").unwrap_err(), "EQV0008");
+        // Undecided: no tools are available for the proof.
+        assert_eq!(
+            run(MUX, "run_mux", false, "run_mux").unwrap_err(),
+            "EQV0008"
+        );
         // Vacuous: the output has no reachable defined state.
-        assert_eq!(
-            run(VAC, "run_vac", Some("accept"), "run_vac").unwrap_err(),
-            "EQV0003"
-        );
-        // Internal error: the checker rejects the certificate.
-        assert_eq!(
-            run(MUX, "run_mux", Some("reject-safety"), "run_mux").unwrap_err(),
-            "EQV0006"
-        );
+        assert_eq!(run(VAC, "run_vac", true, "run_vac").unwrap_err(), "EQV0003");
     }
 
-    /// The engine `ric3` opens its phase `ric3` (a phase the command does not declare stops a
-    /// debug build) and proves the bits with the certificate of rIC3.
+    /// The command declares the phases of a run that proves the outputs and of one that finds a
+    /// difference: a debug build stops at any other.
     #[test]
     #[cfg(debug_assertions)]
-    fn engine_ric3_runs_its_phase() {
-        let d = tempfile::tempdir().unwrap();
-        let mut c = ctx(Some(MUX), &["none"]);
-        c.env
-            .knobs
-            .insert("equiv.engine".into(), KnobValue::Str("ric3".into()));
-        let meta = FrontendCmd.meta();
-        c.env.live = Live::for_step(
-            0,
-            "check".to_owned(),
-            "equiv.check",
-            meta.phases,
-            meta.optional_phases,
-            meta.progress,
-        );
-        let mut h = fake(d.path());
-        h.ric3 = true;
-        let out = run_with(&mut c, &params(d.path()), &h).unwrap();
-        assert_eq!((out.outputs, out.proved), (2, 2));
-        assert!(d.path().join("equiv/cert/witness-ric3.aig").is_file());
-        assert!(d.path().join("equiv/cert/ric3-checker.log").is_file());
+    fn the_phases_of_a_run_are_declared() {
+        for (golden, ok) in [(MUX, true), (MUX_SWAPPED, false)] {
+            let d = tempfile::tempdir().unwrap();
+            let mut c = ctx(Some(golden), &["none"]);
+            let meta = FrontendCmd.meta();
+            c.env.live = Live::for_step(
+                0,
+                "check".to_owned(),
+                "equiv.check",
+                meta.phases,
+                meta.optional_phases,
+                meta.progress,
+            );
+            let r = run_with(&mut c, &params(d.path()), &fake());
+            assert_eq!(r.is_ok(), ok);
+        }
     }
 
     #[test]
     fn word_text_written_to_run_dir() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx(Some(MUX), &["none"]);
-        run_with(&mut c, &params(d.path()), &fake(d.path())).unwrap();
+        run_with(&mut c, &params(d.path()), &fake()).unwrap();
         assert_eq!(
             std::fs::read_to_string(d.path().join("word.golden.txt")).unwrap(),
             MUX
@@ -597,7 +519,7 @@ pub(super) mod tests {
     fn the_recorded_bundle_is_what_the_check_uses() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx(Some(MUX), &["none"]);
-        let h = fake(d.path());
+        let h = fake();
         run_with(&mut c, &params(d.path()), &h).unwrap();
         assert_eq!(*h.seen.borrow(), RECORD);
         assert_eq!(std::fs::read(d.path().join("bundle.json")).unwrap(), RECORD);

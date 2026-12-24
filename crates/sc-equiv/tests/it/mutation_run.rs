@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::{IFX, job, runner};
+use common::{IFX, checker, job};
 use sc_equiv::model::rules::{Mutation, Rules};
 use sc_equiv::run::run_frontend_with_rules;
 use sc_equiv::testing::CountingMeter;
@@ -18,7 +18,7 @@ fn if_on_x_takes_else_fails_a_run() {
         let d = tempfile::tempdir().unwrap();
         let r = run_frontend_with_rules(
             &job(d.path(), "run_ifx", IFX),
-            &runner(d.path(), "accept"),
+            &checker(),
             &CountingMeter::new(u64::MAX),
             rules,
         );

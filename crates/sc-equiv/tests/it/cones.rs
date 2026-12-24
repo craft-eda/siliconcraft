@@ -1,15 +1,14 @@
 //! The engine `cones` end to end: recorded gold, hand-written Sky130 netlists (needs
 //! `SC_SKY130_HD`) and Word IR, seeded errors, and the reports of an x.
 //!
-//! That it agrees with the other engine on the cases of the other files is checked there
-//! (`common::cones_agree`), and on random modules in `cones_random.rs`.
+//! Random modules against the exact answer are in `cones_random.rs`.
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
     reason = "test code"
 )]
 
-use crate::common::{self, checker, cones_run, netlist_job, no_runner, runner};
+use crate::common::{self, checker, cones_run, netlist_job, no_runner};
 use crate::cones_random::{B, MUX, model};
 
 use sc_equiv::cones::Fault;
@@ -19,11 +18,9 @@ use sc_equiv::model::ir::{Bit4, Bits4, Edge, Level, Op, SigId};
 use sc_equiv::model::miter::MiterSpec;
 use sc_equiv::model::rules::{Mutation, Rules};
 use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::run::{
-    Engine, NetlistJob, Report, run_frontend, run_netlist, run_netlist_with_faults,
-};
+use sc_equiv::run::{NetlistJob, Report, run_frontend, run_netlist, run_netlist_with_faults};
 use sc_equiv::testing::CountingMeter;
-use sc_equiv::verdict::{BitStatus, RunStatus};
+use sc_equiv::verdict::{BitStatus, CoverStatus, RunStatus};
 
 fn meter() -> CountingMeter {
     CountingMeter::new(u64::MAX)
@@ -37,7 +34,6 @@ fn job(d: &tempfile::TempDir, gold: &str, text: &str) -> NetlistJob {
         edge: Edge::Pos,
     };
     j.resets = vec![("rst_ni".to_owned(), Level::Low)];
-    j.engine = Engine::Cones;
     j
 }
 
@@ -142,6 +138,54 @@ fn a_proof_needs_an_accepted_certificate() {
     assert_eq!(r.verdict.counts().proved, 0);
     let m = message(&r, "EQV0006");
     assert!(m.contains("claims are not proved: "), "{m}");
+}
+
+/// A checker that is out of time proves nothing, and it is no defect of the run.
+#[test]
+fn a_stopped_checker_is_undecided_not_an_internal_error() {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(&map_job(&d, MAP), &checker().stopping(), &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Undecided,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(r.verdict.counts().proved, 0);
+    assert_eq!(r.verdict.counts().internal_errors, 0);
+    message(&r, "EQV0010");
+}
+
+/// An output that differs beside a certificate that the checker refuses: the difference stays and nothing
+/// is proved.
+#[test]
+fn a_refused_certificate_proves_no_other_output() {
+    let wrong = MAP
+        .replace("dfrtp_1 b_q_reg", "dfxtp_1 b_q_reg")
+        .replace(".D(e_i), .RESET_B(rst_ni)", ".D(e_i)");
+    assert_eq!(map_run(&wrong, &[]).verdict.counts().proved, 3);
+    let r = map_run(&wrong, &[Fault::LostSteps]);
+    assert_eq!(r.verdict.counts().proved, 0);
+    assert_eq!(r.verdict.counts().internal_errors, 1);
+    message(&r, "EQV0006");
+}
+
+/// Runs that end in the reset phase define nothing. They count for no output, and the run says that it
+/// has a defect.
+#[test]
+fn a_run_that_does_not_define_its_bits_is_an_internal_error() {
+    let d = tempfile::tempdir().unwrap();
+    let mut j = map_job(&d, MAP);
+    // The bounded search takes the first step only.
+    j.bmc_depth = 0;
+    let r = run(&j, &[Fault::CutRuns]);
+    assert_eq!(r.verdict.status(), RunStatus::InternalError);
+    let m = message(&r, "EQV0007");
+    assert!(m.starts_with("a run from reset was not confirmed: "), "{m}");
+    for b in r.verdict.bits() {
+        assert_eq!(b.cover, CoverStatus::Open, "{}", b.bit);
+    }
+    assert_eq!(run(&j, &[]).verdict.status(), RunStatus::Equivalent);
 }
 
 /// A gate, a reset value and a loaded value that differ: `different` with a trace, on the output
@@ -479,7 +523,8 @@ fn two_outputs_that_no_run_defines_together_are_both_compared() {
 }
 
 /// Gold defines `y` for one value of 24 input bits and two steps in a row: no sample meets it, and
-/// the bounded search does. The run is replayed like one of the samples.
+/// the bounded search does. The run is replayed like one of the samples, on a model with a register
+/// that starts at 1 and that `y` does not read.
 #[test]
 fn a_rare_state_that_defines_a_bit_is_found_by_the_search() {
     let side = |gold: bool| {
@@ -497,10 +542,13 @@ fn a_rare_state_that_defines_a_bit_is_found_by_the_search() {
             a
         };
         b.output("y", y);
+        let one = b.sig(1);
+        b.reg("one", clk, one, one).init = Some(Bits4::from_u64(1, 1));
+        b.output("z", one);
         b
     };
     let f = models(side(true), side(false));
-    assert_eq!((&f.proved, &f.defined), (&vec![true], &vec![true]));
+    assert_eq!((&f.proved, &f.defined), (&vec![true; 2], &vec![true; 2]));
     assert_eq!(f.searched, 1);
 }
 
@@ -1033,13 +1081,7 @@ endmodule
     );
     let m = message(&r, "EQV0033");
     assert!(m.contains("1 fails") && m.ends_with(": gold.p_q"), "{m}");
-    // The other engine proves it.
-    let rn = runner(d.path(), "accept");
-    let mut j = job(&d, "net_stored_x", &text);
-    j.engine = Engine::Induct;
-    let r = run_netlist(&j, &rn, &meter());
-    assert_eq!(r.verdict.status(), RunStatus::Equivalent);
-    // The plain netlist is proved by both.
+    // The plain netlist is proved.
     let plain = "module net_stored_x (clk_i, rst_ni, x_i, d_i, p_o);
   input clk_i, rst_ni, x_i, d_i;
   output p_o;
@@ -1069,27 +1111,17 @@ endmodule
 ";
     let d = tempfile::tempdir().unwrap();
     let j = job(&d, "net_always_x", text);
-    let mut induct = j.clone();
-    induct.engine = Engine::Induct;
-    for (what, r) in [
-        ("cones", run(&j, &[])),
-        (
-            "induct",
-            run_netlist(&induct, &runner(d.path(), "accept"), &meter()),
-        ),
-    ] {
-        assert_eq!(
-            r.verdict.status(),
-            RunStatus::Vacuous,
-            "{what}: {:?}",
-            r.diagnostics
-        );
-        assert_eq!(
-            status(&r),
-            [("y_o", BitStatus::Vacuous), ("z_o", BitStatus::Proved)],
-            "{what}"
-        );
-    }
+    let r = run(&j, &[]);
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Vacuous,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(
+        status(&r),
+        [("y_o", BitStatus::Vacuous), ("z_o", BitStatus::Proved)]
+    );
 }
 
 /// `?:` over an unpacked array with an x condition: the engine merges the arms bit by bit, which
@@ -1106,14 +1138,12 @@ fn an_aggregate_conditional_is_merged_bit_by_bit() {
 endmodule
 ";
     let d = tempfile::tempdir().unwrap();
-    let mut j = netlist_job(d.path(), "net_aggregate", text);
-    common::cones_agree(&j, RunStatus::Equivalent);
-    let r = run_netlist(&j, &runner(d.path(), "accept"), &meter());
+    let j = netlist_job(d.path(), "net_aggregate", text);
+    let r = run_netlist(&j, &checker(), &meter());
     assert_eq!(r.verdict.status(), RunStatus::Equivalent);
     // A wrong constant element is wrong for every condition.
     let wrong = text.replace(".HI(y_o[2]), .LO(y_o[3])", ".HI(y_o[3]), .LO(y_o[2])");
     std::fs::write(&j.netlist, &wrong).unwrap();
-    j.engine = Engine::Cones;
     assert_eq!(cones_run(&j).verdict.status(), RunStatus::Different);
 }
 
@@ -1202,12 +1232,11 @@ endmodule
     message(&r, "EQV0037");
 }
 
-/// The cases of the frontend run: the verdicts that `run.rs` asserts for the induction, but for
-/// `run_two_reads`. Its first differences rest on the start of `r`, and the search of the induction
-/// stops at them. This engine finds the later ones too, which no start explains: after a load `a_o`
-/// is `!r`, in the first netlist once the reset has cleared `v` again.
+/// The verdicts of the cases of the frontend run. The first differences of `run_two_reads` rest on the
+/// start of `r`, and the later ones do not: after a load `a_o` is `!r`, in the first netlist once
+/// the reset has cleared `v` again.
 #[test]
-fn frontend_cases_agree() {
+fn the_verdicts_of_the_frontend_cases() {
     use RunStatus::{Different, Equivalent, Undecided, Vacuous};
     let cases = [
         ("run_mux", common::MUX, false, Equivalent),
@@ -1251,7 +1280,6 @@ fn frontend_cases_agree() {
             };
             j.resets = vec![("rst_ni".to_owned(), Level::Low)];
         }
-        j.engine = Engine::Cones;
         let r = run_frontend(&j, &checker(), &meter());
         let s = r.verdict.status();
         if text == common::UNRESET_READ_COMPLEMENT {

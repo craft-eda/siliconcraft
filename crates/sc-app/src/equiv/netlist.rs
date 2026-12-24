@@ -307,10 +307,6 @@ endmodule
         for d in all_defs() {
             c.env.knobs.insert(d.name, d.default);
         }
-        // The fake runner records the answers of certifaiger, not of the own checker's tools.
-        c.env
-            .knobs
-            .insert("equiv.checker".into(), KnobValue::Str("certifaiger".into()));
         c.env.knobs.insert(
             "equiv.clock".into(),
             KnobValue::List(clock.iter().map(|s| (*s).to_owned()).collect()),
@@ -336,10 +332,10 @@ endmodule
         }
     }
 
-    fn host(dir: &Path, cert: Option<&'static str>) -> super::super::frontend::tests::Fake {
-        let mut h = fake(dir);
+    fn host(tools: bool) -> super::super::frontend::tests::Fake {
+        let mut h = fake();
         h.ast = "net_comb";
-        h.cert = cert;
+        h.tools = tools;
         h
     }
 
@@ -347,7 +343,7 @@ endmodule
     fn an_equal_netlist_is_equivalent() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx(Some(RECORD), &["none"]);
-        let h = host(d.path(), Some("accept"));
+        let h = host(true);
         let out = run_with(&mut c, &params(d.path(), COMB), &h).unwrap();
         assert_eq!((out.outputs, out.proved), (2, 2));
         assert_eq!(*h.seen.borrow(), RECORD);
@@ -366,7 +362,7 @@ endmodule
                 d.path(),
                 &COMB.replace("and2_1", "or2_1").replace("nor2_1", "nand2_1"),
             ),
-            &host(d.path(), None),
+            &host(false),
         )
         .unwrap_err();
         assert_eq!(e.code().as_str(), "EQV0002");
@@ -376,7 +372,7 @@ endmodule
     fn missing_bundle_record_is_refused() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx(None, &["none"]);
-        let h = host(d.path(), Some("accept"));
+        let h = host(true);
         let e = run_with(&mut c, &params(d.path(), COMB), &h).unwrap_err();
         assert_eq!(e.code().as_str(), "APP1008");
         assert!(h.seen.borrow().is_empty(), "the worker must not run");
@@ -386,7 +382,7 @@ endmodule
     fn no_liberty_is_refused() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx(Some(RECORD), &["none"]);
-        let h = host(d.path(), Some("accept"));
+        let h = host(true);
         let mut p = params(d.path(), COMB);
         p.liberty.clear();
         let e = run_with(&mut c, &p, &h).unwrap_err();
@@ -398,7 +394,7 @@ endmodule
     fn missing_clock_knob_is_error() {
         let d = tempfile::tempdir().unwrap();
         let mut c = ctx(Some(RECORD), &[]);
-        let e = run_with(&mut c, &params(d.path(), COMB), &host(d.path(), None)).unwrap_err();
+        let e = run_with(&mut c, &params(d.path(), COMB), &host(false)).unwrap_err();
         assert_eq!(e.code().as_str(), "APP1001");
     }
 }

@@ -970,7 +970,7 @@ fn implement(
 }
 
 /// Which bads of `aig` some run from a start reaches.
-fn reachable(aig: &Aig) -> Vec<bool> {
+pub fn reachable(aig: &Aig) -> Vec<bool> {
     let latches = aig.latches();
     let at: BTreeMap<u32, usize> = latches.iter().map(|l| l.var).zip(0..).collect();
     let inputs: BTreeMap<u32, usize> = aig.inputs().map(|(_, v)| v).zip(0..).collect();

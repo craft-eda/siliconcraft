@@ -135,8 +135,6 @@ pub(crate) fn equiv_table(text: &str) -> Result<BTreeMap<String, EquivEntry>> {
 pub(crate) struct EquivRun {
     /// `equiv.time_s` of each check, or `None` for the default of the knob.
     pub time_s: Option<u64>,
-    /// `equiv.engine`.
-    pub engine: String,
     /// The table of [`EQUIV_TABLE`].
     pub table: BTreeMap<String, EquivEntry>,
 }
@@ -1108,14 +1106,9 @@ fn set_args_with(
             out.push(set);
         }
     }
-    if let Some(e) = equiv {
-        for (name, value) in [("equiv.engine", serde_json::to_string(&e.engine)?)]
-            .into_iter()
-            .chain(e.time_s.map(|t| ("equiv.time_s", t.to_string())))
-        {
-            out.push("--set".to_owned());
-            out.push(format!("{name}={value}"));
-        }
+    if let Some(time) = equiv.and_then(|e| e.time_s) {
+        out.push("--set".to_owned());
+        out.push(format!("equiv.time_s={time}"));
     }
     Ok(out)
 }
@@ -4616,7 +4609,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             "{sets:?}"
         );
         // The check's own knobs stay with `--equiv`.
-        assert!(!sets.iter().any(|s| s.contains("equiv.engine")), "{sets:?}");
+        assert!(!sets.iter().any(|s| s.contains("equiv.time_s")), "{sets:?}");
         // A variant the table lacks gets nothing and is no error without the check.
         let none = set_args(&broken_variant("x.y"), &[], None, &table, None).unwrap();
         assert!(none.iter().all(|s| !s.starts_with("equiv.")), "{none:?}");
@@ -4795,7 +4788,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert!(!o.steps().contains(&EQUIV_RECORD_STEP));
         o.equiv = Some(EquivRun {
             time_s: None,
-            engine: "induct".into(),
             table: BTreeMap::new(),
         });
         let steps = o.steps();
@@ -4851,7 +4843,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     fn the_equiv_knobs_come_from_the_table() {
         let run = EquivRun {
             time_s: Some(60),
-            engine: "both".into(),
             table: equiv_table(TABLE).unwrap(),
         };
         let sets = set_args(&broken_variant("a.b"), &[], Some(&run), &run.table, None).unwrap();
@@ -4859,7 +4850,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             "equiv.clock=[\"clk_i\",\"posedge\"]",
             "equiv.resets={ \"rst_ni\" = \"low\" }",
             "equiv.time_s=60",
-            "equiv.engine=\"both\"",
         ] {
             assert!(sets.iter().any(|s| s == want), "{want} in {sets:?}");
         }
@@ -4884,10 +4874,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         )
         .unwrap();
         assert!(!sets.iter().any(|s| s.contains("equiv.time_s")), "{sets:?}");
-        assert!(
-            sets.iter().any(|s| s == "equiv.engine=\"both\""),
-            "{sets:?}"
-        );
         let e = set_args(
             &broken_variant("x.y"),
             &[],

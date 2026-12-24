@@ -1,5 +1,5 @@
 //! The netlist run end to end: recorded gold ASTs (`net_*`), hand-written netlists of Sky130
-//! cells (needs `SC_SKY130_HD`, set by `nix develop`) and a fake certifaiger.
+//! cells (needs `SC_SKY130_HD`, set by `nix develop`).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use crate::common;
@@ -7,7 +7,7 @@ use crate::common;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use common::{netlist_job, no_runner, partial_runner, runner};
+use common::{accepted, checker, netlist_job, no_runner};
 use sc_equiv::aig::read_trace;
 use sc_equiv::codes::{EQV0005, EQV0007, EQV0008};
 use sc_equiv::model::ir::{Edge, Level};
@@ -93,9 +93,41 @@ fn clocked(d: &Path, gold: &str, text: &str) -> NetlistJob {
     j
 }
 
+/// The count `name` of a run.
+fn count(r: &Report, name: &str) -> u64 {
+    let found = r.stats.counts.iter().find(|(n, _)| n == name);
+    found
+        .unwrap_or_else(|| panic!("no count {name}: {:?}", r.stats.counts))
+        .1
+}
+
+/// The register map of the proof of `text`, which must succeed: each row is a gold bit with its entry
+/// and where that comes from.
+fn register_map(gold: &str, text: &str) -> Vec<(String, String)> {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(&clocked(d.path(), gold, text), &checker(), &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    let t = std::fs::read_to_string(d.path().join("equiv/points.tsv")).unwrap();
+    let rows = t.lines().map(|l| l.split('\t').collect::<Vec<_>>());
+    rows.filter(|c| c[0] == "register")
+        .map(|c| (c[1].to_owned(), c[4].to_owned()))
+        .collect()
+}
+
+/// The entries `gold` to `flop`, by name.
+fn by_name(pairs: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
+    let row = |(g, i)| (format!("gold.{g}"), format!("{i} (name)"));
+    pairs.into_iter().map(row).collect()
+}
+
 fn assert_equivalent(gold: &str, text: &str, clocked_run: bool) {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     let j = if clocked_run {
         clocked(d.path(), gold, text)
     } else {
@@ -117,13 +149,13 @@ fn assert_equivalent(gold: &str, text: &str, clocked_run: bool) {
             b.port
         );
     }
-    assert_eq!(rn.calls().len(), 1, "the certificate was asked for once");
-    common::cones_agree(&j, RunStatus::Equivalent);
+    assert!(accepted(d.path()));
     let eq = d.path().join("equiv");
     for f in [
         "verdict.json",
-        "cert/model.aig",
-        "cert/witness.aig",
+        "cert/step.aig",
+        "cert/step.claims",
+        "cert/cones.cert",
         "cover/cover.aig",
     ] {
         assert!(eq.join(f).exists(), "{f}");
@@ -298,15 +330,6 @@ fn swapped_flop_gate_is_different() {
     );
 }
 
-#[allow(clippy::needless_pass_by_value, reason = "the hook has this type")]
-fn cut(t: String) -> String {
-    let mut lines: Vec<&str> = t.lines().collect();
-    let dot = lines.pop().unwrap();
-    lines.pop();
-    lines.push(dot);
-    lines.join("\n") + "\n"
-}
-
 #[test]
 fn unconfirmed_trace_is_eqv0007() {
     let d = tempfile::tempdir().unwrap();
@@ -315,7 +338,7 @@ fn unconfirmed_trace_is_eqv0007() {
         &no_runner(),
         &meter(),
         &sc_equiv::model::rules::Rules::exact(),
-        cut,
+        common::zero_inputs,
     );
     assert!(has(&r, &EQV0007), "{:?}", codes(&r));
     assert_eq!(r.verdict.status(), RunStatus::InternalError);
@@ -324,20 +347,6 @@ fn unconfirmed_trace_is_eqv0007() {
             .bits()
             .iter()
             .all(|b| b.status != BitStatus::Different)
-    );
-}
-
-#[test]
-fn rejected_certificate_is_not_equivalent() {
-    let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "reject-safety");
-    let r = run_netlist(&netlist_job(d.path(), "net_comb", COMB), &rn, &meter());
-    assert_eq!(r.verdict.status(), RunStatus::InternalError);
-    assert!(
-        r.verdict
-            .bits()
-            .iter()
-            .all(|b| b.status != BitStatus::Proved)
     );
 }
 
@@ -459,39 +468,22 @@ fn verdict_bytes_equal_at_1_and_16_jobs() {
 }
 
 #[test]
-fn stats_hold_the_model_sizes_and_the_candidate_sources() {
+fn stats_hold_the_sizes_of_the_step_and_the_claims() {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     let (r, paths) = common::with_phase_log(|live| {
         sc_equiv::run::run_netlist_observed(&clocked(d.path(), "net_ff", FF), &rn, &meter(), live)
     });
-    let count = |name: &str| {
-        r.stats.counts.iter().find(|(n, _)| n == name).map_or_else(
-            || panic!("no count {name}: {:?}", r.stats.counts),
-            |(_, v)| *v,
-        )
-    };
-    // One register bit on each side, paired by name (`q_o` and the flop on the net `q_o`).
-    assert_eq!(count("gold-register-bits"), 1);
-    assert_eq!(count("impl-register-bits"), 1);
-    assert_eq!(count("register-pairs"), 1);
-    assert_eq!(count("bads"), 1);
-    assert_eq!(count("cover-targets"), 1);
-    // The search AIG keeps the reset input, so the second run of the candidate simulation holds it.
-    assert_eq!(count("sim-reset-inputs"), 1);
-    assert!(count("ands") > 0 && count("inputs") >= 2);
-    assert!(
-        count("candidates")
-            <= count("candidates-names") + count("candidates-registers") + count("candidates-sim")
-    );
-    for p in [
-        "read/gold",
-        "read/impl",
-        "read",
-        "miter",
-        "induct/candidates",
-        "induct",
-    ] {
+    // One register bit on each side, paired by name (`q_o` and the flop on the net `q_o`), and one
+    // output: two claims.
+    assert_eq!(count(&r, "gold-register-bits"), 1);
+    assert_eq!(count(&r, "impl-register-bits"), 1);
+    assert_eq!(count(&r, "compared-bits"), 1);
+    assert_eq!(count(&r, "map-names-and-record"), 1);
+    assert_eq!(count(&r, "points"), 2);
+    assert_eq!(count(&r, "points-holds"), 2);
+    assert!(count(&r, "ands") > 0 && count(&r, "inputs") >= 2);
+    for p in ["read/gold", "read/impl", "read", "cones/map", "cones"] {
         assert!(paths.iter().any(|x| x == p), "{p}: {paths:?}");
     }
     assert!(!r.stats.to_json().contains("\"times\""));
@@ -513,25 +505,19 @@ fn unroll_cap_of_the_netlist_job_reaches_the_mapping() {
 }
 
 /// Each search has a budget of work units of its own, never a share of the time left, so
-/// where it stops does not depend on how long the earlier steps took.
+/// where it stops does not depend on how long the earlier steps took. The statistics are on disk
+/// with the same counts (they are written at the end of each phase, so a killed run leaves them).
 #[test]
 fn the_searches_have_work_budgets_not_time_shares() {
     let d = tempfile::tempdir().unwrap();
-    // A mutant: the lemmas cannot prove the bad, so the bounded search runs too.
+    // A mutant, so the replay runs too.
     let mut j = netlist_job(d.path(), "net_comb", &comb_mutant());
     j.budget.time = std::time::Duration::from_secs(100);
-    j.budget.induct_work = 1_000_001;
     j.budget.bmc_work = 2_000_002;
-    let r = run_netlist(&j, &no_runner(), &meter());
-    let count = |name: &str| {
-        r.stats.counts.iter().find(|(n, _)| n == name).map_or_else(
-            || panic!("no count {name}: {:?}", r.stats.counts),
-            |(_, v)| *v,
-        )
-    };
-    assert_eq!(count("budget-induct-work"), 1_000_001);
-    assert_eq!(count("budget-bmc-work"), 2_000_002);
-    assert_eq!(count("budget-cover-bmc-work"), 2_000_002);
+    let r = run_netlist(&j, &checker(), &meter());
+    assert_eq!(count(&r, "budget-cover-bmc-work"), 2_000_002);
+    assert_eq!(count(&r, "budget-replay-work"), 2_000_002);
+    assert_eq!(count(&r, "budget-replay-conflicts"), 100_000);
     assert!(
         !r.stats
             .counts
@@ -540,147 +526,8 @@ fn the_searches_have_work_budgets_not_time_shares() {
         "{:?}",
         r.stats.counts
     );
-}
-
-/// A run that uses a work budget says so (`EQV0021`, a note, and the count
-/// `stopped-induct-work`); a run that reaches the hang guard says that (`EQV0020`, a warning,
-/// `stopped-induct-guard`) and never the other.
-#[test]
-fn a_work_stop_and_a_guard_stop_are_reported_apart() {
-    let run = |work: u64, secs: u64| {
-        let d = tempfile::tempdir().unwrap();
-        let mut j = clocked(d.path(), "net_ff", FF);
-        j.budget.induct_work = work;
-        j.budget.time = std::time::Duration::from_secs(secs);
-        let r = run_netlist(&j, &runner(d.path(), "accept"), &meter());
-        let codes: Vec<String> = r
-            .diagnostics
-            .iter()
-            .map(|d| d.code().as_str().to_owned())
-            .filter(|c| c == "EQV0020" || c == "EQV0021")
-            .collect();
-        let counts: Vec<String> = r
-            .stats
-            .counts
-            .iter()
-            .filter(|(n, _)| n.starts_with("stopped-induct"))
-            .map(|(n, _)| n.clone())
-            .collect();
-        let msg = r
-            .diagnostics
-            .iter()
-            .find(|d| d.code().as_str().starts_with("EQV002"))
-            .map(|d| d.message.clone());
-        (codes, counts, msg)
-    };
-    let (codes, counts, msg) = run(1, 100);
-    assert_eq!(codes, ["EQV0021"]);
-    assert_eq!(counts, ["stopped-induct-work"]);
-    let msg = msg.unwrap();
-    assert!(
-        msg.contains("work budget") && msg.contains("equiv.induct_work"),
-        "{msg}"
-    );
-    let (codes, counts, msg) = run(u64::MAX, 0);
-    // Every search that starts after the guard has passed is stopped by it.
-    assert!(
-        codes.len() >= 2 && codes.iter().all(|c| c == "EQV0020"),
-        "{codes:?}"
-    );
-    assert_eq!(counts, ["stopped-induct-guard"]);
-    let msg = msg.unwrap();
-    assert!(
-        msg.contains("hang guard") && msg.contains("no budget"),
-        "{msg}"
-    );
-    // Within both limits nothing is reported.
-    let (codes, counts, _) = run(u64::MAX, 100);
-    assert!(codes.is_empty() && counts.is_empty());
-}
-
-/// The bounded search reports its parts, and the statistics are on disk after the run with
-/// the same counts (they are written at the end of each phase, so a killed run leaves them).
-#[test]
-fn the_bounded_search_reports_its_parts() {
-    let d = tempfile::tempdir().unwrap();
-    let j = netlist_job(d.path(), "net_comb", &comb_mutant());
-    let (r, paths) = common::with_phase_log(|live| {
-        sc_equiv::run::run_netlist_observed(&j, &no_runner(), &meter(), live)
-    });
-    let count = |name: &str| {
-        r.stats
-            .counts
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| *v)
-    };
-    assert!(
-        count("bmc-unproved").is_some_and(|n| n > 0),
-        "{:?}",
-        r.stats.counts
-    );
-    assert!(
-        count("bmc-traces").is_some_and(|n| n > 0),
-        "{:?}",
-        r.stats.counts
-    );
-    assert!(count("work-bmc").is_some_and(|n| n > 0));
-    assert_eq!(count("claims-checked"), Some(0));
-    for t in [
-        "bmc",
-        "bmc/bmc-search",
-        "bmc/bmc-claims",
-        "cover/cover-bmc-search",
-    ] {
-        assert!(paths.iter().any(|x| x == t), "{t}: {paths:?}");
-    }
     let on_disk = std::fs::read_to_string(d.path().join("equiv/stats.json")).unwrap();
-    assert!(on_disk.contains("\"bmc-traces\""), "{on_disk}");
-}
-
-/// A call of a bounded search has a conflict limit of its own (`BMC_CONFLICTS`, or the budget's
-/// conflicts when set). A call that uses it stops the search, and the stop is reported
-/// as a conflict stop (`EQV0022`, `stopped-bmc-conflicts`), never as a work or guard stop.
-#[test]
-fn a_call_that_uses_its_conflict_limit_is_reported_as_such() {
-    let run = |conflicts: Option<u64>| {
-        let d = tempfile::tempdir().unwrap();
-        let mut j = netlist_job(d.path(), "net_comb", &comb_mutant());
-        j.budget.conflicts = conflicts;
-        let r = run_netlist(&j, &no_runner(), &meter());
-        let count = |n: &str| r.stats.counts.iter().find(|(m, _)| m == n).map(|(_, v)| *v);
-        let codes: Vec<String> = r
-            .diagnostics
-            .iter()
-            .map(|d| d.code().as_str().to_owned())
-            .filter(|c| c.starts_with("EQV002"))
-            .collect();
-        (
-            count("budget-bmc-conflicts"),
-            count("stopped-bmc-conflicts"),
-            codes,
-            r.verdict.status(),
-        )
-    };
-    let (limit, stopped, codes, status) = run(None);
-    assert_eq!(status, RunStatus::Different);
-    assert_eq!(limit, Some(100_000));
-    assert_eq!(stopped, None);
-    assert!(!codes.iter().any(|c| c == "EQV0022"), "{codes:?}");
-    let (limit, stopped, codes, status) = run(Some(0));
-    // A stopped search finds nothing: the bit is neither refuted nor proved.
-    assert_eq!(status, RunStatus::Undecided);
-    assert_eq!(limit, Some(0));
-    assert_eq!(stopped, Some(1));
-    assert_eq!(
-        codes.iter().filter(|c| *c == "EQV0022").count(),
-        2,
-        "{codes:?}"
-    );
-    assert!(
-        !codes.iter().any(|c| c == "EQV0020" || c == "EQV0021"),
-        "{codes:?}"
-    );
+    assert!(on_disk.contains("\"hunt-replayed\""), "{on_disk}");
 }
 
 /// The work a search uses and the bits it proves do not depend on the job count or on the
@@ -689,63 +536,19 @@ fn a_call_that_uses_its_conflict_limit_is_reported_as_such() {
 fn the_work_counts_do_not_depend_on_jobs_or_wall_time() {
     let run = |jobs: usize, secs: u64| {
         let d = tempfile::tempdir().unwrap();
-        let mut j = netlist_job(d.path(), "net_comb", &comb_mutant());
+        let mut j = clocked(d.path(), "net_facts", common::NET_FACTS);
         j.budget.jobs = std::num::NonZeroUsize::new(jobs).unwrap();
         j.budget.time = std::time::Duration::from_secs(secs);
-        let r = run_netlist(&j, &no_runner(), &meter());
-        let work: Vec<(String, u64)> = r
-            .stats
-            .counts
-            .iter()
-            .filter(|(n, _)| n.starts_with("work-") || n.starts_with("budget-"))
-            .cloned()
-            .collect();
-        (work, r.verdict.to_canonical_json())
+        let r = run_netlist(&j, &checker(), &meter());
+        let mut counts = r.stats.counts.clone();
+        counts.retain(|(n, _)| !n.ends_with("-ms"));
+        (counts, r.verdict.to_canonical_json())
     };
     let (a, verdict_a) = run(1, 100);
     let (b, verdict_b) = run(4, 500);
-    assert!(a.iter().any(|(n, v)| n == "work-all" && *v > 0), "{a:?}");
+    assert!(a.iter().any(|(n, v)| n == "prove-work" && *v > 0), "{a:?}");
     assert_eq!(a, b);
     assert_eq!(verdict_a, verdict_b);
-}
-
-/// The register pairs reach a fixed point on their own before the simulation candidates join
-/// them; here they prove every bad, so the simulation candidates never join.
-#[test]
-fn the_register_pairs_go_first() {
-    let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
-    let r = run_netlist(&clocked(d.path(), "net_ff", FF), &rn, &meter());
-    assert_eq!(
-        r.verdict.status(),
-        RunStatus::Equivalent,
-        "{:?}",
-        r.diagnostics
-    );
-    let count = |name: &str| {
-        r.stats
-            .counts
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| *v)
-    };
-    assert!(count("candidates-sim").unwrap() > 0, "{:?}", r.stats.counts);
-    assert_eq!(count("lemmas-paired"), Some(1), "{:?}", r.stats.counts);
-    assert!(count("rounds-paired").is_some());
-    assert_eq!(count("induct-all-1-calls"), None, "{:?}", r.stats.counts);
-    // The step case checks every live item, with a call of its own or settled by the reduced
-    // model: the last round of the loop drops nothing and checks each live item once (twice
-    // in the first round, which also checks the step from reset).
-    let stage = "paired";
-    let last = (1..=10_000)
-        .take_while(|k| count(&format!("induct-{stage}-{k}-calls")).is_some())
-        .last()
-        .unwrap_or_else(|| panic!("{stage}: {:?}", r.stats.counts));
-    let at = |f: &str| count(&format!("induct-{stage}-{last}-{f}")).unwrap();
-    assert_eq!(at("dropped"), 0, "{stage}");
-    assert!(at("live") > 1, "{stage}");
-    let checks = if last == 1 { 2 } else { 1 } * at("live");
-    assert_eq!(at("calls") + at("settled"), checks, "{stage}");
 }
 
 /// Rule "paired start" with an inverted pair: the netlist flop of `q_o` is read through `Q_N`,
@@ -753,20 +556,8 @@ fn the_register_pairs_go_first() {
 #[test]
 fn inverted_flop_pair_proves() {
     assert_equivalent("net_qn", QN, true);
-    let d = tempfile::tempdir().unwrap();
-    let r = run_netlist(
-        &clocked(d.path(), "net_qn", QN),
-        &runner(d.path(), "accept"),
-        &meter(),
-    );
-    assert!(
-        r.stats
-            .counts
-            .iter()
-            .any(|(n, v)| n == "start-pairs" && *v == 1),
-        "{:?}",
-        r.stats.counts
-    );
+    let want = by_name([("q_o".to_owned(), "!impl.q_o".to_owned())]);
+    assert_eq!(register_map("net_qn", QN), want);
 }
 
 /// `net_struct` as synthesis writes it: the flops of the packed struct register `s_q` are named
@@ -787,27 +578,14 @@ endmodule
 
 /// Rule "paired start" for a register of a packed struct type (reduced from `dcsr_q` of
 /// cv32e40p): gold names its bits by member, the netlist its flops by vector bit, and the pair
-/// by vector bit gives each gold bit the start of its flop. Without the pairs the gold register
-/// starts apart from the flops and the outputs before the first load are not proved.
+/// by vector bit gives each gold bit the start of its flop.
 #[test]
 fn struct_register_pairs_by_vector_bit_and_proves() {
     assert_equivalent("net_struct", STRUCT, true);
-    let d = tempfile::tempdir().unwrap();
-    let r = run_netlist(
-        &clocked(d.path(), "net_struct", STRUCT),
-        &runner(d.path(), "accept"),
-        &meter(),
-    );
-    let count = |name: &str| {
-        r.stats
-            .counts
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| *v)
-    };
-    assert_eq!(count("start-pairs"), Some(3), "{:?}", r.stats.counts);
-    assert_eq!(count("register-pairs"), Some(3), "{:?}", r.stats.counts);
-    assert_eq!(count("register-unmatched-gold"), Some(0));
+    let map = register_map("net_struct", STRUCT);
+    let flops: Vec<&str> = map.iter().map(|r| r.1.as_str()).collect();
+    let want = [0, 1, 2].map(|k| format!("impl.s_q_reg[{k}] (name)"));
+    assert_eq!(flops, want, "{map:?}");
 }
 
 /// `net_pipe` as synthesis writes it: the registers are element 1 of two packed arrays `[0:1]`
@@ -830,29 +608,17 @@ endmodule
 ";
 
 /// A register that is one element of a packed array with an ascending outer range (the pipeline
-/// registers of `FPnew`, a logic vector and an enum) pairs with its flops by vector bit: no
-/// register is left unmatched on either side.
+/// registers of `FPnew`, a logic vector and an enum) pairs with its flops by vector bit.
 #[test]
 fn an_element_of_a_packed_array_register_pairs_with_its_flops() {
-    let d = tempfile::tempdir().unwrap();
-    let r = run_netlist(
-        &clocked(d.path(), "net_pipe", PIPE),
-        &runner(d.path(), "accept"),
-        &meter(),
-    );
-    let count = |name: &str| {
-        r.stats
-            .counts
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| *v)
+    let mut map = register_map("net_pipe", PIPE);
+    map.sort();
+    let row = |r, k| {
+        let gold = format!("{r}[1][{k}]");
+        (gold, format!("impl.{r}_reg[{k}]"))
     };
-    assert_eq!(count("register-pairs"), Some(4), "{:?}", r.stats.counts);
-    assert_eq!(count("register-unmatched-gold"), Some(0));
-    assert_eq!(count("register-unmatched-impl"), Some(0));
-    let t = std::fs::read_to_string(d.path().join("equiv/register-unmatched.txt")).unwrap();
-    assert!(t.contains("impl-total\t0\t0\n"), "{t}");
-    assert!(t.contains("gold-total\t0\t0\n"), "{t}");
+    let want = [("op_q", 0), ("op_q", 1), ("res_q", 0), ("res_q", 1)];
+    assert_eq!(map, by_name(want.map(|(r, k)| row(r, k))));
 }
 
 /// `net_pipe_hi` as synthesis writes it: the flops are named by vector bit, `q_reg[11]` to
@@ -893,53 +659,11 @@ endmodule
 #[test]
 fn a_higher_element_register_pairs_with_the_flops_of_its_own_vector_bits() {
     assert_equivalent("net_pipe_hi", PIPE_HI, true);
-    let d = tempfile::tempdir().unwrap();
-    let r = run_netlist(
-        &clocked(d.path(), "net_pipe_hi", PIPE_HI),
-        &runner(d.path(), "accept"),
-        &meter(),
-    );
-    let count = |name: &str| {
-        r.stats
-            .counts
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| *v)
-    };
-    assert_eq!(count("register-pairs"), Some(12), "{:?}", r.stats.counts);
-    assert_eq!(count("register-unmatched-gold"), Some(0));
-    assert_eq!(count("register-unmatched-impl"), Some(0));
-    // The start pairs follow the register pairs: a wrong pair (bits 3 to 0 of element 2 with
-    // the flops of element 0) would also pair them, with the flops of the wrong elements.
-    assert_eq!(count("start-pairs"), Some(12), "{:?}", r.stats.counts);
-}
-
-/// The run writes the names of the unmatched registers next to `stats.json`: none when every
-/// register pairs, and the stems of both sides when the flops are named after another register.
-#[test]
-fn unmatched_registers_are_written_by_name() {
-    let d = tempfile::tempdir().unwrap();
-    let _ = run_netlist(
-        &clocked(d.path(), "net_struct", STRUCT),
-        &runner(d.path(), "accept"),
-        &meter(),
-    );
-    let t = std::fs::read_to_string(d.path().join("equiv/register-unmatched.txt")).unwrap();
-    assert!(t.contains("impl-total\t0\t0\n"), "{t}");
-    assert!(t.contains("gold-total\t0\t0\n"), "{t}");
-    let d = tempfile::tempdir().unwrap();
-    let renamed = STRUCT.replace("s_q_reg", "zz_reg");
-    let _ = run_netlist(
-        &clocked(d.path(), "net_struct", &renamed),
-        &runner(d.path(), "accept"),
-        &meter(),
-    );
-    let t = std::fs::read_to_string(d.path().join("equiv/register-unmatched.txt")).unwrap();
-    assert!(
-        t.contains("impl-total\t3\t1\nimpl\tzz_reg\t3\tzz_reg[0]\tzz_reg[1]\tzz_reg[2]\n"),
-        "{t}"
-    );
-    assert!(t.contains("gold-total\t3\t"), "{t}");
+    let mut map = register_map("net_pipe_hi", PIPE_HI);
+    map.sort();
+    let bits = (0..3).flat_map(|e| (0..4).map(move |k| (e, k)));
+    let want = bits.map(|(e, k)| (format!("q[{e}][{k}]"), format!("impl.q_reg[{}]", 4 * e + k)));
+    assert_eq!(map, by_name(want));
 }
 
 /// A library of one cell without a function: a black box whose output both sides share.
@@ -963,33 +687,32 @@ const BBOX_WRONG_INPUT: &str = "module net_bbox (a, b, y, z);
 endmodule
 ";
 
-/// A partial proof that leaves a cell input bad open certifies nothing: the shared output of
-/// the cell is sound only while the cell reads the same values on both sides.
+/// The shared output of a cell is sound only while the cell reads the same values on both sides: `y`,
+/// which reads it, is not proved, and `z`, which does not, is.
 #[test]
-fn a_partial_proof_without_the_cell_inputs_proves_no_bit() {
+fn an_open_cell_input_takes_the_outputs_that_read_the_cell() {
     let d = tempfile::tempdir().unwrap();
     let lib = d.path().join("bbox.lib");
     std::fs::write(&lib, BBOX_LIB).unwrap();
     let mut j = netlist_job(d.path(), "net_bbox", BBOX_WRONG_INPUT);
     j.liberty.push(lib);
-    let rn = partial_runner(d.path(), "accept");
-    let r = run_netlist(&j, &rn, &meter());
-    let bits: Vec<(String, BitStatus)> = r
+    let r = run_netlist(&j, &checker(), &meter());
+    let bits: Vec<(&str, BitStatus)> = r
         .verdict
         .bits()
         .iter()
-        .map(|b| (b.bit.clone(), b.status))
+        .map(|b| (b.bit.as_str(), b.status))
         .collect();
-    assert!(
-        bits.iter().any(|(b, _)| b.starts_with("inst:u.A")),
-        "{bits:?} {:?}",
+    assert_eq!(
+        bits,
+        [
+            ("y", BitStatus::Undecided),
+            ("z", BitStatus::Proved),
+            ("inst:u.A", BitStatus::Different),
+        ],
+        "{:?}",
         r.diagnostics
     );
-    assert!(
-        bits.iter().all(|(_, s)| *s != BitStatus::Proved),
-        "{bits:?}"
-    );
-    assert_eq!(rn.calls().len(), 0, "no partial certificate is asked for");
 }
 
 /// Memory views: cells without a function, with buses as the generated views have them.
@@ -1047,7 +770,7 @@ fn bbmem_job(d: &Path, text: &str) -> NetlistJob {
 #[test]
 fn a_black_box_is_proved_cell_by_cell() {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     let r = run_netlist(&bbmem_job(d.path(), BBMEM), &rn, &meter());
     assert_eq!(
         r.verdict.status(),
@@ -1093,7 +816,7 @@ fn bbmem_by_bits(swap: bool) -> String {
 #[test]
 fn bits_of_a_bus_pin_bound_one_by_one_are_the_bus() {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     let r = run_netlist(&bbmem_job(d.path(), &bbmem_by_bits(false)), &rn, &meter());
     assert_eq!(
         r.verdict.status(),
@@ -1443,582 +1166,6 @@ fn a_black_box_without_its_entries_has_no_partner_in_gold() {
     );
 }
 
-fn count_of(r: &Report, name: &str) -> u64 {
-    r.stats
-        .counts
-        .iter()
-        .find(|(n, _)| n == name)
-        .unwrap_or_else(|| panic!("no count {name}: {:?}", r.stats.counts))
-        .1
-}
-
-/// The enum fact of `net_facts` reaches the search as one clause, the induction keeps it and
-/// the run proves the output that needs it; `facts.tsv` names its source.
-#[test]
-fn an_enum_fact_is_a_lemma_of_the_proof() {
-    let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
-    let r = run_netlist(
-        &clocked(d.path(), "net_facts", common::NET_FACTS),
-        &rn,
-        &meter(),
-    );
-    assert_eq!(
-        r.verdict.status(),
-        RunStatus::Equivalent,
-        "{:?}",
-        r.diagnostics
-    );
-    assert_eq!(count_of(&r, "rtl-facts-enum"), 1);
-    assert_eq!(count_of(&r, "candidates-rtl-enum"), 1);
-    assert_eq!(count_of(&r, "candidates-rtl"), 1);
-    assert_eq!(count_of(&r, "lemmas-rtl-enum"), 1);
-    let t = std::fs::read_to_string(d.path().join("equiv/facts.tsv")).unwrap();
-    assert_eq!(
-        t,
-        "kind\tsource\tinstances\tproposed\tlemmas\tfate\n\
-         enum\tenum `st_e` of `s_q` bits 0..2 in `net_facts` at net_facts.sv:6:9\t1\t1\t1\tkept=1 alive=0\n"
-    );
-}
-
-/// The phase rows of `rounds.jsonl`: the base case first, then the model, sweep and
-/// components of a round, and a group row.
-fn check_phase_rows(all: &[serde_json::Value], text: &str) {
-    let phases: Vec<&serde_json::Value> = all.iter().filter(|r| r["row"] == "phase").collect();
-    assert_eq!(phases[0]["kind"], "base", "{text}");
-    assert_eq!(phases[0]["round"], 0);
-    let kinds: Vec<&str> = phases[1..]
-        .iter()
-        .take(3)
-        .map(|r| r["kind"].as_str().unwrap())
-        .collect();
-    assert_eq!(kinds, ["model", "sweep", "hyps"], "{text}");
-    for p in &phases {
-        for key in [
-            "group",
-            "groups",
-            "group_vars",
-            "hyps",
-            "calls",
-            "sat",
-            "exhausted",
-            "unsat",
-            "solver_vars_max",
-            "conflicts_unsat",
-            "conflicts_sat",
-            "conflicts_exhausted",
-            "kept_unsat",
-            "kept_sat",
-            "drops",
-            "retries",
-            "refines",
-            "merges",
-            "ands",
-            "swept",
-            "ms",
-            "slowest_call_us",
-            "reset",
-        ] {
-            assert!(p.get(key).is_some(), "{key} missing in {p}");
-        }
-    }
-    for p in phases.iter().filter(|p| p["kind"] == "sweep") {
-        let n = |k: &str| p[k].as_u64().unwrap();
-        assert_eq!(n("calls"), n("unsat") + n("sat") + n("exhausted"), "{p}");
-    }
-    assert!(phases.iter().any(|p| p["kind"] == "groups"), "{text}");
-}
-
-/// The induction loops append a line per round to `rounds.jsonl` as they go: the counters of
-/// the round (checked against the counts of the run) and the two times, in the order of the
-/// rounds, one loop after the other.
-#[test]
-fn the_rounds_of_the_loops_are_written_one_line_each() {
-    let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
-    let r = run_netlist(
-        &clocked(d.path(), "net_facts_cast", common::NET_FACTS_CAST),
-        &rn,
-        &meter(),
-    );
-    assert_eq!(
-        r.verdict.status(),
-        RunStatus::Equivalent,
-        "{:?}",
-        r.diagnostics
-    );
-    let text = std::fs::read_to_string(d.path().join("equiv/rounds.jsonl")).unwrap();
-    let all: Vec<serde_json::Value> = text
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    check_phase_rows(&all, &text);
-    let rows: Vec<serde_json::Value> = all
-        .iter()
-        .filter(|r| r["row"] == "round")
-        .cloned()
-        .collect();
-    assert!(!rows.is_empty(), "no round written");
-    let keys: Vec<&str> = rows[0]
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    let mut want = vec![
-        "row",
-        "candidates",
-        "cut",
-        "drops",
-        "kept",
-        "kept_sat",
-        "kept_unsat",
-        "loop",
-        "ms",
-        "replay_work",
-        "replayed",
-        "round",
-        "sat",
-        "sat_calls",
-        "slowest_call_us",
-        "sweep_calls",
-        "sweep_conflicts",
-        "sweep_exhausted",
-        "sweep_sat",
-        "sweep_unsat",
-    ];
-    want.sort_unstable();
-    let mut got = keys.clone();
-    got.sort_unstable();
-    assert_eq!(got, want);
-    // The first line is round 1 of loop 1 and the rounds count up within a loop.
-    assert_eq!(
-        (rows[0]["loop"].as_u64(), rows[0]["round"].as_u64()),
-        (Some(1), Some(1))
-    );
-    let mut prev = (0, 0);
-    for row in &rows {
-        let (l, n) = (
-            row["loop"].as_u64().unwrap(),
-            row["round"].as_u64().unwrap(),
-        );
-        assert!(
-            (l == prev.0 && n == prev.1 + 1) || (l > prev.0 && n == 1),
-            "{prev:?} then {l} {n}"
-        );
-        prev = (l, n);
-        assert_eq!(row["cut"], false);
-        assert_eq!(
-            row["kept"].as_u64().unwrap(),
-            row["candidates"].as_u64().unwrap() - row["drops"].as_u64().unwrap()
-        );
-    }
-    // The run drops the false enum clause: some round dropped something, and the first loop's
-    // rounds are those of `rounds-paired` (or of the single loop).
-    assert!(
-        rows.iter().any(|r| r["drops"].as_u64().unwrap() > 0),
-        "{text}"
-    );
-    let total = rows.iter().filter(|r| r["loop"] == 1).count() as u64;
-    let counted = r
-        .stats
-        .counts
-        .iter()
-        .find(|(n, _)| n == "rounds-paired")
-        .map_or_else(|| count_of(&r, "rounds"), |c| c.1);
-    assert_eq!(total, counted, "{text}");
-}
-
-/// The rows of `rounds.jsonl` without the two times, which are measurements.
-fn counters(text: &str) -> Vec<serde_json::Value> {
-    text.lines()
-        .map(|l| {
-            let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
-            let o = v.as_object_mut().unwrap();
-            o.remove("ms");
-            o.remove("slowest_call_us");
-            v
-        })
-        .collect()
-}
-
-/// `equiv.sweep_log`: the run writes one row per sweep call and a dump per sweep, the rows
-/// sum to the counts of the sweep rows of `rounds.jsonl`, the dumps parse, and the run without
-/// the log has the same rows of `rounds.jsonl` and the same verdict.
-#[test]
-#[allow(
-    clippy::many_single_char_names,
-    reason = "two runs and their row texts"
-)]
-fn the_sweep_log_is_written_and_changes_no_result() {
-    use sc_equiv::search::induct::{parse_dump, probe};
-    let plain = tempfile::tempdir().unwrap();
-    let rn = runner(plain.path(), "accept");
-    let base = run_netlist(
-        &netlist_job(plain.path(), "net_adders", ADDERS),
-        &rn,
-        &meter(),
-    );
-    let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
-    let mut job = netlist_job(d.path(), "net_adders", ADDERS);
-    let log = d.path().join("log");
-    job.sweep_log = Some(log.clone());
-    let r = run_netlist(&job, &rn, &meter());
-    assert_eq!(r.verdict.status(), base.verdict.status());
-    assert_eq!(
-        r.verdict.status(),
-        RunStatus::Equivalent,
-        "{:?}",
-        r.diagnostics
-    );
-    assert!(r.diagnostics.iter().all(|x| x.code().as_str() != "EQV0013"));
-    let a = std::fs::read_to_string(plain.path().join("equiv/rounds.jsonl")).unwrap();
-    let b = std::fs::read_to_string(d.path().join("equiv/rounds.jsonl")).unwrap();
-    assert_eq!(counters(&a), counters(&b));
-    assert!(!plain.path().join("log").exists());
-    // The rows: the header, then one row per sweep call, as many as the sweep rows count.
-    let calls = std::fs::read_to_string(log.join("sweep-calls.tsv")).unwrap();
-    let mut lines = calls.lines();
-    let header = lines.next().unwrap();
-    assert!(
-        header.starts_with("loop\tround\treset\tnode\thead\tkind\toutcome"),
-        "{header}"
-    );
-    assert!(header.ends_with("\tsince_recycle\tregion"), "{header}");
-    let rows: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
-    // Every row has the columns of the header, and a region (`-` when no latch is read).
-    assert!(
-        rows.iter()
-            .all(|r| r.len() == header.split('\t').count() && !r[14].is_empty()),
-        "{rows:?}"
-    );
-    let phases: Vec<serde_json::Value> = b
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .filter(|r: &serde_json::Value| r["row"] == "phase" && r["kind"] == "sweep")
-        .collect();
-    let sum = |k: &str| phases.iter().map(|p| p[k].as_u64().unwrap()).sum::<u64>();
-    assert!(sum("calls") > 0, "{b}");
-    assert_eq!(rows.len() as u64, sum("calls"));
-    for (outcome, key) in [
-        ("unsat", "unsat"),
-        ("sat", "sat"),
-        ("exhausted", "exhausted"),
-    ] {
-        let n = rows.iter().filter(|r| r[6] == outcome).count() as u64;
-        assert_eq!(n, sum(key), "{outcome}");
-        let c: u64 = rows
-            .iter()
-            .filter(|r| r[6] == outcome)
-            .map(|r| r[7].parse::<u64>().unwrap())
-            .sum();
-        assert_eq!(c, sum(&format!("conflicts_{outcome}")), "{outcome}");
-    }
-    // One dump per sweep, each readable and probed at two limits.
-    let mut dumps = 0;
-    for e in std::fs::read_dir(&log).unwrap() {
-        let p = e.unwrap().path();
-        if p.extension().is_some_and(|x| x == "bin") {
-            let dump = parse_dump(&std::fs::read(&p).unwrap()).unwrap();
-            assert_eq!(probe(&dump, &[1, 1000]).len(), dump.pairs.len() * 2);
-            dumps += 1;
-        }
-    }
-    assert_eq!(dumps, phases.len());
-}
-
-/// `latches.tsv` of the sweep log names each latch of the search AIG: a gold and an impl row per
-/// register bit of the pipeline, with the register name and its bit.
-#[test]
-fn the_sweep_log_names_the_latches() {
-    let d = tempfile::tempdir().unwrap();
-    let mut job = clocked(d.path(), "net_pipe", PIPE);
-    let log = d.path().join("log");
-    job.sweep_log = Some(log.clone());
-    let r = run_netlist(&job, &runner(d.path(), "accept"), &meter());
-    assert!(r.diagnostics.iter().all(|x| x.code().as_str() != "EQV0031"));
-    let t = std::fs::read_to_string(log.join("latches.tsv")).unwrap();
-    let mut lines = t.lines();
-    assert_eq!(lines.next(), Some("latch\tside\tname"));
-    let rows: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
-    assert!(rows.iter().all(|r| r.len() == 3), "{t}");
-    for (i, r) in rows.iter().enumerate() {
-        assert_eq!(r[0], i.to_string(), "{t}");
-    }
-    // The impl side has the flops `res_q_reg[0]` and `op_q_reg[1]` of the netlist.
-    for want in ["res_q_reg[0]", "op_q_reg[1]"] {
-        assert!(
-            rows.iter().any(|r| r[1] == "impl" && r[2].ends_with(want)),
-            "{want}: {t}"
-        );
-    }
-    assert!(rows.iter().filter(|r| r[1] == "gold").count() >= 4, "{t}");
-}
-
-/// A sweep log that cannot be written is the warning `EQV0031`, not the error `EQV0013` of a
-/// file of the run directory, and the run has the same verdict and the same rows.
-#[test]
-fn a_sweep_log_that_cannot_be_written_is_a_warning_and_changes_no_result() {
-    let plain = tempfile::tempdir().unwrap();
-    let rn = runner(plain.path(), "accept");
-    let base = run_netlist(
-        &netlist_job(plain.path(), "net_adders", ADDERS),
-        &rn,
-        &meter(),
-    );
-    let codes = |r: &sc_equiv::run::Report| -> Vec<String> {
-        r.diagnostics
-            .iter()
-            .map(|x| x.code().as_str().to_owned())
-            .collect()
-    };
-    // The folder cannot be made: it would lie below a file.
-    let d = tempfile::tempdir().unwrap();
-    std::fs::write(d.path().join("file"), b"x").unwrap();
-    let rn = runner(d.path(), "accept");
-    let mut job = netlist_job(d.path(), "net_adders", ADDERS);
-    job.sweep_log = Some(d.path().join("file/log"));
-    let r = run_netlist(&job, &rn, &meter());
-    assert_eq!(r.verdict.status(), base.verdict.status());
-    assert!(
-        codes(&r).contains(&"EQV0031".to_owned()),
-        "{:?}",
-        r.diagnostics
-    );
-    assert!(!codes(&r).contains(&"EQV0013".to_owned()));
-    let w = r
-        .diagnostics
-        .iter()
-        .find(|x| x.code().as_str() == "EQV0031")
-        .unwrap();
-    assert!(w.message.contains("sweep-calls.tsv"), "{}", w.message);
-    // A dump that cannot be written (a folder has its name) is the same warning at the end.
-    let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
-    let mut job = netlist_job(d.path(), "net_adders", ADDERS);
-    let log = d.path().join("log");
-    for round in 1..=3 {
-        for suffix in ["", "-reset"] {
-            std::fs::create_dir_all(log.join(format!("sweep-1-{round}{suffix}.bin"))).unwrap();
-        }
-    }
-    job.sweep_log = Some(log);
-    let r = run_netlist(&job, &rn, &meter());
-    assert_eq!(r.verdict.status(), base.verdict.status());
-    let w = r
-        .diagnostics
-        .iter()
-        .find(|x| x.code().as_str() == "EQV0031")
-        .unwrap();
-    assert!(w.message.contains(".bin"), "{}", w.message);
-    assert!(!codes(&r).contains(&"EQV0013".to_owned()));
-}
-
-/// The lines of `drops.tsv` that drop a "never x" claim (a candidate of an x rail).
-fn x_claim_drops(table: &str) -> usize {
-    table
-        .lines()
-        .map(|l| l.split('\t').collect::<Vec<_>>())
-        .filter(|c| {
-            c.len() == 13
-                && c[2] != "kept"
-                && c[3] == "cand"
-                && c[12].rsplit_once('.').is_some_and(|(_, e)| e == "x")
-        })
-        .count()
-}
-
-/// A packed array of enum registers: the table select by the second element is x on the values
-/// that the type does not have. Each element gets an enum fact, the induction keeps both and no
-/// "never x" claim is dropped.
-#[test]
-fn enum_facts_of_a_packed_array_keep_the_x_claims() {
-    let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
-    let r = run_netlist(
-        &clocked(d.path(), "net_facts_arr", common::NET_FACTS_ARR),
-        &rn,
-        &meter(),
-    );
-    assert_eq!(
-        r.verdict.status(),
-        RunStatus::Equivalent,
-        "{:?}",
-        r.diagnostics
-    );
-    let table = std::fs::read_to_string(d.path().join("equiv/drops.tsv")).unwrap();
-    assert_eq!(x_claim_drops(&table), 0, "{table}");
-    assert_eq!(count_of(&r, "rtl-facts-enum"), 2);
-    assert_eq!(
-        count_of(&r, "lemmas-rtl-enum"),
-        count_of(&r, "candidates-rtl-enum")
-    );
-}
-
-/// A plain vector register that feeds an enum port through a hold selection: the port gives the
-/// register a range fact (kind `enum-port`), the induction keeps it and no "never x" claim is
-/// dropped.
-#[test]
-fn an_enum_port_gives_its_feeding_register_a_range_fact() {
-    let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
-    let r = run_netlist(
-        &clocked(d.path(), "net_facts_port", common::NET_FACTS_PORT),
-        &rn,
-        &meter(),
-    );
-    assert_eq!(
-        r.verdict.status(),
-        RunStatus::Equivalent,
-        "{:?}",
-        r.diagnostics
-    );
-    let table = std::fs::read_to_string(d.path().join("equiv/drops.tsv")).unwrap();
-    assert_eq!(x_claim_drops(&table), 0, "{table}");
-    assert_eq!(count_of(&r, "rtl-facts-enum-port"), 1);
-    assert!(count_of(&r, "candidates-rtl-enum-port") >= 1);
-    assert_eq!(
-        count_of(&r, "lemmas-rtl-enum-port"),
-        count_of(&r, "candidates-rtl-enum-port")
-    );
-    let t = std::fs::read_to_string(d.path().join("equiv/facts.tsv")).unwrap();
-    assert!(t.contains("enum-port\tenum `fmt_e` of port `f_i`"), "{t}");
-}
-
-/// The state of `net_facts_cast` is loaded through a cast and can be 3: the enum clause is
-/// false, the induction drops it and the run still proves the output (it does not need it).
-#[test]
-fn a_false_enum_fact_is_dropped() {
-    let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
-    let r = run_netlist(
-        &clocked(d.path(), "net_facts_cast", common::NET_FACTS_CAST),
-        &rn,
-        &meter(),
-    );
-    assert_eq!(
-        r.verdict.status(),
-        RunStatus::Equivalent,
-        "{:?}",
-        r.diagnostics
-    );
-    assert_eq!(count_of(&r, "candidates-rtl-enum"), 1);
-    assert_eq!(count_of(&r, "lemmas-rtl-enum"), 0);
-    let t = std::fs::read_to_string(d.path().join("equiv/facts.tsv")).unwrap();
-    assert!(t.contains("\t1\t1\t0\tkept=0 alive=0 dropped=loop"), "{t}");
-    // `drops.tsv` holds the dropped clause with a round and a cause, and one `kept` row per
-    // lemma of the paired loop, in literals of `model.aig`.
-    let table = std::fs::read_to_string(d.path().join("equiv/drops.tsv")).unwrap();
-    let mut rows = table.lines();
-    assert_eq!(
-        rows.next(),
-        Some(
-            "loop\tround\tcause\titem\tid\twitness\tparent\tparents\troot\troots\texcuse\trelation\tnames"
-        )
-    );
-    let rows: Vec<Vec<&str>> = rows.map(|l| l.split('\t').collect()).collect();
-    let model = std::fs::read(d.path().join("equiv/cert/model.aig")).unwrap();
-    let head = String::from_utf8_lossy(&model[..model.iter().position(|&b| b == b'\n').unwrap()])
-        .into_owned();
-    let nums: Vec<u64> = head
-        .split(' ')
-        .skip(1)
-        .map(|x| x.parse().unwrap())
-        .collect();
-    let (inputs, latches) = (nums[1], nums[2]);
-    let is_latch = |lit: &str| {
-        let v = lit.parse::<u64>().unwrap() >> 1;
-        v > inputs && v <= inputs + latches
-    };
-    let dropped_clause = rows.iter().any(|row| {
-        ["base", "reset", "cti", "exhausted"].contains(&row[2])
-            && row[3] == "cand"
-            && row[11].starts_with("holds ")
-            && is_latch(&row[11][6..])
-            && row[10].split(',').count() >= 2
-            // The names column gives the register bit of the literal, negated as the literal.
-            && row[12].starts_with("!gold:")
-    });
-    assert!(dropped_clause, "{table}");
-    // A name is a register bit of a side, never the anonymous `and<var>` of a gate; a pair
-    // names both its bits.
-    for row in &rows {
-        if row[11] == "-" {
-            continue;
-        }
-        let names: Vec<&str> = row[12].split(' ').collect();
-        let want = if row[11].starts_with("eq ") || row[11].starts_with("inv ") {
-            2
-        } else {
-            1
-        };
-        assert_eq!(names.len(), want, "{table}");
-        for name in names {
-            let bare = name.trim_start_matches('!');
-            assert!(
-                bare.starts_with("gold:") || bare.starts_with("impl:"),
-                "{name} in {table}"
-            );
-        }
-    }
-    let pair = rows
-        .iter()
-        .find(|row| row[11].starts_with("eq ") && row[2] == "kept")
-        .unwrap_or_else(|| panic!("a kept pair: {table}"));
-    assert!(
-        pair[12].starts_with("gold:") && pair[12].contains(" impl:"),
-        "{table}"
-    );
-    let kept = rows.iter().filter(|row| row[2] == "kept").count() as u64;
-    assert_eq!(kept, count_of(&r, "lemmas-paired"), "{table}");
-}
-
-/// The run of `net_facts_cast` (the enum clause is false and dropped) names the drop with its
-/// provenance and lists it in `roots.tsv`; both tables are the same at one and four threads.
-#[test]
-fn the_drops_and_roots_of_a_run_are_the_same_at_any_thread_count() {
-    let go = || {
-        let d = tempfile::tempdir().unwrap();
-        let rn = runner(d.path(), "accept");
-        let r = run_netlist(
-            &clocked(d.path(), "net_facts_cast", common::NET_FACTS_CAST),
-            &rn,
-            &meter(),
-        );
-        assert_eq!(r.verdict.status(), RunStatus::Equivalent);
-        let read = |f: &str| std::fs::read_to_string(d.path().join(f)).unwrap();
-        (
-            read("equiv/drops.tsv"),
-            read("equiv/roots.tsv"),
-            count_of(&r, "roots"),
-            count_of(&r, "roots-model-invalid"),
-        )
-    };
-    let one = sc_kernel::run_at(1, go).unwrap_or_else(|e| panic!("{}", e.message));
-    let four = sc_kernel::run_at(4, go).unwrap_or_else(|e| panic!("{}", e.message));
-    assert_eq!(one, four);
-    let (drops, roots, n_roots, invalid) = one;
-    assert_eq!(invalid, 0, "{drops}");
-    let mut lines = roots.lines();
-    assert_eq!(
-        lines.next(),
-        Some("loop\tid\tcause\twitness\tclaim\tdescendants\tnames\tx1\tmade")
-    );
-    let rows: Vec<Vec<&str>> = lines.map(|l| l.split('\t').collect()).collect();
-    assert_eq!(rows.len() as u64, n_roots, "{roots}");
-    assert!(!rows.is_empty(), "{drops}");
-    for r in &rows {
-        assert_eq!(r.len(), 9, "{roots}");
-        // Every root is a dropped item of `drops.tsv` with no parents.
-        let hit = drops.lines().any(|l| {
-            let c: Vec<&str> = l.split('\t').collect();
-            c.len() == 13 && c[0] == r[0] && c[4] == r[1] && c[5] == r[3] && c[7] == "0"
-        });
-        assert!(hit, "{roots}\n{drops}");
-    }
-}
-
 /// The netlist of `net_bbloop`: `mem` reads its own output, `arr` is the instance array.
 const BBLOOP: &str = "module net_bbloop (clk_i, d_i, q_o, r_o);
   input clk_i;
@@ -2048,7 +1195,7 @@ fn bbloop_run(lib: &str) -> Report {
         ignore: Vec::new(),
         cell: "MEM4".to_owned(),
     }];
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     run_netlist(&j, &rn, &meter())
 }
 
@@ -2119,7 +1266,7 @@ fn one_type_name_in_two_files_keeps_the_width_of_each_file() {
         std::fs::write(&path, one(cell, n)).unwrap();
         j.liberty.push(path);
     }
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     let r = run_netlist(&j, &rn, &meter());
     assert_eq!(
         r.verdict.status(),

@@ -3,8 +3,7 @@
 //! read by the pinned slang worker, synthesised to a sky130 netlist (`elaborate` to
 //! The stage `map`), written, and checked with `run_netlist` against the gold of the same RTL.
 //!
-//! The positives must be `Equivalent`, every output bit proved, with both certificate checkers
-//! (the own split checker and certifaiger). Each case also runs under the mapping mutation of
+//! The positives must be `Equivalent`, every output bit proved. Each case also runs under the mapping mutation of
 //! its construct (`ConversionReadsZero`, `ViolationReadsZero`, `XIndexReadsZero`): the gold then
 //! reads 0 where the rule has a don't care, so the case is `Different` with a confirmed trace
 //! when our netlist resolves the don't care to 1 and still `Equivalent` when it resolves to 0.
@@ -153,7 +152,7 @@ fn synth(source: &str, top: &str) -> Synth {
 }
 
 /// The run of `net` against the gold of `gold` under `rules`; the run directory stays in `out`.
-fn check(gold: &Synth, net: &Synth, rules: Rules, checker: Checker, out: &Path) -> Report {
+fn check(gold: &Synth, net: &Synth, rules: Rules, out: &Path) -> Report {
     let manifest = std::env::var("SC_WORKERS").unwrap();
     let workers = sc_worker::Workers::from_manifest(Path::new(&manifest)).unwrap();
     let job = Job::default();
@@ -195,8 +194,8 @@ fn check(gold: &Synth, net: &Synth, rules: Rules, checker: Checker, out: &Path) 
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
         sim_scope: SimScope::Cones,
-        engine: Engine::Induct,
-        checker,
+        engine: Engine::Cones,
+        checker: Checker::Own,
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
         record: None,
         constants: vec![],
@@ -277,17 +276,15 @@ fn assert_different(what: &str, r: &Report, out: &Path) -> Vec<String> {
 const CASES: [&str; 5] = ["dc_conv", "dc_merge", "dc_unique", "dc_xread", "dc_xwrite"];
 
 /// Our synthesis of each case against its own gold: `Equivalent`, every bit proved, with the
-/// certificate accepted by the own checker and by certifaiger.
+/// certificate accepted.
 #[test]
 #[ignore = "needs the pinned tools of nix develop .#synth"]
 fn synthesis_agrees_with_the_dont_care_rule() {
     for case in CASES {
         let s = synth(case, case);
-        for checker in [Checker::Own, Checker::Certifaiger] {
-            let out = tempfile::tempdir().unwrap();
-            let r = check(&s, &s, Rules::exact(), checker, out.path());
-            assert_equivalent(&format!("{case} {checker:?}"), &r);
-        }
+        let out = tempfile::tempdir().unwrap();
+        let r = check(&s, &s, Rules::exact(), out.path());
+        assert_equivalent(case, &r);
     }
 }
 
@@ -330,7 +327,7 @@ fn the_old_zero_reading_of_each_site_is_different() {
         let s = synth(case, case);
         let out = tempfile::tempdir().unwrap();
         let what = format!("{case} {m:?}");
-        let r = check(&s, &s, Rules::mutated(m), Checker::Own, out.path());
+        let r = check(&s, &s, Rules::mutated(m), out.path());
         if bits.is_empty() {
             assert_equivalent(&what, &r);
         } else {
@@ -359,7 +356,7 @@ fn a_wrong_defined_bit_is_different() {
         let gold = synth(case, case);
         let net = synth(&format!("{case}_bad"), case);
         let out = tempfile::tempdir().unwrap();
-        let r = check(&gold, &net, Rules::exact(), Checker::Own, out.path());
+        let r = check(&gold, &net, Rules::exact(), out.path());
         let bits = assert_different(case, &r, out.path());
         for w in want {
             assert!(bits.iter().any(|b| b == w), "{case}: {w} not in {bits:?}");

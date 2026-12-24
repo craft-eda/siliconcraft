@@ -12,7 +12,6 @@ mod cones;
 mod cones_oracle;
 mod cones_random;
 mod dont_care_cert;
-mod facts;
 mod hier_e2e;
 mod hold_run;
 mod miter;

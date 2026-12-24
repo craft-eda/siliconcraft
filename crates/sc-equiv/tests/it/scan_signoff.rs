@@ -1,11 +1,11 @@
 //! The sign-off with held test ports: hand-written Sky130 netlists (needs `SC_SKY130_HD`) against
-//! the recorded gold `net_ff` and `net_comb`, and a fake certifaiger. Nothing here reads
+//! the recorded gold `net_ff` and `net_comb`. Nothing here reads
 //! synthesis or test insertion code: the netlists are written by hand.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use crate::common;
 
-use common::{netlist_job, no_runner, runner};
+use common::{checker, netlist_job, no_runner};
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::miter::HeldOn;
 use sc_equiv::model::seq::ClockSpec;
@@ -33,9 +33,6 @@ const NO_C: &str = "module net_comb (a, b, c, y, z);
   sky130_fd_sc_hd__nor2_1 u2 (.A(a), .B(b), .Y(z));
 endmodule
 ";
-
-/// Makes the job of a case in a run directory.
-type Make<'a> = &'a dyn Fn(&Path) -> NetlistJob;
 
 fn meter() -> CountingMeter {
     CountingMeter::new(u64::MAX)
@@ -74,7 +71,7 @@ fn note<'a>(r: &'a Report, code: &str) -> &'a str {
 #[test]
 fn a_scan_netlist_proves_with_scan_enable_held_0() {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     let mut j = scan_job(d.path());
     j.constants = vec![("scan_en".to_owned(), false)];
     j.ignored_outputs = vec!["scan_out".to_owned()];
@@ -139,7 +136,7 @@ fn an_ignored_scan_out_is_counted() {
     let mut j = scan_job(d.path());
     j.constants = vec![("scan_en".to_owned(), false)];
     j.ignored_outputs = vec!["scan_out".to_owned()];
-    let r = run_netlist(&j, &runner(d.path(), "accept"), &meter());
+    let r = run_netlist(&j, &checker(), &meter());
     assert_eq!(
         note(&r, "EQV0029"),
         "1 output of impl only is not compared: scan_out"
@@ -170,7 +167,7 @@ fn a_constant_on_a_shared_port_holds_on_both_sides() {
     let d = tempfile::tempdir().unwrap();
     let mut j = netlist_job(d.path(), "net_comb", NO_C);
     j.constants = vec![("c".to_owned(), false)];
-    let r = run_netlist(&j, &runner(d.path(), "accept"), &meter());
+    let r = run_netlist(&j, &checker(), &meter());
     assert_eq!(
         r.verdict.status(),
         RunStatus::Equivalent,
@@ -202,7 +199,7 @@ fn the_claim_names_the_constants() {
     let d = tempfile::tempdir().unwrap();
     let mut j = netlist_job(d.path(), "net_comb", NO_C);
     j.constants = vec![("c".to_owned(), false)];
-    let r = run_netlist(&j, &runner(d.path(), "accept"), &meter());
+    let r = run_netlist(&j, &checker(), &meter());
     assert_eq!(
         note(&r, "EQV0028"),
         "1 input port is held constant in every step: c=0 (both sides)"
@@ -228,49 +225,4 @@ fn the_claim_names_the_constants() {
     let _ = r;
     let v = std::fs::read_to_string(d.path().join("equiv/verdict.json")).unwrap();
     assert!(!v.contains("held"), "{v}");
-}
-
-/// The certificates of the runs with held inputs are the files `scan-*.{model,witness}.aig` of
-/// `sc-equiv-cert`, which both checkers must accept (`agree.rs` there, real tools). With
-/// `SC_UPDATE_FIXTURES=1` the test rewrites them.
-#[test]
-fn scan_cert_fixtures_are_current() {
-    let update = std::env::var_os("SC_UPDATE_FIXTURES").is_some();
-    let fixtures = Path::new(crate::manifest_dir()).join("../sc-equiv-cert/tests/fixtures");
-    let scan = |d: &Path| {
-        let mut j = scan_job(d);
-        j.constants = vec![("scan_en".to_owned(), false)];
-        j.ignored_outputs = vec!["scan_out".to_owned()];
-        j
-    };
-    let shared = |d: &Path| {
-        let mut j = netlist_job(d, "net_comb", NO_C);
-        j.constants = vec![("c".to_owned(), false)];
-        j
-    };
-    let cases: [(&str, Make<'_>); 2] = [("scan-ff", &scan), ("scan-comb", &shared)];
-    for (name, make) in cases {
-        let d = tempfile::tempdir().unwrap();
-        let rn = runner(d.path(), "accept");
-        let r = run_netlist(&make(d.path()), &rn, &meter());
-        assert_eq!(
-            r.verdict.status(),
-            RunStatus::Equivalent,
-            "{name}: {:?}",
-            r.diagnostics
-        );
-        for kind in ["model", "witness"] {
-            let bytes = std::fs::read(d.path().join(format!("equiv/cert/{kind}.aig"))).unwrap();
-            let path = fixtures.join(format!("{name}.{kind}.aig"));
-            if update {
-                std::fs::write(&path, &bytes).unwrap();
-            }
-            let held = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            assert!(
-                held == bytes,
-                "{} differs from what the code writes",
-                path.display()
-            );
-        }
-    }
 }

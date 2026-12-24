@@ -852,7 +852,6 @@ fn ours_side(env: &Env, v: &Variant, period_ps: Option<u64>) -> Result<(Side, Ou
     let equiv = if env.o.equiv {
         Some(synth::EquivRun {
             time_s: env.o.equiv_time,
-            engine: "induct".to_owned(),
             table: synth::equiv_table(&read(&env.root.join(synth::EQUIV_TABLE))?)?,
         })
     } else {

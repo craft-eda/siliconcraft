@@ -1,8 +1,7 @@
 //! The hold-constant sign-off cases with the real pinned tools: the gold RTL `hold_*` of
 //! `sc-equiv-rtl` against the hand-written netlists of `sc-equiv/tests/hold`, with the own
-//! split checker (`CaDiCaL`, lrat-trim) and with certifaiger. The positives must be
-//! `Equivalent` with every output bit proved; the negatives must be `Undecided` with
-//! `EQV0016` (the trace refutes only its gold start). Each case prints its verdict and wall time.
+//! certificate checker and its solver (`CaDiCaL`, lrat-trim). Every case is `Equivalent` with every
+//! output bit proved.
 //!
 //! Needs the tool manifest of `nix develop .#synth`, so it is `#[ignore]`:
 //! `nix develop .#synth -c cargo nextest run -p sc-app equiv::hold_real --run-ignored only --no-capture`.
@@ -13,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sc_equiv::budget::Budget;
-use sc_equiv::codes::{EQV0007, EQV0016};
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{Checker, Engine, NetlistJob, run_netlist};
@@ -28,7 +26,7 @@ fn root(rel: &str) -> PathBuf {
     Path::new(crate::manifest_dir()).join("..").join(rel)
 }
 
-fn job(dir: &Path, case: &str, steps: u32, checker: Checker) -> NetlistJob {
+fn job(dir: &Path, case: &str, steps: u32) -> NetlistJob {
     let lib = PathBuf::from(std::env::var("SC_SKY130_HD").expect("SC_SKY130_HD (nix develop)"))
         .join("sky130_fd_sc_hd__tt_025C_1v80.lib");
     NetlistJob {
@@ -59,8 +57,8 @@ fn job(dir: &Path, case: &str, steps: u32, checker: Checker) -> NetlistJob {
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
         sim_scope: SimScope::Cones,
-        engine: Engine::Induct,
-        checker,
+        engine: Engine::Cones,
+        checker: Checker::Own,
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
         record: None,
         constants: vec![],
@@ -69,68 +67,32 @@ fn job(dir: &Path, case: &str, steps: u32, checker: Checker) -> NetlistJob {
     }
 }
 
-fn run(case: &str, steps: u32, checker: Checker) -> RunStatus {
-    let dir = tempfile::tempdir().unwrap();
-    let runner = ProcessRunner::from_env(Job::default())
-        .unwrap_or_else(|e| panic!("the pinned tools are missing: {e:?}"));
-    let r = run_netlist(
-        &job(dir.path(), case, steps, checker),
-        &runner,
-        &JobMeter::new(Job::default()),
-    );
-    let status = r.verdict.status();
-    eprintln!("{case} steps {steps} {checker:?}: {}", status.as_str());
-    let codes: Vec<_> = r.diagnostics.iter().map(|d| d.code().as_str()).collect();
-    match status {
-        RunStatus::Equivalent => {
-            assert_eq!(r.verdict.counts().different, 0, "{case}");
-            assert!(
-                r.verdict
-                    .bits()
-                    .iter()
-                    .all(|b| b.status == BitStatus::Proved)
-            );
-        }
-        RunStatus::Undecided => {
-            assert!(codes.contains(&EQV0016.as_str()), "{case}: {codes:?}");
-            assert!(!codes.contains(&EQV0007.as_str()), "{case}: {codes:?}");
-            assert_eq!(r.verdict.counts().internal_errors, 0, "{case}");
-        }
-        _ => panic!("{case}: {codes:?}"),
-    }
-    status
-}
-
+/// The hold-only registers with a reset, and those that no reset step sets: they start at the constant
+/// (rule "paired start").
 #[test]
 #[ignore = "needs the pinned tools of nix develop .#synth"]
-fn hold_constants_are_proved_with_both_checkers() {
-    for case in [
-        "hold_async",
-        "hold_sync",
-        "hold_and",
-        "hold_en0",
-        "hold_constd",
-        "hold_loop",
-    ] {
-        for checker in [Checker::Own, Checker::Certifaiger] {
-            assert_eq!(run(case, 1, checker), RunStatus::Equivalent, "{case}");
-        }
-    }
-}
-
-#[test]
-#[ignore = "needs the pinned tools of nix develop .#synth"]
-fn hold_constants_that_are_not_constant_stay_undecided() {
+fn hold_constants_are_proved() {
     for (case, steps) in [
+        ("hold_async", 1),
+        ("hold_sync", 1),
+        ("hold_and", 1),
+        ("hold_en0", 1),
+        ("hold_constd", 1),
+        ("hold_loop", 1),
         ("hold_noreset", 1),
         ("hold_async", 0),
         ("hold_intrst", 1),
         ("hold_syncfeed", 1),
     ] {
-        assert_eq!(
-            run(case, steps, Checker::Own),
-            RunStatus::Undecided,
-            "{case}"
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let runner = ProcessRunner::from_env(Job::default())
+            .unwrap_or_else(|e| panic!("the pinned tools are missing: {e:?}"));
+        let j = job(dir.path(), case, steps);
+        let r = run_netlist(&j, &runner, &JobMeter::new(Job::default()));
+        let codes: Vec<_> = r.diagnostics.iter().map(|d| d.code().as_str()).collect();
+        let status = r.verdict.status();
+        assert_eq!(status, RunStatus::Equivalent, "{case} {steps}: {codes:?}");
+        let bits = r.verdict.bits();
+        assert!(bits.iter().all(|b| b.status == BitStatus::Proved));
     }
 }

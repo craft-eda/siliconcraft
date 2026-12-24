@@ -8,7 +8,21 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::{MUX, MUX_SWAPPED, certifaiger_result, job};
+fn certifaiger_result(name: &str) -> ProcessResult {
+    let dir = Path::new(crate::manifest_dir()).join("../sc-equiv-cert/tests/fixtures");
+    let read = |ext: &str| std::fs::read(dir.join(format!("{name}.{ext}"))).unwrap();
+    ProcessResult {
+        exit: String::from_utf8(read("exit")).unwrap().trim().parse().ok(),
+        stdout: read("stdout"),
+        stderr: read("stderr"),
+        truncated: false,
+        wall: Duration::ZERO,
+        peak_rss_bytes: None,
+        stopped: None,
+    }
+}
+
+use common::{MUX, MUX_SWAPPED, job};
 use sc_equiv::codes::{EQV0006, EQV0007, EQV0009, EQV0010, EQV0014, EQV0017};
 use sc_equiv::run::{Engine, FrontendJob, Report, run_frontend};
 use sc_equiv::runner::{Limits, ProcessResult, StopReason, Tool, ToolIdentity};

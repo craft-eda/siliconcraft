@@ -6,7 +6,7 @@
 //! output (a wire is no logic) and the wire check alone makes the verdict `different`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use crate::common::{netlist_job, runner};
+use crate::common::{checker, netlist_job};
 use sc_equiv::codes::EQV0005;
 use sc_equiv::model::codes::EQV0350;
 use sc_equiv::run::{Report, run_netlist};
@@ -45,7 +45,7 @@ fn run(text: &str) -> Report {
     std::fs::write(&lib, LIB).unwrap();
     let mut j = netlist_job(d.path(), "wires_pads", text);
     j.liberty = vec![lib];
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     run_netlist(&j, &rn, &CountingMeter::new(u64::MAX))
 }
 

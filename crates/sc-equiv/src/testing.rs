@@ -26,12 +26,23 @@ pub struct FakeRunner {
     files: BTreeMap<(Tool, Vec<OsString>), Files>,
     calls: Mutex<Vec<Invocation>>,
     solver: Option<EngineSolver>,
+    stopping: bool,
 }
 
 /// The solver of the certificate checker in this process: our proof engine on the CNF, without a proof
 /// for lrat-trim. It is for tests of what the checker asks, never for a proof.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EngineSolver;
+
+/// A solver that is out of time for every question.
+#[derive(Debug)]
+struct StoppedSolver;
+
+impl Solver for StoppedSolver {
+    fn solve(&self, _cnf: &Cnf, _slot: usize) -> Result<Answer, SolveError> {
+        Err(SolveError::Stopped)
+    }
+}
 
 impl Solver for EngineSolver {
     fn solve(&self, cnf: &Cnf, _slot: usize) -> Result<Answer, SolveError> {
@@ -124,6 +135,13 @@ impl FakeRunner {
         self.with_identity(Tool::Certifaiger, identity)
     }
 
+    /// The same runner with a solver that is out of time for every question.
+    #[must_use]
+    pub fn stopping(mut self) -> Self {
+        self.stopping = true;
+        self
+    }
+
     /// The invocations made so far, in order.
     #[must_use]
     pub fn calls(&self) -> Vec<Invocation> {
@@ -149,6 +167,9 @@ impl Runner for FakeRunner {
     }
 
     fn solver(&self) -> Option<&dyn Solver> {
+        if self.stopping {
+            return Some(&StoppedSolver);
+        }
         self.solver.as_ref().map(|s| s as &dyn Solver)
     }
 

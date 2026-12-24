@@ -7,7 +7,7 @@
 //! `SC_IBEX_DIR` as the run directory (default a temporary one), `SC_IBEX_SIM_SCOPE`
 //! (`latches`, `cones`, the default, or `nodes`) and `SC_IBEX_SIM_ROUNDS` (default 64) for the
 //! simulation candidates, `SC_IBEX_GOLD_MUL` (`dadda_bk`, the default, or `array`) for the gold `*`,
-//! `SC_IBEX_ENGINE` (`induct`, the default, `ric3` or `both`) for the
+//! `SC_IBEX_ENGINE` (`cones`, the default, `induct`, `ric3` or `both`) for the
 //! engine of the proof, `SC_IBEX_CHECKER` (`own`, the default, or `certifaiger`, the unmodified
 //! reference, for the cross-check) for the certificate checker, and prints the phase times,
 //! the peak memory, the sizes of the models, the candidates, the lemmas and the verdict. It needs
@@ -113,7 +113,7 @@ fn ibex_small_smoke() {
             Some("nodes") => SimScope::Nodes,
             _ => SimScope::Cones,
         },
-        engine: env("SC_IBEX_ENGINE").map_or(Engine::Induct, |e| {
+        engine: env("SC_IBEX_ENGINE").map_or(Engine::Cones, |e| {
             Engine::from_name(&e).expect("SC_IBEX_ENGINE")
         }),
         checker: checker_from(env("SC_IBEX_CHECKER").as_deref()),

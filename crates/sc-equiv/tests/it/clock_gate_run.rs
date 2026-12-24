@@ -1,11 +1,11 @@
 //! Sign-off of registers behind clock gates as a gate insertion makes them: recorded gold
-//! `net_cg_*` against hand-written Sky130 netlists (needs `SC_SKY130_HD`, set by `nix develop`)
-//! and a fake certifaiger. The gates read as enables of the registers behind them.
+//! `net_cg_*` against hand-written Sky130 netlists (needs `SC_SKY130_HD`, set by `nix develop`).
+//! The gates read as enables of the registers behind them.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::path::Path;
 
-use crate::common::{cones_agree, netlist_job, no_runner, runner};
+use crate::common::{accepted, checker, netlist_job, no_runner};
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{NetlistJob, Report, run_netlist};
@@ -30,8 +30,7 @@ fn clocked(d: &Path, gold: &str, text: &str) -> NetlistJob {
 /// or error, the certificate asked for once and its files written.
 fn assert_equivalent(gold: &str, text: &str, outputs: u64) {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
-    let r = run_netlist(&clocked(d.path(), gold, text), &rn, &meter());
+    let r = run_netlist(&clocked(d.path(), gold, text), &checker(), &meter());
     assert_eq!(
         r.verdict.status(),
         RunStatus::Equivalent,
@@ -54,13 +53,13 @@ fn assert_equivalent(gold: &str, text: &str, outputs: u64) {
             b.port
         );
     }
-    assert_eq!(rn.calls().len(), 1, "the certificate was asked for once");
-    cones_agree(&clocked(d.path(), gold, text), RunStatus::Equivalent);
+    assert!(accepted(d.path()));
     let eq = d.path().join("equiv");
     for f in [
         "verdict.json",
-        "cert/model.aig",
-        "cert/witness.aig",
+        "cert/step.aig",
+        "cert/step.claims",
+        "cert/cones.cert",
         "cover/cover.aig",
     ] {
         assert!(eq.join(f).exists(), "{f}");
@@ -94,7 +93,6 @@ fn run_different(gold: &str, text: &str) -> Report {
         r.diagnostics
     );
     assert_eq!(r.verdict.counts().internal_errors, 0);
-    cones_agree(&clocked(d.path(), gold, text), RunStatus::Different);
     r
 }
 

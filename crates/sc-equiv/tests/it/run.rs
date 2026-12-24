@@ -1,5 +1,4 @@
-//! The frontend run end to end on recorded slang ASTs, hand-written Word IR and a fake
-//! certifaiger that answers with recorded outputs.
+//! The frontend run end to end on recorded slang ASTs and hand-written Word IR.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use crate::common;
@@ -9,18 +8,16 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use common::{
-    EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, TWO_READS, TWO_READS_HALF, TWO_STATE, UNRESET_READ,
+    EMPTY, FF, FF_FLIPPED, MUX, MUX_SWAPPED, TWO_READS_HALF, TWO_STATE, UNRESET_READ,
     UNRESET_READ_COMPLEMENT, UNRESET_READ_UNPAIRED, UNRESET_READ_WRONG, VAC, VALID_DATA, X_LOAD_5,
-    job, no_runner, partial_runner, runner,
+    accepted, checker, job, no_runner,
 };
 use sc_equiv::aig::{Claim, TraceVerdict, check_trace, read_trace};
-use sc_equiv::codes::{EQV0003, EQV0004, EQV0005, EQV0006, EQV0007, EQV0008, EQV0012};
+use sc_equiv::codes::{EQV0003, EQV0004, EQV0005, EQV0007, EQV0008, EQV0012, EQV0020};
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::run::{
-    Report, run_frontend, run_frontend_corrupting_traces, run_frontend_forcing_zeros,
-};
-use sc_equiv::testing::CountingMeter;
+use sc_equiv::run::{Report, run_frontend, run_frontend_corrupting_traces};
+use sc_equiv::testing::{CountingMeter, FakeRunner};
 use sc_equiv::verdict::{BitStatus, CoverStatus, RunStatus};
 
 fn meter() -> CountingMeter {
@@ -41,7 +38,7 @@ fn has(r: &Report, code: &sc_api::diag::Code) -> bool {
 #[test]
 fn equal_designs_equivalent() {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     let r = run_frontend(&job(d.path(), "run_mux", MUX), &rn, &meter());
     assert_eq!(
         r.verdict.status(),
@@ -56,14 +53,16 @@ fn equal_designs_equivalent() {
             (BitStatus::Proved, CoverStatus::Covered)
         );
     }
-    assert_eq!(rn.calls().len(), 1);
+    assert!(accepted(d.path()));
     let eq = d.path().join("equiv");
     for f in [
         "verdict.json",
         "stats.json",
         "report.txt",
-        "cert/model.aig",
-        "cert/witness.aig",
+        "points.tsv",
+        "cert/step.aig",
+        "cert/step.claims",
+        "cert/cones.cert",
         "cert/checker.log",
         "cover/cover.aig",
     ] {
@@ -72,22 +71,6 @@ fn equal_designs_equivalent() {
     let v = std::fs::read_to_string(eq.join("verdict.json")).unwrap();
     assert!(v.contains("\"equivalent\""), "{v}");
     assert!(v.contains("bundle-hash"), "{v}");
-}
-
-#[test]
-fn no_equivalent_without_accept() {
-    let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "reject-safety");
-    let r = run_frontend(&job(d.path(), "run_mux", MUX), &rn, &meter());
-    assert_eq!(r.verdict.status(), RunStatus::InternalError);
-    assert!(has(&r, &EQV0006), "{:?}", codes(&r));
-    assert_eq!(r.verdict.counts().internal_errors, 1);
-    assert!(
-        r.verdict
-            .bits()
-            .iter()
-            .all(|b| b.status != BitStatus::Proved)
-    );
 }
 
 #[test]
@@ -131,25 +114,16 @@ fn different_has_checked_trace() {
     }
 }
 
-#[allow(clippy::needless_pass_by_value, reason = "the hook has this type")]
-fn cut(t: String) -> String {
-    let mut lines: Vec<&str> = t.lines().collect();
-    let dot = lines.pop().unwrap();
-    lines.pop();
-    lines.push(dot);
-    lines.join("\n") + "\n"
-}
-
 #[test]
 fn unconfirmed_trace_is_eqv0007() {
-    // A trace with its last step cut off does not reach the bad.
+    // Both sides agree while every input is 0, so the trace does not reach the bad.
     let d = tempfile::tempdir().unwrap();
     let r = run_frontend_corrupting_traces(
         &job(d.path(), "run_mux", MUX_SWAPPED),
         &no_runner(),
         &meter(),
         &sc_equiv::model::rules::Rules::exact(),
-        cut,
+        common::zero_inputs,
     );
     assert!(has(&r, &EQV0007), "{:?}", codes(&r));
     let cex = d.path().join("equiv/cex");
@@ -167,11 +141,7 @@ fn unconfirmed_trace_is_eqv0007() {
 #[test]
 fn unreachable_cover_is_vacuous() {
     let d = tempfile::tempdir().unwrap();
-    let r = run_frontend(
-        &job(d.path(), "run_vac", VAC),
-        &runner(d.path(), "accept"),
-        &meter(),
-    );
+    let r = run_frontend(&job(d.path(), "run_vac", VAC), &checker(), &meter());
     assert_eq!(
         r.verdict.status(),
         RunStatus::Vacuous,
@@ -191,8 +161,7 @@ fn unreachable_cover_is_vacuous() {
 fn open_cover_is_undecided() {
     let d = tempfile::tempdir().unwrap();
     let mut j = job(d.path(), "run_mux", MUX);
-    // No time: no search finishes, so no lemma set proves the bads and no cover has a trace or
-    // a proof of unreachability.
+    // No time: the guard stops the run before the first claim.
     j.budget.time = std::time::Duration::ZERO;
     let rn = no_runner();
     let r = run_frontend(&j, &rn, &meter());
@@ -215,7 +184,7 @@ fn open_cover_is_undecided() {
             .all(|b| b.status == BitStatus::Undecided)
     );
     assert!(has(&r, &EQV0004), "{:?}", codes(&r));
-    assert_eq!(rn.calls().len(), 0);
+    assert!(has(&r, &EQV0020), "{:?}", codes(&r));
 }
 
 #[test]
@@ -256,7 +225,7 @@ fn verdict_bytes_equal_at_1_and_16_jobs() {
         // A second directory for the equal design.
         let e = tempfile::tempdir().unwrap();
         j.run_dir = e.path().to_owned();
-        let _ = run_frontend(&j, &runner(e.path(), "accept"), &meter());
+        let _ = run_frontend(&j, &checker(), &meter());
         (
             std::fs::read(d.path().join("equiv/verdict.json")).unwrap(),
             std::fs::read(e.path().join("equiv/verdict.json")).unwrap(),
@@ -268,11 +237,7 @@ fn verdict_bytes_equal_at_1_and_16_jobs() {
 #[test]
 fn stats_hold_counts_and_no_times() {
     let d = tempfile::tempdir().unwrap();
-    let r = run_frontend(
-        &job(d.path(), "run_mux", MUX),
-        &runner(d.path(), "accept"),
-        &meter(),
-    );
+    let r = run_frontend(&job(d.path(), "run_mux", MUX), &checker(), &meter());
     assert!(r.stats.sat_calls > 0);
     let s = std::fs::read_to_string(d.path().join("equiv/stats.json")).unwrap();
     assert!(
@@ -286,40 +251,12 @@ fn stats_hold_counts_and_no_times() {
 #[test]
 fn checker_log_written() {
     let d = tempfile::tempdir().unwrap();
-    let _ = run_frontend(
-        &job(d.path(), "run_mux", MUX),
-        &runner(d.path(), "accept"),
-        &meter(),
-    );
+    let _ = run_frontend(&job(d.path(), "run_mux", MUX), &checker(), &meter());
     let log = std::fs::read_to_string(d.path().join("equiv/cert/checker.log")).unwrap();
-    assert!(log.starts_with("outcome: accepted\n"), "{log}");
     assert!(
-        log.contains("Safety: result passed, lrat verified"),
+        log.starts_with("checker: cones\noutcome: accepted\n"),
         "{log}"
     );
-}
-
-/// The real capture of the pinned `check` on the witness this code writes is accepted.
-#[test]
-fn witness_fixture_is_accepted_by_judge() {
-    use sc_equiv::cert::checker::certifaiger::{CertOutcome, EXPECT, judge};
-    let dir = Path::new(crate::manifest_dir()).join("../sc-equiv-search/tests/fixtures/cert");
-    for name in ["two_counters", "x_miter"] {
-        let text = std::fs::read_to_string(dir.join(format!("{name}.check.txt"))).unwrap();
-        let body: String = text
-            .lines()
-            .filter(|l| !l.starts_with("exit "))
-            .flat_map(|l| [l, "\n"])
-            .collect();
-        let r = judge(&EXPECT, Some(0), body.as_bytes(), b"");
-        assert_eq!(r.outcome, CertOutcome::Accepted, "{name}");
-        // Without the last line it is not an accept.
-        let cut = body.replace("valid witness", "fine");
-        assert_ne!(
-            judge(&EXPECT, Some(0), cut.as_bytes(), b"").outcome,
-            CertOutcome::Accepted
-        );
-    }
 }
 
 fn clocked(d: &Path, text: &str) -> sc_equiv::run::FrontendJob {
@@ -335,7 +272,7 @@ fn clocked(d: &Path, text: &str) -> sc_equiv::run::FrontendJob {
 #[test]
 fn clocked_register_with_async_reset_is_equivalent() {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     let r = run_frontend(&clocked(d.path(), FF), &rn, &meter());
     assert_eq!(
         r.verdict.status(),
@@ -343,7 +280,7 @@ fn clocked_register_with_async_reset_is_equivalent() {
         "{:?}",
         r.diagnostics
     );
-    assert_eq!(rn.calls().len(), 1);
+    assert!(accepted(d.path()));
 }
 
 #[test]
@@ -376,21 +313,17 @@ fn flipped_reset_value_is_different_with_checked_trace() {
 #[test]
 fn a_reused_run_dir_keeps_no_file_of_the_earlier_run() {
     let d = tempfile::tempdir().unwrap();
-    let r = run_frontend(
-        &job(d.path(), "run_mux", MUX),
-        &runner(d.path(), "accept"),
-        &meter(),
-    );
+    let r = run_frontend(&job(d.path(), "run_mux", MUX), &checker(), &meter());
     assert_eq!(r.verdict.status(), RunStatus::Equivalent);
     let eq = d.path().join("equiv");
-    assert!(eq.join("cert/witness.aig").exists() && eq.join("cert/checker.log").exists());
+    assert!(eq.join("cert/cones.cert").exists() && eq.join("cert/checker.log").exists());
     let r = run_frontend(
         &job(d.path(), "run_mux", MUX_SWAPPED),
         &no_runner(),
         &meter(),
     );
     assert_eq!(r.verdict.status(), RunStatus::Different);
-    assert!(!eq.join("cert/witness.aig").exists());
+    assert!(!eq.join("cert/cones.cert").exists());
     assert!(!eq.join("cert/checker.log").exists());
     assert!(eq.join("cex/b0.witness").exists());
 }
@@ -400,11 +333,7 @@ fn a_dangling_equiv_symlink_is_refused_and_kept() {
     let d = tempfile::tempdir().unwrap();
     let eq = d.path().join("equiv");
     std::os::unix::fs::symlink(d.path().join("nowhere"), &eq).unwrap();
-    let r = run_frontend(
-        &job(d.path(), "run_mux", MUX),
-        &runner(d.path(), "accept"),
-        &meter(),
-    );
+    let r = run_frontend(&job(d.path(), "run_mux", MUX), &checker(), &meter());
     assert!(has(&r, &sc_equiv::codes::EQV0023), "{:?}", codes(&r));
     assert!(
         std::fs::symlink_metadata(&eq)
@@ -421,7 +350,7 @@ fn a_marker_that_cannot_be_written_is_an_internal_error_not_a_refusal() {
     let d = tempfile::tempdir().unwrap();
     let out = d.path().join("out");
     std::fs::create_dir(&out).unwrap();
-    let (j, rn) = (job(&out, "run_mux", MUX), runner(&out, "accept"));
+    let (j, rn) = (job(&out, "run_mux", MUX), checker());
     std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o555)).unwrap();
     let r = run_frontend(&j, &rn, &meter());
     std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -443,11 +372,7 @@ fn a_foreign_equiv_folder_is_refused_and_kept() {
     std::fs::create_dir_all(eq.join("sub")).unwrap();
     std::fs::write(eq.join("keep.txt"), "mine").unwrap();
     std::fs::write(eq.join("sub/deep.txt"), "mine").unwrap();
-    let r = run_frontend(
-        &job(d.path(), "run_mux", MUX),
-        &runner(d.path(), "accept"),
-        &meter(),
-    );
+    let r = run_frontend(&job(d.path(), "run_mux", MUX), &checker(), &meter());
     assert!(has(&r, &sc_equiv::codes::EQV0023), "{:?}", codes(&r));
     assert!(
         r.diagnostics
@@ -470,11 +395,7 @@ fn a_foreign_equiv_folder_is_refused_and_kept() {
 fn an_empty_equiv_folder_is_used() {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(d.path().join("equiv")).unwrap();
-    let r = run_frontend(
-        &job(d.path(), "run_mux", MUX),
-        &runner(d.path(), "accept"),
-        &meter(),
-    );
+    let r = run_frontend(&job(d.path(), "run_mux", MUX), &checker(), &meter());
     assert_eq!(r.verdict.status(), RunStatus::Equivalent);
 }
 
@@ -491,26 +412,6 @@ fn unavailable_certifaiger_is_undecided_not_an_internal_error() {
     );
     assert_eq!(r.verdict.counts().internal_errors, 0);
     assert!(has(&r, &EQV0008), "{:?}", codes(&r));
-}
-
-#[test]
-fn a_stopped_checker_is_undecided_not_an_internal_error() {
-    let d = tempfile::tempdir().unwrap();
-    let mut res = common::certifaiger_result("accept");
-    res.stopped = Some(sc_equiv::runner::StopReason::Time);
-    let r = run_frontend(
-        &job(d.path(), "run_mux", MUX),
-        &common::runner_with(d.path(), res),
-        &meter(),
-    );
-    assert_eq!(
-        r.verdict.status(),
-        RunStatus::Undecided,
-        "{:?}",
-        r.diagnostics
-    );
-    assert_eq!(r.verdict.counts().internal_errors, 0);
-    assert!(codes(&r).iter().any(|c| c == "EQV0010"), "{:?}", codes(&r));
 }
 
 #[test]
@@ -532,27 +433,24 @@ fn unroll_cap_of_the_job_reaches_the_mapping() {
 #[test]
 fn phases_begin_in_order() {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     let (r, paths) = common::with_phase_log(|live| {
         sc_equiv::run::run_frontend_observed(&job(d.path(), "run_mux", MUX), &rn, &meter(), live)
     });
     assert_eq!(r.verdict.status(), RunStatus::Equivalent);
-    // An equivalent run opens no bmc phase; its steps open inside the phase they belong to.
+    // Every claim is proved, so nothing looks for a difference.
     assert_eq!(
         paths,
         [
             "read",
-            "miter",
-            "miter/write",
-            "miter/x-rate",
-            "miter/x-rate/sim-model",
-            "induct",
-            "induct/prune",
-            "induct/candidates",
-            "induct/candidates/sim-model",
-            "cert",
-            "cover",
-            "cover/cover-bmc-search",
+            "cones",
+            "cones/step",
+            "cones/cover-model",
+            "cones/map",
+            "cones/points",
+            "cones/base",
+            "cones/defined",
+            "cones/check",
         ],
     );
     let top: Vec<String> = paths
@@ -581,8 +479,8 @@ fn clocked_case(d: &Path, case: &str, text: &str) -> sc_equiv::run::FrontendJob 
 
 /// Rule "free start": a register without a reset that the output reads before the first write
 /// starts at its own value on each side. When no impl register pairs with it by name, a trace
-/// in the first step after the reset phase differs for its gold start, which it holds and
-/// which replays on the written model. Some gold start matches the impl start, so the trace
+/// after the reset phase differs for its gold start, which it holds and which replays on the
+/// written model. Some gold start matches the impl start, so the trace
 /// refutes only its gold start and the bits stay undecided (`EQV0016`).
 #[test]
 fn unpaired_unreset_register_trace_refutes_only_its_gold_start() {
@@ -612,12 +510,11 @@ fn unpaired_unreset_register_trace_refutes_only_its_gold_start() {
     let model = std::fs::read(eq.join("cert/model.aig")).unwrap();
     for i in 0..4u32 {
         let t = std::fs::read_to_string(eq.join(format!("cex/b{i}.witness"))).unwrap();
-        // Two steps: the reset phase, then the free starts that the trace holds.
-        let tr = read_trace(&t).unwrap();
-        assert_eq!(tr.steps.len(), 2, "{t}");
+        let last = read_trace(&t).unwrap().steps.len() - 1;
+        assert!(last >= 1, "after the reset phase: {t}");
         assert_eq!(
             check_trace(&model, &t, Claim::Bad(i)).unwrap(),
-            TraceVerdict::Confirmed { step: 1 }
+            TraceVerdict::Confirmed { step: last }
         );
         let confirm = std::fs::read_to_string(eq.join(format!("cex/b{i}.confirm"))).unwrap();
         assert!(confirm.contains("refuted, not the claim"), "{confirm}");
@@ -629,7 +526,7 @@ fn unpaired_unreset_register_trace_refutes_only_its_gold_start() {
 #[test]
 fn unreset_data_under_valid_bit_is_equivalent() {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     let r = run_frontend(
         &clocked_case(d.path(), "run_valid_data", VALID_DATA),
         &rn,
@@ -641,7 +538,7 @@ fn unreset_data_under_valid_bit_is_equivalent() {
         "{:?}",
         r.diagnostics
     );
-    assert_eq!(rn.calls().len(), 1);
+    assert!(accepted(d.path()));
     for b in r.verdict.bits() {
         assert_eq!(
             (b.status, b.cover),
@@ -650,45 +547,12 @@ fn unreset_data_under_valid_bit_is_equivalent() {
     }
 }
 
-fn count(r: &Report, name: &str) -> u64 {
-    r.stats
-        .counts
-        .iter()
-        .find(|(n, _)| n == name)
-        .unwrap_or_else(|| panic!("no count {name}: {:?}", r.stats.counts))
-        .1
-}
-
-/// Pruning: only free-start registers, so every x latch stays 0 and the search drops them all;
-/// the run is still proved and the witness carries the zero lemmas.
+/// An x constant reaches the register: the run proves the implementation that stores 5 where gold
+/// stores x.
 #[test]
-fn free_start_registers_prune_every_x_latch() {
+fn a_register_that_loads_an_x_may_hold_any_value() {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
-    let r = run_frontend(
-        &clocked_case(d.path(), "run_valid_data", VALID_DATA),
-        &rn,
-        &meter(),
-    );
-    assert_eq!(
-        r.verdict.status(),
-        RunStatus::Equivalent,
-        "{:?}",
-        r.diagnostics
-    );
-    // valid_q and the four bits of data_q.
-    assert_eq!(count(&r, "x-latches"), 5);
-    assert_eq!(count(&r, "zero-x-latches"), 5);
-    assert!(count(&r, "search-ands") < count(&r, "model-ands"));
-    assert!(count(&r, "search-latches") + 5 <= count(&r, "model-latches"));
-}
-
-/// Pruning: an x constant reaches the register, so its x latches are kept and the run proves
-/// the implementation that stores 5 where gold stores x (a don't care only while x is seen).
-#[test]
-fn an_x_constant_into_a_register_keeps_its_x_latches() {
-    let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     let r = run_frontend(
         &clocked_case(d.path(), "run_x_load", X_LOAD_5),
         &rn,
@@ -700,42 +564,7 @@ fn an_x_constant_into_a_register_keeps_its_x_latches() {
         "{:?}",
         r.diagnostics
     );
-    assert_eq!(rn.calls().len(), 1);
-    assert_eq!(count(&r, "x-latches"), 4);
-    assert_eq!(count(&r, "zero-x-latches"), 0);
-}
-
-/// A wrong prune (the x latches fed by the x constant forced to 0) makes the search see a
-/// difference that the model does not have: the trace check refuses its trace (`EQV0007`) and
-/// nothing is proved.
-#[test]
-fn a_wrong_prune_is_caught_by_the_trace_check() {
-    let d = tempfile::tempdir().unwrap();
-    // The wrong zeros let the induction prove some bads; the partial certificate of that proof
-    // is the checker's to reject (as the real checker does: the zero facts are in the witness).
-    let rn = partial_runner(d.path(), "reject-safety");
-    let r = run_frontend_forcing_zeros(
-        &clocked_case(d.path(), "run_x_load", X_LOAD_5),
-        &rn,
-        &meter(),
-        &sc_equiv::model::rules::Rules::exact(),
-        sc_equiv::testing::gold_x_latches,
-    );
-    assert_ne!(
-        r.verdict.status(),
-        RunStatus::Equivalent,
-        "{:?}",
-        r.diagnostics
-    );
-    assert!(has(&r, &EQV0007), "{:?}", codes(&r));
-    assert_eq!(rn.calls().len(), 1);
-    assert!(has(&r, &EQV0006), "{:?}", codes(&r));
-    assert!(
-        r.verdict
-            .bits()
-            .iter()
-            .all(|b| b.status != BitStatus::Proved)
-    );
+    assert!(accepted(d.path()));
 }
 
 /// Rule "paired start": the same register pairs with the gold register by name, so the gold
@@ -743,7 +572,7 @@ fn a_wrong_prune_is_caught_by_the_trace_check() {
 #[test]
 fn paired_unreset_register_is_equivalent() {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     let r = run_frontend(
         &clocked_case(d.path(), "run_unreset_read", UNRESET_READ),
         &rn,
@@ -755,14 +584,11 @@ fn paired_unreset_register_is_equivalent() {
         "{:?}",
         r.diagnostics
     );
-    assert!(
-        r.stats
-            .counts
-            .iter()
-            .any(|(n, v)| n == "start-pairs" && *v == 4),
-        "{:?}",
-        r.stats.counts
-    );
+    let points = std::fs::read_to_string(d.path().join("equiv/points.tsv")).unwrap();
+    for k in 0..4 {
+        let row = format!("register\tgold.q_o[{k}]\tholds\t\timpl.q_o[{k}] (name)\t");
+        assert!(points.lines().any(|l| l == row), "{k}: {points}");
+    }
 }
 
 /// Rule "paired start", the refutation of the claim: the impl matches gold only when gold
@@ -807,6 +633,57 @@ fn a_trace_that_only_refutes_the_pairing_is_undecided() {
         confirm.contains("the gold start of the trace is refuted, not the claim"),
         "{confirm}"
     );
+}
+
+/// The gold start checks of the traces above stop on their work budget (`EQV0021`, a note), on the
+/// conflict limit of a call (`EQV0022`, a note) or on the hang guard (`EQV0020`, a warning), and each
+/// stop is reported as what it is. The bits stay undecided. Within the limits nothing is reported.
+#[test]
+fn a_work_stop_a_conflict_stop_and_a_guard_stop_are_reported_apart() {
+    let run = |work: u64, conflicts: Option<u64>, secs: u64| {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = clocked_case(d.path(), "run_unreset_read", UNRESET_READ_COMPLEMENT);
+        j.budget.bmc_work = work;
+        j.budget.conflicts = conflicts;
+        j.budget.time = std::time::Duration::from_secs(secs);
+        let r = run_frontend(&j, &checker(), &meter());
+        assert_eq!(r.verdict.status(), RunStatus::Undecided);
+        let of = |d: &&sc_api::diag::Diagnostic| d.code().as_str().starts_with("EQV002");
+        let stops = r.diagnostics.iter().filter(of);
+        let stops: Vec<(String, String)> = stops
+            .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+            .collect();
+        let counts = r.stats.counts.iter().map(|(n, _)| n.clone());
+        let counts: Vec<String> = counts.filter(|n| n.starts_with("stopped-")).collect();
+        (stops, counts)
+    };
+    for (limits, code, count, said) in [
+        (
+            (1, None, 100),
+            "EQV0021",
+            "stopped-claims-work",
+            "work budget (`equiv.bmc_work`)",
+        ),
+        (
+            (u64::MAX, Some(0), 100),
+            "EQV0022",
+            "stopped-claims-conflicts",
+            "conflict limit",
+        ),
+        (
+            (u64::MAX, None, 0),
+            "EQV0020",
+            "stopped-cones-guard",
+            "the guard is no budget",
+        ),
+    ] {
+        let (stops, counts) = run(limits.0, limits.1, limits.2);
+        assert_eq!(counts, [count]);
+        assert_eq!(stops.len(), 1, "{stops:?}");
+        assert_eq!(stops[0].0, code);
+        assert!(stops[0].1.contains(said), "{stops:?}");
+    }
+    assert_eq!(run(u64::MAX, None, 100), (vec![], vec![]));
 }
 
 /// A difference after a load holds for every gold start: the check confirms it and the bits
@@ -858,114 +735,33 @@ fn a_name_pair_without_a_free_start_is_dropped() {
     );
 }
 
-/// The gold start check asks about the bit of the trace only: `a_o` alone matches gold when
-/// gold starts at the complement, `b_o` alone when it starts at the impl start, so no bit is
-/// `different`, although no gold start makes both equal at once.
+/// A proof of one output beside a difference of the other: only the accepted certificate makes `b_o`
+/// proved, and it says nothing about `a_o`.
 #[test]
-fn the_gold_start_check_is_per_bit() {
-    let d = tempfile::tempdir().unwrap();
-    let r = run_frontend(
-        &clocked_case(d.path(), "run_two_reads", TWO_READS),
-        &no_runner(),
-        &meter(),
-    );
-    assert_eq!(
-        r.verdict.status(),
-        RunStatus::Undecided,
-        "{:?}",
-        r.diagnostics
-    );
-    assert!(
-        r.verdict
+fn an_accepted_certificate_proves_exactly_its_bits() {
+    let run = |rn: &FakeRunner| {
+        let d = tempfile::tempdir().unwrap();
+        let r = run_frontend(
+            &clocked_case(d.path(), "run_two_reads", TWO_READS_HALF),
+            rn,
+            &meter(),
+        );
+        assert_eq!(r.verdict.status(), RunStatus::Different);
+        let bits: Vec<(String, BitStatus)> = r
+            .verdict
             .bits()
             .iter()
-            .all(|b| b.status != BitStatus::Different),
-        "{:?}",
-        r.verdict.bits()
-    );
-    assert!(
-        r.diagnostics
-            .iter()
-            .any(|x| x.code().as_str() == "EQV0016" && x.message.starts_with("`a_o")),
-        "{:?}",
-        r.diagnostics
-    );
-}
-
-/// The AIGER header fields `M I L O A B` of a binary model file.
-fn header(bytes: &[u8]) -> Vec<u64> {
-    let line = bytes.split(|b| *b == b'\n').next().unwrap();
-    std::str::from_utf8(line)
-        .unwrap()
-        .split(' ')
-        .skip(1)
-        .map(|f| f.parse().unwrap())
-        .collect()
-}
-
-/// A proof of some bads only: the bads the induction proves (`b_o`, through the pair of `r`)
-/// are checked against their cone of influence in `model.aig`, and only an accepted partial
-/// certificate makes their bits `proved`.
-#[test]
-fn accepted_partial_certificate_proves_exactly_its_bits() {
-    let d = tempfile::tempdir().unwrap();
-    let rn = partial_runner(d.path(), "accept");
-    let r = run_frontend(
-        &clocked_case(d.path(), "run_two_reads", TWO_READS_HALF),
-        &rn,
-        &meter(),
-    );
-    let st: Vec<(String, BitStatus)> = r
-        .verdict
-        .bits()
-        .iter()
-        .map(|b| (b.bit.clone(), b.status))
-        .collect();
+            .map(|b| (b.bit.clone(), b.status))
+            .collect();
+        (bits, accepted(d.path()))
+    };
+    let a = ("a_o".to_owned(), BitStatus::Different);
+    let b = |status| ("b_o".to_owned(), status);
     assert_eq!(
-        st,
-        // `a_o` differs only for its gold start (`EQV0016`): another start matches.
-        vec![
-            ("a_o".to_owned(), BitStatus::Undecided),
-            ("b_o".to_owned(), BitStatus::Proved),
-        ],
-        "{:?}",
-        r.diagnostics
+        run(&checker()),
+        (vec![a.clone(), b(BitStatus::Proved)], true)
     );
-    assert_eq!(rn.calls().len(), 1);
-    assert_eq!(r.verdict.status(), RunStatus::Undecided);
-    assert_eq!(r.verdict.counts().proved, 1);
-    let eq = d.path().join("equiv/cert");
-    let full = header(&std::fs::read(eq.join("model.aig")).unwrap());
-    let part = header(&std::fs::read(eq.join("model-partial.aig")).unwrap());
-    // The cone of influence of `b_o`: the same inputs and latches, the gates of `a_o` left
-    // out; one bad of the two.
-    assert_eq!(full.len(), 6, "{full:?}");
-    assert_eq!(full[1..4], part[1..4]);
-    assert_eq!((full[4], part[4]), (28, 21));
-    assert_eq!((full[5], part[5]), (2, 1));
-    assert!(eq.join("witness-partial.aig").exists());
-    assert!(!eq.join("witness.aig").exists());
-}
-
-#[test]
-fn rejected_partial_certificate_proves_nothing() {
-    let d = tempfile::tempdir().unwrap();
-    let rn = partial_runner(d.path(), "reject-safety");
-    let r = run_frontend(
-        &clocked_case(d.path(), "run_two_reads", TWO_READS_HALF),
-        &rn,
-        &meter(),
-    );
-    assert_eq!(rn.calls().len(), 1);
-    assert!(has(&r, &EQV0006), "{:?}", codes(&r));
-    assert!(
-        r.verdict
-            .bits()
-            .iter()
-            .all(|b| b.status != BitStatus::Proved),
-        "{:?}",
-        r.verdict.bits()
-    );
+    assert_eq!(run(&no_runner()), (vec![a, b(BitStatus::Undecided)], false));
 }
 
 type CoverOutcome = (Vec<String>, Vec<String>, Vec<(String, Vec<u8>)>);
@@ -1020,81 +816,34 @@ fn shift_impl() -> String {
     t + "}\n"
 }
 
-/// Cuts the last step like [`cut`], after a wait that is longer for a shorter trace, so that the
-/// confirmations of the shallow targets finish after those of the deep ones: the completion
-/// order of the targets is the reverse of their order.
-fn delay_then_cut(t: String) -> String {
-    let steps = t.lines().count() as u64;
-    std::thread::sleep(std::time::Duration::from_millis(
-        10 * 40u64.saturating_sub(steps),
-    ));
-    cut(t)
-}
-
-fn shift_run(threads: usize, corrupt: bool) -> CoverOutcome {
+fn shift_run(threads: usize) -> CoverOutcome {
     let d = tempfile::tempdir().unwrap();
-    let rn = runner(d.path(), "accept");
+    let rn = checker();
     let mut j = job(d.path(), "run_shift", &shift_impl());
     j.clock = ClockSpec::One {
         port: "clk_i".to_owned(),
         edge: Edge::Pos,
     };
     j.resets = vec![("rst_ni".to_owned(), Level::Low)];
-    // The trace of stage k has about k + 1 steps.
-    j.bmc_depth = 24;
-    let r = sc_kernel::run_at(threads, || {
-        if corrupt {
-            run_frontend_corrupting_traces(
-                &j,
-                &rn,
-                &meter(),
-                &sc_equiv::model::rules::Rules::exact(),
-                delay_then_cut,
-            )
-        } else {
-            run_frontend(&j, &rn, &meter())
-        }
-    })
-    .unwrap();
+    let r = sc_kernel::run_at(threads, || run_frontend(&j, &rn, &meter())).unwrap();
+    assert_eq!(r.verdict.status(), RunStatus::Equivalent);
     cover_outcome(d.path(), &r)
 }
 
-/// The confirmations of the cover targets run in parallel, deepest trace first. Sixteen targets
-/// with traces of 1 to 16 steps leave exactly one witness each (`c<i>.witness`, or
-/// `c<i>.unconfirmed` when the check refuses it), and the files, the messages and the status of
-/// every bit are the same at 1 and 8 threads. With a hook that makes the shallow targets finish
-/// last, the refusals (`EQV0007`) are exactly `c0` to `c15`, in that order, at both.
+/// The runs that define the outputs, the messages and the status of every bit are the same at 1 and
+/// 8 threads, and the runs name each of the sixteen outputs once. A run that does not define what it
+/// names is the case `a_run_that_does_not_define_its_bits_is_an_internal_error` of `cones.rs`.
 #[test]
-fn the_cover_phase_is_the_same_at_one_and_eight_threads() {
-    for corrupt in [false, true] {
-        let one = shift_run(1, corrupt);
-        let eight = shift_run(8, corrupt);
-        assert_eq!(one, eight, "corrupt={corrupt}");
-        let ext = if corrupt { "unconfirmed" } else { "witness" };
-        let names: Vec<_> = one.2.iter().map(|(n, _)| n.clone()).collect();
-        let mut want: Vec<_> = (0..16).map(|i| format!("c{i}.{ext}")).collect();
-        want.sort();
-        assert_eq!(names, want, "corrupt={corrupt}");
-        // The traces have different depths: stage k needs k + 1 steps.
-        let lines = |n: &str| {
-            let f = one.2.iter().find(|(m, _)| m == n).unwrap();
-            String::from_utf8_lossy(&f.1).lines().count()
-        };
-        let all: Vec<_> = (0..16).map(|i| lines(&format!("c{i}.{ext}"))).collect();
-        assert!(all[15] > all[0] + 10, "{all:?}");
-        let refused: Vec<_> = one.0.iter().filter(|m| m.starts_with("EQV0007")).collect();
-        if corrupt {
-            let want: Vec<String> = (0..16)
-                .map(|i| {
-                    format!(
-                        "EQV0007 the trace for c{i}.witness was not confirmed: the property \
-                         does not hold in the last step"
-                    )
-                })
-                .collect();
-            assert_eq!(refused, want.iter().collect::<Vec<_>>());
-        } else {
-            assert!(refused.is_empty(), "{refused:?}");
-        }
+fn the_runs_that_define_the_outputs_are_the_same_at_one_and_eight_threads() {
+    let one = shift_run(1);
+    assert_eq!(one, shift_run(8));
+    let mut named: Vec<u32> = Vec::new();
+    for (name, text) in &one.2 {
+        assert!(name.starts_with("run"), "{name}");
+        let text = String::from_utf8_lossy(text);
+        let bits = text.lines().nth(1).unwrap().split('b').skip(1);
+        named.extend(bits.map(|b| b.trim().parse::<u32>().unwrap()));
     }
+    named.sort_unstable();
+    assert_eq!(named, (0..16).collect::<Vec<u32>>());
 }

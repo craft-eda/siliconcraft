@@ -209,10 +209,6 @@ pub enum Action {
         /// `--cpu-limit` too.
         #[arg(long, value_name = "SECONDS")]
         equiv_time: Option<u64>,
-        /// `equiv.engine` of each check: `induct`, `ric3`, `both` or `cones` (which makes no
-        /// certificate). The default is `induct`, so rIC3 runs in no corpus sign-off path.
-        #[arg(long, value_name = "ENGINE", default_value = "induct")]
-        equiv_engine: String,
         /// The technology kit: `sky130` (`sky130_fd_sc_hd`, target `sc-synth-sky130`) or `asap7`
         /// (asap7sc7p5t RVT TT, `SC_ASAP7`, target `sc-synth-asap7`).
         #[arg(long, value_enum, default_value = "sky130")]
@@ -743,7 +739,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             summary,
             equiv,
             equiv_time,
-            equiv_engine,
             kit,
             buffering,
             threads,
@@ -773,7 +768,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 equiv: if *equiv {
                     Some(synth::EquivRun {
                         time_s: *equiv_time,
-                        engine: equiv_engine.clone(),
                         table: synth::equiv_table(&std::fs::read_to_string(
                             root.join(synth::EQUIV_TABLE),
                         )?)?,

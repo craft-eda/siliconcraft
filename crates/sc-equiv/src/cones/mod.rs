@@ -156,6 +156,8 @@ pub enum Fault {
     OtherInput,
     /// The certificate has no proof steps.
     LostSteps,
+    /// The runs from reset of the samples end after their first step.
+    CutRuns,
     /// When a claim reads an undefined bit, no claim but those about flops is proved for all values.
     OpenForFree,
     /// A claim about every state that fails counts as open, as if the solver had given up.
@@ -225,7 +227,8 @@ fn spoil_map(step: &Step, map: &mut RegisterMap, faults: &[Fault]) {
             | Fault::FailuresAreOpen
             | Fault::AnyChoice(_)
             | Fault::Leak
-            | Fault::LostSteps => continue,
+            | Fault::LostSteps
+            | Fault::CutRuns => continue,
         };
         let source = Source::Seeded;
         map.set(gold_named(step, gold), Entry { to, source });
@@ -263,7 +266,8 @@ fn spoil_points(step: &Step, points: &mut Points, faults: &[Fault]) {
             | Fault::FailuresAreOpen
             | Fault::AnyChoice(_)
             | Fault::Leak
-            | Fault::LostSteps => continue,
+            | Fault::LostSteps
+            | Fault::CutRuns => continue,
         }
         assert!(points.list.len() < n, "no point to drop for {f:?}");
     }
@@ -900,6 +904,9 @@ fn defined(
     let (step, cfg, job) = (run.step, run.cfg, run.job);
     let n = (cfg.rounds, cfg.reset_steps, cfg.seed);
     let mut runs = cover::Runs::take(cover, step, &run.map, n, job)?;
+    if cfg.faults.contains(&Fault::CutRuns) {
+        runs.cut(job)?;
+    }
     let missed = |runs: &cover::Runs, never: &BTreeSet<usize>| -> Vec<usize> {
         let open = |k: &usize| !runs.shows.defined[*k] && !never.contains(k);
         (0..step.compares.len()).filter(open).collect()

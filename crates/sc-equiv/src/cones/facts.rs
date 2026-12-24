@@ -365,4 +365,65 @@ mod tests {
         assert!(fact(&[1, 2], &["11", "0-"]).says_something());
         assert!(!fact(&[1, 2], &["11", "00", "01", "10"]).says_something());
     }
+
+    /// Each fact of a module is there once for each instance, on the registers of that instance: the leaf
+    /// of `hier_facts` has two.
+    #[test]
+    fn a_fact_lands_on_the_registers_of_every_instance() {
+        use sc_equiv_model::ir::{Edge, Level};
+        use sc_equiv_model::miter::MiterSpec;
+        use sc_equiv_model::rules::Rules;
+        use sc_equiv_model::seq::ClockSpec;
+        let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+        let ast = format!("{dir}/../sc-equiv-rtl/tests/ast/hier_facts.json");
+        let (ast, _) = sc_equiv_rtl::json::read(&std::fs::read(ast).unwrap()).unwrap();
+        let (rules, opts) = (Rules::exact(), sc_equiv_rtl::map::MapOptions::default());
+        let mapped = sc_equiv_rtl::map::map_proposing(&ast, "hier_facts", None, &rules, &opts);
+        let (gold, _, facts) = mapped.unwrap();
+        let spec = MiterSpec {
+            clock: ClockSpec::One {
+                port: "clk".to_owned(),
+                edge: Edge::Pos,
+            },
+            resets: vec![("rst".to_owned(), Level::High)],
+            reset_steps: 1,
+            start_pairs: vec![],
+            constants: vec![],
+            ignored_outputs: vec![],
+        };
+        let none = BTreeSet::new();
+        let step = sc_equiv_model::step::one_step(&gold, &gold, &spec, &rules, &none).unwrap();
+        let (all, left) = candidates(&step, &facts);
+        let show = |c: &Candidate| {
+            let name = |b: &(usize, bool)| {
+                let name = super::super::report::name_of(&step, step.gold[b.0].latch.var());
+                format!("{}{name}", if b.1 { "!" } else { "" })
+            };
+            let names: Vec<String> = c.bits.iter().map(name).collect();
+            let bit = |b: &Option<bool>| b.map_or('-', |b| if b { '1' } else { '0' });
+            let values = c
+                .values
+                .iter()
+                .map(|v| v.iter().map(bit).collect::<String>());
+            format!(
+                "{}: {}",
+                names.join(" "),
+                values.collect::<Vec<_>>().join(" ")
+            )
+        };
+        let got: Vec<String> = all.iter().map(show).collect();
+        let of_three = "100 010 001";
+        assert_eq!(
+            got,
+            [
+                &format!("gold.reg5 gold.reg1[0] gold.reg1[1]: {of_three}"),
+                "gold.reg5 gold.reg1[0] gold.reg1[1]: 100 010",
+                &format!("gold.e0_q !gold.e1_q gold.e2_q: {of_three}"),
+                "gold.e2_q: 1",
+                "gold.u0.s[0] gold.u0.s[1]: 00 10 01",
+                "gold.u1.s[0] gold.u1.s[1]: 00 10 01",
+            ]
+        );
+        assert_eq!(left, 0);
+    }
 }

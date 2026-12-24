@@ -2531,16 +2531,24 @@ impl Guard {
         reason = "the watcher only cancels, never gives a result, and the scope joins it"
     )]
     fn watch<R>(&self, meter: &dyn Meter, f: impl FnOnce(&sc_kernel::Job) -> R) -> R {
+        let stop = || {
+            let late = std::time::Instant::now() >= self.deadline;
+            let over = late || meter.check().is_err();
+            if over {
+                self.late.store(late, std::sync::atomic::Ordering::Relaxed);
+                self.job.cancel();
+            }
+            over
+        };
+        // A run without time does nothing, however small it is.
+        stop();
         std::thread::scope(|scope| {
             let (done, wait) = std::sync::mpsc::channel::<()>();
             scope.spawn(move || {
                 while wait.recv_timeout(Duration::from_millis(20))
                     == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                 {
-                    let late = std::time::Instant::now() >= self.deadline;
-                    if late || meter.check().is_err() {
-                        self.late.store(late, std::sync::atomic::Ordering::Relaxed);
-                        self.job.cancel();
+                    if stop() {
                         return;
                     }
                 }
