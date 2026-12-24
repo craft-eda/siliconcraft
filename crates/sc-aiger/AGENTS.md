@@ -18,4 +18,4 @@ Layer 1, see `xtask/layers.toml`. Reads and writes AIGER 1.9 (ASCII and binary):
 ## Recurring mistakes
 
 - An AIGER construct that is not read gets a row in the construct table and the inventory, never a quiet drop.
-- Do not add a dependency on a workspace crate other than `sc-api`: the equivalence checker (`sc-equiv*`, see `xtask/AGENTS.md`) and its trusted split checker use this crate.
+- Do not add a dependency on a workspace crate other than `sc-api`: the equivalence checker (`sc-equiv*`, see `xtask/AGENTS.md`) uses this crate, for its trace check among others.

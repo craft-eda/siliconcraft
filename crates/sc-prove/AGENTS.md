@@ -17,7 +17,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exceptions `sc-kernel`, `sc-sat` an
 - structural hashing (`hash.rs`), local matching by truth tables and the bounds of it (`local.rs`), the candidate classes (`classes.rs`), the counterexample buffer (`rolling.rs`), the simulation on `sc-sim` (`sim.rs`) and the patterns (`patterns.rs`: `Patterns`, `patterns(seed, inputs, words)`, `keyed(seed, keys, words)`; the formula is `sc_sim::keyed_row`).
 
 - Depends on `sc-api` (the diagnostics of a job error), `sc-kernel`, `sc-sat` and `sc-sim`. Never on `sc-bit`, `sc-word`, `sc-db` or a reader.
-- Users: `sc-check`; `sc-equiv` (engine `cones`); `sc-synth` for `linear`.
+- Users: `sc-check`; `sc-equiv` (`src/cones/`); `sc-synth` for `linear`.
 - Design page: `design/frontend-and-synthesis/equivalence.md` (self-check section).
 - Test: `nix develop -c cargo nextest run -p sc-prove`.
 

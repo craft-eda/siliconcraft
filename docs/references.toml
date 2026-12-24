@@ -1632,12 +1632,6 @@ venue = "ICCAD '06, November 5-9, 2006, San Jose, CA"
 year = 2006
 url = "https://people.eecs.berkeley.edu/~alanmi/publications/2006/iccad06_cec.pdf"
 
-[clarke99]
-authors = ["Edmund M. Clarke", "Orna Grumberg", "Doron A. Peled"]
-title = "Model Checking"
-venue = "MIT Press"
-year = 1999
-
 [mishchenko08]
 authors = ["Alan Mishchenko", "Michael Case", "Robert Brayton", "Stephen Jang"]
 title = "Scalable and Scalably-Verifiable Sequential Synthesis"
@@ -2030,7 +2024,7 @@ year = 2021
 pages = "363-386"
 doi = "10.1007/978-3-030-81688-9_17"
 url = "https://cca.informatik.uni-freiburg.de/papers/YuBiereHeljanko-CAV21.pdf"
-summary = "Defines the certificate form for hardware model checking: a witness circuit that holds the inductive invariant, checked by a small independent tool (certifaiger) through a few SAT obligations. Our certificates are in this form, and our own checker decides the same obligations as certifaiger, split into one claim per latch or property."
+summary = "Defines the certificate form for hardware model checking: a witness circuit that holds the inductive invariant, checked by a small independent tool (certifaiger) through a few SAT obligations. The witness circuits of our tests are in this form, and our split checker decides the same obligations as certifaiger, one claim per latch or property."
 
 [froleyks-cav25]
 authors = ["Nils Froleyks", "Emily Yu", "Mathias Preiner", "Armin Biere", "Keijo Heljanko"]
@@ -2040,7 +2034,7 @@ year = 2025
 pages = "281-295"
 doi = "10.1007/978-3-031-98668-0_14"
 url = "https://cca.informatik.uni-freiburg.de/papers/FroleyksYuPreinerBiereHeljanko-CAV25.pdf"
-summary = "Reports the first hardware model checking competition that required certificates: a counterexample trace for a failing property and an inductive witness circuit for a passing one, both checked by independent tools. It is relevant to the certificate form of our sign-off check, which pairs an AIGER model with a witness and a trace that a separate checker accepts."
+summary = "Reports the first hardware model checking competition that required certificates: a counterexample trace for a failing property and an inductive witness circuit for a passing one, both checked by independent tools. It is relevant to our sign-off check, which gives a certificate or a trace that a separate checker accepts."
 uncited = true
 
 [certifaiger-repo]
@@ -2057,7 +2051,7 @@ year = 2000
 volume = "19(7)"
 pages = "814-819"
 doi = "10.1109/43.851997"
-summary = "Proves sequential equivalence by finding the signal and register pairs that are equal in every reachable state, as a fixed point from simulation classes, and then using them as the inductive strengthening. The induction in the equivalence search finds its candidate lemmas this way and merges proved pairs to simplify later steps."
+summary = "Proves sequential equivalence by finding the signal and register pairs that are equal in every reachable state, as a fixed point from simulation classes, and then using them as the inductive strengthening. The equivalence check finds entries of its register map by this partition refinement, and the register correspondence of synthesis proves its relations this way."
 
 [houdini01]
 authors = ["Cormac Flanagan", "K. Rustan M. Leino"]
@@ -2067,22 +2061,7 @@ year = 2001
 pages = "500-517"
 doi = "10.1007/3-540-45251-6_29"
 url = "https://users.soe.ucsc.edu/~cormac/papers/fme01.pdf"
-summary = "Finds a set of annotations that hold together by starting with all candidates and dropping each one that fails its inductive step until the rest are inductive, which gives the greatest such set. The induction loop of the equivalence search follows this rule over its candidate lemmas and properties, and the counterexample-to-induction states drop candidates faster."
-
-[case07]
-authors = ["Michael L. Case", "Alan Mishchenko", "Robert K. Brayton"]
-title = "Automated extraction of inductive invariants to aid model checking"
-venue = "Formal Methods in Computer-Aided Design (FMCAD 2007)"
-year = 2007
-pages = "165-172"
-summary = "Mines candidate inductive invariants from the design by simulation and proves the survivors by induction, then picks the few that help the proof at hand. The search for lemmas of an x claim in the equivalence check takes its rule for cutting a counterexample to its controlling paths (Sec. V-D) and its filtering of candidates by simulated valid states (Sec. V-B). The use inside interpolation is left out."
-
-[bradley07]
-authors = ["Aaron R. Bradley", "Zohar Manna"]
-title = "Checking safety by inductive generalization of counterexamples to induction"
-venue = "Formal Methods in Computer-Aided Design (FMCAD 2007)"
-year = 2007
-summary = "Shows how to turn a counterexample to induction into a lemma: the state is generalised to a cube and a subclause of its negation that excludes it becomes a candidate invariant, found by an iterated search. The search for lemmas of an x claim in the equivalence check cuts each counterexample to a cube and takes the clauses of two and three literals that it falsifies as candidates for the `induct` loop. We take the clause-from-cube step only, not the full algorithm with its frames."
+summary = "Finds a set of annotations that hold together by starting with all candidates and dropping each one that fails its inductive step until the rest are inductive, which gives the greatest such set. The decomposition of `bench sec` keeps its register pairs by this rule."
 
 [lrat17]
 authors = [
@@ -5047,13 +5026,13 @@ uncited = true
 [case-reach-overapprox]
 authors = ["Michael L. Case", "Alan Mishchenko", "Robert K. Brayton"]
 title = "Inductively Finding a Reachable State Space Over-Approximation"
-summary = "Proves implications between pairs of network nodes together by induction, dropping the ones that fail until a fixed point, so that the conjunction of the survivors contains every reachable state. The more implications it keeps, the tighter the set, which trades run time against quality. It is relevant to the lemma search of the equivalence check (`induct`), whose candidates are proved by the same simultaneous induction, and to unreachable-state don't cares for resynthesis."
+summary = "Proves implications between pairs of network nodes together by induction, dropping the ones that fail until a fixed point, so that the conjunction of the survivors contains every reachable state. The more implications it keeps, the tighter the set, which trades run time against quality. It is relevant to unreachable-state don't cares for resynthesis."
 uncited = true
 
 [case-cut-invariants]
 authors = ["Michael Case", "Alan Mishchenko", "Robert Brayton"]
 title = "Cut-Based Inductive Invariant Computation"
-summary = "Takes the clauses over the m-input cuts of each node as candidate invariants and proves them by induction, so the effort and the strength of the invariants are set by the cut size and the number of cuts. The invariants strengthen induction in the checker and serve as don't cares for sequential resynthesis. It is relevant to the candidate lemmas of the equivalence check, which are local to a few registers and proved per group."
+summary = "Takes the clauses over the m-input cuts of each node as candidate invariants and proves them by induction, so the effort and the strength of the invariants are set by the cut size and the number of cuts. The invariants strengthen induction in the checker and serve as don't cares for sequential resynthesis. It is relevant to facts about registers that the RTL does not state."
 uncited = true
 
 [case09-invariants-thesis]
@@ -5061,7 +5040,7 @@ authors = ["Mike Case"]
 title = "On Invariants to Characterize the State Space for Sequential Logic Synthesis and Formal Verification"
 venue = "Technical Report UCB/EECS-2009-46, University of California at Berkeley"
 year = 2009
-summary = "A thesis on mining candidate invariants by simulation, storing them compactly and proving them efficiently by induction, with applications to resubstitution, sequential don't cares and to strengthening interpolation and induction in model checking. It is the long form of the invariant work cited for the equivalence check and is relevant to the candidate mining, proving and storage of the `induct` lemmas, and to resynthesis with sequential don't cares."
+summary = "A thesis on mining candidate invariants by simulation, storing them compactly and proving them efficiently by induction, with applications to resubstitution, sequential don't cares and to strengthening interpolation and induction in model checking. It is relevant to facts about registers that the RTL does not state, and to resynthesis with sequential don't cares."
 uncited = true
 
 [fritsch80]
@@ -5161,4 +5140,4 @@ venue = "Proceedings of the 2000 IEEE/ACM International Conference on Computer-A
 year = 2000
 pages = "120-126"
 doi = "10.1109/ICCAD.2000.896461"
-summary = "Reaches rare states of a design by turns of random simulation and short formal searches that start from the states the simulation visited. The search of the engine `cones` for a run from reset that shows a difference works this way, with the claims that fail as its targets."
+summary = "Reaches rare states of a design by turns of random simulation and short formal searches that start from the states the simulation visited. The search of the equivalence check for a run from reset that shows a difference works this way, with the claims that fail as its targets."

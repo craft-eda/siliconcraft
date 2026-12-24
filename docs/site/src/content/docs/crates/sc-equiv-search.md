@@ -5,8 +5,16 @@ description: The untrusted search of the equivalence checker.
 
 Layer 3, in the isolated group of the equivalence crates. It uses `sc-equiv-aig`.
 
-`sc-equiv-search` holds the module stubs for the SAT interface, random simulation, candidate pairs from the name tables, induction, the witness circuit, bounded model checking and the x-rail checks. Nothing it computes is trusted: the certificate decides. It raises no codes.
+`sc-equiv-search` holds what finds an answer and is not trusted:
 
-It depends on `sc-equiv-aig`.
+- the pairs of gold and implementation registers by name (`names`, `regpair`),
+- the reader of the record of synthesis (`record`),
+- the random simulation of an AIG from reset, on the kernel `sc-sim` (`simulate`),
+- the bounded search for traces (`bmc`) and the encoding of an AIG for the solver (`sat`),
+- `Candidate`, a guessed relation between two register bits.
 
-Design page: [Equivalence](/design/equivalence-check/).
+The certificate and the replay of a trace decide. It raises no codes.
+
+It depends on `sc-equiv-aig`, `sc-sat`, `sc-kernel` and `sc-sim`.
+
+Design page: [Names, record and simulation](/design/equivalence-check/search/).

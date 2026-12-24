@@ -100,18 +100,17 @@ equiv.netlist -top counter -netlist out/equiv/counter.v -record out/equiv/counte
 
 The choices:
 
-- `-record` gives the file of `io.write_equiv_record`: the registers that synthesis found constant or equal to another ([Constant and equivalent registers](/guide/synthesis/logic-optimisation/#constant-and-equivalent-registers)). The check takes each entry as a hint and proves it like any other claim, so a wrong file cannot make a wrong verdict. It helps the check find the same relations faster.
+- `-record` gives the file of `io.write_equiv_record`: the registers that synthesis found constant or equal to another ([Constant and equivalent registers](/guide/synthesis/logic-optimisation/#constant-and-equivalent-registers)). The check takes each entry as a hint and proves it like any other claim. So a wrong entry cannot make a wrong verdict, but it can leave an output undecided. The right file helps the check find the same relations faster.
 - `-black_boxes` takes the same entries as `elaborate` for the modules that stand for library cells, such as memories.
 - `equiv.constants` holds input ports at 0 or 1, such as the test mode of a design with scan chains, and `equiv.ignore_outputs` leaves out outputs that only the netlist has, such as the scan outs.
-- `equiv.engine` picks the method. With each of them an independent checker has to accept the proof. `cones` proves one cone at a time and is made for larger designs. When it leaves an output open, `equiv/points.tsv` in `-out_dir` lists each register and output with its state, and the note `EQV0033` names the ones to look at first ([One check for each cone](/design/equivalence-check/cones/)).
 
-The step succeeds only for the verdict `equivalent`; a difference fails it with `EQV0002`, which names the bits that differ. It handles one clock. Like the frontend check, it needs the external tools that the release archives do not include, and stops with `EQV0008` without them. The example above is not run when the docs are built. The method is on [Equivalence check](/design/equivalence-check/).
+The step succeeds only for the verdict `equivalent`; a difference fails it with `EQV0002`, which names the bits that differ. An output that is neither proved nor different is undecided and fails the step too. `equiv/points.tsv` in `-out_dir` then lists each register and output with its state, and the note `EQV0033` names the ones to look at first ([One check for each cone](/design/equivalence-check/cones/)). Beside a difference, other wrong outputs may be listed as undecided. The check handles one clock. Like the frontend check, it needs the external tools that the release archives do not include, and stops with `EQV0008` without them. The example above is not run when the docs are built. The method is on [Equivalence check](/design/equivalence-check/).
 </GuideSection>
 
 ## Proofs and certificates
 
 <GuideSection id="proofs-and-certificates" written>
-An external check does not take the answer of a solver on trust. The check writes a certificate for its model, and an independent checker has to accept it; each SAT answer comes with a proof that a proof checker reads. The verdict is `equiv/verdict.json` of `-out_dir`. It holds the `status`, the counts of proved, different and undecided outputs and one entry for each output bit. It also holds the hashes of the inputs and the models, and the tools that checked the proofs with their versions. `equiv/report.txt` is the same in text.
+An external check does not take the answer of a solver on trust. The check writes its proof as a certificate, and an independent checker has to accept it; each SAT answer comes with a proof that a proof checker reads. The verdict is `equiv/verdict.json` of `-out_dir`. It holds the `status`, the counts of proved, different and undecided outputs and one entry for each output bit. It also holds the hashes of the inputs and the models, and the tools that checked the proofs with their versions. `equiv/report.txt` is the same in text.
 
 Keep the folder with the netlist you sign off: the hashes tie the verdict to the exact RTL request, Liberty files and netlist. The method is on [Certificates](/design/equivalence-check/certificates/).
 </GuideSection>

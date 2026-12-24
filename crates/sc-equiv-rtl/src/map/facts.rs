@@ -2,7 +2,7 @@
 //! untrusted proposer. A fact is recorded on signals of the module while a body is mapped
 //! (the variables of `proc_ff`, the `case` statements of `proc_comb`) and placed on register
 //! bits once the body is done ([`resolve`]). Nothing in the model reads a fact; the search
-//! keeps it only as far as the induction proves it.
+//! keeps it only as far as a step of one cycle proves it.
 //!
 //! - Enum (IEEE 1800-2023 6.19): a variable of an enum type that a clocked block stores holds
 //!   one of the values of the type; so does each member of enum type of a packed struct
@@ -292,7 +292,7 @@ pub(crate) fn enum_facts(ctx: &mut ExprCtx<'_>, holder: &Node, sig: SigId) -> Ve
 /// The enum facts of an input port `port` of the instance `inst` whose connection is `sig`: one
 /// for each enum member of the port type. The registers that feed `sig` hold the values of the
 /// type when the source keeps to it; the registers may be plain vectors, so this is a guess that
-/// only the induction can prove.
+/// only a proof can keep.
 pub(crate) fn enum_port_facts(
     ctx: &mut ExprCtx<'_>,
     port: &Node,

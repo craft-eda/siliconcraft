@@ -507,7 +507,7 @@ need = "Remove registers proven constant or equal; find constant, equal and oppo
 reference = "Yosys opt_dff, ABC scorr"
 status = "in-progress"
 issues = [208]
-note = "`synth.scorr` (on by default) proves constant and equal flops by induction and replaces them; only flops are related, not internal gates. `io.write_equiv_record` writes the applied facts by golden register name, and `equiv.netlist` takes them as candidate hints."
+note = "`synth.scorr` (on by default) proves constant and equal flops by induction and replaces them; only flops are related, not internal gates. `io.write_equiv_record` writes the applied facts by golden register name, and `equiv.netlist` takes them as hints."
 
 [[capability]]
 guide = "preparing/macros-and-black-boxes#rtl-black-boxes"
@@ -799,7 +799,7 @@ reference = "none"
 status = "done"
 issues = [564]
 own = true
-note = "`siliconcraft equiv frontend` proves the frozen Word IR equal to the RTL, with a certificate checked by an external checker; one clock only. The RTL reader maps streaming concatenations of a fixed size in both directions, arrays of interface instances, assignment patterns of packed and unpacked structs and arrays with a default for every member, and wildcard comparisons whose pattern is a concatenation of literals and signals. It unrolls loops whose condition reads a signal when a bound shows in the condition. Types may come from type parameters of a package and from the body of an interface. A combinational block may use nonblocking assignments, a block with an asynchronous reset may declare locals with initial values, and a clocked block may read a register that it writes with blocking assignments."
+note = "`siliconcraft equiv frontend` proves the frozen Word IR equal to the RTL, with a certificate that a separate checker accepts; one clock only. The RTL reader maps streaming concatenations of a fixed size in both directions, arrays of interface instances, assignment patterns of packed and unpacked structs and arrays with a default for every member, and wildcard comparisons whose pattern is a concatenation of literals and signals. It unrolls loops whose condition reads a signal when a bound shows in the condition. Types may come from type parameters of a package and from the body of an interface. A combinational block may use nonblocking assignments, a block with an asynchronous reset may declare locals with initial values, and a clocked block may read a register that it writes with blocking assignments."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#rtl-against-a-netlist"
@@ -809,17 +809,17 @@ reference = "none"
 status = "in-progress"
 issues = [569]
 own = true
-note = "`siliconcraft equiv netlist` proves a gate-level netlist equal to the RTL, with a certificate checked by an external checker; one clock only. The engine `cones` proves larger designs, one cone at a time."
+note = "`siliconcraft equiv netlist` proves a gate-level netlist equal to the RTL, one cone at a time, with a certificate that a separate checker accepts; one clock only. An output that it cannot decide is named with the claims to look at first."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#proofs-and-certificates"
-name = "Split certificate checker"
-need = "Certificate checks that scale to millions of latches"
+name = "Certificate checker for proofs by cones"
+need = "Certificate checks that scale to millions of registers"
 reference = "none"
 status = "in-progress"
 issues = [579, 605]
 own = true
-note = "`sc-equiv-cert` checks the equivalence obligations split into claims with CaDiCaL and lrat-trim, and is the default checker; certifaiger stays selectable as the independent oracle."
+note = "`sc-equiv-cert` makes the claims of the equivalence check itself and repeats each step of the proof, with CaDiCaL and lrat-trim for what needs a solver. certifaiger is the independent oracle of its tests."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#fuzzing-the-flow"

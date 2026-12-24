@@ -1,9 +1,14 @@
 ---
 title: Counterexamples, cover traces and the x rate
-description: How bounded model checking finds traces, how they are confirmed, and the x rate that feeds the x warning.
+description: Where the traces of the equivalence check come from, how bounded model checking works, how a trace is confirmed, and the x rate that feeds the x warning.
 ---
 
-The search finds traces; the trace check decides. A trace that the search returns counts as a counterexample or a cover only after it is replayed on the AIG with `sc_equiv_aig::eval` and the target holds in its last step.
+The searches find traces; the trace check decides. A trace counts as a counterexample or a cover only after it is replayed on the AIG and the target holds in its last step.
+
+| Trace | Found by | Replayed on |
+|---|---|---|
+| a run that defines output bits (cover) | random runs from reset, then bounded model checking for the bits that are left ([Bits that gold defines](/design/equivalence-check/cones/#bits-that-gold-defines)) | `cover/cover.aig` |
+| a difference | the [search for a difference](/design/equivalence-check/cones/#the-search-for-a-difference) | `cert/model.aig`, the miter with the x rail in the registers of gold |
 
 ## Bounded model checking
 
@@ -34,7 +39,6 @@ For `T` targets, depth `D` and an AIG of `V` variables:
 - The conflict limit bounds each SAT call and is deterministic. A call that uses it gives `Stopped(Conflicts)`.
 - The work limit (`SearchBudget::work`, kernel work units: one per solver call plus its conflicts) bounds the whole run; the solver stops inside a call when it is used, and the result is `Stopped(Work)` for every target still open. The wall-clock hang guard is checked before every question, and a watcher thread cancels the solver at the deadline, so a call in progress stops too. Its result is `Stopped(Time)` for every target still open.
 - Cancelling the caller's job gives `Stopped(Cancelled)` in the same way. Only cancellation is honoured: the work is not charged to the job. If the watcher thread cannot be started, no run starts and every target is `Stopped(Cancelled)`.
-- `budget.rounds` does not apply.
 
 The traces and the stop point of the work limit do not depend on the host; only the hang guard does.
 
@@ -44,8 +48,10 @@ A trace holds the value of every latch before step 0 and the inputs of each step
 
 ## Confirmation and output
 
-The trace check evaluates the AIG on the trace and requires the target in the last step. A confirmed counterexample is written as a waveform with `write_vcd`. A bit has a verdict only with a checked trace or a proof that its target is unreachable (induction). A cover target that BMC does not reach within the bound is reported as `NoneUpTo`; without a checked trace or an unreachability proof the bit is `undecided`.
+The trace check evaluates the AIG on the trace and requires the target in the last step ([Trace check](/design/equivalence-check/certificates/#trace-check)). For a difference the bounded search then answers one more question: with the start of the netlist and the inputs of the trace fixed, is there a start of gold that keeps the bit equal (rule "paired start" of [Semantics](/design/equivalence-check/semantics/#state))? A difference that is confirmed is written as a waveform with `write_vcd`.
+
+A cover target that no run reaches within the bound (`NoneUpTo`) is open, unless a proof says that gold never defines the bit. The bit is then `undecided`.
 
 ## The x rate
 
-`x_rate(cover, rounds, steps, seed)` simulates the cover AIG from the initial state with random inputs, 64 lanes at once. A target is 0 when the gold value is x. Per target the result is the number of sampled steps where the target is 0 and the number of steps sampled. Step 0 is not sampled, so the second number is `rounds * (steps - 1) * 64`. A target is masked in the reset phase, so with a phase longer than one step its later steps count as x. The warning for x in more than the limit of the simulated steps is raised from this rate. It is a hint: random inputs can reach x more or less often than real stimulus. The cost is linear in `rounds * steps * size` and the result depends only on the seed.
+The random runs of the cover model give the x rate too (`cones/cover.rs`). They start from the initial state, 64 in a word, and `equiv.sim_rounds` is the number of words. A target is 0 when the gold value is x. For each target the result is the number of steps after the reset phase in which the target is 0 (`x_steps`) and the number of steps sampled (`sim_steps`). A share above `equiv.x_rate_warn` raises the warning `EQV0011`. It is a hint: random inputs can reach x more or less often than real stimulus. The cost is linear in rounds, steps and the size of the model, and the result depends only on the seed.
