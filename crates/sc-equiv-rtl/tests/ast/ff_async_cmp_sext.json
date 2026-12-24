@@ -1,0 +1,569 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "ff_async_cmp_sext",
+"kind": "Instance",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "ff_async_cmp_sext",
+"kind": "InstanceBody",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "clk",
+"kind": "Port",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 3,
+"source_column": 22,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 clk"
+},
+{
+"name": "clk",
+"kind": "Net",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 3,
+"source_column": 22,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "rst_n",
+"kind": "Port",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 4,
+"source_column": 22,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "10 rst_n"
+},
+{
+"name": "rst_n",
+"kind": "Net",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 4,
+"source_column": 22,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "d",
+"kind": "Port",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 5,
+"source_column": 22,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "13 d"
+},
+{
+"name": "d",
+"kind": "Net",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 5,
+"source_column": 22,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "q",
+"kind": "Port",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 6,
+"source_column": 22,
+"addr": 14,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"direction": "Out",
+"internalSymbol": "15 q"
+},
+{
+"name": "q",
+"kind": "Variable",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 6,
+"source_column": 22,
+"addr": 15,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"lifetime": "Static"
+},
+{
+"name": "r",
+"kind": "Variable",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 8,
+"source_column": 16,
+"addr": 16,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 17,
+"isSigned": true
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 9,
+"source_column": 10,
+"addr": 18,
+"assignment": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 10,
+"source_column_end": 19,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 17
+},
+"left": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 17
+},
+"symbol": "16 r"
+},
+"right": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 14,
+"source_column_end": 19,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 17
+},
+"operand": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 14,
+"source_column_end": 19,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 rst_n"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 10,
+"source_column": 3,
+"addr": 19,
+"procedureKind": "AlwaysFF",
+"body": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 10,
+"source_line_end": 12,
+"source_column_start": 13,
+"source_column_end": 17,
+"kind": "Timed",
+"timing": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 14,
+"source_column_end": 40,
+"kind": "EventList",
+"events": [
+{
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 15,
+"source_column_end": 26,
+"kind": "SignalEvent",
+"expr": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 23,
+"source_column_end": 26,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 clk"
+},
+"edge": "PosEdge"
+},
+{
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 30,
+"source_column_end": 39,
+"kind": "SignalEvent",
+"expr": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 38,
+"source_column_end": 39,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 17
+},
+"symbol": "16 r"
+},
+"edge": "NegEdge"
+}
+]
+},
+"stmt": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 11,
+"source_line_end": 12,
+"source_column_start": 5,
+"source_column_end": 17,
+"kind": "Conditional",
+"conditions": [
+{
+"expr": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 9,
+"source_column_end": 20,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "Inequality",
+"left": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 9,
+"source_column_end": 10,
+"kind": "Conversion",
+"conversionKind": "Propagated"     ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 20,
+"isSigned": true,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 21,
+"isSigned": true
+},
+"range": "[31:0]"
+},
+"operand": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 9,
+"source_column_end": 10,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 17
+},
+"symbol": "16 r"
+}
+},
+"right": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 14,
+"source_column_end": 20,
+"kind": "Conversion",
+"conversionKind": "Propagated"     ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 20
+},
+"operand": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 14,
+"source_column_end": 20,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 22,
+"isSigned": true,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 23,
+"isSigned": true
+},
+"range": "[31:0]"
+},
+"value": "1",
+"constant": "1"
+},
+"constant": "1"
+}
+}
+}
+],
+"check": "None",
+"ifTrue": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 22,
+"source_column_end": 32,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 22,
+"source_column_end": 31,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"left": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 22,
+"source_column_end": 23,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"symbol": "15 q"
+},
+"right": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 27,
+"source_column_end": 31,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"operand": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 27,
+"source_column_end": 31,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 24,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 25,
+"isSigned": false
+},
+"range": "[3:0]"
+},
+"value": "4'b0",
+"constant": "4'b0"
+},
+"constant": "4'b0"
+},
+"isNonBlocking": true
+}
+},
+"ifFalse": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 10,
+"source_column_end": 17,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 10,
+"source_column_end": 16,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"left": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"symbol": "15 q"
+},
+"right": {
+"source_file_start": "ff_async_cmp_sext.sv",
+"source_line_start": 12,
+"source_line_end": 12,
+"source_column_start": 15,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"symbol": "13 d"
+},
+"isNonBlocking": true
+}
+}
+}
+}
+}
+],
+"definition": "26 ff_async_cmp_sext"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "ff_async_cmp_sext",
+"kind": "Definition",
+"source_file": "ff_async_cmp_sext.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 26,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
+}

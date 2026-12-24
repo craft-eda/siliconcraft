@@ -351,7 +351,7 @@ pub fn fold(module: &Module, producer: &[u32], rules: &Rules, s: SigId) -> Optio
 pub(crate) fn never_true(
     module: &Module,
     producer: &[u32],
-    rules: &Rules,
+    rules: Rules,
     s: SigId,
     first: usize,
 ) -> bool {

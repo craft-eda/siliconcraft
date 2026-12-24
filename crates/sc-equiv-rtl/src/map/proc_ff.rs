@@ -19,7 +19,7 @@
 //!   not that `if` is `EQV0154`.
 //! - Asynchronous reset rule. The body is one `if (<reset active>) A else B`, possibly inside
 //!   `begin end`. The condition is the reset signal of the event list, or its `!` or `~`, or its
-//!   comparison with a constant; it must be active at the level the edge names (`negedge` is
+//!   comparison with the constant 0 or 1 of any width; it must be active at the level the edge names (`negedge` is
 //!   active low) or the block is `EQV0154`. `A` is lowered with constant folding. A register bit
 //!   that `A` assigns a constant on every path gets that constant as its asynchronous reset
 //!   value; two arms that assign equal constants are one constant, and the path of a `unique` or
@@ -115,7 +115,8 @@ fn reset_shape(n: &Node, why: &str) -> Vec<Diagnostic> {
             "the asynchronous reset block at line {} is not in the supported form: {why}",
             n.span.map_or(0, |s| s.line)
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(n)))
 }
 
 fn child<'a>(ast: &'a Ast, n: &Node, key: &str) -> R<&'a Node> {
@@ -220,8 +221,7 @@ fn peel<'a>(ast: &'a Ast, mut n: &'a Node) -> R<&'a Node> {
     Ok(n)
 }
 
-/// A signal and the level at which a condition is true: `x` is high, `!x` and `~x` are low,
-/// `x == 0` is low, `x == 1` is high (and `!=` the other way).
+/// A signal and the level at which a condition is true.
 struct Active {
     symbol: NodeId,
     level: Level,
@@ -238,51 +238,16 @@ fn named(ast: &Ast, n: &Node) -> R<Option<NodeId>> {
     }
 }
 
-fn active_of(ctx: &mut ExprCtx<'_>, cond: &Node) -> R<Option<Active>> {
+/// The signal that the reset test `cond` reads and the level at which it is true: `x` is high,
+/// `!x` and `~x` are low, and a compare with the constant 0 or 1 of any width is read by
+/// [`zero_test`] (`x == 0` widens `x` to the 32 bits of the literal, 11.6.1, which keeps its
+/// value). `None` for any other condition.
+fn active_of<'a>(ctx: &mut ExprCtx<'a>, cond: &'a Node) -> R<Option<Active>> {
     let ast = ctx.ast;
-    let cond = peel(ast, cond)?;
-    match cond.kind.as_str() {
-        "NamedValue" => Ok(named(ast, cond)?.map(|symbol| Active {
-            symbol,
-            level: Level::High,
-        })),
-        "UnaryOp" if matches!(text(cond, "op")?, "LogicalNot" | "BitwiseNot") => {
-            Ok(
-                named(ast, child(ast, cond, "operand")?)?.map(|symbol| Active {
-                    symbol,
-                    level: Level::Low,
-                }),
-            )
-        }
-        "BinaryOp"
-            if matches!(
-                text(cond, "op")?,
-                "Equality" | "CaseEquality" | "Inequality" | "CaseInequality"
-            ) =>
-        {
-            let invert = matches!(text(cond, "op")?, "Inequality" | "CaseInequality");
-            let (l, r) = (child(ast, cond, "left")?, child(ast, cond, "right")?);
-            let (sym, konst) = match (named(ast, l)?, named(ast, r)?) {
-                (Some(s), None) => (s, r),
-                (None, Some(s)) => (s, l),
-                _ => return Ok(None),
-            };
-            let Some(bits) = ctx.const_of(konst)? else {
-                return Ok(None);
-            };
-            let high = match bits.bits() {
-                [Bit4::One] => true,
-                [Bit4::Zero] => false,
-                _ => return Ok(None),
-            };
-            let high = high != invert;
-            Ok(Some(Active {
-                symbol: sym,
-                level: if high { Level::High } else { Level::Low },
-            }))
-        }
-        _ => Ok(None),
-    }
+    let Some((sig, level)) = gate_enable(ctx, peel(ast, cond)?)? else {
+        return Ok(None);
+    };
+    Ok(named(ast, sig)?.map(|symbol| Active { symbol, level }))
 }
 
 // ---- the event control ----------------------------------------------------------------------
@@ -513,9 +478,9 @@ fn clock_signal(ctx: &mut ExprCtx<'_>, block: &Node, e: &Node) -> R<SigId> {
 
 /// Splits the two events into the reset and the clock by the `if` of the body.
 fn async_pair<'a, 'e>(
-    ctx: &mut ExprCtx<'_>,
+    ctx: &mut ExprCtx<'a>,
     block: &Node,
-    stmt: &Node,
+    stmt: &'a Node,
     a: &'e Event<'a>,
     b: &'e Event<'a>,
 ) -> R<(&'e Event<'a>, &'e Event<'a>)> {

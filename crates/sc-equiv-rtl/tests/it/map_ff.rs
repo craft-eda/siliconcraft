@@ -571,6 +571,30 @@ fn reset_edge_and_level_must_agree() {
     assert!(d[0].message.contains("do not agree"), "{}", msgs(&d));
 }
 
+/// The width of the literal does not matter; the values are those of the simulators.
+#[test]
+fn a_reset_compared_with_a_wide_literal_is_an_async_reset() {
+    let m = ok("ff_async_cmp");
+    let t = top(&m);
+    let got: Vec<(SigId, Level)> = t
+        .regs
+        .iter()
+        .map(|r| r.async_rst.map(|(s, l, _)| (s, l)).expect("async reset"))
+        .collect();
+    let low = (port(t, "rst_n", Dir::In), Level::Low);
+    let high = (port(t, "rst", Dir::In), Level::High);
+    assert_eq!(got, [low, low, low, high, high]);
+    let rows = crate::map_stream::table("ff_async_cmp", &Rules::exact());
+    assert_eq!(rows, Ok(24));
+}
+
+#[test]
+fn a_compare_that_is_no_reset_test_is_eqv0154() {
+    for name in ["ff_async_cmp_two", "ff_async_cmp_sext"] {
+        crate::map_stream::refused(name, &EQV0154, "does not test a signal of the event list");
+    }
+}
+
 // ---- synchronous reset ----
 
 #[test]

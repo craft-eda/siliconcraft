@@ -767,7 +767,7 @@ impl<'a> ExprCtx<'a> {
     /// Whether the condition `s`, built by the nodes from `first` on, is true for no value of what
     /// it reads (see [`crate::map::constant::never_true`]).
     pub(crate) fn never_true(&self, s: SigId, first: usize) -> bool {
-        crate::map::constant::never_true(&self.module, &self.producer, &self.rules, s, first)
+        crate::map::constant::never_true(&self.module, &self.producer, self.rules, s, first)
     }
 
     /// Whether `sig` is `want`, or a `Mux` or `Select` whose every value operand is, through
