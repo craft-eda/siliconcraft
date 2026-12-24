@@ -43,6 +43,9 @@ pub const PASS_NAMES: &[&str] = &[
     "dce",
     // The Bit IR, combinational (the ports of the ABC passes).
     "strash",
+    // The arithmetic regions with a constant operand end, so the passes that follow optimise
+    // their gates with the logic around them (run by `relax_area`).
+    "dissolve_adders",
     // A choice within the Bit IR: every XOR row as three AND rows, the form the whole-body
     // passes that follow see.
     "expand_xor",
@@ -56,6 +59,9 @@ pub const PASS_NAMES: &[&str] = &[
     "fx",
     // The generalised select transform on the roots with a negative slack in a trial map.
     "late_cofactor",
+    // The area forms (adders with a constant operand end, the script runs again with the
+    // don't-care step of `fx`) where a trial map shows slack.
+    "relax_area",
     "choices",
     // Clock gating, the Bit IR to the netlist, and the netlist.
     "clock_gating",

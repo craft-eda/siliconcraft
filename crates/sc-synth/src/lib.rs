@@ -65,6 +65,7 @@ pub mod width_reduce;
 pub use passes::runner_codes;
 pub mod canonicalize;
 pub mod dce;
+pub mod dissolve_adders;
 pub mod expand_xor;
 pub mod flatten;
 pub mod gvn;
@@ -107,6 +108,7 @@ pub use clock_gating::{
 pub use codes::CODES;
 pub use csa_merge::{CsaCfg, CsaEvidence, CsaFault, CsaMerge, CsaRefinement, csa_merge};
 pub use dce::{BitRefinement, BitSubject, Dce, DceFault, ModuleRemoval};
+pub use dissolve_adders::{DissolveAdders, DissolveFault, DissolveReport};
 pub use equiv_record::{EQUIV_RECORD, EquivRecord, RecordKind, RecordRow};
 pub use expand_array_get::{
     ExpandArrayGet, ExpandCfg, ExpandCounts, ExpandEvidence, ExpandFault, ExpandRefinement,

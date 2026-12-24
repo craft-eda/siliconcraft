@@ -7,9 +7,14 @@
 //! canonical text of the result.
 //!
 //! - Passes. A pass runs here on the IR of its anchor only: the Word IR passes `ff_extract`, `canonicalize`, `width_reduce`, `gvn` and `lower`, and the
-//!   Bit IR passes `dce`, `clock_gating`, `strash`, `expand_xor`, `balance`, `rewrite`, `refactor`, `resub`, `fraig` and `dc2`. `lower` and `clock_gating` read the library set
+//!   Bit IR passes `dce`, `clock_gating`, `strash`, `dissolve_adders`, `expand_xor`, `balance`, `rewrite`, `refactor`, `resub`, `fraig` and `dc2`. `lower` and `clock_gating` read the library set
 //!   that [`run_text`] is given. A nest (`modules(..)`) is refused (`SYN1505`): every pass here
 //!   already runs its units in parallel.
+//! - Regions. A pipeline that names `dissolve_adders` lowers with the arithmetic marks of the
+//!   stage `lower` ([`LowerOpts::in_flow`]): the regions and their records go into the database
+//!   of the text, and the printed Bit IR has their tags and one `// record` line for each live
+//!   region with a record. The regions that `dissolve_adders` ends and those that `expand_xor`
+//!   and the logic passes lose end after the Bit IR segment, as the stage `logic_opt` ends them.
 //! - Netlist. [`run_netlist`] runs the pass `insert_ties` on a database that holds the netlist,
 //!   through the runner on a [`crate::netlist::NetlistSubject`] (the database is lent for the call and is back
 //!   in place on every exit, a panic included). It takes a design, not a text: the text of a
@@ -30,9 +35,9 @@
 //!   `legalize_dff` takes `carriers` (which controls a usable flop carries), `gating` and
 //!   `holds` (the rule `holds` for groups of at least that many flops);
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
-//!   `max_candidates` (the knobs `synth.clock_gating.*`); `rewrite` and `refactor` take `zeros`, `resub` takes `k` and `n`, `fraig` takes `conflicts`; `balance` and `dc2` take none. Another option, or a value of another type, is `SYN1504`.
+//!   `max_candidates` (the knobs `synth.clock_gating.*`); `rewrite` and `refactor` take `zeros`, `resub` takes `k` and `n`, `fraig` takes `conflicts`; `balance`, `dc2` and `dissolve_adders` take none. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
-//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `expand_xor.<fault>`, `balance.<fault>`, `rewrite.<fault>`, `refactor.<fault>`, `resub.<fault>`, `fraig.<fault>`, `dc2.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `dce.read_at_one_instance`, `dce.register_filter`, `insert_ties.wrong_value`,
+//!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `expand_xor.<fault>`, `dissolve_adders.<fault>`, `balance.<fault>`, `rewrite.<fault>`, `refactor.<fault>`, `resub.<fault>`, `fraig.<fault>`, `dc2.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `dce.read_at_one_instance`, `dce.register_filter`, `insert_ties.wrong_value`,
 //!   `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held` and `ff_extract.onehot_join_cond`). The pass tests run a case against a mutation and must see
 //!   it fail; no command reads one.
 //! - Cost. One run reads the text, runs the passes one after the other (each in parallel inside)
@@ -45,6 +50,7 @@ use sc_api::diag::{Code, Diagnostic};
 use sc_api::knob::{KnobValue, Knobs as _};
 use sc_bit::BitIr;
 use sc_check::CheckKnobs;
+use sc_core::id::DpRegionId;
 use sc_db::{Db, DpRegionTable, LibSet};
 use sc_kernel::{Env, fail_in};
 use sc_pass::{IrKind, Item, PassMeta, PassSpec, Pipeline, run_pass, run_transition};
@@ -60,6 +66,7 @@ use crate::codes::{
     SYN1510, SYN1511,
 };
 use crate::dce::{BitRefinement, BitSubject, Dce, DceFault};
+use crate::dissolve_adders::{DissolveAdders, DissolveFault};
 use crate::expand_xor::{ExpandXor, ExpandXorFault};
 use crate::ff_extract::{Carriers, ControlFault, FfExtract, FlopKind};
 use crate::inline::{Inline, PIN_MATCH_STEPS, PinFault};
@@ -113,6 +120,8 @@ pub enum Mutation {
     Strash(StrashFault),
     /// A fault of `expand_xor`.
     ExpandXor(ExpandXorFault),
+    /// A fault of `dissolve_adders`.
+    Dissolve(DissolveFault),
     /// A fault of the sharing of `resource_share`.
     ResourceShare(ShareFault),
     /// A fault of a pass of the script of the logic optimisation: the pass, the name of the hook
@@ -247,6 +256,7 @@ impl Mutation {
                 .map(|f| Mutation::FfExtract(*f)),
             "strash" => StrashFault::parse(rest).map(Mutation::Strash),
             "expand_xor" => ExpandXorFault::parse(rest).map(Mutation::ExpandXor),
+            "dissolve_adders" => DissolveFault::parse(rest).map(Mutation::Dissolve),
             "balance" | "rewrite" | "refactor" | "resub" | "fraig" | "dc2" | "fx" => fault_hooks()
                 .into_iter()
                 .find(|(p, n, _)| *p == group && *n == rest)
@@ -328,6 +338,7 @@ impl Mutation {
             Mutation::FfExtract(f) => format!("ff_extract.{}", f.name()),
             Mutation::Strash(f) => format!("strash.{}", f.name()),
             Mutation::ExpandXor(f) => format!("expand_xor.{}", f.name()),
+            Mutation::Dissolve(f) => format!("dissolve_adders.{}", f.name()),
             Mutation::Command(p, n, _) => format!("{p}.{n}"),
             Mutation::ResourceShare(f) => format!("resource_share.{}", f.name()),
             Mutation::ExpandArrayGet(f) => format!("expand_array_get.{}", f.name()),
@@ -360,6 +371,7 @@ impl Mutation {
         v.extend(NumberFault::ALL.iter().map(|f| Mutation::Gvn(*f)));
         v.extend(StrashFault::ALL.iter().map(|f| Mutation::Strash(*f)));
         v.extend(ExpandXorFault::ALL.iter().map(|f| Mutation::ExpandXor(*f)));
+        v.extend(DissolveFault::ALL.iter().map(|f| Mutation::Dissolve(*f)));
         v.extend(
             fault_hooks()
                 .into_iter()
@@ -500,10 +512,27 @@ impl BitText {
         BitText { db, ir }
     }
 
-    /// The canonical text of the IR.
+    /// The canonical text of the IR, then one line for each live region with an arithmetic
+    /// record (`// record <name> <kind> parent <name or ->`), in ID order: the regions that a
+    /// lowering with the marks made and that no pass ended.
     #[must_use]
     pub fn print(&self) -> String {
-        sc_bit::text::print(&self.ir, &self.db.snapshot().design)
+        use sc_core::names::NameLookup as _;
+        let snap = self.db.snapshot();
+        let d = &snap.design;
+        let mut out = sc_bit::text::print(&self.ir, d);
+        let name = |r: DpRegionId| d.name(*d.dp_regions.name.get(r.raw())).to_owned();
+        for k in 0..d.dp_regions.len() {
+            let r = DpRegionId::new(k);
+            if !d.dp_regions.is_alive(r) {
+                continue;
+            }
+            if let Some(rec) = d.dp_regions.record(r) {
+                let parent = rec.parent.map_or_else(|| "-".to_owned(), name);
+                let _ = writeln!(out, "// record {} {:?} parent {parent}", name(r), rec.kind);
+            }
+        }
+        out
     }
 
     /// The database that holds the regions of the text, for a host that runs passes which read
@@ -952,15 +981,22 @@ pub fn host_env(step: &str) -> Env {
     env
 }
 
+/// The regions that a lowering with the arithmetic marks opened, in ID order from the next free
+/// region of the text: name, record and the addends of a counter tree (empty for none).
+type Marked = Vec<(String, sc_db::ArithRecord, Vec<sc_db::Addend>)>;
+
 /// The Bit IR of the Word IR `subject`, by the pass `lower` through the runner: the library set
-/// of the session (`libs`), the usable cells it gives under `synth.dont_use`, no datapath
-/// regions (the text of an IR holds none).
+/// of the session (`libs`), the usable cells it gives under `synth.dont_use`. With `marks` the
+/// adders, carry chains and counter trees are regions as the stage `lower` makes them
+/// ([`LowerOpts::in_flow`]), returned for the caller to add to the database of the text;
+/// without, there are no arithmetic regions.
 fn lower_word(
     subject: &WordSubject,
     env: &mut Env,
     libs: Option<&Arc<LibSet>>,
     fault: CastFault,
-) -> Result<BitSubject, Diagnostic> {
+    marks: bool,
+) -> Result<(BitSubject, Marked), Diagnostic> {
     let Some(libs) = libs else {
         return Err(err(
             SYN0110,
@@ -971,25 +1007,43 @@ fn lower_word(
         DontUse::from_knobs(&env.knobs).map_err(|d| fail_in(env, d, "reading synth.dont_use"))?;
     let lib = MatchLib::new(libs, &dont_use)
         .map_err(|d| fail_in(env, d, "reading the usable library"))?;
-    let mut opts = LowerOpts::for_flow(DatapathKnobs::from_values(&env.knobs)?);
+    let datapath = DatapathKnobs::from_values(&env.knobs)?;
+    let base = subject.regions.len();
+    let mut opts = if marks {
+        LowerOpts::in_flow(datapath, base)
+    } else {
+        LowerOpts::for_flow(datapath)
+    };
     opts.cast_fault = fault;
-    let mut pass = Lower::new(libs, &lib, &subject.regions, subject.regions.len(), opts);
+    let mut pass = Lower::new(libs, &lib, &subject.regions, base, opts);
     let refinement = LowerRefinement::default();
     let made = run_transition(env, &mut pass, subject, &refinement);
     for d in refinement.take_rest() {
         env.emit(d);
     }
-    made.map(|(to, _)| to)
+    let (to, _) = made?;
+    let rest = &pass.rest;
+    let marked = rest
+        .regions
+        .iter()
+        .enumerate()
+        .map(|(k, (name, record))| {
+            let addends = rest.region_addends.get(k).cloned().unwrap_or_default();
+            (name.clone(), *record, addends)
+        })
+        .collect();
+    Ok((to, marked))
 }
 
 /// Runs the Word IR passes `list` on `subject`, in order. A `lower` at the end hands the Bit
-/// IR over.
+/// IR over, with the regions it marked when `marks` (see [`lower_word`]).
 fn word_segment(
     subject: &mut WordSubject,
     list: &mut [WordPass],
     env: &mut Env,
     libs: Option<&Arc<LibSet>>,
-) -> Result<Option<BitSubject>, Diagnostic> {
+    marks: bool,
+) -> Result<Option<(BitSubject, Marked)>, Diagnostic> {
     let n = list.len();
     for (i, p) in list.iter_mut().enumerate() {
         match p {
@@ -1051,7 +1105,7 @@ fn word_segment(
                         ),
                     ));
                 }
-                return lower_word(subject, env, libs, *fault).map(Some);
+                return lower_word(subject, env, libs, *fault, marks).map(Some);
             }
         };
     }
@@ -1085,7 +1139,7 @@ pub fn run_word(
     }
     let mut subject = word_subject(text);
     let mut env = env("pass.word");
-    if word_segment(&mut subject, &mut list, &mut env, None)?.is_some() {
+    if word_segment(&mut subject, &mut list, &mut env, None, false)?.is_some() {
         return Err(err(
             SYN1507,
             format!("pipeline `{pipeline}` changes the IR: run it across IRs"),
@@ -1120,6 +1174,7 @@ pub const BIT_PASSES: &[PassMeta] = &[
     LegalizeDff::META,
     ClockGating::META,
     Strash::META,
+    DissolveAdders::META,
     ExpandXor::META,
     LogicCommand::BALANCE,
     LogicCommand::REWRITE,
@@ -1331,13 +1386,13 @@ fn legalize_dff_pass(
 /// `conflicts` of `fraig`), each the knob it names, checked against the definition of the knob
 /// (type and range); a value that the text does not give is the default of the knob, as in the
 /// stage. Another option or a value that the knob refuses is `SYN1504`. The pass runs with its
-/// check `CompactionRefinement`.
+/// check `CompactionRefinement`; the regions it lost are given back.
 fn command_pass(
     subject: &mut BitSubject,
     spec: &PassSpec,
     mutation: Option<Mutation>,
     env: &mut Env,
-) -> Result<(), Diagnostic> {
+) -> Result<Vec<DpRegionId>, Diagnostic> {
     let Some(meta) = LogicCommand::METAS.iter().find(|m| m.name == spec.name) else {
         return Err(unknown_pass(spec, BIT_PASSES));
     };
@@ -1382,12 +1437,12 @@ fn command_pass(
     }
     let check = pass.check();
     run_pass(env, &mut pass, subject, &check)?;
-    // the notes of the roles come in module order; the text of an IR holds no roles, so no
-    // region is lost here and none is dissolved (`pass.report.lost` is empty)
+    // the notes of the roles come in module order; the regions lost are ended by the caller
+    // after its segment, as the stage ends them
     for d in std::mem::take(&mut pass.report.notes) {
         env.emit(d);
     }
-    Ok(())
+    Ok(std::mem::take(&mut pass.report.lost))
 }
 
 /// The name of the pass `inline`: the copy of every instance into the one root, with a buffer
@@ -1576,20 +1631,24 @@ fn port_constants_pass(
     ran.map(|_| ())
 }
 
-/// Runs the Bit IR passes `specs` on `subject`, in order.
+/// Runs the Bit IR passes `specs` on `subject`, in order, and gives the regions to end,
+/// ascending: those that `dissolve_adders` ended and those that `expand_xor` and the logic
+/// passes lost, as the stage `logic_opt` collects them.
 fn bit_segment(
     subject: &mut BitSubject,
     specs: &[PassSpec],
     mutation: Option<Mutation>,
     env: &mut Env,
     libs: Option<&Arc<LibSet>>,
-) -> Result<(), Diagnostic> {
+) -> Result<Vec<DpRegionId>, Diagnostic> {
+    let mut ended: Vec<DpRegionId> = Vec::new();
     for s in specs {
         if s.name == Dce::META.name {
             only_blocks(s)?;
         } else if s.name != ClockGating::META.name
             && s.name != LegalizeDff::META.name
             && s.name != Strash::META.name
+            && s.name != DissolveAdders::META.name
             && s.name != ExpandXor::META.name
             && s.name != INLINE
             && s.name != PORT_CONSTANTS
@@ -1608,7 +1667,9 @@ fn bit_segment(
         } else if s.name == LegalizeDff::META.name {
             legalize_dff_pass(subject, s, mutation, env, libs)?;
         } else if LogicCommand::METAS.iter().any(|m| m.name == s.name) {
-            command_pass(subject, s, mutation, env)?;
+            ended.extend(command_pass(subject, s, mutation, env)?);
+        } else if s.name == DissolveAdders::META.name {
+            ended.extend(dissolve_pass(subject, s, mutation, env)?);
         } else if s.name == Strash::META.name {
             no_options(s)?;
             let mut pass = Strash::default();
@@ -1623,6 +1684,7 @@ fn bit_segment(
                 pass.fault = Some(f);
             }
             run_pass(env, &mut pass, subject, &RewriteRefinement)?;
+            ended.extend(pass.report.lost.iter().copied());
         } else {
             let mut pass = Dce::default();
             if let Some(Mutation::Dce(f)) = mutation {
@@ -1635,7 +1697,47 @@ fn bit_segment(
             run_pass(env, &mut pass, subject, &BitRefinement)?;
         }
     }
+    ended.sort_unstable();
+    ended.dedup();
+    Ok(ended)
+}
+
+/// Ends the regions `ended` in the text `bit`: their tags (and roles) come off the Bit IR and
+/// their records are dissolved in the database of the text, in one transaction, as the stage
+/// `logic_opt` ends them.
+fn end_regions(bit: &mut BitText, ended: &[DpRegionId]) -> Result<(), Diagnostic> {
+    if ended.is_empty() {
+        return Ok(());
+    }
+    if let (Some(ir), _) = bit.ir.clear_dp_regions_batch(ended) {
+        bit.ir = ir;
+    }
+    let mut t = bit.db.begin();
+    let live: Vec<DpRegionId> = ended
+        .iter()
+        .copied()
+        .filter(|&r| r.raw() < t.design().dp_regions.len() && t.design().dp_regions.is_alive(r))
+        .collect();
+    t.dissolve_dp_regions(&live).map_err(Diagnostic::from)?;
+    let _ = t.commit("pass.bit.end_regions");
     Ok(())
+}
+
+/// Runs `dissolve_adders` (it has no option: another is `SYN1504`) with its check
+/// `RewriteRefinement`, and gives the regions it ended.
+fn dissolve_pass(
+    subject: &mut BitSubject,
+    spec: &PassSpec,
+    mutation: Option<Mutation>,
+    env: &mut Env,
+) -> Result<Vec<DpRegionId>, Diagnostic> {
+    no_options(spec)?;
+    let mut pass = DissolveAdders::default();
+    if let Some(Mutation::Dissolve(f)) = mutation {
+        pass.fault = Some(f);
+    }
+    run_pass(env, &mut pass, subject, &RewriteRefinement)?;
+    Ok(std::mem::take(&mut pass.report.regions))
 }
 
 /// Runs the Bit IR pipeline `pipeline` (`bit(dce)`) on `text`. The tops of the
@@ -1653,9 +1755,9 @@ pub fn run_bit(
     let specs = passes(pipeline, IrKind::Bit)?;
     let mut subject = bit_subject(text, None);
     let mut env = env("pass.bit");
-    bit_segment(&mut subject, &specs, mutation, &mut env, None)?;
+    let ended = bit_segment(&mut subject, &specs, mutation, &mut env, None)?;
     text.ir = subject.ir;
-    Ok(())
+    end_regions(text, &ended)
 }
 
 /// An IR text that a pipeline runs on: the subject that the segments of a pipeline hand over.
@@ -1711,6 +1813,14 @@ pub fn run_text(
             format!("pipeline `{pipeline}`, column {}: {}", e.column, e.message),
         )
     })?;
+    // The one pass of this host that reads the region records: with it, `lower` marks the
+    // arithmetic as the stage `lower` does.
+    let marks = parsed.segments().iter().any(|(anchor, items)| {
+        *anchor == IrKind::Bit
+            && items
+                .iter()
+                .any(|i| matches!(i, Item::Pass(p) if p.name == DissolveAdders::META.name))
+    });
     let mut cur = text;
     for (anchor, items) in parsed.segments() {
         if anchor != cur.ir() {
@@ -1746,28 +1856,48 @@ pub fn run_text(
                 }
                 let mut subject = word_subject(&word);
                 let mut env = env("pass.word");
-                match word_segment(&mut subject, &mut list, &mut env, libs)? {
+                match word_segment(&mut subject, &mut list, &mut env, libs, marks)? {
                     None => {
                         word.ir = subject.ir;
                         IrText::Word(word)
                     }
-                    // The database of the text goes with the subject: the regions are its.
-                    Some(bit) => IrText::Bit(BitText {
-                        db: word.db,
-                        ir: bit.ir,
-                    }),
+                    // The database of the text goes with the subject: the regions are its, and
+                    // those the lowering marked are added in ID order.
+                    Some((bit, marked)) => {
+                        let mut db = word.db;
+                        add_marked(&mut db, marked)?;
+                        IrText::Bit(BitText { db, ir: bit.ir })
+                    }
                 }
             }
             IrText::Bit(mut bit) => {
                 let mut subject = bit_subject(&bit, libs);
                 let mut env = env("pass.bit");
-                bit_segment(&mut subject, &specs, mutation, &mut env, libs)?;
+                let ended = bit_segment(&mut subject, &specs, mutation, &mut env, libs)?;
                 bit.ir = subject.ir;
+                end_regions(&mut bit, &ended)?;
                 IrText::Bit(bit)
             }
         };
     }
     Ok(cur)
+}
+
+/// Adds the regions `marked` of a lowering to `db`, in one transaction: each with its record,
+/// and the addends of a counter tree on its region.
+fn add_marked(db: &mut Db, marked: Marked) -> Result<(), Diagnostic> {
+    if marked.is_empty() {
+        return Ok(());
+    }
+    let mut t = db.begin();
+    for (name, record, addends) in marked {
+        let id = t.add_dp_region_with(&name, record);
+        if !addends.is_empty() {
+            t.set_dp_addends(id, addends).map_err(Diagnostic::from)?;
+        }
+    }
+    let _ = t.commit("pass.lower.regions");
+    Ok(())
 }
 
 // ---- the netlist ---------------------------------------------------------------------------------

@@ -3016,12 +3016,11 @@ impl BitIr {
         self.apply_retag(&plan)
     }
 
-    /// Clears every datapath region tag in `regions` in one pass over the IR, returning the
-    /// updated IR when anything changed and a flag per region telling whether it appeared here.
-    pub(crate) fn clear_dp_regions_batch(
-        &self,
-        regions: &[DpRegionId],
-    ) -> (Option<BitIr>, Vec<bool>) {
+    /// Clears every datapath region tag in `regions` in one pass over the IR (and the boundary
+    /// literals of those regions), returning the updated IR when anything changed and a flag per
+    /// region telling whether it appeared here.
+    #[must_use]
+    pub fn clear_dp_regions_batch(&self, regions: &[DpRegionId]) -> (Option<BitIr>, Vec<bool>) {
         let plan = self.plan_retag(regions, None);
         if !plan.changed() {
             return (None, plan.hits);

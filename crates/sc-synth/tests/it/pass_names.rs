@@ -3,9 +3,10 @@
 
 use sc_pass::names::{banned_spelling, camel, is_pass_name, is_snake};
 use sc_synth::{
-    Canonicalize, ClockGating, Dce, ExpandArrayGet, ExpandMul, ExpandShiftx, ExpandXor, FfExtract,
-    Gvn, InsertTies, LogicCommand, Lower, MarkArrayReads, MemoryMap, MemoryShare, Predecode,
-    RefineUndef, ResourceShare, Scan, Scorr, SeqConstprop, Sroa, Techmap, WidthReduce,
+    Canonicalize, ClockGating, Dce, DissolveAdders, ExpandArrayGet, ExpandMul, ExpandShiftx,
+    ExpandXor, FfExtract, Gvn, InsertTies, LogicCommand, Lower, MarkArrayReads, MemoryMap,
+    MemoryShare, Predecode, RefineUndef, ResourceShare, Scan, Scorr, SeqConstprop, Sroa, Techmap,
+    WidthReduce,
 };
 
 /// The id of a pass and the last segment of the name of its type.
@@ -35,6 +36,7 @@ fn registered() -> Vec<(&'static str, String)> {
         row::<SeqConstprop>(SeqConstprop::META.name),
         row::<Scorr>(Scorr::META.name),
         row::<Dce>(Dce::META.name),
+        row::<DissolveAdders>(DissolveAdders::META.name),
         row::<ExpandXor>(ExpandXor::META.name),
         row::<ClockGating<'static>>(ClockGating::META.name),
         row::<Techmap<'static>>(Techmap::META.name),
@@ -83,6 +85,7 @@ fn the_ids_of_the_passes_are_the_expected_ones() {
             "seq_constprop",
             "scorr",
             "dce",
+            "dissolve_adders",
             "expand_xor",
             "clock_gating",
             "techmap",
