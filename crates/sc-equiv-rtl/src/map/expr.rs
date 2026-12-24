@@ -3091,21 +3091,6 @@ impl ExprCtx<'_> {
         }))
     }
 
-    /// The lvalue `e` when it is a chain of element selects and members of packed structs over
-    /// one variable (`a[i][j].f`) and at least one index is not a constant, else `None`.
-    ///
-    /// Every select places its element at the position of the index value; the placements of a
-    /// chain are the products of the placements of its selects, each with the condition that
-    /// all its indices have those values (the `&` of the `index == value` conditions, so an
-    /// index with an x bit gives an x condition, 11.4.5). An index value outside its array writes
-    /// nothing (11.5.1). Cost: one placement, one `==` and one `&` for each combination of index
-    /// values: `O(product of the array lengths)`.
-    ///
-    /// # Errors
-    ///
-    /// `EQV0101` for a base that is not one static variable, a member that is not a field of a
-    /// packed struct, a constant index outside its array, or a range select inside the chain
-    /// (one on top of it is [`ExprCtx::part_of_chain`]).
     /// The write that the lvalue `e` stands for when a constant index of its selects lies outside
     /// the elements of what it selects from: a write of nothing (7.4.5, 11.5.1), whatever the
     /// other selects say. Only an index that reads a known variable of a loop counts; any
@@ -3145,6 +3130,21 @@ impl ExprCtx<'_> {
         }))
     }
 
+    /// The lvalue `e` when it is a chain of element selects and members of packed structs over
+    /// one variable (`a[i][j].f`) and at least one index is not a constant, else `None`.
+    ///
+    /// Every select places its element at the position of the index value; the placements of a
+    /// chain are the products of the placements of its selects, each with the condition that
+    /// all its indices have those values (the `&` of the `index == value` conditions, so an
+    /// index with an x bit gives an x condition, 11.4.5). An index value outside its array writes
+    /// nothing (11.5.1). Cost: one placement, one `==` and one `&` for each combination of index
+    /// values: `O(product of the array lengths)`.
+    ///
+    /// # Errors
+    ///
+    /// `EQV0101` for a base that is not one static variable, a member that is not a field of a
+    /// packed struct, a constant index outside its array, or a range select inside the chain
+    /// (one on top of it is [`ExprCtx::part_of_chain`]).
     fn select_chain(&mut self, e: &Node) -> R<Option<DynLv>> {
         let Some((symbol, places, four_state)) = self.chain_places(e)? else {
             return Ok(None);

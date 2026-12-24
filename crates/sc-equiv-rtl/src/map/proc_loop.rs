@@ -977,7 +977,7 @@ impl Lower<'_, '_> {
     ///
     /// A constant decides it; x and z count as false. A condition that is a signal ends the
     /// loop on the paths where it is false: it is `if (!cond) break;` in front of the iteration
-    /// (12.7.1, p. 330: "if the condition is false, the loop shall exit"), so an x condition merges
+    /// (12.7.1, p. 330), so an x condition merges
     /// the paths as the `if` rule says. The loop has a bound when the condition is true for no
     /// value of the signals it reads ([`crate::map::constant::never_true`]), which needs a known
     /// variable in it: `i <= n` with an `n` of 3 bits ends at `i = 8`. Without a known variable
