@@ -69,6 +69,7 @@ fn band(range: f64) -> sc_synth::BandIn {
         wns_ps: -300.0,
         range,
         narrow: 0.2,
+        widened: 0,
     }
 }
 
@@ -170,6 +171,7 @@ fn the_note_of_a_narrowed_band_names_the_halvings() {
         wns_ps: -60.0,
         range: 0.04,
         narrow: 0.2,
+        widened: 0,
     };
     let (eps, note) = sc_synth::critical_epsilon(b, true, None, "gain");
     assert_eq!(eps, 10.0);
@@ -178,4 +180,32 @@ fn the_note_of_a_narrowed_band_names_the_halvings() {
         m.ends_with("0.04 times the delay of the worst path, halved 2 times for a worst slack within 0.2 times that delay (`map.critical_narrow`)"),
         "{m}"
     );
+}
+
+/// A loop of rounds doubles the band after a round that changed nothing: the epsilon is the
+/// band of the rule times two for each doubling, from the knob, from the registered range and
+/// from a measured error.
+#[test]
+fn the_band_is_doubled_once_for_each_widening() {
+    let b = |widened| sc_synth::BandIn {
+        path_ps: 1000.0,
+        wns_ps: -60.0,
+        range: 0.04,
+        narrow: 0.2,
+        widened,
+    };
+    assert_eq!(sc_synth::critical_epsilon(b(0), true, None, "gain").0, 10.0);
+    assert_eq!(sc_synth::critical_epsilon(b(1), true, None, "gain").0, 20.0);
+    assert_eq!(sc_synth::critical_epsilon(b(3), true, None, "gain").0, 80.0);
+    // The registered range of 0.03: 30 ps of the path, halved twice, doubled twice.
+    assert_eq!(
+        sc_synth::critical_epsilon(b(2), false, None, "gain").0,
+        30.0
+    );
+    let measured = sc_synth::TimerError {
+        ps: 7.0,
+        source: "a test".to_owned(),
+    };
+    let (eps, note) = sc_synth::critical_epsilon(b(1), false, Some(&measured), "gain");
+    assert_eq!((eps, note.is_none()), (14.0, true));
 }

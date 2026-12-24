@@ -1,0 +1,49 @@
+# RUN: netlist(remap_timing)
+# MUTATE: remap.no_widen
+sc.netlist 1
+liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
+tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+wire_rc 0.001 0.1
+sdc create_clock -name clk -period 0.05 [get_ports clk]
+sdc set_input_delay 0.008 -clock clk [get_ports {a b}]
+sdc set_output_delay 0.045 -clock clk [get_ports y0]
+sdc set_output_delay 0.0285 -clock clk [get_ports y1]
+module top (clk, a, b, y0, y1);
+  // The worst path is a, g0, g1, y0: slack -66.2 ps on a path of 63 ps, so the band is 1.9 ps.
+  // The side path a, g0, g2, g3, y1 is less critical by more than the band and by less than
+  // twice the band. Round 1 takes g0 and g1, whose cover is the cells they have, and makes no
+  // edit. Round 2 reads twice the band, takes g2 and g3 too, and its cover has one inverter of
+  // a for y1 and for the input of the NAND: the worst slack rises to -38.6 ps and the round is
+  // kept. Rounds 3 and 4 make no edit, on the band and on twice the band, and the rounds end.
+  // With the fault the rounds end on round 1 and the two inverters of the side path stay.
+  input clk, a, b;
+  output y0, y1;
+  wire na, p;
+  sky130_fd_sc_hd__inv_1 g0 (.A(a), .Y(na));
+  sky130_fd_sc_hd__nand2_1 g1 (.A(na), .B(b), .Y(y0));
+  sky130_fd_sc_hd__inv_1 g2 (.A(na), .Y(p));
+  sky130_fd_sc_hd__inv_1 g3 (.A(p), .Y(y1));
+endmodule
+# CHECK:   sky130_fd_sc_hd__inv_1 g4 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .Y(y1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g5 (
+# CHECK-NEXT:     .A(y1),
+# CHECK-NEXT:     .B(b),
+# CHECK-NEXT:     .Y(y0)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK: // diag SYN0465: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 1.8970651233834026 ps, the registered `map.critical_range` of 0.03 times the delay of the worst path
+# CHECK-NEXT: // diag OPT0241: round 1 of the remap made no edit: every one of 1 regions has the cells its cover gives and no cell needs another size; the worst slack is -66.236 ps and the next round reads 2 times the critical band
+# CHECK-NEXT: // diag OPT0233: round 2 of the remap took an arrival-driven form in 1 regions and was run without the forms too: worst slack -87.876 ps and area 11.261 um2 with the forms, worst slack -38.592 ps and area 7.507 um2 without them; the round without the forms stays
+# CHECK-NEXT: // diag OPT0241: round 3 of the remap made no edit: every one of 1 regions has the cells its cover gives and no cell needs another size; the worst slack is -38.592 ps and the next round reads 2 times the critical band
+# CHECK-NEXT: // diag OPT0085: round 4 of the remap made no edit: every one of 1 regions has the cells its cover gives and no cell needs another size; the rounds end

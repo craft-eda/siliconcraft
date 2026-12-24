@@ -1037,6 +1037,8 @@ fn covers_on(
         } else {
             u64::try_from(s.rk.region_cost).unwrap_or(1)
         },
+        widen: 0,
+        widened: 0,
         checks: checks.as_ref(),
         phase: Some("restructure"),
         label: "opt.restructure",

@@ -164,6 +164,8 @@ pub(crate) fn run(
         lib,
         opts,
         region_cost: bound,
+        widen: 0,
+        widened: 0,
         checks,
         phase: None,
         label: "map",

@@ -211,13 +211,35 @@ fn a_round_that_does_not_improve_is_undone_with_opt0080() {
     let start = c.db.snapshot().design;
     let out = remap(&mut c);
     assert_eq!(out["stop"], "no_gain", "{out}");
-    assert_eq!(out["undone_rounds"], 1, "{out}");
+    // The round with no gain is undone and so is the one round on twice the band that follows
+    // it (`opt.remap_timing.widen` is 1), which gains nothing either.
+    assert_eq!(out["undone_rounds"], 2, "{out}");
+    let kept = out["kept_rounds"].as_i64().unwrap();
     let rounds = out["rounds"].as_array().unwrap();
-    assert_eq!(rounds.last().unwrap()["kept"], false, "{out}");
-    assert!(codes(&mut c).contains(&"OPT0080".to_owned()));
+    assert_eq!(rounds.len(), usize::try_from(kept).unwrap() + 2, "{out}");
+    for r in &rounds[rounds.len() - 2..] {
+        assert_eq!(r["kept"], false, "{out}");
+    }
+    let notes = emitted(&mut c);
+    let of = |code: &str| -> Vec<&str> {
+        notes
+            .iter()
+            .filter(|d| d.code().as_str() == code)
+            .map(|d| d.message.as_str())
+            .collect()
+    };
+    // Each undone round has its `OPT0080`, and the first is followed by the wider round.
+    assert_eq!(of("OPT0080").len(), 2, "{:?}", of("OPT0080"));
+    let wider = of("OPT0241");
+    assert_eq!(wider.len(), 1, "{wider:?}");
+    assert!(
+        wider[0].starts_with(&format!("round {} of the remap was undone; ", kept + 1))
+            && wider[0].ends_with("the next round reads 2 times the critical band"),
+        "{}",
+        wider[0]
+    );
     // The design is the one after the last kept round: the same command stopped there by its
     // round limit gives the same netlist and the same number of applied groups.
-    let kept = out["kept_rounds"].as_i64().unwrap();
     let mut d = mapped(300);
     knob(&mut d, "opt.remap_timing.rounds", KnobValue::Int(kept));
     knob(
@@ -588,24 +610,60 @@ fn a_sized_region_is_not_spliced_again_and_keeps_its_instances() {
         let mut c = fanout_ctx(4, "nand2_1", period);
         knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(rounds));
         let out = remap(&mut c);
-        (out, insts(&c), master_of_g0(&c))
+        let notes: Vec<(String, String)> = emitted(&mut c)
+            .iter()
+            .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+            .collect();
+        (out, insts(&c), master_of_g0(&c), notes)
     };
-    let (one, insts_one, master) = run(1);
+    let (one, insts_one, master, _) = run(1);
     assert_eq!(one["kept_rounds"], 1, "{one}");
     assert_ne!(master, "sky130_fd_sc_hd__nand2_1", "{one}");
-    let (many, insts_many, _) = run(8);
+    let (many, insts_many, _, notes) = run(8);
     // The second round finds the cells it would make already there: no splice, nothing to
-    // size, and the rounds end with `OPT0085` instead of making and undoing a copy.
+    // size. The third round reads twice the band (`OPT0241`), finds the same, and the rounds
+    // end with `OPT0085` instead of making and undoing a copy.
     assert_eq!(many["stop"], "no_gate", "{many}");
-    // The round that made no edit is stored, not kept, with what the scope found.
+    // Each round that made no edit is stored, not kept, with what the scope found.
     let rounds = many["rounds"].as_array().unwrap();
-    assert_eq!(rounds.len(), 2, "{many}");
-    assert_eq!(rounds[1]["kept"], false, "{many}");
-    assert_eq!(rounds[1]["found"], 1, "{many}");
-    assert_eq!(rounds[1]["unchanged"], 1, "{many}");
-    assert_eq!(rounds[1]["created"], 0, "{many}");
+    assert_eq!(rounds.len(), 3, "{many}");
+    for r in &rounds[1..] {
+        assert_eq!(r["kept"], false, "{many}");
+        assert_eq!(r["found"], 1, "{many}");
+        assert_eq!(r["unchanged"], 1, "{many}");
+        assert_eq!(r["created"], 0, "{many}");
+        assert_eq!(r["resized"], 0, "{many}");
+    }
+    assert_eq!(many["kept_rounds"], 1, "{many}");
     assert_eq!(many["undone_rounds"], 0, "{many}");
     assert_eq!(insts_many, insts_one);
+    let of = |code: &str| -> Vec<&str> {
+        notes
+            .iter()
+            .filter(|n| n.0 == code)
+            .map(|n| n.1.as_str())
+            .collect()
+    };
+    let no_edit = "made no edit: every one of 1 regions has the cells its cover gives and no cell needs another size";
+    assert_eq!(
+        of("OPT0241"),
+        [format!(
+            "round 2 of the remap {no_edit}; the worst slack is -20.000 ps and the next round reads 2 times the critical band"
+        )]
+    );
+    assert_eq!(
+        of("OPT0085"),
+        [format!("round 3 of the remap {no_edit}; the rounds end")]
+    );
+    // With `opt.remap_timing.widen = 0` the rounds end on the second round.
+    let mut c = fanout_ctx(4, "nand2_1", period);
+    knob(&mut c, "opt.remap_timing.rounds", KnobValue::Int(8));
+    knob(&mut c, "opt.remap_timing.widen", KnobValue::Int(0));
+    let narrow = remap(&mut c);
+    assert_eq!(narrow["stop"], "no_gate", "{narrow}");
+    assert_eq!(narrow["rounds"].as_array().unwrap().len(), 2, "{narrow}");
+    assert!(!codes(&mut c).contains(&"OPT0241".to_owned()));
+    assert_eq!(insts(&c), insts_one);
 }
 
 #[test]
@@ -617,10 +675,16 @@ fn a_region_left_as_it_is_only_grows() {
     let out = remap(&mut c);
     assert_eq!(out["stop"], "no_gate", "{out}");
     assert_eq!(out["kept_rounds"], 0, "{out}");
-    assert_eq!(out["rounds"][0]["kept"], false, "{out}");
-    assert_eq!(out["rounds"][0]["found"], 1, "{out}");
+    // The first round and the round on twice the band that follows it.
+    let rounds = out["rounds"].as_array().unwrap();
+    assert_eq!(rounds.len(), 2, "{out}");
+    for r in rounds {
+        assert_eq!(r["kept"], false, "{out}");
+        assert_eq!(r["found"], 1, "{out}");
+        assert_eq!(r["resized"], 0, "{out}");
+    }
     assert_eq!(master_of_g0(&c), "sky130_fd_sc_hd__nand2_4", "{out}");
-    // The note says the round made no edit.
+    // The note says the last round made no edit.
     let notes = emitted(&mut c);
     let n = notes
         .iter()
@@ -628,7 +692,7 @@ fn a_region_left_as_it_is_only_grows() {
         .expect("OPT0085");
     assert!(
         n.message
-            .starts_with("round 1 of the remap made no edit: every one of 1 regions"),
+            .starts_with("round 2 of the remap made no edit: every one of 1 regions"),
         "{}",
         n.message
     );

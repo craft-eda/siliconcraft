@@ -60,7 +60,7 @@ use serde::Serialize;
 use crate::OptRemapTimingKnobs;
 use crate::codes::{
     REMAP_AREA_UNDONE, REMAP_BOTH_WAYS, REMAP_MET, REMAP_NO_GAIN, REMAP_NO_GATE, REMAP_NO_SLACK,
-    REMAP_NO_UNIT, REMAP_RECOVER_UNDO_FAILED, REMAP_ROUND_LIMIT, REMAP_UNDO_FAILED,
+    REMAP_NO_UNIT, REMAP_RECOVER_UNDO_FAILED, REMAP_ROUND_LIMIT, REMAP_UNDO_FAILED, REMAP_WIDENED,
 };
 use crate::hooks::{RemapUnitFault, armed};
 use crate::rewrite::{RoundView, Sized, drivers_of, in_tree_regime, size_by_gain, topo_order};
@@ -769,7 +769,7 @@ impl RemapTiming {
     ])
     .with_codes(&[
         "OPT0080", "OPT0081", "OPT0082", "OPT0083", "OPT0084", "OPT0085", "OPT0086", "OPT0087",
-        "OPT0232", "OPT0233", "SYN0436",
+        "OPT0232", "OPT0233", "OPT0241", "SYN0436",
         "SYN0429", "SYN0432", "SYN0433", "SYN0461", "SYN0465",
     ])
     .with_phases(&["remap"])
@@ -1152,6 +1152,17 @@ fn body(
     // timer build again. The regions grow from the other gates, so the constants of a design do
     // not stop the remap.
     out.constant_gates = st.exclude_constants(&snap0.design, |n| view.is_constant(n));
+    // The band of `wns_range` is the one with a width to double.
+    #[allow(
+        clippy::cast_sign_loss,
+        clippy::cast_possible_truncation,
+        reason = "the knob registry keeps opt.remap_timing.widen in 0..=8"
+    )]
+    let widen = if map.critical == "wns_range" {
+        rk.widen as u32
+    } else {
+        0
+    };
     let mut rounds_of = Rounds {
         limit: rounds,
         generator: &critical,
@@ -1159,6 +1170,8 @@ fn body(
         lib: &lib,
         opts: &opts,
         region_cost: bound,
+        widen,
+        widened: 0,
         checks: checks.as_ref(),
         phase: Some("remap"),
         label: "opt.remap_timing remap",
@@ -1233,6 +1246,8 @@ fn body(
             lib: &lib,
             opts: &opts,
             region_cost: bound,
+            widen: 0,
+            widened: 0,
             checks: checks.as_ref(),
             phase: Some("remap"),
             label: "opt.remap_timing",
@@ -1402,18 +1417,7 @@ impl RoundHooks for RemapRounds<'_> {
     }
 
     fn no_edit(&mut self, cx: &mut Cx<'_>, round: u32, why: Option<&NoopWhy>, rep: &ScopeReport) {
-        let what = match why {
-            Some(NoopWhy::NoGate(n)) => format!("no gate is in the scope ({n} gates)"),
-            Some(NoopWhy::NoRegion) => format!(
-                "none of {} regions was remapped: {} could not be read, {} need a buffer the libraries lack, {} read a constant net of the timer or have a cover that reads a constant ({} of them the cover)",
-                rep.found, rep.unreadable, rep.no_buffer, rep.constant_left, rep.constant_cover
-            ),
-            Some(NoopWhy::Unchanged) => String::new(),
-            None => format!(
-                "every one of {} regions has the cells its cover gives and no cell needs another size",
-                rep.unchanged
-            ),
-        };
+        let what = no_edit_text(why, rep);
         self.out.rounds.push(no_edit_round(rep, self.cur));
         cx.env.emit(Diagnostic::new(
             REMAP_NO_GATE,
@@ -1645,6 +1649,30 @@ impl RoundHooks for RemapRounds<'_> {
     fn contested(&mut self, env: &mut sc_kernel::Env, round: u32, c: &Contest) {
         env.emit(Diagnostic::new(REMAP_BOTH_WAYS, both_ways_text(round, c)));
     }
+
+    fn widened(
+        &mut self,
+        cx: &mut Cx<'_>,
+        round: u32,
+        doublings: u32,
+        no_edit: Option<&ScopeReport>,
+    ) {
+        // A round with no edit has its row here; a round that was undone got it in `undone`.
+        let what = if let Some(rep) = no_edit {
+            self.out.rounds.push(no_edit_round(rep, self.cur));
+            format!("made no edit: {}", no_edit_text(None, rep))
+        } else {
+            "was undone".to_owned()
+        };
+        cx.env.emit(Diagnostic::new(
+            REMAP_WIDENED,
+            format!(
+                "round {round} of the remap {what}; the worst slack is {} ps and the next round reads {} times the critical band",
+                show_ps(self.cur.wns_ps),
+                1u64 << doublings.min(63)
+            ),
+        ));
+    }
 }
 
 /// The mapping options of the covers of a round, from the knobs `map`: those of the remap rounds
@@ -1657,6 +1685,22 @@ pub(crate) fn cover_opts(map: &MapKnobs) -> MapOpts {
         multi_output: map.multi_output == "on",
         scan: None,
         exact_passes: 2,
+    }
+}
+
+/// Why a round of the remap made no edit, for its note.
+fn no_edit_text(why: Option<&NoopWhy>, rep: &ScopeReport) -> String {
+    match why {
+        Some(NoopWhy::NoGate(n)) => format!("no gate is in the scope ({n} gates)"),
+        Some(NoopWhy::NoRegion) => format!(
+            "none of {} regions was remapped: {} could not be read, {} need a buffer the libraries lack, {} read a constant net of the timer or have a cover that reads a constant ({} of them the cover)",
+            rep.found, rep.unreadable, rep.no_buffer, rep.constant_left, rep.constant_cover
+        ),
+        Some(NoopWhy::Unchanged) => String::new(),
+        None => format!(
+            "every one of {} regions has the cells its cover gives and no cell needs another size",
+            rep.unchanged
+        ),
     }
 }
 

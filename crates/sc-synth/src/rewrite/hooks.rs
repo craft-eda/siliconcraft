@@ -38,6 +38,8 @@ struct Settings {
     no_contest: bool,
     /// The two ways of a round tie only on equal worst slacks.
     no_tie_band: bool,
+    /// A round that changes nothing ends the loop: the band is never doubled.
+    no_widen: bool,
 }
 
 #[cfg(feature = "testing")]
@@ -51,6 +53,7 @@ const OFF: Settings = Settings {
     no_forms: false,
     no_contest: false,
     no_tie_band: false,
+    no_widen: false,
 };
 
 #[cfg(feature = "testing")]
@@ -180,6 +183,17 @@ impl Hooks {
         }
         false
     }
+
+    /// Whether a round that makes no edit or is taken back with a stop ends the loop whatever
+    /// `Rounds::widen` says.
+    #[must_use]
+    pub fn no_widen(&self) -> bool {
+        #[cfg(feature = "testing")]
+        if let Some(s) = &self.set {
+            return s.no_widen;
+        }
+        false
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -259,6 +273,12 @@ impl Hooks {
     /// The two ways of a round are compared by their worst slack with no tie band.
     pub fn ties_on_equal_slack_only() -> Armed {
         arm(|s| s.no_tie_band = true)
+    }
+
+    /// A round that makes no edit or is no gain ends the loop: the next round never reads a
+    /// doubled band.
+    pub fn never_widens() -> Armed {
+        arm(|s| s.no_widen = true)
     }
 
     /// The cover of every region of more than `gates` gates reads a constant (a cover that

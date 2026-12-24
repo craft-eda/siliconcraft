@@ -663,11 +663,14 @@ siliconcraft run out/mac/hard.tcl --run-dir out/mac/hard 2>&1
 
 ```text out
 ✓ constraints
-✓ synthesize  synthesize   WNS −0.579 → −0.234 ns   TNS −7.52 → −1.61 ns   area +36.60 %   2 iterations · stopped: a round did not improve the worst slack and was undone
+✓ synthesize  synthesize   WNS −0.579 → −0.005 ns   TNS −7.52 → −0.01 ns   area +44.87 %   5 iterations · stopped: a round did not improve the worst slack and was undone
     iter   kept   WNS ns   TNS ns   area µm²   moves
        0      1   −0.579    −7.52      5 867
        1      1   −0.234    −1.61      8 014   regions 1 · replaced 262 · created 496 · resized 97 · two_output 62
-       2      0   −0.234    −1.61      8 014   regions 1 · replaced 111 · created 151 · resized 42 · two_output 10
+       2      0   −0.242    −1.00      8 373   regions 1 · replaced 111 · created 151 · resized 42 · two_output 10
+       3      1   −0.005    −0.01      8 503   regions 1 · replaced 158 · created 247 · resized 62 · two_output 14
+       4      0   −0.017    −0.02      8 662   regions 1 · replaced 40 · created 66 · resized 21 · two_output 1
+       5      1   −0.005    −0.01      8 499   regions 2 · replaced 1
     1 more loop in the run record
 note[SYN0005]: pass retype_array_reg was not compared with its input
 note[SYN0005]: pass csa_merge was not compared with its input
@@ -694,6 +697,8 @@ note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does no
 note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 134.9318459707409 ps, the registered `map.critical_range` of 0.03 times the delay of the worst path
 note[OPT0233]: round 1 of the remap took an arrival-driven form in 1 regions and was run without the forms too: worst slack -386.786 ps and area 9028.659 um2 with the forms, worst slack -304.092 ps and area 8260.422 um2 without them; the round without the forms stays
 note[OPT0080]: round 2 of the remap was undone: worst slack -233.528 -> -241.773 ps
+note[OPT0241]: round 2 of the remap was undone; the worst slack is -233.528 ps and the next round reads 2 times the critical band
+note[OPT0080]: round 4 of the remap was undone: worst slack -5.119 -> -16.904 ps
 note[SYN1604]: pass insert_ties was not compared with its input
 note[OPT0015]: `logical_trees`: every sink is taken at its driver and loads are the sum of the pin capacitances
 note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
@@ -706,55 +711,59 @@ note[OPT0088]: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_16`; the
 note[OPT0005]: net `rst_n`: 4 buffers in 1 levels, 8.764 fF left on the driver
 note: 36 more SYN0005 in the run record
 note: 6 more TIM0304 in the run record
+note: 1 more OPT0233 in the run record
 ✓ floorplan.init
 note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
 note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
 note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
 note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
-note[FLP0159]: utilisation 0.4947 with 0 blocks of 0.0 um2, standard cell utilisation 0.4947 of the core without them
-note[FLP0160]: raw routing capacity 164640.4 um (tracks in the core times the core length): li1 (v) 35283.8 um, met1 (h) 47737.0 um, met2 (v) 35283.8 um, met3 (h) 23868.5 um, met4 (v) 17769.8 um, met5 (h) 4697.5 um
+note[FLP0159]: utilisation 0.4992 with 0 blocks of 0.0 um2, standard cell utilisation 0.4992 of the core without them
+note[FLP0160]: raw routing capacity 173041.1 um (tracks in the core times the core length): li1 (v) 37079.0 um, met1 (h) 50165.8 um, met2 (v) 37079.0 um, met3 (h) 25082.9 um, met4 (v) 18670.1 um, met5 (h) 4964.3 um
 ✓ floorplan.tapcells
-✓ coarse  place.global   overflow 0.984 → 0.099   HPWL 2.30 → 12.06 mm   148 iterations · stopped: overflow at its target
+✓ coarse  place.global   overflow 0.994 → 0.099   HPWL 2.43 → 13.81 mm   181 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
-       0      0.984      2.30        3.2e−14
-     100      0.294     10.56        4.1e−12
-     148      0.099     12.06        4.1e−11
-    3 of 149 rows; all of them are in the run record
+       0      0.994      2.43        3.3e−14
+     100      0.373     11.10        4.4e−12
+     181      0.099     13.81        2.3e−10
+    3 of 182 rows; all of them are in the run record
 note[PLC0006]: 55 connected ports have no placed I/O pin and are left out
 note[PLC0808]: `place.timing.enabled` is on and 55 connected ports have no placed I/O pin and are left out: placed without timing weights; place the I/O pins (floorplan.place_pins) before place.global to weight the nets, or set place.timing.enabled to false
 note[PLC0419]: place.routability.enabled is not given and the run goes without the routability passes: the step gives no `tile_um`, `min_layer` and `max_layer` for the congestion map
-note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5032 plus 0.01 when the cells would not fit)
+note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5076 plus 0.01 when the cells would not fit)
 ✓ pins
 note[PIN0037]: section_slots is not given: 200 (the section size of the reference pin placer)
 note[PIN0037]: max_move_um is not given: a pin may move any distance
-✓ global  place.global   overflow 0.984 → 0.098   HPWL 7.11 → 13.58 mm   143 iterations · stopped: overflow at its target
+✓ global  place.global   overflow 0.994 → 0.099   HPWL 7.38 → 15.76 mm   174 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
-       0      0.984      7.11        1.3e−13
-     100      0.240     12.72        1.4e−11
-     143      0.098     13.58        1.1e−10
-    3 of 144 rows; all of them are in the run record
+       0      0.994      7.38        1.2e−13
+     100      0.316     13.90        1.5e−11
+     174      0.099     15.76        5.5e−10
+    3 of 175 rows; all of them are in the run record
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
-✓ legalize  place.lg.disp.max 10 957.95  place.hpwl.dbu 15 128 360
-✓ detailed  place.dp.gain.dbu 436 317.50  place.hpwl.dbu 14 692 042.50
-✓ setup  optimize   WNS −1.033 → −0.493 ns   TNS −15.55 → −7.25 ns   violators 20 → 19   area +11.86 %   122 iterations · stopped: no move is left in the total phase
+✓ legalize  place.lg.disp.max 6 907.43  place.hpwl.dbu 16 820 112.50
+✓ detailed  place.dp.gain.dbu 295 382.50  place.hpwl.dbu 16 524 730
+✓ setup  optimize   WNS −0.921 → −0.224 ns   TNS −12.09 → −2.19 ns   violators 20 → 16   area +14.23 %   250 iterations · stopped: no move is left in the total phase
     iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
-       0          0   −1.033   −15.55          20      8 029
-      13          1   −0.787   −11.46          20      8 079   upsize 1
-      26          1   −0.671   −10.36          20      8 202   upsize 1
-      39          1   −0.625    −9.22          20      8 456   upsize 1
-      52          0   −0.686   −10.38          20      8 628
-      66          0   −0.686    −9.12          20      8 782
-      79          1   −0.534    −7.77          20      8 818
-      92          1   −0.505    −7.25          19      8 872   upsize 1
-     105          0   −0.493    −7.47          19      8 959
-     122          0   −0.493    −7.25          19      8 981   upsize 1
-    10 of 123 rows; all of them are in the run record
-note[OPT0153]: the main phase left 17 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -492.7492427825928 ps at the end of the phase
-note[OPT0126]: 2 endpoints have no move at any driver of their worst path, the first is endpoint 1
-note[OPT0153]: the last gasp left 16 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -492.7492427825928 ps at the end of the phase
-note[OPT0044]: 98 of 128 cells the repair inserted or resized moved to the nearest free sites: median 1.8 um, largest 49.0 um (`g87`)
-note[APP1316]: sized up 68, loads split 0, pins swapped 8
-note[APP1316]: rounds kept 77, undone 8, stop: no_gain
+       0          0   −0.921   −12.09          20      8 487
+      27          1   −0.553    −6.90          19      8 743
+      54          1   −0.339    −3.79          16      9 203   upsize 1
+      81          1   −0.264    −3.31          17      9 324   upsize 1
+     108          1   −0.244    −2.82          16      9 467
+     136          0   −0.269    −2.81          16      9 564
+     165          0   −0.553    −6.63          18      9 652
+     192          0   −0.358    −3.43          16      9 772
+     221          0   −0.230    −2.36          16      9 667   upsize 1
+     250          0   −0.224    −2.19          16      9 694
+    10 of 251 rows; all of them are in the run record
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[PLC0605]: 1 changed cells needed a window of twice the width
+note[OPT0153]: the main phase left 11 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -223.91610527038574 ps at the end of the phase
+note[OPT0126]: 5 endpoints have no move at any driver of their worst path, the first is endpoint 1
+note[OPT0153]: the last gasp left 9 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -223.91610527038574 ps at the end of the phase
+note[OPT0044]: 127 of 167 cells the repair inserted or resized moved to the nearest free sites: median 1.5 um, largest 10.4 um (`g1539`)
+note[APP1316]: sized up 90, loads split 0, pins swapped 30
+note[APP1316]: rounds kept 120, undone 13, stop: no_gain
 35 repeated diagnostics not shown; all are in the run record
 ```
 

@@ -392,6 +392,9 @@ pub enum RemapFault {
     /// The two ways of a round tie only on equal worst slacks: the band of
     /// `opt.repair_timing.wns_band_pct` is not read (`remap.no_tie_band`).
     NoTieBand,
+    /// A round that makes no edit or is no gain ends the rounds: no round runs on twice the
+    /// critical band, whatever `opt.remap_timing.widen` says (`remap.no_widen`).
+    NoWiden,
 }
 
 /// A fault of the units of the stage `remap` (pass `remap_timing`, a design with a block that
@@ -802,6 +805,7 @@ pub fn arm_remap(f: RemapFault) -> sc_synth::rewrite::Armed {
         RemapFault::NoDecompose => sc_synth::rewrite::Hooks::no_arrival_forms(),
         RemapFault::NoContest => sc_synth::rewrite::Hooks::no_second_way(),
         RemapFault::NoTieBand => sc_synth::rewrite::Hooks::ties_on_equal_slack_only(),
+        RemapFault::NoWiden => sc_synth::rewrite::Hooks::never_widens(),
     }
 }
 
@@ -870,6 +874,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "remap.no_decompose",
     "remap.no_contest",
     "remap.no_tie_band",
+    "remap.no_widen",
     "restructure.corrupt_splices",
     "restructure.keep_without_gain",
     "restructure.start_when_met",

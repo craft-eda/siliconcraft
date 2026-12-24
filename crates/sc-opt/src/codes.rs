@@ -215,6 +215,8 @@ pub const REMAP_NO_UNIT: Code = Code::warning("OPT0232");
 /// A round of the timing remap that took an arrival-driven form was run without the forms too;
 /// the note says which round stays.
 pub const REMAP_BOTH_WAYS: Code = Code::note("OPT0233");
+/// A round of the timing remap changed nothing and the next one reads twice the critical band.
+pub const REMAP_WIDENED: Code = Code::note("OPT0241");
 /// A round of the restructuring with an arrival-driven form was taken back and is run once more
 /// without the forms.
 pub const RESTRUCTURE_AGAIN: Code = Code::note("OPT0234");
@@ -749,6 +751,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A critical round of the stage `remap` of `synthesize` spliced a region in an arrival-driven form (`opt.remap_timing.decompose`). A form is chosen by the times of its own cover, which the timer of the step model does not always confirm, so such a round is run a second time from the same state with no form, and the round with the higher worst slack after its sizing on that timer stays. Two worst slacks within `opt.repair_timing.wns_band_pct` percent of the shortest clock period of each other are a tie, the band inside which the setup repair reads two worst slacks as the same: the round with the smaller area stays then, and the one without the forms on equal areas. The message gives the round, the count of regions in a form, the worst slack and the area of both rounds and which one stays; the round that stays is then judged against the slack before it like any round. A round without the forms that makes no edit is named so, and the round with the forms stays. Nothing to do. Severity: note.",
     },
     CodeInfo {
+        code: REMAP_WIDENED,
+        summary: "a round of the timing remap changed nothing and the next round reads twice the critical band",
+        explanation: "A critical round of the stage `remap` of `synthesize` made no edit because the cover of every region of the band is the cells it has and no cell needs another size, or it did not improve the worst slack under the step model and was undone. The design is as it was before the round, so the same round would be made again. The rounds do not end: the next round takes the gates within a wider epsilon of `map.critical = wns_range` of the worst slack, which gives the cover more gates to work on. It counts against `opt.remap_timing.rounds` and is kept or undone like any round. A kept round puts the band back to its width; at most `opt.remap_timing.widen` rounds in a row run on a band doubled once more each, and with 0 the rounds end on a round that changes nothing. The message gives the round, the worst slack and the factor of the band of the next round. Nothing to do. Severity: note.",
+    },
+    CodeInfo {
         code: UNIT_SHARED_NOT_BLOCK,
         summary: "a module that several instances share is no block, so the trial of the datapath is timed with copies",
         explanation: "The stage `datapath` times its trial map of a design with blocks that several instances use (`design.block`) as units: the top with its blocks cut, and each block as a design of its own, with the times at the ports exchanged between them. That needs every shared module to be the definition of a block and no block to lie in another block. Here a module that several instances share is no block, so the trial is timed as before, with a copy of each shared module made for the timer. The message names the module. The result is correct; the times of a site in a shared module are the worst over its copies. Mark the module with `design.block` to time it as a unit. Severity: note.",
@@ -801,7 +808,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REMAP_NO_GAIN,
         summary: "a remap round did not improve the worst slack",
-        explanation: "A round of the stage `remap` of `synthesize` remapped the critical region and sized the cells it touched, and the worst setup slack under the step model was not strictly better than before the round (the figures are fixed-point). The round is taken back and the rounds end, since the same round would be made again. The message gives the slack before and after. Severity: note.",
+        explanation: "A round of the stage `remap` of `synthesize` remapped the critical region and sized the cells it touched, and the worst setup slack under the step model was not strictly better than before the round (the figures are fixed-point). The round is taken back. The same round would be made again, so the rounds end, or the next round reads twice the critical band (`OPT0241`, `opt.remap_timing.widen`). The message gives the slack before and after. Severity: note.",
     },
     CodeInfo {
         code: REMAP_MET,
@@ -1108,6 +1115,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 142);
+        assert_eq!(CODES.len(), 143);
     }
 }

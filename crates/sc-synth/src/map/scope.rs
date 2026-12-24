@@ -156,6 +156,18 @@ pub struct BandIn {
     pub range: f64,
     /// `map.critical_narrow`.
     pub narrow: f64,
+    /// The times the band is doubled: a loop of rounds doubles it for the round after one
+    /// that made no edit or was no gain (`Rounds::widened` of the round driver), 0 otherwise.
+    pub widened: u32,
+}
+
+/// `eps` doubled `widened` times (at most 64 times: the same bits on every platform).
+fn doubled(eps: f64, widened: u32) -> f64 {
+    let mut e = eps;
+    for _ in 0..widened.min(64) {
+        e *= 2.0;
+    }
+    e
 }
 
 /// The epsilon of `map.critical = wns_range` in ps (Singh et al. 1988, the epsilon-critical
@@ -163,7 +175,8 @@ pub struct BandIn {
 /// is not given; a given knob (`knob_given`) is the user's and wins: the band of `b`
 /// ([`critical_band_ps`]), with the note `SYN0461`. Without a measurement the registered range
 /// applies in place of `b.range`, with the note `SYN0465` that names `model`. Pure: the note is
-/// returned, not raised.
+/// returned, not raised. The epsilon is doubled `b.widened` times; the note names the band of the
+/// rule and is the same for every doubling, since a loop emits it once, for its first round.
 #[must_use]
 pub fn critical_epsilon(
     b: BandIn,
@@ -184,6 +197,7 @@ pub fn critical_epsilon(
     if knob_given {
         let range = b.range;
         let (eps, n) = critical_band_ps(range, b.narrow, b.path_ps, b.wns_ps);
+        let eps = doubled(eps, b.widened);
         let instead = measured.map_or_else(String::new, |m| {
             format!(
                 ", in place of the measured timer error of {} ps ({})",
@@ -200,9 +214,10 @@ pub fn critical_epsilon(
         return (eps, Some(note));
     }
     if let Some(m) = measured {
-        return (m.ps, None);
+        return (doubled(m.ps, b.widened), None);
     }
     let (eps, n) = critical_band_ps(CRITICAL_RANGE_DEFAULT, b.narrow, b.path_ps, b.wns_ps);
+    let eps = doubled(eps, b.widened);
     let note = Diagnostic::new(
         SYN0465,
         format!(

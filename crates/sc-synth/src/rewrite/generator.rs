@@ -75,7 +75,8 @@ pub struct Selector {
 impl Selector {
     /// The selector for the worst slack `worst`, and the note about its epsilon. `path_ps` is
     /// the delay of the worst path, which the epsilon of `wns_range` is a share of
-    /// (`critical_epsilon`). A worst slack that is met picks no gate and has no epsilon.
+    /// (`critical_epsilon`), doubled `widened` times (`Rounds::widened` of the round driver). A
+    /// worst slack that is met picks no gate and has no epsilon.
     ///
     /// # Panics
     /// On a mode the knob registry does not allow.
@@ -84,6 +85,7 @@ impl Selector {
         &self,
         worst: Option<f64>,
         path_ps: Option<f64>,
+        widened: u32,
     ) -> (Critical, Option<Diagnostic>) {
         let mut note = None;
         let epsilon = match (self.mode.as_str(), worst, path_ps) {
@@ -94,6 +96,7 @@ impl Selector {
                         wns_ps: wns,
                         range: self.range,
                         narrow: self.narrow,
+                        widened,
                     },
                     self.range_given,
                     self.measured.as_ref(),
@@ -240,16 +243,17 @@ impl<'a> RemapGenerator<'a> {
 impl RemapGenerator<'_> {
     /// The seeds of the round per module, in the order of `gates`, and the notes of choosing
     /// them. `slack_ps` is the slack of each gate in module, then instance order; `worst` is
-    /// the least finite one and `path_ps` the delay of the worst path.
+    /// the least finite one and `path_ps` the delay of the worst path; the band of
+    /// `wns_range` is doubled `widened` times.
     pub(super) fn seeds(
         &self,
         d: &Design,
         gates: &[(ModuleId, Vec<GateInst>)],
         slack_ps: &[f64],
-        worst: Option<f64>,
-        path_ps: Option<f64>,
+        (worst, path_ps): (Option<f64>, Option<f64>),
+        widened: u32,
     ) -> (Vec<Vec<InstId>>, Vec<Diagnostic>) {
-        let (critical, note) = self.select.critical(worst, path_ps);
+        let (critical, note) = self.select.critical(worst, path_ps, widened);
         let picked = critical.pick(slack_ps, &flat_ids(gates));
         let mut at = 0;
         let mut out = Vec::with_capacity(gates.len());

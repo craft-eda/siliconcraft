@@ -96,12 +96,13 @@ const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
 ];
 
 /// The options of `remap_timing` and the knobs they set: `decompose`
-/// (`opt.remap_timing.decompose`) and `wns_band_pct` (`opt.repair_timing.wns_band_pct`, the tie
+/// (`opt.remap_timing.decompose`), `widen` (`opt.remap_timing.widen`) and `wns_band_pct` (`opt.repair_timing.wns_band_pct`, the tie
 /// band of the two ways of a round), `critical` and `critical_percent` (`map.critical`,
 /// `map.critical_percent`: the seeds of a round, for the cases of the units). Its other knobs
 /// (`opt.remap_timing.*`, `map.*`) are at their defaults.
 const REMAP_OPTIONS: &[(&str, &str)] = &[
     ("decompose", "opt.remap_timing.decompose"),
+    ("widen", "opt.remap_timing.widen"),
     ("wns_band_pct", "opt.repair_timing.wns_band_pct"),
     ("critical", "map.critical"),
     ("critical_percent", "map.critical_percent"),

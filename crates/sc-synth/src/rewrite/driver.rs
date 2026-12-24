@@ -29,6 +29,18 @@
 //! region cost: the round is planned again with no commit. The loop ends on the round limit, on
 //! a stop of the hooks or when a round makes no edit.
 //!
+//! A loop with [`Rounds::widen`] above zero does not end on a round whose regions all keep
+//! their cells with nothing to size ([`Flow::NoEdit`]) or that its hooks take back with a stop
+//! (the stop code of the hooks is not read then); a round that finds no gate or no region
+//! still ends it: the next round reads the critical band of the generator at
+//! twice its width ([`Rounds::widened`] counts the doublings, at most `widen` in a row), from
+//! the same state, since such a round changes nothing. A round with no edit says that the cover
+//! of the band is the cells the band has, and a round with no gain that the cover of the band
+//! and its sizing are no better; neither says that a round on more gates gains nothing. The
+//! wider round is a round like any other: it counts against the limit, so the loop costs at
+//! most its limit of rounds, and it is judged by the hooks. A kept round puts the band back to
+//! its width. [`RoundHooks::widened`] is told of each doubling.
+//!
 //! The count of rounds, the limit and the replan are `sc_pass::rewrite::drive`. The driver is
 //! serial between the steps above and holds nothing that grows with the design; the parallel work
 //! and its bound (one wave of regions) are those of `run_round` on the netlist target.
@@ -87,7 +99,8 @@ pub struct RoundEdit<'a> {
 pub enum Flow {
     /// The round is to be judged.
     Judge,
-    /// The round made no edit: the mark ends and the loop ends.
+    /// The round made no edit: the mark ends, and the loop ends or goes on with a round on a
+    /// wider band ([`Rounds::widen`]).
     NoEdit,
 }
 
@@ -137,7 +150,8 @@ pub trait RoundHooks {
     /// round is not counted), or `None` to end the loop.
     fn replan(&mut self, why: &NoopWhy, rep: &ScopeReport, region_cost: u64) -> Option<u64>;
 
-    /// The loop ends because a round made no change and did not replan.
+    /// The loop ends because a round made no change, did not replan and is not followed by a
+    /// round on a wider band ([`Rounds::widen`]).
     fn no_edit(&mut self, cx: &mut Cx<'_>, round: u32, why: Option<&NoopWhy>, rep: &ScopeReport);
 
     /// What the round did after its splices: the sizing, its commit and the syncs. The timer is
@@ -190,6 +204,19 @@ pub trait RoundHooks {
 
     /// A round was run both ways ([`Rounds::plain`]) and `c.forms_kept` says which one stays.
     fn contested(&mut self, _env: &mut Env, _round: u32, _c: &Contest) {}
+
+    /// Round `round` left every region as it is and sized nothing (`no_edit` has its report
+    /// then, and [`RoundHooks::no_edit`] is not called) or was taken back with a stop (after
+    /// [`RoundHooks::undone`]; `no_edit` is `None`), and the loop does not end: the next round
+    /// reads the critical band doubled `doublings` times ([`Rounds::widen`]).
+    fn widened(
+        &mut self,
+        _cx: &mut Cx<'_>,
+        _round: u32,
+        _doublings: u32,
+        _no_edit: Option<&ScopeReport>,
+    ) {
+    }
 }
 
 /// The figures of one way of a round after its sizing, on the timer of the hooks.
@@ -250,6 +277,14 @@ pub struct Rounds<'a> {
     pub opts: &'a MapOpts,
     /// The region cost bound (`map.region_cost`); a replan makes it smaller for the rest.
     pub region_cost: u64,
+    /// The most doublings of the critical band in a row: a round whose regions all keep their
+    /// cells with nothing to size, or that the hooks take back with a stop, is followed by a round on twice the band while fewer
+    /// than this many rounds in a row were so followed and the limit allows a round. 0 ends
+    /// the loop on such a round.
+    pub widen: u32,
+    /// The doublings of the critical band of the generator for the next round: 0 at the start
+    /// and after a kept round.
+    pub widened: u32,
     /// The checks of each region, when the self-check is on.
     pub checks: Option<&'a CheckOpts>,
     /// The phase of the live view that the rounds run in, when there is one.
@@ -259,6 +294,20 @@ pub struct Rounds<'a> {
     /// The error code and the name of a round for the message when a round cannot be taken
     /// back. `None` for a loop whose hooks never take a round back (a judge that always keeps).
     pub undo: Option<(Code, &'static str)>,
+}
+
+impl Rounds<'_> {
+    /// Whether round `round`, which changed nothing, is followed by a round on twice the
+    /// critical band, and counts the doubling when it is: fewer than [`Rounds::widen`] doublings
+    /// in a row so far, and the limit allows one more round.
+    fn widens(&mut self, round: u32, hooks: &Hooks) -> bool {
+        if self.widened < self.widen && round < self.limit && !hooks.no_widen() {
+            self.widened += 1;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// Why a loop failed.
@@ -376,7 +425,7 @@ fn splices(
             r.lib,
             generator,
             r.opts,
-            r.region_cost,
+            (r.region_cost, r.widened),
             r.checks,
             hooks,
         )
@@ -586,19 +635,42 @@ fn one_round(
             let (_, st) = h.parts();
             an.release(cx.db, mark, &mut [st])?;
         }
+        if r.widens(round, &hooks) {
+            h.widened(cx, round, r.widened, Some(edit.rep));
+            return Ok(Step::Go(Vec::new()));
+        }
         h.no_edit(cx, round, None, edit.rep);
         return Ok(Step::End {
             stop: "no_gate",
             counted: false,
         });
     }
-    let next = match h.judge(cx, an)? {
+    judged(cx, an, r, h, &hooks, mark, &mut edit)
+}
+
+/// The judge of a round whose way is made, and what the loop does next: the round is kept (the
+/// mark ends, the band is back at its width) or taken back, and a round taken back with a stop
+/// is followed by a round on a wider band when [`Rounds::widen`] allows it.
+fn judged(
+    cx: &mut Cx<'_>,
+    an: &mut Analyses,
+    r: &mut Rounds<'_>,
+    h: &mut dyn RoundHooks,
+    hooks: &Hooks,
+    mark: sc_kernel::Mark,
+    edit: &mut RoundEdit<'_>,
+) -> Result<Step<()>, RoundError> {
+    let round = edit.round;
+    let verdict = h.judge(cx, an)?;
+    let next = match verdict {
         Verdict::Keep => {
             {
                 let (_, st) = h.parts();
                 an.release(cx.db, mark, &mut [st])?;
             }
-            h.kept(cx, an, &mut edit)?
+            // The loop goes on from the state of a kept round, on the band at its width.
+            r.widened = 0;
+            h.kept(cx, an, edit)?
         }
         Verdict::TakeBack => {
             let Some((code, what)) = &r.undo else {
@@ -606,10 +678,14 @@ fn one_round(
                 return Err(RoundError::Round(Vec::new()));
             };
             take_back(cx, an, mark, h, code, what)?;
-            h.undone(cx, &mut edit)?
+            h.undone(cx, edit)?
         }
     };
     Ok(match next {
+        Next::Stop(_) if verdict == Verdict::TakeBack && r.widens(round, hooks) => {
+            h.widened(cx, round, r.widened, None);
+            Step::Go(Vec::new())
+        }
         Next::Stop(stop) => Step::End {
             stop,
             counted: true,

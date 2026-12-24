@@ -225,7 +225,7 @@ fn at_threads(n: usize, d: &Design, period: u32, client: Client, rc: Option<i64>
 const BASELINE: &[(&str, &str)] = &[
     (
         "ripple.tight.remap_timing",
-        "3a6b875d40206c8c7999107aa53f9933cbc0f92071f6cc016860ac6301d399bb",
+        "4907c9a0fcfda0d8290a10420c85b660b7b70c3168aacfa2f6626075ef24b74c",
     ),
     (
         "ripple.tight.map_critical",
@@ -249,7 +249,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "chain.tight.remap_timing",
-        "35e33e6e6858b2439cc1f7b8b9ad363903fbb69497066a5107b1d2427c9ac3b2",
+        "f51c851aa3094319b0552a05c113a7e6ca64f77bbadaecb018db8a646e7cbb39",
     ),
     (
         "chain.tight.map_critical",
@@ -273,7 +273,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "ripple_constant.tight.remap_timing",
-        "a362ab8439ebc3df380f604427f510afcf4c5c8ca2b9c4d8b66ba9d6280c099a",
+        "4ae7173a5bb702c32d80b9a6f0d08bda6bdcb0adf78e98970673f1e66ce7846b",
     ),
     (
         "ripple_constant.tight.map_critical",
@@ -297,7 +297,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "parallel.tight.remap_timing",
-        "c200a6993869e2b09f66cf07db9d2704e0e467333bf9848e96f0520559cdb382",
+        "c070ac244b6ffc9491bdcd3e84db127315ed2a78418d7bf9044493e8b682bc5e",
     ),
     (
         "parallel.tight.map_critical",
@@ -321,7 +321,7 @@ const BASELINE: &[(&str, &str)] = &[
     ),
     (
         "parallel.tight.remap_timing.small_regions",
-        "210d5a8225a88ecfdd489d4a6ce6769bdec8d3db522b95e1831abbaf3504d92b",
+        "83a8e25e6df450fd5fc80949cd996c7183052b9ae87d77e763514dbb0852d3fb",
     ),
     (
         "parallel.tight.map_critical.small_regions",

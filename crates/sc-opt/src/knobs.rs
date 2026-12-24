@@ -197,6 +197,14 @@ sc_api::knobs! {
         /// "Mapping with timing"). The form `sop` is that of mishchenko11 (delay optimisation
         /// by SOP balancing).
         decompose: String = "sop", one_of("none", "balance", "sop"), measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, see the design page of mapping with timing"), experimental, semantic;
+        /// The most rounds in a row that run on a doubled critical band. A round that makes no
+        /// edit, or that does not improve the worst slack and is undone, changes nothing, so
+        /// the same round would be made again: the next round takes the gates within twice the
+        /// epsilon of `map.critical = wns_range` (`OPT0241`), from the same state. It counts
+        /// against `rounds` and is kept or undone like any round; a kept round puts the band
+        /// back. 0 ends the rounds on such a round. With another `map.critical` the band has
+        /// no width to double and the knob is not read.
+        widen: i64 = 1, range(0, 8), measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, see the design page of mapping with timing"), experimental, semantic;
     }
 }
 

@@ -1,0 +1,4 @@
+subject = "feat(opt): a remap round that changes nothing is followed by a round on twice the critical band"
+date = "2026-12-24"
+text = "A critical round of the stage remap of synthesize that makes no edit, or that is undone with no gain, no longer ends the rounds at once: the next round takes the gates within twice the epsilon of the worst slack (opt.remap_timing.widen = 1 by default, note OPT0241). It counts against opt.remap_timing.rounds, and a kept round puts the band back. On a design that misses its clock under the step model and whose rounds ended before the cap, the netlist after synthesis can change, and with it the cells, the area and every number of the stages after it; a design that meets its clock there is not changed."
+stages = ["synth", "placement", "cts", "routing"]

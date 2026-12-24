@@ -349,7 +349,7 @@ Merging cones into complex gates.
 ### Incremental re-mapping
 
 <GuideSection id="incremental-re-mapping" written>
-The stage `remap` of `synthesize` maps the logic of the paths that limit the period again, for delay, in place on the netlist. Each round picks the gates whose slack is within a window of the worst slack, adds some levels of their fan-in gates, maps that region for delay and resizes the cells it touched. A round that does not improve the worst slack is undone. The stage stops when the slack is met, when a round does not improve or at the round limit.
+The stage `remap` of `synthesize` maps the logic of the paths that limit the period again, for delay, in place on the netlist. Each round picks the gates whose slack is within a window of the worst slack, adds some levels of their fan-in gates, maps that region for delay and resizes the cells it touched. A round that does not improve the worst slack is undone. After a round that changes nothing, one round with a window twice as wide follows (`opt.remap_timing.widen`). The stage stops when the slack is met, when that wider round changes nothing either or at the round limit.
 
 On the 32-bit adder of [Datapath](/guide/synthesis/datapath/#finding-arithmetic) at 1.2 ns, the result line of the stage reads:
 

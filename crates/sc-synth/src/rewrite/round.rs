@@ -52,6 +52,8 @@ struct Wave<'a> {
     lib: &'a MatchLib,
     opts: &'a MapOpts,
     rw: &'a RemapGenerator<'a>,
+    /// The doublings of the critical band (`Rounds::widened`).
+    widened: u32,
     checks: Option<&'a CheckOpts>,
     live: &'a sc_api::live::Live,
     before: &'a sc_db::Design,
@@ -158,7 +160,8 @@ impl NetTarget<'_, '_> {
         } else {
             None
         };
-        let (seeds, selector_notes) = rw.seeds(design, &st.gates, &slack, worst, path);
+        let (seeds, selector_notes) =
+            rw.seeds(design, &st.gates, &slack, (worst, path), self.w.widened);
         drop(bounds_phase);
         // The regions, in module order: the components of the grown seeds, cut by cost.
         let grow_phase = env.live.phase("grow");
@@ -469,7 +472,7 @@ impl<'a, 'b> Generator<NetTarget<'a, 'b>> for NetGen<'_> {
 /// (serially, in region order), each checked by simulation before the transaction commits.
 /// `snap` is the design the round reads (the state of `prov` and `st`); `t` is a transaction
 /// on it. When the round spliced something, `st` is patched (a mark that is taken back, with the
-/// hooks of `st`, undoes it).
+/// hooks of `st`, undoes it). The critical band of `rw` is doubled `widened` times.
 ///
 /// The timer view is read serially for the times of each region; the covers and the region checks
 /// run in parallel (`sc_kernel::try_map`, results in region order); the splices run serially in
@@ -492,7 +495,7 @@ pub(super) fn rewrite_round(
     lib: &MatchLib,
     rw: &RemapGenerator<'_>,
     opts: &MapOpts,
-    region_cost: u64,
+    (region_cost, widened): (u64, u32),
     checks: Option<&CheckOpts>,
     hooks: &Hooks,
 ) -> Result<Planned, Vec<Diagnostic>> {
@@ -508,6 +511,7 @@ pub(super) fn rewrite_round(
         lib,
         opts,
         rw,
+        widened,
         checks,
         live: &env.live,
         before: design,
