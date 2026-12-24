@@ -1544,7 +1544,7 @@ fn the_setup_repair_the_buffered_model_and_copy_blocks_get_copies() {
 }
 
 const PIN_BLOCK_SYNTHESIZE: &str =
-    "85461e7271ef72e2729df44eb2711352f6e43d9dcc55b8ec6b88832893a9bb27";
+    "3cafccec672534913153b548f723c6757c11bc745bdb33312acfd8340aa0b2ae";
 
 /// The Verilog of a flat synthesis with scopes, without and with a block, in the bytes it had
 /// before the scope of a cell was a column.

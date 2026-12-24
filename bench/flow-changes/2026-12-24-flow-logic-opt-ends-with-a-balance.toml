@@ -1,0 +1,4 @@
+subject = "feat(synth): the default pipeline of logic_opt ends with a balance"
+date = "2026-12-24"
+text = "The default pipeline of the stage logic_opt runs one more balance after the last dc2 (29 passes). Nothing balanced the body after the last dc2; the added pass balances it again and changes the AND count by a gate at most. The Bit IR after the stage is another one, so the netlists and every stage after synthesis change. Where a design misses its clock, the worst slack and the area of every stage after it can move in either direction, because the timing remap and the placed optimisation start from another netlist."
+stages = ["synth", "placement", "cts", "routing"]

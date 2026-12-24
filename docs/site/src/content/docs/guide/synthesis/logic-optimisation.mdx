@@ -38,7 +38,7 @@ Each word-level change is checked and can be rolled back.
 ## Technology-independent optimisation
 
 <GuideSection id="technology-independent-optimisation" written>
-The stage `logic_opt` of `synthesize` rewrites the bit-level logic between the registers for fewer gates and levels, before any library cell is chosen. It runs a fixed pipeline of passes on the whole body of each module: balancing, rewriting, refactoring, resubstitution, SAT sweeping (`fraig`) and heavy rewriting (`dc2`), then the extraction of the terms that several outputs share (`fx`) and the same script once more. `siliconcraft help synthesize` lists the passes in order under PIPELINE, and `siliconcraft help pass rewrite` shows one.
+The stage `logic_opt` of `synthesize` rewrites the bit-level logic between the registers for fewer gates and levels, before any library cell is chosen. It runs a fixed pipeline of passes on the whole body of each module: balancing, rewriting, refactoring, resubstitution, SAT sweeping (`fraig`) and heavy rewriting (`dc2`), then the extraction of the terms that several outputs share (`fx`), the same script once more and a last balancing. `siliconcraft help synthesize` lists the passes in order under PIPELINE, and `siliconcraft help pass rewrite` shows one.
 
 Run `synth.tcl` of the kit with `--print-output` to read the result of every stage:
 

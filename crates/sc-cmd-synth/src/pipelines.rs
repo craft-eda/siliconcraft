@@ -90,8 +90,9 @@ pub(crate) const DCE: HostedPipeline = HostedPipeline {
 /// one place that says the order: the XOR rows are three ANDs first, then `balance`, `rewrite`,
 /// `refactor`, `balance`, `rewrite`, `rewrite -z`, `balance`, `refactor -z`, `rewrite -z`,
 /// `balance`, `resub -K 6 -N 2`, the sweep (`fraig`, budget `logic_opt.conflicts`) and `dc2`;
-/// then `fx` (the area cover and the extraction of common divisors) and the thirteen
-/// commands of the script once more.
+/// then `fx` (the area cover and the extraction of common divisors), the thirteen commands of
+/// the script once more and a last `balance`, because nothing balances the body after the last
+/// `dc2`.
 pub(crate) const LOGIC_OPT: HostedPipeline = HostedPipeline {
     command: "synthesize",
     stage: "logic_opt",
@@ -125,6 +126,7 @@ pub(crate) const LOGIC_OPT: HostedPipeline = HostedPipeline {
         LogicCommand::RESUB,
         LogicCommand::FRAIG,
         LogicCommand::DC2,
+        LogicCommand::BALANCE,
     ],
     subject: runner_codes,
     defaults: &[
