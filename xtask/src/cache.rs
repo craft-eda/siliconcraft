@@ -16,8 +16,10 @@ pub fn sccache_active() -> bool {
 pub fn stats() -> Result<()> {
     if sccache_active() {
         cmd::run("sccache", &["--show-stats"])?;
+    } else if std::env::var_os("SILICONCRAFT_BUILD_CACHE").is_some_and(|c| c == "mbx") {
+        cmd::run("mbx", &["cache", "stats"])?;
     } else {
-        eprintln!("cache: sccache is not active (run inside `nix develop`)");
+        eprintln!("cache: no build cache is active (run inside `nix develop`)");
     }
     Ok(())
 }

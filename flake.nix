@@ -125,7 +125,7 @@
           nativeLibraries = with pkgs; lib.optionals stdenv.hostPlatform.isLinux [
             libxkbcommon wayland libGL vulkan-loader libX11 libXcursor libXi libXrandr
           ];
-          # The rustc wrapper of the dev shells. sccache cannot cache an incremental
+          # The rustc wrapper of the sccache builds. sccache cannot cache an incremental
           # compilation (the workspace crates in the dev profile), but it still queues it
           # through its one server, where builds of several worktrees waited minutes for a
           # slot. Such a call runs rustc directly; every other call (registry crates,
@@ -183,33 +183,46 @@
           SC_IHP_IO = self.packages.${pkgs.stdenv.hostPlatform.system}.ihp-io;
           # The OpenROAD pad test `skywater130_coyote_tc`: the reference of the I/O ring gate.
           SC_OPENROAD_PAD_TEST = self.packages.${pkgs.stdenv.hostPlatform.system}.openroad-pad-test;
-          # Every cacheable build goes through sccache (see `rustcWrapper`); the cache
-          # directory and size come from the environment (CI sets them in the runner unit).
+          # The wrapper of the sccache builds; the hook below unsets it for mbx. The cache
+          # directory and size of sccache come from the environment (CI sets them in the runner unit).
           RUSTC_WRAPPER = "${rustcWrapper}";
-          # With `SILICONCRAFT_BUILD_CACHE=mbx` (the batch jobs of `cargo xtask lsf` set it), every
-          # `cargo` runs through the Cargo shim of mbx and the sccache wrapper is off: mbx caches no
-          # Rust compilation while another `RUSTC_WRAPPER` is set. The shell says so on stderr.
-          # Any other value, or an mbx that does not run, ends the shell with an error: there is
-          # no fallback to sccache. Nested shells (`nix develop .#synth` inside a run) inherit the
-          # variable and run the hook again.
+          # `SILICONCRAFT_BUILD_CACHE` picks the build cache: `mbx` or `sccache`. Unset, it is
+          # sccache in a GitHub Actions job (its hosts keep an sccache store) and mbx everywhere
+          # else; the hook exports the choice, so nested shells (`nix develop .#synth` inside a run)
+          # make the same one.
+          # With mbx, every `cargo` runs through the Cargo shim of mbx and the sccache wrapper is
+          # off: mbx caches no Rust compilation while another `RUSTC_WRAPPER` is set. The shell says
+          # so on stderr. An unknown value, or an mbx that does not run, ends the shell with an
+          # error: there is no fallback to sccache.
+          # `MBX_TARGET_VIEWS=0`: `target/` stays a folder of the checkout. By default mbx moves it
+          # into its cache and deletes the least recently used ones over a budget, also while a
+          # program started from it runs.
           shellHook = ''
-            if [ "''${SILICONCRAFT_BUILD_CACHE+set}" = set ]; then
-              case "$SILICONCRAFT_BUILD_CACHE" in
-                mbx)
-                  if ! "${mbx}/bin/mbx" --version >/dev/null 2>&1; then
-                    echo "dev shell: SILICONCRAFT_BUILD_CACHE=mbx, but ${mbx}/bin/mbx does not run" >&2
-                    exit 1
-                  fi
-                  unset RUSTC_WRAPPER
-                  PATH="${mbx}/libexec/mbx:$PATH"
-                  echo "dev shell: build cache mbx ($("${mbx}/bin/mbx" --version)), store ''${MBX_CACHE_DIR:-the mbx default}" >&2
-                  ;;
-                *)
-                  echo "dev shell: SILICONCRAFT_BUILD_CACHE=$SILICONCRAFT_BUILD_CACHE is unknown; the build caches are: mbx (unset: sccache)" >&2
-                  exit 1
-                  ;;
-              esac
+            if [ "''${SILICONCRAFT_BUILD_CACHE+set}" != set ]; then
+              if [ "''${GITHUB_ACTIONS:-}" = true ]; then
+                SILICONCRAFT_BUILD_CACHE=sccache
+              else
+                SILICONCRAFT_BUILD_CACHE=mbx
+              fi
             fi
+            export SILICONCRAFT_BUILD_CACHE
+            case "$SILICONCRAFT_BUILD_CACHE" in
+              mbx)
+                if ! "${mbx}/bin/mbx" --version >/dev/null 2>&1; then
+                  echo "dev shell: SILICONCRAFT_BUILD_CACHE=mbx, but ${mbx}/bin/mbx does not run" >&2
+                  exit 1
+                fi
+                unset RUSTC_WRAPPER
+                export MBX_TARGET_VIEWS="''${MBX_TARGET_VIEWS:-0}"
+                PATH="${mbx}/libexec/mbx:$PATH"
+                echo "dev shell: build cache mbx ($("${mbx}/bin/mbx" --version)), store ''${MBX_CACHE_DIR:-the mbx default}" >&2
+                ;;
+              sccache) ;;
+              *)
+                echo "dev shell: SILICONCRAFT_BUILD_CACHE=$SILICONCRAFT_BUILD_CACHE is unknown; the build caches are: mbx, sccache" >&2
+                exit 1
+                ;;
+            esac
           '';
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";

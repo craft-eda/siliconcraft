@@ -161,9 +161,12 @@ dbg_macro = "deny"
 result_large_err = "allow"
 
 # Our code builds at opt-level 1 so tests run fast; dependencies are rebuilt
-# rarely and run hot, so they get opt-level 2.
+# rarely and run hot, so they get opt-level 2. `lto = "off"` turns off the ThinLTO
+# between the codegen units of one crate, which cargo runs above opt-level 0: with
+# it, mbx keeps no incremental state for a changed crate (design page `build-cache`).
 [profile.dev]
 opt-level = 1
+lto = "off"
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
 

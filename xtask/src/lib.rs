@@ -340,7 +340,7 @@ pub enum Command {
     Cloud(Forward),
     /// Show build-cache statistics.
     Cache {
-        /// Delete the cargo target directory. sccache refills it quickly.
+        /// Delete the cargo target directory. The build cache refills it quickly.
         #[arg(long, conflicts_with = "gcroots")]
         clean_target: bool,
         /// Build the fetched libraries with out-links under

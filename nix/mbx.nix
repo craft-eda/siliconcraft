@@ -6,8 +6,8 @@
 #
 # `bin/mbx` is the tool. `libexec/mbx/cargo` is its Cargo shim (the script `mbx setup` writes):
 # a `cargo` that runs mbx in shim mode, which runs the next `cargo` on `PATH` with its compiler
-# shims. The dev shells put that folder first on `PATH` when `SILICONCRAFT_BUILD_CACHE=mbx`
-# (`flake.nix`); the design page `build-cache` says why.
+# shims. The dev shells put that folder first on `PATH` unless they build through sccache
+# (`SILICONCRAFT_BUILD_CACHE`, `flake.nix`); the design page `build-cache` says why.
 { lib, stdenv, fetchurl, runCommand, runtimeShell }:
 
 let
