@@ -163,15 +163,14 @@ pub enum UnitRefusal {
 /// # Errors
 /// [`UnitRefusal`] for a shared module that is no block, or a block in a block.
 pub fn block_units(d: &Design) -> Result<Vec<ModuleId>, UnitRefusal> {
-    let names: BTreeSet<&str> = d
-        .ext::<sc_db::HierRecord>(&sc_db::HIER)
-        .map(|rec| sc_db::blocks(rec).collect())
-        .unwrap_or_default();
+    // A copy of a block (`uniquify`) or a variant of it is a block too (`HierRecord::is_block`
+    // resolves it to its definition): the top timer cuts it, so it is a unit of its own.
+    let rec = d.ext::<sc_db::HierRecord>(&sc_db::HIER);
     let name_of = |m: ModuleId| d.name(*d.modules.name.get(m.raw())).to_owned();
     let defs: Vec<ModuleId> = (0..d.modules.len())
         .filter(|&m| *d.modules.alive.get(m))
         .map(ModuleId::new)
-        .filter(|&m| names.contains(name_of(m).as_str()))
+        .filter(|&m| rec.is_some_and(|r| r.is_block(&name_of(m))))
         .collect();
     for m in shared_modules(d) {
         if !defs.contains(&m) {

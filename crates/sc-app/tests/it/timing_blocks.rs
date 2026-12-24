@@ -232,6 +232,24 @@ fn equal_contexts_give_the_figures_of_the_uniquified_run() {
     assert!(c_drc.get("units").is_none() && c_drc.get("upper_bound").is_none());
 }
 
+/// A copy of a block (made by `uniquify`) is a block: the top timer cuts it, so it is a unit of
+/// its own. Units named by the definition alone leave the copy in no unit, and a read of its
+/// nets fails on the top (`TIM0824`).
+#[test]
+fn a_copy_of_a_block_is_a_unit_of_its_own() {
+    let reg = registry();
+    let c = flow(&reg, design(3, 0), &sdc_equal(""), true);
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let defs = sc_synth::block_units(d).unwrap();
+    let mut names: Vec<String> = defs
+        .iter()
+        .map(|m| sc_core::names::NameLookup::name(d, *d.modules.name.get(m.raw())).to_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["adder", "adder_1", "adder_2"]);
+}
+
 /// A path that crosses the block counts where it ends. The rows that end at the boundary of the
 /// other side stay in the timers (the mutation that keeps them counts the paths twice), so the
 /// total negative slack with them is larger than the one of the command.
