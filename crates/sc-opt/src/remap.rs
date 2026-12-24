@@ -1121,14 +1121,7 @@ fn body(
         reason = "the knob registry keeps map.scope_halo in 0..=8 and map.region_cost above 0"
     )]
     let (halo, bound) = (map.scope_halo as u32, map.region_cost as u64);
-    let opts = MapOpts {
-        cut_size: u8::try_from(map.cut_size).unwrap_or(4),
-        priority_cuts: u16::try_from(map.priority_cuts).unwrap_or(8),
-        node_limit: sc_bit::MAX_NODES,
-        multi_output: map.multi_output == "on",
-        scan: None,
-        exact_passes: 2,
-    };
+    let opts = cover_opts(&map);
     let check = CheckKnobs::from_values(&ctx.env.knobs)?;
     let sat = SatKnobs::from_values(&ctx.env.knobs)?;
     let checks = sc_synth::self_check_on(&ctx.env.knobs)?
@@ -1651,6 +1644,19 @@ impl RoundHooks for RemapRounds<'_> {
 
     fn contested(&mut self, env: &mut sc_kernel::Env, round: u32, c: &Contest) {
         env.emit(Diagnostic::new(REMAP_BOTH_WAYS, both_ways_text(round, c)));
+    }
+}
+
+/// The mapping options of the covers of a round, from the knobs `map`: those of the remap rounds
+/// and of the rounds of the placed restructuring.
+pub(crate) fn cover_opts(map: &MapKnobs) -> MapOpts {
+    MapOpts {
+        cut_size: u8::try_from(map.cut_size).unwrap_or(4),
+        priority_cuts: u16::try_from(map.priority_cuts).unwrap_or(8),
+        node_limit: sc_bit::MAX_NODES,
+        multi_output: map.multi_output == "on",
+        scan: None,
+        exact_passes: 2,
     }
 }
 

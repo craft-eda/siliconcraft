@@ -134,7 +134,7 @@ use sc_synth::rewrite::{
     ScopeReport, Selector, Verdict, fixed_names,
 };
 use sc_synth::{
-    CellLine, CutRank, Decompose, DontUse, MapKnobs, MapOpts, MatchLib, NoWire, RegionRun, Relax,
+    CellLine, CutRank, Decompose, DontUse, MapKnobs, MatchLib, NoWire, RegionRun, Relax,
 };
 use sc_timing::{Figures, HfnKnobs, PlacedRegions, RegionTimer as _, Rules, Timing, TimingKey};
 use schemars::JsonSchema;
@@ -988,14 +988,7 @@ fn covers_on(
     // placement has its buffers), no wire inside a cover.
     let line = CellLine::new(s.libs, &lib, s.gain_target, false);
     let wire = NoWire;
-    let opts = MapOpts {
-        cut_size: u8::try_from(s.map.cut_size).unwrap_or(4),
-        priority_cuts: u16::try_from(s.map.priority_cuts).unwrap_or(8),
-        node_limit: sc_bit::MAX_NODES,
-        multi_output: s.map.multi_output == "on",
-        scan: None,
-        exact_passes: 2,
-    };
+    let opts = crate::remap::cover_opts(&s.map);
     let run = RegionRun {
         model: &line,
         wire: &wire,
