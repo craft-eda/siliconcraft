@@ -206,10 +206,83 @@ fn do_while_unrolled() {
 }
 
 #[test]
-fn non_constant_bound_is_eqv0123() {
+fn a_repeat_count_or_a_condition_without_a_known_variable_is_eqv0123() {
     let d = err("loop_nonconst");
     assert_eq!(d[0].code(), EQV0123, "{d:?}");
-    assert!(d[0].message.contains("condition of the loop"), "{d:?}");
+    assert!(d[0].message.contains("the count of the repeat"), "{d:?}");
+    assert!(
+        d[0].message.ends_with("at loop_nonconst.sv:5:13"),
+        "{}",
+        d[0].message
+    );
+    let d = err("loop_rt_start");
+    assert_eq!(d[0].code(), EQV0123, "{d:?}");
+    assert!(
+        d[0].message.contains("the condition of the loop")
+            && d[0].message.ends_with("at loop_rt_start.sv:5:27"),
+        "{}",
+        d[0].message
+    );
+}
+
+/// `for`, `while` and `do ... while` on a condition that reads a signal, against the table of the
+/// simulators: the width of a signal, a constant beside `&&`, a flag of the body, nested loops,
+/// jumps, a case arm and a clocked block.
+#[test]
+fn a_condition_that_reads_a_signal_matches_the_simulator() {
+    for name in ["loop_rt", "loop_rt_while"] {
+        let rows = crate::map_stream::table(name, &Rules::exact());
+        assert_eq!(rows, Ok(64), "{name}");
+    }
+}
+
+/// By hand from 11.5.1. Verilator 5.048 writes such a bit at a wrapped index, Icarus Verilog 13.0
+/// writes nothing.
+#[test]
+fn an_iteration_past_the_end_of_the_vector_writes_nothing() {
+    let m = ok("loop_rt_past");
+    let s = 0b1011_0110_1110_0110u32;
+    for h in 0..8u32 {
+        let got = run(&m, &[("h", &bin(h, 3)), ("s", &bin(s, 16))]);
+        let mask = (1u32 << (2 * (h + 1))) - 1;
+        assert_eq!(got["y"], bin(s & mask & 0x1f, 5), "h = {h}");
+        assert_eq!(got["z"], bin(!s & ((1 << (h + 1)) - 1) & 0xf, 4), "h = {h}");
+    }
+}
+
+/// The condition is the `if` of a `break`: an x merges the paths. By hand: `h` is x, so
+/// iterations 0 and 1 may run and iteration 2 (`2 <= 'bx` of one bit) may not.
+#[test]
+fn an_x_loop_condition_merges_the_paths() {
+    let m = ok("loop_rt_x");
+    let at = |en: &str, b: &str| {
+        let r = run(&m, &[("en", en), ("b", b)]);
+        [r["y"].clone(), r["z"].clone(), r["k"].clone()]
+    };
+    assert_eq!(at("1", "0"), ["0001", "1111", "01"]);
+    assert_eq!(at("1", "1"), ["0011", "1111", "10"]);
+    assert_eq!(at("0", "0"), ["00xx", "1111", "xx"]);
+}
+
+#[test]
+fn a_condition_without_a_visible_bound_is_eqv0127() {
+    let d = err("loop_rt_wide");
+    assert_eq!(d[0].code(), EQV0127, "{d:?}");
+    assert!(
+        d[0].message.contains("cap of 4096 iterations")
+            && d[0].message.contains("no bound shows")
+            && d[0].message.ends_with("at loop_rt_wide.sv:5:5"),
+        "{}",
+        d[0].message
+    );
+}
+
+#[test]
+fn a_bound_that_is_a_named_value_of_an_enum_is_a_constant() {
+    let m = ok("loop_enum_bound");
+    for a in 0..16u32 {
+        assert_eq!(out(&m, &[("a", &bin(a, 4))], "y"), bin(a & 0b1100, 4));
+    }
 }
 
 #[test]

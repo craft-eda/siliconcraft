@@ -23,14 +23,17 @@
 //! of every such path.
 //!
 //! A loop is unrolled: its statements are lowered once for each iteration, in program order,
-//! through the same current-value view as the statements around it. The iteration count must be
-//! a constant. The control variables (the variables the condition, the steps and the body read)
+//! through the same current-value view as the statements around it. The most iterations it can run
+//! must be a constant. The control variables (the variables the condition, the steps and the body read)
 //! that are constants when the loop starts are *known*: [`crate::map::expr::ExprCtx::consts`]
 //! holds their value, so an index or a bound that depends on them is a constant and `y[i]` of an
 //! unrolled loop is a static select. A known variable stays known while every write to it is in
 //! straight-line code of the loop and its new value folds to a constant (the cone of the new
 //! value is bit-blasted and evaluated, `constant::fold`); a write under a condition that is not
-//! a constant makes it unknown, and a bound that reads an unknown variable is `EQV0123`. A
+//! a constant makes it unknown, and a condition that is no constant and reads no known variable is
+//! `EQV0123`. A condition that reads known variables and signals (`i <= n`, `i >= 0 && !done`) is an
+//! `if (!condition) break;` in front of the iteration, until it is true for no value of the signals
+//! (`Lower::loop_cond`). A
 //! condition, an `if` and a `repeat` count that fold to a constant take their path, so a `break`
 //! or `continue` guarded by one is a jump known at mapping time.
 //!
@@ -128,6 +131,8 @@ pub(super) struct LoopGuard {
     /// a constant between it and the body), and whether one of them was a break.
     pub(super) live_stop: bool,
     pub(super) live_brk: bool,
+    /// The iterations that began while the condition of the loop was a signal.
+    pub(super) runtime: u32,
     /// The last `stop` signal and its `LogNot`.
     pub(super) not_memo: Option<(SigId, SigId)>,
     /// The number of open frames and of pending `return` joins when the loop opened.
@@ -194,6 +199,12 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
 /// The most loop iterations one procedural block unrolls, the iterations of nested loops
 /// included, by default (see the module documentation).
 pub const UNROLL_CAP: u32 = 65_536;
+
+/// The most iterations of one loop that begin while its condition is a signal. Such a loop runs
+/// under a guard, one multiplexer for each variable and iteration, and a counter compared with a
+/// 32-bit signal shows its bound only after 2^31 iterations. 4096 is above the length of any
+/// vector or table a loop with a run-time bound walks in the corpus (at most 64).
+const RUNTIME_CAP: u32 = 4096;
 
 type R<T> = Result<T, Vec<Diagnostic>>;
 
@@ -276,6 +287,7 @@ impl Lower<'_, '_> {
             may_continue: false,
             live_stop: false,
             live_brk: false,
+            runtime: 0,
             not_memo: None,
             frames_at: self.frames.len(),
             pend_at: self.pend.len(),
@@ -525,7 +537,7 @@ impl Lower<'_, '_> {
     fn for_iter(&mut self, n: &Node, stop: Option<&Node>, steps: &[&Node], body: &Node) -> R<()> {
         loop {
             if let Some(c) = stop
-                && !self.loop_cond(c)?
+                && !self.loop_cond(n, c)?
             {
                 return Ok(());
             }
@@ -551,16 +563,13 @@ impl Lower<'_, '_> {
     fn while_iter(&mut self, n: &Node, cond: &Node, body: &Node, do_while: bool) -> R<()> {
         let mut first = true;
         loop {
-            if (!do_while || !first) && !self.loop_cond(cond)? {
+            if (!do_while || !first) && !self.loop_cond(n, cond)? {
                 return Ok(());
             }
             first = false;
             self.tick(n)?;
             self.stmt(body)?;
             if self.jump.take() == Some(Jump::Break) || self.returned() || self.after_body() {
-                return Ok(());
-            }
-            if do_while && !self.loop_cond(cond)? {
                 return Ok(());
             }
         }
@@ -760,6 +769,7 @@ impl Lower<'_, '_> {
         let target = lvalue(self.ctx, operand);
         self.unbind(saved);
         let target = target?;
+        self.note_writes(e, &target, false)?;
         let cur = self.read(operand)?;
         let width = self.ctx.width(cur);
         let one_bit = self.ctx.constant(Bits4::from_u64(width, 1))?;
@@ -822,6 +832,10 @@ impl Lower<'_, '_> {
                     self.ctx.width(sig)
                 ),
             ));
+        }
+        // In a mixed block a read of the variable sees its current value (10.4.1).
+        if self.mode == Assign::Mixed {
+            self.blocking.insert(id);
         }
         self.write_bits(id, 0, value)?;
         Ok(true)
@@ -954,11 +968,63 @@ impl Lower<'_, '_> {
 
     // ---- bounds and the cap ----
 
-    /// The truth of a loop condition, which must be a constant. x and z count as false.
-    fn loop_cond(&mut self, cond: &Node) -> R<bool> {
-        match self.ctx.const_of(cond)? {
-            Some(bits) => Ok(truth(&bits).unwrap_or(false)),
-            None => Err(not_constant(cond, "the condition of the loop")),
+    /// Whether the loop `n` runs one more iteration on its condition `cond`.
+    ///
+    /// A constant decides it; x and z count as false. A condition that is a signal ends the
+    /// loop on the paths where it is false: it is `if (!cond) break;` in front of the iteration
+    /// (12.7.1, p. 330: "if the condition is false, the loop shall exit"), so an x condition merges
+    /// the paths as the `if` rule says. The loop has a bound when the condition is true for no
+    /// value of the signals it reads ([`crate::map::constant::never_true`]), which needs a known
+    /// variable in it: `i <= n` with an `n` of 3 bits ends at `i = 8`. Without a known variable
+    /// each iteration would ask the same question, so the condition is `EQV0123`.
+    fn loop_cond(&mut self, n: &Node, cond: &Node) -> R<bool> {
+        if let Some(bits) = self.ctx.const_of(cond)? {
+            return Ok(truth(&bits).unwrap_or(false));
+        }
+        let mut reads = Vec::new();
+        self.scan_reads(cond, &mut reads);
+        if !reads
+            .iter()
+            .any(|(s, _, _)| self.ctx.consts.contains_key(s))
+        {
+            return Err(not_constant(cond, "the condition of the loop"));
+        }
+        let first = self.ctx.module.nodes.len();
+        let c = self.read(cond)?;
+        if self.ctx.never_true(c, first) {
+            return Ok(false);
+        }
+        let Some(lp) = self.loops.last_mut() else {
+            return Err(invariant(n, "a loop without its flags"));
+        };
+        lp.runtime += 1;
+        if lp.runtime > RUNTIME_CAP {
+            return Err(over_cap(
+                n,
+                "its condition reads a signal and no bound shows",
+                RUNTIME_CAP,
+            ));
+        }
+        let ends = self.ctx.emit(Op::LogNot, &[c], 1)?;
+        match self.loop_state() {
+            PathState::Stopped => return Ok(false),
+            PathState::Live => self.leave_on(ends),
+            PathState::Maybe => self.loop_guard(|l| {
+                l.leave_on(ends);
+                Ok(())
+            })?,
+        }
+        Ok(true)
+    }
+
+    /// `if (ends) break;` on a path where no jump has run: both flags of the loop become `ends`.
+    fn leave_on(&mut self, ends: SigId) {
+        let mut st = flag_state(ends);
+        st.def = vec![self.ctx.is_defined(ends)];
+        if let Some(lp) = self.loops.last() {
+            let (stop, brk) = (lp.stop, lp.brk);
+            self.put(stop, st.clone());
+            self.put(brk, st);
         }
     }
 

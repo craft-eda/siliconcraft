@@ -348,9 +348,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0123,
         summary: "loop bound is not a constant",
-        explanation: "A loop of a procedural block has a bound that is not a constant \
-                      after elaboration, so the mapping cannot unroll it. Use a constant \
-                      bound. Severity: error.",
+        explanation: "A loop of a procedural block has a `repeat` count that is not a constant \
+                      after elaboration, or a condition that is not a constant and reads no \
+                      variable whose value is known in each iteration, so the mapping cannot \
+                      unroll it. Use a constant bound, or test the loop variable in the \
+                      condition, start it at a constant and step it outside of any \
+                      condition. Severity: error.",
     },
     CodeInfo {
         code: EQV0124,

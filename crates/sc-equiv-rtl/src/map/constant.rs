@@ -11,13 +11,13 @@
 //! and is limited to [`MAX_DECIMAL_WIDTH`] bits. No allocation follows a printed size before it
 //! has been checked against [`MAX_WIDTH`] and the width of the type.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use sc_api::diag::Diagnostic;
-use sc_equiv_model::aig::{AigBuilder, Trace, eval};
-use sc_equiv_model::blast::{self, Encoding};
+use sc_equiv_model::aig::{AigBuilder, Lit, Trace, eval};
+use sc_equiv_model::blast::{self, Encoding, XLit};
 use sc_equiv_model::ir::{Bit4, Bits4, Module, Node as ModelNode, Op, Sig, SigId};
-use sc_equiv_model::rules::Rules;
+use sc_equiv_model::rules::{Rules, ValueRail};
 
 use crate::codes::EQV0107;
 
@@ -298,78 +298,14 @@ pub const FOLD_BUDGET: usize = 1 << 14;
 /// or divider of `w` bits costs `O(w^2)` AIG nodes.
 #[must_use]
 pub fn fold(module: &Module, producer: &[u32], rules: &Rules, s: SigId) -> Option<Bits4> {
-    let node_of = |sig: SigId| -> Option<usize> {
-        match producer.get(sig.index()) {
-            Some(&p) if p != u32::MAX => Some(p as usize),
-            _ => None,
-        }
-    };
-    let mut cone: BTreeSet<usize> = BTreeSet::new();
-    let mut stack = vec![s];
-    while let Some(sig) = stack.pop() {
-        let i = node_of(sig)?;
-        if !cone.insert(i) {
-            continue;
-        }
-        if cone.len() > FOLD_BUDGET {
-            return None;
-        }
-        let n = module.nodes.get(i)?;
-        if matches!(
-            n.op,
-            Op::Tristate { .. } | Op::Resolve | Op::Undriven | Op::Free
-        ) {
-            return None;
-        }
-        stack.extend(n.args.iter().copied());
-    }
-    // The cone in node order: an operand is always driven by an earlier node.
-    let mut remap: HashMap<SigId, SigId> = HashMap::new();
-    let mut sigs: Vec<Sig> = Vec::new();
-    let id =
-        |sig: SigId, remap: &mut HashMap<SigId, SigId>, sigs: &mut Vec<Sig>| -> Option<SigId> {
-            if let Some(r) = remap.get(&sig) {
-                return Some(*r);
-            }
-            let width = module.sigs.get(sig.index())?.width;
-            let new = SigId(u32::try_from(sigs.len()).ok()?);
-            sigs.push(Sig { width, name: None });
-            remap.insert(sig, new);
-            Some(new)
-        };
-    let mut nodes: Vec<ModelNode> = Vec::with_capacity(cone.len());
-    for &i in &cone {
-        let n = &module.nodes[i];
-        let args = n
-            .args
-            .iter()
-            .map(|a| id(*a, &mut remap, &mut sigs))
-            .collect::<Option<Vec<_>>>()?;
-        let out = id(n.out, &mut remap, &mut sigs)?;
-        nodes.push(ModelNode {
-            op: n.op.clone(),
-            args,
-            out,
-        });
-    }
-    let target = *remap.get(&s)?;
-    let small = Module {
-        name: String::new(),
-        ports: Vec::new(),
-        sigs,
-        nodes,
-        regs: Vec::new(),
-        latches: Vec::new(),
-        clock_gates: Vec::new(),
-        insts: Vec::new(),
-    };
+    let (small, target, _) = cone_of(module, producer, s, None)?;
     let mut aig = AigBuilder::new();
     let blasted = blast::comb(
         &small,
         Encoding::Dual,
         rules,
         &mut aig,
-        &std::collections::BTreeMap::new(),
+        &BTreeMap::new(),
         false,
     )
     .ok()?;
@@ -400,6 +336,166 @@ pub fn fold(module: &Module, producer: &[u32], rules: &Rules, s: SigId) -> Optio
         })
         .collect();
     Some(Bits4::new(bits))
+}
+
+/// Whether the condition `s` is true for no value of the signals it reads, so that a loop on it
+/// ends (IEEE 1800-2023 12.7.1: a condition that is x or z counts as false). The cone of `s` is
+/// followed down to the nodes before `first`, which stand for any value, x included; constants
+/// are read wherever they are. It is bit-blasted with the rules of the checker, its value rail
+/// being the two-valued operators, and evaluated on three values: 0, 1 and "any". A bit whose
+/// value rail is 0 is 0 or x, and it is 0 for each 0 or 1 that an x bit of a signal stands for.
+///
+/// `false` says nothing: the condition may be true, or the cone is over budget, holds a z or is
+/// refused by the blaster. Cost: `O(AIG size of the cone)`.
+#[must_use]
+pub(crate) fn never_true(
+    module: &Module,
+    producer: &[u32],
+    rules: &Rules,
+    s: SigId,
+    first: usize,
+) -> bool {
+    let Some((small, target, leaves)) = cone_of(module, producer, s, Some(first)) else {
+        return false;
+    };
+    let mut aig = AigBuilder::new();
+    let mut inputs = BTreeMap::new();
+    for leaf in leaves {
+        let bits = (0..small.sigs[leaf.index()].width)
+            .map(|b| XLit {
+                v: aig.input(format!("v{}_{b}", leaf.0)),
+                x: aig.input(format!("x{}_{b}", leaf.0)),
+            })
+            .collect();
+        inputs.insert(leaf, bits);
+    }
+    let rules = rules.with_value_rail(ValueRail::TwoValued);
+    let Ok(blasted) = blast::comb(&small, Encoding::Dual, &rules, &mut aig, &inputs, false) else {
+        return false;
+    };
+    let Some(lits) = blasted.sigs.get(&target) else {
+        return false;
+    };
+    for (k, l) in lits.iter().enumerate() {
+        aig.output(format!("v{k}"), l.v);
+    }
+    let Ok(g) = aig.finish() else {
+        return false;
+    };
+    // `None` is "any value"; variable 0 is the constant false.
+    let mut value: Vec<Option<bool>> = vec![None; g.num_vars() as usize + 1];
+    if let Some(zero) = value.first_mut() {
+        *zero = Some(false);
+    }
+    let read = |value: &[Option<bool>], l: Lit| -> Option<bool> {
+        let v = value.get(l.var() as usize).copied().flatten()?;
+        Some(v != l.is_negated())
+    };
+    for (var, a, b) in g.ands() {
+        let v = match (read(&value, a), read(&value, b)) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        };
+        if let Some(slot) = value.get_mut(var as usize) {
+            *slot = v;
+        }
+    }
+    g.outputs()
+        .iter()
+        .all(|(_, l)| read(&value, *l) == Some(false))
+}
+
+/// The cone of `s` as a module of its own, `s` in it, and the signals it reads that no node of
+/// it drives. With `first` the cone ends at the nodes before `first` that are no constants; without
+/// it, and for a node that is a leaf by its kind (no driver, a z, a free value), such a signal gives
+/// `None`. `None` too for a cone of more than [`FOLD_BUDGET`] nodes.
+fn cone_of(
+    module: &Module,
+    producer: &[u32],
+    s: SigId,
+    first: Option<usize>,
+) -> Option<(Module, SigId, Vec<SigId>)> {
+    let node_of = |sig: SigId| -> Option<usize> {
+        match producer.get(sig.index()) {
+            Some(&p) if p != u32::MAX => Some(p as usize),
+            _ => None,
+        }
+    };
+    let mut cone: BTreeSet<usize> = BTreeSet::new();
+    let mut open: BTreeSet<SigId> = BTreeSet::new();
+    let mut stack = vec![s];
+    while let Some(sig) = stack.pop() {
+        let at = node_of(sig);
+        let node = at.and_then(|i| module.nodes.get(i));
+        let is_const = node.is_some_and(|n| matches!(n.op, Op::Const(_)));
+        if let Some(first) = first
+            && !is_const
+            && at.is_none_or(|i| i < first)
+        {
+            open.insert(sig);
+            continue;
+        }
+        let (i, n) = (at?, node?);
+        if !cone.insert(i) {
+            continue;
+        }
+        if cone.len() > FOLD_BUDGET {
+            return None;
+        }
+        if matches!(
+            n.op,
+            Op::Tristate { .. } | Op::Resolve | Op::Undriven | Op::Free
+        ) {
+            return None;
+        }
+        stack.extend(n.args.iter().copied());
+    }
+    // The cone in node order: an operand is always driven by an earlier node.
+    let mut remap: HashMap<SigId, SigId> = HashMap::new();
+    let mut sigs: Vec<Sig> = Vec::new();
+    let id =
+        |sig: SigId, remap: &mut HashMap<SigId, SigId>, sigs: &mut Vec<Sig>| -> Option<SigId> {
+            if let Some(r) = remap.get(&sig) {
+                return Some(*r);
+            }
+            let width = module.sigs.get(sig.index())?.width;
+            let new = SigId(u32::try_from(sigs.len()).ok()?);
+            sigs.push(Sig { width, name: None });
+            remap.insert(sig, new);
+            Some(new)
+        };
+    let leaves = open
+        .into_iter()
+        .map(|sig| id(sig, &mut remap, &mut sigs))
+        .collect::<Option<Vec<_>>>()?;
+    let mut nodes: Vec<ModelNode> = Vec::with_capacity(cone.len());
+    for &i in &cone {
+        let n = &module.nodes[i];
+        let args = n
+            .args
+            .iter()
+            .map(|a| id(*a, &mut remap, &mut sigs))
+            .collect::<Option<Vec<_>>>()?;
+        let out = id(n.out, &mut remap, &mut sigs)?;
+        nodes.push(ModelNode {
+            op: n.op.clone(),
+            args,
+            out,
+        });
+    }
+    let target = *remap.get(&s)?;
+    let small = Module {
+        name: String::new(),
+        ports: Vec::new(),
+        sigs,
+        nodes,
+        regs: Vec::new(),
+        latches: Vec::new(),
+        clock_gates: Vec::new(),
+        insts: Vec::new(),
+    };
+    Some((small, target, leaves))
 }
 
 /// The value of two-valued `bits` as a signed or unsigned integer, `None` if a bit is x or z or

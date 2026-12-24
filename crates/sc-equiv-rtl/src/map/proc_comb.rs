@@ -1796,7 +1796,7 @@ impl Lower<'_, '_> {
                 // The constant path refuses an index outside the variable, which the computed
                 // path places as a write of nothing (7.4.5, 11.5.1): place it so.
                 Err(_) if !knowns.is_empty() => place(self)?,
-                Err(e) => return Err(e),
+                Err(e) => self.place_computed(&roots, place).ok_or(e)?,
             }
         };
         self.note_writes(a, &target, nonblocking)?;
@@ -1817,8 +1817,35 @@ impl Lower<'_, '_> {
         self.store(a, target, value)
     }
 
+    /// The target of an assignment that the constant path refuses, placed with the known loop
+    /// variables of its index expressions `roots` as signals: an index outside the variable is
+    /// then a write of nothing (7.4.5, 11.5.1), as in the iterations of a loop past the end of a
+    /// vector that its run-time condition does not reach. `None` when no such variable is read or
+    /// the computed path refuses it too.
+    fn place_computed(
+        &mut self,
+        roots: &[&Node],
+        place: impl Fn(&mut Self) -> R<Target>,
+    ) -> Option<Target> {
+        let mut reads = Vec::new();
+        for r in roots {
+            self.scan_reads(r, &mut reads);
+        }
+        let hidden: BTreeMap<NodeId, Bits4> = reads
+            .iter()
+            .filter(|(s, _, _)| self.env.contains_key(s))
+            .filter_map(|(s, _, _)| Some((*s, self.ctx.consts.remove(s)?)))
+            .collect();
+        if hidden.is_empty() {
+            return None;
+        }
+        let r = place(self);
+        self.ctx.consts.extend(hidden);
+        r.ok()
+    }
+
     /// Records the variables an assignment writes by kind (for [`Assign::Mixed`]).
-    fn note_writes(&mut self, a: &Node, target: &Target, nonblocking: bool) -> R<()> {
+    pub(super) fn note_writes(&mut self, a: &Node, target: &Target, nonblocking: bool) -> R<()> {
         if self.mode != Assign::Mixed {
             return Ok(());
         }

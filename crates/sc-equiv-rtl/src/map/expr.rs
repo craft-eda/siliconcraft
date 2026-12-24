@@ -764,6 +764,12 @@ impl<'a> ExprCtx<'a> {
         crate::map::constant::fold(&self.module, &self.producer, &self.rules, s)
     }
 
+    /// Whether the condition `s`, built by the nodes from `first` on, is true for no value of what
+    /// it reads (see [`crate::map::constant::never_true`]).
+    pub(crate) fn never_true(&self, s: SigId, first: usize) -> bool {
+        crate::map::constant::never_true(&self.module, &self.producer, &self.rules, s, first)
+    }
+
     /// Whether `sig` is `want`, or a `Mux` or `Select` whose every value operand is, through
     /// at most `depth` such nodes: a join of paths that all hold `want`. Cost: the operands
     /// visited, at most the product of the value counts of the nodes on `depth` levels (callers
@@ -799,7 +805,7 @@ impl<'a> ExprCtx<'a> {
     }
 
     /// Whether the expression `n` reads at least one variable of [`ExprCtx::consts`] and every
-    /// name in it is such a variable or a parameter, and it has no call that slang did not evaluate: its value is then a
+    /// name in it is such a variable, a parameter or a named value of an enum (6.19), and it has no call that slang did not evaluate: its value is then a
     /// constant. Cost `O(size of n)`.
     fn reads_only_knowns(&self, n: &Node) -> bool {
         let ast = self.ast;
@@ -816,7 +822,10 @@ impl<'a> ExprCtx<'a> {
                     };
                     if self.consts.contains_key(&id) {
                         known = true;
-                    } else if !ast.node(id).is_ok_and(|s| s.kind == "Parameter") {
+                    } else if !ast
+                        .node(id)
+                        .is_ok_and(|s| matches!(s.kind.as_str(), "Parameter" | "EnumValue"))
+                    {
                         return false;
                     }
                     continue;

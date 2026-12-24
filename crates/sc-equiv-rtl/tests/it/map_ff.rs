@@ -21,9 +21,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{
-    EQV0101, EQV0121, EQV0123, EQV0126, EQV0147, EQV0154, EQV0155, EQV0156, EQV0158,
-};
+use sc_equiv_rtl::codes::{EQV0101, EQV0121, EQV0126, EQV0147, EQV0154, EQV0155, EQV0156, EQV0158};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_ff::SUPPORTED;
 
@@ -722,10 +720,25 @@ fn supported_rows_are_the_event_kinds() {
     assert_eq!(names, ["SignalEvent", "EventList", "PosEdge", "NegEdge"]);
 }
 
+/// The loop runs to the old value of `n` (10.4.2), not to the 2 the block assigns before it, and a
+/// write past the end of `q` writes nothing (11.5.1).
 #[test]
-fn loop_bound_read_of_a_nonblocking_variable_is_not_a_constant() {
-    let d = err("ff_loop_nb_bound");
-    assert_eq!(d[0].code(), EQV0123, "{}", msgs(&d));
+fn loop_bound_read_of_a_nonblocking_variable_is_its_value_before_the_block() {
+    let m = ok("ff_loop_nb_bound");
+    let got = run_with(
+        &m,
+        "clk",
+        &[
+            &[("d", "1111")],
+            &[("d", "1010")],
+            &[("d", "0101")],
+            &[("d", "0101")],
+        ],
+        &Rules::exact(),
+    );
+    let q: Vec<&str> = got.iter().map(|r| r["q"].as_str()).collect();
+    // `n` starts at 15 in this trace, so the first edge writes every bit.
+    assert_eq!(q, ["1111", "1111", "1110", "1101"]);
 }
 
 /// A register that holds a part of a variable is named bit by bit after the declared bits it

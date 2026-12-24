@@ -15,14 +15,23 @@ description: How the equivalence check unrolls loops of procedural code on the g
 
 ## Constant control
 
-The trip count must be a constant at mapping time.
+The most iterations a loop can run must be a constant at mapping time. The condition itself may read a signal (next section).
 
 - A variable is *known* when the loop starts if the loop reads it (condition, steps or body), the block has assigned every bit of it and its current value folds to a constant. `ExprCtx::consts` then holds its value, a read of it is that value, and an index or bound that depends only on known variables and parameters is a constant. So `y[i]` and `a[i+4]` of an unrolled loop are static selects.
 - The fold copies the cone of the signal into a module of its own, bit-blasts it with the rules of the checker and evaluates it, so the value is the one the model defines for the operators. A cone over 16384 nodes, a leaf that is not a constant (an input, a signal with another driver, a tristate, an undriven net) or a z gives no constant.
 - An automatic variable declared in a loop body without an initial value starts fresh in each iteration [@ieee1800-2023, clause 6.21, p. 133]: nothing is written, and a read before a write is `EQV0147`.
 - In a block of nonblocking assignments no variable is known, because the block's own writes are next-state values that no read sees. The iterator of a `foreach` is still a constant.
 - A write to a known variable keeps it known when the write is in straight-line code of the loop and the new value folds. The current value is then replaced by that constant, so the cone stays one operator deep. A write under an `if` or `case` that is not a constant makes the variable unknown, also for the other branches.
-- An `if` or `case` whose condition folds takes its path, so a `break` or `continue` behind it is known at mapping time. A loop condition or `repeat` count that does not fold is `EQV0123`.
+- An `if` or `case` whose condition folds takes its path, so a `break` or `continue` behind it is known at mapping time. A `repeat` count that does not fold is `EQV0123`.
+
+## Conditions that read a signal
+
+A condition that does not fold ends the loop on the paths where it is false [@ieee1800-2023, clause 12.7.1, p. 330]. It is mapped as `if (!condition) break;` in front of the iteration, with the flags of the next section. An x condition merges the paths, as an `if` on x does; a simulator counts it as false and leaves the loop.
+
+- The bound is the first iteration whose condition is true for no value of what it reads. The nodes of the condition are evaluated on three values (0, 1, any value): a signal is "any value", its width and the constants count. So `i <= n` with an `n` of 3 bits ends at `i = 8`, and `i >= 0 && done == 0` at `i = -1`. "Never true" agrees with both readings of an x: the condition is 0 for each 0 or 1 the x may stand for, and a simulator leaves the loop.
+- The condition must read a variable that is known, or no iteration differs from the one before: any other condition is `EQV0123` (a loop that starts at a signal, a control variable that a condition writes).
+- A loop whose bound does not show within 4096 iterations is `EQV0127` (`i < n` with an `n` of 32 bits). 4096 is far above the vectors and tables that such loops walk in the corpus (at most 64 elements).
+- An iteration past the end of a vector is mapped too. Its write is outside the vector and writes nothing [@ieee1800-2023, clause 11.5.1, p. 296].
 
 ## Jumps under a signal
 
@@ -41,6 +50,7 @@ A block unrolls at most 65536 iterations in total, the iterations of nested loop
 
 | Setting | Value | Evidence |
 |---|---|---|
+| `RUNTIME_CAP` | 4096 | Iterations of one loop that start while its condition is a signal. Each costs one multiplexer for each variable of the body, so the cap bounds the model of a loop that is refused in the end. |
 | `MapOptions::unroll_cap` | 65536 | The same quantity as `frontend.unroll_limit` (default 65536, proposed): loop iterations of one procedure. The corpus peak is 61 iterations (Ibex) and 4 (sv-tests `foreach-synth`). The cap only stops a loop that does not end (`while (1)`) or a count that does not fit memory. |
 
 ## Cost
@@ -53,16 +63,17 @@ For `n` iterations of a body that writes variables of `W` bits:
 - A call that slang evaluated (`$clog2(N)` of a parameter) is a constant in such an expression. The control variable of a `for` header is known by its own init, condition and step (IEEE 1800-2023 12.7.1), at any depth of branches around the loop. `EQV0123` names file, line and column of the condition.
 - A `const_of` on an expression of known variables maps it and folds the cone. When the fold fails, the mapped nodes stay in the module unread: dead nodes, at most one copy of the expression for each call.
 - The statement nesting limit (`EQV0152`) counts nesting, not iterations.
+- A condition that reads a signal costs its cone once more for each iteration, for the three-valued evaluation, and the guard of a jump under a signal.
 - A jump under a signal costs one `LogNot` for each guard and one multiplexer for each variable a guarded unit changes, as an `if` does. Guards nest by the jumps of one statement list (they count against `EQV0152`), not by the iterations. A loop without such a jump pays one compare of the flag for each statement.
 
 ## Codes
 
 | Code | Raised when |
 |---|---|
-| `EQV0123` | a loop condition or `repeat` count is not a constant |
-| `EQV0127` | the block unrolls more iterations than the cap |
+| `EQV0123` | a loop condition is not a constant and reads no known variable, or a `repeat` count is not a constant |
+| `EQV0127` | the block unrolls more iterations than the cap, or a loop on a signal shows no bound within 4096 iterations |
 | `EQV0101` | a jump outside a loop, an increment in a nonblocking block |
 
 ## Tests
 
-`crates/sc-equiv-rtl/tests/it/map_loop.rs` maps the recorded `tests/ast/loop_*.json` (from `tests/rtl/loop_*.sv`) and evaluates the model on test vectors. The negative control `off_by_one_bound_differs` shows that a loop with one iteration less gives a different output. The jumps under a signal are checked on every input of `loop_dyn_*` (break, continue, nested arms with the loop variable read after the loop, `while`, `do ... while`, `repeat`, a `foreach` of two dimensions, nested and sequential loops, `case` arms, a clocked block) and on x inputs (`loop_dyn_x`); the mapping mutation `JumpOnXNotTaken` (the guarded statements run as if no jump ran) must fail `mutation_jump_on_x_not_taken_is_caught`.
+`crates/sc-equiv-rtl/tests/it/map_loop.rs` maps the recorded `tests/ast/loop_*.json` (from `tests/rtl/loop_*.sv`) and evaluates the model on test vectors. The negative control `off_by_one_bound_differs` shows that a loop with one iteration less gives a different output. The jumps under a signal are checked on every input of `loop_dyn_*` (break, continue, nested arms with the loop variable read after the loop, `while`, `do ... while`, `repeat`, a `foreach` of two dimensions, nested and sequential loops, `case` arms, a clocked block) and on x inputs (`loop_dyn_x`); the mapping mutation `JumpOnXNotTaken` (the guarded statements run as if no jump ran) must fail `mutation_jump_on_x_not_taken_is_caught`. The conditions that read a signal (`loop_rt`) are compared with a table on which two simulators, Verilator 5.048 and Icarus Verilog 13.0, agree. The writes past the end of a vector (`loop_rt_past`) are checked by hand, because Verilator writes a wrapped position there.
