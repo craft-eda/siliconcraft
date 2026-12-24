@@ -476,7 +476,7 @@ impl Ours {
     }
 
     /// Synthesises `rtl.sv` of the folder `dir` (top `top`) into `dir/netlist.v`: elaboration,
-    /// lowering, removal of unread registers, logic optimisation, mapping, ties and `synth.check`.
+    /// a constraint file with one clock that names no port, lowering, removal of unread registers, logic optimisation, mapping, ties and `synth.check`.
     pub(crate) fn synthesise(&self, dir: &Path, top: &str) -> Result<()> {
         let steps = [
             (
@@ -490,6 +490,11 @@ impl Ours {
                 serde_json::json!({"sources": ["rtl.sv"], "compilation_unit": "single"}),
             ),
             ("elaborate", "elaborate", serde_json::json!({"top": [top]})),
+            (
+                "constraints",
+                "io.read_sdc",
+                serde_json::json!({"files": ["rtl.sdc"]}),
+            ),
             ("lower", "synthesize:lower", serde_json::json!({})),
             ("sweep", "synthesize:dce", serde_json::json!({})),
             ("opt", "synthesize:logic_opt", serde_json::json!({})),
@@ -514,6 +519,9 @@ impl Ours {
             text.push('\n');
         }
         std::fs::write(dir.join("flow.toml"), text)?;
+        // The stage `datapath` requires constraints; a clock without a port names nothing of
+        // the module, so the file fits every module.
+        std::fs::write(dir.join("rtl.sdc"), "create_clock -name any -period 10\n")?;
         let (log, ok) = sc_leg(&self.sc, &self.dont_use, &[], dir, &["--run-dir", "run"])?;
         std::fs::write(dir.join("sc.log"), &log)?;
         if ok {

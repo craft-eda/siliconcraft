@@ -164,7 +164,8 @@ impl Gen<'_> {
         format!("{}'d{k}", self.w)
     }
 
-    fn operand(&mut self, readable: &[String]) -> String {
+    /// A signal of `readable` or a literal, `w` bits wide and unsigned.
+    fn whole(&mut self, readable: &[String]) -> String {
         if readable.is_empty() || self.rng.chance(1, 6) {
             self.literal()
         } else {
@@ -172,7 +173,23 @@ impl Gen<'_> {
         }
     }
 
-    /// A `w` bit expression over the signals in `readable`.
+    /// An operand of any width up to `w` and either sign. The operands of one operator then
+    /// differ in width and sign, so the netlist shows which extension the flow gave them (IEEE
+    /// 1800-2023 11.8.2 and 11.8.3).
+    fn operand(&mut self, readable: &[String]) -> String {
+        let a = self.whole(readable);
+        if !readable.contains(&a) {
+            return a;
+        }
+        match self.rng.below(6) {
+            0 | 1 => format!("$signed({a}[{}:0])", self.rng.below(self.w - 1)),
+            2 => format!("$signed({a})"),
+            3 => format!("{a}[{}:0]", self.rng.below(self.w - 1)),
+            _ => a,
+        }
+    }
+
+    /// An expression of at most `w` bits over the signals in `readable`.
     fn expr(&mut self, depth: usize, readable: &[String]) -> String {
         if depth == 0 || self.rng.chance(1, 5) {
             return self.operand(readable);
@@ -183,7 +200,7 @@ impl Gen<'_> {
             }
             1 | 2 => {
                 let a = self.expr(depth - 1, readable);
-                let op = ["<<", ">>"][self.rng.below(2)];
+                let op = ["<<", ">>", ">>>"][self.rng.below(3)];
                 let c = 1 + self.rng.below(self.w - 1);
                 format!("({a} {op} {c})")
             }
@@ -273,24 +290,16 @@ fn reg_stmt(g: &mut Gen, r: &str, two_clock: bool, k: usize, all: &[String]) -> 
     }
 }
 
-/// The statement of wire `wname`: an `assign` or a `case` on two bits of a signal.
+/// The statement of wire `wname`: an `assign` or a `case` on an operand.
 fn wire_stmt(g: &mut Gen, wname: &str, readable: &[String]) -> Stmt {
     let text = if g.rng.chance(1, 4) {
+        // The items are `w` bits wide and unsigned, so a selector that is not is extended.
         let sel = g.operand(readable);
-        let sel = if readable.contains(&sel) {
-            sel
-        } else {
-            readable.first().cloned().unwrap_or(sel)
-        };
-        let sel = if readable.contains(&sel) {
-            format!("{sel}[1:0]")
-        } else {
-            "2'd0".to_owned()
-        };
+        let first = g.rng.below((1 << g.w) - 2);
         let mut t = format!("always_comb begin\n  case ({sel})\n");
-        for k in 0..3 {
+        for k in first..first + 3 {
             let e = g.expr(1, readable);
-            writeln!(t, "    2'd{k}: {wname} = {e};").ok();
+            writeln!(t, "    {}'d{k}: {wname} = {e};", g.w).ok();
         }
         let e = g.expr(1, readable);
         write!(t, "    default: {wname} = {e};\n  endcase\nend").ok();
@@ -774,8 +783,8 @@ mod tests {
                 let c = b[i];
                 if c.is_whitespace() {
                     i += 1;
-                } else if c.is_ascii_alphabetic() || c == '_' {
-                    let j = (i..b.len())
+                } else if c.is_ascii_alphabetic() || c == '_' || c == '$' {
+                    let j = (i + 1..b.len())
                         .find(|&j| !(b[j].is_ascii_alphanumeric() || b[j] == '_'))
                         .unwrap_or(b.len());
                     toks.push(b[i..j].iter().collect());
@@ -795,7 +804,9 @@ mod tests {
                     i = j;
                 } else {
                     let two: String = b[i..(i + 2).min(b.len())].iter().collect();
-                    let n = if ["~^", "&&", "||", "==", "!=", "<<", ">>", "<="]
+                    let n = if b[i..].starts_with(&['>', '>', '>']) {
+                        3
+                    } else if ["~^", "&&", "||", "==", "!=", "<<", ">>", "<="]
                         .contains(&two.as_str())
                     {
                         2
@@ -814,7 +825,8 @@ mod tests {
                 || ["(", "[", "{", ",", ";", "?", ":", "=", "<=", "~", "!"]
                     .contains(&prev.as_str())
                 || [
-                    "+", "-", "*", "&", "|", "^", "~^", "<<", ">>", "<", "==", "!=", "&&", "||",
+                    "+", "-", "*", "&", "|", "^", "~^", "<<", ">>", ">>>", "<", "==", "!=", "&&",
+                    "||",
                 ]
                 .contains(&prev.as_str());
             let c: Option<(&'static str, &'static str)> = match t.as_str() {
@@ -869,12 +881,14 @@ mod tests {
                 "~^" => Some(("expression", "~^")),
                 "<<" => Some(("expression", "<<")),
                 ">>" => Some(("expression", ">>")),
+                ">>>" => Some(("expression", ">>>")),
                 "<" => Some(("expression", "<")),
                 "==" => Some(("expression", "==")),
                 "!=" => Some(("expression", "!=")),
                 "&&" => Some(("expression", "&&")),
                 "||" => Some(("expression", "||")),
                 "'0" => Some(("expression", "unbased unsized literal")),
+                "$signed" => Some(("system", "$signed")),
                 "(" | ")" | "]" | "{" | "}" | ";" | "," | ":" | "endmodule" | "endcase" | "end" => {
                     None
                 }
@@ -916,6 +930,8 @@ mod tests {
             ("expression", "reduction ^"),
             ("expression", "~^"),
             ("expression", "part select"),
+            ("expression", ">>>"),
+            ("system", "$signed"),
             ("statement", "case"),
             ("statement", "negedge"),
             ("statement", "event or"),
@@ -927,6 +943,29 @@ mod tests {
         assert!((0..300).any(|s| generate(s).two_clock));
         assert!((0..300).any(|s| !generate(s).two_clock));
         assert!((0..300).any(|s| generate(s).regs.is_empty()));
+    }
+
+    /// The operands of an operator differ in width and sign: a signed part select next to an
+    /// unsigned signal of the full width, the case in which the extension decides the result.
+    #[test]
+    fn the_generator_mixes_the_widths_and_signs_of_the_operands_of_an_operator() {
+        let mixed = |seed: u64| {
+            let text = generate(seed).render();
+            text.lines().any(|l| {
+                ["+", "*", "<", "^"].iter().any(|op| {
+                    l.split(&format!(" {op} "))
+                        .collect::<Vec<_>>()
+                        .windows(2)
+                        .any(|p| {
+                            let left = p[0].rsplit('(').next().unwrap_or("");
+                            let whole = left.len() == 2 && "irw".contains(&left[..1]);
+                            let part = p[1].strip_prefix("$signed(");
+                            whole && part.is_some_and(|r| r.as_bytes().get(2) == Some(&b'['))
+                        })
+                })
+            })
+        };
+        assert!((0..300).filter(|s| mixed(*s)).count() > 5);
     }
 
     #[test]
@@ -949,7 +988,7 @@ mod tests {
         });
         assert_eq!(
             hex,
-            "51000de4e59f1775246f9cf7cb66d5b1da2a1816302f00d1f0f2f8d4038296cd"
+            "4300c50859ff10c0e81dd573e25ad9b1cfa5e01c2731a8f3393eba8ff60bbb11"
         );
     }
 
