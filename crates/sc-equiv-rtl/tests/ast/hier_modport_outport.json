@@ -308,7 +308,17 @@
 "kind": "ScalarType",
 "addr": 6
 },
+"symbol": "15 d",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "19 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "15 d"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport_outport.sv",
@@ -368,7 +378,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "8 bus",
-"modport": "14 src"
+"modport": "14 src",
+"ifacePath": [
+],
+"iface": {
+"instance": "8 bus"
+}
 }
 ]
 }

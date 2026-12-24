@@ -402,7 +402,17 @@
 "kind": "ScalarType",
 "addr": 6
 },
+"symbol": "18 q",
+"path": [
+{
+"symbolKind": "Instance",
+"symbol": "13 u0"
+},
+{
+"symbolKind": "Variable",
 "symbol": "18 q"
+}
+]
 },
 "isNonBlocking": false
 }

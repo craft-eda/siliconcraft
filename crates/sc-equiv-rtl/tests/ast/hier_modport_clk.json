@@ -959,7 +959,17 @@
 "kind": "ScalarType",
 "addr": 8
 },
+"symbol": "37 valid",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "50 o"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "37 valid"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport_clk.sv",
@@ -1023,7 +1033,17 @@
 "kind": "PackedArrayType",
 "addr": 16
 },
+"symbol": "38 data",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "50 o"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "38 data"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport_clk.sv",
@@ -1073,7 +1093,17 @@
 "kind": "PackedArrayType",
 "addr": 35
 },
+"symbol": "39 strb",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "50 o"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "39 strb"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport_clk.sv",
@@ -1160,7 +1190,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "22 s1",
-"modport": "36 source"
+"modport": "36 source",
+"ifacePath": [
+],
+"iface": {
+"instance": "22 s1"
+}
 },
 {
 "port": {
@@ -1217,7 +1252,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "45 s2",
-"modport": "60 source"
+"modport": "60 source",
+"ifacePath": [
+],
+"iface": {
+"instance": "45 s2"
+}
 },
 {
 "port": {
@@ -1451,7 +1491,17 @@
 "kind": "ScalarType",
 "addr": 8
 },
+"symbol": "41 valid",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "67 i"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "41 valid"
+}
+]
 }
 }
 ],
@@ -1467,7 +1517,17 @@
 "kind": "PackedArrayType",
 "addr": 16
 },
+"symbol": "42 data",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "67 i"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "42 data"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport_clk.sv",
@@ -1537,7 +1597,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "22 s1",
-"modport": "40 sink"
+"modport": "40 sink",
+"ifacePath": [
+],
+"iface": {
+"instance": "22 s1"
+}
 },
 {
 "port": {
@@ -1652,7 +1717,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "45 s2",
-"modport": "76 sink"
+"modport": "76 sink",
+"ifacePath": [
+],
+"iface": {
+"instance": "45 s2"
+}
 },
 {
 "port": {

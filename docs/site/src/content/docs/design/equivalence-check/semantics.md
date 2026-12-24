@@ -210,3 +210,4 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `StreamKeepsOrder` (mapping) | `<<` of a streaming concatenation keeps the order of its blocks. | mapping-level: `mutation_stream_keeps_order_is_caught` in `sc-equiv-rtl` |
 | `StreamCutsFromLeft` (mapping) | The blocks of `<<` are cut from the left end, so the rightmost block holds the bits that remain. | mapping-level: `mutation_stream_cuts_from_left_is_caught` in `sc-equiv-rtl` |
 | `StreamFillsLeft` (mapping) | A target wider than the stream takes the zeros on the left. | mapping-level: `mutation_stream_fills_left_is_caught` in `sc-equiv-rtl` |
+| `IfaceArrayFromRight` (mapping) | The elements of an array of interfaces are matched with those of the port, or with the instances of an array, from the right. | mapping-level: `mutation_iface_array_from_right_is_caught` in `sc-equiv-rtl` |

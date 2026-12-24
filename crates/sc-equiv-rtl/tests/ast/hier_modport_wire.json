@@ -305,7 +305,17 @@
 "kind": "PackedArrayType",
 "addr": 11
 },
+"symbol": "17 w",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "23 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "17 w"
+}
+]
 },
 "left": {
 "source_file_start": "hier_modport_wire.sv",
@@ -373,7 +383,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "13 bus",
-"modport": "16 src"
+"modport": "16 src",
+"ifacePath": [
+],
+"iface": {
+"instance": "13 bus"
+}
 },
 {
 "port": {
@@ -508,7 +523,17 @@
 "kind": "PackedArrayType",
 "addr": 11
 },
+"symbol": "19 w",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "32 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "19 w"
+}
+]
 },
 "isNonBlocking": false
 }
@@ -530,7 +555,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "13 bus",
-"modport": "18 snk"
+"modport": "18 snk",
+"ifacePath": [
+],
+"iface": {
+"instance": "13 bus"
+}
 },
 {
 "port": {

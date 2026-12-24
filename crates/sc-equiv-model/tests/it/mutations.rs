@@ -483,7 +483,8 @@ fn place(m: Mutation) -> Place {
         | Mutation::CarryReadsType
         | Mutation::StreamKeepsOrder
         | Mutation::StreamCutsFromLeft
-        | Mutation::StreamFillsLeft => Place::Mapping,
+        | Mutation::StreamFillsLeft
+        | Mutation::IfaceArrayFromRight => Place::Mapping,
     }
 }
 
@@ -647,6 +648,10 @@ const MAPPING_LEVEL: &[(Mutation, &str)] = &[
         Mutation::StreamFillsLeft,
         "mutation_stream_fills_left_is_caught",
     ),
+    (
+        Mutation::IfaceArrayFromRight,
+        "mutation_iface_array_from_right_is_caught",
+    ),
 ];
 
 /// Requires that the check of the table fails under one mutation.
@@ -795,7 +800,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 48, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 49, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");

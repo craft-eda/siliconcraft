@@ -158,7 +158,17 @@
 "kind": "ScalarType",
 "addr": 6
 },
+"symbol": "13 d",
+"path": [
+{
+"symbolKind": "Instance",
+"symbol": "11 bus"
+},
+{
+"symbolKind": "Variable",
 "symbol": "13 d"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport_nomp.sv",
@@ -276,7 +286,17 @@
 "kind": "ScalarType",
 "addr": 6
 },
+"symbol": "13 d",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "18 b"
+},
+{
+"symbolKind": "Variable",
 "symbol": "13 d"
+}
+]
 },
 "isNonBlocking": false
 }
@@ -296,7 +316,12 @@
 "interfaceDef": "hier_modport_nomp_bus",
 "isGeneric": false
 },
-"ifaceInstance": "11 bus"
+"ifaceInstance": "11 bus",
+"ifacePath": [
+],
+"iface": {
+"instance": "11 bus"
+}
 },
 {
 "port": {

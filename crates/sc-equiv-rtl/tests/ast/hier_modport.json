@@ -459,7 +459,17 @@
 "kind": "PackedArrayType",
 "addr": 10
 },
+"symbol": "23 data",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "32 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "23 data"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport.sv",
@@ -509,7 +519,17 @@
 "kind": "ScalarType",
 "addr": 6
 },
+"symbol": "24 valid",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "32 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "24 valid"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport.sv",
@@ -559,7 +579,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "16 bus",
-"modport": "22 src"
+"modport": "22 src",
+"ifacePath": [
+],
+"iface": {
+"instance": "16 bus"
+}
 },
 {
 "port": {
@@ -736,7 +761,17 @@
 "kind": "PackedArrayType",
 "addr": 10
 },
+"symbol": "27 data",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "40 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "27 data"
+}
+]
 }
 },
 "isNonBlocking": false
@@ -787,7 +822,17 @@
 "kind": "ScalarType",
 "addr": 6
 },
+"symbol": "28 valid",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "40 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "28 valid"
+}
+]
 },
 "isNonBlocking": false
 }
@@ -809,7 +854,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "16 bus",
-"modport": "26 snk"
+"modport": "26 snk",
+"ifacePath": [
+],
+"iface": {
+"instance": "16 bus"
+}
 },
 {
 "port": {

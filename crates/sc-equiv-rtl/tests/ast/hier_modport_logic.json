@@ -440,7 +440,17 @@
 "kind": "PackedArrayType",
 "addr": 6
 },
+"symbol": "22 d",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "30 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "22 d"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport_logic.sv",
@@ -476,7 +486,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "16 b1",
-"modport": "21 src"
+"modport": "21 src",
+"ifacePath": [
+],
+"iface": {
+"instance": "16 b1"
+}
 },
 {
 "port": {
@@ -533,7 +548,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "27 b2",
-"modport": "37 src"
+"modport": "37 src",
+"ifacePath": [
+],
+"iface": {
+"instance": "27 b2"
+}
 },
 {
 "port": {
@@ -668,7 +688,17 @@
 "kind": "ScalarType",
 "addr": 7
 },
+"symbol": "25 e",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "42 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "25 e"
+}
+]
 },
 "isNonBlocking": false
 }
@@ -690,7 +720,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "16 b1",
-"modport": "23 snk"
+"modport": "23 snk",
+"ifacePath": [
+],
+"iface": {
+"instance": "16 b1"
+}
 },
 {
 "port": {
@@ -774,7 +809,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "27 b2",
-"modport": "49 snk"
+"modport": "49 snk",
+"ifacePath": [
+],
+"iface": {
+"instance": "27 b2"
+}
 },
 {
 "port": {

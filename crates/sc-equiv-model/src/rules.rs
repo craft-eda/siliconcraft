@@ -123,6 +123,8 @@ pub enum Mutation {
     StreamCutsFromLeft,
     /// A target wider than the stream takes the zeros on the left of the stream. Mapping level.
     StreamFillsLeft,
+    /// The elements of an array of interfaces are matched with those of the port, or with the instances of an array, from the right. Mapping level.
+    IfaceArrayFromRight,
 }
 
 /// What the value rail of a gold bit holds where its x rail is 1. The x rails and every defined

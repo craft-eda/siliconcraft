@@ -1,0 +1,981 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "iface_nested",
+"kind": "Instance",
+"source_file": "iface_nested.sv",
+"source_line": 28,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "iface_nested",
+"kind": "InstanceBody",
+"source_file": "iface_nested.sv",
+"source_line": 28,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "iface_nested.sv",
+"source_line": 29,
+"source_column": 23,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "8 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "iface_nested.sv",
+"source_line": 29,
+"source_column": 23,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+}
+}
+},
+{
+"name": "b",
+"kind": "Port",
+"source_file": "iface_nested.sv",
+"source_line": 30,
+"source_column": 23,
+"addr": 10,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "11 b"
+},
+{
+"name": "b",
+"kind": "Net",
+"source_file": "iface_nested.sv",
+"source_line": 30,
+"source_column": 23,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9
+}
+},
+{
+"name": "y_in",
+"kind": "Port",
+"source_file": "iface_nested.sv",
+"source_line": 31,
+"source_column": 24,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "13 y_in"
+},
+{
+"name": "y_in",
+"kind": "Variable",
+"source_file": "iface_nested.sv",
+"source_line": 31,
+"source_column": 24,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "y_di",
+"kind": "Port",
+"source_file": "iface_nested.sv",
+"source_line": 32,
+"source_column": 24,
+"addr": 14,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "15 y_di"
+},
+{
+"name": "y_di",
+"kind": "Variable",
+"source_file": "iface_nested.sv",
+"source_line": 32,
+"source_column": 24,
+"addr": 15,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "y_port",
+"kind": "Port",
+"source_file": "iface_nested.sv",
+"source_line": 33,
+"source_column": 24,
+"addr": 16,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "17 y_port"
+},
+{
+"name": "y_port",
+"kind": "Variable",
+"source_file": "iface_nested.sv",
+"source_line": 33,
+"source_column": 24,
+"addr": 17,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "i0",
+"kind": "Instance",
+"source_file": "iface_nested.sv",
+"source_line": 35,
+"source_column": 22,
+"addr": 18,
+"body": {
+"name": "iface_nested_outer",
+"kind": "InstanceBody",
+"source_file": "iface_nested.sv",
+"source_line": 9,
+"source_column": 11,
+"addr": 19,
+"members": [
+{
+"name": "d",
+"kind": "Variable",
+"source_file": "iface_nested.sv",
+"source_line": 10,
+"source_column": 15,
+"addr": 20,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "n",
+"kind": "Instance",
+"source_file": "iface_nested.sv",
+"source_line": 11,
+"source_column": 21,
+"addr": 21,
+"body": {
+"name": "iface_nested_leaf",
+"kind": "InstanceBody",
+"source_file": "iface_nested.sv",
+"source_line": 3,
+"source_column": 11,
+"addr": 22,
+"members": [
+{
+"name": "d",
+"kind": "Variable",
+"source_file": "iface_nested.sv",
+"source_line": 4,
+"source_column": 15,
+"addr": 23,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "src",
+"kind": "Modport",
+"source_file": "iface_nested.sv",
+"source_line": 5,
+"source_column": 11,
+"addr": 24,
+"members": [
+{
+"name": "d",
+"kind": "ModportPort",
+"source_file": "iface_nested.sv",
+"source_line": 5,
+"source_column": 22,
+"addr": 25,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "23 d"
+}
+]
+},
+{
+"name": "snk",
+"kind": "Modport",
+"source_file": "iface_nested.sv",
+"source_line": 6,
+"source_column": 11,
+"addr": 26,
+"members": [
+{
+"name": "d",
+"kind": "ModportPort",
+"source_file": "iface_nested.sv",
+"source_line": 6,
+"source_column": 21,
+"addr": 27,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "23 d"
+}
+]
+}
+],
+"definition": "28 iface_nested_leaf"
+},
+"connections": [
+]
+}
+],
+"definition": "29 iface_nested_outer"
+},
+"connections": [
+]
+},
+{
+"name": "n0",
+"kind": "Instance",
+"source_file": "iface_nested.sv",
+"source_line": 36,
+"source_column": 21,
+"addr": 30,
+"body": "22 iface_nested_leaf",
+"connections": [
+]
+},
+{
+"name": "p0",
+"kind": "Instance",
+"source_file": "iface_nested.sv",
+"source_line": 37,
+"source_column": 20,
+"addr": 31,
+"body": {
+"name": "iface_nested_put",
+"kind": "InstanceBody",
+"source_file": "iface_nested.sv",
+"source_line": 14,
+"source_column": 8,
+"addr": 32,
+"members": [
+{
+"name": "o",
+"kind": "InterfacePort",
+"source_file": "iface_nested.sv",
+"source_line": 15,
+"source_column": 27,
+"addr": 33,
+"interfaceDef": "iface_nested_leaf",
+"modport": "src",
+"isGeneric": false
+},
+{
+"name": "a",
+"kind": "Port",
+"source_file": "iface_nested.sv",
+"source_line": 16,
+"source_column": 23,
+"addr": 34,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "35 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "iface_nested.sv",
+"source_line": 16,
+"source_column": 23,
+"addr": 35,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "iface_nested.sv",
+"source_line": 18,
+"source_column": 10,
+"addr": 36,
+"assignment": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 10,
+"source_column_end": 17,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 10,
+"source_column_end": 13,
+"kind": "HierarchicalValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "25 d",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "33 o"
+},
+{
+"symbolKind": "ModportPort",
+"symbol": "25 d"
+}
+]
+},
+"right": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 16,
+"source_column_end": 17,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "35 a"
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "37 iface_nested_put"
+},
+"connections": [
+{
+"port": {
+"name": "o",
+"kind": "InterfacePort",
+"source_file": "iface_nested.sv",
+"source_line": 15,
+"source_column": 27,
+"addr": 33,
+"interfaceDef": "iface_nested_leaf",
+"modport": "src",
+"isGeneric": false
+},
+"ifaceInstance": "21 n",
+"modport": "24 src",
+"ifacePath": [
+{
+"symbolKind": "Instance",
+"symbol": "18 i0"
+},
+{
+"symbolKind": "Instance",
+"symbol": "21 n"
+}
+],
+"iface": {
+"instance": "21 n"
+}
+},
+{
+"port": {
+"name": "a",
+"kind": "Port",
+"source_file": "iface_nested.sv",
+"source_line": 16,
+"source_column": 23,
+"addr": 34,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "35 a"
+},
+"expr": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 37,
+"source_line_end": 37,
+"source_column_start": 37,
+"source_column_end": 38,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+}
+}
+]
+},
+{
+"name": "p1",
+"kind": "Instance",
+"source_file": "iface_nested.sv",
+"source_line": 38,
+"source_column": 20,
+"addr": 38,
+"body": "32 iface_nested_put",
+"connections": [
+{
+"port": {
+"name": "o",
+"kind": "InterfacePort",
+"source_file": "iface_nested.sv",
+"source_line": 15,
+"source_column": 27,
+"addr": 39,
+"interfaceDef": "iface_nested_leaf",
+"modport": "src",
+"isGeneric": false
+},
+"ifaceInstance": "30 n0",
+"modport": "40 src",
+"ifacePath": [
+],
+"iface": {
+"instance": "30 n0"
+}
+},
+{
+"port": {
+"name": "a",
+"kind": "Port",
+"source_file": "iface_nested.sv",
+"source_line": 16,
+"source_column": 23,
+"addr": 41,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "42 a"
+},
+"expr": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 38,
+"source_line_end": 38,
+"source_column_start": 35,
+"source_column_end": 36,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "11 b"
+}
+}
+]
+},
+{
+"name": "g",
+"kind": "Instance",
+"source_file": "iface_nested.sv",
+"source_line": 39,
+"source_column": 20,
+"addr": 43,
+"body": {
+"name": "iface_nested_get",
+"kind": "InstanceBody",
+"source_file": "iface_nested.sv",
+"source_line": 21,
+"source_column": 8,
+"addr": 44,
+"members": [
+{
+"name": "i",
+"kind": "InterfacePort",
+"source_file": "iface_nested.sv",
+"source_line": 22,
+"source_column": 27,
+"addr": 45,
+"interfaceDef": "iface_nested_leaf",
+"modport": "snk",
+"isGeneric": false
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "iface_nested.sv",
+"source_line": 23,
+"source_column": 24,
+"addr": 46,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "47 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "iface_nested.sv",
+"source_line": 23,
+"source_column": 24,
+"addr": 47,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "iface_nested.sv",
+"source_line": 25,
+"source_column": 10,
+"addr": 48,
+"assignment": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 10,
+"source_column_end": 17,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "47 y"
+},
+"right": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 14,
+"source_column_end": 17,
+"kind": "HierarchicalValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "27 d",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "45 i"
+},
+{
+"symbolKind": "ModportPort",
+"symbol": "27 d"
+}
+]
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "49 iface_nested_get"
+},
+"connections": [
+{
+"port": {
+"name": "i",
+"kind": "InterfacePort",
+"source_file": "iface_nested.sv",
+"source_line": 22,
+"source_column": 27,
+"addr": 45,
+"interfaceDef": "iface_nested_leaf",
+"modport": "snk",
+"isGeneric": false
+},
+"ifaceInstance": "21 n",
+"modport": "26 snk",
+"ifacePath": [
+{
+"symbolKind": "Instance",
+"symbol": "18 i0"
+},
+{
+"symbolKind": "Instance",
+"symbol": "21 n"
+}
+],
+"iface": {
+"instance": "21 n"
+}
+},
+{
+"port": {
+"name": "y",
+"kind": "Port",
+"source_file": "iface_nested.sv",
+"source_line": 23,
+"source_column": 24,
+"addr": 46,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "47 y"
+},
+"expr": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 39,
+"source_line_end": 39,
+"source_column_start": 36,
+"source_column_end": 42,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 39,
+"source_line_end": 39,
+"source_column_start": 36,
+"source_column_end": 42,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "17 y_port"
+},
+"right": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 39,
+"source_line_end": 39,
+"source_column_start": 36,
+"source_column_end": 42,
+"kind": "EmptyArgument",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+}
+},
+"isNonBlocking": false
+}
+}
+]
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "iface_nested.sv",
+"source_line": 40,
+"source_column": 10,
+"addr": 50,
+"assignment": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 40,
+"source_line_end": 40,
+"source_column_start": 10,
+"source_column_end": 23,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 40,
+"source_line_end": 40,
+"source_column_start": 10,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "13 y_in"
+},
+"right": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 40,
+"source_line_end": 40,
+"source_column_start": 17,
+"source_column_end": 23,
+"kind": "HierarchicalValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "23 d",
+"path": [
+{
+"symbolKind": "Instance",
+"symbol": "18 i0"
+},
+{
+"symbolKind": "Instance",
+"symbol": "21 n"
+},
+{
+"symbolKind": "Variable",
+"symbol": "23 d"
+}
+]
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "iface_nested.sv",
+"source_line": 41,
+"source_column": 10,
+"addr": 51,
+"assignment": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 41,
+"source_line_end": 41,
+"source_column_start": 10,
+"source_column_end": 21,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 41,
+"source_line_end": 41,
+"source_column_start": 10,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "15 y_di"
+},
+"right": {
+"source_file_start": "iface_nested.sv",
+"source_line_start": 41,
+"source_line_end": 41,
+"source_column_start": 17,
+"source_column_end": 21,
+"kind": "HierarchicalValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "52 d",
+"path": [
+{
+"symbolKind": "Instance",
+"symbol": "30 n0"
+},
+{
+"symbolKind": "Variable",
+"symbol": "52 d"
+}
+]
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "53 iface_nested"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "iface_nested",
+"kind": "Definition",
+"source_file": "iface_nested.sv",
+"source_line": 28,
+"source_column": 8,
+"addr": 53,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+},
+{
+"name": "iface_nested_get",
+"kind": "Definition",
+"source_file": "iface_nested.sv",
+"source_line": 21,
+"source_column": 8,
+"addr": 49,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+},
+{
+"name": "iface_nested_leaf",
+"kind": "Definition",
+"source_file": "iface_nested.sv",
+"source_line": 3,
+"source_column": 11,
+"addr": 28,
+"defaultNetType": "9 wire",
+"definitionKind": "Interface",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+},
+{
+"name": "iface_nested_outer",
+"kind": "Definition",
+"source_file": "iface_nested.sv",
+"source_line": 9,
+"source_column": 11,
+"addr": 29,
+"defaultNetType": "9 wire",
+"definitionKind": "Interface",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+},
+{
+"name": "iface_nested_put",
+"kind": "Definition",
+"source_file": "iface_nested.sv",
+"source_line": 14,
+"source_column": 8,
+"addr": 37,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
+}

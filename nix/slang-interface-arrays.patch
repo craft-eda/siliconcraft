@@ -1,0 +1,178 @@
+Allow array query system functions ($size, $left, $right, $low, $high, $increment,
+$dimensions, $unpacked_dimensions) to bind arrays of interface instances (and interface
+array ports) via Expression::tryBindInterfaceRef, which produces a FixedSizeUnpackedArrayType
+of VirtualInterfaceType with the declared instance array dimensions.
+
+Write to the AST JSON what a reference through an interface names: the path of a hierarchical
+value (`path`), the dimensions of an interface port (`dims`), and for the connection of an
+interface port the path (`ifacePath`) and the instances (`iface`) that the connection names.
+Without them an element of an array of interface instances is a link to a symbol that the file
+does not hold.
+
+--- a/source/ast/builtins/QueryFuncs.cpp
++++ b/source/ast/builtins/QueryFuncs.cpp
+@@ -165,8 +165,12 @@ public:
+ 
+     const Expression& bindArgument(size_t index, const ASTContext& context,
+                                    const ExpressionSyntax& syntax, const Args&) const final {
+-        if (index == 0)
+-            return Expression::bind(syntax, unevaluatedContext(context), ASTFlags::AllowDataType);
++        if (index == 0) {
++            auto uctx = unevaluatedContext(context);
++            if (auto ref = Expression::tryBindInterfaceRef(uctx, syntax, /* isInterfacePort */ false))
++                return *ref;
++            return Expression::bind(syntax, uctx, ASTFlags::AllowDataType);
++        }
+         else
+             return Expression::bind(syntax, context);
+     }
+@@ -498,7 +502,10 @@ public:
+ 
+     const Expression& bindArgument(size_t, const ASTContext& context,
+                                    const ExpressionSyntax& syntax, const Args&) const final {
+-        return Expression::bind(syntax, unevaluatedContext(context), ASTFlags::AllowDataType);
++        auto uctx = unevaluatedContext(context);
++        if (auto ref = Expression::tryBindInterfaceRef(uctx, syntax, /* isInterfacePort */ false))
++            return *ref;
++        return Expression::bind(syntax, uctx, ASTFlags::AllowDataType);
+     }
+ 
+     const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
+--- a/include/slang/ast/expressions/MiscExpressions.h
++++ b/include/slang/ast/expressions/MiscExpressions.h
+@@ -81,6 +81,8 @@
+     ConstantValue evalImpl(EvalContext& context) const;
+     bool isEquivalentImpl(const HierarchicalValueExpression& rhs) const;
+ 
++    void serializeTo(ASTSerializer& serializer) const;
++
+     static bool isKind(ExpressionKind kind) { return kind == ExpressionKind::HierarchicalValue; }
+ };
+ 
+--- a/include/slang/ast/HierarchicalReference.h
++++ b/include/slang/ast/HierarchicalReference.h
+@@ -19,6 +19,7 @@
+ 
+ namespace slang::ast {
+ 
++class ASTSerializer;
+ class Compilation;
+ class Expression;
+ class InstanceSymbol;
+@@ -78,6 +79,9 @@
+     /// path of this reference and another.
+     const HierarchicalReference& join(BumpAllocator& alloc,
+                                       const HierarchicalReference& other) const;
++
++    /// Writes the elements of the path as an array property with the given name.
++    void serializePath(ASTSerializer& serializer, std::string_view name) const;
+ };
+ 
+ } // namespace slang::ast
+--- a/source/ast/expressions/MiscExpressions.cpp
++++ b/source/ast/expressions/MiscExpressions.cpp
+@@ -517,6 +517,11 @@
+     return &symbol == &rhs.symbol;
+ }
+ 
++void HierarchicalValueExpression::serializeTo(ASTSerializer& serializer) const {
++    ValueExpressionBase::serializeTo(serializer);
++    ref.serializePath(serializer, "path");
++}
++
+ Expression& DataTypeExpression::fromSyntax(Compilation& compilation, const DataTypeSyntax& syntax,
+                                            const ASTContext& context) {
+     const Type& type = compilation.getType(syntax, context);
+--- a/source/ast/HierarchicalReference.cpp
++++ b/source/ast/HierarchicalReference.cpp
+@@ -12,6 +12,7 @@
+ #include "slang/ast/symbols/BlockSymbols.h"
+ #include "slang/ast/symbols/InstanceSymbols.h"
+ #include "slang/ast/symbols/MemberSymbols.h"
++#include "slang/ast/ASTSerializer.h"
+ #include "slang/ast/symbols/PortSymbols.h"
+ #include "slang/ast/symbols/ValueSymbol.h"
+ #include "slang/ast/types/Type.h"
+@@ -70,4 +71,22 @@
+     return *alloc.emplace<HierarchicalReference>(result);
+ }
+ 
++void HierarchicalReference::serializePath(ASTSerializer& serializer, std::string_view name) const {
++    serializer.startArray(name);
++    for (auto& elem : path) {
++        serializer.startObject();
++        serializer.write("symbolKind", toString(elem.symbol->kind));
++        serializer.writeLink("symbol", *elem.symbol);
++        if (auto index = std::get_if<int32_t>(&elem.selector)) {
++            serializer.write("index", int64_t(*index));
++        }
++        else if (auto range = std::get_if<std::pair<int32_t, int32_t>>(&elem.selector)) {
++            serializer.write("first", int64_t(range->first));
++            serializer.write("last", int64_t(range->second));
++        }
++        serializer.endObject();
++    }
++    serializer.endArray();
++}
++
+ } // namespace slang::ast
+--- a/source/ast/symbols/PortSymbols.cpp
++++ b/source/ast/symbols/PortSymbols.cpp
+@@ -1774,6 +1774,13 @@
+     if (!modport.empty())
+         serializer.write("modport", modport);
+     serializer.write("isGeneric", isGeneric);
++
++    if (auto dims = getDeclaredRange(); dims && !dims->empty()) {
++        serializer.startArray("dims");
++        for (auto& dim : *dims)
++            serializer.serialize(dim.toString());
++        serializer.endArray();
++    }
+ }
+ 
+ PortConnection::PortConnection(const Symbol& port) : port(port) {
+@@ -1977,6 +1984,30 @@
+     builder.finalize();
+ }
+ 
++// Writes the interface instance of a connection as a link, and an array of them as an object
++// with the range and the elements, the lowest index first.
++static void serializeIface(ASTSerializer& serializer, const Symbol& symbol) {
++    serializer.startObject();
++    if (symbol.kind == SymbolKind::InstanceArray) {
++        auto& array = symbol.as<InstanceArraySymbol>();
++        serializer.write("range", array.range.toString());
++        serializer.startArray("elements");
++        for (auto elem : array.elements)
++            serializeIface(serializer, *elem);
++        serializer.endArray();
++    }
++    else if (symbol.kind == SymbolKind::Modport) {
++        // `bus.mp` names the modport of the instance.
++        auto& body = symbol.getParentScope()->asSymbol().as<InstanceBodySymbol>();
++        if (body.parentInstance)
++            serializer.writeLink("instance", *body.parentInstance);
++    }
++    else {
++        serializer.writeLink("instance", symbol);
++    }
++    serializer.endObject();
++}
++
+ void PortConnection::serializeTo(ASTSerializer& serializer) const {
+     serializer.write("port", port);
+     if (port.kind == SymbolKind::InterfacePort) {
+@@ -1984,6 +2015,12 @@
+             serializer.writeLink("ifaceInstance", *connectedSymbol);
+         if (modport)
+             serializer.writeLink("modport", *modport);
++        // What the connection names, before its indices are changed to those of the port.
++        if (auto ref = expr ? expr->as_if<ArbitrarySymbolExpression>() : nullptr) {
++            ref->hierRef.serializePath(serializer, "ifacePath");
++            serializer.writeProperty("iface");
++            serializeIface(serializer, *ref->symbol);
++        }
+     }
+     else {
+         if (auto e = getExpression())

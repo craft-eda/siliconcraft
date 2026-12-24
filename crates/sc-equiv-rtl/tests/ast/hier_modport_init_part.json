@@ -347,7 +347,17 @@
 "kind": "PackedArrayType",
 "addr": 11
 },
+"symbol": "19 v",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "25 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "19 v"
+}
+]
 },
 "left": {
 "source_file_start": "hier_modport_init_part.sv",
@@ -416,7 +426,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "13 bus",
-"modport": "18 src"
+"modport": "18 src",
+"ifacePath": [
+],
+"iface": {
+"instance": "13 bus"
+}
 },
 {
 "port": {
@@ -551,7 +566,17 @@
 "kind": "PackedArrayType",
 "addr": 11
 },
+"symbol": "21 v",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "34 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "21 v"
+}
+]
 },
 "isNonBlocking": false
 }
@@ -573,7 +598,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "13 bus",
-"modport": "20 snk"
+"modport": "20 snk",
+"ifacePath": [
+],
+"iface": {
+"instance": "13 bus"
+}
 },
 {
 "port": {

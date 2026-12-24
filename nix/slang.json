@@ -6,7 +6,7 @@
     "name": "slang",
     "rev": "42710c788ce76cd08ce2080773e0b8286c428a05",
     "hash": "sha256-8WffLY3IhsCkiYUMfe2aZy1zzOqEBHX4MTMai2dZFI0=",
-    "patch": "slang-instance-array-query.patch"
+    "patch": "slang-interface-arrays.patch"
   },
   "deps": {
     "fmt": {

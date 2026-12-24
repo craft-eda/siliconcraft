@@ -362,7 +362,17 @@
 "kind": "PackedArrayType",
 "addr": 6
 },
+"symbol": "23 d",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "28 o"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "23 d"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport_arr.sv",
@@ -398,7 +408,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "17 ",
-"modport": "22 ini"
+"modport": "22 ini",
+"ifacePath": [
+],
+"iface": {
+"instance": "17 "
+}
 },
 {
 "port": {
@@ -455,7 +470,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "25 ",
-"modport": "35 ini"
+"modport": "35 ini",
+"ifacePath": [
+],
+"iface": {
+"instance": "25 "
+}
 },
 {
 "port": {
@@ -514,7 +534,10 @@
 "addr": 40,
 "interfaceDef": "hier_modport_arr_bus",
 "modport": "tgt",
-"isGeneric": false
+"isGeneric": false,
+"dims": [
+"[0:1]"
+]
 },
 {
 "name": "s",
@@ -653,7 +676,22 @@
 "kind": "PackedArrayType",
 "addr": 6
 },
+"symbol": "46 d",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "40 in"
+},
+{
+"symbolKind": "Instance",
+"symbol": "25 ",
+"index": 1
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "46 d"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport_arr.sv",
@@ -667,7 +705,22 @@
 "kind": "PackedArrayType",
 "addr": 6
 },
+"symbol": "21 d",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "40 in"
+},
+{
+"symbolKind": "Instance",
+"symbol": "17 ",
+"index": 0
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "21 d"
+}
+]
 }
 },
 "isNonBlocking": false
@@ -687,10 +740,26 @@
 "addr": 40,
 "interfaceDef": "hier_modport_arr_bus",
 "modport": "tgt",
-"isGeneric": false
+"isGeneric": false,
+"dims": [
+"[0:1]"
+]
 },
 "ifaceInstance": "48 in",
-"modport": "20 tgt"
+"modport": "20 tgt",
+"ifacePath": [
+],
+"iface": {
+"range": "[0:1]",
+"elements": [
+{
+"instance": "17 "
+},
+{
+"instance": "25 "
+}
+]
+}
 },
 {
 "port": {

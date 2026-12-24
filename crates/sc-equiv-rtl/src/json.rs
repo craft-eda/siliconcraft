@@ -334,15 +334,15 @@ fn parse(json: &[u8]) -> Result<(Ast, Vec<Diagnostic>), Vec<Diagnostic>> {
     roots.extend(&defs);
     b.resolve(&roots)?;
     let notes = b.notes();
-    Ok((
-        Ast {
-            root,
-            definitions: defs,
-            files: b.files,
-            nodes: b.nodes,
-        },
-        notes,
-    ))
+    let mut ast = Ast {
+        root,
+        definitions: defs,
+        files: b.files,
+        nodes: b.nodes,
+        ifaces: crate::iface_refs::Ifaces::default(),
+    };
+    crate::iface_refs::resolve(&mut ast).map_err(|d| vec![d])?;
+    Ok((ast, notes))
 }
 
 /// The arena under construction.

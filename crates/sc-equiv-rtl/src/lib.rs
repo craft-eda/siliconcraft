@@ -6,6 +6,7 @@ pub mod codes;
 pub mod constructs;
 #[cfg(feature = "testing")]
 pub mod fuzz;
+mod iface_refs;
 pub mod json;
 pub mod map;
 

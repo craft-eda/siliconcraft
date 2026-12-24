@@ -476,7 +476,17 @@
 "kind": "PackedArrayType",
 "addr": 6
 },
+"symbol": "19 req",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "34 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "19 req"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport_fwd.sv",
@@ -567,7 +577,17 @@
 "kind": "ScalarType",
 "addr": 7
 },
+"symbol": "20 ack",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "34 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "20 ack"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport_fwd.sv",
@@ -604,7 +624,16 @@
 "isGeneric": false
 },
 "ifaceInstance": "14 bus",
-"modport": "18 m"
+"modport": "18 m",
+"ifacePath": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "27 b"
+}
+],
+"iface": {
+"instance": "14 bus"
+}
 },
 {
 "port": {
@@ -687,7 +716,20 @@
 "isGeneric": false
 },
 "ifaceInstance": "14 bus",
-"modport": "18 m"
+"modport": "18 m",
+"ifacePath": [
+{
+"symbolKind": "Instance",
+"symbol": "14 bus"
+},
+{
+"symbolKind": "Modport",
+"symbol": "18 m"
+}
+],
+"iface": {
+"instance": "14 bus"
+}
 },
 {
 "port": {
@@ -784,7 +826,17 @@
 "kind": "ScalarType",
 "addr": 7
 },
+"symbol": "17 ack",
+"path": [
+{
+"symbolKind": "Instance",
+"symbol": "14 bus"
+},
+{
+"symbolKind": "Variable",
 "symbol": "17 ack"
+}
+]
 },
 "right": {
 "source_file_start": "hier_modport_fwd.sv",
@@ -848,7 +900,17 @@
 "kind": "PackedArrayType",
 "addr": 6
 },
+"symbol": "16 req",
+"path": [
+{
+"symbolKind": "Instance",
+"symbol": "14 bus"
+},
+{
+"symbolKind": "Variable",
 "symbol": "16 req"
+}
+]
 },
 "isNonBlocking": false
 }

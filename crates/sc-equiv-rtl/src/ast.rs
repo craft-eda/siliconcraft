@@ -157,6 +157,11 @@ impl Link {
         self.target = target;
     }
 
+    /// The node the link names, if the file holds it.
+    pub(crate) fn written(&self) -> Option<NodeId> {
+        self.target
+    }
+
     pub(crate) fn is_unresolved(&self) -> bool {
         self.target.is_none()
     }
@@ -224,6 +229,8 @@ pub struct Ast {
     /// The source files, in order of first use.
     pub files: Vec<String>,
     pub(crate) nodes: Vec<Node>,
+    /// What the names through interfaces reach.
+    pub(crate) ifaces: crate::iface_refs::Ifaces,
 }
 
 /// A top-level instance with its body: the structural view of the supported kinds.

@@ -305,7 +305,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "13 bus",
-"modport": "18 src"
+"modport": "18 src",
+"ifacePath": [
+],
+"iface": {
+"instance": "13 bus"
+}
 },
 {
 "port": {
@@ -440,7 +445,17 @@
 "kind": "PackedArrayType",
 "addr": 11
 },
+"symbol": "21 v",
+"path": [
+{
+"symbolKind": "InterfacePort",
+"symbol": "31 b"
+},
+{
+"symbolKind": "ModportPort",
 "symbol": "21 v"
+}
+]
 },
 "isNonBlocking": false
 }
@@ -462,7 +477,12 @@
 "isGeneric": false
 },
 "ifaceInstance": "13 bus",
-"modport": "20 snk"
+"modport": "20 snk",
+"ifacePath": [
+],
+"iface": {
+"instance": "13 bus"
+}
 },
 {
 "port": {

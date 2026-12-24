@@ -2112,7 +2112,22 @@
 "kind": "ScalarType",
 "addr": 7
 },
+"symbol": "46 w",
+"path": [
+{
+"symbolKind": "GenerateBlockArray",
+"symbol": "20 g"
+},
+{
+"symbolKind": "GenerateBlock",
+"symbol": "44 ",
+"index": 2
+},
+{
+"symbolKind": "Net",
 "symbol": "46 w"
+}
+]
 },
 "isNonBlocking": false
 }
@@ -2162,7 +2177,17 @@
 "kind": "ScalarType",
 "addr": 7
 },
+"symbol": "65 t",
+"path": [
+{
+"symbolKind": "GenerateBlock",
+"symbol": "64 blk"
+},
+{
+"symbolKind": "Net",
 "symbol": "65 t"
+}
+]
 },
 "isNonBlocking": false
 }

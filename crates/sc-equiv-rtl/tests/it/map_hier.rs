@@ -759,13 +759,6 @@ fn an_inout_modport_member_is_eqv0161() {
 }
 
 #[test]
-fn an_array_of_interface_instances_is_eqv0162() {
-    let d = err("hier_modport_arr");
-    assert_eq!(*d[0].code(), EQV0162, "{d:?}");
-    assert!(d[0].message.contains("`bus`"), "{}", d[0].message);
-}
-
-#[test]
 fn two_interface_instances_of_one_body_have_their_own_signals() {
     let m = ok("hier_modport_two");
     let t = top(&m);
@@ -878,6 +871,7 @@ fn an_interface_port_with_no_connection_is_eqv0160() {
         match v {
             J::Object(o) => {
                 o.remove("ifaceInstance");
+                o.remove("iface");
                 o.remove("modport");
                 o.values_mut().for_each(cut);
             }

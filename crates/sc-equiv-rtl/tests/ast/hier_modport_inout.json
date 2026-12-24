@@ -166,7 +166,20 @@
 "isGeneric": false
 },
 "ifaceInstance": "8 bus",
-"modport": "12 p"
+"modport": "12 p",
+"ifacePath": [
+{
+"symbolKind": "Instance",
+"symbol": "8 bus"
+},
+{
+"symbolKind": "Modport",
+"symbol": "12 p"
+}
+],
+"iface": {
+"instance": "8 bus"
+}
 }
 ]
 },

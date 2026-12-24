@@ -126,6 +126,8 @@ pub const EQV0161: Code = Code::error("EQV0161");
 pub const EQV0162: Code = Code::error("EQV0162");
 /// An interface instantiated again with the same parameters has logic or an initial value.
 pub const EQV0163: Code = Code::error("EQV0163");
+/// A modport member that names an expression, not a signal.
+pub const EQV0165: Code = Code::error("EQV0165");
 /// An event list without edges leaves out a signal the body reads (a warning).
 pub const EQV0164: Code = Code::warning("EQV0164");
 /// A system task call that the mapping neither ignores nor maps.
@@ -408,8 +410,11 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0131,
         summary: "interface construct outside the mapped forms",
         explanation: "The design uses an interface, modport or virtual interface in a \
-                      form the mapping does not read. Use the mapped forms or flatten \
-                      the interface into ports. Severity: error.",
+                      form the mapping does not read, for example a connection of an \
+                      array of interfaces whose dimensions are neither those of the port \
+                      nor those of the array of instances and the port together (IEEE \
+                      1800-2023 23.3.3.5). Use the mapped forms or flatten the interface \
+                      into ports. Severity: error.",
     },
     CodeInfo {
         code: EQV0132,
@@ -655,13 +660,11 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0162,
         summary: "interface instance form not mapped",
-        explanation: "An interface instance (IEEE 1800-2023 25.3) is an instance array, or the \
-                      interface has a port that is not an input. The \
-                      mapping reads a single interface instance as a set of signals of the \
-                      module that instantiates it, and only inputs connect to the signals of \
-                      that module. For an array, a reference `x[i].m` through an interface \
-                      port array names a member of an element that the slang output does not \
-                      write and gives no index, so the element is not known. Severity: error.",
+        explanation: "The interface of an instance (IEEE 1800-2023 25.3) has a port that is \
+                      not an input: an output, an `inout` or `ref` port, or an interface \
+                      port. The mapping reads an interface instance as a set of signals of \
+                      the module that instantiates it, and only inputs connect to the signals \
+                      of that module. Severity: error.",
     },
     CodeInfo {
         code: EQV0163,
@@ -674,6 +677,15 @@ pub const CODES: &[CodeInfo] = &[
                       instances once, so the symbols of the later instance are not in the \
                       file and the mapping declares its signals again from declarations \
                       only. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0165,
+        summary: "modport member that names an expression",
+        explanation: "A modport used by a module port has a modport expression (IEEE \
+                      1800-2023 25.5.4), as in `modport p(input .a(x[1:0]))`, also where \
+                      the expression is a signal under another name (`.a(x)`). The mapping \
+                      reads a member of a modport as the net or variable of the interface \
+                      that has its name. List the signal itself. Severity: error.",
     },
     CodeInfo {
         code: EQV0164,
