@@ -632,6 +632,56 @@ fn a_port_with_no_context_stays_untimed_and_is_counted() {
     assert!(ports["j"].is_empty() && ports["k"].is_empty());
 }
 
+/// A cut input pin that no launch reaches (`j`, driven by the port `c` with no input delay) has
+/// no timer slew, and its `rule_slew` is the slew of the design-rule check there: the input
+/// transition of `c`. The seeds of the block carry no such slew: the time of the pin stays empty.
+#[test]
+fn a_cut_pin_no_launch_reaches_has_the_check_slew_apart_from_its_times() {
+    let top = top_db(&[("b1", false)], "set_input_transition 0.3 [get_ports c]\n");
+    let mut t = cut_timer(&top);
+    let (ctx, _) = t
+        .cut_boundary_with_rules(SC, &sc_kernel::Job::new(None))
+        .unwrap();
+    let PortTimes::Start {
+        arrival,
+        slew,
+        rule_slew,
+    } = &ctx.blocks["blk"]["j"]
+    else {
+        panic!("j is an input pin")
+    };
+    assert!(arrival.is_empty(), "no launch reaches j: {arrival:?}");
+    for rf in sc_timing::Rf::ALL {
+        let (timed, check) = (
+            slew[El::Late.idx()][rf.idx()],
+            rule_slew[El::Late.idx()][rf.idx()],
+        );
+        assert!(timed.is_nan(), "the timer has no slew at j: {timed}");
+        assert!(
+            (check - 300.0).abs() < 1e-6,
+            "{rf:?}: check slew {check} ps, wanted 300"
+        );
+        assert!(rule_slew[El::Early.idx()][rf.idx()].is_nan());
+    }
+    // A launched pin keeps its timer slew, and the check slew is not below it.
+    let PortTimes::Start {
+        slew, rule_slew, ..
+    } = &ctx.blocks["blk"]["i"]
+    else {
+        panic!("i is an input pin")
+    };
+    for rf in sc_timing::Rf::ALL {
+        let (timed, check) = (
+            slew[El::Late.idx()][rf.idx()],
+            rule_slew[El::Late.idx()][rf.idx()],
+        );
+        assert!(
+            timed.is_finite() && check >= timed,
+            "{rf:?}: {timed} and {check}"
+        );
+    }
+}
+
 /// Propagated clocks, a different clock table and a wire model are refused with their codes.
 #[test]
 fn seeds_are_refused_where_they_do_not_hold() {

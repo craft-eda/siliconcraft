@@ -38,7 +38,7 @@ use sc_db::{
 use sc_kernel::Job;
 use sc_timing::{
     Boundary, El, Estimator, MAX_ROUNDS, PortTimes, Seeding, Timer, TimingKnobs, WireKnobs,
-    block_rule_constraints, exchange_rounds,
+    block_rule_constraints, block_slew_constraints, exchange_rounds,
 };
 
 /// How far the slack at the register behind the cut output pin may be above the flat slack, in
@@ -577,6 +577,21 @@ fn the_rules_of_the_top_go_to_the_block() {
     assert_eq!(loads.len(), 1);
     assert_eq!(loads[0].to_bits(), want.to_bits());
     assert!(want > 0.0);
+    // The slew-only form has the same transitions and no load.
+    let sl = block_slew_constraints(&cut, &snap.design, blk, &ctx).unwrap();
+    let transitions = |k: &sc_timing::BlockConstraints| {
+        k.cmds
+            .iter()
+            .filter(|c| matches!(c.cmd, Cmd::SetInputTransition { .. }))
+            .count()
+    };
+    assert_eq!(transitions(&sl), 2);
+    assert!(
+        sl.cmds
+            .iter()
+            .all(|c| !matches!(c.cmd, Cmd::SetLoad { .. })),
+        "block_slew_constraints emits no set_load"
+    );
     // The block timed with the constraints sees the same limits, resolved.
     let copy =
         BlockCopy::new_with_constraints(&fx.db, blk, &c.file, &c.mode, c.cmds.clone()).unwrap();

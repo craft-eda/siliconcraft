@@ -129,12 +129,16 @@ impl Units {
     ) -> Result<Units, Diagnostic> {
         let tk = sc_timing::TimingKnobs::from_values(&env.knobs)?;
         // The regime of the units is the gain regime, as the leases read it.
-        Units::build_with(env, db, defs, drop_clock, Regime::Gain.knobs(&tk))
+        Ok(Units::build_inner(env, db, defs, drop_clock, Regime::Gain.knobs(&tk), false)?.0)
     }
 
     /// [`Units::build`] with the timer knobs `gk` the units are timed with, for a reader that
     /// has a regime of its own (the design-rule check reads the Liberty tables). The wire knobs
     /// are those of `env`.
+    ///
+    /// The exchange of the port times that the units were built with comes back as well (the
+    /// timers of the top and of the blocks, as [`Units::exchanged`] gives them for the same
+    /// snapshot), so a reader that needs them makes no exchange of its own.
     ///
     /// # Errors
     /// As [`Units::build`].
@@ -144,18 +148,36 @@ impl Units {
         defs: &[ModuleId],
         drop_clock: bool,
         gk: sc_timing::TimingKnobs,
-    ) -> Result<Units, Diagnostic> {
+    ) -> Result<(Units, sc_timing::Exchange), Diagnostic> {
+        Units::build_inner(env, db, defs, drop_clock, gk, true)
+    }
+
+    /// [`Units::build_with`]; with `rules` each block also gets the slew that the top gives
+    /// at its input ports for the design rules (`sc_timing::block_slew_constraints`), which
+    /// the readers of the design rules need and the remap does not.
+    fn build_inner(
+        env: &Env,
+        db: &Db,
+        defs: &[ModuleId],
+        drop_clock: bool,
+        gk: sc_timing::TimingKnobs,
+        rules: bool,
+    ) -> Result<(Units, sc_timing::Exchange), Diagnostic> {
         let wk = sc_timing::WireKnobs::from_values(&env.knobs)?;
         let _phase = env.live.phase("unit_boundary");
         let snap = db.snapshot();
-        let mut copies: Vec<BlockCopy> = Vec::with_capacity(defs.len());
-        let mut free_constants = 0;
-        {
-            let (mut top, _) =
-                Timer::new_cut_blocks(&snap, &gk, &wk, &env.job).map_err(names_inside)?;
-            top.update(&env.job).map_err(names_inside)?;
+        // The copies of the blocks with the constraints made from `top`, and with the slews of
+        // the design rules at the block inputs when `at_pins` is given.
+        let make = |top: &Timer,
+                    at_pins: Option<&sc_timing::Boundary>|
+         -> Result<(Vec<BlockCopy>, usize), Diagnostic> {
+            let mut copies: Vec<BlockCopy> = Vec::with_capacity(defs.len());
+            let mut free_constants = 0;
             for &m in defs {
-                let mut c = sc_timing::block_constraints(&top, &snap.design, m)?;
+                let mut c = match at_pins {
+                    Some(b) => sc_timing::block_slew_constraints(top, &snap.design, m, b)?,
+                    None => sc_timing::block_constraints(top, &snap.design, m)?,
+                };
                 free_constants += c.free_constants;
                 if drop_clock {
                     c.cmds
@@ -166,16 +188,36 @@ impl Units {
                 copy.db_mut().set_undo_limit(usize::MAX);
                 copies.push(copy);
             }
+            Ok((copies, free_constants))
+        };
+        let (mut copies, mut free_constants) = {
+            let (mut top, _) =
+                Timer::new_cut_blocks(&snap, &gk, &wk, &env.job).map_err(names_inside)?;
+            top.update(&env.job).map_err(names_inside)?;
+            make(&top, None)?
+        };
+        let mut first = exchange_of(env, &snap, &copies, (&gk, &wk))?;
+        if rules {
+            // The slew at a cut input pin that no launch reaches is the check slew of the top
+            // timed with the loads of the blocks, so it is read after the first exchange; the
+            // blocks are then made again with it and exchanged once more. It is no time: no
+            // block timer is seeded with it.
+            let (at_pins, _) = first
+                .top
+                .cut_boundary_with_rules(Scenario(0), &env.job)
+                .map_err(names_inside)?;
+            (copies, free_constants) = make(&first.top, Some(&at_pins))?;
+            first = exchange_of(env, &snap, &copies, (&gk, &wk))?;
         }
-        let first = exchange_of(env, &snap, &copies, (&gk, &wk))?;
-        Ok(Units {
+        let units = Units {
             copies,
             free_constants,
             block_seed: first.top_seeding(),
             top_seed: first.block_seeding(),
             gk,
             wk,
-        })
+        };
+        Ok((units, first))
     }
 
     /// The exchange of the port times between the top `top` and the copies as they are now.

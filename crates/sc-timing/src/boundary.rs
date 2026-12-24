@@ -69,7 +69,11 @@
 //! The design rules of the top at the cut pins are the slew of [`PortTimes::Start`] at a cut
 //! input pin and the load of [`PortTimes::End`] at a cut output pin of
 //! [`Timer::cut_boundary`], the worst over the instances;
-//! [`block_rule_constraints`] gives them to the constraints of a block.
+//! [`block_rule_constraints`] gives them to the constraints of a block. A cut input pin that no
+//! launch reaches has no timer slew; its `rule_slew` is the slew of the design-rule check there
+//! (the larger of the two per edge). It seeds no timer: [`block_slew_constraints`] gives it to the
+//! block as `set_input_transition`, so the sinks behind the port are checked against it and no
+//! time of the block changes.
 
 mod cons;
 
@@ -100,6 +104,7 @@ use crate::types::{El, Rf, Scenario, VertexId};
 
 pub use cons::{
     BlockConstraints, block_constraints, block_constraints_within, block_rule_constraints,
+    block_slew_constraints,
 };
 
 /// The most rounds of [`exchange`].
@@ -125,6 +130,11 @@ pub enum PortTimes {
         arrival: Vec<(Tag, Arr)>,
         /// The slew.
         slew: Arr,
+        /// The late slew of the design-rule check at a pin no launch reaches (the larger of the
+        /// timer's slew and the slew of [`crate::prop::untimed`] per edge; NaN where none and
+        /// on the early side). It is not a time: no timer is seeded with it, and only
+        /// [`block_slew_constraints`] and [`block_rule_constraints`] read it.
+        rule_slew: Arr,
     },
     /// What is asked: the required time per tag (sorted by tag) and the load of the net.
     End {
@@ -136,6 +146,19 @@ pub enum PortTimes {
         /// fanout of the net.
         fanout: SinkFanout,
     },
+}
+
+/// The check slew of a pin: per edge the larger of the timer's late slew and the untimed one;
+/// the early side stays NaN.
+fn rule_slew_of(timed: &Arr, untimed: Option<[f64; 2]>) -> Arr {
+    let u = untimed.unwrap_or([f64::NAN; 2]);
+    let mut out = NAN_ARR;
+    for rf in Rf::ALL {
+        let slot = &mut out[El::Late.idx()][rf.idx()];
+        merge_into(El::Late, slot, timed[El::Late.idx()][rf.idx()]);
+        merge_into(El::Late, slot, u[rf.idx()]);
+    }
+    out
 }
 
 /// The fanout of the sinks of a net on one side of a cut point, in the units of the library
@@ -166,13 +189,27 @@ impl PortTimes {
     fn merge(&mut self, other: &PortTimes) {
         match (self, other) {
             (
-                PortTimes::Start { arrival, slew },
+                PortTimes::Start {
+                    arrival,
+                    slew,
+                    rule_slew,
+                },
                 PortTimes::Start {
                     arrival: a2,
                     slew: s2,
+                    rule_slew: r2,
                 },
             ) => {
                 merge_rows(arrival, a2, merge_into);
+                for el in El::ALL {
+                    for rf in Rf::ALL {
+                        merge_into(
+                            el,
+                            &mut rule_slew[el.idx()][rf.idx()],
+                            r2[el.idx()][rf.idx()],
+                        );
+                    }
+                }
                 for el in El::ALL {
                     for rf in Rf::ALL {
                         merge_into(el, &mut slew[el.idx()][rf.idx()], s2[el.idx()][rf.idx()]);
@@ -477,7 +514,7 @@ pub(crate) fn resolve(
     let mark = matches!(seeding, Seeding::Ports(_));
     let through = matches!(seeding, Seeding::Ports(b) if b.through_required);
     let mut add = |v: u32, kind: PinKind, t: &PortTimes| match (kind, t) {
-        (PinKind::CellOut | PinKind::InPort, PortTimes::Start { arrival, slew }) => {
+        (PinKind::CellOut | PinKind::InPort, PortTimes::Start { arrival, slew, .. }) => {
             let tags = arrival
                 .iter()
                 .map(|(t, a)| (Tag { seeded: mark, ..*t }, *a))
@@ -830,7 +867,33 @@ impl Timer {
             .into_iter()
             .filter_map(|r| Some((r.module, r.port, VertexId(self.graph.vertex(r.pin)?))))
             .collect();
-        self.read_boundary(sc, ports)
+        self.read_boundary(sc, ports, None)
+    }
+
+    /// [`Timer::cut_boundary`] that also reads the slews of the design-rule check at the cut
+    /// input pins (`PortTimes::Start::rule_slew`: the larger of the timer's late slew and the
+    /// untimed slew, which costs a sweep over the pins no launch reaches), on a forward pass
+    /// that `job` brings up to date. The other readers leave `rule_slew` at the timer's slew.
+    ///
+    /// # Errors
+    /// As [`Timer::cut_boundary`], and the errors of the forward pass and the sweep.
+    pub fn cut_boundary_with_rules(
+        &mut self,
+        sc: Scenario,
+        job: &Job,
+    ) -> Result<(Boundary, Vec<Diagnostic>), Diagnostic> {
+        let Some(nl) = self.src.as_netlist() else {
+            return Err(Diagnostic::new(
+                INVARIANT,
+                "the boundary needs the netlist source",
+            ));
+        };
+        let ports: Vec<(String, String, VertexId)> = nl
+            .block_pin_refs()
+            .into_iter()
+            .filter_map(|r| Some((r.module, r.port, VertexId(self.graph.vertex(r.pin)?))))
+            .collect();
+        self.read_boundary(sc, ports, Some(job))
     }
 
     /// The times at the ports of a timer rooted at a block, under the name of its top module,
@@ -873,7 +936,7 @@ impl Timer {
             })
             .collect();
         let through = self.through_of(sc, &top, &ports)?;
-        let (mut out, notes) = self.read_boundary(sc, ports)?;
+        let (mut out, notes) = self.read_boundary(sc, ports, None)?;
         out.through = through;
         Ok((out, notes))
     }
@@ -890,12 +953,22 @@ impl Timer {
         &mut self,
         sc: Scenario,
         ports: Vec<(String, String, VertexId)>,
+        rules: Option<&Job>,
     ) -> Result<(Boundary, Vec<Diagnostic>), Diagnostic> {
         let mut out = Boundary {
             clocks: clock_table(&self.res),
             ..Boundary::default()
         };
         let mut exc: Option<(String, usize)> = None;
+        // The slews of the design-rule check, read once and only for the readers of the design
+        // rules, on a forward pass that is up to date.
+        let untimed = match rules {
+            Some(job) => {
+                self.forward_ready(job)?;
+                Some(self.untimed_slews_ready(sc)?)
+            }
+            None => None,
+        };
         // The clock ports that carry only a fanout.
         let mut clock_only: BTreeSet<(String, String)> = BTreeSet::new();
         for (module, port, v) in ports {
@@ -916,7 +989,7 @@ impl Timer {
                 })
             } else {
                 let mut dropped = 0_usize;
-                let t = self.read_port(sc, v, &mut dropped)?;
+                let t = self.read_port(sc, v, untimed.as_ref(), &mut dropped)?;
                 if dropped > 0 {
                     let e = exc.get_or_insert_with(|| (format!("{module}.{port}"), 0));
                     e.1 += dropped;
@@ -994,6 +1067,7 @@ impl Timer {
         &mut self,
         sc: Scenario,
         v: VertexId,
+        untimed: Option<&crate::prop::untimed::Untimed>,
         dropped: &mut usize,
     ) -> Result<Option<PortTimes>, Diagnostic> {
         let kind = self.info[v.0 as usize].kind;
@@ -1008,6 +1082,14 @@ impl Timer {
             self.required(v, sc)?
         };
         let slew = if sink { self.slew(v, sc)? } else { NAN_ARR };
+        let rule_slew = if sink {
+            rule_slew_of(
+                &slew,
+                untimed.and_then(|u| u.slew.get(v.0 as usize)).copied(),
+            )
+        } else {
+            NAN_ARR
+        };
         let sn = usize::from(self.one_scenario(sc)?);
         let fanout = self.read_fanout(v);
         let load = match self.drives[v.0 as usize] {
@@ -1074,6 +1156,7 @@ impl Timer {
             PortTimes::Start {
                 arrival: kept,
                 slew,
+                rule_slew,
             }
         } else {
             PortTimes::End {

@@ -310,18 +310,17 @@ pub fn untimed_slews(env: &Env<'_>, vals: &Values, grain: usize) -> Untimed {
     untimed_slews_within(env, vals, grain, cut_arcs.saturating_add(2))
 }
 
-/// [`untimed_slews`] with at most `most` sweeps.
-pub(crate) fn untimed_slews_within(
-    env: &Env<'_>,
-    vals: &Values,
-    grain: usize,
-    most: usize,
-) -> Untimed {
+/// The pins the first sweep starts at.
+///
+/// A serial pass over the input ports with a driving cell or an input transition (edit-sized)
+/// makes a flag per vertex. The pins are those with no late
+/// slew in the timer on an edge, in vertex order, that a source or an enabled fan-in arc can give
+/// one (the pg pins of a cell, with neither, never change), and the input ports whose own slew is
+/// above the timer's (a seeded port of a block timer, whose timer slew is that of the other
+/// side): the larger one is the check's.
+fn start_pins(env: &Env<'_>, vals: &Values) -> Vec<u32> {
     let g = env.graph;
     let nv = g.vertices();
-    let mut check: Vec<[f64; 2]> = map_range(nv, |v| timed(vals, v));
-    // The input ports with a driving cell or an input transition: a serial pass over those
-    // (edit-sized), into a flag per vertex.
     let mut sourced = vec![false; nv];
     for p in env
         .res
@@ -334,13 +333,32 @@ pub(crate) fn untimed_slews_within(
             *f = true;
         }
     }
-    // The pins with no late slew in the timer on an edge, in vertex order, that a source or an
-    // enabled fan-in arc can give one (the pg pins of a cell, with neither, never change).
-    let mut seeds: Vec<u32> = compact(nv, |v| {
-        timed(vals, v).iter().any(|x| x.is_nan())
+    let above = |v: usize, t: [f64; 2]| {
+        sourced[v]
+            && Rf::ALL
+                .iter()
+                .any(|&rf| port_start(env, v, El::Late, rf).is_some_and(|(_, s)| s > t[rf.idx()]))
+    };
+    let seeds: Vec<u32> = compact(nv, |v| {
+        let t = timed(vals, v);
+        (t.iter().any(|x| x.is_nan()) || above(v, t))
             && g.is_live(u32::try_from(v).unwrap_or(NONE))
             && fed(env, &sourced, v)
     });
+    seeds
+}
+
+/// [`untimed_slews`] with at most `most` sweeps.
+pub(crate) fn untimed_slews_within(
+    env: &Env<'_>,
+    vals: &Values,
+    grain: usize,
+    most: usize,
+) -> Untimed {
+    let g = env.graph;
+    let nv = g.vertices();
+    let mut check: Vec<[f64; 2]> = map_range(nv, |v| timed(vals, v));
+    let mut seeds = start_pins(env, vals);
     // The extras of each pin computed: its wire fallbacks, the last
     // computation's, by vertex, and the vertices that had some, in the order they got them.
     let mut slot: Vec<u32> = map_range(nv, |_| NONE);

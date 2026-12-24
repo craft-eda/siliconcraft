@@ -191,7 +191,7 @@ fn block_rules(
     let (mut cut, _) =
         Timer::new_seeded(&snap, &tk, &wk, top_ov, (true, seed.clone()), &ctx.env.job)?;
     cut.update(&ctx.env.job)?;
-    let (at_pins, _) = cut.cut_boundary(Scenario(0))?;
+    let (at_pins, _) = cut.cut_boundary_with_rules(Scenario(0), &ctx.env.job)?;
     let mut rules = Vec::with_capacity(defs.len());
     for &m in defs {
         let mut c = if armed(TrialFault::UnitNoRule) {

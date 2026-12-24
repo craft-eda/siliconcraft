@@ -266,8 +266,7 @@ fn the_boundary_rows_are_left_out_of_the_sums() {
     let snap = c.db.snapshot();
     let defs = sc_synth::block_units(&snap.design).unwrap();
     let tk = sc_timing::TimingKnobs::from_values(&c.env.knobs).unwrap();
-    let units = sc_opt::units::Units::build_with(&c.env, &c.db, &defs, false, tk).unwrap();
-    let x = units.exchanged(&c.env, &snap).unwrap();
+    let (_, x) = sc_opt::units::Units::build_with(&c.env, &c.db, &defs, false, tk).unwrap();
     let mut timers = vec![(x.top, 1_i128)];
     timers.extend(x.blocks.into_iter().map(|t| (t, 3)));
     let mut total = |boundary: bool| -> f64 {

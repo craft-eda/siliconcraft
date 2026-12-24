@@ -65,7 +65,7 @@ pub mod wire;
 pub use boundary::{
     BlockConstraints, Boundary, BoundarySeeds, ClockSig, Exchange, MAX_ROUNDS, PortTimes, Seeding,
     SinkFanout, Through, block_constraints, block_constraints_within, block_rule_constraints,
-    exchange, exchange_rounds,
+    block_slew_constraints, exchange, exchange_rounds,
 };
 pub use codes::CODES;
 pub use graph::Graph;

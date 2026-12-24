@@ -204,11 +204,12 @@ pub fn block_constraints_within(
 /// The design limits (`set_max_transition`, `set_max_capacitance`, `set_max_fanout`) come from
 /// [`block_constraints`] itself.
 ///
-/// - `set_input_transition` (`-max`) gives each input port bit the late slew of its cut pins
-///   in `ctx`, per edge, the worst over the instances, and `set_load` (`-max`, total) each
-///   output port bit the load that the top puts on the net of its cut pins, the worst over the
-///   instances. `ctx` is what [`Timer::cut_boundary`] reads on the timer of the top; a port
-///   `ctx` has no value for gets no command, and the block keeps the constraints it has.
+/// - `set_input_transition` (`-max`) gives each input port bit the slew of the design rules at
+///   its cut pins in `ctx` (the larger of the late slew and `rule_slew`), per edge, the worst
+///   over the instances, and `set_load` (`-max`, total) each output port bit the load that the
+///   top puts on the net of its cut pins, the worst over the instances. `ctx` is what
+///   [`Timer::cut_boundary`] reads on the timer of the top; a port `ctx` has no value for gets
+///   no command, and the block keeps the constraints it has.
 ///
 /// # Errors
 /// As [`block_constraints`].
@@ -217,6 +218,31 @@ pub fn block_rule_constraints(
     design: &Design,
     module: ModuleId,
     ctx: &Boundary,
+) -> Result<BlockConstraints, Diagnostic> {
+    with_rule_commands(top, design, module, ctx, true)
+}
+
+/// [`block_constraints`] with the `set_input_transition` of [`block_rule_constraints`] and no
+/// `set_load`: a block timed with the loads that the exchange seeds gets the slews of the
+/// design rules at its inputs and no load twice.
+///
+/// # Errors
+/// As [`block_constraints`].
+pub fn block_slew_constraints(
+    top: &Timer,
+    design: &Design,
+    module: ModuleId,
+    ctx: &Boundary,
+) -> Result<BlockConstraints, Diagnostic> {
+    with_rule_commands(top, design, module, ctx, false)
+}
+
+fn with_rule_commands(
+    top: &Timer,
+    design: &Design,
+    module: ModuleId,
+    ctx: &Boundary,
+    loads: bool,
 ) -> Result<BlockConstraints, Diagnostic> {
     let mut out = block_constraints(top, design, module)?;
     let name = design
@@ -232,20 +258,29 @@ pub fn block_rule_constraints(
     };
     for (p, t) in ctx.blocks.get(&name).into_iter().flatten() {
         match t {
-            PortTimes::Start { slew, .. } => {
+            PortTimes::Start {
+                slew, rule_slew, ..
+            } => {
                 for rf in Rf::ALL {
-                    let value = slew[El::Late.idx()][rf.idx()];
-                    if value.is_finite() {
-                        cmds.push(Cmd::SetInputTransition {
-                            value,
-                            rf: rise_fall(rf),
-                            mm: MinMax::Max,
-                            ports: port(p),
-                        });
-                    }
+                    let (a, b) = (
+                        slew[El::Late.idx()][rf.idx()],
+                        rule_slew[El::Late.idx()][rf.idx()],
+                    );
+                    let value = match (a.is_finite(), b.is_finite()) {
+                        (true, true) => a.max(b),
+                        (true, false) => a,
+                        (false, true) => b,
+                        (false, false) => continue,
+                    };
+                    cmds.push(Cmd::SetInputTransition {
+                        value,
+                        rf: rise_fall(rf),
+                        mm: MinMax::Max,
+                        ports: port(p),
+                    });
                 }
             }
-            PortTimes::End { load, .. } => {
+            PortTimes::End { load, .. } if loads => {
                 let late = load.port[El::Late.idx()];
                 let value = Rf::ALL
                     .iter()
@@ -260,6 +295,7 @@ pub fn block_rule_constraints(
                     });
                 }
             }
+            PortTimes::End { .. } => {}
         }
     }
     out.cmds.extend(cmds.into_iter().map(|cmd| Constraint {

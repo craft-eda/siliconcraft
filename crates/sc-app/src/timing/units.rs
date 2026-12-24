@@ -63,12 +63,12 @@ pub(super) fn units(
         )));
     }
     let _phase = ctx.env.live.phase("build");
-    let units = sc_opt::units::Units::build_with(&ctx.env, &ctx.db, &defs, false, knobs)
-        .map_err(sc_opt::units::needs_copies_first)?;
-    let Exchange {
-        top, blocks, notes, ..
-    } = units
-        .exchanged(&ctx.env, &snap)
+    let (
+        _,
+        Exchange {
+            top, blocks, notes, ..
+        },
+    ) = sc_opt::units::Units::build_with(&ctx.env, &ctx.db, &defs, false, knobs)
         .map_err(sc_opt::units::needs_copies_first)?;
     for n in notes {
         ctx.env.emit(n);
