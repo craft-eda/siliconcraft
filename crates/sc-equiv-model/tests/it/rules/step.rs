@@ -354,9 +354,9 @@ fn a_slice_is_defined_inside_the_value() {
     }
 }
 
-/// A free value and side conditions of gold have no form in one step.
+/// A free value of gold has no form in one step.
 #[test]
-fn a_free_value_and_a_side_condition_are_refused() {
+fn a_free_value_of_gold_is_refused() {
     let mut b = B::new("t");
     let a = b.input("a", 1);
     let f = b.node(Op::Free, &[], 1);
@@ -373,16 +373,6 @@ fn a_free_value_and_a_side_condition_are_refused() {
     let e = run(&m).unwrap_err();
     assert_eq!(e[0].code().as_str(), "EQV0320");
     assert!(e[0].message.contains("the op Free"), "{}", e[0].message);
-    let mut side = plain.clone();
-    side.side_conditions
-        .push(sc_equiv_model::ir::SideCondition {
-            module: sc_equiv_model::ir::ModuleId(0),
-            sig: a,
-            refusal: e[0].clone(),
-        });
-    let e = run(&side).unwrap_err();
-    assert_eq!(e[0].code().as_str(), "EQV0320");
-    assert!(e[0].message.contains("side conditions"), "{}", e[0].message);
     // The implementation reads a free value as every value, so it is allowed there.
     assert!(one_step(&plain, &m, &spec(false), &Rules::exact(), &none()).is_ok());
 }

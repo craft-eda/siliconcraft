@@ -54,7 +54,6 @@ pub(crate) fn claims(step: &Step, reset_steps: u32) -> Result<cert::Claims, Stri
             }
             BadKind::TristateEnable => cert::Compared::Enable,
             BadKind::CellInput => cert::Compared::Pin,
-            BadKind::SideCondition => return Err("a side condition is compared".to_owned()),
         };
         out.compares.push(cert::Compare {
             kind,

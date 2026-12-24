@@ -200,7 +200,6 @@ fn sim(m: &Module, clock: &ClockSpec, enc: Encoding) -> Result<Sim, String> {
     let model = Model {
         modules: vec![m.clone()],
         top: ModuleId(0),
-        side_conditions: Vec::new(),
         wires: std::collections::BTreeMap::new(),
     };
     verify(&model).map_err(|d| format!("verify: {:?}", codes(&d)))?;
@@ -300,7 +299,6 @@ fn every_sky130_cell_builds_and_verifies_or_is_refused_for_a_stated_reason() {
                 verify(&Model {
                     modules: vec![m.clone()],
                     top: ModuleId(0),
-                    side_conditions: Vec::new(),
                     wires: std::collections::BTreeMap::new(),
                 })
                 .unwrap_or_else(|d| panic!("{}: {:?}", c.name, codes(&d)));
@@ -765,7 +763,6 @@ fn the_inverted_clock_is_a_falling_edge() {
     let model = Model {
         modules: vec![m],
         top: ModuleId(0),
-        side_conditions: Vec::new(),
         wires: std::collections::BTreeMap::new(),
     };
     let pos_clk = ClockSpec::One {

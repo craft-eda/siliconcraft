@@ -1771,7 +1771,7 @@ fn cone_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool], trails: &[Trai
     };
     drop((gold, imp));
     // Both list the compared bits in the same order.
-    if m.outputs.len() != proved.len() || !m.side_conditions.is_empty() {
+    if m.outputs.len() != proved.len() {
         st.internal_errors += 1;
         st.diags.push(Diagnostic::new(
             EQV0034,
@@ -2341,8 +2341,6 @@ fn unroll_starts<G: StartGates>(
     let gold_frees: std::collections::BTreeSet<u32> =
         m0.gold_frees.iter().map(|l| l.var()).collect();
     let mut all_equal = vec![g.constant(true); targets.len()];
-    // Some side-condition bad holds in some step of the trace under this gold start.
-    let mut none_fired = g.constant(true);
     for step in &trace.steps {
         if g.is_full() {
             return None;
@@ -2372,11 +2370,6 @@ fn unroll_starts<G: StartGates>(
             let bad = get(&map, *bad);
             *all = g.and(*all, G::not(bad));
         }
-        for o in &m0.side_conditions {
-            let (_, ob) = m0.model.bads().get(o.bad)?;
-            let ob = get(&map, *ob);
-            none_fired = g.and(none_fired, G::not(ob));
-        }
         state = m0
             .model
             .latches()
@@ -2384,11 +2377,7 @@ fn unroll_starts<G: StartGates>(
             .map(|l| get(&map, l.next))
             .collect();
     }
-    // Rule "paired start": some gold start keeps the bit equal in every step, or makes some
-    // side-condition bad hold in some step (then the side condition fails, and the trace says
-    // nothing about the claim).
-    let differs = all_equal.into_iter();
-    Some(differs.map(|all| g.and(G::not(all), none_fired)).collect())
+    Some(all_equal.into_iter().map(G::not).collect())
 }
 
 #[cfg(test)]
@@ -2514,59 +2503,40 @@ mod tests {
         owned_together(&outs, &mut p);
         assert_eq!(p, vec![true, true, true, false]);
         // The last enable of the outputs has no partner; it is never paired with the bad after
-        // them (a side-condition bad is no output).
+        // them.
         let outs = [out("y", "y"), of_kind(BadKind::TristateEnable, "q", "q.en")];
         let mut p = vec![true, true];
         owned_together(&outs, &mut p);
         assert_eq!(p, vec![true, true]);
     }
 
-    #[allow(
-        clippy::default_trait_access,
-        reason = "sc-equiv may not name sc-core (`xtask/layers.toml`), so the path type stays unnamed"
-    )]
-    fn side(bad: usize, label: &str) -> sc_equiv_model::miter::SideConditionBad {
-        sc_equiv_model::miter::SideConditionBad {
-            bad,
-            side_condition: 0,
-            instance: String::new(),
-            path: Default::default(),
-            label: label.to_owned(),
-        }
-    }
-
-    /// A hand-made miter without pairs: bad 0 is the input `in` (an output bit that differs
-    /// whenever `in` is 1, whatever the gold start), bad 1 (a side condition, if `with`) is the
-    /// free gold start `g`. The impl latch `i` has a free start.
-    fn start_miter(with: bool) -> sc_equiv_model::miter::Miter {
+    /// A hand-made miter without pairs. Bad 0 is the input `in`: an output bit that differs whenever `in`
+    /// is 1, whatever the gold start. Bads 1 and 2 are the free gold start `g` and its complement. The
+    /// impl latch `i` has a free start.
+    fn start_miter() -> sc_equiv_model::miter::Miter {
         use sc_equiv_aig::names::{NameTable, RailMap};
         use sc_equiv_model::miter::{Miter, RegBitRef};
         let mut b = sc_equiv_aig::Aig::builder();
         let input = b.input("in");
-        let g = b.latch("g", sc_equiv_aig::Init::Free);
-        let i = b.latch("i", sc_equiv_aig::Init::Free);
-        let (gl, il) = (b.latch_lit(g), b.latch_lit(i));
-        b.set_next(g, gl);
-        b.set_next(i, il);
+        let gold = b.latch("g", sc_equiv_aig::Init::Free);
+        let imp = b.latch("i", sc_equiv_aig::Init::Free);
+        let (gl, il) = (b.latch_lit(gold), b.latch_lit(imp));
+        b.set_next(gold, gl);
+        b.set_next(imp, il);
         b.bad("size", input);
-        if with {
-            b.bad("side:g", gl);
-        }
+        b.bad("start", gl);
+        b.bad("complement", !gl);
         let model = b.finish().unwrap();
         let cover = model.clone();
         let mut reg_bits = std::collections::BTreeMap::new();
-        reg_bits.insert(gl, (sc_equiv_aig::Side::Gold, RegBitRef { reg: 0, bit: 0 }));
-        reg_bits.insert(il, (sc_equiv_aig::Side::Impl, RegBitRef { reg: 0, bit: 0 }));
+        let bit = RegBitRef { reg: 0, bit: 0 };
+        reg_bits.insert(gl, (sc_equiv_aig::Side::Gold, bit));
+        reg_bits.insert(il, (sc_equiv_aig::Side::Impl, bit));
         Miter {
             model,
             cover,
             first: None,
-            outputs: vec![out("size", "size")],
-            side_conditions: if with {
-                vec![side(1, "side:g")]
-            } else {
-                vec![]
-            },
+            outputs: ["size", "start", "complement"].map(|n| out(n, n)).into(),
             names: NameTable::default(),
             rails: RailMap::default(),
             reg_bits,
@@ -2578,84 +2548,46 @@ mod tests {
         }
     }
 
-    /// Whether some gold start makes the query bad (rule "paired start") hold.
-    fn start_query_satisfiable(m: &sc_equiv_model::miter::Miter) -> bool {
-        // The trace: impl start 1, gold start 0, input 1: the output bit differs in step 0.
-        let trace = sc_equiv_aig::Trace {
+    /// The trace of [`start_miter`] with the impl start 1, the gold start 0 and one step with `in`.
+    fn start_trace(input: bool) -> sc_equiv_aig::Trace {
+        sc_equiv_aig::Trace {
             init: vec![false, true],
-            steps: vec![vec![true]],
-        };
-        let q = super::gold_start_query(m, m, &trace, &[0]).unwrap();
-        // The query has one free input per free gold start that is read (here at most one).
-        assert!(q.inputs().count() <= 1);
-        [false, true].into_iter().any(|g| {
-            let t = sc_equiv_aig::Trace {
-                init: vec![],
-                steps: vec![vec![g]],
-            };
-            sc_equiv_aig::eval(&q, &t).bad_at(0, 0)
-        })
+            steps: vec![vec![input]],
+        }
     }
 
+    /// Bad 0 has no start that keeps it equal: a difference. Bads 1 and 2 have one each, and no start
+    /// does it for both. Each bit is asked for a start of its own, so none of the two is different.
     #[test]
-    fn the_gold_start_check_also_accepts_a_start_that_fires_a_side_condition() {
-        // Every gold start differs on the output bit, but the start g = 1 fires the side condition:
-        // the trace says nothing about the claim, so the query is satisfiable (EQV0016, the bit
-        // stays undecided). Without the side condition no gold start matches (a difference).
-        assert!(start_query_satisfiable(&start_miter(true)));
-        assert!(!start_query_satisfiable(&start_miter(false)));
-    }
-
-    /// Two outputs that read the free start of gold, one as it is and one as its complement: each alone
-    /// has a start that keeps it equal, and no start does it for both. Each is asked for a start of its own,
-    /// so none of the two is different.
-    #[test]
-    #[allow(clippy::many_single_char_names, reason = "a small test design")]
     fn each_bit_is_asked_for_a_start_of_its_own() {
-        let mut m = start_miter(false);
-        let mut b = sc_equiv_aig::Aig::builder();
-        b.input("in");
-        let g = b.latch("g", sc_equiv_aig::Init::Free);
-        let i = b.latch("i", sc_equiv_aig::Init::Free);
-        let (gl, il) = (b.latch_lit(g), b.latch_lit(i));
-        b.set_next(g, gl);
-        b.set_next(i, il);
-        b.bad("a", gl);
-        b.bad("b", !gl);
-        m.model = b.finish().unwrap();
-        let trace = sc_equiv_aig::Trace {
-            init: vec![false, true],
-            steps: vec![vec![true]],
-        };
-        let q = super::gold_start_query(&m, &m, &trace, &[0, 1]).unwrap();
+        let m = start_miter();
+        let q = super::gold_start_query(&m, &m, &start_trace(true), &[0, 1, 2]).unwrap();
+        // One free input for the one gold start.
+        assert_eq!(q.inputs().count(), 1);
         let equal = |start| {
             let t = sc_equiv_aig::Trace {
                 init: vec![],
                 steps: vec![vec![start]],
             };
             let v = sc_equiv_aig::eval(&q, &t);
-            [v.bad_at(0, 0), v.bad_at(1, 0)]
+            [0, 1, 2].map(|k| v.bad_at(k, 0))
         };
-        assert_eq!([equal(false), equal(true)], [[true, false], [false, true]]);
+        assert_eq!(equal(false), [false, true, false]);
+        assert_eq!(equal(true), [false, false, true]);
     }
 
     /// Three values say that a bit differs only where it does for every gold start, and they do say it
     /// where no start is read.
     #[test]
     fn three_values_confirm_only_what_every_start_does() {
-        let trace = |input| sc_equiv_aig::Trace {
-            init: vec![false, true],
-            steps: vec![vec![input]],
+        let m = start_miter();
+        let always = |input, target| {
+            let t = start_trace(input);
+            super::unroll_starts(&mut super::Ternary, &m, &m, &t, &[target]).unwrap()[0]
         };
-        let always = |m: &sc_equiv_model::miter::Miter, input, target| {
-            super::unroll_starts(&mut super::Ternary, m, m, &trace(input), &[target]).unwrap()[0]
-        };
-        let (with, without) = (start_miter(true), start_miter(false));
-        assert_eq!(always(&without, true, 0), Some(true));
-        assert_eq!(always(&without, false, 0), Some(false));
-        // The start that fires the side condition is not excluded.
-        assert_eq!(always(&with, true, 0), None);
-        // Bad 1 is the start itself.
-        assert_eq!(always(&with, true, 1), None);
+        assert_eq!(always(true, 0), Some(true));
+        assert_eq!(always(false, 0), Some(false));
+        assert_eq!(always(true, 1), None);
+        assert_eq!(always(true, 2), None);
     }
 }

@@ -2813,7 +2813,6 @@ fn map_design_inner(
     let model = Model {
         modules: modules.into_iter().flatten().collect(),
         top: ModuleId(0),
-        side_conditions: Vec::new(),
         wires: model_wires,
     };
     Ok((

@@ -572,27 +572,6 @@ pub struct Module {
     pub insts: Vec<Inst>,
 }
 
-/// A side condition of the mapping: signal `sig` of module `module` stays 0 in every reachable
-/// step, in every instance of the module. A bit that may be 1 or x counts as 1. A result of the
-/// miter ([`crate::miter::build`]) holds only on the runs that satisfy it, so the miter lowers
-/// each condition to one bad per instance. The run reads such a bad apart from an output bad:
-/// a difference counts only if no side-condition bad fired up to that step, a trace on a
-/// side-condition bad is a refusal with the trace attached, and a partial certificate keeps
-/// every side-condition bad.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SideCondition {
-    /// The module.
-    pub module: ModuleId,
-    /// The signal that must stay 0.
-    pub sig: SigId,
-    /// The refusal the run reports when a trace shows the condition fired, with the code and
-    /// the message of the construct that made it.
-    pub refusal: sc_api::diag::Diagnostic,
-}
-
-// The diagnostic holds text, numbers and JSON without NaN, so equality is reflexive.
-impl Eq for SideCondition {}
-
 /// One member of a wire: one bit of an `inout` port of the module that holds the wire, or of a
 /// pin of one of its instances. Bits are numbered from the lowest declared bit, 0 first.
 ///
@@ -656,10 +635,6 @@ pub struct Model {
     pub modules: Vec<Module>,
     /// The top module.
     pub top: ModuleId,
-    /// The side conditions of the model, in the order the mapper made them. The miter lowers
-    /// the ones of the gold model; none is dropped by a caller, because they are part of the
-    /// model.
-    pub side_conditions: Vec<SideCondition>,
     /// The wires of each module, by the position of the module in `modules`; a module with no
     /// entry has none. The wires are bookkeeping beside the logic: the structural check of the
     /// wires (`crate::wires`) reads them, the miter does not.

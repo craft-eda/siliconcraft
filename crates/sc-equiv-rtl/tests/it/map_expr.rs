@@ -238,7 +238,6 @@ impl Harness {
         Model {
             modules: vec![m],
             top: ModuleId(0),
-            side_conditions: Vec::new(),
             wires: std::collections::BTreeMap::new(),
         }
     }

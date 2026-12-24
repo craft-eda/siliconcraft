@@ -11,8 +11,8 @@
 //! # Content
 //!
 //! Two modules have equal content when their rows are equal (ports, signals, nodes, registers,
-//! latches, clock gates, instances, the wires of the module and its side conditions, with
-//! signals by local position and names as written) and each instance has the same name,
+//! latches, clock gates, instances and the wires of the module, with signals and names as
+//! written) and each instance has the same name,
 //! connections and a callee of equal content (a library cell: equal target). The module name
 //! is not content. A full compare of the rows, with the callees compared by class, decides. A
 //! digest only finds the candidates, so a collision costs a compare and never a wrong merge.
@@ -22,10 +22,9 @@
 //! tag per variant and its fields, constants as two bits per bit), operands and result; for
 //! each register, latch and clock gate its signals, edge or level, names and constants; for
 //! each instance its name, the port, direction and signal of each connection, and the digest
-//! of its callee or the name of its cell; the number of wires and of side conditions, and the
-//! signal of each side condition. Names are hashed as bytes, widths and local ids as `u32`.
-//! The cell dependencies and clock pins, the wires and the diagnostics of the side conditions
-//! are left to the full compare (by value).
+//! of its callee or the name of its cell; and the number of wires.
+//! Names are hashed as bytes, widths and local ids as `u32`. The cell dependencies and clock pins and
+//! the wires are left to the full compare (by value).
 //!
 //! # Order of the groups
 //!
@@ -174,23 +173,15 @@ pub fn occurrences_of(m: &Model) -> Result<Vec<(HierPath, ModuleId)>, Refusal> {
     Ok(out)
 }
 
-/// The side conditions of each module, as indices into `Model::side_conditions`, in model
-/// order. Wires and side conditions that name no module are `EQV0305`.
-fn side_by_module(m: &Model) -> Result<Vec<Vec<u32>>, Refusal> {
+/// Refuses wires that name no module (`EQV0305`).
+fn check_wires(m: &Model) -> Result<(), Refusal> {
     let n = m.modules.len();
     for k in m.wires.keys() {
         if *k as usize >= n {
             return Err(bad_id(m, usize::MAX, "a wire entry", *k, n));
         }
     }
-    let mut out = vec![Vec::new(); n];
-    for (i, s) in m.side_conditions.iter().enumerate() {
-        let Some(list) = out.get_mut(s.module.index()) else {
-            return Err(bad_id(m, usize::MAX, "a side condition", s.module.0, n));
-        };
-        list.push(n32(i));
-    }
-    Ok(out)
+    Ok(())
 }
 
 /// The modules below the top (the top left out), grouped by height (leaves first), each level
@@ -609,7 +600,7 @@ fn rows<'a, T: 'a>(d: &mut Digest, tag: &str, items: &'a [T], h: impl Fn(&mut Di
 }
 
 /// The digest of the rows of module `i`, with the digest of each callee for its instances.
-fn body_digest(m: &Model, i: usize, side: &[u32], child: &[[u8; 32]]) -> [u8; 32] {
+fn body_digest(m: &Model, i: usize, child: &[[u8; 32]]) -> [u8; 32] {
     let module = &m.modules[i];
     let mut d = Digest::new("sc.equiv.model.content");
     rows(&mut d, "ports", &module.ports, h_port);
@@ -627,10 +618,6 @@ fn body_digest(m: &Model, i: usize, side: &[u32], child: &[[u8; 32]]) -> [u8; 32
     for w in wires {
         d.u32(n32(w.members.len()));
     }
-    d.bytes(b"side").u32(n32(side.len()));
-    for &s in side {
-        h_sig(&mut d, m.side_conditions[s as usize].sig);
-    }
     d.finish()
 }
 
@@ -647,12 +634,12 @@ fn same_inst(a: &Inst, b: &Inst, class: &[usize]) -> bool {
 }
 
 /// The full compare of modules `a` and `b`: every row equal, callees of the same class, the
-/// wires and side conditions equal by value.
+/// wires equal by value.
 #[allow(
     clippy::many_single_char_names,
-    reason = "the compare reads two modules a and b, their rows x and y and their side conditions p and q"
+    reason = "the compare reads two modules a and b and their rows x and y"
 )]
-fn same_body(m: &Model, side: &[Vec<u32>], a: usize, b: usize, class: &[usize]) -> bool {
+fn same_body(m: &Model, a: usize, b: usize, class: &[usize]) -> bool {
     let (x, y) = (&m.modules[a], &m.modules[b]);
     let wires = |i: usize| m.wires.get(&n32(i)).map_or(&[][..], Vec::as_slice);
     x.ports == y.ports
@@ -667,14 +654,6 @@ fn same_body(m: &Model, side: &[Vec<u32>], a: usize, b: usize, class: &[usize]) 
             .zip(&y.insts)
             .all(|(p, q)| same_inst(p, q, class))
         && wires(a) == wires(b)
-        && side[a].len() == side[b].len()
-        && side[a].iter().zip(&side[b]).all(|(&p, &q)| {
-            let (p, q) = (
-                &m.side_conditions[p as usize],
-                &m.side_conditions[q as usize],
-            );
-            p.sig == q.sig && p.refusal == q.refusal
-        })
 }
 
 /// The cost of a module: its rows.
@@ -760,13 +739,7 @@ const SMALL_BUCKET: usize = 8;
 /// The class of each member of a bucket of equal digests: its lowest member of equal content.
 /// The first member leads; the others are compared with it, in parallel when `par` is set; the
 /// unmatched go to the next round, led by the lowest of them.
-fn classify(
-    m: &Model,
-    side: &[Vec<u32>],
-    class: &[usize],
-    members: &[usize],
-    threads: usize,
-) -> Vec<usize> {
+fn classify(m: &Model, class: &[usize], members: &[usize], threads: usize) -> Vec<usize> {
     let mut out = vec![0usize; members.len()];
     let mut rest: Vec<usize> = (0..members.len()).collect();
     while !rest.is_empty() {
@@ -777,7 +750,7 @@ fn classify(
         let hits: Vec<bool> = par_runs(&costs, threads, |r| {
             others[r]
                 .iter()
-                .map(|&k| same_body(m, side, lead, members[k], class))
+                .map(|&k| same_body(m, lead, members[k], class))
                 .collect()
         });
         let mut next = Vec::new();
@@ -795,7 +768,7 @@ fn classify(
 
 fn classes(m: &Model, threads: usize, equal_digests: bool) -> Result<Vec<usize>, Refusal> {
     let levels = levels(m)?;
-    let side = side_by_module(m)?;
+    check_wires(m)?;
     let n = m.modules.len();
     let mut digest = vec![[0u8; 32]; n];
     let mut class = vec![usize::MAX; n];
@@ -809,7 +782,7 @@ fn classes(m: &Model, threads: usize, equal_digests: bool) -> Result<Vec<usize>,
             par_runs(&costs, threads, |r| {
                 level[r]
                     .iter()
-                    .map(|&i| body_digest(m, i, &side[i], &digest))
+                    .map(|&i| body_digest(m, i, &digest))
                     .collect()
             })
         };
@@ -836,10 +809,7 @@ fn classes(m: &Model, threads: usize, equal_digests: bool) -> Result<Vec<usize>,
             .map(|b| b.iter().map(|&i| cost(m, i)).sum())
             .collect();
         let small_done: Vec<Vec<usize>> = par_runs(&small_costs, threads, |r| {
-            small[r]
-                .iter()
-                .map(|b| classify(m, &side, &class, b, 1))
-                .collect()
+            small[r].iter().map(|b| classify(m, &class, b, 1)).collect()
         });
         for (b, cls) in small.iter().zip(small_done) {
             for (&i, c) in b.iter().zip(cls) {
@@ -847,7 +817,7 @@ fn classes(m: &Model, threads: usize, equal_digests: bool) -> Result<Vec<usize>,
             }
         }
         for b in buckets.iter().filter(|b| b.len() > SMALL_BUCKET) {
-            let cls = classify(m, &side, &class, b, threads);
+            let cls = classify(m, &class, b, threads);
             for (&i, c) in b.iter().zip(cls) {
                 class[i] = c;
             }

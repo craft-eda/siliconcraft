@@ -150,7 +150,6 @@ fn net_model(modules: Vec<Module>, top: u32) -> Model {
     Model {
         modules,
         top: ModuleId(top),
-        side_conditions: Vec::new(),
         wires: BTreeMap::new(),
     }
 }

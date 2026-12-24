@@ -82,7 +82,6 @@ fn model(modules: Vec<Module>, wires: Vec<(u32, Vec<Vec<M>>)>) -> Model {
     Model {
         modules,
         top: ModuleId(0),
-        side_conditions: Vec::new(),
         wires: wires
             .into_iter()
             .map(|(k, ws)| (k, ws.into_iter().map(|members| Wire { members }).collect()))

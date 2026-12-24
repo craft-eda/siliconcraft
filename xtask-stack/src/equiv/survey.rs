@@ -89,18 +89,9 @@ pub fn survey_json(json: &[u8], top: &str) -> Result<Survey> {
                 .join("; ")
         ),
     };
-    let mapped = sc_equiv_rtl::map::map(&ast, top, None, &Rules::exact()).and_then(|m| {
-        if m.side_conditions.is_empty() {
-            Ok(())
-        } else {
-            Err(vec![Diagnostic::new(
-                sc_equiv_rtl::model::codes::EQV0320,
-                "gold has side conditions, which the survey ignores",
-            )])
-        }
-    });
+    let mapped = sc_equiv_rtl::map::map(&ast, top, None, &Rules::exact());
     let first = match mapped {
-        Ok(()) => None,
+        Ok(_) => None,
         Err(d) => Some(
             d.iter()
                 .map(|x| format!("{} {}", x.code().as_str(), x.message))

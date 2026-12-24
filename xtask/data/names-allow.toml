@@ -3,12 +3,6 @@
 # An entry that allows nothing is an error.
 
 [[allow]]
-path = "crates/sc-app/src/equiv/cert_real.rs"
-kind = "file-system path"
-count = 1
-reason = "a path of a test input folder"
-
-[[allow]]
 path = "crates/sc-app/src/equiv/dont_care_real.rs"
 kind = "file-system path"
 count = 2
@@ -43,12 +37,6 @@ path = "crates/sc-equiv-cert/src/certifaiger.rs"
 kind = "file-system path"
 count = 1
 reason = "scrubs host paths out of a message"
-
-[[allow]]
-path = "crates/sc-equiv/src/run.rs"
-kind = "file-system path"
-count = 1
-reason = "the path `cex/<n>` of a counterexample file in the message"
 
 [[allow]]
 path = "crates/sc-frontend/src/rtl.rs"

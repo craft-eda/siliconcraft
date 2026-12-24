@@ -174,10 +174,6 @@ pub(crate) struct Flat {
     /// The number of the first signal of each path before the signals joined by instance ports
     /// are merged, parallel to `paths`.
     pub path_base: Vec<u32>,
-    /// The side conditions of the model ([`Model::side_conditions`]) in every instance of
-    /// their module: the condition, the path and the flat signal, in condition order then
-    /// instance order.
-    pub side_sigs: Vec<(usize, u32, SigId)>,
     /// The named net bits that a one-bit signal drives, see [`NameSrc`].
     pub net_bits: Vec<(SigId, u32, NameSrc)>,
 }
@@ -557,7 +553,6 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
             reg_mux: Vec::new(),
             path_mod: vec![m.top],
             path_base: vec![0],
-            side_sigs: Vec::new(),
             net_bits: Vec::new(),
         },
         ports: vec![None; m.modules.len()],
@@ -602,35 +597,6 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
     }
     for b in &mut flat.net_bits {
         b.0 = f(b.0);
-    }
-    // The side conditions, by instance: one pass over the instances and one over the conditions,
-    // linear in the result.
-    let mut paths_of: BTreeMap<ModuleId, Vec<u32>> = BTreeMap::new();
-    for (p, mid) in flat.path_mod.iter().enumerate() {
-        paths_of
-            .entry(*mid)
-            .or_default()
-            .push(u32::try_from(p).unwrap_or(u32::MAX));
-    }
-    for (k, o) in m.side_conditions.iter().enumerate() {
-        let known = m
-            .modules
-            .get(o.module.index())
-            .is_some_and(|md| o.sig.index() < md.sigs.len());
-        if !known {
-            return Err(one(Diagnostic::new(
-                EQV0320,
-                format!(
-                    "the side condition {k} names signal {} of module {}, which the model \
-                     does not have",
-                    o.sig.0, o.module.0
-                ),
-            )));
-        }
-        for &p in paths_of.get(&o.module).map_or(&[][..], Vec::as_slice) {
-            let at = flat.path_base[p as usize] + o.sig.0;
-            flat.side_sigs.push((k, p, SigId(rep[at as usize])));
-        }
     }
     let top = &m.modules[m.top.index()];
     flat.top_map = (0..top.sigs.len()).map(|i| SigId(rep[i])).collect();
@@ -1396,23 +1362,6 @@ pub struct Encoded {
     /// The bits of every signal of the flattened design that has bits, in signal order; a
     /// signal inside a fused sum (`blast::fuse`) has none.
     pub all: Vec<XLit>,
-    /// The signal of every side condition of the model in every instance of its module, in
-    /// condition order then instance order.
-    pub side_signals: Vec<SideSignalBits>,
-}
-
-/// The bits of the signal of a side condition in one instance of its module.
-#[derive(Clone, Debug)]
-pub struct SideSignalBits {
-    /// The side condition, by position in [`Model::side_conditions`].
-    pub side_condition: usize,
-    /// The path of the instance: the names along it, each followed by `/`; empty for the top
-    /// module.
-    pub instance: String,
-    /// The same path as a key; its label form is [`HierPath::display`].
-    pub path: HierPath,
-    /// The value and x literals of the bits, bit 0 first.
-    pub bits: Vec<XLit>,
 }
 
 /// One pin of a library cell instance of the flattened design, before encoding.
@@ -1838,25 +1787,6 @@ fn encode(
             cells: Vec::new(),
             regs: Vec::new(),
             all: Vec::new(),
-            side_signals: Vec::new(),
-        });
-    }
-    let mut side_signals = Vec::with_capacity(flat.side_sigs.len());
-    for &(k, p, sig) in &flat.side_sigs {
-        let Some(bits) = values.get(&sig) else {
-            return Err(one(Diagnostic::new(
-                EQV0320,
-                format!(
-                    "the signal of the side condition {k} has no value in instance `{}`",
-                    flat.paths[p as usize]
-                ),
-            )));
-        };
-        side_signals.push(SideSignalBits {
-            side_condition: k,
-            instance: flat.paths[p as usize].clone(),
-            path: flat.path_keys[p as usize].clone(),
-            bits: bits.clone(),
         });
     }
     let mut cells = Vec::new();
@@ -1932,7 +1862,6 @@ fn encode(
         cells,
         regs,
         all,
-        side_signals,
     })
 }
 
@@ -2315,7 +2244,7 @@ fn decide_by_constants(
 /// The signals that something other than the live nodes of the flat module reads after the
 /// blast: the registers, latches, clock gates, instances and ports, the nodes that the clock
 /// recognition took out of the live list, and the tables of `flat` (outputs, cell pins, reset
-/// values, side conditions, named nets). A signal in a fused sum tree gets no value, so none
+/// values, named nets). A signal in a fused sum tree gets no value, so none
 /// of these may be inside one (`blast::fuse`).
 fn external_reads(flat: &Flat, fm: &crate::ir::Module, live: &[usize]) -> Vec<SigId> {
     let mut out: Vec<SigId> = Vec::new();
@@ -2351,7 +2280,6 @@ fn external_reads(flat: &Flat, fm: &crate::ir::Module, live: &[usize]) -> Vec<Si
     out.extend(flat.cell_in.iter().map(|x| x.3));
     out.extend(flat.cell_clock.iter().map(|x| x.3));
     out.extend(flat.reg_mux.iter().flatten().map(|x| x.1));
-    out.extend(flat.side_sigs.iter().map(|x| x.2));
     out.extend(flat.net_bits.iter().map(|x| x.0));
     out.sort_unstable();
     out.dedup();
@@ -2735,7 +2663,6 @@ mod name_tests {
         Model {
             modules: vec![top, cell],
             top: ModuleId(0),
-            side_conditions: Vec::new(),
             wires: std::collections::BTreeMap::new(),
         }
     }

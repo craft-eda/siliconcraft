@@ -213,7 +213,6 @@ pub fn map_netlist_with(
     let model = Model {
         modules,
         top: top_id,
-        side_conditions: Vec::new(),
         wires,
     };
     verify(&model)?;

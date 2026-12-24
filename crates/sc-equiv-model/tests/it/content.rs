@@ -8,13 +8,12 @@
 use std::collections::BTreeMap;
 
 use sc_core::hier_name::HierPath;
-use sc_equiv_model::codes::EQV0311;
 use sc_equiv_model::content::{
     group_by_content, group_by_content_with_equal_digests as equal_digests, occurrences_of,
 };
 use sc_equiv_model::ir::{
-    CellTarget, Conn, Dir, Inst, InstTarget, Model, Module, ModuleId, Port, SideCondition, Sig,
-    SigId, net_inst_name,
+    CellTarget, Conn, Dir, Inst, InstTarget, Model, Module, ModuleId, Port, Sig, SigId,
+    net_inst_name,
 };
 
 fn leaf(name: &str, port: &str, width: u32) -> Module {
@@ -56,7 +55,6 @@ fn model(modules: Vec<Module>, top: u32) -> Model {
     Model {
         modules,
         top: ModuleId(top),
-        side_conditions: Vec::new(),
         wires: BTreeMap::new(),
     }
 }
@@ -300,40 +298,4 @@ fn ids_that_name_nothing_are_refused() {
         err.message,
         "a wire entry names id 4, but the model has 1 modules"
     );
-    // A side condition of a module that is not there.
-    let mut s = model(vec![leaf("l", "a", 1)], 0);
-    s.side_conditions.push(SideCondition {
-        module: ModuleId(3),
-        sig: SigId(0),
-        refusal: sc_api::diag::Diagnostic::new(EQV0311, "x"),
-    });
-    let err = group_by_content(&s, &s, 1).unwrap_err();
-    assert_eq!(err.code().as_str(), "EQV0305", "{err:?}");
-    assert_eq!(
-        err.message,
-        "a side condition names id 3, but the model has 1 modules"
-    );
-}
-
-/// Side conditions are part of the content: equal rows with another condition are another
-/// content.
-#[test]
-fn a_side_condition_is_content() {
-    let cond = |m: u32, text: &str| SideCondition {
-        module: ModuleId(m),
-        sig: SigId(0),
-        refusal: sc_api::diag::Diagnostic::new(EQV0311, text),
-    };
-    let mut m = model(
-        vec![
-            leaf("l0", "a", 1),
-            leaf("l1", "a", 1),
-            parent("top", vec![inst("u0", 0), inst("u1", 1)]),
-        ],
-        2,
-    );
-    m.side_conditions = vec![cond(0, "same"), cond(1, "same")];
-    assert_eq!(group_by_content(&m, &m, 1).unwrap().groups.len(), 2);
-    m.side_conditions = vec![cond(0, "same"), cond(1, "other")];
-    assert_eq!(group_by_content(&m, &m, 1).unwrap().groups.len(), 3);
 }

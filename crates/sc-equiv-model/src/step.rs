@@ -174,11 +174,6 @@ fn black_boxes(cells: &[CellPin], compares: &[Compare]) -> Result<Vec<BlackBox>,
 
 /// Refuses a gold model that the argument for the check of one step does not cover.
 fn refuse(gold: &Model) -> Result<(), Vec<Diagnostic>> {
-    if !gold.side_conditions.is_empty() {
-        return Err(internal_msg(
-            "gold has side conditions, which the check of one step does not lower".to_owned(),
-        ));
-    }
     for m in &gold.modules {
         // `TwoState` reads an x as 0, so more x can define a bit; a free value of gold would be
         // asked for every value, where gold may choose one.
@@ -201,7 +196,7 @@ fn refuse(gold: &Model) -> Result<(), Vec<Diagnostic>> {
 /// register bits in `stuck` read as x: the caller knows that they always store one.
 ///
 /// # Errors
-/// As [`crate::miter::build`]. `EQV0320` for a gold model with side conditions, with `TwoState`
+/// As [`crate::miter::build`]. `EQV0320` for a gold model with `TwoState`
 /// (map the RTL with [`Rules::with_plain_aggregates`]) or with `Free`.
 pub fn one_step(
     gold: &Model,

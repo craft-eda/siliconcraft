@@ -40,20 +40,8 @@
 //! `first` excuse). A gold input bit that is x is not compared; its cover target is then
 //! unreachable and the run is vacuous there instead of passing.
 //!
-//! # Side conditions
-//!
-//! Each side condition of the gold model ([`Model::side_conditions`]) becomes, for every
-//! instance of its module, one more bad of `model.aig`, after the output and cell input bads,
-//! in condition order then instance order: the or of the value and x literals of the bits of
-//! its signal (a bit that may be 1 fires it), named `side:<instance path><signal>`. It has no
-//! reset phase mask and no `first` excuse: it must hold in step 0 and in every step of the
-//! reset phase, like a cell input bad. `cover.aig` has no target for it, so `outputs` stays one
-//! to one with the targets and the side-condition bads come after them
-//! ([`Miter::side_conditions`]). An implementation with side conditions is refused (`EQV0320`):
-//! nothing lowers them. A model without side conditions gives the bytes it gave before.
-//!
 //! The kind of a bad comes from [`BadKind`], never from its label: an escaped identifier can be
-//! named `side:a` or `inst:b`.
+//! named `inst:b`.
 //!
 //! # Cost
 //!
@@ -81,7 +69,6 @@ use sc_core::hier_name::HierPath;
 
 use crate::ir::{Dir, Level, Model, ModuleId, Port};
 use crate::rules::Rules;
-use crate::seq::SideSignalBits;
 use crate::seq::{
     CellPin, CellPinInfo, ClockNets, ClockSpec, Encoded, Shared, bit_name, clock_nets_with,
     one_clock_shared,
@@ -210,8 +197,6 @@ pub enum BadKind {
     TristateEnable,
     /// A bit of a library cell input pin.
     CellInput,
-    /// A side condition of one instance: its signal may be 1 ([`Miter::side_conditions`]).
-    SideCondition,
 }
 
 /// The output bit (or the cell input bit) behind a bad.
@@ -226,27 +211,11 @@ pub struct OutputBitRef {
     pub bit: String,
 }
 
-/// The bad of a side condition in one instance of its module.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct SideConditionBad {
-    /// The bad, by position in `model.aig`.
-    pub bad: usize,
-    /// The side condition, by position in [`Model::side_conditions`] of gold.
-    pub side_condition: usize,
-    /// The instance: the names along its path, each followed by `/`; empty for the top module.
-    pub instance: String,
-    /// The path of the instance as a key; the top module is the root.
-    pub path: HierPath,
-    /// The label of the bad, `side:<instance path><signal>`.
-    pub label: String,
-}
-
 /// The miter and the cover model of a pair of models.
 #[derive(Clone, Debug)]
 pub struct Miter {
     /// The bads say that gold is defined and impl differs: one per output bit in port then bit
-    /// order, then one per bit of every library cell input pin, then one per instance of every
-    /// side condition of gold.
+    /// order, then one per bit of every library cell input pin.
     pub model: Aig,
     /// The same circuit; one bad per entry of `outputs`, in the same order, that says gold is
     /// defined after the reset phase, or after step 0 for a cell input bit (cell input bits are
@@ -256,9 +225,6 @@ pub struct Miter {
     pub first: Option<Lit>,
     /// What each bad of `model` and each target of `cover` stands for, one to one.
     pub outputs: Vec<OutputBitRef>,
-    /// The bads of the side conditions of gold: the bads of `model` after the first
-    /// `outputs.len()`, in order. `cover` has no target for them.
-    pub side_conditions: Vec<SideConditionBad>,
     /// The declared bit behind each register latch, by side.
     pub names: NameTable,
     /// The x literal of each gold value literal.
@@ -1023,19 +989,13 @@ impl Inputs<'_, '_> {
     }
 }
 
-/// The clock nets of both designs, or the diagnostics of both. The implementation has no side
-/// conditions.
+/// The clock nets of both designs, or the diagnostics of both.
 fn both_nets(
     gold: &Model,
     imp: &Model,
     clock: &ClockSpec,
     rules: Rules,
 ) -> Result<(ClockNets, ClockNets), Vec<Diagnostic>> {
-    if !imp.side_conditions.is_empty() {
-        return Err(internal_msg(
-            "the implementation has side conditions, which the miter does not lower".to_owned(),
-        ));
-    }
     let (gn, inn) = (
         clock_nets_with(gold, clock, &rules),
         clock_nets_with(imp, clock, &rules),
@@ -1208,19 +1168,11 @@ pub fn build(
 
     let mut props = Props::default();
     props.add_all(&sides, &mut b, outputs)?;
-    // Last, so that the bads of the outputs and the cell inputs keep their places.
-    props.add_side_conditions(&mut G::new(&mut b), gold, &sides.ge.side_signals);
     let Props {
         model_bads,
         cover_bads,
         outputs,
-        mut side_conditions,
     } = props;
-    // The side-condition bads are the last ones of `model_bads`.
-    let first_side = model_bads.len() - side_conditions.len();
-    for (k, o) in side_conditions.iter_mut().enumerate() {
-        o.bad = first_side + k;
-    }
 
     let rails = rail_map(&mut b, &sides.ge);
     let mut cover = b.clone();
@@ -1247,7 +1199,6 @@ pub fn build(
         cover,
         first,
         outputs,
-        side_conditions,
         names,
         rails,
         reg_bits,
@@ -1403,7 +1354,6 @@ struct Props {
     model_bads: Vec<(String, Lit)>,
     cover_bads: Vec<(String, Lit)>,
     outputs: Vec<OutputBitRef>,
-    side_conditions: Vec<SideConditionBad>,
 }
 
 impl Props {
@@ -1510,53 +1460,6 @@ impl Props {
             port: port.to_owned(),
             bit: label,
         });
-    }
-
-    /// Adds the bads of the side conditions of gold, one for each instance of the module of a
-    /// condition: the or of the value and x literals of the signal, in step 0 and every later
-    /// step. There is no cover target.
-    fn add_side_conditions(&mut self, g: &mut G<'_>, gold: &Model, bits: &[SideSignalBits]) {
-        let mut taken: BTreeSet<String> = BTreeSet::new();
-        for xs in bits {
-            let name = gold.side_conditions.get(xs.side_condition).and_then(|o| {
-                gold.modules
-                    .get(o.module.index())
-                    .and_then(|m| m.sigs.get(o.sig.index()))
-                    .and_then(|s| s.name.as_ref())
-                    .map(ToString::to_string)
-            });
-            let sig = gold
-                .side_conditions
-                .get(xs.side_condition)
-                .map_or(0, |o| o.sig.0);
-            let mut label = format!(
-                "side:{}{}",
-                if xs.path.is_root() {
-                    String::new()
-                } else {
-                    format!("{}.", xs.path.display())
-                },
-                name.unwrap_or_else(|| format!("sig{sig}"))
-            );
-            // Two signals of one module can share a declared name: the label stays unique.
-            if !taken.insert(label.clone()) {
-                label = format!("{label}#{sig}");
-                taken.insert(label.clone());
-            }
-            let mut any = Lit::FALSE;
-            for bit in &xs.bits {
-                let maybe = g.or(bit.v, bit.x);
-                any = g.or(any, maybe);
-            }
-            self.side_conditions.push(SideConditionBad {
-                bad: usize::MAX,
-                side_condition: xs.side_condition,
-                instance: xs.instance.clone(),
-                path: xs.path.clone(),
-                label: label.clone(),
-            });
-            self.model_bads.push((label, any));
-        }
     }
 }
 
@@ -1788,7 +1691,6 @@ mod tests {
             cells: Vec::new(),
             regs: Vec::new(),
             all: vec![XLit { v, x: p }, XLit { v: !v, x: q }],
-            side_signals: Vec::new(),
         };
         let rails = rail_map(&mut b, &enc);
         let x = rails.get(v).unwrap();

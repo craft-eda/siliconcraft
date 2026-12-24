@@ -149,7 +149,6 @@ fn map_ir(ir: &WordIr, top: &str, lib: &CellLib) -> Result<Mapped, Vec<Diagnosti
         model: Model {
             modules,
             top,
-            side_conditions: Vec::new(),
             wires,
         },
         notes,
