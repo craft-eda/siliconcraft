@@ -70,27 +70,27 @@ note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the defaul
 note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
 note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
 note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
-note[FLP0159]: utilisation 0.4509 with 0 blocks of 0.0 um2, standard cell utilisation 0.4509 of the core without them
-note[FLP0160]: raw routing capacity 6992.0 um (tracks in the core times the core length): li1 (v) 1496.0 um, met1 (h) 2024.0 um, met2 (v) 1496.0 um, met3 (h) 1012.0 um, met4 (v) 761.6 um, met5 (h) 202.4 um
+note[FLP0159]: utilisation 0.4556 with 0 blocks of 0.0 um2, standard cell utilisation 0.4556 of the core without them
+note[FLP0160]: raw routing capacity 6878.7 um (tracks in the core times the core length): li1 (v) 1468.8 um, met1 (h) 1987.2 um, met2 (v) 1468.8 um, met3 (h) 993.6 um, met4 (v) 761.6 um, met5 (h) 198.7 um
 {
   "die": {
     "x0": 0,
     "y0": 0,
-    "x1": 35420,
+    "x1": 34960,
     "y1": 38080
   },
   "core": {
     "x0": 5060,
     "y0": 5440,
-    "x1": 30360,
+    "x1": 29900,
     "y1": 32640
   },
   "site": "unithd",
   "rows": 10,
-  "sites_per_row": 55,
-  "sites": 550,
-  "die_area_um2": 1348.7936,
-  "core_area_um2": 688.16,
+  "sites_per_row": 54,
+  "sites": 540,
+  "die_area_um2": 1331.2768,
+  "core_area_um2": 675.648,
   "io_pins": 0,
   "fixed_pins": 0,
   "track_patterns": 12,
@@ -100,33 +100,33 @@ note[FLP0160]: raw routing capacity 6992.0 um (tracks in the core times the core
   "io_layers_vertical": [
     "met2"
   ],
-  "cell_area_um2": 310.2976,
+  "cell_area_um2": 307.7952,
   "pads": 0,
   "macros": 0,
   "macro_area_um2": 0.0,
   "estimated_macros": [],
-  "utilisation": 0.4509090909090909,
-  "cell_utilisation": 0.4509090909090909,
+  "utilisation": 0.45555555555555555,
+  "cell_utilisation": 0.45555555555555555,
   "raw_capacity": [
     {
       "layer": "li1",
       "direction": "vertical",
-      "um": 1496.0
+      "um": 1468.8
     },
     {
       "layer": "met1",
       "direction": "horizontal",
-      "um": 2024.0
+      "um": 1987.2
     },
     {
       "layer": "met2",
       "direction": "vertical",
-      "um": 1496.0
+      "um": 1468.8
     },
     {
       "layer": "met3",
       "direction": "horizontal",
-      "um": 1012.0
+      "um": 993.6
     },
     {
       "layer": "met4",
@@ -136,7 +136,7 @@ note[FLP0160]: raw routing capacity 6992.0 um (tracks in the core times the core
     {
       "layer": "met5",
       "direction": "horizontal",
-      "um": 202.4
+      "um": 198.72
     }
   ]
 }
@@ -210,7 +210,7 @@ siliconcraft run out/floorplan/tracks.tcl --run-dir out/fp-tracks --print-output
       "layer": "met2",
       "dir": "X",
       "start": 230,
-      "count": 39,
+      "count": 38,
       "step": 920
     },
     {
@@ -225,12 +225,12 @@ siliconcraft run out/floorplan/tracks.tcl --run-dir out/fp-tracks --print-output
     {
       "layer": "li1",
       "direction": "vertical",
-      "um": 1496.0
+      "um": 1468.8
     },
     {
       "layer": "met1",
       "direction": "horizontal",
-      "um": 2024.0
+      "um": 1987.2
     },
     {
       "layer": "met2",
@@ -240,7 +240,7 @@ siliconcraft run out/floorplan/tracks.tcl --run-dir out/fp-tracks --print-output
     {
       "layer": "met3",
       "direction": "horizontal",
-      "um": 1012.0
+      "um": 993.6
     },
     {
       "layer": "met4",
@@ -250,7 +250,7 @@ siliconcraft run out/floorplan/tracks.tcl --run-dir out/fp-tracks --print-output
     {
       "layer": "met5",
       "direction": "horizontal",
-      "um": 202.4
+      "um": 198.72
     }
   ]
 }

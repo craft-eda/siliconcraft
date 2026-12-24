@@ -64,10 +64,9 @@ siliconcraft run out/routing/counter-detailed.tcl --run-dir out/routing-detailed
 ```
 
 ```text out
-✓ route.detailed  route.detailed   violations 2 → 0   wire 0.000 → 0.000 m   1 iteration · stopped: no violation is left
-    iter   rerouted   violations   kinds       wire m   vias
-       0         28            2   spacing 2    0.000    158
-       1         28            0                0.000    154
+✓ route.detailed  route.detailed   violations 0 → 0   wire 0.000 → 0.000 m   0 iterations · stopped: no violation is left
+    iter   rerouted   violations   kinds   wire m   vias
+       0         30            0            0.000    138
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
@@ -96,14 +95,12 @@ siliconcraft run out/routing/counter-row0.tcl --run-dir out/routing-row0
 ```
 
 ```text out
-✓ route.detailed  route.detailed   violations 2 → 2   wire 0.000 → 0.000 m   0 iterations · stopped: iteration limit reached
-    iter   rerouted   violations   kinds       wire m   vias
-       0         28            2   spacing 2    0.000    158
+✓ route.detailed  route.detailed   violations 0 → 0   wire 0.000 → 0.000 m   0 iterations · stopped: no violation is left
+    iter   rerouted   violations   kinds   wire m   vias
+       0         30            0            0.000    138
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[RTE0041]: the repair stopped at iteration 0 by the rule `iterations` at effort `normal` with 2 violations
-note[DRC0090]: 2 rule violations after detailed routing: 2 metal_spacing
 note: 27 more DRC0101 in the run record
 ```
 
@@ -125,8 +122,8 @@ note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
 note: 12 more DRC0101 in the run record
 {
-  "shapes": 2310,
-  "polygons": 776,
+  "shapes": 2169,
+  "polygons": 743,
   "windows": 8,
   "violations": 0,
   "rules": [],
@@ -156,22 +153,22 @@ siliconcraft run out/routing/counter-access.tcl --run-dir out/routing-access --p
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[RTE0018]: 2 master pins have off-track points only; first: pin `C` of master `sky130_fd_sc_hd__and3_1`
+note[RTE0018]: 1 master pins have off-track points only; first: pin `Q` of master `sky130_fd_sc_hd__dfrbp_1`
 note: 12 more DRC0101 in the run record
 {
-  "instances": 48,
-  "unique_instances": 19,
-  "access_points": 206,
+  "instances": 47,
+  "unique_instances": 20,
+  "access_points": 223,
   "patterns": 0,
-  "conflict_pairs": 32,
-  "clusters": 31,
-  "pins": 90,
-  "pins_with_net": 79,
+  "conflict_pairs": 22,
+  "clusters": 29,
+  "pins": 87,
+  "pins_with_net": 76,
   "pins_without_access": 0,
   "connected_without_access": 0,
   "conflicts": 0,
   "blocked": 0,
-  "cost": 5,
+  "cost": 1,
   "sat_components": 0,
   "sat_calls": 0
 }
@@ -208,19 +205,24 @@ siliconcraft run out/routing/counter-nowrongway.tcl --run-dir out/routing-nowron
 ```
 
 ```text out
-✓ route.detailed  route.detailed   violations 9 → 0   wire 0.000 → 0.000 m   7 iterations · stopped: no violation is left
-    iter   rerouted   violations   kinds        wire m   vias
-       0         28            9   spacing 9     0.000    171
-       1         31           10   spacing 10    0.000    169
-       2         38            5   spacing 5     0.000    172
-       3          3            2   spacing 2     0.000    172
-       4          2            2   spacing 2     0.000    172
-       5          2            1   spacing 1     0.000    171
-       6          1            1   spacing 1     0.000    171
-       7          1            0                 0.000    173
+✓ route.detailed  route.detailed   violations 26 → 4   wire 0.000 → 0.000 m   64 iterations · stopped: iteration limit reached
+    iter   rerouted   violations   kinds                  wire m   vias
+       0         30           26   short 3 · spacing 23    0.000    161
+       7          0            4   spacing 4               0.000    161
+      14          0            4   spacing 4               0.000    161
+      21          3            4   spacing 4               0.000    165
+      28          0            4   spacing 4               0.000    166
+      35          2            4   spacing 4               0.000    165
+      42          0            4   spacing 4               0.000    163
+      49         22            4   spacing 4               0.000    163
+      56          0            4   spacing 4               0.000    163
+      64          0            4   spacing 4               0.000    161
+    10 of 65 rows; all of them are in the run record
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+note[RTE0041]: the repair stopped at iteration 64 by the rule `iterations` at effort `normal` with 4 violations
+note[DRC0090]: 4 rule violations after detailed routing: 4 metal_spacing
 note: 27 more DRC0101 in the run record
 ```
 
@@ -257,14 +259,12 @@ siliconcraft run out/routing/counter-row0.tcl --run-dir out/routing-row0-t1 --se
 ```
 
 ```text out
-✓ route.detailed  route.detailed   violations 2 → 2   wire 0.000 → 0.000 m   0 iterations · stopped: iteration limit reached
-    iter   rerouted   violations   kinds       wire m   vias
-       0         28            2   spacing 2    0.000    158
+✓ route.detailed  route.detailed   violations 0 → 0   wire 0.000 → 0.000 m   0 iterations · stopped: no violation is left
+    iter   rerouted   violations   kinds   wire m   vias
+       0         30            0            0.000    138
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[RTE0041]: the repair stopped at iteration 0 by the rule `iterations` at effort `normal` with 2 violations
-note[DRC0090]: 2 rule violations after detailed routing: 2 metal_spacing
 note: 27 more DRC0101 in the run record
 ```
 

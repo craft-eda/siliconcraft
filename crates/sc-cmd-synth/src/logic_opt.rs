@@ -1,12 +1,12 @@
 //! The stage `logic_opt`: technology-independent optimisation of the Bit IR by the native passes.
 //!
 //! The stage runs the pipeline of [`crate::pipelines::LOGIC_OPT`] on the stored body: each entry is
-//! one pass (`expand_xor`, or one command of the script: `balance`, `rewrite`, `refactor`, `resub`, `fraig`, `dc2`, `fx`) on the whole body of
+//! one pass (`expand_xor`, one command of the script: `balance`, `rewrite`, `refactor`, `resub`, `fraig`, `dc2`, `fx`, or `relax_area`) on the whole body of
 //! each module, with its own phase, its own metric keys and a compaction at its commit. It builds
 //! the new Bit IR on a copy and opens its transaction only at the end, so a failure of any pass
 //! leaves the design as it was. The roles of the arithmetic regions that a pass takes out are
-//! noted by that pass; the regions that lost a boundary signal end in the transaction of the
-//! stage. Equivalence is decided by `synth.check` and the external checker; with `run.self_check`
+//! noted by that pass; the regions that `relax_area` ended and those that lost a boundary
+//! signal end in the transaction of the stage. Equivalence is decided by `synth.check` and the external checker; with `run.self_check`
 //! each pass is also compared with its input by simulation.
 //!
 //! Cost: the passes run one after the other, each in parallel inside (see
@@ -25,9 +25,10 @@ use sc_bit::{BIT, BitIr};
 use sc_core::id::DpRegionId;
 use sc_kernel::{Ctx, fail_in};
 use sc_opt::late_cofactor::LateCofactor;
+use sc_opt::relax_area::{RelaxArea, Step};
 use sc_pass::run_pass_at;
 use sc_synth::aig_estimate::{Census, Prices, census};
-use sc_synth::codes::{SYN0206, SYN0207};
+use sc_synth::codes::{SYN0206, SYN0207, SYN0940};
 use sc_synth::rewrite::RewriteRefinement;
 use sc_synth::{BitSubject, DontUse, ExpandXor, LogicCommand, LogicOptKnobs, MatchLib, StepReport};
 use schemars::JsonSchema;
@@ -47,6 +48,8 @@ pub(crate) struct LogicOptParams {}
 pub(crate) struct LogicOptimisation {
     /// The passes of the pipeline that ran.
     pub passes: u32,
+    /// The arithmetic regions with a constant operand that `relax_area` ended.
+    pub adders_dissolved: u32,
     /// The ANDs of the AIGs of all modules before, an XOR counted as three ANDs.
     pub aig_ands_before: u32,
     /// The ANDs of the AIGs of all modules after.
@@ -70,6 +73,7 @@ pub(crate) struct LogicOptCmd;
 fn record(ctx: &mut Ctx, out: &LogicOptimisation) {
     for (name, v) in [
         ("passes", out.passes),
+        ("adders_dissolved", out.adders_dissolved),
         ("aig_ands_before", out.aig_ands_before),
         ("aig_ands_after", out.aig_ands_after),
         ("and_before", out.and_before),
@@ -195,6 +199,44 @@ fn late_metrics(ctx: &mut Ctx, report: &StepReport) {
     }
 }
 
+/// The entries of the plan that `relax_area` at entry `at` runs once more: the entries before it,
+/// without `late_cofactor`. That pass acts on the roots with a negative slack and the gate of
+/// `relax_area` passes only on a met design, and the second run would otherwise make a trial map
+/// of its own.
+fn script_entries(
+    plan: &sc_api::pipeline::PipelinePlan,
+    entries: &[usize],
+    at: usize,
+) -> Vec<usize> {
+    entries
+        .iter()
+        .copied()
+        .take_while(|&e| e != at)
+        .filter(|&e| plan.passes[e].name != LateCofactor::META.name)
+        .collect()
+}
+
+/// The commands of the entries `entries` of the plan, in order, as the script that `relax_area`
+/// runs once more: each built as the first run builds it, with its occurrence in the plan.
+fn script_of(
+    plan: &sc_api::pipeline::PipelinePlan,
+    entries: &[usize],
+    env: &sc_kernel::Env,
+    knobs: &LogicOptKnobs,
+    lib: &Arc<MatchLib>,
+) -> Result<Vec<Step>, Diagnostic> {
+    let mut out = Vec::new();
+    for &j in entries {
+        let values = plan.values_at(j, &env.knobs);
+        let keep_mux = knobs.keep_mux.then_some(lib);
+        let name = plan.passes[j].name.as_str();
+        if let Some(step) = Step::build(name, &values, plan.occurrence(j), keep_mux)? {
+            out.push(step);
+        }
+    }
+    Ok(out)
+}
+
 /// The gates of every module of `ir`, each module exported as one AIG.
 fn census_of(ir: &BitIr) -> Result<Census, Diagnostic> {
     let mut total = Census::default();
@@ -228,15 +270,16 @@ impl Command<Ctx> for LogicOptCmd {
             &[],
         )
         .with_description(
-            "Optimises the logic between the cut points of the Bit IR as a pipeline of passes, one pass for each command of the script, each on the whole stored body of the module and ending in a compaction of its rows. The pipeline is the `pipeline` key of the step or the default one: `expand_xor` (every XOR row as three AND rows, the form the passes after it see), then `balance, rewrite, refactor, balance, rewrite, rewrite{zeros=true}, balance, refactor{zeros=true}, rewrite{zeros=true}, balance, resub{k=6,n=2}, fraig, dc2` (ABC: `balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2; &fraig -x -C <logic_opt.conflicts>; &dc2`). The sweep `fraig` merges the nodes that SAT proves equal, with at most `logic_opt.conflicts` conflicts at a node; `dc2` is heavy rewriting of the AIG. After that script come `fx`, the thirteen commands of the script once more and a last `balance`, because `dc2` does not hold the levels; the last entry is `late_cofactor`, which runs only with `logic_opt.late_cofactor` on (off by default). `fx` works on the gates without a region tag, by unit: it covers the unit by cuts of four inputs for area, extracts the common divisors of the nodes of the cover (single cubes of two literals and sums of two cubes), builds AND gates again and runs `dc2`; a round is kept only when the unit has fewer AND gates after it, and a unit gets at most `logic_opt.fx_rounds` rounds. A pass that leaves the pipeline is not run, so the pipeline text is the one way to choose the passes; `late_cofactor` also needs its knob. Flops, latches, clock gates, cells and instances are never changed. Gates of an array region or of an arithmetic region, and with `logic_opt.keep_mux` the four-way multiplexer shapes that the library has a cell for, are left alone by every command.\n\n\
-            Each pass runs in parallel on the whole body and gives the same result at any thread count. It has its own phase and its own metric keys (`synth.<pass>.<k>.*`), numbered by its place among the entries of its name. A role of an arithmetic region that a compaction would drop is taken out first and noted (`SYN0918`, `SYN0921`, `SYN0923`); the regions that lost a boundary signal are dissolved at the end of the stage. With `run.self_check` each pass is compared with its input by simulation. The pass count and the gate counts before and after are in the output; the area is estimated by pricing each AND at the smallest usable 2-input AND cell in any phase and each XOR at the smallest usable XOR or XNOR cell, an XOR being found by its shape of three ANDs. A pass that fails is an error and the design is as it was. `synth.check` and the external checker decide equivalence.\n\n\
+            "Optimises the logic between the cut points of the Bit IR as a pipeline of passes, one pass for each command of the script, each on the whole stored body of the module and ending in a compaction of its rows. The pipeline is the `pipeline` key of the step or the default one: `expand_xor` (every XOR row as three AND rows, the form the passes after it see), then `balance, rewrite, refactor, balance, rewrite, rewrite{zeros=true}, balance, refactor{zeros=true}, rewrite{zeros=true}, balance, resub{k=6,n=2}, fraig, dc2` (ABC: `balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2; &fraig -x -C <logic_opt.conflicts>; &dc2`). The sweep `fraig` merges the nodes that SAT proves equal, with at most `logic_opt.conflicts` conflicts at a node; `dc2` is heavy rewriting of the AIG. After that script come `fx`, the thirteen commands of the script once more and a last `balance`, because `dc2` does not hold the levels. Then come `late_cofactor`, which runs only with `logic_opt.late_cofactor` on (off by default), and, as the last entry, `relax_area` (`logic_opt.relax_area`, on by default): it maps the Bit IR once in a trial and, when the worst slack of the trial is at least `logic_opt.relax_area_margin` of the longest clock period, ends the adders and carry chains with an operand that is all constant and runs the commands of the entries before it once more with the don't-care step of `fx` on (`expand_xor` first); otherwise it changes nothing and gives a note (`SYN0934`, `SYN0937`, `SYN0938`; `SYN0939` and no trial map when nothing is left to apply). A pipeline that names it before the last entry is `SYN0940`. `fx` works on the gates without a region tag, by unit: it covers the unit by cuts of four inputs for area, extracts the common divisors of the nodes of the cover (single cubes of two literals and sums of two cubes), builds AND gates again and runs `dc2`; a round is kept only when the unit has fewer AND gates after it, and a unit gets at most `logic_opt.fx_rounds` rounds. A pass that leaves the pipeline is not run, so the pipeline text is the one way to choose the passes; `late_cofactor` and `relax_area` also need their knobs. Flops, latches, clock gates, cells and instances are never changed. Gates of an array region or of an arithmetic region, and with `logic_opt.keep_mux` the four-way multiplexer shapes that the library has a cell for, are left alone by every command.\n\n\
+            Each pass runs in parallel on the whole body and gives the same result at any thread count. It has its own phase and its own metric keys (`synth.<pass>.<k>.*`), numbered by its place among the entries of its name. A role of an arithmetic region that a compaction would drop is taken out first and noted (`SYN0918`, `SYN0921`, `SYN0923`); the regions that `relax_area` ended and those that lost a boundary signal are dissolved at the end of the stage. With `run.self_check` each pass is compared with its input by simulation. The pass count, the count of the regions `relax_area` ended (`adders_dissolved`) and the gate counts before and after are in the output; the area is estimated by pricing each AND at the smallest usable 2-input AND cell in any phase and each XOR at the smallest usable XOR or XNOR cell, an XOR being found by its shape of three ANDs. A pass that fails is an error and the design is as it was. `synth.check` and the external checker decide equivalence.\n\n\
             The pass `late_cofactor` maps the Bit IR once in a trial (the area cover, then the timing remap of the flow) and times it with the step model and the constraints of the design. Its roots are the nodes that a register, a port or a cell reads whose net misses its required time there by at least `logic_opt.late_cofactor_min_miss` gate units (one unit is the delay of the smallest usable 2-input AND cell at the reference load of the step model); with none (a design that meets its constraints or is within reach of them, or no clock) it changes nothing and gives the note `SYN0931`. The arrivals are the unit levels of the Bit IR (every cut point at 0, a gate one unit above its latest fanin); with `logic_opt.late_cofactor_unit_levels` off, a node with a net in the trial takes the arrival of that net in gate units. Each root is cofactored on the late signal of its cone (at most `logic_opt.late_cofactor_depth` levels and `logic_opt.late_cofactor_window` gates between them, `logic_opt.late_cofactor_candidates` signals tried) whose select gives the earliest root: the root becomes `x ? f|x=1 : f|x=0`. The trials run in parallel; a trial gains its arrival gain, at most the negative slack of its root, and the trials of at least `logic_opt.late_cofactor_min_gain` levels are committed by gain per gate made until `logic_opt.late_cofactor_budget_pct` of the AND gates of the module is made, in at most `logic_opt.late_cofactor_rounds` rounds. The note `SYN0930` gives the counts of each module.",
         )
         .with_see_also(&["synthesize", "lib.load"])
         .with_diagnostics(&[
             "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0206", "SYN0207", "SYN0301", "SYN0303",
             "SYN0918", "SYN0921", "SYN0923", "SYN0924", "SYN0925", "SYN0926", "SYN0927", "SYN0930",
-            "SYN0931", "SYN0932", "SYN0933", "OPT0235", "OPT0236", "OPT0237", "TIM0828", "APP1439",
+            "SYN0931", "SYN0932", "SYN0933", "SYN0934", "SYN0935", "SYN0937", "SYN0938", "SYN0939",
+            "SYN0940", "SYN0941", "OPT0235", "OPT0236", "OPT0237", "TIM0001", "TIM0828", "APP1439",
             "TIM0824",
         ])
         .with_undoable(true)
@@ -254,6 +297,9 @@ impl Command<Ctx> for LogicOptCmd {
         .with_optional_phases(&[
             "late_cofactor",
             "late_cofactor_trial",
+            "relax_area",
+            "dissolve_adders",
+            "relax_area_trial",
             "trial_map",
             "trial_remap",
             "trial_time",
@@ -319,11 +365,29 @@ impl Command<Ctx> for LogicOptCmd {
                 let n = plan.passes[i].name.as_str();
                 n == ExpandXor::META.name
                     || n == LateCofactor::META.name
+                    || n == RelaxArea::META.name
                     || LogicCommand::METAS.iter().any(|m| m.name == n)
             })
             .collect();
         if entries.is_empty() {
             return Ok(LogicOptimisation::default());
+        }
+        // The second run of `relax_area` numbers its commands on after the first run, which is
+        // unique only when no entry follows it.
+        if let Some(at) = plan
+            .passes
+            .iter()
+            .position(|p| p.name == RelaxArea::META.name)
+            && at + 1 != plan.passes.len()
+        {
+            return Err(Diagnostic::new(
+                SYN0940,
+                format!(
+                    "the pipeline of the stage `logic_opt` names `relax_area` at entry {} of {}: it must be the last entry",
+                    at + 1,
+                    plan.passes.len()
+                ),
+            ));
         }
         let snap = ctx.db.snapshot();
         let design = &snap.design;
@@ -360,11 +424,34 @@ impl Command<Ctx> for LogicOptCmd {
         };
         let before = census_of(&subject.ir)?;
         let mut lost: Vec<DpRegionId> = Vec::new();
+        let mut dissolved: Vec<DpRegionId> = Vec::new();
         let mut steps: Vec<StepReport> = Vec::new();
         let mut ran: u32 = 0;
         for &i in &entries {
             ctx.env.job.check()?;
             let (values, occurrence) = ctx.env.pass_knobs_at(&plan, i);
+            if plan.passes[i].name == RelaxArea::META.name {
+                // Off, the pass is not run: the Bit IR is the one of the entries before it.
+                if !knobs.relax_area {
+                    continue;
+                }
+                // The script that runs again is the commands of the entries before this one.
+                let before = script_entries(&plan, &entries, i);
+                let script = script_of(&plan, &before, &ctx.env, &knobs, &lib)?;
+                let mut pass = RelaxArea::new(&ctx.db, lib.clone(), script);
+                run_pass_at(
+                    &mut ctx.env,
+                    occurrence,
+                    &mut pass,
+                    &mut subject,
+                    &RewriteRefinement,
+                )?;
+                ran += 1;
+                dissolved.extend(pass.report.ended.iter().copied());
+                lost.extend(pass.report.lost.iter().copied());
+                steps.append(&mut pass.report.steps);
+                continue;
+            }
             if plan.passes[i].name == ExpandXor::META.name {
                 let mut pass = ExpandXor::default();
                 run_pass_at(
@@ -417,11 +504,16 @@ impl Command<Ctx> for LogicOptCmd {
             lost.extend(pass.report.lost.iter().copied());
             steps.push(pass.report);
         }
+        dissolved.sort_unstable();
+        dissolved.dedup();
+        let adders_dissolved = u32::try_from(dissolved.len()).unwrap_or(u32::MAX);
+        lost.extend(dissolved);
         lost.sort_unstable();
         lost.dedup();
         let after = census_of(&subject.ir)?;
         let out = LogicOptimisation {
             passes: ran,
+            adders_dissolved,
             aig_ands_before: before.aig_ands,
             aig_ands_after: after.aig_ands,
             and_before: before.ands,
@@ -439,7 +531,8 @@ impl Command<Ctx> for LogicOptCmd {
             drop(t);
             return Err(Diagnostic::from(e));
         }
-        // A region that lost a boundary signal ends here, with its note.
+        // A region that `relax_area` ended or that lost a boundary signal ends here, with
+        // its note.
         match super::marks::dissolve_regions(&mut t, &lost) {
             Ok(notes) => {
                 for n in notes {
@@ -459,6 +552,21 @@ impl Command<Ctx> for LogicOptCmd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The second run of `relax_area` is the script entries before it: `late_cofactor` is in the
+    /// default plan before it and is not one of them, nor is `relax_area` itself.
+    #[test]
+    fn the_script_of_relax_area_leaves_out_late_cofactor() {
+        let plan = crate::pipelines::LOGIC_OPT.default_plan();
+        let names: Vec<&str> = plan.passes.iter().map(|p| p.name.as_str()).collect();
+        let n = names.len();
+        assert_eq!(&names[n - 2..], ["late_cofactor", "relax_area"]);
+        let entries: Vec<usize> = (0..n).collect();
+        let script = script_entries(&plan, &entries, n - 1);
+        assert_eq!(script.len(), n - 2);
+        assert_eq!(script, (0..n - 2).collect::<Vec<_>>());
+        assert!(script.iter().all(|&e| names[e] != "late_cofactor"));
+    }
 
     /// Each cut-set count of a step report has its own value, so a metric that reads another field
     /// or is missing differs; the sums add the steps and the two maxima take the larger.

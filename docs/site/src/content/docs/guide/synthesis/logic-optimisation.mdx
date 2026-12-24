@@ -38,7 +38,7 @@ Each word-level change is checked and can be rolled back.
 ## Technology-independent optimisation
 
 <GuideSection id="technology-independent-optimisation" written>
-The stage `logic_opt` of `synthesize` rewrites the bit-level logic between the registers for fewer gates and levels, before any library cell is chosen. It runs a fixed pipeline of passes on the whole body of each module: balancing, rewriting, refactoring, resubstitution, SAT sweeping (`fraig`) and heavy rewriting (`dc2`), then the extraction of the terms that several outputs share (`fx`), the same script once more and a last balancing. `siliconcraft help synthesize` lists the passes in order under PIPELINE, and `siliconcraft help pass rewrite` shows one.
+The stage `logic_opt` of `synthesize` rewrites the bit-level logic between the registers for fewer gates and levels, before any library cell is chosen. It runs a fixed pipeline of passes on the whole body of each module: balancing, rewriting, refactoring, resubstitution, SAT sweeping (`fraig`) and heavy rewriting (`dc2`), then the extraction of the terms that several outputs share (`fx`), the same script once more and a last balancing. When a trial map shows slack, a last pass `relax_area` ends the adders with a constant operand and runs the script once more. `siliconcraft help synthesize` lists the passes in order under PIPELINE, and `siliconcraft help pass rewrite` shows one.
 
 Run `synth.tcl` of the kit with `--print-output` to read the result of every stage:
 
@@ -46,23 +46,24 @@ Run `synth.tcl` of the kit with `--print-output` to read the result of every sta
 siliconcraft run synth.tcl --run-dir out/synth --print-output
 ```
 
-The output of the stage `logic_opt` counts the design before and after: `aig_ands_before` and `aig_ands_after` (an XOR counted as three ANDs), `and_after` and `xor_after`, and `area_after_um2`. The area is an estimate that prices each gate at the smallest AND or XOR cell of the library. The estimate compares two runs; the area of the netlist comes from the stage `map`. On the Ibex core of the kit (`synth.tcl`), the stage `logic_opt` reports:
+The output of the stage `logic_opt` counts the design before and after: `aig_ands_before` and `aig_ands_after` (an XOR counted as three ANDs), `and_after` and `xor_after`, and `area_after_um2`, and `adders_dissolved`, the adders that `relax_area` ended. The area is an estimate that prices each gate at the smallest AND or XOR cell of the library. The estimate compares two runs; the area of the netlist comes from the stage `map`. On the Ibex core of the kit (`synth.tcl`), the stage `logic_opt` reports:
 
 ```json
 "logic_opt": {
-  "passes": 14,
-  "aig_ands_before": 24647,
-  "aig_ands_after": 19190,
-  "and_before": 21763,
+  "passes": 30,
+  "adders_dissolved": 17,
+  "aig_ands_before": 24083,
+  "aig_ands_after": 17309,
+  "and_before": 21199,
   "xor_before": 965,
-  "and_after": 16696,
-  "xor_after": 921,
-  "area_before_um2": 90141.4528,
-  "area_after_um2": 70736.592
+  "and_after": 15130,
+  "xor_after": 856,
+  "area_before_um2": 88024.4224,
+  "area_after_um2": 64289.1584
 }
 ```
 
-The 14 passes removed a fifth of the gates. The run of the core is not repeated when the docs are built.
+The 30 passes (the 29 of the script and `relax_area`, which ran here) removed more than a quarter of the gates, and `relax_area` ended 17 adders (`adders_dissolved`). The run of the core is not repeated when the docs are built.
 
 The knobs:
 
@@ -71,6 +72,7 @@ The knobs:
 - `logic_opt.resub_cut` and `logic_opt.resub_steps` are the cut size and the most added nodes of `resub`.
 - `logic_opt.fx_rounds` (3) is the most rounds of `fx` on one piece of logic. A round is kept only when it leaves fewer gates.
 - `logic_opt.fx_dc` (off) lets each round of `fx` simplify a gate group by the input patterns on which its value does not matter. `logic_opt.fx_dc_conflicts` (1000) is the budget of one proof of such a change; a change that is not proved in it is not made.
+- `logic_opt.relax_area` (on) lets the last pass map the design once in a trial. When the worst slack of the trial is at least `logic_opt.relax_area_margin` (0.10) of the longest clock period, the pass ends the adders with a constant operand and runs the script again with `logic_opt.fx_dc` on, which lowers the area. A design with less slack, or with no clock, keeps the result of the first round. The trial costs time in every run, so a design that needs no area recovery can turn the pass off.
 - `logic_opt.keep_mux` keeps four-way multiplexers out of the optimisation ([Mapping](/guide/synthesis/mapping/#four-way-multiplexer-cells)).
 
 Flops, latches, clock gates, library cells and instances are never changed by the stage, and the gates of an adder or an array read stay as the earlier stages built them. Each pass checks its result ([Checks inside the tool](/guide/synthesis/equivalence-checking/#checks-inside-the-tool)). The design is on [Logic optimisation](/design/frontend-and-synthesis/logic-optimisation/).

@@ -164,6 +164,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "late_cofactor",
     },
     FaultEnum {
+        name: "RelaxFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "relax_area",
+        prefix: "",
+        pass: "relax_area",
+    },
+    FaultEnum {
         name: "LogicalFault",
         file: "crates/sc-opt/src/hooks.rs",
         group: "logical",
@@ -253,6 +260,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         group: "expand_xor",
         prefix: "",
         pass: "expand_xor",
+    },
+    FaultEnum {
+        name: "DissolveFault",
+        file: "crates/sc-synth/src/dissolve_adders.rs",
+        group: "dissolve_adders",
+        prefix: "",
+        pass: "dissolve_adders",
     },
     FaultEnum {
         name: "BalanceFault",

@@ -278,6 +278,15 @@ sc_api::knobs! {
         /// slack in the trial map is smaller than this many gate units is no root, so a design
         /// within reach of its period is left as it is.
         late_cofactor_min_miss: i64 = 2, range(0, 1000), proposed, experimental, semantic;
+        /// After the default pipeline of the stage `logic_opt`, apply the area forms where a trial
+        /// map shows slack: when the worst slack of the trial is at least
+        /// `relax_area_margin` of the longest clock period, the adders and carry chains with an
+        /// operand that is all constant end as regions and the script runs once more with the
+        /// don't-care step of `fx` on (the pass `relax_area`). Otherwise the pass changes nothing.
+        relax_area: bool = true, any, measured("ibex.minimal and cv32e40p.default on ASAP7 and on sky130, five perturbed periods at each of eight points, the pass on against the pass off, docs/design/frontend-and-synthesis/logic-optimisation, section Area forms under slack"), experimental, semantic;
+        /// The share of the longest clock period that the worst slack of the trial map of
+        /// `relax_area` must reach for the area forms to apply (0.10 is 10 % of the period).
+        relax_area_margin: f64 = 0.10, range(0.0, 10.0), measured("ibex.minimal on ASAP7 and on sky130, margins 0 to 0.25 at five perturbed periods of each point, the gate against the trial slack, docs/design/frontend-and-synthesis/logic-optimisation, section Area forms under slack"), experimental, semantic;
     }
 }
 

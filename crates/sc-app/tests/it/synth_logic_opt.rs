@@ -141,6 +141,8 @@ fn knob_defaults() {
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
     assert_eq!(knob("logic_opt.conflicts"), KnobValue::Int(3000));
     assert_eq!(knob("logic_opt.keep_mux"), KnobValue::Bool(false));
+    assert_eq!(knob("logic_opt.relax_area"), KnobValue::Bool(true));
+    assert_eq!(knob("logic_opt.relax_area_margin"), KnobValue::Float(0.10));
     assert_eq!(knob("sat.inproc_conflicts"), KnobValue::Int(1000));
 }
 
@@ -177,9 +179,14 @@ fn a_removed_knob_is_an_unknown_knob() {
 fn commits_the_smaller_bit_ir() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(duplicated()));
+    // The script alone: `relax_area` has its own test, and its trial map gives notes.
+    c.env
+        .knobs
+        .insert("logic_opt.relax_area".into(), KnobValue::Bool(false));
     let before = c.db.snapshot().epoch;
     let out = call(&reg, &mut c).unwrap();
     assert_eq!(out["passes"], 29);
+    assert_eq!(out["adders_dissolved"], 0);
     assert_eq!(out["aig_ands_before"], 4);
     assert_eq!(out["aig_ands_after"], 2);
     assert_eq!(out["and_before"], 4);
@@ -194,6 +201,199 @@ fn commits_the_smaller_bit_ir() {
     c.db.undo().unwrap();
     let back = bit_of(&c).unwrap();
     assert_eq!(gates(&back, back.modules()[0]), 4);
+}
+
+/// `a + 0 + c` on two bits as an adder region `r0` with its record and roles: the operand `B` is
+/// all constant.
+fn adder_with_a_constant_operand() -> (BitIr, sc_db::ArithRecord) {
+    use sc_core::id::DpRegionId;
+    use sc_db::Role;
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a0 = ir.add_input(m, "a", 0).unwrap();
+    let a1 = ir.add_input(m, "a", 1).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let r = Some(DpRegionId::new(0));
+    let s0 = ir.xor(m, a0, c, r).unwrap();
+    let k = ir.and(m, a0, c, r).unwrap();
+    let s1 = ir.xor(m, a1, k, r).unwrap();
+    ir.add_output(m, "y", 0, s0).unwrap();
+    ir.add_output(m, "y", 1, s1).unwrap();
+    let f = sc_bit::Lit::FALSE;
+    ir.set_arith_ports(
+        m,
+        DpRegionId::new(0),
+        vec![
+            (Role::A(0), a0),
+            (Role::A(1), a1),
+            (Role::B(0), f),
+            (Role::B(1), f),
+            (Role::Cin, c),
+            (Role::Sum(0), s0),
+            (Role::Sum(1), s1),
+        ],
+    );
+    let rec = sc_db::ArithRecord {
+        kind: sc_db::ArithKind::Add,
+        width: 2,
+        parent: None,
+        arch: 0,
+    };
+    (ir, rec)
+}
+
+/// The constraints of a virtual clock of a long period on the ports of `adder_with_a_constant_operand`:
+/// every endpoint has slack to give away.
+fn loose_constraints(c: &mut Ctx) {
+    period_constraints(c, 100_000.0);
+}
+
+/// The constraints of `loose_constraints` with a virtual clock of `period` (the unit of the SDC file).
+fn period_constraints(c: &mut Ctx, period: f64) {
+    let text = format!(
+        "create_clock -name v -period {period}\n\
+         set_input_delay 0 -clock v [get_ports {{a* c*}}]\n\
+         set_output_delay 0 -clock v [get_ports {{y*}}]\n"
+    );
+    let (cmds, _) = sc_io::sdc::read(text.as_bytes(), "loose.sdc").unwrap();
+    let mut t = c.db.begin();
+    t.add_constraints("loose.sdc", "default", cmds).unwrap();
+    let _ = t.commit("constraints");
+}
+
+/// An adder whose operand `B` is all constant ends in the stage when the trial map shows slack: it
+/// is counted in `adders_dissolved`, its record is dissolved with the note `DB0016`, the pass
+/// notes what it applied (`SYN0935`) and no gate of the Bit IR keeps its tag. With
+/// `logic_opt.relax_area` off, or with no constraints (`SYN0938`, no clock), it stays.
+#[test]
+fn an_adder_with_a_constant_operand_ends_in_the_stage_where_the_trial_shows_slack() {
+    use sc_core::id::DpRegionId;
+    let reg = registry();
+    for (on, constrained, ends, note) in [
+        (true, true, true, "SYN0935"),
+        (false, true, false, ""),
+        (true, false, false, "SYN0938"),
+    ] {
+        let (ir, rec) = adder_with_a_constant_operand();
+        let mut c = ctx(&reg, true, None);
+        let mut t = c.db.begin();
+        let r = t.add_dp_region_with("top.add0", rec);
+        assert_eq!(r, DpRegionId::new(0));
+        t.set_extension(Arc::new(ir)).unwrap();
+        let _ = t.commit("regions");
+        if constrained {
+            loose_constraints(&mut c);
+        }
+        c.env
+            .knobs
+            .insert("logic_opt.relax_area".into(), KnobValue::Bool(on));
+        let out = call(&reg, &mut c).unwrap();
+        let why = format!("on {on}, constrained {constrained}");
+        assert_eq!(out["adders_dissolved"], u32::from(ends), "{why}");
+        let notes: Vec<String> = emitted(&mut c)
+            .into_iter()
+            .map(|d| d.code().as_str().to_owned())
+            .collect();
+        assert_eq!(
+            notes.contains(&"DB0016".to_owned()),
+            ends,
+            "{why}: {notes:?}"
+        );
+        if !note.is_empty() {
+            assert!(notes.contains(&note.to_owned()), "{why}: {notes:?}");
+        }
+        let snap = c.db.snapshot();
+        assert_eq!(snap.design.dp_regions.is_alive(r), !ends, "{why}");
+        let bit = bit_of(&c).unwrap();
+        let m = bit.modules()[0];
+        let tagged = bit
+            .nodes_of(m)
+            .into_iter()
+            .filter(|&n| bit.is_alive(n) && bit.node_dp_region(n) == Some(r))
+            .count();
+        assert_eq!(tagged == 0, ends, "{why}: {tagged} gates keep the tag");
+    }
+}
+
+/// With `logic_opt.late_cofactor` on and a design that misses its period, `relax_area` refuses
+/// (`SYN0934`) and the result is that of `late_cofactor` alone: the adder stays and the Bit IR is
+/// the one of the run with `relax_area` off. The pass `late_cofactor` is not in the script of the
+/// second run, so no second trial map is made.
+#[test]
+fn relax_area_after_late_cofactor_refuses_on_a_design_that_misses() {
+    use sc_core::id::DpRegionId;
+    let reg = registry();
+    let mut results = Vec::new();
+    for relax in [true, false] {
+        let (ir, rec) = adder_with_a_constant_operand();
+        let mut c = ctx(&reg, true, None);
+        let mut t = c.db.begin();
+        let r = t.add_dp_region_with("top.add0", rec);
+        assert_eq!(r, DpRegionId::new(0));
+        t.set_extension(Arc::new(ir)).unwrap();
+        let _ = t.commit("regions");
+        period_constraints(&mut c, 0.001);
+        c.env
+            .knobs
+            .insert("logic_opt.late_cofactor".into(), KnobValue::Bool(true));
+        c.env
+            .knobs
+            .insert("logic_opt.relax_area".into(), KnobValue::Bool(relax));
+        let out = call(&reg, &mut c).unwrap();
+        assert_eq!(out["adders_dissolved"], 0, "relax {relax}");
+        let notes: Vec<String> = emitted(&mut c)
+            .into_iter()
+            .map(|d| d.code().as_str().to_owned())
+            .collect();
+        assert_eq!(notes.contains(&"SYN0934".to_owned()), relax, "{notes:?}");
+        assert!(!notes.contains(&"SYN0935".to_owned()), "{notes:?}");
+        assert!(c.db.snapshot().design.dp_regions.is_alive(r));
+        let text = sc_bit::text::print(&bit_of(&c).unwrap(), &c.db.snapshot().design);
+        results.push((text, out["passes"].clone()));
+    }
+    let (on, off) = (&results[0], &results[1]);
+    assert_eq!(on.0, off.0);
+    assert_eq!(on.1.as_u64().unwrap(), off.1.as_u64().unwrap() + 1);
+}
+
+/// `relax_area` runs the entries before it once more and numbers them on after the first run, so
+/// an entry after it is refused (`SYN0940`) with the design as it was, also with the pass off.
+#[test]
+fn relax_area_before_the_last_entry_is_refused() {
+    let reg = registry();
+    for (names, on) in [
+        (vec!["balance", "relax_area", "balance"], true),
+        (vec!["relax_area", "balance"], true),
+        (vec!["balance", "relax_area", "balance"], false),
+    ] {
+        let mut c = ctx(&reg, true, Some(duplicated()));
+        c.env.pipeline = Some(commands(&names));
+        c.env
+            .knobs
+            .insert("logic_opt.relax_area".into(), KnobValue::Bool(on));
+        let before = c.db.snapshot().epoch;
+        let e = call(&reg, &mut c).unwrap_err();
+        assert_eq!(e.code().as_str(), "SYN0940", "{names:?} {on}");
+        assert!(
+            e.message.contains("must be the last entry"),
+            "{}",
+            e.message
+        );
+        assert!(
+            e.message.contains(&format!(
+                "at entry {} of {}",
+                names.iter().position(|n| *n == "relax_area").unwrap() + 1,
+                names.len()
+            )),
+            "{}",
+            e.message
+        );
+        assert_eq!(c.db.snapshot().epoch, before, "{names:?} {on}");
+    }
+    // As the last entry it runs.
+    let mut c = ctx(&reg, true, Some(duplicated()));
+    c.env.pipeline = Some(commands(&["balance", "relax_area"]));
+    call(&reg, &mut c).unwrap();
 }
 
 #[test]

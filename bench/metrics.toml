@@ -819,6 +819,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "opt.adders_dissolved"
+stage = "synth"
+label = "opt: arithmetic regions with a constant operand ended"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "opt.jobs"
 stage = "synth"
 label = "opt: jobs (no longer produced; kept for stored results)"

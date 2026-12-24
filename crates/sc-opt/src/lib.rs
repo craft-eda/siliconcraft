@@ -38,6 +38,7 @@ pub mod plan;
 pub mod port;
 pub mod rebuffer;
 pub mod recover;
+pub mod relax_area;
 pub mod remap;
 pub mod remove;
 pub mod remove_guard;

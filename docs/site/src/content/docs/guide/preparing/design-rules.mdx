@@ -37,17 +37,17 @@ siliconcraft run out/rules/drc.tcl --run-dir out/rules-drc --print-output 2>out/
 {
   "nets": "all",
   "transition": {
-    "checked": 75,
-    "violations": 42,
-    "left_out": 40
+    "checked": 72,
+    "violations": 15,
+    "left_out": 13
   },
   "capacitance": {
-    "checked": 22,
+    "checked": 24,
     "violations": 0,
     "left_out": 0
   },
   "fanout": {
-    "checked": 24,
+    "checked": 26,
     "violations": 1,
     "left_out": 0
   },
@@ -60,20 +60,20 @@ siliconcraft run out/rules/drc.tcl --run-dir out/rules-drc --print-output 2>out/
   "assumed_fanout_loads": 8,
   "violations": [
     {
-      "net": "n5",
-      "pin": "count_reg[4]/D",
+      "net": "n10",
+      "pin": "g10/Y",
       "class": "transition",
       "edge": "rise",
-      "value": 146.41909527330276,
+      "value": 139.53041247018828,
       "limit": 100.0,
       "source": "sdc_design"
     },
     {
-      "net": "n5",
-      "pin": "g5/X",
+      "net": "n10",
+      "pin": "count_reg[7]/D",
       "class": "transition",
       "edge": "rise",
-      "value": 146.4041278613693,
+      "value": 139.53041247018828,
       "limit": 100.0,
       "source": "sdc_design"
     },

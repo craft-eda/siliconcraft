@@ -199,6 +199,11 @@ pub const SYNTH_CONTRACTS: [SynthContract; 12] = [
         provides: &[],
         invalidates: &[Fact::Netlist],
     },
+    // The pass `relax_area` of this stage reads the library and the constraints through its trial
+    // map and declares them in its own `reads`. They are not required here: a fact in `requires`
+    // is a hard precondition (`APP0701`), and a design with no constraints must still run the
+    // stage (the pass then notes `SYN0938` and changes nothing). The contract has no form for a
+    // read that is optional.
     SynthContract {
         command: "synth.logic_opt",
         requires: &[Fact::Bit],

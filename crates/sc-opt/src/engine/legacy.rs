@@ -247,6 +247,17 @@ pub(crate) fn band_of(period: Option<f64>, pct: f64) -> i64 {
 /// The shortest clock period of the constraints in ps: of the clocks with source pins, else of
 /// the virtual clocks (`referencePeriod` of the published batch policy); none without a clock.
 pub(crate) fn shortest_period(t: &sc_timing::Timer) -> Option<f64> {
+    clock_period(t, f64::min)
+}
+
+/// The longest clock period of the constraints in ps, chosen as [`shortest_period`] chooses its
+/// set of clocks.
+pub(crate) fn longest_period(t: &sc_timing::Timer) -> Option<f64> {
+    clock_period(t, f64::max)
+}
+
+/// The period that `pick` takes from the clocks with source pins, else from the virtual clocks.
+fn clock_period(t: &sc_timing::Timer, pick: fn(f64, f64) -> f64) -> Option<f64> {
     let (mut real, mut virt): (Option<f64>, Option<f64>) = (None, None);
     for c in &t.resolved().clocks {
         if !(c.period.is_finite() && c.period > 0.0) {
@@ -257,7 +268,7 @@ pub(crate) fn shortest_period(t: &sc_timing::Timer) -> Option<f64> {
         } else {
             &mut real
         };
-        *slot = Some(slot.map_or(c.period, |p| p.min(c.period)));
+        *slot = Some(slot.map_or(c.period, |p| pick(p, c.period)));
     }
     real.or(virt)
 }

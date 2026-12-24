@@ -27,6 +27,9 @@
 #[path = "support/datapath_host.rs"]
 mod datapath_host;
 
+#[path = "support/relax_host.rs"]
+mod relax_host;
+
 #[path = "support/netlist_host.rs"]
 mod netlist_host;
 
@@ -41,32 +44,61 @@ use datapath_host::run_datapath;
 use datatest_stable::Utf8Path;
 use late_cofactor_host::run_late;
 use sc_lit::{Case, Failure, Outcome, run_case};
-use sc_opt::hooks::{DatapathFault, LateCofactorFault};
+use sc_opt::hooks::{DatapathFault, Fault, LateCofactorFault, RelaxFault};
 use sc_synth::host::{BitText, WordText};
 
-fn datapath_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
-    let fault = match name {
-        None => None,
-        Some("datapath.no_corners") => Some(DatapathFault::NoCorners),
-        Some("datapath.profile_for_met") => Some(DatapathFault::ProfileForMet),
-        Some("datapath.profile_ignores_arrivals") => Some(DatapathFault::ProfileIgnoresArrivals),
-        Some("datapath.profile_any_width") => Some(DatapathFault::ProfileAnyWidth),
-        Some("datapath.unit_unseeded") => Some(DatapathFault::UnitUnseeded),
-        Some("datapath.unit_top_keeps_blocks") => Some(DatapathFault::UnitTopKeepsBlocks),
-        Some("datapath.unit_clock_dropped") => Some(DatapathFault::UnitClockDropped),
-        Some("datapath.unit_wrong_site_unit") => Some(DatapathFault::UnitWrongSiteUnit),
+fn fault_of(name: Option<&str>) -> Result<Option<Fault>, Failure> {
+    let f: Fault = match name {
+        None => return Ok(None),
+        Some("datapath.no_corners") => DatapathFault::NoCorners.into(),
+        Some("datapath.profile_for_met") => DatapathFault::ProfileForMet.into(),
+        Some("datapath.profile_ignores_arrivals") => DatapathFault::ProfileIgnoresArrivals.into(),
+        Some("datapath.profile_any_width") => DatapathFault::ProfileAnyWidth.into(),
+        Some("datapath.unit_unseeded") => DatapathFault::UnitUnseeded.into(),
+        Some("datapath.unit_top_keeps_blocks") => DatapathFault::UnitTopKeepsBlocks.into(),
+        Some("datapath.unit_clock_dropped") => DatapathFault::UnitClockDropped.into(),
+        Some("datapath.unit_wrong_site_unit") => DatapathFault::UnitWrongSiteUnit.into(),
+        Some("relax_area.no_margin") => RelaxFault::NoMargin.into(),
+        Some("relax_area.margin_in_ps") => RelaxFault::MarginInPs.into(),
+        Some("relax_area.no_endpoint_check") => RelaxFault::NoEndpointCheck.into(),
+        Some("relax_area.no_clock_check") => RelaxFault::NoClockCheck.into(),
+        Some("relax_area.no_skip") => RelaxFault::NoSkip.into(),
+        Some("relax_area.keep_adders") => RelaxFault::KeepAdders.into(),
+        Some("relax_area.no_script") => RelaxFault::NoScript.into(),
+        Some("relax_area.no_dc") => RelaxFault::NoDc.into(),
+        Some("relax_area.no_expand_xor") => RelaxFault::NoExpandXor.into(),
+        Some("relax_area.no_fx_note") => RelaxFault::NoFxNote.into(),
         Some(other) => {
             return Err(Failure {
                 code: String::new(),
-                message: format!("datapath has no fault `{other}`"),
+                message: format!("no pass of this harness has the fault `{other}`"),
                 bad_request: true,
             });
         }
     };
+    Ok(Some(f))
+}
+
+fn datapath_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
+    let fault = fault_of(name)?;
     // The pass reads its faults once, on this thread, before any parallel work.
     let _armed = fault.map(sc_opt::hooks::arm);
     let text = WordText::read(&case.input, path.as_str()).map_err(|d| read_failure(&d))?;
     let sdc = case_sdc(path, case)?;
+    if case.run.contains("relax_area") {
+        let made = relax_host::run_relax(
+            &text,
+            &case.run,
+            sdc.as_ref().map(|(t, f)| (t.as_str(), f.as_str())),
+            lib_set(),
+        )
+        .map_err(|d| failure(&d))?;
+        return Ok(Outcome {
+            function: bit_same_function(&made.before, &made.after, false),
+            printed: made.print(),
+            reference: Ok(()),
+        });
+    }
     let made = run_datapath(
         &text,
         &case.run,

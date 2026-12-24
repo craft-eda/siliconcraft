@@ -73,15 +73,15 @@ siliconcraft run out/floorplan/pins-even.tcl --run-dir out/fp-pins-even --print-
 
 ```text out
 {
-  "hpwl_dbu": 374555.0,
-  "hpwl_um": 374.555,
-  "hpwl_m": 0.000374555,
-  "hpwl_m_per_mm2": 0.5442847593582888,
-  "hpwl_mean_net_um": 14.405961538461538,
-  "utilisation_with_taps": 0.4509090909090909,
+  "hpwl_dbu": 360150.0,
+  "hpwl_um": 360.15,
+  "hpwl_m": 0.00036014999999999995,
+  "hpwl_m_per_mm2": 0.5330438334754191,
+  "hpwl_mean_net_um": 12.862499999999999,
+  "utilisation_with_taps": 0.45555555555555555,
   "wire": null,
-  "objects": 32,
-  "nets": 26,
+  "objects": 31,
+  "nets": 28,
   "violations": [],
   "row_gaps": 0,
   "row_double": 0,
@@ -108,15 +108,15 @@ siliconcraft run out/floorplan/pins-placed.tcl --run-dir out/fp-pins-placed --pr
 
 ```text out
 {
-  "hpwl_dbu": 328912.5,
-  "hpwl_um": 328.9125,
-  "hpwl_m": 0.0003289125,
-  "hpwl_m_per_mm2": 0.4779593408509649,
-  "hpwl_mean_net_um": 12.65048076923077,
-  "utilisation_with_taps": 0.4509090909090909,
+  "hpwl_dbu": 311145.0,
+  "hpwl_um": 311.145,
+  "hpwl_m": 0.000311145,
+  "hpwl_m_per_mm2": 0.46051346263142934,
+  "hpwl_mean_net_um": 11.112321428571429,
+  "utilisation_with_taps": 0.45555555555555555,
   "wire": null,
-  "objects": 32,
-  "nets": 26,
+  "objects": 31,
+  "nets": 28,
   "violations": [],
   "row_gaps": 0,
   "row_double": 0,
@@ -185,20 +185,20 @@ note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the defaul
 note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
 note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
 note[FLP0045]: tracks is not given: every routing layer takes tracks from its LEF pitch and offset (offset/pitch in DBU), the rule of the reference floorplanner: li1 x 230/460 y 170/340, met1 x 170/340 y 170/340, met2 x 230/460 y 230/460, met3 x 340/680 y 340/680, met4 x 460/920 y 460/920, met5 x 1700/3400 y 1700/3400
-note[FLP0159]: utilisation 0.4509 with 0 blocks of 0.0 um2, standard cell utilisation 0.4509 of the core without them
-note[FLP0160]: raw routing capacity 6992.0 um (tracks in the core times the core length): li1 (v) 1496.0 um, met1 (h) 2024.0 um, met2 (v) 1496.0 um, met3 (h) 1012.0 um, met4 (v) 761.6 um, met5 (h) 202.4 um
-✓ coarse  place.global   overflow 0.735 → 0.099   HPWL 0.09 → 0.19 mm   117 iterations · stopped: overflow at its target
+note[FLP0159]: utilisation 0.4556 with 0 blocks of 0.0 um2, standard cell utilisation 0.4556 of the core without them
+note[FLP0160]: raw routing capacity 6878.7 um (tracks in the core times the core length): li1 (v) 1468.8 um, met1 (h) 1987.2 um, met2 (v) 1468.8 um, met3 (h) 993.6 um, met4 (v) 761.6 um, met5 (h) 198.7 um
+✓ coarse  place.global   overflow 0.735 → 0.099   HPWL 0.08 → 0.16 mm   113 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
-       0      0.735      0.09        5.8e−13
-     100      0.162      0.18        6.5e−11
-     117      0.099      0.19        1.5e−10
-    3 of 118 rows; all of them are in the run record
+       0      0.735      0.08        6.3e−13
+     100      0.160      0.15        6.9e−11
+     113      0.099      0.16        1.3e−10
+    3 of 114 rows; all of them are in the run record
 note[PLC0006]: 11 connected ports have no placed I/O pin and are left out
 note[PLC0808]: `place.timing.enabled` is on and 11 connected ports have no placed I/O pin and are left out: placed without timing weights; place the I/O pins (floorplan.place_pins) before place.global to weight the nets, or set place.timing.enabled to false
-note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.4509 plus 0.01 when the cells would not fit)
-note[PLC0414]: 21 cells changed size, 4.75 percent of the movable area added
-note[PLC0412]: 1 inflation passes, pass 1 kept (routing cost 0 square DBU), RC 0.247 to 0.247, added area 0.00 percent of the movable area, target density 0.6000, ended at target; RC by pass 0.247; routing cost by pass 0
-note[PLC0416]: wire ratio (HPWL over usable capacity of 6972 um) by pass 0.0224
+note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.4556 plus 0.01 when the cells would not fit)
+note[PLC0414]: 19 cells changed size, 3.58 percent of the movable area added
+note[PLC0412]: 1 inflation passes, pass 1 kept (routing cost 0 square DBU), RC 0.159 to 0.159, added area 0.00 percent of the movable area, target density 0.6000, ended at target; RC by pass 0.159; routing cost by pass 0
+note[PLC0416]: wire ratio (HPWL over usable capacity of 7036 um) by pass 0.0181
 note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
 ✓ rules
 ✓ pins

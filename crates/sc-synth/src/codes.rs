@@ -358,6 +358,20 @@ pub const SYN0931: Code = Code::note("SYN0931");
 pub const SYN0932: Code = Code::error("SYN0932");
 /// The pass `late_cofactor` made no change: the step model has no gate delay for its unit.
 pub const SYN0933: Code = Code::note("SYN0933");
+/// The pass `relax_area` found the worst slack of the trial map below the margin.
+pub const SYN0934: Code = Code::note("SYN0934");
+/// What the pass `relax_area` applied.
+pub const SYN0935: Code = Code::note("SYN0935");
+/// The pass `relax_area` found no timed endpoint in the trial map.
+pub const SYN0937: Code = Code::note("SYN0937");
+/// The pass `relax_area` found no clock to take the margin from.
+pub const SYN0938: Code = Code::note("SYN0938");
+/// The pass `relax_area` found nothing to apply and ran no trial map.
+pub const SYN0939: Code = Code::note("SYN0939");
+/// The pipeline of the stage `logic_opt` names `relax_area` before its last entry.
+pub const SYN0940: Code = Code::error("SYN0940");
+/// The pass `relax_area` has no `fx` in its script for the don't-care step.
+pub const SYN0941: Code = Code::note("SYN0941");
 
 /// A rebuilt adder region differs from the region it replaces.
 pub const SYN1401: Code = Code::error("SYN1401");
@@ -1436,6 +1450,41 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0933,
         summary: "the pass late_cofactor made no change: the step model has no gate delay",
         explanation: "The pass `late_cofactor` of the stage `logic_opt` reads the arrivals of the trial map in gate units: one unit is the delay of the smallest usable 2-input AND cell of the library (else the inverter) at the reference load of the step model. The step model gives no delay for that cell, so the pass has no unit, made no gate and left the Bit IR as it was. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0934,
+        summary: "the pass relax_area made no change: the worst slack of the trial map is below the margin",
+        explanation: "The pass `relax_area` maps the Bit IR once in a trial and applies the area forms only when the worst slack of the trial is at least `logic_opt.relax_area_margin` of the clock period (the longest period of the clocks of the constraints). The trial has a smaller worst slack, so the Bit IR is as the default pipeline left it. The message gives the worst slack, the slack it asked for and the period. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0935,
+        summary: "the pass relax_area applied the area forms",
+        explanation: "The worst slack of the trial map met the margin, so the pass `relax_area` ended the adder regions with an operand that is all constant and ran the script of the logic optimisation once more with the don't-care step of `fx` on. The message gives the worst slack of the trial and the clock period, the number of regions that ended and the AND rows before and after. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0937,
+        summary: "the pass relax_area made no change: the trial map has no timed endpoint",
+        explanation: "The timer of the trial map of the pass `relax_area` has no timed endpoint, because the constraints time no endpoint of the design, so there is no slack to give away and the pass makes no change. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0938,
+        summary: "the pass relax_area made no change: the constraints have no clock",
+        explanation: "The margin of the pass `relax_area` is a share of the clock period, and the constraints of the design have no clock to take the period from, so the pass makes no change. The pass looks for the clock in the constraints before the trial map, so a design with no clock pays for no trial. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0939,
+        summary: "the pass relax_area made no change and ran no trial map: nothing to apply",
+        explanation: "The area forms of the pass `relax_area` are two changes: the adder and carry regions with an operand that is all constant end, and the script runs once more with the don't-care step of `fx` on. The design has no region that the rule ends, and every `fx` of the script has the don't-care step on already (`logic_opt.fx_dc` or the option `dc` of the entry), so the pass has nothing to apply and runs no trial map. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0940,
+        summary: "the pipeline of the stage logic_opt names relax_area before its last entry",
+        explanation: "The pass `relax_area` runs the entries before it once more, and the entries it ran are numbered by their place among those of their name, so it must be the last entry of the pipeline of the stage `logic_opt`. The pipeline names an entry after it. Move `relax_area` to the end or take it out. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0941,
+        summary: "the pass relax_area has no fx in its script: the don't-care step has nowhere to run",
+        explanation: "The pass `relax_area` runs the entries before it once more with the don't-care step of `fx` on, and none of those entries is `fx`, so the second run has no don't-care step. The adder regions with a constant operand still end and the script still runs. Severity: note.",
     },
     CodeInfo {
         code: SYN1401,

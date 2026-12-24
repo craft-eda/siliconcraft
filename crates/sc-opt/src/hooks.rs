@@ -471,6 +471,32 @@ pub enum LateCofactorFault {
     TrialArrivalsKept,
 }
 
+/// A fault of the area forms where a trial map shows slack (pass `relax_area`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelaxFault {
+    /// The gate passes whatever the margin (`relax_area.no_margin`).
+    NoMargin,
+    /// The margin is read in ps, not as a share of the clock period (`relax_area.margin_in_ps`).
+    MarginInPs,
+    /// A design with no timed endpoint passes the gate (`relax_area.no_endpoint_check`).
+    NoEndpointCheck,
+    /// A design with no clock in its constraints is not turned away before the trial map, and
+    /// the gate passes with no period (`relax_area.no_clock_check`).
+    NoClockCheck,
+    /// The trial map runs although the pass has nothing to apply (`relax_area.no_skip`).
+    NoSkip,
+    /// No region ends (`relax_area.keep_adders`).
+    KeepAdders,
+    /// The script does not run again (`relax_area.no_script`).
+    NoScript,
+    /// The don't-care step of `fx` stays off in the second run (`relax_area.no_dc`).
+    NoDc,
+    /// `expand_xor` is left out of the second run (`relax_area.no_expand_xor`).
+    NoExpandXor,
+    /// A script with no `fx` gets no note (`relax_area.no_fx_note`).
+    NoFxNote,
+}
+
 /// A fault of the restructuring on the placed timer (pass `restructure_timing`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RestructureFault {
@@ -620,6 +646,8 @@ pub enum Fault {
     Datapath(DatapathFault),
     /// A fault of the pass `restructure_timing`.
     Restructure(RestructureFault),
+    /// A fault of the pass `relax_area`.
+    Relax(RelaxFault),
     Recover(RecoverFault),
     /// A fault of the units of the stage `remap`.
     RemapUnit(RemapUnitFault),
@@ -689,6 +717,11 @@ impl From<TrialFault> for Fault {
         Fault::Trial(f)
     }
 }
+impl From<RelaxFault> for Fault {
+    fn from(f: RelaxFault) -> Fault {
+        Fault::Relax(f)
+    }
+}
 impl From<RestructureFault> for Fault {
     fn from(f: RestructureFault) -> Fault {
         Fault::Restructure(f)
@@ -713,8 +746,8 @@ impl From<PhaseFault> for Fault {
 mod bits {
     use super::{
         DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, LateCofactorFault,
-        LogicalFault, PhaseFault, RebufferFault, RecoverFault, RemapUnitFault, RemoveFault,
-        RestructureFault, TreesFault, TrialFault,
+        LogicalFault, PhaseFault, RebufferFault, RecoverFault, RelaxFault, RemapUnitFault,
+        RemoveFault, RestructureFault, TreesFault, TrialFault,
     };
 
     pub(super) const EDIT: u8 = 0;
@@ -735,7 +768,8 @@ mod bits {
     pub(super) const RECOVER: u8 = RESTRUCTURE + RestructureFault::COUNT;
     pub(super) const REMAP_UNIT: u8 = RECOVER + RecoverFault::COUNT;
     pub(super) const LATE_COFACTOR: u8 = REMAP_UNIT + RemapUnitFault::COUNT;
-    pub(super) const END: u8 = LATE_COFACTOR + LateCofactorFault::COUNT;
+    pub(super) const RELAX: u8 = LATE_COFACTOR + LateCofactorFault::COUNT;
+    pub(super) const END: u8 = RELAX + RelaxFault::COUNT;
 
     // `END` is a `u8`, so a table past 255 bits fails to evaluate; the armed set has 256.
     const _: () = assert!(END as usize <= super::SET_BITS, "the faults need more bits");
@@ -761,6 +795,7 @@ impl Fault {
             Fault::Recover(f) => bits::RECOVER + f as u8,
             Fault::RemapUnit(f) => bits::REMAP_UNIT + f as u8,
             Fault::LateCofactor(f) => bits::LATE_COFACTOR + f as u8,
+            Fault::Relax(f) => bits::RELAX + f as u8,
         };
         ((b / 128) as usize, 1_u128 << (b % 128))
     }
@@ -1043,6 +1078,16 @@ pub const MUTATION_NAMES: &[&str] = &[
     "late_cofactor.met_roots_taken",
     "late_cofactor.miss_ignored",
     "late_cofactor.trial_arrivals_kept",
+    "relax_area.no_margin",
+    "relax_area.margin_in_ps",
+    "relax_area.no_endpoint_check",
+    "relax_area.no_clock_check",
+    "relax_area.no_skip",
+    "relax_area.keep_adders",
+    "relax_area.no_script",
+    "relax_area.no_dc",
+    "relax_area.no_expand_xor",
+    "relax_area.no_fx_note",
 ];
 
 #[cfg(all(test, feature = "testing"))]
@@ -1106,6 +1151,10 @@ mod bit_tests {
                 Fault::LateCofactor(LateCofactorFault::PolaritySwapped),
                 Fault::LateCofactor(LateCofactorFault::TrialArrivalsKept),
             ),
+            (
+                Fault::Relax(RelaxFault::NoMargin),
+                Fault::Relax(RelaxFault::NoFxNote),
+            ),
         ];
         for w in groups.windows(2) {
             assert!(
@@ -1119,6 +1168,13 @@ mod bit_tests {
             assert!(a.bit() <= b.bit());
         }
     }
+}
+
+#[cfg(feature = "testing")]
+impl RelaxFault {
+    /// The number of variants: the last one plus one. A variant added after `NoFxNote`
+    /// changes this line.
+    const COUNT: u8 = RelaxFault::NoFxNote as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

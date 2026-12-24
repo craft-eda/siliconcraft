@@ -1,0 +1,4 @@
+subject = "feat(synth): the pass relax_area applies the area forms where a trial map shows slack"
+date = "2026-12-24"
+text = "The stage logic_opt ends with the pass relax_area (logic_opt.relax_area, on): it maps the Bit IR once in a trial and, when the worst slack is at least 10 % of the longest clock period, ends the adders with a constant operand and runs the script again with the don't-care step of fx on. Where the gate passes, the netlist and every stage after synthesis change: on ibex.minimal (sky130 at 13000 ps) and cv32e40p.default (ASAP7 at 2000 ps, sky130 at 14000 ps) the end area is 1.2 to 1.7 % smaller and the end worst slack is smaller. Where it refuses, the Bit IR is unchanged and the end netlist is the same, as at ibex.minimal on ASAP7 at 700, 1000, 1600 and 2000 ps and cv32e40p.default on ASAP7 at 1000 ps. The step logic_opt takes 2 to 4 times its time, also when the gate refuses."
+stages = ["synth", "placement", "cts", "routing"]

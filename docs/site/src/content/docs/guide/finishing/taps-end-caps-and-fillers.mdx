@@ -101,15 +101,15 @@ siliconcraft run out/finish/fill.tcl --run-dir out/finish-fill --print-output 2>
 
 ```json out
 {
-  "hpwl_dbu": 366352.5,
-  "hpwl_um": 366.3525,
-  "hpwl_m": 0.0003663525,
-  "hpwl_m_per_mm2": 0.34857251324442823,
-  "hpwl_mean_net_um": 14.09048076923077,
+  "hpwl_dbu": 347240.0,
+  "hpwl_um": 347.24,
+  "hpwl_m": 0.00034724,
+  "hpwl_m_per_mm2": 0.3303875898185361,
+  "hpwl_mean_net_um": 12.401428571428571,
   "utilisation_with_taps": 1.0,
   "wire": null,
   "objects": 158,
-  "nets": 26,
+  "nets": 28,
   "violations": [],
   "row_gaps": 0,
   "row_double": 0,
@@ -148,10 +148,10 @@ siliconcraft run out/finish/gaps.tcl --run-dir out/finish-gaps 2>&1
 ```
 
 ```text out
-✗ place.check  failed  place.hpwl.dbu 366 352.50  place.violations.truncated 0
-note[PLC0113]: HPWL 0.000366 m, 0.3486 m/mm2 of core, mean net 14.09 um, utilisation with taps 0.3119
+✗ place.check  failed  place.hpwl.dbu 347 240  place.violations.truncated 0
+note[PLC0113]: HPWL 0.000347 m, 0.3304 m/mm2 of core, mean net 12.40 um, utilisation with taps 0.3095
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
-error[PLC0108]: 578 row sites are covered by no cell; first: row ROW_0 x 5060..18860; row ROW_0 x 19320..32660; row ROW_0 x 33120..37260; row ROW_1 x 5060..32660; row ROW_1 x 33120..37260; row ROW_2 x 19320..21160; row ROW_2 x 24380..37260; row ROW_3 x 5060..8280; row ROW_3 x 18860..19320; row ROW_3 x 28520..32660
+error[PLC0108]: 580 row sites are covered by no cell; first: row ROW_0 x 5060..18860; row ROW_0 x 19320..32660; row ROW_0 x 33120..37260; row ROW_1 x 5060..32660; row ROW_1 x 33120..37260; row ROW_2 x 5060..14260; row ROW_2 x 19320..37260; row ROW_3 x 20700..21620; row ROW_3 x 26220..32660; row ROW_3 x 33120..37260
 ```
 
 The error names the number of empty sites and the first spans, by row and x range in database units. Run `finish.fillers` and check again.
@@ -168,10 +168,10 @@ siliconcraft run out/finish/tap-distance.tcl --run-dir out/finish-tap-distance 2
 ```
 
 ```text out
-✗ place.check  failed  place.hpwl.dbu 364 312.50  place.violations.truncated 0
-note[PLC0113]: HPWL 0.000364 m, 0.3466 m/mm2 of core, mean net 13.01 um, utilisation with taps 1.0000
+✗ place.check  failed  place.hpwl.dbu 342 510  place.violations.truncated 0
+note[PLC0113]: HPWL 0.000343 m, 0.3259 m/mm2 of core, mean net 11.42 um, utilisation with taps 1.0000
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
-error[PLC0110]: 4 standard cells have no well tap cell within 8 um; first: count_reg[1], count_reg[4], clock_gate_0_reg, g12
+error[PLC0110]: 8 standard cells have no well tap cell within 8 um; first: count_reg[0], count_reg[2], count_reg[3], clock_gate_0_reg, g2, g3, g4, g11
 ```
 
 The error counts the cells that are too far from a tap and names the first ones. With `-require report` the tap check is a note and the step succeeds, which is useful in the middle of a flow; the check of the rows stays an error. The options are on the [`place.check`](/reference/commands/place-check/) page.

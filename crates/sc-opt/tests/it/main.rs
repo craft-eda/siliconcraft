@@ -38,6 +38,13 @@ mod rebuffer;
 mod rebuffer_driver;
 mod rebuffer_faults_threads;
 mod recover_threads;
+#[path = "../support/relax_host.rs"]
+#[allow(
+    dead_code,
+    reason = "the pass cases use the printed result; the thread test the printed text"
+)]
+mod relax_host;
+mod relax_threads;
 mod remap_band_period;
 mod remap_contest_threads;
 mod remove;

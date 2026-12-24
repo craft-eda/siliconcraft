@@ -666,9 +666,11 @@ fn synth_steps_send_their_summaries_and_phases() {
     ]
     .map(str::to_owned)
     .to_vec();
+    // The pass `relax_area` runs last and opens the phases of its trial map; they are no passes
+    // of the script.
     let got: Vec<String> = phases("logic_opt")
         .into_iter()
-        .filter(|p| p != "rewrite_check")
+        .filter(|p| p != "rewrite_check" && !p.starts_with("relax_area"))
         .collect();
     assert_eq!(got, want);
     // The sub-phases of one module's map are nested in `map`; the order is the order of the passes.

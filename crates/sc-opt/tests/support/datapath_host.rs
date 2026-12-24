@@ -57,6 +57,7 @@ pub(crate) fn datapath_env() -> sc_kernel::Env {
         .chain(sc_opt::OptRemapTimingKnobs::defs())
         .chain(sc_opt::OptRepairTimingKnobs::defs())
         .chain(sc_synth::SynthKnobs::defs())
+        .chain(sc_synth::LogicOptKnobs::defs())
     {
         env.knobs.insert(d.name, d.default);
     }
@@ -224,6 +225,73 @@ fn record_lines(db: &Db) -> Vec<String> {
     lines
 }
 
+/// The Bit IR of the lowering of `word` with the arithmetic marks, and the database of the run:
+/// the regions of the text, then those of the lowering, the library set `libs`, the Bit IR, the
+/// blocks named in `blocks` and the constraints `sdc` (the text and its name).
+///
+/// # Errors
+/// `SYN1509` for the constraints, `SYN1510` for the library set, and what the lowering raises.
+pub(crate) fn lower_into_db(
+    env: &mut sc_kernel::Env,
+    word: &WordText,
+    sdc: Option<(&str, &str)>,
+    libs: &Arc<LibSet>,
+    blocks: &[String],
+) -> Result<(BitIr, Db), Diagnostic> {
+    let dp = DatapathKnobs::from_values(&env.knobs)?;
+    let dont_use = DontUse::from_knobs(&env.knobs)
+        .map_err(|d| sc_kernel::fail_in(env, d, "reading synth.dont_use"))?;
+    let lib = MatchLib::new(libs, &dont_use)
+        .map_err(|d| sc_kernel::fail_in(env, d, "reading the usable library"))?;
+    let from = WordSubject {
+        ir: word.ir.clone(),
+        regions: word.regions(),
+        onehot_conflicts: 1000,
+    };
+    let base = from.regions.len();
+    let opts = LowerOpts::in_flow(dp, base);
+    let mut lower = Lower::new(libs, &lib, &from.regions, base, opts);
+    let refinement = LowerRefinement::default();
+    let made = run_transition(env, &mut lower, &from, &refinement);
+    for d in refinement.take_rest() {
+        env.emit(d);
+    }
+    let (lowered, _) = made?;
+    let before = lowered.ir.clone();
+    let mut db = Db::from_snapshot(&word.db().snapshot());
+    {
+        let mut t = db.begin();
+        t.set_libs((**libs).clone())
+            .map_err(|e| Diagnostic::new(SYN1510, format!("the library set does not set: {e}")))?;
+        for (k, (name, record)) in lower.rest.regions.iter().enumerate() {
+            let id = t.add_dp_region_with(name, *record);
+            if let Some(a) = lower.rest.region_addends.get(k).filter(|a| !a.is_empty()) {
+                t.set_dp_addends(id, a.clone()).map_err(Diagnostic::from)?;
+            }
+        }
+        t.set_extension(Arc::new(before.clone()))
+            .map_err(Diagnostic::from)?;
+        for name in blocks {
+            sc_db::set_block(&mut t, name).map_err(Diagnostic::from)?;
+        }
+        if let Some((text, name)) = sdc {
+            let (cmds, _) = sc_io::sdc::read(text.as_bytes(), name).map_err(|ds| {
+                let why = ds.first().map_or_else(String::new, |d| {
+                    format!(": {} {}", d.code().as_str(), d.message)
+                });
+                Diagnostic::new(
+                    SYN1509,
+                    format!("the constraints `{name}` do not read{why}"),
+                )
+            })?;
+            t.add_constraints(name, "default", cmds)
+                .map_err(Diagnostic::from)?;
+        }
+        let _ = t.commit("pass.datapath");
+    }
+    Ok((before, db))
+}
+
 /// Runs `word(lower),bit(datapath)` (the pass takes the options of the knobs `datapath.*`) on
 /// the Word IR `word`: the lowering marks the adders, the constraints `sdc` (the text and its
 /// name; none if `None`) and the library set `libs` are in the database the pass reads, and the
@@ -256,59 +324,7 @@ pub(crate) fn run_datapath(
         }
         env.knobs.insert(knob, v.clone());
     }
-    let dp = DatapathKnobs::from_values(&env.knobs)?;
-    let dont_use = DontUse::from_knobs(&env.knobs)
-        .map_err(|d| sc_kernel::fail_in(&mut env, d, "reading synth.dont_use"))?;
-    let lib = MatchLib::new(libs, &dont_use)
-        .map_err(|d| sc_kernel::fail_in(&mut env, d, "reading the usable library"))?;
-    let from = WordSubject {
-        ir: word.ir.clone(),
-        regions: word.regions(),
-        onehot_conflicts: 1000,
-    };
-    let base = from.regions.len();
-    let opts = LowerOpts::in_flow(dp, base);
-    let mut lower = Lower::new(libs, &lib, &from.regions, base, opts);
-    let refinement = LowerRefinement::default();
-    let made = run_transition(&mut env, &mut lower, &from, &refinement);
-    for d in refinement.take_rest() {
-        env.emit(d);
-    }
-    let (lowered, _) = made?;
-    let before = lowered.ir.clone();
-    // The database of the run: the regions of the text, then those of the lowering, the library
-    // set, the Bit IR and the constraints.
-    let mut db = Db::from_snapshot(&word.db().snapshot());
-    {
-        let mut t = db.begin();
-        t.set_libs((**libs).clone())
-            .map_err(|e| Diagnostic::new(SYN1510, format!("the library set does not set: {e}")))?;
-        for (k, (name, record)) in lower.rest.regions.iter().enumerate() {
-            let id = t.add_dp_region_with(name, *record);
-            if let Some(a) = lower.rest.region_addends.get(k).filter(|a| !a.is_empty()) {
-                t.set_dp_addends(id, a.clone()).map_err(Diagnostic::from)?;
-            }
-        }
-        t.set_extension(Arc::new(before.clone()))
-            .map_err(Diagnostic::from)?;
-        for name in &blocks {
-            sc_db::set_block(&mut t, name).map_err(Diagnostic::from)?;
-        }
-        if let Some((text, name)) = sdc {
-            let (cmds, _) = sc_io::sdc::read(text.as_bytes(), name).map_err(|ds| {
-                let why = ds.first().map_or_else(String::new, |d| {
-                    format!(": {} {}", d.code().as_str(), d.message)
-                });
-                Diagnostic::new(
-                    SYN1509,
-                    format!("the constraints `{name}` do not read{why}"),
-                )
-            })?;
-            t.add_constraints(name, "default", cmds)
-                .map_err(Diagnostic::from)?;
-        }
-        let _ = t.commit("pass.datapath");
-    }
+    let (before, mut db) = lower_into_db(&mut env, word, sdc, libs, &blocks)?;
     // The body of the stage `datapath`.
     let out = choose_architectures(&mut env, &mut db)?;
     let after = db
