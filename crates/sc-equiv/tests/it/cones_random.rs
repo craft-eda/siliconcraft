@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_equiv::aig::aig::Node as ANode;
 use sc_equiv::aig::{Aig, Init, Lit, Side};
 use sc_equiv::cert::checker::cones::file::{Certificate, Entry};
+use sc_equiv::cert::checker::cones::logic::Name;
 use sc_equiv::cones::Fault;
 use sc_equiv::cones::testing::{Found, check_models};
 use sc_equiv::model::ir::{
@@ -878,6 +879,12 @@ pub struct Count {
     /// and the checker refuses.
     silent: u32,
     silent_refused: u32,
+    /// With a claim on a chosen value and a claim about a flop, both proved.
+    flop_chosen: u32,
+    /// Those of `flop_chosen` with claims in the reset phase.
+    flop_chosen_reset: u32,
+    /// The certificates with an error in which a value reads a flop with an entry.
+    choice_reads_entry: u32,
     no_reset: u32,
 }
 
@@ -1073,10 +1080,18 @@ fn spoiled(
         }
         n.spoiled += 1;
         n.spoiled_choice += u32::from(cert.choices != found.files.certificate.choices);
+        let is_entry =
+            |l: &Name| matches!(l, Name::State(j) if cert.flops.iter().any(|f| f.0 == *j));
+        let reads_entry = cert.choices.leaves.iter().any(is_entry);
+        n.choice_reads_entry += u32::from(reads_entry);
         if found.files.check(&cert, &all).is_err() {
             n.refused += 1;
             continue;
         }
+        assert!(
+            !reads_entry,
+            "seed {seed}: accepted with {what:?}, and a chosen value reads a flop with an entry"
+        );
         let now = Starts::of(&cert, &both);
         let bad = if now == *starts {
             bad.to_vec()
@@ -1255,6 +1270,12 @@ fn one(seed: u64, n: &mut Count) {
             n.chosen += u32::from(s.chosen > 0);
             n.chosen_reset += u32::from(s.reset_chosen > 0);
             n.chosen_cell += u32::from(s.chosen > 0 && !both.boxes.is_empty());
+            let flop = found.table.lines().any(|l| {
+                let mut row = l.split('\t');
+                row.next() == Some("flop") && row.nth(1) == Some("holds")
+            });
+            n.flop_chosen += u32::from(s.chosen > 0 && flop);
+            n.flop_chosen_reset += u32::from(s.chosen > 0 && flop && s.reset_claims > 0);
             n.chosen_differ += u32::from(s.chosen > 0 && bad.contains(&true));
         }
     }
@@ -1334,6 +1355,8 @@ fn a_proved_bit_has_no_reachable_difference() {
     // About one run in 600, so a short range can have none. The test
     // `a_chosen_value_in_the_reset_phase_reads_the_inputs_of_the_step` always has it.
     assert!(runs < 5000 || n.chosen_reset > 0, "{n:?}");
+    assert!(runs < 5000 || n.flop_chosen > 0, "{n:?}");
+    assert!(runs < 5000 || n.choice_reads_entry > 0, "{n:?}");
 }
 
 /// Every op is monotone: a defined result bit stays when an x of an operand becomes 0 or 1. The

@@ -414,7 +414,7 @@ pub fn check(
     opts: &Options<'_>,
 ) -> Result<Stats, Refusal> {
     let map = design.map(cert).map_err(Refusal::File)?;
-    let chosen = Chosen::new(design, &cert.choices).map_err(Refusal::File)?;
+    let chosen = Chosen::new(design, &map, &cert.choices).map_err(Refusal::File)?;
     let want = |k: usize| opts.want.is_none_or(|w| w.get(k) == Some(&true));
     let points = design.points(&map, &want).map_err(Refusal::File)?;
     let mut run = Run {

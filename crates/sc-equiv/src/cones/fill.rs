@@ -583,7 +583,8 @@ fn choose(
 /// The values of undefined bits as functions of the netlist and the inputs, one graph for all.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Choices {
-    /// The register bit of the netlist or the input behind each leaf, by variable of the step.
+    /// The register bit of the netlist or the input behind each leaf, by variable of the step. Never a
+    /// flop with an entry in the map: what its entry names stands for it, and the checker refuses it.
     leaves: Vec<u32>,
     /// The gates after the leaves, as in the certificate.
     gates: Vec<(bool, [u32; 2])>,
@@ -636,7 +637,7 @@ impl Choices {
     }
 
     /// Random functions in place of the values, for a test: any function is right where the encoder is.
-    pub(super) fn randomize(&mut self, step: &Step, seed: u64) {
+    pub(super) fn randomize(&mut self, step: &Step, map: &RegisterMap, seed: u64) {
         let mut at = seed;
         let mut below = |n: usize| {
             at = mix(at.wrapping_add(1));
@@ -648,7 +649,7 @@ impl Choices {
             .collect();
         let inputs = step.aig.inputs().map(|i| i.1);
         self.leaves = { step.imp.iter().map(|l| l.var()).chain(inputs) }
-            .filter(|v| !banned.contains(v))
+            .filter(|v| !banned.contains(v) && map.stands_for(*v).is_none())
             .collect();
         self.gates.clear();
         for k in 0..2 * self.leaves.len() {

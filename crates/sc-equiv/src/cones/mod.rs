@@ -134,7 +134,7 @@ pub enum Fault {
     OtherInput,
     /// The certificate has no proof steps.
     LostSteps,
-    /// When a claim reads an undefined bit, no claim is proved for all values.
+    /// When a claim reads an undefined bit, no claim but those about flops is proved for all values.
     OpenForFree,
     /// The chosen values are random functions of the netlist and the inputs, by this seed.
     AnyChoice(u64),
@@ -286,13 +286,31 @@ impl Run<'_> {
             .filter(|p| !self.known.contains_key(&slot(p.what)))
             .copied()
             .collect();
-        let mut r = points::prove(step, &self.map, &ask, None, &self.effort, self.job)?;
-        if self.cfg.faults.contains(&Fault::OpenForFree) {
+        // A claim about a flop reads no undefined bit, so the fault leaves it alone.
+        let of_fault = self.cfg.faults.contains(&Fault::OpenForFree);
+        let (flops, others): (Vec<Point>, Vec<Point>) =
+            (ask.into_iter()).partition(|p| of_fault && matches!(p.what, What::Flop(_)));
+        if !flops.is_empty() {
+            self.answer(&flops, false)?;
+        }
+        self.answer(&others, of_fault)?;
+        let answer = |p: &Point| self.known.get(&slot(p.what)).cloned();
+        let answers = points
+            .list
+            .iter()
+            .map(|p| answer(p).unwrap_or(Answer::Open))
+            .collect();
+        Ok((points, answers))
+    }
+
+    /// Asks `ask` and keeps the answers. With `open` none of them is proved when one reads an undefined
+    /// bit.
+    fn answer(&mut self, ask: &[Point], open: bool) -> Result<(), Diagnostic> {
+        let step = self.step;
+        let mut r = points::prove(step, &self.map, ask, None, &self.effort, self.job)?;
+        if open {
             let undefined: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
-            if self
-                .reads(&ask, &|v| undefined.contains(&v))
-                .contains(&true)
-            {
+            if (self.reads(ask, &|v| undefined.contains(&v))).contains(&true) {
                 r.section.steps.clear();
                 let holds = r.answers.iter_mut().filter(|a| **a == Answer::Holds);
                 holds.for_each(|a| *a = Answer::Open);
@@ -303,13 +321,7 @@ impl Run<'_> {
         for (p, a) in ask.iter().zip(r.answers) {
             self.known.insert(slot(p.what), a);
         }
-        let answer = |p: &Point| self.known.get(&slot(p.what)).cloned();
-        let answers = points
-            .list
-            .iter()
-            .map(|p| answer(p).unwrap_or(Answer::Open))
-            .collect();
-        Ok((points, answers))
+        Ok(())
     }
 
     /// Takes back the guesses of the samples that failed and the entries of flops that are not proved,
@@ -415,10 +427,11 @@ impl Run<'_> {
             .filter(|k| asked.answers[*k] == Answer::Open)
             .collect();
         let points: Vec<Point> = open.iter().map(|k| list[*k]).collect();
+        // The map is final here: the values read it, and no entry comes or goes after them.
         self.choices = fill::choices(step, &self.map, &points, self.effort.seed)?;
         for f in self.cfg.faults {
             if let Fault::AnyChoice(seed) = f {
-                self.choices.randomize(step, *seed);
+                self.choices.randomize(step, &self.map, *seed);
             }
         }
         let free = Effort {

@@ -38,6 +38,14 @@ pub fn spoil(below: &mut dyn FnMut(usize) -> usize, cert: &mut Certificate) -> O
         cert.sections[k].reset_step = [None, Some(0), Some(1)][below(3)];
         return Some(format!("section {k} is about another step"));
     }
+    if !cert.choices.leaves.is_empty() && !cert.flops.is_empty() && below(4) == 0 {
+        let (l, k) = (below(cert.choices.leaves.len()), below(cert.flops.len()));
+        let flop = cert.flops[k].0;
+        cert.choices.leaves[l] = Name::State(flop);
+        return Some(format!(
+            "leaf {l} of the choices is flop {flop}, which has an entry"
+        ));
+    }
     if !cert.choices.bits.is_empty() && below(3) == 0 {
         return in_choices(below, &mut cert.choices);
     }
@@ -135,6 +143,12 @@ fn in_flops(below: &mut dyn FnMut(usize) -> usize, cert: &mut Certificate) -> St
                 {
                     *x = Entry::Latch(o, not != i);
                 }
+            }
+            // Any function is right for an undefined bit, so the values can read the other flop.
+            if let Entry::Latch(o, _) = e {
+                let of = cert.choices.leaves.iter_mut();
+                of.filter(|n| **n == Name::State(latch))
+                    .for_each(|n| *n = Name::State(o));
             }
             format!("the entry of flop {latch} is {e:?}")
         }

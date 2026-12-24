@@ -1280,6 +1280,55 @@ fn a_claim_can_rest_on_the_value_of_an_undefined_bit() {
 
 /// The most important one: a value for an input that is no undefined bit would make a claim about
 /// less than all inputs.
+/// The flops `f` and `c` take `a` and start at 0, and `c` has the entry `f`. The value of x is `f`, and
+/// `c` in its place is refused: when the netlist reads `c`, and when it reads `f` and nothing makes the
+/// claim about `c`.
+#[test]
+fn a_value_that_reads_a_flop_with_an_entry_is_refused() {
+    const F: u32 = 1;
+    const COPY: u32 = 2;
+    for read in [F, COPY] {
+        let mut g = G::new(3, 3);
+        let [a, sel, x] = [A, SEL, UNDEFINED].map(G::input);
+        let gold = mux(&mut g, sel, x, a);
+        let flop = g.latch(read);
+        let netlist = mux(&mut g, sel, flop, a);
+        let own = g.latch(0);
+        g.0.latches[0] = Latch {
+            next: own,
+            reset: own,
+        };
+        for k in [F, COPY] {
+            g.0.latches[k as usize] = Latch { next: a, reset: 0 };
+        }
+        let claims = Claims {
+            reset_steps: 2,
+            ports: vec![1],
+            register_bits: 1,
+            compares: vec![Compare {
+                kind: Compared::Output(0),
+                gold,
+                undefined: 0,
+                netlist,
+            }],
+            registers: vec![Register {
+                latch: 0,
+                undefined: 0,
+                has_init: false,
+            }],
+            undefined: vec![x],
+            ..Claims::default()
+        };
+        let d = Design::new(g.0, claims).unwrap();
+        let mut c = choose(UNDEFINED, Name::State(F));
+        c.flops = vec![(COPY, Entry::Latch(F, false))];
+        let s = verdict(&d, &c).unwrap();
+        assert_eq!((s.points, s.chosen), (1 + u64::from(read == COPY), 1));
+        let why = "leaf 0 of the choices is a flop with an entry";
+        refused(&d, &c, why, |c| c.choices.leaves[0] = Name::State(COPY));
+    }
+}
+
 #[test]
 fn a_value_for_a_real_input_is_refused() {
     // The netlist is `a ^ i` with a real input `i`: right for `i = 0` only.

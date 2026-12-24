@@ -60,6 +60,13 @@ pub(super) struct Map<'a> {
     flops: Vec<Option<Entry>>,
 }
 
+impl Map<'_> {
+    /// Whether latch `l` is a flop of the netlist with an entry.
+    pub(super) fn has_entry(&self, l: u32) -> bool {
+        matches!(self.flops.get(l as usize), Some(Some(_)))
+    }
+}
+
 /// The three literals of a claim: gold, where it is undefined, the netlist.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Point {
