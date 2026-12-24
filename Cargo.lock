@@ -8554,7 +8554,6 @@ dependencies = [
  "sc-db",
  "sc-def",
  "sc-drc",
- "sc-equiv-net",
  "sc-equiv-rtl",
  "sc-format",
  "sc-frontend",

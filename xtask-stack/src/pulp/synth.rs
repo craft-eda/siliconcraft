@@ -86,13 +86,10 @@ pub(crate) const EQUIV_STEP: &str = "equiv";
 pub(crate) const TIMING_STEP: &str = "timing_summary";
 
 /// The files of the run of the netlist check that are kept in the log folder.
-const EQUIV_KEPT: [&str; 7] = [
+const EQUIV_KEPT: [&str; 4] = [
     "verdict.json",
     "stats.json",
     "report.txt",
-    "rounds.jsonl",
-    "drops.tsv",
-    "register-unmatched.txt",
     "points.tsv",
 ];
 
@@ -4803,9 +4800,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 "verdict.json",
                 "stats.json",
                 "report.txt",
-                "rounds.jsonl",
-                "drops.tsv",
-                "register-unmatched.txt",
                 "points.tsv",
             ]
         );

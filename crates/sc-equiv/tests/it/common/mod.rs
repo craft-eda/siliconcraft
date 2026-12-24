@@ -257,7 +257,7 @@ endmodule
 ";
 
 /// Runs `f` with a handle for the step `check` under a phase log, and returns its result and
-/// the phase paths (`induct/prune`) in the order they begin. The handle is made inside the
+/// the phase paths (`cones/map`) in the order they begin. The handle is made inside the
 /// recording subscriber, so its spans belong to it.
 pub fn with_phase_log<T>(f: impl FnOnce(&Live) -> T) -> (T, Vec<String>) {
     let log = PhaseLog::default();
