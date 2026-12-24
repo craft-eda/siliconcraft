@@ -131,6 +131,7 @@ export default defineConfig({
                 "design/tools-and-ui/command-help",
                 "design/tools-and-ui/terminal-ui",
                 "design/tools-and-ui/native-workstation",
+                "design/tools-and-ui/web-workstation",
                 "design/tools-and-ui/clock-tree-debugger",
                 "design/tools-and-ui/drc-markers",
                 "design/tools-and-ui/hierarchy-browser",
