@@ -7,7 +7,7 @@
 //! `SC_IBEX_DIR` as the run directory (default a temporary one), `SC_IBEX_SIM_SCOPE`
 //! (`latches`, `cones`, the default, or `nodes`) and `SC_IBEX_SIM_ROUNDS` (default 64) for the
 //! simulation candidates, `SC_IBEX_GOLD_MUL` (`dadda_bk`, the default, or `array`) for the gold `*`,
-//! `SC_IBEX_ENGINE` (`cones`, the default, `induct`, `ric3` or `both`) for the
+//! `SC_IBEX_ENGINE` (`cones`, the default, or `induct`) for the
 //! engine of the proof, `SC_IBEX_CHECKER` (`own`, the default, or `certifaiger`, the unmodified
 //! reference, for the cross-check) for the certificate checker, and prints the phase times,
 //! the peak memory, the sizes of the models, the candidates, the lemmas and the verdict. It needs

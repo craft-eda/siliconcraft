@@ -35,7 +35,7 @@ sc_api::knobs! {
     /// Knobs of the equivalence commands.
     pub struct EquivKnobs in "equiv" {
         /// The guard against hangs, in seconds of wall time for the whole run and for each
-        /// process it starts (rIC3, the certificate checker). It is no budget: the searches
+        /// process it starts (the certificate checker). It is no budget: the searches
         /// stop on `induct_work` and `bmc_work`, which do not depend on the host, and the
         /// default is derived on the design page (Search budgets), which also says what the
         /// derivation covers.
@@ -48,8 +48,7 @@ sc_api::knobs! {
         /// the loop it cut short, as with any other budget. The same input gives the same
         /// result at any load and thread count.
         induct_work: i64 = 10_000_000, range(1, 9_007_199_254_740_991), proposed, experimental, semantic;
-        /// The work of one bounded search (counterexamples, cover traces, the confirmation of
-        /// a rIC3 claim), in kernel work units like `induct_work`. The gold start checks of all
+        /// The work of one bounded search (counterexamples, cover traces), in kernel work units like `induct_work`. The gold start checks of all
         /// claims of a run share one more budget of this size. Each solver call of a bounded
         /// search also has a limit of 100,000 conflicts and stops the search when it uses it.
         bmc_work: i64 = 10_000_000, range(1, 9_007_199_254_740_991), proposed, experimental, semantic;
@@ -74,11 +73,9 @@ sc_api::knobs! {
         /// `EQV0127`.
         unroll_cap: i64 = 65_536, range(1, 4_294_967_295), proposed, experimental, semantic;
         /// The engine of the proof: `cones` (a fixed register map and one claim of one step for
-        /// each cone, on the shared proof engine), `induct` (our induction on candidate lemmas),
-        /// `ric3` (the pinned rIC3 on the whole model) or `both` (our induction on the register
-        /// pairs, then rIC3). All are untrusted: the certificate checker decides a proof, and the
+        /// each cone, on the shared proof engine) or `induct` (our induction on candidate lemmas). Both are untrusted: the certificate checker decides a proof, and the
         /// trace check a difference.
-        engine: String = "cones", one_of("cones", "induct", "ric3", "both"), proposed, experimental, semantic;
+        engine: String = "cones", one_of("cones", "induct"), proposed, experimental, semantic;
         /// The certificate checker that decides a proof: `own` (the split checker of
         /// `sc-equiv-cert`, with CaDiCaL and lrat-trim) or `certifaiger` (the pinned checker,
         /// unmodified, the independent oracle of the tests). A proof of the engine `cones` has a
@@ -210,7 +207,7 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
         x_rate_limit: (num, X_RATE_DEN),
         unroll_cap: u32::try_from(k.unroll_cap).unwrap_or(u32::MAX),
         reset_steps: u32::try_from(ports.reset_steps).unwrap_or(u32::MAX),
-        // The knob accepts the four names only (`one_of`).
+        // The knob accepts the two names only (`one_of`).
         engine: Engine::from_name(&k.engine).unwrap_or(Engine::Cones),
         // The knob accepts the two names only (`one_of`).
         checker: Checker::from_name(&k.checker).unwrap_or_default(),
@@ -360,7 +357,7 @@ mod tests {
         v.insert("equiv.bmc_depth".into(), KnobValue::Int(5));
         v.insert("equiv.unroll_cap".into(), KnobValue::Int(77));
         v.insert("equiv.reset_steps".into(), KnobValue::Int(3));
-        v.insert("equiv.engine".into(), KnobValue::Str("ric3".into()));
+        v.insert("equiv.engine".into(), KnobValue::Str("induct".into()));
         v.insert(
             "equiv.resets".into(),
             KnobValue::Map([("rst_ni".to_owned(), "low".to_owned())].into()),
@@ -382,7 +379,7 @@ mod tests {
             ),
             (42, 3, 5, 77, 3)
         );
-        assert_eq!(s.engine, Engine::Ric3);
+        assert_eq!(s.engine, Engine::Induct);
     }
 
     #[test]

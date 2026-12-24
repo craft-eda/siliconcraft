@@ -89,7 +89,7 @@ impl Command<Ctx> for NetlistCmd {
             The command succeeds only for the status `equivalent`. A difference, an output bit with no reachable defined state, an undecided bit, a refused input and an internal error each fail it, with the summary of the verdict (`EQV0001` to `EQV0005`) and the reasons.\n\n\
             The clock is the knob `equiv.clock`; it has no default, and a run without it is `APP1001`. `[\"none\"]` is for a design without a register, otherwise give the port and `posedge`. `equiv.resets` maps the reset ports to `high` or `low`; empty means that the design has no reset port. `equiv.constants` holds input ports at 0 or 1 in every step (test ports), and `equiv.ignore_outputs` leaves out outputs that only the implementation has (a scan out); the result names both. The other knobs `equiv.*` have defaults, and a note `APP1003` states each one that has its default value. The checker needs the pinned tools of `SC_EQUIV_TOOLS` and the slang worker (`SC_WORKERS`).\n\n\
             `black_boxes` takes the entries that `elaborate` of the netlist took, with the Liberty files of their cells in `liberty`: a module of the RTL that an entry matches is not mapped, and each of its instances is the cell. The cells are not modelled: both sides read the same output values, and every input bit of a cell is a property. An instance of such a module with no single matching entry is `EQV0195`, and a connection of another width than its pin `EQV0196`. A malformed entry is `RTL0011` and an entry that names a parameter twice `RTL0012`.\n\n\
-            `out_dir` is the directory of the run: `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty; any other `equiv/` is refused with `EQV0023` and left as it is. The phases are `read`, `miter`, `induct`, `cert`, `ric3` (engines `ric3` and `both`), `bmc` and `cover`, as far as the run gets. The engine `cones` has the phase `cones` after `read`, and `miter` and `bmc` only when a claim fails; it writes the claims to `equiv/points.tsv`.",
+            `out_dir` is the directory of the run: `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty; any other `equiv/` is refused with `EQV0023` and left as it is. The phases are `read`, `miter`, `induct`, `cert`, `bmc` and `cover`, as far as the run gets. The engine `cones` has the phase `cones` after `read`, and `miter` and `bmc` only when a claim fails; it writes the claims to `equiv/points.tsv`.",
         )
         .with_examples(const { &[
             Example::script(
@@ -117,7 +117,7 @@ equiv.netlist -top sel_reg \
             "APP1001", "APP1002", "APP1003", "APP1004", "APP1007", "APP1008", "RTL0008",
             "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
             "EQV0007", "EQV0008", "EQV0009", "EQV0010", "EQV0011", "EQV0012", "EQV0013",
-            "EQV0014", "EQV0015", "EQV0017", "EQV0020", "EQV0021", "EQV0022", "EQV0033",
+            "EQV0014", "EQV0015", "EQV0020", "EQV0021", "EQV0022", "EQV0033",
             "EQV0034", "EQV0035", "EQV0036", "EQV0037", "EQV0038", "EQV0195",
             "EQV0196", "RTL0011", "RTL0012", "RTL0436",
         ])
@@ -137,7 +137,6 @@ equiv.netlist -top sel_reg \
             ("miter", UNIT),
             ("induct", UNIT),
             ("cert", UNIT),
-            ("ric3", UNIT),
             ("bmc", UNIT),
             ("cover", UNIT),
         ])

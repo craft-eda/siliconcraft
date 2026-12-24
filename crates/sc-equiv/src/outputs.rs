@@ -13,9 +13,6 @@
 //! equiv/cert/model.aig          the miter, every bad
 //! equiv/cert/witness.aig        the witness of the lemmas
 //! equiv/cert/checker.log        the log of the certificate checker
-//! equiv/cert/witness-ric3.aig   the certificate of rIC3, when it answered UNSAT
-//! equiv/cert/ric3-checker.log   the log of the certificate checker on it
-//! equiv/cert/ric3.log           standard error of rIC3, when it ran
 //! equiv/cover/cover.aig         the cover model
 //! equiv/cover/c<i>.witness      the checked trace of cover target i
 //! equiv/cover/run<k>.witness    the same for the targets that it names (engine `cones`)
@@ -167,24 +164,6 @@ impl Layout {
     #[must_use]
     pub fn checker_log(&self) -> PathBuf {
         self.root.join("cert/checker.log")
-    }
-
-    /// `equiv/cert/witness-ric3.aig`: where rIC3 writes its certificate or witness.
-    #[must_use]
-    pub fn ric3_witness(&self) -> PathBuf {
-        self.root.join("cert/witness-ric3.aig")
-    }
-
-    /// `equiv/cert/ric3-checker.log`.
-    #[must_use]
-    pub fn ric3_checker_log(&self) -> PathBuf {
-        self.root.join("cert/ric3-checker.log")
-    }
-
-    /// `equiv/cert/ric3.log`.
-    #[must_use]
-    pub fn ric3_log(&self) -> PathBuf {
-        self.root.join("cert/ric3.log")
     }
 
     /// `equiv/cover/cover.aig`.

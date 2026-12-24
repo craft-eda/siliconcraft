@@ -34,8 +34,8 @@ pub const EQV0014: Code = Code::error("EQV0014");
 pub const EQV0015: Code = Code::warning("EQV0015");
 /// A trace refutes its gold start, not the claim.
 pub const EQV0016: Code = Code::note("EQV0016");
-/// A witness of rIC3 failed the trace check.
-pub const EQV0017: Code = Code::note("EQV0017");
+// `EQV0017` (a witness of the engine `ric3` failed the trace check) is retired and never reused: that
+// engine is gone.
 /// The requested tree memory limit is not supported on this platform.
 pub const EQV0018: Code = Code::error("EQV0018");
 /// The own certificate checker cannot read the model.
@@ -156,7 +156,7 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A tool was stopped at its time or memory limit. The message names \
                       the tool and the limit. The result of the run may be undecided. \
                       The time limit of the certificate checker is the hang guard \
-                      `equiv.time_s`, no budget; the time limit of rIC3 is a share of it. \
+                      `equiv.time_s`, no budget. \
                       Raise the memory limit for a memory stop. Severity: warning.",
     },
     CodeInfo {
@@ -205,15 +205,6 @@ pub const CODES: &[CodeInfo] = &[
                       that some gold start matches, so the bit stays undecided. The message \
                       names the bit. A register pair by name that does not hold, or a gold \
                       register that no name pairs, is the usual cause. Severity: note.",
-    },
-    CodeInfo {
-        code: EQV0017,
-        summary: "a witness of rIC3 not confirmed",
-        explanation: "rIC3, an untrusted engine, answered that a bad is reachable, but its \
-                      witness failed the trace check on the model file. The witness counts \
-                      for nothing and the bit stays undecided unless the bounded search of the \
-                      run finds a trace of its own. The message names the trace file and the \
-                      reason. Severity: note.",
     },
     CodeInfo {
         code: EQV0018,
@@ -419,7 +410,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 36);
+        assert_eq!(seen.len(), 35);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -437,7 +428,6 @@ mod tests {
             (EQV0014, Severity::Error),
             (EQV0015, Severity::Warning),
             (EQV0016, Severity::Note),
-            (EQV0017, Severity::Note),
             (EQV0018, Severity::Error),
             (EQV0019, Severity::Error),
             (EQV0020, Severity::Warning),

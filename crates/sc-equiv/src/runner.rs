@@ -13,8 +13,6 @@ pub enum Tool {
     SlangDriver,
     /// The pinned certifaiger.
     Certifaiger,
-    /// The pinned rIC3 model checker, an untrusted search engine.
-    Ric3,
 }
 
 /// Where a stream of the process goes.

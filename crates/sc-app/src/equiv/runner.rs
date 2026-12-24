@@ -40,7 +40,6 @@ fn manifest_name(tool: Tool) -> &'static str {
     match tool {
         Tool::SlangDriver => "slang",
         Tool::Certifaiger => "certifaiger",
-        Tool::Ric3 => "ric3",
     }
 }
 

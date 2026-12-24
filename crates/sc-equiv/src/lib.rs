@@ -16,7 +16,6 @@ pub mod cones;
 mod drops;
 pub mod facts;
 pub mod outputs;
-pub mod ric3;
 mod roots;
 pub mod run;
 pub mod runner;

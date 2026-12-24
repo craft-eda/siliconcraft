@@ -16,8 +16,7 @@ pub struct Budget {
     /// conflicts). The whole induction of the proof and the induction on the cover model have
     /// one each.
     pub induct_work: u64,
-    /// The work units of one bounded search (counterexamples, cover traces, the confirmation
-    /// of a rIC3 claim). The gold start checks of all claims of a run share one more budget
+    /// The work units of one bounded search (counterexamples, cover traces). The gold start checks of all claims of a run share one more budget
     /// of this size.
     pub bmc_work: u64,
     /// Memory of the run, in bytes.
