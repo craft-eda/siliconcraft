@@ -9,7 +9,6 @@ pub mod facts;
 pub mod ir;
 pub mod miter;
 pub mod name;
-pub mod profile;
 pub mod rules;
 pub mod seq;
 pub mod step;

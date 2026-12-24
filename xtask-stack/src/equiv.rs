@@ -7,19 +7,16 @@
 //!   (certifaiger, `CaDiCaL`, lrat-trim, and `aigsim` for the trace check). They are `#[ignore]`d in `cargo xtask ci`, which has no
 //!   tools. The command fails when `SC_EQUIV_TOOLS` is not set. It needs `nix develop .#synth`.
 //!
-//! - `witness-fixtures` rewrites the model and witness files of
-//!   `crates/sc-equiv-search/tests/fixtures/cert/` and the `cone-*` files of
-//!   `crates/sc-equiv-cert/tests/fixtures/` from the code that writes them. The pinned
-//!   certifaiger must then be run on them by hand (`nix develop .#ref`).
+//! - `witness-fixtures` rewrites the `cone-map-*` files of `crates/sc-equiv-cert/tests/fixtures/`
+//!   from the code that writes them. The pinned certifaiger must then be run on them by hand
+//!   (`nix develop .#ref`).
 //!
 //! Tests (part of CI) check that every AST kind the slang worker emits is in the checked-in
 //! inventory, so the inventory and the worker list cannot drift apart.
 
 mod control;
-mod gold_size;
 mod kinds;
 mod measure;
-mod pair_drops;
 pub(crate) mod record;
 mod survey;
 
@@ -44,9 +41,8 @@ pub enum Action {
     /// tool manifest is missing instead of skipping. Needs `SC_EQUIV_TOOLS` (run inside
     /// `nix develop .#synth`).
     CertReal,
-    /// Rewrite the model and witness files of `crates/sc-equiv-search/tests/fixtures/cert/`
-    /// and the `cone-*` files of `crates/sc-equiv-cert/tests/fixtures/` (the tests
-    /// `cert_fixtures_are_current` fail when they differ from the code).
+    /// Rewrite the `cone-map-*` files of `crates/sc-equiv-cert/tests/fixtures/` (the test
+    /// `cone_map_fixtures_are_current` fails when they differ from the code).
     WitnessFixtures,
     /// Run the worker's `--ast-json` mode on the cases `crates/sc-equiv-rtl/tests/rtl/read_*.sv`
     /// and store the JSON in `tests/ast/`. Needs `nix develop .#synth`.
@@ -94,43 +90,6 @@ pub enum Action {
         #[arg(long)]
         save_ast: Option<std::path::PathBuf>,
     },
-    /// Profile where the AND gates of the two sides of a netlist run come from: per instance, per
-    /// op, value and x rail, the x sources of gold and the register file. A measurement; the
-    /// exit is 0 unless a side does not map. Needs `nix develop` (`SC_SKY130_HD`).
-    GoldSize {
-        /// The AST JSON of the gold RTL (`equiv survey --save-ast`).
-        #[arg(long)]
-        ast: std::path::PathBuf,
-        /// The netlist.
-        #[arg(long)]
-        netlist: std::path::PathBuf,
-        /// The Liberty file (default the sky130 HD typical corner of `SC_SKY130_HD`).
-        #[arg(long)]
-        liberty: Option<std::path::PathBuf>,
-        /// The top module.
-        #[arg(long, default_value = "ibex_top")]
-        top: String,
-        /// The clock port (rising edge).
-        #[arg(long, default_value = "clk_i")]
-        clock: String,
-        /// Also profile gold encoded two-valued.
-        #[arg(long)]
-        gold_two: bool,
-        /// Instead of the profile, list the gold x sources that something reads, with the
-        /// registers each reaches and a simulation from reset (`rst_ni` low for one step).
-        #[arg(long)]
-        x_sources: bool,
-        /// Instead of the profile, replay why the first N register pairs leave the paired
-        /// stage of the induction (`pair_drops.rs`).
-        #[arg(long)]
-        pair_drops: Option<usize>,
-        /// The rows of each table.
-        #[arg(long, default_value_t = 20)]
-        rows: usize,
-        /// The module name prefix of the instances whose table is printed at the end.
-        #[arg(long, default_value = "ibex_register_file")]
-        focus: String,
-    },
     /// Runs the worker under the measuring harness in a fresh process (used by `measure`).
     #[command(hide = true)]
     MeasureWorker {
@@ -161,29 +120,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             json,
             save_ast,
         } => survey::run(root, case, json.as_deref(), save_ast.as_deref()),
-        Action::GoldSize {
-            ast,
-            netlist,
-            liberty,
-            top,
-            clock,
-            gold_two,
-            x_sources,
-            pair_drops,
-            rows,
-            focus,
-        } => gold_size::run(&gold_size::Opts {
-            ast,
-            netlist,
-            liberty: liberty.as_deref(),
-            top,
-            clock,
-            gold_two: *gold_two,
-            x_sources: *x_sources,
-            pair_drops: *pair_drops,
-            rows: *rows,
-            focus,
-        }),
         Action::MeasureWorker { dir } => measure::measure_worker(dir),
         Action::MeasureReader { file } => measure::measure_reader(file),
         Action::WitnessFixtures => crate::cmd::run_with(
@@ -192,10 +128,8 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 "nextest",
                 "run",
                 "-p",
-                "sc-equiv-search",
-                "-p",
                 "sc-equiv",
-                "cert_fixtures_are_current",
+                "cone_map_fixtures_are_current",
             ],
             None,
             &[("SC_UPDATE_FIXTURES", "1")],

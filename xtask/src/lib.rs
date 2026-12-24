@@ -317,10 +317,6 @@ pub enum Command {
     /// Measure the in-process SAT conflict budget on the generated query set.
     #[command(disable_help_flag = true)]
     SatBudget(Forward),
-    /// Solve the pairs that the sweeps of an induction left open again at other conflict limits
-    /// (the folder of `equiv.sweep_log`).
-    #[command(disable_help_flag = true)]
-    SweepProbe(Forward),
     /// Abstract black-box SRAM views: fit the model, generate LEF and Liberty, run the demo.
     #[command(disable_help_flag = true)]
     Sram(Forward),
@@ -502,7 +498,6 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::Ispd2005Stats(f) => stack::forward("ispd2005-stats", &f.args),
         Command::Bench(f) => stack::forward("bench", &f.args),
         Command::SatBudget(f) => stack::forward("sat-budget", &f.args),
-        Command::SweepProbe(f) => stack::forward("sweep-probe", &f.args),
         Command::WireRcFit(f) => stack::forward("wire-rc-fit", &f.args),
         Command::WireNets(f) => stack::forward("wire-nets", &f.args),
         Command::Sram(f) => stack::forward("sram", &f.args),
@@ -611,7 +606,7 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(line).is_ok(), "{line:?}");
         }
-        assert_eq!(forwarded().len(), 17, "{:?}", forwarded());
+        assert_eq!(forwarded().len(), 16, "{:?}", forwarded());
     }
 
     #[test]

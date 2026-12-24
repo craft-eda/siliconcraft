@@ -1204,7 +1204,7 @@ pub fn one_clock(
     rules: &Rules,
     aig: &mut AigBuilder,
 ) -> Result<Blasted, Vec<Diagnostic>> {
-    encode(m, nets, enc, rules, aig, None, None).map(|e| Blasted {
+    encode(m, nets, enc, rules, aig, None).map(|e| Blasted {
         sigs: e.sigs,
         drives: e.drives,
     })
@@ -1231,20 +1231,7 @@ pub fn one_clock_shared(
     aig: &mut AigBuilder,
     shared: &mut Shared,
 ) -> Result<Encoded, Vec<Diagnostic>> {
-    encode(m, nets, enc, rules, aig, Some(shared), None)
-}
-
-/// As [`one_clock`], recording for a profile where the gates come from (see
-/// [`crate::profile`]).
-pub(crate) fn encode_profiled(
-    m: &Model,
-    nets: &ClockNets,
-    enc: Encoding,
-    rules: &Rules,
-    aig: &mut AigBuilder,
-    prof: &mut crate::profile::Prof,
-) -> Result<(), Vec<Diagnostic>> {
-    encode(m, nets, enc, rules, aig, None, Some(prof)).map(|_| ())
+    encode(m, nets, enc, rules, aig, Some(shared))
 }
 
 /// The AIG inputs that the two sides of a miter share. A top input is keyed by the text of its
@@ -1578,7 +1565,6 @@ fn encode(
     rules: &Rules,
     aig: &mut AigBuilder,
     mut shared: Option<&mut Shared>,
-    mut prof: Option<&mut crate::profile::Prof>,
 ) -> Result<Encoded, Vec<Diagnostic>> {
     let flat = &nets.flat;
     let fm = &flat.module;
@@ -1702,15 +1688,13 @@ fn encode(
                 }
             })?;
         let live = &live;
-        let mut spans = prof.as_ref().map(|_| Vec::new());
-        let (b, zmap) = blast::comb_with_z_spans(
+        let (b, zmap) = blast::comb_encoded(
             &sub,
             enc,
             *rules,
             aig,
             &values,
             &input_z,
-            spans.as_mut(),
             Some(&external),
             shared
                 .as_deref_mut()
@@ -1734,10 +1718,6 @@ fn encode(
                 None => d,
             })
         })?;
-        if let (Some(p), Some(spans)) = (prof.as_deref_mut(), spans) {
-            p.node_spans = live.iter().copied().zip(spans).collect();
-            p.module = Some(sub.clone());
-        }
         values = b.sigs;
         drives = b.drives;
         if enc == Encoding::Two && !m.has_z_constant_source() {
@@ -1778,7 +1758,6 @@ fn encode(
     }
 
     // Next states.
-    let next_first = aig.num_vars();
     let mut nexts: Vec<(LatchId, Lit)> = Vec::new();
     let mut undefined: Vec<Vec<Lit>> = Vec::with_capacity(fm.regs.len());
     for (ri, r) in fm.regs.iter().enumerate() {
@@ -1836,16 +1815,6 @@ fn encode(
                 nexts.push((*x, next[k].x));
             }
         }
-    }
-    if let Some(p) = prof {
-        p.next_span = (next_first, aig.num_vars());
-        p.values = values.clone();
-        p.reg_q = fm.regs.iter().map(|r| r.q).collect();
-        p.x_latches = states
-            .iter()
-            .flat_map(|st| st.ids.iter().filter_map(|(_, x)| *x))
-            .map(|x| aig.latch_lit(x).var())
-            .collect();
     }
     for (id, lit) in nexts {
         aig.set_next(id, lit);

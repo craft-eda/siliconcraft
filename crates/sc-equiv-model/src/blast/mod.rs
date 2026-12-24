@@ -293,7 +293,6 @@ pub fn comb(
         design_has_z || m.has_z_source(),
         None,
         None,
-        None,
     )
     .map(|(b, _)| b)
 }
@@ -312,31 +311,25 @@ pub fn comb_with_z(
     inputs: &BTreeMap<SigId, Vec<XLit>>,
     input_z: &BTreeMap<SigId, Vec<bool>>,
 ) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
-    comb_inner(
-        m, enc, *rules, aig, inputs, input_z, false, None, None, None,
-    )
+    comb_inner(m, enc, *rules, aig, inputs, input_z, false, None, None)
 }
 
-/// As [`comb_with_z`], and records for each node the AIG variables its blast added: `spans[i]`
-/// is the half-open range `(first, end)` of node `i` (see [`crate::profile`]).
+/// As [`comb_with_z`], with the sums of [`comb_fused`] and the undefined bits of [`fill`].
 #[allow(
     clippy::too_many_arguments,
     reason = "the state that the one caller, the encoder, chooses"
 )]
-pub(crate) fn comb_with_z_spans(
+pub(crate) fn comb_encoded(
     m: &Module,
     enc: Encoding,
     rules: Rules,
     aig: &mut AigBuilder,
     inputs: &BTreeMap<SigId, Vec<XLit>>,
     input_z: &BTreeMap<SigId, Vec<bool>>,
-    spans: Option<&mut Vec<(u32, u32)>>,
     fuse: Option<&[SigId]>,
     fills: Option<&mut fill::Fills>,
 ) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
-    comb_inner(
-        m, enc, rules, aig, inputs, input_z, false, spans, fuse, fills,
-    )
+    comb_inner(m, enc, rules, aig, inputs, input_z, false, fuse, fills)
 }
 
 /// As [`comb`], and builds the sums that `Rules::fuse_sums` says as counter trees (see
@@ -364,7 +357,6 @@ pub fn comb_fused(
         inputs,
         &BTreeMap::new(),
         m.has_z_source(),
-        None,
         Some(external),
         None,
     )
@@ -387,10 +379,7 @@ pub fn comb_z(
     inputs: &BTreeMap<SigId, Vec<XLit>>,
     input_z: &BTreeMap<SigId, Vec<bool>>,
 ) -> Result<Blasted, Refusal> {
-    comb_inner(
-        m, enc, *rules, aig, inputs, input_z, false, None, None, None,
-    )
-    .map(|(b, _)| b)
+    comb_inner(m, enc, *rules, aig, inputs, input_z, false, None, None).map(|(b, _)| b)
 }
 
 #[allow(
@@ -406,14 +395,9 @@ fn comb_inner(
     inputs: &BTreeMap<SigId, Vec<XLit>>,
     input_z: &BTreeMap<SigId, Vec<bool>>,
     z_source: bool,
-    mut spans: Option<&mut Vec<(u32, u32)>>,
     fuse: Option<&[SigId]>,
     mut fills: Option<&mut fill::Fills>,
 ) -> Result<(Blasted, BTreeMap<SigId, Vec<bool>>), Refusal> {
-    if let Some(s) = spans.as_deref_mut() {
-        s.clear();
-        s.resize(m.nodes.len(), (0, 0));
-    }
     let mut values: BTreeMap<SigId, Vec<XLit>> = inputs.clone();
     let mut def: BTreeMap<SigId, usize> = BTreeMap::new();
     for (i, n) in m.nodes.iter().enumerate() {
@@ -492,7 +476,6 @@ fn comb_inner(
             continue;
         }
         let n = eff.get(&i).unwrap_or(&m.nodes[i]);
-        let first_var = aig.num_vars();
         let arms = match fills.as_deref_mut() {
             Some(f) => {
                 let around = fill::Around {
@@ -578,9 +561,6 @@ fn comb_inner(
             drives.insert(n.out, d);
         }
         values.insert(n.out, bits);
-        if let Some(s) = spans.as_deref_mut() {
-            s[i] = (first_var, aig.num_vars());
-        }
         done += 1;
         for &u in users.get(&i).map(Vec::as_slice).unwrap_or_default() {
             waiting[u] -= 1;
