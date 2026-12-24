@@ -97,7 +97,11 @@ What has to fit together:
 | Parts of a proof | A bit counts as proved only with the points of all facts that its points read, directly or through other ones. | A proved output could rest on a false fact. |
 | Two facts on one flop | Refused. The engine joins such facts to one. | $\ell$ would have two values for the flop. |
 
-A point rests on every fact that it reads, also when it is proved for every state. So a fact is in the certificate only when some proved claim needs it.
+A point rests on every fact that it reads, also when it is proved for every state. So a fact is in the certificate only when a claim that is proved for the states of the facts reads it.
+
+**Where the facts come from** (`cones/facts.rs`). The RTL mapping reads them off the source, for the other engines too ([RTL mapping](/design/equivalence-check/rtl-mapping/)): the values of an enum type, of an enum port for the registers that feed it, and the labels of a `unique` or `priority` case. The engine asks for facts only when a point is not proved for every state, and takes those that such points read, directly or through the logic of another fact. It asks all of them together for a step and takes the false ones out, again and again until a step keeps the rest, at most 32 times. What the reset phase does not show is taken out too, and after 8 tries there is no fact. A bit that the map makes a constant only leaves the values that have it. At most 65,536 facts are read, and a joined fact has at most 256 values. `equiv/points.tsv` has a row for each fact that is used, and `stats.json` counts the facts and the points that rest on them.
+
+The entries that the samples guess are asked without facts. So a right entry that only a fact proves can be lost when neither a name nor the record gives it.
 
 ## Why the claims prove the netlist
 
@@ -216,7 +220,7 @@ A section is about one step from any state or about a step of the reset phase. I
 
 ## Evidence
 
-Our measurement: the netlist check on netlists of our own synthesis (sky130) with its record, 16 threads, CaDiCaL 3.0.1 and lrat-trim 0.2.1. The host has 20 cores and 28 threads and had a load of 50 to 63 from other jobs, so the wall and CPU times are upper bounds. `ibex.full` ran at a load of 22 to 48, and `cvfpu.full` with 10 threads at a load of 21 to 490. Efficiency is CPU over wall time times threads.
+Our measurement: the netlist check on netlists of our own synthesis (sky130) with its record, 16 threads, CaDiCaL 3.0.1 and lrat-trim 0.2.1. The host has 20 cores and 28 threads and had a load of 50 to 63 from other jobs, so the wall and CPU times are upper bounds. `ibex.full` ran at a load of 22 to 48, and `cvfpu.full` with 10 threads at a load of 20 to 300. Efficiency is CPU over wall time times threads.
 
 | Design | Claims | Open | Outputs proved | Wall | CPU | Peak memory | Efficiency |
 |---|---|---|---|---|---|---|---|
@@ -224,7 +228,7 @@ Our measurement: the netlist check on netlists of our own synthesis (sky130) wit
 | `cv32e40p.default` | 2,644 | 0 | 232 of 232 | 7.6 s | 44 s | 519 MiB | 0.36 |
 | `cva6.default` | 39,470 | 0 | 10,499 of 10,499 | 170 s | 1,470 s | 3,206 MiB | 0.54 |
 | `ibex.full` | 63,937 | 0 | 394 of 394 | 163 s | 1,209 s | 2,659 MiB | 0.46 |
-| `cvfpu.full` | 7,039 | 0 | 73 of 73 | 2,806 s | 8,655 s | 2,867 MiB | 0.31 |
+| `cvfpu.full` | 7,047 | 0 | 73 of 73 | 2,588 s | 10,471 s | 2,870 MiB | 0.40 |
 
 The checker alone, at a load of 12 to 23:
 
@@ -239,7 +243,7 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and 282 s of CPU for `cv32e40p.default`, with 8 threads and with its certificate.
 
 - **The base.** On `cva6.default` and `cv32e40p.default` the constants of the reset decide all 20,795 and 2,410 claims of the phase that one step leaves. `ibex.minimal` asks 177.
-- **`cvfpu.full`** has multiply-adds and sums of products whose adders are not those of the source. 165 of its claims rest on chosen values: 68 output bits and 97 register bits. The others hold for free values. The certificate has 2,028,066 steps and 214 words with 608,084 adders. What it needs, on the question of all claims with chosen values (8 threads, load 30 to 60):
+- **`cvfpu.full`** has multiply-adds and sums of products whose adders are not those of the source. 164 of its claims rest on chosen values: 68 output bits and 96 register bits. The others hold for free values. The certificate has 2,734,127 steps and 238 words with 608,114 adders. What it needs, on the question of all claims with chosen values (8 threads, load 30 to 60):
 
   | Without | Open claims |
   |---|---|
@@ -271,7 +275,9 @@ The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and
 - **Random proofs** (`cones_fuzz.rs` of `sc-equiv-cert`): 250,000 lists of random steps of all rules against the truth tables of their nodes. No list with a false step is accepted.
 - **Bits that gold defines.** On `ibex.minimal`, `cv32e40p.default`, `cva6.default` and `cvfpu.full` one replayed run defines every compared bit (394, 232, 10,499 and 73), so nothing is left for the proof or the search and no bit is open. The same holds for `ibex.full` (394), `cvfpu.fp32_fma` (44) and `spi_host.default` (52). The cover model and its runs take 15 s of the 170 s and 0.4 GB of the peak memory on `cva6.default`: the same check without them, measured just before, takes 155 s, 1,445 s of CPU and 2,800 MiB. The encoding of the model is serial and takes most of the time.
 - **Flops that are equal.** On `ibex.full` synthesis proves that the two bits of the round-robin way of the instruction cache are complements, keeps both flops and reads `!q[0]` for `q[1]` in four registers of the main core. Without the entry of a flop these four claims fail in states that no run reaches, and with it, from the merge of the record, they hold. It is the only such entry there, and the three designs that are proved need none. A copy that the record does not relate is not found. The count `netlist-without-partner` of `stats.json` is the number of flops of the netlist that a claim reads and that no entry names. It is 0 on all designs of the table with their record.
-- **Oracle** (`tests/it/cones_oracle.rs`): the register maps of 866 accepted certificates are inductive invariants of the miter for the split checker, and certifaiger agrees on 6 right and 6 wrong ones.
+- **Facts.** The claims of `ibex.minimal`, `cv32e40p.default`, `cva6.default` and `ibex.full` hold for every state, so no fact is asked, and the work of the proof engine and the number of steps are those of a run without the facts. On `cvfpu.full` the claims that need chosen values are open first, so the facts that they read are asked too: 8 are proved, 35 are dropped, and 172 claims are proved for the states of the 8. The claims of this design are proved without facts too, with 2,028,066 steps in place of 2,734,127. Four small netlists show the kinds: a state register whose high bit stands for its last value and an array of enum registers are proved with one fact each, a table read by an enum port needs none, because gold is undefined for the other values, and a state that is loaded from an input has a false fact, which is dropped.
+- **Random modules with facts** (`cones_random.rs`): 100,000 seeds. Gold has a state register with two or three of its four values, the netlist has other values in the states that no run has, and a part of the facts is wrong. In 81,450 decided modules no proved bit has a reachable difference and the checker accepts every certificate of the engine. In 16,296 all bits are proved with a claim on a fact, and 13,155 of these are not proved without the facts. 16,119 of the 16,296 have questions in the reset phase, 2,728 a claim about the entry of a flop, 5,579 one on a chosen value, 809 both, 4,485 a cell. 2,228 more have an open bit beside a claim on a fact, and 1,266 a reachable difference. In 32,910 the engine drops a fact. In 28,690 it takes every fact for true and says nothing: in 12,011 of them it proves all bits and the checker refuses. 44,036 certificates have an error in the facts, 304 of them are accepted, and all that are accepted are right by the exact answer. In 23,353 modules without a reachable difference some bit stays open
+- **Oracle** (`tests/it/cones_oracle.rs`): the register maps of 866 accepted certificates are inductive invariants of the miter for the split checker, and certifaiger agrees on 6 right and 6 wrong ones. For certificates with facts the invariant has the facts too: 203 of them are inductive, and 191 are not without the facts.
 - **Aggregates.** None of the four designs has a `?:` over an unpacked array with a condition that may be x (`TwoState`), so the plain merge changes nothing for them.
 
 ## What would change it
@@ -280,4 +286,4 @@ The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and
 - A core whose errors random inputs do not reach: then inputs from a list of legal instructions, or the search from states that a program reaches.
 - Netlists of another tool, or a flow that copies registers and does not record it: then the entries of flops have to come from samples, as those of the gold bits do. Retimed registers need more than that.
 - A multiplier whose top bits stay open: then a rule of the proof engine for the range of a product, with its check, or a record of the range that synthesis used.
-- A design whose netlist relies on facts of the reachable states needs invariants, each proved by its own induction.
+- A netlist that relies on facts that the RTL does not state, such as a range of a counter or a relation between registers of two modules: then facts from the samples or from the record of synthesis. The rule of the checker takes any list of values of a group of flops, but a long list is dear, so a range of a wide counter needs another form.
