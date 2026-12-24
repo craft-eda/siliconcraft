@@ -1,4 +1,4 @@
-//! A certificate of the engine `cones` as an invariant for certifaiger.
+//! A certificate as an invariant for certifaiger.
 //!
 //! The model is the miter from reset, with the x rail in the registers of gold. Its witness is the same
 //! circuit with the property that the register map says: after the first step a gold register bit is

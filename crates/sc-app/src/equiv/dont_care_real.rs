@@ -25,8 +25,7 @@ use sc_db::{Db, LibSet, LoadedLib};
 use sc_equiv::aig::read_trace;
 use sc_equiv::budget::Budget;
 use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::run::{Checker, Engine, NetlistJob, Report, run_netlist_with_rules};
-use sc_equiv::search::signature::SimScope;
+use sc_equiv::run::{NetlistJob, Report, run_netlist_with_rules};
 use sc_equiv::verdict::{BitStatus, RunStatus};
 use sc_equiv_model::rules::{Mutation, Rules};
 use sc_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};
@@ -182,9 +181,7 @@ fn check(gold: &Synth, net: &Synth, rules: Rules, out: &Path) -> Report {
         run_dir: out.join("run"),
         budget: Budget {
             time: Duration::from_secs(300),
-            induct_work: u64::MAX,
             bmc_work: u64::MAX,
-            memory_bytes: 4 << 30,
             conflicts: None,
             jobs: NonZeroUsize::MIN,
         },
@@ -193,18 +190,14 @@ fn check(gold: &Synth, net: &Synth, rules: Rules, out: &Path) -> Report {
         x_rate_limit: (1, 2),
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
-        sim_scope: SimScope::Cones,
-        engine: Engine::Cones,
-        checker: Checker::Own,
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
         record: None,
         constants: vec![],
         ignored_outputs: vec![],
-        sweep_log: None,
     };
     std::fs::create_dir_all(out.join("run")).unwrap();
-    let runner = ProcessRunner::from_env(Job::default())
-        .unwrap_or_else(|e| panic!("the pinned tools are missing: {e:?}"));
+    let runner =
+        ProcessRunner::from_env().unwrap_or_else(|e| panic!("the pinned tools are missing: {e:?}"));
     run_netlist_with_rules(&j, &runner, &JobMeter::new(Job::default()), &rules)
 }
 

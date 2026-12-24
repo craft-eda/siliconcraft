@@ -12,7 +12,7 @@ use crate::common::{checker, netlist_job};
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{NetlistJob, Report, run_netlist};
-use sc_equiv::testing::CountingMeter;
+use sc_equiv::testing::FakeMeter;
 use sc_equiv::verdict::{BitStatus, RunStatus};
 
 /// The codes of the refusals that the rule made unnecessary.
@@ -65,7 +65,7 @@ fn no_retired(r: &Report) {
 fn undecided(gold: &str, text: &str, open: &[&str]) {
     let d = tempfile::tempdir().unwrap();
     let j = job_of(d.path(), gold, text);
-    let r = run_netlist(&j, &checker(), &CountingMeter::new(u64::MAX));
+    let r = run_netlist(&j, &checker(), &FakeMeter::open());
     assert_eq!(r.verdict.status(), RunStatus::Undecided, "{:?}", codes(&r));
     assert_eq!(r.verdict.counts().internal_errors, 0);
     let bits = r.verdict.bits().iter();
@@ -105,7 +105,7 @@ fn a_wrong_bit_beside_a_stored_x_is_different() {
     assert_ne!(wrong, netlist());
     let d = tempfile::tempdir().unwrap();
     let j = job_of(d.path(), "dc_reg", &wrong);
-    let r = run_netlist(&j, &checker(), &CountingMeter::new(u64::MAX));
+    let r = run_netlist(&j, &checker(), &FakeMeter::open());
     assert_eq!(r.verdict.status(), RunStatus::Different, "{:?}", codes(&r));
     let bits = r.verdict.bits().iter();
     let differs: Vec<&str> = bits

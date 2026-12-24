@@ -15,7 +15,7 @@ use sc_api::live::testing::PhaseLog;
 use sc_equiv::budget::Budget;
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::FrontendJob;
-use sc_equiv::testing::{CountingMeter, FakeRunner};
+use sc_equiv::testing::{FakeMeter, FakeRunner};
 
 pub fn ast(name: &str) -> Vec<u8> {
     let p = Path::new(crate::manifest_dir())
@@ -119,9 +119,7 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
         run_dir: dir.to_owned(),
         budget: Budget {
             time: Duration::from_secs(120),
-            induct_work: u64::MAX,
             bmc_work: u64::MAX,
-            memory_bytes: 1 << 30,
             conflicts: None,
             jobs: NonZeroUsize::new(1).unwrap(),
         },
@@ -130,13 +128,9 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
         x_rate_limit: (1, 2),
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
-        sim_scope: sc_equiv::search::signature::SimScope::Latches,
-        engine: sc_equiv::run::Engine::Cones,
-        checker: sc_equiv::run::Checker::Certifaiger,
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
         constants: vec![],
         ignored_outputs: vec![],
-        sweep_log: None,
     }
 }
 
@@ -179,14 +173,10 @@ pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::Netlist
         x_rate_limit: f.x_rate_limit,
         seed: f.seed,
         unroll_cap: f.unroll_cap,
-        sim_scope: f.sim_scope,
-        engine: f.engine,
-        checker: f.checker,
         gold_mul: f.gold_mul,
         record: None,
         constants: f.constants.clone(),
         ignored_outputs: f.ignored_outputs.clone(),
-        sweep_log: None,
     }
 }
 
@@ -292,7 +282,7 @@ pub fn cones_run(job: &sc_equiv::run::NetlistJob) -> sc_equiv::run::Report {
     let d = tempfile::tempdir().unwrap();
     let mut j = job.clone();
     d.path().clone_into(&mut j.run_dir);
-    let r = sc_equiv::run::run_netlist(&j, &checker(), &CountingMeter::new(u64::MAX));
+    let r = sc_equiv::run::run_netlist(&j, &checker(), &FakeMeter::open());
     let c = r.verdict.counts();
     assert_eq!(c.internal_errors, 0, "{:?}", r.diagnostics);
     r

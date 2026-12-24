@@ -15,11 +15,11 @@ use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{
     BlackBoxEntry, NetlistJob, Report, run_netlist, run_netlist_corrupting_traces,
 };
-use sc_equiv::testing::CountingMeter;
+use sc_equiv::testing::FakeMeter;
 use sc_equiv::verdict::{BitStatus, CoverStatus, RunStatus};
 
-fn meter() -> CountingMeter {
-    CountingMeter::new(u64::MAX)
+fn meter() -> FakeMeter {
+    FakeMeter::open()
 }
 
 fn codes(r: &Report) -> Vec<String> {
@@ -294,7 +294,7 @@ fn swapped_gate_is_different_with_checked_trace() {
         "{:?}",
         r.diagnostics
     );
-    assert!(rn.calls().is_empty(), "no certificate for a difference");
+    assert!(!d.path().join("equiv/cert/checker.log").exists());
     assert_eq!(r.verdict.counts().internal_errors, 0);
     // y = (a & b) ^ c differs from (a | b) ^ c; z agrees.
     let status = |port: &str| {

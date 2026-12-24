@@ -2,37 +2,25 @@
 //! mode.
 //!
 //! [`run_frontend`] reads the recorded slang AST of the gold design and the Word IR text of the
-//! implementation, maps both onto the model, builds the miter and the cover model and searches:
-//! name pairs and simulation give candidate lemmas, induction keeps the inductive ones.
-//! [`run_netlist`] takes the same gold design and a gate-level Verilog netlist as the
-//! implementation, read by `sc_verilog::read` and mapped with the cells and the
-//! combinational dependencies of the Liberty files (which are required); its candidate lemmas
-//! add the register pairs by name (`seed_candidates`). Every other step is shared. When the
-//! lemmas prove every bad the run writes the witness and asks the pinned certifaiger about
-//! `model.aig`; when they prove some bads only, it writes `model-partial.aig` (the cone of
-//! influence of those bads in `model.aig`, `cone.rs`) and a witness for those, and asks about
-//! that file. A bit is proved only by an accepted certificate that covers its bad. Otherwise
-//! bounded model checking looks for a counterexample for the bads that are not proved, and every
-//! trace is replayed on the model before it counts. The covers get the same treatment: a bit
-//! needs a checked cover trace, and a target without one is vacuous only if induction proves it
-//! unreachable.
+//! implementation, [`run_netlist`] the same gold design and a gate-level Verilog netlist, read by
+//! `sc_verilog::read` and mapped with the cells and the combinational dependencies of the Liberty
+//! files (which are required). Both sides are mapped onto the model and go to [`crate::cones`]: one
+//! claim of one step for each compared bit and each register bit, under a register map, and a check
+//! of the reset phase. When every claim that a bit rests on is proved, the certificate goes to the
+//! checker (`sc_equiv_cert::cones`), which makes the claims itself and repeats the proofs. When a
+//! claim fails, a search looks for a run from reset, which is replayed on the miter ([`build`]) with
+//! the x rail in the registers of gold before it counts.
 //!
 //! Nothing here decides: the search is untrusted, the certificate and the trace check decide.
-//! A bit is `Proved` only with `CertOutcome::Accepted`; a status of the run is `Equivalent`
-//! only if every bit is proved and covered (`Verdict::new`).
+//! A bit is `Proved` only with an accepted certificate; a status of the run is `Equivalent`
+//! only if every bit is proved and defined in some run (`Verdict::new`).
 //!
 //! # Cost
 //!
-//! Besides the mapping, the miter and the search, each of which states its own cost: one pass
-//! over the AIG to write each of `model.aig`, `cover.aig` and `witness.aig`; one restriction
-//! of the AIG to the unproved bads and one to the uncovered targets (`O(size)` each, not one per
-//! target, because the targets share an unrolling); sorting and de-duplicating the candidate
-//! lemmas, `O(n log n)`. The search crates are single threaded and deterministic, so the
-//! verdict does not depend on `Budget::jobs`. Each search has a budget of work units
-//! (`Budget::induct_work` for an induction, `Budget::bmc_work` for a bounded search), so where
-//! a search stops depends on the input and never on the host. The wall time of the run
-//! (`Budget::time`) is the hang guard of the whole run and of the processes it starts; the
-//! searches do not split it.
+//! Besides the mapping and the cones, each of which states its own cost: one pass over the graph to
+//! write each file, and for a difference one more mapping, the miter and the replay of each trace.
+//! Where a search stops depends on the input and never on the host. The wall time of the run
+//! (`Budget::time`) is the hang guard of the whole run and the limit of the solver of the checker.
 //!
 //! # Determinism
 //!
@@ -48,83 +36,40 @@ use std::time::Duration;
 use sc_api::diag::Diagnostic;
 use sc_api::live::{Live, PhaseGuard};
 use sc_equiv_aig::Model as TraceModel;
-use sc_equiv_aig::aig::Node;
-use sc_equiv_aig::{
-    Aig, Form, Init, LatchId, Lit, NameTable, RailMap, Side, Trace, eval, write_trace,
-};
+use sc_equiv_aig::{Aig, Form, Init, Lit, NameTable, Side, Trace, eval, write_trace};
 use sc_equiv_model::blast::mul::MulArch;
 pub use sc_equiv_model::cells::BlackBoxEntry;
 use sc_equiv_model::cells::{CellLib, from_liberty};
-use sc_equiv_model::facts::{FactKind, Facts};
 use sc_equiv_model::ir::{Level, Model};
 use sc_equiv_model::miter::{
-    BadKind, Cover, Miter, MiterSpec, OutputBitRef, RegBitRef, SideConditionBad, StartPair, build,
+    BadKind, Cover, Miter, MiterSpec, OutputBitRef, RegBitRef, StartPair, build,
 };
 use sc_equiv_model::rules::{Rules, ValueRail};
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::step::one_step;
 use sc_equiv_model::verify::verify;
-use sc_equiv_search::bmc::{BmcProgress, BmcResult, covers_observed};
+use sc_equiv_search::bmc::{BmcResult, covers_observed};
 use sc_equiv_search::candidate::Candidate;
-use sc_equiv_search::cover::{CoverParams, Simulation};
-use sc_equiv_search::induct::{
-    Induction, Progress, Row, StepCheck, induct_covered_on, induct_with_on,
-};
-use sc_equiv_search::names::name_pairs;
-use sc_equiv_search::prune::{Reduced, zero_latches};
-use sc_equiv_search::regpair::{register_pairs, seeds_with_record_on};
-use sc_equiv_search::signature::{SimScope, candidates_on};
-use sc_equiv_search::simulate::SimCache;
-use sc_equiv_search::witness::{Extras, witness_with};
-use sc_equiv_search::xrate::x_rate_from;
+use sc_equiv_search::regpair::register_pairs;
 use sc_equiv_search::{SearchBudget, SearchStop};
 
 use crate::budget::{Budget, Meter};
-use crate::cert::check;
 use crate::codes::{
-    EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0015, EQV0016, EQV0018, EQV0020,
-    EQV0021, EQV0022, EQV0023, EQV0025, EQV0026, EQV0027, EQV0033, EQV0034, EQV0035, EQV0037,
-    EQV0038,
+    EQV0005, EQV0007, EQV0008, EQV0010, EQV0013, EQV0015, EQV0016, EQV0020, EQV0021, EQV0022,
+    EQV0023, EQV0026, EQV0027, EQV0033, EQV0034, EQV0035, EQV0037, EQV0038,
 };
-use crate::cone;
 use crate::cones;
 use crate::cones::cover::Shows;
 use crate::cones::graph::{Edge, Graph};
 use crate::cones::hunt::Trail;
 use crate::cones::report::{Defined, Outcome, first_names};
 use crate::outputs::{Layout, write_file};
-use crate::runner::{Limits, Runner, Tool, ToolIdentity};
+use crate::runner::{Runner, Tool, ToolIdentity};
 use crate::verdict::{
     BitStatus, CoverStatus, OutputBit, Stats, Verdict, diagnostics as verdict_diagnostics,
 };
 use sc_equiv_cert::cones::file::Certificate;
 use sc_equiv_model::step::Step;
-
-/// The steps of each simulation round of the cover rows and the x rate.
-const SIM_STEPS: u32 = 16;
-
-/// The steps of the second run of the candidate simulation, the one with the reset inputs held
-/// inactive after the reset phase (the first run has `SIM_STEPS` and draws them at random).
-/// Our own value, measured (design page "Search").
-const HELD_STEPS: u32 = 512;
-
-/// The cache of the candidate simulations: with the reset inputs of the miter held in a second
-/// run (a miter without a listed reset has no second run).
-fn hold_of(m: &Miter, reset_steps: u32) -> SimCache {
-    if m.reset_inputs.is_empty() {
-        return SimCache::new();
-    }
-    SimCache::held(sc_equiv_search::simulate::Hold {
-        resets: m.reset_inputs.clone(),
-        reset_steps: reset_steps as usize,
-        steps: HELD_STEPS,
-    })
-}
-
-/// The conflicts of one step call of the induction (`StepCheck::Each`) when the budget of the
-/// run sets none: a call that needs more drops its item, as the conflict limit of the
-/// signal correspondence in \[@mishchenko08\] does.
-const STEP_CONFLICTS: u64 = 1000;
 
 /// The conflicts of one solver call of a bounded search (counterexamples, cover traces, the
 /// gold start checks) when the budget of the run sets none. A call that uses them stops the
@@ -168,12 +113,6 @@ pub struct FrontendJob {
     /// The most loop iterations one procedural block of the gold design unrolls; one more is
     /// `EQV0127`.
     pub unroll_cap: u32,
-    /// The nodes the simulation candidates relate: latches only (the default), or gates too.
-    pub sim_scope: SimScope,
-    /// The engine of the proof (`equiv.engine`).
-    pub engine: Engine,
-    /// The certificate checker (`equiv.checker`).
-    pub checker: Checker,
     /// The architecture the gold model builds `*` in (`equiv.gold_mul`). It changes the
     /// structure of the gold model, never its function.
     pub gold_mul: MulArch,
@@ -182,40 +121,19 @@ pub struct FrontendJob {
     /// The outputs of the implementation left out (`equiv.ignore_outputs`, see
     /// `MiterSpec::ignored_outputs`).
     pub ignored_outputs: Vec<String>,
-    /// The folder of the log of the sweep calls (`equiv.sweep_log`), if any: a diagnostic that
-    /// changes no result (see `sweep_log`).
-    pub sweep_log: Option<PathBuf>,
 }
 
-/// The phases of a run, in the order they begin. A run opens `read` first and then, as far as
-/// it gets, the others in this order: `miter` after both designs are mapped, `induct` for the
-/// lemmas, `cert` when they prove every bad, `bmc` for the counterexample
-/// search, `cover` for the cover traces. The engine `cones` opens `cones` after `read`, then
-/// `miter` and `replay` when its search found a run.
-pub const PHASES: &[&str] = &[
-    "read", "cones", "miter", "induct", "cert", "bmc", "cover", "replay",
-];
+/// The phases of a run, in the order they begin: `read` and `cones`, then `miter` and `replay` when
+/// the search for a difference found a run.
+pub const PHASES: &[&str] = &["read", "cones", "miter", "replay"];
 
 /// The phases a run opens only as far as it gets: every phase after `read`, then the steps
 /// inside them ([`SUB_PHASES`]).
 pub const OPTIONAL_PHASES: &[&str] = &[
     "cones",
     "miter",
-    "induct",
-    "cert",
-    "bmc",
-    "cover",
     "gold",
     "impl",
-    "write",
-    "x-rate",
-    "sim-model",
-    "prune",
-    "candidates",
-    "bmc-search",
-    "bmc-claims",
-    "cover-bmc-search",
-    "cover-induct",
     "step",
     "cover-model",
     "map",
@@ -229,25 +147,10 @@ pub const OPTIONAL_PHASES: &[&str] = &[
 ];
 
 /// The steps inside a phase, which a run opens nested in it when it reaches them: `gold` and
-/// `impl` (the two reads of a netlist run), `write` and `x-rate` (the models and the
-/// simulation before the proof), `sim-model` (the kernel model of an AIG, inside `x-rate` and
-/// `candidates`), `prune` and `candidates` (of the induction), `bmc-search` and
-/// `bmc-claims` (of the counterexample search), `cover-bmc-search` and `cover-induct` (of
-/// the cover traces) and `step`, `cover-model`, `map`, `points`, `base`, `last`, `defined`, `hunt` and
-/// `check`
-/// (of the engine `cones`).
+/// `impl` in `read` (the two reads of a netlist run), and the others in `cones`.
 pub const SUB_PHASES: &[&str] = &[
     "gold",
     "impl",
-    "write",
-    "x-rate",
-    "sim-model",
-    "prune",
-    "candidates",
-    "bmc-search",
-    "bmc-claims",
-    "cover-bmc-search",
-    "cover-induct",
     "step",
     "cover-model",
     "map",
@@ -258,69 +161,6 @@ pub const SUB_PHASES: &[&str] = &[
     "hunt",
     "check",
 ];
-
-/// The engine of the proof. The certificate check decides in every case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Engine {
-    /// Our induction: the name and register pairs, then the simulation candidates.
-    Induct,
-    /// One claim of one step for each cone, with a fixed register map, on the shared proof engine
-    /// (`cones`). Its certificate has a form and a checker of its own (`sc_equiv_cert::cones`).
-    Cones,
-}
-
-impl Engine {
-    /// The value of the knob `equiv.engine`.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Induct => "induct",
-            Self::Cones => "cones",
-        }
-    }
-
-    /// The engine of a knob value, `None` for an unknown one.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "induct" => Some(Self::Induct),
-            "cones" => Some(Self::Cones),
-            _ => None,
-        }
-    }
-}
-
-/// The certificate checker that decides a proof.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Checker {
-    /// The pinned certifaiger, unmodified (the independent oracle of the agreement tests).
-    Certifaiger,
-    /// The own split checker of `sc-equiv-cert`, with the `CaDiCaL` and lrat-trim of the
-    /// pinned certifaiger. The default.
-    #[default]
-    Own,
-}
-
-impl Checker {
-    /// The value of the knob `equiv.checker`.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Certifaiger => "certifaiger",
-            Self::Own => "own",
-        }
-    }
-
-    /// The checker of a knob value, `None` for an unknown one.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "certifaiger" => Some(Self::Certifaiger),
-            "own" => Some(Self::Own),
-            _ => None,
-        }
-    }
-}
 
 /// The inputs of one run in netlist mode: the gold RTL against a gate-level netlist.
 #[derive(Debug, Clone)]
@@ -360,12 +200,6 @@ pub struct NetlistJob {
     /// The most loop iterations one procedural block of the gold design unrolls; one more is
     /// `EQV0127`.
     pub unroll_cap: u32,
-    /// The nodes the simulation candidates relate: latches only (the default), or gates too.
-    pub sim_scope: SimScope,
-    /// The engine of the proof (`equiv.engine`).
-    pub engine: Engine,
-    /// The certificate checker (`equiv.checker`).
-    pub checker: Checker,
     /// The architecture the gold model builds `*` in (`equiv.gold_mul`). It changes the
     /// structure of the gold model, never its function.
     pub gold_mul: MulArch,
@@ -377,9 +211,6 @@ pub struct NetlistJob {
     /// The outputs of the implementation left out (`equiv.ignore_outputs`, see
     /// `MiterSpec::ignored_outputs`).
     pub ignored_outputs: Vec<String>,
-    /// The folder of the log of the sweep calls (`equiv.sweep_log`), if any: a diagnostic that
-    /// changes no result (see `sweep_log`).
-    pub sweep_log: Option<PathBuf>,
 }
 
 /// The implementation input of a run.
@@ -409,14 +240,10 @@ struct Params<'a> {
     x_rate_limit: (u64, u64),
     seed: u64,
     unroll_cap: u32,
-    sim_scope: SimScope,
-    engine: Engine,
-    checker: Checker,
     gold_mul: MulArch,
     record: Option<&'a Path>,
     constants: &'a [(String, bool)],
     ignored_outputs: &'a [String],
-    sweep_log: Option<&'a Path>,
 }
 
 impl<'a> Params<'a> {
@@ -438,14 +265,10 @@ impl<'a> Params<'a> {
             x_rate_limit: j.x_rate_limit,
             seed: j.seed,
             unroll_cap: j.unroll_cap,
-            sim_scope: j.sim_scope,
-            engine: j.engine,
-            checker: j.checker,
             gold_mul: j.gold_mul,
             record: None,
             constants: &j.constants,
             ignored_outputs: &j.ignored_outputs,
-            sweep_log: j.sweep_log.as_deref(),
         }
     }
 
@@ -467,14 +290,10 @@ impl<'a> Params<'a> {
             x_rate_limit: j.x_rate_limit,
             seed: j.seed,
             unroll_cap: j.unroll_cap,
-            sim_scope: j.sim_scope,
-            engine: j.engine,
-            checker: j.checker,
             gold_mul: j.gold_mul,
             record: j.record.as_deref(),
             constants: &j.constants,
             ignored_outputs: &j.ignored_outputs,
-            sweep_log: j.sweep_log.as_deref(),
         }
     }
 }
@@ -628,45 +447,16 @@ pub fn run_netlist_corrupting_traces(
     )
 }
 
-/// Latches a test takes as 0 in the search besides the ones the fixed point finds.
-type ForceZero = fn(&Aig) -> Vec<LatchId>;
-
 /// Where a test reaches into a run. A run of a user has none of them.
 #[derive(Clone, Copy, Default)]
 struct Seams<'a> {
     /// Changes the text of every trace before the trace check reads it.
     corrupt: Option<fn(String) -> String>,
-    force_zero: Option<ForceZero>,
-    /// The seeded errors of the engine `cones`.
+    /// The seeded errors.
     faults: &'a [cones::Fault],
 }
 
-/// [`run_frontend_with_rules`] where the search also takes the latches `force` names as 0: a
-/// test of the checks behind the pruned search, which must catch a wrong prune (the trace check
-/// a wrong trace, the certificate check a wrong lemma).
-#[cfg(any(test, feature = "testing"))]
-#[must_use]
-pub fn run_frontend_forcing_zeros(
-    job: &FrontendJob,
-    runner: &dyn Runner,
-    meter: &dyn Meter,
-    rules: &Rules,
-    force: ForceZero,
-) -> Report {
-    run(
-        &Params::frontend(job),
-        runner,
-        meter,
-        *rules,
-        &Live::none(),
-        Seams {
-            force_zero: Some(force),
-            ..Seams::default()
-        },
-    )
-}
-
-/// [`run_netlist_with_rules`] of the engine `cones` with seeded errors of its register map or of
+/// [`run_netlist_with_rules`] with seeded errors of its register map or of
 /// its list of claims: a test of the check, which must never say `equivalent` with one that
 /// matters.
 #[cfg(any(test, feature = "testing"))]
@@ -703,9 +493,7 @@ fn report_stop(st: &mut State, phase: &str, knob: &str, stop: Option<SearchStop>
                 format!("the {phase} search used its work budget (`{knob}`) and stopped"),
             ));
         }
-        // Only the bounded searches stop on a conflict limit (EQV0022 means that); a step call of
-        // an induction that runs out is an answer, not a stop.
-        Some(SearchStop::Conflicts) if !phase.contains("induct") => {
+        Some(SearchStop::Conflicts) => {
             st.counts.push((format!("stopped-{phase}-conflicts"), 1));
             st.diags.push(Diagnostic::new(
                 EQV0022,
@@ -761,41 +549,26 @@ struct State {
     internal_errors: u64,
     refusals: u64,
     bits: Vec<OutputBit>,
-    accepted: bool,
     input_hashes: Vec<(String, String)>,
     model_hashes: Vec<(String, String)>,
     tools: Vec<ToolIdentity>,
     counts: Vec<(String, u64)>,
-    /// The claims of the engine `cones` that rest on chosen values, by the checker.
+    /// The claims that rest on chosen values, by the checker.
     chosen: u64,
-    /// The text of `register-unmatched.txt`, set when the candidates of a netlist run are made.
-    register_unmatched: Option<String>,
     /// The record file of the run (`equiv-record`), read with the netlist.
     record: Option<sc_equiv_search::record::Record>,
     sat_calls: u64,
-    /// The gold start checks of the claims (`claim_refuted`): how many ran, the work units
+    /// The gold start checks of the claims (`claims_refuted`): how many ran, the work units
     /// they used, how many stopped on their work budget or on the hang guard, and their wall
     /// time in milliseconds.
     claims: ClaimStats,
     /// The facts the RTL mapping read off the gold source, for the search.
     facts: sc_equiv_model::facts::Facts,
-    /// For each side-condition bad of the miter (`Miter::side_conditions`, same order): the first
-    /// replayed trace in which it holds. A refused side condition.
-    side_hits: Vec<Option<SideHit>>,
     /// The first difference of the wires of the two designs (`EQV0350`): the verdict is
     /// `different` whatever the logic check says.
     wire_diff: Option<Diagnostic>,
     /// The held inputs and the ports left out of the miter, for the verdict.
     held: sc_equiv_model::miter::Held,
-}
-
-/// A trace that shows a side-condition bad: the condition fires.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SideHit {
-    /// The first step of the trace in which the bad holds.
-    step: usize,
-    /// The file name of the trace, below `equiv/cex/`.
-    trace: String,
 }
 
 /// What the gold start checks of one search cost.
@@ -822,8 +595,7 @@ struct Ctx<'a> {
     live: &'a Live,
     /// The open phase of the run: it ends when the next begins or the run returns.
     slot: RefCell<Option<PhaseGuard>>,
-    force_zero: Option<ForceZero>,
-    /// Seeded errors of the engine `cones`, for its tests.
+    /// Seeded errors, for its tests.
     faults: &'a [cones::Fault],
 }
 
@@ -832,15 +604,6 @@ impl Ctx<'_> {
     fn begin(&self, name: &'static str) {
         *self.slot.borrow_mut() = None;
         *self.slot.borrow_mut() = Some(self.live.phase(name));
-    }
-
-    /// The step check of the inductions: one call per item with the conflicts of the budget,
-    /// or [`STEP_CONFLICTS`].
-    fn step_check(&self) -> StepCheck {
-        StepCheck::Each {
-            conflicts: self.p.budget.conflicts.unwrap_or(STEP_CONFLICTS),
-            lanes: true,
-        }
     }
 
     /// The budget of a bounded search: `bmc_work` units for the whole search and a conflict
@@ -899,8 +662,6 @@ fn run(
         p: job,
         runner,
         meter,
-        // The induction keeps fewer lemmas on the two-valued rail, see `ValueRail::KnownBits`; the
-        // engine `cones` sets its own rail.
         rules: rules
             .with_mul(job.gold_mul)
             .with_value_rail(ValueRail::KnownBits),
@@ -909,7 +670,6 @@ fn run(
         corrupt: seams.corrupt,
         live,
         slot: RefCell::new(None),
-        force_zero: seams.force_zero,
         faults: seams.faults,
     };
     let mut st = State::default();
@@ -1044,85 +804,6 @@ fn flush_stats(cx: &Ctx<'_>, st: &State) {
         load_average: load_average(),
     };
     let _ = write_file(&cx.layout.stats(), stats.to_json().as_bytes());
-}
-
-/// One line of `rounds.jsonl` for a row of an induction loop. The counters come first and are
-/// the same at every thread count; the times (`ms`, `slowest_call_us`) come last.
-fn row_line(row: &Row) -> String {
-    match row {
-        Row::Round(r) => format!(
-            "{{\"row\":\"round\",\"loop\":{},\"round\":{},\"candidates\":{},\"sat_calls\":{},\"sweep_calls\":{},\"sweep_conflicts\":{},\"sweep_unsat\":{},\"sweep_sat\":{},\"sweep_exhausted\":{},\"kept_unsat\":{},\"kept_sat\":{},\"sat\":{},\"drops\":{},\"replayed\":{},\"replay_work\":{},\"kept\":{},\"cut\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
-            r.loop_no,
-            r.round,
-            r.candidates,
-            r.sat_calls,
-            r.sweep_calls,
-            r.sweep_conflicts,
-            r.sweep_unsat,
-            r.sweep_sat,
-            r.sweep_exhausted,
-            r.kept_unsat,
-            r.kept_sat,
-            r.sat,
-            r.drops,
-            r.replayed,
-            r.replay_work,
-            r.kept,
-            r.cut,
-            r.ms,
-            r.slowest_call_us
-        ),
-        Row::Drop(_) => String::new(),
-        Row::Phase(p) => format!(
-            "{{\"row\":\"phase\",\"loop\":{},\"round\":{},\"reset\":{},\"kind\":\"{}\",\"group\":{},\"groups\":{},\"group_vars\":{},\"hyps\":{},\"calls\":{},\"sat\":{},\"exhausted\":{},\"unsat\":{},\"solver_vars_max\":{},\"conflicts_unsat\":{},\"conflicts_sat\":{},\"conflicts_exhausted\":{},\"kept_unsat\":{},\"kept_sat\":{},\"drops\":{},\"retries\":{},\"refines\":{},\"merges\":{},\"ands\":{},\"swept\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
-            p.loop_no,
-            p.round,
-            p.reset,
-            p.kind,
-            p.group,
-            p.groups,
-            p.group_vars,
-            p.hyps,
-            p.calls,
-            p.sat,
-            p.exhausted,
-            p.unsat,
-            p.solver_vars_max,
-            p.conflicts_unsat,
-            p.conflicts_sat,
-            p.conflicts_exhausted,
-            p.kept_unsat,
-            p.kept_sat,
-            p.drops,
-            p.retries,
-            p.refines,
-            p.merges,
-            p.ands,
-            p.swept,
-            p.ms,
-            p.slowest_call_us
-        ),
-    }
-}
-
-/// Appends the row to `rounds.jsonl`. The rows are bounded by the rounds and the items (one
-/// per phase and per `PHASE_ROW_CALLS` calls), not by the run time. Best effort, like
-/// `flush_stats`: a failed write is ignored.
-fn append_row(path: &Path, row: &Row) {
-    use std::io::Write;
-    if matches!(row, Row::Drop(_)) {
-        return;
-    }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = f.write_all(row_line(row).as_bytes());
-    }
 }
 
 fn peak_rss() -> Option<u64> {
@@ -1484,14 +1165,10 @@ fn put_bytes(st: &mut State, name: &str, path: &Path, bytes: &[u8]) -> bool {
 }
 
 /// The one call of the trace check: whether `trace` (the text of the witness file) drives the
-/// claimed bad property of the model file `model` to hold in its last step.
-fn check_trace(model: &TraceModel, trace: &str, claim: Claim) -> Result<(), String> {
-    use sc_equiv_aig::trace::{Claim as C, TraceVerdict};
-    let claim = match claim {
-        Claim::Bad(i) => C::Bad(i),
-        Claim::Cover(i) => C::Cover(i),
-    };
-    match model.check(trace, claim) {
+/// bad property `bad` of the model file `model` to hold in its last step.
+fn check_trace(model: &TraceModel, trace: &str, bad: u32) -> Result<(), String> {
+    use sc_equiv_aig::trace::{Claim, TraceVerdict};
+    match model.check(trace, Claim::Bad(bad)) {
         Ok(TraceVerdict::Confirmed { .. }) => Ok(()),
         Ok(TraceVerdict::NotReached) => {
             Err("the property does not hold in the last step".to_owned())
@@ -1500,7 +1177,7 @@ fn check_trace(model: &TraceModel, trace: &str, claim: Claim) -> Result<(), Stri
     }
 }
 
-/// The model file of a claim, read once: the read-only graph the replays share, or the text of
+/// The model file, read once: the read-only graph the replays share, or the text of
 /// the error that every replay against it reports.
 type ReadModel = Result<TraceModel, String>;
 
@@ -1508,32 +1185,8 @@ fn read_model(model: &[u8]) -> ReadModel {
     TraceModel::read(model).map_err(|e| e.to_string())
 }
 
-/// The claim a trace makes about the file it is checked against.
-#[derive(Clone, Copy)]
-enum Claim {
-    /// Bad `i` of `model.aig` holds in the last step.
-    Bad(u32),
-    /// Target `i` of `cover.aig` holds in the last step.
-    Cover(u32),
-}
-
-/// A trace of the search, written, read back and replayed. `Some(text)` only for a trace that
-/// the check confirms; an unconfirmed one is `EQV0007` and an internal error.
-fn confirmed(
-    cx: &Ctx<'_>,
-    st: &mut State,
-    model: &[u8],
-    trace: &Trace,
-    claim: Claim,
-    path: &Path,
-) -> Option<String> {
-    let checked = check_one(cx.corrupt, &read_model(model), trace, claim, path);
-    settle(st, checked, path)
-}
-
 /// What the check of one trace found, and the write of its file.
 struct Checked {
-    text: String,
     result: Result<(), String>,
     written: Result<(), Diagnostic>,
 }
@@ -1545,18 +1198,17 @@ fn check_one(
     corrupt: Option<fn(String) -> String>,
     model: &ReadModel,
     trace: &Trace,
-    claim: Claim,
+    bad: u32,
     path: &Path,
 ) -> Checked {
-    let (Claim::Bad(index) | Claim::Cover(index)) = claim;
     let mut buf = Vec::new();
-    let text = match write_trace(trace, &[index as usize], &mut buf) {
+    let text = match write_trace(trace, &[bad as usize], &mut buf) {
         Ok(()) => String::from_utf8_lossy(&buf).into_owned(),
         Err(e) => unreachable!("a write into a vector: {e}"),
     };
     let text = corrupt.map_or(text.clone(), |f| f(text));
     let result = match model {
-        Ok(m) => check_trace(m, &text, claim),
+        Ok(m) => check_trace(m, &text, bad),
         Err(e) => Err(e.clone()),
     };
     // Only a confirmed trace is evidence; an unconfirmed one is kept for the report of the
@@ -1567,28 +1219,24 @@ fn check_one(
         path.with_extension("unconfirmed")
     };
     let written = write_file(&target, text.as_bytes());
-    Checked {
-        text,
-        result,
-        written,
-    }
+    Checked { result, written }
 }
 
-/// The diagnostics and counts of a [`Checked`], in the order the caller settles them.
-fn settle(st: &mut State, c: Checked, path: &Path) -> Option<String> {
+/// Whether the trace of a [`Checked`] counts, with its diagnostics and counts.
+fn settle(st: &mut State, c: Checked, path: &Path) -> bool {
     if let Err(d) = c.written {
         st.internal_errors += 1;
         st.diags.push(d);
     }
     match c.result {
-        Ok(()) => Some(c.text),
+        Ok(()) => true,
         Err(why) => {
             st.internal_errors += 1;
             st.diags.push(Diagnostic::new(
                 EQV0007,
                 format!("the trace for {} was not confirmed: {why}", file_name(path)),
             ));
-            None
+            false
         }
     }
 }
@@ -1630,60 +1278,11 @@ fn write_waveform(
     }
 }
 
-/// `aig` with only the bads in `keep` (indices in increasing order), in that order. The inputs,
-/// latches and gates keep their variables, so literals of `aig` are literals of the result.
-/// Cost `O(size)`.
-fn restrict_bads(aig: &Aig, keep: &[u32]) -> Aig {
-    let names: Vec<&str> = aig.inputs().map(|(n, _)| n).collect();
-    let mut b = Aig::builder();
-    let mut ids = Vec::with_capacity(aig.latches().len());
-    for var in 1..=aig.num_vars() {
-        match aig.node(var) {
-            Some(Node::Input(k)) => {
-                b.input(names.get(k).copied().unwrap_or(""));
-            }
-            Some(Node::Latch(id)) => {
-                let l = &aig.latches()[id.index()];
-                ids.push(b.latch(l.name.clone(), l.init));
-            }
-            Some(Node::And(x, y)) => {
-                b.and(x, y);
-            }
-            None => {}
-        }
-    }
-    for (id, l) in ids.iter().zip(aig.latches()) {
-        b.set_next(*id, l.next);
-    }
-    for (n, lit) in aig.outputs() {
-        b.output(n.clone(), *lit);
-    }
-    for &k in keep {
-        if let Some((n, lit)) = aig.bads().get(k as usize) {
-            b.bad(n.clone(), *lit);
-        }
-    }
-    match b.finish() {
-        Ok(a) => a,
-        Err(e) => unreachable!("a copy of a valid graph: {e}"),
-    }
-}
-
-fn spend(cx: &Ctx<'_>, st: &mut State, units: u64) -> bool {
-    match cx.meter.charge(units) {
-        Ok(()) => true,
-        Err(d) => {
-            st.diags.push(d);
-            false
-        }
-    }
-}
-
 /// Whether the certificate check failed in a way that is a defect of the run, not a missing
 /// tool or a stop.
 fn is_defect(d: &Diagnostic) -> bool {
     let c = d.code();
-    !(*c == EQV0008 || *c == EQV0010 || *c == EQV0015 || *c == EQV0018)
+    !(*c == EQV0008 || *c == EQV0010 || *c == EQV0015)
 }
 
 /// The miter of the two models and, when gold has register bits that start with a flop of impl,
@@ -1717,7 +1316,7 @@ fn build_miters(
     spec.start_pairs = start_pairs(&m);
     st.counts
         .push(("start-pairs".to_owned(), spec.start_pairs.len() as u64));
-    // The miter without pairs stays for the gold start check of a trace (`claim_refuted`).
+    // The miter without pairs stays for the gold start check of a trace (`claims_refuted`).
     let mut unpaired = None;
     if !spec.start_pairs.is_empty() {
         let paired = match build(gold, imp, &spec, &cx.rules) {
@@ -1755,122 +1354,24 @@ fn check_wires(st: &mut State, gold: &Model, imp: &Model) {
     }
 }
 
-/// The rate of x on the targets of the cover, sampled from the end of the reset phase.
-fn cover_rates(cx: &Ctx<'_>, m: &Miter) -> Vec<(u64, u64)> {
-    let job = cx.p;
-    let p = cx.live.phase("x-rate");
-    let cover_sim = SimCache::new();
-    let pm = cx.live.phase("sim-model");
-    let cover_model = cover_sim.get(&m.cover);
-    drop(pm);
-    // The targets of the cover are 0 in the reset phase: sample from its end.
-    let rates = x_rate_from(
-        cover_model,
-        &m.cover,
-        job.sim_rounds,
-        SIM_STEPS + job.reset_steps.max(1),
-        job.seed,
-        job.reset_steps as usize,
-    );
-    drop(p);
-    rates
-}
-
 fn execute(cx: &Ctx<'_>, st: &mut State) {
-    let job = cx.p;
     cx.begin("read");
     let Some((gold, imp)) = load(cx, st, mapping_rules(cx)) else {
         return;
     };
     check_wires(st, &gold, &imp);
     flush_stats(cx, st);
-    if job.engine == Engine::Cones {
-        run_cones(cx, st, gold, imp);
-        return;
-    }
-
-    let Some((m, unpaired)) = build_miters(cx, st, &gold, &imp) else {
-        return;
-    };
-    model_counts(st, &m);
-    st.side_hits = vec![None; m.side_conditions.len()];
-    // No output bit: nothing to prove. The verdict is `Refused` with `EQV0012`.
-    if m.outputs.is_empty() {
-        return;
-    }
-    let size = u64::try_from(m.model.num_ands() + m.model.latches().len() + 1).unwrap_or(u64::MAX);
-    let p = cx.live.phase("write");
-    if !put_model(st, "model.aig", &cx.layout.model(), &m.model)
-        || !put_model(st, "cover.aig", &cx.layout.cover(), &m.cover)
-    {
-        st.bits = bits(&m, &[], &[], &[], &[]);
-        return;
-    }
-    let n = m.outputs.len();
-    let mut proved = false;
-    // The bits an accepted certificate covers, also short of a full proof.
-    let mut proved_bits: Vec<bool> = vec![false; n];
-    let mut different: Vec<bool> = vec![false; n];
-    // The bads an accepted certificate covers (`Proof::certified`), side-condition bads included.
-    let mut certified: Vec<u32> = Vec::new();
-    let mut cover: Vec<CoverStatus> = vec![CoverStatus::Open; n];
-    drop(p);
-    flush_stats(cx, st);
-    let rates = cover_rates(cx, &m);
-    flush_stats(cx, st);
-
-    if spend(cx, st, size) {
-        let unpaired = unpaired.as_ref().unwrap_or(&m);
-        let proof = prove(cx, st, &m, false);
-        proved = proof.full;
-        certified.clone_from(&proof.certified);
-        for &k in &proof.certified {
-            if let Some(b) = proved_bits.get_mut(k as usize) {
-                *b = true;
-            }
-        }
-        owned_together(&m.outputs, &mut proved_bits);
-        let lemmas = proof.proves;
-        if !proved {
-            let mut skip: Vec<u32> = lemmas.clone();
-            // A side-condition bad that a trace already shows needs no search of its own.
-            skip.extend(
-                m.side_conditions
-                    .iter()
-                    .zip(&st.side_hits)
-                    .filter(|(_, h)| h.is_some())
-                    .filter_map(|(o, _)| u32::try_from(o.bad).ok()),
-            );
-            skip.sort_unstable();
-            skip.dedup();
-            different = counterexamples(cx, st, &m, &skip, unpaired);
-        }
-        cover = covered(cx, st, &m);
-    }
-    settle_side_conditions(
-        st,
-        &gold,
-        &m,
-        proved,
-        &certified,
-        &mut proved_bits,
-        &mut cover,
-    );
-    st.accepted = proved;
-    if proved {
-        proved_bits = vec![true; n];
-    }
-    st.bits = bits(&m, &rates, &different, &cover, &proved_bits);
+    run_cones(cx, st, gold, imp);
 }
 
-/// The conflicts of a first solver call of the engine `cones` when the budget of the run sets
+/// The conflicts of a first solver call when the budget of the run sets
 /// none. The value of the measurements of `sc-prove` on the same cones (design page "Cones").
 const CONE_CONFLICTS: u64 = 1000;
 
 /// The rules of the RTL mapping: the check of one cone at a time needs the plain merge of unpacked
 /// aggregates (`Rules::with_plain_aggregates`).
 fn mapping_rules(cx: &Ctx<'_>) -> Rules {
-    cx.rules.with_plain_aggregates(cx.p.engine == Engine::Cones)
+    cx.rules.with_plain_aggregates(true)
 }
 
 fn changed() -> Diagnostic {
@@ -1898,7 +1399,7 @@ fn load_again(
     }
 }
 
-/// The graph of one step and the cover model of the engine `cones`.
+/// The graph of one step and the cover model.
 fn cone_models(
     cx: &Ctx<'_>,
     (gold, imp): (&Model, &Model),
@@ -1913,7 +1414,7 @@ fn cone_models(
     Ok((step, cover))
 }
 
-/// The engine `cones`: the claims of one step, the base, and the search for a difference when a
+/// The check: the claims of one step, the base, and the search for a difference when a
 /// claim fails.
 fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
     let job = cx.p;
@@ -2056,7 +1557,7 @@ fn put_shows(cx: &Ctx<'_>, st: &mut State, shows: &Shows) {
     }
 }
 
-/// Whether the checker accepts the proof of the engine `cones` for the compared bits in `proved`.
+/// Whether the checker accepts the proof for the compared bits in `proved`.
 /// It reads the step, what its literals are and the certificate from their files.
 fn certify_cones(
     cx: &Ctx<'_>,
@@ -2081,8 +1582,7 @@ fn certify_cones(
         cx.layout.cone_claims(),
         cx.layout.cone_certificate(),
     ];
-    // The two files of the design go to the verdict with their hashes, like the models of the other
-    // engines.
+    // The two files of the design go to the verdict with their hashes.
     let claims = cones::certify::claims(&step, cone_reset_steps(cx.p));
     let written = claims
         .map_err(|why| Diagnostic::new(EQV0034, why))
@@ -2109,15 +1609,11 @@ fn certify_cones(
     }
     // The checker reads its own copies.
     drop((step, certificate));
-    let limits = Limits {
-        time: cx.remaining(),
-        memory_bytes: cx.p.budget.memory_bytes,
-    };
     let checked = crate::cert::check_cones(
         (&tool.path, cx.runner),
         [&files[0], &files[1], &files[2]],
         &cx.layout.checker_log(),
-        &limits,
+        cx.remaining(),
         cx.p.budget.jobs.get(),
         proved,
     );
@@ -2153,7 +1649,7 @@ fn certify_cones(
     }
 }
 
-/// The steps of the reset phase of the engine `cones`: none without a clock.
+/// The steps of the reset phase: none without a clock.
 fn cone_reset_steps(job: &Params<'_>) -> u32 {
     if job.clock == &ClockSpec::None {
         0
@@ -2162,7 +1658,7 @@ fn cone_reset_steps(job: &Params<'_>) -> u32 {
     }
 }
 
-/// The compared bits with what the engine `cones` found; none is proved without a result.
+/// The compared bits with what the check found; none is proved without a result.
 fn cone_bits(step: &sc_equiv_model::step::Step, found: Option<&Outcome>) -> Vec<OutputBit> {
     let refs: Vec<OutputBitRef> = step
         .compares
@@ -2199,7 +1695,7 @@ fn cone_bits(step: &sc_equiv_model::step::Step, found: Option<&Outcome>) -> Vec<
         .collect()
 }
 
-/// The diagnostics of the engine `cones` beside the verdict.
+/// The diagnostics beside the verdict.
 fn cone_diagnostics(st: &mut State, found: &Outcome) {
     if let Some(d) = &found.refused {
         st.internal_errors += 1;
@@ -2259,7 +1755,7 @@ fn cone_diagnostics(st: &mut State, found: &Outcome) {
     }
 }
 
-/// Replays the runs that the search of the engine `cones` found on the miter, from reset, and checks
+/// Replays the runs that the search found on the miter, from reset, and checks
 /// the start of gold. Only a run that shows a defined gold bit that differs there makes a bit
 /// different.
 ///
@@ -2323,8 +1819,8 @@ fn cone_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool], trails: &[Trai
                 .map(|k| u32::try_from(*k).unwrap_or(u32::MAX))
                 .filter(|&target| {
                     let path = cx.layout.cex(target);
-                    let checked = check_one(cx.corrupt, &read, &trace, Claim::Bad(target), &path);
-                    settle(st, checked, &path).is_some()
+                    let checked = check_one(cx.corrupt, &read, &trace, target, &path);
+                    settle(st, checked, &path)
                 })
                 .collect();
             let pair = (&m, unpaired.as_ref().unwrap_or(&m));
@@ -2359,7 +1855,7 @@ fn cone_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool], trails: &[Trai
     flush_stats(cx, st);
 }
 
-/// The bits that a run of the engine `cones` shows to be different at most: each has a trace of its
+/// The bits that a run from reset shows to be different at most: each has a trace of its
 /// own on disk.
 const DIFFERENT_BITS: usize = 16;
 
@@ -2419,7 +1915,7 @@ fn miter_trace(m: &Miter, t: &Trail) -> Trace {
     }
 }
 
-/// The hang guard of the engine `cones`: it cancels the job when the time of the run is over or
+/// The hang guard: it cancels the job when the time of the run is over or
 /// the caller cancels. It decides where a run stops, never a result.
 struct Guard {
     job: sc_kernel::Job,
@@ -2482,157 +1978,6 @@ impl Guard {
     }
 }
 
-/// Records the loops of a staged induction in the counts and returns the last one,
-/// with the rounds and drops of both.
-fn staged_counts(st: &mut State, staged: sc_equiv_search::induct::Staged) -> Induction {
-    let mut ind = staged.last;
-    if let Some(one) = &staged.paired {
-        round_counts(st, "paired", one);
-        st.sat_calls += calls(one);
-        st.counts
-            .push(("lemmas-paired".to_owned(), one.lemmas.len() as u64));
-        st.counts
-            .push(("rounds-paired".to_owned(), u64::from(one.rounds)));
-    }
-    round_counts(st, "all", &ind);
-    st.sat_calls += calls(&ind);
-    for (k, b) in staged.batches.iter().enumerate() {
-        let stage = format!("batch{}", k + 2);
-        round_counts(st, &stage, b);
-        st.sat_calls += calls(b);
-        st.counts.push((format!("work-{stage}"), b.work));
-        st.counts
-            .push((format!("lemmas-{stage}"), b.lemmas.len() as u64));
-        st.counts
-            .push((format!("proved-bads-{stage}"), b.proves.len() as u64));
-    }
-    for (name, n) in [
-        ("cover-batches", u64::from(staged.cover.batches)),
-        ("cover-ctis", u64::from(staged.cover.ctis)),
-        ("cover-ctis-too-long", u64::from(staged.cover.too_long)),
-        ("cover-pairs", staged.cover.pairs),
-        ("cover-triples", staged.cover.triples),
-    ] {
-        st.counts.push((name.to_owned(), n));
-    }
-    st.counts.push(("work-all".to_owned(), ind.work));
-    st.counts.push((
-        "work-paired".to_owned(),
-        staged.paired.as_ref().map_or(0, |one| one.work),
-    ));
-    if let Some(one) = &staged.paired {
-        ind.rounds += one.rounds;
-        ind.drops.by_model += one.drops.by_model;
-        ind.drops.by_lanes += one.drops.by_lanes;
-        ind.drops.replayed += one.drops.replayed;
-    }
-    for b in &staged.batches {
-        ind.rounds += b.rounds;
-        ind.drops.by_model += b.drops.by_model;
-        ind.drops.by_lanes += b.drops.by_lanes;
-        ind.drops.replayed += b.drops.replayed;
-    }
-    ind
-}
-
-/// The step calls of an induction.
-fn calls(ind: &Induction) -> u64 {
-    ind.log.iter().map(|r| r.calls).sum()
-}
-
-/// The rounds of an induction in the counts: `induct-<stage>-<k>-<field>` for round `k` from 1
-/// (live items, calls, counterexamples, calls out of conflicts, drops, conflicts, assumption
-/// literals, ms, items settled without a call, sweep calls, sweep merges, sweep ms).
-fn round_counts(st: &mut State, stage: &str, ind: &Induction) {
-    for (k, r) in ind.log.iter().enumerate() {
-        for (field, v) in [
-            ("live", r.live),
-            ("calls", r.calls),
-            ("sat", r.sat),
-            ("exhausted", r.exhausted),
-            ("dropped", r.dropped),
-            ("conflicts", r.conflicts),
-            ("assumed", r.assumed),
-            ("ms", r.ms),
-            ("settled", r.settled),
-            ("sweep-calls", r.sweep_calls),
-            ("sweep-conflicts", r.sweep_conflicts),
-            ("sweep-unsat", r.sweep_unsat),
-            ("sweep-sat", r.sweep_sat),
-            ("sweep-exhausted", r.sweep_exhausted),
-            ("kept-unsat", r.kept_unsat),
-            ("kept-sat", r.kept_sat),
-            ("merges", r.merges),
-            ("sweep-ms", r.sweep_ms),
-            ("retries", r.retries),
-            ("retried", r.retried),
-            ("refines", r.refines),
-            ("replayed", r.replayed),
-            ("replay-work", r.replay_work),
-        ] {
-            st.counts
-                .push((format!("induct-{stage}-{}-{field}", k + 1), v));
-        }
-    }
-}
-
-/// The sizes of the miter: inputs, latches (all, and the declared register bits of each side),
-/// AND gates, bads and cover targets.
-fn model_counts(st: &mut State, m: &Miter) {
-    let (mut gold, mut imp) = (0usize, 0usize);
-    for (_, side, _) in m.names.iter() {
-        if side == Side::Gold {
-            gold += 1;
-        } else {
-            imp += 1;
-        }
-    }
-    for (name, n) in [
-        ("inputs", m.model.inputs().count()),
-        ("latches", m.model.latches().len()),
-        ("gold-register-bits", gold),
-        ("impl-register-bits", imp),
-        ("ands", m.model.num_ands()),
-        ("bads", m.model.bads().len()),
-        ("side-condition-bads", m.side_conditions.len()),
-        ("cover-targets", m.cover.bads().len()),
-    ] {
-        st.counts.push((name.to_owned(), n as u64));
-    }
-}
-
-/// The search AIG of `aig` (the model, the cover model or a restriction of either): the latches
-/// that stay 0 replaced by 0 (`sc_equiv_search::prune`), plus those a test forces.
-fn reduce(cx: &Ctx<'_>, aig: &Aig, m: &Miter) -> Reduced {
-    let mut zeros = zero_latches(aig);
-    if let Some(force) = cx.force_zero {
-        zeros.extend(force(aig));
-        zeros.sort_unstable();
-        zeros.dedup();
-    }
-    Reduced::with_zeros(
-        aig,
-        &m.rails,
-        &m.names,
-        m.first.unwrap_or(Lit::FALSE),
-        &zeros,
-    )
-}
-
-/// Which variables are the x latch of a gold value latch. `O(V + rails)`.
-fn x_latches(aig: &Aig, rails: &RailMap) -> Vec<bool> {
-    let mut is_x = vec![false; aig.num_vars() as usize + 1];
-    for (v, x) in rails.iter() {
-        if matches!(aig.node(v.var()), Some(Node::Latch(_)))
-            && !x.is_negated()
-            && matches!(aig.node(x.var()), Some(Node::Latch(_)))
-        {
-            is_x[x.var() as usize] = true;
-        }
-    }
-    is_x
-}
-
 /// The start pairs of rule "paired start": the register pairs by name of `m`
 /// (`regpair::register_pairs`, the polarity from the name table) whose latches are register
 /// bits of gold and impl with free starts in `m` (a register with an initial value, two-state
@@ -2676,474 +2021,6 @@ fn start_pairs(m: &Miter) -> Vec<StartPair> {
     out
 }
 
-/// The counts of the facts of the RTL mapping and of their candidates.
-fn rtl_counts(st: &mut State, facts: &Facts, rtl: &crate::facts::Expanded) {
-    let mut proposed = [0u64; 4];
-    for row in rtl.origin.iter().map(|&o| &rtl.facts[o]) {
-        let i = FactKind::ALL
-            .iter()
-            .position(|x| *x == row.kind)
-            .unwrap_or(0);
-        proposed[i] += 1;
-    }
-    for (i, k) in FactKind::ALL.iter().enumerate() {
-        let n = facts
-            .modules
-            .iter()
-            .flatten()
-            .filter(|f| f.kind == *k)
-            .count();
-        st.counts
-            .push((format!("rtl-facts-{}", k.name()), n as u64));
-        st.counts.push((
-            format!("rtl-facts-{}-unresolved", k.name()),
-            facts.unresolved[i],
-        ));
-        st.counts
-            .push((format!("candidates-rtl-{}", k.name()), proposed[i]));
-    }
-    st.counts
-        .push(("rtl-positions-dropped".to_owned(), facts.positions_dropped));
-    st.counts
-        .push(("rtl-facts-too-wide".to_owned(), rtl.too_wide));
-    st.counts.push((
-        "rtl-clauses-without-literals".to_owned(),
-        rtl.clauses_without_lits,
-    ));
-    st.counts
-        .push(("rtl-clauses-capped".to_owned(), rtl.capped));
-}
-
-/// The search AIG of the model, with its sizes in the counts.
-fn search_model(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Reduced {
-    let red = reduce(cx, &m.model, m);
-    let is_x = x_latches(&m.model, &m.rails);
-    let zero_x = red
-        .zeros()
-        .iter()
-        .filter_map(|id| m.model.latch(*id))
-        .filter(|l| is_x[l.var as usize])
-        .count();
-    for (name, n) in [
-        ("model-ands", m.model.num_ands()),
-        ("model-latches", m.model.latches().len()),
-        ("x-latches", is_x.iter().filter(|b| **b).count()),
-        ("zero-latches", red.zeros().len()),
-        ("zero-x-latches", zero_x),
-        ("search-ands", red.aig.num_ands()),
-        ("search-latches", red.aig.latches().len()),
-    ] {
-        st.counts.push((name.to_owned(), n as u64));
-    }
-    red
-}
-
-/// The candidate lemmas of the search on the search AIG `r`, without repeats, how many of them
-/// come first from the name and register pairs, and the simulation candidates for the second
-/// loop of the proof (in netlist mode; empty in frontend mode). In netlist mode the list starts
-/// with the exact name pairs and the register pairs by name (`seeds`); in frontend mode it is
-/// the name pairs and the simulation candidates, sorted. The size of each source goes to the
-/// counts of `st` when there is one.
-fn lemma_candidates(
-    job: &Params<'_>,
-    sim: &SimCache,
-    mut st: Option<&mut State>,
-    r: &Reduced,
-    rtl: &[Candidate],
-) -> (Vec<Candidate>, usize, Vec<Candidate>) {
-    if matches!(job.imp, ImplSrc::Netlist(_)) {
-        let record = st.as_deref_mut().and_then(|s| s.record.take());
-        let s = seeds_with_record_on(
-            sim,
-            &r.aig,
-            &r.names,
-            &r.rails,
-            (job.sim_rounds, SIM_STEPS, job.seed),
-            job.sim_scope,
-            rtl,
-            record.as_ref(),
-        );
-        for (name, n) in [
-            ("candidates-names", s.names),
-            ("candidates-registers", s.registers),
-            ("candidates-sim", s.sim),
-            ("candidates-x-zero", s.x_zeros),
-            ("candidates-register-classes", s.reg_classes),
-            ("candidates-excused", s.excused),
-            ("candidates-excused-bits-cut", s.excused_bits_cut),
-            ("candidates-x-guards", s.x_guards),
-            ("candidates-x-guard-latches", s.x_guard_latches),
-            ("candidates-holds", s.holds),
-            ("candidates-rtl", s.rtl),
-            ("register-pairs", s.reg_stats.paired),
-            ("register-unmatched-gold", s.reg_stats.unmatched_gold),
-            ("register-unmatched-impl", s.reg_stats.unmatched_impl),
-            ("register-ambiguous-names", s.reg_stats.ambiguous_names),
-        ] {
-            if let Some(st) = st.as_deref_mut() {
-                st.counts.push((name.to_owned(), n as u64));
-            }
-        }
-        if let Some(st) = st.as_deref_mut() {
-            st.record = record;
-        }
-        if let Some(st) = st.as_deref_mut().filter(|st| st.record.is_some()) {
-            for (name, n) in [
-                ("candidates-record-const", s.record_const),
-                ("candidates-record-merge", s.record_merge),
-                ("record-unpaired", s.record_unpaired),
-                ("candidates-holds-in-record", s.record_holds),
-            ] {
-                st.counts.push((name.to_owned(), n as u64));
-            }
-        }
-        if let Some(st) = st {
-            st.register_unmatched = Some(s.unmatched.render());
-        }
-        return (s.candidates, s.paired, s.simulated);
-    }
-    let mut c = name_pairs(&r.aig, &r.names);
-    let sim = candidates_on(
-        sim.get(&r.aig),
-        &r.aig,
-        &r.rails,
-        job.sim_rounds,
-        SIM_STEPS,
-        job.seed,
-        job.sim_scope,
-    );
-    if let Some(st) = st {
-        st.counts
-            .push(("candidates-names".to_owned(), c.len() as u64));
-        st.counts
-            .push(("candidates-sim".to_owned(), sim.len() as u64));
-    }
-    c.extend(sim);
-    c.extend_from_slice(rtl);
-    c.sort_unstable();
-    c.dedup();
-    let n = c.len();
-    (c, n, Vec::new())
-}
-
-/// Steps 3 and 4: the lemmas, and if they prove every bad, the witness and the certificate.
-/// `true` only for an accepted certificate of the full model. With `paired_only` the
-/// induction runs on the name and register pairs alone (engine `both`; in frontend mode all
-/// candidates are pairs).
-#[allow(
-    clippy::too_many_lines,
-    reason = "one pass: the induction, then the full or the partial certificate"
-)]
-fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
-    cx.begin("induct");
-    let p = cx.live.phase("prune");
-    let first = m.first.unwrap_or(Lit::FALSE);
-    let red = search_model(cx, st, m);
-    drop(p);
-    flush_stats(cx, st);
-    let p = cx.live.phase("candidates");
-    // The simulation model of the search AIG, made once for the candidates, the covering clauses
-    // and the lanes of the induction.
-    let sim = hold_of(m, cx.p.reset_steps);
-    let pm = cx.live.phase("sim-model");
-    let n_resets = sim.get(&red.aig).reset_inputs();
-    drop(pm);
-    st.counts
-        .push(("sim-reset-inputs".to_owned(), n_resets as u64));
-    let facts = std::mem::take(&mut st.facts);
-    let rtl = crate::facts::expand(m, &facts, &red);
-    rtl_counts(st, &facts, &rtl);
-    let (mut paired, n_paired, mut simulated) =
-        lemma_candidates(cx.p, &sim, Some(st), &red, &rtl.candidates);
-    paired.truncate(n_paired);
-    if let Some(text) = st.register_unmatched.take()
-        && let Err(d) = write_file(&cx.layout.register_unmatched(), text.as_bytes())
-    {
-        st.diags.push(d);
-    }
-    if paired_only {
-        simulated.clear();
-    }
-    drop(p);
-    flush_stats(cx, st);
-    let n_cands = paired.len() + simulated.len();
-    let budget = cx.search_budget(st, "induct", cx.p.budget.induct_work);
-    // The name and register pairs go to a fixed point on their own first, then their lemmas
-    // with the simulation candidates (`induct_staged`). Both loops share the budget.
-    let cover = CoverParams::new(Simulation {
-        rounds: cx.p.sim_rounds,
-        steps: SIM_STEPS,
-        seed: cx.p.seed,
-    });
-    let rounds_path = cx.layout.rounds();
-    // The rows of `drops.tsv` go to the file as each round ends, named with the model, on the
-    // thread of the loop; the table written below replaces the file when the loops end.
-    let live = crate::drops::Live::new(&m.model, &m.names, &red, first, &cx.layout.drops());
-    // The first drop of each candidate, for the fate column of `facts.tsv`.
-    let fates: std::sync::Mutex<std::collections::BTreeMap<Candidate, crate::facts::Drop>> =
-        std::sync::Mutex::default();
-    let sweep_log = match cx.p.sweep_log.map(crate::sweep_log::SweepLog::open) {
-        Some(Ok(l)) => Some(l),
-        Some(Err(d)) => {
-            st.diags.push(d);
-            None
-        }
-        None => None,
-    };
-    let progress = Progress::new(|r| {
-        append_row(&rounds_path, r);
-        match r {
-            Row::Drop(d) => {
-                if let sc_equiv_search::induct::DropItem::Cand(c) = d.dropped.item {
-                    fates
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .entry(c)
-                        .or_insert(crate::facts::Drop {
-                            loop_no: d.loop_no,
-                            round: d.dropped.round,
-                            cause: d.dropped.cause.name(),
-                        });
-                }
-                live.drop_row(d);
-            }
-            Row::Round(_) => live.round_end(),
-            Row::Phase(_) => {}
-        }
-    });
-    // The side of each latch of the search AIG, for the rows of the sweep log.
-    let progress = match &sweep_log {
-        Some(l) => {
-            let mut sides = vec![0u8; red.aig.latches().len()];
-            let mut names = vec![String::new(); sides.len()];
-            for (id, side, name) in red.names.iter() {
-                if let Some(n) = names.get_mut(id.index()) {
-                    name.clone_into(n);
-                }
-                if let Some(s) = sides.get_mut(id.index()) {
-                    *s = match side {
-                        Side::Gold => 1,
-                        Side::Impl => 2,
-                    };
-                }
-            }
-            l.write_latches(&sides, &names);
-            progress.with_sweep_log(sides, &names, |e| l.event(e))
-        }
-        None => progress,
-    };
-    let staged = induct_covered_on(
-        &sim,
-        &red.aig,
-        &red.rails,
-        red.first,
-        paired,
-        simulated,
-        &budget,
-        cx.step_check(),
-        &cover,
-        Some(&progress),
-    );
-    drop(progress);
-    if let Some(d) = sweep_log.and_then(crate::sweep_log::SweepLog::finish) {
-        st.diags.push(d);
-    }
-    let stop = staged.stop;
-    let mut loops: Vec<(String, &Induction)> = Vec::new();
-    match &staged.paired {
-        Some(one) => loops.push(("paired".to_owned(), one)),
-        None => loops.push(("single".to_owned(), &staged.last)),
-    }
-    for (k, b) in staged.batches.iter().enumerate() {
-        loops.push((format!("batch{}", k + 2), b));
-    }
-    let table = crate::drops::table(&m.model, &m.names, &red, first, &loops);
-    if let Err(d) = write_file(&cx.layout.drops(), table.as_bytes()) {
-        st.diags.push(d);
-    }
-    let roots = crate::roots::table(&m.model, &m.names, &red, first, &loops);
-    if let Err(d) = write_file(&cx.layout.roots(), roots.as_bytes()) {
-        st.diags.push(d);
-    }
-    for (name, n) in crate::roots::counts(&loops) {
-        st.counts.push((name.to_owned(), n));
-    }
-    let ind = staged_counts(st, staged);
-    report_stop(st, "induct", "equiv.induct_work", stop);
-    for (name, n) in [
-        ("candidates", n_cands),
-        ("lemmas", ind.lemmas.len()),
-        ("proved-bads", ind.proves.len()),
-        ("rounds", ind.rounds as usize),
-        (
-            "drops-sat",
-            usize::try_from(ind.drops.by_model).unwrap_or(usize::MAX),
-        ),
-        (
-            "drops-lanes",
-            usize::try_from(ind.drops.by_lanes).unwrap_or(usize::MAX),
-        ),
-        (
-            "drops-replayed",
-            usize::try_from(ind.drops.replayed).unwrap_or(usize::MAX),
-        ),
-    ] {
-        st.counts.push((name.to_owned(), n as u64));
-    }
-    flush_stats(cx, st);
-    let kept = rtl.kinds_of(&ind.lemmas);
-    for (k, n) in FactKind::ALL.iter().zip(kept) {
-        st.counts.push((format!("lemmas-rtl-{}", k.name()), n));
-    }
-    if !rtl.facts.is_empty()
-        && let Err(d) = write_file(
-            &cx.layout.facts(),
-            rtl.table(
-                &ind.lemmas,
-                &fates
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            )
-            .as_bytes(),
-        )
-    {
-        st.diags.push(d);
-    }
-    let bads = m.model.bads().len();
-    let proves = if ind.stopped.is_some() {
-        Vec::new()
-    } else {
-        ind.proves.clone()
-    };
-    let none = Proof {
-        full: false,
-        certified: Vec::new(),
-        proves: proves.clone(),
-    };
-    if ind.stopped.is_some() || bads == 0 || proves.is_empty() {
-        return none;
-    }
-    let full = proves.len() == bads;
-    // The shared outputs of library cells are sound only while every cell input bad holds, so
-    // a partial proof counts only when it holds all of them.
-    if !full && !cell_inputs_held(&m.outputs, &proves) {
-        return none;
-    }
-    // A partial certificate keeps every side-condition bad: a result of the miter holds only on
-    // the runs where no side condition fires. One bad unproved, no output bit is.
-    if !full && !side_conditions_held(&m.side_conditions, &proves) {
-        return none;
-    }
-
-    cx.begin("cert");
-    // The lemmas in model literals, after the facts the search assumed: each zero latch is 0.
-    let mut lemmas = red.zero_lemmas();
-    lemmas.extend(ind.lemmas.iter().filter_map(|c| red.lemma_back(*c)));
-    st.counts
-        .push(("witness-lemmas".to_owned(), lemmas.len() as u64));
-    // A proof of some bads only is checked against the cone of influence of those bads in
-    // `model.aig` (`cone::cut`), with a witness for exactly those and the lemmas that lie in
-    // the cone, in its literals.
-    let mut rails = red.back_rails().clone();
-    let mut first_w = first;
-    let mut extras = Extras::none(m.model.num_vars());
-    let (model, model_path, witness_path, log, all) = if full {
-        (
-            None,
-            cx.layout.model(),
-            cx.layout.witness(),
-            cx.layout.checker_log(),
-            proves.clone(),
-        )
-    } else {
-        let c = cone::cut_with(&m.model, &extras, &proves, first, &lemmas, &rails);
-        // Every proved index names a bad of `model.aig`, so the cut holds one bad per index;
-        // anything else would certify bads the cut does not hold.
-        if c.aig.bads().len() != proves.len() {
-            st.internal_errors += 1;
-            st.diags.push(Diagnostic::new(
-                EQV0006,
-                format!(
-                    "the cone of {} proved bads holds {} bads",
-                    proves.len(),
-                    c.aig.bads().len()
-                ),
-            ));
-            return none;
-        }
-        let (kept, kept_rails) = cone::lemmas(&c, &lemmas, &rails);
-        lemmas = kept;
-        rails = kept_rails;
-        first_w = c.lit(first).unwrap_or(first);
-        st.counts.push((
-            "cert-partial-latches".to_owned(),
-            c.aig.latches().len() as u64,
-        ));
-        st.counts
-            .push(("cert-partial-ands".to_owned(), c.aig.num_ands() as u64));
-        st.counts
-            .push(("cert-partial-lemmas".to_owned(), lemmas.len() as u64));
-        if !put_model(st, "model-partial.aig", &cx.layout.model_partial(), &c.aig) {
-            return none;
-        }
-        extras = c.extras;
-        (
-            Some(c.aig),
-            cx.layout.model_partial(),
-            cx.layout.witness_partial(),
-            cx.layout.checker_partial_log(),
-            (0..u32::try_from(proves.len()).unwrap_or(u32::MAX)).collect(),
-        )
-    };
-    let target = model.as_ref().unwrap_or(&m.model);
-    let w = match witness_with(target, &extras, &lemmas, &rails, first_w, &all).map(|(w, _)| w) {
-        Ok(w) => w,
-        Err(e) => {
-            st.internal_errors += 1;
-            st.diags.push(Diagnostic::new(
-                EQV0006,
-                format!("no witness for proved bads: {e:?}"),
-            ));
-            return none;
-        }
-    };
-    let name = if full {
-        "witness.aig"
-    } else {
-        "witness-partial.aig"
-    };
-    if !put_model(st, name, &witness_path, &w) {
-        return none;
-    }
-    let ok = certify(cx, st, &model_path, &witness_path, &log);
-    flush_stats(cx, st);
-    Proof {
-        full: ok && full,
-        certified: if ok { proves.clone() } else { Vec::new() },
-        proves,
-    }
-}
-
-/// Whether every cell input bad (kind [`BadKind::CellInput`], never the label: an escaped
-/// identifier can be named `inst:b`) of `outputs` is in `proves` (increasing). The shared
-/// outputs of the library cells are sound only while the cells read the same values on both
-/// sides, which those bads say.
-fn cell_inputs_held(outputs: &[OutputBitRef], proves: &[u32]) -> bool {
-    outputs
-        .iter()
-        .enumerate()
-        .filter(|(_, o)| o.kind == BadKind::CellInput)
-        .all(|(k, _)| u32::try_from(k).is_ok_and(|k| proves.binary_search(&k).is_ok()))
-}
-
-/// Whether every side-condition bad of `side_conditions` (by position in `model.aig`, never by
-/// label) is in `proves` (increasing).
-fn side_conditions_held(side_conditions: &[SideConditionBad], proves: &[u32]) -> bool {
-    side_conditions
-        .iter()
-        .all(|o| u32::try_from(o.bad).is_ok_and(|b| proves.binary_search(&b).is_ok()))
-}
-
 /// A bit of a three-state port owns two bads, the enable (kind [`BadKind::TristateEnable`])
 /// and right after it its value (`miter::build` makes them together): it counts as proved only
 /// when both are, so each such pair of `proved` keeps the and of the two. The kind names the
@@ -3158,304 +2035,21 @@ fn owned_together(outputs: &[OutputBitRef], proved: &mut [bool]) {
     }
 }
 
-/// What the induction of [`prove`] gave.
-struct Proof {
-    /// certifaiger accepted a certificate of `model.aig` with every bad.
-    full: bool,
-    /// The bads (of `model.aig`) that an accepted certificate covers: every bad with `full`,
-    /// the proved ones after an accepted partial certificate, or none.
-    certified: Vec<u32>,
-    /// The bads the induction proved, certified or not (increasing).
-    proves: Vec<u32>,
-}
-
-/// Asks the pinned certifaiger whether `witness` is a certificate of `model` (`model.aig`, the
-/// exact model file with every bad, or `model-partial.aig`, the cone of influence of the bads
-/// of a partial proof in that file), with the checker log in `log`. `true` only for
-/// `CertOutcome::Accepted`.
-fn certify(cx: &Ctx<'_>, st: &mut State, model: &Path, witness: &Path, log: &Path) -> bool {
-    let tool = match cx.runner.identify(Tool::Certifaiger) {
-        Ok(t) => t,
-        Err(d) => {
-            st.diags.push(d);
-            return false;
-        }
-    };
-    if !st.tools.contains(&tool) {
-        st.tools.push(tool.clone());
-    }
-    let limits = Limits {
-        time: cx.remaining(),
-        memory_bytes: cx.p.budget.memory_bytes,
-    };
-    let res = match cx.p.checker {
-        Checker::Certifaiger => check(cx.runner, model, witness, log, &limits).map(|_| ()),
-        Checker::Own => crate::cert::check_own(
-            &tool.path,
-            model,
-            witness,
-            log,
-            &limits,
-            cx.p.budget.jobs.get(),
-            &[],
-        ),
-    };
-    match res {
-        Ok(()) => true,
-        Err(d) => {
-            if is_defect(&d) {
-                st.internal_errors += 1;
-            }
-            st.diags.push(d);
-            false
-        }
-    }
-}
-
-/// Step 5: bounded search for the bads not in `skip` (sorted: the bads the lemmas prove and
-/// those rIC3 refuted). Every trace is checked on `model.aig`, then by the gold start check of
-/// [`claim_refuted`] on `unpaired` (the miter without start pairs; `m` itself when it has
-/// none). The flags say which bad has a confirmed counterexample.
-fn counterexamples(
-    cx: &Ctx<'_>,
-    st: &mut State,
-    m: &Miter,
-    skip: &[u32],
-    unpaired: &Miter,
-) -> Vec<bool> {
-    cx.begin("bmc");
-    let n = m.model.bads().len();
-    let mut found = vec![false; n];
-    let bytes = std::fs::read(cx.layout.model()).unwrap_or_default();
-    // Only the bads the lemmas did not prove: one restricted graph, one shared unrolling.
-    let unproved: Vec<u32> = (0..u32::try_from(n).unwrap_or(u32::MAX))
-        .filter(|k| skip.binary_search(k).is_err())
-        .collect();
-    let sub = reduce(cx, &restrict_bads(&m.model, &unproved), m);
-    let budget = cx.bmc_budget(st, "bmc");
-    let p = cx.live.phase("bmc-search");
-    let (results, work) = covers_observed(&sub.aig, cx.p.bmc_depth, &budget, &mut |p| {
-        show_progress(cx, st, "bmc", p);
-    });
-    drop(p);
-    flush_stats(cx, st);
-    st.counts.push(("work-bmc".to_owned(), work));
-    st.counts
-        .push(("bmc-unproved".to_owned(), unproved.len() as u64));
-    st.counts.push((
-        "bmc-traces".to_owned(),
-        results
-            .iter()
-            .filter(|(_, r)| matches!(r, BmcResult::Trace(_)))
-            .count() as u64,
-    ));
-    report_stop(st, "bmc", "equiv.bmc_work", first_stop(&results));
-    st.sat_calls += 1;
-    let claims = cx.live.phase("bmc-claims");
-    for (k, r) in results {
-        let Some(&target) = unproved.get(k as usize) else {
-            continue;
-        };
-        if let BmcResult::Trace(trace) = r {
-            let trace = sub.trace_back(&trace);
-            let claim = Claim::Bad(target);
-            let Some(text) = confirmed(cx, st, &bytes, &trace, claim, &cx.layout.cex(target))
-            else {
-                continue;
-            };
-            if target as usize >= m.outputs.len() {
-                // A side-condition bad: the trace is a refusal (`report_side_conditions`),
-                // no difference.
-                if !note_side_hits(st, m, &bytes, &text, &cx.layout.cex(target)) {
-                    write_waveform(
-                        st,
-                        &m.model,
-                        &m.names,
-                        &trace,
-                        target,
-                        &cx.layout.cex_vcd(target),
-                    );
-                }
-                continue;
-            }
-            if note_side_hits(st, m, &bytes, &text, &cx.layout.cex(target))
-                && claim_refuted(cx, st, m, unpaired, &trace, target, &budget)
-            {
-                found[target as usize] = true;
-                write_waveform(
-                    st,
-                    &m.model,
-                    &m.names,
-                    &trace,
-                    target,
-                    &cx.layout.cex_vcd(target),
-                );
-            }
-        }
-    }
-    drop(claims);
-    flush_claims(cx, st);
-    report_stop(st, "claims", "equiv.bmc_work", st.claims.first_stop);
-    flush_stats(cx, st);
-    found
-}
-
-/// Reads the replay of a confirmed trace for the side-condition bads: records, for each
-/// side-condition bad that holds in some step of `text` and has no trace yet, the first such
-/// step and the trace file `path` (`SideHit`). `true` when no side-condition bad holds in any
-/// step of the trace (also without side conditions). A trace ends at the failing step of its
-/// bad, so "any step of the trace" is "up to and including the failing step". A replay that
-/// fails is an internal error (`EQV0007`) and reads as a hit, so no difference rests on it.
-fn note_side_hits(st: &mut State, m: &Miter, model: &[u8], text: &str, path: &Path) -> bool {
-    if m.side_conditions.is_empty() {
-        return true;
-    }
-    let bads: Vec<u32> = m
-        .side_conditions
-        .iter()
-        .map(|o| u32::try_from(o.bad).unwrap_or(u32::MAX))
-        .collect();
-    match sc_equiv_aig::first_hits(model, text, &bads) {
-        Ok(hits) => {
-            let file = file_name(path);
-            let mut clean = true;
-            for (slot, hit) in st.side_hits.iter_mut().zip(hits) {
-                if let Some(step) = hit {
-                    clean = false;
-                    if slot.is_none() {
-                        *slot = Some(SideHit {
-                            step,
-                            trace: file.clone(),
-                        });
-                    }
-                }
-            }
-            clean
-        }
-        Err(e) => {
-            st.internal_errors += 1;
-            st.diags.push(Diagnostic::new(
-                EQV0007,
-                format!(
-                    "the side-condition bads of the trace for {} could not be replayed: {e}",
-                    file_name(path)
-                ),
-            ));
-            false
-        }
-    }
-}
-
-/// Rule "side conditions": an output bit counts as proved only when every side-condition bad is
-/// covered too (`prove` already builds no partial certificate otherwise; this keeps the
-/// bookkeeping closed whatever the stages above did). Then the side conditions are reported
-/// ([`report_side_conditions`]). A cover target proved unreachable on the model does not carry
-/// over to the run where a side condition fires, so with one not covered it reads open.
-fn settle_side_conditions(
-    st: &mut State,
-    gold: &Model,
-    m: &Miter,
-    proved: bool,
-    certified: &[u32],
-    proved_bits: &mut [bool],
-    cover: &mut [CoverStatus],
-) {
-    let covered = proved || side_conditions_held(&m.side_conditions, certified);
-    if !covered {
-        for b in proved_bits.iter_mut() {
-            *b = false;
-        }
-        for c in cover.iter_mut() {
-            if *c == CoverStatus::Unreachable {
-                *c = CoverStatus::Open;
-            }
-        }
-    }
-    report_side_conditions(st, gold, m, covered);
-}
-
-/// The end of the side-condition rules: each side-condition bad that no accepted certificate
-/// covers (`covered` says all are) and that a replayed trace shows is a refusal with the code
-/// and message of the construct that recorded it, the instance, the step and the trace file;
-/// each one neither covered nor shown is `EQV0025`. Both in the order of the side conditions,
-/// so the output does not depend on the threads.
-fn report_side_conditions(st: &mut State, gold: &Model, m: &Miter, covered: bool) {
-    if m.side_conditions.is_empty() {
-        return;
-    }
-    if covered {
-        // A certificate of the full model and a replayed trace of one of its bads cannot both
-        // be right: the checker or the lowering is broken.
-        if st.side_hits.iter().any(Option::is_some) {
-            st.internal_errors += 1;
-            st.diags.push(Diagnostic::new(
-                EQV0006,
-                "an accepted certificate covers a side-condition bad that a replayed trace shows",
-            ));
-        }
-        return;
-    }
-    for (k, sc) in m.side_conditions.iter().enumerate() {
-        let Some(c) = gold.side_conditions.get(sc.side_condition) else {
-            st.internal_errors += 1;
-            st.diags.push(Diagnostic::new(
-                EQV0006,
-                format!(
-                    "the side-condition bad `{}` names no side condition of gold",
-                    sc.label
-                ),
-            ));
-            continue;
-        };
-        let mut base = c.refusal.clone();
-        let place = if sc.path.is_root() {
-            "the top module".to_owned()
-        } else {
-            format!("instance `{}`", sc.path.as_flat())
-        };
-        if let Some(hit) = st.side_hits.get(k).and_then(Clone::clone) {
-            base.message = format!(
-                "{}; the side condition fires in {place} in step {} of the trace cex/{} ({})",
-                base.message, hit.step, hit.trace, sc.label
-            );
-            refuse(st, vec![base]);
-        } else {
-            let message = format!(
-                "no certificate covers `{}` and no trace shows it: {}",
-                sc.label, base.message
-            );
-            st.diags.push(Diagnostic::new(EQV0025, message));
-        }
-    }
-}
+/// The gates that the starts of gold reach in the unrolled miter at most, 16 bytes each: a check
+/// with more is not run, and the bit stays undecided.
+const START_GATES: usize = 1 << 25;
 
 /// Rule "paired start", the refutation of the claim: a trace fixes one gold start, so it
 /// counts as `different` only when no gold start matches. The check fixes
 /// the impl starts and the inputs of the trace, leaves every free gold start free, and asks
-/// whether some gold start keeps the bit of the trace equal (its bad of the miter without
+/// whether some gold start keeps a bit of the trace equal (its bad of the miter without
 /// pairs is false) in every step of the trace. UNSAT confirms the difference of that bit, so
 /// it refutes the claim; a difference that needs two bits at once stays undecided; SAT refutes only the pairing
 /// (`EQV0016`) and the bit stays undecided; a check that cannot run or stops leaves it
 /// undecided. The result is written next to the trace. A miter without a free gold start
 /// needs no check.
-fn claim_refuted(
-    cx: &Ctx<'_>,
-    st: &mut State,
-    m: &Miter,
-    m0: &Miter,
-    trace: &Trace,
-    target: u32,
-    budget: &SearchBudget,
-) -> bool {
-    claims_refuted(cx, st, (m, m0), trace, &[target], budget) == [true]
-}
-
-/// The gates that the starts of gold reach in the unrolled miter at most, 16 bytes each: a check
-/// with more is not run, and the bit stays undecided.
-const START_GATES: usize = 1 << 25;
-
-/// [`claim_refuted`] for several bits of one trace, with one answer for each: they share the
-/// unrolling and the solver.
+///
+/// The bits `targets` of one trace share the unrolling and the solver, with one answer for each.
 fn claims_refuted(
     cx: &Ctx<'_>,
     st: &mut State,
@@ -3589,26 +2183,6 @@ fn settle_start(
     refuted == Some(true)
 }
 
-/// Shows a bounded search while it runs: the counts `<phase>-at-*` hold its progress (replaced
-/// at each call, so they do not grow) and the statistics are flushed. Written at most once per
-/// target and frame.
-fn show_progress(cx: &Ctx<'_>, st: &mut State, phase: &str, p: &BmcProgress) {
-    let prefix = format!("{phase}-at-");
-    st.counts.retain(|(n, _)| !n.starts_with(&prefix));
-    for (name, v) in [
-        ("frame", u64::from(p.frame)),
-        ("open", p.open),
-        ("calls", p.calls),
-        ("work", p.work),
-        ("call-ms", p.ms),
-        ("max-call-ms", p.max_call_ms),
-        ("max-call-work", p.max_call_work),
-    ] {
-        st.counts.push((format!("{prefix}{name}"), v));
-    }
-    flush_stats(cx, st);
-}
-
 /// The budget of the next gold start check: the work the earlier checks left of `total`, and
 /// the conflict limit of a call ([`BMC_CONFLICTS`] unless `base` sets one). `None` when the
 /// budget is used, so the checks of a run take at most `total` units together plus the unit of
@@ -3697,7 +2271,7 @@ impl StartGates for Ternary {
     }
 }
 
-/// The combinational graph of the gold start check of [`claim_refuted`]: [`unroll_starts`] as a
+/// The combinational graph of the gold start check of [`claims_refuted`]: [`unroll_starts`] as a
 /// graph. Bad `k` says that the bad `targets[k]` of `m0` holds in no step.
 fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, targets: &[u32]) -> Option<Aig> {
     let mut g = Graph::new();
@@ -3821,146 +2395,9 @@ fn unroll_starts<G: StartGates>(
     Some(differs.map(|all| g.and(G::not(all), none_fired)).collect())
 }
 
-/// Step 6: a checked trace for each cover target, or a proof that it is unreachable.
-fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
-    cx.begin("cover");
-    let n = m.cover.bads().len();
-    let mut out = vec![CoverStatus::Open; n];
-    let red = reduce(cx, &m.cover, m);
-    let budget = cx.bmc_budget(st, "cover-bmc");
-    let p = cx.live.phase("cover-bmc-search");
-    let (results, work) = covers_observed(&red.aig, cx.p.bmc_depth, &budget, &mut |p| {
-        show_progress(cx, st, "cover-bmc", p);
-    });
-    drop(p);
-    flush_stats(cx, st);
-    st.counts.push(("work-cover-bmc".to_owned(), work));
-    report_stop(st, "cover-bmc", "equiv.bmc_work", first_stop(&results));
-    st.sat_calls += 1;
-    // The confirmations are independent: each writes its own file and reads the shared model.
-    // The model file is read once, and only when some target has a trace; the graph is shared by
-    // reference and dropped when the replays are done, so it is not held through the cover
-    // induction below. A confirmation holds its own two rows of values (about two bytes per
-    // variable of the model), so the peak memory is the file and graph of the model plus
-    // threads times one confirmation. The cost of a replay is its steps times the variables of
-    // the model, and the variables are the same for every target, so the number of steps is the
-    // cost: the map starts the deepest traces first from one shared queue and the shortest
-    // fill the gaps, so the tail is at most one replay of the deepest trace, which started
-    // first. The results come back in target order and are settled serially in that order, so
-    // diagnostics, counts and files do not depend on the thread count. Reading and parsing the
-    // model is serial and grows with the design, once per run.
-    let checked: Vec<Option<Checked>> = if results
-        .iter()
-        .any(|(_, r)| matches!(r, BmcResult::Trace(_)))
-    {
-        let file = std::fs::read(cx.layout.cover()).unwrap_or_default();
-        let shared = read_model(&file);
-        drop(file);
-        let corrupt = cx.corrupt;
-        let layout = &cx.layout;
-        sc_kernel::try_map_costed(
-            &results,
-            |(_, r)| match r {
-                BmcResult::Trace(t) => t.steps.len() as u64,
-                BmcResult::NoneUpTo(_) | BmcResult::Stopped(_) => 0,
-            },
-            |_, (target, r)| {
-                Ok(match r {
-                    BmcResult::Trace(trace) => Some(check_one(
-                        corrupt,
-                        &shared,
-                        &red.trace_back(trace),
-                        Claim::Cover(*target),
-                        &layout.cover_trace(*target),
-                    )),
-                    BmcResult::NoneUpTo(_) | BmcResult::Stopped(_) => None,
-                })
-            },
-        )
-        .unwrap_or_else(|_| unreachable!("the confirmations do not fail"))
-    } else {
-        results.iter().map(|_| None).collect()
-    };
-    let mut open = Vec::new();
-    for ((target, _), c) in results.iter().zip(checked) {
-        let target = *target;
-        let ok = c.is_some_and(|c| settle(st, c, &cx.layout.cover_trace(target)).is_some());
-        if ok {
-            out[target as usize] = CoverStatus::Covered;
-        } else {
-            open.push(target);
-        }
-    }
-    if !open.is_empty() {
-        // One induction over all open targets: a target that survives the fixed point is
-        // proved by an inductive set of its own (the largest inductive set contains it).
-        let sub = reduce(cx, &restrict_bads(&m.cover, &open), m);
-        let sub_sim = hold_of(m, cx.p.reset_steps);
-        let (cands, _, _) = lemma_candidates(cx.p, &sub_sim, None, &sub, &[]);
-        let budget = cx.search_budget(st, "cover-induct", cx.p.budget.induct_work);
-        let p = cx.live.phase("cover-induct");
-        let ind = induct_with_on(
-            &sub_sim,
-            &sub.aig,
-            &sub.rails,
-            sub.first,
-            cands,
-            &budget,
-            cx.step_check(),
-        );
-        st.sat_calls += calls(&ind);
-        st.counts.push(("work-cover-induct".to_owned(), ind.work));
-        drop(p);
-        flush_stats(cx, st);
-        report_stop(st, "cover-induct", "equiv.induct_work", ind.stopped);
-        if ind.stopped.is_none() {
-            for k in ind.proves {
-                if let Some(&target) = open.get(k as usize) {
-                    out[target as usize] = CoverStatus::Unreachable;
-                }
-            }
-        }
-    }
-    flush_stats(cx, st);
-    out
-}
-
-/// The output bits of the miter with what the steps found. `proved` holds, per bit, whether an
-/// accepted certificate covers its bad; the slices are empty when their step did not run.
-fn bits(
-    m: &Miter,
-    rates: &[(u64, u64)],
-    different: &[bool],
-    cover: &[CoverStatus],
-    proved: &[bool],
-) -> Vec<OutputBit> {
-    m.outputs
-        .iter()
-        .enumerate()
-        .map(|(i, o)| {
-            let (x_steps, sim_steps) = rates.get(i).copied().unwrap_or((0, 0));
-            let status = if different.get(i).copied().unwrap_or(false) {
-                BitStatus::Different
-            } else if proved.get(i).copied().unwrap_or(false) {
-                BitStatus::Proved
-            } else {
-                BitStatus::Undecided
-            };
-            OutputBit {
-                port: o.port.clone(),
-                bit: o.bit.clone(),
-                status,
-                cover: cover.get(i).copied().unwrap_or(CoverStatus::Open),
-                x_steps,
-                sim_steps,
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{BadKind, OutputBitRef, cell_inputs_held, owned_together};
+    use super::{BadKind, OutputBitRef, owned_together};
 
     #[test]
     fn liberty_files_with_includes_are_read_and_the_includes_are_inputs() {
@@ -3999,15 +2436,6 @@ mod tests {
             .find(|d| d.code().as_str() == "LIB0019")
             .unwrap();
         assert!(e.message.contains("No such file"), "{}", e.message);
-    }
-
-    #[test]
-    fn unsupported_memory_limit_is_not_an_internal_defect() {
-        let diagnostic = sc_api::diag::Diagnostic::new(
-            crate::codes::EQV0018,
-            "process tree memory limits require Linux",
-        );
-        assert!(!super::is_defect(&diagnostic));
     }
 
     #[test]
@@ -4079,18 +2507,6 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_proof_needs_every_cell_input_bad() {
-        let outs = [
-            out("y", "y"),
-            of_kind(BadKind::CellInput, "inst:u.A", "inst:u.A[0]"),
-            out("z", "z"),
-        ];
-        assert!(!cell_inputs_held(&outs, &[0, 2]));
-        assert!(cell_inputs_held(&outs, &[0, 1]));
-        assert!(cell_inputs_held(&[out("y", "y")], &[]));
-    }
-
-    #[test]
     fn escaped_names_are_classified_by_kind_not_by_label() {
         // A port named `inst:b` is an output; a port whose bits end in `.en` is no enable.
         let outs = [
@@ -4099,7 +2515,6 @@ mod tests {
             out("q", "q.en"),
             out("q", "q"),
         ];
-        assert!(cell_inputs_held(&outs, &[]));
         let mut p = vec![true, true, true, false];
         owned_together(&outs, &mut p);
         assert_eq!(p, vec![true, true, true, false]);
@@ -4123,26 +2538,6 @@ mod tests {
             path: Default::default(),
             label: label.to_owned(),
         }
-    }
-
-    #[test]
-    fn side_condition_bads_are_found_by_position_not_by_label() {
-        use super::side_conditions_held;
-        // The side condition is bad 3, whatever its label looks like; a port named `side:a` (bad 1)
-        // does not count as one.
-        let obl = [side(3, "y[0]")];
-        assert!(side_conditions_held(&obl, &[0, 1, 3]));
-        assert!(!side_conditions_held(&obl, &[0, 1, 2]));
-        assert!(!side_conditions_held(&obl, &[]));
-        assert!(side_conditions_held(&[], &[]));
-        let outs = [out("side:a", "side:a"), out("y", "y")];
-        assert!(
-            cell_inputs_held(&outs, &[]),
-            "an output named side:a is no side condition"
-        );
-        let two = [side(2, "side:a"), side(4, "inst:u.A[0]")];
-        assert!(side_conditions_held(&two, &[2, 4]));
-        assert!(!side_conditions_held(&two, &[2, 3]));
     }
 
     /// A hand-made miter without pairs: bad 0 is the input `in` (an output bit that differs
@@ -4216,6 +2611,39 @@ mod tests {
         assert!(!start_query_satisfiable(&start_miter(false)));
     }
 
+    /// Two outputs that read the free start of gold, one as it is and one as its complement: each alone
+    /// has a start that keeps it equal, and no start does it for both. Each is asked for a start of its own,
+    /// so none of the two is different.
+    #[test]
+    #[allow(clippy::many_single_char_names, reason = "a small test design")]
+    fn each_bit_is_asked_for_a_start_of_its_own() {
+        let mut m = start_miter(false);
+        let mut b = sc_equiv_aig::Aig::builder();
+        b.input("in");
+        let g = b.latch("g", sc_equiv_aig::Init::Free);
+        let i = b.latch("i", sc_equiv_aig::Init::Free);
+        let (gl, il) = (b.latch_lit(g), b.latch_lit(i));
+        b.set_next(g, gl);
+        b.set_next(i, il);
+        b.bad("a", gl);
+        b.bad("b", !gl);
+        m.model = b.finish().unwrap();
+        let trace = sc_equiv_aig::Trace {
+            init: vec![false, true],
+            steps: vec![vec![true]],
+        };
+        let q = super::gold_start_query(&m, &m, &trace, &[0, 1]).unwrap();
+        let equal = |start| {
+            let t = sc_equiv_aig::Trace {
+                init: vec![],
+                steps: vec![vec![start]],
+            };
+            let v = sc_equiv_aig::eval(&q, &t);
+            [v.bad_at(0, 0), v.bad_at(1, 0)]
+        };
+        assert_eq!([equal(false), equal(true)], [[true, false], [false, true]]);
+    }
+
     /// Three values say that a bit differs only where it does for every gold start, and they do say it
     /// where no start is read.
     #[test]
@@ -4234,101 +2662,5 @@ mod tests {
         assert_eq!(always(&with, true, 0), None);
         // Bad 1 is the start itself.
         assert_eq!(always(&with, true, 1), None);
-    }
-
-    fn settle_gold() -> sc_equiv_model::ir::Model {
-        sc_equiv_model::ir::Model {
-            modules: vec![],
-            top: sc_equiv_model::ir::ModuleId(0),
-            side_conditions: vec![sc_equiv_model::ir::SideCondition {
-                module: sc_equiv_model::ir::ModuleId(0),
-                sig: sc_equiv_model::ir::SigId(0),
-                refusal: sc_api::diag::Diagnostic::new(sc_equiv_model::codes::EQV0320, "the loop"),
-            }],
-            wires: std::collections::BTreeMap::new(),
-        }
-    }
-
-    #[test]
-    fn an_uncovered_side_condition_clears_the_proof_and_is_undecided() {
-        let m = start_miter(true);
-        let mut st = super::State {
-            side_hits: vec![None],
-            ..Default::default()
-        };
-        let mut bits = vec![true];
-        let mut cover = vec![super::CoverStatus::Unreachable];
-        super::settle_side_conditions(
-            &mut st,
-            &settle_gold(),
-            &m,
-            false,
-            &[0],
-            &mut bits,
-            &mut cover,
-        );
-        assert_eq!(bits, [false]);
-        assert_eq!(cover, [super::CoverStatus::Open]);
-        assert_eq!(st.diags.len(), 1);
-        assert_eq!(st.diags[0].code().as_str(), "EQV0025");
-        assert!(st.diags[0].message.contains("`side:g`"), "{:?}", st.diags);
-        assert!(st.diags[0].message.contains("the loop"), "{:?}", st.diags);
-        assert_eq!(st.refusals, 0);
-    }
-
-    #[test]
-    fn a_shown_side_condition_is_a_refusal_with_the_trace() {
-        let m = start_miter(true);
-        let mut st = super::State {
-            side_hits: vec![Some(super::SideHit {
-                step: 3,
-                trace: "b1.witness".to_owned(),
-            })],
-            ..Default::default()
-        };
-        let mut bits = vec![true];
-        let mut cover = vec![super::CoverStatus::Open];
-        super::settle_side_conditions(
-            &mut st,
-            &settle_gold(),
-            &m,
-            false,
-            &[],
-            &mut bits,
-            &mut cover,
-        );
-        assert_eq!(bits, [false]);
-        assert_eq!(st.refusals, 1);
-        assert_eq!(st.diags.len(), 1);
-        assert_eq!(st.diags[0].code().as_str(), "EQV0320");
-        let msg = &st.diags[0].message;
-        assert!(msg.contains("step 3 of the trace cex/b1.witness"), "{msg}");
-        assert!(msg.contains("the top module"), "{msg}");
-    }
-
-    #[test]
-    fn a_certificate_and_a_trace_on_one_side_condition_is_an_internal_error() {
-        let m = start_miter(true);
-        let mut st = super::State {
-            side_hits: vec![Some(super::SideHit {
-                step: 0,
-                trace: "b1.witness".to_owned(),
-            })],
-            ..Default::default()
-        };
-        let mut bits = vec![true];
-        let mut cover = vec![super::CoverStatus::Open];
-        super::settle_side_conditions(
-            &mut st,
-            &settle_gold(),
-            &m,
-            true,
-            &[0, 1],
-            &mut bits,
-            &mut cover,
-        );
-        assert_eq!(bits, [true]);
-        assert_eq!(st.internal_errors, 1);
-        assert_eq!(st.diags[0].code().as_str(), "EQV0006");
     }
 }

@@ -6,7 +6,7 @@ use crate::common;
 use common::{IFX, checker, job};
 use sc_equiv::model::rules::{Mutation, Rules};
 use sc_equiv::run::run_frontend_with_rules;
-use sc_equiv::testing::CountingMeter;
+use sc_equiv::testing::FakeMeter;
 use sc_equiv::verdict::RunStatus;
 
 /// `if (1'bx) y = a; else y = b;` against `y = a`: gold is x where `a` and `b` differ, so the
@@ -19,7 +19,7 @@ fn if_on_x_takes_else_fails_a_run() {
         let r = run_frontend_with_rules(
             &job(d.path(), "run_ifx", IFX),
             &checker(),
-            &CountingMeter::new(u64::MAX),
+            &FakeMeter::open(),
             rules,
         );
         (r.verdict.status(), r.diagnostics)

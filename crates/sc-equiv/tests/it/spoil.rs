@@ -1,4 +1,4 @@
-//! Seeded errors in a certificate of the engine `cones`.
+//! Seeded errors in a certificate.
 
 #![allow(clippy::unwrap_used, reason = "test code: one list of errors")]
 

@@ -20,7 +20,7 @@ pub const EQV0007: Code = Code::error("EQV0007");
 pub const EQV0008: Code = Code::error("EQV0008");
 /// A tool exited in a way the driver does not know.
 pub const EQV0009: Code = Code::error("EQV0009");
-/// A tool was stopped at its time or memory limit.
+/// The certificate checker was stopped at its time limit.
 pub const EQV0010: Code = Code::warning("EQV0010");
 /// An output bit is x in a large share of random simulation steps.
 pub const EQV0011: Code = Code::warning("EQV0011");
@@ -28,17 +28,16 @@ pub const EQV0011: Code = Code::warning("EQV0011");
 pub const EQV0012: Code = Code::error("EQV0012");
 /// A file of the run cannot be written.
 pub const EQV0013: Code = Code::error("EQV0013");
-/// The output of a tool is not one the driver recognises.
-pub const EQV0014: Code = Code::error("EQV0014");
+// `EQV0014` (the output of a tool is not recognised) is retired and never reused: no run reads one.
 /// A tool was stopped because the run was cancelled.
 pub const EQV0015: Code = Code::warning("EQV0015");
 /// A trace refutes its gold start, not the claim.
 pub const EQV0016: Code = Code::note("EQV0016");
 // `EQV0017` (a witness of the engine `ric3` failed the trace check) is retired and never reused: that
 // engine is gone.
-/// The requested tree memory limit is not supported on this platform.
-pub const EQV0018: Code = Code::error("EQV0018");
-/// The own certificate checker cannot read the model.
+// `EQV0018` (the platform has no memory limit for a process tree) is retired and never reused: a run sets
+// no such limit.
+/// The certificate checker cannot read the files of the design.
 pub const EQV0019: Code = Code::error("EQV0019");
 /// The hang guard of the run stopped a search.
 pub const EQV0020: Code = Code::warning("EQV0020");
@@ -50,8 +49,7 @@ pub const EQV0022: Code = Code::note("EQV0022");
 pub const EQV0023: Code = Code::error("EQV0023");
 // `EQV0024` (a two-state obligation is undecided) is retired and never reused: the x
 // obligations are gone.
-/// A side condition of gold is neither proved nor refuted.
-pub const EQV0025: Code = Code::error("EQV0025");
+// `EQV0025` (a side condition of gold is undecided) is retired and never reused: no reader makes one.
 /// The record file of `record` has no valid header and is ignored.
 pub const EQV0026: Code = Code::warning("EQV0026");
 /// Lines of the record file of `record` are ignored.
@@ -62,8 +60,8 @@ pub const EQV0028: Code = Code::note("EQV0028");
 pub const EQV0029: Code = Code::note("EQV0029");
 /// Inputs of impl only are free and no compared output depends on them.
 pub const EQV0030: Code = Code::note("EQV0030");
-/// A file of the log of the sweep calls (`equiv.sweep_log`) cannot be written.
-pub const EQV0031: Code = Code::warning("EQV0031");
+// `EQV0031` (a file of `equiv.sweep_log` cannot be written) is retired and never reused: that log is
+// gone.
 
 // `EQV0032` (equivalent without a checked certificate) is retired and never reused: every engine has a
 // certificate.
@@ -153,11 +151,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0010,
         summary: "tool limit",
-        explanation: "A tool was stopped at its time or memory limit. The message names \
-                      the tool and the limit. The result of the run may be undecided. \
-                      The time limit of the certificate checker is the hang guard \
-                      `equiv.time_s`, no budget. \
-                      Raise the memory limit for a memory stop. Severity: warning.",
+        explanation: "The certificate checker was stopped at its time limit, the hang guard \
+                      `equiv.time_s` (no budget). The bits that it did not accept are \
+                      undecided. Severity: warning.",
     },
     CodeInfo {
         code: EQV0011,
@@ -181,16 +177,6 @@ pub const CODES: &[CodeInfo] = &[
                       and the permissions of the run directory. Severity: error.",
     },
     CodeInfo {
-        code: EQV0014,
-        summary: "tool output not recognised",
-        explanation: "The output of a tool does not match what the driver expects from the \
-                      pinned build: a run that exits normally without the accept pattern, \
-                      an error line of another kind such as a missing input file, or output \
-                      cut at its cap. The message names the cause and the stream. The \
-                      driver never takes such a run as a pass. Report it with the run \
-                      directory. Severity: error.",
-    },
-    CodeInfo {
         code: EQV0015,
         summary: "tool cancelled",
         explanation: "A tool was stopped because the run was cancelled. Its result is not \
@@ -207,29 +193,20 @@ pub const CODES: &[CodeInfo] = &[
                       register that no name pairs, is the usual cause. Severity: note.",
     },
     CodeInfo {
-        code: EQV0018,
-        summary: "tree memory limit unsupported",
-        explanation: "The platform cannot enforce the requested process tree memory limit. \
-                      Run the check on Linux. Severity: error.",
-    },
-    CodeInfo {
         code: EQV0019,
-        summary: "model not read by the own checker",
-        explanation: "The own certificate checker (`equiv.checker = own`) did not read the \
-                      model of the certificate: it has a section the checker refuses \
-                      (constraint, justice, fairness), a reset function, or it is not in the \
-                      reencoded form. The message names the reason. This is an internal \
-                      error of the model writer, never a difference in the design. Report it \
+        summary: "design not read by the certificate checker",
+        explanation: "The certificate checker did not read `step.aig` or `step.claims`, the \
+                      files that say what the claims are about. The message names the reason. This is an internal \
+                      error of the writer, never a difference in the design. Report it \
                       with the run directory. Severity: error.",
     },
     CodeInfo {
         code: EQV0020,
         summary: "hang guard stopped a search",
         explanation: "The wall-clock guard `equiv.time_s` of the run passed and stopped a \
-                      search of the run (the induction or a bounded search). The guard is \
-                      there to end a hung run, it is no budget: the searches are bounded by \
-                      `equiv.induct_work` and `equiv.bmc_work`, which do not depend on the \
-                      host. A run that reaches the guard has searched less than its work \
+                      search of the run. The guard is there to end a hung run, it is no budget: \
+                      the searches are bounded by conflicts and by `equiv.bmc_work`, which do \
+                      not depend on the host. A run that reaches the guard has searched less than its work \
                       budgets allow and its undecided bits depend on the load of the host. \
                       Find why the run is slow (load, a search that does not progress) \
                       before raising the guard. Severity: warning.",
@@ -237,19 +214,16 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0021,
         summary: "search used its work budget",
-        explanation: "A search of the run used its work budget (`equiv.induct_work` for an \
-                      induction, `equiv.bmc_work` for a bounded search) and stopped. The \
-                      stop point depends on the input and the budget only. An induction \
-                      loop that stops gives no lemma and no proof (the lemmas and proofs \
-                      of a finished first loop stay), a bounded search leaves its open \
-                      targets open. Raise the budget to search further. \
-                      Severity: note.",
+        explanation: "A bounded search of the run (cover traces, the gold start check of a trace) \
+                      used its work budget `equiv.bmc_work` and stopped. The stop point depends \
+                      on the input and the budget only. The targets still open stay open. \
+                      Raise the budget to search further. Severity: note.",
     },
     CodeInfo {
         code: EQV0022,
         summary: "search call used its conflict limit",
-        explanation: "A solver call of a bounded search (counterexamples, cover traces, the \
-                      gold start check of a claim) used its limit of conflicts and gave no \
+        explanation: "A solver call of a bounded search (cover traces, the gold start check \
+                      of a trace) used its limit of conflicts and gave no \
                       answer. The search stops at that call: the targets still open stay \
                       open, they are neither proved nor refuted, and the traces found before \
                       it stay. The limit is 100,000 conflicts per call. The search did not \
@@ -264,16 +238,6 @@ pub const CODES: &[CodeInfo] = &[
                       The run clears only a folder it created, so it deletes nothing and \
                       writes nothing. Choose another run directory, or move or remove \
                       `equiv` yourself. Severity: error.",
-    },
-    CodeInfo {
-        code: EQV0025,
-        summary: "a side condition is undecided",
-        explanation: "A result of the run holds only while a side condition of gold never \
-                      fires. The run neither proved this (no certificate covers the side \
-                      condition) nor found a trace in which it fires, because a budget or a \
-                      limit stopped the search. No output bit of the run counts as proved. \
-                      The message names the side condition and the instance. Raise the work \
-                      budget of the induction or of the bounded search. Severity: error.",
     },
     CodeInfo {
         code: EQV0026,
@@ -310,18 +274,9 @@ pub const CODES: &[CodeInfo] = &[
                       names, in name order. Severity: note.",
     },
     CodeInfo {
-        code: EQV0031,
-        summary: "sweep log not written",
-        explanation: "A file of the log of the sweep calls, which the knob \
-                      `equiv.sweep_log` asks for, cannot be made or written: the rows of the \
-                      calls or a dump of a sweep. The message names the file and the cause. \
-                      The log is a diagnostic: the run goes on with the same result and the \
-                      log is incomplete. Check the folder and the space. Severity: warning.",
-    },
-    CodeInfo {
         code: EQV0033,
         summary: "cones that are not proved",
-        explanation: "The engine `cones` did not prove some claims of one step. The message \
+        explanation: "Some claims of one step are not proved. The message \
                       gives the number for each cause and names first the claims that read no \
                       other register bit whose claim is not proved: look there. `fails` has a \
                       state in which the two sides differ, which may be out of reach; `open` \
@@ -335,7 +290,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0034,
         summary: "the claims do not cover the design",
-        explanation: "The second look at the list of claims of the engine `cones` found a bit \
+        explanation: "The second look at the list of claims found a bit \
                       of the design without its claim, or a claim about something else. Nothing \
                       is proved. This is an internal error, never a difference in the design. \
                       The message names the bit. Report it with the run directory. Severity: \
@@ -344,7 +299,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0035,
         summary: "register bits without an entry in the register map",
-        explanation: "The engine `cones` found nothing in the netlist that stands for some \
+        explanation: "The check found nothing in the netlist that stands for some \
                       register bits of gold which a cone reads: no name, no record and no \
                       sample gives an entry. The claims that read them were asked for every \
                       value of these bits, so a claim that is proved needs no entry. A claim \
@@ -354,7 +309,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0036,
         summary: "an undefined bit reaches a defined one",
-        explanation: "The engine `cones` asks its claims for every value of each undefined bit of \
+        explanation: "The check asks its claims for every value of each undefined bit of \
                       gold, and looks by simulation at those that it proves for chosen values \
                       only. A bit of gold that is defined changed with such a value, so the \
                       encoding of gold is wrong and no claim about it counts. This is an \
@@ -364,7 +319,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0037,
         summary: "an input changed during the run",
-        explanation: "The engine `cones` reads its inputs a second time to look for a \
+        explanation: "The run reads its inputs a second time to look for a \
                       difference or for bits that gold never defines. An input file was gone \
                       or had other content then, so the results would speak about two designs. \
                       Run the check again and leave the files alone. Severity: error.",
@@ -372,7 +327,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0038,
         summary: "the mismatch to look at first",
-        explanation: "A claim of the engine `cones` fails and no trace from reset shows a \
+        explanation: "A claim of the check fails and no trace from reset shows a \
                       difference, so the output bits stay undecided. The message names one \
                       register bit or output whose claim fails, its value in gold and in the \
                       netlist, and the registers and inputs at 1 that show it; all others that \
@@ -410,7 +365,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 35);
+        assert_eq!(seen.len(), 31);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -425,22 +380,18 @@ mod tests {
             (EQV0011, Severity::Warning),
             (EQV0012, Severity::Error),
             (EQV0013, Severity::Error),
-            (EQV0014, Severity::Error),
             (EQV0015, Severity::Warning),
             (EQV0016, Severity::Note),
-            (EQV0018, Severity::Error),
             (EQV0019, Severity::Error),
             (EQV0020, Severity::Warning),
             (EQV0021, Severity::Note),
             (EQV0022, Severity::Note),
             (EQV0023, Severity::Error),
-            (EQV0025, Severity::Error),
             (EQV0026, Severity::Warning),
             (EQV0027, Severity::Note),
             (EQV0028, Severity::Note),
             (EQV0029, Severity::Note),
             (EQV0030, Severity::Note),
-            (EQV0031, Severity::Warning),
             (EQV0033, Severity::Note),
             (EQV0034, Severity::Error),
             (EQV0035, Severity::Note),

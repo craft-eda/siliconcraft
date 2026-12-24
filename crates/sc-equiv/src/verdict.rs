@@ -243,7 +243,7 @@ pub struct Verdict {
     model_hashes: Vec<(String, String)>,
     tools: Vec<ToolIdentity>,
     held: Held,
-    /// The claims of the engine `cones` that hold for chosen values of undefined bits only.
+    /// The claims that hold for chosen values of undefined bits only.
     chosen: u64,
 }
 

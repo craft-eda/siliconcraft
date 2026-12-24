@@ -10,14 +10,12 @@ use std::path::Path;
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_api::live::Live;
-use sc_equiv::budget::Meter;
 use sc_equiv::run::{FrontendJob, run_frontend_observed};
 use sc_equiv::runner::Runner;
 use sc_equiv::verdict::RunStatus;
 use sc_frontend::codes::NO_TOP;
 use sc_frontend::elab_bundle::{ELAB_BUNDLE, ElabBundle};
-use sc_kernel::{Ctx, Job};
+use sc_kernel::Ctx;
 use sc_word::{WORD_GOLDEN, WordIr};
 use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
@@ -63,9 +61,6 @@ pub struct Checked {
 
 struct FrontendCmd;
 
-/// The units of progress: every phase counts work units of the search.
-const UNIT: &str = "work units";
-
 impl Command<Ctx> for FrontendCmd {
     type Params = FrontendParams;
     type Output = Checked;
@@ -82,8 +77,8 @@ impl Command<Ctx> for FrontendCmd {
         .with_description(
             "Checks that the RTL of the design and the frozen Word IR (`word.golden`, made by `elaborate`) compute the same value at every output bit of the top module, and that each bit can be defined. The RTL is mapped from slang's own AST, read by the pinned slang worker from the exact request that `elaborate` sent for the frozen Word IR (kept in the design as `slang.bundle`, so the RTL is the one the Word IR came from), and the Word IR from its printed text; both become one model, and an independent checker has to accept the certificate of every proof (`equiv/verdict.json` lists the tools). This is a check of the frontend, not of a netlist.\n\n\
             The command succeeds only for the status `equivalent`. A difference, an output bit with no reachable defined state, an undecided bit, a refused input and an internal error each fail it, with the summary of the verdict (`EQV0001` to `EQV0005`) and the reasons.\n\n\
-            The clock is the knob `equiv.clock`; it has no default, and a run without it is `APP1001`. `[\"none\"]` is for a design without a register, otherwise give the port and `posedge`. `equiv.resets` maps the reset ports to `high` or `low`; empty means that the design has no reset port. `equiv.constants` holds input ports at 0 or 1 in every step (test ports), and `equiv.ignore_outputs` leaves out outputs that only the implementation has (a scan out); the result names both. The other knobs `equiv.*` (`time_s`, `induct_work`, `bmc_work`, `memory_mb`, `jobs`, `sim_rounds`, `seed`, `bmc_depth`, `x_rate_warn`, `unroll_cap`, `reset_steps`, `engine`, `checker`) have defaults, and a note `APP1003` states each one that has its default value. The checker needs the pinned tools of `SC_EQUIV_TOOLS` and the slang worker (`SC_WORKERS`).\n\n\
-            `out_dir` is the directory of the run: `word.golden.txt` (the printed Word IR), `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty; any other `equiv/` is refused with `EQV0023` and left as it is. The phases are `read`, `miter`, `induct`, `cert`, `bmc` and `cover`, as far as the run gets. The engine `cones` has the phase `cones` after `read`, and `miter` and `bmc` only when a claim fails; it writes the claims to `equiv/points.tsv`.",
+            The clock is the knob `equiv.clock`; it has no default, and a run without it is `APP1001`. `[\"none\"]` is for a design without a register, otherwise give the port and `posedge`. `equiv.resets` maps the reset ports to `high` or `low`; empty means that the design has no reset port. `equiv.constants` holds input ports at 0 or 1 in every step (test ports), and `equiv.ignore_outputs` leaves out outputs that only the implementation has (a scan out); the result names both. The other knobs `equiv.*` have defaults, and a note `APP1003` states each one that has its default value. The checker needs the pinned tools of `SC_EQUIV_TOOLS` and the slang worker (`SC_WORKERS`).\n\n\
+            `out_dir` is the directory of the run: `word.golden.txt` (the printed Word IR), `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty; any other `equiv/` is refused with `EQV0023` and left as it is. The phases are `read` and `cones` (the claims and their proof, with the checker), then `miter` and `replay` when a run from reset that shows a difference is replayed. `equiv/points.tsv` lists the claims.",
         )
         .with_examples(const { &[
             Example::script(
@@ -102,22 +97,13 @@ equiv.frontend -top sel_reg -out_dir out/help/equiv -label check
             "APP1001", "APP1002", "APP1003", "APP1004", "APP1005", "APP1006", "RTL0008",
             "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
             "EQV0007", "EQV0008", "EQV0009", "EQV0010", "EQV0011", "EQV0012", "EQV0013",
-            "EQV0014", "EQV0015", "EQV0018", "EQV0020", "EQV0021", "EQV0022",
+            "EQV0015", "EQV0020", "EQV0021", "EQV0022",
             "EQV0033", "EQV0034", "EQV0035", "EQV0036", "EQV0037", "EQV0038", "RTL0436",
         ])
         .with_outputs(&["out_dir"])
         .with_plain_strings(&["top"])
         .with_phases(&["read"])
         .with_optional_phases(sc_equiv::run::OPTIONAL_PHASES)
-        .with_progress(&[
-            ("read", UNIT),
-            ("cones", UNIT),
-            ("miter", UNIT),
-            ("induct", UNIT),
-            ("cert", UNIT),
-            ("bmc", UNIT),
-            ("cover", UNIT),
-        ])
         .with_summary(&["equiv.frontend.outputs", "equiv.frontend.proved"])
         .with_facts(&[Fact::Rtl], &[], &[])
     }
@@ -130,7 +116,7 @@ equiv.frontend -top sel_reg -out_dir out/help/equiv -label check
 /// What the command takes from the host: the worker and the checker tools. A test replaces it.
 pub(super) trait Host {
     fn ast(&self, ctx: &Ctx, bundle: &[u8]) -> Result<SlangAst, Diagnostic>;
-    fn runner(&self, job: Job) -> Result<Box<dyn Runner>, Diagnostic>;
+    fn runner(&self) -> Result<Box<dyn Runner>, Diagnostic>;
 }
 
 pub(super) struct Real;
@@ -141,28 +127,8 @@ impl Host for Real {
         run_slang(&env, bundle)
     }
 
-    fn runner(&self, job: Job) -> Result<Box<dyn Runner>, Diagnostic> {
-        Ok(Box::new(ProcessRunner::from_env(job)?))
-    }
-}
-
-/// A meter that charges the job and reports its progress in the open phase.
-pub(super) struct LiveMeter {
-    pub(super) inner: JobMeter,
-    pub(super) job: Job,
-    pub(super) live: Live,
-}
-
-impl Meter for LiveMeter {
-    fn charge(&self, units: u64) -> Result<(), Diagnostic> {
-        self.inner.charge(units)?;
-        let p = self.job.progress();
-        self.live.progress(p.done, p.total);
-        Ok(())
-    }
-
-    fn check(&self) -> Result<(), Diagnostic> {
-        self.inner.check()
+    fn runner(&self) -> Result<Box<dyn Runner>, Diagnostic> {
+        Ok(Box::new(ProcessRunner::from_env()?))
     }
 }
 
@@ -214,7 +180,7 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
     for d in std::mem::take(&mut ast.notes) {
         ctx.env.emit(d);
     }
-    let runner = host.runner(ctx.env.job.clone())?;
+    let runner = host.runner()?;
     let job = FrontendJob {
         ast_json: ast.json,
         bundle_hash: ast.bundle_hash,
@@ -231,14 +197,9 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
         seed: set.seed,
         unroll_cap: set.unroll_cap,
         reset_steps: set.reset_steps,
-        // Every gate, the candidates the frontend check has always used.
-        sim_scope: sc_equiv::search::signature::SimScope::Nodes,
-        engine: set.engine,
-        checker: set.checker,
         gold_mul: set.gold_mul,
         constants: set.constants.clone(),
         ignored_outputs: set.ignored_outputs.clone(),
-        sweep_log: set.sweep_log.clone(),
     };
     check(ctx, p, &job, runner.as_ref())
 }
@@ -251,11 +212,7 @@ fn check(
     job: &FrontendJob,
     runner: &dyn Runner,
 ) -> Result<Checked, Diagnostic> {
-    let meter = LiveMeter {
-        inner: JobMeter::new(ctx.env.job.clone()),
-        job: ctx.env.job.clone(),
-        live: ctx.env.live.clone(),
-    };
+    let meter = JobMeter::new(ctx.env.job.clone());
     let report = run_frontend_observed(job, runner, &meter, &ctx.env.live);
     let counts = report.verdict.counts();
     #[allow(clippy::cast_precision_loss, reason = "the counts stay far below 2^52")]
@@ -286,6 +243,8 @@ pub(super) mod tests {
     use std::sync::Arc;
 
     use sc_api::knob::KnobValue;
+    #[cfg(debug_assertions)]
+    use sc_api::live::Live;
     use sc_db::Db;
     use sc_equiv::testing::FakeRunner;
 
@@ -331,7 +290,7 @@ pub(super) mod tests {
             })
         }
 
-        fn runner(&self, _: Job) -> Result<Box<dyn Runner>, Diagnostic> {
+        fn runner(&self) -> Result<Box<dyn Runner>, Diagnostic> {
             let r = FakeRunner::new();
             Ok(Box::new(if self.tools { r.checking() } else { r }))
         }

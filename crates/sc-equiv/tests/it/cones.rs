@@ -1,4 +1,4 @@
-//! The engine `cones` end to end: recorded gold, hand-written Sky130 netlists (needs
+//! The check end to end: recorded gold, hand-written Sky130 netlists (needs
 //! `SC_SKY130_HD`) and Word IR, seeded errors, and the reports of an x.
 //!
 //! Random modules against the exact answer are in `cones_random.rs`.
@@ -19,11 +19,11 @@ use sc_equiv::model::miter::MiterSpec;
 use sc_equiv::model::rules::{Mutation, Rules};
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{NetlistJob, Report, run_frontend, run_netlist, run_netlist_with_faults};
-use sc_equiv::testing::CountingMeter;
+use sc_equiv::testing::FakeMeter;
 use sc_equiv::verdict::{BitStatus, CoverStatus, RunStatus};
 
-fn meter() -> CountingMeter {
-    CountingMeter::new(u64::MAX)
+fn meter() -> FakeMeter {
+    FakeMeter::open()
 }
 
 /// The job of the clocked gold `gold` in the folder `d`, with one reset step.
@@ -1055,7 +1055,7 @@ fn a_choice_that_reaches_a_defined_bit_is_an_internal_error() {
 }
 
 /// `p_q <= q_q` after `q_q <= x`: the netlist stores 0 in `q_q` and 1 in `p_q`. The documented
-/// semantics accept that. The engine reads a stored x as one value, so it does not prove it, and
+/// semantics accept that. The check reads a stored x as one value, so it does not prove it, and
 /// it must not call it different either: a trace counts with the x rail in the registers only.
 #[test]
 fn two_readings_of_a_stored_x_are_no_difference() {
@@ -1124,7 +1124,7 @@ endmodule
     );
 }
 
-/// `?:` over an unpacked array with an x condition: the engine merges the arms bit by bit, which
+/// `?:` over an unpacked array with an x condition: the check merges the arms bit by bit, which
 /// is defined where the rule of the arrays is. `y_o[3:2]` is `01` in both arms.
 #[test]
 fn an_aggregate_conditional_is_merged_bit_by_bit() {
@@ -1303,7 +1303,7 @@ fn the_verdicts_of_the_frontend_cases() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The phases of the engine are those that the commands declare.
+/// The phases of a run are those that the commands declare.
 #[test]
 fn a_run_that_finds_a_difference_opens_known_phases() {
     let d = tempfile::tempdir().unwrap();

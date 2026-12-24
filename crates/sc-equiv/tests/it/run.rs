@@ -17,11 +17,11 @@ use sc_equiv::codes::{EQV0003, EQV0004, EQV0005, EQV0007, EQV0008, EQV0012, EQV0
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{Report, run_frontend, run_frontend_corrupting_traces};
-use sc_equiv::testing::{CountingMeter, FakeRunner};
+use sc_equiv::testing::{FakeMeter, FakeRunner};
 use sc_equiv::verdict::{BitStatus, CoverStatus, RunStatus};
 
-fn meter() -> CountingMeter {
-    CountingMeter::new(u64::MAX)
+fn meter() -> FakeMeter {
+    FakeMeter::open()
 }
 
 fn codes(r: &Report) -> Vec<String> {
@@ -84,7 +84,7 @@ fn real_difference_is_different_not_internal_error() {
         "{:?}",
         r.diagnostics
     );
-    assert!(rn.calls().is_empty(), "certifaiger is never called");
+    assert!(!d.path().join("equiv/cert/checker.log").exists());
     assert_eq!(r.verdict.counts().internal_errors, 0);
     assert!(
         r.verdict
@@ -208,7 +208,7 @@ fn refusal_stops_before_search() {
     assert_eq!(r.verdict.status(), RunStatus::Refused);
     assert!(has(&r, &EQV0005));
     assert!(codes(&r).iter().any(|c| c == "EQV0101"), "{:?}", codes(&r));
-    assert_eq!(rn.calls().len(), 0);
+    assert!(!d.path().join("equiv/cert/checker.log").exists());
     assert!(!d.path().join("equiv/cert/model.aig").exists());
     assert!(d.path().join("equiv/verdict.json").exists());
 }
@@ -294,7 +294,7 @@ fn flipped_reset_value_is_different_with_checked_trace() {
         "{:?}",
         r.diagnostics
     );
-    assert_eq!(rn.calls().len(), 0);
+    assert!(!d.path().join("equiv/cert/checker.log").exists());
     assert_eq!(r.verdict.counts().internal_errors, 0);
     let cex = d.path().join("equiv/cex");
     let found = std::fs::read_dir(cex)
@@ -498,7 +498,7 @@ fn unpaired_unreset_register_trace_refutes_only_its_gold_start() {
         r.diagnostics
     );
     assert_eq!(r.verdict.counts().internal_errors, 0);
-    assert_eq!(rn.calls().len(), 0);
+    assert!(!d.path().join("equiv/cert/checker.log").exists());
     assert_eq!(
         r.diagnostics
             .iter()

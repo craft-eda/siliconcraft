@@ -11,15 +11,10 @@ pub mod budget;
 pub mod cert;
 pub mod clock;
 pub mod codes;
-mod cone;
 pub mod cones;
-mod drops;
-pub mod facts;
 pub mod outputs;
-mod roots;
 pub mod run;
 pub mod runner;
-mod sweep_log;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod verdict;

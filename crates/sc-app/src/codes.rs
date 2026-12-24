@@ -474,8 +474,7 @@ pub(crate) const EQUIV_NO_BUNDLE: Code = Code::error("APP1006");
 pub(crate) const EQUIV_NO_LIBERTY: Code = Code::error("APP1007");
 /// The design holds no record of the elaboration request for `equiv.netlist`.
 pub(crate) const EQUIV_NETLIST_NO_BUNDLE: Code = Code::error("APP1008");
-/// `equiv.sweep_log` has more than one folder.
-pub(crate) const EQUIV_SWEEP_LOG_MANY: Code = Code::error("APP1009");
+// `APP1009` (`equiv.sweep_log` has more than one folder) is retired and never reused: that knob is gone.
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1333,11 +1332,6 @@ pub const CODES: &[CodeInfo] = &[
         code: EQUIV_NO_LIBERTY,
         summary: "the netlist check is given no Liberty file",
         explanation: "`equiv.netlist` reads the cells of the netlist from the Liberty files of its `liberty` parameter, and the list is empty. Name the Liberty files of the library the netlist was mapped to. Severity: error.",
-    },
-    CodeInfo {
-        code: EQUIV_SWEEP_LOG_MANY,
-        summary: "equiv.sweep_log names more than one folder",
-        explanation: "The knob `equiv.sweep_log` is a list of at most one entry, the folder of the log of the sweep calls. The list has more entries, and the run would use only the first, so it is refused. Give one folder, or an empty list for no log. Severity: error.",
     },
     CodeInfo {
         code: EQUIV_NETLIST_NO_BUNDLE,

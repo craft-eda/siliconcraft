@@ -24,7 +24,7 @@ use sc_equiv::verdict::{BitStatus, RunStatus};
 use sc_kernel::Job;
 
 fn runner() -> ProcessRunner {
-    ProcessRunner::from_env(Job::default()).unwrap_or_else(|e| {
+    ProcessRunner::from_env().unwrap_or_else(|e| {
         panic!("the pinned tools are missing (run under `nix develop .#synth`): {e:?}")
     })
 }
@@ -44,7 +44,7 @@ fn pin_check_covers_the_check_script() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("equiv-tools.json");
     std::fs::write(&path, json.to_string()).unwrap();
-    let e = ProcessRunner::from_manifest(&path, Job::default()).unwrap_err();
+    let e = ProcessRunner::from_manifest(&path).unwrap_err();
     assert_eq!(e.code().as_str(), "EQV0008");
     assert!(
         e.message
@@ -78,9 +78,7 @@ fn job(dir: &Path, case: &str, word: &str) -> FrontendJob {
         run_dir: dir.to_owned(),
         budget: Budget {
             time: Duration::from_secs(120),
-            induct_work: u64::MAX,
             bmc_work: u64::MAX,
-            memory_bytes: 4 << 30,
             conflicts: None,
             jobs: NonZeroUsize::MIN,
         },
@@ -89,13 +87,9 @@ fn job(dir: &Path, case: &str, word: &str) -> FrontendJob {
         x_rate_limit: (1, 2),
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
-        sim_scope: sc_equiv::search::signature::SimScope::Nodes,
-        engine: sc_equiv::run::Engine::Cones,
-        checker: sc_equiv::run::Checker::Own,
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
         constants: vec![],
         ignored_outputs: vec![],
-        sweep_log: None,
     }
 }
 
@@ -201,14 +195,10 @@ fn run_facts(faults: &[Fault]) -> Report {
         x_rate_limit: f.x_rate_limit,
         seed: f.seed,
         unroll_cap: f.unroll_cap,
-        sim_scope: f.sim_scope,
-        engine: f.engine,
-        checker: f.checker,
         gold_mul: f.gold_mul,
         record: None,
         constants: vec![],
         ignored_outputs: vec![],
-        sweep_log: None,
     };
     let meter = JobMeter::new(Job::default());
     run_netlist_with_faults(&j, &runner(), &meter, &Rules::exact(), faults)

@@ -19,13 +19,13 @@ use std::sync::Arc;
 use sc_equiv_aig::Lit;
 use sc_equiv_aig::aig::Node;
 use sc_equiv_model::facts::Facts;
+use sc_equiv_model::ir::{Bit4, Bits4, ModuleId};
 use sc_equiv_model::miter::RegBitRef;
 use sc_equiv_model::step::Step;
 
 use super::map::RegisterMap;
 use super::points::Point;
 use super::view::{Logic, next_of};
-use crate::facts::{cubes, first_registers};
 
 /// The most candidates. The facts of a design past them are left out, and counted.
 const MAX_CANDIDATES: usize = 1 << 16;
@@ -56,6 +56,32 @@ pub(super) struct Candidate {
     pub(super) source: Arc<str>,
 }
 
+/// The first register of each instance in the flattened design, by module, in flat order. `origins` has
+/// the module of each register and its position there.
+fn first_registers(origins: &[(ModuleId, u32)]) -> BTreeMap<ModuleId, Vec<u32>> {
+    let mut bases: BTreeMap<ModuleId, Vec<u32>> = BTreeMap::new();
+    for (i, &(module, local)) in origins.iter().enumerate() {
+        if local == 0 {
+            bases
+                .entry(module)
+                .or_default()
+                .push(u32::try_from(i).unwrap_or(u32::MAX));
+        }
+    }
+    bases
+}
+
+/// The cubes of a fact with `None` for a bit of either value.
+fn cubes(f: &sc_equiv_model::facts::Fact) -> Vec<Vec<Option<bool>>> {
+    let bit = |b: &Bit4| match b {
+        Bit4::Zero => Some(false),
+        Bit4::One => Some(true),
+        Bit4::X | Bit4::Z => None,
+    };
+    let cube = |c: &Bits4| c.bits().iter().map(bit).collect();
+    f.allowed.iter().map(cube).collect()
+}
+
 /// The facts of the RTL mapping on the register bits of every instance, and how many were left out.
 pub(super) fn candidates(step: &Step, facts: &Facts) -> (Vec<Candidate>, u64) {
     let at: BTreeMap<RegBitRef, usize> = if facts.modules.iter().all(Vec::is_empty) {
@@ -67,7 +93,7 @@ pub(super) fn candidates(step: &Step, facts: &Facts) -> (Vec<Candidate>, u64) {
     let mut out = Vec::new();
     let mut left = 0;
     for (module, of_module) in (0..).zip(&facts.modules) {
-        let instances = first.get(&sc_equiv_model::ir::ModuleId(module));
+        let instances = first.get(&ModuleId(module));
         for f in of_module {
             let (values, source) = (Arc::new(cubes(f)), Arc::from(f.source.as_str()));
             for base in instances.into_iter().flatten() {

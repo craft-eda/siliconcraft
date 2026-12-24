@@ -14,8 +14,7 @@ use std::time::Duration;
 use sc_equiv::budget::Budget;
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::run::{Checker, Engine, NetlistJob, run_netlist};
-use sc_equiv::search::signature::SimScope;
+use sc_equiv::run::{NetlistJob, run_netlist};
 use sc_equiv::verdict::{BitStatus, RunStatus};
 use sc_kernel::Job;
 
@@ -45,9 +44,7 @@ fn job(dir: &Path, case: &str, steps: u32) -> NetlistJob {
         run_dir: dir.to_owned(),
         budget: Budget {
             time: Duration::from_secs(120),
-            induct_work: u64::MAX,
             bmc_work: u64::MAX,
-            memory_bytes: 4 << 30,
             conflicts: None,
             jobs: NonZeroUsize::MIN,
         },
@@ -56,14 +53,10 @@ fn job(dir: &Path, case: &str, steps: u32) -> NetlistJob {
         x_rate_limit: (1, 2),
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
-        sim_scope: SimScope::Cones,
-        engine: Engine::Cones,
-        checker: Checker::Own,
         gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
         record: None,
         constants: vec![],
         ignored_outputs: vec![],
-        sweep_log: None,
     }
 }
 
@@ -85,7 +78,7 @@ fn hold_constants_are_proved() {
         ("hold_syncfeed", 1),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let runner = ProcessRunner::from_env(Job::default())
+        let runner = ProcessRunner::from_env()
             .unwrap_or_else(|e| panic!("the pinned tools are missing: {e:?}"));
         let j = job(dir.path(), case, steps);
         let r = run_netlist(&j, &runner, &JobMeter::new(Job::default()));

@@ -10,7 +10,7 @@ use crate::common::{checker, netlist_job};
 use sc_equiv::codes::EQV0005;
 use sc_equiv::model::codes::EQV0350;
 use sc_equiv::run::{Report, run_netlist};
-use sc_equiv::testing::CountingMeter;
+use sc_equiv::testing::FakeMeter;
 use sc_equiv::verdict::{BitStatus, RunStatus};
 
 const LIB: &str = "library (padlib) {
@@ -46,7 +46,7 @@ fn run(text: &str) -> Report {
     let mut j = netlist_job(d.path(), "wires_pads", text);
     j.liberty = vec![lib];
     let rn = checker();
-    run_netlist(&j, &rn, &CountingMeter::new(u64::MAX))
+    run_netlist(&j, &rn, &FakeMeter::open())
 }
 
 fn count(r: &Report, name: &str) -> u64 {

@@ -10,7 +10,7 @@ use crate::common::{accepted, checker, netlist_job, no_runner};
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{NetlistJob, Report, run_netlist};
-use sc_equiv::testing::CountingMeter;
+use sc_equiv::testing::FakeMeter;
 use sc_equiv::verdict::{BitStatus, CoverStatus, RunStatus};
 
 fn netlist(name: &str) -> String {
@@ -31,8 +31,8 @@ fn job(d: &Path, gold: &str, steps: u32) -> NetlistJob {
     j
 }
 
-fn meter() -> CountingMeter {
-    CountingMeter::new(u64::MAX)
+fn meter() -> FakeMeter {
+    FakeMeter::open()
 }
 
 /// The run of `gold`, which must be proved: every bit has an accepted certificate and a run that

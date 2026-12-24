@@ -1,16 +1,12 @@
 //! The netlist run on ibex-small: the gold RTL of `ibex_top` against the synthesized netlist,
-//! with the pinned certifaiger when the tool manifest is there (`nix develop .#synth`).
+//! with the pinned tools when the tool manifest is there (`nix develop .#synth`).
 //!
 //! A measurement, not a check of a result: it runs only when `SC_IBEX_AST` (the AST JSON of
 //! `ibex_top`, from `cargo xtask equiv survey --case ibex-small --save-ast <path>`) and
 //! `SC_IBEX_NETLIST` are set, with `SC_IBEX_SECS` as the time budget (default 600) and
-//! `SC_IBEX_DIR` as the run directory (default a temporary one), `SC_IBEX_SIM_SCOPE`
-//! (`latches`, `cones`, the default, or `nodes`) and `SC_IBEX_SIM_ROUNDS` (default 64) for the
-//! simulation candidates, `SC_IBEX_GOLD_MUL` (`dadda_bk`, the default, or `array`) for the gold `*`,
-//! `SC_IBEX_ENGINE` (`cones`, the default, or `induct`) for the
-//! engine of the proof, `SC_IBEX_CHECKER` (`own`, the default, or `certifaiger`, the unmodified
-//! reference, for the cross-check) for the certificate checker, and prints the phase times,
-//! the peak memory, the sizes of the models, the candidates, the lemmas and the verdict. It needs
+//! `SC_IBEX_DIR` as the run directory (default a temporary one), `SC_IBEX_SIM_ROUNDS` (default 64) for
+//! the random runs and `SC_IBEX_GOLD_MUL` (`dadda_bk`, the default, or `array`) for the gold `*`, and
+//! prints the peak memory, the counts and the verdict. It needs
 //! `SC_SKY130_HD` (`nix develop`). Run it with
 //! `cargo nextest run -p sc-app equiv::ibex_smoke --run-ignored only --no-capture`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
@@ -24,28 +20,12 @@ use sc_equiv::budget::Budget;
 use sc_equiv::codes::EQV0008;
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
-use sc_equiv::run::{Engine, NetlistJob, run_netlist};
-use sc_equiv::runner::{Invocation, Limits, ProcessResult, Runner, Tool, ToolIdentity};
-use sc_equiv::search::signature::SimScope;
+use sc_equiv::run::{NetlistJob, run_netlist};
+use sc_equiv::runner::{Runner, Tool, ToolIdentity};
 use sc_kernel::Job;
 
 use super::meter::JobMeter;
 
-/// The checker named by `SC_IBEX_CHECKER`; the own split checker when it is unset.
-fn checker_from(name: Option<&str>) -> sc_equiv::run::Checker {
-    name.map_or(sc_equiv::run::Checker::Own, |c| {
-        sc_equiv::run::Checker::from_name(c).expect("SC_IBEX_CHECKER")
-    })
-}
-
-#[test]
-fn ibex_checker_defaults_to_own() {
-    assert_eq!(checker_from(None), sc_equiv::run::Checker::Own);
-    assert_eq!(
-        checker_from(Some("certifaiger")),
-        sc_equiv::run::Checker::Certifaiger
-    );
-}
 use super::runner::ProcessRunner;
 
 /// The runner without a tool manifest: every tool is unavailable (`EQV0008`).
@@ -53,10 +33,6 @@ struct Missing(Diagnostic);
 
 impl Runner for Missing {
     fn identify(&self, _tool: Tool) -> Result<ToolIdentity, Diagnostic> {
-        Err(self.0.clone())
-    }
-
-    fn run(&self, _inv: &Invocation, _limits: &Limits) -> Result<ProcessResult, Diagnostic> {
         Err(self.0.clone())
     }
 }
@@ -95,9 +71,7 @@ fn ibex_small_smoke() {
         run_dir,
         budget: Budget {
             time: Duration::from_secs(secs),
-            induct_work: u64::MAX,
             bmc_work: u64::MAX,
-            memory_bytes: 32 << 30,
             conflicts: None,
             jobs: NonZeroUsize::MIN,
         },
@@ -108,27 +82,17 @@ fn ibex_small_smoke() {
         x_rate_limit: (1, 2),
         seed: 7,
         unroll_cap: sc_equiv::rtl::map::MapOptions::default().unroll_cap,
-        sim_scope: match env("SC_IBEX_SIM_SCOPE").as_deref() {
-            Some("latches") => SimScope::Latches,
-            Some("nodes") => SimScope::Nodes,
-            _ => SimScope::Cones,
-        },
-        engine: env("SC_IBEX_ENGINE").map_or(Engine::Cones, |e| {
-            Engine::from_name(&e).expect("SC_IBEX_ENGINE")
-        }),
-        checker: checker_from(env("SC_IBEX_CHECKER").as_deref()),
         gold_mul: env("SC_IBEX_GOLD_MUL").map_or_else(Default::default, |m| {
             sc_equiv::model::blast::mul::MulArch::from_name(&m).expect("SC_IBEX_GOLD_MUL")
         }),
         record: None,
         constants: vec![],
         ignored_outputs: vec![],
-        sweep_log: None,
     };
-    let runner: Box<dyn Runner> = match ProcessRunner::from_env(Job::default()) {
+    let runner: Box<dyn Runner> = match ProcessRunner::from_env() {
         Ok(r) => Box::new(r),
         Err(d) => {
-            eprintln!("certifaiger: {}", d.message);
+            eprintln!("tools: {}", d.message);
             Box::new(Missing(Diagnostic::new(EQV0008, d.message)))
         }
     };
