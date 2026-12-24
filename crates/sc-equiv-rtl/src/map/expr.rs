@@ -3106,6 +3106,45 @@ impl ExprCtx<'_> {
     /// `EQV0101` for a base that is not one static variable, a member that is not a field of a
     /// packed struct, a constant index outside its array, or a range select inside the chain
     /// (one on top of it is [`ExprCtx::part_of_chain`]).
+    /// The write that the lvalue `e` stands for when a constant index of its selects lies outside
+    /// the elements of what it selects from: a write of nothing (7.4.5, 11.5.1), whatever the
+    /// other selects say. Only an index that reads a known variable of a loop counts; any
+    /// other constant index outside the variable stays refused. `None` for every other lvalue.
+    /// Cost: one fold for each select.
+    pub(crate) fn write_of_nothing(&mut self, e: &Node) -> R<Option<DynLv>> {
+        let ast = self.ast;
+        let mut outside = false;
+        let mut n = e;
+        loop {
+            match n.kind.as_str() {
+                "ElementSelect" => {
+                    let (value, selector) = (child(ast, n, "value")?, child(ast, n, "selector")?);
+                    if self.reads_only_knowns(selector)
+                        && let Some(bits) = self.const_of(selector)?
+                        && let Some(i) = to_i64(&bits, self.type_of(selector)?.signed)
+                    {
+                        outside |= !self.type_of(value)?.dim.contains(i128::from(i));
+                    }
+                    n = value;
+                }
+                "RangeSelect" | "MemberAccess" => n = child(ast, n, "value")?,
+                _ => break,
+            }
+        }
+        if !outside {
+            return Ok(None);
+        }
+        let Some(Value::Link(l)) = n.get("symbol") else {
+            return Ok(None);
+        };
+        Ok(Some(DynLv {
+            symbol: ast.target(l).map_err(one)?,
+            width: self.type_of(e)?.width,
+            placements: Vec::new(),
+            index_four_state: false,
+        }))
+    }
+
     fn select_chain(&mut self, e: &Node) -> R<Option<DynLv>> {
         let Some((symbol, places, four_state)) = self.chain_places(e)? else {
             return Ok(None);

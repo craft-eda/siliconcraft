@@ -215,6 +215,8 @@ fn a_repeat_count_or_a_condition_without_a_known_variable_is_eqv0123() {
         "{}",
         d[0].message
     );
+    let d = err("loop_rt_return_ctl");
+    assert_eq!(d[0].code(), EQV0123, "{d:?}");
     let d = err("loop_rt_start");
     assert_eq!(d[0].code(), EQV0123, "{d:?}");
     assert!(
@@ -230,7 +232,7 @@ fn a_repeat_count_or_a_condition_without_a_known_variable_is_eqv0123() {
 /// jumps, a case arm and a clocked block.
 #[test]
 fn a_condition_that_reads_a_signal_matches_the_simulator() {
-    for name in ["loop_rt", "loop_rt_while"] {
+    for name in ["loop_rt", "loop_rt_while", "loop_rt_return"] {
         let rows = crate::map_stream::table(name, &Rules::exact());
         assert_eq!(rows, Ok(64), "{name}");
     }
@@ -248,6 +250,18 @@ fn an_iteration_past_the_end_of_the_vector_writes_nothing() {
         assert_eq!(got["y"], bin(s & mask & 0x1f, 5), "h = {h}");
         assert_eq!(got["z"], bin(!s & ((1 << (h + 1)) - 1) & 0xf, 4), "h = {h}");
     }
+}
+
+#[test]
+fn an_iteration_past_the_end_under_an_x_condition_writes_nothing() {
+    let m = ok("loop_rt_past_x");
+    let got = run(&m, &[("en", "0"), ("b", "00")]);
+    // Every bound writes 1 to both elements of `z`; `y[4]` is written by iteration 2 only,
+    // and iteration 3 is past the end.
+    assert_eq!(got["z"], "11");
+    assert_eq!(got["y"], "11111");
+    let got = run(&m, &[("en", "1"), ("b", "11")]);
+    assert_eq!((&*got["z"], &*got["y"]), ("11", "11111"));
 }
 
 /// The condition is the `if` of a `break`: an x merges the paths. By hand: `h` is x, so
@@ -280,6 +294,9 @@ fn a_condition_without_a_visible_bound_is_eqv0127() {
 #[test]
 fn a_bound_that_is_a_named_value_of_an_enum_is_a_constant() {
     let m = ok("loop_enum_bound");
+    // No iteration is under a guard.
+    use sc_equiv_model::ir::Op;
+    assert!(!top(&m).nodes.iter().any(|n| matches!(n.op, Op::Mux { .. })));
     for a in 0..16u32 {
         assert_eq!(out(&m, &[("a", &bin(a, 4))], "y"), bin(a & 0b1100, 4));
     }

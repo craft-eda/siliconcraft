@@ -70,10 +70,10 @@ impl Ifaces {
 }
 
 /// One element of the member `path` of a name.
-struct Step<'a> {
-    kind: &'a str,
+pub(crate) struct Step<'a> {
+    pub(crate) kind: &'a str,
     name: &'a str,
-    target: Option<NodeId>,
+    pub(crate) target: Option<NodeId>,
     index: Option<u32>,
     slice: bool,
 }
@@ -83,7 +83,7 @@ struct Step<'a> {
 /// # Errors
 ///
 /// `EQV0104` for a path that is not in the form the serializer writes.
-fn steps<'a>(v: Option<&'a Value>, owner: &str) -> Result<Vec<Step<'a>>, Diagnostic> {
+pub(crate) fn steps<'a>(v: Option<&'a Value>, owner: &str) -> Result<Vec<Step<'a>>, Diagnostic> {
     let bad = || {
         Diagnostic::new(
             EQV0104,

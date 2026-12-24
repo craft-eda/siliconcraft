@@ -10,6 +10,7 @@ module expr_wild (
   output logic       y_ne,
   output logic       y_repl,
   output logic       y_ext,
+  output logic       y_ext_sig,
   output logic       y_sig,
   output logic       y_sig_ne,
   output logic       y_and
@@ -22,6 +23,7 @@ module expr_wild (
   // Signals without an x between the wildcards.
   bit [3:0] m;
   assign m = s;
+  assign y_ext_sig = a ==? {m[1:0], 3'b?1?};
   assign y_sig    = a ==? {m[3:2], 2'b?1, m[1], 3'bzz0};
   assign y_sig_ne = a !=? {m[3:2], 2'b?1, m[1], 3'bzz0};
   assign y_and = b & (a ==? {5'b1???0, 3'b11?});

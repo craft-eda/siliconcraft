@@ -1170,7 +1170,12 @@ fn gate_enable<'a>(ctx: &mut ExprCtx<'a>, cond: &'a Node) -> R<Option<(&'a Node,
         return zero_test(ctx, cond);
     }
     if cond.kind == "UnaryOp" && matches!(text(cond, "op")?, "LogicalNot" | "BitwiseNot") {
-        let inner = peel(ast, child(ast, cond, "operand")?)?;
+        let operand = child(ast, cond, "operand")?;
+        // `~` of a widened bit has ones above it, so it is always true.
+        if text(cond, "op")? == "BitwiseNot" && ctx.type_of(operand)?.width != 1 {
+            return Ok(None);
+        }
+        let inner = peel(ast, operand)?;
         if is_compare(inner)? {
             return Ok(zero_test(ctx, inner)?.map(|(e, level)| (e, flip(level))));
         }

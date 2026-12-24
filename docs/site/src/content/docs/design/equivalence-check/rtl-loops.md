@@ -17,7 +17,7 @@ description: How the equivalence check unrolls loops of procedural code on the g
 
 The most iterations a loop can run must be a constant at mapping time. The condition itself may read a signal (next section).
 
-- A variable is *known* when the loop starts if the loop reads it (condition, steps or body), the block has assigned every bit of it and its current value folds to a constant. `ExprCtx::consts` then holds its value, a read of it is that value, and an index or bound that depends only on known variables and parameters is a constant. So `y[i]` and `a[i+4]` of an unrolled loop are static selects.
+- A variable is *known* when the loop starts if the loop reads it (condition, steps or body), every bit of it has a value on every path and that value folds to a constant. `ExprCtx::consts` then holds its value, a read of it is that value, and an index or bound that depends only on known variables and parameters is a constant. So `y[i]` and `a[i+4]` of an unrolled loop are static selects.
 - The fold copies the cone of the signal into a module of its own, bit-blasts it with the rules of the checker and evaluates it, so the value is the one the model defines for the operators. A cone over 16384 nodes, a leaf that is not a constant (an input, a signal with another driver, a tristate, an undriven net) or a z gives no constant.
 - An automatic variable declared in a loop body without an initial value starts fresh in each iteration [@ieee1800-2023, clause 6.21, p. 133]: nothing is written, and a read before a write sees the default of its type (Table 6-7).
 - In a block of nonblocking assignments no variable is known, because the block's own writes are next-state values that no read sees. The iterator of a `foreach` is still a constant.
@@ -28,10 +28,11 @@ The most iterations a loop can run must be a constant at mapping time. The condi
 
 A condition that does not fold ends the loop on the paths where it is false [@ieee1800-2023, clause 12.7.1, p. 330]. It is mapped as `if (!condition) break;` in front of the iteration, with the flags of the next section. An x condition merges the paths, as an `if` on x does; a simulator counts it as false and leaves the loop.
 
-- The bound is the first iteration whose condition is true for no value of what it reads. The nodes of the condition are evaluated on three values (0, 1, any value): a signal is "any value", its width and the constants count. So `i <= n` with an `n` of 3 bits ends at `i = 8`, and `i >= 0 && done == 0` at `i = -1`. "Never true" agrees with both readings of an x: the condition is 0 for each 0 or 1 the x may stand for, and a simulator leaves the loop.
+- The bound is the first iteration whose condition is true for no value of what it reads. The nodes of the condition are evaluated on three values (0, 1, any value): a signal is "any value", its width and the constants count. So `i <= n` with an `n` of 3 bits ends at `i = 8`, and `i >= 0 && done == 0` at `i = -1`. "Never true" agrees with both readings of an x in a signal: the condition is 0 for each 0 or 1 the x may stand for, and a simulator leaves the loop. A condition that only an x of a constant makes x ends the loop as in a simulator.
 - The condition must read a variable that is known, or no iteration differs from the one before: any other condition is `EQV0123` (a loop that starts at a signal, a control variable that a condition writes).
 - A loop whose bound does not show within 4096 iterations is `EQV0127` (`i < n` with an `n` of 32 bits). 4096 is far above the vectors and tables that such loops walk in the corpus (at most 64 elements).
-- An iteration past the end of a vector is mapped too. Its write is outside the vector and writes nothing [@ieee1800-2023, clause 11.5.1, p. 296].
+- An iteration past the end of a vector is mapped too. Its write is outside the vector and writes nothing [@ieee1800-2023, clause 11.5.1, p. 296], also when the condition is x.
+- The body and the steps of an iteration run on the paths that have neither left the loop nor returned from the subroutine.
 
 ## Jumps under a signal
 

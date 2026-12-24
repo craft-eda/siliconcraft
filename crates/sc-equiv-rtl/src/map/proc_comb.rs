@@ -174,8 +174,8 @@ pub enum Assign {
     Blocking,
     /// Nonblocking assignments (`<=`): every read sees the value before the block (10.4.2).
     NonBlocking,
-    /// Both kinds in one block (a clocked block with block-local temporaries and loop
-    /// variables): a variable written by a blocking assignment is read at its current value
+    /// Both kinds in one block (temporaries and loop variables beside nonblocking assignments, in
+    /// a clocked or a combinational block): a variable written by a blocking assignment is read at its current value
     /// (10.4.1), every other read sees the value before the block (10.4.2).
     Mixed,
 }
@@ -986,11 +986,24 @@ impl Lower<'_, '_> {
         r
     }
 
-    /// Lowers `n` under the condition that no `return` has run: inside, the flag is 0; the
-    /// variables it changes join with their value before.
+    /// Lowers `n` under the condition that no `return` has run.
     fn guard(&mut self, n: &Node) -> R<()> {
+        self.return_guard(n, false, |l| l.stmt_loop(n))
+    }
+
+    /// Runs `run` (which lowers `n`) under the condition that no `return` has run: inside, the
+    /// flag is 0; the variables it changes join with their value before. With `known` the frame is
+    /// a continuation, as in [`Lower::loop_guard`]: a known variable keeps the value of the paths
+    /// that have not returned, which are the only ones that read it again, and its current
+    /// value holds the merge.
+    pub(super) fn return_guard(
+        &mut self,
+        n: &Node,
+        known: bool,
+        run: impl FnOnce(&mut Self) -> R<()>,
+    ) -> R<()> {
         let Some(sub) = &self.sub else {
-            return self.stmt_inner(n);
+            return run(self);
         };
         let (key, ret_var, zero) = (sub.key, sub.ret_var, sub.zero);
         let ret_defined = sub.ret_defined;
@@ -1015,9 +1028,15 @@ impl Lower<'_, '_> {
                 def: vec![true],
             },
         );
-        let mut r = self.stmt_loop(n);
+        if known {
+            self.open_conts += 1;
+        }
+        let mut r = run(self);
         if r.is_ok() {
             r = self.resolve_pending(depth + 1);
+        }
+        if known {
+            self.open_conts -= 1;
         }
         let branch = self.pop_frame();
         r?;
@@ -1039,7 +1058,13 @@ impl Lower<'_, '_> {
                     self.ctx.mark_defined(j.cur);
                 }
             }
-            self.put(sym, j);
+            if known {
+                // No `refresh_known`: the merge is no value of the paths that go on.
+                self.log(sym);
+                self.env.insert(sym, j);
+            } else {
+                self.put(sym, j);
+            }
         }
         Ok(())
     }
@@ -1304,8 +1329,8 @@ impl Lower<'_, '_> {
                 return Ok(());
             }
             // In a mixed block the variable is a blocking one from its declaration on (a
-            // nonblocking write of an automatic variable is illegal, 6.21), so a read before
-            // its first write, its own initial value included, is early.
+            // nonblocking write of an automatic variable is illegal, 6.21), so a read
+            // before its first write sees the default of its type, not a signal.
             if self.mode == Assign::Mixed {
                 if self.nonblocking.contains(&id) {
                     return Err(one(Diagnostic::new(
@@ -1867,7 +1892,10 @@ impl Lower<'_, '_> {
                 // The constant path refuses an index outside the variable, which the computed
                 // path places as a write of nothing (7.4.5, 11.5.1): place it so.
                 Err(_) if !knowns.is_empty() => place(self)?,
-                Err(e) => self.place_computed(&roots, place).ok_or(e)?,
+                Err(e) => match self.ctx.write_of_nothing(left)? {
+                    Some(d) => Target::Dynamic(d),
+                    None => self.place_computed(&roots, place).ok_or(e)?,
+                },
             }
         };
         self.note_writes(a, &target, nonblocking)?;
@@ -1889,10 +1917,11 @@ impl Lower<'_, '_> {
     }
 
     /// The target of an assignment that the constant path refuses, placed with the known loop
-    /// variables of its index expressions `roots` as signals: an index outside the variable is
-    /// then a write of nothing (7.4.5, 11.5.1), as in the iterations of a loop past the end of a
-    /// vector that its run-time condition does not reach. `None` when no such variable is read or
-    /// the computed path refuses it too.
+    /// variables of its index expressions `roots` as signals that hold their constants: an index
+    /// outside the variable is then a write of nothing (7.4.5, 11.5.1), as in the iterations of a
+    /// loop past the end of a vector that its run-time condition does not reach. The current value
+    /// of the variable would not do: it is the merge with the paths that left the loop. `None`
+    /// when no such variable is read or the computed path refuses it too.
     fn place_computed(
         &mut self,
         roots: &[&Node],
@@ -1910,7 +1939,15 @@ impl Lower<'_, '_> {
         if hidden.is_empty() {
             return None;
         }
+        let mut states = Vec::new();
+        for (sym, v) in &hidden {
+            if let (Ok(c), Some(st)) = (self.ctx.constant(v.clone()), self.env.get_mut(sym)) {
+                states.push((*sym, st.clone()));
+                st.cur = c;
+            }
+        }
         let r = place(self);
+        self.env.extend(states);
         self.ctx.consts.extend(hidden);
         r.ok()
     }

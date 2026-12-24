@@ -118,6 +118,11 @@ word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
+path = "crates/sc-equiv-rtl/tests/rtl/*.options.json"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
 path = "crates/sc-frontend/src/codes.rs"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"

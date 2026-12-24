@@ -959,8 +959,10 @@ fn cond_over_an_aggregate_with_a_defined_default_maps_when_no_x_source_reaches_i
 fn nonblocking_assignments_in_a_combinational_block_match_the_simulator() {
     let m = ok("comb_nb");
     assert_eq!(top(&m).latches.len(), 1);
-    let rows = crate::map_stream::table("comb_nb_val", &Rules::exact());
-    assert_eq!(rows, Ok(32));
+    for name in ["comb_nb_val", "comb_nb_task"] {
+        let rows = crate::map_stream::table(name, &Rules::exact());
+        assert_eq!(rows, Ok(32), "{name}");
+    }
 }
 
 /// A read that sees the value of the evaluation before is no combinational logic.
@@ -980,6 +982,9 @@ fn a_read_of_a_nonblocking_variable_in_its_combinational_block_is_eqv0147() {
 fn a_read_through_a_constant_index_is_not_early() {
     let rows = crate::map_stream::table("early_index", &Rules::exact());
     assert_eq!(rows, Ok(64));
+    let d = err("early_part");
+    assert_eq!(*d[0].code(), EQV0147, "{d:?}");
+    assert!(d[0].message.contains("bit 1 of `y`"), "{}", d[0].message);
     let d = err("early_index_sig");
     assert_eq!(*d[0].code(), EQV0147, "{d:?}");
     assert!(d[0].message.contains("`z`"), "{}", d[0].message);

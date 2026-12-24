@@ -611,7 +611,7 @@ fn a_reset_compared_with_a_wide_literal_is_an_async_reset() {
 
 #[test]
 fn a_compare_that_is_no_reset_test_is_eqv0154() {
-    for name in ["ff_async_cmp_two", "ff_async_cmp_sext"] {
+    for name in ["ff_async_cmp_two", "ff_async_cmp_sext", "ff_async_cmp_not"] {
         crate::map_stream::refused(name, &EQV0154, "does not test a signal of the event list");
     }
 }

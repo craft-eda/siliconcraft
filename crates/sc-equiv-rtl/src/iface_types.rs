@@ -18,15 +18,16 @@
 //! An alias that two names would give two declarations stays unresolved, and a type that stays
 //! unresolved is `EQV0105` where a rule reads it.
 //!
-//! Cost: a few walks over the nodes, and for each such name a scan of the members of the
-//! interface or of the struct.
+//! Cost: a few walks over the nodes, and for each such name a scan of the members of
+//! each body it can go through or of the struct.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{Ast, Link, Node, NodeId, Value};
-use crate::iface_refs::{body_of, is_interface, members};
+use crate::iface_refs::{body_of, is_interface, members, steps};
 
-/// The deepest nesting of array types [`unify`] follows.
+/// The most aliases in a row that [`plain`] follows and the deepest nesting of array types that
+/// [`unify`] follows: more is a damaged file, whose links stay unresolved.
 const MAX_DEPTH: u32 = 64;
 
 /// The aliases and fields that are not in the file, by address: the node that stands for each, or
@@ -59,8 +60,7 @@ fn at(found: &Found, n: &Node, key: &str) -> Option<NodeId> {
 
 /// The type `id` without the aliases and type parameters around it.
 fn plain(ast: &Ast, found: &Found, mut id: NodeId) -> Option<NodeId> {
-    // A chain longer than the arena is a cycle.
-    for _ in 0..ast.nodes().len() {
+    for _ in 0..MAX_DEPTH {
         let n = ast.inspect(id);
         id = match n.kind.as_str() {
             "TypeAlias" => at(found, n, "target")?,
@@ -83,9 +83,9 @@ fn connected(v: &Value, out: &mut Vec<NodeId>) {
     }
 }
 
-/// The interface instances connected to each interface port of the file.
-fn port_instances(ast: &Ast) -> BTreeMap<NodeId, Vec<NodeId>> {
-    let mut out: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+/// The bodies of the interface instances connected to each interface port of the file.
+fn port_bodies(ast: &Ast) -> BTreeMap<NodeId, BTreeSet<NodeId>> {
+    let mut out: BTreeMap<NodeId, BTreeSet<NodeId>> = BTreeMap::new();
     for n in ast.nodes().iter().filter(|n| n.kind == "Instance") {
         let Some(Value::List(conns)) = n.get("connections") else {
             continue;
@@ -99,47 +99,34 @@ fn port_instances(ast: &Ast) -> BTreeMap<NodeId, Vec<NodeId>> {
                 _ => None,
             };
             if let (Some(port), Some(iface)) = (port, get("iface")) {
-                connected(iface, out.entry(port).or_default());
+                let mut instances = Vec::new();
+                connected(iface, &mut instances);
+                let bodies = instances.into_iter().filter_map(|i| interface(ast, i));
+                out.entry(port).or_default().extend(bodies);
             }
         }
     }
     out
 }
 
+/// The body of `inst` if it is an instance of an interface.
+fn interface(ast: &Ast, inst: NodeId) -> Option<NodeId> {
+    body_of(ast, ast.inspect(inst)).filter(|b| is_interface(ast, *b))
+}
+
 /// The bodies of the interface instances that the name `n` goes through last: one body for a
-/// name over an instance, one for each instance connected to the port it starts at otherwise.
-fn bodies(ast: &Ast, ports: &BTreeMap<NodeId, Vec<NodeId>>, n: &Node) -> Vec<NodeId> {
-    let Some(Value::List(path)) = n.get("path") else {
-        return Vec::new();
-    };
-    let step = |v: &Value| -> Option<(bool, NodeId)> {
-        let Value::Obj(m) = v else { return None };
-        let get = |k: &str| m.iter().find(|(n, _)| n == k).map(|(_, v)| v);
-        match (get("symbolKind"), get("symbol")) {
-            (Some(Value::Str(k)), Some(Value::Link(l))) if k == "InterfacePort" => {
-                Some((true, l.written()?))
-            }
-            (Some(Value::Str(k)), Some(Value::Link(l))) if k == "Instance" => {
-                Some((false, l.written()?))
-            }
-            _ => None,
-        }
-    };
-    let body = |i: NodeId| body_of(ast, ast.inspect(i)).filter(|b| is_interface(ast, *b));
-    let mut port = None;
-    let mut last = None;
-    for s in path {
-        match step(s) {
-            Some((true, p)) => port = Some(p),
-            Some((false, i)) => last = body(i),
-            None => {}
-        }
+/// name over an instance, those of the instances connected to the port it starts at otherwise.
+fn bodies(ast: &Ast, ports: &BTreeMap<NodeId, BTreeSet<NodeId>>, n: &Node) -> BTreeSet<NodeId> {
+    // `iface_refs` has refused a file with a path that is not in the written form.
+    let path = steps(n.get("path"), &n.kind).unwrap_or_default();
+    let last = path.iter().rev().find(|s| s.kind == "Instance");
+    if let Some(b) = last.and_then(|s| s.target).and_then(|i| interface(ast, i)) {
+        return BTreeSet::from([b]);
     }
-    if let Some(b) = last {
-        return vec![b];
-    }
-    port.and_then(|p| ports.get(&p))
-        .map(|l| l.iter().filter_map(|i| body(*i)).collect())
+    path.iter()
+        .find(|s| s.kind == "InterfacePort")
+        .and_then(|s| ports.get(&s.target?))
+        .cloned()
         .unwrap_or_default()
 }
 
@@ -179,7 +166,7 @@ fn unify(ast: &Ast, found: &mut Found, ty: Option<&Value>, decl: Option<&Value>,
 /// at the declarations of the written body with the same parameters (see the module
 /// documentation).
 pub(crate) fn resolve(ast: &mut Ast) {
-    let ports = port_instances(ast);
+    let ports = port_bodies(ast);
     let mut found = Found::new();
     for n in ast.nodes().iter().filter(|n| n.kind == "HierarchicalValue") {
         let Some(Value::Link(symbol)) = n.get("symbol") else {

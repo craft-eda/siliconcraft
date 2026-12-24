@@ -343,7 +343,8 @@ pub fn fold(module: &Module, producer: &[u32], rules: &Rules, s: SigId) -> Optio
 /// followed down to the nodes before `first`, which stand for any value, x included; constants
 /// are read wherever they are. It is bit-blasted with the rules of the checker, its value rail
 /// being the two-valued operators, and evaluated on three values: 0, 1 and "any". A bit whose
-/// value rail is 0 is 0 or x, and it is 0 for each 0 or 1 that an x bit of a signal stands for.
+/// value rail is 0 is 0 or x, and it is 0 for each 0 or 1 that an x
+/// bit of a signal stands for. An x bit of a constant counts as x: the condition is not true.
 ///
 /// `false` says nothing: the condition may be true, or the cone is over budget, holds a z or is
 /// refused by the blaster. Cost: `O(AIG size of the cone)`.

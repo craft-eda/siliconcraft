@@ -546,7 +546,12 @@ impl Lower<'_, '_> {
             if self.jump.take() == Some(Jump::Break) || self.returned() || self.after_body() {
                 return Ok(());
             }
-            self.run_steps(steps)?;
+            // A path that returned from the subroutine runs no step.
+            match self.path_state() {
+                Some(true) => return Ok(()),
+                Some(false) => self.run_steps(steps)?,
+                None => self.return_guard(n, true, |l| l.run_steps(steps))?,
+            }
         }
     }
 

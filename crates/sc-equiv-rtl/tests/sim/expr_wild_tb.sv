@@ -8,6 +8,7 @@ module tb;
   logic y_ne;
   logic y_repl;
   logic y_ext;
+  logic y_ext_sig;
   logic y_sig;
   logic y_sig_ne;
   logic y_and;
@@ -17,7 +18,7 @@ module tb;
     pick = pick ^ (pick >> 29);
   endfunction
   initial begin
-    $display("a b s | y_cat y_ne y_repl y_ext y_sig y_sig_ne y_and");
+    $display("a b s | y_cat y_ne y_repl y_ext y_ext_sig y_sig y_sig_ne y_and");
     for (int row = 0; row < 128; row++) begin
       logic [63:0] v;
       v = pick(row);
@@ -29,10 +30,11 @@ module tb;
       if (row % 4 == 3) a = {s[3:2], a[5], 1'b1, s[1], a[2:1], 1'b0};
       if (row % 8 == 0) a = (a & 8'b00100101) | 8'b00001010;
       if (row % 8 == 4) a = (a & 8'b01110001) | 8'b10000110;
+      if (row % 16 == 9) a = {3'b000, s[1:0], a[2], 1'b1, a[0]};
       if (row >= 64) for (int k = 0; k < 8; k++) if (v[40 + k] & v[50 + k]) a[k] = 1'bx;
       #1;
-      $display("%b %b %b | %b %b %b %b %b %b %b",
-               a, b, s, y_cat, y_ne, y_repl, y_ext, y_sig, y_sig_ne, y_and);
+      $display("%b %b %b | %b %b %b %b %b %b %b %b",
+               a, b, s, y_cat, y_ne, y_repl, y_ext, y_ext_sig, y_sig, y_sig_ne, y_and);
     end
   end
 endmodule
