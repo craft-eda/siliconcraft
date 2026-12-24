@@ -19,7 +19,7 @@ use sc_equiv::model::miter::MiterSpec;
 use sc_equiv::model::rules::{Mutation, Rules};
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{NetlistJob, Report, run_frontend, run_netlist, run_netlist_with_faults};
-use sc_equiv::testing::FakeMeter;
+use sc_equiv::testing::{FakeMeter, FakeRunner};
 use sc_equiv::verdict::{BitStatus, CoverStatus, RunStatus};
 
 fn meter() -> FakeMeter {
@@ -154,6 +154,50 @@ fn a_stopped_checker_is_undecided_not_an_internal_error() {
     assert_eq!(r.verdict.counts().proved, 0);
     assert_eq!(r.verdict.counts().internal_errors, 0);
     message(&r, "EQV0010");
+}
+
+/// A cancelled run proves nothing, and it is no defect of the run.
+#[test]
+fn a_cancelled_run_is_undecided() {
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(&map_job(&d, MAP), &checker(), &FakeMeter::closed());
+    assert_eq!(r.verdict.status(), RunStatus::Undecided);
+    assert_eq!(r.verdict.counts().proved, 0);
+    assert_eq!(r.verdict.counts().internal_errors, 0);
+    assert!(!d.path().join("equiv/cert/checker.log").exists());
+}
+
+/// The certificate check on the files of a run that was proved: each way to fail has its code, and the
+/// work files are gone.
+#[test]
+fn each_failure_of_the_certificate_check_has_its_code() {
+    let d = tempfile::tempdir().unwrap();
+    run(&map_job(&d, MAP), &[]);
+    let dir = d.path().join("equiv/cert");
+    let [step, claims, cert] = ["step.aig", "step.claims", "cones.cert"].map(|f| dir.join(f));
+    let bad = dir.join("bad");
+    std::fs::write(&bad, "no graph").unwrap();
+    let check = |step: &std::path::Path, log: &str, rn: &FakeRunner, cancel: bool| {
+        let r = sc_equiv::cert::check_cones(
+            (std::path::Path::new("/nowhere/check"), rn),
+            [step, &claims, &cert],
+            &dir.join(log),
+            std::time::Duration::from_secs(60),
+            (1, &cancel.into()),
+            &[true; 4],
+        );
+        let left = std::fs::read_dir(dir.join("checker-tmp"));
+        assert!(left.map_or(0, Iterator::count) == 0, "work files are left");
+        r.map(|_| ()).map_err(|d| d.code().as_str().to_owned())
+    };
+    assert_eq!(check(&step, "log", &checker(), false), Ok(()));
+    let code = |c: &str| Err(c.to_owned());
+    assert_eq!(check(&bad, "log", &checker(), false), code("EQV0019"));
+    assert_eq!(check(&step, "bad/log", &checker(), false), code("EQV0013"));
+    assert_eq!(check(&step, "log", &checker(), true), code("EQV0015"));
+    // The solver is not there.
+    let none = FakeRunner::new();
+    assert_eq!(check(&step, "log", &none, false), code("EQV0009"));
 }
 
 /// An output that differs beside a certificate that the checker refuses: the difference stays and nothing

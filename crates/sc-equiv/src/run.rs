@@ -1362,7 +1362,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
 }
 
 /// The conflicts of a first solver call when the budget of the run sets
-/// none. The value of the measurements of `sc-prove` on the same cones (design page "Cones").
+/// none. The value of the measurements of `sc-prove` on the same cones (design page "One check for each cone").
 const CONE_CONFLICTS: u64 = 1000;
 
 /// The rules of the RTL mapping: the check of one cone at a time needs the plain merge of unpacked
@@ -1479,21 +1479,15 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
     let mut found = match result {
         Ok(o) => o,
         Err(d) => {
-            if guard.timed_out() {
-                report_stop(st, "cones", "equiv.time_s", Some(SearchStop::Time));
-            } else if d.code() == EQV0037 {
-                refuse(st, vec![d]);
-            } else {
-                // A defect of an encoder or of a list of bits.
-                if [&EQV0034, &sc_equiv_model::codes::EQV0320].contains(&d.code()) {
-                    st.internal_errors += 1;
-                }
-                st.diags.push(d);
-            }
+            check_stopped(st, &guard, d);
             st.bits = cone_bits(&step, None);
             return;
         }
     };
+    if guard.timed_out() {
+        // The search for a difference was cut short, and it takes that for an open question.
+        report_stop(st, "cones", "equiv.time_s", Some(SearchStop::Time));
+    }
     st.sat_calls += 1;
     st.counts.extend(found.counts.iter().cloned());
     st.bits = cone_bits(&step, Some(&found));
@@ -1511,12 +1505,30 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
     drop(record);
     // A bit is proved by an accepted certificate only.
     let certificate = std::mem::take(&mut found.certificate);
-    if proved.contains(&true) && !certify_cones(cx, st, step, certificate, &proved) {
+    let certify =
+        |_: &sc_kernel::Job| certify_cones(cx, st, step, certificate, (&proved, &guard.cancelled));
+    if proved.contains(&true) && !guard.watch(cx.meter, certify) {
         for b in st.bits.iter_mut().filter(|b| b.status == BitStatus::Proved) {
             b.status = BitStatus::Undecided;
         }
     }
     show_difference(cx, st, &proved, found);
+}
+
+/// Reports why the check ended without a result: the guard, a changed input, a cancelled job or a
+/// defect.
+fn check_stopped(st: &mut State, guard: &Guard, d: Diagnostic) {
+    if guard.timed_out() {
+        report_stop(st, "cones", "equiv.time_s", Some(SearchStop::Time));
+    } else if d.code() == EQV0037 {
+        refuse(st, vec![d]);
+    } else {
+        // A defect of an encoder or of a list of bits.
+        if [&EQV0034, &sc_equiv_model::codes::EQV0320].contains(&d.code()) {
+            st.internal_errors += 1;
+        }
+        st.diags.push(d);
+    }
 }
 
 /// Replays the runs that the search for a difference found. Without a difference the message about
@@ -1561,7 +1573,7 @@ fn certify_cones(
     st: &mut State,
     step: Step,
     certificate: Certificate,
-    proved: &[bool],
+    (proved, cancel): (&[bool], &std::sync::atomic::AtomicBool),
 ) -> bool {
     let _phase = cx.live.phase("check");
     let tool = match cx.runner.identify(Tool::Certifaiger) {
@@ -1611,7 +1623,7 @@ fn certify_cones(
         [&files[0], &files[1], &files[2]],
         &cx.layout.checker_log(),
         cx.remaining(),
-        cx.p.budget.jobs.get(),
+        (cx.p.budget.jobs.get(), cancel),
         proved,
     );
     match checked {
@@ -1918,6 +1930,8 @@ struct Guard {
     job: sc_kernel::Job,
     deadline: std::time::Instant,
     late: std::sync::atomic::AtomicBool,
+    /// The caller cancelled, for the certificate checker. It has the deadline itself.
+    cancelled: std::sync::atomic::AtomicBool,
 }
 
 impl Guard {
@@ -1933,6 +1947,7 @@ impl Guard {
                 .checked_add(time)
                 .unwrap_or_else(|| now + Duration::from_hours(24 * 365)),
             late: false.into(),
+            cancelled: false.into(),
         }
     }
 
@@ -1947,6 +1962,8 @@ impl Guard {
             let over = late || meter.check().is_err();
             if over {
                 self.late.store(late, std::sync::atomic::Ordering::Relaxed);
+                self.cancelled
+                    .store(!late, std::sync::atomic::Ordering::Relaxed);
                 self.job.cancel();
             }
             over

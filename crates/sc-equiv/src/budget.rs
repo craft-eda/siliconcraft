@@ -9,11 +9,11 @@ use sc_api::diag::Diagnostic;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budget {
     /// The wall time of the run: the hang guard of the whole run and the limit of the processes it
-    /// starts. A search does not stop on it by design (see `bmc_work`); a run
-    /// that reaches it ends with what it has proved by then.
+    /// starts. A search does not stop on it by design (see `bmc_work`). A run
+    /// that reaches it before its proofs are certified proves nothing.
     pub time: Duration,
-    /// The work units of one bounded search (the cover traces). The gold start checks of all claims of a run share one more budget
-    /// of this size.
+    /// The work units of one bounded search (the cover traces). The gold start checks of all
+    /// claims of a run share one more budget of this size.
     pub bmc_work: u64,
     /// Conflicts of one solver call, or `None` for the defaults of the run: 1,000 for the first call
     /// of a claim and 100,000 for a call of a bounded search.

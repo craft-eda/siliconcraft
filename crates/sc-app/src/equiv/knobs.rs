@@ -36,8 +36,8 @@ sc_api::knobs! {
         /// The guard against hangs, in seconds of wall time for the whole run and for each
         /// process it starts (the solver of the certificate checker). It is no budget: the
         /// searches stop on conflicts and on `bmc_work`, which do not depend on the host.
-        /// A run that reaches it ends with the bits it has proved by then and the rest
-        /// undecided, and says so with `EQV0020`.
+        /// A run that reaches it before its proofs are certified proves nothing, and says so
+        /// with `EQV0020`, or with `EQV0010` when the certificate checker was stopped.
         time_s: i64 = 20_520, range(1, 604_800), proposed, experimental, semantic;
         /// The work of the bounded search for cover traces, in kernel work units (one per solver
         /// call plus its conflicts; propagations are not counted). The gold start checks of all

@@ -172,8 +172,7 @@ endmodule
 ";
 
 /// The run of [`FACTS`] with the seeded errors `faults`.
-fn run_facts(faults: &[Fault]) -> Report {
-    let dir = tempfile::tempdir().unwrap();
+fn run_facts(dir: &tempfile::TempDir, faults: &[Fault]) -> Report {
     let netlist = dir.path().join("impl.v");
     std::fs::write(&netlist, FACTS).unwrap();
     let lib = PathBuf::from(std::env::var("SC_SKY130_HD").expect("SC_SKY130_HD (nix develop)"));
@@ -208,7 +207,8 @@ fn run_facts(faults: &[Fault]) -> Report {
 #[test]
 #[ignore = "needs the pinned tools of nix develop .#synth"]
 fn accepts_a_certificate_with_a_fact_that_the_solver_decides() {
-    let r = run_facts(&[]);
+    let dir = tempfile::tempdir().unwrap();
+    let r = run_facts(&dir, &[]);
     let status = r.verdict.status();
     assert_eq!(status, RunStatus::Equivalent, "{:?}", r.diagnostics);
     let asked = r.stats.counts.iter().find(|c| c.0 == "cert-asked");
@@ -219,7 +219,8 @@ fn accepts_a_certificate_with_a_fact_that_the_solver_decides() {
 #[test]
 #[ignore = "needs the pinned tools of nix develop .#synth"]
 fn refuses_a_certificate_without_its_steps() {
-    let r = run_facts(&[Fault::LostSteps]);
+    let dir = tempfile::tempdir().unwrap();
+    let r = run_facts(&dir, &[Fault::LostSteps]);
     assert_eq!(
         r.verdict.status(),
         RunStatus::InternalError,
@@ -229,4 +230,31 @@ fn refuses_a_certificate_without_its_steps() {
     assert!(r.diagnostics.iter().any(|d| d.code().as_str() == "EQV0006"));
     let bits = r.verdict.bits();
     assert!(bits.iter().all(|b| b.status != BitStatus::Proved));
+}
+
+/// The real solver stops at the time limit, and that is no answer.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn the_time_limit_stops_the_solver() {
+    let dir = tempfile::tempdir().unwrap();
+    run_facts(&dir, &[]);
+    let cert = dir.path().join("equiv/cert");
+    let script = runner().identify(Tool::Certifaiger).unwrap().path;
+    let check = |time| {
+        sc_equiv::cert::check_cones(
+            (&script, &runner()),
+            [
+                &cert.join("step.aig"),
+                &cert.join("step.claims"),
+                &cert.join("cones.cert"),
+            ],
+            &cert.join("again.log"),
+            time,
+            (1, &false.into()),
+            &[true],
+        )
+    };
+    check(Duration::from_secs(60)).unwrap();
+    let e = check(Duration::ZERO).unwrap_err();
+    assert_eq!(e.code().as_str(), "EQV0010");
 }

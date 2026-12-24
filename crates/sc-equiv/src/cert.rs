@@ -3,6 +3,7 @@
 //! crate.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use sc_api::diag::Diagnostic;
@@ -77,14 +78,14 @@ fn process_solver(check_script: &Path, tmp: PathBuf, time: Duration) -> ProcessS
 ///
 /// - `EQV0006` when the checker does not accept the certificate.
 /// - `EQV0009` when a solver or proof checker process fails.
-/// - `EQV0010` when the time limit passes, `EQV0013` when a file cannot be written.
+/// - `EQV0010` when the time limit passes, `EQV0015` when `cancel` is set, `EQV0013` when a file cannot be written.
 /// - `EQV0019` when it cannot read the design.
 pub fn check_cones(
     (check_script, runner): (&Path, &dyn Runner),
     files: [&Path; 3],
     log: &Path,
     time: Duration,
-    threads: usize,
+    (threads, cancel): (usize, &AtomicBool),
     want: &[bool],
 ) -> Result<Stats, Diagnostic> {
     use sc_equiv_cert::cones::file::FileError;
@@ -95,7 +96,7 @@ pub fn check_cones(
     let solver = process_solver(check_script, tmp, time);
     let opts = Options {
         threads,
-        cancel: None,
+        cancel: Some(cancel),
         want: Some(want),
     };
     #[cfg(any(test, feature = "testing"))]

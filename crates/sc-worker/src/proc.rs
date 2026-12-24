@@ -1,7 +1,7 @@
 //! Supervising one child process and the tree below it: its own process group, a wall-clock
 //! limit, a memory cap over the tree, cancellation, and a kill of the whole tree.
 //!
-//! [`run()`](crate::run()) uses it for worker jobs; other callers (the equivalence tools)
+//! [`run()`](crate::run()) uses it for worker jobs; other callers
 //! use it for their own pinned binaries. The wall-clock limit and the memory cap stop a
 //! process and never reach a result; the caller decides what a stop means.
 //!

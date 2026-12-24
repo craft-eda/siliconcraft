@@ -1,4 +1,4 @@
-//! The check of one cone at a time (`equiv.engine = cones`): a fixed register map, one claim of
+//! The check of one cone at a time: a fixed register map, one claim of
 //! one step for each cone, and the base after the reset phase.
 //!
 //! 1. The map gives what stands for each gold register bit in a state of the netlist (`map`,
