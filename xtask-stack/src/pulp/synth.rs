@@ -86,12 +86,7 @@ pub(crate) const EQUIV_STEP: &str = "equiv";
 pub(crate) const TIMING_STEP: &str = "timing_summary";
 
 /// The files of the run of the netlist check that are kept in the log folder.
-const EQUIV_KEPT: [&str; 4] = [
-    "verdict.json",
-    "stats.json",
-    "report.txt",
-    "points.tsv",
-];
+const EQUIV_KEPT: [&str; 4] = ["verdict.json", "stats.json", "report.txt", "points.tsv"];
 
 /// The step that writes the sign-off record (`io.write_equiv_record`) of a flow with `--equiv`,
 /// after the netlist and before [`EQUIV_STEP`]. The flow of the corpus is flat only.
@@ -4796,12 +4791,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     fn the_equiv_folder_keeps_every_file_even_of_a_stopped_check() {
         assert_eq!(
             EQUIV_KEPT,
-            [
-                "verdict.json",
-                "stats.json",
-                "report.txt",
-                "points.tsv",
-            ]
+            ["verdict.json", "stats.json", "report.txt", "points.tsv",]
         );
         let dir = std::env::temp_dir().join(format!("sc-equiv-kept-{}", std::process::id()));
         let (from, to) = (dir.join("from"), dir.join("to"));
