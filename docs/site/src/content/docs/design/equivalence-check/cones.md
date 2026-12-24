@@ -182,14 +182,15 @@ A section is about one step from any state or about a step of the reset phase. I
 
 ## Evidence
 
-Our measurement: the netlist check on netlists of our own synthesis (sky130) with its record, 16 threads, CaDiCaL 3.0.1 and lrat-trim 0.2.1. The host has 20 cores and 28 threads and had a load of 50 to 63 from other jobs, so the wall and CPU times are upper bounds. `cvfpu.full` ran beside other runs, at a load of 25 to 106. Efficiency is CPU over wall time times threads.
+Our measurement: the netlist check on netlists of our own synthesis (sky130) with its record, 16 threads, CaDiCaL 3.0.1 and lrat-trim 0.2.1. The host has 20 cores and 28 threads and had a load of 50 to 63 from other jobs, so the wall and CPU times are upper bounds. `ibex.full` ran at a load of 22 to 48, and `cvfpu.full` with 10 threads at a load of 21 to 490. Efficiency is CPU over wall time times threads.
 
 | Design | Claims | Open | Outputs proved | Wall | CPU | Peak memory | Efficiency |
 |---|---|---|---|---|---|---|---|
 | `ibex.minimal` | 2,401 | 0 | 394 of 394 | 6.6 s | 36 s | 437 MiB | 0.34 |
 | `cv32e40p.default` | 2,644 | 0 | 232 of 232 | 7.6 s | 44 s | 519 MiB | 0.36 |
 | `cva6.default` | 39,470 | 0 | 10,499 of 10,499 | 170 s | 1,470 s | 3,206 MiB | 0.54 |
-| `cvfpu.full` | 7,039 | 0 | 73 of 73 | 1,571 s | 6,060 s | 3,568 MiB | 0.24 |
+| `ibex.full` | 63,937 | 0 | 394 of 394 | 163 s | 1,209 s | 2,659 MiB | 0.46 |
+| `cvfpu.full` | 7,039 | 0 | 73 of 73 | 2,806 s | 8,655 s | 2,867 MiB | 0.31 |
 
 The checker alone, at a load of 12 to 23:
 
@@ -204,7 +205,7 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and 282 s of CPU for `cv32e40p.default`, with 8 threads and with its certificate.
 
 - **The base.** On `cva6.default` and `cv32e40p.default` the constants of the reset decide all 20,795 and 2,410 claims of the phase that one step leaves. `ibex.minimal` asks 177.
-- **`cvfpu.full`** has multiply-adds and sums of products whose adders are not those of the source. 165 of its claims rest on chosen values: 68 output bits and 97 register bits. The others hold for free values. The checker takes about three minutes of the run: 983,797 steps, 141 words with 549,782 adders. What it needs, on the question of all claims with chosen values (8 threads, load 30 to 60):
+- **`cvfpu.full`** has multiply-adds and sums of products whose adders are not those of the source. 165 of its claims rest on chosen values: 68 output bits and 97 register bits. The others hold for free values. The certificate has 2,028,066 steps and 214 words with 608,084 adders. What it needs, on the question of all claims with chosen values (8 threads, load 30 to 60):
 
   | Without | Open claims |
   |---|---|
@@ -215,9 +216,8 @@ The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and
   | chosen values (all undefined bits free, the whole run) | 163 |
 
   Asking open pairs over the nearest gates only, on their own logic apart from the rest, or with more conflicts for the ones that others wait for made it no faster, so none of it is there.
-- **`ibex.full`** (two cores in lockstep, memories in flops, 63,428 flops) stays undecided. 63,929 of its 63,937 claims are proved by the engine, 8 are open and none fails, and no claim rests on a chosen value. The 8 are the same four bits of both cores: bits 31 to 33 of the sum of products of the single-cycle multiplier in `imd_val_q[0]`, and bit 31 of the write-back data. The netlist dropped logic there because of a range that the whole signed product cannot leave, so each cut below the full product has a counterexample, and no word rule here states a range. Nearly every output reads these registers, so 13 of 394 outputs count as proved. The checker saw the claims of those 13 only. The run takes 5,447 s, 13,068 s of CPU and 2,519 MiB (16 threads, load 10 to 470), most of it on the 8 claims. A limit of 256 in place of 1,024 first calls for one call is no gain: after 56 minutes that run had used more CPU than the whole other one.
-- **Seeded errors in `ibex.full`.** None of three netlists is `equivalent`, and only the claims at the place of the error fail, beside the 8 open ones: a NAND that is a NOR in the shadow core (1 claim, bit 61 of an event counter) and in the load-store unit of the main core (3 claims), and two flops of a cache memory with swapped data (2 claims). The search finds no run from reset that shows one, so none is `different`.
-- **The allowance.** With one fixed allowance of 4,096,000 conflicts for all claims, 56,509 claims of `ibex.full` stay open: some ten hard pairs (the check bits of the cache tags, the adder tree of the bit count, the multiplier) use it up, and everything over them waits.
+- **`ibex.full`** (two cores in lockstep, memories in flops, 63,428 flops) has 63,937 claims, and none rests on a chosen value. The hard ones are bits 31 to 33 of the sum of products of the single-cycle multiplier in both cores: the netlist uses that the product never leaves a part of its 34 bits, so carries of the netlist are other bits or products there. The proof has no rule for a range; how the [search for adders](/design/frontend-and-synthesis/equivalence/#the-self-check) gets there is on the page of the engine. All repeated calls use 600,000 of the 64 million conflicts that the claims allow. The search takes 112 s and 793 s of CPU, and the check 28 s and 374 s of CPU: it repeats all 1,983,012 steps, 159,847 of them with 2,718 solver calls, and 10 words with 4,509 adders. The claims and the certificate are the same at 4 and 16 threads.
+- **Seeded errors in `ibex.full`.** None of five netlists is `equivalent`, and only the claims at the place of the error fail: a full adder at the top of the multiplier without its carry in (bits 31 to 33 of the sum and the write-back bit, 4 claims), one in its middle with sum and carry swapped (50), a NAND that is a NOR in the shadow core (1, bit 61 of an event counter) and in the load-store unit of the main core (3), and two flops of a cache memory with swapped data (2). The search finds no run from reset that shows one, so none is `different`.
 - **Undefined bits.** `cva6.default` has 485,292 of them. As free variables they cost the engine nothing. The first three designs have no claim on a chosen value, and the work of the proof engine is the same with and without the code for it (within 1 %).
 - **Without the record** the first three designs are proved too, with entries from the samples (44, 284 and 5,600 bits), and `cvfpu.full` too: 73 of 73 outputs in 1,255 s and 5,720 s of CPU. It has 1,890 open bits, and in the samples 1,777 agree with the flop that the record names and 113 need no entry. When gold runs on its own registers in the samples, some 700 of them find no flop.
 - **Seeded errors.** 15 netlists with one error for each of the first three designs. No run is `equivalent`, and every `different` has a replayed trace from reset (6 threads, load 40 to 130):
@@ -245,5 +245,5 @@ The default engine takes 152 s and 581 s of CPU for `ibex.minimal` and 127 s and
 - A design with more undefined bits in its arithmetic than the values here find: then a better search for them, or a claim that carries its condition through the logic, which has no need of a choice. On `cvfpu.full` 3,617 claims have a condition of their own, with up to 740,000 gates, so it would take 22 million gates.
 - A core whose errors random inputs do not reach: then inputs from a list of legal instructions, or the search from states that a program reaches.
 - Netlists of another tool, or a flow that copies registers and does not record it: then the entries of flops have to come from samples, as those of the gold bits do. Retimed registers need more than that.
-- `ibex.full`: a rule of the proof engine for the range of a signed product, with its check, or a record of the range that synthesis used.
+- A multiplier whose top bits stay open: then a rule of the proof engine for the range of a product, with its check, or a record of the range that synthesis used.
 - A design whose netlist relies on facts of the reachable states needs invariants, each proved by its own induction.
