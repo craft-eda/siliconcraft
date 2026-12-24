@@ -53,7 +53,7 @@ fn top(m: &Model) -> &Module {
 }
 
 /// Evaluates every output of the top module on the inputs (a missing input is all 0).
-fn run(m: &Model, ins: &[(&str, &str)]) -> BTreeMap<String, String> {
+pub(crate) fn run(m: &Model, ins: &[(&str, &str)]) -> BTreeMap<String, String> {
     let module = top(m);
     let mut aig = AigBuilder::new();
     let mut inputs = BTreeMap::new();

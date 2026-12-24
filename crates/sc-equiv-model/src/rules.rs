@@ -117,6 +117,12 @@ pub enum Mutation {
     TwoStateDefinedByType,
     /// A function with a two-state selector that may be x does not carry the statements after its case into the arms. Mapping level.
     CarryReadsType,
+    /// `<<` of a streaming concatenation keeps the order of its blocks. Mapping level.
+    StreamKeepsOrder,
+    /// The blocks of `<<` are cut from the left end of the stream, so the rightmost block holds the bits that remain. Mapping level.
+    StreamCutsFromLeft,
+    /// A target wider than the stream takes the zeros on the left of the stream. Mapping level.
+    StreamFillsLeft,
 }
 
 /// What the value rail of a gold bit holds where its x rail is 1. The x rails and every defined

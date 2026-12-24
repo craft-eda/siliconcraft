@@ -2526,8 +2526,17 @@ fn onehot(ctx: &mut ExprCtx<'_>, a: SigId, w: u32, strict: bool) -> R<SigId> {
 
 fn conversion(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let ast = ctx.ast;
-    let to = ctx.type_of(e)?;
     let operand = child(ast, e, "operand")?;
+    if operand.kind == "Streaming" {
+        return stream::map_conversion(ctx, e, operand);
+    }
+    if matches!(e.get("conversionKind"), Some(Value::Str(k)) if k == "BitstreamCast") {
+        return Err(unsupported(
+            e,
+            "a bit-stream cast of a value that is no streaming concatenation",
+        ));
+    }
+    let to = ctx.type_of(e)?;
     let from = ctx.type_of(operand)?;
     // A four-state value converted to a two-state type: unknown bits become 0 (6.11.2, p. 110).
     if from.four_state

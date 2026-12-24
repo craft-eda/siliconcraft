@@ -186,17 +186,37 @@ pub enum Target {
     Static(Vec<LvPart>),
     /// An element or indexed part chosen by a run-time index.
     Dynamic(DynLv),
+    /// The parts of a streaming concatenation: the value goes through the wiring first
+    /// (`Target::wired`).
+    Stream(Vec<LvPart>, stream::Wiring),
+}
+
+impl Target {
+    /// The target and the value to store in it, for the value `value` of the right side `right`:
+    /// a streaming concatenation becomes its parts and the rewired value.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`stream::Wiring::apply`].
+    fn wired(self, ctx: &mut ExprCtx<'_>, right: &Node, value: SigId) -> R<(Target, SigId)> {
+        match self {
+            Target::Stream(parts, w) => Ok((Target::Static(parts), w.apply(ctx, right, value)?)),
+            other => Ok((other, value)),
+        }
+    }
 }
 
 /// The target of the lvalue `e`: constant parts, an element or indexed part with a run-time
-/// index, or (through [`stream::stream_target`]) a streaming concatenation.
+/// index, or a streaming concatenation (`stream::assigned_parts`).
 ///
 /// # Errors
 ///
 /// `EQV0101` for any other form, `EQV0113` for a name outside the body.
 pub fn lvalue(ctx: &mut ExprCtx<'_>, e: &Node) -> R<Target> {
-    if e.kind == "Streaming" {
-        return stream::stream_target(ctx, e);
+    if e.kind == "Streaming"
+        && let (parts, Some(wiring)) = stream::assigned_parts(ctx, e)?
+    {
+        return Ok(Target::Stream(parts, wiring));
     }
     if let Some(d) = ctx.dynamic_lvalue(e)? {
         return Ok(Target::Dynamic(d));
@@ -493,11 +513,9 @@ fn named_signals<'a>(ast: &'a Ast, root: &'a Node) -> Names {
                 }
                 continue;
             }
-            "Concatenation" if target => {
-                if let Some(Value::List(items)) = n.get("operands") {
-                    for v in items {
-                        push(ast, &mut stack, v, true);
-                    }
+            "Concatenation" | "Streaming" if target => {
+                for v in stream::target_operands(n) {
+                    push(ast, &mut stack, v, true);
                 }
                 continue;
             }
@@ -1783,6 +1801,9 @@ impl Lower<'_, '_> {
         };
         self.note_writes(a, &target, nonblocking)?;
         let value = if a.get("op").is_some() {
+            if left.kind == "Streaming" {
+                return Err(stream::refuse(a, "a compound assignment to it"));
+            }
             // `a op= b` is `a = a op b` (11.4.1); the right side holds the reference.
             let cur = self.read(left)?;
             let saved = self.ctx.lvalue_ref.replace(cur);
@@ -1792,6 +1813,7 @@ impl Lower<'_, '_> {
         } else {
             self.read(right)?
         };
+        let (target, value) = target.wired(self.ctx, right, value)?;
         self.store(a, target, value)
     }
 
@@ -1802,7 +1824,9 @@ impl Lower<'_, '_> {
         }
         let ast = self.ctx.ast;
         let syms: Vec<NodeId> = match target {
-            Target::Static(parts) => parts.iter().map(|p| p.symbol).collect(),
+            Target::Static(parts) | Target::Stream(parts, _) => {
+                parts.iter().map(|p| p.symbol).collect()
+            }
             Target::Dynamic(d) => vec![d.symbol],
         };
         for sym in syms {
@@ -1862,6 +1886,10 @@ impl Lower<'_, '_> {
                 }
                 self.write_dynamic(&d, value)
             }
+            Target::Stream(..) => Err(stream::refuse(
+                a,
+                "a target in a place that is no assignment",
+            )),
         }
     }
 
@@ -2733,15 +2761,11 @@ pub(super) fn index_nodes<'a>(ast: &'a Ast, left: &'a Node) -> Vec<&'a Node> {
                 }
             }
         }
-        if n.kind == "Concatenation"
-            && let Some(Value::List(items)) = n.get("operands")
-        {
-            for v in items {
-                if let Value::Node(id) = v
-                    && let Ok(c) = ast.node(*id)
-                {
-                    stack.push(c);
-                }
+        for v in stream::target_operands(n) {
+            if let Value::Node(id) = v
+                && let Ok(c) = ast.node(*id)
+            {
+                stack.push(c);
             }
         }
     }

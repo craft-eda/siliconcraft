@@ -1,0 +1,1323 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "stream_cast",
+"kind": "Instance",
+"source_file": "stream_cast.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "stream_cast",
+"kind": "InstanceBody",
+"source_file": "stream_cast.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "stream_cast.sv",
+"source_line": 4,
+"source_column": 23,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[7:0]"
+},
+"direction": "In",
+"internalSymbol": "8 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "stream_cast.sv",
+"source_line": 4,
+"source_column": 23,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+}
+}
+},
+{
+"name": "b",
+"kind": "Port",
+"source_file": "stream_cast.sv",
+"source_line": 5,
+"source_column": 23,
+"addr": 10,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "11 b"
+},
+{
+"name": "b",
+"kind": "Net",
+"source_file": "stream_cast.sv",
+"source_line": 5,
+"source_column": 23,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9
+}
+},
+{
+"name": "y_not",
+"kind": "Port",
+"source_file": "stream_cast.sv",
+"source_line": 6,
+"source_column": 24,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "13 y_not"
+},
+{
+"name": "y_not",
+"kind": "Variable",
+"source_file": "stream_cast.sv",
+"source_line": 6,
+"source_column": 24,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "y_sext",
+"kind": "Port",
+"source_file": "stream_cast.sv",
+"source_line": 7,
+"source_column": 25,
+"addr": 14,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"range": "[15:0]"
+},
+"direction": "Out",
+"internalSymbol": "16 y_sext"
+},
+{
+"name": "y_sext",
+"kind": "Variable",
+"source_file": "stream_cast.sv",
+"source_line": 7,
+"source_column": 25,
+"addr": 16,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"lifetime": "Static"
+},
+{
+"name": "y_zext",
+"kind": "Port",
+"source_file": "stream_cast.sv",
+"source_line": 8,
+"source_column": 25,
+"addr": 17,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"direction": "Out",
+"internalSymbol": "18 y_zext"
+},
+{
+"name": "y_zext",
+"kind": "Variable",
+"source_file": "stream_cast.sv",
+"source_line": 8,
+"source_column": 25,
+"addr": 18,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"lifetime": "Static"
+},
+{
+"name": "y_lt",
+"kind": "Port",
+"source_file": "stream_cast.sv",
+"source_line": 9,
+"source_column": 18,
+"addr": 19,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"direction": "Out",
+"internalSymbol": "20 y_lt"
+},
+{
+"name": "y_lt",
+"kind": "Variable",
+"source_file": "stream_cast.sv",
+"source_line": 9,
+"source_column": 18,
+"addr": 20,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"lifetime": "Static"
+},
+{
+"name": "y_ltu",
+"kind": "Port",
+"source_file": "stream_cast.sv",
+"source_line": 10,
+"source_column": 18,
+"addr": 21,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"direction": "Out",
+"internalSymbol": "22 y_ltu"
+},
+{
+"name": "y_ltu",
+"kind": "Variable",
+"source_file": "stream_cast.sv",
+"source_line": 10,
+"source_column": 18,
+"addr": 22,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"lifetime": "Static"
+},
+{
+"name": "y_xor",
+"kind": "Port",
+"source_file": "stream_cast.sv",
+"source_line": 11,
+"source_column": 24,
+"addr": 23,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "24 y_xor"
+},
+{
+"name": "y_xor",
+"kind": "Variable",
+"source_file": "stream_cast.sv",
+"source_line": 11,
+"source_column": 24,
+"addr": 24,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "y_cat",
+"kind": "Port",
+"source_file": "stream_cast.sv",
+"source_line": 12,
+"source_column": 25,
+"addr": 25,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"direction": "Out",
+"internalSymbol": "26 y_cat"
+},
+{
+"name": "y_cat",
+"kind": "Variable",
+"source_file": "stream_cast.sv",
+"source_line": 12,
+"source_column": 25,
+"addr": 26,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"lifetime": "Static"
+},
+{
+"name": "s8_t",
+"kind": "TypeAlias",
+"source_file": "stream_cast.sv",
+"source_line": 14,
+"source_column": 30,
+"addr": 27,
+"isSigned": true,
+"target": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 28,
+"isSigned": true,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 29,
+"isSigned": true
+},
+"range": "[7:0]"
+}
+},
+{
+"name": "u8_t",
+"kind": "TypeAlias",
+"source_file": "stream_cast.sv",
+"source_line": 15,
+"source_column": 23,
+"addr": 30,
+"isSigned": false,
+"target": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+}
+},
+{
+"name": "pair_t",
+"kind": "TypeAlias",
+"source_file": "stream_cast.sv",
+"source_line": 19,
+"source_column": 5,
+"addr": 31,
+"isSigned": false,
+"target": {
+"name": "",
+"kind": "PackedStructType",
+"source_file": "stream_cast.sv",
+"source_line": 16,
+"source_column": 11,
+"addr": 32,
+"isSigned": false,
+"members": [
+{
+"name": "hi",
+"kind": "Field",
+"source_file": "stream_cast.sv",
+"source_line": 17,
+"source_column": 17,
+"addr": 33,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 34,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"range": "[2:0]"
+},
+"lifetime": "Automatic",
+"bitOffset": 5,
+"fieldIndex": 0
+},
+{
+"name": "lo",
+"kind": "Field",
+"source_file": "stream_cast.sv",
+"source_line": 18,
+"source_column": 17,
+"addr": 35,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 36,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"range": "[4:0]"
+},
+"lifetime": "Automatic",
+"bitOffset": 0,
+"fieldIndex": 1
+}
+]
+}
+},
+{
+"name": "p",
+"kind": "Variable",
+"source_file": "stream_cast.sv",
+"source_line": 20,
+"source_column": 10,
+"addr": 37,
+"type": "31 stream_cast.pair_t",
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "stream_cast.sv",
+"source_line": 21,
+"source_column": 10,
+"addr": 38,
+"assignment": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 21,
+"source_line_end": 21,
+"source_column_start": 10,
+"source_column_end": 30,
+"kind": "Assignment",
+"type": "31 stream_cast.pair_t",
+"left": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 21,
+"source_line_end": 21,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": "31 stream_cast.pair_t",
+"symbol": "37 p"
+},
+"right": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 21,
+"source_line_end": 21,
+"source_column_start": 14,
+"source_column_end": 30,
+"kind": "Conversion",
+"conversionKind": "BitstreamCast"  ,
+"type": "31 stream_cast.pair_t",
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 21,
+"source_line_end": 21,
+"source_column_start": 22,
+"source_column_end": 29,
+"kind": "Streaming",
+"type": {
+"name": "void",
+"kind": "VoidType",
+"addr": 39
+},
+"sliceSize": 1,
+"streams": [
+{
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 21,
+"source_line_end": 21,
+"source_column_start": 26,
+"source_column_end": 27,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+}
+}
+]
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "stream_cast.sv",
+"source_line": 22,
+"source_column": 10,
+"addr": 40,
+"assignment": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 22,
+"source_line_end": 22,
+"source_column_start": 10,
+"source_column_end": 33,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 22,
+"source_line_end": 22,
+"source_column_start": 10,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "13 y_not"
+},
+"right": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 22,
+"source_line_end": 22,
+"source_column_start": 18,
+"source_column_end": 33,
+"kind": "UnaryOp",
+"type": "30 stream_cast.u8_t",
+"op": "BitwiseNot",
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 22,
+"source_line_end": 22,
+"source_column_start": 19,
+"source_column_end": 33,
+"kind": "Conversion",
+"conversionKind": "BitstreamCast"  ,
+"type": "30 stream_cast.u8_t",
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 22,
+"source_line_end": 22,
+"source_column_start": 25,
+"source_column_end": 32,
+"kind": "Streaming",
+"type": {
+"name": "void",
+"kind": "VoidType",
+"addr": 39
+},
+"sliceSize": 1,
+"streams": [
+{
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 22,
+"source_line_end": 22,
+"source_column_start": 29,
+"source_column_end": 30,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+}
+}
+]
+}
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "stream_cast.sv",
+"source_line": 23,
+"source_column": 10,
+"addr": 41,
+"assignment": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 23,
+"source_line_end": 23,
+"source_column_start": 10,
+"source_column_end": 33,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"left": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 23,
+"source_line_end": 23,
+"source_column_start": 10,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"symbol": "16 y_sext"
+},
+"right": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 23,
+"source_line_end": 23,
+"source_column_start": 19,
+"source_column_end": 33,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 23,
+"source_line_end": 23,
+"source_column_start": 19,
+"source_column_end": 33,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 42,
+"isSigned": true,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 29
+},
+"range": "[15:0]"
+},
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 23,
+"source_line_end": 23,
+"source_column_start": 19,
+"source_column_end": 33,
+"kind": "Conversion",
+"conversionKind": "BitstreamCast"  ,
+"type": "27 stream_cast.s8_t",
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 23,
+"source_line_end": 23,
+"source_column_start": 25,
+"source_column_end": 32,
+"kind": "Streaming",
+"type": {
+"name": "void",
+"kind": "VoidType",
+"addr": 39
+},
+"sliceSize": 1,
+"streams": [
+{
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 23,
+"source_line_end": 23,
+"source_column_start": 29,
+"source_column_end": 30,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+}
+}
+]
+}
+}
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "stream_cast.sv",
+"source_line": 24,
+"source_column": 10,
+"addr": 43,
+"assignment": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 24,
+"source_line_end": 24,
+"source_column_start": 10,
+"source_column_end": 34,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"left": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 24,
+"source_line_end": 24,
+"source_column_start": 10,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"symbol": "18 y_zext"
+},
+"right": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 24,
+"source_line_end": 24,
+"source_column_start": 19,
+"source_column_end": 34,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 24,
+"source_line_end": 24,
+"source_column_start": 19,
+"source_column_end": 34,
+"kind": "Conversion",
+"conversionKind": "BitstreamCast"  ,
+"type": "30 stream_cast.u8_t",
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 24,
+"source_line_end": 24,
+"source_column_start": 25,
+"source_column_end": 33,
+"kind": "Streaming",
+"type": {
+"name": "void",
+"kind": "VoidType",
+"addr": 39
+},
+"sliceSize": 3,
+"streams": [
+{
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 24,
+"source_line_end": 24,
+"source_column_start": 30,
+"source_column_end": 31,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+}
+}
+]
+}
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "stream_cast.sv",
+"source_line": 25,
+"source_column": 10,
+"addr": 44,
+"assignment": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 10,
+"source_column_end": 42,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"left": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 10,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"symbol": "20 y_lt"
+},
+"right": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 17,
+"source_column_end": 42,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"op": "LessThan",
+"left": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 17,
+"source_column_end": 31,
+"kind": "Conversion",
+"conversionKind": "BitstreamCast"  ,
+"type": "27 stream_cast.s8_t",
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 23,
+"source_column_end": 30,
+"kind": "Streaming",
+"type": {
+"name": "void",
+"kind": "VoidType",
+"addr": 39
+},
+"sliceSize": 1,
+"streams": [
+{
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 27,
+"source_column_end": 28,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+}
+}
+]
+}
+},
+"right": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 34,
+"source_column_end": 42,
+"kind": "Conversion",
+"conversionKind": "Explicit"       ,
+"type": "27 stream_cast.s8_t",
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 25,
+"source_line_end": 25,
+"source_column_start": 40,
+"source_column_end": 41,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "11 b"
+}
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "stream_cast.sv",
+"source_line": 26,
+"source_column": 10,
+"addr": 45,
+"assignment": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 26,
+"source_line_end": 26,
+"source_column_start": 10,
+"source_column_end": 36,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"left": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 26,
+"source_line_end": 26,
+"source_column_start": 10,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"symbol": "22 y_ltu"
+},
+"right": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 26,
+"source_line_end": 26,
+"source_column_start": 18,
+"source_column_end": 36,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"op": "LessThan",
+"left": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 26,
+"source_line_end": 26,
+"source_column_start": 18,
+"source_column_end": 32,
+"kind": "Conversion",
+"conversionKind": "BitstreamCast"  ,
+"type": "30 stream_cast.u8_t",
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 26,
+"source_line_end": 26,
+"source_column_start": 24,
+"source_column_end": 31,
+"kind": "Streaming",
+"type": {
+"name": "void",
+"kind": "VoidType",
+"addr": 39
+},
+"sliceSize": 1,
+"streams": [
+{
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 26,
+"source_line_end": 26,
+"source_column_start": 28,
+"source_column_end": 29,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+}
+}
+]
+}
+},
+"right": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 26,
+"source_line_end": 26,
+"source_column_start": 35,
+"source_column_end": 36,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "11 b"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "stream_cast.sv",
+"source_line": 27,
+"source_column": 10,
+"addr": 46,
+"assignment": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 10,
+"source_column_end": 48,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 10,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "24 y_xor"
+},
+"right": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 18,
+"source_column_end": 48,
+"kind": "BinaryOp",
+"type": "30 stream_cast.u8_t",
+"op": "BinaryXor",
+"left": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 18,
+"source_column_end": 33,
+"kind": "Conversion",
+"conversionKind": "BitstreamCast"  ,
+"type": "30 stream_cast.u8_t",
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 24,
+"source_column_end": 32,
+"kind": "Streaming",
+"type": {
+"name": "void",
+"kind": "VoidType",
+"addr": 39
+},
+"sliceSize": 4,
+"streams": [
+{
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 29,
+"source_column_end": 30,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+}
+}
+]
+}
+},
+"right": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 36,
+"source_column_end": 48,
+"kind": "Concatenation",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"operands": [
+{
+"source_file_start": "stream_cast.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 37,
+"source_column_end": 41,
+"kind": "MemberAccess",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 36
+},
+"member": "35 lo",
+"value": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 37,
+"source_column_end": 38,
+"kind": "NamedValue",
+"type": "31 stream_cast.pair_t",
+"symbol": "37 p"
+}
+},
+{
+"source_file_start": "stream_cast.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 43,
+"source_column_end": 47,
+"kind": "MemberAccess",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 34
+},
+"member": "33 hi",
+"value": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 27,
+"source_line_end": 27,
+"source_column_start": 43,
+"source_column_end": 44,
+"kind": "NamedValue",
+"type": "31 stream_cast.pair_t",
+"symbol": "37 p"
+}
+}
+]
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "stream_cast.sv",
+"source_line": 28,
+"source_column": 10,
+"addr": 47,
+"assignment": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 28,
+"source_line_end": 28,
+"source_column_start": 10,
+"source_column_end": 51,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"left": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 28,
+"source_line_end": 28,
+"source_column_start": 10,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"symbol": "26 y_cat"
+},
+"right": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 28,
+"source_line_end": 28,
+"source_column_start": 18,
+"source_column_end": 51,
+"kind": "Concatenation",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+},
+"operands": [
+{
+"source_file_start": "stream_cast.sv",
+"source_line_start": 28,
+"source_line_end": 28,
+"source_column_start": 19,
+"source_column_end": 33,
+"kind": "Conversion",
+"conversionKind": "BitstreamCast"  ,
+"type": "30 stream_cast.u8_t",
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 28,
+"source_line_end": 28,
+"source_column_start": 25,
+"source_column_end": 32,
+"kind": "Streaming",
+"type": {
+"name": "void",
+"kind": "VoidType",
+"addr": 39
+},
+"sliceSize": 1,
+"streams": [
+{
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 28,
+"source_line_end": 28,
+"source_column_start": 29,
+"source_column_end": 30,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+}
+}
+]
+}
+},
+{
+"source_file_start": "stream_cast.sv",
+"source_line_start": 28,
+"source_line_end": 28,
+"source_column_start": 35,
+"source_column_end": 50,
+"kind": "Conversion",
+"conversionKind": "BitstreamCast"  ,
+"type": "30 stream_cast.u8_t",
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 28,
+"source_line_end": 28,
+"source_column_start": 41,
+"source_column_end": 49,
+"kind": "Streaming",
+"type": {
+"name": "void",
+"kind": "VoidType",
+"addr": 39
+},
+"sliceSize": 2,
+"streams": [
+{
+"operand": {
+"source_file_start": "stream_cast.sv",
+"source_line_start": 28,
+"source_line_end": 28,
+"source_column_start": 46,
+"source_column_end": 47,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "11 b"
+}
+}
+]
+}
+}
+]
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "48 stream_cast"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "stream_cast",
+"kind": "Definition",
+"source_file": "stream_cast.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 48,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
+}

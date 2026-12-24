@@ -414,8 +414,13 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0132,
         summary: "streaming operand outside the mapped forms",
-        explanation: "A streaming concatenation has an operand or a slice size that the \
-                      mapping does not read. Use the mapped forms. Severity: error.",
+        explanation: "A streaming concatenation (IEEE 1800-2023 11.4.14) has a form that the mapping does not read: a `with` range, an \
+                      operand of a target that an index known only at run time places, a \
+                      target of `<<` whose width the slice size does not divide (tools place \
+                      the bits that remain in two ways), an operand with a z bit, a cast to a \
+                      type of another size, a compound assignment, or an output argument of a \
+                      subroutine. The message names the form. Write the bits with a \
+                      concatenation or a loop. Severity: error.",
     },
     CodeInfo {
         code: EQV0133,

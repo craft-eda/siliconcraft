@@ -861,7 +861,7 @@ fn queue_is_eqv0111() {
 }
 
 #[test]
-fn stream_and_array_stubs_are_eqv0101() {
+fn a_node_of_another_kind_is_refused() {
     let (ast, _) = read(&fixture("expr_misc")).unwrap();
     let module = Module {
         name: "m".into(),
@@ -888,7 +888,7 @@ fn stream_and_array_stubs_are_eqv0101() {
     let d = map_expr(&mut ctx, st).err().unwrap_or_default();
     assert!(is(&d, &EQV0101), "{d:?}");
     let d = sc_equiv_rtl::map::stream::map_stream(&mut ctx, n).unwrap_err();
-    assert!(is(&d, &EQV0101));
+    assert!(is(&d, &EQV0139));
 }
 
 #[test]

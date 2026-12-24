@@ -320,6 +320,44 @@ pub fn struct_leaves(
     Ok(Some(out))
 }
 
+/// The parts of a value of the type of `holder` in the order of its stream (IEEE 1800-2023
+/// 11.4.14.1), each as (lowest bit, bits): the elements of an unpacked array from the leftmost
+/// one on, the members of an unpacked struct in the order of their declaration. `None` if the
+/// type holds no unpacked struct: the layout of the value is its stream.
+///
+/// Cost: one entry for each leaf.
+///
+/// # Errors
+///
+/// The errors of the type reading, and `EQV0139` if the leaves do not cover the type.
+pub(crate) fn stream_order(ctx: &mut ExprCtx<'_>, holder: &Node) -> R<Option<Vec<(u32, u32)>>> {
+    if !holds_unpacked_struct(ctx, holder)? {
+        return Ok(None);
+    }
+    let total = ctx.type_of(holder)?.width;
+    let mut leaves = Vec::new();
+    let mut pieces = vec![crate::map::expr::name_piece("", Vec::new())];
+    leaves_of(ctx, holder, "type", &mut pieces, 0, &mut leaves, 0)?;
+    let order: Vec<(u32, u32)> = leaves.iter().map(|e| (e.lo, e.width)).collect();
+    let mut sorted = order.clone();
+    sorted.sort_unstable();
+    let mut next = 0;
+    for (lo, width) in sorted {
+        if lo != next {
+            next = u32::MAX;
+            break;
+        }
+        next = lo + width;
+    }
+    if next != total {
+        return Err(vec![Diagnostic::new(
+            crate::codes::EQV0139,
+            format!("the members of an unpacked struct do not cover its {total} bits"),
+        )]);
+    }
+    Ok(Some(order))
+}
+
 /// `EQV0101` for an unpacked struct port that nests deeper than the mapping follows.
 fn nests_too_deep(holder: &Node) -> Vec<Diagnostic> {
     vec![Diagnostic::new(

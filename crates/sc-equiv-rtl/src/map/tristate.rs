@@ -148,6 +148,10 @@ fn form<'n>(ctx: &mut ExprCtx<'n>, e: &'n Node, depth: u32) -> R<Form<'n>> {
             "a three-state driver form nests too deeply for the mapping",
         )));
     }
+    // A streaming concatenation is no driver form: a z in it is refused by its own rule.
+    if crate::map::stream::is_stream(ctx, e)? {
+        return Ok(Form::Plain(e));
+    }
     if let Some(bits) = const_z(ctx, e)? {
         return constant_form(ctx, e, &bits);
     }
@@ -379,9 +383,9 @@ pub fn refuse_strength(n: &Node) -> R<()> {
 }
 
 /// Whether the value `e` of a procedural assignment has a z bit that reaches the variable:
-/// through the constant, the arms of conditionals, the operands of concatenations and
-/// conversions. Reads nothing else, so an operator on a z constant is the model's `EQV0311`.
-fn carries_z(ctx: &mut ExprCtx<'_>, e: &Node, depth: u32) -> R<bool> {
+/// through the constant, the arms of conditionals, and the operands of concatenations, streaming
+/// concatenations and conversions. Reads nothing else, so an operator on a z constant is the model's `EQV0311`.
+pub(crate) fn carries_z(ctx: &mut ExprCtx<'_>, e: &Node, depth: u32) -> R<bool> {
     if depth > MAX_FORM_DEPTH {
         return Err(one(Diagnostic::new(
             EQV0125,
@@ -405,6 +409,14 @@ fn carries_z(ctx: &mut ExprCtx<'_>, e: &Node, depth: u32) -> R<bool> {
         }
         "Concatenation" => {
             for op in list_of(ast, e, "operands")? {
+                if carries_z(ctx, op, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        "Streaming" => {
+            for op in crate::map::stream::operands(ctx, e)?.0 {
                 if carries_z(ctx, op, depth + 1)? {
                     return Ok(true);
                 }

@@ -66,6 +66,7 @@ use crate::codes::{
     EQV0146, EQV0160, EQV0161, EQV0162, EQV0163, EQV0190, EQV0191, EQV0192, EQV0193,
 };
 use crate::map::expr::{ExprCtx, LvPart, map_expr, name_piece};
+use crate::map::stream::{self, Wiring};
 use crate::map::{
     MapOptions, array, cells, iface, init, proc_comb, proc_ff, proc_loop, subprog, tristate,
 };
@@ -270,7 +271,7 @@ fn writes_of(ast: &Ast, root: &Node, out: &mut BTreeSet<NodeId>) {
 }
 
 /// The symbols an lvalue writes: the base of each select and member access, each operand of a
-/// concatenation; any other form adds every symbol it reads.
+/// concatenation or streaming concatenation; any other form adds every symbol it reads.
 fn lvalue_bases(ast: &Ast, left: &Node, out: &mut BTreeSet<NodeId>) {
     let mut stack = vec![left];
     while let Some(n) = stack.pop() {
@@ -279,21 +280,22 @@ fn lvalue_bases(ast: &Ast, left: &Node, out: &mut BTreeSet<NodeId>) {
                 Ok(Some(v)) => stack.push(v),
                 _ => reads_of(ast, n, out),
             },
-            "Concatenation" => match n.get("operands") {
-                Some(Value::List(items)) => {
-                    for v in items {
-                        match v {
-                            Value::Node(id) => {
-                                if let Ok(c) = ast.node(*id) {
-                                    stack.push(c);
-                                }
+            "Concatenation" | "Streaming" => {
+                let operands = stream::target_operands(n);
+                if operands.is_empty() {
+                    reads_of(ast, n, out);
+                }
+                for v in operands {
+                    match v {
+                        Value::Node(id) => {
+                            if let Ok(c) = ast.node(*id) {
+                                stack.push(c);
                             }
-                            _ => reads_of(ast, n, out),
                         }
+                        _ => reads_of(ast, n, out),
                     }
                 }
-                _ => reads_of(ast, n, out),
-            },
+            }
             "NamedValue" | "HierarchicalValue" => match n.get("symbol") {
                 Some(Value::Link(l)) => {
                     if let Ok(t) = ast.target(l) {
@@ -2039,6 +2041,8 @@ enum Work {
     Assign {
         rhs: NodeId,
         lhs: Vec<LvPart>,
+        /// What a streaming concatenation on the left side does to the value.
+        wiring: Option<Wiring>,
         cont: Option<ContSrc>,
     },
     /// A combinational, clocked or latch block.
@@ -2060,7 +2064,7 @@ enum ConnWork {
     /// An input: the connected expression, if any.
     In(Option<NodeId>),
     /// An output: the `Assignment` node and the parts it drives, if connected.
-    Out(Option<(NodeId, Vec<LvPart>)>),
+    Out(Option<(NodeId, Vec<LvPart>, Option<Wiring>)>),
     /// An input of an interface port: the symbol of this body it reads.
     InSym(NodeId),
     /// An output of an interface port: the symbol of this body it drives.
@@ -2090,7 +2094,7 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
                 return Err(malformed(a, "right"));
             };
             let rhs = ast.node(*rhs_id).map_err(one)?;
-            let lhs = bm.ctx.lvalue_parts(left)?;
+            let (lhs, wiring) = stream::assigned_parts(&mut bm.ctx, left)?;
             let mut reads = BTreeSet::new();
             reads_of(ast, rhs, &mut reads);
             let writes = lhs.iter().map(|p| p.symbol).collect();
@@ -2098,6 +2102,7 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
                 work: Work::Assign {
                     rhs: *rhs_id,
                     lhs,
+                    wiring,
                     cont: Some(ContSrc {
                         node: aid,
                         scope: raw.1.clone(),
@@ -2120,6 +2125,7 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
                         lo: 0,
                         width,
                     }],
+                    wiring: None,
                     cont: None,
                 },
                 reads,
@@ -2193,9 +2199,9 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
                                     .child(a, "left")
                                     .map_err(one)?
                                     .ok_or_else(|| malformed(a, "left"))?;
-                                let parts = bm.ctx.lvalue_parts(left)?;
+                                let (parts, wiring) = stream::assigned_parts(&mut bm.ctx, left)?;
                                 writes.extend(parts.iter().map(|p| p.symbol));
-                                Some((e, parts))
+                                Some((e, parts, wiring))
                             }
                         }),
                     });
@@ -2259,9 +2265,23 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                 _ => Err(malformed(n, "procedureKind")),
             }
         }
-        Work::Assign { rhs, lhs, cont } => {
+        Work::Assign {
+            rhs,
+            lhs,
+            wiring,
+            cont,
+        } => {
             let rhs_node = ast.node(*rhs).map_err(one)?;
-            let (s, tri) = tristate::map_value(&mut bm.ctx, rhs_node)?;
+            let (mut s, tri) = tristate::map_value(&mut bm.ctx, rhs_node)?;
+            if let Some(w) = wiring {
+                if tri {
+                    return Err(stream::refuse(
+                        rhs_node,
+                        "a value with a z bit is assigned to it",
+                    ));
+                }
+                s = w.apply(&mut bm.ctx, rhs_node, s)?;
+            }
             let cont = match cont {
                 Some(c) => {
                     let k = u32::try_from(bm.conts.len())
@@ -2378,7 +2398,7 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                                 let s = bm.ctx.new_sig(port.width)?;
                                 (s, s)
                             };
-                            if let Some((aid, parts)) = connection {
+                            if let Some((aid, parts, wiring)) = connection {
                                 let a = ast.node(*aid).map_err(one)?;
                                 let Some(Value::Node(rid)) = a.get("right") else {
                                     return Err(malformed(a, "right"));
@@ -2387,7 +2407,11 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                                 bm.ctx.empty = Some(full);
                                 let v = map_expr(&mut bm.ctx, right);
                                 bm.ctx.empty = None;
-                                bm.drive_parts(v?, parts, a, false, None)?;
+                                let mut v = v?;
+                                if let Some(w) = wiring {
+                                    v = w.apply(&mut bm.ctx, right, v)?;
+                                }
+                                bm.drive_parts(v, parts, a, false, None)?;
                             }
                             s
                         }

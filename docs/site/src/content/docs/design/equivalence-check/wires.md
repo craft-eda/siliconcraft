@@ -33,7 +33,7 @@ The mappings read their sides on their own. The RTL mapping reads the connection
 
 ## Evidence
 
-- Cost: each member is a union-find node and the flat result is built once. The model tests are in `crates/sc-equiv-model/tests/it/wires.rs`. The RTL mapping of OpenTitan Earl Grey is refused at a streaming concatenation (`EQV0101`) before the wire check, so the check has not run on that chip; the netlist side maps with its wires.
+- Cost: each member is a union-find node and the flat result is built once. The model tests are in `crates/sc-equiv-model/tests/it/wires.rs`. The RTL mapping of OpenTitan Earl Grey is refused before the wire check (a strength, `EQV0134`, and a loop with a condition that is not a constant, `EQV0123`), so the check has not run on that chip; the netlist side maps with its wires.
 - The agreement tests are `crates/sc-equiv/tests/it/net_wires.rs` (the RTL pads ring against netlists: right, a swapped pad pin, a moved load, a missing driver, logic on a wire), `crates/sc-equiv-word/tests/it/wires.rs` (the Word IR against `WordIr::flat_wires`) and the mapping tests of each side. The mutations that were tried: a load kept as a connection (on each of the three sides), the occurrence ignored in the flat path, a role changed, and the first difference dropped; each fails a test.
 
 ## What would change it
