@@ -84,6 +84,7 @@ git config sc.lsf.scratch /local/disk/<user>           # the same local folder o
 git config sc.lsf.setup /path/to/env.sh                # optional: sourced first, e.g. puts nix on PATH
 git config sc.lsf.queue <queue>                        # optional: unset means the default queue
 git config sc.lsf.cacheSize 300GiB                     # optional: the store budget of each host
+git config sc.lsf.remoteEnv /path/to/remote-cache.env  # optional: a shared S3 cache, see below
 ```
 
 The memory request is given in GiB and converted to the unit the site sets in `LSF_UNIT_FOR_LIMITS` of `$LSF_ENVDIR/lsf.conf`. The scratch folder must be on a local disk: mbx refuses a store or target folder on NFS, and its restores are copy-on-write clones on a file system that has them (XFS with reflink, btrfs, APFS). A pool host needs a few hundred GB free there for the store and the target folders.
@@ -104,6 +105,19 @@ Any other value, or an mbx that does not run, ends the shell with an error, neve
 
 - **Store.** `~/.cache/mbx` on a workstation, unless `MBX_CACHE_DIR` names another local folder; `<scratch>/mbx-store` on a pool host. All checkouts of the host share it, and mbx keeps it under its budget by itself. Put it on the file system of the checkouts, so that a restore is a copy-on-write clone.
 - **Target folder.** The shell sets `MBX_TARGET_VIEWS=0`, so `target/` stays a folder of the checkout. With the default of mbx, `target/` is a link into its cache, and mbx deletes the least recently used ones, also while a program started from it runs.
+- **Shared S3 cache.** The batch jobs read and write one when `sc.lsf.remoteEnv` names a settings file. The file is a shell file outside the repository that only you can read (`chmod 600`); a job refuses one that others can read or that lacks a required value:
+
+  ```sh
+  AWS_ACCESS_KEY_ID=<key id>
+  AWS_SECRET_ACCESS_KEY=<secret>
+  MBX_REMOTE_URL=s3://<bucket>
+  MBX_REMOTE_NAMESPACE=siliconcraft
+  MBX_REMOTE_S3_ENDPOINT=https://<host>
+  MBX_REMOTE_S3_REGION=us-east-1
+  SC_REMOTE_PIN_CERT=/path/to/endpoint.pem   # only when mbx refuses the certificate of the endpoint
+  ```
+
+  The log says `lsf: remote cache on`, or that it is off because it does not answer. It masks the key, the host and the bucket.
 - **Inspect.** `mbx cache stats`, `mbx stats` and `mbx gc --dry-run`; on a pool host, run them there with `MBX_CACHE_DIR` set to the store.
 
 ### GitHub runner host

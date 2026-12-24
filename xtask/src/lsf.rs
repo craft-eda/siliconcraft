@@ -15,6 +15,9 @@
 //!   `PATH`).
 //! - `sc.lsf.queue`: the queue; unset means the default queue of the site.
 //! - `sc.lsf.cacheSize`: the budget of the mbx store of each host (default [`CACHE_SIZE`]).
+//! - `sc.lsf.remoteEnv`: a private shell file (mode 600, outside the repository) with the address
+//!   and the key of a shared S3 cache; unset means the store of the host only. Its values reach
+//!   neither the job script nor the log (`lsf_remote.sh`).
 //!
 //! The job script and the log go to `target/lsf/` of the checkout, which every host sees. The
 //! memory request is given in GiB and converted to the unit of the site (`LSF_UNIT_FOR_LIMITS`
@@ -32,6 +35,9 @@ use sha2::{Digest, Sha256};
 
 /// The budget of the mbx store of a host when `sc.lsf.cacheSize` is unset.
 pub const CACHE_SIZE: &str = "300GiB";
+
+/// The bash program that runs the command of a job with the shared remote cache.
+const REMOTE: &str = include_str!("lsf_remote.sh");
 
 /// The seconds between two looks at a job that `--wait` follows.
 const POLL_SECONDS: u64 = 30;
@@ -68,6 +74,7 @@ pub struct Site {
     pub setup: Option<PathBuf>,
     pub queue: Option<String>,
     pub cache_size: String,
+    pub remote_env: Option<PathBuf>,
 }
 
 impl Site {
@@ -109,6 +116,9 @@ impl Site {
                 .transpose()?,
             queue: get("sc.lsf.queue"),
             cache_size: get("sc.lsf.cacheSize").unwrap_or_else(|| CACHE_SIZE.to_owned()),
+            remote_env: get("sc.lsf.remoteEnv")
+                .map(|v| absolute("sc.lsf.remoteEnv", v))
+                .transpose()?,
         })
     }
 }
@@ -172,7 +182,9 @@ fn quote(s: &str) -> String {
 /// on the local disk, names the checkout in a new target folder (the claim file of
 /// `src/claim.rs`, with `owner`, the resolved path of `root`, so that a build before `ci` does
 /// not make `ci` refuse the folder), turns mbx on (`SILICONCRAFT_BUILD_CACHE=mbx`, read by the
-/// dev shell) and runs the command in the dev shell `shell` of the checkout `root`.
+/// dev shell) and runs the command in the dev shell `shell` of the checkout `root`. With a shared
+/// remote cache the command runs through [`REMOTE`]; the script then holds the path of the
+/// settings file and none of its values.
 pub fn job_script(
     site: &Site,
     root: &Path,
@@ -212,10 +224,17 @@ pub fn job_script(
     s.push_str("export SILICONCRAFT_BUILD_CACHE=mbx MBX_DISPLAY=plain\n");
     let _ = writeln!(s, "cd {} || exit 1", quote(&root.display().to_string()));
     s.push_str("echo \"lsf: host $(hostname), target $CARGO_TARGET_DIR, store $MBX_CACHE_DIR\"\n");
+    let remote = site.remote_env.as_ref().map_or_else(String::new, |file| {
+        format!(
+            "bash -c {} lsf-remote {} ",
+            quote(REMOTE),
+            quote(&file.display().to_string())
+        )
+    });
     let words: Vec<String> = command.iter().map(|w| quote(w)).collect();
     let _ = writeln!(
         s,
-        "exec nix develop {} -c {}",
+        "exec nix develop {} -c {remote}{}",
         quote(&format!(".#{shell}")),
         words.join(" ")
     );
@@ -431,6 +450,7 @@ mod tests {
             setup: Some("/home/me/env.sh".into()),
             queue: None,
             cache_size: CACHE_SIZE.into(),
+            remote_env: None,
         }
     }
 
@@ -570,5 +590,190 @@ mod tests {
         );
         assert_eq!(default_name(&["./target/x y".to_owned()]), "sc-x_y");
         assert_eq!(default_name(&[]), "sc-job");
+    }
+
+    #[test]
+    fn the_remote_cache_file_comes_from_the_git_config() {
+        let with = |v: &'static str| {
+            move |k: &str| Some(if k == "sc.lsf.remoteEnv" { v } else { "/x" }.to_owned())
+        };
+        let site = Site::read(&with("/home/me/remote.env")).unwrap();
+        assert_eq!(site.remote_env, Some("/home/me/remote.env".into()));
+        let err = Site::read(&with("remote.env")).unwrap_err().to_string();
+        assert!(
+            err.contains("sc.lsf.remoteEnv must be an absolute path"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_job_script_names_only_the_remote_cache_file() {
+        let remote = Site {
+            remote_env: Some("/home/me/remote.env".into()),
+            ..site()
+        };
+        let cmd = ["cargo".to_owned(), "a b".to_owned()];
+        let s = job_script(&remote, Path::new("/r"), "/r", "synth", &cmd);
+        assert!(
+            s.ends_with(" lsf-remote /home/me/remote.env cargo 'a b'\n"),
+            "{s}"
+        );
+        assert!(s.contains("exec nix develop '.#synth' -c bash -c '"), "{s}");
+        let off = job_script(&site(), Path::new("/r"), "/r", "synth", &cmd);
+        assert!(!off.contains("remote"), "{off}");
+    }
+
+    /// Runs [`REMOTE`] with a settings file of mode `mode` and the text `settings`, with fake
+    /// `stunnel` (writes its pid, then runs `stunnel`) and `curl` (runs `curl`) first on `PATH`.
+    fn remote(
+        dir: &Path,
+        mode: u32,
+        settings: &str,
+        stunnel: &str,
+        curl: &str,
+        command: &str,
+    ) -> (i32, String) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let write = |name: &str, text: &str, mode: u32| {
+            let p = dir.join(name);
+            fs::write(&p, text).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            p
+        };
+        let pid = dir.join("pid");
+        write(
+            "stunnel",
+            &format!(
+                "#!/usr/bin/env bash\ncat > {}\necho $$ > {}\n{stunnel}\n",
+                dir.join("conf").display(),
+                pid.display()
+            ),
+            0o700,
+        );
+        write("curl", &format!("#!/usr/bin/env bash\n{curl}\n"), 0o700);
+        let env = write("remote.env", settings, mode);
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+        let out = Command::new("bash")
+            .args(["-c", REMOTE, "lsf-remote"])
+            .arg(env)
+            .args(["bash", "-c", command])
+            .env("PATH", path)
+            // Values of the caller (a job in a job, a personal key) must not fill a gap of the file.
+            .env("AWS_ACCESS_KEY_ID", "INHERITED")
+            .env("SC_REMOTE_PIN_CERT", "/inherited.pem")
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8_lossy(&text).into_owned(),
+        )
+    }
+
+    /// Made-up settings; the secret has the characters that are special in a sed pattern.
+    const SETTINGS: &str = "MBX_REMOTE_URL=s3://example-bucket/pre\n\
+        MBX_REMOTE_NAMESPACE=ns\n\
+        MBX_REMOTE_S3_ENDPOINT=https://s3.example.com\n\
+        AWS_ACCESS_KEY_ID=EXAMPLEID\n\
+        AWS_SECRET_ACCESS_KEY='a/b+c.d*[e]&f\\g$h^'\n";
+
+    #[test]
+    fn the_log_masks_every_remote_cache_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let (code, text) = remote(
+            dir.path(),
+            0o600,
+            SETTINGS,
+            "exit 1",
+            "exit 0",
+            "printenv; exit 7",
+        );
+        assert_eq!(code, 7, "{text}");
+        for secret in ["example-bucket", "s3.example.com", "EXAMPLEID", "a/b+c"] {
+            assert!(!text.contains(secret), "{secret} in\n{text}");
+        }
+        for want in [
+            "lsf: remote cache on\n",
+            "AWS_SECRET_ACCESS_KEY=<masked>\n",
+            "MBX_REMOTE_URL=s3://<masked>/pre\n",
+            "MBX_REMOTE_S3_ENDPOINT=https://<masked>\n",
+            "MBX_REMOTE_TRUST_WRITES=true\n",
+        ] {
+            assert!(text.contains(want), "{want:?} not in\n{text}");
+        }
+        assert!(
+            !dir.path().join("pid").exists(),
+            "a tunnel without a certificate"
+        );
+    }
+
+    #[test]
+    fn a_pinned_certificate_goes_through_a_tunnel_that_ends_with_the_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = format!("{SETTINGS}SC_REMOTE_PIN_CERT=/home/me/pin.pem\n");
+        let (code, text) = remote(
+            dir.path(),
+            0o600,
+            &settings,
+            "exec sleep 300",
+            &format!("test -s {}", dir.path().join("pid").display()),
+            "printenv MBX_REMOTE_S3_ENDPOINT MBX_REMOTE_S3_FORCE_PATH_STYLE NO_PROXY",
+        );
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("\nhttp://127.0.0.1:"), "{text}");
+        assert!(text.contains("\ntrue\n127.0.0.1"), "{text}");
+        let conf = fs::read_to_string(dir.path().join("conf")).unwrap();
+        for want in [
+            "connect = s3.example.com:443\n",
+            "CAfile = /home/me/pin.pem\n",
+            "verifyPeer = yes\n",
+            "accept = 127.0.0.1:",
+        ] {
+            assert!(conf.contains(want), "{want:?} not in\n{conf}");
+        }
+        let pid = fs::read_to_string(dir.path().join("pid")).unwrap();
+        let alive = Command::new("bash")
+            .args(["-c", &format!("kill -0 {}", pid.trim())])
+            .output()
+            .unwrap();
+        assert!(!alive.status.success(), "the tunnel still runs");
+    }
+
+    #[test]
+    fn a_remote_cache_that_does_not_answer_is_named_and_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = format!("{SETTINGS}SC_REMOTE_PIN_CERT=/home/me/pin.pem\n");
+        let (code, text) = remote(
+            dir.path(),
+            0o600,
+            &settings,
+            "exit 1",
+            "exit 7",
+            "echo \"url=${MBX_REMOTE_URL-unset}\"",
+        );
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("lsf: remote cache off: it does not answer; the build uses the store of this host only\n"),
+            "{text}"
+        );
+        assert!(text.contains("url=unset\n"), "{text}");
+    }
+
+    #[test]
+    fn a_remote_cache_file_that_others_read_or_that_lacks_a_value_fails_the_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let (code, text) = remote(dir.path(), 0o640, SETTINGS, "", "", "echo ran");
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains("chmod 600") && !text.contains("ran\n"),
+            "{text}"
+        );
+        let partial = SETTINGS.replace("AWS_ACCESS_KEY_ID=EXAMPLEID\n", "");
+        let (code, text) = remote(dir.path(), 0o600, &partial, "", "", "echo ran");
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains("sets no AWS_ACCESS_KEY_ID") && !text.contains("ran\n"),
+            "{text}"
+        );
     }
 }

@@ -152,6 +152,8 @@
             cargo-machete
             sccache
             mbx
+            # The tunnel of the batch jobs to a shared cache with a pinned certificate (`xtask/src/lsf_remote.sh`).
+            stunnel
             mold
             gh
             git
