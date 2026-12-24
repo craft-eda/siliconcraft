@@ -29,7 +29,7 @@ pub use fetch::{Fetched, Fetcher, Key, Loaded};
 pub use residency::{GpuOp, GpuWork, Residency, Upload};
 pub use sc_tiles::route::ClientMeta;
 use sc_tiles::{Feature, Kind, Tile, TileId, World, cover};
-pub use source::{CachedSource, DiskCache, HttpSource, TileSource, valid_cid};
+pub use source::{CachedSource, DiskCache, HttpSource, TileSource, WebSource, valid_cid};
 
 /// The least byte cap of the tile cache of a pyramid.
 pub const CACHE_FLOOR: usize = 256 << 20;

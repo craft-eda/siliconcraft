@@ -9,6 +9,8 @@ mod canvas;
 mod client;
 mod ctree;
 mod drc;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod export;
 mod hier;
 mod highlight;
 pub mod kit;
@@ -34,6 +36,10 @@ mod timing;
 mod toolbar;
 pub mod view_style;
 mod vruler;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
+pub mod webfiles;
+pub mod webnet;
 pub use app::Workstation;
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::native_options;

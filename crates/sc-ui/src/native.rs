@@ -1,0 +1,232 @@
+//! `sc-ui [--local CHECKPOINT [--live]] [--socket PATH] [--remote HOST RUN_DIR [--start CHECKPOINT [--live-work DIR]]]`
+//!
+//! With `--snapshot FILE.png` there is no window: the design is drawn into a picture of `--size
+//! WxH` (default 1024x1024) with `--overlay none|route|drc|hier`; the route map takes
+//! `--route-mode use|overflow|demand` and `--route-layers met1,met2`. The look is the window's
+//! default (Medium Dark, generated layer colours) unless `--window-settings [FILE]` reads the saved
+//! settings of the window; `--theme dark|medium-dark|medium-light|light`, `--scheme
+//! generated|classic` and `--preset NAME` override either.
+//!
+//! With `--export-web DIR` there is no window either: the design of `--local CHECKPOINT` is
+//! written to `DIR` as the files of a static snapshot (`--title TEXT` names it, `--hier-depth N`
+//! and `--paths N` bound what is saved). The browser build of this binary is `sc_ui::web`.
+
+use sc_ui::snapshot::{Look, Options, Overlay};
+use sc_ui::{LocalSpec, OpenSpec, RemoteSpec, RemoteStart};
+
+/// What the command line asks for: a server to open and, for a picture, where it goes and what it
+/// shows.
+struct Args {
+    spec: Option<OpenSpec>,
+    snapshot: Option<(std::path::PathBuf, Options)>,
+    export: Option<sc_ui::export::Options>,
+}
+
+/// The overlay named `name`, with the mode and layers of the route map.
+fn overlay_of(
+    name: &str,
+    mode: sc_tiles::heat::HeatMode,
+    layers: Vec<String>,
+) -> Result<Overlay, String> {
+    match name {
+        "none" => Ok(Overlay::None),
+        "route" => Ok(Overlay::Route { mode, layers }),
+        "drc" => Ok(Overlay::Drc),
+        "hier" => Ok(Overlay::Hier),
+        _ => Err("--overlay is none, route, drc or hier".into()),
+    }
+}
+
+/// The look: the defaults, or the window's saved settings when asked, then the flags.
+fn look_of(
+    window_settings: Option<&Option<std::path::PathBuf>>,
+    theme: Option<String>,
+    scheme: Option<String>,
+    preset: Option<String>,
+) -> Result<Look, String> {
+    let mut look = Look::default();
+    if let Some(path) = window_settings {
+        let (saved, notes) = sc_ui::snapshot::window_settings(path.as_deref())?;
+        for note in notes {
+            eprintln!("note: {note}");
+        }
+        look = saved;
+    }
+    if let Some(t) = theme {
+        look.brightness = sc_ui::snapshot::parse_brightness(&t)?;
+    }
+    if let Some(s) = scheme {
+        look.scheme = sc_ui::snapshot::parse_scheme(&s)?;
+    }
+    if preset.is_some() {
+        look.preset = preset;
+    }
+    Ok(look)
+}
+
+fn parse() -> Result<Args, String> {
+    let mut args = std::env::args().skip(1).peekable();
+    let mut spec: Option<OpenSpec> = None;
+    let mut live = false;
+    let mut start: Option<String> = None;
+    let mut live_work: Option<String> = None;
+    let mut remote: Option<(String, String)> = None;
+    let mut local: Option<String> = None;
+    let mut out: Option<std::path::PathBuf> = None;
+    let mut size = [1024u32, 1024];
+    let mut theme: Option<String> = None;
+    let mut scheme: Option<String> = None;
+    let mut preset: Option<String> = None;
+    // `--window-settings` alone reads the file the window writes, with a path that one.
+    let mut window_settings: Option<Option<std::path::PathBuf>> = None;
+    let mut overlay = "none".to_owned();
+    let mut mode = sc_tiles::heat::HeatMode::Use;
+    let mut layers: Vec<String> = Vec::new();
+    let mut export_dir: Option<std::path::PathBuf> = None;
+    let mut title = String::new();
+    let mut hier_depth = 3u32;
+    let mut paths = 20usize;
+    while let Some(a) = args.next() {
+        let mut value = |what: &str| args.next().ok_or(format!("{a} needs {what}"));
+        match a.as_str() {
+            "--local" => local = Some(value("a checkpoint")?),
+            "--live" => live = true,
+            "--socket" => spec = Some(OpenSpec::Socket(value("a path")?.into())),
+            "--remote" => {
+                let host = value("a host")?;
+                let dir = args.next().ok_or("--remote needs a run directory")?;
+                remote = Some((host, dir));
+            }
+            "--start" => start = Some(value("a checkpoint on the host")?),
+            "--live-work" => live_work = Some(value("a directory on the host")?),
+            "--snapshot" => out = Some(value("a PNG file")?.into()),
+            "--export-web" => export_dir = Some(value("a folder")?.into()),
+            "--title" => title = value("a text")?,
+            "--hier-depth" => {
+                hier_depth = value("a number of levels")?
+                    .parse()
+                    .map_err(|_| "--hier-depth is a number")?;
+            }
+            "--paths" => {
+                paths = value("a number of paths")?
+                    .parse()
+                    .map_err(|_| "--paths is a number")?;
+            }
+            "--size" => {
+                let v = value("WxH")?;
+                let (w, h) = v.split_once('x').ok_or("--size is WxH")?;
+                size = [
+                    w.parse().map_err(|_| "--size is WxH")?,
+                    h.parse().map_err(|_| "--size is WxH")?,
+                ];
+            }
+            "--theme" => theme = Some(value("dark, medium-dark, medium-light or light")?),
+            "--scheme" => scheme = Some(value("generated or classic")?),
+            "--preset" => preset = Some(value("a preset of the Layers tab")?),
+            "--window-settings" => {
+                let path = args.next_if(|n| !n.starts_with("--")).map(Into::into);
+                window_settings = Some(path);
+            }
+            "--overlay" => overlay = value("none, route, drc or hier")?,
+            "--route-mode" => {
+                mode = match value("use, overflow or demand")?.as_str() {
+                    "use" => sc_tiles::heat::HeatMode::Use,
+                    "overflow" => sc_tiles::heat::HeatMode::Overflow,
+                    "demand" => sc_tiles::heat::HeatMode::Demand,
+                    _ => return Err("--route-mode is use, overflow or demand".into()),
+                };
+            }
+            "--route-layers" => {
+                layers = value("layer names")?
+                    .split(',')
+                    .map(str::to_owned)
+                    .collect();
+            }
+            other => return Err(format!("unexpected argument {other}")),
+        }
+    }
+    if let Some(checkpoint) = local {
+        spec = Some(OpenSpec::Local(LocalSpec {
+            sc: std::env::var_os("SC_BIN").map_or_else(|| "siliconcraft".into(), Into::into),
+            checkpoint: checkpoint.into(),
+            live,
+        }));
+    }
+    if let Some((host, run_dir)) = remote {
+        spec = Some(OpenSpec::Remote(RemoteSpec {
+            ssh: "ssh".into(),
+            host,
+            run_dir,
+            start: start.map(|checkpoint| RemoteStart {
+                sc: std::env::var("SC_REMOTE_BIN").unwrap_or_else(|_| "siliconcraft".into()),
+                checkpoint,
+                live_work,
+            }),
+        }));
+    }
+    let overlay = overlay_of(&overlay, mode, layers)?;
+    let look = look_of(window_settings.as_ref(), theme, scheme, preset)?;
+    let snapshot = out.map(|p| {
+        (
+            p,
+            Options {
+                size,
+                look,
+                overlay,
+            },
+        )
+    });
+    let export = export_dir.map(|out| sc_ui::export::Options {
+        out,
+        title,
+        hier_depth,
+        paths,
+    });
+    Ok(Args {
+        spec,
+        snapshot,
+        export,
+    })
+}
+
+pub fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let Args {
+        spec,
+        snapshot,
+        export,
+    } = parse()?;
+    if let Some(export) = export {
+        let Some(OpenSpec::Local(local)) = spec else {
+            return Err("--export-web needs --local CHECKPOINT".into());
+        };
+        let report = sc_ui::export::run(&local, &export)?;
+        println!(
+            "export-web: {} files, {} bytes ({} tiles, {} answers), largest {} bytes: {}",
+            report.files,
+            report.bytes,
+            report.tiles,
+            report.answers,
+            report.largest.0,
+            report.largest.1
+        );
+        return Ok(());
+    }
+    if let Some((out, options)) = snapshot {
+        let spec = spec.ok_or("--snapshot needs --local, --socket or --remote")?;
+        sc_ui::snapshot::run(&spec, &options, &out)?;
+        return Ok(());
+    }
+    let options = sc_ui::native_options()?;
+    eframe::run_native(
+        sc_craft_adapter::brand::APP_NAME,
+        options,
+        Box::new(move |cc| {
+            let mut app = sc_ui::Workstation::new(cc);
+            if let Some(spec) = spec {
+                app.open(spec);
+            }
+            Ok(Box::new(app))
+        }),
+    )?;
+    Ok(())
+}

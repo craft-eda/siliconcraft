@@ -27,6 +27,13 @@ sc-render = { path = "../sc-render" }
 sc-tiles = { path = "../sc-tiles", default-features = false, features = ["client"] }
 tempfile = "3.27.0"
 
+# The browser build (`web.rs`): the page fetches the files of a snapshot and starts eframe's web runner.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2.129"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "CssStyleDeclaration", "Location", "Response", "console"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "std",

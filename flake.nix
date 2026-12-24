@@ -159,6 +159,9 @@
             pkg-config
             taplo
             cargo-dist
+            # The command line tool that binds the wasm bundle of `cargo xtask web` to the page; its
+            # version must be the `wasm-bindgen` version of Cargo.lock (the task checks it).
+            wasm-bindgen-cli
             vale
             nodejs_24
             pnpm

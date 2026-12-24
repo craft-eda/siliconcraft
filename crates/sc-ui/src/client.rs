@@ -2,6 +2,7 @@
 //! threads, never on the UI thread.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use sc_tiles::http::{Conn, Target};
 
@@ -10,6 +11,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::tiles::valid_cid;
+use crate::webfiles::{Recorder, answer_file};
+use crate::webnet::{Lookup, Store};
 
 /// Why a call failed.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +30,9 @@ pub enum Fail {
     },
     /// The answer is not what this client expects.
     Format(String),
+    /// The file of a static snapshot is on its way (the browser build only). The driver that
+    /// runs the call keeps it queued and runs it again; this never reaches a panel.
+    Pending,
 }
 
 impl std::fmt::Display for Fail {
@@ -39,6 +45,7 @@ impl std::fmt::Display for Fail {
                 message,
             } => write!(f, "{status} {code}: {message}"),
             Fail::Format(m) => write!(f, "unexpected answer: {m}"),
+            Fail::Pending => write!(f, "waiting for the snapshot"),
         }
     }
 }
@@ -324,10 +331,21 @@ pub struct Observations {
     pub gap: bool,
 }
 
+/// Where the calls of an [`Api`] go.
+#[derive(Clone, Debug)]
+enum Backend {
+    /// A server over HTTP.
+    Http(Target),
+    /// The files of a static snapshot, fetched by the browser.
+    Static(Arc<Store>),
+    /// Another client, with its answers kept for a snapshot (the export).
+    Record(Box<Api>, Arc<Recorder>),
+}
+
 /// A client of one server.
 #[derive(Clone, Debug)]
 pub struct Api {
-    target: Target,
+    backend: Backend,
 }
 
 /// The error of an answer that is not a 200.
@@ -343,11 +361,63 @@ pub(crate) fn http_fail(status: u16, body: &[u8]) -> Fail {
     }
 }
 
+/// The answer of a snapshot to a request: the file of the request, or 404 when the snapshot has
+/// none.
+fn snapshot_call(
+    store: &Store,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<(u16, Vec<u8>), Fail> {
+    let not_served = || {
+        let reply = json!({"error": {"code": "not_in_snapshot", "message": "not served in this snapshot"}});
+        Ok((404, reply.to_string().into_bytes()))
+    };
+    let Some(name) = answer_file(method, path, body) else {
+        return not_served();
+    };
+    let Some(status) = store.index().answer(&name) else {
+        return not_served();
+    };
+    match store.read(&name) {
+        Lookup::Bytes(b) => Ok((status, b.to_vec())),
+        Lookup::Pending => Err(Fail::Pending),
+        Lookup::Failed(e) => Err(Fail::Disconnected(e)),
+    }
+}
+
 impl Api {
     /// A client of the server on `target`.
     #[must_use]
     pub fn new(target: Target) -> Api {
-        Api { target }
+        Api {
+            backend: Backend::Http(target),
+        }
+    }
+
+    /// A client of the snapshot in `store`.
+    #[must_use]
+    pub fn snapshot(store: Arc<Store>) -> Api {
+        Api {
+            backend: Backend::Static(store),
+        }
+    }
+
+    /// This client, with every answer to a request of the JSON routes kept in `rec`.
+    #[must_use]
+    pub fn recording(self, rec: Arc<Recorder>) -> Api {
+        Api {
+            backend: Backend::Record(Box::new(self), rec),
+        }
+    }
+
+    /// The store of the snapshot this client reads, if it reads one.
+    #[must_use]
+    pub fn store(&self) -> Option<&Arc<Store>> {
+        match &self.backend {
+            Backend::Static(s) => Some(s),
+            _ => None,
+        }
     }
 
     /// A client of the server on the Unix socket `path`.
@@ -356,10 +426,14 @@ impl Api {
         Api::new(Target::Unix(path.to_owned()))
     }
 
-    /// Where the server is.
+    /// Where the server is; `None` for a snapshot.
     #[must_use]
-    pub fn target(&self) -> &Target {
-        &self.target
+    pub fn target(&self) -> Option<&Target> {
+        match &self.backend {
+            Backend::Http(t) => Some(t),
+            Backend::Static(_) => None,
+            Backend::Record(inner, _) => inner.target(),
+        }
     }
 
     /// One call; the status and the body whatever the status.
@@ -369,8 +443,16 @@ impl Api {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(u16, Vec<u8>), Fail> {
-        let mut conn =
-            Conn::connect(&self.target).map_err(|e| Fail::Disconnected(e.to_string()))?;
+        let target = match &self.backend {
+            Backend::Http(t) => t,
+            Backend::Static(store) => return snapshot_call(store, method, path, body),
+            Backend::Record(inner, rec) => {
+                let (status, bytes) = inner.call_raw(method, path, body)?;
+                rec.note(method, path, body, status, &bytes);
+                return Ok((status, bytes));
+            }
+        };
+        let mut conn = Conn::connect(target).map_err(|e| Fail::Disconnected(e.to_string()))?;
         let reply = match body {
             None => conn.get(path),
             Some(b) => conn.post(path, b.to_string().as_bytes()),

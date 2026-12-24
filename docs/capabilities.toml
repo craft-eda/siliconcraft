@@ -2021,6 +2021,15 @@ issues = [168, 64]
 note = "The viewer reads immutable snapshots through `siliconcraft serve`; servable commands run on a served view, and `design.find`, `design.object` and `cts.report` answer object and clock tree queries."
 
 [[capability]]
+guide = "working/gui#the-workstation"
+name = "Workstation in the browser over a static snapshot"
+need = "Share a design as a link, with no server"
+reference = "none"
+status = "in-progress"
+issues = [1805]
+note = "`sc-ui --local CHECKPOINT --export-web DIR` writes the answers the panels ask for and the tiles of the layout groups as plain files, and `cargo xtask web` builds the wasm page that shows them; requests with no file are shown as not served."
+
+[[capability]]
 guide = "working/gui#headless-rendering"
 name = "Headless rendering and golden images"
 need = "Scripted layout images"

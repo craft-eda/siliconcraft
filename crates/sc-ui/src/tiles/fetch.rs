@@ -71,6 +71,10 @@ pub struct Done {
 pub struct FetchQueue {
     items: Vec<(u64, Key)>,
     inflight: HashSet<Key>,
+    /// The priority a key had when it was taken, for [`FetchQueue::park`].
+    taken: HashMap<Key, u64>,
+    /// Keys that wait for a file of the snapshot; they count as in flight.
+    parked: Vec<(u64, Key)>,
 }
 
 impl FetchQueue {
@@ -90,8 +94,9 @@ impl FetchQueue {
     /// Takes the most urgent request and marks it in flight.
     pub fn pop(&mut self) -> Option<Key> {
         let best = (0..self.items.len()).min_by_key(|&i| self.items[i].0)?;
-        let (_, id) = self.items.swap_remove(best);
+        let (prio, id) = self.items.swap_remove(best);
         self.inflight.insert(id);
+        self.taken.insert(id, prio);
         Some(id)
     }
 
@@ -103,8 +108,9 @@ impl FetchQueue {
         let mut i = 0;
         while i < self.items.len() {
             if self.items[i].1.1 == id {
-                let (_, k) = self.items.swap_remove(i);
+                let (prio, k) = self.items.swap_remove(i);
                 self.inflight.insert(k);
+                self.taken.insert(k, prio);
                 groups.push(k.0);
             } else {
                 i += 1;
@@ -117,12 +123,36 @@ impl FetchQueue {
     /// Marks a request finished.
     pub fn finish(&mut self, id: Key) {
         self.inflight.remove(&id);
+        self.taken.remove(&id);
+    }
+
+    /// Sets a taken key aside until [`FetchQueue::unpark_all`]: its file has not arrived. It stays
+    /// in flight, so it is not queued twice.
+    pub fn park(&mut self, id: Key) {
+        let prio = self.taken.remove(&id).unwrap_or(u64::MAX);
+        self.parked.push((prio, id));
+    }
+
+    /// Puts the parked keys back in the queue with the priority they had.
+    pub fn unpark_all(&mut self) {
+        for (prio, id) in std::mem::take(&mut self.parked) {
+            self.inflight.remove(&id);
+            self.items.push((prio, id));
+        }
     }
 
     /// Drops the requests not yet sent whose tile is not in `visible`.
     pub fn retain_visible(&mut self, visible: &HashSet<TileId>) -> usize {
         let before = self.items.len();
         self.items.retain(|i| visible.contains(&i.1.1));
+        let kept = std::mem::take(&mut self.parked);
+        for (prio, id) in kept {
+            if visible.contains(&id.1) {
+                self.parked.push((prio, id));
+            } else {
+                self.inflight.remove(&id);
+            }
+        }
         before - self.items.len()
     }
 
@@ -174,6 +204,55 @@ pub struct Fetcher {
     shared: Arc<Shared>,
     rx: Receiver<Done>,
     _tx: Sender<Done>,
+    /// Set when there are no worker threads (the browser): the fetch runs in [`Fetcher::poll`].
+    inline: Option<InlineRun>,
+}
+
+/// The blobs of a snapshot that a frame fetches and decodes at most.
+const INLINE_BLOBS_PER_FRAME: usize = 8;
+
+/// The state of the fetch of a snapshot, which runs on the frames of the window.
+struct InlineRun {
+    source: Arc<dyn TileSource>,
+    cid: String,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+    /// The generation of the source when the parked blobs were last put back.
+    seen: Mutex<u64>,
+}
+
+impl InlineRun {
+    /// Takes queued blobs, a few per frame: a blob whose file is not here yet is parked until the
+    /// source says a file has arrived.
+    fn run(&self, shared: &Shared, tx: &Sender<Done>) {
+        {
+            let generation = self.source.generation();
+            let mut seen = lock(&self.seen);
+            if *seen != generation {
+                *seen = generation;
+                lock(&shared.queue).unpark_all();
+            }
+        }
+        let mut blobs = 0;
+        while blobs < INLINE_BLOBS_PER_FRAME {
+            let Some((id, groups)) = lock(&shared.queue).pop_batch() else {
+                return;
+            };
+            blobs += groups.len();
+            let names = lock(&shared.lazy).clone();
+            for (key, result, name) in fetch_batch(shared, &*self.source, &self.cid, id, &groups, &names) {
+                if matches!(&result, Err(e) if e == super::source::PENDING) {
+                    lock(&shared.queue).park(key);
+                    continue;
+                }
+                lock(&shared.queue).finish(key);
+                let _ = tx.send(Done { key, result, name });
+            }
+        }
+        // More is queued than a frame takes.
+        if lock(&shared.queue).queued() > 0 {
+            (self.repaint)();
+        }
+    }
 }
 
 impl Fetcher {
@@ -195,6 +274,12 @@ impl Fetcher {
             local: Mutex::new(HashMap::new()),
         });
         let (tx, rx) = channel();
+        let inline = (workers == 0).then(|| InlineRun {
+            source: Arc::clone(source),
+            cid: cid.to_owned(),
+            repaint: Arc::clone(repaint),
+            seen: Mutex::new(source.generation()),
+        });
         for n in 0..workers {
             let (shared, tx, source, cid, repaint) = (
                 Arc::clone(&shared),
@@ -211,6 +296,7 @@ impl Fetcher {
             shared,
             rx,
             _tx: tx,
+            inline,
         }
     }
 
@@ -281,6 +367,13 @@ impl Fetcher {
     pub fn forget_group(&self, group: u16) {
         let mut q = lock(&self.shared.queue);
         q.items.retain(|i| i.1.0 != group);
+        for (prio, id) in std::mem::take(&mut q.parked) {
+            if id.0 == group {
+                q.inflight.remove(&id);
+            } else {
+                q.parked.push((prio, id));
+            }
+        }
         lock(&self.shared.local).retain(|k, _| k.0 != group);
     }
 
@@ -305,6 +398,9 @@ impl Fetcher {
 
     /// Finished requests since the last call.
     pub fn poll(&self) -> Vec<Done> {
+        if let Some(inline) = &self.inline {
+            inline.run(&self.shared, &self._tx);
+        }
         self.rx.try_iter().collect()
     }
 }

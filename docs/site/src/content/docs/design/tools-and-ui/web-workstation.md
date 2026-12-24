@@ -1,0 +1,33 @@
+---
+title: Workstation in the browser
+description: The native workstation over a static snapshot of a design, as plain files with no server.
+---
+
+The workstation runs in the browser over a snapshot of one design: a folder of plain files that any static host serves. There is no server and no second user interface. The page is the build of `sc-ui` for `wasm32-unknown-unknown`, with the same panels, canvas and request code as the window; only the transport and the driver of the requests differ. See [the native workstation](/design/tools-and-ui/native-workstation/) for the window and [the view server](/design/tools-and-ui/view-server/) for the routes.
+
+## Why a snapshot works
+
+The query routes of `siliconcraft serve` carry the content id in the path, and the answer to a request never changes. A file can therefore stand in for a request. A snapshot holds what the window asks for on a first look at a design: the metadata and status, the tiles of the layout groups, the pages of the hierarchy to a depth, and the timing summary and first paths when the server has a timer. A request without a file is answered with `404 not_in_snapshot` ("not served in this snapshot"), which the panels already show as "not served". A clicked cell shows what the tile pick data holds.
+
+## Files
+
+`webfiles::answer_file(method, path, body)` is the one function that maps a request to a file name: `a/<route>.json`, with a hash of the query and of the canonical JSON body (keys sorted) behind the route when there are any. The exporter and the browser transport both call it, so the parameters of a command are written once, in the panel that sends them. Tiles are `t/<group>/<z>/<x>/<y>`, the bytes the server sends. `index.json` lists every answer with its status and every tile that has content. It is how a missing file is known without a request (a static host may answer a missing file with a page and status 200), and how an empty tile (the server's 204) is told from a tile that exists: a tile that the index does not list is empty and costs no request.
+
+## Export
+
+`sc-ui --local CHECKPOINT --export-web DIR` opens the checkpoint through the same `Session` and `Connected` as the window, with a recording client under the session (`Api::recording`), and works the panels as a user does: the hierarchy opened to `--hier-depth`, the timing panel shown, the first `--paths` paths selected. Whatever the panels ask is saved. The tiles of the layout groups are walked from the top tile down; a tile with no content has none below it. The export refuses a file that holds the checkpoint path, its own folder or the home folder, and two requests that get one file name.
+
+## Transport and driver
+
+A browser has no threads and no blocking fetch, and the session is not rewritten as async. `webnet::Store` holds the files that have arrived. A call whose file is not there starts one `fetch` and fails with `Fail::Pending`; the call is a pure read, so the driver runs the whole request again when `Store::generation` has moved. The pending state never reaches a panel: the driver (`session::Inline`) keeps the request queued and answers only when a run did not wait. It runs at most four requests per frame. The files a request read are dropped when it finishes (`Store::end_job`), so the memory is bounded by the requests in flight; the metadata and status are pinned. The tiles use the same store: `tiles::WebSource` fails with `PENDING`, a fetcher with no worker threads (`Fetcher` with 0 workers) parks such blobs until the store has a new file, and decodes at most eight blobs per frame on the frame itself. There is no watch of the status and no pulse: a snapshot does not change.
+
+## Decisions
+
+- **Static files, no server.** Cloudflare static assets allow 20,000 files per version on the free plan and 100,000 on the paid plan, 25 MiB per file, and answer a `Range` request with the whole file (so a packed file with an offset table does not work there). One file per tile and group therefore fits a design up to that many tiles; a larger design stores all groups of a tile in one file in the frame format of `sc_tiles::frames`. [The measured counts are below.]
+- **A pending failure and a rerun, not async.** The blocking client and the panels stay as they are. The cost is that a request with several dependent files runs once per file; each run is a few map lookups.
+- **One path.** The web build has no other user interface and no second fetch layer: `Api` and `TileSource` have a snapshot implementation next to the HTTP one.
+- **Crates.** `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys` and `web-sys` (MIT or Apache-2.0) are in the lock file through eframe's web runner; `wasm-bindgen-cli` of the dev shell is the version of the lock file, and `cargo xtask web` checks that.
+
+## What would change it
+
+A design with more tiles than a host allows, or a first view that needs more round trips than is bearable, makes the batch file per tile or a precomputed first view the next step.

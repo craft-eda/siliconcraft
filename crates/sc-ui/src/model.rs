@@ -20,7 +20,7 @@ use crate::client::Props;
 use crate::highlight::{self, Highlight};
 use crate::session::{LocalSpec, RemoteSpec, RemoteStart, Req, Resp, Session};
 use crate::tiles::{
-    CachedSource, Camera, Core, DiskCache, HttpSource, TileSource, cache_budget, describe,
+    CachedSource, Camera, Core, DiskCache, HttpSource, TileSource, WebSource, cache_budget, describe,
     installed_memory,
 };
 
@@ -214,15 +214,23 @@ impl Connected {
             .meta
             .clone()
             .unwrap_or_else(|| unreachable!("a session has metadata"));
-        let disk = DiskCache::new(cache_dir());
-        // Walking the folders of other designs is the disk's work, not the UI thread's.
-        disk.prune_in_background(&meta.cid, DISK_CACHE_BYTES);
-        let source: Arc<dyn TileSource> = Arc::new(CachedSource::new(
-            HttpSource::new(session.api().target().clone()),
-            disk,
-        ));
+        let (source, workers): (Arc<dyn TileSource>, usize) =
+            match (session.api().target(), session.api().store()) {
+                (Some(target), _) => {
+                    let disk = DiskCache::new(cache_dir());
+                    // Walking the folders of other designs is the disk's work, not the UI thread's.
+                    disk.prune_in_background(&meta.cid, DISK_CACHE_BYTES);
+                    (
+                        Arc::new(CachedSource::new(HttpSource::new(target.clone()), disk)),
+                        FETCH_WORKERS,
+                    )
+                }
+                // A snapshot has no threads: the frames fetch and decode (0 workers).
+                (None, Some(store)) => (Arc::new(WebSource::new(Arc::clone(store))), 0),
+                (None, None) => unreachable!("an Api has a target or a store"),
+            };
         let cap = cache_budget(installed_memory());
-        let core = Core::new(source, meta.clone(), FETCH_WORKERS, cap, repaint);
+        let core = Core::new(source, meta.clone(), workers, cap, repaint);
         let w = meta.world;
         let side = w.side() as f64;
         let die = meta.die.unwrap_or([
@@ -320,6 +328,12 @@ impl Connected {
     /// Sends a request of the hierarchy browser to the session threads.
     pub fn send_hier(&mut self, ask: crate::hier::Ask) {
         self.send(Req::Hier(ask), Wait::Hier);
+    }
+
+    /// True when no request of the panels is on its way.
+    #[must_use]
+    pub fn idle(&self) -> bool {
+        self.waiting.is_empty()
     }
 
     /// What owns the Properties dock: the last thing selected.
@@ -1161,6 +1175,8 @@ pub struct Model {
     pub view_rulers: bool,
     /// Reduced motion (a saved preference): every duration is 0 and the loops stop.
     pub reduced_motion: bool,
+    /// The design is a static snapshot (the browser): nothing else can be opened.
+    pub snapshot: bool,
     /// The open design.
     pub conn: Option<Connected>,
     /// A design being opened.

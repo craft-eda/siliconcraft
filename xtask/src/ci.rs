@@ -173,11 +173,12 @@ enum Step {
     Guide,
     Help,
     ViewBench,
+    Web,
     DocsBuild,
 }
 
 impl Step {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 19] = [
         Self::Taplo,
         Self::Rustfmt,
         Self::Clippy,
@@ -195,6 +196,7 @@ impl Step {
         Self::Guide,
         Self::Help,
         Self::ViewBench,
+        Self::Web,
         Self::DocsBuild,
     ];
 
@@ -217,6 +219,7 @@ impl Step {
                 | Self::Guide
                 | Self::Help
                 | Self::ViewBench
+                | Self::Web
                 | Self::DocsBuild
         )
     }
@@ -324,7 +327,7 @@ fn run_step(
         Step::RepoText => citimes::step("repository text checks", Kind::Other, || {
             repo_text_checks(root)
         }),
-        Step::Coverage | Step::Guide | Step::Help | Step::ViewBench | Step::DocsBuild => {
+        Step::Coverage | Step::Guide | Step::Help | Step::ViewBench | Step::Web | Step::DocsBuild => {
             selected_step(step, root, mode, sel)
         }
     }
@@ -368,6 +371,23 @@ fn selected_step(step: Step, root: &Path, mode: &Mode, sel: &Selection) -> Resul
                     "view bench",
                     "no --full and no change in sc-tiles or sc-server; the nightly run covers it",
                 );
+                Ok(())
+            }
+        }
+        Step::Web => {
+            if matches!(mode, Mode::Full) || sel.changed.contains("sc-ui") {
+                citimes::step("web build check", Kind::Other, || {
+                    crate::web::run(
+                        root,
+                        &crate::web::Options {
+                            out: root.join("target/web"),
+                            designs: Vec::new(),
+                            check: true,
+                        },
+                    )
+                })
+            } else {
+                skip("web build check", "no --full and no change in sc-ui");
                 Ok(())
             }
         }
@@ -658,7 +678,7 @@ mod tests {
             );
         }
         for s in [
-            Clippy, Variants, Rustdoc, Tests, Isolated, Coverage, Guide, Help, ViewBench, DocsBuild,
+            Clippy, Variants, Rustdoc, Tests, Isolated, Coverage, Guide, Help, ViewBench, Web, DocsBuild,
         ] {
             assert!(!s.light(), "{s:?} builds workspace crates");
             assert!(s.builds_workspace(), "{s:?}");

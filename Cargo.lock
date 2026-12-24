@@ -6191,6 +6191,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui_extras",
+ "js-sys",
  "objc2-foundation 0.3.2",
  "palette",
  "png 0.18.1",
@@ -6208,6 +6209,9 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

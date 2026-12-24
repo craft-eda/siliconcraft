@@ -42,10 +42,20 @@ pub trait TileSource: Send + Sync {
         Err("this source has no groups built on request".to_owned())
     }
 
+    /// Counts the files that have arrived, for a source that waits for them ([`PENDING`]); a blob
+    /// that waited is asked for again when it has moved.
+    fn generation(&self) -> u64 {
+        0
+    }
+
     /// Forgets a stored copy of a blob that did not decode, so that the next `get` asks the
     /// origin again. A source that stores nothing has nothing to forget.
     fn forget(&self, _cid: &str, _group: u16, _id: TileId) {}
 }
+
+/// The failure of a read that has to wait for its file (a source of a snapshot): the blob is
+/// asked for again later, not marked as failed.
+pub const PENDING: &str = crate::webnet::PENDING;
 
 /// True when `cid` is a content id as the server writes it: 64 lowercase hex digits. Anything
 /// else is never put in a path or a URL.
@@ -405,5 +415,84 @@ impl<S: TileSource> TileSource for CachedSource<S> {
     fn forget(&self, cid: &str, group: u16, id: TileId) {
         self.disk.remove(cid, group, id);
         self.inner.forget(cid, group, id);
+    }
+}
+
+/// The tiles of a static snapshot: one file per group of a tile, named by `webfiles::tile_file`.
+/// A tile that the index does not list is empty; a file that has not arrived fails with
+/// [`PENDING`].
+pub struct WebSource {
+    store: std::sync::Arc<crate::webnet::Store>,
+}
+
+impl WebSource {
+    /// A source over `store`.
+    #[must_use]
+    pub fn new(store: std::sync::Arc<crate::webnet::Store>) -> Self {
+        Self { store }
+    }
+
+    /// The file of `group` of tile `id`, `None` for an empty tile.
+    fn read(&self, group: &str, id: TileId) -> Option<String> {
+        use crate::webfiles::{TileState, tile_file};
+        match self.store.index().tile(group, id.z, id.x, id.y) {
+            TileState::Empty => None,
+            TileState::File => Some(tile_file(group, id.z, id.x, id.y)),
+        }
+    }
+}
+
+impl TileSource for WebSource {
+    fn get(&self, cid: &str, group: u16, id: TileId) -> Result<Option<Vec<u8>>, String> {
+        self.get_named(cid, &sc_tiles::group_name(group), id)
+    }
+
+    fn get_named(&self, cid: &str, group: &str, id: TileId) -> Result<Option<Vec<u8>>, String> {
+        if cid != self.store.index().cid {
+            return Err("not the content id of this snapshot".into());
+        }
+        let Some(file) = self.read(group, id) else {
+            return Ok(None);
+        };
+        take(self.store.take(&file))
+    }
+
+    fn get_many(
+        &self,
+        cid: &str,
+        id: TileId,
+        groups: &[u16],
+    ) -> Result<Vec<Option<Vec<u8>>>, String> {
+        if cid != self.store.index().cid {
+            return Err("not the content id of this snapshot".into());
+        }
+        let files: Vec<Option<String>> = groups
+            .iter()
+            .map(|g| self.read(&sc_tiles::group_name(*g), id))
+            .collect();
+        // Start every missing fetch before giving up on the first.
+        let ready = files
+            .iter()
+            .flatten()
+            .fold(true, |all, f| self.store.has(f) && all);
+        if !ready {
+            return Err(PENDING.to_owned());
+        }
+        files
+            .iter()
+            .map(|f| f.as_ref().map_or(Ok(None), |f| take(self.store.take(f))))
+            .collect()
+    }
+
+    fn generation(&self) -> u64 {
+        self.store.generation()
+    }
+}
+
+fn take(l: crate::webnet::Lookup) -> Result<Option<Vec<u8>>, String> {
+    match l {
+        crate::webnet::Lookup::Bytes(b) => Ok(Some(b.to_vec())),
+        crate::webnet::Lookup::Pending => Err(PENDING.to_owned()),
+        crate::webnet::Lookup::Failed(e) => Err(e),
     }
 }

@@ -8,6 +8,7 @@
 //! The processes this module starts are owned by the [`Session`]: they are stopped when it is
 //! dropped and when opening fails.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,8 @@ use sc_tiles::route::ClientMeta;
 use serde_json::Value;
 
 use crate::client::{Api, Entry, Fail, History, Props, Status};
+use crate::webfiles::Recorder;
+use crate::webnet::Store;
 
 /// The newest observations the UI keeps.
 const OBSERVATION_LINES: usize = 2000;
@@ -334,8 +337,7 @@ type Repaint = Arc<dyn Fn() + Send + Sync>;
 pub struct Session {
     api: Api,
     shared: Arc<Mutex<Shared>>,
-    jobs: Sender<(u64, Req)>,
-    replies: Mutex<Receiver<(u64, Resp)>>,
+    engine: Engine,
     stop: Arc<AtomicBool>,
     next_ticket: Mutex<u64>,
     #[allow(
@@ -344,6 +346,81 @@ pub struct Session {
     )]
     owned: Owned,
     label: String,
+}
+
+/// What runs the requests of a session: worker threads, or the frames of the window (a snapshot
+/// in the browser, which has no threads).
+enum Engine {
+    Threads {
+        jobs: Sender<(u64, Req)>,
+        replies: Mutex<Receiver<(u64, Resp)>>,
+    },
+    Inline(Inline),
+}
+
+/// The queue of the requests of a snapshot. A request whose files have not all arrived stays
+/// queued and runs again when a file has arrived; it never answers before it is complete.
+#[derive(Default)]
+struct Inline {
+    queue: Mutex<VecDeque<(u64, Req)>>,
+    /// The generation of the store at the last run that left requests waiting; nothing is run
+    /// again until it moves or a new request comes.
+    parked: Mutex<Option<u64>>,
+}
+
+/// The requests a frame of a snapshot runs at most.
+const INLINE_JOBS_PER_FRAME: usize = 4;
+
+impl Inline {
+    fn push(&self, ticket: u64, req: Req) {
+        self.queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push_back((ticket, req));
+        *self
+            .parked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    fn run(&self, api: &Api, shared: &Mutex<Shared>) -> Vec<(u64, Resp)> {
+        let Some(store) = api.store() else {
+            return Vec::new();
+        };
+        let generation = store.generation();
+        let mut parked = self
+            .parked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *parked == Some(generation) {
+            return Vec::new();
+        }
+        let mut queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut done = Vec::new();
+        let mut waiting = VecDeque::new();
+        for _ in 0..queue.len().min(INLINE_JOBS_PER_FRAME) {
+            let Some((ticket, req)) = queue.pop_front() else {
+                break;
+            };
+            let _ = store.take_pending_seen();
+            let resp = serve_job(api, shared, req.clone());
+            let pending = store.take_pending_seen();
+            store.end_job(!pending);
+            if pending {
+                waiting.push_back((ticket, req));
+            } else {
+                done.push((ticket, resp));
+            }
+        }
+        // The ones that wait go behind the ones not tried yet.
+        let untried = queue.len();
+        queue.append(&mut waiting);
+        *parked = (untried == 0 && !queue.is_empty()).then_some(generation);
+        done
+    }
 }
 
 impl Drop for Session {
@@ -499,7 +576,7 @@ fn pulse(api: &Api, shared: &Mutex<Shared>, stop: &AtomicBool, repaint: &Repaint
 }
 
 #[allow(clippy::too_many_lines, reason = "one arm per kind of request")]
-fn serve_job(api: &Api, shared: &Mutex<Shared>, req: Req) -> Resp {
+pub(crate) fn serve_job(api: &Api, shared: &Mutex<Shared>, req: Req) -> Resp {
     let fail = |e: Fail| Resp::Failed(e.to_string());
     match req {
         Req::Properties { cid, kind, id } => match api.properties(&cid, &kind, id) {
@@ -811,6 +888,20 @@ impl Session {
         repaint: Repaint,
         cancel: &AtomicBool,
     ) -> Result<Session, String> {
+        Session::open_local_recording(spec, repaint, cancel, None)
+    }
+
+    /// Like [`Session::open_local`], with every answer to a request of the JSON routes kept in
+    /// `record` (the export of a snapshot).
+    ///
+    /// # Errors
+    /// The reason the server could not be started or reached.
+    pub fn open_local_recording(
+        spec: &LocalSpec,
+        repaint: Repaint,
+        cancel: &AtomicBool,
+        record: Option<Arc<Recorder>>,
+    ) -> Result<Session, String> {
         let mut owned = Owned::default();
         let run = tempfile::Builder::new()
             .prefix("sc-ui-run-")
@@ -829,7 +920,7 @@ impl Session {
         owned.dirs.push(run);
         let ready = start_server(&mut cmd, &mut owned, cancel)?;
         let label = spec.checkpoint.display().to_string();
-        Session::connect(&ready.socket, owned, repaint, label)
+        Session::connect(Api::unix(&ready.socket), owned, repaint, label, record)
     }
 
     /// Opens a server on another machine: an optional `ssh host siliconcraft serve ...` and the
@@ -890,10 +981,11 @@ impl Session {
         owned.adopt(child);
         wait_for_socket(&local, &mut owned, cancel)?;
         Session::connect(
-            &local,
+            Api::unix(&local),
             owned,
             repaint,
             format!("{}:{remote_socket}", spec.host),
+            None,
         )
     }
 
@@ -902,21 +994,82 @@ impl Session {
     /// # Errors
     /// Why the server did not answer.
     pub fn open_socket(path: &Path, repaint: Repaint) -> Result<Session, String> {
-        Session::connect(path, Owned::default(), repaint, path.display().to_string())
+        Session::open_socket_recording(path, repaint, None)
     }
 
-    fn connect(
-        socket: &Path,
-        owned: Owned,
+    /// Like [`Session::open_socket`], with the answers of the JSON routes kept in `record`.
+    ///
+    /// # Errors
+    /// The reason the server cannot be reached.
+    pub fn open_socket_recording(
+        path: &Path,
         repaint: Repaint,
-        label: String,
+        record: Option<Arc<Recorder>>,
     ) -> Result<Session, String> {
-        let api = Api::unix(socket);
+        Session::connect(
+            Api::unix(path),
+            Owned::default(),
+            repaint,
+            path.display().to_string(),
+            record,
+        )
+    }
+
+    /// Opens the snapshot in `store`, whose metadata and status have arrived. No thread runs: the
+    /// requests run on the frames of the window (`replies`), and nothing changes in a snapshot, so
+    /// there is no watch of the status.
+    ///
+    /// # Errors
+    /// The metadata or the status is missing or does not agree.
+    pub fn open_snapshot(store: Arc<Store>, repaint: Repaint) -> Result<Session, String> {
+        let label = store.index().title.clone();
+        let api = Api::snapshot(store);
+        let (status, meta) = Session::first_view(&api)?;
+        let shared = Arc::new(Mutex::new(Shared {
+            link: Link::Up,
+            status: Some(status),
+            meta: Some(meta),
+            history: History::default(),
+            observations: Vec::new(),
+            version: 1,
+        }));
+        if let Some(store) = api.store() {
+            let r = Arc::clone(&repaint);
+            store.set_wake(Arc::new(move || r()));
+        }
+        Ok(Session {
+            api,
+            shared,
+            engine: Engine::Inline(Inline::default()),
+            stop: Arc::new(AtomicBool::new(false)),
+            next_ticket: Mutex::new(1),
+            owned: Owned::default(),
+            label,
+        })
+    }
+
+    /// The status and the metadata of the server of `api`, which must agree.
+    fn first_view(api: &Api) -> Result<(Status, ClientMeta), String> {
         let status = api.status(None).map_err(|e| e.to_string())?;
         let meta = api.meta().map_err(|e| e.to_string())?;
         if meta.cid != status.content_id {
             return Err("the server moved on while it was opened; open it again".into());
         }
+        Ok((status, meta))
+    }
+
+    fn connect(
+        api: Api,
+        owned: Owned,
+        repaint: Repaint,
+        label: String,
+        record: Option<Arc<Recorder>>,
+    ) -> Result<Session, String> {
+        let api = match record {
+            Some(rec) => api.recording(rec),
+            None => api,
+        };
+        let (status, meta) = Session::first_view(&api)?;
         let shared = Arc::new(Mutex::new(Shared {
             link: Link::Up,
             status: Some(status),
@@ -988,8 +1141,10 @@ impl Session {
         Ok(Session {
             api,
             shared,
-            jobs,
-            replies: Mutex::new(replies),
+            engine: Engine::Threads {
+                jobs,
+                replies: Mutex::new(replies),
+            },
             stop,
             next_ticket: Mutex::new(1),
             owned,
@@ -1029,17 +1184,25 @@ impl Session {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ticket = *t;
         *t += 1;
-        let _ = self.jobs.send((ticket, req));
+        match &self.engine {
+            Engine::Threads { jobs, .. } => {
+                let _ = jobs.send((ticket, req));
+            }
+            Engine::Inline(q) => q.push(ticket, req),
+        }
         ticket
     }
 
     /// The answers that arrived since the last call.
     pub fn replies(&self) -> Vec<(u64, Resp)> {
-        self.replies
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .try_iter()
-            .collect()
+        match &self.engine {
+            Engine::Threads { replies, .. } => replies
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .try_iter()
+                .collect(),
+            Engine::Inline(q) => q.run(&self.api, &self.shared),
+        }
     }
 }
 

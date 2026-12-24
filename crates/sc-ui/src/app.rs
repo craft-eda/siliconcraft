@@ -370,8 +370,24 @@ impl Workstation {
         self.model.open(spec, Arc::clone(&self.repaint));
     }
 
+    /// Shows the snapshot in `store` (the browser build): no other design can be opened.
+    ///
+    /// # Errors
+    /// The metadata or the status of the snapshot is missing.
+    pub fn open_snapshot(&mut self, store: Arc<crate::webnet::Store>) -> Result<(), String> {
+        let session = crate::session::Session::open_snapshot(store, Arc::clone(&self.repaint))?;
+        self.model.snapshot = true;
+        self.model.conn = Some(crate::model::Connected::new(
+            session,
+            Arc::clone(&self.repaint),
+        ));
+        self.model.fit_pending = true;
+        Ok(())
+    }
+
     fn open_dialog(&mut self) {
-        self.model.dialog = true;
+        // A snapshot is one design; there is no server to ask for another.
+        self.model.dialog = !self.model.snapshot;
     }
 
     #[must_use]
@@ -632,8 +648,9 @@ impl eframe::App for Workstation {
                 ui.horizontal_centered(|ui| {
                     self.titlebar_icon.paint(ui, &mut self.diagnostics);
                     ui.add_space(6.0);
-                    if icon_button(ui, "house", "Open server", false, &tokens, HOME_BUTTON)
-                        .clicked()
+                    if !self.model.snapshot
+                        && icon_button(ui, "house", "Open server", false, &tokens, HOME_BUTTON)
+                            .clicked()
                     {
                         actions.push(menu::Action::OpenServer);
                     }
