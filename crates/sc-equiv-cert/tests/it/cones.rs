@@ -19,27 +19,27 @@ use crate::Dpll;
 // ---------------------------------------------------------------------- the builders
 
 /// A graph of ANDs over `inputs` inputs and `latches` latches.
-struct G(Aig);
+pub(crate) struct G(pub(crate) Aig);
 
 impl G {
-    fn new(inputs: u32, latches: usize) -> G {
+    pub(crate) fn new(inputs: u32, latches: usize) -> G {
         G(Aig {
             inputs,
             latches: vec![Latch { next: 0, reset: 0 }; latches],
             ..Aig::default()
         })
     }
-    fn input(k: u32) -> Lit {
+    pub(crate) fn input(k: u32) -> Lit {
         2 * (1 + k)
     }
-    fn latch(&self, k: u32) -> Lit {
+    pub(crate) fn latch(&self, k: u32) -> Lit {
         2 * (self.0.first_latch() + k)
     }
-    fn and(&mut self, a: Lit, b: Lit) -> Lit {
+    pub(crate) fn and(&mut self, a: Lit, b: Lit) -> Lit {
         self.0.ands.push([a, b]);
         2 * self.0.maxvar()
     }
-    fn xor(&mut self, a: Lit, b: Lit) -> Lit {
+    pub(crate) fn xor(&mut self, a: Lit, b: Lit) -> Lit {
         let (p, q) = (self.and(a, b ^ 1), self.and(a ^ 1, b));
         self.and(p ^ 1, q ^ 1) ^ 1
     }
@@ -47,32 +47,32 @@ impl G {
 
 /// A section under construction.
 #[derive(Default)]
-struct S(Section);
+pub(crate) struct S(pub(crate) Section);
 
 impl S {
-    fn leaves(names: &[Name]) -> S {
+    pub(crate) fn leaves(names: &[Name]) -> S {
         S(Section {
             leaves: names.to_vec(),
             ..Section::default()
         })
     }
-    fn inputs(n: u32) -> S {
+    pub(crate) fn inputs(n: u32) -> S {
         S::leaves(&(0..n).map(|k| Name::Input(k, 0)).collect::<Vec<_>>())
     }
-    fn leaf(k: u32) -> Lit {
+    pub(crate) fn leaf(k: u32) -> Lit {
         2 * (1 + k)
     }
-    fn gate(&mut self, xor: bool, a: Lit, b: Lit) -> Lit {
+    pub(crate) fn gate(&mut self, xor: bool, a: Lit, b: Lit) -> Lit {
         self.0.gates.push((xor, [a, b]));
         2 * u32::try_from(self.0.leaves.len() + self.0.gates.len()).unwrap()
     }
-    fn and(&mut self, a: Lit, b: Lit) -> Lit {
+    pub(crate) fn and(&mut self, a: Lit, b: Lit) -> Lit {
         self.gate(false, a, b)
     }
-    fn xor(&mut self, a: Lit, b: Lit) -> Lit {
+    pub(crate) fn xor(&mut self, a: Lit, b: Lit) -> Lit {
         self.gate(true, a, b)
     }
-    fn step(&mut self, a: Lit, b: Lit, by: Rule) {
+    pub(crate) fn step(&mut self, a: Lit, b: Lit, by: Rule) {
         self.0.steps.push(Step { a, b, by });
     }
 }
@@ -103,12 +103,13 @@ fn one(section: Section) -> Certificate {
         choices: Choices::default(),
         map: Vec::new(),
         flops: vec![],
+        facts: vec![],
         sections: vec![section],
     }
 }
 
 /// The answer of the checker, the same with one thread and with three and after a file.
-fn verdict(d: &Design, c: &Certificate) -> Result<Stats, Refusal> {
+pub(crate) fn verdict(d: &Design, c: &Certificate) -> Result<Stats, Refusal> {
     let mut file = Vec::new();
     c.write(&mut file).unwrap();
     assert_eq!(Certificate::read(&file[..]).as_ref(), Ok(c));
@@ -124,7 +125,12 @@ fn verdict(d: &Design, c: &Certificate) -> Result<Stats, Refusal> {
 }
 
 /// The certificate with one change is refused, and the reason holds `why`.
-fn refused(d: &Design, c: &Certificate, why: &str, change: impl FnOnce(&mut Certificate)) {
+pub(crate) fn refused(
+    d: &Design,
+    c: &Certificate,
+    why: &str,
+    change: impl FnOnce(&mut Certificate),
+) {
     let mut wrong = c.clone();
     change(&mut wrong);
     assert_ne!(wrong, *c, "{why}: nothing was changed");
@@ -608,6 +614,7 @@ fn registers() -> (Aig, Claims, Certificate) {
         choices: Choices::default(),
         map: vec![Some(Entry::Latch(1, false))],
         flops: vec![],
+        facts: vec![],
         sections: vec![proof(None), proof(Some(0))],
     };
     // Gold starts at 0 here in some tests, so the first claims of the latch are about its reset value.
@@ -642,7 +649,7 @@ fn the_reset_phase_takes_a_register_to_its_flop() {
     let s = verdict(&d, &cert).unwrap();
     assert_eq!((s.reset_claims, s.reset_folded, s.calls), (1, 0, 2));
 
-    let after = "not proved after the reset phase for 1 bits: register bit 0";
+    let after = "not proved after the reset phase for 1 bits or facts: register bit 0";
     refused(&d, &cert, after, |c| _ = c.sections.pop());
     refused(&d, &cert, after, |c| c.sections[1].reset_step = Some(1));
     refused(&d, &cert, after, |c| {
@@ -732,6 +739,7 @@ fn a_start_is_chosen_only_without_an_initial_value() {
             map: vec![Some(Entry::Constant(false)); n as usize],
             choices: Choices::default(),
             flops: vec![],
+            facts: vec![],
             sections: vec![],
         };
         verdict(&Design::new(g.0, claims).unwrap(), &cert)
@@ -784,6 +792,7 @@ fn a_start_is_chosen_only_without_an_initial_value() {
             map: vec![Some(Entry::Latch(1, inverted))],
             choices: Choices::default(),
             flops: vec![],
+            facts: vec![],
             sections: vec![],
         };
         verdict(&Design::new(g.0, claims).unwrap(), &cert).map(|_| ())
@@ -865,6 +874,7 @@ fn a_flop_with_an_entry_has_its_claims() {
         choices: Choices::default(),
         map: vec![Some(Entry::Latch(1, false))],
         flops: vec![(2, Entry::Latch(1, inverted))],
+        facts: vec![],
         sections: vec![proof(inverted)],
     };
     for inverted in [false, true] {
@@ -986,6 +996,7 @@ fn a_register_that_only_the_reset_sets_needs_its_level() {
         choices: Choices::default(),
         map: vec![Some(Entry::Latch(1, false))],
         flops: vec![],
+        facts: vec![],
         sections: vec![],
     };
     // The first reset step takes both to 0, and the second asks nothing.
@@ -1223,6 +1234,7 @@ fn with_x(netlist: impl Fn(&mut G, [Lit; 3]) -> Lit) -> (Aig, Claims) {
 fn choose(bit: u32, leaf: Name) -> Certificate {
     Certificate {
         flops: vec![],
+        facts: vec![],
         map: vec![None],
         sections: Vec::new(),
         choices: Choices {
@@ -1255,6 +1267,7 @@ fn a_claim_can_rest_on_the_value_of_an_undefined_bit() {
     // A claim that a section proves for all values does not count.
     let mut free = Certificate {
         flops: vec![],
+        facts: vec![],
         map: vec![None],
         sections: vec![S::inputs(3).0],
         choices: Choices::default(),

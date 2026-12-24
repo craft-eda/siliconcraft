@@ -646,6 +646,7 @@ pub(crate) fn check(
     out.certificate = Certificate {
         map: certify::map(step, &run.map),
         flops: certify::flops(step, &run.map),
+        facts: Vec::new(),
         sections: std::mem::take(&mut run.sections),
         choices: run.choices.certificate(step),
     };

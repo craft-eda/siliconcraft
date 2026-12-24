@@ -273,6 +273,7 @@ fn a_false_step_is_never_accepted() {
             choices: Choices::default(),
             map: vec![],
             flops: vec![],
+            facts: vec![],
             sections: vec![s.clone()],
         };
         false_lists += u64::from(bad);

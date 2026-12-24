@@ -204,6 +204,7 @@ pub(super) fn section(
     cert::Section {
         reset_step,
         chosen,
+        facts: false,
         leaves,
         gates,
         steps: steps.collect(),

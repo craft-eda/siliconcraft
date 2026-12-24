@@ -8,6 +8,10 @@
 //!   value. The states of the netlist are those in which each flop that has an entry itself has the
 //!   value of it. So the claim that a step keeps that is one of the points, for each such flop that a
 //!   claim reads.
+//! - **Facts.** A group of flops of the netlist can have a list of the values that it holds. The claim
+//!   that a step keeps that is one of the points, for each group that a claim reads. A claim that
+//!   nothing proves for every state is made again for the states in which the facts hold
+//!   (`super::fact`), and then it rests on those that it reads.
 //! - **The reset phase** (`Phase`). From every start and with the resets active, the map holds after
 //!   the last step, and the input pins of the cells that are not modelled agree in every step.
 //!
@@ -19,7 +23,8 @@
 //! along.
 
 use super::choice::{Chosen, Values};
-use super::file::{Certificate, Claims, Compared, Entry, FileError};
+use super::fact;
+use super::file::{Certificate, Claims, Compared, Entry, Fact, FileError};
 use super::logic::{FALSE, Graph, Lit, Name, TRUE, node};
 use crate::aiger::{Aig, Latch, Node};
 
@@ -50,6 +55,8 @@ pub enum What {
     Register(u32),
     /// A flop of the netlist with an entry, by latch.
     Flop(u32),
+    /// A fact about flops of the netlist, by position in the certificate.
+    Fact(u32),
 }
 
 /// What stands for the register bits.
@@ -58,27 +65,32 @@ pub(super) struct Map<'a> {
     gold: &'a [Option<Entry>],
     /// For each latch of the netlist. The entry of an entry is not looked up: there is none.
     flops: Vec<Option<Entry>>,
+    facts: &'a [Fact],
+    /// For each latch its fact and its position there, or [`NONE`]. No flop with an entry is in one.
+    fact_at: Vec<[u32; 2]>,
 }
 
 impl Map<'_> {
+    pub(super) fn has_facts(&self) -> bool {
+        !self.facts.is_empty()
+    }
+
+    fn fact(&self, k: u32) -> &Fact {
+        &self.facts[k as usize]
+    }
+
     /// Whether latch `l` is a flop of the netlist with an entry.
     pub(super) fn has_entry(&self, l: u32) -> bool {
         matches!(self.flops.get(l as usize), Some(Some(_)))
     }
 }
 
-/// The three literals of a claim: gold, where it is undefined, the netlist.
+/// A claim, with its three literals: gold, where it is undefined, the netlist. The claim of a fact is
+/// about the next values of its flops and has none ([`Design::roots`]).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Point {
     pub(super) what: What,
-    pub(super) lits: [Lit; 3],
-}
-
-impl Point {
-    /// Whether the claim reads one of the variables `of`.
-    fn reads(&self, of: &[bool]) -> bool {
-        self.lits.iter().any(|l| of[node(*l) as usize])
-    }
+    lits: [Lit; 3],
 }
 
 fn index(k: usize) -> u32 {
@@ -219,9 +231,37 @@ impl Design {
     }
 
     /// For each of `points` whether it reads an input with a chosen value.
-    pub(super) fn rests(&self, points: &[Point], chosen: &Chosen<'_>) -> Vec<bool> {
+    pub(super) fn rests(&self, map: &Map<'_>, points: &[Point], chosen: &Chosen<'_>) -> Vec<bool> {
         let reads = self.reading(&|n| matches!(n, Node::Input(k) if chosen.has(k)));
-        points.iter().map(|p| p.reads(&reads)).collect()
+        points.iter().map(|p| self.reads(map, p, &reads)).collect()
+    }
+
+    /// The literals that a claim reads.
+    fn roots<'a>(&'a self, map: &'a Map<'_>, p: &Point) -> impl Iterator<Item = Lit> + 'a {
+        let (lits, flops) = match p.what {
+            What::Fact(k) => (None, map.fact(k).flops.as_slice()),
+            What::Compare(_) | What::Register(_) | What::Flop(_) => (Some(p.lits), &[][..]),
+        };
+        let next = flops.iter().map(|l| self.aig.latches[*l as usize].next);
+        lits.into_iter().flatten().chain(next)
+    }
+
+    /// Whether claim `p` reads one of the variables `of`.
+    fn reads(&self, map: &Map<'_>, p: &Point, of: &[bool]) -> bool {
+        self.roots(map, p).any(|l| of[node(l) as usize])
+    }
+
+    /// The fact that a claim about one step reads with latch `j`, as the flop itself or through the
+    /// entry of a register bit.
+    fn fact_of(&self, map: &Map<'_>, j: u32) -> Option<u32> {
+        let entry = match self.register(j) {
+            None => map.flops[j as usize].unwrap_or(Entry::Latch(j, false)),
+            Some(k) => map.gold[k]?,
+        };
+        match entry {
+            Entry::Constant(_) => None,
+            Entry::Latch(l, _) => Some(map.fact_at[l as usize][0]).filter(|k| *k != NONE),
+        }
     }
 
     /// The variables that read a latch or an input for which `is` holds.
@@ -260,7 +300,8 @@ impl Design {
     }
 
     /// Checks the form of a map: an entry for each gold register bit is a constant or a latch of the
-    /// netlist, and so is the entry of a latch of the netlist. No entry names a latch that has one.
+    /// netlist, and so is the entry of a latch of the netlist. No entry names a latch that has one. A
+    /// fact names flops without an entry, each flop is in one at most, and it has a value.
     ///
     /// # Errors
     /// The first fault.
@@ -299,9 +340,29 @@ impl Design {
                 "the entry of flop {l} is no register bit of the netlist, or one with an entry"
             ));
         }
+        let mut fact_at = vec![[NONE; 2]; self.aig.latches.len()];
+        for (f, k) in cert.facts.iter().zip(0..) {
+            for (l, at) in f.flops.iter().zip(0..) {
+                // A claim about one step reads the entry in place of such a flop.
+                if !is_last(&Entry::Latch(*l, false)) {
+                    return bad(format!(
+                        "fact {k} names latch {l}, which is no flop of the netlist or has an entry"
+                    ));
+                }
+                if std::mem::replace(&mut fact_at[*l as usize], [k, at]) != [NONE; 2] {
+                    return bad(format!("flop {l} is named twice by facts"));
+                }
+            }
+            let bits = f.flops.len();
+            if bits == 0 || f.values.is_empty() || f.values.iter().any(|v| v.len() != bits) {
+                return bad(format!("fact {k} has no value, or one of another width"));
+            }
+        }
         Ok(Map {
             gold: &cert.map,
             flops,
+            facts: &cert.facts,
+            fact_at,
         })
     }
 
@@ -334,8 +395,9 @@ impl Design {
     }
 
     /// The claims about the compared bits in `want` and all that they rest on: the gold register bits
-    /// that they read, directly or through another one, the flops of the netlist with an entry that
-    /// they read, and the input pins of a cell whose outputs they read. In the order of the design.
+    /// that they read, directly or through another one, the flops of the netlist with an entry and the
+    /// facts that they read, and the input pins of a cell whose outputs they read. In the order of the
+    /// design.
     ///
     /// # Errors
     /// A fault of the graph: the netlist side reads gold, or gold reads the netlist.
@@ -364,10 +426,15 @@ impl Design {
         for k in (0..self.claims.compares.len()).filter(|k| want(*k)) {
             add(k, &mut compared, &mut roots);
         }
+        let mut facts = vec![false; map.facts.len()];
         let mut at = 0;
         loop {
             while let Some(p) = roots.get(at) {
                 at += 1;
+                if let What::Fact(_) = p.what {
+                    stack.extend(self.roots(map, p).map(|l| (1, node(l))));
+                    continue;
+                }
                 let [first, undefined, netlist] = p.lits.map(node);
                 // Both sides of a claim about a flop are logic of the netlist.
                 let side = usize::from(matches!(p.what, What::Flop(_)));
@@ -391,22 +458,32 @@ impl Design {
                         }
                     }
                 }
-                Node::Latch(j) => match (side, self.register(j)) {
-                    (0, Some(k)) => {
-                        read[k] = true;
-                        if let Some(e) = map.gold[k] {
-                            roots.push(self.register_point(k, e));
+                Node::Latch(j) => {
+                    match (side, self.register(j)) {
+                        (0, Some(k)) => {
+                            read[k] = true;
+                            if let Some(e) = map.gold[k] {
+                                roots.push(self.register_point(k, e));
+                            }
+                        }
+                        (1, None) => {
+                            roots.extend(map.flops[j as usize].map(|e| self.flop_point(j, e)));
+                        }
+                        _ => {
+                            return Err(FileError::Claims(format!(
+                                "one side of the design reads latch {j} of the other"
+                            )));
                         }
                     }
-                    (1, None) => {
-                        roots.extend(map.flops[j as usize].map(|e| self.flop_point(j, e)));
+                    if let Some(k) = self.fact_of(map, j)
+                        && !std::mem::replace(&mut facts[k as usize], true)
+                    {
+                        roots.push(Point {
+                            what: What::Fact(k),
+                            lits: [FALSE; 3],
+                        });
                     }
-                    _ => {
-                        return Err(FileError::Claims(format!(
-                            "one side of the design reads latch {j} of the other"
-                        )));
-                    }
-                },
+                }
             }
         }
         // The order does not depend on the walk.
@@ -457,36 +534,74 @@ impl Design {
 
     /// The question whether `points` hold for a step from any state of the netlist: two literals of
     /// the graph for each point, which have to be equal. The undefined bits have the values of
-    /// `chosen`, or are free without it.
+    /// `chosen`, or are free without it. With `facts` the question is about the states in which the
+    /// facts hold: a claim reads the legal values of each group.
     pub(super) fn question(
         &self,
         map: &Map<'_>,
         points: &[Point],
         chosen: Option<&Chosen<'_>>,
+        facts: bool,
     ) -> Question {
         let mut graph = Graph::new();
-        let live = self.live(points.iter().flat_map(|p| p.lits));
-        let mut leaf = |g: &mut Graph, n: Node| match n {
-            Node::Input(k) => g.leaf(Name::Input(k, 0)),
+        let live = self.live(points.iter().flat_map(|p| self.roots(map, p)));
+        // The values are functions of the state itself, as in the reset phase. A claim that reads a
+        // flop through a value only does not rest on the fact about it. They read no flop with an
+        // entry and no register bit of gold.
+        let values = chosen.map(|c| {
+            c.values(&mut graph, &mut |g, n| match n {
+                Node::Input(k) => g.leaf(Name::Input(k, 0)),
+                Node::Latch(j) => g.leaf(Name::State(j)),
+                Node::Const | Node::And(_) => FALSE,
+            })
+        });
+        let mut legal: Vec<Vec<Lit>> = vec![Vec::new(); map.facts.len()];
+        let mut state = |g: &mut Graph, l: u32| match map.fact_at[l as usize] {
+            [k, at] if facts && k != NONE => {
+                let of = &mut legal[k as usize];
+                if of.is_empty() {
+                    let f = map.fact(k);
+                    let bits: Vec<Lit> = f.flops.iter().map(|l| g.leaf(Name::State(*l))).collect();
+                    *of = fact::legal(g, f, &bits);
+                }
+                of[at as usize]
+            }
+            _ => g.leaf(Name::State(l)),
+        };
+        let v = self.values(&mut graph, &live, &mut |g, n| match n {
+            Node::Input(k) => {
+                let value = put(values.as_ref(), n);
+                value.unwrap_or_else(|| g.leaf(Name::Input(k, 0)))
+            }
             Node::Latch(j) => {
-                let (entry, own) = match self.register(j) {
-                    None => (map.flops[j as usize], Name::State(j)),
-                    Some(k) => (map.gold[k], Name::Free(j, 0)),
+                let entry = match self.register(j) {
+                    None => map.flops[j as usize].unwrap_or(Entry::Latch(j, false)),
+                    Some(k) => match map.gold[k] {
+                        Some(e) => e,
+                        None => return g.leaf(Name::Free(j, 0)),
+                    },
                 };
                 match entry {
-                    None => g.leaf(own),
-                    Some(Entry::Constant(c)) => u32::from(c),
-                    Some(Entry::Latch(l, inverted)) => g.leaf(Name::State(l)) ^ u32::from(inverted),
+                    Entry::Constant(c) => u32::from(c),
+                    Entry::Latch(l, inverted) => state(g, l) ^ u32::from(inverted),
                 }
             }
             Node::Const | Node::And(_) => FALSE,
-        };
-        let values = chosen.map(|c| c.values(&mut graph, &mut leaf));
-        let v = self.values(&mut graph, &live, &mut |g, n| {
-            put(values.as_ref(), n).unwrap_or_else(|| leaf(g, n))
         });
-        let pairs = points.iter().map(|p| sides(&mut graph, &v, p)).collect();
+        let pairs = points.iter().map(|p| self.sides(&mut graph, map, &v, p));
+        let pairs = pairs.collect();
         Question { graph, pairs }
+    }
+
+    /// The two literals that have to be equal: `undefined | gold` and `undefined | netlist` of a point,
+    /// and for a fact whether the next values of its flops are one of its values, and 1.
+    fn sides(&self, graph: &mut Graph, map: &Map<'_>, v: &[Lit], p: &Point) -> (Lit, Lit) {
+        if let What::Fact(k) = p.what {
+            let next: Vec<Lit> = self.roots(map, p).map(|l| value(v, l)).collect();
+            return (fact::holds(graph, map.fact(k), &next), TRUE);
+        }
+        let [gold, undefined, netlist] = p.lits.map(|l| value(v, l));
+        (graph.or(gold, undefined), graph.or(netlist, undefined))
     }
 }
 
@@ -510,12 +625,6 @@ fn value(v: &[Lit], l: Lit) -> Lit {
     v[node(l) as usize] ^ (l & 1)
 }
 
-/// `undefined | gold` and `undefined | netlist` of a point.
-fn sides(graph: &mut Graph, v: &[Lit], p: &Point) -> (Lit, Lit) {
-    let [gold, undefined, netlist] = p.lits.map(|l| value(v, l));
-    (graph.or(gold, undefined), graph.or(netlist, undefined))
-}
-
 /// Pairs of literals of a graph that have to be equal.
 pub(super) struct Question {
     pub(super) graph: Graph,
@@ -530,6 +639,10 @@ pub(super) struct Question {
 /// `H` and has its own value from then on, the one of the netlist where it is undefined: gold may
 /// store any value there. A flop that is not in `H` has its own value too. Nothing chooses its start.
 ///
+/// The facts are in `H` too. A claim that was proved for the states in which they hold says something
+/// about a step only when those that it reads hold before it. The logic from the starts has the flops
+/// themselves, so it assumes no fact, and nothing has to be put in for one that does not hold.
+///
 /// With choices the phase follows the run of gold that takes them, from the first step on. A claim
 /// proved for free values holds for the chosen ones, and the claims about one step that rest on a
 /// choice are about the same values, those of the state and the inputs of the step. So both kinds
@@ -539,6 +652,8 @@ pub(super) struct Phase<'a> {
     map: &'a Map<'a>,
     points: &'a [Point],
     chosen: &'a Chosen<'a>,
+    /// For each point whether its claim is proved only for the states in which the facts hold.
+    on_facts: &'a [bool],
     graph: Graph,
     /// For each latch of the netlist its value before the step.
     netlist: Vec<Lit>,
@@ -548,6 +663,8 @@ pub(super) struct Phase<'a> {
     carried: Vec<bool>,
     /// The flops of the netlist with an entry that is not in `H`, by latch. `netlist` has their value.
     apart: Vec<bool>,
+    /// The facts that are not in `H`, by position.
+    broken: Vec<bool>,
     /// The next step.
     step: u32,
 }
@@ -574,7 +691,7 @@ impl<'a> Phase<'a> {
     pub(super) fn new(
         design: &'a Design,
         map: &'a Map<'a>,
-        points: &'a [Point],
+        (points, on_facts): (&'a [Point], &'a [bool]),
         chosen: &'a Chosen<'a>,
     ) -> Phase<'a> {
         let mut graph = Graph::new();
@@ -593,7 +710,18 @@ impl<'a> Phase<'a> {
         }
         let mut own = vec![None; map.gold.len()];
         let mut apart = vec![false; netlist.len()];
+        let mut broken = vec![false; map.facts.len()];
         for p in points {
+            if let What::Fact(k) = p.what {
+                // No gate: nothing refuses a question here when the graph of the phase is full.
+                let start = |l: &u32| match netlist[*l as usize] {
+                    FALSE => Some(false),
+                    TRUE => Some(true),
+                    _ => None,
+                };
+                let starts: Vec<_> = map.fact(k).flops.iter().map(start).collect();
+                broken[k as usize] = !fact::holds_from(map.fact(k), &starts);
+            }
             if let What::Flop(l) = p.what {
                 let e = map.flops[l as usize].map(|e| value_of(&netlist, e));
                 apart[l as usize] = e != Some(netlist[l as usize]);
@@ -618,11 +746,13 @@ impl<'a> Phase<'a> {
             map,
             points,
             chosen,
+            on_facts,
             graph,
             netlist,
             carried: vec![false; own.len()],
             own,
             apart,
+            broken,
             step: 0,
         }
     }
@@ -631,12 +761,15 @@ impl<'a> Phase<'a> {
         &self.graph
     }
 
-    /// The gold register bits and the flops that are not in `H`.
+    /// The gold register bits, the flops and the facts that are not in `H`.
     pub(super) fn open(&self) -> Vec<What> {
         let own = self.own.iter().zip(0..).filter(|x| x.0.is_some());
         let apart = self.apart.iter().zip(0..).filter(|x| *x.0);
+        let broken = self.broken.iter().zip(0..).filter(|x| *x.0);
         let own = own.map(|x| What::Register(x.1));
-        own.chain(apart.map(|x| What::Flop(x.1))).collect()
+        own.chain(apart.map(|x| What::Flop(x.1)))
+            .chain(broken.map(|x| What::Fact(x.1)))
+            .collect()
     }
 
     /// What the next step asks, or `None` when the map holds and no later step can change that, or
@@ -653,13 +786,21 @@ impl<'a> Phase<'a> {
             let latch = match w {
                 What::Register(k) => d.claims.registers[k as usize].latch,
                 What::Flop(l) => l,
-                What::Compare(_) => continue,
+                What::Compare(_) | What::Fact(_) => continue,
             };
             reads[d.latch_var(latch) as usize] = true;
         }
         for (of, n) in d.aig.ands.iter().zip(d.aig.first_and()..) {
             reads[n as usize] = of.iter().any(|l| reads[node(*l) as usize]);
         }
+        // The variables that read a fact that is not in H. It counts for a claim that rests on facts.
+        let unsure = self.broken.contains(&true).then(|| {
+            let broken = |k: u32| self.broken[k as usize];
+            d.reading(&|n| match n {
+                Node::Latch(j) => d.fact_of(self.map, j).is_some_and(broken),
+                _ => false,
+            })
+        });
         let carried = d.reading(&|n| match n {
             Node::Latch(j) => d.register(j).is_some_and(|k| self.carried[k]),
             _ => false,
@@ -670,18 +811,21 @@ impl<'a> Phase<'a> {
             _ => false,
         });
         let asked = |p: &Point| match p.what {
-            What::Register(_) | What::Flop(_) => true,
+            What::Register(_) | What::Flop(_) | What::Fact(_) => true,
             What::Compare(k) => d.claims.compares[k as usize].kind == Compared::Pin,
         };
         let points: Vec<usize> = (0..self.points.len())
-            .filter(|p| {
-                let p = &self.points[*p];
-                asked(p) && p.lits.iter().any(|l| reads[node(*l) as usize])
+            .filter(|k| {
+                let p = &self.points[*k];
+                let unsure = unsure.as_ref().filter(|_| self.on_facts[*k]);
+                let on = |of: &Vec<bool>| d.reads(self.map, p, of);
+                asked(p) && (on(&reads) || unsure.is_some_and(on))
             })
             .collect();
         let next = d.aig.latches.iter().zip(0..);
         let next = next.filter(|(_, j)| d.register(*j).is_none());
-        let roots = points.iter().flat_map(|p| self.points[*p].lits);
+        let roots = points.iter();
+        let roots = roots.flat_map(|p| d.roots(self.map, &self.points[*p]));
         let live = d.live(roots.chain(next.map(|(l, _)| l.next)));
         let (map, own, netlist, t) = (self.map, &self.own, &self.netlist, self.step);
         let mut leaf = |g: &mut Graph, n: Node| match n {
@@ -704,7 +848,7 @@ impl<'a> Phase<'a> {
         let all = self.points;
         let of = |graph: &mut Graph, values: &[Lit]| -> Vec<(Lit, Lit)> {
             let asked = points.iter().map(|p| &all[*p]);
-            asked.map(|p| sides(graph, values, p)).collect()
+            asked.map(|p| d.sides(graph, map, values, p)).collect()
         };
         let pairs = of(graph, &values);
         let chosen = (!self.chosen.is_empty()).then(|| {
@@ -717,8 +861,12 @@ impl<'a> Phase<'a> {
         Some(Asked {
             pairs,
             chosen,
-            carried: { points.iter() }.map(|p| all[*p].reads(&carried)).collect(),
-            rests: { points.iter() }.map(|p| all[*p].reads(&rests)).collect(),
+            carried: { points.iter() }
+                .map(|p| d.reads(map, &all[*p], &carried))
+                .collect(),
+            rests: { points.iter() }
+                .map(|p| d.reads(map, &all[*p], &rests))
+                .collect(),
             points,
             values,
         })
@@ -733,6 +881,7 @@ impl<'a> Phase<'a> {
         self.own.fill(None);
         self.carried.fill(false);
         self.apart.fill(false);
+        self.broken.fill(false);
         for ((p, holds), rests) in asked.points.iter().zip(holds).zip(&asked.rests) {
             let p = &self.points[*p];
             match p.what {
@@ -744,6 +893,7 @@ impl<'a> Phase<'a> {
                     self.carried[k as usize] = *rests;
                 }
                 What::Flop(l) => self.apart[l as usize] = true,
+                What::Fact(k) => self.broken[k as usize] = true,
             }
         }
         for (l, j) in self.design.aig.latches.iter().zip(0..) {

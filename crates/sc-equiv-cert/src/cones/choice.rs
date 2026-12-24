@@ -13,6 +13,9 @@
 //! - a value that reads a flop with an entry. The claims about one step read the entry in its place,
 //!   and the reset phase the flop itself. The two differ while nothing says that the entry holds: in
 //!   the phase before it does, and always when no claim reads the flop. Then the bit has two values.
+//!
+//! A value may read a flop that a fact is about. It is a function of the flop itself in both, never of
+//! the legal values that a claim about one step reads in its place, so the bit has one value.
 
 use super::design::{Design, Map, NONE};
 use super::file::{Choices, FileError};

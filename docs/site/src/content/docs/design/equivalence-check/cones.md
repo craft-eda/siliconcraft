@@ -12,12 +12,15 @@ Let $n$ be a state of the netlist and $i$ the inputs. The map $M$ gives each gol
 
 A flop $c$ of the netlist can have an entry $E_c$ too: another flop, its complement or a constant, which has no entry itself. The states $n$ are then those in which every such flop has the value of its entry. Synthesis can prove that two registers are equal in the reachable states, keep both and read one for the other. No map from gold to the netlist says that.
 
+A certificate can also say that a group of flops holds one of a few values, for example those of an enum type. A claim that needs it is made for the states $n$ in which these facts hold ([Facts about flops](#facts-about-flops)).
+
 Gold is encoded with registers that hold a 0 or a 1 (`sc_equiv_model::step`). A bit is a value $v$ and a literal $u$, "undefined", which is 1 only for an x that starts inside its own cone. With $s = M(n)$ the claims, for every $n$ and $i$, are:
 
 | Point | Claim |
 |---|---|
 | gold register bit $r$ that a cone reads | $u_r(s,i) \lor v_r(s,i) = M_r(\mathrm{next}(n,i))$ |
 | flop $c$ of the netlist with an entry that a cone reads | $\mathrm{next}_c(n,i) = E_c(\mathrm{next}(n,i))$ |
+| fact $J$ about flops that a cone reads | $J(\mathrm{next}(n,i))$ |
 | output bit $o$ | $u_o(s,i) \lor v_o(s,i) = o(n,i)$ |
 | enable and value of a three-state output bit | the same for the drive, and for the value where gold drives |
 | input bit of a library cell that is not modelled | as an output bit; both sides read the same free cell outputs |
@@ -40,13 +43,13 @@ The choice is sound because the claim is that for every start of the netlist som
 
 Nothing chooses the start of a flop: the claim is about every start of the netlist. So an entry of a flop holds at the start only when both sides start at one constant, and after that by its claim.
 
-The phase is taken step by step. $H$ is the set of register bits, flops with an entry among them, for which the map holds.
+The phase is taken step by step. $H$ is the set of register bits, flops with an entry among them, for which the map holds, and of the facts that hold.
 
-1. A register bit or a cell input whose point is proved and reads bits of $H$ only holds after the step. Nothing is asked.
+1. A register bit, a fact or a cell input whose point is proved and reads bits of $H$ only holds after the step. Nothing is asked. A point that is proved only for the states of the facts needs the facts that it reads in $H$ too.
 2. For every other one the claim is asked on logic unrolled from the starts.
 3. A register bit that is not proved leaves $H$ and carries its own logic on, with the value of the netlist where it is undefined.
 
-After the phase every register bit that a cone reads must be in $H$. It is not enough to check the entries that no start satisfies: a register can read a wrong start in the first reset step and keep the result. The inputs of cells that are not modelled are compared in every step of the phase, because their later outputs depend on what they were fed.
+After the phase every register bit and every fact that a cone reads must be in $H$. It is not enough to check the entries that no start satisfies: a register can read a wrong start in the first reset step and keep the result. The inputs of cells that are not modelled are compared in every step of the phase, because their later outputs depend on what they were fed.
 
 With chosen values the phase follows the run of gold that takes them: in every step the same functions, on the state and the inputs of that step.
 
@@ -65,6 +68,37 @@ So when no claim fails, one that stays open is asked again with more effort: wit
 
 The values are found by simulation (`cones/fill.rs`): a constant, one of the rows of an array read, or a tree over the low bits of its index, whichever makes the most signals of gold equal to a signal of the netlist. They are not trusted.
 
+## Facts about flops
+
+Synthesis can use that a register never holds some values. A state register with the values 0, 1 and 2 is an example: the netlist reads its high bit where gold compares it with 2. In the state 3 the two differ, and no run gets there. A fact $J$ names a group of flops and lists the values that they hold together, where a value can leave a bit open.
+
+**On the netlist, not on gold.** A fact is about the flops of the netlist, and the engine reads a fact about gold bits through the register map. Then it is a statement about the runs of the netlist alone. These have two values and no choice in them, so nothing in a fact depends on an undefined bit, on the start that gold takes or on a chosen value. A fact about gold bits would need all three in its argument. What is lost: a gold bit without an entry has no fact.
+
+**The rule.** The list of the certificate is a claim and no assumption. The checker makes three things of it:
+
+1. **A step keeps it.** $J(\mathrm{next}(n,i))$ is a point, for every fact that a point reads.
+2. **It holds after the reset phase.** The facts are in the set $H$ of [The base](#the-base). A fact is in $H$ at the start only when the initial values of its flops show it, because nothing chooses the start of a flop.
+3. **A claim may assume it.** A claim that nothing proves for every state is made again with $\ell(n)$ in place of $n$. $\ell$ gives a group its own bits where they are one of its values, and the first value of the list elsewhere. So it stays a claim about all values of free variables, the steps of its proof need no new rule, and $\ell(n) = n$ in each state in which the facts hold. Nothing rests on what $\ell$ gives in the others.
+
+**Why it is sound.** Let $I$ be the states of the netlist in which all entries of flops and all facts that some point reads hold. Each proved point holds for every state of $I$: a claim for every state does, and one with $\ell$ does because $\ell(n) = n$ there. The points of the flops and of the facts say that a step from $I$ ends in $I$. All of them are proved from the same $I$ and none from the result of another one, so facts that support each other need no order: this is one induction over the steps, with the conjunction as its invariant. The base says that the state after the reset phase is in $I$. A false fact fails its own point or the base, and the certificate is refused.
+
+What has to fit together:
+
+| Part | Rule | Without it |
+|---|---|---|
+| Entry of a flop | A fact names no flop with an entry. | The points read the entry in place of such a flop, and the reset phase reads the flop itself. |
+| Reading a fact | A point reads the fact of a flop also through a gold bit or a flop with an entry that names this flop. | The point of the fact would be missing, or the phase would use a claim before its fact holds. |
+| Reset phase | A point that is proved with $\ell$ is asked again on the unrolled logic in each step before which a fact that it reads does not hold. This logic has the flops themselves and assumes no fact. | A register could load an illegal value in the first reset step and keep it. |
+| Cell inputs | They are compared in every step of the phase, so the same holds for them. | The outputs of a cell would not be one value for both sides. |
+| Chosen values | A value $c_k$ is a function of $n$, never of $\ell(n)$, in the claims as in the phase. | An undefined bit would have two values where the fact does not hold. A point that reads a flop only through a value would rest on a fact whose point nobody makes. |
+| Circles | The netlist reads no undefined bit that has a value, so no point of a fact rests on one. | A value could make the fact true that it needs. |
+| Undefined bits, paired starts | They do not occur in a fact. For a start of the netlist outside the values gold starts at what the entry says, as always, and the phase has to bring the flops to one of them. | |
+| Enables, clock gates, asynchronous resets | They are a part of $\mathrm{next}$. A fact is about the stored value, so the reset value has to be in the list. | |
+| Parts of a proof | A bit counts as proved only with the points of all facts that its points read, directly or through other ones. | A proved output could rest on a false fact. |
+| Two facts on one flop | Refused. The engine joins such facts to one. | $\ell$ would have two values for the flop. |
+
+A point rests on every fact that it reads, also when it is proved for every state. So a fact is in the certificate only when some proved claim needs it.
+
 ## Why the claims prove the netlist
 
 Values are ordered by $a \sqsubseteq b$: each bit of $a$ is x or equals that bit of $b$.
@@ -72,7 +106,7 @@ Values are ordered by $a \sqsubseteq b$: each bit of $a$ is x or equals that bit
 - **Operators are monotone.** For each operator of the model but `TwoState`, $a \sqsubseteq b$ gives $\mathrm{op}(a) \sqsubseteq \mathrm{op}(b)$. A defined result of a bitwise operator, a reduction, a logical operator or a comparison is fixed by bits that are defined; arithmetic and shifts by an x amount give x; an x condition merges its arms, and a more defined condition only removes arms; more defined enables only remove drivers.
 - **Registers are monotone.** The next value and the visible output are chains of the same merges in the data, the enable, the resets and the clock gates.
 - **One step.** Take a state of gold with the x rail in its registers, in which every bit is x or what $M$ says, and assume that the points hold. By the two lemmas, what is defined from that state is defined from $s = M(n)$ with the same value, and the point says that it equals the netlist. So no output and no cell input differs where gold is defined, and the next state has the same property.
-- **Flops with an entry.** The points assume that $n$ is a state in which each entry of a flop holds, and the points of the flops say that the next state is one. The base says that the state after the reset phase is one.
+- **Flops with an entry, and facts.** The points assume that $n$ is a state in which each entry of a flop and each fact holds, and the points of the flops and facts say that the next state is one. The base says that the state after the reset phase is one.
 
 **Theorem.** If all points and the base hold, no run from reset reaches a difference of the miter, which keeps the x rail in the registers. In the reset phase the induction goes over the steps with the set $H$, and after it every step repeats the last lemma.
 
@@ -80,7 +114,7 @@ Seen from the side of gold: gold has a run with equal outputs when it may choose
 
 | Assumption | Where it is ensured |
 |---|---|
-| Every register bit that a cone reads has its point, and every flop with an entry | the checker collects the points itself |
+| Every register bit that a cone reads has its point, and every flop with an entry and every fact | the checker collects the points itself |
 | The points use the encoder of the miter | `step::one_step` and `miter::build` share `miter::sides` |
 | Free values of the netlist stand for each value | the two-valued encoding makes them inputs |
 | Cells that are not modelled pair one to one, with the same clock edges | `pair_cells`, `EQV0344`, `EQV0348` |
@@ -157,13 +191,13 @@ Three files in `equiv/cert/`:
 |---|---|---|
 | `step.aig` | yes | the graph of one step, AIGER 1.9 |
 | `step.claims` | yes | text: which literal is which output, cell input, register bit, reset, cell output and undefined bit, with the widths and counts of the models |
-| `cones.cert` | no | the register map with the entries of flops, sections (a graph with named leaves and a list of equalities, each with the rule that proves it) and the values of undefined bits, one graph for all |
+| `cones.cert` | no | the register map with the entries of flops, the facts about flops, sections (a graph with named leaves and a list of equalities, each with the rule that proves it) and the values of undefined bits, one graph for all |
 
 A section is about one step from any state or about a step of the reset phase. Its leaves say which variable they are, so nothing has to agree on a numbering. The checker (`sc-equiv-cert`, `src/cones/`) uses no code of the engine:
 
-1. **Claims.** It makes the points and their graph from the first two files and the map. The list of literals has to have every output bit, cell input bit and register bit that the models count. An entry may name no flop that has an entry itself, so a flop is read through one entry at most.
+1. **Claims.** It makes the points and their graph from the first two files and the map. The list of literals has to have every output bit, cell input bit and register bit that the models count. An entry may name no flop that has an entry itself, so a flop is read through one entry at most, and a fact names no flop with an entry and no flop of another fact.
 2. **Steps.** It checks each equality of a section under the assumption that those before it hold, so by induction over the list all of them hold. The classes keep the number of the step that merged them, so the state before any step can be read at any time and the steps are checked in parallel.
-3. **Meeting.** It reads the graph of the claims into the classes of the section, gate by gate by kind and operands. A claim is proved when its two sides land in one class. A claim that the engine forgot, or proved for another map, does not. The claims that are left are made again with the chosen values put in, and meet the sections that are about those.
+3. **Meeting.** It reads the graph of the claims into the classes of the section, gate by gate by kind and operands. A claim is proved when its two sides land in one class. A claim that the engine forgot, or proved for another map, does not. The claims that are left are made again for the states of the facts, and then with the chosen values put in too, and meet the sections that are about those.
 4. **Reset phase.** It unrolls the phase itself by the rules of [The base](#the-base). What one step does not decide needs a section for that step.
 
 | Rule of a step | What the checker does |

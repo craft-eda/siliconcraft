@@ -13,8 +13,11 @@
 //!           else 3 + twice the latch + the complement
 //! flops     <n>, for each flop of the netlist that equals another one or a constant: its latch,
 //!           then the entry in the same numbers
+//! facts     <n>, for each: a list of flops of the netlist, and a list of the values that they hold
+//!           together, each one number for each flop: 0, 1, or 2 for any
 //! sections  <n>, for each: <0 for one step, or 1 + the step of the reset phase>,
-//!           <whether it is about the claims with the choices put in>
+//!           <1 when it is about the claims with the choices put in, plus 2 when it is about the
+//!           states in which the facts hold>
 //!   leaves    <n>, for each: <kind> <number> <step>
 //!   gates     <n>, for each: twice the distance of the first operand + the XOR flag, the distance
 //!             of the second (from the literal of the gate)
@@ -390,6 +393,16 @@ pub struct Cut {
     pub gates: [Vec<u32>; 2],
 }
 
+/// A group of flops of the netlist that holds one of a few values in every state after the reset
+/// phase.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fact {
+    /// The flops, by latch.
+    pub flops: Vec<u32>,
+    /// The values, each with one bit for each flop; a bit without a value can be 0 or 1.
+    pub values: Vec<Vec<Option<bool>>>,
+}
+
 /// A graph with a proof about it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Section {
@@ -397,6 +410,8 @@ pub struct Section {
     pub reset_step: Option<u32>,
     /// Whether it is about the claims with the choices put in.
     pub chosen: bool,
+    /// Whether it is about the states in which the facts hold.
+    pub facts: bool,
     /// The leaves: nodes 1 and on.
     pub leaves: Vec<Name>,
     /// The gates after the leaves: whether it is an XOR, and the operands.
@@ -431,6 +446,8 @@ pub struct Certificate {
     /// The flops of the netlist that equal another one, its complement or a constant in every state
     /// after the reset phase, by latch, in ascending order.
     pub flops: Vec<(u32, Entry)>,
+    /// What groups of flops of the netlist hold after the reset phase.
+    pub facts: Vec<Fact>,
     /// The proofs.
     pub sections: Vec<Section>,
     /// The values of undefined bits, one for each in the whole certificate.
@@ -490,7 +507,7 @@ impl<W: Write> Out<'_, W> {
 
     fn section(&mut self, s: &Section) -> std::io::Result<()> {
         self.num(s.reset_step.map_or(0, |t| u64::from(t) + 1))?;
-        self.num(u64::from(s.chosen))?;
+        self.num(u64::from(s.chosen) + 2 * u64::from(s.facts))?;
         self.graph(&s.leaves, &s.gates)?;
         self.list(&s.steps, |o, s| {
             o.nums(&[s.a, s.b])?;
@@ -725,18 +742,36 @@ impl<R: BufRead> In<R> {
         })
     }
 
+    fn fact(&mut self) -> Got<Fact> {
+        let flops = self.list(Self::num)?;
+        // Without a flop a value has no number, and a count alone would make the list as long.
+        if flops.is_empty() {
+            return Err(self.bad("a fact about no flop"));
+        }
+        let values = self.list(|s| {
+            let bit = |_| match s.num()? {
+                0 => Ok(Some(false)),
+                1 => Ok(Some(true)),
+                2 => Ok(None),
+                _ => Err(s.bad("an unknown value of a flop")),
+            };
+            flops.iter().map(bit).collect()
+        })?;
+        Ok(Fact { flops, values })
+    }
+
     fn section(&mut self) -> Got<Section> {
         let reset_step = self.num()?.checked_sub(1);
-        let chosen = match self.num()? {
-            0 => false,
-            1 => true,
-            _ => return Err(self.bad("an unknown kind of section")),
-        };
+        let kind = self.num()?;
+        if kind > 3 {
+            return Err(self.bad("an unknown kind of section"));
+        }
         let (leaves, gates, nodes) = self.graph()?;
         let pair = |s: &mut Self| Ok([s.lit(nodes)?, s.lit(nodes)?]);
         let out = Section {
             reset_step,
-            chosen,
+            chosen: kind & 1 == 1,
+            facts: kind & 2 == 2,
             leaves,
             gates,
             steps: self.list(|s| s.step(nodes))?,
@@ -785,6 +820,12 @@ impl Certificate {
             o.num(u64::from(*l))?;
             o.num(number(e))
         })?;
+        o.list(&self.facts, |o, f| {
+            o.list(&f.flops, |o, l| o.num(u64::from(*l)))?;
+            o.list(&f.values, |o, v| {
+                v.iter().try_for_each(|x| o.num(x.map_or(2, u64::from)))
+            })
+        })?;
         o.list(&self.sections, Out::section)?;
         o.choices(&self.choices)
     }
@@ -815,6 +856,7 @@ impl Certificate {
             let e = entry(s)?.ok_or_else(|| s.bad("a flop without an entry"))?;
             Ok((l, e))
         })?;
+        let facts = s.list(In::fact)?;
         let sections = s.list(In::section)?;
         let choices = s.choices()?;
         if s.byte()?.is_some() {
@@ -823,6 +865,7 @@ impl Certificate {
         Ok(Certificate {
             map,
             flops,
+            facts,
             sections,
             choices,
         })

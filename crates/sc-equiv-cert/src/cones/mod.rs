@@ -16,6 +16,10 @@
 //! A claim that nothing proves for all values of the undefined bits of gold is made again with the
 //! values that the certificate chooses for them (`choice`), and is counted.
 //!
+//! A certificate can say that groups of flops of the netlist hold listed values only (`fact`). The checker
+//! makes the claims that this is so after the reset phase and that a step keeps it. A claim that nothing
+//! proves for every state is made again for the states in which these facts hold.
+//!
 //! What is trusted beside this module and the solver with lrat-trim: the two files of the design,
 //! which the encoder writes.
 //!
@@ -37,6 +41,7 @@ pub mod logic;
 mod choice;
 mod closed;
 mod cnf;
+mod fact;
 mod poly;
 mod proof;
 
@@ -87,6 +92,11 @@ pub struct Stats {
     pub chosen: u64,
     /// See `chosen`.
     pub reset_chosen: u64,
+    /// The facts that the claims read, and the claims about one step that are proved only for the states
+    /// in which the facts hold.
+    pub facts: u64,
+    /// See `facts`.
+    pub on_facts: u64,
     /// The steps of the proofs.
     pub steps: u64,
     /// The steps that went to the solver.
@@ -110,7 +120,8 @@ pub enum Refusal {
     Proof(usize, String),
     /// Claims that nothing proves: their number and the first ones.
     Open(usize, Vec<What>),
-    /// Register bits whose entry does not hold after the reset phase: their number and the first.
+    /// Register bits whose entry, and facts that do not hold after the reset phase: their number and the
+    /// first.
     Reset(usize, Vec<What>),
     /// An input pin of a cell that is not proved in this step of the reset phase.
     Pin(u32, What),
@@ -129,6 +140,7 @@ impl fmt::Display for Refusal {
                     What::Compare(k) => format!("compared bit {k}"),
                     What::Register(k) => format!("register bit {k}"),
                     What::Flop(l) => format!("flop {l} of the netlist"),
+                    What::Fact(k) => format!("fact {k}"),
                 })
                 .collect();
             v.join(", ")
@@ -139,7 +151,7 @@ impl fmt::Display for Refusal {
             Self::Open(n, v) => write!(f, "{n} claims are not proved: {}", list(v)),
             Self::Reset(n, v) => write!(
                 f,
-                "the register map is not proved after the reset phase for {n} bits: {}",
+                "the register map is not proved after the reset phase for {n} bits or facts: {}",
                 list(v)
             ),
             Self::Pin(t, w) => write!(
@@ -183,6 +195,15 @@ fn sized(q: &Asked) -> Result<(), Refusal> {
             "a question has more literals than DIMACS can number".to_owned(),
         )))
     }
+}
+
+/// Refuses a graph that had no number left for a gate: a literal means nothing then.
+fn sized_graph(graph: &logic::Graph) -> Result<(), Refusal> {
+    if graph.full {
+        let why = "the claims have too many gates".to_owned();
+        return Err(Refusal::File(FileError::Claims(why)));
+    }
+    Ok(())
 }
 
 /// The counts of a task: calls, and calls that asked again.
@@ -306,19 +327,16 @@ impl Run<'_> {
     }
 
     /// For each pair of a question whether it is proved, by the graph alone or by the sections of
-    /// `kind`: the step of the reset phase, and whether the choices are put in.
+    /// `kind`: the step of the reset phase, whether the choices are put in, and whether the question is
+    /// about the states in which the facts hold.
     fn decide(
         &mut self,
         cert: &Certificate,
-        kind: (Option<u32>, bool),
+        kind: (Option<u32>, bool, bool),
         graph: &logic::Graph,
         pairs: &[(logic::Lit, logic::Lit)],
     ) -> Result<(Vec<bool>, u64), Refusal> {
-        if graph.full {
-            return Err(Refusal::File(FileError::Claims(
-                "the claims have too many gates".to_owned(),
-            )));
-        }
+        sized_graph(graph)?;
         let mut holds: Vec<bool> = pairs.iter().map(|(a, b)| a == b).collect();
         let folded = holds.iter().filter(|h| **h).count() as u64;
         for (s, at) in cert.sections.iter().zip(0..) {
@@ -326,7 +344,7 @@ impl Run<'_> {
             if left.is_empty() {
                 break;
             }
-            if (s.reset_step, s.chosen) != kind {
+            if (s.reset_step, s.chosen, s.facts) != kind {
                 continue;
             }
             let mut closed = self.section(at, s)?;
@@ -338,32 +356,50 @@ impl Run<'_> {
         Ok((holds, folded))
     }
 
+    /// Checks the claims about one step: for all states and values, then for the states in which the
+    /// facts hold, then for the chosen values in these states. Gives for each claim whether it rests on
+    /// the facts that it reads.
     fn points(
         &mut self,
         (design, map): (&Design, &Map<'_>),
         cert: &Certificate,
         points: &[Point],
         chosen: &Chosen<'_>,
-    ) -> Result<(), Refusal> {
-        let q = design.question(map, points, None);
-        let (mut holds, folded) = self.decide(cert, (None, false), &q.graph, &q.pairs)?;
+    ) -> Result<Vec<bool>, Refusal> {
+        let q = design.question(map, points, None, false);
+        let (mut holds, folded) = self.decide(cert, (None, false, false), &q.graph, &q.pairs)?;
+        drop(q);
         self.stats.points = points.len() as u64;
         self.stats.folded = folded;
-        let left: Vec<usize> = (0..points.len()).filter(|k| !holds[*k]).collect();
-        if !left.is_empty() && !chosen.is_empty() {
-            drop(q);
+        let is_fact = |p: &&Point| matches!(p.what, What::Fact(_));
+        self.stats.facts = points.iter().filter(is_fact).count() as u64;
+        let facts = map.has_facts();
+        let passes = [
+            facts.then_some(None),
+            (!chosen.is_empty()).then_some(Some(chosen)),
+        ];
+        let mut on_facts = vec![false; points.len()];
+        for with in passes.into_iter().flatten() {
+            let left: Vec<usize> = (0..points.len()).filter(|k| !holds[*k]).collect();
+            if left.is_empty() {
+                break;
+            }
             let again: Vec<Point> = left.iter().map(|k| points[*k]).collect();
-            let q = design.question(map, &again, Some(chosen));
-            let (now, _) = self.decide(cert, (None, true), &q.graph, &q.pairs)?;
-            let rests = design.rests(&again, chosen);
-            for ((k, now), rests) in left.into_iter().zip(now).zip(rests) {
+            let q = design.question(map, &again, with, facts);
+            let kind = (None, with.is_some(), facts);
+            let (now, _) = self.decide(cert, kind, &q.graph, &q.pairs)?;
+            let rests = with.map(|c| design.rests(map, &again, c));
+            for ((k, now), n) in left.into_iter().zip(now).zip(0usize..) {
                 holds[k] = now;
+                on_facts[k] = now && facts;
+                let rests = rests.as_ref().is_some_and(|r| r[n]);
                 self.stats.chosen += u64::from(now && rests);
             }
         }
+        self.stats.on_facts = on_facts.iter().filter(|f| **f).count() as u64;
         let open = points.iter().zip(&holds).filter(|(_, h)| !**h);
         match listed(open.map(|(p, _)| p.what)) {
-            (0, _) => Ok(()),
+            (0, _) => Ok(on_facts),
             (n, first) => Err(Refusal::Open(n, first)),
         }
     }
@@ -372,20 +408,21 @@ impl Run<'_> {
         &mut self,
         (design, map): (&Design, &Map<'_>),
         cert: &Certificate,
-        points: &[Point],
+        points: (&[Point], &[bool]),
         chosen: &Chosen<'_>,
     ) -> Result<(), Refusal> {
         let mut phase = Phase::new(design, map, points, chosen);
+        sized_graph(phase.graph())?;
         while let Some(asked) = phase.ask() {
             let t = phase.step();
-            let kind = (Some(t), false);
+            let kind = (Some(t), false, false);
             let (mut holds, folded) = self.decide(cert, kind, phase.graph(), &asked.pairs)?;
             let carried = holds.iter().zip(&asked.carried);
             self.stats.reset_chosen += carried.filter(|(h, c)| **h && **c).count() as u64;
             if let Some(pairs) = asked.chosen.as_ref().filter(|_| holds.contains(&false)) {
                 let left: Vec<usize> = (0..holds.len()).filter(|k| !holds[*k]).collect();
                 let pairs: Vec<_> = left.iter().map(|k| pairs[*k]).collect();
-                let kind = (Some(t), true);
+                let kind = (Some(t), true, false);
                 let (now, _) = self.decide(cert, kind, phase.graph(), &pairs)?;
                 for (k, now) in left.into_iter().zip(now) {
                     holds[k] = now;
@@ -422,8 +459,8 @@ pub fn check(
         opts: *opts,
         stats: Stats::default(),
     };
-    run.points((design, &map), cert, &points, &chosen)?;
-    run.reset_phase((design, &map), cert, &points, &chosen)?;
+    let on_facts = run.points((design, &map), cert, &points, &chosen)?;
+    run.reset_phase((design, &map), cert, (&points, &on_facts), &chosen)?;
     Ok(run.stats)
 }
 
