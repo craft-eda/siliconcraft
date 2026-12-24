@@ -1,6 +1,6 @@
 //! The own split checker with an in-process solver, against the verdicts the pinned
 //! certifaiger gave on the same pairs (recorded in `tests/fixtures/*.stdout` and
-//! `sc-equiv-search/tests/fixtures/cert/*.check.txt`).
+//! `tests/fixtures/search/*.check.txt`).
 
 use std::path::Path;
 
@@ -64,7 +64,7 @@ fn recorded_verdicts_of_certifaiger() {
 #[test]
 fn search_certificates_are_accepted() {
     for name in ["two_counters", "x_miter", "x_cover_pair", "x_cover_triple"] {
-        let d = repo("crates/sc-equiv-search/tests/fixtures/cert");
+        let d = repo("crates/sc-equiv-cert/tests/fixtures/search");
         let m = d.join(format!("{name}.model.aag"));
         let w = d.join(format!("{name}.witness.aag"));
         for threads in [1, 4] {
@@ -81,7 +81,7 @@ fn search_certificates_are_accepted() {
 /// A flipped reset of a shared witness latch fails `Reset` (and only for that latch).
 #[test]
 fn flipped_reset_is_rejected() {
-    let d = repo("crates/sc-equiv-search/tests/fixtures/cert");
+    let d = repo("crates/sc-equiv-cert/tests/fixtures/search");
     let m = load(&d.join("two_counters.model.aag"));
     let mut w = load(&d.join("two_counters.witness.aag"));
     // Latch 0 of the witness has reset 1 (`first`); make it 0.
@@ -97,7 +97,7 @@ fn flipped_reset_is_rejected() {
 /// A wrong next state of a witness latch fails `Transition` for that latch.
 #[test]
 fn wrong_witness_latch_is_rejected() {
-    let d = repo("crates/sc-equiv-search/tests/fixtures/cert");
+    let d = repo("crates/sc-equiv-cert/tests/fixtures/search");
     let m = load(&d.join("two_counters.model.aag"));
     let mut w = load(&d.join("two_counters.witness.aag"));
     w.latches[2].next ^= 1;
@@ -129,7 +129,7 @@ fn wrong_witness_latch_is_rejected() {
 /// Dropping every lemma but the model's bads leaves an invariant that is not inductive.
 #[test]
 fn dropped_lemmas_are_rejected() {
-    let d = repo("crates/sc-equiv-search/tests/fixtures/cert");
+    let d = repo("crates/sc-equiv-cert/tests/fixtures/search");
     let m = load(&d.join("two_counters.model.aag"));
     let mut w = load(&d.join("two_counters.witness.aag"));
     w.props.truncate(m.props.len());
@@ -188,7 +188,7 @@ fn mappings_replace_the_default() {
 
 #[test]
 fn the_structural_shortcut_saves_calls() {
-    let d = repo("crates/sc-equiv-search/tests/fixtures/cert");
+    let d = repo("crates/sc-equiv-cert/tests/fixtures/search");
     let m = load(&d.join("two_counters.model.aag"));
     let w = load(&d.join("two_counters.witness.aag"));
     let on = check(&m, &w, &Dpll::default(), &Options::default()).unwrap();

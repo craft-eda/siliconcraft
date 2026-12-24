@@ -634,18 +634,21 @@ how = "the question that the engine `cones` of `equiv.netlist` gives to `sc_prov
 
 [[data]]
 path = "crates/sc-equiv-cert/tests/fixtures/**"
-except = ["crates/sc-equiv-cert/tests/fixtures/{model,witness,forged,comb-model,comb-witness}.aag"]
+except = [
+  "crates/sc-equiv-cert/tests/fixtures/{model,witness,forged,comb-model,comb-witness}.aag",
+  "crates/sc-equiv-cert/tests/fixtures/search/**",
+]
 origin = "written"
 licence = "Apache-2.0"
 source = "AIGER models and witnesses written for the tests of the certificate checks (README in the folder); the .check/.stdout files are captures of certifaiger runs"
 how = "hand-written or made from the pairs above by the edits that the README names; captures by the command in the README"
 
 [[data]]
-path = "crates/sc-equiv-search/tests/fixtures/**"
+path = "crates/sc-equiv-cert/tests/fixtures/search/**"
 origin = "generated"
 licence = "Apache-2.0"
-source = "models written for the lemma search tests and the witnesses our search wrote for them, with the output of certifaiger (MIT) on each pair"
-how = "the tests of sc-equiv-search regenerate them; the check.txt files are captures of certifaiger runs"
+source = "models written for tests and the witnesses that an induction of ours wrote for them, with the output of certifaiger (MIT) on two pairs"
+how = "recorded once; the check.txt files are captures of certifaiger runs"
 
 [[data]]
 path = "crates/*/data/*-inventory.tsv"

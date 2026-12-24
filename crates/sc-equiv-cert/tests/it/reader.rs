@@ -69,7 +69,7 @@ pub fn all_fixtures() -> Vec<std::path::PathBuf> {
     let mut v = Vec::new();
     for dir in [
         "crates/sc-equiv-cert/tests/fixtures",
-        "crates/sc-equiv-search/tests/fixtures/cert",
+        "crates/sc-equiv-cert/tests/fixtures/search",
         "nix/certifaiger-test",
     ] {
         let mut here: Vec<_> = std::fs::read_dir(repo(dir))

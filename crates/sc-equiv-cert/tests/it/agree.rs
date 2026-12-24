@@ -146,7 +146,7 @@ fn pairs() -> Vec<(PathBuf, PathBuf)> {
             fixture(&format!("{n}.witness.aag")),
         ));
     }
-    let d = repo("crates/sc-equiv-search/tests/fixtures/cert");
+    let d = repo("crates/sc-equiv-cert/tests/fixtures/search");
     for n in ["two_counters", "x_miter", "x_cover_pair", "x_cover_triple"] {
         v.push((
             d.join(format!("{n}.model.aag")),
@@ -261,7 +261,7 @@ fn register_maps_of_the_engine_cones_are_judged_alike() {
 #[ignore = "needs the pinned tools of nix develop .#synth"]
 fn seeded_wrong_certificates() {
     let tmp = tempfile::tempdir().unwrap();
-    let d = repo("crates/sc-equiv-search/tests/fixtures/cert");
+    let d = repo("crates/sc-equiv-cert/tests/fixtures/search");
     let mut rejected = [0u32; 3];
     let mut total = [0u32; 3];
     for name in ["two_counters", "x_miter", "x_cover_pair", "x_cover_triple"] {

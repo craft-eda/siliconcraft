@@ -26,10 +26,10 @@ Layer 3, see `xtask/layers.toml`. The certificate stage: the driver and judge of
 
 - `nix develop -c cargo nextest run -p sc-equiv-cert` (an in-process DPLL stands in for the solver).
 - `nix develop .#synth -c cargo nextest run -p sc-equiv-cert agree --run-ignored only`: agreement with the pinned certifaiger, real tools.
-- `agree.rs` also checks the certificates of the hold-constant sign-off fixtures (`hold-*.{model,witness}.aig`, written by `hold_cert_fixtures_are_current` in `sc-equiv`; `SC_UPDATE_FIXTURES=1` rewrites them): both checkers must accept each.
-- `agree.rs` also checks the certificates of the runs with held inputs (`scan-*.{model,witness}.aig`, written by `scan_cert_fixtures_are_current` in `sc-equiv`; `SC_UPDATE_FIXTURES=1` rewrites them): both checkers must accept each.
-- `agree.rs` also checks the don't-care certificates (`dc-reg*.aig`, written by `dont_care_cert_fixtures_are_current` in `sc-equiv`): the guarded witness is accepted by both checkers, the unguarded one rejected by both with the same failed checks.
-- `agree.rs` also checks the extra-gate certificates (`cone-extra-{ok,wrong}.*.aag`, written by `cone_cert_fixtures_are_current` in `sc-equiv`): a witness gate that is not a model gate; the right definition is accepted by both checkers, the wrong one rejected by both.
+- `agree.rs` also checks the certificates of the hold-constant sign-off fixtures (`hold-*.{model,witness}.aig`, recorded once): both checkers must accept each.
+- `agree.rs` also checks the certificates of the runs with held inputs (`scan-*.{model,witness}.aig`, recorded once): both checkers must accept each.
+- `agree.rs` also checks the don't-care certificates (`dc-reg*.aig`, recorded once): the guarded witness is accepted by both checkers, the unguarded one rejected by both with the same failed checks.
+- `agree.rs` also checks the extra-gate certificates (`cone-extra-{ok,wrong}.*.aag`, recorded once): a witness gate that is not a model gate; the right definition is accepted by both checkers, the wrong one rejected by both.
 - `tests/it/cones.rs`: the checker of a proof by cones on designs and proofs written by hand, with a seeded error for each rule and each part of the files. `tests/it/cones_facts.rs`: the same for facts about flops, with a design for each place that assumes one. `tests/it/cones_fuzz.rs`: random steps of every rule against the truth tables (`SC_CONES_RUNS`). Random errors against the exact answer are in `cones_random.rs` of `sc-equiv`.
 - `agree.rs` also checks register maps of the engine `cones` as invariants of the miter (`cone-map-{ok,wrong}*.aig`, written by `cone_map_fixtures_are_current` in `sc-equiv`): the right ones are accepted by both checkers, the wrong ones rejected by both.
 - Design pages: `design/equivalence-check/index.md`, `design/equivalence-check/certificates.md`, `design/equivalence-check/cones.md`.

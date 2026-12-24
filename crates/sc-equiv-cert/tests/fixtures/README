@@ -26,7 +26,7 @@ Sweep inputs (written for the tests of the sweep merge; `agree` checks their ver
 - cut-model.aag: no inputs; latches c (next 0), r, s, v, t, u (reset 1), p, z (each next itself), f (next h & r with h = !c & r), k (next !w & r with w = u & r), m (next y = z & !r), reset 0 unless noted; bads c, f, k, m, r xor s, s xor v, v xor t, u xnor t, z xor p. As its own witness only Inductive of f, k and m fails. With the hints of `sweep.rs` the true points c = 0, v = r, u = !v, z = p (waves 1 and 2) and w = 0 (wave 3) are merged; the false points w = r, h = 0 and y = 0 would be proved by a cut with a wrong polarity, swapped constants or one variable for both classes, and each would close one failing property.
 - closure-model.aag: latches a, c (next themselves), d (next 0), e (next g xor a with g = a & a), reset 0; bads a xor c, d, e. Accepted. The hint g = r (r = c & !d) is proved and merged; the closure of the claim of e does not reach d, so with the merge the closure retry would fail it.
 
-Cone inputs (written by `cone_cert_fixtures_are_current` in `sc-equiv`, `cargo xtask equiv witness-fixtures`; the cut models and witnesses of a partial certificate)
+Cone inputs (recorded once; the cut models and witnesses of a partial certificate)
 - cone-class-old, cone-class-new: bad d, d' = a & !b, a and b take the input as c does, c outside the cone of d. Lemmas c = a, c = b, d = 0. The cone alone (old) keeps only d = 0, which is not inductive: only Inductive fails. The cut closed under the lemmas (new) keeps c and all three lemmas: accepted.
 - cone-gate-old, cone-gate-new: the same model; the lemmas are x = 0 for a second copy x of a & !b that no bad reads, and d = 0. Old: only Inductive fails. New: accepted.
 
@@ -34,3 +34,7 @@ Cone inputs (written by `cone_cert_fixtures_are_current` in `sc-equiv`, `cargo x
 Register maps of the engine `cones` (written by `cone_map_fixtures_are_current` in `sc-equiv`; `SC_UPDATE_FIXTURES=1` rewrites them)
 - cone-map-ok0 to cone-map-ok5: the miter from reset of a random module, and as its witness the same circuit with a property for each register bit that the certificate maps: after the first step it is x or has the value of its entry. The checker of the engine accepts the certificate; the property is an inductive invariant: accepted.
 - cone-map-wrong0 to cone-map-wrong5: the same with the complement of one entry, which the checker of the engine refuses: rejected.
+
+Induction witnesses (recorded once from an induction over the miter; no code writes them)
+- search/: two counters, a miter with x rails, and two lemma sets of two and three literals: accepted. The .check.txt files are the output of certifaiger on the first two.
+- hold-*, scan-*, dc-reg*: the miters and witnesses of a register that holds its reset value, of held inputs and of a register that stores an x: accepted, but for dc-reg-unguarded.witness.aig, whose lemma lacks its guard.
