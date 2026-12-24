@@ -1,67 +1,79 @@
-# SiliconCraft
+<div align="center">
 
-> [!WARNING]
-> **Status: early development.** SiliconCraft changes fast. Commands, flows, file formats and
-> results change without notice, and nothing is stable. Do not use it for production tapeouts.
+<img src="assets/app-icon/siliconcraft-256.png" width="112" alt="The SiliconCraft icon">
+
+# SiliconCraft
 
 **From RTL to layout, proven correct, on every core.**
 
-SiliconCraft is an open-source chip implementation tool written in Rust. It turns your RTL into a
-placed, routed and timed layout, and proves every step right.
+An open-source chip implementation tool, written in Rust.<br>
+It turns your RTL into a placed, routed and timed layout, and proves every step right.
 
-![The live view of siliconcraft run on the Ibex RISC-V core: RTL to a routed layout in one flow](docs/site/public/demo/tui.gif)
+[![ci](https://github.com/craft-eda/siliconcraft/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/craft-eda/siliconcraft/actions/workflows/ci.yml)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-2f6f9f)](LICENSE)
+[![Status: early development](https://img.shields.io/badge/status-early%20development-c77d2b)](#status)
 
-- **Stop hoping your netlist is right. Know it.** Every netlist is proven equivalent to your RTL.
-  Independent solvers decide, and independent checkers verify every proof. No sampling, no
-  "looks fine".
-- **Timing closes where it's decided.** Synthesis already sees placement, wires and timing, so
-  your netlist is built for the layout it ends up in instead of being patched afterwards.
-- **Fast enough to try things.** Built for designs of millions of gates. Every step uses every
-  core, and the timer updates after an edit in microseconds. Ask "what if" and get an answer
-  before your coffee is cold.
-- **Same input, same result. Every time.** On a laptop or a 128-core server, with 1 thread or 100.
-  Bisect a regression, reproduce a bug, trust a comparison.
-- **Nothing is a black box.** Every algorithm comes from a published paper, cited in the docs.
-  Every setting is documented with its default and where that default comes from. Disagree?
-  Change it.
-- **See why, not just what.** Every message has a code and points to the object. Search the
-  whole design in milliseconds, see a failing path on the layout, and attach the GUI to a job
-  that's still running.
+[**Live demo**](https://demo.craft-eda.org) ·
+[Getting started](https://docs.craft-eda.org/guide/getting-started/) ·
+[Documentation](https://docs.craft-eda.org) ·
+[Discussions](https://github.com/craft-eda/siliconcraft/discussions)
+
+<a href="https://demo.craft-eda.org"><img src="docs/site/public/demo/workstation.webp" alt="The SiliconCraft workstation with the routed Ibex RISC-V core: the register file and the core in two colours, the hierarchy on the left, the layers on the right and the timing paths below"></a>
+
+*The Ibex RISC-V core, from RTL to a routed layout in the open sky130 process.<br>
+[**Open it in your browser**](https://demo.craft-eda.org): switch the metal layers, colour the blocks,
+follow the worst timing path. Nothing to install.*
+
+</div>
+
+## Why SiliconCraft
+
+- **Proven, not sampled.** Netlists are proven equivalent to your RTL. Independent solvers decide,
+  and independent checkers verify the proofs.
+- **Timing where it is decided.** Synthesis already sees placement, wires and timing, so the
+  netlist is built for the layout it ends up in.
+- **Built for millions of gates.** Every step uses every core, and the timer updates after an edit
+  in microseconds.
+- **Same input, same result.** On a laptop or a 128-core server, with 1 thread or 100.
+- **No black boxes.** Every algorithm comes from a published paper, cited in the docs. Every setting
+  names its default and where it comes from.
+- **Shows you why.** Every message has a code and points to the object. See a failing path on the
+  layout, or attach the GUI to a job that is still running.
 - **Your files, as they are.** Liberty, LEF, DEF, SDC, Verilog and SystemVerilog, read without
-  edits. Anything the tool ignores, it tells you.
+  edits. What the tool ignores, it tells you.
 
-## Build
+## Getting started
 
-Install a release (Linux x86_64 and aarch64, macOS Apple silicon; available from the first
-release):
-
-```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://craft-eda.org/install.sh | sh
-```
-
-It installs below `~/.local/share/siliconcraft` and links `~/.local/bin/siliconcraft`.
-
-Or build from source with [Nix](https://nixos.org/download/), which brings every tool the build
-needs (see [Build from source](https://docs.craft-eda.org/contributing/#build-from-source)):
+A flow is a short Tcl script. This one takes a small counter from RTL to a routed layout in seconds:
 
 ```sh
-git clone https://github.com/craft-eda/siliconcraft
-cd siliconcraft
-nix develop
-cargo build --release -p sc-cli
+siliconcraft run counter.tcl
 ```
 
-This builds `target/release/siliconcraft`. The [install page](https://docs.craft-eda.org/guide/install/)
-has the platforms. Then follow
-[Getting started](https://docs.craft-eda.org/guide/getting-started/): compile a library, run a flow,
-look at the result.
+And this one the RISC-V core of the demo, in a few minutes:
+
+```sh
+siliconcraft run flow.tcl
+```
+
+![The live view of siliconcraft run on the Ibex core: each step with its progress, up to the routed layout](docs/site/public/demo/tui.gif)
+
+Both scripts are in the example kit, with the designs and the open sky130 cell library. Until the
+first release, [build SiliconCraft and the kit from source](https://docs.craft-eda.org/contributing/#run-the-example-kit-from-source).
+[Getting started](https://docs.craft-eda.org/guide/getting-started/) then explains each step, where
+the results are and how to compare two runs.
 
 ## Documentation
 
 - [Guide](https://docs.craft-eda.org/guide/getting-started/): how to run each step.
-- [Reference](https://docs.craft-eda.org/reference/): every command, setting, diagnostic and format.
+- [Reference](https://docs.craft-eda.org/reference/commands/): every command, setting, diagnostic and format.
 - [Overview](https://docs.craft-eda.org/overview/) and the design pages: why it works the way it
   does, with sources.
+
+## Status
+
+SiliconCraft is in early development. Commands, flows, file formats and results change without
+notice, and nothing is stable. Do not use it for production tapeouts.
 
 ## Contributing
 
@@ -69,18 +81,16 @@ Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) fi
 for code, tests and docs are in [AGENTS.md](AGENTS.md). Commits need a sign-off
 (`git commit -s`). Questions go to [Discussions](https://github.com/craft-eda/siliconcraft/discussions)
 (see [SUPPORT.md](SUPPORT.md)); report security problems as described in [SECURITY.md](SECURITY.md).
-Everyone follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+Everyone follows the [Code of Conduct](CODE_OF_CONDUCT.md). For anything else, write to
+[hello@craft-eda.org](mailto:hello@craft-eda.org).
 
 ## Acknowledgements
 
 SiliconCraft builds on published research, cited on every design page, and is checked against
 open tools: OpenROAD, OpenSTA, Yosys, ABC, slang, CaDiCaL, certifaiger and others
-(see [THIRD_PARTY.md](THIRD_PARTY.md)).
-
-## Contact
-
-Questions go to Discussions and bugs to issues. For anything else, write to
-[hello@craft-eda.org](mailto:hello@craft-eda.org).
+(see [THIRD_PARTY.md](THIRD_PARTY.md)). The Ibex core is by
+[lowRISC](https://github.com/lowRISC/ibex), and the cell library is the open
+[sky130](https://github.com/google/skywater-pdk) library.
 
 ## Licence
 

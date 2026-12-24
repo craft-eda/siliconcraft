@@ -34,6 +34,19 @@ nix run github:craft-eda/siliconcraft -- --help
 
 A build from source supports Linux x86_64, Linux aarch64 and macOS Apple silicon. macOS Intel is not tested and Windows is not supported.
 
+### Run the example kit from source
+
+The [example kit](/guide/getting-started/) has the designs, the cell library and the flow scripts of the guide. On Linux, build it with the command line in the `synth` shell, which has the SystemVerilog reader (the default shell has none, and `elaborate` fails there with `WRK0001`):
+
+```sh
+nix develop .#synth
+cargo build --release -p sc-cli
+cargo xtask example-kit build
+export PATH="$PWD/target/release:$PATH"
+cd target/example-kit/siliconcraft-example-kit
+siliconcraft run counter.tcl
+```
+
 ### Steps that need Nix tools
 
 Everything that runs in its own process works in a plain build: reading and writing design and library files, the library build, timing, placement, routing and the flows. A few steps start an external tool:
