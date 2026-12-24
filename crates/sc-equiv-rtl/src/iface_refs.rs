@@ -119,7 +119,7 @@ fn steps<'a>(v: Option<&'a Value>, owner: &str) -> Result<Vec<Step<'a>>, Diagnos
 }
 
 /// The body of an instance: written in it, or the link to the one of an earlier instance.
-fn body_of(ast: &Ast, inst: &Node) -> Option<NodeId> {
+pub(crate) fn body_of(ast: &Ast, inst: &Node) -> Option<NodeId> {
     match inst.get("body") {
         Some(Value::Node(id)) => Some(*id),
         Some(Value::Link(l)) => l.written(),
@@ -135,7 +135,7 @@ pub(crate) fn is_interface(ast: &Ast, body: NodeId) -> bool {
             ast.inspect(d).get("definitionKind"), Some(Value::Str(k)) if k == "Interface")))
 }
 
-fn members(n: &Node) -> impl Iterator<Item = NodeId> + '_ {
+pub(crate) fn members(n: &Node) -> impl Iterator<Item = NodeId> + '_ {
     let items: &[Value] = match n.get("members") {
         Some(Value::List(items)) => items,
         _ => &[],

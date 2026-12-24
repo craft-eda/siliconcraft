@@ -14,6 +14,7 @@ mod map_stream;
 mod map_subprog;
 mod map_tristate;
 mod map_two_state;
+mod map_types;
 mod map_wires;
 mod read;
 

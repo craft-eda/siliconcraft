@@ -342,6 +342,7 @@ fn parse(json: &[u8]) -> Result<(Ast, Vec<Diagnostic>), Vec<Diagnostic>> {
         ifaces: crate::iface_refs::Ifaces::default(),
     };
     crate::iface_refs::resolve(&mut ast).map_err(|d| vec![d])?;
+    crate::iface_types::resolve(&mut ast);
     Ok((ast, notes))
 }
 
@@ -508,6 +509,7 @@ impl Builder {
     /// `connections` can link into a body the file does not hold. A node that is met under
     /// `connections` first and elsewhere later is reached by the walk and checked.
     fn resolve(&mut self, roots: &[NodeId]) -> Result<(), Vec<Diagnostic>> {
+        self.package_parameter_aliases();
         self.type_parameter_aliases(roots);
         for node in &mut self.nodes {
             for (_, v) in &mut node.fields {
@@ -550,6 +552,48 @@ impl Builder {
             ));
         }
         Err(failures)
+    }
+
+    /// Points the type of each type parameter of a package (`localparam type`, IEEE 1800-2023
+    /// 6.20.3) at the parameter. slang writes the parameter as a member of the package and links
+    /// each declaration of the type to an alias the file does not hold, named
+    /// `<package>::<parameter>`. Packages share one name space (26.2, 3.13), so the name says which
+    /// parameter it is; a name that two packages or members of the file have names none.
+    fn package_parameter_aliases(&mut self) {
+        let mut params: HashMap<String, Option<NodeId>> = HashMap::new();
+        for p in self.nodes.iter().filter(|n| n.kind == "Package") {
+            let mut kids = Vec::new();
+            for (k, v) in &p.fields {
+                if k == "members" {
+                    children(v, &mut kids);
+                }
+            }
+            for m in kids {
+                let n = &self.nodes[m.index()];
+                if n.kind == "TypeParameter" {
+                    params
+                        .entry(format!("{}::{}", p.name, n.name))
+                        .and_modify(|e| *e = None)
+                        .or_insert(Some(m));
+                }
+            }
+        }
+        if params.is_empty() {
+            return;
+        }
+        let mut found = Vec::new();
+        for n in &self.nodes {
+            for (_, v) in &n.fields {
+                alias_links(v, &mut |l: &Link| {
+                    if let Some(Some(p)) = params.get(&l.name)
+                        && !self.by_addr.contains_key(&l.addr)
+                    {
+                        found.push((l.addr, *p));
+                    }
+                });
+            }
+        }
+        self.by_addr.extend(found);
     }
 
     /// Points the type of each type parameter at the parameter. slang writes a type parameter
