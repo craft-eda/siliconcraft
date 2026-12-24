@@ -327,9 +327,12 @@ fn run_step(
         Step::RepoText => citimes::step("repository text checks", Kind::Other, || {
             repo_text_checks(root)
         }),
-        Step::Coverage | Step::Guide | Step::Help | Step::ViewBench | Step::Web | Step::DocsBuild => {
-            selected_step(step, root, mode, sel)
-        }
+        Step::Coverage
+        | Step::Guide
+        | Step::Help
+        | Step::ViewBench
+        | Step::Web
+        | Step::DocsBuild => selected_step(step, root, mode, sel),
     }
 }
 
@@ -678,7 +681,8 @@ mod tests {
             );
         }
         for s in [
-            Clippy, Variants, Rustdoc, Tests, Isolated, Coverage, Guide, Help, ViewBench, Web, DocsBuild,
+            Clippy, Variants, Rustdoc, Tests, Isolated, Coverage, Guide, Help, ViewBench, Web,
+            DocsBuild,
         ] {
             assert!(!s.light(), "{s:?} builds workspace crates");
             assert!(s.builds_workspace(), "{s:?}");

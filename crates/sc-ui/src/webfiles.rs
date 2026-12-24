@@ -76,9 +76,9 @@ pub fn answer_file(method: &str, path: &str, body: Option<&Value>) -> Option<Str
         }
         if seg.is_empty()
             || seg.starts_with('.')
-            || !seg
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+            || !seg.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+            })
         {
             return None;
         }
@@ -98,7 +98,6 @@ pub fn answer_file(method: &str, path: &str, body: Option<&Value>) -> Option<Str
     }
     Some(format!("a/{slug}-{}.json", fnv(key.as_bytes())))
 }
-
 
 /// The answers a client has seen, by the file they belong in: what the export writes.
 #[derive(Debug, Default)]
@@ -121,8 +120,14 @@ impl Recorder {
         let Some(name) = answer_file(method, path, body) else {
             return;
         };
-        let request = format!("{method} {path} {}", body.map(canonical).unwrap_or_default());
-        let mut i = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let request = format!(
+            "{method} {path} {}",
+            body.map(canonical).unwrap_or_default()
+        );
+        let mut i = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match i.files.get(&name) {
             Some((first, ..)) if *first != request => i.clashes.push(name),
             _ => {
@@ -136,11 +141,17 @@ impl Recorder {
     /// # Errors
     /// Two different requests got the same name.
     pub fn files(&self) -> Result<Vec<(String, u16, Vec<u8>)>, String> {
-        let i = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let i = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(c) = i.clashes.first() {
             return Err(format!("two requests have the file name {c}"));
         }
-        Ok(i.files.iter().map(|(n, (_, s, b))| (n.clone(), *s, b.clone())).collect())
+        Ok(i.files
+            .iter()
+            .map(|(n, (_, s, b))| (n.clone(), *s, b.clone()))
+            .collect())
     }
 }
 
@@ -211,7 +222,11 @@ impl Index {
             .get(group)
             .and_then(|l| l.get(&z))
             .is_some_and(|list| list.binary_search(&[x, y]).is_ok());
-        if has { TileState::File } else { TileState::Empty }
+        if has {
+            TileState::File
+        } else {
+            TileState::Empty
+        }
     }
 
     /// The status of the answer in `file`, if the snapshot has it.
@@ -249,8 +264,14 @@ mod tests {
 
     #[test]
     fn routes_without_body_have_plain_names() {
-        assert_eq!(answer_file("GET", "/v1/meta", None).as_deref(), Some("a/meta.json"));
-        assert_eq!(answer_file("GET", "/v1/status", None).as_deref(), Some("a/status.json"));
+        assert_eq!(
+            answer_file("GET", "/v1/meta", None).as_deref(),
+            Some("a/meta.json")
+        );
+        assert_eq!(
+            answer_file("GET", "/v1/status", None).as_deref(),
+            Some("a/status.json")
+        );
         assert_eq!(
             answer_file("GET", &format!("/v1/{CID}/job/route/state"), None).as_deref(),
             Some("a/job.route.state.json")
@@ -260,13 +281,28 @@ mod tests {
     #[test]
     fn a_body_is_part_of_the_name_in_any_key_order() {
         let path = format!("/v1/{CID}/cmd/design.object");
-        let a = answer_file("POST", &path, Some(&json!({"id": 3, "kind": "net", "n": {"b": 1, "a": 2}})));
-        let b = answer_file("POST", &path, Some(&json!({"n": {"a": 2, "b": 1}, "kind": "net", "id": 3})));
-        let c = answer_file("POST", &path, Some(&json!({"id": 4, "kind": "net", "n": {"b": 1, "a": 2}})));
+        let a = answer_file(
+            "POST",
+            &path,
+            Some(&json!({"id": 3, "kind": "net", "n": {"b": 1, "a": 2}})),
+        );
+        let b = answer_file(
+            "POST",
+            &path,
+            Some(&json!({"n": {"a": 2, "b": 1}, "kind": "net", "id": 3})),
+        );
+        let c = answer_file(
+            "POST",
+            &path,
+            Some(&json!({"id": 4, "kind": "net", "n": {"b": 1, "a": 2}})),
+        );
         assert_eq!(a, b);
         assert_ne!(a, c);
         let a = a.unwrap();
-        assert!(a.starts_with("a/cmd.design.object-") && a.ends_with(".json"), "{a}");
+        assert!(
+            a.starts_with("a/cmd.design.object-") && a.ends_with(".json"),
+            "{a}"
+        );
     }
 
     #[test]
@@ -281,7 +317,13 @@ mod tests {
     fn the_content_id_is_not_in_the_name_and_other_paths_are_refused() {
         let with = answer_file("POST", &format!("/v1/{CID}/cmd/x"), Some(&json!({}))).unwrap();
         assert!(!with.contains(CID));
-        for bad in ["/v2/meta", "/v1/", "/v1/../etc", "/v1/Meta", &format!("/v1/t/{CID}/p/0/0/0")] {
+        for bad in [
+            "/v2/meta",
+            "/v1/",
+            "/v1/../etc",
+            "/v1/Meta",
+            &format!("/v1/t/{CID}/p/0/0/0"),
+        ] {
             assert_eq!(answer_file("GET", bad, None), None, "{bad}");
         }
     }
@@ -302,9 +344,18 @@ mod tests {
         r.note("GET", "/v1/meta", None, 200, b"two");
         r.note("GET", "/v1/t/x/p/0/0/0", None, 200, b"tile");
         let files = r.files().unwrap();
-        assert_eq!(files, vec![("a/meta.json".to_owned(), 200, b"two".to_vec())]);
+        assert_eq!(
+            files,
+            vec![("a/meta.json".to_owned(), 200, b"two".to_vec())]
+        );
         // A different request under a name that was taken is an error, not an overwrite.
-        r.inner.lock().unwrap().files.get_mut("a/meta.json").unwrap().0 = "other".into();
+        r.inner
+            .lock()
+            .unwrap()
+            .files
+            .get_mut("a/meta.json")
+            .unwrap()
+            .0 = "other".into();
         r.note("GET", "/v1/meta", None, 200, b"three");
         assert!(r.files().unwrap_err().contains("a/meta.json"));
     }
@@ -336,6 +387,10 @@ mod tests {
         assert!(e.contains("version 99"), "{e}");
         let mut bad = i;
         bad.cid = "x".into();
-        assert!(Index::parse(&serde_json::to_vec(&bad).unwrap()).unwrap_err().contains("content id"));
+        assert!(
+            Index::parse(&serde_json::to_vec(&bad).unwrap())
+                .unwrap_err()
+                .contains("content id")
+        );
     }
 }

@@ -36,7 +36,10 @@ fn say(text: &str) {
         .and_then(|d| d.get_element_by_id(STATUS_ID))
     {
         el.set_text_content(Some(text));
-        if let Some(style) = el.dyn_ref::<web_sys::HtmlElement>().map(web_sys::HtmlElement::style) {
+        if let Some(style) = el
+            .dyn_ref::<web_sys::HtmlElement>()
+            .map(web_sys::HtmlElement::style)
+        {
             let _ = style.set_property("display", if text.is_empty() { "none" } else { "block" });
         }
     }
@@ -104,7 +107,8 @@ fn fetcher(base: String) -> Fetch {
 fn web_options() -> eframe::WebOptions {
     let mut options = eframe::WebOptions::default();
     if query_param("webgpu").is_none()
-        && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
+        && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) =
+            &mut options.wgpu_options.wgpu_setup
     {
         create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
     }

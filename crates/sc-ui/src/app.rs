@@ -40,20 +40,18 @@ impl TitlebarIcon {
         bytes: &[u8],
     ) -> egui::Rect {
         let (mark, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-        let texture = self
-            .texture
-            .get_or_init(|| match decode_icon(bytes) {
-                Ok(([width, height], rgba)) => Ok(ui.ctx().load_texture(
-                    "siliconcraft-titlebar",
-                    egui::ColorImage::from_rgba_unmultiplied([width, height], &rgba),
-                    egui::TextureOptions::LINEAR,
-                )),
-                Err(error) => {
-                    let message = format!("Title-bar icon could not be loaded: {error}");
-                    diagnostics.push(message.clone());
-                    Err(message)
-                }
-            });
+        let texture = self.texture.get_or_init(|| match decode_icon(bytes) {
+            Ok(([width, height], rgba)) => Ok(ui.ctx().load_texture(
+                "siliconcraft-titlebar",
+                egui::ColorImage::from_rgba_unmultiplied([width, height], &rgba),
+                egui::TextureOptions::LINEAR,
+            )),
+            Err(error) => {
+                let message = format!("Title-bar icon could not be loaded: {error}");
+                diagnostics.push(message.clone());
+                Err(message)
+            }
+        });
         if let Ok(texture) = texture {
             ui.painter().image(
                 texture.id(),
@@ -157,7 +155,10 @@ fn decode_icon(bytes: &[u8]) -> Result<([usize; 2], Vec<u8>), String> {
     let px = &buf[..info.buffer_size()];
     let rgba = match info.color_type {
         png::ColorType::Rgba => px.to_vec(),
-        png::ColorType::Rgb => px.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::Rgb => px
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
         other => return Err(format!("unsupported icon colour type {other:?}")),
     };
     Ok(([info.width as usize, info.height as usize], rgba))

@@ -20,8 +20,8 @@ use crate::client::Props;
 use crate::highlight::{self, Highlight};
 use crate::session::{LocalSpec, RemoteSpec, RemoteStart, Req, Resp, Session};
 use crate::tiles::{
-    CachedSource, Camera, Core, DiskCache, HttpSource, TileSource, WebSource, cache_budget, describe,
-    installed_memory,
+    CachedSource, Camera, Core, DiskCache, HttpSource, TileSource, WebSource, cache_budget,
+    describe, installed_memory,
 };
 
 /// The disk cache of tiles: bounded, one folder per content id.

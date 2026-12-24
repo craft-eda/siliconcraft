@@ -70,7 +70,9 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     if o.check {
         return cmd::run(
             "cargo",
-            &["check", "--target", TARGET, "-p", "sc-ui", "--bins", "--lib"],
+            &[
+                "check", "--target", TARGET, "-p", "sc-ui", "--bins", "--lib",
+            ],
         );
     }
     let lock = std::fs::read_to_string(root.join("Cargo.lock")).context("Cargo.lock")?;
@@ -86,7 +88,14 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     cmd::run(
         "cargo",
         &[
-            "build", "--release", "--target", TARGET, "-p", "sc-ui", "--bin", "sc-ui",
+            "build",
+            "--release",
+            "--target",
+            TARGET,
+            "-p",
+            "sc-ui",
+            "--bin",
+            "sc-ui",
         ],
     )?;
     std::fs::create_dir_all(&o.out)?;
@@ -123,6 +132,10 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         let bin = root.join("target/release");
         for (name, checkpoint) in &o.designs {
             let dir = o.out.join(name);
+            // A folder of an earlier export would leave files that no index lists.
+            if dir.exists() {
+                std::fs::remove_dir_all(&dir).with_context(|| dir.display().to_string())?;
+            }
             // The export starts `siliconcraft serve` itself.
             cmd::run_with(
                 &bin.join("sc-ui").display().to_string(),

@@ -23,10 +23,23 @@ A browser has no threads and no blocking fetch, and the session is not rewritten
 
 ## Decisions
 
-- **Static files, no server.** Cloudflare static assets allow 20,000 files per version on the free plan and 100,000 on the paid plan, 25 MiB per file, and answer a `Range` request with the whole file (so a packed file with an offset table does not work there). One file per tile and group therefore fits a design up to that many tiles; a larger design stores all groups of a tile in one file in the frame format of `sc_tiles::frames`. [The measured counts are below.]
+- **Static files, no server.** Cloudflare static assets allow 20,000 files per version on the free plan and 100,000 on the paid plan, 25 MiB per file, and answer a `Range` request with the whole file (so a packed file with an offset table does not work there). One file per tile and group therefore fits a design up to that many tiles; a larger design stores all groups of a tile in one file in the frame format of `sc_tiles::frames`. The counts are below.
 - **A pending failure and a rerun, not async.** The blocking client and the panels stay as they are. The cost is that a request with several dependent files runs once per file; each run is a few map lookups.
 - **One path.** The web build has no other user interface and no second fetch layer: `Api` and `TileSource` have a snapshot implementation next to the HTTP one.
 - **Crates.** `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys` and `web-sys` (MIT or Apache-2.0) are in the lock file through eframe's web runner; `wasm-bindgen-cli` of the dev shell is the version of the lock file, and `cargo xtask web` checks that.
+
+## Evidence
+
+Measured on 24 Dec 2026 with the two designs of the test fixtures of `sc-server` (the checkpoints of the benchmark designs predate the format that the current build loads, so none could be exported). Chromium 156 headless on a software GPU, files served by a local static server on 127.0.0.1.
+
+| | Files | Size | Largest file | Tiles |
+| --- | --- | --- | --- | --- |
+| Demo (120 rows, 51 000 cells, one metal) | 823 | 1.8 MB | 40 KB (a tile) | 816 |
+| Hierarchy fixture (25 201 cells, two modules) | 282 | 63 KB | 2.3 KB | 273 |
+
+One file per tile and group is one file per tile with content for each group. A design with about 10 technology layers and a few thousand tiles per layer is therefore above the 20,000 files of the free plan; the file per tile with all groups would be about a tenth of that, at the price of fetching hidden groups too. That layout is not built. The page is `app/sc-ui_bg.wasm` of 19 MB (5.9 MB gzip; the limit is 25 MiB per file, so the bundle has little room left) and `sc-ui.js` of 154 KB. The page is up (the window is created and the design is shown) in 0.5 to 0.9 s from a local server and has the first sharp tiles within a few seconds on a software GPU.
+
+WebGL2 was exercised through all of this. WebGPU starts, and then `wgpu` 30 fails on the first buffer that is created mapped (`createBuffer failed, size (36960) is too large for the implementation when mappedAtCreation == true`) in this headless Chromium with SwiftShader, although a page script creates such buffers and an `r8uint` texture on the same adapter without a failure. The cause is not found, so the page draws with WebGL2 unless the address has `?webgpu`.
 
 ## What would change it
 

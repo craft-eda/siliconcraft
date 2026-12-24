@@ -63,6 +63,18 @@ count = 2
 reason = "the socket path in a run folder"
 
 [[allow]]
+path = "crates/sc-ui/src/web.rs"
+kind = "url"
+count = 3
+reason = "the address of a file of a snapshot, relative to the page"
+
+[[allow]]
+path = "crates/sc-ui/src/webfiles.rs"
+kind = "url"
+count = 4
+reason = "the names of the files of a snapshot, which are the paths of the routes"
+
+[[allow]]
 path = "crates/sc-worker/src/proc.rs"
 kind = "file-system path"
 count = 5

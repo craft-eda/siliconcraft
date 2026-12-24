@@ -13,7 +13,7 @@
 //! The store does no I/O itself: it calls the [`Fetch`] it was made with, which the browser build
 //! backs with `fetch` and the tests with a script.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -39,9 +39,9 @@ pub enum Lookup {
 
 #[derive(Default)]
 struct Inner {
-    held: HashMap<String, Result<Arc<[u8]>, String>>,
-    requested: HashSet<String>,
-    pinned: HashSet<String>,
+    held: BTreeMap<String, Result<Arc<[u8]>, String>>,
+    requested: BTreeSet<String>,
+    pinned: BTreeSet<String>,
     /// The files the running job has read, to be dropped when it is finished.
     touched: Vec<String>,
 }
@@ -220,7 +220,8 @@ mod tests {
     fn scripted() -> (Arc<Store>, Arc<Mutex<Vec<(String, Callback)>>>) {
         let asked: Arc<Mutex<Vec<(String, Callback)>>> = Arc::default();
         let a = Arc::clone(&asked);
-        let fetch: Fetch = Box::new(move |name, done| a.lock().unwrap().push((name.to_owned(), done)));
+        let fetch: Fetch =
+            Box::new(move |name, done| a.lock().unwrap().push((name.to_owned(), done)));
         let cid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         (Store::new(Index::new(cid, "t"), fetch), asked)
     }

@@ -173,7 +173,6 @@ pub fn run(spec: &LocalSpec, o: &Options) -> Result<Report, String> {
 ///
 /// # Errors
 /// As [`run`].
-#[allow(clippy::too_many_lines, reason = "the steps of the export, in order")]
 pub fn export_session(
     session: Session,
     rec: &Recorder,
@@ -191,46 +190,72 @@ pub fn export_session(
     let cid = c.cid();
     let meta = c.core.meta().clone();
 
-    // The hierarchy, opened to a depth, as the button of the tree does.
-    // A design without a hierarchy answers with a failure, which is also an end.
-    settle(&mut c, "the top of the hierarchy", PATIENCE, |_| true)?;
-    c.hier.expand_to(o.hier_depth);
-    settle(&mut c, "the hierarchy", PATIENCE, |_| true)?;
-
-    // The timing: the summary and the list of paths come when the panel is shown; the first
-    // paths are opened in full, as a click on a row does.
-    // A timer that does not become ready in time is saved as it is: a panel that shows it
-    // running says so.
-    if let Err(e) = settle(&mut c, "the timing", TIMING_PATIENCE, timing_done) {
-        eprintln!("export-web: {e}; the timing is saved as it stands");
-    }
-    for n in 0..o.paths.min(c.timing.rows.len()) {
-        c.timing.select(n);
-        settle(&mut c, "a timing path", PATIENCE, |_| true)?;
-    }
+    drive_panels(&mut c, o)?;
 
     // The tiles of the layout groups.
     let mut index = Index::new(&cid, &o.title);
     let mut report = Report::default();
     for group in &meta.groups {
-        walk_group(&source, &cid, *group, meta.world.zmax, &o.out, &mut index, &mut report)?;
+        walk_group(
+            &source,
+            &cid,
+            *group,
+            meta.world.zmax,
+            &o.out,
+            &mut index,
+            &mut report,
+        )?;
     }
 
-    // The answers.
-    for (name, status, body) in rec.files()? {
-        let text = String::from_utf8_lossy(&body);
-        if let Some(m) = marks.iter().find(|m| text.contains(m.as_str())) {
-            return Err(format!("{name} holds a path of this machine ({m})"));
-        }
-        write(&o.out.join(&name), &body)?;
-        index.answers.insert(name, status);
-        report.answers += 1;
-    }
+    save_answers(rec, marks, &o.out, &mut index, &mut report)?;
     index.finish();
     let bytes = serde_json::to_vec(&index).map_err(|e| e.to_string())?;
     write(&o.out.join(INDEX_FILE), &bytes)?;
     tally(&o.out, &mut report)?;
     Ok(report)
+}
+
+/// Works the panels as a user does, so that the recording client sees what they ask: the
+/// hierarchy opened to a depth, the timing summary and its first paths.
+fn drive_panels(c: &mut Connected, o: &Options) -> Result<(), String> {
+    // The hierarchy, opened to a depth, as the button of the tree does.
+    // A design without a hierarchy answers with a failure, which is also an end.
+    settle(c, "the top of the hierarchy", PATIENCE, |_| true)?;
+    c.hier.expand_to(o.hier_depth);
+    settle(c, "the hierarchy", PATIENCE, |_| true)?;
+
+    // The timing: the summary and the list of paths come when the panel is shown; the first
+    // paths are opened in full, as a click on a row does.
+    // A timer that does not become ready in time is saved as it is: a panel that shows it
+    // running says so.
+    if let Err(e) = settle(c, "the timing", TIMING_PATIENCE, timing_done) {
+        eprintln!("export-web: {e}; the timing is saved as it stands");
+    }
+    for n in 0..o.paths.min(c.timing.rows.len()) {
+        c.timing.select(n);
+        settle(c, "a timing path", PATIENCE, |_| true)?;
+    }
+    Ok(())
+}
+
+/// Writes the answers that the recorder holds and notes them in the index.
+fn save_answers(
+    rec: &Recorder,
+    marks: &[String],
+    out: &Path,
+    index: &mut Index,
+    report: &mut Report,
+) -> Result<(), String> {
+    for (name, status, body) in rec.files()? {
+        let text = String::from_utf8_lossy(&body);
+        if let Some(m) = marks.iter().find(|m| text.contains(m.as_str())) {
+            return Err(format!("{name} holds a path of this machine ({m})"));
+        }
+        write(&out.join(&name), &body)?;
+        index.answers.insert(name, status);
+        report.answers += 1;
+    }
+    Ok(())
 }
 
 /// Counts the files below `dir`.
@@ -377,7 +402,10 @@ mod tests {
         let top = TileId { z: 0, x: 0, y: 0 };
         let g = sc_tiles::PLACEMENT;
         // The first read waits; the file arrives; the second read has the bytes.
-        assert_eq!(source.get(&cid, g, top).unwrap_err(), crate::webnet::PENDING);
+        assert_eq!(
+            source.get(&cid, g, top).unwrap_err(),
+            crate::webnet::PENDING
+        );
         let g0 = source.generation();
         assert!(deliver(&out, &asked));
         assert!(source.generation() > g0);

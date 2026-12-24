@@ -239,7 +239,9 @@ impl InlineRun {
             };
             blobs += groups.len();
             let names = lock(&shared.lazy).clone();
-            for (key, result, name) in fetch_batch(shared, &*self.source, &self.cid, id, &groups, &names) {
+            for (key, result, name) in
+                fetch_batch(shared, &*self.source, &self.cid, id, &groups, &names)
+            {
                 if matches!(&result, Err(e) if e == super::source::PENDING) {
                     lock(&shared.queue).park(key);
                     continue;

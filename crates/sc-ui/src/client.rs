@@ -370,7 +370,8 @@ fn snapshot_call(
     body: Option<&Value>,
 ) -> Result<(u16, Vec<u8>), Fail> {
     let not_served = || {
-        let reply = json!({"error": {"code": "not_in_snapshot", "message": "not served in this snapshot"}});
+        let reply =
+            json!({"error": {"code": "not_in_snapshot", "message": "not served in this snapshot"}});
         Ok((404, reply.to_string().into_bytes()))
     };
     let Some(name) = answer_file(method, path, body) else {
