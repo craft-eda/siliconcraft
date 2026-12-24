@@ -36,7 +36,6 @@ use sc_core::names::NameLookup as _;
 use sc_db::{ArithKind, Db};
 use sc_kernel::{Env, TaskKey, fail_in};
 use sc_pass::{CheckKind, IrKind, NoCheck, Pass, PassMeta, run_pass};
-use sc_synth::MapOpts;
 use sc_synth::adders::pick;
 use sc_synth::codes::{
     SYN1402, SYN1403, SYN1404, SYN1406, SYN1407, SYN1408, SYN1409, SYN1410, SYN1411, SYN1412,
@@ -48,9 +47,10 @@ use sc_timing::{TimingKnobs, WireKnobs};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use self::trial::{Times, site_times, trial};
+use self::trial::{Times, site_times};
 use self::truth::{Spec, Truth};
 use crate::codes::ADDER_PROFILE_TOO_WIDE;
+use crate::trial_map::{map_opts, trial};
 
 /// The output of the stage `datapath`.
 #[derive(Debug, Default, Serialize, JsonSchema)]
@@ -501,22 +501,6 @@ fn judge_picks(
         !back
     });
     undone
-}
-
-/// The map options of the flow from the knobs, with `exact` exact passes.
-#[allow(
-    clippy::expect_used,
-    reason = "the knob registry keeps map.cut_size in 2..=6, map.priority_cuts in 1..=64"
-)]
-fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
-    MapOpts {
-        cut_size: u8::try_from(map.cut_size).expect("map.cut_size is in 2..=6"),
-        priority_cuts: u16::try_from(map.priority_cuts).expect("map.priority_cuts is in 1..=64"),
-        node_limit: sc_bit::MAX_NODES,
-        multi_output: map.multi_output == "on",
-        scan: None,
-        exact_passes: exact,
-    }
 }
 
 /// The choice of the architecture of every adder region.

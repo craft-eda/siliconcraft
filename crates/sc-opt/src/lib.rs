@@ -48,6 +48,7 @@ pub mod setup;
 pub mod swap;
 pub mod tree;
 pub mod trial;
+pub(crate) mod trial_map;
 pub mod units;
 pub mod verify;
 
