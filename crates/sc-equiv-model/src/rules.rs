@@ -127,21 +127,6 @@ pub enum Mutation {
     IfaceArrayFromRight,
 }
 
-/// What the value rail of a gold bit holds where its x rail is 1. The x rails and every defined
-/// bit are the same functions in both, so a proof means the same.
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub enum ValueRail {
-    /// The two-valued operator on the value rails of the operands, whatever their x rails say.
-    /// The check of one cone at a time reads it.
-    #[default]
-    TwoValued,
-    /// As `TwoValued`, but a comparison, a logical operator and a selector read an x bit of an
-    /// operand as "not known": the bit takes no part, and an x condition takes the first arm.
-    /// The induction over the whole design reads it: its lemmas are chosen by simulation and
-    /// it keeps fewer of them on the other rail.
-    KnownBits,
-}
-
 /// The rule set the blasters apply.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rules {
@@ -152,8 +137,6 @@ pub struct Rules {
     /// Whether a sum of several terms, or a sum with a product, is one counter tree and one
     /// final adder, as synthesis lowers it (`blast::fuse`): a structure, never a function.
     fuse_sums: bool,
-    /// The value rail of gold under an x.
-    value_rail: ValueRail,
     /// Whether `?:` over an unpacked aggregate with an x condition merges bit by bit, as over any
     /// other value ([`Rules::with_plain_aggregates`]).
     plain_aggregates: bool,
@@ -168,7 +151,6 @@ impl Rules {
             mutation: None,
             mul: MulArch::default(),
             fuse_sums: true,
-            value_rail: ValueRail::TwoValued,
             plain_aggregates: false,
         }
     }
@@ -200,20 +182,6 @@ impl Rules {
         self.fuse_sums
     }
 
-    /// The same rules with the value rail `rail`. No defined bit and no x rail changes.
-    #[must_use]
-    pub fn with_value_rail(mut self, rail: ValueRail) -> Rules {
-        self.value_rail = rail;
-        self
-    }
-
-    /// Whether a comparison or a selector leaves the x bits of its operands out of its value
-    /// ([`ValueRail::KnownBits`]).
-    #[must_use]
-    pub fn known_bits(&self) -> bool {
-        self.value_rail == ValueRail::KnownBits
-    }
-
     /// The same rules with `on` for the merge of unpacked aggregates. The rule of IEEE 1800-2023
     /// 11.4.11 lets an x match an x, so more x in the operands can make a result bit defined. The
     /// check of one cone at a time needs that this never happens. The plain merge has a defined bit,
@@ -239,7 +207,6 @@ impl Rules {
             mutation: Some(mutation),
             mul: MulArch::default(),
             fuse_sums: true,
-            value_rail: ValueRail::TwoValued,
             plain_aggregates: false,
         }
     }

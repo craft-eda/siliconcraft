@@ -44,7 +44,7 @@ use sc_equiv_model::ir::{Level, Model};
 use sc_equiv_model::miter::{
     BadKind, Cover, Miter, MiterSpec, OutputBitRef, RegBitRef, StartPair, build,
 };
-use sc_equiv_model::rules::{Rules, ValueRail};
+use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::step::one_step;
 use sc_equiv_model::verify::verify;
@@ -661,9 +661,7 @@ fn run(
         p: job,
         runner,
         meter,
-        rules: rules
-            .with_mul(job.gold_mul)
-            .with_value_rail(ValueRail::KnownBits),
+        rules: rules.with_mul(job.gold_mul),
         layout: Layout::new(job.run_dir),
         clock: Clock::start(),
         corrupt: seams.corrupt,

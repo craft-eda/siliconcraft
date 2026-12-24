@@ -22,7 +22,7 @@ use crate::aig::{Aig, Init, Lit};
 use crate::blast::fill::Fills;
 use crate::ir::{Dir, Model, ModuleId, Op};
 use crate::miter::{BadKind, Held, MiterSpec, RegBitRef, internal, internal_msg, sides};
-use crate::rules::{Rules, ValueRail};
+use crate::rules::Rules;
 use crate::seq::CellPin;
 
 /// A bit that both sides have: the claim is `undefined | (gold == imp)`.
@@ -210,8 +210,7 @@ pub fn one_step(
         start_pairs: Vec::new(),
         ..spec.clone()
     };
-    let rules = rules.with_value_rail(ValueRail::TwoValued);
-    let mut s = sides(gold, imp, &spec, rules, Some(stuck))?;
+    let mut s = sides(gold, imp, &spec, *rules, Some(stuck))?;
     let gtop = &gold.modules[gold.top.index()];
     let expected = Expected {
         outputs: gtop

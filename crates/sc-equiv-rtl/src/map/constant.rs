@@ -17,7 +17,7 @@ use sc_api::diag::Diagnostic;
 use sc_equiv_model::aig::{AigBuilder, Lit, Trace, eval};
 use sc_equiv_model::blast::{self, Encoding, XLit};
 use sc_equiv_model::ir::{Bit4, Bits4, Module, Node as ModelNode, Op, Sig, SigId};
-use sc_equiv_model::rules::{Rules, ValueRail};
+use sc_equiv_model::rules::Rules;
 
 use crate::codes::EQV0107;
 
@@ -370,7 +370,6 @@ pub(crate) fn never_true(
             .collect();
         inputs.insert(leaf, bits);
     }
-    let rules = rules.with_value_rail(ValueRail::TwoValued);
     let Ok(blasted) = blast::comb(&small, Encoding::Dual, &rules, &mut aig, &inputs, false) else {
         return false;
     };

@@ -21,10 +21,6 @@
 //! [`Op::TwoState`] is the exception to (b): it is the identity on two values, but its result is
 //! 0 and never x for an x bit, so its value rail reads the x rail.
 //!
-//! [`Rules::with_value_rail`] can leave the x bits of the operands of a comparison, a logical
-//! operator and a selector out of the value ([`crate::rules::ValueRail::KnownBits`]). By (a) and
-//! (b) that changes no x rail and no defined bit.
-//!
 //! [`Encoding::Two`] runs the same rules on operands whose x rail is `Lit::FALSE`; every result
 //! bit that keeps a non-constant x rail (a constant with an x or z bit, a dynamic slice part
 //! outside the value) becomes a fresh free input, so the implementation side is two-valued.
@@ -359,11 +355,7 @@ fn dual(
             let ones: Vec<Lit> = a.iter().map(|b| g.is1(*b)).collect();
             let any1 = g.or_all(ones);
             let x = g.and(any_x, !any1);
-            let v = if rules.known_bits() && matches!(op, Op::LogNot) {
-                any1
-            } else {
-                g.any_v(a)
-            };
+            let v = g.any_v(a);
             Ok(vec![XLit {
                 v: if matches!(op, Op::RedOr) { v } else { !v },
                 x,
@@ -395,7 +387,6 @@ fn dual(
             let some_x = g.or(xa, xb);
             let neither = g.and(!one, !zero);
             let x = g.and(some_x, neither);
-            let v = if rules.known_bits() { one } else { v };
             Ok(vec![XLit { v, x }])
         }
         // `===` and `!==` are `==` and `!=`: a run-time value is never a real x (IEEE 1364.1-2002
@@ -419,7 +410,6 @@ fn dual(
                 matches!(op, Op::WildEq { .. }),
                 a,
                 pattern.bits(),
-                rules,
             )])
         }
         Op::Shl | Op::Shr | Op::AShr => {
@@ -511,7 +501,7 @@ fn equality(g: &mut G<'_>, op: &Op, a: &[XLit], b: &[XLit], rules: Rules) -> XLi
     }
     let mism = g.or_all(mism);
     let any_x = g.or_all(any_x);
-    let differ = if rules.known_bits() || mutated(rules, Hook::EqValueSkipsX) {
+    let differ = if mutated(rules, Hook::EqValueSkipsX) {
         mism
     } else {
         g.or_all(diff)
@@ -529,7 +519,7 @@ fn equality(g: &mut G<'_>, op: &Op, a: &[XLit], b: &[XLit], rules: Rules) -> XLi
 /// 11.4.6: `==?` and `!=?` with a constant right operand; an x or z bit of the pattern is a
 /// wildcard. A defined mismatch gives 0; otherwise an x bit of the left operand against a
 /// non-wildcard bit gives x; else 1. The value is the comparison of the value rail.
-fn wild_equality(g: &mut G<'_>, equal: bool, a: &[XLit], pattern: &[Bit4], rules: Rules) -> XLit {
+fn wild_equality(g: &mut G<'_>, equal: bool, a: &[XLit], pattern: &[Bit4]) -> XLit {
     let mut diff = Vec::new();
     let mut mism = Vec::new();
     let mut amb = Vec::new();
@@ -545,11 +535,7 @@ fn wild_equality(g: &mut G<'_>, equal: bool, a: &[XLit], pattern: &[Bit4], rules
         amb.push(a.x);
     }
     let mism = g.or_all(mism);
-    let differ = if rules.known_bits() {
-        mism
-    } else {
-        g.or_all(diff)
-    };
+    let differ = g.or_all(diff);
     let amb = g.or_all(amb);
     XLit {
         v: if equal { !differ } else { differ },
@@ -723,11 +709,7 @@ fn cond_mux(
             let unsure = g.and(open, other);
             let keep = g.or(a.x, unsure);
             XLit {
-                v: if rules.known_bits() {
-                    g.mux(sf, b.v, a.v)
-                } else {
-                    g.mux(sv, a.v, b.v)
-                },
+                v: g.mux(sv, a.v, b.v),
                 x: g.mux(sf, b.x, keep),
             }
         })
@@ -838,16 +820,12 @@ fn select(
             let mut ones = Vec::new();
             let mut zeros = Vec::new();
             let mut xs = Vec::new();
-            let mut vs = Vec::new();
             for (r, v) in &members {
                 let b = v[k];
                 let (b1, b0) = (g.is1(b), g.is0(b));
                 ones.push(g.and(*r, b1));
                 zeros.push(g.and(*r, b0));
                 xs.push(g.and(*r, b.x));
-                if rules.known_bits() {
-                    vs.push(g.and(*r, b.v));
-                }
             }
             let any1 = g.or_all(ones);
             let any0 = g.or_all(zeros);
@@ -857,12 +835,7 @@ fn select(
             let both = g.and(any1, any0);
             let both = g.and(any_x, both);
             XLit {
-                v: if rules.known_bits() {
-                    let some_v = g.or_all(vs);
-                    g.mux(any_x, any1, some_v)
-                } else {
-                    first[k].v
-                },
+                v: first[k].v,
                 x: g.or(some_x, both),
             }
         })

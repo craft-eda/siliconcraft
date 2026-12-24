@@ -417,7 +417,6 @@ fn all_checks() -> Vec<Check> {
     ];
     let rails: &[Check] = &[
         ("rails::check_graphs", rails::check_graphs),
-        ("rails::check_known_bits", rails::check_known_bits),
         ("rails::check_registers", rails::check_registers),
         ("rails::check_three_state_net", rails::check_three_state_net),
         ("step::check_fills", step::check_fills),
