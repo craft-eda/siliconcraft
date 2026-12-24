@@ -203,7 +203,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Fetcher {
     shared: Arc<Shared>,
     rx: Receiver<Done>,
-    _tx: Sender<Done>,
+    tx: Sender<Done>,
     /// Set when there are no worker threads (the browser): the fetch runs in [`Fetcher::poll`].
     inline: Option<InlineRun>,
 }
@@ -297,7 +297,7 @@ impl Fetcher {
         Fetcher {
             shared,
             rx,
-            _tx: tx,
+            tx,
             inline,
         }
     }
@@ -401,7 +401,7 @@ impl Fetcher {
     /// Finished requests since the last call.
     pub fn poll(&self) -> Vec<Done> {
         if let Some(inline) = &self.inline {
-            inline.run(&self.shared, &self._tx);
+            inline.run(&self.shared, &self.tx);
         }
         self.rx.try_iter().collect()
     }

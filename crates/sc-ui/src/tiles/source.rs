@@ -470,12 +470,14 @@ impl TileSource for WebSource {
             .iter()
             .map(|g| self.read(&sc_tiles::group_name(*g), id))
             .collect();
-        // Start every missing fetch before giving up on the first.
-        let ready = files
+        // Every file is asked for, also after the first that is missing, so that the fetches run
+        // side by side.
+        let missing = files
             .iter()
             .flatten()
-            .fold(true, |all, f| self.store.has(f) && all);
-        if !ready {
+            .filter(|f| !self.store.has(f))
+            .count();
+        if missing > 0 {
             return Err(PENDING.to_owned());
         }
         files

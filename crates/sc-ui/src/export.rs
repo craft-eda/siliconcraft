@@ -25,8 +25,8 @@ use crate::webfiles::{INDEX_FILE, Index, Recorder, tile_file};
 /// The seconds to wait for one step of the panels.
 const PATIENCE: Duration = Duration::from_secs(300);
 
-/// The seconds to wait for the timer of the design to be ready.
-const TIMING_PATIENCE: Duration = Duration::from_secs(120);
+/// The time to wait for the timer of the design, which is built for the whole design.
+const TIMING_PATIENCE: Duration = Duration::from_mins(30);
 
 /// What the export saves.
 #[derive(Clone, Debug)]
@@ -39,6 +39,18 @@ pub struct Options {
     pub hier_depth: u32,
     /// How many of the first timing paths are opened in full.
     pub paths: usize,
+}
+
+impl Default for Options {
+    /// Three levels of the hierarchy and twenty paths, into no folder yet.
+    fn default() -> Self {
+        Self {
+            out: PathBuf::new(),
+            title: String::new(),
+            hier_depth: 3,
+            paths: 20,
+        }
+    }
 }
 
 /// What was written.
@@ -191,6 +203,7 @@ pub fn export_session(
     let meta = c.core.meta().clone();
 
     drive_panels(&mut c, o)?;
+    finish_answers(&c, rec, TIMING_PATIENCE)?;
 
     // The tiles of the layout groups.
     let mut index = Index::new(&cid, &o.title);
@@ -226,16 +239,41 @@ fn drive_panels(c: &mut Connected, o: &Options) -> Result<(), String> {
 
     // The timing: the summary and the list of paths come when the panel is shown; the first
     // paths are opened in full, as a click on a row does.
-    // A timer that does not become ready in time is saved as it is: a panel that shows it
-    // running says so.
-    if let Err(e) = settle(c, "the timing", TIMING_PATIENCE, timing_done) {
-        eprintln!("export-web: {e}; the timing is saved as it stands");
-    }
+    settle(c, "the timing", TIMING_PATIENCE, timing_done)?;
     for n in 0..o.paths.min(c.timing.rows.len()) {
         c.timing.select(n);
         settle(c, "a timing path", PATIENCE, |_| true)?;
     }
     Ok(())
+}
+
+/// Asks again every request whose answer was the state of a running job, until none is left: a
+/// page over files would show the job running for ever.
+///
+/// # Errors
+/// The server does not answer, or a job still runs after `patience`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a wait for a server is bounded by a timeout, and no result depends on the clock"
+)]
+fn finish_answers(c: &Connected, rec: &Recorder, patience: Duration) -> Result<(), String> {
+    let start = Instant::now();
+    loop {
+        let open = rec.running();
+        let Some((method, path, _)) = open.first() else {
+            return Ok(());
+        };
+        if start.elapsed() > patience {
+            return Err(format!("a job still runs behind {method} {path}"));
+        }
+        for (method, path, body) in &open {
+            c.session
+                .api()
+                .call_raw(method, path, body.as_ref())
+                .map_err(|e| e.to_string())?;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Writes the answers that the recorder holds and notes them in the index.
@@ -297,6 +335,8 @@ mod tests {
     use crate::webnet::Store;
 
     type Callback = Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>;
+    /// The fetches asked for: the file name and where its bytes go.
+    type Asked = Arc<Mutex<Vec<(String, Callback)>>>;
 
     /// Exports the hierarchy fixture; returns the folder of the files and the content id.
     fn exported(base: &Path) -> (PathBuf, Report, String) {
@@ -320,9 +360,9 @@ mod tests {
     }
 
     /// A store over the files of `dir`, with the fetches that are asked for kept to be answered.
-    fn store_of(dir: &Path) -> (Arc<Store>, Arc<Mutex<Vec<(String, Callback)>>>) {
+    fn store_of(dir: &Path) -> (Arc<Store>, Asked) {
         let index = Index::parse(&std::fs::read(dir.join(INDEX_FILE)).unwrap()).unwrap();
-        let asked: Arc<Mutex<Vec<(String, Callback)>>> = Arc::default();
+        let asked: Asked = Arc::default();
         let a = Arc::clone(&asked);
         let store = Store::new(
             index,

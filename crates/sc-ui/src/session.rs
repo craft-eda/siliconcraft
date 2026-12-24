@@ -1034,8 +1034,7 @@ impl Session {
             version: 1,
         }));
         if let Some(store) = api.store() {
-            let r = Arc::clone(&repaint);
-            store.set_wake(Arc::new(move || r()));
+            store.set_wake(repaint);
         }
         Ok(Session {
             api,

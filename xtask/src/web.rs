@@ -17,13 +17,16 @@ const INDEX_HTML: &str = "crates/sc-ui/web/index.html";
 const TARGET: &str = "wasm32-unknown-unknown";
 
 /// What `cargo xtask web` does.
-#[derive(Debug)]
+#[derive(Debug, clap::Args)]
 pub struct Options {
     /// The folder to write.
+    #[arg(long, default_value = "target/web")]
     pub out: PathBuf,
-    /// The designs to export: a name and the checkpoint it is read from.
+    /// A design to export, as NAME=CHECKPOINT (repeat for more).
+    #[arg(long = "design", value_parser = parse_design)]
     pub designs: Vec<(String, PathBuf)>,
-    /// Only check that the browser build compiles (what `cargo xtask ci` runs).
+    /// Only check that the browser build compiles.
+    #[arg(long)]
     pub check: bool,
 }
 

@@ -64,6 +64,40 @@ fn look_of(
     Ok(look)
 }
 
+/// Reads `flag` into the options of the export; false when it is not one of its flags.
+fn export_flag(
+    flag: &str,
+    args: &mut impl Iterator<Item = String>,
+    o: &mut sc_ui::export::Options,
+) -> Result<bool, String> {
+    let mut value = |what: &str| args.next().ok_or(format!("{flag} needs {what}"));
+    match flag {
+        "--export-web" => o.out = value("a folder")?.into(),
+        "--title" => o.title = value("a text")?,
+        "--hier-depth" => {
+            o.hier_depth = value("a number of levels")?
+                .parse()
+                .map_err(|_| "--hier-depth is a number")?;
+        }
+        "--paths" => {
+            o.paths = value("a number of paths")?
+                .parse()
+                .map_err(|_| "--paths is a number")?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// The size `WxH`.
+fn size_of(text: &str) -> Result<[u32; 2], String> {
+    let (w, h) = text.split_once('x').ok_or("--size is WxH")?;
+    Ok([
+        w.parse().map_err(|_| "--size is WxH")?,
+        h.parse().map_err(|_| "--size is WxH")?,
+    ])
+}
+
 fn parse() -> Result<Args, String> {
     let mut args = std::env::args().skip(1).peekable();
     let mut spec: Option<OpenSpec> = None;
@@ -82,11 +116,11 @@ fn parse() -> Result<Args, String> {
     let mut overlay = "none".to_owned();
     let mut mode = sc_tiles::heat::HeatMode::Use;
     let mut layers: Vec<String> = Vec::new();
-    let mut export_dir: Option<std::path::PathBuf> = None;
-    let mut title = String::new();
-    let mut hier_depth = 3u32;
-    let mut paths = 20usize;
+    let mut export = sc_ui::export::Options::default();
     while let Some(a) = args.next() {
+        if export_flag(&a, &mut args, &mut export)? {
+            continue;
+        }
         let mut value = |what: &str| args.next().ok_or(format!("{a} needs {what}"));
         match a.as_str() {
             "--local" => local = Some(value("a checkpoint")?),
@@ -100,26 +134,7 @@ fn parse() -> Result<Args, String> {
             "--start" => start = Some(value("a checkpoint on the host")?),
             "--live-work" => live_work = Some(value("a directory on the host")?),
             "--snapshot" => out = Some(value("a PNG file")?.into()),
-            "--export-web" => export_dir = Some(value("a folder")?.into()),
-            "--title" => title = value("a text")?,
-            "--hier-depth" => {
-                hier_depth = value("a number of levels")?
-                    .parse()
-                    .map_err(|_| "--hier-depth is a number")?;
-            }
-            "--paths" => {
-                paths = value("a number of paths")?
-                    .parse()
-                    .map_err(|_| "--paths is a number")?;
-            }
-            "--size" => {
-                let v = value("WxH")?;
-                let (w, h) = v.split_once('x').ok_or("--size is WxH")?;
-                size = [
-                    w.parse().map_err(|_| "--size is WxH")?,
-                    h.parse().map_err(|_| "--size is WxH")?,
-                ];
-            }
+            "--size" => size = size_of(&value("WxH")?)?,
             "--theme" => theme = Some(value("dark, medium-dark, medium-light or light")?),
             "--scheme" => scheme = Some(value("generated or classic")?),
             "--preset" => preset = Some(value("a preset of the Layers tab")?),
@@ -176,16 +191,10 @@ fn parse() -> Result<Args, String> {
             },
         )
     });
-    let export = export_dir.map(|out| sc_ui::export::Options {
-        out,
-        title,
-        hier_depth,
-        paths,
-    });
     Ok(Args {
         spec,
         snapshot,
-        export,
+        export: (!export.out.as_os_str().is_empty()).then_some(export),
     })
 }
 

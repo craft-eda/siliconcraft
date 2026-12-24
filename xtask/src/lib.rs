@@ -283,17 +283,7 @@ pub enum Command {
     /// The workstation in the browser: build the wasm bundle of `sc-ui` and put it with the
     /// static exports of designs (`sc-ui --export-web`) in one folder for a static host. Needs
     /// `wasm-bindgen` (dev shell).
-    Web {
-        /// The folder to write.
-        #[arg(long, default_value = "target/web")]
-        out: PathBuf,
-        /// A design to export, as NAME=CHECKPOINT (repeat for more).
-        #[arg(long = "design", value_parser = web::parse_design)]
-        designs: Vec<(String, PathBuf)>,
-        /// Only check that the browser build compiles.
-        #[arg(long)]
-        check: bool,
-    },
+    Web(web::Options),
     /// Run the examples of the guide pages in a fresh example kit with the built `siliconcraft`
     /// first on `PATH`, and compare their output with the page. Needs `SC_SKY130_HD` (run
     /// inside `nix develop`).
@@ -483,18 +473,7 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::ReleaseWorker { action } => release_worker(action),
         Command::ExampleKit { action } => kit::run(&workspace_root(), &action),
         Command::Screenshots { only, out } => screenshots::run(&workspace_root(), only, out),
-        Command::Web {
-            out,
-            designs,
-            check,
-        } => web::run(
-            &workspace_root(),
-            &web::Options {
-                out,
-                designs,
-                check,
-            },
-        ),
+        Command::Web(options) => web::run(&workspace_root(), &options),
         Command::Examples { bless, only } => {
             examples::run(&workspace_root(), bless, only.as_deref())
         }

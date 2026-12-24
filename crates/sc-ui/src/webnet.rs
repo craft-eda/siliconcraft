@@ -215,10 +215,12 @@ mod tests {
     use super::*;
 
     type Callback = Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>;
+    /// The fetches asked for: the file name and where its bytes go.
+    type Asked = Arc<Mutex<Vec<(String, Callback)>>>;
 
     /// A store whose fetches are completed by the test, and the list of the files asked for.
-    fn scripted() -> (Arc<Store>, Arc<Mutex<Vec<(String, Callback)>>>) {
-        let asked: Arc<Mutex<Vec<(String, Callback)>>> = Arc::default();
+    fn scripted() -> (Arc<Store>, Asked) {
+        let asked: Asked = Arc::default();
         let a = Arc::clone(&asked);
         let fetch: Fetch =
             Box::new(move |name, done| a.lock().unwrap().push((name.to_owned(), done)));

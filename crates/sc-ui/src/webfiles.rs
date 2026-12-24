@@ -107,33 +107,70 @@ pub struct Recorder {
 
 #[derive(Debug, Default)]
 struct RecorderInner {
-    /// File name to the request that made it, the status and the body.
-    files: BTreeMap<String, (String, u16, Vec<u8>)>,
+    /// File name to the request that made it and its answer.
+    files: BTreeMap<String, Noted>,
     /// Two different requests that got one name.
     clashes: Vec<String>,
 }
 
+/// A request of the JSON routes: method, path and body.
+pub type Asked = (String, String, Option<Value>);
+
+#[derive(Debug)]
+struct Noted {
+    asked: Asked,
+    status: u16,
+    bytes: Vec<u8>,
+}
+
+/// Whether an answer is only the state of a job that is still running: the reply of a command
+/// that waits for the job (202), or the state route of the job.
+fn still_running(status: u16, bytes: &[u8]) -> bool {
+    status == 202
+        || serde_json::from_slice::<Value>(bytes)
+            .is_ok_and(|v| v["state"].as_str() == Some("running"))
+}
+
 impl Recorder {
     /// Keeps the answer to a request, when the request is one of the JSON routes. A repeated
-    /// request keeps its first answer.
+    /// request keeps its last answer.
     pub fn note(&self, method: &str, path: &str, body: Option<&Value>, status: u16, bytes: &[u8]) {
         let Some(name) = answer_file(method, path, body) else {
             return;
         };
-        let request = format!(
-            "{method} {path} {}",
-            body.map(canonical).unwrap_or_default()
-        );
+        let asked = (method.to_owned(), path.to_owned(), body.cloned());
         let mut i = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match i.files.get(&name) {
-            Some((first, ..)) if *first != request => i.clashes.push(name),
+            Some(first) if first.asked != asked => i.clashes.push(name),
             _ => {
-                i.files.insert(name, (request, status, bytes.to_vec()));
+                let bytes = bytes.to_vec();
+                i.files.insert(
+                    name,
+                    Noted {
+                        asked,
+                        status,
+                        bytes,
+                    },
+                );
             }
         }
+    }
+
+    /// The requests whose last answer says that a job is still running. In a snapshot nothing
+    /// ever finishes, so such an answer is not saved: the export asks these again.
+    #[must_use]
+    pub fn running(&self) -> Vec<Asked> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .files
+            .values()
+            .filter(|n| still_running(n.status, &n.bytes))
+            .map(|n| n.asked.clone())
+            .collect()
     }
 
     /// The files noted so far: name, status and body, ascending by name.
@@ -150,7 +187,7 @@ impl Recorder {
         }
         Ok(i.files
             .iter()
-            .map(|(n, (_, s, b))| (n.clone(), *s, b.clone()))
+            .map(|(name, n)| (name.clone(), n.status, n.bytes.clone()))
             .collect())
     }
 }
@@ -299,10 +336,10 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, c);
         let a = a.unwrap();
-        assert!(
-            a.starts_with("a/cmd.design.object-") && a.ends_with(".json"),
-            "{a}"
-        );
+        let hash = a
+            .strip_prefix("a/cmd.design.object-")
+            .and_then(|r| r.strip_suffix(".json"));
+        assert_eq!(hash.map(str::len), Some(16), "{a}");
     }
 
     #[test]
@@ -355,9 +392,43 @@ mod tests {
             .files
             .get_mut("a/meta.json")
             .unwrap()
+            .asked
             .0 = "other".into();
         r.note("GET", "/v1/meta", None, 200, b"three");
         assert!(r.files().unwrap_err().contains("a/meta.json"));
+    }
+
+    #[test]
+    fn an_answer_of_a_running_job_is_asked_again_until_the_job_has_ended() {
+        let r = Recorder::default();
+        let cmd = format!("/v1/{CID}/cmd/timing.summary");
+        let state = format!("/v1/{CID}/job/timing/state");
+        let body = json!({"n": 1});
+        r.note("GET", "/v1/meta", None, 200, b"{}");
+        r.note(
+            "POST",
+            &cmd,
+            Some(&body),
+            202,
+            br#"{"state":{"state":"running"}}"#,
+        );
+        r.note("GET", &state, None, 200, br#"{"state":"running"}"#);
+        assert_eq!(
+            r.running(),
+            vec![
+                ("POST".to_owned(), cmd.clone(), Some(body.clone())),
+                ("GET".to_owned(), state.clone(), None),
+            ]
+        );
+        r.note(
+            "POST",
+            &cmd,
+            Some(&body),
+            409,
+            br#"{"state":{"state":"unavailable"}}"#,
+        );
+        r.note("GET", &state, None, 200, br#"{"state":"unavailable"}"#);
+        assert_eq!(r.running(), Vec::new());
     }
 
     #[test]
