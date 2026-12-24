@@ -368,23 +368,33 @@ fn word(c: &Cone, proof: &Proof, v: &[Vec<bool>], by: &WordProof) {
 /// the checker of a real proof repeats a table or a solver call by its own means, all assignments
 /// decide here.
 pub(crate) fn check(cone: &Cone, goals: &[Goal], out: &Outcome) {
-    let v = all_values(cone);
+    check_on(cone, goals, out, &all_values(cone));
+}
+
+/// [`check`] with the values `v` of each node under some assignments, for a cone with too many leaves for
+/// all of them: a wrong step can get through, but the sums of the words are exact.
+pub(crate) fn check_on(cone: &Cone, goals: &[Goal], out: &Outcome, v: &[Vec<bool>]) {
     let mut u = Union::new(cone);
     let mut words = BTreeSet::new();
     let mut due: BTreeMap<usize, Vec<Goal>> = BTreeMap::new();
     for (g, d) in goals.iter().zip(&out.verdicts) {
-        let truth = fails(&v, *g);
+        let truth = fails(v, *g);
         match d {
             Verdict::Proved { steps } => {
                 assert_eq!(truth, None, "{g:?} is proved and fails");
                 due.entry(*steps as usize).or_default().push(*g);
             }
             Verdict::Refuted(leaves) => {
-                let k = leaves
-                    .iter()
-                    .enumerate()
-                    .fold(0, |k, (i, &x)| k | usize::from(x) << i);
-                let shown = v.iter().map(|r| vec![r[k]]).collect::<Vec<_>>();
+                let mut shown: Vec<Vec<bool>> = Vec::with_capacity(cone.len());
+                for n in 0..u32::try_from(cone.len()).unwrap() {
+                    let of = cone.leaf_of(n).map(|i| leaves[i as usize]);
+                    let x = of.unwrap_or_else(|| {
+                        let [a, b] = cone.fanins(n).map(|l| (n > 0).then(|| value(&shown, l, 0)));
+                        let (a, b) = (a.unwrap_or(false), b.unwrap_or(false));
+                        if cone.is_xor(n) { a ^ b } else { a & b }
+                    });
+                    shown.push(vec![x]);
+                }
                 assert!(fails(&shown, *g).is_some(), "{g:?} holds under {leaves:?}");
             }
             Verdict::Open(_) => {}
@@ -406,26 +416,23 @@ pub(crate) fn check(cone: &Cone, goals: &[Goal], out: &Outcome) {
                 assert!(hashes(cone, &u, a, b, g), "step {at}: {a:?} is not {b:?}");
             }
             Rule::Parity(k) => {
-                parity(cone, &u, &v, (a, b), &out.proof.parities[k as usize]);
+                parity(cone, &u, v, (a, b), &out.proof.parities[k as usize]);
             }
             Rule::Word(k) => {
                 let by = &out.proof.words[k as usize];
                 assert!(by.after as usize <= at, "step {at} rests on a later step");
                 assert!(by.bits.contains(&[a, b]), "step {at} is no bit of its word");
                 if words.insert(k) {
-                    word(cone, &out.proof, &v, by);
+                    word(cone, &out.proof, v, by);
                 }
             }
             Rule::Table(k) => {
-                assert_eq!(fails(&v, Goal::Equal(a, b)), None, "step {at}: {a:?} {b:?}");
+                assert_eq!(fails(v, Goal::Equal(a, b)), None, "step {at}: {a:?} {b:?}");
                 let cut = &out.proof.cuts[k as usize];
-                assert!(
-                    u.find(a) == u.find(b) || depends_on(&v, a, cut),
-                    "step {at}"
-                );
+                assert!(u.find(a) == u.find(b) || depends_on(v, a, cut), "step {at}");
             }
             Rule::Sat => {
-                assert_eq!(fails(&v, Goal::Equal(a, b)), None, "step {at}: {a:?} {b:?}");
+                assert_eq!(fails(v, Goal::Equal(a, b)), None, "step {at}: {a:?} {b:?}");
             }
         }
         u.join(a, b);

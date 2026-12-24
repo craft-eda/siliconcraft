@@ -40,7 +40,7 @@
 //!
 //! Serial parts: the hashing of the whole cone at the start (one step a gate), the order from the
 //! goals, the assignment of a round (one step for each node still in question) and the commit
-//! (the merges and the readers of the nodes merged). They grow with the cone and take a small
+//! (the merges and the readers of the nodes merged), and what the open goals read (`drop_unread`). They grow with the cone and take a small
 //! constant for each node, against the solver calls of the tasks; the design page `equivalence`
 //! has the measured share.
 //!
@@ -71,7 +71,7 @@ use crate::sweep::{HintTable, OverOpen, Pass, first_rung, marks, second_pass_fit
 use crate::task::{
     Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Stats, Task, Verdict,
 };
-use crate::word::Block;
+use crate::word::{Block, Reading};
 
 /// How [`prove_shared`] cuts its work. The numbers bound a task; none depends on the thread
 /// count.
@@ -125,6 +125,20 @@ const ROOTS: u32 = 2;
 /// calls must cost less than what waits for them.
 const ROOT_RUNGS: u8 = 5;
 
+/// What `l` stands for at the end of `to`. The way to it is made shorter.
+fn end(to: &mut [Lit], l: Lit) -> Lit {
+    let mut n = l;
+    loop {
+        let up = to[n.node() as usize].flip(n.is_compl());
+        if up == n {
+            return n;
+        }
+        let next = to[up.node() as usize].flip(up.is_compl());
+        to[n.node() as usize] = next.flip(n.is_compl());
+        n = next;
+    }
+}
+
 /// How often the budget of a call is doubled at most: 1024 times that of a first call. What stays open
 /// then does not take the whole allowance of a cone with many goals.
 const MAX_RUNG: u8 = 10;
@@ -156,6 +170,9 @@ const WORTH: usize = 4;
 
 /// The rounds of the search for words, at most.
 const WORD_ROUNDS: usize = 8;
+
+/// How often the words are searched again after the open pairs got more effort, at most.
+const WORD_TURNS: usize = 4;
 
 /// The tasks that a wave of goals makes at least, when it has as many goals.
 const TASKS: usize = 32;
@@ -396,6 +413,8 @@ struct Run<'a> {
     rung: Vec<u8>,
     /// The task of the open logic of each node: 0 for none, [`WAITS`], or the number plus one.
     label: Vec<u32>,
+    /// The nodes in question that no open goal reads for now.
+    unread: Vec<u32>,
     sim: Sim<'a>,
     /// The words of patterns so far, which name the random ones.
     words: u64,
@@ -531,6 +550,7 @@ impl<'a> Run<'a> {
             open: vec![false; n],
             rung: vec![0; n],
             label: vec![0; n],
+            unread: Vec::new(),
             sim: Sim::new(cone)?,
             words: 0,
             first: Vec::new(),
@@ -615,11 +635,25 @@ impl<'a> Run<'a> {
                 // A few hard pairs are tried with more conflicts first, as long as that is cheap
                 // for this cone. Many, or ones that stay open, can be bits of words.
                 let cheap = self.job.progress().done / CHEAP;
-                self.stats.rounds += self.roots(&mut live, base, left, cheap)?;
+                let keep = *left / 2;
+                self.stats.rounds += self.roots(&mut live, base, (left, keep), cheap)?;
                 self.stats.rounds += self.words(&mut live, base)?;
             }
             if !task.stop_at_open {
-                self.stats.rounds += self.roots(&mut live, base, left, u64::MAX)?;
+                // Half of the allowance is for the goals, whatever the turns below use.
+                let keep = *left / 2;
+                self.stats.rounds += self.roots(&mut live, base, (left, keep), u64::MAX)?;
+                // The roots merge more of what is near a word, and a pair that is still open can be a bit of one.
+                let mut turns = if self.opts.local { WORD_TURNS } else { 0 };
+                while turns > 0 && self.open_pairs(&live) > 0 {
+                    turns -= 1;
+                    let before = self.proof.len();
+                    self.stats.rounds += self.words(&mut live, base)?;
+                    if self.proof.len() == before {
+                        break;
+                    }
+                    self.stats.rounds += self.roots(&mut live, base, (left, keep), u64::MAX)?;
+                }
             }
             let rest = Effort {
                 over: OverOpen::Tenth,
@@ -1488,13 +1522,26 @@ impl<'a> Run<'a> {
     /// ([`SharedOpts::carries`]).
     fn words(&mut self, live: &mut Vec<u32>, base: Effort) -> Result<u32, ProveError> {
         let mut rounds = 0;
+        let mut apart = false;
         for _ in 0..WORD_ROUNDS {
-            self.settle_goals();
+            self.drop_unread(live);
             if !self.any_open() || self.open_pairs(live) == 0 {
                 break;
             }
             let roots = self.near_open(live).into_iter();
-            let logic = Logic::new(self.cone, &self.mark, |l| self.canon(l), roots);
+            let mut logic = Logic::new(self.cone, &self.mark, |l| self.canon(l), roots);
+            let mut whole = None;
+            if apart {
+                let to = self.apart();
+                let canon = |l: Lit| to[l.node() as usize].flip(l.is_compl());
+                logic = Logic::new(self.cone, &self.mark, canon, logic.from.iter().copied());
+                let all = logic.from.iter().copied();
+                whole = Some(Logic::new(self.cone, &self.mark, |l| self.canon(l), all));
+            }
+            let read = whole
+                .as_ref()
+                .map_or_else(|| Reading::same(&logic), |w| Reading::of(w, &logic));
+            let from = &whole.as_ref().unwrap_or(&logic).from;
             let same = |n: u32| self.digest[logic.from[n as usize] as usize];
             let adders = Adders::new(&logic, (self.opts.seed, &self.shown), &same)?;
             let (words, inner): (Vec<Bits>, Vec<Vec<Bits>>) = adders
@@ -1503,18 +1550,20 @@ impl<'a> Run<'a> {
                 .map(|c| (c.bits, c.inner))
                 .unzip();
             let after = self.proof.len();
-            let (found, cex) = self.prove_words(&words, &adders, after, false)?;
+            let (found, cex) = self.prove_words(&words, (&adders, &read, from), after, false)?;
             // The carries inside the words that hold.
             let mut inner: Vec<Bits> = (0..words.len())
                 .flat_map(|i| {
-                    let old = words[i].iter().all(|[x, y]| x == y);
+                    let old = words[i].iter().all(|&[x, y]| read.lit(x) == read.lit(y));
                     let n = found[i].proof.words.first().map_or(0, |w| w.bits.len());
                     let n = if old { usize::MAX } else { n };
                     inner[i].iter().filter(move |w| w.len() <= n)
                 })
                 .cloned()
                 .collect();
-            let worth_it = |f: &Found| f.proof.steps.len() >= WORTH;
+            // What is left for the nodes apart is a few hard bits, each with much over it.
+            let least = if apart { 1 } else { WORTH };
+            let worth_it = |f: &Found| f.proof.steps.len() >= least;
             let mut proved = found.iter().any(worth_it);
             self.commit(found, &cex)?;
             let mut more = proved;
@@ -1536,14 +1585,16 @@ impl<'a> Run<'a> {
                 if ask.is_empty() {
                     break;
                 }
-                let (found, cex) = self.prove_words(&ask, &adders, after, true)?;
+                let (found, cex) = self.prove_words(&ask, (&adders, &read, from), after, true)?;
                 more = found.iter().any(|f| !f.proof.steps.is_empty());
                 proved |= more;
                 self.commit(found, &cex)?;
             }
-            if !proved {
+            // Once more with the nodes apart that only a proof merged, when the merged ones show no word.
+            if !proved && apart {
                 break;
             }
+            apart |= !proved;
         }
         Ok(rounds)
     }
@@ -1553,23 +1604,80 @@ impl<'a> Run<'a> {
     fn prove_words(
         &self,
         words: &[Bits],
-        adders: &Adders<'_>,
+        (adders, read, from): (&Adders<'_>, &Reading<'_>, &[u32]),
         after: u32,
         carry: bool,
     ) -> Result<(Vec<Found>, Packed), ProveError> {
         let _span = tracing::info_span!("shared_words", words = words.len(), carry).entered();
         self.run(words, |_, bits, solver, job, _| {
             let mut out = Found::default();
-            let proof = Block::new(adders, solver, job).prove(bits)?;
+            let mut block = Block::new(adders, read, solver, job);
+            let proof = block.prove(bits)?;
+            // The leaves by their numbers in the whole cone.
+            let leaf = |(n, x): (u32, u64)| Some((self.cone.leaf_of(from[n as usize])?, x));
+            out.words = (block.patterns().into_iter())
+                .map(|w| w.into_iter().filter_map(leaf).collect())
+                .collect();
             if let Some(mut w) = proof.filter(|w| !carry || w.bits.len() == bits.len()) {
                 w.after = after;
                 let new = if carry { bits.len() - 1 } else { 0 };
                 out.proof.push_word(w, new);
             }
             out.merged = out.proof.len();
-            out.proof = out.proof.map(|n| adders.logic.from[n as usize]);
+            out.proof = out.proof.map(|n| from[n as usize]);
             Ok(out)
         })
+    }
+
+    /// What each node stands for when nodes of one side stay apart that are merged by anything but
+    /// their structure. A node of the second side stands for one of the first where a proof made them
+    /// equal, but for one only: the first pair in the order of the proof.
+    ///
+    /// Serial and one pass over the proof, because each step reads what those before it did. It runs
+    /// only when no word is found otherwise.
+    fn apart(&self) -> Vec<Lit> {
+        let mut to: Vec<Lit> = (0..self.cone.end()).map(|n| Lit::new(n, false)).collect();
+        // Per node that stands for itself, whether nodes of the first and of the second side are in it.
+        let split = self.cone.split();
+        let mut sides: Vec<u8> = (0..self.cone.end())
+            .map(|n| 1 << u8::from(n >= split))
+            .collect();
+        // A node that is proved constant stays apart too.
+        sides[0] = 3;
+        for s in &self.proof.steps {
+            let (a, b) = (end(&mut to, s.a), end(&mut to, s.b));
+            if a.node() == b.node() {
+                continue;
+            }
+            let own = sides[a.node() as usize] & sides[b.node() as usize] == 0;
+            if !own && !matches!(s.by, Rule::Hash(g) if self.is_shown(&mut to, s.a.node(), g)) {
+                continue;
+            }
+            let (low, high) = if a.node() < b.node() { (a, b) } else { (b, a) };
+            to[high.node() as usize] = low.flip(high.is_compl());
+            sides[low.node() as usize] |= sides[high.node() as usize];
+        }
+        for n in 0..self.cone.end() {
+            to[n as usize] = end(&mut to, Lit::new(n, false));
+        }
+        to
+    }
+
+    /// Whether gates `n` and `g` have one structure when their fanins are read through `to`.
+    fn is_shown(&self, to: &mut [Lit], n: u32, g: u32) -> bool {
+        if g == 0 || !self.cone.is_gate(n) || self.cone.is_xor(n) != self.cone.is_xor(g) {
+            return false;
+        }
+        let xor = self.cone.is_xor(n);
+        let mut key = |n: u32| {
+            let mut k = self
+                .cone
+                .fanins(n)
+                .map(|l| end(to, l).flip(xor && end(to, l).is_compl()));
+            k.sort_unstable();
+            k
+        };
+        key(n) == key(g)
     }
 
     /// Asks the open pairs of `live` again, with the budget of a call doubled each time, while the
@@ -1582,13 +1690,13 @@ impl<'a> Run<'a> {
         &mut self,
         live: &mut Vec<u32>,
         base: Effort,
-        left: &mut u64,
+        (left, keep): (&mut u64, u64),
         most: u64,
     ) -> Result<u32, ProveError> {
-        let keep = *left / 2;
         let mut ladder = Ladder::new(first_rung(self.opts), *left);
         let mut rounds = 0;
         for rung in 1..=MAX_RUNG {
+            self.drop_unread(live);
             let budget = ladder.double();
             let open = |r: &Run<'_>, n: u32| r.open[n as usize] && !r.is_replaced(n);
             let count = live.iter().filter(|&&n| open(self, n)).count() as u64;
@@ -1645,6 +1753,43 @@ impl<'a> Run<'a> {
             now = next;
         }
         out
+    }
+
+    /// Leaves in `live` only what an open goal still reads. Once a node is merged with one of the first side
+    /// nothing under it matters, and its pairs can be hard: the first stages of a fast carry agree with
+    /// the last one by the range of a word only. A node that was taken out and is read again, because
+    /// another one was merged with it, comes back and is asked again.
+    ///
+    /// One serial step for each gate that is read. It runs before a round of calls.
+    fn drop_unread(&mut self, live: &mut Vec<u32>) {
+        self.settle_goals();
+        let mut used = vec![false; self.cone.len()];
+        let open = self.goals.iter().zip(&self.verdicts);
+        let goals = open
+            .filter(|(_, v)| v.is_open())
+            .flat_map(|(g, _)| g.lits());
+        let mut stack: Vec<u32> = goals.map(|l| self.canon(l).node()).collect();
+        while let Some(n) = stack.pop() {
+            let second = n >= self.cone.split() && self.cone.is_gate(n);
+            if second && !std::mem::replace(&mut used[n as usize], true) {
+                stack.extend(self.cone.fanins(n).map(|l| self.canon(l).node()));
+            }
+        }
+        let was = std::mem::take(&mut self.unread);
+        let (back, mut unread): (Vec<u32>, Vec<u32>) =
+            was.into_iter().partition(|&n| used[n as usize]);
+        unread.extend(live.iter().filter(|&&n| !used[n as usize]));
+        unread.retain(|&n| !self.is_replaced(n));
+        self.unread = unread;
+        live.retain(|&n| used[n as usize]);
+        if !back.is_empty() {
+            for &n in &back {
+                self.ask_again(n);
+            }
+            live.extend(back);
+            // The fanins of a gate are before it.
+            live.sort_unstable();
+        }
     }
 
     /// The number of nodes of `live` whose pair is open.

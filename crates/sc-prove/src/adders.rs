@@ -762,13 +762,8 @@ fn cuts(logic: &Logic) -> Vec<Vec<Cut>> {
 fn node_cuts(logic: &Logic, done: &[Vec<Cut>], g: u32) -> Vec<Cut> {
     let to = logic.to[g as usize];
     let flip = |t: u8, c: bool| if c { !t } else { t };
-    if to.node() == 0 {
-        return vec![Cut {
-            of: [0; 3],
-            k: 0,
-            table: flip(0, to.is_compl()),
-        }];
-    }
+    // A gate that is constant by the range of a word keeps its logic too: without it the last stage of a
+    // sum is the stage before it, which is none.
     let mut cuts: Vec<Cut> = Vec::new();
     if logic.cone.is_gate(g) {
         let [a, b] = logic.cone.fanins(g);
@@ -789,23 +784,31 @@ fn node_cuts(logic: &Logic, done: &[Vec<Cut>], g: u32) -> Vec<Cut> {
                     }
                 }
                 of[..k].sort_unstable();
-                if !fits || cuts.iter().any(|c| c.leaves() == &of[..k]) {
+                if !fits {
                     continue;
                 }
                 let p = flip(x.over(&of[..k]), a.is_compl());
                 let q = flip(y.over(&of[..k]), b.is_compl());
+                let table = if xor { p ^ q } else { p & q };
+                // With a fanin that is constant the same nodes can give two functions.
+                if cuts
+                    .iter()
+                    .any(|c| c.leaves() == &of[..k] && c.table == table)
+                {
+                    continue;
+                }
                 cuts.push(Cut {
                     of,
                     k: u8::try_from(k).unwrap_or(3),
-                    table: if xor { p ^ q } else { p & q },
+                    table,
                 });
             }
         }
     }
     let own = Cut {
         of: [to.node(), 0, 0],
-        k: 1,
-        table: flip(VARS[0], to.is_compl()),
+        k: u8::from(to.node() != 0),
+        table: flip(if to.node() == 0 { 0 } else { VARS[0] }, to.is_compl()),
     };
     if to.node() != g && (to.node() < logic.split) == (g < logic.split) {
         for c in &done[to.node() as usize] {

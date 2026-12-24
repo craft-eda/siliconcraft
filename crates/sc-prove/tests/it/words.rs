@@ -574,13 +574,13 @@ fn adder(c: &mut Cone, x: &[Lit], y: &[Lit], other: bool, wrong: Option<(usize, 
     out
 }
 
-/// The carries inside a word are asked only on demand, and here they close the last goals.
+/// The carries inside a word are asked only on demand, and each is the top bit of a word of its own.
 #[test]
-fn the_carries_inside_a_word_close_the_goals_over_them() {
+fn the_carries_inside_a_word_are_proved_on_demand() {
     let archs = [arch("adbns"), arch("adkns")];
     let (cone, goals, _) = pair(shape(12, 24, 24, false), archs, Fault::None);
     let opts = opts(10, 2000);
-    let open = |carries| {
+    let words = |carries| {
         let task = Task {
             cone: &cone,
             goals: &goals,
@@ -599,8 +599,8 @@ fn the_carries_inside_a_word_close_the_goals_over_them() {
         };
         let out = at(1);
         assert!(out == at(4), "carries: {carries}");
-        out.0.verdicts.iter().filter(|v| v.is_open()).count()
+        assert!(!out.0.verdicts.iter().any(Verdict::is_open));
+        out.0.proof.words.len()
     };
-    assert!(open(false) > 0);
-    assert_eq!(open(true), 0);
+    assert!(words(true) > words(false) + 4);
 }

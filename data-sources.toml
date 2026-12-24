@@ -605,6 +605,20 @@ source = "model and witness pairs of the test of certifaiger 10.4.0 (MIT, Froley
 how = "copied unmodified for the nix install check"
 
 [[data]]
+path = "crates/sc-prove/tests/cones/*.sv"
+origin = "written"
+licence = "Apache-2.0"
+source = "two multipliers written for the tests of the word search, mac.sv after the single-cycle multiplier of Ibex (Apache-2.0)"
+how = "hand-written"
+
+[[data]]
+path = "crates/sc-prove/tests/cones/*.txt"
+origin = "generated"
+licence = "Apache-2.0"
+source = "mac.sv (H = 4) and mul.sv (A x B = 8 x 8, 8 x 7 and 9 x 5; SA = SB = 2, PART = 1) in the folder, written after the single-cycle multiplier of Ibex (Apache-2.0), synthesized with our tool on the cells of sky130_fd_sc_hd (Apache-2.0)"
+how = "the question that the engine `cones` of `equiv.netlist` gives to `sc_prove::prove_shared`, written as text: leaves, gates of both sides, goals"
+
+[[data]]
 path = "crates/sc-equiv-cert/tests/fixtures/**"
 except = ["crates/sc-equiv-cert/tests/fixtures/{model,witness,forged,comb-model,comb-witness}.aag"]
 origin = "written"
