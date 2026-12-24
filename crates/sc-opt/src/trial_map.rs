@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
-use sc_bit::{BitIr, Lit};
-use sc_core::id::{ModuleId, NetId};
+use sc_bit::{BModuleId, BitIr, Lit};
+use sc_core::id::{InstId, ModuleId, NetId};
 use sc_db::{Db, LibSet, block::BlockCopy};
 use sc_kernel::{Analyses, Env, fail_in};
 use sc_synth::timing::ModuleNets;
@@ -419,4 +419,192 @@ pub(crate) fn slack_in(
         .iter()
         .map(|n| n.map_or(f64::NAN, |_| slack.next().unwrap_or(f64::NAN)))
         .collect())
+}
+
+/// The time of one node of a Bit IR module in a trial.
+#[derive(Copy, Clone, Debug, PartialEq)]
+#[allow(
+    dead_code,
+    reason = "the profile of a trial for the passes that gate on it; no pass of the crate reads it"
+)]
+pub(crate) struct NodeTime {
+    /// The node.
+    pub(crate) node: u32,
+    /// The arrival of its net in ps, NaN without one.
+    pub(crate) arrival: f64,
+    /// The slack of its net in ps, `+inf` without a required time. Read at the net of the
+    /// table whatever `arrival_trusted` says: the output net of a region is kept by the remap.
+    pub(crate) slack: f64,
+    /// Whether the net still carries the signal of the node. The timing remap of the trial
+    /// replaces the cells of its regions and reuses their inner nets for other signals, so the
+    /// net of a literal names its signal only when the literal is a cut point (no gate of the
+    /// cover) or its gates are still in the design; with units or copies the instances are
+    /// those of another design, and only the cut points are trusted.
+    pub(crate) arrival_trusted: bool,
+}
+
+/// The literal of node `n`.
+fn lit_of(n: u32) -> Lit {
+    Lit::new(sc_bit::NodeId::new(n), false)
+}
+
+/// The nodes of module entry `e` that have a net, ascending, with the net of the literal or of
+/// its complement (the first copy).
+fn nodes_with_nets(e: &ModuleNets) -> Vec<(u32, NetId)> {
+    let mut out: Vec<(u32, NetId)> = Vec::new();
+    for &(l, n) in &e.nets {
+        let node = l.node().raw();
+        if node != 0 && out.last().is_none_or(|x| x.0 != node) {
+            out.push((node, n));
+        }
+    }
+    out
+}
+
+/// The times of the nodes of `e` in the timer `prov` of `fork` (`arrival_trusted` not set).
+fn read_entry(
+    env: &Env,
+    prov: &mut sc_kernel::Lease<Timing>,
+    fork: &Db,
+    e: &ModuleNets,
+) -> Result<Vec<NodeTime>, Diagnostic> {
+    let nodes = nodes_with_nets(e);
+    let nets: Vec<NetId> = nodes.iter().map(|x| x.1).collect();
+    let leaves: Vec<Option<NetId>> = nets.iter().copied().map(Some).collect();
+    let b = prov
+        .gain(fork, env)?
+        .boundary(e.module, &[], &leaves, &[], &env.job)?;
+    let slack = prov.gain(fork, env)?.net_slack(&nets, &env.job)?;
+    Ok(nodes
+        .iter()
+        .zip(b.arrival.iter().zip(&slack))
+        .map(|(&(node, _), (&arrival, &slack))| NodeTime {
+            node,
+            arrival,
+            slack,
+            arrival_trusted: false,
+        })
+        .collect())
+}
+
+/// The worse of two reads of the same nodes (a module and a copy of it): the later arrival, the
+/// smaller slack. Both are ascending by node; a node of one only keeps its time.
+fn worst(a: Vec<NodeTime>, b: &[NodeTime]) -> Vec<NodeTime> {
+    let mut out = a;
+    for x in b {
+        match out.binary_search_by_key(&x.node, |y| y.node) {
+            Ok(i) => {
+                let y = &mut out[i];
+                if !x.arrival.is_nan() && (y.arrival.is_nan() || x.arrival > y.arrival) {
+                    y.arrival = x.arrival;
+                }
+                if x.slack < y.slack {
+                    y.slack = x.slack;
+                }
+            }
+            Err(i) => out.insert(i, *x),
+        }
+    }
+    out
+}
+
+/// The arrival and slack of every node with a net of each module of `bit` that the trial maps,
+/// ascending by module and by node; met nodes are listed too. A module that a unit holds is
+/// read in that unit, else in the top; with copies, the worst over the module and its copies.
+/// The reads are serial (the timer view takes `&mut self`), one call for each module, sized by
+/// its nodes with a net.
+///
+/// # Errors
+/// The errors of the timer; a cancelled job.
+#[allow(
+    dead_code,
+    reason = "the profile of a trial for the passes that gate on it; no pass of the crate reads it"
+)]
+pub(crate) fn node_times(
+    env: &Env,
+    t: &mut Trial,
+    bit: &BitIr,
+) -> Result<Vec<(BModuleId, Vec<NodeTime>)>, Diagnostic> {
+    let mut out = Vec::new();
+    for m in bit.modules() {
+        env.job.check()?;
+        let Some(e) = t.nets.module(m) else { continue };
+        let mut times = if t.units.is_empty() {
+            let mut w = read_entry(env, &mut t.prov, &t.fork, e)?;
+            for c in t.copies.iter().filter(|c| c.bit == m) {
+                let more = read_entry(env, &mut t.prov, &t.fork, c)?;
+                w = worst(w, &more);
+            }
+            w
+        } else {
+            match t
+                .units
+                .iter_mut()
+                .find(|u| u.copy.members().binary_search(&e.module).is_ok())
+            {
+                Some(u) => read_entry(env, &mut u.prov, u.copy.db(), e)?,
+                None => read_entry(env, &mut t.prov, &t.fork, e)?,
+            }
+        };
+        let plain = t.units.is_empty() && t.copies.iter().all(|c| c.bit != m);
+        let snap = t.fork.snapshot();
+        let alive = |i: &(Lit, InstId)| snap.design.insts.is_alive(i.1);
+        for x in &mut times {
+            let (p, n) = (lit_of(x.node), lit_of(x.node).not());
+            let (gp, gn) = (e.gates_of(p), e.gates_of(n));
+            x.arrival_trusted =
+                (gp.is_empty() && gn.is_empty()) || (plain && gp.iter().chain(gn).all(alive));
+        }
+        out.push((m, times));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(node: u32, arrival: f64, slack: f64) -> NodeTime {
+        NodeTime {
+            node,
+            arrival,
+            slack,
+            arrival_trusted: false,
+        }
+    }
+
+    /// The worse of two reads takes the later arrival and the smaller slack, and keeps a node of
+    /// one read only.
+    #[test]
+    fn the_worst_of_two_reads_is_the_later_arrival_and_the_smaller_slack() {
+        let a = vec![t(1, 10.0, 5.0), t(3, f64::NAN, f64::INFINITY)];
+        let b = [t(1, 12.0, 7.0), t(2, 1.0, -1.0), t(3, 4.0, 2.0)];
+        let w = worst(a, &b);
+        let got: Vec<(u32, f64, f64)> = w.iter().map(|x| (x.node, x.arrival, x.slack)).collect();
+        assert_eq!(
+            got,
+            vec![(1, 12.0, 5.0), (2, 1.0, -1.0), (3, 4.0, 2.0)],
+            "{got:?}"
+        );
+    }
+
+    /// A node with a net on its literal and on its complement is listed once.
+    #[test]
+    fn a_node_with_two_nets_is_listed_once() {
+        let e = ModuleNets {
+            bit: BModuleId::new(0),
+            module: ModuleId::new(0),
+            nets: vec![
+                (lit_of(0), NetId::new(9)),
+                (lit_of(2), NetId::new(4)),
+                (lit_of(2).not(), NetId::new(5)),
+                (lit_of(3).not(), NetId::new(6)),
+            ],
+            gates: Vec::new(),
+        };
+        assert_eq!(
+            nodes_with_nets(&e),
+            vec![(2, NetId::new(4)), (3, NetId::new(6))]
+        );
+    }
 }
