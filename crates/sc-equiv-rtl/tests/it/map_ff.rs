@@ -21,7 +21,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0121, EQV0126, EQV0147, EQV0154, EQV0155, EQV0156, EQV0158};
+use sc_equiv_rtl::codes::{EQV0101, EQV0121, EQV0126, EQV0147, EQV0154, EQV0155, EQV0156};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::proc_ff::SUPPORTED;
 
@@ -225,21 +225,28 @@ fn default_setter_reaches_the_members_of_a_nested_packed_struct() {
     );
 }
 
+/// A default setter as the reset value of unpacked structs, one of them with members of its own
+/// width (10.9.2).
 #[test]
-fn default_setter_over_a_member_the_mapping_does_not_read_is_eqv0158_with_position() {
-    let d = err("ff_default_unread");
-    assert_eq!(d[0].code(), EQV0158, "{}", msgs(&d));
-    assert!(
-        d[0].message
-            .contains("the default setter covers a member of a type the mapping does not read"),
-        "{}",
-        msgs(&d)
-    );
-    assert!(
-        d[0].message.contains("ff_default_unread.sv:16:43"),
-        "{}",
-        msgs(&d)
-    );
+fn a_default_setter_resets_the_registers_of_an_unpacked_struct() {
+    let m = ok("ff_default_unpacked");
+    let step = |rst: &'static str, d: &'static str| [("rst_n", rst), ("d", d)];
+    let steps = [
+        step("1", "0"),
+        step("0", "1"),
+        step("1", "1"),
+        step("1", "0"),
+        step("1", "0"),
+        step("1", "0"),
+    ];
+    let steps: Vec<&[(&str, &str)]> = steps.iter().map(|s| &s[..]).collect();
+    let q: Vec<String> = run(&m, "clk", &steps)
+        .iter()
+        .map(|r| r["q"].clone())
+        .collect();
+    // The registers start at 1 in this trace, the reset clears both stages, and the 1 of step 2
+    // passes them.
+    assert_eq!(q, ["1", "0", "0", "0", "1", "0"]);
 }
 
 fn msgs(d: &[Diagnostic]) -> String {

@@ -622,14 +622,13 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0158,
         summary: "assignment pattern not mapped",
         explanation: "An assignment pattern is not a constant and is not of a form the \
-                      mapping reads: its target is a packed union or not a packed struct, \
-                      packed array or unpacked array, it has a type or index setter, or a \
-                      `default` setter would have to be turned from four-state to \
-                      two-state, widened although it is no constant, or applied to a \
-                      member of a type the mapping does not read. A default is used whole \
-                      for a member of its own type or a simple bit vector (cut to the low \
-                      bits if it is wider, extended if it is a narrower constant) and \
-                      applies to the members of any other packed struct or array member. \
+                      mapping reads: its target is no struct and no array, it has a type or \
+                      index setter, or a `default` setter would have to be widened \
+                      although it is no constant, or fills an enum with ones or x. A \
+                      default is used whole for a member of \
+                      its own type and for a member that is no struct and no array (cut to \
+                      the low bits if it is wider, extended if it is a narrower constant) \
+                      and applies to the members of any other struct or array member. \
                       Write the members out or give the default the member type. \
                       Severity: error.",
     },

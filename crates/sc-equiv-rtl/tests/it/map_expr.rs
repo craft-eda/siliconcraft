@@ -1288,3 +1288,43 @@ fn a_default_that_depends_on_its_context_width_is_not_extended() {
         );
     }
 }
+
+/// Patterns of unpacked structs, and defaults over an enum and a packed union (10.9.1, 10.9.2),
+/// against the table of a simulator.
+#[test]
+fn patterns_of_structs_and_their_defaults_match_the_simulator() {
+    let rows = crate::map_stream::table("pattern_default", &Rules::exact());
+    assert_eq!(rows, Ok(24));
+}
+
+/// By hand from 10.9.2 and 6.11.2: the default of the outer struct does not reach the inner one,
+/// which has a setter; its low bits fill each element of the array; an x bit of a constant is 0
+/// in a two-state member and stays in a four-state one. Verilator 5.048 gives a member that is an
+/// unpacked struct the default as one value; 10.9.2 gives it to each member of the struct.
+#[test]
+fn defaults_reach_the_elements_of_a_nested_array_and_the_state_of_the_member() {
+    let m = crate::map_stream::ok("pattern_nested", &Rules::exact());
+    let got = crate::map_comb::run(&m, &[("a", "10")]);
+    let want = [
+        ("y_a0", "10"),
+        ("y_a1", "01"),
+        ("y_b0", "01"),
+        ("y_b1", "01"),
+        ("y_l", "110"),
+        ("y_st", "0101101101"),
+        ("y_two", "1001"),
+        ("y_four", "10x1"),
+    ];
+    for (o, v) in want {
+        assert_eq!(got[o], v, "{o}");
+    }
+}
+
+#[test]
+fn a_default_that_fills_an_enum_with_ones_is_eqv0158() {
+    crate::map_stream::refused(
+        "pattern_enum_ones",
+        &sc_equiv_rtl::codes::EQV0158,
+        "fills an enum with an unbased literal other than '0",
+    );
+}

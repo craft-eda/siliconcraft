@@ -2165,18 +2165,19 @@ fn no_pattern(e: &Node, why: &str) -> Vec<Diagnostic> {
     .with_payload(crate::ast::at_payload(e)))
 }
 
-/// One member of a packed struct or element of a packed array: width, state, the field node (a
-/// struct member only) and the resolved type.
+/// One member of a struct or element of an array: width, state, the field node (a struct member
+/// only) and the resolved type.
 type Slot = (u32, bool, Option<NodeId>, NodeId);
 
-/// The members of the packed struct, packed array or unpacked array type `tid` of `width` bits, most significant
-/// first; `None` for any other type.
+/// The members of the struct (packed or unpacked) or the elements of the array (packed or
+/// unpacked) type `tid` of `width` bits, in the order of their declaration; `None` for any other
+/// type. [`join_slots`] puts their values together.
 fn pattern_slots(ctx: &mut ExprCtx<'_>, tid: NodeId, width: u32) -> R<Option<Vec<Slot>>> {
     let ast = ctx.ast;
     let tnode = ast.node(tid).map_err(one)?;
     let mut slots: Vec<Slot> = Vec::new();
     match tnode.kind.as_str() {
-        "PackedStructType" => {
+        kind @ ("PackedStructType" | "UnpackedStructType") => {
             let mut fields: Vec<(u32, Slot)> = Vec::new();
             if let Some(Value::List(items)) = tnode.get("members") {
                 for it in items {
@@ -2208,6 +2209,10 @@ fn pattern_slots(ctx: &mut ExprCtx<'_>, tid: NodeId, width: u32) -> R<Option<Vec
                 return Err(invariant(tnode, "the fields do not tile the struct"));
             }
             slots.extend(fields.into_iter().map(|(_, slot)| slot));
+            if kind == "UnpackedStructType" {
+                // The first member is at bit 0 (see `array::elements`).
+                slots.reverse();
+            }
         }
         "PackedArrayType" => {
             let elem = ctx.type_ref(tnode, "elementType", 0)?;
@@ -2242,13 +2247,28 @@ fn pattern_slots(ctx: &mut ExprCtx<'_>, tid: NodeId, width: u32) -> R<Option<Vec
     Ok(Some(slots))
 }
 
-/// Whether the type `tid` is a simple bit vector type: a scalar, a predefined integer type or a
-/// packed array of a scalar (IEEE 1800-2023 6.11.1 and 10.9.1).
-fn simple_bit_vector(ctx: &ExprCtx<'_>, tid: NodeId) -> R<bool> {
+/// The value of the type `tid` whose members or elements have the values `parts`, in the order
+/// of [`pattern_slots`]: the first one is in the most significant bits (7.2.1, 7.4.1), in an
+/// unpacked struct, whose layout is ours, in the least significant ones.
+fn join_slots(ctx: &mut ExprCtx<'_>, tid: NodeId, mut parts: Vec<SigId>, width: u32) -> R<SigId> {
+    if ctx.ast.node(tid).map_err(one)?.kind == "UnpackedStructType" {
+        parts.reverse();
+    }
+    match parts.as_slice() {
+        [one] => Ok(*one),
+        _ => ctx.emit(Op::Concat, &parts, width),
+    }
+}
+
+/// Whether a `default` setter gives a member of the type `tid` its value as a whole: a simple bit
+/// vector (a scalar, a predefined integer or a packed array of a scalar, 6.11.1), and any other
+/// type that is no array and no struct, so an enum and a packed union (IEEE 1800-2023 10.9.1 and
+/// 10.9.2: the value is cast to the type of the member).
+fn takes_default_whole(ctx: &ExprCtx<'_>, tid: NodeId) -> R<bool> {
     let ast = ctx.ast;
     let t = ast.node(tid).map_err(one)?;
     Ok(match t.kind.as_str() {
-        "ScalarType" | "PredefinedIntegerType" => true,
+        "ScalarType" | "PredefinedIntegerType" | "EnumType" | "PackedUnionType" => true,
         "PackedArrayType" => {
             let et = ctx.resolved_type(t, "elementType")?;
             ast.node(et).map_err(one)?.kind == "ScalarType"
@@ -2316,10 +2336,11 @@ fn extend_default(
 }
 
 /// The value of a member of type `tid` that no setter names, from the `default` setter `d`
-/// (10.9.1, 10.9.2): `d` itself if the member has the type of `d` or is a simple bit vector (cast
-/// to the member: equal width, or the low bits when `d` is wider); otherwise the default applies
-/// to each member or element of the member in the same way. A cast that widens or turns a
-/// four-state value into a two-state one is not mapped (`EQV0158`). `dsig` is `d` mapped once.
+/// (10.9.1, 10.9.2): `d` itself if the member has the type of `d` or is no array and no struct
+/// (cast to the member: equal width, the low bits when `d` is wider, [`extend_default`] when it is
+/// narrower; an x or z bit of a constant is 0 in a two-state member, 6.11.2); otherwise the
+/// default applies to each member or element of the member in the same way. `dsig` is `d` mapped
+/// once.
 fn default_member(
     ctx: &mut ExprCtx<'_>,
     e: &Node,
@@ -2334,8 +2355,8 @@ fn default_member(
     let dt = ctx.type_of(d)?;
     let mt = ctx.type_node(tid, 0)?;
     let same = ctx.resolved_type(d, "type").is_ok_and(|x| x == tid);
-    if same || simple_bit_vector(ctx, tid)? {
-        return match dt.width.cmp(&mt.width) {
+    if same || takes_default_whole(ctx, tid)? {
+        let out = match dt.width.cmp(&mt.width) {
             std::cmp::Ordering::Equal => Ok(dsig),
             std::cmp::Ordering::Greater => ctx.emit(
                 Op::Slice {
@@ -2345,8 +2366,36 @@ fn default_member(
                 &[dsig],
                 mt.width,
             ),
-            std::cmp::Ordering::Less => extend_default(ctx, e, d, dsig, dt, mt.width),
-        };
+            std::cmp::Ordering::Less => {
+                let out = extend_default(ctx, e, d, dsig, dt, mt.width)?;
+                // `'1` fills the member in an assignment (5.7.1), and is the value 1 in the cast
+                // that an enum needs (6.19.3, 6.24.1: the operand is self-determined). 10.9.2
+                // asks for both, so only `'0`, which is 0 either way, is read.
+                if d.kind == "UnbasedUnsizedIntegerLiteral"
+                    && ctx.ast.node(tid).map_err(one)?.kind == "EnumType"
+                    && ctx
+                        .fold(out)
+                        .is_none_or(|v| v.bits().iter().any(|b| *b != Bit4::Zero))
+                {
+                    return Err(no_pattern(
+                        e,
+                        "the default setter fills an enum with an unbased literal other than '0",
+                    ));
+                }
+                Ok(out)
+            }
+        }?;
+        if dt.four_state
+            && !mt.four_state
+            && let Some(v) = ctx.fold(out).filter(|v| !v.is_two_valued())
+        {
+            let known = v.bits().iter().map(|b| match b {
+                Bit4::One => Bit4::One,
+                _ => Bit4::Zero,
+            });
+            return ctx.constant(Bits4::new(known.collect()));
+        }
+        return Ok(out);
     }
     let Some(slots) = pattern_slots(ctx, tid, mt.width)? else {
         return Err(no_pattern(
@@ -2358,17 +2407,14 @@ fn default_member(
     for (_, _, _, stid) in &slots {
         parts.push(default_member(ctx, e, d, dsig, *stid, depth + 1)?);
     }
-    let out = match parts.as_slice() {
-        [one] => *one,
-        _ => ctx.emit(Op::Concat, &parts, mt.width)?,
-    };
+    let out = join_slots(ctx, tid, parts, mt.width)?;
     ctx.expect_width(e, out, mt.width, "the member")
 }
 
-/// An assignment pattern of a packed struct, a packed array or an unpacked array (IEEE 1800-2023 10.9.1, 10.9.2).
-/// A pattern slang folded to a constant is that constant. Any other is the concatenation of its
-/// members, the first member in the most significant bits (7.2.1, 7.4.1): a member from the
-/// pattern, or from the `default` setter ([`default_member`]).
+/// An assignment pattern of a struct or an array, packed or unpacked (IEEE 1800-2023 10.9.1, 10.9.2).
+/// A pattern of a packed type slang folded to a constant is that constant. Any other is its
+/// members put together ([`join_slots`]): a member from the pattern, or from the `default` setter
+/// ([`default_member`]).
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
@@ -2377,16 +2423,19 @@ fn default_member(
 fn pattern(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let ast = ctx.ast;
     let ty = ctx.type_of(e)?;
-    if let Some(Value::Const(t)) = e.get("constant") {
+    let tid = ctx.resolved_type(e, "type")?;
+    // The constant of an unpacked type is printed member by member (`[1,2]`): the setters below
+    // give the same value.
+    let packed = !matches!(
+        ast.node(tid).map_err(one)?.kind.as_str(),
+        "UnpackedStructType" | "FixedSizeUnpackedArrayType"
+    );
+    if packed && let Some(Value::Const(t)) = e.get("constant") {
         let bits = parse_int(t, ty.target()).map_err(one)?;
         return ctx.constant(bits);
     }
-    let tid = ctx.resolved_type(e, "type")?;
     let Some(slots) = pattern_slots(ctx, tid, ty.width)? else {
-        return Err(no_pattern(
-            e,
-            "the target is not a packed struct, a packed array or an unpacked array",
-        ));
+        return Err(no_pattern(e, "the target is not a struct or an array"));
     };
     let mut setters: Vec<Option<&Node>> = vec![None; slots.len()];
     let mut default: Option<&Node> = None;
@@ -2479,11 +2528,10 @@ fn pattern(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         };
         parts.push(sig);
     }
-    let out = match parts.as_slice() {
-        [] => return Err(invariant(e, "an empty pattern")),
-        [one] => *one,
-        _ => ctx.emit(Op::Concat, &parts, ty.width)?,
-    };
+    if parts.is_empty() {
+        return Err(invariant(e, "an empty pattern"));
+    }
+    let out = join_slots(ctx, tid, parts, ty.width)?;
     ctx.expect_width(e, out, ty.width, "the pattern")
 }
 

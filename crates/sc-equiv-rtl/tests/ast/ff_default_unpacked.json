@@ -10,25 +10,25 @@
 "addr": 2,
 "members": [
 {
-"name": "bad_t",
+"name": "pair_t",
 "kind": "TypeAlias",
-"source_file": "ff_default_unread.sv",
-"source_line": 6,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 5,
 "source_column": 3,
 "addr": 3,
 "target": {
 "name": "",
 "kind": "UnpackedStructType",
-"source_file": "ff_default_unread.sv",
-"source_line": 3,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 2,
 "source_column": 9,
 "addr": 4,
 "members": [
 {
 "name": "x",
 "kind": "Field",
-"source_file": "ff_default_unread.sv",
-"source_line": 4,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 3,
 "source_column": 15,
 "addr": 5,
 "type": {
@@ -51,8 +51,8 @@
 {
 "name": "y",
 "kind": "Field",
-"source_file": "ff_default_unread.sv",
-"source_line": 5,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 4,
 "source_column": 15,
 "addr": 8,
 "type": {
@@ -70,25 +70,25 @@
 ]
 },
 {
-"name": "ff_default_unread",
+"name": "ff_default_unpacked",
 "kind": "Instance",
-"source_file": "ff_default_unread.sv",
-"source_line": 7,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 6,
 "source_column": 8,
 "addr": 9,
 "body": {
-"name": "ff_default_unread",
+"name": "ff_default_unpacked",
 "kind": "InstanceBody",
-"source_file": "ff_default_unread.sv",
-"source_line": 7,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 6,
 "source_column": 8,
 "addr": 10,
 "members": [
 {
 "name": "clk",
 "kind": "Port",
-"source_file": "ff_default_unread.sv",
-"source_line": 8,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 7,
 "source_column": 18,
 "addr": 11,
 "type": {
@@ -102,8 +102,8 @@
 {
 "name": "clk",
 "kind": "Net",
-"source_file": "ff_default_unread.sv",
-"source_line": 8,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 7,
 "source_column": 18,
 "addr": 12,
 "type": {
@@ -125,8 +125,8 @@
 {
 "name": "rst_n",
 "kind": "Port",
-"source_file": "ff_default_unread.sv",
-"source_line": 9,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 8,
 "source_column": 18,
 "addr": 14,
 "type": {
@@ -140,8 +140,8 @@
 {
 "name": "rst_n",
 "kind": "Net",
-"source_file": "ff_default_unread.sv",
-"source_line": 9,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 8,
 "source_column": 18,
 "addr": 15,
 "type": {
@@ -158,8 +158,8 @@
 {
 "name": "d",
 "kind": "Port",
-"source_file": "ff_default_unread.sv",
-"source_line": 10,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 9,
 "source_column": 18,
 "addr": 16,
 "type": {
@@ -173,8 +173,8 @@
 {
 "name": "d",
 "kind": "Net",
-"source_file": "ff_default_unread.sv",
-"source_line": 10,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 9,
 "source_column": 18,
 "addr": 17,
 "type": {
@@ -191,8 +191,8 @@
 {
 "name": "q",
 "kind": "Port",
-"source_file": "ff_default_unread.sv",
-"source_line": 11,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 10,
 "source_column": 18,
 "addr": 18,
 "type": {
@@ -206,8 +206,8 @@
 {
 "name": "q",
 "kind": "Variable",
-"source_file": "ff_default_unread.sv",
-"source_line": 11,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 10,
 "source_column": 18,
 "addr": 19,
 "type": {
@@ -220,9 +220,9 @@
 {
 "name": "r",
 "kind": "Variable",
-"source_file": "ff_default_unread.sv",
-"source_line": 13,
-"source_column": 9,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 12,
+"source_column": 10,
 "addr": 20,
 "type": {
 "name": "",
@@ -232,7 +232,7 @@
 "name": "",
 "kind": "FixedSizeUnpackedArrayType",
 "addr": 22,
-"elementType": "3 bad_t",
+"elementType": "3 pair_t",
 "range": "[0:1]"
 },
 "range": "[0:1]"
@@ -242,16 +242,16 @@
 {
 "name": "",
 "kind": "StatementBlock",
-"source_file": "ff_default_unread.sv",
-"source_line": 16,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 15,
 "source_column": 7,
 "addr": 23,
 "members": [
 {
 "name": "i",
 "kind": "Variable",
-"source_file": "ff_default_unread.sv",
-"source_line": 16,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 15,
 "source_column": 16,
 "addr": 24,
 "type": {
@@ -261,9 +261,9 @@
 "isSigned": true
 },
 "initializer": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 20,
 "source_column_end": 21,
 "kind": "IntegerLiteral",
@@ -281,37 +281,37 @@
 {
 "name": "",
 "kind": "ProceduralBlock",
-"source_file": "ff_default_unread.sv",
-"source_line": 14,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 13,
 "source_column": 3,
 "addr": 26,
 "procedureKind": "AlwaysFF",
 "body": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 14,
-"source_line_end": 21,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 13,
+"source_line_end": 20,
 "source_column_start": 13,
 "source_column_end": 6,
 "kind": "Timed",
 "timing": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 14,
-"source_line_end": 14,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 13,
+"source_line_end": 13,
 "source_column_start": 14,
 "source_column_end": 44,
 "kind": "EventList",
 "events": [
 {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 14,
-"source_line_end": 14,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 13,
+"source_line_end": 13,
 "source_column_start": 15,
 "source_column_end": 26,
 "kind": "SignalEvent",
 "expr": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 14,
-"source_line_end": 14,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 13,
+"source_line_end": 13,
 "source_column_start": 23,
 "source_column_end": 26,
 "kind": "NamedValue",
@@ -325,16 +325,16 @@
 "edge": "PosEdge"
 },
 {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 14,
-"source_line_end": 14,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 13,
+"source_line_end": 13,
 "source_column_start": 30,
 "source_column_end": 43,
 "kind": "SignalEvent",
 "expr": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 14,
-"source_line_end": 14,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 13,
+"source_line_end": 13,
 "source_column_start": 38,
 "source_column_end": 43,
 "kind": "NamedValue",
@@ -350,26 +350,26 @@
 ]
 },
 "stmt": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 15,
-"source_line_end": 20,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 14,
+"source_line_end": 19,
 "source_column_start": 5,
 "source_column_end": 8,
 "kind": "Block",
 "blockKind": "Sequential",
 "body": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 15,
-"source_line_end": 20,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 14,
+"source_line_end": 19,
 "source_column_start": 5,
 "source_column_end": 8,
 "kind": "Conditional",
 "conditions": [
 {
 "expr": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 15,
-"source_line_end": 15,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 14,
+"source_line_end": 14,
 "source_column_start": 9,
 "source_column_end": 15,
 "kind": "UnaryOp",
@@ -380,9 +380,9 @@
 },
 "op": "LogicalNot",
 "operand": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 15,
-"source_line_end": 15,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 14,
+"source_line_end": 14,
 "source_column_start": 10,
 "source_column_end": 15,
 "kind": "NamedValue",
@@ -398,52 +398,52 @@
 ],
 "check": "None",
 "ifTrue": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 7,
 "source_column_end": 57,
 "kind": "Block",
 "blockKind": "Sequential",
 "body": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 7,
 "source_column_end": 57,
 "kind": "Block",
 "blockKind": "Sequential",
 "block": "23 ",
 "body": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 7,
 "source_column_end": 57,
 "kind": "List",
 "list": [
 {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 16,
 "source_column_end": 17,
 "kind": "VariableDeclaration",
 "symbol": "24 i"
 },
 {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 7,
 "source_column_end": 57,
 "kind": "ForLoop",
 "initializers": [
 ],
 "stopExpr": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 23,
 "source_column_end": 28,
 "kind": "BinaryOp",
@@ -455,9 +455,9 @@
 },
 "op": "LessThan",
 "left": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 23,
 "source_column_end": 24,
 "kind": "NamedValue",
@@ -469,9 +469,9 @@
 "symbol": "24 i"
 },
 "right": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 27,
 "source_column_end": 28,
 "kind": "IntegerLiteral",
@@ -485,9 +485,9 @@
 },
 "steps": [
 {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 30,
 "source_column_end": 33,
 "kind": "UnaryOp",
@@ -498,9 +498,9 @@
 },
 "op": "Postincrement",
 "operand": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 30,
 "source_column_end": 31,
 "kind": "NamedValue",
@@ -514,16 +514,16 @@
 }
 ],
 "body": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 35,
 "source_column_end": 57,
 "kind": "ExpressionStatement",
 "expr": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 35,
 "source_column_end": 56,
 "kind": "Assignment",
@@ -533,9 +533,9 @@
 "addr": 22
 },
 "left": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 35,
 "source_column_end": 39,
 "kind": "ElementSelect",
@@ -545,9 +545,9 @@
 "addr": 22
 },
 "value": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 35,
 "source_column_end": 36,
 "kind": "NamedValue",
@@ -559,9 +559,9 @@
 "symbol": "20 r"
 },
 "selector": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 37,
 "source_column_end": 38,
 "kind": "NamedValue",
@@ -574,9 +574,9 @@
 }
 },
 "right": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 43,
 "source_column_end": 56,
 "kind": "StructuredAssignmentPattern",
@@ -586,9 +586,9 @@
 "addr": 22
 },
 "defaultSetter": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 16,
-"source_line_end": 16,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 15,
+"source_line_end": 15,
 "source_column_start": 54,
 "source_column_end": 55,
 "kind": "IntegerLiteral",
@@ -609,32 +609,32 @@
 }
 },
 "ifFalse": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 17,
-"source_line_end": 20,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 16,
+"source_line_end": 19,
 "source_column_start": 14,
 "source_column_end": 8,
 "kind": "Block",
 "blockKind": "Sequential",
 "body": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 17,
-"source_line_end": 20,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 16,
+"source_line_end": 19,
 "source_column_start": 14,
 "source_column_end": 8,
 "kind": "List",
 "list": [
 {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 17,
+"source_line_end": 17,
 "source_column_start": 7,
 "source_column_end": 22,
 "kind": "ExpressionStatement",
 "expr": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 17,
+"source_line_end": 17,
 "source_column_start": 7,
 "source_column_end": 21,
 "kind": "Assignment",
@@ -644,9 +644,9 @@
 "addr": 7
 },
 "left": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 17,
+"source_line_end": 17,
 "source_column_start": 7,
 "source_column_end": 16,
 "kind": "MemberAccess",
@@ -657,17 +657,17 @@
 },
 "member": "8 y",
 "value": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 17,
+"source_line_end": 17,
 "source_column_start": 7,
 "source_column_end": 14,
 "kind": "ElementSelect",
-"type": "3 bad_t",
+"type": "3 pair_t",
 "value": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 17,
+"source_line_end": 17,
 "source_column_start": 7,
 "source_column_end": 11,
 "kind": "ElementSelect",
@@ -677,9 +677,9 @@
 "addr": 22
 },
 "value": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 17,
+"source_line_end": 17,
 "source_column_start": 7,
 "source_column_end": 8,
 "kind": "NamedValue",
@@ -691,9 +691,9 @@
 "symbol": "20 r"
 },
 "selector": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 17,
+"source_line_end": 17,
 "source_column_start": 9,
 "source_column_end": 10,
 "kind": "IntegerLiteral",
@@ -707,9 +707,9 @@
 }
 },
 "selector": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 17,
+"source_line_end": 17,
 "source_column_start": 12,
 "source_column_end": 13,
 "kind": "IntegerLiteral",
@@ -724,9 +724,9 @@
 }
 },
 "right": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 18,
-"source_line_end": 18,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 17,
+"source_line_end": 17,
 "source_column_start": 20,
 "source_column_end": 21,
 "kind": "NamedValue",
@@ -741,16 +741,16 @@
 }
 },
 {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 7,
 "source_column_end": 30,
 "kind": "ExpressionStatement",
 "expr": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 7,
 "source_column_end": 29,
 "kind": "Assignment",
@@ -760,9 +760,9 @@
 "addr": 7
 },
 "left": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 7,
 "source_column_end": 16,
 "kind": "MemberAccess",
@@ -773,17 +773,17 @@
 },
 "member": "8 y",
 "value": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 7,
 "source_column_end": 14,
 "kind": "ElementSelect",
-"type": "3 bad_t",
+"type": "3 pair_t",
 "value": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 7,
 "source_column_end": 11,
 "kind": "ElementSelect",
@@ -793,9 +793,9 @@
 "addr": 22
 },
 "value": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 7,
 "source_column_end": 8,
 "kind": "NamedValue",
@@ -807,9 +807,9 @@
 "symbol": "20 r"
 },
 "selector": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 9,
 "source_column_end": 10,
 "kind": "IntegerLiteral",
@@ -823,9 +823,9 @@
 }
 },
 "selector": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 12,
 "source_column_end": 13,
 "kind": "IntegerLiteral",
@@ -840,9 +840,9 @@
 }
 },
 "right": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 20,
 "source_column_end": 29,
 "kind": "MemberAccess",
@@ -853,17 +853,17 @@
 },
 "member": "8 y",
 "value": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 20,
 "source_column_end": 27,
 "kind": "ElementSelect",
-"type": "3 bad_t",
+"type": "3 pair_t",
 "value": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 20,
 "source_column_end": 24,
 "kind": "ElementSelect",
@@ -873,9 +873,9 @@
 "addr": 22
 },
 "value": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 20,
 "source_column_end": 21,
 "kind": "NamedValue",
@@ -887,9 +887,9 @@
 "symbol": "20 r"
 },
 "selector": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 22,
 "source_column_end": 23,
 "kind": "IntegerLiteral",
@@ -903,9 +903,9 @@
 }
 },
 "selector": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 19,
-"source_line_end": 19,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 18,
+"source_line_end": 18,
 "source_column_start": 25,
 "source_column_end": 26,
 "kind": "IntegerLiteral",
@@ -932,14 +932,14 @@
 {
 "name": "",
 "kind": "ContinuousAssign",
-"source_file": "ff_default_unread.sv",
-"source_line": 22,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 21,
 "source_column": 10,
 "addr": 28,
 "assignment": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 22,
-"source_line_end": 22,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 10,
 "source_column_end": 23,
 "kind": "Assignment",
@@ -949,9 +949,9 @@
 "addr": 7
 },
 "left": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 22,
-"source_line_end": 22,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 10,
 "source_column_end": 11,
 "kind": "NamedValue",
@@ -963,9 +963,9 @@
 "symbol": "19 q"
 },
 "right": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 22,
-"source_line_end": 22,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 14,
 "source_column_end": 23,
 "kind": "MemberAccess",
@@ -976,17 +976,17 @@
 },
 "member": "8 y",
 "value": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 22,
-"source_line_end": 22,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 14,
 "source_column_end": 21,
 "kind": "ElementSelect",
-"type": "3 bad_t",
+"type": "3 pair_t",
 "value": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 22,
-"source_line_end": 22,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 14,
 "source_column_end": 18,
 "kind": "ElementSelect",
@@ -996,9 +996,9 @@
 "addr": 22
 },
 "value": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 22,
-"source_line_end": 22,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 14,
 "source_column_end": 15,
 "kind": "NamedValue",
@@ -1010,9 +1010,9 @@
 "symbol": "20 r"
 },
 "selector": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 22,
-"source_line_end": 22,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 16,
 "source_column_end": 17,
 "kind": "IntegerLiteral",
@@ -1026,9 +1026,9 @@
 }
 },
 "selector": {
-"source_file_start": "ff_default_unread.sv",
-"source_line_start": 22,
-"source_line_end": 22,
+"source_file_start": "ff_default_unpacked.sv",
+"source_line_start": 21,
+"source_line_end": 21,
 "source_column_start": 19,
 "source_column_end": 20,
 "kind": "IntegerLiteral",
@@ -1046,7 +1046,7 @@
 }
 }
 ],
-"definition": "29 ff_default_unread"
+"definition": "29 ff_default_unpacked"
 },
 "connections": [
 ]
@@ -1055,10 +1055,10 @@
 },
 "definitions": [
 {
-"name": "ff_default_unread",
+"name": "ff_default_unpacked",
 "kind": "Definition",
-"source_file": "ff_default_unread.sv",
-"source_line": 7,
+"source_file": "ff_default_unpacked.sv",
+"source_line": 6,
 "source_column": 8,
 "addr": 29,
 "defaultNetType": "13 wire",

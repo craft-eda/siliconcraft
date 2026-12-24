@@ -1,0 +1,396 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "pattern_enum_ones",
+"kind": "Instance",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "pattern_enum_ones",
+"kind": "InstanceBody",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 3,
+"source_column": 39,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 a"
+},
+{
+"name": "a",
+"kind": "Variable",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 3,
+"source_column": 39,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 3,
+"source_column": 61,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[3:0]"
+},
+"direction": "Out",
+"internalSymbol": "10 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 3,
+"source_column": 61,
+"addr": 10,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"lifetime": "Static"
+},
+{
+"name": "e_t",
+"kind": "EnumType",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 4,
+"source_column": 11,
+"addr": 11,
+"isSigned": false,
+"members": [
+{
+"name": "E0",
+"kind": "EnumValue",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 4,
+"source_column": 30,
+"addr": 12,
+"value": "3'b0"
+},
+{
+"name": "E1",
+"kind": "EnumValue",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 4,
+"source_column": 34,
+"addr": 13,
+"value": "3'b1"
+},
+{
+"name": "E7",
+"kind": "EnumValue",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 4,
+"source_column": 38,
+"addr": 14,
+"initializer": {
+"source_file_start": "pattern_enum_ones.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 43,
+"source_column_end": 47,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[2:0]"
+},
+"operand": {
+"source_file_start": "pattern_enum_ones.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 43,
+"source_column_end": 47,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 16,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 17,
+"isSigned": false
+},
+"range": "[2:0]"
+},
+"value": "3'b111",
+"constant": "3'b111"
+},
+"constant": "3'b111"
+},
+"value": "3'b111"
+}
+],
+"baseType": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15
+}
+},
+{
+"name": "e_t",
+"kind": "TypeAlias",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 4,
+"source_column": 50,
+"addr": 18,
+"isSigned": false,
+"target": "11 pattern_enum_ones.e_t"
+},
+{
+"name": "p_t",
+"kind": "TypeAlias",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 5,
+"source_column": 45,
+"addr": 19,
+"isSigned": false,
+"target": {
+"name": "",
+"kind": "PackedStructType",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 5,
+"source_column": 11,
+"addr": 20,
+"isSigned": false,
+"members": [
+{
+"name": "n",
+"kind": "Field",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 5,
+"source_column": 33,
+"addr": 21,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Automatic",
+"bitOffset": 3,
+"fieldIndex": 0
+},
+{
+"name": "e",
+"kind": "Field",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 5,
+"source_column": 40,
+"addr": 22,
+"type": "18 pattern_enum_ones.e_t",
+"lifetime": "Automatic",
+"bitOffset": 0,
+"fieldIndex": 1
+}
+]
+}
+},
+{
+"name": "p",
+"kind": "Variable",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 6,
+"source_column": 7,
+"addr": 23,
+"type": "19 pattern_enum_ones.p_t",
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 7,
+"source_column": 10,
+"addr": 24,
+"assignment": {
+"source_file_start": "pattern_enum_ones.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 34,
+"kind": "Assignment",
+"type": "19 pattern_enum_ones.p_t",
+"left": {
+"source_file_start": "pattern_enum_ones.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": "19 pattern_enum_ones.p_t",
+"symbol": "23 p"
+},
+"right": {
+"source_file_start": "pattern_enum_ones.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 14,
+"source_column_end": 34,
+"kind": "StructuredAssignmentPattern",
+"type": "19 pattern_enum_ones.p_t",
+"defaultSetter": {
+"source_file_start": "pattern_enum_ones.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 31,
+"source_column_end": 33,
+"kind": "UnbasedUnsizedIntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 25,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 17
+},
+"range": "[0:0]"
+},
+"value": "1'b1"
+},
+"memberSetters": [
+{
+"member": "21 n",
+"expr": {
+"source_file_start": "pattern_enum_ones.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 19,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 a"
+}
+}
+]
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 8,
+"source_column": 10,
+"addr": 26,
+"assignment": {
+"source_file_start": "pattern_enum_ones.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 10,
+"source_column_end": 15,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"left": {
+"source_file_start": "pattern_enum_ones.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 9
+},
+"symbol": "10 y"
+},
+"right": {
+"source_file_start": "pattern_enum_ones.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": "19 pattern_enum_ones.p_t",
+"symbol": "23 p"
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "27 pattern_enum_ones"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "pattern_enum_ones",
+"kind": "Definition",
+"source_file": "pattern_enum_ones.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 27,
+"defaultNetType": "28 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
+}

@@ -799,7 +799,7 @@ reference = "none"
 status = "done"
 issues = [564]
 own = true
-note = "`siliconcraft equiv frontend` proves the frozen Word IR equal to the RTL, with a certificate checked by an external checker; one clock only. The RTL reader maps streaming concatenations of a fixed size in both directions and arrays of interface instances, and unrolls loops whose condition reads a signal when a bound shows in the condition."
+note = "`siliconcraft equiv frontend` proves the frozen Word IR equal to the RTL, with a certificate checked by an external checker; one clock only. The RTL reader maps streaming concatenations of a fixed size in both directions and arrays of interface instances, and unrolls loops whose condition reads a signal when a bound shows in the condition, and assignment patterns of packed and unpacked structs and arrays with a default for every member."
 
 [[capability]]
 guide = "synthesis/equivalence-checking#rtl-against-a-netlist"
