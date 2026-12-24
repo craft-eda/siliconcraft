@@ -26,7 +26,9 @@
 //!   `priority` construct that matches no item is a don't-care. A bit `A` assigns on some paths
 //!   only, or with a value that is not a constant, is `EQV0126`. A bit `A` does not assign has no
 //!   reset and holds while the reset is active: its register enable is the inactive reset.
-//!   `B` gives the next value.
+//!   `B` gives the next value. Declarations may stand in front of the `if`: they are part of each
+//!   pass, so an initial value is assigned in front of `A` and in front of `B` (6.21). An
+//!   automatic variable is no register.
 //! - A synchronous reset is the same `if` without the reset in the event list; nothing is
 //!   special about it, it is logic in front of the register.
 //! - The model state: a register is created for each run of consecutive written bits of a
@@ -138,27 +140,11 @@ fn as_u32(x: usize) -> u32 {
 
 // ---- statement shapes -----------------------------------------------------------------------
 
-/// The statements of `n` without the `begin end` wrappers and without the empty statements and
-/// declarations: a `List` is flattened one level at a time, a `Block` is its body.
+/// The statements of `n` without the `begin end` wrappers and without the empty statements: a
+/// `List` is flattened one level at a time, a `Block` is its body.
 fn flatten<'a>(ast: &'a Ast, n: &'a Node, out: &mut Vec<&'a Node>) -> R<()> {
     match n.kind.as_str() {
         "Empty" => Ok(()),
-        "VariableDeclaration" => {
-            if let Some(Value::Link(l)) = n.get("symbol") {
-                let var = ast.node(ast.target(l).map_err(one)?).map_err(one)?;
-                if var
-                    .get("initializer")
-                    .is_some_and(|v| !matches!(v, Value::Null))
-                {
-                    return Err(unsupported(
-                        n,
-                        "a block-local variable with an initial value in a block with an \
-                         asynchronous reset",
-                    ));
-                }
-            }
-            Ok(())
-        }
         "Block" => match ast.child(n, "body").map_err(one)? {
             Some(b) => flatten(ast, b, out),
             None => Ok(()),
@@ -182,15 +168,27 @@ fn flatten<'a>(ast: &'a Ast, n: &'a Node, out: &mut Vec<&'a Node>) -> R<()> {
     }
 }
 
-/// The only statement of `n` (see [`flatten`]), if there is exactly one.
-fn sole<'a>(ast: &'a Ast, n: &'a Node) -> R<Option<&'a Node>> {
+/// The only statement of `n` (see [`flatten`]) besides the declarations in front of it (9.3.1 puts
+/// them there), and those declarations.
+fn sole<'a>(ast: &'a Ast, n: &'a Node) -> R<Option<(Vec<&'a Node>, &'a Node)>> {
     let mut v = Vec::new();
     flatten(ast, n, &mut v)?;
-    Ok(if let [s] = v.as_slice() {
-        Some(s)
-    } else {
-        None
-    })
+    let last = v.pop();
+    Ok(last
+        .filter(|l| {
+            l.kind != "VariableDeclaration" && v.iter().all(|d| d.kind == "VariableDeclaration")
+        })
+        .map(|l| (v, l)))
+}
+
+/// Whether the variable `sym` is automatic: a local of the block that lives for one pass of it
+/// (6.21), so it is no register, and no name outside its scope reaches it.
+fn is_automatic(ast: &Ast, sym: NodeId) -> R<bool> {
+    let var = ast.node(sym).map_err(one)?;
+    Ok(
+        matches!(var.get("lifetime"), Some(Value::Str(k)) if k == "Automatic")
+            && var.kind == "Variable",
+    )
 }
 
 /// The `if` condition of `n`, a `Conditional` with one plain condition.
@@ -307,7 +305,21 @@ fn events<'a>(ast: &'a Ast, block: &Node, timing: &'a Node) -> R<Vec<Event<'a>>>
 
 /// The assignment mode of the statements under `root`: all blocking, all nonblocking (also when
 /// there is no assignment), or both.
-fn assign_mode(ast: &Ast, root: &Node) -> Assign {
+pub(super) fn assign_mode(ast: &Ast, root: &Node) -> Assign {
+    match assign_kinds(ast, root) {
+        (true, true) => Assign::Mixed,
+        (true, false) => Assign::Blocking,
+        _ => Assign::NonBlocking,
+    }
+}
+
+/// Whether a nonblocking assignment is somewhere under `root`.
+pub(super) fn has_nonblocking(ast: &Ast, root: &Node) -> bool {
+    assign_kinds(ast, root).1
+}
+
+/// Whether a blocking and whether a nonblocking assignment is under `root`.
+fn assign_kinds(ast: &Ast, root: &Node) -> (bool, bool) {
     let (mut blocking, mut nonblocking) = (false, false);
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
@@ -361,11 +373,7 @@ fn assign_mode(ast: &Ast, root: &Node) -> Assign {
             }
         }
     }
-    match (blocking, nonblocking) {
-        (true, true) => Assign::Mixed,
-        (true, false) => Assign::Blocking,
-        _ => Assign::NonBlocking,
-    }
+    (blocking, nonblocking)
 }
 
 // ---- registers ------------------------------------------------------------------------------
@@ -392,10 +400,12 @@ fn same_class(a: Class, b: Class) -> bool {
     )
 }
 
-/// The asynchronous reset of a block: its signal, level, and the reset branch.
+/// The asynchronous reset of a block: its signal, level, the declarations in front of the `if`,
+/// and the reset branch.
 struct Reset<'a> {
     sig: SigId,
     level: Level,
+    decls: Vec<&'a Node>,
     branch: Option<&'a Node>,
 }
 
@@ -439,8 +449,8 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> Result<(), Vec<Diagnosti
         }
         [a, b] => {
             let (reset_ev, clock_ev) = async_pair(&mut bm.ctx, block, stmt, a, b)?;
-            let cond_stmt = sole(ast, stmt)?
-                .filter(|s| s.kind == "Conditional")
+            let (decls, cond_stmt) = sole(ast, stmt)?
+                .filter(|(_, s)| s.kind == "Conditional")
                 .ok_or_else(|| reset_shape(block, "the body is not one `if` on the reset"))?;
             let clk = clock_signal(&mut bm.ctx, block, clock_ev.expr)?;
             let rst = clock_signal(&mut bm.ctx, block, reset_ev.expr)?;
@@ -452,6 +462,7 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> Result<(), Vec<Diagnosti
             let reset = Reset {
                 sig: rst,
                 level,
+                decls,
                 branch: Some(child(ast, cond_stmt, "ifTrue")?),
             };
             let else_branch = ast.child(cond_stmt, "ifFalse").map_err(one)?;
@@ -485,8 +496,8 @@ fn async_pair<'a, 'e>(
     b: &'e Event<'a>,
 ) -> R<(&'e Event<'a>, &'e Event<'a>)> {
     let ast = ctx.ast;
-    let cond_stmt = sole(ast, stmt)?
-        .filter(|s| s.kind == "Conditional")
+    let (_, cond_stmt) = sole(ast, stmt)?
+        .filter(|(_, s)| s.kind == "Conditional")
         .ok_or_else(|| reset_shape(block, "the body is not one `if` on the reset"))?;
     let cond = if_condition(ast, cond_stmt)?;
     let Some(active) = active_of(ctx, cond)? else {
@@ -535,11 +546,17 @@ fn async_block(
     let ast = bm.ctx.ast;
     // The reset branch: constants per bit.
     let first_node = bm.ctx.module.nodes.len();
-    let branch: Vec<&Node> = reset.branch.into_iter().collect();
+    // Each pass of the block starts with its declarations, whichever branch it takes: a local
+    // with an initial value is assigned it in both (6.21).
+    let mut branch: Vec<&Node> = reset.decls.clone();
+    branch.extend(reset.branch);
     let a = lower_stmts(&mut bm.ctx, &branch, mode)?;
     let mut folder = Folder::new(&bm.ctx, first_node, &a);
     let mut resets: BTreeMap<NodeId, Vec<Option<Bit4>>> = BTreeMap::new();
     for (sym, st) in &a.syms {
+        if is_automatic(ast, *sym)? {
+            continue;
+        }
         let name = ast.node(*sym).map_err(one)?.name.clone();
         let cur = folder.fold(&bm.ctx, st.cur);
         let mut per = vec![None; st.written.len()];
@@ -577,8 +594,14 @@ fn async_block(
         resets.insert(*sym, per);
     }
     // The clocked branch: the next value, an unassigned bit holds.
-    let tail: Vec<&Node> = else_branch.into_iter().collect();
-    let held = lower_stmts_held(&mut bm.ctx, &tail, mode)?;
+    let mut tail: Vec<&Node> = reset.decls.clone();
+    tail.extend(else_branch);
+    let mut held = lower_stmts_held(&mut bm.ctx, &tail, mode)?;
+    for sym in held.syms.keys().copied().collect::<Vec<_>>() {
+        if is_automatic(ast, sym)? {
+            held.syms.remove(&sym);
+        }
+    }
     let mut syms: Vec<NodeId> = resets.keys().copied().collect();
     syms.extend(
         held.syms
@@ -1011,9 +1034,12 @@ pub fn is_gate_latch(ast: &Ast, block: &Node) -> bool {
     let Ok(Some(stmt)) = ast.child(body, "stmt") else {
         return false;
     };
-    let Ok(Some(cond_stmt)) = sole(ast, stmt) else {
+    let Ok(Some((decls, cond_stmt))) = sole(ast, stmt) else {
         return false;
     };
+    if !decls.is_empty() {
+        return false;
+    }
     if cond_stmt.kind != "Conditional"
         || !matches!(cond_stmt.get("ifFalse"), None | Some(Value::Null))
     {
@@ -1044,7 +1070,8 @@ fn not_gate(n: &Node, why: &str) -> Vec<Diagnostic> {
             "the latch at line {} is not the standard clock gate form: {why}",
             n.span.map_or(0, |s| s.line)
         ),
-    ))
+    )
+    .with_payload(crate::ast::at_payload(n)))
 }
 
 fn flip(level: Level) -> Level {
@@ -1159,8 +1186,9 @@ pub fn map_latch(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
     if body.kind == "Timed" {
         body = child(ast, body, "stmt")?;
     }
-    let Some(stmt) = sole(ast, body)?.filter(|s| s.kind == "Conditional") else {
-        return Err(not_gate(block, "the body is not one `if`"));
+    let stmt = match sole(ast, body)? {
+        Some((decls, s)) if decls.is_empty() && s.kind == "Conditional" => s,
+        _ => return Err(not_gate(block, "the body is not one `if`")),
     };
     if !matches!(stmt.get("ifFalse"), None | Some(Value::Null)) {
         return Err(not_gate(stmt, "the `if` has an `else`"));

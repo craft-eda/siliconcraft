@@ -316,11 +316,24 @@ fn blocking_and_nonblocking_write_to_one_variable_is_eqv0156() {
     }
 }
 
+/// A static local is initialised once, not on each pass (6.21).
 #[test]
-fn local_variable_initial_value_is_refused_before_the_reset_if() {
-    let d = err("ff_init_local");
-    assert_eq!(d[0].code(), EQV0101, "{}", msgs(&d));
-    assert!(d[0].message.contains("initial value"), "{}", msgs(&d));
+fn a_static_local_with_an_initial_value_before_the_reset_if_is_refused() {
+    crate::map_stream::refused("ff_init_local", &EQV0101, "a static block-local variable");
+}
+
+/// Automatic locals in front of the reset `if` start each pass of the block (6.21), and are no
+/// registers.
+#[test]
+fn automatic_locals_before_the_reset_if_match_the_simulator() {
+    let rows = crate::map_stream::table("ff_async_local", &Rules::exact());
+    assert_eq!(rows, Ok(24));
+    let m = ok("ff_async_local");
+    let mut names: Vec<String> = top(&m).regs.iter().map(|r| r.name.to_string()).collect();
+    names.sort();
+    assert_eq!(names, ["h[3:0]", "p[3:0]", "q[3:0]"]);
+    let d = err("ff_async_local_sig");
+    assert_eq!(*d[0].code(), EQV0126, "{}", msgs(&d));
 }
 
 #[test]

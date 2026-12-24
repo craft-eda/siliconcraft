@@ -1458,13 +1458,16 @@ fn wildcard(
 ) -> R<SigId> {
     let mut pieces = Vec::new();
     wildcard_pieces(ctx, rn, 0, &mut pieces)?;
-    let l = map_expr(ctx, ln)?;
-    let width = |ctx: &ExprCtx<'_>, p: &Piece| match p {
+    let left = map_expr(ctx, ln)?;
+    let width = |ctx: &ExprCtx<'_>, piece: &Piece| match piece {
         Piece::Const(b) => u32::try_from(b.len()).unwrap_or(u32::MAX),
         Piece::Sig(s) => ctx.width(*s),
     };
-    let total: u64 = pieces.iter().map(|p| u64::from(width(ctx, p))).sum();
-    if u64::from(ctx.width(l)) != total {
+    let total: u64 = pieces
+        .iter()
+        .map(|piece| u64::from(width(ctx, piece)))
+        .sum();
+    if u64::from(ctx.width(left)) != total {
         return Err(invariant(
             e,
             "the operand and the pattern of a wildcard comparison differ in size",
@@ -1477,16 +1480,16 @@ fn wildcard(
         } else {
             Op::WildEq { pattern }
         };
-        let out = ctx.emit(op, &[l], 1)?;
+        let out = ctx.emit(op, &[left], 1)?;
         return ctx.expect_width(e, out, ty.width, "the result");
     }
-    let mut hi = ctx.width(l);
+    let mut hi = ctx.width(left);
     let mut acc: Option<SigId> = None;
-    for p in pieces {
-        let w = width(ctx, &p);
+    for piece in pieces {
+        let w = width(ctx, &piece);
         hi -= w;
-        let part = ctx.emit(Op::Slice { lo: hi, width: w }, &[l], w)?;
-        let m = match p {
+        let part = ctx.emit(Op::Slice { lo: hi, width: w }, &[left], w)?;
+        let m = match piece {
             Piece::Const(bits) => ctx.emit(
                 Op::WildEq {
                     pattern: Bits4::new(bits),

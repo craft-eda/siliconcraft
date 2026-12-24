@@ -954,3 +954,24 @@ fn cond_over_an_aggregate_with_a_defined_default_maps_when_no_x_source_reaches_i
     assert_eq!(y("1"), "0011");
     assert_eq!(y("0"), "1100");
 }
+
+/// Nonblocking assignments in combinational blocks (10.4.2), against the table of the simulators.
+#[test]
+fn nonblocking_assignments_in_a_combinational_block_match_the_simulator() {
+    let m = ok("comb_nb");
+    assert_eq!(top(&m).latches.len(), 1);
+    let rows = crate::map_stream::table("comb_nb_val", &Rules::exact());
+    assert_eq!(rows, Ok(32));
+}
+
+/// A read that sees the value of the evaluation before is no combinational logic.
+#[test]
+fn a_read_of_a_nonblocking_variable_in_its_combinational_block_is_eqv0147() {
+    for (name, what) in [("comb_nb_self", "`t`"), ("comb_nb_late", "`t`")] {
+        let d = err(name);
+        assert_eq!(*d[0].code(), EQV0147, "{name}: {d:?}");
+        assert!(d[0].message.contains(what), "{}", d[0].message);
+    }
+    let d = err("comb_nb_both");
+    assert_eq!(*d[0].code(), sc_equiv_rtl::codes::EQV0156, "{d:?}");
+}

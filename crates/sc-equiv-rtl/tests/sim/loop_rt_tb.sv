@@ -36,6 +36,9 @@ module tb;
       #1;
       $display("%b %b %b | %b %b %b %b %b %b %b %b",
                h, a, s, y_le, k_le, y_lsd, y_pack, y_jump, y_nest, y_case, q);
+      // The table holds the values after the first of two edges with one row.
+      #1 clk = 1;
+      #1 clk = 0;
     end
   end
 endmodule

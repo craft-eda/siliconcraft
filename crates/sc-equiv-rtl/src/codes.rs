@@ -544,8 +544,10 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A combinational block reads a bit of a variable at a point where no \
                       path of the block has assigned the bit yet, and the block assigns the \
                       bit later. The value read is the variable's value from the previous \
-                      evaluation, so the block holds state or loops. Assign the bit before \
-                      it is read, or read it from another variable. Severity: error.",
+                      evaluation, so the block holds state or loops. A nonblocking \
+                      assignment takes effect after the block, so any read in the block is \
+                      in front of it. Assign the bit before it is read, with a blocking \
+                      assignment, or read it from another variable. Severity: error.",
     },
     CodeInfo {
         code: EQV0148,

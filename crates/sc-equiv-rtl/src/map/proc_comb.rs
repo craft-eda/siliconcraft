@@ -280,6 +280,20 @@ pub fn lower_stmts(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign) -> R<Lo
     lower_with(ctx, stmts, mode, false)
 }
 
+/// As [`lower_stmts`] for the statements of a combinational block with nonblocking assignments,
+/// alone or among blocking ones. A nonblocking assignment takes effect after the block (10.4.2),
+/// so a read of a variable it writes sees the value of the evaluation before, as does a read in
+/// front of the blocking assignments of a variable: both are `EQV0147`. In any other block the
+/// variables settle at the values the block computes, as with blocking assignments.
+fn lower_stmts_mixed(ctx: &mut ExprCtx<'_>, stmts: &[&Node]) -> R<Lowered> {
+    let mut l = lower_state(ctx, Assign::Mixed, false);
+    l.settles = true;
+    for s in stmts {
+        l.stmt(s)?;
+    }
+    l.finish()
+}
+
 /// As [`lower_stmts`], but a variable no path assigns keeps the value of its own signal instead
 /// of x: the lowering of a clocked block, where a register holds. The state still records the
 /// bits a path assigns, so `assigned` is false for the held bits.
@@ -292,7 +306,16 @@ pub fn lower_stmts_held(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign) ->
 }
 
 fn lower_with(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign, hold: bool) -> R<Lowered> {
-    let mut l = Lower {
+    let mut l = lower_state(ctx, mode, hold);
+    for s in stmts {
+        l.stmt(s)?;
+    }
+    l.finish()
+}
+
+/// The state of a lowering before its first statement.
+fn lower_state<'c, 'a>(ctx: &'c mut ExprCtx<'a>, mode: Assign, hold: bool) -> Lower<'c, 'a> {
+    Lower {
         ctx,
         mode,
         hold,
@@ -316,11 +339,8 @@ fn lower_with(ctx: &mut ExprCtx<'_>, stmts: &[&Node], mode: Assign, hold: bool) 
         last_returned: false,
         no_fold: BTreeSet::new(),
         dup_left: DUP_BUDGET,
-    };
-    for s in stmts {
-        l.stmt(s)?;
+        settles: false,
     }
-    l.finish()
 }
 
 /// Lowers the body of a subroutine for one call (see [`crate::map::subprog`]): blocking
@@ -366,6 +386,7 @@ pub(super) fn lower_body(
         last_returned: false,
         no_fold: BTreeSet::new(),
         dup_left: DUP_BUDGET,
+        settles: false,
         sub: Some(SubState {
             key,
             ret_var,
@@ -624,7 +645,13 @@ pub fn map_block(bm: &mut BodyMap<'_>, block: &Node) -> R<()> {
         }
         body = child(ast, body, "stmt")?;
     }
-    let lowered = lower_stmts(&mut bm.ctx, &[body], Assign::Blocking)?;
+    let lowered = if proc_ff::assign_mode(ast, body) == Assign::Blocking
+        || !proc_ff::has_nonblocking(ast, body)
+    {
+        lower_stmts(&mut bm.ctx, &[body], Assign::Blocking)?
+    } else {
+        lower_stmts_mixed(&mut bm.ctx, &[body])?
+    };
     // A variable some path leaves unassigned is a latch if anything reads it. Whether anything
     // does is known once the whole body is mapped, so the decision waits ([`BodyMap::settle_latches`])
     // and the variable is not driven.
@@ -837,6 +864,8 @@ pub(super) struct Lower<'c, 'a> {
     /// The statements that `case` constructs may still lower again in their arms (see
     /// [`Lower::case_with`]).
     dup_left: usize,
+    /// Whether the block is combinational with nonblocking assignments ([`lower_stmts_mixed`]).
+    settles: bool,
 }
 
 /// Which slot of a construct falls through to the statements after it.
@@ -1398,6 +1427,10 @@ impl Lower<'_, '_> {
             self.scan_reads(r, &mut reads);
         }
         if self.mode == Assign::Mixed {
+            if self.settles {
+                let stale = reads.iter().filter(|(s, _, _)| !self.blocking.contains(s));
+                self.early.extend(stale.copied());
+            }
             reads.retain(|(sym, _, _)| self.blocking.contains(sym));
         }
         // The bits to read from the signal of the variable, for each variable in the env.

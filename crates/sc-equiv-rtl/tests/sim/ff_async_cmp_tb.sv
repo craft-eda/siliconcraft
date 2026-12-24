@@ -28,6 +28,9 @@ module tb;
       #1;
       $display("%b %b %b | %b %b %b %b %b",
                rst_n, rst, d, a_o, b_o, c_o, e_o, f_o);
+      // The table holds the values after the first of two edges with one row.
+      #1 clk = 1;
+      #1 clk = 0;
     end
   end
 endmodule
