@@ -11,8 +11,10 @@ use anyhow::{Context, Result, bail};
 
 use crate::cmd;
 
-/// The page, below the repository root.
-const INDEX_HTML: &str = "crates/sc-ui/web/index.html";
+/// The page and the configuration of its static host, below the repository root.
+const PAGE: &str = "crates/sc-ui/web";
+/// The files of [`PAGE`]: the page, and what a Cloudflare Workers build of the folder reads.
+const PAGE_FILES: [&str; 3] = ["index.html", "wrangler.jsonc", ".assetsignore"];
 /// The target of the browser build.
 const TARGET: &str = "wasm32-unknown-unknown";
 
@@ -65,6 +67,69 @@ pub fn locked_version(lock: &str, name: &str) -> Result<String> {
     bail!("Cargo.lock has no package {name}")
 }
 
+/// Whether `bytes` hold the text `text`.
+fn holds(bytes: &[u8], text: &str) -> bool {
+    !text.is_empty() && bytes.windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+/// Builds the wasm bundle and binds it to the page, in `app` below `out`.
+fn build_app(root: &Path, out: &Path) -> Result<()> {
+    let lock = std::fs::read_to_string(root.join("Cargo.lock")).context("Cargo.lock")?;
+    let want = locked_version(&lock, "wasm-bindgen")?;
+    let have = cmd::output("wasm-bindgen", &["--version"])
+        .context("wasm-bindgen is part of the dev shell: run this in `nix develop`")?;
+    if have.trim() != format!("wasm-bindgen {want}") {
+        bail!(
+            "`wasm-bindgen --version` says `{}`, Cargo.lock pins {want}: the command line tool and the crate must be one version",
+            have.trim()
+        );
+    }
+    // The folder is public: the messages of a panic name source files, without the folders of
+    // this machine.
+    let home = std::env::var("HOME").context("HOME")?;
+    let cargo_home = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{home}/.cargo"));
+    let flags = format!(
+        "--remap-path-prefix={cargo_home}=cargo --remap-path-prefix={}=siliconcraft",
+        root.display()
+    );
+    cmd::run_with(
+        "cargo",
+        &[
+            "build",
+            "--release",
+            "--target",
+            TARGET,
+            "-p",
+            "sc-ui",
+            "--bin",
+            "sc-ui",
+        ],
+        None,
+        &[("CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS", &flags)],
+    )?;
+    std::fs::create_dir_all(out)?;
+    let wasm = root.join(format!("target/{TARGET}/release/sc-ui.wasm"));
+    let app = out.join("app");
+    cmd::run(
+        "wasm-bindgen",
+        &[
+            "--target",
+            "web",
+            "--no-typescript",
+            "--out-dir",
+            &app.display().to_string(),
+            &wasm.display().to_string(),
+        ],
+    )?;
+    let bundle = std::fs::read(app.join("sc-ui_bg.wasm")).context("sc-ui_bg.wasm")?;
+    for place in [&home, &cargo_home, &root.display().to_string()] {
+        if holds(&bundle, place) {
+            bail!("the bundle names the folder {place} of this machine");
+        }
+    }
+    Ok(())
+}
+
 /// Runs the command.
 ///
 /// # Errors
@@ -78,45 +143,13 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             ],
         );
     }
-    let lock = std::fs::read_to_string(root.join("Cargo.lock")).context("Cargo.lock")?;
-    let want = locked_version(&lock, "wasm-bindgen")?;
-    let have = cmd::output("wasm-bindgen", &["--version"])
-        .context("wasm-bindgen is part of the dev shell: run this in `nix develop`")?;
-    if have.trim() != format!("wasm-bindgen {want}") {
-        bail!(
-            "`wasm-bindgen --version` says `{}`, Cargo.lock pins {want}: the command line tool and the crate must be one version",
-            have.trim()
-        );
+    build_app(root, &o.out)?;
+    for f in PAGE_FILES {
+        std::fs::copy(root.join(PAGE).join(f), o.out.join(f)).context(f)?;
     }
-    cmd::run(
-        "cargo",
-        &[
-            "build",
-            "--release",
-            "--target",
-            TARGET,
-            "-p",
-            "sc-ui",
-            "--bin",
-            "sc-ui",
-        ],
-    )?;
-    std::fs::create_dir_all(&o.out)?;
-    let wasm = root.join(format!("target/{TARGET}/release/sc-ui.wasm"));
-    let app = o.out.join("app");
-    cmd::run(
-        "wasm-bindgen",
-        &[
-            "--target",
-            "web",
-            "--no-typescript",
-            "--out-dir",
-            &app.display().to_string(),
-            &wasm.display().to_string(),
-        ],
-    )?;
-    std::fs::copy(root.join(INDEX_HTML), o.out.join("index.html")).context("index.html")?;
     if !o.designs.is_empty() {
+        // The title says which commit the page and the design are from.
+        let commit = cmd::output("git", &["show", "-s", "--format=%h · %cs", "HEAD"])?;
         cmd::run(
             "cargo",
             &[
@@ -148,7 +181,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
                     "--export-web",
                     &dir.display().to_string(),
                     "--title",
-                    name,
+                    &format!("{name} · {}", commit.trim()),
                 ],
                 None,
                 &[("SC_BIN", &bin.join("siliconcraft").display().to_string())],
@@ -172,6 +205,13 @@ mod tests {
         assert!(parse_design("ibex").is_err());
         assert!(parse_design("../x=/a").is_err());
         assert!(parse_design("=/a").is_err());
+    }
+
+    #[test]
+    fn a_folder_is_found_anywhere_in_the_bundle() {
+        assert!(holds(b"\0asm/home/me/x.rs\0", "/home/me"));
+        assert!(!holds(b"\0asm cargo/registry/x.rs", "/home/me"));
+        assert!(!holds(b"abc", ""));
     }
 
     #[test]

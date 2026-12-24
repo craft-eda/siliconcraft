@@ -234,9 +234,51 @@ jobs:
           nix develop -c cargo xtask bot results-pr --sha "$SHA" "${summaries[@]}" \
             --author-name 'siliconcraft-bot[bot]' \
             --author-email "${BOT_USER_ID}+siliconcraft-bot[bot]@users.noreply.github.com"
+      # The public page of the workstation (demo.craft-eda.org): the app and the routed Ibex of this
+      # run, both from one commit. It comes after the results, which do not depend on it.
+      - name: Build the demo page
+        if: needs.plan.outputs.pnr == 'true'
+        run: |
+          git switch --detach "$SHA"
+          ckpt=$(ls out/corpus/pulp/*-sc-pnr-sky130/ibex.minimal/t*/run-*/checkpoints/*.sckpt)
+          nix develop -c cargo xtask web --out "$RUNNER_TEMP/demo" --design ibex="$ckpt"
+      - if: needs.plan.outputs.pnr == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: demo-site
+          path: ${{ runner.temp }}/demo
+          include-hidden-files: true
+          retention-days: 1
       - name: Free disk space on the cache disk
         if: always()
         run: nix-collect-garbage --max-freed 50G
+
+  # As in `ci.yml`: the write token never reaches the VM. Cloudflare deploys each push of the branch.
+  publish-demo:
+    needs: [plan, bench]
+    if: needs.plan.outputs.pnr == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: demo-site
+          path: demo
+      - name: Publish the branch of the demo page
+        uses: JamesIves/github-pages-deploy-action@fa24774553152dd7873cd16ebd8d959b010c5445 # v4.9.0
+        with:
+          token: ${{ github.token }}
+          branch: demo-site
+          folder: demo
+          clean: true
+          force: true
+          single-commit: true
+          commit-message: "docs(demo): publish the workstation in the browser"
 
   cleanup:
     needs: [plan, bench]

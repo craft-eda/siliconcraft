@@ -175,7 +175,7 @@ cargo xtask docs serve
 
 ## The workstation in the browser
 
-`cargo xtask web --out DIR --design NAME=CHECKPOINT` builds the wasm page of the workstation (`sc-ui` for `wasm32-unknown-unknown`, bound with the `wasm-bindgen` of the dev shell, which must be the version of `Cargo.lock`) and writes each design with `sc-ui --export-web` into `DIR/NAME/`. The folder is plain files for any static host; the page opens `?design=NAME`. `cargo xtask web --check` only checks that the browser build compiles; `cargo xtask ci` runs it when `sc-ui` changed. The design is on the [Workstation in the browser](/design/tools-and-ui/web-workstation/) page.
+`cargo xtask web --out DIR --design NAME=CHECKPOINT` builds the wasm page of the workstation (`sc-ui` for `wasm32-unknown-unknown`, bound with the `wasm-bindgen` of the dev shell, which must be the version of `Cargo.lock`) and writes each design with `sc-ui --export-web` into `DIR/NAME/`. The folder is plain files for any static host; the page opens `?design=NAME`. `cargo xtask web --check` only checks that the browser build compiles; `cargo xtask ci` runs it when `sc-ui` changed. After its place-and-route sweep the workflow `bench-nightly.yml` builds the folder with the routed Ibex of the run and publishes it as the one commit of the branch `demo-site`; a Cloudflare Workers build deploys each push of that branch to [demo.craft-eda.org](https://demo.craft-eda.org) (`crates/sc-ui/web/wrangler.jsonc`), which is public. A run that fails or skips the sweep publishes nothing. The design is on the [Workstation in the browser](/design/tools-and-ui/web-workstation/) page.
 
 ## Scheduled benchmark runs
 
