@@ -89,7 +89,6 @@ fn reached(g: &Model, i: &Model) -> Vec<String> {
         conflicts: None,
         work: u64::MAX,
         backstop: Duration::from_secs(30),
-        rounds: 4,
     };
     let mut out = Vec::new();
     for (t, (name, _)) in m.model.bads().iter().enumerate() {

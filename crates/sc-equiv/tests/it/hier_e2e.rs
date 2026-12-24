@@ -141,7 +141,6 @@ fn differs(aig: &Aig) -> bool {
         conflicts: None,
         work: u64::MAX,
         backstop: Duration::from_secs(30),
-        rounds: 4,
     };
     (0..aig.bads().len()).any(|t| match bmc(aig, u32::try_from(t).unwrap(), 3, &budget) {
         BmcResult::Trace(_) => true,

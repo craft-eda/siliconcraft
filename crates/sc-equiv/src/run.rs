@@ -48,7 +48,7 @@ use sc_equiv_model::rules::{Rules, ValueRail};
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::step::one_step;
 use sc_equiv_model::verify::verify;
-use sc_equiv_search::bmc::{BmcResult, covers_observed};
+use sc_equiv_search::bmc::{BmcResult, covers_counted};
 use sc_equiv_search::candidate::Candidate;
 use sc_equiv_search::regpair::register_pairs;
 use sc_equiv_search::{SearchBudget, SearchStop};
@@ -635,7 +635,6 @@ impl Ctx<'_> {
             conflicts: self.p.budget.conflicts,
             work,
             backstop: self.remaining(),
-            rounds: u32::MAX,
         }
     }
 }
@@ -1993,14 +1992,11 @@ fn start_pairs(m: &Miter) -> Vec<StartPair> {
         .collect();
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
-    for c in pairs.candidates {
+    for c in pairs {
         let (g, i, inverted) = match c {
             Candidate::Equal(g, i) => (g, i, false),
             Candidate::Inverse(g, i) => (g, i, true),
-            Candidate::Const(..)
-            | Candidate::EqualWhen(..)
-            | Candidate::Or2(..)
-            | Candidate::Or3(..) => continue,
+            Candidate::Const(..) => continue,
         };
         let (Some(&(Side::Gold, gold)), Some(&(Side::Impl, imp))) =
             (m.reg_bits.get(&g), m.reg_bits.get(&i))
@@ -2119,7 +2115,7 @@ fn start_answers(
         return Vec::new();
     };
     let started = cx.clock.ms();
-    let (results, work) = covers_observed(&query, 0, &budget, &mut |_| {});
+    let (results, work) = covers_counted(&query, 0, &budget);
     st.sat_calls += 1;
     st.claims.checks += 1;
     st.claims.work += work;
@@ -2129,7 +2125,7 @@ fn start_answers(
             SearchStop::Work => st.claims.work_stops += 1,
             SearchStop::Time => st.claims.guard_stops += 1,
             SearchStop::Conflicts => st.claims.conflict_stops += 1,
-            _ => {}
+            SearchStop::Cancelled => {}
         }
         st.claims.first_stop.get_or_insert(stop);
     }
@@ -2446,7 +2442,6 @@ mod tests {
             conflicts: None,
             work: 0,
             backstop: Duration::from_secs(60),
-            rounds: u32::MAX,
         };
         // Claim after claim takes what it can of the run's budget; the sum never passes it.
         let total = 1_000;

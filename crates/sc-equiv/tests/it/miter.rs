@@ -28,7 +28,6 @@ fn budget() -> SearchBudget {
         conflicts: None,
         work: u64::MAX,
         backstop: Duration::from_secs(30),
-        rounds: 4,
     }
 }
 

@@ -1,8 +1,7 @@
-//! The record of register facts that synthesis writes (`equiv-record`), as candidate lemmas.
+//! The record of register facts that synthesis writes (`equiv-record`), as entries of the register map.
 //!
-//! The file is untrusted input. It only proposes candidates, like the names of
-//! `sc_core::reg_name`: every candidate is proved by the induction like any other, and a wrong
-//! entry is refuted and dropped. The reader never panics on content, allocates by no count read
+//! The file is untrusted input. It only proposes relations, like the names of
+//! `sc_core::reg_name`: a wrong entry gives a claim that does not hold. The reader never panics on content, allocates by no count read
 //! from the file (it holds one entry per line it has read, bounded by the size of the file),
 //! and classifies every construct: an unknown kind, a bad name, a bad value and a line of
 //! another shape are counted notes, never a failure.

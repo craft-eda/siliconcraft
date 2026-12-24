@@ -146,7 +146,7 @@
 "sc-equiv-rtl" = ["sc-equiv-model"]
 "sc-equiv-word" = ["sc-equiv-model"]
 "sc-equiv-model" = ["sc-equiv-aig"]
-"sc-equiv-search" = ["sc-equiv-aig", "sc-check"]
+"sc-equiv-search" = ["sc-equiv-aig"]
 
 # The command layer and `sc-app` (see `src/layers/roles.rs`). Layer `command-layer` holds the
 # command crates (`sc-cmd-*`): command bodies, no passes. `sc-app` (layer 5) only holds the
@@ -250,9 +250,9 @@ build-allow = []
 "sc-equiv-net" = ["sc-api", "sc-core", "sc-liberty", "sc-verilog"]
 "sc-equiv-word" = ["sc-api", "sc-core", "sc-aiger", "sc-word"]
 "sc-equiv-rtl" = ["sc-api", "sc-core", "sc-aiger", "sc-slang", "sc-worker"]
-"sc-equiv-search" = ["sc-api", "sc-core", "sc-aiger", "sc-sat", "sc-check", "sc-kernel", "sc-sim"]
-# `sc-prove` is the proof engine that synthesis uses too. The application asks it for the engine
-# `cones`, whose proof the checker of `sc-equiv-cert` repeats with its own code; the crates that give the designs their
+"sc-equiv-search" = ["sc-api", "sc-core", "sc-aiger", "sc-sat", "sc-kernel", "sc-sim"]
+# `sc-prove` is the proof engine that synthesis uses too. The application asks it for a
+# proof, which the checker of `sc-equiv-cert` repeats with its own code; the crates that give the designs their
 # meaning (`-model`, `-rtl`, `-word`, `-net`) may not depend on it.
 "sc-equiv" = ["sc-api", "sc-liberty", "sc-verilog", "sc-worker", "sc-kernel", "sc-prove"]
 
@@ -266,8 +266,7 @@ build-allow = []
 "sc-equiv-cert" = ["rustc-hash", "rustix", "serde_json", "tempfile"]
 
 # Per crate outside the group: what it may depend on (normal and build edges), as seen from
-# the group. `sc-db` is reached through the crates that use it (`sc-kernel`, `sc-word`), `sc-bit` only
-# through `sc-check`. `sc-sim`, the shared simulation kernel, is on the `allow` list of
+# the group. `sc-db` is reached through the crates that use it (`sc-kernel`, `sc-word`). `sc-sim`, the shared simulation kernel, is on the `allow` list of
 # `sc-equiv-search` for its sequential simulation (the kernel runs registers, inputs and rows
 # of words; the search chooses their semantics in its own model of the AIG), limited to the
 # paths of `[isolated.equiv.paths.sc-sim]`. See the design page
@@ -283,10 +282,8 @@ build-allow = []
 "sc-aiger" = ["sc-api"]
 "sc-irtext" = ["sc-api", "sc-core", "sc-db"]
 "sc-word" = ["sc-api", "sc-core", "sc-db", "sc-irtext"]
-"sc-bit" = ["sc-aiger", "sc-api", "sc-core", "sc-db", "sc-irtext"]
 "sc-sat" = ["sc-api", "sc-kernel"]
 "sc-prove" = ["sc-api", "sc-kernel", "sc-sat", "sc-sim"]
-"sc-check" = ["sc-api", "sc-bit", "sc-kernel", "sc-prove", "sc-sat", "sc-sim"]
 "sc-sim" = ["sc-kernel"]
 "sc-alloc-probe" = []
 "sc-text" = ["sc-core"]
@@ -323,7 +320,6 @@ build-allow = []
 "sc-slang" = ["schemars", "serde", "serde_json"]
 "sc-irtext" = ["proptest"]
 "sc-word" = ["num-bigint", "serde_json"]
-"sc-bit" = ["hashbrown", "serde_json"]
 "sc-sat" = ["batsat"]
 "sc-prove" = ["hashbrown", "tracing"]
 "sc-sim" = ["multiversion"]
@@ -363,7 +359,7 @@ why = "the frontend is the code under check"
 
 [isolated.equiv.paths.sc-bit]
 allow = []
-why = "the Bit IR is reached through sc-check inside the search only"
+why = "no equivalence crate reads the Bit IR"
 
 [isolated.equiv.paths.sc-sim]
 allow = [
@@ -389,10 +385,6 @@ why = "the search runs its sequential simulation of the AIG on the kernel: the r
 [isolated.equiv.paths.sc-db]
 allow = []
 why = "no equivalence crate reads the database: it gets the Liberty parse model from sc-liberty, the Verilog one from sc-verilog and the Word IR text from sc-word"
-
-[isolated.equiv.paths.sc-check]
-allow = ["Patterns", "patterns"]
-why = "sc-check may suggest patterns, never decide or rewrite: its comparison is two-valued"
 
 [isolated.equiv.paths.sc-prove]
 allow = [
@@ -449,7 +441,7 @@ allow = [
   "try_map",
   "try_map_costed",
 ]
-why = "the checker uses the job runner, the random streams and the ordered parallel map of the replay of stored counterexample states and of the cover confirmations, the chunked parallel writes of the simulation sinks (`for_chunks_mut`), and runs a test at a chosen thread count; the context (it holds the database), the other data-parallel helpers, the commit rounds and the backends belong to the placers"
+why = "the checker uses the job runner, the random streams and the ordered parallel map, the chunked parallel writes of the simulation sinks (`for_chunks_mut`), and runs a test at a chosen thread count; the context (it holds the database), the other data-parallel helpers, the commit rounds and the backends belong to the placers"
 
 [isolated.equiv.paths.sc-format]
 allow = ["Span", "Spanned", "span"]

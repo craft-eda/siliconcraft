@@ -1276,7 +1276,6 @@ pub mod testing {
                     conflicts: Some(1000),
                     work: 10_000,
                     backstop: std::time::Duration::from_secs(3600),
-                    rounds: u32::MAX,
                 },
             },
             faults,

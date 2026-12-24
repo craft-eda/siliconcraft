@@ -1,4 +1,5 @@
-//! The untrusted search: engines, candidate lemmas, the witness and bounded model checking.
+//! What finds an answer for `sc-equiv` and is not trusted: the pairs of registers by name, the record
+//! of synthesis, the random simulation and the bounded search for traces.
 #![allow(
     unreachable_pub,
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
@@ -6,21 +7,11 @@
 
 pub mod bmc;
 pub mod candidate;
-pub mod cover;
-pub mod excused;
-pub mod induct;
 pub mod names;
-pub mod prune;
 pub mod record;
 pub mod regpair;
-pub mod regreport;
-pub mod rtl;
 pub mod sat;
-pub mod signature;
 pub mod simulate;
-pub mod witness;
-pub mod xrate;
-pub mod xsim;
 
 pub use sc_equiv_aig as aig;
 
@@ -39,8 +30,6 @@ pub struct SearchBudget {
     /// decision and no budget: it only cuts a run that the work budget did not bound in the
     /// time the caller can wait. A result that depends on it depends on the host.
     pub backstop: Duration,
-    /// The most simulation rounds or engine rounds.
-    pub rounds: u32,
 }
 
 /// Why a search stopped without an answer.
@@ -52,22 +41,8 @@ pub enum SearchStop {
     Work,
     /// The wall-clock hang guard passed (`SearchBudget::backstop`). It is no budget.
     Time,
-    /// The round limit was reached.
-    Rounds,
     /// The caller cancelled the job.
     Cancelled,
-}
-
-/// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
-/// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).
-#[cfg(test)]
-pub(crate) fn manifest_dir() -> &'static str {
-    static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| {
-        std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| {
-            panic!("CARGO_MANIFEST_DIR is not set: run the tests with cargo test or nextest")
-        })
-    })
 }
 
 /// The test seam that makes every solver call of the current thread slower, to show that a

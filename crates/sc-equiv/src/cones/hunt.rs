@@ -468,7 +468,6 @@ impl<'a> Search<'a> {
         let budget = SearchBudget {
             conflicts: Some(CONFLICTS),
             work: WORK,
-            rounds: 0,
             backstop: BACKSTOP,
         };
         let t = match bmc_with_job(&aig, 0, 0, &budget, job) {

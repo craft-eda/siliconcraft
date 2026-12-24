@@ -1125,44 +1125,40 @@ mod tests {
     }
 
     #[test]
-    fn solver_checks_and_bit_ir_only_for_the_search() {
+    fn the_solver_only_for_the_search_and_no_combinational_check() {
         let t = real();
         for krate in open_crates(&t) {
-            for dep in ["sc-sat", "sc-check"] {
+            let v = found_one(&t, &krate, &["sc-sat"]);
+            assert_eq!(
+                v.is_empty(),
+                krate == "sc-equiv-search",
+                "{krate} -> sc-sat: {v:?}"
+            );
+            for dep in ["sc-check", "sc-bit"] {
                 let v = found_one(&t, &krate, &[dep]);
-                assert_eq!(
-                    v.is_empty(),
-                    krate == "sc-equiv-search",
-                    "{krate} -> {dep}: {v:?}"
+                assert!(
+                    v.iter()
+                        .any(|s| s.contains(&format!("{krate} reaches {dep}"))),
+                    "{krate}: {v:?}"
                 );
             }
-            // The Bit IR is reached through `sc-check` only, never directly, not even by the
-            // search.
-            let v = found_one(&t, &krate, &["sc-bit"]);
-            assert!(
-                v.iter()
-                    .any(|s| s.contains(&format!("{krate} reaches sc-bit"))),
-                "{krate}: {v:?}"
-            );
         }
     }
 
     #[test]
-    fn sc_equiv_reaches_sc_check_through_the_search_only() {
+    fn sc_equiv_reaches_the_solver_through_the_search_only() {
         let t = real();
-        let v = found_one(&t, "sc-equiv", &["sc-check"]);
+        let v = found_one(&t, "sc-equiv", &["sc-sat"]);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("sc-equiv reaches sc-check"), "{v:?}");
-        // The same through the search passes, and `sc-check` reaches `sc-bit` there.
+        assert!(v[0].contains("sc-equiv reaches sc-sat"), "{v:?}");
+        // The same through the search passes.
         let m = found_one(&t, "sc-equiv", &["sc-equiv-search"]);
         assert_eq!(m, Vec::<String>::new());
-        let v = found_one(&t, "sc-equiv-search", &["sc-check", "sc-sat", "sc-kernel"]);
+        let v = found_one(&t, "sc-equiv-search", &["sc-sat", "sc-kernel", "sc-sim"]);
         assert_eq!(v, Vec::<String>::new());
         // The runner and the kernel are the checker's own.
         let v = found_one(&t, "sc-equiv", &["sc-worker", "sc-kernel", "sc-api"]);
         assert_eq!(v, Vec::<String>::new());
-        let v = found_one(&t, "sc-equiv", &["sc-sat"]);
-        assert_eq!(v.len(), 1, "{v:?}");
     }
 
     #[test]
@@ -1189,7 +1185,7 @@ mod tests {
             ("sc-worker", "sc-frontend", "sc-equiv-rtl"),
             ("sc-liberty", "sc-libbuild", "sc-equiv-model"),
             ("sc-slang", "sc-frontend", "sc-equiv-rtl"),
-            ("sc-check", "sc-synth", "sc-equiv-search"),
+            ("sc-prove", "sc-synth", "sc-equiv"),
             ("sc-kernel", "sc-timing", "sc-equiv"),
             ("sc-aiger", "sc-db", "sc-equiv-aig"),
             ("sc-sat", "sc-check", "sc-equiv-search"),
@@ -1980,7 +1976,6 @@ mod tests {
         assert!(v[0].contains("is used without a path"), "{v:?}");
         // The other rules the same.
         for (krate, name) in [
-            ("sc-equiv-search", "sc_check"),
             ("sc-equiv-search", "sc_sat"),
             ("sc-equiv-search", "sc_kernel"),
             ("sc-equiv-model", "sc_io"),
@@ -2129,32 +2124,20 @@ mod tests {
     }
 
     #[test]
-    fn sc_check_paths_are_the_patterns() {
-        each_hits(
-            "sc-equiv-search",
-            &[
-                "use sc_check::OutStatus;",
-                "use sc_check::{patterns, check_comb};",
-                "let s = sc_check::check_comb(a, b);",
-                "use sc_check::sweep::{check_comb, OutStatus};",
-                "use sc_check::sweep;",
-                "use sc_check::{CheckOpts, CheckReport};",
-                "use sc_check::{Values, simulate};",
-                "use sc_check::sim::simulate;",
-                "use sc_check::cnf::Encoder;",
-                "use sc_check::Encoder;",
-                "use sc_check::{Cut, comb_cut};",
-                "use sc_check::*;",
-            ],
-        );
-        none(
-            "sc-equiv-search",
-            &[
+    fn no_equivalence_crate_names_the_combinational_check() {
+        for krate in group_crates(&real()) {
+            for text in [
                 "use sc_check::patterns::Patterns;",
-                "use sc_check::{patterns, Patterns};",
-                "let p = sc_check::patterns(a, b);",
-            ],
-        );
+                "use sc_check::check_comb;",
+            ] {
+                let v = scan(&krate, "src/a.rs", text);
+                assert!(
+                    v.iter()
+                        .any(|m| m.contains("`sc_check` is not a crate that")),
+                    "{krate}: {v:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2621,7 +2604,7 @@ mod tests {
             scan("sc-equiv-word", "src/a.rs", text),
             Vec::<String>::new()
         );
-        let text = "use sc_check::patterns::X;\nuse sc_sat::{SatSolver, BatSolver, Budget};\nuse sc_kernel::{Job, Rng};\n";
+        let text = "use sc_sat::{SatSolver, BatSolver, Budget};\nuse sc_kernel::{Job, Rng};\n";
         assert_eq!(
             scan("sc-equiv-search", "src/a.rs", text),
             Vec::<String>::new()

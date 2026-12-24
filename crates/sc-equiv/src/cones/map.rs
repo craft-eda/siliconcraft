@@ -284,11 +284,11 @@ impl RegisterMap {
             })
             .collect::<Vec<_>>();
         let regs = register_pairs(&step.aig, names, &inverted);
-        for c in regs.candidates.iter().chain(&pairs) {
+        for c in regs.iter().chain(&pairs) {
             match *c {
                 Candidate::Equal(g, i) => self.add(step, g, i, Source::Name),
                 Candidate::Inverse(g, i) => self.add(step, g, !i, Source::Name),
-                _ => false,
+                Candidate::Const(..) => false,
             };
         }
         let Some(record) = record else { return };
@@ -305,7 +305,7 @@ impl RegisterMap {
         equal.extend(seeds.merges.iter().filter_map(|c| match *c {
             Candidate::Equal(a, b) => Some((a, b)),
             Candidate::Inverse(a, b) => Some((a, !b)),
-            _ => None,
+            Candidate::Const(..) => None,
         }));
         // What stands for two gold bits that the record says are equal is equal too.
         let of = |l: Lit| {
@@ -330,7 +330,7 @@ impl RegisterMap {
             let (a, b, same) = match *c {
                 Candidate::Equal(a, b) => (a, b, true),
                 Candidate::Inverse(a, b) => (a, b, false),
-                _ => continue,
+                Candidate::Const(..) => continue,
             };
             let same = same != (a.is_negated() != b.is_negated());
             next.entry(a.var())

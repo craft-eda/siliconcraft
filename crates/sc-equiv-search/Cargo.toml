@@ -11,7 +11,6 @@ workspace = true
 [dependencies]
 sc-equiv-aig = { path = "../sc-equiv-aig" }
 sc-core = { path = "../sc-core" }
-sc-check = { path = "../sc-check" }
 sc-kernel = { path = "../sc-kernel" }
 sc-sat = { path = "../sc-sat" }
 sc-sim = { path = "../sc-sim" }
