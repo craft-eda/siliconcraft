@@ -56,7 +56,7 @@ path = "crates/sc-equiv-rtl/tests/sim/*.txt"
 origin = "generated"
 licence = "Apache-2.0"
 source = "values that the test bench beside each file prints for the file of the same name in crates/sc-equiv-rtl/tests/rtl"
-how = "Verilator 5.048, `verilator --binary --timing --top-module tb <name>.sv <name>_tb.sv`, then the lines with a `|` of the output"
+how = "Verilator 5.048, `verilator --binary --timing --top-module tb <name>.sv <name>_tb.sv`, then the lines with a `|` of the output; `loop_rt*` with `-O0`, `pattern_default` with `-Wno-ENUMVALUE`; `expr_wild` with Icarus Verilog 13.0 (`iverilog -g2012 -s tb`), because Verilator refuses a pattern that holds a signal"
 
 [[data]]
 path = "crates/sc-frontend/tests/rtl/**"

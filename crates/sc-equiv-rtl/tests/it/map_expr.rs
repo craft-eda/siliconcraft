@@ -1328,3 +1328,21 @@ fn a_default_that_fills_an_enum_with_ones_is_eqv0158() {
         "fills an enum with an unbased literal other than '0",
     );
 }
+
+/// A right operand of `==?` made of literals and signals, against the table of a four-state
+/// simulator. Half of its rows have x bits on the left: an x there counts at a place that is no
+/// wildcard, and a defined bit that differs decides first (11.4.6).
+#[test]
+fn a_wildcard_pattern_may_be_a_concatenation() {
+    let rows = crate::map_stream::table("expr_wild", &Rules::exact());
+    assert_eq!(rows, Ok(128));
+}
+
+#[test]
+fn a_wildcard_pattern_that_may_be_x_is_refused() {
+    crate::map_stream::refused(
+        "expr_wild_x",
+        &sc_equiv_rtl::codes::EQV0101,
+        "right of a wildcard comparison that is not a constant and may be x",
+    );
+}

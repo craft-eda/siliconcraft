@@ -49,7 +49,7 @@ pub(crate) fn ok(name: &str, rules: &Rules) -> Model {
 
 type Outs = BTreeMap<String, String>;
 
-/// The outputs for the rows of stimuli without x, in order; with a clock, each row is the values
+/// The outputs for the rows of stimuli, in order; with a clock, each row (without x) is the values
 /// after an edge with its inputs.
 fn eval(m: &Model, rows: &[Vec<(&str, &str)>]) -> Vec<Outs> {
     let clocked = m.modules[m.top.index()]
@@ -67,7 +67,14 @@ fn eval(m: &Model, rows: &[Vec<(&str, &str)>]) -> Vec<Outs> {
             .collect()
     } else {
         rows.iter()
-            .map(|r| crate::map_array::run_flat(m, r))
+            .map(|r| {
+                // Only the run on a module without instances takes an x.
+                if r.iter().any(|(_, v)| v.contains('x')) {
+                    run(m, r)
+                } else {
+                    crate::map_array::run_flat(m, r)
+                }
+            })
             .collect()
     }
 }

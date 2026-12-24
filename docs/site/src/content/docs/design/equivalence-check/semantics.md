@@ -32,7 +32,7 @@ Propagation is exact per the rule: a rule gives x in exactly the bits and cases 
 | Logical `! && \|\|` | The operand is true if any bit is 1, false if all bits are 0, else x. A two-valued constant operand that is false for `&&` (every bit 0), or true for `\|\|` (some bit 1), decides the result whatever the other operand is, x included; the node is that constant and reads nothing, so a z in the other operand is not refused (`EQV0311`). A constant with an x bit decides nothing. | 11.4.7 [@ieee1800-2023, p. 280] |
 | Equality `== !=` | x if the operands differ in no defined bit and some bit is x; 0 or 1 when a defined bit decides. | 11.4.5 [@ieee1800-2023, p. 279] |
 | `===` `!==` | As `==` and `!=`. | Synthesis reading: a run-time value is never a real x |
-| `==?` `!=?` | The constant pattern bits x and z are wildcards. | 11.4.6 [@ieee1800-2023, p. 280]; the constant pattern is the checker's rule |
+| `==?` `!=?` | The x and z bits of the constants in the right operand are wildcards; a signal in it is compared by value and may not be x. | 11.4.6 [@ieee1800-2023, p. 280]; that wildcards come from constants only is the checker's rule |
 | `+ - * / %`, unary `-` | Any x operand bit gives x in every result bit. A division or modulus by zero gives x in every bit. | 11.4.3 [@ieee1800-2023, p. 275] |
 | `< <= > >=` | x when any operand bit is x. Signed operators read two's complement. | 11.4.4 [@ieee1800-2023, p. 278], 11.8.1 |
 | Shifts | A shift amount with an x bit gives x in every bit. | 11.4.10 [@ieee1800-2023, p. 284] |

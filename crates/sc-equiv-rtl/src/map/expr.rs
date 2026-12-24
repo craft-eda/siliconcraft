@@ -1361,8 +1361,93 @@ pub(crate) fn power(a: &Bits4, a_signed: bool, b: &Bits4, b_signed: bool) -> Bit
     to(result)
 }
 
-/// `a ==? pattern` and `a !=? pattern`: the right operand is a constant whose x and z bits are
-/// wildcards (IEEE 1800-2023 11.4.6, p. 280).
+/// A piece of the right operand of a wildcard comparison.
+enum Piece {
+    /// A constant, whose x and z bits are wildcards.
+    Const(Vec<Bit4>),
+    /// A signal that holds no wildcard.
+    Sig(SigId),
+}
+
+/// The pieces of the right operand `n` of `==?`, most significant first. The operands of a
+/// concatenation are pieces of their own, because slang writes no constant for a concatenation
+/// of literals; a zero extension of an unsigned operand puts zeros in front (11.8.2). An operand
+/// that is no constant is compared by value, so it must not hold an x, which would be a wildcard
+/// (11.4.6, p. 280).
+fn wildcard_pieces(ctx: &mut ExprCtx<'_>, n: &Node, depth: u32, out: &mut Vec<Piece>) -> R<()> {
+    if depth > MAX_EXPR_DEPTH {
+        return Err(too_deep("the pattern"));
+    }
+    let ast = ctx.ast;
+    if let Some(bits) = ctx.const_of(n)? {
+        // Two constants next to each other are one: the bits are kept least significant first.
+        let mut bits = bits.bits().to_vec();
+        if let Some(Piece::Const(high)) = out.last_mut() {
+            bits.append(high);
+            *high = bits;
+        } else {
+            out.push(Piece::Const(bits));
+        }
+        return Ok(());
+    }
+    match n.kind.as_str() {
+        "Concatenation" => {
+            for op in list_of(ast, n, "operands")? {
+                wildcard_pieces(ctx, op, depth + 1, out)?;
+            }
+            return Ok(());
+        }
+        "Replication" => {
+            let count_node = child(ast, n, "count")?;
+            let count = ctx.const_index(count_node, "the multiplier of a replication")?;
+            let inner = child(ast, n, "concat")?;
+            // Each copy has a bit at least, and the type of the result bounds the copies.
+            let copies = count.and_then(|c| u32::try_from(c).ok()).filter(|c| {
+                *c == 0
+                    || ctx
+                        .type_of(n)
+                        .is_ok_and(|t| u64::from(*c) <= u64::from(t.width))
+            });
+            let Some(copies) = copies else {
+                return Err(unsupported(
+                    n,
+                    "the multiplier of a replication is x, z, negative or too large",
+                ));
+            };
+            for _ in 0..copies {
+                wildcard_pieces(ctx, inner, depth + 1, out)?;
+            }
+            return Ok(());
+        }
+        "Conversion" => {
+            let operand = child(ast, n, "operand")?;
+            let (from, to) = (ctx.type_of(operand)?, ctx.type_of(n)?);
+            if !from.signed && !to.signed && to.four_state && to.width >= from.width {
+                let pad = Bits4::repeat(Bit4::Zero, to.width - from.width);
+                if pad.width() > 0 {
+                    out.push(Piece::Const(pad.bits().to_vec()));
+                }
+                return wildcard_pieces(ctx, operand, depth + 1, out);
+            }
+        }
+        _ => {}
+    }
+    let s = map_expr(ctx, n)?;
+    if ctx.type_of(n)?.four_state && !ctx.is_defined(s) {
+        return Err(unsupported(
+            n,
+            "an operand on the right of a wildcard comparison that is not a constant and may be \
+             x (its x and z bits would be wildcards)",
+        ));
+    }
+    out.push(Piece::Sig(s));
+    Ok(())
+}
+
+/// `a ==? b` and `a !=? b`: the x and z bits of the right operand are wildcards (IEEE 1800-2023
+/// 11.4.6, p. 280). The operand is cut into constants, which are patterns, and signals without an
+/// x ([`wildcard_pieces`]); the comparison is the `&` of the comparisons of the pieces, which is
+/// 0 when a defined bit differs, else x when an x bit of `a` meets a bit that is no wildcard.
 fn wildcard(
     ctx: &mut ExprCtx<'_>,
     e: &Node,
@@ -1371,25 +1456,57 @@ fn wildcard(
     negate: bool,
     ty: TypeInfo,
 ) -> R<SigId> {
-    let Some(pattern) = ctx.const_of(rn)? else {
-        return Err(unsupported(
-            e,
-            "the right operand of a wildcard comparison is not a constant",
-        ));
-    };
+    let mut pieces = Vec::new();
+    wildcard_pieces(ctx, rn, 0, &mut pieces)?;
     let l = map_expr(ctx, ln)?;
-    if ctx.width(l) != pattern.width() {
+    let width = |ctx: &ExprCtx<'_>, p: &Piece| match p {
+        Piece::Const(b) => u32::try_from(b.len()).unwrap_or(u32::MAX),
+        Piece::Sig(s) => ctx.width(*s),
+    };
+    let total: u64 = pieces.iter().map(|p| u64::from(width(ctx, p))).sum();
+    if u64::from(ctx.width(l)) != total {
         return Err(invariant(
             e,
             "the operand and the pattern of a wildcard comparison differ in size",
         ));
     }
-    let op = if negate {
-        Op::WildNe { pattern }
-    } else {
-        Op::WildEq { pattern }
+    if let [Piece::Const(bits)] = pieces.as_slice() {
+        let pattern = Bits4::new(bits.clone());
+        let op = if negate {
+            Op::WildNe { pattern }
+        } else {
+            Op::WildEq { pattern }
+        };
+        let out = ctx.emit(op, &[l], 1)?;
+        return ctx.expect_width(e, out, ty.width, "the result");
+    }
+    let mut hi = ctx.width(l);
+    let mut acc: Option<SigId> = None;
+    for p in pieces {
+        let w = width(ctx, &p);
+        hi -= w;
+        let part = ctx.emit(Op::Slice { lo: hi, width: w }, &[l], w)?;
+        let m = match p {
+            Piece::Const(bits) => ctx.emit(
+                Op::WildEq {
+                    pattern: Bits4::new(bits),
+                },
+                &[part],
+                1,
+            )?,
+            Piece::Sig(s) => ctx.emit(Op::Eq, &[part, s], 1)?,
+        };
+        acc = Some(match acc {
+            Some(a) => ctx.emit(Op::And, &[a, m], 1)?,
+            None => m,
+        });
+    }
+    let Some(mut out) = acc else {
+        return Err(malformed(e, "right"));
     };
-    let out = ctx.emit(op, &[l], 1)?;
+    if negate {
+        out = ctx.emit(Op::LogNot, &[out], 1)?;
+    }
     ctx.expect_width(e, out, ty.width, "the result")
 }
 
