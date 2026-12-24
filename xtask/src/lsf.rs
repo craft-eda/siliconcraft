@@ -178,8 +178,8 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// The job script: it sources the setup file, puts `TMPDIR`, the target folder and the mbx store
-/// on the local disk, names the checkout in a new target folder (the claim file of
+/// The job script: it drops the `MBX_*` values of the submit host, sources the setup file, puts
+/// `TMPDIR`, the target folder and the mbx store on the local disk, names the checkout in a new target folder (the claim file of
 /// `src/claim.rs`, with `owner`, the resolved path of `root`, so that a build before `ci` does
 /// not make `ci` refuse the folder), turns mbx on (`SILICONCRAFT_BUILD_CACHE=mbx`, read by the
 /// dev shell) and runs the command in the dev shell `shell` of the checkout `root`. With a shared
@@ -194,6 +194,9 @@ pub fn job_script(
 ) -> String {
     let scratch = site.scratch.display().to_string();
     let mut s = String::from("#!/usr/bin/env bash\n# Written by `cargo xtask lsf`.\nset -u\n");
+    // LSF copies the environment of the submit host, and with it the state of the mbx run that
+    // started this command (note file, socket, build slots): none of it holds on another host.
+    s.push_str("unset ${!MBX_@}\n");
     if let Some(setup) = &site.setup {
         // A setup file may end with a non-zero status; the job goes on.
         let _ = writeln!(s, "source {} || true", quote(&setup.display().to_string()));
@@ -526,6 +529,49 @@ mod tests {
         };
         assert!(!job_script(&plain, root, "/r", "default", &cmd).contains("source "));
         assert_ne!(target_tag(Path::new("/a/x")), target_tag(Path::new("/b/x")));
+    }
+
+    /// LSF gives a job the environment of `bsub`. There mbx has left the state of its own run: a
+    /// note file and a socket of the submit host, and the build slots of that host.
+    #[test]
+    fn a_job_does_not_take_over_the_mbx_run_of_the_submit_host() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let nix = dir.path().join("nix");
+        fs::write(&nix, "#!/bin/sh\nenv\n").unwrap();
+        fs::set_permissions(&nix, fs::Permissions::from_mode(0o755)).unwrap();
+        let setup = dir.path().join("env.sh");
+        let path = dir.path().display();
+        fs::write(
+            &setup,
+            format!("export PATH={path}:$PATH MBX_FROM_SETUP=kept\n"),
+        )
+        .unwrap();
+        let site = Site {
+            scratch: dir.path().join("scratch"),
+            setup: Some(setup),
+            ..site()
+        };
+        let script = job_script(&site, dir.path(), "/r", "default", &["true".to_owned()]);
+        let out = Command::new("bash")
+            .args(["-c", &script])
+            .env("MBX_CARGO_SHIM_DEPTH", "1")
+            .env("MBX_CARGO_SHIM_NOTE", "/submit/host/note")
+            .env("MBX_SCHED_SLOTS", "3")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{out:?}");
+        for gone in [
+            "MBX_CARGO_SHIM_DEPTH",
+            "MBX_CARGO_SHIM_NOTE",
+            "MBX_SCHED_SLOTS",
+        ] {
+            assert!(!text.contains(gone), "{gone} in\n{text}");
+        }
+        for want in ["MBX_FROM_SETUP=kept\n", "MBX_DISPLAY=plain\n"] {
+            assert!(text.contains(want), "{want:?} not in\n{text}");
+        }
     }
 
     #[test]
