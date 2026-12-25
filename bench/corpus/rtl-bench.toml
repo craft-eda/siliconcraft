@@ -4,8 +4,7 @@
 # relative to `designs/<design>/`. Every key is the package's `MANIFEST.toml`, with
 # `sdc` its `constraints` (in its order), `sdc_variables` its `tcl_variables` with a
 # value, `sdc_kit_variables` those without one, `sdc_defects` its `constraint_defects`
-# and `sdc_skips` the commands at a line of one. The reference frequencies of the
-# clocks of a variant with several come from `designs/<design>/design.toml`. The
+# and `sdc_skips` the commands at a line of one. The
 # periods of the periods file and their source (bench/corpus/rtl-bench-periods.toml),
 # the `sdc_variables` of the kit rows and the other rows of
 # bench/corpus/rtl-bench-overlay.toml are added; none of them is in the package.
@@ -1140,12 +1139,18 @@ model = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_sram_impl.sv"
 [[variant.clocks]]
 name = "clk_i"
 port = "clk_i"
-reference_mhz = 1000
+
+[[variant.clocks.reference]]
+frequency_mhz = 1000.0
+process = "GF12LP+"
 
 [[variant.clocks]]
 name = "clk_periph_i"
 port = "clk_periph_i"
-reference_mhz = 300
+
+[[variant.clocks.reference]]
+frequency_mhz = 300.0
+process = "GF12LP+"
 
 [[variant]]
 id = "occamy.q2c2"
@@ -1184,12 +1189,18 @@ model = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_sram_impl.sv"
 [[variant.clocks]]
 name = "clk_i"
 port = "clk_i"
-reference_mhz = 1000
+
+[[variant.clocks.reference]]
+frequency_mhz = 1000.0
+process = "GF12LP+"
 
 [[variant.clocks]]
 name = "clk_periph_i"
 port = "clk_periph_i"
-reference_mhz = 300
+
+[[variant.clocks.reference]]
+frequency_mhz = 300.0
+process = "GF12LP+"
 
 [[variant.cpu_limits]]
 kit = "sky130"
@@ -2180,6 +2191,10 @@ model = "designs/wally/src/src/generic/mem/ram2p1r1wbe.sv"
 name = "clk"
 port = "clk"
 
+[[variant.clocks.reference]]
+frequency_mhz = 920.0
+process = "TSMC 28HPC+ TT 0.9 V 25 C, Design Compiler topographical synthesis, before place and route"
+
 [[variant]]
 id = "xiangshan.minimal"
 design = "xiangshan"
@@ -2370,12 +2385,18 @@ model = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_sram_impl.sv"
 [[variant.clocks]]
 name = "clk_i"
 port = "clk_i"
-reference_mhz = 1000
+
+[[variant.clocks.reference]]
+frequency_mhz = 1000.0
+process = "GF12LP+"
 
 [[variant.clocks]]
 name = "clk_periph_i"
 port = "clk_periph_i"
-reference_mhz = 300
+
+[[variant.clocks.reference]]
+frequency_mhz = 300.0
+process = "GF12LP+"
 
 [[variant.cpu_limits]]
 kit = "sky130"
@@ -2425,12 +2446,18 @@ model = "designs/occamy/src/deps/tech_cells_generic/src/rtl/tc_sram_impl.sv"
 [[variant.clocks]]
 name = "clk_i"
 port = "clk_i"
-reference_mhz = 1000
+
+[[variant.clocks.reference]]
+frequency_mhz = 1000.0
+process = "GF12LP+"
 
 [[variant.clocks]]
 name = "clk_periph_i"
 port = "clk_periph_i"
-reference_mhz = 300
+
+[[variant.clocks.reference]]
+frequency_mhz = 300.0
+process = "GF12LP+"
 
 [[variant.cpu_limits]]
 kit = "sky130"

@@ -2,11 +2,11 @@
 //!
 //! The package (`SC_RTL_BENCH`, `nix/rtl-bench.nix`) has a `MANIFEST.toml` with one variant per
 //! entry: top, language, the path of the synthesis file list, include directories, defines,
-//! macros, clocks and resets, all relative to the package root. Three fields that the
-//! synthesis view of a variant has are not in it and are read from `designs/<design>/design.toml`
-//! of the package: `single_unit`, `slang_flags` and `parameters`. The manifest holds the path of
-//! the file list, never its lines, and no version or hash. The clock periods come from the table
-//! `bench/corpus/rtl-bench-periods.toml`, read at build time: the package gives none, and a
+//! macros, clocks and resets, all relative to the package root, and the options of the
+//! synthesis view (`single_unit`, `slang_flags`, `frontend_flags`, `parameters`). No other file
+//! of the package is read. The manifest holds the path of the file list, never its lines, and no
+//! version or hash. The package gives the ASAP7 clock periods; the table
+//! `bench/corpus/rtl-bench-periods.toml`, read at build time, gives the others, and a
 //! variant without a row has none.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -652,11 +652,20 @@ pub(crate) struct Clock {
     /// The period in ps that the package gives for the clock, by open PDK (`asap7`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub period_ps: BTreeMap<String, f64>,
-    /// The frequency in MHz that the package states for the clock (`frequency_mhz` of its
-    /// `[[variant.clock.reference]]`, for another process). Only its ratio to the first clock is
-    /// used, to scale a generated constraint file ([`Variant::period_sdc`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reference_mhz: Option<u64>,
+    /// The frequencies that the package states for the clock in another process. Only the
+    /// first, and its ratio to that of the first clock, is used, to scale a generated constraint
+    /// file ([`Variant::period_sdc`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference: Vec<ClockReference>,
+}
+
+/// A frequency that the package states for a clock.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClockReference {
+    pub frequency_mhz: f64,
+    /// The process the frequency is for.
+    pub process: String,
 }
 
 /// One variant of the package.
@@ -833,14 +842,14 @@ impl Variant {
             let ps = if i == 0 {
                 period_ps
             } else {
-                let (Some(m), Some(f)) = (main.reference_mhz, c.reference_mhz) else {
+                let (Some(m), Some(f)) = (main.reference.first(), c.reference.first()) else {
                     bail!(
                         "{}: clock {} has no frequency in the package to scale its period by",
                         self.id,
                         c.name
                     );
                 };
-                (period_ps * m + f / 2) / f
+                scaled_ps(period_ps, m.frequency_mhz, f.frequency_mhz)
             };
             let ports = c
                 .port
@@ -948,8 +957,7 @@ impl Manifest {
              # relative to `designs/<design>/`. Every key is the package's `MANIFEST.toml`, with\n\
              # `sdc` its `constraints` (in its order), `sdc_variables` its `tcl_variables` with a\n\
              # value, `sdc_kit_variables` those without one, `sdc_defects` its `constraint_defects`\n\
-             # and `sdc_skips` the commands at a line of one. The reference frequencies of the\n\
-             # clocks of a variant with several come from `designs/<design>/design.toml`. The\n\
+             # and `sdc_skips` the commands at a line of one. The\n\
              # periods of the periods file and their source (bench/corpus/rtl-bench-periods.toml),\n\
              # the `sdc_variables` of the kit rows and the other rows of\n\
              # bench/corpus/rtl-bench-overlay.toml are added; none of them is in the package.\n\n{body}"
@@ -1034,31 +1042,17 @@ struct PackageTcl {
     source: String,
 }
 
-/// `designs/<design>/design.toml`: only the reference frequencies of the clocks, which the
-/// package's `MANIFEST.toml` does not have.
-#[derive(Debug, Deserialize)]
-struct DesignFile {
-    variant: Vec<DesignVariant>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DesignVariant {
-    id: String,
-    #[serde(default)]
-    clock: Vec<DesignClock>,
-}
-
-/// A `[[variant.clock]]` of `design.toml`: the name and the first reference frequency.
-#[derive(Debug, Deserialize)]
-struct DesignClock {
-    name: String,
-    #[serde(default)]
-    reference: Vec<DesignReference>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DesignReference {
-    frequency_mhz: u64,
+/// The period `period_ps` of the first clock scaled by the ratio of the frequencies `first` and
+/// `other` (MHz), rounded to a whole ps.
+fn scaled_ps(period_ps: u64, first: f64, other: f64) -> u64 {
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "periods are far below 2^52 ps and the value is rounded and positive"
+    )]
+    let ps = (period_ps as f64 * first / other).round() as u64;
+    ps
 }
 
 /// The variant `id` of the checked-in manifest under `root`.
@@ -1074,43 +1068,22 @@ pub(crate) fn variant_of(root: &Path, id: &str) -> Result<Variant> {
         .with_context(|| format!("{id} is not in {manifest}"))
 }
 
-/// The clock reference frequencies of the variant `id` of `design.toml`, by clock name.
-fn reference_frequencies(
-    pkg: &Path,
-    design: &str,
-    id: &str,
-    variant: &str,
-) -> Result<Vec<(String, u64)>> {
-    let path = pkg.join("designs").join(design).join("design.toml");
-    let d: DesignFile = toml::from_str(&super::host::read(&path)?)
-        .with_context(|| format!("parsing {}", path.display()))?;
-    let dv = d
-        .variant
-        .iter()
-        .find(|d| d.id == variant)
-        .with_context(|| format!("{}: {id} is not a variant of design.toml", path.display()))?;
-    Ok(dv
-        .clock
-        .iter()
-        .filter_map(|c| Some((c.name.clone(), c.reference.first()?.frequency_mhz)))
-        .collect())
-}
-
 /// The manifest of the package at `pkg`.
 pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
     generate_with(pkg, &Periods::builtin()?, &Overlay::builtin()?)
 }
 
 /// The variant `v` of the package at `pkg` as the manifest keeps it.
-fn variant_of_package(pkg: &Path, v: PackageVariant, periods: &Periods) -> Result<Variant> {
-    let mut clocks = v.clocks;
-    if clocks.len() > 1 {
-        // The ratio of the periods of the clocks of a variant that has no constraint file.
-        let refs = reference_frequencies(pkg, &v.design, &v.id, &v.variant)?;
-        for c in &mut clocks {
-            c.reference_mhz = refs.iter().find(|(n, _)| *n == c.name).map(|(_, f)| *f);
-        }
+fn variant_of_package(v: PackageVariant, periods: &Periods) -> Result<Variant> {
+    if v.id != format!("{}.{}", v.design, v.variant) {
+        bail!(
+            "variant id {} is not `design.variant` of {} and {}",
+            v.id,
+            v.design,
+            v.variant
+        );
     }
+    let clocks = v.clocks;
     let p = periods.period.iter().find(|e| e.variant == v.id);
     let package_period = match clocks
         .first()
@@ -1204,7 +1177,7 @@ fn generate_with(pkg: &Path, periods: &Periods, overlay: &Overlay) -> Result<Man
     let mut variants = pm
         .variant
         .into_iter()
-        .map(|v| variant_of_package(pkg, v, periods))
+        .map(|v| variant_of_package(v, periods))
         .collect::<Result<Vec<_>>>()?;
     overlay.apply(&mut variants)?;
     overlay.derive(&mut variants, periods)?;
@@ -1375,13 +1348,22 @@ mod tests {
     #[test]
     fn a_period_gives_every_clock_one_create_clock_in_the_ratio_of_the_package() {
         let mut v = variant("a.v");
-        let clock = |n: &str, mhz| Clock {
+        let clock = |n: &str, mhz: Option<f64>| Clock {
             name: n.into(),
             port: Some(format!("{n}_p")),
             period_ps: BTreeMap::new(),
-            reference_mhz: mhz,
+            reference: mhz
+                .map(|f| ClockReference {
+                    frequency_mhz: f,
+                    process: "P".into(),
+                })
+                .into_iter()
+                .collect(),
         };
-        v.clocks = vec![clock("clk_i", Some(1000)), clock("clk_periph_i", Some(300))];
+        v.clocks = vec![
+            clock("clk_i", Some(1000.0)),
+            clock("clk_periph_i", Some(300.0)),
+        ];
         let text = v.period_sdc(43000).unwrap();
         assert!(
             text.contains("create_clock -name clk_i -period 43.000 [get_ports {clk_i_p}]\n"),
@@ -1393,7 +1375,7 @@ mod tests {
             ),
             "{text}"
         );
-        v.clocks[1].reference_mhz = None;
+        v.clocks[1].reference.clear();
         let e = format!("{:#}", v.period_sdc(43000).unwrap_err());
         assert!(
             e.contains("a.v: clock clk_periph_i has no frequency in the package"),
@@ -1429,7 +1411,7 @@ mod tests {
                 model: "designs/a/src/m.sv".into(),
             }],
             clocks: vec![Clock {
-                reference_mhz: None,
+                reference: Vec::new(),
                 name: "clk".into(),
                 port: Some("clk_i".into()),
                 period_ps: BTreeMap::new(),
@@ -2193,10 +2175,7 @@ mod tests {
         let r = &ot.replacements_for("sky130")[0];
         let pkg = std::path::PathBuf::from(pkg);
         let upstream = std::fs::read(pkg.join(&r.upstream)).unwrap();
-        assert_eq!(
-            super::super::host::sha256_hex(&upstream),
-            r.upstream_sha256
-        );
+        assert_eq!(super::super::host::sha256_hex(&upstream), r.upstream_sha256);
         let up = header_words(&String::from_utf8(upstream).unwrap());
         let ad = std::fs::read_to_string(root.join("bench/corpus").join(&r.adapter)).unwrap();
         assert_eq!(header_words(&ad), up);
@@ -2416,6 +2395,10 @@ port = "clk_i"
 [variant.clocks.period_ps]
 asap7 = 1000.0
 
+[[variant.clocks.reference]]
+frequency_mhz = 920.0
+process = "P"
+
 [[variant.clocks]]
 name = "virt"
 [variant.clocks.period_ps]
@@ -2444,12 +2427,6 @@ reason = "whole file"
         let dir = std::env::temp_dir().join(format!("rtlb-gen-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("MANIFEST.toml"), text).unwrap();
-        std::fs::create_dir_all(dir.join("designs/d")).unwrap();
-        std::fs::write(
-            dir.join("designs/d/design.toml"),
-            "[[variant]]\nid = \"v\"\n",
-        )
-        .unwrap();
         let m = generate_with(
             &dir,
             &Periods::parse(periods).unwrap(),
@@ -2475,6 +2452,8 @@ reason = "whole file"
         assert_eq!(v.asap7_period_ps, Some(1000));
         assert_eq!(v.asap7_period_clock.as_deref(), Some("clk"));
         assert_eq!(v.clocks[1].port, None);
+        assert_eq!(v.clocks[0].reference[0].frequency_mhz, 920.0);
+        assert_eq!(scaled_ps(43000, 1000.0, 300.0), 143_333);
         let (ps, source) = v.period_for("asap7").unwrap();
         assert_eq!(ps, 1000);
         assert!(source.contains("period_ps.asap7 of clock clk"), "{source}");
@@ -2535,7 +2514,7 @@ reason = "whole file"
             name: "virt".into(),
             port: None,
             period_ps: BTreeMap::new(),
-            reference_mhz: None,
+            reference: Vec::new(),
         }];
         let text = v.period_sdc(1500).unwrap();
         assert!(

@@ -331,3 +331,8 @@ reason = "The compatibility mode `vcs` of the third-party slang driver (`--compa
 path = "docs/site/src/content/docs/benchmarks/corpus-method.md"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "bench/corpus/rtl-bench*.toml"
+word = "design compiler"
+reason = "The process text of a published clock frequency, copied from the package as its source states it"
