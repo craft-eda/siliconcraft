@@ -14,7 +14,7 @@
 use sc_api::diag::Code;
 use sc_equiv_model::ir::Model;
 use sc_equiv_model::rules::Rules;
-use sc_equiv_rtl::codes::EQV0101;
+use sc_equiv_rtl::codes::{EQV0101, EQV0157};
 
 use crate::map_comb::run;
 use crate::map_stream::{map_with, ok, table};
@@ -116,4 +116,16 @@ fn operands_of_a_concatenation_whose_order_decides_are_refused() {
         &EQV0101,
         "an index reads `i`, which the same concatenation writes",
     );
+}
+
+// ---- $clog2 ----
+
+#[test]
+fn clog2_of_an_expression_of_parameters_is_its_constant() {
+    assert_eq!(table("expr_clog2_const", &Rules::exact()), Ok(32));
+}
+
+#[test]
+fn clog2_of_a_signal_is_refused() {
+    refused("expr_clog2_signal", &EQV0157, "`$clog2`");
 }

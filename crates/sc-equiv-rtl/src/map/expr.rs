@@ -2101,10 +2101,11 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
                 ctx.constant(bits)
             }
             _ => {
-                // `$clog2` of a function argument that is a constant at the call.
+                // `$clog2` of a function argument that is a constant at the call, or of an
+                // expression of constants that slang leaves to the reader.
                 if name == "$clog2"
                     && let [arg] = call_args(ast, e)?.as_slice()
-                    && let Some(bits) = ctx.const_of(arg)?
+                    && let Some(bits) = constant_argument(ctx, arg)?
                     && let Some(n) = clog2_of(&bits)
                 {
                     return ctx.constant(Bits4::from_u64(ty.width, n));
@@ -2152,14 +2153,29 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     }
 }
 
-/// The ceiling of the base 2 logarithm of the unsigned value of `bits` (20.8.1), `None` if a bit
-/// is x or z.
+/// The value of the argument `arg` of a system function if it is a constant: one that slang wrote,
+/// or an expression whose mapping reads constants only, such as a member of a struct parameter
+/// (`Cfg.width / 8`). slang evaluates the constant expressions of the places where the language
+/// needs one and writes no value for the others. The value is the one of the model rules for the
+/// operators, by the fold of the mapped cone.
+fn constant_argument(ctx: &mut ExprCtx<'_>, arg: &Node) -> R<Option<Bits4>> {
+    if let Some(bits) = ctx.const_of(arg)? {
+        return Ok(Some(bits));
+    }
+    let s = map_expr(ctx, arg)?;
+    Ok(ctx.fold(s))
+}
+
+/// The ceiling of the base 2 logarithm of the unsigned value of `bits`, 0 for the value 0
+/// (20.8.1), `None` if a bit is x or z.
 fn clog2_of(bits: &Bits4) -> Option<u64> {
     if !bits.is_two_valued() {
         return None;
     }
     let ones = bits.bits().iter().filter(|b| **b == Bit4::One).count();
-    let high = bits.bits().iter().rposition(|b| *b == Bit4::One)?;
+    let Some(high) = bits.bits().iter().rposition(|b| *b == Bit4::One) else {
+        return Some(0);
+    };
     let high = u64::try_from(high).ok()?;
     Some(if ones == 1 { high } else { high + 1 })
 }
