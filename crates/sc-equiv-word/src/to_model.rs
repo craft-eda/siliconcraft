@@ -893,6 +893,29 @@ impl Cx<'_> {
         });
     }
 
+    /// The bit that a compare gives the complement of: `x == 1'b0` and `x != 1'b1`, the constant on
+    /// either side. The Word IR keeps the latch enable `clk == 1'b0` of a clock gate as a compare, and
+    /// the clock rules of the model read a `not` of a clock. A bit of the Word IR is 0 or 1, so the two
+    /// are one function for each bit, a clock or not; and both refuse a three-state operand.
+    /// A compare that gives the bit itself stays a compare: a copy would hand on a three-state value.
+    fn complement_of(&self, op: OpId, args: &[SigId]) -> Option<SigId> {
+        let ir = self.ir;
+        let inverts = match ir.icmp_pred(op)? {
+            Pred::Eq => false,
+            Pred::Ne => true,
+            _ => return None,
+        };
+        let is_it = |k: usize| {
+            let v = ir.value_op(ir.op_args(op)[k]);
+            if ir.op_kind(v) != OpKind::Const {
+                return false;
+            }
+            let c = ir.const_bits(v);
+            c.width() == 1 && c.bit(0) == inverts
+        };
+        (0..2).find(|k| is_it(*k)).map(|k| args[1 - k])
+    }
+
     /// The library cell `callee`: its name and, from the inputs that each of its outputs lists,
     /// the combinational dependencies of the outputs. A registered output lists none.
     ///
@@ -1169,6 +1192,9 @@ impl Cx<'_> {
             OpKind::DivS => self.division(Op::Div { signed: true }, &args, out),
             OpKind::ModU => self.division(Op::Mod { signed: false }, &args, out),
             OpKind::ModS => self.division(Op::Mod { signed: true }, &args, out),
+            OpKind::Icmp if let Some(x) = self.complement_of(op, &args) => {
+                self.emit(Op::Not, vec![x], out);
+            }
             OpKind::Icmp => match ir.icmp_pred(op) {
                 Some(p) => self.emit(pred_op(p), args, out),
                 None => self.internal(kind, "has a predicate that is not one of the ten"),

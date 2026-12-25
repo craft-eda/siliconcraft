@@ -121,3 +121,34 @@ fn impl_negedge_register_is_a_falling_edge_register() {
         e[0].message
     );
 }
+
+/// The compares of `clk` with a constant that say `not clk`, in the place of the `not` of [`GATE`].
+#[test]
+fn a_compare_that_inverts_the_clock_enables_the_latch_of_a_gate() {
+    let with = |bit: &str, cmp: &str| {
+        let c = format!("%9 = const {bit} : i1\n  %3 = {cmp} : i1");
+        GATE.replace("%3 = not %0 : i1", &c)
+    };
+    let steps: [&[bool]; 3] = [&[true, true], &[false, false], &[true, false]];
+    for (bit, cmp) in [
+        ("0x0", "icmp eq %0, %9"),
+        ("0x0", "icmp eq %9, %0"),
+        ("0x1", "icmp ne %0, %9"),
+        ("0x1", "icmp ne %9, %0"),
+    ] {
+        let (got, n) = run(&with(bit, cmp), &pos(), Encoding::Two, &steps, false);
+        assert_eq!(got, [Some(false), Some(true), Some(true)], "{cmp} {bit}");
+        assert_eq!(n, 1);
+    }
+    // These give the clock itself: the latch is open while the clock is high, and no gate.
+    for (bit, cmp) in [
+        ("0x1", "icmp eq %0, %9"),
+        ("0x0", "icmp ne %0, %9"),
+        ("0x0", "icmp ule %0, %9"),
+    ] {
+        let ir = read_text(&with(bit, cmp), "t.wir").unwrap().0;
+        let v = to_model(&ir, "top").unwrap();
+        let e = clock_nets(v.model(), &pos()).unwrap_err();
+        assert!(e.iter().any(|d| d.code().as_str() == "EQV0318"), "{e:#?}");
+    }
+}
