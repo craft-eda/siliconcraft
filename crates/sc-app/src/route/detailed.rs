@@ -941,7 +941,7 @@ pub(super) fn prepare(
 struct RouteDetailedCmd;
 
 /// The phases of the pass, in the order they open: the pin access it runs, then the routing.
-const PHASES: &[&str] = &[
+pub(super) const PHASES: &[&str] = &[
     "unique",
     "group",
     "points",

@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use super::check::{RuleCount, check_design, rule_counts, tally, violations_text};
 use super::detailed::{
-    Prepared, Replace, StopOut, commit, effort_of, emit_iteration, last_row_of, prepare, stop_of,
+    PHASES, Prepared, Replace, StopOut, commit, effort_of, emit_iteration, last_row_of, prepare, stop_of,
 };
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -79,6 +79,24 @@ pub struct RouteEcoOut {
 }
 
 struct RouteEcoCmd;
+
+/// The phases a run opens only in some cases: those of the repair, and the plan of the ECO.
+const OPTIONAL_PHASES: &[&str] = &[
+    "swap_access",
+    "repair_build",
+    "check",
+    "clips",
+    "claim",
+    "congest",
+    "cut",
+    "rip",
+    "edit",
+    "repair",
+    "rebuild",
+    "compact",
+    "best",
+    "eco_plan",
+];
 
 /// The wiring rows of one net, by table row.
 #[derive(Default)]
@@ -187,8 +205,10 @@ impl Command<Ctx> for RouteEcoCmd {
             &[],
         )
         .with_outputs(&["violations_out"])
+        .with_phases(PHASES)
+        .with_optional_phases(OPTIONAL_PHASES)
         .with_description(
-            "Takes a design with the regular wiring of a detailed route, in which nets changed (a pin added or moved, a net added or removed) and gives back a routed design. The changed nets are found from the design: a net with no wiring, a net with a pin that no access via of its wiring reaches or whose pins the wiring does not join, and a net with wiring that joins none of its pins. Their wiring is removed and row 0 of the detailed router routes them in the clips of their guides, with the track assignment of those nets alone; the guide of a net is the `GCell`s of its wiring, with an L from each new pin, or, for a net with no wiring, the tree of its pins in their box. The wiring of the other nets stays as it is, shape by shape, with the points their pins end at. The repair then runs its rows as `route.detailed` does, from row 3 (rows 1 and 2, which rip up every net of a clip, are the incremental iterations of the reference, which route only the nets without initial routing): the clips that meet a violation, wherever it is, rip up and route their nets again, so wiring that a moved cell now hits is repaired, and a changed net that forces a neighbour out takes the neighbour's route with it. The wiring of nets that are gone is removed. The pin access is computed for the whole design again; it takes under a second on a design of 10^5 cells because instances with the same signature share one analysis. One pass over the design loads the shapes and checks every tile; the search work is that of the clips that meet a changed net or a violation. The knobs are those of `route.detailed` (`run.effort`, `route.detailed.iterations`). The output is the same at any thread count. A net that stays open is named in `RTE0023`; the changed nets found are the note `RTE0062`. Wiring the router does not make is `RTE0061`; a design without wiring is `RTE0060`. The design must hold `detailed_routed`, which `route.detailed` and `route.eco` provide and every command that edits netlist or placement breaks (`route.diodes` keeps it until `route.eco` ran).",
+            "Takes a design with the regular wiring of a detailed route, in which nets changed (a pin added or moved, a net added or removed) and gives back a routed design. The changed nets are found from the design: a net with no wiring, a net with a pin that no access via of its wiring reaches or whose pins the wiring does not join, and a net with wiring that joins none of its pins. Their wiring is removed and row 0 of the detailed router routes them in the clips of their guides, with the track assignment of those nets alone; the guide of a net is the `GCell`s of its wiring, with an L from each new pin, or, for a net with no wiring, the tree of its pins in their box. The wiring of the other nets stays as it is, shape by shape, with the points their pins end at. The repair then runs its rows as `route.detailed` does, from row 3 (rows 1 and 2, which rip up every net of a clip, are the incremental iterations of the reference, which route only the nets without initial routing): the clips that meet a violation, wherever it is, rip up and route their nets again, so wiring that a moved cell now hits is repaired, and a changed net that forces a neighbour out takes the neighbour's route with it. The wiring of nets that are gone is removed. The pin access is computed for the whole design again; it takes under a second on a design of 10^5 cells because instances with the same signature share one analysis. One pass over the design loads the shapes and checks every tile; the search work is that of the clips that meet a changed net or a violation. The knobs are those of `route.detailed` (`run.effort`, `route.detailed.iterations`). The output is the same at any thread count. A net that stays open is named in `RTE0023`; the changed nets found are the note `RTE0062`. Wiring the router does not make is `RTE0061`; a design without wiring is `RTE0060`. The command provides `detailed_routed`, the fact that every command that edits netlist or placement breaks, so a step that needs wiring that fits the design can require it after the ECO.",
         )
         .with_examples(const { &[Example::script(
             "Detailed routing, then ECO routing of the same design",
@@ -216,7 +236,6 @@ route.eco -label eco
                 Fact::Netlist,
                 Fact::Floorplan,
                 Fact::Placed,
-                Fact::DetailedRouted,
             ],
             &[Fact::DetailedRouted],
             &[],

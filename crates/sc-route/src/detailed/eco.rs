@@ -108,13 +108,20 @@ fn resolve(
         .map(|v| (v.via, v.at.x, v.at.y))
         .collect();
     vias.sort_unstable();
+    // A planar point is reached when a wire of its layer or the pad of a via on it covers it.
     let covered = |t: &Terminal| {
-        metal.wires.iter().any(|w| {
+        let on_wire = metal.wires.iter().any(|w| {
             let hw = kit.layers[usize::from(w.layer)].width / 2;
             w.layer == t.layer
                 && (w.a.x.min(w.b.x) - hw..=w.a.x.max(w.b.x) + hw).contains(&t.at.x)
                 && (w.a.y.min(w.b.y) - hw..=w.a.y.max(w.b.y) + hw).contains(&t.at.y)
-        })
+        });
+        let lib = kit.layers[usize::from(t.layer)].lib;
+        on_wire
+            || metal.vias.iter().any(|v| {
+                super::window::via_pad(input, v.via, lib, v.at)
+                    .is_some_and(|pad| pad.lo.x <= t.at.x && t.at.x <= pad.hi.x && pad.lo.y <= t.at.y && t.at.y <= pad.hi.y)
+            })
     };
     let has = |t: &Terminal| match t.via {
         Some(v) => vias.binary_search(&(v, t.at.x, t.at.y)).is_ok(),

@@ -24,7 +24,7 @@ Placing only what changed.
 ## ECO routing
 
 <GuideSection id="eco-routing" written>
-`route.eco` routes only what changed in a routed design and keeps every other wire. Use it after a step that edits cells or nets of a design that `route.detailed` has routed: a cell inserted next to a gate, a few cells moved to make room, a net that gained a pin. The edit must come from a command that is made to be followed by it (such a command requires `detailed_routed`); any other edit of the netlist or the placement drops that fact, and `route.eco` then refuses the design, because its wiring may no longer belong to it.
+`route.eco` routes only what changed in a routed design and keeps every other wire. Use it after a step that edits cells or nets of a design that `route.detailed` has routed, or of a design read from a routed DEF: a cell inserted next to a gate, a few cells moved to make room, a net that gained a pin. The edit makes the wiring stale, which is what the command is for; it provides `detailed_routed` again.
 
 You give no list of nets. The command finds the nets that need work from the wiring: a net with no wiring, a net whose pins the wiring does not join (a pin added, or a pin that moved with its cell), and a net with wiring that joins none of its pins. Their wiring is removed and routed again; the wiring of every other net stays, wire for wire. A violation anywhere, for example a wire that a moved cell now touches, is repaired by the rows of the repair, which rip up the nets of the clips that meet it, so a changed net can move a neighbour. The wiring of a net that is gone is removed.
 

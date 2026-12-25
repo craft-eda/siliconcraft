@@ -53,10 +53,10 @@ pub enum Fact {
     /// Broken by every command that moves or resizes a cell or changes a net. Needed by
     /// `io.write_guides`.
     GlobalRouted,
-    /// The design holds regular wiring made by detailed routing (`route.detailed`) or ECO routing
-    /// (`route.eco`). A command that invalidates `global_routed` also invalidates this fact,
-    /// unless it requires it itself: it is made to start an ECO and leaves the wiring to
-    /// `route.eco`. Needed by `route.eco`.
+    /// The regular wiring of the design was made by detailed routing (`route.detailed`) or ECO
+    /// routing (`route.eco`) for the netlist and placement it has now. A command that invalidates
+    /// `global_routed` also invalidates this fact, so a step that needs wiring that fits the
+    /// design can require it; `route.eco` needs no such wiring, it makes it fit again.
     DetailedRouted,
 }
 
