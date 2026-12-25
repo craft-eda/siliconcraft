@@ -14,6 +14,7 @@
 
 mod access;
 mod analysis;
+mod antenna;
 mod common;
 mod detailed;
 mod edges;

@@ -22,6 +22,7 @@
 )]
 
 pub mod access;
+pub mod antenna;
 pub mod codes;
 pub mod connection;
 pub mod cost;

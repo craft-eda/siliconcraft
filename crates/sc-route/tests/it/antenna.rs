@@ -1,0 +1,569 @@
+//! Antenna repair with jumpers on hand-made nets: exact hop positions, layers and reasons.
+//!
+//! Layers: `m1` (0, horizontal), `v1` (1), `m2` (2, vertical), `v2` (3), `m3` (4, horizontal),
+//! all 100 wide, 1000 DBU per micron, spacing 100, manufacturing grid 10. The gate has the
+//! area 0.1 square microns. The vias are 100 by 100 pads with a 50 cut, so a hop is 200 long:
+//! two pads of half extent 50 and the spacing 100 between them.
+
+use sc_core::geom::{Point, Rect};
+use sc_db::library::{
+    AntennaRatio, AntennaRules, Direction, Layer, LayerArea, LayerKind, LayerRules, PinAntenna,
+    PinAntennaModel, Spacing, SpacingRule,
+};
+use sc_drc::antenna::AntennaTech;
+use sc_drc::antenna::net::PinRef;
+use sc_drc::shape::rect;
+use sc_drc::{Class, Owner, Scope, Shape, Store, Tech};
+use sc_kernel::Job;
+use sc_route::antenna::model::{NetBuf, ViaEl, Wire, path_rect};
+use sc_route::antenna::{HopVia, LayerGeom, Outcome, Reason, RepairTech, Source, repair};
+
+const M1: u16 = 0;
+const M2: u16 = 2;
+const M3: u16 = 4;
+
+fn pt(x: i32, y: i32) -> Point {
+    Point { x, y }
+}
+
+fn layers() -> Vec<Layer> {
+    let l = |name: &str, kind, direction| Layer {
+        name: name.to_owned(),
+        kind,
+        direction,
+        pitch: pt(200, 200),
+        offset: pt(0, 0),
+        width: 100,
+        r_kohm_per_um: None,
+        c_ff_per_um: None,
+        via_r_kohm: None,
+    };
+    vec![
+        l("m1", LayerKind::Routing, Some(Direction::Horizontal)),
+        l("v1", LayerKind::Cut, None),
+        l("m2", LayerKind::Routing, Some(Direction::Vertical)),
+        l("v2", LayerKind::Cut, None),
+        l("m3", LayerKind::Routing, Some(Direction::Horizontal)),
+    ]
+}
+
+fn antenna_rules(f: impl Fn(usize, &mut AntennaRules)) -> Vec<LayerRules> {
+    let mut rules = vec![LayerRules::default(); 5];
+    for l in [0, 2, 4] {
+        rules[l].spacing.push(Spacing {
+            min: 100,
+            rule: SpacingRule::Plain,
+        });
+        let mut a = AntennaRules {
+            oxide: 1,
+            ..AntennaRules::default()
+        };
+        f(l, &mut a);
+        rules[l].antenna.push(a);
+    }
+    rules
+}
+
+/// The partial area ratio 4 on `m2` and `m3` only.
+fn partial_m2_m3(l: usize, a: &mut AntennaRules) {
+    if l >= 2 {
+        a.area_ratio = Some(4.0);
+    }
+}
+
+struct Tt {
+    antenna: AntennaTech,
+    drc: Tech,
+    hops: Vec<Option<HopVia>>,
+}
+
+fn tt(f: impl Fn(usize, &mut AntennaRules)) -> Tt {
+    let rules = antenna_rules(f);
+    let (antenna, _) = AntennaTech::new(&layers(), &rules, 1000);
+    let (drc, _) = Tech::new(&layers(), &rules, 1000, 10);
+    let via = |lib, bottom, cut, top| HopVia {
+        lib,
+        bottom,
+        top,
+        shapes: vec![
+            (bottom, rect(-50, -50, 50, 50)),
+            (cut, rect(-25, -25, 25, 25)),
+            (top, rect(-50, -50, 50, 50)),
+        ],
+    };
+    Tt {
+        antenna,
+        drc,
+        hops: vec![
+            Some(via(6, 0, 1, 2)),
+            None,
+            Some(via(7, 2, 3, 4)),
+            None,
+            None,
+        ],
+    }
+}
+
+impl Tt {
+    fn tech(&self) -> RepairTech<'_> {
+        let g = |h| {
+            Some(LayerGeom {
+                horizontal: h,
+                width: 100,
+            })
+        };
+        RepairTech {
+            antenna: &self.antenna,
+            drc: &self.drc,
+            layers: vec![g(true), None, g(false), None, g(true)],
+            hops: self.hops.clone(),
+        }
+    }
+}
+
+fn gate(area: f64, diff: f64) -> PinAntenna {
+    let mut a = PinAntenna::default();
+    let mut m = PinAntennaModel::new(1);
+    if area > 0.0 {
+        m.gate_area.push(LayerArea {
+            layer: None,
+            area_um2: area,
+        });
+    }
+    a.models.push(m);
+    if diff > 0.0 {
+        a.diff_area.push(LayerArea {
+            layer: None,
+            area_um2: diff,
+        });
+    }
+    a
+}
+
+struct HandPin {
+    inst: u32,
+    pin: u16,
+    input: bool,
+    antenna: PinAntenna,
+    shape: (u16, Rect),
+}
+
+struct HandNet {
+    id: u32,
+    wires: Vec<Wire>,
+    vias: Vec<Vec<(u16, Rect)>>,
+    pins: Vec<HandPin>,
+}
+
+struct Hand(Vec<HandNet>);
+
+impl Source for Hand {
+    fn count(&self) -> usize {
+        self.0.iter().map(|n| n.id as usize + 1).max().unwrap_or(0)
+    }
+
+    fn cost(&self, n: usize) -> u32 {
+        self.0
+            .iter()
+            .find(|x| x.id as usize == n)
+            .map_or(0, |x| 10 + x.wires.len() as u32)
+    }
+
+    fn load<'a>(&'a self, n: usize, buf: &mut NetBuf<'a>) {
+        let Some(net) = self.0.iter().find(|x| x.id as usize == n) else {
+            return;
+        };
+        buf.wires.clone_from(&net.wires);
+        for (i, v) in net.vias.iter().enumerate() {
+            buf.vias.push(ViaEl {
+                row: i as u32,
+                shapes: v.clone(),
+            });
+        }
+        for (k, p) in net.pins.iter().enumerate() {
+            buf.pin_shapes.push(p.shape);
+            buf.pins.push(PinRef {
+                inst: p.inst,
+                pin: p.pin,
+                antenna: &p.antenna,
+                input: p.input,
+                shapes: (k as u32, k as u32 + 1),
+            });
+        }
+    }
+}
+
+fn wire(row: u32, layer: u16, a: Point, b: Point) -> Wire {
+    let r = path_rect(a, b, 100, (50, 50)).unwrap();
+    Wire::of_seg(row, layer, a, b, 100, (50, 50), true, r)
+}
+
+fn via_at(at: Point) -> Vec<(u16, Rect)> {
+    let p = |l, x0, y0, x1, y1| (l, rect(at.x + x0, at.y + y0, at.x + x1, at.y + y1));
+    vec![
+        p(0, -50, -50, 50, 50),
+        p(1, -25, -25, 25, 25),
+        p(2, -50, -50, 50, 50),
+    ]
+}
+
+fn via2_at(at: Point) -> Vec<(u16, Rect)> {
+    let p = |l, x0, y0, x1, y1| (l, rect(at.x + x0, at.y + y0, at.x + x1, at.y + y1));
+    vec![
+        p(2, -50, -50, 50, 50),
+        p(3, -25, -25, 25, 25),
+        p(4, -50, -50, 50, 50),
+    ]
+}
+
+fn in_pin(inst: u32, x0: i32, d: f64) -> HandPin {
+    HandPin {
+        inst,
+        pin: 0,
+        input: true,
+        antenna: gate(0.1, d),
+        shape: (M1, rect(x0, 0, x0 + 100, 100)),
+    }
+}
+
+/// A gate on `m1` at the origin, a via up to `m2` at (50, 50) and an `m2` wire of `len` from it.
+fn column(id: u32, len: i32) -> HandNet {
+    HandNet {
+        id,
+        wires: vec![wire(0, M2, pt(50, 50), pt(50, 50 + len))],
+        vias: vec![via_at(pt(50, 50))],
+        pins: vec![in_pin(7, 0, 0.0)],
+    }
+}
+
+/// The column of net `k` (from 0) shifted by `200 * k`.
+fn shifted(k: i32, step: i32, len: i32) -> HandNet {
+    let dx = step * k;
+    let mut n = column(k as u32 + 1, len);
+    for w in &mut n.wires {
+        w.a.x += dx;
+        w.b.x += dx;
+        w.rect = path_rect(w.a, w.b, 100, (50, 50)).unwrap();
+    }
+    n.vias = vec![via_at(pt(50 + dx, 50))];
+    n.pins = vec![in_pin(100 + k as u32, dx, 0.0)];
+    n
+}
+
+/// The store of the nets and the extra shapes.
+fn store(t: &Tt, nets: &[HandNet], extra: &[Shape]) -> Store {
+    let mut shapes: Vec<Shape> = extra.to_vec();
+    for n in nets {
+        let owner = Owner::Net(n.id);
+        for w in &n.wires {
+            shapes.push(Shape {
+                layer: w.layer,
+                owner,
+                rect: w.rect,
+                class: Class::Routed,
+            });
+        }
+        for v in &n.vias {
+            for &(l, r) in v {
+                shapes.push(Shape {
+                    layer: l,
+                    owner,
+                    rect: r,
+                    class: Class::Routed,
+                });
+            }
+        }
+        for p in &n.pins {
+            shapes.push(Shape {
+                layer: p.shape.0,
+                owner,
+                rect: p.shape.1,
+                class: Class::Fixed,
+            });
+        }
+    }
+    Store::build(t.drc.clone(), shapes, Scope::Routed).unwrap()
+}
+
+fn run(t: &Tt, nets: Vec<HandNet>, extra: &[Shape]) -> Outcome {
+    let ids: Vec<u32> = nets.iter().map(|n| n.id).collect();
+    let mut st = store(t, &nets, extra);
+    repair(&Hand(nets), &t.tech(), &mut st, &ids, &Job::default()).unwrap()
+}
+
+#[test]
+fn a_single_gate_gets_one_hop_as_far_from_it_as_its_limit_allows() {
+    let t = tt(partial_m2_m3);
+    let out = run(&t, vec![column(5, 10_000)], &[]);
+    let r = &out.nets[0];
+    assert_eq!(r.before.len(), 1);
+    assert_eq!(
+        (r.before[0].layer, r.before[0].inst, r.before[0].pin),
+        (M2, 7, 0)
+    );
+    assert!(r.left.is_empty(), "{:?}", r.left);
+    assert!(r.after.is_empty());
+    // The piece of the gate holds the wire from y 0 to 3950 + 50: 100 * 4000 = 0.4, the limit.
+    assert_eq!(r.hops.len(), 1);
+    assert_eq!((r.hops[0].layer, r.hops[0].top), (M2, M3));
+    assert_eq!(r.hops[0].at, [pt(50, 3950), pt(50, 4150)]);
+    assert_eq!(r.removed, [0]);
+    let w: Vec<(u16, Point, Point)> = r.wires.iter().map(|w| (w.layer, w.a, w.b)).collect();
+    assert_eq!(
+        w,
+        [
+            (M2, pt(50, 50), pt(50, 3950)),
+            (M2, pt(50, 4150), pt(50, 10_050)),
+            (M3, pt(50, 3950), pt(50, 4150)),
+        ]
+    );
+    assert_eq!(r.vias.len(), 2);
+    assert_eq!(
+        (r.vias[0].lib, r.vias[0].at, r.vias[1].at),
+        (7, pt(50, 3950), pt(50, 4150))
+    );
+}
+
+#[test]
+fn a_net_below_its_limit_is_not_touched() {
+    let t = tt(partial_m2_m3);
+    let out = run(&t, vec![column(5, 3_000)], &[]);
+    let r = &out.nets[0];
+    assert!(r.before.is_empty() && r.hops.is_empty() && r.wires.is_empty() && r.removed.is_empty());
+}
+
+#[test]
+fn gates_in_one_piece_share_it_and_one_hop_relieves_them_all() {
+    let t = tt(partial_m2_m3);
+    let mut n = column(5, 10_000);
+    // A second gate on the same pad: the piece has the gate area 0.2, so the limit is 0.8.
+    n.pins.push(in_pin(8, 100, 0.0));
+    let out = run(&t, vec![n], &[]);
+    let r = &out.nets[0];
+    assert_eq!(r.before.len(), 2);
+    assert!(r.after.is_empty() && r.left.is_empty());
+    assert_eq!(r.hops.len(), 1);
+    // 100 * (7950 + 50) = 0.8.
+    assert_eq!(r.hops[0].at, [pt(50, 7950), pt(50, 8150)]);
+}
+
+#[test]
+fn two_gates_far_apart_get_a_hop_each() {
+    let t = tt(partial_m2_m3);
+    let mut n = column(5, 10_000);
+    n.vias.push(via_at(pt(50, 10_050)));
+    n.pins.push(HandPin {
+        inst: 8,
+        pin: 0,
+        input: true,
+        antenna: gate(0.1, 0.0),
+        shape: (M1, rect(0, 10_000, 100, 10_100)),
+    });
+    let out = run(&t, vec![n], &[]);
+    let r = &out.nets[0];
+    assert!(
+        r.after.is_empty() && r.left.is_empty(),
+        "{:?} {:?}",
+        r.after,
+        r.left
+    );
+    let at: Vec<[Point; 2]> = r.hops.iter().map(|h| h.at).collect();
+    assert_eq!(
+        at,
+        [[pt(50, 3950), pt(50, 4150)], [pt(50, 5950), pt(50, 6150)]]
+    );
+}
+
+#[test]
+fn the_diffusion_of_the_driver_in_the_piece_is_counted_with_and_without_the_cut() {
+    // The driver at the far end has the diffusion area 0.5: the limit of the piece is 22.
+    let diff = |l: usize, a: &mut AntennaRules| {
+        partial_m2_m3(l, a);
+        if l >= 2 {
+            a.diff_area_ratio = Some(AntennaRatio::Pwl(vec![(0.0, 4.0), (1.0, 40.0)]));
+        }
+    };
+    let t = tt(diff);
+    let driver = |len: i32| {
+        let mut n = column(5, len);
+        n.vias.push(via_at(pt(50, 50 + len)));
+        n.pins.push(HandPin {
+            inst: 9,
+            pin: 1,
+            input: false,
+            antenna: gate(0.0, 0.5),
+            shape: (M1, rect(0, len, 100, len + 100)),
+        });
+        n
+    };
+    // 10.1 against 22: no violation.
+    let out = run(&t, vec![driver(10_000)], &[]);
+    assert!(out.nets[0].before.is_empty() && out.nets[0].hops.is_empty());
+    // 30.1 against 22: the cut takes the driver away from the gate, whose limit is then 4.
+    let out = run(&t, vec![driver(30_000)], &[]);
+    let r = &out.nets[0];
+    assert_eq!(r.before.len(), 1);
+    assert_eq!(r.hops.len(), 1);
+    assert_eq!(r.hops[0].at, [pt(50, 3950), pt(50, 4150)]);
+    assert!(r.after.is_empty() && r.left.is_empty());
+}
+
+#[test]
+fn a_blocked_best_position_takes_the_next_one_towards_the_gate() {
+    let t = tt(partial_m2_m3);
+    // Metal of another net on `m3` where the best hop would run (y 3900 to 4200).
+    let block = Shape {
+        layer: M3,
+        owner: Owner::Net(99),
+        rect: rect(0, 3_800, 100, 4_300),
+        class: Class::Routed,
+    };
+    let out = run(&t, vec![column(5, 10_000)], &[block]);
+    let r = &out.nets[0];
+    assert!(r.after.is_empty() && r.left.is_empty());
+    // 3750 and 3550 touch or meet the block (spacing 100); 3350 to 3550 is 200 away.
+    assert_eq!(r.hops[0].at, [pt(50, 3350), pt(50, 3550)]);
+}
+
+#[test]
+fn a_gate_that_no_position_can_serve_is_left_with_no_legal_place() {
+    let t = tt(partial_m2_m3);
+    // A wall of another net on `m3` along the whole wire.
+    let wall = Shape {
+        layer: M3,
+        owner: Owner::Net(99),
+        rect: rect(0, 0, 100, 10_100),
+        class: Class::Routed,
+    };
+    let out = run(&t, vec![column(5, 10_000)], &[wall]);
+    let r = &out.nets[0];
+    assert!(r.hops.is_empty() && r.wires.is_empty() && r.removed.is_empty());
+    assert_eq!(r.left.len(), 1);
+    assert_eq!(
+        (
+            r.left[0].reason,
+            r.left[0].layer,
+            r.left[0].inst,
+            r.left[0].pin
+        ),
+        (Reason::NoLegalPlace, M2, 7, 0)
+    );
+    assert_eq!(r.after.len(), 1);
+}
+
+#[test]
+fn a_violation_on_the_top_layer_stays_with_no_higher_layer() {
+    let t = tt(partial_m2_m3);
+    let n = HandNet {
+        id: 5,
+        wires: vec![wire(0, M3, pt(50, 50), pt(20_050, 50))],
+        vias: vec![via_at(pt(50, 50)), via2_at(pt(50, 50))],
+        pins: vec![in_pin(7, 0, 0.0)],
+    };
+    let out = run(&t, vec![n], &[]);
+    let r = &out.nets[0];
+    assert!(r.hops.is_empty());
+    let layers: Vec<(u16, Reason)> = r.left.iter().map(|l| (l.layer, l.reason)).collect();
+    assert_eq!(layers, [(M3, Reason::NoHigherLayer)]);
+}
+
+#[test]
+fn a_gate_with_no_wire_to_replace_stays_with_no_wire() {
+    // The `m2` wire is a stub shorter than a hop.
+    let t = tt(|l, a| {
+        if l == 2 {
+            a.area_ratio = Some(0.1);
+        }
+    });
+    let out = run(&t, vec![column(5, 100)], &[]);
+    let r = &out.nets[0];
+    assert!(r.hops.is_empty());
+    assert_eq!(r.left.len(), 1);
+    assert_eq!(r.left[0].reason, Reason::NoWire);
+}
+
+#[test]
+fn a_cumulative_violation_is_fixed_on_the_layer_below_that_holds_the_area() {
+    // Only the cumulative ratio of `m2` has a limit (4); the area is on `m1` and the `m2` is a
+    // pad, too short for a hop.
+    let t = tt(|l, a| {
+        if l == 2 {
+            a.cum_area_ratio = Some(4.0);
+        }
+    });
+    let n = HandNet {
+        id: 5,
+        wires: vec![wire(0, M1, pt(50, 50), pt(10_050, 50))],
+        vias: vec![via_at(pt(10_050, 50))],
+        pins: vec![in_pin(7, 0, 0.0)],
+    };
+    let out = run(&t, vec![n], &[]);
+    let r = &out.nets[0];
+    assert_eq!(r.before.len(), 1);
+    assert!(r.after.is_empty() && r.left.is_empty(), "{:?}", r.left);
+    assert_eq!(r.hops.len(), 1);
+    assert_eq!((r.hops[0].layer, r.hops[0].top), (M1, M2));
+    // 100 * (u + 50) / 0.1 / 1e6 plus the `m2` piece (0.04 / 0.1) is 4: u = 3550.
+    assert_eq!(r.hops[0].at, [pt(3550, 50), pt(3750, 50)]);
+}
+
+#[test]
+fn the_hops_of_close_nets_do_not_take_the_same_space_and_every_net_is_fixed() {
+    let t = tt(partial_m2_m3);
+    // Eleven nets 200 apart: their hops on `m3` run in one band, so a net takes its hop only
+    // when the neighbours leave the space.
+    let nets: Vec<HandNet> = (0..11).map(|k| shifted(k, 200, 10_000)).collect();
+    let out = run(&t, nets, &[]);
+    assert_eq!(out.nets.len(), 11);
+    for r in &out.nets {
+        assert!(
+            r.after.is_empty() && r.left.is_empty(),
+            "net {}: {:?}",
+            r.net,
+            r.left
+        );
+        assert_eq!(r.hops.len(), 1);
+    }
+    assert!(out.rounds > 1, "the hops of neighbours clash in one round");
+}
+
+#[test]
+fn the_repair_is_the_same_at_one_two_and_eight_threads() {
+    let t = tt(partial_m2_m3);
+    let make = || -> Vec<HandNet> {
+        (0..40)
+            .map(|k| shifted(k, 200, 6_000 + 400 * (k % 7)))
+            .collect()
+    };
+    let at = |threads| {
+        sc_kernel::run_at(threads, || {
+            let out = run(&t, make(), &[]);
+            let v: Vec<String> = out
+                .nets
+                .iter()
+                .map(|r| format!("{:?}", (r.net, &r.hops, &r.wires, &r.left, r.after.len())))
+                .collect();
+            (out.rounds, v)
+        })
+    };
+    let one = at(1).unwrap();
+    assert!(one.1.iter().any(|s| s.contains("HopRecord")));
+    assert_eq!(one, at(2).unwrap());
+    assert_eq!(one, at(8).unwrap());
+}
+
+#[test]
+fn a_hop_that_would_break_the_layer_above_is_not_made() {
+    // The hop wire and its pads on `m3` are 0.03 square microns over a gate of 0.1: 0.3, over
+    // the limit 0.2 of `m3`.
+    let t = tt(|l, a| match l {
+        2 => a.area_ratio = Some(4.0),
+        4 => a.area_ratio = Some(0.2),
+        _ => {}
+    });
+    let out = run(&t, vec![column(5, 10_000)], &[]);
+    let r = &out.nets[0];
+    assert!(r.hops.is_empty() && r.wires.is_empty());
+    assert_eq!(r.left.len(), 1);
+    assert_eq!((r.left[0].reason, r.left[0].layer), (Reason::HopViolates, M2));
+}
