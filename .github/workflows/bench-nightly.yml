@@ -1,7 +1,8 @@
 name: bench-nightly
 
-# The PULP corpus benchmark (and the elaborate sweep of the rtl-bench corpus), recorded on a GCE
-# spot VM. `plan` (on a hosted runner) decides which targets are out of date and creates the VM; `bench` runs on the VM as a
+# The place-and-route sweep of the corpus (`bench corpus pnr --nightly`), recorded on a GCE spot
+# VM. `plan` (on a hosted runner) decides whether the results are out of date and creates the VM;
+# `bench` runs on the VM as a
 # one-job runner (JIT config), records the results and opens the pull request; `cleanup`
 # deletes the VM and, when the run has no result because the VM was lost, starts the next
 # attempt.
@@ -59,10 +60,7 @@ jobs:
       contents: read
       id-token: write
     outputs:
-      run: ${{ steps.stale.outputs.run }}
-      elaborate: ${{ steps.stale.outputs.elaborate }}
-      synth: ${{ steps.stale.outputs.synth }}
-      pnr: ${{ steps.stale.outputs.pnr }}
+      run: ${{ steps.stale.outputs.pnr }}
       sha: ${{ steps.stale.outputs.sha }}
       created: ${{ steps.create.outputs.created }}
     steps:
@@ -87,14 +85,14 @@ jobs:
       - id: stale
         run: nix develop -c cargo xtask bench corpus stale ${FORCE:+--force}
       - id: app
-        if: steps.stale.outputs.run == 'true'
+        if: steps.stale.outputs.pnr == 'true'
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ vars.BOT_CLIENT_ID }}
           private-key: ${{ secrets.BOT_APP_KEY }}
           permission-administration: write
       - name: Request the JIT runner config
-        if: steps.stale.outputs.run == 'true'
+        if: steps.stale.outputs.pnr == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
@@ -103,13 +101,13 @@ jobs:
           nix develop -c gh api -X POST "repos/${{ github.repository }}/actions/runners/generate-jitconfig" \
             -f name="$VM_NAME" -F runner_group_id=1 -f "labels[]=$RUNNER_LABEL" \
             --jq .encoded_jit_config > "$RUNNER_TEMP/jit-config"
-      - if: steps.stale.outputs.run == 'true'
+      - if: steps.stale.outputs.pnr == 'true'
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: sc-ci-launcher@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
       - id: create
-        if: steps.stale.outputs.run == 'true'
+        if: steps.stale.outputs.pnr == 'true'
         run: >
           nix develop -c cargo xtask cloud vm create
           --project "$GCP_PROJECT" --zone "$GCP_ZONE"
@@ -145,27 +143,12 @@ jobs:
           # credentials; the last step sets them with a fresh token.
           persist-credentials: false
       - run: nix develop -c cargo xtask cache --gcroots --synth
-      - name: Elaborate
-        if: needs.plan.outputs.elaborate == 'true'
-        run: |
-          nix develop .#synth -c cargo xtask bench corpus elaborate --record \
-            --summary "$RUNNER_TEMP/elaborate.md"
-          # The rtl-bench corpus with our frontend only: the PULP sweep runs no Yosys here either.
-          nix develop .#synth -c cargo xtask bench corpus elaborate --corpus rtl-bench --record \
-            --summary "$RUNNER_TEMP/elaborate-rtl-bench.md"
-      - name: Synthesise
-        if: needs.plan.outputs.synth == 'true'
-        run: >
-          nix develop .#synth -c cargo xtask bench corpus synth --record --jobs 4
-          --summary "$RUNNER_TEMP/synth.md"
       - name: Place and route
-        if: needs.plan.outputs.pnr == 'true'
         run: >
           nix develop .#synth -c cargo xtask bench corpus pnr --kit sky130 --nightly --record
           --summary "$RUNNER_TEMP/pnr.md"
-      # The run folders of the place-and-route sweeps (logs, outputs, netlists, DEFs, checkpoints)
-      # die with the VM: copy them to S3 on the NAS over Tailscale, the text files compressed. The
-      # other sweeps are not uploaded. This runs after a failed sweep too, which is when the logs
+      # The run folders (logs, outputs, netlists, DEFs, checkpoints) die with the VM: copy them to S3
+      # on the NAS over Tailscale, the text files compressed. This runs after a failed sweep too, which is when the logs
       # matter most, and never fails the job. Without the three secrets it prints a notice and skips.
       - name: Upload the run folders
         id: upload
@@ -216,20 +199,11 @@ jobs:
       - name: Open the results pull request
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          ELABORATE: ${{ needs.plan.outputs.elaborate }}
-          SYNTH: ${{ needs.plan.outputs.synth }}
-          PNR: ${{ needs.plan.outputs.pnr }}
           ARTIFACTS: ${{ steps.upload.outputs.prefix }}
         run: |
           git config http.https://github.com/.extraheader \
             "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          summaries=()
-          if [ "$ELABORATE" = true ]; then
-            summaries+=(--summary "$RUNNER_TEMP/elaborate.md")
-            summaries+=(--summary "$RUNNER_TEMP/elaborate-rtl-bench.md")
-          fi
-          if [ "$SYNTH" = true ]; then summaries+=(--summary "$RUNNER_TEMP/synth.md"); fi
-          if [ "$PNR" = true ]; then summaries+=(--summary "$RUNNER_TEMP/pnr.md"); fi
+          summaries=(--summary "$RUNNER_TEMP/pnr.md")
           if [ -n "$ARTIFACTS" ]; then summaries+=(--artifacts "$ARTIFACTS"); fi
           nix develop -c cargo xtask bot results-pr --sha "$SHA" "${summaries[@]}" \
             --author-name 'siliconcraft-bot[bot]' \
@@ -237,13 +211,11 @@ jobs:
       # The public page of the workstation (demo.craft-eda.org): the app and the routed Ibex of this
       # run, both from one commit. It comes after the results, which do not depend on it.
       - name: Build the demo page
-        if: needs.plan.outputs.pnr == 'true'
         run: |
           git switch --detach "$SHA"
           ckpt=$(ls out/corpus/pulp/*-sc-pnr-sky130/ibex.minimal/t*/run-*/checkpoints/*.sckpt)
           nix develop -c cargo xtask web --out "$RUNNER_TEMP/demo" --design ibex="$ckpt"
-      - if: needs.plan.outputs.pnr == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: demo-site
           path: ${{ runner.temp }}/demo
@@ -256,7 +228,7 @@ jobs:
   # As in `ci.yml`: the write token never reaches the VM. Cloudflare deploys each push of the branch.
   publish-demo:
     needs: [plan, bench]
-    if: needs.plan.outputs.pnr == 'true'
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

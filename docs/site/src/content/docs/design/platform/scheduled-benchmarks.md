@@ -5,7 +5,7 @@ description: The PULP corpus benchmark on a Compute Engine spot VM, with results
 
 ## Decision
 
-The workflow `bench-nightly` is started with `workflow_dispatch` (inputs `force`, `provisioning` and `attempt`): every day at 07:17 UTC by a systemd timer on the NAS, or by hand. When an input of the PULP corpus benchmark changed on `main`, the sweeps `sc-elaborate`, `sc-synth-sky130` and `sc-pnr-sky130` run on a Compute Engine spot VM and record their result files. A pull request adds the files and merges when `ci` passes. A start with no changed input creates no VM and no pull request.
+The workflow `bench-nightly` is started with `workflow_dispatch` (inputs `force`, `provisioning` and `attempt`): every day at 07:17 UTC by a systemd timer on the NAS, or by hand. When an input of the benchmark changed on `main`, the sweep `sc-pnr-sky130` runs on a Compute Engine spot VM and records its result file. It starts from the RTL, so there is no separate sweep of the elaboration or the synthesis. A pull request adds the files and merges when `ci` passes. A start with no changed input creates no VM and no pull request.
 
 The VM is a just-in-time (JIT) self-hosted GitHub runner. It registers for one job and then shuts down, so GitHub shows the logs and a lost VM shows as a failed job. Three commands do one job each, and no command wraps the work of another:
 
@@ -15,7 +15,7 @@ The VM is a just-in-time (JIT) self-hosted GitHub runner. It registers for one j
 | `cargo xtask cloud vm create\|delete\|preempted` | Create and delete the VM; tell whether it was preempted. `--profile` (default `bench`, the benchmark VM; `ci` is the VM of the gate) picks a row of the profile table. It knows nothing about benchmarks. |
 | `cargo xtask bot results-pr\|merge-check\|retry\|wait-runner` | The actions of the GitHub App `siliconcraft-bot`. |
 
-`cargo xtask bench corpus` stays the only entry point of the benchmarks. The VM runs `bench corpus elaborate --record`, `bench corpus synth --record` and `bench corpus pnr --kit sky130 --nightly --record` as they are. `pnr --nightly` takes the variants of `bench/corpus/nightly.toml` (key `full`: each an id of the manifest with the `pnr` target, checked on every read), which run the whole flow from elaboration to the routed DEF. A variant joins the list by a line in that file; `--nightly` does not combine with `--variant`.
+`cargo xtask bench corpus` stays the only entry point of the benchmarks. The VM runs `bench corpus pnr --kit sky130 --nightly --record` as it is. `pnr --nightly` takes the variants of `bench/corpus/nightly.toml` (key `full`: each an id of the manifest with the `pnr` target, checked on every read), which run the whole flow from elaboration to the routed DEF. A variant joins the list by a line in that file; `--nightly` does not combine with `--variant`.
 
 ```mermaid
 flowchart TD
@@ -24,7 +24,7 @@ flowchart TD
   stale -->|"stale targets"| jit["JIT runner config, label gce-spot-RUNID"]
   jit --> create["cloud vm create"]
   create --> wait["bot wait-runner"]
-  wait --> bench["bench on the VM: elaborate, synth and pnr with --record"]
+  wait --> bench["bench on the VM: pnr with --record"]
   bench --> up["bench upload: place-and-route run folders to S3 on the NAS over Tailscale"]
   up --> pr["bot results-pr opens the pull request"]
   pr --> ci["ci on the pull request"]
@@ -86,7 +86,7 @@ The nix profile of `runner` lives on the cache disk, at `/nix/var/nix/profiles/p
 
 ### Run folders
 
-The VM is deleted after the run, so the step logs, `*.output.json`, `phases.json`, netlists, DEFs and the last checkpoint of each variant (`out/corpus/<corpus>/<sweep>/<variant>/`) would be lost. The step `Upload the run folders` of `bench` uploads the place-and-route sweeps only (`--target sc-pnr`): the folders of the elaboration and synthesis sweeps are not kept, their numbers are in the recorded rows. It runs after the sweeps, also when one failed, and never fails the job (`continue-on-error`). It does nothing but print a notice when one of the secrets `TS_BENCH_OAUTH_SECRET`, `NAS_S3_ACCESS_KEY_ID` and `NAS_S3_SECRET_ACCESS_KEY` is empty.
+The VM is deleted after the run, so the step logs, `*.output.json`, `phases.json`, netlists, DEFs and the last checkpoint of each variant (`out/corpus/<corpus>/<sweep>/<variant>/`) would be lost. The step `Upload the run folders` of `bench` uploads them (`--target sc-pnr`). It runs after the sweeps, also when one failed, and never fails the job (`continue-on-error`). It does nothing but print a notice when one of the secrets `TS_BENCH_OAUTH_SECRET`, `NAS_S3_ACCESS_KEY_ID` and `NAS_S3_SECRET_ACCESS_KEY` is empty.
 
 The VM joins the tailnet as an ephemeral node `bench-vm-<run id>` with the tag `tag:bench-vm` (the secret `TS_BENCH_OAUTH_SECRET` is an OAuth client secret, `tskey-client-`, to which the step appends `?ephemeral=true&preauthorized=true`, or a reusable, ephemeral, pre-approved auth key, `tskey-auth-`, passed unchanged; its value is never printed), whose policy allows only `tag:nas:3900`. The node is `tailscaled` in userspace networking mode, started by the job's user (no root, no TUN device), and only `rclone` goes through its HTTP proxy (`localhost:1055`, `bench upload --proxy`), so no other program of the step does. The endpoint is the tailnet address of `nas` when `tailscale ip -4 nas` answers, else `http://nas:3900`. The step ends with `tailscale logout`.
 
