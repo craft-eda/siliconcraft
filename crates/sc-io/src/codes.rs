@@ -129,6 +129,8 @@ pub const DEF0222: Code = Code::error("DEF0222");
 pub const DEF0223: Code = Code::error("DEF0223");
 /// A clock net given to the DEF writer is not a live signal net.
 pub const DEF0224: Code = Code::error("DEF0224");
+/// The DEF writer wrote a design without rows: the file has no `ROW` (warning).
+pub const DEF0225: Code = Code::warning("DEF0225");
 
 /// A DEF component whose master is not a cell of the library set.
 pub const DEF0101: Code = Code::error("DEF0101");
@@ -866,6 +868,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF0224,
         summary: "a clock net for the DEF writer is not a live signal net",
         explanation: "The caller of the DEF writer gives the nets that carry a clock, written with `+ USE CLOCK` in `NETS`. One of them is not a live net, is tied to a constant or is a supply net. The message gives the net number. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0225,
+        summary: "DEF written without rows",
+        explanation: "The design has a die and no row, so the DEF writer writes a file without a `ROW` statement. A design gets into this state when `io.read_def` or `io.read_placed_def` with `unknown_site = \"skip\"` skips every row of its file (`DEF0146`): the rows of the file that was read are not in the database and are not written. A tool that reads the written file gets a die and a placement and no row, and `io.read_def` refuses it (`DEF0107`). To write rows, read the DEF with a library set that has the sites of its rows, or make the rows with `floorplan.init`. One warning per file. Severity: warning.",
     },
     CodeInfo {
         code: DEF0222,

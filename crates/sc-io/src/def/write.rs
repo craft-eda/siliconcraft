@@ -16,7 +16,7 @@ use sc_db::{BlockageKind, Design, LibSet, MasterRef, PlaceStatus, PortDir, Regio
 
 use crate::codes::{
     DEF0201, DEF0202, DEF0203, DEF0204, DEF0205, DEF0206, DEF0207, DEF0208, DEF0210, DEF0211,
-    DEF0212, DEF0215, DEF0216, DEF0220, DEF0221, DEF0222, DEF0224,
+    DEF0212, DEF0215, DEF0216, DEF0220, DEF0221, DEF0222, DEF0224, DEF0225,
 };
 use crate::def::model::ScanChains;
 use crate::def::{Version, constructs};
@@ -147,7 +147,8 @@ fn fail<T>(code: Code, msg: impl Into<String>) -> R<T> {
 pub struct Written {
     /// The DEF text.
     pub text: String,
-    /// One folded note per code for what the text does not carry, in code order.
+    /// One folded note per code for what the text does not carry, in code order, then the
+    /// warning `DEF0225` when the design has no row.
     pub notes: Vec<Diagnostic>,
 }
 
@@ -484,6 +485,9 @@ pub fn write(
 /// (`DEF0216`). An unplaced instance or I/O pin stores one position and a one-site row stores
 /// no step (the database sets them), so the text loses nothing there.
 ///
+/// A design without a live row is written without a `ROW` statement, with the warning
+/// `DEF0225`: the loader refuses such a file (`DEF0107`), so it does not read back.
+///
 /// What DEF 6.0 changes for the statements written here (6.0 What's New, "DEF Syntax
 /// Changes" and "Obsolete DEF Syntax"): a pin's `LAYER` shape is absolute and its status
 /// `PLACED` or `FIXED` has no point or orientation, so the writer gives the absolute shape and
@@ -647,9 +651,19 @@ pub fn write_ring(
         out.push_str(s);
     }
     out.push_str("\nEND DESIGN\n");
-    Ok(Written {
-        text: out,
-        notes: w.notes.finish(),
+    let mut notes = w.notes.finish();
+    notes.extend(no_row_warning(d));
+    Ok(Written { text: out, notes })
+}
+
+/// The warning `DEF0225` of a design without a live row: its file has no `ROW` statement.
+fn no_row_warning(d: &Design) -> Option<Diagnostic> {
+    let live = (0..d.rows.len()).any(|i| *d.rows.alive.get(i));
+    (!live).then(|| {
+        Diagnostic::new(
+            DEF0225,
+            "the design has no row: the file has no ROW statement",
+        )
     })
 }
 
@@ -1229,8 +1243,10 @@ mod tests {
     use sc_db::{BusKind, Db, PlaceStatus, RegionKind};
 
     use super::*;
-    use crate::codes::{DEF0203, DEF0208, DEF0217, DEF0218, DEF0223};
+    use crate::codes::{DEF0107, DEF0146, DEF0203, DEF0208, DEF0217, DEF0218, DEF0223};
+    use crate::def::load::LoadOptions;
     use crate::def::model::{DefScanChain, ScanItem};
+    use sc_api::diag::Severity;
     use sc_def::codes::{DEF0008, DEF0013};
 
     fn pt(x: i32, y: i32) -> Point {
@@ -2017,6 +2033,62 @@ END SCANCHAINS
         assert!(design(&db).content_eq(&design(&back)));
         let b = design(&back);
         assert_eq!((*b.insts.x.get(u4.raw()), *b.insts.y.get(u4.raw())), (0, 0));
+    }
+
+    /// A design can have a die and no row: `io.read_def` with `unknown_site = "skip"` gives one
+    /// when every row of its file names a site the library set lacks. The writer says that its
+    /// file has no `ROW`, and the reader refuses that file.
+    #[test]
+    fn a_design_without_rows_is_written_with_a_warning() {
+        let src = format!(
+            "{HEAD}DIEAREA ( 0 0 ) ( 20000 10000 ) ;\nROW x1 nosite 0 0 N DO 10 BY 1 STEP 230 0 ;\nROW x2 nosite 0 1360 FS DO 10 BY 1 STEP 230 0 ;\nEND DESIGN\n"
+        );
+        let skip = LoadOptions {
+            skip_unknown_site_rows: true,
+            ..opts()
+        };
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        let (_, diags) = load(&parse(&src), skip, &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
+        let _ = txn.commit("def");
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code(), DEF0146);
+        for v in [Version::V5_8, Version::V6_0] {
+            let out = output(&db, v);
+            assert!(!out.text.contains("ROW "), "{}", out.text);
+            assert_eq!(out.notes.len(), 1, "{:?}", out.notes);
+            let w = &out.notes[0];
+            assert_eq!(w.code(), DEF0225);
+            assert_eq!(w.severity(), Severity::Warning);
+            assert_eq!(
+                w.message,
+                "the design has no row: the file has no ROW statement"
+            );
+            // The file is not one the reader takes: it has no row to make.
+            let (def, _) = read::read(out.text.as_bytes(), "w.def").unwrap();
+            let mut back = db_with_libs();
+            let mut txn = back.begin();
+            let e = load(&def, opts(), &mut txn).err().unwrap();
+            assert_eq!(e.len(), 1, "{e:#?}");
+            assert_eq!(e[0].code(), DEF0107);
+        }
+        // One row is enough: no warning.
+        let mut txn = db.begin();
+        txn.add_row(
+            "r0",
+            "core",
+            Point { x: 0, y: 0 },
+            Orient::N,
+            10,
+            Point { x: 230, y: 0 },
+        );
+        let _ = txn.commit("row");
+        assert_eq!(note_codes(&db, Version::V5_8), [""; 0]);
+        // A deleted row is no row.
+        let mut txn = db.begin();
+        txn.delete_row(sc_core::id::RowId::new(0)).unwrap();
+        let _ = txn.commit("no row");
+        assert_eq!(note_codes(&db, Version::V5_8), ["DEF0225"]);
     }
 
     #[test]

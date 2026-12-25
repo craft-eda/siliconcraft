@@ -99,7 +99,7 @@ impl Command<Ctx> for ReadDefCmd {
                 "Reads a DEF file like `io.read_def` and fails with `DEF0111` if an instance of the top module is not placed after the read. A failed read leaves the design as it was.\n\n\
                 Contracts are static, so the fact `placed` needs a command of its own: this one provides it, and `io.read_def` does not.\n\n\
                 Use it to start a flow from an existing placement, for example before `place.check` or `place.detailed`.\n\n\
-                `unknown_site = \"skip\"` reads a file whose rows name sites the library set does not have, such as the rows of a tool's own technology file: those rows are not read (note `DEF0146`). The read then succeeds without them, also with no row left; timing with placement-based wires needs no row, and a later step that needs rows, such as `place.legalize` or `place.check`, refuses the design with its own code (`PLC0001`).",
+                `unknown_site = \"skip\"` reads a file whose rows name sites the library set does not have, such as the rows of a tool's own technology file: those rows are not read (note `DEF0146`). The read then succeeds without them, also with no row left; timing with placement-based wires needs no row, and a later step that needs rows, such as `place.legalize` or `place.check`, refuses the design with its own code (`PLC0001`). The skipped rows are not kept: `io.write_def` writes only the rows that were read, and warns when there is none (`DEF0225`).",
             )
             .with_examples(const { &[
                 Example::script(
@@ -337,6 +337,7 @@ impl Command<Ctx> for WriteDefCmd {
         .with_description(
             "Writes the flat design as DEF 5.8 or 6.0: die, rows, tracks, components with their placement, I/O pins, nets, blockages, regions, groups, via definitions and the special and regular wiring.\n\n\
             With DEF 5.8, reading the file with the same libraries gives an equal design. For DEF 6.0 and for unplaced objects the guarantee is narrower; see the design page on DEF import. Content that the text cannot carry is reported as notes.\n\n\
+            A design with a die and no row, as `io.read_def` with `unknown_site = \"skip\"` can leave it, is written without a `ROW` statement, with the warning `DEF0225`.\n\n\
             The supply nets of the power grid (`floorplan.supply_nets`) are written in `SPECIALNETS` with `( * pin )` for each PG pin name of the cells that connects to them and `+ USE POWER` or `+ USE GROUND`; a supply net that is not a net of the top module is `FLP0040`.\n\n\
             The ring nets of the I/O ring (`floorplan.finish_io`, stored in the pin rule record) are written in `SPECIALNETS` as well, with `( component pin )` for each pin of the cells of the ring and `+ USE` of the pins; a chip net of `io_ring_nets` that is a net of the top module has its pins added to its entry. A stored ring that is not the ring of the cells and rules now (a pad moved, a rule changed, a cell gone) is `FLP0129`, a power and a ground pin on one net `FLP0130`, a ring net with the name of a signal net `FLP0131`, and one that is a power grid supply net of the other polarity `FLP0132`.\n\n\
             A design with a scan record (the stage `scan`) gets the section `SCANCHAINS` from the record: each chain as a DEF chain with `PARTITION`, `COMMONSCANPINS`, `START`, `FLOATING` and `STOP`; a chain that has fixed cells (falling-edge cells in front of the rising cells, the cell before a shared scan out) is cut into one DEF chain for each run of fixed or of free cells, because a DEF tool may reorder the cells of a chain. A flop with a multiplexer in front of it (`dft.no_scan_twin = mux`) is an `ORDERED` list of two items, the multiplexer and the flop, so a placer keeps them together (`DFT0059` when the multiplexer does not drive the flop). `io.read_def` reads the section back. Without a record the file has no `SCANCHAINS`.\n\n\
@@ -352,7 +353,7 @@ io.write_def -out out/help/flat.def -def_version 5.8 -label write
             ),
         ]})
         .with_see_also(&["io.read_def", "io.write_verilog"])
-        .with_diagnostics(&["DEF0201", "DEF0202", "DEF0203", "DEF0204", "DEF0212", "DEF0222", "DFT0001", "DFT0002", "DFT0059", "FLP0040", "FLP0129", "FLP0130", "FLP0131", "FLP0132"])
+        .with_diagnostics(&["DEF0201", "DEF0202", "DEF0203", "DEF0204", "DEF0212", "DEF0222", "DEF0225", "DFT0001", "DFT0002", "DFT0059", "FLP0040", "FLP0129", "FLP0130", "FLP0131", "FLP0132"])
         .with_outputs(&["out"])
         .with_facts(&[Fact::Netlist, Fact::Floorplan], &[], &[])
     }
