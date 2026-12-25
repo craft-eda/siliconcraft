@@ -69,14 +69,14 @@ pub(crate) use orfs::{rtl_files, synth_job};
 use front_run::FrontCtx;
 
 use super::budget::{self, Plan, StageRow};
-use super::host::{git, load_average, machine, read, sha256_hex};
-use super::select::select;
 use super::filelist;
+use super::host::{git, load_average, machine, read, sha256_hex};
 use super::kit::{BufferingKit, CtsKit, Kit, PdnKit, TapKit};
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::phases;
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, utc_stamp, write_new};
+use super::select::select;
 use super::set::Corpus;
 use super::slang_args;
 use super::step_output::{OPTIMIZE, checkpoint_bytes, step_output_of};
@@ -971,8 +971,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     // The stages of the flow of ORFS (`orfs.rs`) are named by their number: `1_synth`,
     // `3_3_place_gp`, `4_1_cts`.
     match step.get(..2) {
-        Some("1_") => return Some("placement"),
-        Some("2_" | "3_") => return Some("placement"),
+        Some("1_" | "2_" | "3_") => return Some("placement"),
         Some("4_") => return Some("cts"),
         Some("5_" | "6_") => return Some("routing"),
         _ => {}
@@ -1168,8 +1167,9 @@ fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
     if env.o.equiv.is_some()
         && let Some(k) = all.iter().position(|s| *s == EQUIV_AFTER)
     {
+        let at = k + 1;
         all.splice(
-            k + 1..k + 1,
+            at..at,
             [super::synth::EQUIV_RECORD_STEP, super::synth::EQUIV_STEP],
         );
     }
@@ -1189,7 +1189,9 @@ pub(crate) fn check_equiv(o: &Options) -> Result<()> {
         return Ok(());
     }
     if o.corpus != Corpus::Pulp || o.flow != Flow::Ours {
-        bail!("--equiv needs the flow of our tool on the PULP corpus (the clock and resets of {EQUIV_TABLE})");
+        bail!(
+            "--equiv needs the flow of our tool on the PULP corpus (the clock and resets of {EQUIV_TABLE})"
+        );
     }
     if o.front != FrontMode::Off {
         bail!("--equiv does not apply to the front runs (--front, --front-at, --min-search)");
@@ -2367,10 +2369,23 @@ fn back_steps_timed(
         tap,
         cts,
         route,
-        knobs,
-        timing,
+        TimerSteps { knobs, timing },
         None,
     )
+}
+
+/// The timer knobs of the timed steps (a `knobs = ...` line, or empty) and the steps they
+/// belong to.
+#[derive(Clone, Copy)]
+pub(super) struct TimerSteps<'a> {
+    knobs: &'a str,
+    timing: &'a [&'a str],
+}
+
+impl<'a> TimerSteps<'a> {
+    pub(super) fn new(knobs: &'a str, timing: &'a [&'a str]) -> Self {
+        Self { knobs, timing }
+    }
 }
 
 /// The `[[step]]` texts of `back_steps` with `knobs` (a `knobs = ...` line, or empty) on
@@ -2383,10 +2398,10 @@ fn back_steps_with(
     tap: &TapKit,
     cts: Option<&CtsKit>,
     route: Option<&RouteGrid>,
-    knobs: &str,
-    timing: &[&str],
+    timer: TimerSteps<'_>,
     equiv: Option<&super::synth::EquivStep<'_>>,
 ) -> Result<String> {
+    let TimerSteps { knobs, timing } = timer;
     let mut text = String::new();
     let shift_file = cons
         .files
@@ -3366,8 +3381,7 @@ fn flow_steps_text(
         env.tap,
         env.cts,
         env.route,
-        env.timer_knobs,
-        &env.o.timing(),
+        TimerSteps::new(env.timer_knobs, &env.o.timing()),
         equiv.as_ref(),
     )?;
     let (dont_use, lifted) = super::scan::dont_use(env.dont_use, fp.scan);
@@ -3419,15 +3433,20 @@ fn check_freeze_stamp(dir: &Path, id: &str, sc: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a variant without a clock and resets in the table of the netlist check.
+fn check_equiv_entry(env: &Env, v: &Variant) -> Result<()> {
+    if env.o.equiv.is_some() && !env.equiv.contains_key(&v.id) {
+        bail!("{EQUIV_TABLE} has no clock and resets for {}", v.id);
+    }
+    Ok(())
+}
+
 /// Builds the flow file and the knobs of a variant, shared by both thread runs.
 ///
 /// `sdc_period_ps` is the clock period the copy of the constraint file takes, when it differs
 /// from the file of the package (`Period::in_sdc`).
 fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepared> {
-    // The netlist check needs the clock and the resets of the variant.
-    if env.o.equiv.is_some() && !env.equiv.contains_key(&v.id) {
-        bail!("{EQUIV_TABLE} has no clock and resets for {}", v.id);
-    }
+    check_equiv_entry(env, v)?;
     let dir = v.package_dir(env.pkg)?;
     let mut list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
     // A source the corpus reads from a copy (`bench/corpus/pulp-replace.toml`) is under the root
@@ -3509,8 +3528,13 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         work.join(KEPT_FLOORPLAN),
         serde_json::to_string_pretty(&fp)? + "\n",
     )?;
-    let (back, dont_use, split) =
-        flow_steps_text(env, &fp, &sdc, (&job, &sclibs, black_boxes.as_ref()), (&v.top, &libertys))?;
+    let (back, dont_use, split) = flow_steps_text(
+        env,
+        &fp,
+        &sdc,
+        (&job, &sclibs, black_boxes.as_ref()),
+        (&v.top, &libertys),
+    )?;
     let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
     let flow = work.join("flow.toml");
     let arm = match (from, &files) {
@@ -5048,8 +5072,19 @@ mod tests {
             black_boxes: Some(&boxes),
         };
         let text = |e: Option<&crate::pulp::synth::EquivStep<'_>>| {
-            let text =
-                back_steps_with(&cons, &fp, &tap(), None, None, "", &TIMING_STEPS, e).unwrap();
+            let text = back_steps_with(
+                &cons,
+                &fp,
+                &tap(),
+                None,
+                None,
+                TimerSteps {
+                    knobs: "",
+                    timing: &TIMING_STEPS,
+                },
+                e,
+            )
+            .unwrap();
             let t: toml::Value = toml::from_str(&text).unwrap();
             t["step"].as_array().unwrap().clone()
         };
@@ -5096,9 +5131,17 @@ mod tests {
         );
         assert!(a < b, "{sets:?}");
         o.equiv = Some(Equiv { time_s: None });
-        assert!(!run_set_args(&o, None, &[]).join(" ").contains("equiv.time_s"));
+        assert!(
+            !run_set_args(&o, None, &[])
+                .join(" ")
+                .contains("equiv.time_s")
+        );
         o.equiv = None;
-        assert!(!run_set_args(&o, None, &[]).join(" ").contains("equiv.time_s"));
+        assert!(
+            !run_set_args(&o, None, &[])
+                .join(" ")
+                .contains("equiv.time_s")
+        );
     }
 
     #[test]
@@ -5113,7 +5156,10 @@ mod tests {
         o.front = FrontMode::Off;
         o.corpus = Corpus::RtlBench;
         let e = check_equiv(&o).unwrap_err().to_string();
-        assert!(e.contains("PULP corpus") && e.contains("pulp-equiv.toml"), "{e}");
+        assert!(
+            e.contains("PULP corpus") && e.contains("pulp-equiv.toml"),
+            "{e}"
+        );
     }
 
     fn options_for_arm() -> Options {
@@ -5392,7 +5438,19 @@ mod tests {
             unresolved: vec![("u/*".to_owned(), "inside".to_owned())],
             timed: false,
         };
-        let text = back_steps_with(&cons, &fp, &tap(), None, None, "", &TIMING_STEPS, None).unwrap();
+        let text = back_steps_with(
+            &cons,
+            &fp,
+            &tap(),
+            None,
+            None,
+            TimerSteps {
+                knobs: "",
+                timing: &TIMING_STEPS,
+            },
+            None,
+        )
+        .unwrap();
         let t: toml::Value = toml::from_str(&text).unwrap();
         let step = t["step"]
             .as_array()
@@ -9118,8 +9176,19 @@ mod tests {
         );
         // The text of the flow says the same as synth's own text for those steps.
         let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
-        let text =
-            back_steps_with(&cons, &test_fp(), &tap(), None, None, "", &TIMING_STEPS, None).unwrap();
+        let text = back_steps_with(
+            &cons,
+            &test_fp(),
+            &tap(),
+            None,
+            None,
+            TimerSteps {
+                knobs: "",
+                timing: &TIMING_STEPS,
+            },
+            None,
+        )
+        .unwrap();
         for (p, c) in back_steps_of(Buffering::Full) {
             assert!(text.contains(&format!("path = \"{p}\"")), "{p}");
             match c.strip_prefix(crate::corpus::STAGE_PREFIX) {
@@ -9128,7 +9197,10 @@ mod tests {
             }
         }
         // The logical step is a synthesis step of the stage `synth` and has its command.
-        assert_eq!(stage_of(crate::pulp::synth::TREES_LOGICAL), Some("placement"));
+        assert_eq!(
+            stage_of(crate::pulp::synth::TREES_LOGICAL),
+            Some("placement")
+        );
         assert!(all_step_commands().contains(&(
             crate::pulp::synth::TREES_LOGICAL,
             "synthesize:logical_trees"
@@ -9159,8 +9231,19 @@ mod tests {
         // And their text, built here by hand: the step text of each, the knobs of the rule
         // checks, a blank line.
         let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
-        let text =
-            back_steps_with(&cons, &test_fp(), &tap(), None, None, "", &TIMING_STEPS, None).unwrap();
+        let text = back_steps_with(
+            &cons,
+            &test_fp(),
+            &tap(),
+            None,
+            None,
+            TimerSteps {
+                knobs: "",
+                timing: &TIMING_STEPS,
+            },
+            None,
+        )
+        .unwrap();
         let mut want = String::new();
         for (path, command) in pinned {
             let params = if command == "io.write_verilog" {
@@ -9391,8 +9474,19 @@ mod tests {
         }
         // The text: the stage `logical_trees` with the rule-check timer knobs.
         let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
-        let text =
-            back_steps_with(&cons, &placed_fp(), &tap(), None, None, "", &TIMING_STEPS, None).unwrap();
+        let text = back_steps_with(
+            &cons,
+            &placed_fp(),
+            &tap(),
+            None,
+            None,
+            TimerSteps {
+                knobs: "",
+                timing: &TIMING_STEPS,
+            },
+            None,
+        )
+        .unwrap();
         let t: toml::Value = toml::from_str(&text).unwrap();
         let s = t["step"]
             .as_array()
@@ -9949,8 +10043,10 @@ mod tests {
             &tap(),
             Some(&cts_data()),
             None,
-            "",
-            &TIMING_STEPS,
+            TimerSteps {
+                knobs: "",
+                timing: &TIMING_STEPS,
+            },
             None,
         )
         .unwrap();
@@ -10019,8 +10115,10 @@ mod tests {
             &tap(),
             Some(&cts_data()),
             None,
-            "",
-            &TIMING_STEPS,
+            TimerSteps {
+                knobs: "",
+                timing: &TIMING_STEPS,
+            },
             None,
         )
         .unwrap();

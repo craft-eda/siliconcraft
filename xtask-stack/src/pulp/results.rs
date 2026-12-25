@@ -334,15 +334,25 @@ mod tests {
     #[test]
     fn a_result_file_is_never_rewritten() {
         let tmp = tempfile::tempdir().unwrap();
-        let p = write_new(tmp.path(), "sc-pnr-sky130", "20261028T120000Z-sc-pnr-sky130", "{}\n")
-            .unwrap();
+        let p = write_new(
+            tmp.path(),
+            "sc-pnr-sky130",
+            "20261028T120000Z-sc-pnr-sky130",
+            "{}\n",
+        )
+        .unwrap();
         assert_eq!(
             p,
             tmp.path()
                 .join("sc-pnr-sky130/20261028T120000Z-sc-pnr-sky130.json")
         );
-        let e = write_new(tmp.path(), "sc-pnr-sky130", "20261028T120000Z-sc-pnr-sky130", "{}\n")
-            .unwrap_err();
+        let e = write_new(
+            tmp.path(),
+            "sc-pnr-sky130",
+            "20261028T120000Z-sc-pnr-sky130",
+            "{}\n",
+        )
+        .unwrap_err();
         assert!(e.to_string().contains("results are never rewritten"), "{e}");
     }
 

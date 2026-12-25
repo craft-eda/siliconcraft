@@ -1700,8 +1700,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 root,
                 &crate::synth_compare::Options {
                     designs: designs.clone(),
-                    threads: threads
-                        .map_or_else(crate::pulp::host::physical_cores, |t| t.max(1)),
+                    threads: threads.map_or_else(crate::pulp::host::physical_cores, |t| t.max(1)),
                     equiv: !*no_equiv,
                     equiv_time: *equiv_time,
                     cpu_limit_s: *cpu_limit,

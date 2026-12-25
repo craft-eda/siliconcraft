@@ -9,7 +9,6 @@ use super::results::Skipped;
 use super::rtl_bench;
 use super::set::Corpus;
 
-
 /// A variant of a corpus as the sweep sees it.
 pub(crate) trait Entry {
     fn id(&self) -> &str;
@@ -50,7 +49,6 @@ impl Entry for rtl_bench::Variant {
         true
     }
 }
-
 
 /// The variants to run and the ones skipped, with the reason printed. `manifest` and `corpus`
 /// name the corpus in messages and ids.
@@ -129,7 +127,6 @@ mod tests {
             blocks: vec![],
         }
     }
-
 
     #[test]
     fn selection_skips_large_variants_with_a_reason() {

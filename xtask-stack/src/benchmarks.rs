@@ -44,7 +44,6 @@ pub(crate) const FLOW_STAGES: [&str; 3] = ["placement", "cts", "routing"];
 /// The ref that a recorded run must be reachable from.
 pub(crate) const MAIN_REF: &str = "origin/main";
 
-
 /// CPU time that moves by more than this many percent is a change, when both runs started on a
 /// quiet host.
 pub(crate) const CPU_CHANGE_PCT: f64 = 10.0;
@@ -340,7 +339,7 @@ struct Suite {
 
 #[derive(Debug, Serialize)]
 struct Target {
-    /// `elaborate`, `synth`, `pnr` or `compare`.
+    /// The kind of sweep of the target: `pnr`.
     kind: &'static str,
     /// The host of the latest run (`Machine::host_key`): the one the trends and the changed list
     /// follow.
@@ -421,7 +420,6 @@ pub(crate) struct Run {
     flow_changes: Vec<usize>,
     rows: Vec<Row>,
 }
-
 
 #[derive(Debug, Serialize, Clone, PartialEq, Default)]
 pub(crate) struct Row {
@@ -618,7 +616,6 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
         threads: last.map(|x| x.threads).filter(|&n| n > 0),
         equiv: r.equiv.as_ref().map(|e| e.status.clone()),
         marks,
-        ..Row::default()
     })
 }
 
@@ -1573,7 +1570,9 @@ stages = ["routing"]
     fn the_changes_are_ordered_by_day_then_by_the_history() {
         // Three entries of one day: the file names order them one way, the history another.
         let one = |sub: &str, day: &str| {
-            format!("subject = \"{sub}\"\ndate = \"{day}\"\ntext = \"t\"\nstages = [\"synth\"]\n")
+            format!(
+                "subject = \"{sub}\"\ndate = \"{day}\"\ntext = \"t\"\nstages = [\"placement\"]\n"
+            )
         };
         let files = vec![
             ("2026-11-08-a.toml".to_owned(), one("s: a", "2026-11-08")),
@@ -1657,8 +1656,8 @@ stages = ["routing"]
     #[test]
     fn a_run_lists_the_known_changes_its_commit_contains() {
         let files = [
-            pnr_at("20261107T010000Z", "aaaa", false, 1.0),
-            pnr_at("20261108T010000Z", "bbbb", false, 2.0),
+            pnr_at("20261107T010000Z", "aaaa", false, 1),
+            pnr_at("20261108T010000Z", "bbbb", false, 2),
         ];
         let mut out = build(&files, &|_| Some(true), None).unwrap();
         let h = hist(&[
@@ -1671,7 +1670,7 @@ stages = ["routing"]
             commit: "3".repeat(40),
             date: "2026-11-09".to_owned(),
             text: "Found by no git.".to_owned(),
-            stages: vec!["synth".to_owned()],
+            stages: vec!["placement".to_owned()],
             known: false,
         });
         // The first run holds the first change, the second both; the third change is unknown.
@@ -1706,7 +1705,7 @@ stages = ["routing"]
     }
 
     /// A place-and-route file of one run: the row `pulp/a` with `cells` cells.
-    fn pnr_at(stamp: &str, commit: &str, dirty: bool, cells: f64) -> (PathBuf, String) {
+    fn pnr_at(stamp: &str, commit: &str, dirty: bool, cells: u64) -> (PathBuf, String) {
         let mut row = pnr_row_json("pulp/a", None);
         row["cells"] = json!(cells);
         (
@@ -1732,8 +1731,8 @@ stages = ["routing"]
     /// so the target follows both runs.
     #[test]
     fn runs_on_fresh_machines_of_the_same_hardware_are_one_host() {
-        let (p1, first) = pnr_at("20261101T000000Z", "main1", false, 1.0);
-        let (p2, second) = pnr_at("20261102T000000Z", "main2", false, 1.0);
+        let (p1, first) = pnr_at("20261101T000000Z", "main1", false, 1);
+        let (p2, second) = pnr_at("20261102T000000Z", "main2", false, 1);
         let second = second.replace("\"host_id\": \"hostA\"", "\"host_id\": \"other\"");
         assert!(second.contains("\"other\""), "the machine id is replaced");
         let out = render(&[(p1, first), (p2, second)]);
@@ -1754,10 +1753,10 @@ stages = ["routing"]
     #[test]
     fn runs_are_ordered_by_stamp_and_flagged() {
         let files = vec![
-            pnr_at("20261102T000000Z", "main3", false, 100.0),
-            pnr_at("20261030T000000Z", "dirtyc", true, 100.0),
-            pnr_at("20261031T000000Z", "other", false, 100.0),
-            pnr_at("20261101T000000Z", "main2", false, 100.0),
+            pnr_at("20261102T000000Z", "main3", false, 100),
+            pnr_at("20261030T000000Z", "dirtyc", true, 100),
+            pnr_at("20261031T000000Z", "other", false, 100),
+            pnr_at("20261101T000000Z", "main2", false, 100),
         ];
         let v = render(&files);
         let t = &v["suites"]["corpus/pulp"]["targets"];
@@ -1944,8 +1943,8 @@ stages = ["routing"]
     #[test]
     fn output_is_deterministic_and_input_order_free() {
         let a = vec![
-            pnr_at("20261101T000000Z", "main2", false, 100.0),
-            pnr_at("20261102T000000Z", "main3", false, 101.0),
+            pnr_at("20261101T000000Z", "main2", false, 100),
+            pnr_at("20261102T000000Z", "main3", false, 101),
         ];
         let mut b = a.clone();
         b.reverse();
@@ -1956,7 +1955,7 @@ stages = ["routing"]
 
     #[test]
     fn git_unavailable_is_stated_and_flags_are_left_out() {
-        let files = vec![pnr_at("20261102T000000Z", "main3", false, 100.0)];
+        let files = vec![pnr_at("20261102T000000Z", "main3", false, 100)];
         let out = build(&files, &|_| None, Some("git is not available".into())).unwrap();
         let v = serde_json::to_value(&out).unwrap();
         assert_eq!(v["git"]["available"], false);
@@ -1968,7 +1967,7 @@ stages = ["routing"]
 
     #[test]
     fn a_broken_file_is_an_error_naming_the_file() {
-        let good = pnr_at("20261101T000000Z", "main2", false, 100.0);
+        let good = pnr_at("20261101T000000Z", "main2", false, 100);
         let bad = (
             path("sc-pnr-sky130", "20261102T000000Z"),
             "{\"x\": 1}".to_owned(),
@@ -1987,7 +1986,8 @@ stages = ["routing"]
         assert!(msg.contains("differs from its name"), "{msg}");
         let newer = (
             path("sc-pnr-sky130", "20261029T000000Z"),
-            pnr_file("20261029T000000Z", &[]).replace("\"schema_version\": 1", "\"schema_version\": 99"),
+            pnr_file("20261029T000000Z", &[])
+                .replace("\"schema_version\": 1", "\"schema_version\": 99"),
         );
         let msg = format!("{:#}", build(&[newer], &main_commits, None).unwrap_err());
         assert!(msg.contains("schema version 99"), "{msg}");
@@ -1996,7 +1996,7 @@ stages = ["routing"]
     #[test]
     fn the_files_of_a_directory_are_read_and_a_stray_file_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
-        let (rel, text) = pnr_at("20261102T000000Z", "main3", false, 100.0);
+        let (rel, text) = pnr_at("20261102T000000Z", "main3", false, 100);
         let full = tmp.path().join(RESULTS_ROOT).join(&rel);
         std::fs::create_dir_all(full.parent().unwrap()).unwrap();
         std::fs::write(&full, text).unwrap();
@@ -2042,11 +2042,7 @@ stages = ["routing"]
 
     #[test]
     fn status_changes_are_listed() {
-        let a = run(
-            0.1,
-            16,
-            vec![row("a", "ok", None), row("b", "error", None)],
-        );
+        let a = run(0.1, 16, vec![row("a", "ok", None), row("b", "error", None)]);
         let b = run(
             0.1,
             16,

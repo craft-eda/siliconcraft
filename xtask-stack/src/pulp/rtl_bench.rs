@@ -1987,10 +1987,7 @@ mod tests {
         let r = &ot.replacements_for("sky130")[0];
         let pkg = std::path::PathBuf::from(pkg);
         let upstream = std::fs::read(pkg.join(&r.upstream)).unwrap();
-        assert_eq!(
-            super::super::host::sha256_hex(&upstream),
-            r.upstream_sha256
-        );
+        assert_eq!(super::super::host::sha256_hex(&upstream), r.upstream_sha256);
         let up = header_words(&String::from_utf8(upstream).unwrap());
         let ad = std::fs::read_to_string(root.join("bench/corpus").join(&r.adapter)).unwrap();
         assert_eq!(header_words(&ad), up);

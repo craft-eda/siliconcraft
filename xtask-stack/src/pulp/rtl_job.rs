@@ -12,7 +12,6 @@ use super::rtl_macros;
 use super::set::Corpus;
 use crate::corpus::{Job, Macros, Runner};
 
-
 /// The job of an rtl-bench variant: the file list as the package gives it, one compilation
 /// unit when `single_unit` is set (else one per file, as slang reads files by default), and the
 /// `slang_flags` of the design as knobs.
@@ -137,4 +136,3 @@ fn log_sources(id: &str, job: &Job) {
         job.defines.len(),
     );
 }
-

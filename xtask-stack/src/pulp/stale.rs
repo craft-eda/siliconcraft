@@ -11,8 +11,8 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use super::kit::Kit;
-use super::set::Corpus;
 use super::pnr;
+use super::set::Corpus;
 
 /// The paths whose change makes a recorded result out of date.
 pub(crate) const INPUTS: &[&str] = &[
@@ -66,7 +66,6 @@ pub(crate) struct Stale {
 
 /// The commit and the dirty flag of a result file.
 type Recorded = (String, bool);
-
 
 /// Reads the commit and dirty flag from the text of a result file.
 fn read_pnr(text: &str) -> Result<Recorded> {
@@ -294,9 +293,7 @@ mod tests {
         git_ok(&root, &["init", "-q", "-b", "main"]);
         let base = commit_file(&root, "README", "x\n");
         if result {
-            let d = root
-                .join(Corpus::Pulp.results_dir())
-                .join("sc-pnr-sky130");
+            let d = root.join(Corpus::Pulp.results_dir()).join("sc-pnr-sky130");
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(
                 d.join("20261101T000000Z-sc-pnr-sky130.json"),
@@ -304,8 +301,10 @@ mod tests {
             )
             .unwrap();
         }
-        git_ok(&root, &["add", "-A"]);
-        git_ok(&root, &["commit", "-q", "-m", "results"]);
+        if result {
+            git_ok(&root, &["add", "-A"]);
+            git_ok(&root, &["commit", "-q", "-m", "results"]);
+        }
         Repo {
             _tmp: tmp,
             root,
@@ -423,10 +422,7 @@ mod tests {
             target_id: "sc-pnr-sky130",
             reason,
         };
-        assert_eq!(
-            github_output(&state(None), "abc"),
-            "pnr=false\nsha=abc\n"
-        );
+        assert_eq!(github_output(&state(None), "abc"), "pnr=false\nsha=abc\n");
         assert_eq!(
             github_output(&state(Some(Reason::NoResult)), "abc"),
             "pnr=true\nsha=abc\n"

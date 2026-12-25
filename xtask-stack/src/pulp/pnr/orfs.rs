@@ -635,13 +635,14 @@ mod tests {
     #[test]
     fn the_stages_of_orfs_belong_to_the_pages_of_their_step() {
         use crate::pulp::pnr::stage_of;
-        assert_eq!(stage_of("1_synth"), Some("synth"));
+        // The synthesis steps are of the first stage of the pages, `placement`.
+        assert_eq!(stage_of("1_synth"), Some("placement"));
         assert_eq!(stage_of("2_1_floorplan"), Some("placement"));
         assert_eq!(stage_of("3_5_place_dp"), Some("placement"));
         assert_eq!(stage_of(CTS_STAGE), Some("cts"));
         assert_eq!(stage_of("6_finish"), Some("routing"));
         // The steps of our flow keep theirs.
-        assert_eq!(stage_of("elaborate"), Some("synth"));
+        assert_eq!(stage_of("elaborate"), Some("placement"));
         assert_eq!(stage_of("front_grt"), Some("placement"));
     }
 

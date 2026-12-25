@@ -18,23 +18,21 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::buffering::{self, BufferingRow};
-use super::host::{load_average, machine, read};
-use super::select::select_in;
 use super::endpoints;
 use super::filelist;
+use super::host::{load_average, machine, read};
 use super::kit::{BufferingKit, Kit};
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::phases::{self, PhaseRow};
 use super::proctree::{Killed, Measured};
 use super::results::{Skipped, Status, utc_stamp};
 use super::rtl_bench;
+use super::select::select_in;
 use super::set::Corpus;
 use super::slang_args;
 use super::step_output::{checkpoint_bytes, step_output};
 use super::timing::{self, TimingOutcome, TimingRow};
 use crate::synth_area::{LibCells, Totals, design_totals, flow_text_with, liberty_files_cells};
-
-/// The version of the row layout of a synthesis sweep.
 
 /// The clock and the resets of the netlist check of each variant, by hand from the top module
 /// and the constraint file of the variant.
@@ -4041,7 +4039,10 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             ],
         );
         let row = kept_equiv(&ok_run, &ok_work).unwrap();
-        assert_eq!((row.status.as_str(), row.outputs, row.proved), ("equivalent", 3, 3));
+        assert_eq!(
+            (row.status.as_str(), row.outputs, row.proved),
+            ("equivalent", 3, 3)
+        );
         assert_eq!(
             std::fs::read_to_string(ok_work.join("equiv/report.txt")).unwrap(),
             "proved"

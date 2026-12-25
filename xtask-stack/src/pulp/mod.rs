@@ -5,9 +5,9 @@
 //! variants through the flow and writes a result file under `bench/results/corpus/pulp/` with
 //! `--record`, else `target/bench/`. Results are tracking only.
 
-pub(crate) mod budget;
 pub(crate) mod arm_sets;
 pub(crate) mod arms;
+pub(crate) mod budget;
 pub(crate) mod buffering;
 pub(crate) mod cpu_limits;
 pub(crate) mod die;
@@ -92,6 +92,113 @@ pub struct ArmArgs {
     search_from: Option<std::path::PathBuf>,
 }
 
+/// The options of `bench corpus pnr` that are neither switches nor the arms.
+#[derive(clap::Args)]
+pub struct PnrMore {
+    /// Skip variants whose cell count estimate is above this (`20k`, `5M`).
+    #[arg(long, value_name = "CELLS", default_value = "5M")]
+    max_size: String,
+    /// One CPU time limit for a whole run of the flow (the sum over its steps and their
+    /// processes), in seconds, instead of the stage budgets of
+    /// `bench/corpus/pnr-budgets.toml`; for measurements, refused with `--record`. The wall
+    /// time limit is 4 times the limit or budget.
+    #[arg(long, value_name = "SECONDS")]
+    cpu_limit: Option<u64>,
+    /// The memory cap of one step, in GiB (the sum of the resident sets of the tree).
+    /// Default: the memory of the host divided by `--jobs`.
+    #[arg(long, value_name = "GIB")]
+    mem_cap: Option<u64>,
+    /// A knob for the steps of the flow, `NAME=VALUE` (a TOML value), after the knobs of
+    /// the harness. For experiments: the result is not recorded (`--record` is refused).
+    #[arg(long = "set", value_name = "NAME=VALUE")]
+    set: Vec<String>,
+    /// The clock period in ps of every variant, instead of the one of the manifest (a
+    /// measurement, for example the loose period of a first run). Refused with `--record`;
+    /// each row records its period and says it came from here.
+    #[arg(long, value_name = "PS")]
+    period_ps: Option<u64>,
+    /// A placed DEF (for example the macro placement of `bench ref-pnr`) whose block
+    /// components give the positions and orientations of the memory macros:
+    /// `floorplan.place_macro` fixes them right after the floorplan, the halos follow, and
+    /// the cells are placed around them without the mixed-size placement. For
+    /// experiments: `--record` is refused.
+    #[arg(long, value_name = "FILE")]
+    macro_def: Option<std::path::PathBuf>,
+    /// The macro placer instead of the one of `bench/corpus/pulp-macros.toml`:
+    /// `floorplan.place_macros` with this `placer` places and fixes the memory macros right
+    /// after the floorplan with the halo and channel of the kit, the halos follow, and the
+    /// cells are placed around them; `mixed` selects the mixed-size global placement. For
+    /// experiments: `--record` is refused, and so is `--macro-def` with it.
+    #[arg(long, value_name = "NAME")]
+    macro_placer: Option<String>,
+    /// The timing repair steps to run, a comma separated subset of `timing_gp`,
+    /// `timing_legal`, `timing_cts` and `timing_hold` (`optimize` with the phase `setup` after the first
+    /// repair, after the repair of the legal placement, after the clock tree and the hold
+    /// repair), `all` (the default: the four steps) or `none`. For experiments: a selection
+    /// other than `all` is refused with `--record`.
+    #[arg(long, value_name = "LIST", default_value = "all")]
+    timing_steps: String,
+    /// Where the buffer trees of the high-fanout nets are built: `synthesis` (the trial
+    /// placement of the stage `buffer` in synthesis) or `placed` (synthesis ends with the logical
+    /// trees; after the first placement and the pins the flow takes every removable buffer
+    /// out, builds the trees of the nets that one stage of the largest buffer cannot carry,
+    /// repairs the design rules once, writes `trees.v`, rebuffers every net for timing and
+    /// places again; a second rebuffer follows the repair). The default is `placed` for our
+    /// flow on the PULP corpus on sky130, else `synthesis`.
+    #[arg(long, value_enum)]
+    buffer_order: Option<pnr::BufferOrder>,
+    /// After the result file, write a Markdown summary (counts per status, newly ok, no
+    /// longer ok) against the previous run to this file.
+    #[arg(long, value_name = "FILE")]
+    summary: Option<PathBuf>,
+    /// Judged runs at chosen targets: each variant once per period in ps (comma separated),
+    /// to the measuring point, judged like `--front`, in the folder `front-at-<ps>`. Needs
+    /// no minimum period. sky130 only. Refused with `--front`, `--min-search` and
+    /// `--period-ps`; never part of a stored front. With `--front-summary` it runs no flow:
+    /// it grades the points of these targets from the newest sweep (see `--control`).
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "PS[,PS...]",
+        conflicts_with_all = ["front", "min_search", "period_ps"]
+    )]
+    front_at: Vec<u64>,
+    /// With `--front-at`: also keep the checkpoint folders `run-<step>` of these steps (comma
+    /// separated, for example `uniquify,remap`) beside the one of the last step, so
+    /// `bench timing-correlate --predict` reads the netlists the synthesis decisions saw.
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "STEP[,STEP...]",
+        requires = "front_at"
+    )]
+    keep_steps: Vec<String>,
+    /// Stop after this step of the flow (a partial run for a measurement; the checkpoint of
+    /// the step stays).
+    #[arg(long, hide = true, value_name = "STEP")]
+    stop_after: Option<String>,
+    /// With `--front-summary` and `--front-at` (or `--change`): the grade to compare with,
+    /// a stored grade file or a commit prefix of the stored grades (default: the newest
+    /// stored grade of another commit). Prints the points the front gained (outward) and
+    /// lost (inward) and the verdict.
+    #[arg(long, value_name = "FILE|COMMIT", requires = "front_summary")]
+    control: Option<String>,
+    /// With `--front-summary`: use a stored grade (a file or a commit prefix) as the change
+    /// instead of the newest `--front-at` sweep.
+    #[arg(
+        long,
+        value_name = "FILE|COMMIT",
+        requires = "front_summary",
+        conflicts_with = "record"
+    )]
+    change: Option<String>,
+    /// `equiv.time_s` of each check, in seconds: the guard against hangs, not a budget.
+    /// Without it the check uses the default of the knob. Its CPU time counts against the
+    /// budget of its stage too.
+    #[arg(long, value_name = "SECONDS", requires = "equiv")]
+    equiv_time: Option<u64>,
+}
+
 /// The actions of `bench corpus`.
 #[derive(Subcommand)]
 pub enum Action {
@@ -153,19 +260,6 @@ pub enum Action {
         /// `--variant`; the two do not combine.
         #[arg(long)]
         nightly: bool,
-        /// Skip variants whose cell count estimate is above this (`20k`, `5M`).
-        #[arg(long, value_name = "CELLS", default_value = "5M")]
-        max_size: String,
-        /// One CPU time limit for a whole run of the flow (the sum over its steps and their
-        /// processes), in seconds, instead of the stage budgets of
-        /// `bench/corpus/pnr-budgets.toml`; for measurements, refused with `--record`. The wall
-        /// time limit is 4 times the limit or budget.
-        #[arg(long, value_name = "SECONDS")]
-        cpu_limit: Option<u64>,
-        /// The memory cap of one step, in GiB (the sum of the resident sets of the tree).
-        /// Default: the memory of the host divided by `--jobs`.
-        #[arg(long, value_name = "GIB")]
-        mem_cap: Option<u64>,
         /// How many variants run at the same time.
         #[arg(long, value_name = "N", default_value_t = 1)]
         jobs: usize,
@@ -184,49 +278,6 @@ pub enum Action {
         /// refused: use this option.
         #[arg(long, value_name = "N")]
         threads: Option<u32>,
-        /// A knob for the steps of the flow, `NAME=VALUE` (a TOML value), after the knobs of
-        /// the harness. For experiments: the result is not recorded (`--record` is refused).
-        #[arg(long = "set", value_name = "NAME=VALUE")]
-        set: Vec<String>,
-        /// The clock period in ps of every variant, instead of the one of the manifest (a
-        /// measurement, for example the loose period of a first run). Refused with `--record`;
-        /// each row records its period and says it came from here.
-        #[arg(long, value_name = "PS")]
-        period_ps: Option<u64>,
-        /// A placed DEF (for example the macro placement of `bench ref-pnr`) whose block
-        /// components give the positions and orientations of the memory macros:
-        /// `floorplan.place_macro` fixes them right after the floorplan, the halos follow, and
-        /// the cells are placed around them without the mixed-size placement. For
-        /// experiments: `--record` is refused.
-        #[arg(long, value_name = "FILE")]
-        macro_def: Option<std::path::PathBuf>,
-        /// The macro placer instead of the one of `bench/corpus/pulp-macros.toml`:
-        /// `floorplan.place_macros` with this `placer` places and fixes the memory macros right
-        /// after the floorplan with the halo and channel of the kit, the halos follow, and the
-        /// cells are placed around them; `mixed` selects the mixed-size global placement. For
-        /// experiments: `--record` is refused, and so is `--macro-def` with it.
-        #[arg(long, value_name = "NAME")]
-        macro_placer: Option<String>,
-        /// The timing repair steps to run, a comma separated subset of `timing_gp`,
-        /// `timing_legal`, `timing_cts` and `timing_hold` (`optimize` with the phase `setup` after the first
-        /// repair, after the repair of the legal placement, after the clock tree and the hold
-        /// repair), `all` (the default: the four steps) or `none`. For experiments: a selection
-        /// other than `all` is refused with `--record`.
-        #[arg(long, value_name = "LIST", default_value = "all")]
-        timing_steps: String,
-        /// Where the buffer trees of the high-fanout nets are built: `synthesis` (the trial
-        /// placement of the stage `buffer` in synthesis) or `placed` (synthesis ends with the logical
-        /// trees; after the first placement and the pins the flow takes every removable buffer
-        /// out, builds the trees of the nets that one stage of the largest buffer cannot carry,
-        /// repairs the design rules once, writes `trees.v`, rebuffers every net for timing and
-        /// places again; a second rebuffer follows the repair). The default is `placed` for our
-        /// flow on the PULP corpus on sky130, else `synthesis`.
-        #[arg(long, value_enum)]
-        buffer_order: Option<pnr::BufferOrder>,
-        /// After the result file, write a Markdown summary (counts per status, newly ok, no
-        /// longer ok) against the previous run to this file.
-        #[arg(long, value_name = "FILE")]
-        summary: Option<PathBuf>,
         /// The flow measured: `ours` (target `sc-pnr-<kit>`) or `orfs`, ORFS from the RTL
         /// through its CTS stage (target `orfs-pnr-<kit>`).
         #[arg(long, value_enum, default_value_t = pnr::Flow::Ours)]
@@ -237,18 +288,6 @@ pub enum Action {
         /// The variant needs its minimum period (`--min-search`). sky130 only.
         #[arg(long, conflicts_with_all = ["min_search", "front_summary", "period_ps", "front_at"])]
         front: bool,
-        /// Judged runs at chosen targets: each variant once per period in ps (comma separated),
-        /// to the measuring point, judged like `--front`, in the folder `front-at-<ps>`. Needs
-        /// no minimum period. sky130 only. Refused with `--front`, `--min-search` and
-        /// `--period-ps`; never part of a stored front. With `--front-summary` it runs no flow:
-        /// it grades the points of these targets from the newest sweep (see `--control`).
-        #[arg(
-            long,
-            value_delimiter = ',',
-            value_name = "PS[,PS...]",
-            conflicts_with_all = ["front", "min_search", "period_ps"]
-        )]
-        front_at: Vec<u64>,
         #[command(flatten)]
         arm: Box<ArmArgs>,
         /// The all-out point of `--front-at`: repair every timing step to a setup margin of 4.5
@@ -258,20 +297,6 @@ pub enum Action {
         /// `sc-allout-sky130` and carry the margin.
         #[arg(long, requires = "front_at")]
         all_out: bool,
-        /// With `--front-at`: also keep the checkpoint folders `run-<step>` of these steps (comma
-        /// separated, for example `uniquify,remap`) beside the one of the last step, so
-        /// `bench timing-correlate --predict` reads the netlists the synthesis decisions saw.
-        #[arg(
-            long,
-            value_delimiter = ',',
-            value_name = "STEP[,STEP...]",
-            requires = "front_at"
-        )]
-        keep_steps: Vec<String>,
-        /// Stop after this step of the flow (a partial run for a measurement; the checkpoint of
-        /// the step stays).
-        #[arg(long, hide = true, value_name = "STEP")]
-        stop_after: Option<String>,
         /// Search the smallest period the flow meets: from the relaxed period step down by 0.9
         /// to the first miss, then bisect to 1 %. With `--record` the result goes to
         /// `bench/corpus/pulp-periods.toml` (`sky130_min_ps`, or `orfs_min_ps` with
@@ -284,21 +309,6 @@ pub enum Action {
         /// `bench/results/corpus/pulp/front-<kit>/`. Runs no flow.
         #[arg(long)]
         front_summary: bool,
-        /// With `--front-summary` and `--front-at` (or `--change`): the grade to compare with,
-        /// a stored grade file or a commit prefix of the stored grades (default: the newest
-        /// stored grade of another commit). Prints the points the front gained (outward) and
-        /// lost (inward) and the verdict.
-        #[arg(long, value_name = "FILE|COMMIT", requires = "front_summary")]
-        control: Option<String>,
-        /// With `--front-summary`: use a stored grade (a file or a commit prefix) as the change
-        /// instead of the newest `--front-at` sweep.
-        #[arg(
-            long,
-            value_name = "FILE|COMMIT",
-            requires = "front_summary",
-            conflicts_with = "record"
-        )]
-        change: Option<String>,
         /// With `--front-summary` and a control: for each target point of the change, the first
         /// step whose results differ between the control run and the change run, with that
         /// step's numbers for both (`metrics.parquet`, then the checkpoint digest). The steps
@@ -326,11 +336,8 @@ pub enum Action {
         /// corpus and the flow of ours only; not with the front modes.
         #[arg(long, conflicts_with_all = ["front", "front_at", "min_search", "front_summary"])]
         equiv: bool,
-        /// `equiv.time_s` of each check, in seconds: the guard against hangs, not a budget.
-        /// Without it the check uses the default of the knob. Its CPU time counts against the
-        /// budget of its stage too.
-        #[arg(long, value_name = "SECONDS", requires = "equiv")]
-        equiv_time: Option<u64>,
+        #[command(flatten)]
+        more: Box<PnrMore>,
     },
     /// The byte identity check and the cost record of the flows. Runs the front points of
     /// `ibex.minimal` (8000 ps), `cvfpu.fp32_fma` (20000 ps) and `serial_link.default`
@@ -543,37 +550,40 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             corpus,
             variants,
             nightly,
-            max_size,
-            cpu_limit,
-            mem_cap,
             jobs,
             dry,
             record,
             kit,
             threads,
-            set,
-            period_ps,
-            macro_def,
-            macro_placer,
-            summary,
-            timing_steps,
-            buffer_order,
             flow,
             front,
-            front_at,
             arm,
             all_out,
-            keep_steps,
-            stop_after,
             min_search,
             front_summary,
-            control,
-            change,
             explain,
             rtl_trace,
             equiv,
-            equiv_time,
+            more,
         } => {
+            let PnrMore {
+                max_size,
+                cpu_limit,
+                mem_cap,
+                set,
+                period_ps,
+                macro_def,
+                macro_placer,
+                timing_steps,
+                buffer_order,
+                summary,
+                keep_steps,
+                stop_after,
+                control,
+                change,
+                front_at,
+                equiv_time,
+            } = &**more;
             let ArmArgs {
                 target_set,
                 run_dir,
