@@ -127,11 +127,7 @@ pub(crate) fn run(
         model: &model,
         wire: &wire,
         rank: CutRank::Arrival { area_slot: true },
-        relax: if map.relax == "worst" {
-            Relax::Worst
-        } else {
-            Relax::PerOutput
-        },
+        relax: sc_synth::rewrite::Hooks::current().relax(Relax::of_knob(&map.relax)),
         // Only a critical remap chooses between cells with two outputs and single-output cells;
         // the area recovery never takes one.
         groups: crit && opts.multi_output,

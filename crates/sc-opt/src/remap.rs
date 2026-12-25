@@ -1097,11 +1097,7 @@ fn body(
         model: &line,
         wire: &wire,
         rank: CutRank::Arrival { area_slot: true },
-        relax: if map.relax == "worst" {
-            Relax::Worst
-        } else {
-            Relax::PerOutput
-        },
+        relax: sc_synth::rewrite::Hooks::current().relax(Relax::of_knob(&map.relax)),
         groups,
     };
     let measured: Option<TimerError> = measured_error();

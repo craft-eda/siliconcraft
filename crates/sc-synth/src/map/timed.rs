@@ -1116,6 +1116,9 @@ fn required_times<O: Objective, T: Arrivals>(
 /// Relaxes the demands that pass D cannot meet: the time each demand is held to, the number of
 /// demands whose arrival was later than their required time, and the latest such miss as
 /// (arrival, required time), `(0, 0)` without one.
+///
+/// [`Relax::Slack`] moves every required time later by the largest miss, so each demand keeps
+/// at least the worst slack of pass D. A demand that is not constrained stays so.
 fn relax(
     arrival: impl Fn(&Lit) -> Fs,
     demands: &[Lit],
@@ -1125,10 +1128,18 @@ fn relax(
     let mut relaxed = 0;
     let mut latest_miss = (0, 0);
     let mut required = Vec::with_capacity(demands.len());
-    let missed = demands.iter().any(|x| arrival(x) > required_of(*x));
-    let floor = match mode {
-        Relax::Worst if missed => demands.iter().map(&arrival).max().unwrap_or(0),
-        _ => 0,
+    // The largest miss of a demand, 0 when every demand is met.
+    let miss = demands
+        .iter()
+        .map(|x| arrival(x).saturating_sub(required_of(*x)))
+        .max()
+        .unwrap_or(0)
+        .max(0);
+    #[cfg(feature = "testing")]
+    let latest = if miss > 0 {
+        demands.iter().map(&arrival).max().unwrap_or(0)
+    } else {
+        0
     };
     for x in demands {
         let a = arrival(x);
@@ -1137,7 +1148,13 @@ fn relax(
             relaxed += 1;
             latest_miss = latest_miss.max((a, r));
         }
-        required.push((*x, r.max(a).max(floor)));
+        let held = match mode {
+            Relax::PerOutput => r.max(a),
+            Relax::Slack => add(r, miss),
+            #[cfg(feature = "testing")]
+            Relax::Latest => r.max(a).max(latest),
+        };
+        required.push((*x, held));
     }
     (required, relaxed, latest_miss)
 }

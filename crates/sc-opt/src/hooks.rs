@@ -395,6 +395,9 @@ pub enum RemapFault {
     /// A round that makes no edit or is no gain ends the rounds: no round runs on twice the
     /// critical band, whatever `opt.remap_timing.widen` says (`remap.no_widen`).
     NoWiden,
+    /// A region with a miss relaxes every output to at least its latest delay-optimal arrival,
+    /// not by its worst slack, whatever `map.relax` says (`remap.relax_to_latest`).
+    RelaxToLatest,
 }
 
 /// A fault of the units of the stage `remap` (pass `remap_timing`, a design with a block that
@@ -886,6 +889,7 @@ pub fn arm_remap(f: RemapFault) -> sc_synth::rewrite::Armed {
         RemapFault::NoContest => sc_synth::rewrite::Hooks::no_second_way(),
         RemapFault::NoTieBand => sc_synth::rewrite::Hooks::ties_on_equal_slack_only(),
         RemapFault::NoWiden => sc_synth::rewrite::Hooks::never_widens(),
+        RemapFault::RelaxToLatest => sc_synth::rewrite::Hooks::relax_to_latest(),
     }
 }
 
@@ -955,6 +959,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "remap.no_contest",
     "remap.no_tie_band",
     "remap.no_widen",
+    "remap.relax_to_latest",
     "restructure.corrupt_splices",
     "restructure.keep_without_gain",
     "restructure.start_when_met",

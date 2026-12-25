@@ -1,0 +1,76 @@
+# RUN: netlist(remap_timing{critical="percent_cells",critical_percent=100})
+# MUTATE: remap.relax_to_latest
+sc.netlist 1
+liberty ../../libs/sky130_or.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__or2_1.lef
+wire_rc 0.001 0.1
+sdc create_clock -name clk -period 1
+sdc set_input_delay 0 -clock clk [get_ports {a b d}]
+sdc set_input_delay 0.97 -clock clk [get_ports c]
+sdc set_output_delay 0 -clock clk [get_ports y]
+sdc set_output_delay 0.80 -clock clk [get_ports z]
+module top (a, b, c, d, y, z);
+  input a, b, c, d;
+  output y, z;
+  wire na, nb, s, ns, nd, c1, c2;
+  sky130_fd_sc_hd__inv_1 g0 (.A(a), .Y(na));
+  sky130_fd_sc_hd__inv_1 g1 (.A(b), .Y(nb));
+  sky130_fd_sc_hd__nand2_1 g2 (.A(na), .B(nb), .Y(s));
+  sky130_fd_sc_hd__inv_1 g3 (.A(s), .Y(ns));
+  sky130_fd_sc_hd__inv_1 g4 (.A(d), .Y(nd));
+  sky130_fd_sc_hd__nand2_1 g5 (.A(ns), .B(nd), .Y(z));
+  sky130_fd_sc_hd__inv_1 g6 (.A(c), .Y(c1));
+  sky130_fd_sc_hd__inv_1 g7 (.A(c1), .Y(c2));
+  sky130_fd_sc_hd__nand2_1 g8 (.A(s), .B(c2), .Y(y));
+endmodule
+# CHECK: module top (a, b, c, d, y, z);
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input b;
+# CHECK-NEXT:   input c;
+# CHECK-NEXT:   input d;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   output z;
+# CHECK-NEXT:   wire na;
+# CHECK-NEXT:   wire nb;
+# CHECK-NEXT:   wire s;
+# CHECK-NEXT:   wire ns;
+# CHECK-NEXT:   wire nd;
+# CHECK-NEXT:   wire c1;
+# CHECK-NEXT:   wire c2;
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g9 (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .Y(na)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g10 (
+# CHECK-NEXT:     .A(b),
+# CHECK-NEXT:     .Y(nb)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g11 (
+# CHECK-NEXT:     .A(d),
+# CHECK-NEXT:     .Y(s)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 g12 (
+# CHECK-NEXT:     .A(nd),
+# CHECK-NEXT:     .Y(ns)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g13 (
+# CHECK-NEXT:     .A(na),
+# CHECK-NEXT:     .B(nb),
+# CHECK-NEXT:     .Y(nd)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g14 (
+# CHECK-NEXT:     .A(c),
+# CHECK-NEXT:     .B(nd),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_1 g15 (
+# CHECK-NEXT:     .A(s),
+# CHECK-NEXT:     .B(ns),
+# CHECK-NEXT:     .Y(z)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NOT: or2_1

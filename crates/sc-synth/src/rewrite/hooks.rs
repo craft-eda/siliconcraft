@@ -13,6 +13,8 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::map::Relax;
+
 /// What a thread has set.
 #[cfg(feature = "testing")]
 #[derive(Clone, Copy)]
@@ -40,6 +42,8 @@ struct Settings {
     no_tie_band: bool,
     /// A round that changes nothing ends the loop: the band is never doubled.
     no_widen: bool,
+    /// A region with a miss relaxes every output to its latest delay-optimal arrival.
+    relax_latest: bool,
 }
 
 #[cfg(feature = "testing")]
@@ -54,6 +58,7 @@ const OFF: Settings = Settings {
     no_contest: false,
     no_tie_band: false,
     no_widen: false,
+    relax_latest: false,
 };
 
 #[cfg(feature = "testing")]
@@ -194,6 +199,19 @@ impl Hooks {
         }
         false
     }
+
+    /// The relaxation of the covers of a command: `mode`, the value of `map.relax`, unless a
+    /// test set the fault of the latest arrival.
+    #[must_use]
+    pub fn relax(&self, mode: Relax) -> Relax {
+        #[cfg(feature = "testing")]
+        if let Some(s) = &self.set
+            && s.relax_latest
+        {
+            return Relax::Latest;
+        }
+        mode
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -279,6 +297,12 @@ impl Hooks {
     /// doubled band.
     pub fn never_widens() -> Armed {
         arm(|s| s.no_widen = true)
+    }
+
+    /// A region with a miss relaxes every output to at least the latest delay-optimal arrival of
+    /// the region, not by its worst slack.
+    pub fn relax_to_latest() -> Armed {
+        arm(|s| s.relax_latest = true)
     }
 
     /// The cover of every region of more than `gates` gates reads a constant (a cover that

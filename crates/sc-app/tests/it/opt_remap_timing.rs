@@ -168,9 +168,9 @@ fn a_region_whose_cover_reads_a_constant_is_cut_smaller_and_the_round_goes_on() 
 
 #[test]
 fn the_default_relax_spends_less_area_than_per_output_for_the_same_slack_goal() {
-    // `map.relax = worst` relaxes every output of a region with a miss to the worst best arrival of
-    // the region, so the outputs that the delay cover could do faster than the worst one give the
-    // area back; `per_output` delay-maps each of them to its own best arrival.
+    // `map.relax = slack` relaxes every output of a region with a miss by the worst slack of the
+    // best arrivals of the region, so the outputs that the delay cover could do faster give area
+    // back up to that slack; `per_output` delay-maps each of them to its own best arrival.
     let area_and_wns = |relax: Option<&str>| {
         let mut c = mapped(300);
         if let Some(r) = relax {
@@ -184,18 +184,18 @@ fn the_default_relax_spends_less_area_than_per_output_for_the_same_slack_goal() 
         )
     };
     let (area_default, wns_default, out) = area_and_wns(None);
-    let (area_worst, _, _) = area_and_wns(Some("worst"));
+    let (area_slack, _, _) = area_and_wns(Some("slack"));
     let (area_per_output, _, _) = area_and_wns(Some("per_output"));
     assert!(out["kept_rounds"].as_u64().unwrap() >= 1, "{out}");
     assert!(wns_default > wns(&out["start"]["wns_ps"]), "{out}");
     assert_eq!(
         area_default.to_bits(),
-        area_worst.to_bits(),
-        "worst is the default"
+        area_slack.to_bits(),
+        "slack is the default"
     );
     assert!(
         area_default < area_per_output,
-        "worst {area_default} per_output {area_per_output}"
+        "slack {area_default} per_output {area_per_output}"
     );
 }
 
@@ -423,7 +423,13 @@ fn the_rows_have_a_baseline_a_row_per_round_an_area_row_and_one_stop() {
         assert!(sc_api::progress::check_row(kind, v), "{v:?}");
     }
     let rounds = out["rounds"].as_array().unwrap().len();
-    let area = usize::from(out["area_remap"].is_object());
+    // The area remap has a row when it spliced a region; one whose covers are all no smaller
+    // than their cells makes no edit and has none.
+    let area = usize::from(
+        out["area_remap"]["regions_kept"]
+            .as_u64()
+            .is_some_and(|k| k > 0),
+    );
     // The baseline, a row per round and the area row; an end row repeats the last iteration
     // when the figures at the end are not those of the last row.
     assert!(rows.len() >= 1 + rounds + area, "{rows:?}");

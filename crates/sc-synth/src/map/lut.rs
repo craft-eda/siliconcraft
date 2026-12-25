@@ -12,7 +12,7 @@
 //!   2007, `mishchenko07b` in the references), in rounds on a pool of more than one thread.
 //! - `Depth` is the delay cover (`timed.rs` `delay_passes`): pass D takes the earliest arrival
 //!   of each node (ties by area flow), the outputs are required at the worst arrival (the
-//!   relaxation of `Relax::Worst` with a required time of zero), then the area-flow pass and
+//!   relaxation of `Relax::Slack` with a required time of zero), then the area-flow pass and
 //!   the exact passes run under those required times. The arrival model is `LutTiming`: a
 //!   table is one level, a complement and a source cost none. The depth is the least over the
 //!   kept cuts (the priority cuts of Mishchenko et al. 2007, ranked by `LutDepth`), not the
@@ -353,7 +353,7 @@ pub fn lut_cover(
             &area,
             LutTiming::new,
             |_| 0,
-            Relax::Worst,
+            Relax::Slack,
             |_, _, _, miss| {
                 Diagnostic::new(
                     SYN0413,

@@ -83,6 +83,7 @@ fn remap_fault_of(name: &str) -> Option<RemapFault> {
         "remap.no_contest" => Some(RemapFault::NoContest),
         "remap.no_tie_band" => Some(RemapFault::NoTieBand),
         "remap.no_widen" => Some(RemapFault::NoWiden),
+        "remap.relax_to_latest" => Some(RemapFault::RelaxToLatest),
         _ => None,
     }
 }

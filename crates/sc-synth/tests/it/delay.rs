@@ -388,14 +388,23 @@ fn sorted(v: &[(Lit, Fs)]) -> Vec<(u32, Fs)> {
     v
 }
 
-fn relaxed_cover(relax: Relax, mut req: Vec<(Lit, Fs)>) -> (Cover, LibSet) {
-    req.sort_by_key(|e| e.0.raw());
+fn relaxed_cover(relax: Relax, req: Vec<(Lit, Fs)>) -> (Cover, LibSet) {
     let (ir, m, _, _) = tree_and_pair();
+    relaxed_cover_of(&ir, m, relax, req)
+}
+
+fn relaxed_cover_of(
+    ir: &BitIr,
+    m: BModuleId,
+    relax: Relax,
+    mut req: Vec<(Lit, Fs)>,
+) -> (Cover, LibSet) {
+    req.sort_by_key(|e| e.0.raw());
     let libs = lib_and4(0.0);
     let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
     let model = CellLine::new(&libs, &lib, 4.0, true);
-    let cuts = enumerate_priced(&ir, m, 6, 8, &lib);
-    let demands: Vec<Lit> = sc_check::comb_cut(&ir, m)
+    let cuts = enumerate_priced(ir, m, 6, 8, &lib);
+    let demands: Vec<Lit> = sc_check::comb_cut(ir, m)
         .outputs
         .iter()
         .map(|o| o.1)
@@ -414,52 +423,140 @@ fn relaxed_cover(relax: Relax, mut req: Vec<(Lit, Fs)>) -> (Cover, LibSet) {
         relax,
     };
     (
-        cover_timed(&ir, m, &cuts, &lib, 2, &demands, &t).unwrap(),
+        cover_timed(ir, m, &cuts, &lib, 2, &demands, &t).unwrap(),
         libs,
     )
 }
 
 #[test]
-fn relaxing_to_the_worst_arrival_holds_the_met_output_to_it() {
+fn relaxing_by_the_worst_slack_moves_every_required_time_by_the_largest_miss() {
     let (_, _, o, p) = tree_and_pair();
-    // `o` misses 50 ps (pass D gives 60 ps); `p` has 30 ps, which its AND2 meets exactly.
+    // `o` misses 50 ps by 10 ps (pass D gives 60 ps); `p` has 30 ps, which its AND2 meets
+    // exactly.
     let req = vec![(o, ps(50)), (p, ps(30))];
     let (per, libs) = relaxed_cover(Relax::PerOutput, req.clone());
     let t = per.timing.as_ref().unwrap();
     assert_eq!(t.relaxed, 1);
     assert_eq!(sorted(&t.required), sorted(&[(o, ps(60)), (p, ps(30))]));
-    let (worst, _) = relaxed_cover(Relax::Worst, req);
-    let t = worst.timing.as_ref().unwrap();
-    // The count is of missed outputs; both outputs are now held to the worst arrival.
+    let (slack, _) = relaxed_cover(Relax::Slack, req);
+    let t = slack.timing.as_ref().unwrap();
+    // The count is of missed outputs; the met output is held 10 ps later too, not to the
+    // 60 ps of the latest arrival.
     assert_eq!(t.relaxed, 1);
-    assert_eq!(sorted(&t.required), sorted(&[(o, ps(60)), (p, ps(60))]));
+    assert_eq!(sorted(&t.required), sorted(&[(o, ps(60)), (p, ps(40))]));
     assert_eq!(t.latest_miss, (ps(60), ps(50)));
     assert_eq!(names(&libs, &per), ["AND2", "AND2", "AND2"]);
-    assert!(worst.area <= per.area);
+    assert!(slack.area <= per.area);
 }
 
 #[test]
-fn relaxing_to_the_worst_arrival_does_nothing_when_every_output_is_met() {
+fn relaxing_by_the_worst_slack_does_nothing_when_every_output_is_met() {
     let (_, _, o, p) = tree_and_pair();
     let req = vec![(o, ps(90)), (p, ps(30))];
     let (per, _) = relaxed_cover(Relax::PerOutput, req.clone());
-    let (worst, _) = relaxed_cover(Relax::Worst, req);
-    assert_eq!(per.gates, worst.gates);
+    let (slack, _) = relaxed_cover(Relax::Slack, req.clone());
+    assert_eq!(per.gates, slack.gates);
+    assert_eq!(
+        sorted(&slack.timing.as_ref().unwrap().required),
+        sorted(&req)
+    );
     assert_eq!(
         sorted(&per.timing.unwrap().required),
-        sorted(&worst.timing.unwrap().required)
+        sorted(&slack.timing.unwrap().required)
     );
 }
 
 #[test]
-fn a_later_required_time_survives_the_worst_arrival_relaxation() {
+fn a_later_required_time_moves_by_the_worst_slack_too() {
     let (_, _, o, p) = tree_and_pair();
     let req = vec![(o, ps(50)), (p, ps(500))];
-    let (worst, _) = relaxed_cover(Relax::Worst, req);
+    let (slack, _) = relaxed_cover(Relax::Slack, req);
     assert_eq!(
-        sorted(&worst.timing.unwrap().required),
-        sorted(&[(o, ps(60)), (p, ps(500))])
+        sorted(&slack.timing.unwrap().required),
+        sorted(&[(o, ps(60)), (p, ps(510))])
     );
+}
+
+#[test]
+fn an_output_with_no_required_time_stays_unconstrained_when_another_misses() {
+    let (_, _, o, p) = tree_and_pair();
+    let req = vec![(o, ps(50)), (p, FS_INF)];
+    let (slack, _) = relaxed_cover(Relax::Slack, req);
+    assert_eq!(
+        sorted(&slack.timing.unwrap().required),
+        sorted(&[(o, ps(60)), (p, FS_INF)])
+    );
+}
+
+/// Two cones on their own inputs: `o` is the AND of eight inputs as a tree of AND2 (pass D:
+/// three levels, 90 ps), `q` the AND of four inputs as a tree (pass D: 60 ps; one AND4 has half
+/// the area and arrives at 90 ps).
+fn wide_and_narrow() -> (BitIr, BModuleId, Lit, Lit) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let i: Vec<Lit> = (0..12).map(|k| ir.add_input(m, "i", k).unwrap()).collect();
+    let mut and = |a: Lit, b: Lit| ir.and(m, a, b, None).unwrap();
+    let l1 = [
+        and(i[0], i[1]),
+        and(i[2], i[3]),
+        and(i[4], i[5]),
+        and(i[6], i[7]),
+    ];
+    let l2 = [and(l1[0], l1[1]), and(l1[2], l1[3])];
+    let o = and(l2[0], l2[1]);
+    let q1 = [and(i[8], i[9]), and(i[10], i[11])];
+    let q = and(q1[0], q1[1]);
+    ir.add_output(m, "o", 0, o).unwrap();
+    ir.add_output(m, "q", 0, q).unwrap();
+    (ir, m, o, q)
+}
+
+fn arrival_of(c: &Cover, x: Lit) -> Fs {
+    let t = c.timing.as_ref().unwrap();
+    t.arrival.iter().find(|e| e.0 == x).unwrap().1
+}
+
+#[test]
+fn a_met_output_keeps_the_worst_slack_of_pass_d_through_the_area_recovery() {
+    let (ir, m, o, q) = wide_and_narrow();
+    // `o` misses 80 ps by 10 ps; `q` meets 60 ps exactly. Moved by the 10 ps, `q` is held to
+    // 70 ps, which the AND4 (90 ps) does not meet: the tree stays and `q` ends with a slack of
+    // 0, above the -10 ps of `o`. Held to the latest arrival (90 ps) it would take the AND4
+    // and end 30 ps late, below the worst slack of pass D.
+    let req = vec![(o, ps(80)), (q, ps(60))];
+    let (slack, libs) = relaxed_cover_of(&ir, m, Relax::Slack, req.clone());
+    let t = slack.timing.as_ref().unwrap();
+    assert_eq!(sorted(&t.required), sorted(&[(o, ps(90)), (q, ps(70))]));
+    assert_eq!(arrival_of(&slack, o), ps(90));
+    assert_eq!(arrival_of(&slack, q), ps(60));
+    assert!(!names(&libs, &slack).contains(&"AND4".to_owned()));
+    for (x, r) in &req {
+        assert!(
+            arrival_of(&slack, *x) - r <= ps(10),
+            "below the worst slack"
+        );
+    }
+    // The test fault of the latest arrival does exactly that.
+    let (latest, _) = relaxed_cover_of(&ir, m, Relax::Latest, req);
+    assert_eq!(arrival_of(&latest, q), ps(90));
+}
+
+#[test]
+fn a_met_output_gives_area_back_up_to_the_worst_slack_of_pass_d() {
+    let (ir, m, o, q) = wide_and_narrow();
+    // `o` misses 60 ps by 30 ps, so `q` may arrive 30 ps after its 60 ps: the AND4 is taken.
+    // Relaxed per output, `q` is held to its own 60 ps and keeps the tree.
+    let req = vec![(o, ps(60)), (q, ps(60))];
+    let (slack, libs) = relaxed_cover_of(&ir, m, Relax::Slack, req.clone());
+    let (per, _) = relaxed_cover_of(&ir, m, Relax::PerOutput, req);
+    assert_eq!(arrival_of(&slack, q), ps(90));
+    assert_eq!(arrival_of(&per, q), ps(60));
+    assert_eq!(
+        names(&libs, &slack).iter().filter(|n| *n == "AND4").count(),
+        1
+    );
+    assert!(!names(&libs, &per).contains(&"AND4".to_owned()));
+    assert!(slack.area < per.area);
 }
 
 #[test]

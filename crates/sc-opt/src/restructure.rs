@@ -993,11 +993,7 @@ fn covers_on(
         model: &line,
         wire: &wire,
         rank: CutRank::Arrival { area_slot: true },
-        relax: if s.map.relax == "worst" {
-            Relax::Worst
-        } else {
-            Relax::PerOutput
-        },
+        relax: sc_synth::rewrite::Hooks::current().relax(Relax::of_knob(&s.map.relax)),
         groups: opts.multi_output,
     };
     let decompose = decomposition(cx.env, &line, &s, &lib, round);

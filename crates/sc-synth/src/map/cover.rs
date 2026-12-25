@@ -193,8 +193,9 @@ pub struct CoverTiming {
     /// (a literal demanded twice appears twice).
     pub arrival: Vec<(Lit, Fs)>,
     /// The required time each demand was held to: its required time from the module times, or
-    /// its pass-D arrival when that was later (relaxed), or with [`Relax::Worst`] the worst
-    /// pass-D arrival of the module when a demand missed; [`FS_INF`](super::delay::FS_INF) when unconstrained.
+    /// its pass-D arrival when that was later (relaxed), or with [`Relax::Slack`] its required
+    /// time moved later by the worst pass-D miss of the module;
+    /// [`FS_INF`](super::delay::FS_INF) when unconstrained.
     pub required: Vec<(Lit, Fs)>,
     /// The demands whose pass-D arrival was later than their required time (relaxed).
     pub relaxed: u32,
@@ -211,9 +212,31 @@ pub enum Relax {
     /// Each missed output is relaxed to its own pass-D arrival (`map.relax = per_output`).
     #[default]
     PerOutput,
-    /// When an output is missed, every output is relaxed to at least the worst pass-D arrival
-    /// of the module (`map.relax = worst`); an output with a later required time keeps it.
-    Worst,
+    /// Every output is relaxed by the worst pass-D slack of the module (`map.relax = slack`):
+    /// its required time is moved later by the largest miss of an output, so the area recovery
+    /// leaves no output with less slack than the worst that pass D reached. A module without a
+    /// miss keeps its required times. With one required time for every output this is the
+    /// rule of the published mappers, which require the outputs at the latest delay-optimal
+    /// arrival.
+    Slack,
+    /// A test fault: when an output is missed, every output is relaxed to at least the latest
+    /// pass-D arrival of the module, whatever its own required time is, so an output with an
+    /// early required time may end with less slack than the worst that pass D reached.
+    #[cfg(feature = "testing")]
+    Latest,
+}
+
+impl Relax {
+    /// The mode of a value of the knob `map.relax`, which the knob registry keeps to
+    /// `per_output` and `slack`.
+    #[must_use]
+    pub fn of_knob(value: &str) -> Relax {
+        if value == "per_output" {
+            Relax::PerOutput
+        } else {
+            Relax::Slack
+        }
+    }
 }
 
 impl Cover {
@@ -336,7 +359,7 @@ pub fn cover_groups_counted(
 /// The cover of `demands` for delay, then for area under required times: pass D chooses per
 /// node and phase the candidate of least arrival (ties by area flow, then candidate order);
 /// demands whose pass-D arrival misses their required time are relaxed (to their own arrival,
-/// or to the worst arrival of the module, see [`Relax`]); required times
+/// or every demand by the worst slack of the module, see [`Relax`]); required times
 /// are propagated backwards over the chosen cover; then the area-flow pass and `exact` exact
 /// passes choose only among candidates whose arrival meets the required time of their node,
 /// with required times recomputed before each exact pass. After each pass a forward walk

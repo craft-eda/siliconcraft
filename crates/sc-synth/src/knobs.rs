@@ -183,9 +183,10 @@ sc_api::knobs! {
         /// whatever this says (`APP1439` for a value given).
         fanout_term: bool = true, any, literature("Sutherland, Sproull and Harris, Logical Effort, 1999; Rezvani and Pedram, 2003"), experimental, semantic;
         /// How outputs that miss their required time are relaxed in a scoped map:
-        /// `per_output` each to its own best arrival; `worst` every output of the module to at
-        /// least the worst best arrival of the module when one output misses.
-        relax: String = "worst", one_of("per_output", "worst"), measured("cvfpu.fp32_fma, ibex.minimal, serial_link.default sky130 placed front-at: worst takes 5 to 11 % less area on fp32_fma at the same period, see the design page"), experimental, semantic;
+        /// `per_output` each to its own best arrival; `slack` every output of the module by
+        /// the worst slack of the best arrivals, so no output is left with less slack than
+        /// that.
+        relax: String = "slack", one_of("per_output", "slack"), measured("ibex.minimal and cv32e40p.default ASAP7 and ibex.minimal sky130, placed flow at five periods a point: slack is faster or equal within the spread at the points that miss and no larger at the points that meet, see the design page"), experimental, semantic;
         /// What the map covers: `all` the whole Bit IR, written as a new netlist; `critical`
         /// the gates of the netlist that `map.critical` picks, plus `map.scope_halo` levels
         /// of their fan-in gates; `noncritical` the other gates. A gate is a library cell named
