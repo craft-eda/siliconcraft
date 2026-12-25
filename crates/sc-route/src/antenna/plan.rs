@@ -22,6 +22,15 @@
 //! Cost: one `check_net` per probe of the searches (a few dozen per hop) and a bounded number
 //! of local engines per hop ([`MAX_TRIES`]), sized by the net and a window around the hop.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::many_single_char_names,
+    clippy::unused_self,
+    clippy::manual_midpoint,
+    reason = "indices of one net fit 32 bits, distances are sums of coordinates widened to 64 bits, and the helpers of the planner keep the planner in their signature"
+)]
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::Arc;

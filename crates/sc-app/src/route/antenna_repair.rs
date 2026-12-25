@@ -2,6 +2,11 @@
 //! engine of `sc_route::antenna`. The wires and vias of a design by net are read here (the
 //! engine reads no `Design`).
 
+#![allow(
+    clippy::many_single_char_names,
+    reason = "the names of a row table (d, g, s, v, w) and of a coordinate"
+)]
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -212,7 +217,7 @@ fn repair_tech<'a>(libs: &LibSet, antenna: &'a AntennaTech, drc: &'a Tech) -> Re
     let layers: Vec<Option<LayerGeom>> = lib_layers
         .iter()
         .map(|l| {
-            (l.kind == LayerKind::Routing).then(|| LayerGeom {
+            (l.kind == LayerKind::Routing).then_some(LayerGeom {
                 horizontal: matches!(l.direction, Some(Direction::Horizontal)),
                 width: l.width,
             })

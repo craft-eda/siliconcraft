@@ -5,6 +5,12 @@
 //! area 0.1 square microns. The vias are 100 by 100 pads with a 50 cut, so a hop is 200 long:
 //! two pads of half extent 50 and the spacing 100 between them.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "small hand-made numbers"
+)]
+
 use sc_core::geom::{Point, Rect};
 use sc_db::library::{
     AntennaRatio, AntennaRules, Direction, Layer, LayerArea, LayerKind, LayerRules, PinAntenna,
@@ -302,7 +308,7 @@ fn a_single_gate_gets_one_hop_as_far_from_it_as_its_limit_allows() {
         (M2, 7, 0)
     );
     assert!(r.left.is_empty(), "{:?}", r.left);
-    assert!(r.after.is_empty());
+    assert_eq!(r.after, []);
     // The piece of the gate holds the wire from y 0 to 3870 + 50: 100 * 3920 = 0.392, the
     // limit 0.4 less the margin of 2 percent.
     assert_eq!(r.hops.len(), 1);
@@ -464,7 +470,7 @@ fn a_violation_on_the_top_layer_stays_with_no_higher_layer() {
     };
     let out = run(&t, vec![n], &[]);
     let r = &out.nets[0];
-    assert!(r.hops.is_empty());
+    assert_eq!(r.hops, []);
     let layers: Vec<(u16, Reason)> = r.left.iter().map(|l| (l.layer, l.reason)).collect();
     assert_eq!(layers, [(M3, Reason::NoHigherLayer)]);
 }
@@ -479,7 +485,7 @@ fn a_gate_with_no_wire_to_replace_stays_with_no_wire() {
     });
     let out = run(&t, vec![column(5, 100)], &[]);
     let r = &out.nets[0];
-    assert!(r.hops.is_empty());
+    assert_eq!(r.hops, []);
     assert_eq!(r.left.len(), 1);
     assert_eq!(r.left[0].reason, Reason::NoWire);
 }
