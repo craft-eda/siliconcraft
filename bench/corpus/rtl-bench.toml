@@ -2359,7 +2359,7 @@ frontend_flags = []
 resets = ["rst_ni", "rst_periph_ni", "jtag_trst_ni"]
 sky130_period_ps = 43000
 asap7_period_ps = 2000
-period_source = "occamy designs/occamy/design.toml (rtl-bench 0.2.0-rc1): clk_i 1000 MHz and clk_periph_i 300 MHz for GF12LP+, not a period for these PDKs; chosen for these PDKs: the periods of snitch_cluster.occamy (same cluster tile; 43 ns sky130 from bench/corpus/pulp-periods.toml, 2 ns ASAP7 from the constraint file of its package), not measured; clk_periph_i keeps the upstream ratio of 1000 to 300"
+period_source = "occamy designs/occamy/design.toml (rtl-bench 0.2.0): clk_i 1000 MHz and clk_periph_i 300 MHz for GF12LP+, not a period for these PDKs; chosen for these PDKs: the periods of snitch_cluster.occamy (same cluster tile; 43 ns sky130 from bench/corpus/pulp-periods.toml, 2 ns ASAP7 from the constraint file of its package), not measured; clk_periph_i keeps the upstream ratio of 1000 to 300"
 base = "occamy.q2c2"
 blocks = ["occamy_cluster_wrapper"]
 
