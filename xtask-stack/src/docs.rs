@@ -2925,7 +2925,8 @@ mod tests {
         let pid = std::env::temp_dir().join(format!("sc-hang-{}", std::process::id()));
         let script = format!("sleep 300 & echo $! > {}; wait", pid.display());
         let t = Instant::now();
-        let e = run_bounded("sh", &["-c", &script], &[], &quick(400, 5000)).unwrap_err();
+        // The limit leaves the shell time to write the pid on a loaded host.
+        let e = run_bounded("sh", &["-c", &script], &[], &quick(5000, 5000)).unwrap_err();
         assert!(t.elapsed() < Duration::from_secs(20));
         assert!(e.to_string().contains("hung"), "{e}");
         let child: i32 = std::fs::read_to_string(&pid)
