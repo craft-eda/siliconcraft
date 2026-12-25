@@ -128,7 +128,7 @@ pub struct DiodesOut {
     pub nets_of_moved: Vec<String>,
 }
 
-struct DiodesCmd;
+pub(super) struct DiodesCmd;
 
 /// The antenna cell the library gives: the cell, its diode pin and the diffusion area.
 struct Chosen {
@@ -275,6 +275,26 @@ fn spread(mut v: Vec<i64>, dbu_per_um: f64) -> Spread {
         p90: at(0.9),
         max: v[v.len() - 1] as f64 / dbu_per_um,
     }
+}
+
+/// Writes the gates left, one line each, when a file is asked for.
+fn write_left(
+    path: Option<&str>,
+    libs: &LibSet,
+    rows: &[(String, u16, u8, String, Reason)],
+) -> Result<(), Diagnostic> {
+    let Some(path) = path else { return Ok(()) };
+    let mut text = String::from("net\tlayer\toxide\tgate\treason\n");
+    for (net, layer, oxide, gate, reason) in rows {
+        let _ = writeln!(
+            text,
+            "{net}\t{}\t{oxide}\t{gate}\t{}",
+            super::check::layer_name(libs, *layer),
+            reason.name()
+        );
+    }
+    std::fs::write(path, text)
+        .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))
 }
 
 /// A diode with the place chosen for it.
@@ -548,24 +568,13 @@ route.diodes -require report -reach_um 10 -fillers refuse -label diodes
             );
             ctx.env.emit(Diagnostic::new(DIODE_LEFT, msg.clone()));
             if p.require == RequireParam::Clean {
+                write_left(p.left_out.as_deref(), libs, &left_rows)?;
                 return Err(Diagnostic::new(DIODE_REMAINS, msg));
             }
         }
-        if let Some(path) = &p.left_out {
-            let mut text = String::from("net\tlayer\toxide\tgate\treason\n");
-            for (net, layer, oxide, gate, reason) in &left_rows {
-                let _ = writeln!(
-                    text,
-                    "{net}\t{}\t{oxide}\t{gate}\t{}",
-                    super::check::layer_name(libs, *layer),
-                    reason.name()
-                );
-            }
-            std::fs::write(path, text)
-                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
-        }
         if placed.is_empty() {
             out.fillers_removed = 0;
+            write_left(p.left_out.as_deref(), libs, &left_rows)?;
             return Ok(out);
         }
         // The commit: instances, connections, places, and the neighbours that move.
@@ -716,6 +725,8 @@ route.diodes -require report -reach_um 10 -fillers refuse -label diodes
             let _p = ctx.env.live.phase("commit");
             let _ = t.commit("route.diodes");
         }
+        // After the commit: the file describes a design that was changed.
+        write_left(p.left_out.as_deref(), libs, &left_rows)?;
         #[allow(clippy::cast_precision_loss, reason = "counts")]
         {
             let ev = &mut ctx.env.events;
