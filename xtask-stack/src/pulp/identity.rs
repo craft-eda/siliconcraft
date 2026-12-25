@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use super::elaborate::{git, load_average, sha256_hex};
+use super::host::{git, load_average, sha256_hex};
 use super::pnr;
 use super::set::Corpus;
 
@@ -901,6 +901,7 @@ fn options(variant: &str, ps: u64, threads: u32, logs: &Path) -> pnr::Options {
         margin: pnr::Margin::Meet,
         flow: pnr::Flow::Ours,
         keep_steps: Vec::new(),
+        equiv: None,
         logs: Some(logs.to_owned()),
         period_ps: None,
         macro_def: None,

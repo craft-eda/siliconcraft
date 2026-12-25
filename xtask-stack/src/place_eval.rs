@@ -2159,7 +2159,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let timeout_s = o.timeout_s.unwrap_or(DEFAULT_TIMEOUT_S);
     let mem_cap_gib = o.mem_cap_gib.unwrap_or(DEFAULT_MEM_CAP_GIB);
     crate::ref_pnr::check_mem_cap(mem_cap_gib, crate::ref_pnr::mem_available_kib()?)?;
-    let threads = o.threads.unwrap_or_else(crate::pulp::physical_cores);
+    let threads = o.threads.unwrap_or_else(crate::pulp::host::physical_cores);
     let config_text =
         std::fs::read_to_string(root.join(CONFIG)).with_context(|| CONFIG.to_owned())?;
     let wire = kit_wire(&config_text, o.kit)?;
@@ -2240,7 +2240,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         Kit::Asap7 | Kit::Asap7Mvt => "asap7",
     };
     let work_root = root.join("out/place-eval").join(&stamp);
-    let load_start = crate::pulp::load_average();
+    let load_start = crate::pulp::host::load_average();
     match &route {
         Some(r) => println!(
             "routing grid: tiles of {} um, layers {} to {}",
@@ -2332,7 +2332,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 let grid = route.as_ref().with_context(|| {
                     format!("--route needs a routing grid; {kit_name} has none")
                 })?;
-                let t0 = crate::pulp::load_average();
+                let t0 = crate::pulp::host::load_average();
                 let s = route::run::run_levels(
                     root,
                     &exe,
@@ -2396,7 +2396,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         threads,
         wire,
         load_average_start: load_start,
-        load_average_end: crate::pulp::load_average(),
+        load_average_end: crate::pulp::host::load_average(),
         openroad: openroad.as_ref().map(|e| e.version.clone()),
         route_grid: route,
         tolerances: TOLERANCES

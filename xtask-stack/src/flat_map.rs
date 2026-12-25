@@ -626,7 +626,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
             "map_options": {"cut_size": opts.cut_size, "priority_cuts": opts.priority_cuts, "multi_output": opts.multi_output},
             "usable_cells": names.len(),
             "bias": "ours maps an XAG (XOR nodes); ABC gets each XOR as three ANDs",
-            "commit": crate::pulp::elaborate::git(root, &["rev-parse", "HEAD"]),
+            "commit": crate::pulp::host::git(root, &["rev-parse", "HEAD"]),
             "rows": rows,
         });
         std::fs::write(

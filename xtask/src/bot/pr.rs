@@ -203,10 +203,10 @@ mod tests {
     fn subject_exact() {
         assert_eq!(
             subject(
-                &["sc-elaborate", "rtl-bench/sc-elaborate", "sc-synth-sky130"],
+                &["sc-pnr-sky130", "sc-pnr-asap7"],
                 "1234567890abcdef1234567890abcdef12345678"
             ),
-            "bench(results): corpus sc-elaborate, rtl-bench/sc-elaborate, sc-synth-sky130 at 1234567"
+            "bench(results): corpus sc-pnr-sky130, sc-pnr-asap7 at 1234567"
         );
     }
 
@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn the_target_comes_from_the_heading() {
-        assert_eq!(target_id("### sc-elaborate\n\nx"), Some("sc-elaborate"));
+        assert_eq!(target_id("### sc-pnr-sky130\n\nx"), Some("sc-pnr-sky130"));
         assert_eq!(target_id("nothing"), None);
     }
 

@@ -84,6 +84,7 @@ pub(crate) fn run_flow_to(root: &Path, f: &FlowRun, design: &str) -> Result<Path
             margin: crate::pulp::pnr::Margin::Meet,
             flow: crate::pulp::pnr::Flow::Ours,
             keep_steps: f.keep.iter().map(|s| (*s).to_owned()).collect(),
+            equiv: None,
             logs: None,
             macro_def: None,
             macro_placer: None,
@@ -357,7 +358,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
         }
         let doc = json!({
             "design": d, "threads": o.threads, "load1_5_15": load_average(),
-            "commit": crate::pulp::elaborate::git(root, &["rev-parse", "HEAD"]),
+            "commit": crate::pulp::host::git(root, &["rev-parse", "HEAD"]),
             "rows": rows,
         });
         std::fs::write(

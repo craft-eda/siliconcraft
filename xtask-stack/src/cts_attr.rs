@@ -677,7 +677,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let timeout_s = o.timeout_s.unwrap_or(3600);
     let mem_cap_gib = o.mem_cap_gib.unwrap_or(16);
     crate::ref_pnr::check_mem_cap(mem_cap_gib, crate::ref_pnr::mem_available_kib()?)?;
-    let threads = o.threads.unwrap_or_else(crate::pulp::physical_cores);
+    let threads = o.threads.unwrap_or_else(crate::pulp::host::physical_cores);
     let config_text = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
         .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
     let cts = crate::pulp::kit::cts_kit(&config_text, o.kit)?
@@ -690,7 +690,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         .join(crate::place_eval::now_stamp());
     std::fs::create_dir_all(&work)?;
     let limits = (timeout_s, mem_cap_gib);
-    let load_start = one_minute(&crate::pulp::load_average());
+    let load_start = one_minute(&crate::pulp::host::load_average());
     let (m_read, _) = run_script(
         &exe,
         &sc,
@@ -716,7 +716,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         peak_mib: m.max_rss_kib.max(m.sampled_peak_kib) / 1024,
     };
     t.load_start = load_start;
-    t.load_end = one_minute(&crate::pulp::load_average());
+    t.load_end = one_minute(&crate::pulp::host::load_average());
     print!("{}", render(&t));
     let out = o.out.clone().unwrap_or_else(|| work.join("cts-attr.json"));
     std::fs::write(&out, serde_json::to_string_pretty(&t)? + "\n")?;

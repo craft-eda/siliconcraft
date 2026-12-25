@@ -634,7 +634,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
         .unwrap_or_else(|| root.join("target/bench/aig-stats"));
     std::fs::create_dir_all(&out_dir)?;
     let runner = Runner::new(abc)?;
-    let manifest = crate::pulp::manifest::Manifest::parse(&crate::pulp::elaborate::read(
+    let manifest = crate::pulp::manifest::Manifest::parse(&crate::pulp::host::read(
         &root.join(crate::pulp::manifest::MANIFEST),
     )?)?;
     let sc = crate::ref_designs::sc_binary(root)?;
@@ -726,14 +726,14 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
         volumes.push((d.clone(), "ref", rv));
         rows.push(json!({"design": d, "side": "reference", "step": "netlist", "volume": rv}));
         let doc = json!({
-            "design": d, "threads": o.threads, "load1_5_15": crate::pulp::elaborate::load_average(),
+            "design": d, "threads": o.threads, "load1_5_15": crate::pulp::host::load_average(),
             "top": top, "seen": runner.seen(),
             "notes": [
                 "inlined: every instance copied into one module; the gates are those of the per-module flow, not a flat optimisation",
                 "recipe_b: &fraig -x; &dc2 of yosys-abc on the AIGER file",
                 "pins: pin rows of the sc database, comparable only between the two sides of this tool",
             ],
-            "commit": crate::pulp::elaborate::git(root, &["rev-parse", "HEAD"]),
+            "commit": crate::pulp::host::git(root, &["rev-parse", "HEAD"]),
             "rows": rows,
         });
         std::fs::write(

@@ -403,7 +403,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
                 argv.push("--set".to_owned());
                 argv.push(s.clone());
             }
-            let load = crate::pulp::load_average();
+            let load = crate::pulp::host::load_average();
             let (m, _) = run_tool_within(&work, &format!("sc-{t}"), &argv, o.timeout_s)?;
             let bytes = std::fs::read(work.join(&routed))?;
             let d = sha256_hex(&bytes);
@@ -490,7 +490,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             continue;
         }
         let or_def = work.join("or.def");
-        let load = crate::pulp::load_average();
+        let load = crate::pulp::host::load_average();
         let (m, log) = openroad(
             &bin,
             &work,

@@ -539,7 +539,7 @@ fn run_sc(
         argv.push("--set".to_owned());
         argv.push(format!("route.detailed.iterations={n}"));
     }
-    let load = crate::pulp::load_average();
+    let load = crate::pulp::host::load_average();
     let (m, log) = crate::ref_pnr::measure(exe, dir, dir, name, limits.0, limits.1, &argv)?;
     if m.exit_code != Some(0) {
         bail!(

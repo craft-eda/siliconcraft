@@ -1,7 +1,7 @@
 //! `cargo xtask bench synth-compare`: our synthesis against the Yosys and ABC reference script
 //! (`bench/reference/synth.ys`) on the designs of issue 1205, at the same clock period.
 //!
-//! Ours is the corpus flow of `bench corpus synth` (full buffering, `--signoff` to keep the written
+//! Ours is the corpus flow (`synth::run`) (full buffering, `--signoff` to keep the written
 //! netlist), the reference is the script filled from `bench/reference/synth.toml` (the same
 //! `read_slang` options as the package, `abc -D <period>`). Each netlist is then judged by the same
 //! measures: the Liberty area of its cells (`synth_area::design_totals`, every module instance
@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::pulp::elaborate::{git, load_average, machine, read};
+use crate::pulp::host::{git, load_average, machine, read};
 use crate::pulp::kit::Kit;
 use crate::pulp::manifest::{MANIFEST, Manifest, Variant};
 use crate::pulp::pnr;
@@ -419,11 +419,6 @@ fn ours_options(
         max_cells: crate::pulp::manifest::parse_cells("5M")?,
         max_size: "5M".to_owned(),
         cpu_limit_s: Some(o.cpu_limit_s),
-        mem_cap_mib: None,
-        jobs: 1,
-        dry: true,
-        record: false,
-        summary: None,
         to: None,
         profile: None,
         equiv,
@@ -434,7 +429,6 @@ fn ours_options(
         period_ps,
         signoff: o.buffering == Buffering::Full,
         keep_netlist: o.buffering != Buffering::Full,
-        windows: None,
         abc_scripts: false,
         best: false,
     })
@@ -591,7 +585,7 @@ pub(crate) struct Options {
     /// The factors of the design period to sweep (`--sweep`), one of them 1; none for the plain
     /// comparison at the design period.
     pub sweep: Option<Vec<f64>>,
-    /// `--set NAME=VALUE` of our corpus flow, as of `bench corpus synth`. A run with any is not
+    /// `--set NAME=VALUE` of our corpus flow, as of `bench corpus pnr`. A run with any is not
     /// recorded.
     pub sets: Vec<String>,
     /// `--fresh`: run the reference again and rewrite its cache entry.

@@ -69,7 +69,8 @@ pub(crate) use orfs::{rtl_files, synth_job};
 use front_run::FrontCtx;
 
 use super::budget::{self, Plan, StageRow};
-use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
+use super::host::{git, load_average, machine, read, sha256_hex};
+use super::select::select;
 use super::filelist;
 use super::kit::{BufferingKit, CtsKit, Kit, PdnKit, TapKit};
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
@@ -964,13 +965,13 @@ fn place_steps(
 /// `read`, `elaborate`).
 const FRONT_STEPS: [&str; 3] = ["load", "read", "elaborate"];
 
-/// The stage of the benchmark pages a step of the flow belongs to (`synth`, `placement`, `cts` or
-/// `routing`; `bench/metrics.toml`), or `None` for a step the flow does not have.
+/// The stage of the benchmark pages a step of the flow belongs to (`placement`, `cts` or
+/// `routing`; the synthesis steps are `placement`; `bench/metrics.toml`), or `None` for a step the flow does not have.
 pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     // The stages of the flow of ORFS (`orfs.rs`) are named by their number: `1_synth`,
     // `3_3_place_gp`, `4_1_cts`.
     match step.get(..2) {
-        Some("1_") => return Some("synth"),
+        Some("1_") => return Some("placement"),
         Some("2_" | "3_") => return Some("placement"),
         Some("4_") => return Some("cts"),
         Some("5_" | "6_") => return Some("routing"),
@@ -998,7 +999,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || step == "inline"
         || step == "sweep_flat"
     {
-        Some("synth")
+        Some("placement")
     } else if named(&CTS_STEPS)
         || named(&LAST_REPAIR_STEPS)
         || named(&FINAL_STEPS)
@@ -1164,10 +1165,36 @@ fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
         env.o.buffer_order,
         scan,
     );
+    if env.o.equiv.is_some()
+        && let Some(k) = all.iter().position(|s| *s == EQUIV_AFTER)
+    {
+        all.splice(
+            k + 1..k + 1,
+            [super::synth::EQUIV_RECORD_STEP, super::synth::EQUIV_STEP],
+        );
+    }
     if env.o.rtl_trace.is_some() {
         all.extend(RTL_STEPS.iter().map(|s| s.0));
     }
     all
+}
+
+/// Refuses `--equiv` where the flow has no post-synthesis netlist to check: the front runs, the
+/// chip floorplan of the rtl-bench corpus and the flow of the reference.
+///
+/// # Errors
+/// The combination that has no netlist check.
+pub(crate) fn check_equiv(o: &Options) -> Result<()> {
+    if o.equiv.is_none() {
+        return Ok(());
+    }
+    if o.corpus != Corpus::Pulp || o.flow != Flow::Ours {
+        bail!("--equiv needs the flow of our tool on the PULP corpus (the clock and resets of {EQUIV_TABLE})");
+    }
+    if o.front != FrontMode::Off {
+        bail!("--equiv does not apply to the front runs (--front, --front-at, --min-search)");
+    }
+    Ok(())
 }
 
 /// Every step of the flow with its command, over all kit and macro variants (the steps of the
@@ -1426,6 +1453,19 @@ pub(crate) enum Margin {
     AllOut,
 }
 
+/// The netlist check of a sweep (`--equiv`): the steps `equiv_record` and `equiv` after the step
+/// [`EQUIV_AFTER`]. The clock and resets of a variant come from [`EQUIV_TABLE`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Equiv {
+    /// `equiv.time_s` of each check, in seconds: the guard against hangs. None: the default of
+    /// the knob.
+    pub time_s: Option<u64>,
+}
+
+/// The step whose netlist (`out/netlist.v`, after synthesis and before any placement) the check
+/// reads; the check steps follow it.
+pub(crate) const EQUIV_AFTER: &str = "verilog";
+
 /// The options of a sweep.
 #[derive(Clone)]
 pub(crate) struct Options {
@@ -1467,6 +1507,9 @@ pub(crate) struct Options {
     pub flow: Flow,
     /// Steps whose run folder, with its checkpoint, is kept besides the last one that finished.
     pub keep_steps: Vec<String>,
+    /// The check of the post-synthesis netlist against its RTL after the step `verilog`
+    /// (`--equiv`). None: no check.
+    pub equiv: Option<Equiv>,
     /// The folder of the logs and run folders of the sweep, an absolute path. None: a folder
     /// named by the start time of the sweep under `out/corpus/`. The identity check gives one
     /// of its own: the result file of the sweep goes into it (not into the shared scratch
@@ -1764,6 +1807,7 @@ impl Row {
             period_source: None,
             front_index: None,
             setup_margin_ps: None,
+            equiv: None,
         }
     }
 }
@@ -1944,6 +1988,9 @@ pub(crate) struct Row {
     /// Absent: the run is not an all-out point, the margin was 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_margin_ps: Option<u64>,
+    /// The verdict of the check of the post-synthesis netlist (`--equiv`); absent: no check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equiv: Option<super::synth::EquivRow>,
 }
 
 /// One sweep of the pnr flow over the corpus.
@@ -2322,6 +2369,7 @@ fn back_steps_timed(
         route,
         knobs,
         timing,
+        None,
     )
 }
 
@@ -2337,6 +2385,7 @@ fn back_steps_with(
     route: Option<&RouteGrid>,
     knobs: &str,
     timing: &[&str],
+    equiv: Option<&super::synth::EquivStep<'_>>,
 ) -> Result<String> {
     let mut text = String::new();
     let shift_file = cons
@@ -2369,6 +2418,12 @@ fn back_steps_with(
             text += DRC_NO_WIRE_KNOBS;
         }
         text.push('\n');
+        // The netlist check reads `out/netlist.v` of the step `verilog`, before any placement.
+        if path == EQUIV_AFTER
+            && let Some(e) = equiv
+        {
+            text += &super::synth::equiv_steps_text(e)?;
+        }
     }
     let steps_of_flow = if fp.chip.is_some() {
         chip::steps(fp.macros.is_some())
@@ -3208,6 +3263,8 @@ struct Env<'a> {
     exe: &'a Path,
     sc: &'a Path,
     sclibs: &'a [PathBuf],
+    /// The Liberty files of the libraries, for the netlist check.
+    libertys: &'a [PathBuf],
     pkg: &'a Path,
     logs: &'a Path,
     dont_use: &'a [String],
@@ -3295,7 +3352,14 @@ fn flow_steps_text(
     fp: &FloorplanRecord,
     sdc: &Path,
     flow: (&crate::corpus::Job, &[PathBuf], Option<&serde_json::Value>),
+    equiv_inputs: (&str, &[PathBuf]),
 ) -> Result<(String, Vec<String>, bool)> {
+    let (top, libertys) = equiv_inputs;
+    let equiv = env.o.equiv.as_ref().map(|_| super::synth::EquivStep {
+        top,
+        libertys: libertys.to_vec(),
+        black_boxes: flow.2,
+    });
     let back = back_steps_with(
         &super::synth::Constraints::one(sdc),
         fp,
@@ -3304,6 +3368,7 @@ fn flow_steps_text(
         env.route,
         env.timer_knobs,
         &env.o.timing(),
+        equiv.as_ref(),
     )?;
     let (dont_use, lifted) = super::scan::dont_use(env.dont_use, fp.scan);
     let (synth_list, _) = super::scan::dont_use(env.synth_dont_use, fp.scan);
@@ -3359,6 +3424,10 @@ fn check_freeze_stamp(dir: &Path, id: &str, sc: &Path) -> Result<()> {
 /// `sdc_period_ps` is the clock period the copy of the constraint file takes, when it differs
 /// from the file of the package (`Period::in_sdc`).
 fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepared> {
+    // The netlist check needs the clock and the resets of the variant.
+    if env.o.equiv.is_some() && !env.equiv.contains_key(&v.id) {
+        bail!("{EQUIV_TABLE} has no clock and resets for {}", v.id);
+    }
     let dir = v.package_dir(env.pkg)?;
     let mut list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
     // A source the corpus reads from a copy (`bench/corpus/pulp-replace.toml`) is under the root
@@ -3413,6 +3482,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     }
     let mut fp = variant_floorplan(env, v)?;
     let mut sclibs = env.sclibs.to_vec();
+    let mut libertys = env.libertys.to_vec();
     let mut black_boxes = None;
     if !v.macros.is_empty() {
         let data = super::macros::MacroData::builtin()?;
@@ -3429,6 +3499,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         }
         let (hand, record) = macro_record(env, &data, &v.id, &views)?;
         sclibs.extend(views.sclibs);
+        libertys.extend(views.files.values().map(|f| f.1.clone()));
         black_boxes = Some(views.black_boxes);
         fp.pdn = env.pdn.map(PdnKit::for_macros);
         fp.hand = hand;
@@ -3439,7 +3510,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         serde_json::to_string_pretty(&fp)? + "\n",
     )?;
     let (back, dont_use, split) =
-        flow_steps_text(env, &fp, &sdc, (&job, &sclibs, black_boxes.as_ref()))?;
+        flow_steps_text(env, &fp, &sdc, (&job, &sclibs, black_boxes.as_ref()), (&v.top, &libertys))?;
     let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
     let flow = work.join("flow.toml");
     let arm = match (from, &files) {
@@ -3613,6 +3684,9 @@ pub(crate) fn is_timing_set(x: &str) -> bool {
 /// the `place.timing` namespace, then the setup margin of an all-out point.
 fn run_set_args(o: &Options, period_ps: Option<u64>, moved: &[String]) -> Vec<String> {
     let mut v = Vec::new();
+    if let Some(t) = o.equiv.and_then(|e| e.time_s) {
+        v.extend(["--set".to_owned(), format!("equiv.time_s={t}")]);
+    }
     for x in o
         .extra_sets
         .iter()
@@ -4337,6 +4411,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 period_source: period.map(|p| p.source),
                 front_index: None,
                 setup_margin_ps: None,
+                equiv: None,
             };
         }
         Ok(p) => p,
@@ -4359,6 +4434,12 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             println!("{}: cannot keep {name}: {e}", v.id);
         }
     }
+    // The verdict and the files of the netlist check stay with the logs, whatever the check ended
+    // with; the cleanup below deletes `out/`.
+    let equiv = env
+        .o
+        .equiv
+        .and_then(|_| super::synth::kept_equiv(&dirs[kept].1, &work));
     // No step name is the empty string, so this clears every `run-*` folder (and `out/`) of
     // the kept run when none of its steps finished.
     let mut keep: Vec<&str> = vec![kept_step.as_deref().unwrap_or("")];
@@ -4458,6 +4539,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         period_source: period.map(|p| p.source),
         front_index: None,
         setup_margin_ps: None,
+        equiv,
     }
 }
 
@@ -4729,6 +4811,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         exe: &exe,
         sc: &sc,
         sclibs: &kit.sclibs,
+        libertys: &kit.libertys,
         pkg: &pkg,
         logs: &logs,
         dont_use: &dont_use,
@@ -4943,6 +5026,96 @@ mod tests {
         assert!(e.contains("rows.jsonl"), "{e}");
     }
 
+    /// The flow text with the netlist check of a variant: the sign-off record and the check
+    /// follow the step `verilog` and nothing else changes.
+    #[test]
+    fn the_netlist_check_follows_the_step_verilog_and_is_absent_without_equiv() {
+        let fp = FloorplanRecord::new(
+            "unithd",
+            0.6,
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
+        let boxes = serde_json::json!([{"module": "m", "cell": "c"}]);
+        let step = crate::pulp::synth::EquivStep {
+            top: "ibex_top",
+            libertys: vec![PathBuf::from("/lib/a.lib")],
+            black_boxes: Some(&boxes),
+        };
+        let text = |e: Option<&crate::pulp::synth::EquivStep<'_>>| {
+            let text =
+                back_steps_with(&cons, &fp, &tap(), None, None, "", &TIMING_STEPS, e).unwrap();
+            let t: toml::Value = toml::from_str(&text).unwrap();
+            t["step"].as_array().unwrap().clone()
+        };
+        let plain = text(None);
+        let names = |v: &[toml::Value]| -> Vec<String> {
+            v.iter()
+                .map(|s| s["path"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert!(!names(&plain).contains(&"equiv".to_owned()));
+        assert!(!names(&plain).contains(&"equiv_record".to_owned()));
+        let checked = text(Some(&step));
+        let at = |v: &[toml::Value], n: &str| names(v).iter().position(|p| p == n).unwrap();
+        let k = at(&checked, EQUIV_AFTER);
+        assert_eq!(names(&checked)[k + 1], "equiv_record");
+        assert_eq!(names(&checked)[k + 2], "equiv");
+        // Without the two steps the lists are the same.
+        let mut without = names(&checked);
+        without.drain(k + 1..k + 3);
+        assert_eq!(without, names(&plain));
+        let e = &checked[k + 2];
+        assert_eq!(e["command"].as_str(), Some("equiv.netlist"));
+        let params = e["params"].as_table().unwrap();
+        assert_eq!(params["top"].as_str(), Some("ibex_top"));
+        assert_eq!(params["netlist"].as_str(), Some("out/netlist.v"));
+        assert_eq!(params["record"].as_str(), Some("out/equiv-record"));
+        assert_eq!(params["liberty"][0].as_str(), Some("/lib/a.lib"));
+        assert!(params.contains_key("black_boxes"));
+    }
+
+    #[test]
+    fn the_equiv_options_reach_the_steps() {
+        let mut o = options_for_arm();
+        o.equiv = Some(Equiv { time_s: Some(90) });
+        o.extra_sets = vec!["equiv.bmc_depth=3".to_owned()];
+        let sets = run_set_args(&o, None, &[]);
+        let joined = sets.join(" ");
+        assert!(joined.contains("--set equiv.time_s=90"), "{joined}");
+        // A `--set equiv.*` of the user reaches every step, the check included, after the
+        // option so that it wins.
+        let (a, b) = (
+            sets.iter().position(|s| s == "equiv.time_s=90").unwrap(),
+            sets.iter().position(|s| s == "equiv.bmc_depth=3").unwrap(),
+        );
+        assert!(a < b, "{sets:?}");
+        o.equiv = Some(Equiv { time_s: None });
+        assert!(!run_set_args(&o, None, &[]).join(" ").contains("equiv.time_s"));
+        o.equiv = None;
+        assert!(!run_set_args(&o, None, &[]).join(" ").contains("equiv.time_s"));
+    }
+
+    #[test]
+    fn the_netlist_check_needs_the_flow_of_ours_on_the_pulp_corpus_and_no_front() {
+        let mut o = options_for_arm();
+        assert!(check_equiv(&o).is_ok());
+        o.equiv = Some(Equiv::default());
+        assert!(check_equiv(&o).is_ok());
+        o.front = FrontMode::Front;
+        let e = check_equiv(&o).unwrap_err().to_string();
+        assert!(e.contains("front"), "{e}");
+        o.front = FrontMode::Off;
+        o.corpus = Corpus::RtlBench;
+        let e = check_equiv(&o).unwrap_err().to_string();
+        assert!(e.contains("PULP corpus") && e.contains("pulp-equiv.toml"), "{e}");
+    }
+
     fn options_for_arm() -> Options {
         Options {
             corpus: Corpus::Pulp,
@@ -4965,6 +5138,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            equiv: None,
             logs: None,
             period_ps: None,
             macro_def: None,
@@ -5218,7 +5392,7 @@ mod tests {
             unresolved: vec![("u/*".to_owned(), "inside".to_owned())],
             timed: false,
         };
-        let text = back_steps_with(&cons, &fp, &tap(), None, None, "", &TIMING_STEPS).unwrap();
+        let text = back_steps_with(&cons, &fp, &tap(), None, None, "", &TIMING_STEPS, None).unwrap();
         let t: toml::Value = toml::from_str(&text).unwrap();
         let step = t["step"]
             .as_array()
@@ -6476,6 +6650,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            equiv: None,
             logs: None,
             period_ps: None,
             macro_def: None,
@@ -7765,6 +7940,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            equiv: None,
             logs: None,
             period_ps: None,
             macro_def: None,
@@ -7831,6 +8007,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            equiv: None,
             logs: None,
             period_ps: Some(9000),
             macro_def: None,
@@ -7905,6 +8082,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            equiv: None,
             logs: None,
             period_ps: None,
             macro_def: None,
@@ -7921,6 +8099,7 @@ mod tests {
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
             sclibs: &[],
+            libertys: &[],
             pkg: &pkg,
             logs: &logs,
             dont_use: &[],
@@ -8083,6 +8262,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            equiv: None,
             logs: None,
             period_ps: None,
             macro_def: None,
@@ -8099,6 +8279,7 @@ mod tests {
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
             sclibs: &[],
+            libertys: &[],
             pkg: &pkg,
             logs: &logs,
             dont_use: &[],
@@ -8296,6 +8477,7 @@ mod tests {
                 period_source: Some("v0: test".into()),
                 front_index: None,
                 setup_margin_ps: None,
+                equiv: None,
                 route: Some(route_row(ROUTE_OUT, 4.5, 20.0, 310).unwrap()),
                 detailed: Some(detailed_row(DETAILED_OUT, 4.5, 20.0, 310).unwrap()),
                 antenna: Some(antenna_row(ANTENNA_OUT, 1.5, 6.0, 120).unwrap()),
@@ -8856,6 +9038,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            equiv: None,
             logs: None,
             period_ps: None,
             macro_def: None,
@@ -8904,7 +9087,7 @@ mod tests {
     #[test]
     fn the_remap_step_belongs_to_the_synthesis_stage_and_follows_uniquify() {
         assert_eq!(stage_of("remap"), stage_of("uniquify"));
-        assert_eq!(stage_of("remap"), Some("synth"));
+        assert_eq!(stage_of("remap"), Some("placement"));
         let steps = synth_steps(BufferOrder::Synthesis, false);
         let at = |k: &str| steps.iter().position(|(p, _)| *p == k).unwrap();
         assert_eq!(at("remap"), at("uniquify") + 1);
@@ -8936,7 +9119,7 @@ mod tests {
         // The text of the flow says the same as synth's own text for those steps.
         let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
         let text =
-            back_steps_with(&cons, &test_fp(), &tap(), None, None, "", &TIMING_STEPS).unwrap();
+            back_steps_with(&cons, &test_fp(), &tap(), None, None, "", &TIMING_STEPS, None).unwrap();
         for (p, c) in back_steps_of(Buffering::Full) {
             assert!(text.contains(&format!("path = \"{p}\"")), "{p}");
             match c.strip_prefix(crate::corpus::STAGE_PREFIX) {
@@ -8945,7 +9128,7 @@ mod tests {
             }
         }
         // The logical step is a synthesis step of the stage `synth` and has its command.
-        assert_eq!(stage_of(crate::pulp::synth::TREES_LOGICAL), Some("synth"));
+        assert_eq!(stage_of(crate::pulp::synth::TREES_LOGICAL), Some("placement"));
         assert!(all_step_commands().contains(&(
             crate::pulp::synth::TREES_LOGICAL,
             "synthesize:logical_trees"
@@ -8977,7 +9160,7 @@ mod tests {
         // checks, a blank line.
         let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
         let text =
-            back_steps_with(&cons, &test_fp(), &tap(), None, None, "", &TIMING_STEPS).unwrap();
+            back_steps_with(&cons, &test_fp(), &tap(), None, None, "", &TIMING_STEPS, None).unwrap();
         let mut want = String::new();
         for (path, command) in pinned {
             let params = if command == "io.write_verilog" {
@@ -9209,7 +9392,7 @@ mod tests {
         // The text: the stage `logical_trees` with the rule-check timer knobs.
         let cons = crate::pulp::synth::Constraints::one(Path::new("/x/s.sdc"));
         let text =
-            back_steps_with(&cons, &placed_fp(), &tap(), None, None, "", &TIMING_STEPS).unwrap();
+            back_steps_with(&cons, &placed_fp(), &tap(), None, None, "", &TIMING_STEPS, None).unwrap();
         let t: toml::Value = toml::from_str(&text).unwrap();
         let s = t["step"]
             .as_array()
@@ -9348,6 +9531,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            equiv: None,
             logs: None,
             period_ps: None,
             macro_def: None,
@@ -9552,6 +9736,7 @@ mod tests {
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            equiv: None,
             logs: None,
             period_ps: None,
             macro_def: None,
@@ -9660,6 +9845,7 @@ mod tests {
             margin: Margin::Meet,
             flow,
             keep_steps: Vec::new(),
+            equiv: None,
             logs: None,
             period_ps: None,
             macro_def: None,
@@ -9765,6 +9951,7 @@ mod tests {
             None,
             "",
             &TIMING_STEPS,
+            None,
         )
         .unwrap();
         for (p, _) in crate::pulp::scan::all_steps() {
@@ -9834,6 +10021,7 @@ mod tests {
             None,
             "",
             &TIMING_STEPS,
+            None,
         )
         .unwrap();
         for (p, command) in crate::pulp::scan::all_steps() {

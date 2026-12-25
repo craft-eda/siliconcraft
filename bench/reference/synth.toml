@@ -67,7 +67,7 @@ tielo = { cell = "sky130_fd_sc_hd__conb_1", pin = "LO" }
 # outputs in fF. Proposed placeholders until a design SDC exists.
 driving_cell = "sky130_fd_sc_hd__buf_2"
 load_ff = 10.0
-# the stage `buffer` in the corpus flow of `bench corpus synth`: the buffers it may insert
+# the stage `buffer` in the corpus synthesis flow (`synth::run`): the buffers it may insert
 # (`opt.buffers`: the plain buffer cells `buf_<n>`; no clock buffers, no delay cells), the row
 # site and the I/O pin layers of its trial placement (`synth.wire.site`,
 # `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical`), also the pin layers of
@@ -217,7 +217,7 @@ fanout = 4
 # such runs at the same time. The outputs are first proved by a register correspondence (src/sec/induct.rs):
 # `cone_jobs` combinational checks at the same time, `cone_group` goals in one check (a check that
 # fails is split), `cone_s` seconds for one check, `cone_engine` the engine for the step checks (`abc`: ABC `sat` on the miter, `ric3`: rIC3 `kind`).
-# The ASAP7 kit of `cargo xtask bench corpus synth --kit asap7`: asap7sc7p5t RVT TT CCS from
+# The ASAP7 kit of `cargo xtask bench corpus pnr --kit asap7`: asap7sc7p5t RVT TT CCS from
 # The-OpenROAD-Project/asap7sc7p5t_28 at commit f970bd3c3292b79ae4d022a3ec80533534614066
 # (BSD-3-Clause; `nix/asap7-ccs.nix`). The Liberty files are relative to SC_ASAP7_CCS (they carry
 # the NLDM tables and the current waveforms), the LEF files to SC_ASAP7 (`nix/asap7.nix`); the five

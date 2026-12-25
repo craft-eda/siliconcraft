@@ -28,7 +28,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::bench_metrics::{Better, Limit, Metric, Registered, Registry, StepCost};
-use crate::pulp::{pnr, results, synth, timing};
+use crate::pulp::{pnr, results, synth};
 use crate::synth_compare;
 
 /// The directory of the recorded runs, relative to the workspace root.
@@ -39,13 +39,11 @@ pub(crate) const FLOW_CHANGES: &str = "bench/flow-changes";
 
 /// The stages a flow change can name: the stages of the benchmark pages
 /// (`docs/site/src/lib/benchmarks.ts`, `Stage.id`).
-pub(crate) const FLOW_STAGES: [&str; 5] = ["elaborate", "synth", "placement", "cts", "routing"];
+pub(crate) const FLOW_STAGES: [&str; 3] = ["placement", "cts", "routing"];
 
 /// The ref that a recorded run must be reachable from.
 pub(crate) const MAIN_REF: &str = "origin/main";
 
-/// An area that moves by more than this many percent is a change.
-pub(crate) const AREA_CHANGE_PCT: f64 = 0.5;
 
 /// CPU time that moves by more than this many percent is a change, when both runs started on a
 /// quiet host.
@@ -71,9 +69,6 @@ const EQUIV_OK: &str = "equivalent";
 const MARK_DIRTY: &str = "dirty";
 const MARK_OFF_MAIN: &str = "off_main";
 const MARK_NOT_PROVED: &str = "not_proved_equivalent";
-/// A timing step of a variant that finished synthesis did not end well. It is not a status of
-/// the row and not a change of the changed list.
-const MARK_TIMING_FAILED: &str = "timing_failed";
 
 // ---------------------------------------------------------------------------------------
 // The output
@@ -334,7 +329,6 @@ struct GitInfo {
 
 #[derive(Debug, Serialize)]
 struct Thresholds {
-    area_pct: f64,
     cpu_pct: f64,
     quiet_load_per_core: f64,
 }
@@ -370,7 +364,6 @@ struct Changed {
 pub(crate) enum ChangeKind {
     NewlyOk,
     NewlyFailing,
-    Area,
     Cpu,
     Equiv,
     /// A metric of the registry moved in the worse direction by more than its `change`; `key` is
@@ -429,222 +422,6 @@ pub(crate) struct Run {
     rows: Vec<Row>,
 }
 
-/// The timing columns of a synthesis row, by timer (`correlate` is our timer). The delays are those of the netlist with no wires at
-/// the harness period; `_at_design_period` columns are those at the period of the variant. Rows from before
-/// `setup_worst` have the delay of the worst check of any kind in `setup_path_delay_opensta_ns`.
-#[derive(Debug, Serialize, Clone, PartialEq, Default)]
-pub(crate) struct TimingColumns {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    setup_path_delay_correlate_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    setup_path_delay_opensta_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    async_path_delay_opensta_ns: Option<f64>,
-    /// Our worst setup endpoint timed in `OpenSTA`, against our own delay.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cross_ours_in_opensta_delta_relative: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cross_ours_in_opensta_agrees: Option<bool>,
-    /// The worst setup endpoint of `OpenSTA` timed in our timer, against its own delay.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cross_opensta_in_ours_delta_relative: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cross_opensta_in_ours_agrees: Option<bool>,
-    /// The achieved period: the period of the run minus the WNS of the timer at it, so the
-    /// period minus WNS (no wires; depends on the period of the run for half-cycle paths). Absent with the WNS.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    achieved_period_correlate_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    achieved_period_opensta_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tns_at_design_period_correlate_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tns_at_design_period_opensta_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    wns_at_design_period_correlate_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    wns_at_design_period_opensta_ns: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    violating_endpoints_at_design_period_correlate: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    violating_endpoints_at_design_period_opensta: Option<u64>,
-    /// Setup endpoints only our timer / only `OpenSTA` has a slack for, and matched endpoints
-    /// whose slacks differ beyond the tolerance, at the period of the variant.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    endpoints_only_ours_at_design_period: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    endpoints_only_opensta_at_design_period: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    endpoints_differing_at_design_period: Option<u64>,
-}
-
-fn at_design_period(m: Option<&timing::ModeTiming>) -> Option<&timing::DesignPeriod> {
-    m.and_then(|m| m.at_design_period.as_ref())
-}
-
-/// The period minus the WNS of a timer at it, in ns, to the femtosecond.
-fn achieved(m: Option<&timing::ModeTiming>) -> Option<f64> {
-    at_design_period(m).map(|d| norm(((d.period_ns - d.wns_ns) * 1e6).round() / 1e6))
-}
-
-/// The columns of a timing row. `design_period` is false for a row whose period was not recorded
-/// with it (a sky130 run before `clock_period_ps`, which ran at the ASAP7 period of the variant): its
-/// columns at the period of the variant are left out.
-fn timing_columns(t: Option<&timing::TimingRow>, design_period: bool) -> TimingColumns {
-    let Some(t) = t else {
-        return TimingColumns::default();
-    };
-    let mut c = timing_columns_all(t);
-    if !design_period {
-        c = TimingColumns {
-            setup_path_delay_correlate_ns: c.setup_path_delay_correlate_ns,
-            setup_path_delay_opensta_ns: c.setup_path_delay_opensta_ns,
-            async_path_delay_opensta_ns: c.async_path_delay_opensta_ns,
-            cross_ours_in_opensta_delta_relative: c.cross_ours_in_opensta_delta_relative,
-            cross_ours_in_opensta_agrees: c.cross_ours_in_opensta_agrees,
-            cross_opensta_in_ours_delta_relative: c.cross_opensta_in_ours_delta_relative,
-            cross_opensta_in_ours_agrees: c.cross_opensta_in_ours_agrees,
-            ..TimingColumns::default()
-        };
-    }
-    c
-}
-
-fn timing_columns_all(t: &timing::TimingRow) -> TimingColumns {
-    let delay =
-        |m: &Option<timing::ModeTiming>| m.as_ref().map(|m| norm(m.setup_worst.path_delay_ns));
-    let cross = t.cross.as_ref();
-    let ours = cross.and_then(|c| c.ours_worst_endpoint_in_opensta.as_ref());
-    let theirs = cross.and_then(|c| c.opensta_worst_endpoint_in_ours.as_ref());
-    TimingColumns {
-        achieved_period_correlate_ns: achieved(t.correlate.as_ref()),
-        achieved_period_opensta_ns: achieved(t.opensta.as_ref()),
-        setup_path_delay_correlate_ns: delay(&t.correlate),
-        // A file from before `setup_worst` has the delay of the least slack of any check,
-        // which is a recovery check on some variants: not the same metric.
-        setup_path_delay_opensta_ns: t
-            .opensta
-            .as_ref()
-            .filter(|m| m.setup_worst.slack_ns.is_some())
-            .map(|m| norm(m.setup_worst.path_delay_ns)),
-        async_path_delay_opensta_ns: t
-            .opensta
-            .as_ref()
-            .and_then(|m| m.async_worst.as_ref())
-            .map(|p| norm(p.path_delay_ns)),
-        cross_ours_in_opensta_delta_relative: ours.map(|c| norm(c.delta_relative)),
-        cross_ours_in_opensta_agrees: ours.map(|c| c.agrees),
-        cross_opensta_in_ours_delta_relative: theirs.map(|c| norm(c.delta_relative)),
-        cross_opensta_in_ours_agrees: theirs.map(|c| c.agrees),
-        tns_at_design_period_correlate_ns: at_design_period(t.correlate.as_ref())
-            .map(|d| norm(d.tns_ns)),
-        tns_at_design_period_opensta_ns: at_design_period(t.opensta.as_ref())
-            .map(|d| norm(d.tns_ns)),
-        wns_at_design_period_correlate_ns: at_design_period(t.correlate.as_ref())
-            .map(|d| norm(d.wns_ns)),
-        wns_at_design_period_opensta_ns: at_design_period(t.opensta.as_ref())
-            .map(|d| norm(d.wns_ns)),
-        violating_endpoints_at_design_period_correlate: at_design_period(t.correlate.as_ref())
-            .map(|d| d.violating_endpoints),
-        violating_endpoints_at_design_period_opensta: at_design_period(t.opensta.as_ref())
-            .map(|d| d.violating_endpoints),
-        endpoints_only_ours_at_design_period: t.endpoint_compare.as_ref().map(|c| c.only_ours),
-        endpoints_only_opensta_at_design_period: t
-            .endpoint_compare
-            .as_ref()
-            .map(|c| c.only_opensta),
-        endpoints_differing_at_design_period: t.endpoint_compare.as_ref().map(|c| c.differing),
-    }
-}
-
-/// The buffering columns of a synthesis row (`pulp/buffering.rs`): the design-rule violations
-/// before and after the stage `buffer` without wires (`nowire`) and on its trial placement (`trial`),
-/// the buffers, and the time, CPU time and peak memory of the stage `buffer` and `uniquify`.
-#[derive(Debug, Serialize, Clone, PartialEq, Default)]
-pub(crate) struct BufferingColumns {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    drc_before_nowire_transition: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    drc_before_nowire_capacitance: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    drc_before_nowire_fanout: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    drc_after_nowire_transition: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    drc_after_nowire_capacitance: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    drc_after_nowire_fanout: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    drc_before_trial_transition: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    drc_before_trial_capacitance: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    drc_before_trial_fanout: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    drc_after_trial_transition: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    drc_after_trial_capacitance: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    drc_after_trial_fanout: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    buffers: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    buffer_area_um2: Option<f64>,
-    /// The buffer area as a percentage of the cell area of the netlist.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    buffer_area_percent: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    buffer_wall_s: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    buffer_cpu_s: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    buffer_max_rss_mib: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    uniquify_wall_s: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    uniquify_cpu_s: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    uniquify_max_rss_mib: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    netlist_bytes: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    netlist_modules: Option<u64>,
-}
-
-fn buffering_columns(r: &synth::Row) -> BufferingColumns {
-    let Some(c) = r.buffering.as_ref() else {
-        return BufferingColumns::default();
-    };
-    let step = |name: &str| r.steps.iter().find(|s| s.step == name);
-    let (b, u) = (step("buffer"), step("uniquify"));
-    let (bn, an) = (c.drc_before.no_wire, c.drc_after.no_wire);
-    let (bt, at) = (c.drc_before.trial, c.drc_after.trial);
-    BufferingColumns {
-        drc_before_nowire_transition: bn.map(|v| v.transition),
-        drc_before_nowire_capacitance: bn.map(|v| v.capacitance),
-        drc_before_nowire_fanout: bn.map(|v| v.fanout),
-        drc_after_nowire_transition: an.map(|v| v.transition),
-        drc_after_nowire_capacitance: an.map(|v| v.capacitance),
-        drc_after_nowire_fanout: an.map(|v| v.fanout),
-        drc_before_trial_transition: bt.map(|v| v.transition),
-        drc_before_trial_capacitance: bt.map(|v| v.capacitance),
-        drc_before_trial_fanout: bt.map(|v| v.fanout),
-        drc_after_trial_transition: at.map(|v| v.transition),
-        drc_after_trial_capacitance: at.map(|v| v.capacitance),
-        drc_after_trial_fanout: at.map(|v| v.fanout),
-        buffers: c.buffers,
-        buffer_area_um2: c.buffer_area_um2.map(norm),
-        buffer_area_percent: c.buffer_area_percent.map(norm),
-        buffer_wall_s: b.map(|s| norm(s.wall_s)),
-        buffer_cpu_s: b.map(|s| norm(s.cpu_s)),
-        buffer_max_rss_mib: b.map(|s| s.max_rss_mib),
-        uniquify_wall_s: u.map(|s| norm(s.wall_s)),
-        uniquify_cpu_s: u.map(|s| norm(s.cpu_s)),
-        uniquify_max_rss_mib: u.map(|s| s.max_rss_mib),
-        netlist_bytes: c.netlist_bytes,
-        netlist_modules: c.netlist_modules,
-    }
-}
 
 #[derive(Debug, Serialize, Clone, PartialEq, Default)]
 pub(crate) struct Row {
@@ -656,28 +433,13 @@ pub(crate) struct Row {
     error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cells: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    flops: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    area_um2: Option<f64>,
     /// The clock period the run used, in ns (the constraint file of the flow; the period of the
     /// columns at the design period). Absent in a file from before the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     clock_period_ns: Option<f64>,
-    /// The timing columns of a synthesis row (`pulp/timing.rs`); each is absent when its timer
-    /// was not run or failed.
-    #[serde(flatten)]
-    timing: TimingColumns,
-    /// The buffering columns of a synthesis row; absent when buffering was not in the flow.
-    #[serde(flatten)]
-    buffering: BufferingColumns,
     /// The placement and clock tree columns of a pnr row.
     #[serde(flatten)]
     pnr: PnrColumns,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ops: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    registers: Option<u64>,
     wall_s: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     cpu_s: Option<f64>,
@@ -744,19 +506,6 @@ struct Parsed {
     kind: &'static str,
     stamp: String,
     run: Run,
-}
-
-fn elaborate_row(r: &results::Row) -> Row {
-    Row {
-        design_id: r.design_id.clone(),
-        status: r.status.as_str().to_owned(),
-        error_code: r.outcome.error_codes.keys().next().cloned(),
-        ops: r.outcome.word.as_ref().map(|w| w.ops),
-        registers: r.outcome.word.as_ref().map(|w| w.registers),
-        wall_s: norm(r.wall_s),
-        max_rss_mib: r.max_rss_mib,
-        ..Row::default()
-    }
 }
 
 /// The placement and clock tree columns of a pnr row (`pulp/pnr.rs`); each is absent when its
@@ -826,6 +575,11 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
     let (metrics, metric_order) = registry
         .flatten_ordered(&r.outputs, &steps, last.map_or(0, |x| x.threads))
         .with_context(|| format!("the row {}", r.design_id))?;
+    // A row whose netlist check did not prove the netlist equivalent.
+    let mut marks = Vec::new();
+    if r.equiv.as_ref().is_some_and(|e| e.status != EQUIV_OK) {
+        marks.push(MARK_NOT_PROVED);
+    }
     Ok(Row {
         design_id: r.design_id.clone(),
         status: r.status.as_str().to_owned(),
@@ -862,6 +616,8 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
         metric_order,
         phases: last.map_or_else(Vec::new, |x| step_phases(&x.steps, x.threads)),
         threads: last.map(|x| x.threads).filter(|&n| n > 0),
+        equiv: r.equiv.as_ref().map(|e| e.status.clone()),
+        marks,
         ..Row::default()
     })
 }
@@ -964,59 +720,6 @@ fn period_ns(ps: Option<u64>) -> Option<f64> {
     ps.map(|p| p as f64 / 1000.0)
 }
 
-/// `sky130`: the sweep is of the sky130 kit. Its rows from before the period was recorded ran at
-/// the ASAP7 period of the variant, where nearly every endpoint violates: their columns at the design
-/// period are not shown.
-/// `threads`: `run.threads` of the sweep (0 in a file from before the field).
-fn synth_row(r: &synth::Row, sky130: bool, threads: u32, registry: &Registry) -> Result<Row> {
-    let design_period = !sky130 || r.clock_period_ps.is_some();
-    let mut marks = Vec::new();
-    // A file from before the timing steps had their own outcome names a timing step as the
-    // failed step of a row whose flow finished: read it as the flow status and the mark.
-    let old_timing = r
-        .failed_step
-        .as_deref()
-        .is_some_and(|s| s.starts_with("timing"));
-    let (status, failed_step, error_code) = if old_timing {
-        (results::Status::Ok, None, None)
-    } else {
-        (r.status, r.failed_step.clone(), r.error_code.clone())
-    };
-    // Only a row with a netlist can be checked.
-    if status == results::Status::Ok && r.equiv.as_ref().is_none_or(|e| e.status != EQUIV_OK) {
-        marks.push(MARK_NOT_PROVED);
-    }
-    if old_timing || r.timing_failure_class().is_some() {
-        marks.push(MARK_TIMING_FAILED);
-    }
-    let steps: Vec<StepCost> = r.steps.iter().map(|s| step_cost(s, threads)).collect();
-    let (metrics, metric_order) = registry
-        .flatten_ordered(&r.outputs, &steps, threads)
-        .with_context(|| format!("the row {}", r.design_id))?;
-    Ok(Row {
-        design_id: r.design_id.clone(),
-        status: status.as_str().to_owned(),
-        failed_step,
-        error_code,
-        cells: r.cells,
-        flops: r.flops,
-        area_um2: r.area_um2.map(norm),
-        clock_period_ns: period_ns(r.clock_period_ps),
-        timing: timing_columns(r.timing.as_ref(), design_period),
-        buffering: buffering_columns(r),
-        wall_s: norm(r.wall_s),
-        cpu_s: Some(norm(r.cpu_s)),
-        max_rss_mib: r.max_rss_mib,
-        metrics,
-        metric_order,
-        phases: step_phases(&r.steps, threads),
-        threads: Some(threads).filter(|&n| n > 0),
-        equiv: r.equiv.as_ref().map(|e| e.status.clone()),
-        marks,
-        ..Row::default()
-    })
-}
-
 /// The fields of a sweep header that both writers share.
 struct Header {
     id: String,
@@ -1054,7 +757,8 @@ fn parse_file(rel: &Path, text: &str, registry: &Registry) -> Result<Parsed> {
         bail!("the file name is not <stamp>-{target}.json");
     }
     let value: serde_json::Value = serde_json::from_str(text).context("not JSON")?;
-    // The pnr sweeps have their own type, chosen by the target: they carry `cpu_limit_s` too.
+    // The place-and-route sweeps are the corpus results; their target says which kind of sweep
+    // the file is.
     let is_pnr = [
         "sc-pnr-",
         "orfs-pnr-",
@@ -1066,62 +770,25 @@ fn parse_file(rel: &Path, text: &str, registry: &Registry) -> Result<Parsed> {
     ]
     .iter()
     .any(|p| target.starts_with(p));
-    let (kind, h, rows) = if is_pnr {
-        let s: pnr::Sweep = serde_json::from_value(value).context("not a pnr sweep")?;
-        let h = Header {
-            id: s.id,
-            target: s.target_id,
-            commit: s.siliconcraft_commit,
-            dirty: s.siliconcraft_dirty,
-            version: s.schema_version,
-            current: pnr::SCHEMA_VERSION,
-            machine: s.machine,
-            load: s.rows.first().and_then(|r| load1(&r.loadavg_start)),
-        };
-        let rows = s
-            .rows
-            .iter()
-            .map(|r| pnr_row(r, registry))
-            .collect::<Result<Vec<_>>>()?;
-        ("pnr", h, rows)
-    } else if value.get("cpu_limit_s").is_some() {
-        let s: synth::Sweep =
-            serde_json::from_value(value).context("not a synth sweep (it has cpu_limit_s)")?;
-        let sky130 = s.target_id.contains("sky130");
-        let h = Header {
-            id: s.id,
-            target: s.target_id,
-            commit: s.siliconcraft_commit,
-            dirty: s.siliconcraft_dirty,
-            version: s.schema_version,
-            current: synth::SCHEMA_VERSION,
-            machine: s.machine,
-            load: s.rows.first().and_then(|r| load1(&r.loadavg_start)),
-        };
-        let rows = s
-            .rows
-            .iter()
-            .map(|r| synth_row(r, sky130, s.threads, registry))
-            .collect::<Result<Vec<_>>>()?;
-        ("synth", h, rows)
-    } else {
-        let s: results::Sweep = serde_json::from_value(value).context("not an elaborate sweep")?;
-        let h = Header {
-            id: s.id,
-            target: s.target_id,
-            commit: s.siliconcraft_commit,
-            dirty: s.siliconcraft_dirty,
-            version: s.schema_version,
-            current: results::SCHEMA_VERSION,
-            machine: s.machine,
-            load: s.rows.first().and_then(|r| load1(&r.loadavg_start)),
-        };
-        (
-            "elaborate",
-            h,
-            s.rows.iter().map(elaborate_row).collect::<Vec<_>>(),
-        )
+    if !is_pnr {
+        bail!("the target {target} is not a place-and-route sweep");
+    }
+    let s: pnr::Sweep = serde_json::from_value(value).context("not a pnr sweep")?;
+    let h = Header {
+        id: s.id,
+        target: s.target_id,
+        commit: s.siliconcraft_commit,
+        dirty: s.siliconcraft_dirty,
+        version: s.schema_version,
+        current: pnr::SCHEMA_VERSION,
+        machine: s.machine,
+        load: s.rows.first().and_then(|r| load1(&r.loadavg_start)),
     };
+    let rows = s
+        .rows
+        .iter()
+        .map(|r| pnr_row(r, registry))
+        .collect::<Result<Vec<_>>>()?;
     // Older versions are read with the current struct; a real bump keeps the old struct.
     if h.version == 0 || h.version > h.current {
         bail!(
@@ -1140,7 +807,7 @@ fn parse_file(rel: &Path, text: &str, registry: &Registry) -> Result<Parsed> {
     Ok(Parsed {
         suite: suite.join("/"),
         target: (*target).to_owned(),
-        kind,
+        kind: "pnr",
         stamp: stamp.to_owned(),
         run: Run {
             id: id.to_owned(),
@@ -1307,7 +974,6 @@ pub(crate) fn build(
             note: git_note,
         },
         thresholds: Thresholds {
-            area_pct: AREA_CHANGE_PCT,
             cpu_pct: CPU_CHANGE_PCT,
             quiet_load_per_core: QUIET_LOAD_PER_CORE,
         },
@@ -1438,12 +1104,6 @@ pub(crate) fn changes(from: &Run, to: &Run, registry: &Registry) -> Vec<Change> 
                 pct: pct(a, b),
             })
         };
-        out.extend(metric(
-            ChangeKind::Area,
-            p.area_um2,
-            r.area_um2,
-            AREA_CHANGE_PCT,
-        ));
         if cpu_ok {
             out.extend(metric(ChangeKind::Cpu, p.cpu_s, r.cpu_s, CPU_CHANGE_PCT));
         }
@@ -1997,8 +1657,8 @@ stages = ["routing"]
     #[test]
     fn a_run_lists_the_known_changes_its_commit_contains() {
         let files = [
-            synth_at("20261107T010000Z", "aaaa", false, 1.0),
-            synth_at("20261108T010000Z", "bbbb", false, 2.0),
+            pnr_at("20261107T010000Z", "aaaa", false, 1.0),
+            pnr_at("20261108T010000Z", "bbbb", false, 2.0),
         ];
         let mut out = build(&files, &|_| Some(true), None).unwrap();
         let h = hist(&[
@@ -2021,7 +1681,7 @@ stages = ["routing"]
         };
         add_flow_changes(&mut out, changes, &first);
         let v = serde_json::to_value(&out).unwrap();
-        let runs = v["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"]["runs"]
+        let runs = v["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"]["runs"]
             .as_array()
             .unwrap();
         assert_eq!(runs[0]["flow_changes"], json!([0]));
@@ -2041,69 +1701,17 @@ stages = ["routing"]
                "kernel": "6.12"})
     }
 
-    fn synth_row_json(id: &str, status: &str, area: Option<f64>, cpu: f64, load: &str) -> Value {
-        let ok = status == "ok";
-        json!({
-            "design_id": id, "cells_estimate": 10, "status": status,
-            "failed_step": if ok { Value::Null } else { json!("map") },
-            "first_error": null, "error_code": null,
-            "cells": area.map(|_| 100), "flops": area.map(|_| 10), "latches": null,
-            "clock_gates": null, "area_um2": area, "steps": [], "wall_s": cpu + 1.0,
-            "cpu_s": cpu, "max_rss_mib": 50, "sampled_peak_mib": 60,
-            "loadavg_start": load, "loadavg_end": load, "log_dir": "out/x"
-        })
-    }
-
-    fn synth_file(stamp: &str, commit: &str, dirty: bool, host: &str, rows: &[Value]) -> String {
-        let target = "sc-synth-sky130";
-        serde_json::to_string_pretty(&json!({
-            "schema_version": 1, "sweep_id": format!("{stamp}-{target}"), "target_id": target,
-            "corpus_version": "v", "corpus_commit": "c", "corpus_path": "/p",
-            "siliconcraft_commit": commit, "siliconcraft_dirty": dirty,
-            "flake_lock_sha256": "f", "tool_version": "w", "library": "l", "dont_use": [],
-            "cpu_limit_s": 1800, "wall_limit_s": 7200, "mem_cap_mib": 1024,
-            "machine": machine(host), "rows": rows, "skipped": []
-        }))
-        .unwrap()
-    }
-
-    fn elab_file(stamp: &str, commit: &str, schema: u32) -> String {
-        let target = "sc-elaborate";
-        serde_json::to_string_pretty(&json!({
-            "schema_version": schema, "sweep_id": format!("{stamp}-{target}"),
-            "target_id": target, "corpus_version": "v", "corpus_commit": "c",
-            "corpus_path": "/p", "siliconcraft_commit": commit, "siliconcraft_dirty": false,
-            "flake_lock_sha256": "f", "tool_version": "w", "timeout_s": 10, "mem_cap_mib": 1,
-            "machine": machine("hostA"), "skipped": [],
-            "rows": [{
-                "design_id": "pulp/a", "cells_estimate": 1, "status": "error",
-                "slang_args": [], "slang_args_applied": true,
-                "outcome": {"status": "error", "error_codes": {"RTL0302": 2, "RTL0100": 1},
-                    "warning_codes": {}, "constructs": [], "slang": {}, "first_error": null,
-                    "word": null, "reference_cells": null},
-                "exit_code": 1, "signal": null, "wall_s": 1.5, "max_rss_mib": 10,
-                "sampled_peak_mib": 10, "leftover_processes": 0,
-                "loadavg_start": "0.50 0.5 0.5", "loadavg_end": "0.5 0.5 0.5", "log": "l"
-            }]
-        }))
-        .unwrap()
-    }
-
     fn path(target: &str, stamp: &str) -> PathBuf {
         PathBuf::from(format!("corpus/pulp/{target}/{stamp}-{target}.json"))
     }
 
-    fn synth_at(stamp: &str, commit: &str, dirty: bool, area: f64) -> (PathBuf, String) {
-        let rows = vec![synth_row_json(
-            "pulp/a",
-            "ok",
-            Some(area),
-            10.0,
-            "0.5 0.5 0.5",
-        )];
+    /// A place-and-route file of one run: the row `pulp/a` with `cells` cells.
+    fn pnr_at(stamp: &str, commit: &str, dirty: bool, cells: f64) -> (PathBuf, String) {
+        let mut row = pnr_row_json("pulp/a", None);
+        row["cells"] = json!(cells);
         (
-            path("sc-synth-sky130", stamp),
-            synth_file(stamp, commit, dirty, "hostA", &rows),
+            path("sc-pnr-sky130", stamp),
+            pnr_file_of(stamp, commit, dirty, "hostA", &[row]),
         )
     }
 
@@ -2124,12 +1732,12 @@ stages = ["routing"]
     /// so the target follows both runs.
     #[test]
     fn runs_on_fresh_machines_of_the_same_hardware_are_one_host() {
-        let (p1, first) = synth_at("20261101T000000Z", "main1", false, 1.0);
-        let (p2, second) = synth_at("20261102T000000Z", "main2", false, 1.0);
+        let (p1, first) = pnr_at("20261101T000000Z", "main1", false, 1.0);
+        let (p2, second) = pnr_at("20261102T000000Z", "main2", false, 1.0);
         let second = second.replace("\"host_id\": \"hostA\"", "\"host_id\": \"other\"");
         assert!(second.contains("\"other\""), "the machine id is replaced");
         let out = render(&[(p1, first), (p2, second)]);
-        let t = &out["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"];
+        let t = &out["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"];
         let key = crate::pulp::results::Machine {
             host_id: "x".into(),
             cpu_model: "cpu hostA".into(),
@@ -2143,67 +1751,25 @@ stages = ["routing"]
         assert_eq!(t["runs"][1]["host_id"], json!(key));
     }
 
-    /// The nightly records the rtl-bench corpus in `corpus/rtl-bench/sc-elaborate/`: it is a
-    /// suite of its own beside `corpus/pulp`, read with the same sweep type.
-    #[test]
-    fn the_rtl_bench_folder_is_a_suite_of_its_own() {
-        let stamp = "20261113T000000Z";
-        let text = elab_file(stamp, "main1", 1).replace("pulp/a", "rtl-bench/a.b");
-        let files = vec![
-            (
-                PathBuf::from(format!(
-                    "corpus/rtl-bench/sc-elaborate/{stamp}-sc-elaborate.json"
-                )),
-                text,
-            ),
-            (
-                path("sc-elaborate", "20261029T000000Z"),
-                elab_file("20261029T000000Z", "main1", 1),
-            ),
-        ];
-        let v = render(&files);
-        let runs = v["suites"]["corpus/rtl-bench"]["targets"]["sc-elaborate"]["runs"]
-            .as_array()
-            .unwrap();
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0]["id"], format!("{stamp}-sc-elaborate"));
-        assert_eq!(
-            runs[0]["file"],
-            format!("bench/results/corpus/rtl-bench/sc-elaborate/{stamp}-sc-elaborate.json")
-        );
-        assert_eq!(runs[0]["rows"][0]["design_id"], "rtl-bench/a.b");
-        assert_eq!(
-            v["suites"]["corpus/pulp"]["targets"]["sc-elaborate"]["runs"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
-    }
-
     #[test]
     fn runs_are_ordered_by_stamp_and_flagged() {
         let files = vec![
-            synth_at("20261102T000000Z", "main3", false, 100.0),
-            synth_at("20261030T000000Z", "dirtyc", true, 100.0),
-            synth_at("20261031T000000Z", "other", false, 100.0),
-            synth_at("20261101T000000Z", "main2", false, 100.0),
-            (
-                path("sc-elaborate", "20261029T000000Z"),
-                elab_file("20261029T000000Z", "main1", 1),
-            ),
+            pnr_at("20261102T000000Z", "main3", false, 100.0),
+            pnr_at("20261030T000000Z", "dirtyc", true, 100.0),
+            pnr_at("20261031T000000Z", "other", false, 100.0),
+            pnr_at("20261101T000000Z", "main2", false, 100.0),
         ];
         let v = render(&files);
         let t = &v["suites"]["corpus/pulp"]["targets"];
-        let runs = t["sc-synth-sky130"]["runs"].as_array().unwrap();
+        let runs = t["sc-pnr-sky130"]["runs"].as_array().unwrap();
         let ids: Vec<&str> = runs.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(
             ids,
             [
-                "20261030T000000Z-sc-synth-sky130",
-                "20261031T000000Z-sc-synth-sky130",
-                "20261101T000000Z-sc-synth-sky130",
-                "20261102T000000Z-sc-synth-sky130",
+                "20261030T000000Z-sc-pnr-sky130",
+                "20261031T000000Z-sc-pnr-sky130",
+                "20261101T000000Z-sc-pnr-sky130",
+                "20261102T000000Z-sc-pnr-sky130",
             ]
         );
         assert_eq!(runs[0]["date"], "2026-10-30T00:00:00Z");
@@ -2213,74 +1779,17 @@ stages = ["routing"]
         assert_eq!(runs[2]["on_main"], true);
         assert_eq!(runs[2]["load"], 0.5);
         assert_eq!(runs[2]["cores"], 16);
-        // No equivalence check ran: the row is marked.
-        assert_eq!(
-            runs[2]["rows"][0]["marks"],
-            json!(["not_proved_equivalent"])
-        );
-        // The schema-older elaborate file reads; its first error code is the sorted one.
-        let e = &t["sc-elaborate"];
-        assert_eq!(e["kind"], "elaborate");
-        assert_eq!(e["runs"][0]["rows"][0]["error_code"], "RTL0100");
-        assert_eq!(e["runs"][0]["rows"][0]["wall_s"], 1.5);
-        assert!(e["runs"][0]["rows"][0].get("cpu_s").is_none());
+        // No equivalence check ran: the row has no verdict and no mark.
+        assert_eq!(runs[2]["rows"][0]["marks"], json!([]));
+        assert!(runs[2]["rows"][0].get("equiv").is_none());
         // Only the clean main runs are compared.
         assert_eq!(
-            t["sc-synth-sky130"]["changed"]["from"],
-            "20261101T000000Z-sc-synth-sky130"
+            t["sc-pnr-sky130"]["changed"]["from"],
+            "20261101T000000Z-sc-pnr-sky130"
         );
         assert_eq!(
-            t["sc-synth-sky130"]["changed"]["to"],
-            "20261102T000000Z-sc-synth-sky130"
-        );
-    }
-
-    #[test]
-    fn a_timing_failure_is_a_mark_and_not_a_failing_row() {
-        let mut bad = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
-        bad["timing"] = json!({"clock_period_ns": 1e6, "constraints": "c", "steps": {
-            "timing_correlate": {"status": "memory_cap", "first_error": "memory cap",
-                                "error_code": "TIM0001"}}});
-        // A file without the field, and one that names the step `timing_estimate`, still read: the named step is the failed step.
-        let mut old = synth_row_json("pulp/b", "memory_cap", Some(1.0), 1.0, "0.5 0 0");
-        old["failed_step"] = json!("timing_estimate");
-        let before = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
-        let before_b = synth_row_json("pulp/b", "ok", Some(1.0), 1.0, "0.5 0 0");
-        let files = vec![
-            (
-                path("sc-synth-sky130", "20261101T000000Z"),
-                synth_file(
-                    "20261101T000000Z",
-                    "main1",
-                    false,
-                    "hostA",
-                    &[before, before_b],
-                ),
-            ),
-            (
-                path("sc-synth-sky130", "20261102T000000Z"),
-                synth_file("20261102T000000Z", "main2", false, "hostA", &[bad, old]),
-            ),
-        ];
-        let v = render(&files);
-        let t = &v["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"];
-        let rows = &t["runs"][1]["rows"];
-        for i in 0..2 {
-            assert_eq!(rows[i]["status"], "ok", "{i}");
-            assert!(rows[i].get("failed_step").is_none(), "{i}");
-            assert!(
-                rows[i]["marks"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(MARK_TIMING_FAILED)),
-                "{i}"
-            );
-        }
-        // Not newly failing: the changed list has no status change.
-        let changed = t["changed"]["items"].as_array().unwrap();
-        assert!(
-            changed.iter().all(|c| c["kind"] != "newly_failing"),
-            "{changed:?}"
+            t["sc-pnr-sky130"]["changed"]["to"],
+            "20261102T000000Z-sc-pnr-sky130"
         );
     }
 
@@ -2311,14 +1820,18 @@ stages = ["routing"]
     }
 
     fn pnr_file(stamp: &str, rows: &[Value]) -> String {
+        pnr_file_of(stamp, "main", false, "hostA", rows)
+    }
+
+    fn pnr_file_of(stamp: &str, commit: &str, dirty: bool, host: &str, rows: &[Value]) -> String {
         let target = "sc-pnr-sky130";
         serde_json::to_string_pretty(&json!({
             "schema_version": 1, "sweep_id": format!("{stamp}-{target}"), "target_id": target,
             "corpus_version": "v", "corpus_commit": "c", "corpus_path": "/p",
-            "siliconcraft_commit": "main", "siliconcraft_dirty": false,
+            "siliconcraft_commit": commit, "siliconcraft_dirty": dirty,
             "flake_lock_sha256": "f", "tool_version": "w", "library": "l", "dont_use": [],
             "cpu_limit_s": 2200, "wall_limit_s": 8800, "mem_cap_mib": 1024, "threads": 4,
-            "machine": machine("hostA"), "rows": rows, "skipped": []
+            "machine": machine(host), "rows": rows, "skipped": []
         }))
         .unwrap()
     }
@@ -2387,177 +1900,52 @@ stages = ["routing"]
     }
 
     #[test]
-    fn a_pnr_file_is_not_read_as_a_synth_sweep_and_the_reverse() {
-        // Both carry `cpu_limit_s`; the target decides.
-        let (p, text) = (
-            path("sc-pnr-sky130", "20261106T000000Z"),
-            pnr_file("20261106T000000Z", &[pnr_row_json("pulp/a", None)]),
-        );
+    fn only_a_place_and_route_target_is_a_corpus_result() {
+        let p = path("sc-pnr-sky130", "20261106T000000Z");
+        let text = pnr_file("20261106T000000Z", &[pnr_row_json("pulp/a", None)]);
         assert_eq!(parse_file(&p, &text).unwrap().kind, "pnr");
-        let (p, text) = synth_at("20261106T000000Z", "main", false, 1.0);
-        assert_eq!(parse_file(&p, &text).unwrap().kind, "synth");
-        // A pnr file under another target name is a synth file that does not parse.
-        let wrong = path("sc-synth-sky130", "20261106T000000Z");
-        let text = pnr_file("20261106T000000Z", &[pnr_row_json("pulp/a", None)])
-            .replace("sc-pnr-sky130", "sc-synth-sky130");
-        assert!(parse_file(&wrong, &text).is_err());
+        let other = path("sc-synth-sky130", "20261106T000000Z");
+        let text = text.replace("sc-pnr-sky130", "sc-synth-sky130");
+        let e = parse_file(&other, &text).err().unwrap();
+        assert_eq!(
+            format!("{e:#}"),
+            "the target sc-synth-sky130 is not a place-and-route sweep"
+        );
+    }
+
+    fn equiv_row_json(status: &str) -> Value {
+        json!({"status": status, "outputs": 1, "proved": u64::from(status == "equivalent"),
+            "different": u64::from(status == "different"), "vacuous": 0, "undecided": 0,
+            "refusals": 0, "internal_errors": 0})
     }
 
     #[test]
-    fn buffering_columns_are_read_when_present_and_absent_otherwise() {
-        let step = |n: &str, wall: f64, cpu: f64, rss: u64| {
-            json!({"step": n, "status": "ok", "wall_s": wall, "cpu_s": cpu, "max_rss_mib": rss,
-                "sampled_peak_mib": rss, "exit_code": 0, "signal": null, "first_error": null})
-        };
-        let mut with = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
-        with["steps"] = json!([
-            step("uniquify", 1.5, 1.4, 40),
-            step("buffer", 9.0, 30.0, 700)
-        ]);
-        with["buffering"] = json!({"mode": "full",
-            "drc_before": {"no_wire": {"transition": 5, "capacitance": 4, "fanout": 0},
-                           "trial": {"transition": 9, "capacitance": 8, "fanout": 0}},
-            "drc_after": {"no_wire": {"transition": 1, "capacitance": 0, "fanout": 0}},
-            "buffers": 40, "buffer_area_um2": 12.5, "buffer_area_percent": 0.5,
-            "netlist_bytes": 1000, "netlist_modules": 3});
-        let plain = synth_row_json("pulp/b", "ok", Some(1.0), 1.0, "0.5 0 0");
+    fn a_proved_row_is_not_marked_and_an_unproved_one_is() {
+        let rows: Vec<Value> = [("pulp/a", "equivalent"), ("pulp/b", "different")]
+            .iter()
+            .map(|(id, status)| {
+                let mut row = pnr_row_json(id, None);
+                row["equiv"] = equiv_row_json(status);
+                row
+            })
+            .collect();
         let f = (
-            path("sc-synth-sky130", "20261102T000000Z"),
-            synth_file("20261102T000000Z", "main", false, "hostA", &[with, plain]),
+            path("sc-pnr-sky130", "20261102T000000Z"),
+            pnr_file("20261102T000000Z", &rows),
         );
         let v = render(&[f]);
-        let rows = &v["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"]["runs"][0]["rows"];
-        let r = &rows[0];
-        assert_eq!(r["drc_before_nowire_transition"], 5);
-        assert_eq!(r["drc_before_trial_transition"], 9);
-        assert_eq!(r["drc_before_trial_capacitance"], 8);
-        assert_eq!(r["drc_after_nowire_transition"], 1);
-        assert_eq!(r["buffers"], 40);
-        assert_eq!(r["buffer_area_percent"], 0.5);
-        assert_eq!(r["buffer_wall_s"], 9.0);
-        assert_eq!(r["buffer_cpu_s"], 30.0);
-        assert_eq!(r["buffer_max_rss_mib"], 700);
-        assert_eq!(r["uniquify_cpu_s"], 1.4);
-        assert_eq!(r["netlist_modules"], 3);
-        // Not measured: the key is absent, not zero.
-        assert!(r.get("drc_after_trial_transition").is_none());
-        for k in [
-            "buffers",
-            "drc_before_nowire_fanout",
-            "uniquify_wall_s",
-            "netlist_bytes",
-        ] {
-            assert!(rows[1].get(k).is_none(), "{k}");
-        }
-    }
-
-    #[test]
-    fn timing_columns_are_read_when_present_and_absent_otherwise() {
-        let pt = |x: f64| json!({"path_delay_ns": x, "slack_ns": 1.0, "startpoint": "a", "endpoint": "b"});
-        let mode = |x: f64| json!({"setup_worst": pt(x), "setup_endpoints": 3});
-        let mut timed = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
-        timed["clock_period_ps"] = json!(1000);
-        timed["period_source"] = json!("v0: test");
-        // The same timing in a sky130 row that did not record its period (it ran at the ASAP7 period).
-        let mut legacy = synth_row_json("pulp/d", "ok", Some(1.0), 1.0, "0.5 0 0");
-        timed["timing"] = json!({"clock_period_ns": 1e6, "constraints": "c", "estimate": mode(2.5),
-            "opensta": {"setup_worst": pt(2.0), "setup_endpoints": 3, "async_worst": pt(9.0),
-              "at_design_period": {"period_ns": 1.0, "tns_ns": -4.0, "wns_ns": -1.5,
-                "violating_endpoints": 7}},
-            "cross": {"agreement_threshold_relative": 0.001,
-              "ours_worst_endpoint_in_opensta": {"endpoint": "b", "path_delay_ns": 2.5,
-                "delta_ns": 0.5, "delta_relative": 0.2, "agrees": false}},
-            "endpoint_compare": {"tolerance_ns": 0.001, "ours_endpoints": 5, "opensta_endpoints": 4,
-              "matched": 3, "only_ours": 2, "only_opensta": 1, "differing": 1,
-              "tns_ours_ns": -1.0, "tns_opensta_ns": -0.9, "tns_only_ours_ns": -0.1,
-              "tns_only_opensta_ns": 0.0, "tns_matched_delta_ns": 0.0, "worst": [],
-              "file": "endpoint-slacks.tsv"}});
-        legacy["timing"] = timed["timing"].clone();
-        // A file from before `setup_worst`.
-        let mut old = synth_row_json("pulp/c", "ok", Some(1.0), 1.0, "0.5 0 0");
-        old["timing"] = json!({"clock_period_ns": 1e6, "constraints": "c",
-            "correlate": {"critical_path_ns": 3.5, "startpoint": "a", "endpoint": "b",
-              "timed_endpoints": 3},
-            "opensta": {"critical_path_ns": 4.5, "startpoint": "a", "endpoint": "b",
-              "timed_endpoints": 3}});
-        let plain = synth_row_json("pulp/b", "ok", Some(1.0), 1.0, "0.5 0 0");
-        let f = (
-            path("sc-synth-sky130", "20261102T000000Z"),
-            synth_file(
-                "20261102T000000Z",
-                "main",
-                false,
-                "hostA",
-                &[timed, plain, old, legacy],
-            ),
-        );
-        let v = render(&[f]);
-        let rows = &v["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"]["runs"][0]["rows"];
-        // The estimate column of an old file reads and is no column of the page.
-        assert!(rows[0].get("setup_path_delay_estimate_ns").is_none());
-        assert_eq!(rows[0]["setup_path_delay_opensta_ns"], 2.0);
-        assert_eq!(rows[0]["async_path_delay_opensta_ns"], 9.0);
-        assert_eq!(rows[0]["clock_period_ns"], 1.0);
-        // The achieved period is the period minus the WNS of the timer.
-        assert_eq!(rows[0]["achieved_period_opensta_ns"], 2.5);
-        // A sky130 row without a recorded period keeps its setup delay and loses the columns
-        // at the period it ran at.
-        assert_eq!(rows[3]["setup_path_delay_opensta_ns"], 2.0);
-        for k in [
-            "wns_at_design_period_opensta_ns",
-            "tns_at_design_period_opensta_ns",
-            "achieved_period_opensta_ns",
-            "violating_endpoints_at_design_period_opensta",
-            "clock_period_ns",
-        ] {
-            assert!(rows[3].get(k).is_none(), "{k}");
-        }
-        assert_eq!(rows[0]["tns_at_design_period_opensta_ns"], -4.0);
-        assert_eq!(rows[0]["wns_at_design_period_opensta_ns"], -1.5);
-        assert_eq!(rows[0]["violating_endpoints_at_design_period_opensta"], 7);
-        assert_eq!(rows[0]["endpoints_only_ours_at_design_period"], 2);
-        assert_eq!(rows[0]["endpoints_only_opensta_at_design_period"], 1);
-        assert_eq!(rows[0]["endpoints_differing_at_design_period"], 1);
-        assert!(
-            rows[1]
-                .get("endpoints_differing_at_design_period")
-                .is_none()
-        );
-        assert_eq!(rows[0]["cross_ours_in_opensta_agrees"], false);
-        assert_eq!(rows[0]["cross_ours_in_opensta_delta_relative"], 0.2);
-        // Not measured: the key is absent, not zero.
-        for k in [
-            "setup_path_delay_correlate_ns",
-            "cross_opensta_in_ours_agrees",
-        ] {
-            assert!(rows[0].get(k).is_none(), "{k}");
-        }
-        // The old name of the delay is read as the setup path of our timer; the OpenSTA delay of
-        // such a file is the least slack of any check and is left out.
-        assert_eq!(rows[2]["setup_path_delay_correlate_ns"], 3.5);
-        assert!(rows[2].get("setup_path_delay_opensta_ns").is_none());
-    }
-
-    #[test]
-    fn a_proved_row_is_not_marked() {
-        let mut row = synth_row_json("pulp/a", "ok", Some(1.0), 1.0, "0.5 0 0");
-        row["equiv"] = json!({"status": "equivalent", "outputs": 1, "proved": 1, "different": 0,
-            "vacuous": 0, "undecided": 0, "refusals": 0, "internal_errors": 0});
-        let f = (
-            path("sc-synth-sky130", "20261102T000000Z"),
-            synth_file("20261102T000000Z", "main", false, "hostA", &[row]),
-        );
-        let v = render(&[f]);
-        let r = &v["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"]["runs"][0]["rows"][0];
-        assert_eq!(r["marks"], json!([]));
-        assert_eq!(r["equiv"], "equivalent");
+        let rows = &v["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"]["runs"][0]["rows"];
+        assert_eq!(rows[0]["marks"], json!([]));
+        assert_eq!(rows[0]["equiv"], "equivalent");
+        assert_eq!(rows[1]["marks"], json!([MARK_NOT_PROVED]));
+        assert_eq!(rows[1]["equiv"], "different");
     }
 
     #[test]
     fn output_is_deterministic_and_input_order_free() {
         let a = vec![
-            synth_at("20261101T000000Z", "main2", false, 100.0),
-            synth_at("20261102T000000Z", "main3", false, 101.0),
+            pnr_at("20261101T000000Z", "main2", false, 100.0),
+            pnr_at("20261102T000000Z", "main3", false, 101.0),
         ];
         let mut b = a.clone();
         b.reverse();
@@ -2568,47 +1956,47 @@ stages = ["routing"]
 
     #[test]
     fn git_unavailable_is_stated_and_flags_are_left_out() {
-        let files = vec![synth_at("20261102T000000Z", "main3", false, 100.0)];
+        let files = vec![pnr_at("20261102T000000Z", "main3", false, 100.0)];
         let out = build(&files, &|_| None, Some("git is not available".into())).unwrap();
         let v = serde_json::to_value(&out).unwrap();
         assert_eq!(v["git"]["available"], false);
         assert_eq!(v["git"]["note"], "git is not available");
-        let r = &v["suites"]["corpus/pulp"]["targets"]["sc-synth-sky130"]["runs"][0];
+        let r = &v["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"]["runs"][0];
         assert!(r.get("on_main").is_none());
         assert_eq!(r["marks"], json!([]));
     }
 
     #[test]
     fn a_broken_file_is_an_error_naming_the_file() {
-        let good = synth_at("20261101T000000Z", "main2", false, 100.0);
+        let good = pnr_at("20261101T000000Z", "main2", false, 100.0);
         let bad = (
-            path("sc-synth-sky130", "20261102T000000Z"),
+            path("sc-pnr-sky130", "20261102T000000Z"),
             "{\"x\": 1}".to_owned(),
         );
         let e = build(&[good.clone(), bad], &main_commits, None).unwrap_err();
         let msg = format!("{e:#}");
         assert!(
             msg.contains(
-                "bench/results/corpus/pulp/sc-synth-sky130/20261102T000000Z-sc-synth-sky130.json"
+                "bench/results/corpus/pulp/sc-pnr-sky130/20261102T000000Z-sc-pnr-sky130.json"
             ),
             "{msg}"
         );
         // A name that does not match the content, and a newer schema version.
-        let moved = (path("sc-synth-sky130", "20261103T000000Z"), good.1.clone());
+        let moved = (path("sc-pnr-sky130", "20261103T000000Z"), good.1.clone());
         let msg = format!("{:#}", build(&[moved], &main_commits, None).unwrap_err());
         assert!(msg.contains("differs from its name"), "{msg}");
         let newer = (
-            path("sc-elaborate", "20261029T000000Z"),
-            elab_file("20261029T000000Z", "main1", 3),
+            path("sc-pnr-sky130", "20261029T000000Z"),
+            pnr_file("20261029T000000Z", &[]).replace("\"schema_version\": 1", "\"schema_version\": 99"),
         );
         let msg = format!("{:#}", build(&[newer], &main_commits, None).unwrap_err());
-        assert!(msg.contains("schema version 3"), "{msg}");
+        assert!(msg.contains("schema version 99"), "{msg}");
     }
 
     #[test]
     fn the_files_of_a_directory_are_read_and_a_stray_file_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
-        let (rel, text) = synth_at("20261102T000000Z", "main3", false, 100.0);
+        let (rel, text) = pnr_at("20261102T000000Z", "main3", false, 100.0);
         let full = tmp.path().join(RESULTS_ROOT).join(&rel);
         std::fs::create_dir_all(full.parent().unwrap()).unwrap();
         std::fs::write(&full, text).unwrap();
@@ -2633,11 +2021,10 @@ stages = ["routing"]
         }
     }
 
-    fn row(id: &str, status: &str, area: Option<f64>, cpu: Option<f64>) -> Row {
+    fn row(id: &str, status: &str, cpu: Option<f64>) -> Row {
         Row {
             design_id: id.into(),
             status: status.into(),
-            area_um2: area,
             cpu_s: cpu,
             ..Row::default()
         }
@@ -2658,15 +2045,15 @@ stages = ["routing"]
         let a = run(
             0.1,
             16,
-            vec![row("a", "ok", None, None), row("b", "error", None, None)],
+            vec![row("a", "ok", None), row("b", "error", None)],
         );
         let b = run(
             0.1,
             16,
             vec![
-                row("a", "crash", None, None),
-                row("b", "ok", None, None),
-                row("new", "ok", None, None),
+                row("a", "crash", None),
+                row("b", "ok", None),
+                row("new", "ok", None),
             ],
         );
         let c = changes(&a, &b);
@@ -2677,26 +2064,14 @@ stages = ["routing"]
         assert_eq!(c[0].from_status.as_deref(), Some("ok"));
         assert_eq!(c[0].to_status.as_deref(), Some("crash"));
         // Failing in both: no change even when the failure differs.
-        let a = run(0.1, 16, vec![row("a", "error", None, None)]);
-        let b = run(0.1, 16, vec![row("a", "timeout", None, None)]);
+        let a = run(0.1, 16, vec![row("a", "error", None)]);
+        let b = run(0.1, 16, vec![row("a", "timeout", None)]);
         no_changes(&changes(&a, &b));
     }
 
     #[test]
-    fn area_moves_past_half_a_percent() {
-        let a = run(9.0, 16, vec![row("a", "ok", Some(1000.0), None)]);
-        let at = |area: f64| run(9.0, 16, vec![row("a", "ok", Some(area), None)]);
-        no_changes(&changes(&a, &at(1004.9)));
-        no_changes(&changes(&a, &at(995.1)));
-        let c = changes(&a, &at(1005.1));
-        assert_eq!(kinds(&c), [("a", ChangeKind::Area)]);
-        assert!((c[0].pct.unwrap() - 0.51).abs() < 1e-9);
-        assert_eq!(kinds(&changes(&a, &at(994.0))), [("a", ChangeKind::Area)]);
-    }
-
-    #[test]
     fn cpu_counts_only_when_both_runs_started_quiet() {
-        let r = |load: f64, cpu: f64| run(load, 16, vec![row("a", "ok", None, Some(cpu))]);
+        let r = |load: f64, cpu: f64| run(load, 16, vec![row("a", "ok", Some(cpu))]);
         // 3.9 / 16 is below 0.25, 4.0 / 16 is not.
         assert_eq!(
             kinds(&changes(&r(3.9, 100.0), &r(3.9, 111.0))),
@@ -2713,14 +2088,14 @@ stages = ["routing"]
 
     #[test]
     fn the_changed_list_skips_dirty_off_main_and_other_host_runs() {
-        let mk = |id: &str, dirty: bool, on_main: Option<bool>, host: &str, area: f64| Run {
+        let mk = |id: &str, dirty: bool, on_main: Option<bool>, host: &str, cpu: f64| Run {
             id: id.into(),
             dirty,
             on_main,
             host_id: host.into(),
             load: Some(0.0),
             cores: 16,
-            rows: vec![row("a", "ok", Some(area), None)],
+            rows: vec![row("a", "ok", Some(cpu))],
             ..Run::default()
         };
         let runs = vec![
@@ -2729,12 +2104,12 @@ stages = ["routing"]
             mk("r3", false, Some(false), "h", 300.0),
             mk("r4", false, Some(true), "other", 400.0),
             mk("r5", false, None, "h", 500.0),
-            mk("r6", false, Some(true), "h", 110.0),
+            mk("r6", false, Some(true), "h", 150.0),
         ];
         let c = changed_list(&runs, "h");
         assert_eq!(c.from.as_deref(), Some("r1"));
         assert_eq!(c.to.as_deref(), Some("r6"));
-        assert_eq!(kinds(&c.items), [("a", ChangeKind::Area)]);
+        assert_eq!(kinds(&c.items), [("a", ChangeKind::Cpu)]);
         // Fewer than two comparable runs: nothing.
         let c = changed_list(&runs[..3], "h");
         assert!(c.from.is_none());
@@ -2756,11 +2131,11 @@ stages = ["routing"]
 
     #[test]
     fn a_checked_run_is_compared_by_its_verdict_only() {
-        let eq_row = |id: &str, status: &str, equiv: &str, area: f64| Row {
+        let eq_row = |id: &str, status: &str, equiv: &str, cpu: f64| Row {
             design_id: id.into(),
             status: status.into(),
             equiv: Some(equiv.into()),
-            area_um2: Some(area),
+            cpu_s: Some(cpu),
             ..Row::default()
         };
         let a = run(
@@ -2771,7 +2146,7 @@ stages = ["routing"]
                 eq_row("b", "equiv", "undecided", 0.0),
             ],
         );
-        // The area moved a lot, the verdict did not: no change for `a`.
+        // The CPU time moved a lot, the verdict did not: no change for `a`.
         let b = run(
             0.0,
             16,
@@ -2821,7 +2196,7 @@ stages = ["routing"]
 
     /// A run on a quiet host with one phase `global/solve` of one design at `wall_s`.
     fn with_phase(load: f64, wall_s: f64) -> Run {
-        let mut r = row("a", "ok", None, None);
+        let mut r = row("a", "ok", None);
         r.phases = vec![StepPhase {
             step: "global".into(),
             path: "global/solve".into(),
@@ -3112,7 +2487,7 @@ host_bound = true
     }
 
     fn with_metrics(load: f64, m: &[(&str, f64)]) -> Run {
-        let mut r = row("a", "ok", None, None);
+        let mut r = row("a", "ok", None);
         r.metrics = m.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect();
         run(load, 16, vec![r])
     }
@@ -3177,7 +2552,7 @@ host_bound = true
         // The other kinds keep their plain `kind`.
         let a = serde_json::to_value(Change {
             design_id: "b".into(),
-            kind: ChangeKind::Area,
+            kind: ChangeKind::Cpu,
             from_status: None,
             to_status: None,
             from: None,
@@ -3185,7 +2560,7 @@ host_bound = true
             pct: None,
         })
         .unwrap();
-        assert_eq!(a, json!({"design_id": "b", "kind": "area"}));
+        assert_eq!(a, json!({"design_id": "b", "kind": "cpu"}));
     }
 
     #[test]

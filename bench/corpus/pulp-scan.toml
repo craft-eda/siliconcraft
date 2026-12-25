@@ -1,4 +1,4 @@
-# The scan ports of a PULP variant (`cargo xtask bench corpus synth|pnr --set corpus.scan=true`).
+# The scan ports of a PULP variant (`cargo xtask bench corpus pnr --set corpus.scan=true`).
 # Written by hand from the top module of the pinned package (`ibex_minimal_synth.sv`,
 # `ibex_full_synth.sv`, the same ports in both). A variant without a row gets ports of its own
 # (`scan_en`, `scan_in_<n>`, `scan_out_<n>`).

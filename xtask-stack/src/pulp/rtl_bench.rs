@@ -925,7 +925,7 @@ impl Variant {
     /// # Errors
     /// The list cannot be read or has no source.
     pub(crate) fn file_list(&self, pkg: &Path) -> Result<FileList> {
-        let text = super::elaborate::read(&pkg.join(&self.files))?;
+        let text = super::host::read(&pkg.join(&self.files))?;
         let mut list = filelist::parse(&text, &self.design_dir(pkg))
             .with_context(|| format!("{}: {}", self.id, self.files))?;
         list.include_dirs = self
@@ -1090,7 +1090,7 @@ fn parameter_text(design: &str, key: &str, v: &toml::Value) -> Result<String> {
 /// The manifest cannot be read or has no such variant.
 pub(crate) fn variant_of(root: &Path, id: &str) -> Result<Variant> {
     let manifest = super::set::Corpus::RtlBench.manifest();
-    let m = Manifest::parse(&super::elaborate::read(&root.join(&manifest))?)?;
+    let m = Manifest::parse(&super::host::read(&root.join(&manifest))?)?;
     m.variant
         .into_iter()
         .find(|v| v.id == id)
@@ -1101,14 +1101,14 @@ pub(crate) fn variant_of(root: &Path, id: &str) -> Result<Variant> {
 pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
     let periods = Periods::builtin()?;
     let overlay = Overlay::builtin()?;
-    let text = super::elaborate::read(&pkg.join("MANIFEST.toml"))?;
+    let text = super::host::read(&pkg.join("MANIFEST.toml"))?;
     let pm: PackageManifest = toml::from_str(&text).context("parsing MANIFEST.toml")?;
     let mut designs: BTreeMap<String, DesignFile> = BTreeMap::new();
     let mut variants = Vec::new();
     for v in pm.variant {
         if !designs.contains_key(&v.design) {
             let path = pkg.join("designs").join(&v.design).join("design.toml");
-            let d: DesignFile = toml::from_str(&super::elaborate::read(&path)?)
+            let d: DesignFile = toml::from_str(&super::host::read(&path)?)
                 .with_context(|| format!("parsing {}", path.display()))?;
             designs.insert(v.design.clone(), d);
         }
@@ -1988,7 +1988,7 @@ mod tests {
         let pkg = std::path::PathBuf::from(pkg);
         let upstream = std::fs::read(pkg.join(&r.upstream)).unwrap();
         assert_eq!(
-            super::super::elaborate::sha256_hex(&upstream),
+            super::super::host::sha256_hex(&upstream),
             r.upstream_sha256
         );
         let up = header_words(&String::from_utf8(upstream).unwrap());

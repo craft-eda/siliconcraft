@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use super::elaborate::read;
+use super::host::read;
 use super::manifest::{MANIFEST, Manifest};
 
 /// The list file.

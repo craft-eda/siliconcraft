@@ -463,7 +463,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let sdc = std::path::absolute(&o.sdc)?;
     let limits = (o.timeout_s.unwrap_or(1800), o.mem_cap_gib.unwrap_or(16));
     crate::ref_pnr::check_mem_cap(limits.1, crate::ref_pnr::mem_available_kib()?)?;
-    let threads = o.threads.unwrap_or_else(crate::pulp::physical_cores);
+    let threads = o.threads.unwrap_or_else(crate::pulp::host::physical_cores);
     let sc = crate::ref_designs::sc_binary(root)?;
     let mut kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
     // The views of the macros join the kit: their libraries for `siliconcraft`, their LEF and Liberty
@@ -505,7 +505,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     };
     let stamp = crate::place_eval::now_stamp();
     let work_root = root.join("out/route-eval").join(&stamp);
-    let load_start = crate::pulp::load_average();
+    let load_start = crate::pulp::host::load_average();
     let mut rows = Vec::new();
     for p in &list {
         let def = std::path::absolute(&p.def)?;
@@ -662,7 +662,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         max_layer: grid.max_layer.clone(),
         layer_adjustment: o.layer_adjustment,
         load_average_start: load_start,
-        load_average_end: crate::pulp::load_average(),
+        load_average_end: crate::pulp::host::load_average(),
         openroad: openroad.map(|x| x.4),
         rows,
     };

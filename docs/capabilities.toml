@@ -202,7 +202,7 @@ need = "Liberty and LEF of a FinFET or nanosheet node, read unmodified, for synt
 reference = "ORFS asap7 and gt2n platforms"
 status = "in-progress"
 issues = [754]
-note = "ASAP7 RVT TT: the five Liberty groups in one library with the 1x tech and cell LEF; corpus target `sc-synth-asap7`. The corpus kit `asap7-mvt` loads the three Vt classes of one site (all cell LEF and Liberty files, the class of each Liberty file declared in the build input). GT2N not read"
+note = "ASAP7 RVT TT: the five Liberty groups in one library with the 1x tech and cell LEF; corpus target `sc-pnr-asap7`. The corpus kit `asap7-mvt` loads the three Vt classes of one site (all cell LEF and Liberty files, the class of each Liberty file declared in the build input). GT2N not read"
 
 [[capability]]
 guide = "preparing/kits-and-libraries#wire-rc-of-the-layers"

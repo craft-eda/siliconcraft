@@ -537,13 +537,6 @@ impl Runner {
     pub(crate) fn read(&self, job: &Job) -> Result<Run> {
         self.run_with(job, false, &Macros::read_only())
     }
-
-    /// Like `run`, with the macro libraries loaded and the black boxes passed to
-    /// `elaborate`.
-    pub(crate) fn run_with_macros(&self, job: &Job, macros: &Macros) -> Result<Run> {
-        self.run_with(job, false, macros)
-    }
-
     /// Like `run`; with `text_check` the Word IR is also printed as text, read back and
     /// compared (`text_round_trip`).
     pub(crate) fn run_checked(&self, job: &Job, text_check: bool) -> Result<Run> {

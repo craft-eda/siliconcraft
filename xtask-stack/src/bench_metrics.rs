@@ -39,7 +39,7 @@ use crate::pulp::pnr;
 pub(crate) const REGISTRY_FILE: &str = "bench/metrics.toml";
 
 /// The stages of the benchmark pages that own metrics.
-const STAGES: [&str; 4] = ["synth", "placement", "cts", "routing"];
+const STAGES: [&str; 3] = ["placement", "cts", "routing"];
 
 /// The fields that name an element of an array of objects, the first present wins.
 const KEY_FIELDS: [&str; 7] = [
@@ -691,7 +691,7 @@ host_bound = true
             r#"
 [[metric]]
 key = "uniquify.copies"
-stage = "synth"
+stage = "placement"
 label = "copies"
 unit = ""
 digits = 0
@@ -865,7 +865,7 @@ ignore = true
 
 [[metric]]
 key = "s.*"
-stage = "synth"
+stage = "placement"
 label = "L"
 unit = ""
 digits = 0
@@ -890,7 +890,7 @@ ignore = true
     fn a_bad_registry_is_refused_with_the_key() {
         let one = |body: &str| {
             let text = format!(
-                "[[metric]]\nkey = \"load.cells\"\nstage = \"synth\"\nlabel = \"L\"\nunit = \"\"\ndigits = 0\n{body}"
+                "[[metric]]\nkey = \"load.cells\"\nstage = \"placement\"\nlabel = \"L\"\nunit = \"\"\ndigits = 0\n{body}"
             );
             format!("{:#}", Registry::parse(&text).unwrap_err())
         };
@@ -1070,7 +1070,7 @@ better = "none"
                 want("cost.global.wall_s", "placement", "global: Wall time"),
                 want(
                     "cost.timing_correlate.wall_s",
-                    "synth",
+                    "placement",
                     "timing_correlate: Wall time"
                 ),
             ]
@@ -1141,10 +1141,7 @@ better = "none"
             .filter(|m| m.stage_timing)
             .map(|m| (m.stage.as_deref().unwrap_or_default(), m.key.as_str()))
             .collect();
-        let mut want: Vec<(String, String)> = ["setup_wns_ps", "setup_tns_ps", "violating"]
-            .iter()
-            .map(|l| ("synth".to_owned(), format!("timing_correlate.{l}")))
-            .collect();
+        let mut want: Vec<(String, String)> = Vec::new();
         for (stage, step) in [("placement", "timing_legal"), ("cts", "timing_hold")] {
             for leaf in [
                 "setup_wns_ps",

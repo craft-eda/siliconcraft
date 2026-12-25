@@ -99,17 +99,6 @@ pub(crate) fn translate(args: &[String]) -> Result<Applied> {
     Ok(Applied { knobs, inherent })
 }
 
-/// Fails unless `tcl` (the package's `common/yosys.tcl`) still passes every option of
-/// `PACKAGE_ARGS`, so a change of the package cannot leave the list out of date.
-pub(crate) fn check_package_args(tcl: &str) -> Result<()> {
-    for arg in PACKAGE_ARGS {
-        if !tcl.contains(arg) {
-            bail!("common/yosys.tcl of the package no longer passes `{arg}`");
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,16 +206,5 @@ mod tests {
         for v in &m.variant {
             translate(&v.slang_args).unwrap_or_else(|e| panic!("{}: {e}", v.id));
         }
-    }
-
-    #[test]
-    fn the_package_script_is_checked_for_the_options() {
-        let tcl = "set read_args [list --compat-mode --compat=vcs \\\n --allow-use-before-declare \\\n --best-effort-hierarchy]";
-        check_package_args(tcl).unwrap();
-        let e = check_package_args(&tcl.replace("--compat=vcs", "")).unwrap_err();
-        assert_eq!(
-            e.to_string(),
-            "common/yosys.tcl of the package no longer passes `--compat=vcs`"
-        );
     }
 }

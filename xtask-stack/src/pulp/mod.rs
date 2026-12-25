@@ -1,13 +1,11 @@
 //! `cargo xtask bench corpus`: the PULP benchmark suite as a corpus.
 //!
 //! The package comes from nix (`SC_PULP_BENCH`, `nix/pulp-bench.nix`) in `nix develop .#synth`
-//! and `.#ref`. `manifest` writes or checks `bench/corpus/pulp.toml` from it; `elaborate`
-//! runs one elaboration target over the variants and writes a result file under
-//! `bench/results/corpus/pulp/` with `--record`, else `target/bench/`. Results are tracking only.
+//! and `.#ref`. `manifest` writes or checks `bench/corpus/pulp.toml` from it; `pnr` takes the
+//! variants through the flow and writes a result file under `bench/results/corpus/pulp/` with
+//! `--record`, else `target/bench/`. Results are tracking only.
 
 pub(crate) mod budget;
-pub(crate) mod elaborate;
-pub(crate) use elaborate::{load_average, physical_cores};
 pub(crate) mod arm_sets;
 pub(crate) mod arms;
 pub(crate) mod buffering;
@@ -21,6 +19,7 @@ pub(crate) mod explain;
 pub(crate) mod filelist;
 pub(crate) mod front;
 pub(crate) mod grade;
+pub(crate) mod host;
 pub(crate) mod identity;
 pub(crate) mod kit;
 pub(crate) mod macros;
@@ -34,9 +33,11 @@ pub(crate) mod results;
 #[cfg(test)]
 pub(crate) mod routed_reference;
 pub(crate) mod rtl_bench;
+pub(crate) mod rtl_job;
 pub(crate) mod rtl_macros;
 pub(crate) mod scan;
 pub(crate) mod sdc_overlay;
+pub(crate) mod select;
 pub(crate) mod set;
 pub(crate) mod signoff;
 pub(crate) mod slang_args;
@@ -47,14 +48,12 @@ pub(crate) mod summary;
 pub(crate) mod synth;
 pub(crate) mod timing;
 pub(crate) mod utilisation;
-pub(crate) mod windows;
 
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use clap::{Subcommand, ValueEnum};
+use clap::Subcommand;
 
-pub use elaborate::Tool;
 pub use set::Corpus;
 
 /// The options of `bench corpus pnr` that make an arm of the search measurement.
@@ -109,165 +108,6 @@ pub enum Action {
         #[arg(long, conflicts_with = "corpus")]
         all_corpora: bool,
     },
-    /// Elaborate the variants of the manifest and write a result file (tracking only). `siliconcraft`
-    /// runs `read` and `elaborate` with the pinned slang worker (`nix develop
-    /// .#synth`); `yosys` runs the package's own `make elaborate` with `SC_YOSYS` (`nix develop
-    /// .#ref`) in a writable copy of the package under `out/corpus/`.
-    Elaborate {
-        /// The corpus.
-        #[arg(long, value_enum, default_value_t = Corpus::Pulp)]
-        corpus: Corpus,
-        /// The tool that elaborates.
-        #[arg(long, value_enum, default_value_t = Tool::Sc)]
-        tool: Tool,
-        /// A variant (`design.variant`); repeatable. All of the manifest when none is given.
-        #[arg(long = "variant", value_name = "ID")]
-        variants: Vec<String>,
-        /// Skip variants whose cell count estimate is above this (`20k`, `5M`).
-        #[arg(long, value_name = "CELLS", default_value = "5M")]
-        max_size: String,
-        /// The time limit of one variant, in seconds. A variant that reaches it is killed and
-        /// recorded as `timeout`.
-        #[arg(long, value_name = "SECONDS", default_value_t = 1800)]
-        timeout: u64,
-        /// The memory cap of one variant, in GiB: the sum of the resident sets of the process
-        /// and its children, read every 100 ms. A variant above it is killed and recorded as
-        /// `memory_cap`.
-        #[arg(long, value_name = "GIB", default_value_t = 24)]
-        mem_cap: u64,
-        /// Print the summary but write no result file.
-        #[arg(long)]
-        dry: bool,
-        /// Write the result file to `bench/results/` (needs a clean tree and a HEAD reachable from
-        /// `origin/main`). Without it the file goes to `target/bench/`.
-        #[arg(long, conflicts_with = "dry")]
-        record: bool,
-        /// After the result file, write a Markdown summary (counts per status, newly ok, no
-        /// longer ok) against the newest recorded result of the target to this file.
-        #[arg(long, value_name = "PATH", conflicts_with = "dry")]
-        summary: Option<PathBuf>,
-        /// With `--tool sc`: read the variants without the Slang options (every knob of them
-        /// at its default). The rows then say `slang_args_applied = false`. It is the baseline
-        /// that shows what the options change.
-        #[arg(long)]
-        no_slang_options: bool,
-    },
-    /// Take the variants through our synthesis flow with the sky130 HD library (`lib.load`,
-    /// `read`, `elaborate`, `lower`, `dce`, `logic_opt`, `clock_gating`, `map`,
-    /// `ties`, `synth.check`, `io.write_verilog`), one `siliconcraft run` per step, and
-    /// write a result file (tracking only). Needs `nix develop .#synth`.
-    Synth {
-        /// The corpus. With `rtl-bench` the libraries and macro views come from its manifest as
-        /// for `elaborate`, a variant reads the constraint files the package lists for it, the
-        /// Tcl scripts first, with the Tcl variables of its kit (the row names the files), and
-        /// one without files reads an empty constraint file (the row says so). The timing steps
-        /// and `--equiv` do not apply.
-        #[arg(long, value_enum, default_value_t = Corpus::Pulp)]
-        corpus: Corpus,
-        /// A variant (`design.variant`); repeatable. All of the manifest when none is given.
-        #[arg(long = "variant", value_name = "ID")]
-        variants: Vec<String>,
-        /// Skip variants whose cell count estimate is above this (`20k`, `5M`).
-        #[arg(long, value_name = "CELLS", default_value = "5M")]
-        max_size: String,
-        /// The CPU time limit of one variant (the sum over its steps and their processes), in
-        /// seconds. The step that reaches it is killed and recorded as `timeout`. The wall
-        /// time limit is 4 times this. Given, it applies to every selected variant. Without it a variant has the limit of its `[[cpu_limit]]`
-        /// row of the overlay for the kit, else 2200 s,
-        /// which is above the 1800 s of earlier sweeps because the buffer step of the larger
-        /// variants costs about 1300 CPU s.
-        #[arg(long, value_name = "SECONDS")]
-        cpu_limit: Option<u64>,
-        /// The memory cap of one step, in GiB (the sum of the resident sets of the tree).
-        /// Default: the memory of the host divided by `--jobs`. The command refuses a value
-        /// with `--jobs` times it above the memory of the host.
-        #[arg(long, value_name = "GIB")]
-        mem_cap: Option<u64>,
-        /// How many variants run at the same time. The time limit counts wall time, so on a
-        /// loaded host fewer jobs give fewer timeouts.
-        #[arg(long, value_name = "N", default_value_t = 1)]
-        jobs: usize,
-        /// Print the summary but write no result file.
-        #[arg(long)]
-        dry: bool,
-        /// Write the result file to `bench/results/` (needs a clean tree and a HEAD reachable from
-        /// `origin/main`). Without it the file goes to `target/bench/`.
-        #[arg(long, conflicts_with = "dry")]
-        record: bool,
-        /// After the result file, write a Markdown summary (counts per status, newly ok, no
-        /// longer ok) against the newest recorded result of the target to this file.
-        #[arg(long, value_name = "PATH", conflicts_with = "dry")]
-        summary: Option<PathBuf>,
-        /// Check each netlist against its RTL with `equiv.netlist` as a last step `equiv`,
-        /// with the clock and resets of `bench/corpus/pulp-equiv.toml` (a variant without an
-        /// entry fails at `setup`). The result goes to the target `sc-synth-equiv-sky130`, and
-        /// the verdict, statistics and report of each check stay in its log folder.
-        #[arg(long)]
-        equiv: bool,
-        /// `equiv.time_s` of each check, in seconds: the guard against hangs, not a budget.
-        /// Without it the check uses the default of the knob. Its CPU time counts against
-        /// `--cpu-limit` too.
-        #[arg(long, value_name = "SECONDS")]
-        equiv_time: Option<u64>,
-        /// The technology kit: `sky130` (`sky130_fd_sc_hd`, target `sc-synth-sky130`) or `asap7`
-        /// (asap7sc7p5t RVT TT, `SC_ASAP7`, target `sc-synth-asap7`).
-        #[arg(long, value_enum, default_value = "sky130")]
-        kit: kit::Kit,
-        /// What the flow does between the technology map and the check: `full` (default)
-        /// runs the stage `buffer` with a design-rule count before and after, `logical` runs
-        /// the stage `logical_trees` (the trees of the nets that one stage of the largest
-        /// buffer cannot carry, no trial placement), `off` neither (the baseline of the cost of
-        /// the buffering). The stage `uniquify` runs in every mode.
-        #[arg(long, value_enum, default_value_t = synth::DEFAULT_BUFFERING)]
-        buffering: synth::Buffering,
-        /// `run.threads` of every `siliconcraft run` of the flow. Default: the physical cores of the host
-        /// (the distinct core ids of `/sys/devices/system/cpu`; the logical count when the
-        /// topology cannot be read). The sweep file records it. A `--set run.threads=N` is
-        /// refused: use this option.
-        #[arg(long, value_name = "N")]
-        threads: Option<u32>,
-        /// A knob for the steps of the flow, `NAME=VALUE` (a TOML value), after the knobs of
-        /// the harness. For experiments: the result is not recorded (`--record` is refused).
-        #[arg(long = "set", value_name = "NAME=VALUE")]
-        set: Vec<String>,
-        /// The clock period in ps of every variant, instead of the one of the manifest (a
-        /// measurement, for example the loose period of a first run). Refused with `--record`;
-        /// each row records its period and says it came from here.
-        #[arg(long, value_name = "PS")]
-        period_ps: Option<u64>,
-        /// Keep the sign-off files of each variant in `signoff/` of its folder: the trial
-        /// placement the stage `buffer` ends on as DEF (`def_out`), the netlist and the constraint
-        /// file the flow read. Needs `--buffering full`; refused with `--record`, because the file
-        /// is written inside the measured buffer step.
-        #[arg(long)]
-        signoff: bool,
-        /// Sample this many logic nodes of the Bit IR after the stage `logic_opt` (and of the
-        /// netlist read back after the stage `map`, when the flow runs that far, see `--to`), and
-        /// find the exact XAG optimum of every kept cut of 4 to 6 leaves: the distribution of
-        /// the gap per design. A measurement: refused with `--record`.
-        #[arg(long, value_name = "N", conflicts_with = "record")]
-        windows: Option<usize>,
-        /// The seed of the draw of `--windows`.
-        #[arg(long, value_name = "SEED", default_value_t = 1, requires = "windows")]
-        window_seed: u64,
-        /// The conflict budget of one SAT call of `--windows` (one gate count of one window
-        /// class); a call that uses it leaves the class open.
-        #[arg(long, value_name = "N", default_value_t = 20000, requires = "windows")]
-        window_conflicts: u64,
-        /// EPFL corpus only, a research table: per circuit, the AIG before and after
-        /// the stage `logic_opt`, each command of its scripts, and published ABC scripts run on its
-        /// input, each with the LUT-6 count of our cover or of ABC's mapper
-        /// (`pulp/epfl_gap.rs`). Printed after each circuit; nothing is recorded.
-        #[arg(long)]
-        abc_scripts: bool,
-        /// EPFL corpus only, a research table: per circuit, the best published LUT-6 netlist
-        /// (`SC_EPFL_BEST`, `best_results/size`) read by `sc-blif`, checked against the
-        /// circuit, its structure (LUTs, levels, cone sizes, sharing) next to our LUT-6 size
-        /// cover, and our flow run on that netlist, with and without the stage `logic_opt`
-        /// (`pulp/epfl_best.rs`). Printed after each circuit; nothing is recorded.
-        #[arg(long)]
-        best: bool,
-    },
     /// Prints, per design, the spread of the figures of runs that differ in one setting (for
     /// example `--set run.seed=1..4`): the wirelength after each placement step, the setup
     /// slack of our timer after legalisation, detailed placement and `repair_legal`, and the
@@ -279,10 +119,9 @@ pub enum Action {
         #[arg(value_name = "RUN", required = true)]
         runs: Vec<PathBuf>,
     },
-    /// Names the targets whose newest result is out of date: no result, a dirty one, a commit
-    /// that is not on `--main`, or a change to the inputs of the sweeps since that commit.
-    /// Prints one line per target. With `GITHUB_OUTPUT` set it appends `run`, `elaborate`,
-    /// `synth`, `pnr` and `sha`.
+    /// Tells whether the newest result of the place-and-route sweep is out of date: no result,
+    /// a dirty one, a commit that is not on `--main`, or a change to the inputs of the sweep
+    /// since that commit. With `GITHUB_OUTPUT` set it appends `pnr` and `sha`.
     Stale {
         /// Treat every target as stale.
         #[arg(long)]
@@ -479,6 +318,19 @@ pub enum Action {
         /// `bench timing-correlate --design ibex.minimal --rtl-trace`.
         #[arg(long, conflicts_with = "front_summary")]
         rtl_trace: bool,
+        /// Check the post-synthesis netlist (`out/netlist.v` of the step `verilog`, before any
+        /// placement) against its RTL with `equiv.netlist`, as the steps `equiv_record` and
+        /// `equiv` after `verilog`, with the clock and resets of `bench/corpus/pulp-equiv.toml`
+        /// (a variant without an entry fails at `setup`). The verdict, statistics and report of
+        /// each check stay in `equiv/` of its log folder, also when the check fails. The PULP
+        /// corpus and the flow of ours only; not with the front modes.
+        #[arg(long, conflicts_with_all = ["front", "front_at", "min_search", "front_summary"])]
+        equiv: bool,
+        /// `equiv.time_s` of each check, in seconds: the guard against hangs, not a budget.
+        /// Without it the check uses the default of the knob. Its CPU time counts against the
+        /// budget of its stage too.
+        #[arg(long, value_name = "SECONDS", requires = "equiv")]
+        equiv_time: Option<u64>,
     },
     /// The byte identity check and the cost record of the flows. Runs the front points of
     /// `ibex.minimal` (8000 ps), `cvfpu.fp32_fma` (20000 ps) and `serial_link.default`
@@ -622,19 +474,6 @@ pub enum Action {
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
-    /// One variant through our frontend, for `elaborate`: writes its outcome as JSON.
-    #[command(hide = true)]
-    ElaborateOne {
-        #[arg(long, value_enum, default_value_t = Corpus::Pulp)]
-        corpus: Corpus,
-        #[arg(long)]
-        variant: String,
-        #[arg(long)]
-        out: PathBuf,
-        /// Read the variant without the Slang options.
-        #[arg(long)]
-        no_slang_options: bool,
-    },
 }
 
 /// The timing repair steps of `--timing-steps`: a comma separated subset of
@@ -700,98 +539,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             }
             Ok(())
         }
-        Action::Elaborate {
-            corpus,
-            tool,
-            variants,
-            max_size,
-            timeout,
-            mem_cap,
-            dry,
-            record,
-            summary,
-            no_slang_options,
-        } => elaborate::run(
-            root,
-            &elaborate::Options {
-                corpus: *corpus,
-                tool: *tool,
-                variants: variants.clone(),
-                max_cells: manifest::parse_cells(max_size)?,
-                max_size: max_size.clone(),
-                timeout_s: *timeout,
-                mem_cap_mib: mem_cap * 1024,
-                dry: *dry,
-                record: *record,
-                summary: summary.clone(),
-                with_slang_args: !*no_slang_options,
-            },
-        ),
-        Action::Synth {
-            corpus,
-            variants,
-            max_size,
-            cpu_limit,
-            mem_cap,
-            jobs,
-            dry,
-            record,
-            summary,
-            equiv,
-            equiv_time,
-            kit,
-            buffering,
-            threads,
-            set,
-            period_ps,
-            signoff,
-            windows,
-            window_seed,
-            window_conflicts,
-            abc_scripts,
-            best,
-        } => synth::run(
-            root,
-            &synth::Options {
-                corpus: *corpus,
-                variants: variants.clone(),
-                max_cells: manifest::parse_cells(max_size)?,
-                max_size: max_size.clone(),
-                cpu_limit_s: *cpu_limit,
-                mem_cap_mib: mem_cap.map(|g| g * 1024),
-                jobs: *jobs,
-                dry: *dry,
-                record: *record,
-                summary: summary.clone(),
-                to: None,
-                profile: None,
-                equiv: if *equiv {
-                    Some(synth::EquivRun {
-                        time_s: *equiv_time,
-                        table: synth::equiv_table(&std::fs::read_to_string(
-                            root.join(synth::EQUIV_TABLE),
-                        )?)?,
-                    })
-                } else {
-                    None
-                },
-                kit: *kit,
-                buffering: *buffering,
-                threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
-                extra_sets: set.clone(),
-                period_ps: *period_ps,
-                signoff: *signoff,
-                keep_netlist: false,
-                windows: windows.map(|count| windows::WindowsRun {
-                    count,
-                    seed: *window_seed,
-                    conflicts: *window_conflicts,
-                }),
-                abc_scripts: *abc_scripts,
-                best: *best,
-            },
-        )
-        .map(|_| ()),
         Action::Pnr {
             corpus,
             variants,
@@ -824,6 +571,8 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             change,
             explain,
             rtl_trace,
+            equiv,
+            equiv_time,
         } => {
             let ArmArgs {
                 target_set,
@@ -843,7 +592,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 dry: *dry,
                 record: *record,
                 kit: *kit,
-                threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
+                threads: threads.map_or_else(host::physical_cores, |t| t.max(1)),
                 compare: false,
                 extra_sets: set.clone(),
                 stop_after: stop_after.clone(),
@@ -892,10 +641,14 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     *front_summary,
                 ),
                 rtl_trace: rtl_trace.then(Vec::new),
+                equiv: equiv.then_some(pnr::Equiv {
+                    time_s: *equiv_time,
+                }),
                 summary: summary.clone(),
             };
             pnr::check_buffer_order(&options, *front_summary)?;
             pnr::check_rtl_trace(&options)?;
+            pnr::check_equiv(&options)?;
             pnr::load_rtl_traces(&mut options, root)?;
             if *front_summary {
                 pnr::front_summary(
@@ -965,7 +718,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 dry: true,
                 record: false,
                 kit: *kit,
-                threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
+                threads: threads.map_or_else(host::physical_cores, |t| t.max(1)),
                 compare: true,
                 extra_sets: set.clone(),
                 stop_after: None,
@@ -982,6 +735,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 timing_steps: pnr::TIMING_STEPS.map(str::to_owned).to_vec(),
                 buffer_order: pnr::BufferOrder::Synthesis,
                 rtl_trace: None,
+                equiv: None,
                 summary: None,
             },
         )
@@ -995,12 +749,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             cpu_limit,
             alloc,
         } => profile::run(root, variant, to, *cpu_limit, *alloc),
-        Action::ElaborateOne {
-            corpus,
-            variant,
-            out,
-            no_slang_options,
-        } => elaborate::one(root, *corpus, variant, out, !*no_slang_options),
         Action::Measure {
             timeout,
             cap_kib,
@@ -1019,37 +767,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 grace: proctree::STOP_GRACE,
             },
         ),
-    }
-}
-
-/// The name of the tool as `--tool` takes it.
-impl std::fmt::Display for Tool {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let v = self.to_possible_value();
-        f.write_str(v.as_ref().map_or("?", |v| v.get_name()))
-    }
-}
-
-#[cfg(all(test, not(target_os = "linux")))]
-mod platform_tests {
-    use super::*;
-
-    #[test]
-    fn elaborate_refuses_before_reading_inputs_or_starting_tools() {
-        let action = Action::Elaborate {
-            corpus: Corpus::Pulp,
-            tool: Tool::Sc,
-            variants: Vec::new(),
-            max_size: "5M".to_owned(),
-            timeout: 1,
-            mem_cap: 1,
-            dry: false,
-            record: false,
-            summary: None,
-            no_slang_options: false,
-        };
-        let err = run(Path::new("/nonexistent"), &action).unwrap_err();
-        assert_eq!(err.to_string(), "process tree measurement requires Linux");
     }
 }
 

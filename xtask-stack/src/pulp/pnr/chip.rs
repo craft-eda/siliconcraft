@@ -18,7 +18,8 @@ use sc_app::PdnKnobs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::super::elaborate::{read, select_in};
+use super::super::host::read;
+use super::super::select::select_in;
 use super::super::kit::{Kit, TapKit};
 use super::super::results::Skipped;
 use super::super::rtl_bench;
@@ -373,7 +374,7 @@ pub(super) fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
         .with_context(|| format!("no row for {} in {FLOORPLAN}", env.o.kit.id()))?;
     let runner = crate::corpus::Runner::new()?;
     let (job, macros) =
-        super::super::elaborate::rtl_bench_job(env.root, &v.id, true, &runner, env.o.kit)?;
+        super::super::rtl_job::rtl_bench_job(env.root, &v.id, true, &runner, env.o.kit)?;
     let work = env.logs.join(&v.id);
     std::fs::create_dir_all(&work)?;
     let cons = constraints(env, &v.id, &work)?;
@@ -447,7 +448,7 @@ pub(super) fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
     let mut sclibs = env.sclibs.to_vec();
     sclibs.extend(macros.sclibs.iter().cloned());
     let black_boxes = (!macros.black_boxes.is_empty()).then(|| Value::Array(macros.black_boxes));
-    let back = super::back_steps_with(&cons, &fp, env.tap, None, None, env.timer_knobs, &[])?;
+    let back = super::back_steps_with(&cons, &fp, env.tap, None, None, env.timer_knobs, &[], None)?;
     let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
     let flow = work.join("flow.toml");
     std::fs::write(&flow, flow_text)?;

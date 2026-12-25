@@ -1,4 +1,4 @@
-# CPU time limits of the synthesis sweep (`cargo xtask bench corpus synth`) for the PULP
+# CPU time limits of the synthesis flow (`synth::run`) for the PULP
 # variants whose flow costs more than the default limit, written by hand as corpus data
 # (`xtask-stack/src/pulp/cpu_limits.rs` reads this file; the rtl-bench corpus has the same rows in
 # `rtl-bench-overlay.toml`). A row is the measured CPU time of a stated run times a margin, with

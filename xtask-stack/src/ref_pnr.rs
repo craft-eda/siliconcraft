@@ -1610,7 +1610,7 @@ impl FullJob {
                 });
                 continue;
             }
-            let load = crate::pulp::load_average();
+            let load = crate::pulp::host::load_average();
             std::fs::write(out.run.load_file(s), &load)?;
             let (m, log) = out.run.stage(s)?;
             println!("orfs: {} [load {load}]", stage_row(s.name, &m));
@@ -1723,7 +1723,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     };
     let timeout_s = setting(o.timeout_s, DEFAULT_TIMEOUT_S);
     let mem_cap_gib = setting(o.mem_cap_gib, DEFAULT_MEM_CAP_GIB);
-    let threads = setting(o.threads, crate::pulp::physical_cores());
+    let threads = setting(o.threads, crate::pulp::host::physical_cores());
     check_mem_cap(mem_cap_gib.value, mem_available_kib()?)?;
 
     let out = root.join("out/ref-pnr").join(&job.slug);
@@ -1784,7 +1784,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             |name| format!("design {name}")
         ),
         o.kit.name(),
-        crate::pulp::load_average(),
+        crate::pulp::host::load_average(),
     );
 
     let run = OrfsRun::prepare(
@@ -1925,7 +1925,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         }
         println!("routed files in {}", dir.display());
     }
-    println!("load average {}", crate::pulp::load_average());
+    println!("load average {}", crate::pulp::host::load_average());
     Ok(())
 }
 

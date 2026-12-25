@@ -386,6 +386,7 @@ fn run_flow(root: &Path, o: &Opts, design: &str, stop: &str) -> Result<PathBuf> 
             margin: crate::pulp::pnr::Margin::Meet,
             flow: crate::pulp::pnr::Flow::Ours,
             keep_steps: keep,
+            equiv: None,
             logs: None,
             macro_def: None,
             macro_placer: None,
@@ -458,7 +459,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
             };
             let ck = checkpoint(&logs, d, o.threads, step)?;
             println!("{d} {p}: measuring {}", ck.display());
-            let load0 = crate::pulp::load_average();
+            let load0 = crate::pulp::host::load_average();
             let started = std::time::Instant::now();
             let clock = || started.elapsed().as_secs_f64();
             let me = sc_kernel::run_at(o.threads, || {
@@ -479,7 +480,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("{}: {}", e.code().as_str(), e.message))?
             .map_err(|e| anyhow::anyhow!("{}: {}", e.code().as_str(), e.message))?;
             let total = started.elapsed().as_secs_f64();
-            let rep = point_report(d, p, &me, total, (load0, crate::pulp::load_average()));
+            let rep = point_report(d, p, &me, total, (load0, crate::pulp::host::load_average()));
             let file = out_dir.join(format!("{d}-{p}.json"));
             std::fs::write(&file, serde_json::to_string_pretty(&rep)? + "\n")?;
             println!("wrote {}", file.display());

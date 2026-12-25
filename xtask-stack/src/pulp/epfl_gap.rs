@@ -1,4 +1,4 @@
-//! `bench corpus synth --corpus epfl --abc-scripts`: a research table that says where the LUT-6
+//! A research table (`synth::Options::abc_scripts`, no command sets it) that says where the LUT-6
 //! gap of an EPFL circuit comes from.
 //!
 //! Per circuit it takes the AIG that the stage `logic_opt` reads (the checkpoint of the step

@@ -113,8 +113,8 @@ mod tests {
         let prev = p(&[("a", "ok"), ("b", "ok"), ("c", "timeout")]);
         let new = p(&[("a", "ok"), ("b", "error"), ("c", "ok")]);
         assert_eq!(
-            markdown("sc-elaborate", "f.json", Some(&prev), &new),
-            "### sc-elaborate\n\nResult file: `f.json`\n\n| error | ok |\n| --- | --- |\n| 1 | 2 |\n\nNewly ok: c\nNo longer ok: b\n"
+            markdown("sc-pnr-sky130", "f.json", Some(&prev), &new),
+            "### sc-pnr-sky130\n\nResult file: `f.json`\n\n| error | ok |\n| --- | --- |\n| 1 | 2 |\n\nNewly ok: c\nNo longer ok: b\n"
         );
     }
 
@@ -141,22 +141,22 @@ mod tests {
     fn write_compares_with_the_newest_other_file() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let d = root.join(Corpus::Pulp.results_dir()).join("sc-elaborate");
+        let d = root.join(Corpus::Pulp.results_dir()).join("sc-pnr-sky130");
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("20260101T000000Z-sc-elaborate.json"), "old").unwrap();
-        std::fs::write(d.join("20270101T000000Z-sc-elaborate.json"), "self").unwrap();
+        std::fs::write(d.join("20260101T000000Z-sc-pnr-sky130.json"), "old").unwrap();
+        std::fs::write(d.join("20270101T000000Z-sc-pnr-sky130.json"), "self").unwrap();
         std::fs::write(d.join(".DS_Store"), "x").unwrap();
         let out = root.join("s.md");
         let read: Reader = |t| {
             assert_eq!(t, "old");
             Ok(p(&[("a", "timeout")]))
         };
-        let written = root.join("target/20270101T000000Z-sc-elaborate.json");
+        let written = root.join("target/20270101T000000Z-sc-pnr-sky130.json");
         write(
             root,
             &out,
             Corpus::Pulp,
-            "sc-elaborate",
+            "sc-pnr-sky130",
             &written,
             &p(&[("a", "ok")]),
             read,

@@ -3,7 +3,7 @@
 # Each entry names the variant, the source in its file list (relative to the package root), the
 # SHA-256 of that source as the copy was made from it, the copy and the reason. A package whose
 # source has another hash stops the variant at `setup`, so the copy is compared with the new
-# source before it is used again. `bench corpus elaborate` reads the package as it is.
+# source before it is used again.
 
 [[replace]]
 variant = "cva6.default"
@@ -51,7 +51,7 @@ description = "64-bit application-class RISC-V core, every memory as columns of 
 
 # A corpus variant with blocks: a variant of the package that runs `design.block` for each name
 # of `blocks` (the RTL name of a definition) right after `elaborate`, and runs synthesis only
-# (`bench corpus synth`; the variant has no `pnr` target). It reads the sources of its base
+# (the variant has no `pnr` target). It reads the sources of its base
 # unchanged, so it needs no `[[replace]]` entry.
 [[derived]]
 id = "mempool.minpool_blocks"

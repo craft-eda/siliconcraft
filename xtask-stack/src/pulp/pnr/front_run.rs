@@ -1271,7 +1271,7 @@ fn grades_from_sweep(
     reason = "the stamp of a result file names when it ran; no result reads it"
 )]
 pub(crate) fn grade_summary(root: &std::path::Path, o: &Options, args: &GradeArgs) -> Result<()> {
-    let head = super::super::elaborate::git(root, &["rev-parse", "HEAD"]);
+    let head = super::super::host::git(root, &["rev-parse", "HEAD"]);
     if head.is_empty() {
         bail!(
             "cannot read HEAD of {}: the commit under test is unknown",
@@ -1550,6 +1550,7 @@ pub(super) mod tests {
             margin: crate::pulp::pnr::Margin::Meet,
             flow: Flow::Ours,
             keep_steps: Vec::new(),
+            equiv: None,
             logs: None,
             period_ps: None,
             macro_def: None,

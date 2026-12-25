@@ -4,7 +4,7 @@
 # `[[kit]]` is the kit table of `pulp-macros.toml` (same reader). `[[variant]]` has one
 # `[[variant.module]]` for each macro module of the variant in `rtl-bench.toml` (the package
 # `macros` and the overlay rows; a test fails on a module without a row). The parameter sets
-# and the ports of a module are not here: `bench corpus elaborate` takes them from the
+# and the ports of a module are not here: `rtl_bench_job` takes them from the
 # elaboration of the variant (the exchange of the slang worker) and makes one cell for each
 # parameter set, whose pins are the ports bit by bit. What is here is our choice, per module,
 # with a reason: the size (`fixed_um2` + `per_bit_um2` times the stored bits, the bits being

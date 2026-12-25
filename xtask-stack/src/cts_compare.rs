@@ -826,7 +826,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let timeout_s = o.timeout_s.unwrap_or(1800);
     let mem_cap_gib = o.mem_cap_gib.unwrap_or(8);
     crate::ref_pnr::check_mem_cap(mem_cap_gib, crate::ref_pnr::mem_available_kib()?)?;
-    let threads = o.threads.unwrap_or_else(crate::pulp::physical_cores);
+    let threads = o.threads.unwrap_or_else(crate::pulp::host::physical_cores);
     let limits = (timeout_s, mem_cap_gib);
     let config_text = std::fs::read_to_string(root.join(crate::ref_synth::CONFIG))
         .with_context(|| crate::ref_synth::CONFIG.to_owned())?;
@@ -884,7 +884,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     };
     let stamp = crate::place_eval::now_stamp();
     let work_root = root.join("out/cts-compare").join(&stamp);
-    let load_start = crate::pulp::load_average();
+    let load_start = crate::pulp::host::load_average();
     println!(
         "inputs: sdc {}; threads {threads}; cells {}; slew limit {:?} ps; clock wire {} kOhm/um {} fF/um; knobs {:?}; refine {}; load average {load_start}",
         sdc.display(),
@@ -997,7 +997,7 @@ pub fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         refine: o.refine,
         openroad_version: version,
         load_average_start: load_start,
-        load_average_end: crate::pulp::load_average(),
+        load_average_end: crate::pulp::host::load_average(),
         rows,
     };
     let out = o.out.clone().unwrap_or_else(|| {

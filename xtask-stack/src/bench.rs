@@ -1701,7 +1701,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 &crate::synth_compare::Options {
                     designs: designs.clone(),
                     threads: threads
-                        .map_or_else(crate::pulp::elaborate::physical_cores, |t| t.max(1)),
+                        .map_or_else(crate::pulp::host::physical_cores, |t| t.max(1)),
                     equiv: !*no_equiv,
                     equiv_time: *equiv_time,
                     cpu_limit_s: *cpu_limit,
@@ -2183,7 +2183,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                         sweep: sweep.clone(),
                         designs: designs.clone(),
                         threads: threads.unwrap_or_else(|| {
-                            usize::try_from(crate::pulp::physical_cores()).unwrap_or(1)
+                            usize::try_from(crate::pulp::host::physical_cores()).unwrap_or(1)
                         }),
                     },
                 );

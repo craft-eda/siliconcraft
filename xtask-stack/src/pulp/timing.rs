@@ -1,4 +1,4 @@
-//! The timing columns of `bench corpus synth`: the critical path of the
+//! The timing columns of the synthesis flow (`synth::run`): the critical path of the
 //! written netlist, from our timer in both delay modes and from `OpenSTA` when it is present.
 //!
 //! The netlist is timed once, with no wires (`timing.wire = none`) and the clocks of the
@@ -293,6 +293,7 @@ impl TimingRow {
     }
 
     /// The first timing step that did not end well, in step order, with its outcome.
+    #[cfg(test)]
     pub(crate) fn first_failure(&self) -> Option<(&str, &TimingOutcome)> {
         SYNTH_TIMING_STEPS
             .iter()

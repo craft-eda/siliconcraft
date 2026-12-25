@@ -18,13 +18,16 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::elaborate::{Entry, read};
+use super::host::read;
+use super::select::Entry;
 use super::set::Corpus;
 
 /// The commit of `lsils/benchmarks` that `nix/epfl.nix` pins and the reference table cites.
+#[cfg(test)]
 pub(crate) const COMMIT: &str = "82d8cc6910419298e713a46644ed59fd3df53038";
 
 /// The repository of the package.
+#[cfg(test)]
 pub(crate) const REPO: &str = "https://github.com/lsils/benchmarks";
 
 /// The reference table, relative to the workspace root.
@@ -56,9 +59,6 @@ impl Entry for Variant {
     }
     fn cells(&self) -> u64 {
         0
-    }
-    fn slang_args(&self) -> &[String] {
-        &[]
     }
     fn elaborates(&self) -> bool {
         true

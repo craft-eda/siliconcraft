@@ -293,9 +293,7 @@ pub(crate) fn all_steps() -> Vec<(&'static str, &'static str)> {
 /// The stage of the benchmark pages of a step of the variant: its place in the flow.
 pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     let named = |l: &[(&str, &str)]| l.iter().any(|(p, _)| *p == step);
-    if named(&INSERT) || named(&HANDOFF) {
-        Some("synth")
-    } else if named(&PLACED) {
+    if named(&INSERT) || named(&HANDOFF) || named(&PLACED) {
         Some("placement")
     } else if named(&FINAL) || named(&SHIFT) {
         Some("routing")

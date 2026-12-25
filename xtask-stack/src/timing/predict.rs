@@ -1327,6 +1327,7 @@ fn start_run(root: &Path, design: &str, ps: u64, threads: usize) -> Result<PathB
             margin: Margin::Meet,
             flow: Flow::Ours,
             keep_steps: KEEP.iter().map(|s| (*s).to_owned()).collect(),
+            equiv: None,
             logs: None,
             macro_def: None,
             macro_placer: None,

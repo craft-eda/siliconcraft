@@ -1,5 +1,5 @@
 # The clock and the resets of the netlist check of each PULP variant
-# (`cargo xtask bench corpus synth --equiv`), the knobs `equiv.clock` and `equiv.resets`.
+# (`cargo xtask bench corpus pnr --equiv`), the knobs `equiv.clock` and `equiv.resets`.
 # Written by hand from the top module (`<variant>/*_synth.sv`) and the constraint file
 # (`<variant>/asap7/default.sdc`) of the pinned package. A variant with several clocks or
 # with latches is listed only when the checker can take it.
