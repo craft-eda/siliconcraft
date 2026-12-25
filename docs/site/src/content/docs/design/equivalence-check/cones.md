@@ -129,7 +129,7 @@ A flop that fails 1 gets more values, by a variable $f$ of its own. When such a 
 
 Where gold is x the netlist may take any value, so gold may take a value too. Synthesis picked one, and a gold with the same value shares its logic with the netlist: the operands of a sum are equal in every state, and two sums are one word. With free values they are equal only where gold is defined, and the proof engine does not prove two multiply-adds equal under such a condition.
 
-So when no claim fails, one that stays open is asked again with more effort: with the [carries inside the words](/design/frontend-and-synthesis/equivalence/#the-self-check) for free values, and then with a function $c_k(n,i)$ of the state of the netlist and the inputs in place of each undefined bit $k$ that has one:
+So when no claim fails, one that stays open is asked again with more effort: with the [carries inside the words](/design/frontend-and-synthesis/equivalence/#the-self-check) for free values, and then with (in the other order when the implementation [has free values of its own](#free-values-of-the-word-ir)) a function $c_k(n,i)$ of the state of the netlist and the inputs in place of each undefined bit $k$ that has one:
 
 - **What it says.** Let $\kappa$ be these functions. A claim with them says that $u \lor v = o$ holds in the run of gold that takes the value $c_k$ at each undefined bit, and the value of the netlist in a register whose next value is undefined. A claim for free values holds for $\kappa$ too. So when each claim is proved in one of the two ways, all hold for $\kappa$, and the theorem below is about one run of gold: its second reading, gold that chooses its undefined bits, needs nothing more.
 - **Why it is the same claim where the encoder is right.** The encoder has two properties: (a) no literal $u$ depends on an undefined bit, and (b) $u$ is 1 wherever $v$ depends on one. With (a) and (b) neither $u$ nor a defined value changes with $\kappa$, so the claim with $\kappa$ is the claim for all values. Both are needed: with $v = 1$, $o = 0$ and $u$ itself an undefined bit, the value 1 would prove a wrong netlist. The encoder is trusted already, and its test compares both for random modules (`check_fills` of `sc-equiv-model`). What is lost is a second look at each design.
@@ -139,6 +139,17 @@ So when no claim fails, one that stays open is asked again with more effort: wit
 - **How it is reported.** The number of these claims, by the checker, with those of the reset phase that read a chosen value of an earlier step, is in the summary, in `verdict.json` and in the counts, and `equiv/points.tsv` marks each. A run without one says nothing.
 
 The values are found by simulation (`cones/fill.rs`): a constant, one of the rows of an array read, or a tree over the low bits of its index, whichever makes the most signals of gold equal to a signal of the netlist. They are not trusted.
+
+### Free values of the Word IR
+
+A netlist has a constant or a row where gold is x. The Word IR has not decided yet: an `undef`, an array read past the end and a select that is not one-hot are free values of the implementation, inputs of the graph that only this side reads. A claim holds for each of them. No constant and no row makes the two sides equal there, so the operands of a multiply-add behind an array read differ, and the two sums are no longer one word.
+
+So gold takes the value of the implementation: $c_k$ is a signal of it, a function of the state, the inputs and the free values. That is a value like the others. The free values are inputs of the same step, gold follows the run of the implementation that has them, and the checker refuses only what is in the list above. The signal is the one that a gate of gold above the undefined bit stands for. The search follows the bit from reader to reader while there is one only, up to a gate that is
+
+1. the next value of a register, a compared bit or a port of a module with the same instance path and name on both sides (`Step::nets`), or else
+2. equal to a signal of the implementation when all undefined bits and free values are 0, and when all are 1. Several reads of one array can agree there. Then the simulation decides, first for the bits of a word together and then bit by bit.
+
+The undefined bits of all arms below such a gate take the one signal. For this each bit of `{58{1'bx}}` is an undefined bit of its own: wiring that reads constants only is folded before the encoding (`fold_known` in `seq.rs` of `sc-equiv-model`).
 
 ## Facts about flops
 

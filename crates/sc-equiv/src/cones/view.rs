@@ -181,20 +181,29 @@ pub(super) fn run_with<L: Logic>(
     g: &mut L,
     leaf: Leaf<'_, L>,
 ) -> Vec<L::V> {
+    let order = (0u32..).zip(live).skip(1).filter(|(_, l)| **l);
+    run_in(step, live.len(), order.map(|(v, _)| v), g, leaf)
+}
+
+/// [`run_with`] for the variables of `order`, each after those that it reads. `len` is the number of
+/// variables, with the constant.
+pub(super) fn run_in<L: Logic>(
+    step: &Step,
+    len: usize,
+    order: impl Iterator<Item = u32>,
+    g: &mut L,
+    leaf: Leaf<'_, L>,
+) -> Vec<L::V> {
     let zero = g.constant(false);
-    let mut vals = vec![zero; live.len()];
-    for v in 1..live.len() {
-        if !live[v] {
-            continue;
-        }
-        let var = u32::try_from(v).unwrap_or(u32::MAX);
+    let mut vals = vec![zero; len];
+    for var in order {
         let x = if let Some(Node::And(a, b)) = step.aig.node(var) {
             let (a, b) = (get(g, &vals, a), get(g, &vals, b));
             g.and(&a, &b)
         } else {
             leaf(g, var, &vals)
         };
-        vals[v] = x;
+        vals[var as usize] = x;
     }
     vals
 }

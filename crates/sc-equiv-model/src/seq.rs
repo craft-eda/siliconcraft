@@ -226,6 +226,24 @@ pub(crate) struct Flat {
     pub path_base: Vec<u32>,
     /// The named net bits that a one-bit signal drives, see [`NameSrc`].
     pub net_bits: Vec<(SigId, u32, NameSrc)>,
+    /// The signal of each port of the modules below the top, in the order of the paths.
+    pub port_sigs: Vec<SigId>,
+}
+
+impl Flat {
+    /// The ports of the modules below the top with their signals: the path of the instance and the key of
+    /// the port ([`DeclName::key`]).
+    fn inner_ports(&self, m: &Model) -> Vec<(String, SigId)> {
+        let mut names = Vec::with_capacity(self.port_sigs.len());
+        for (path, module) in self.paths.iter().zip(&self.path_mod).skip(1) {
+            let ports = &m.modules[module.index()].ports;
+            names.extend(ports.iter().map(|q| format!("{path}{}", q.name.key())));
+        }
+        names
+            .into_iter()
+            .zip(self.port_sigs.iter().copied())
+            .collect()
+    }
 }
 
 /// Where the declared name of a net bit sits in the module of a path.
@@ -604,6 +622,7 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
             path_mod: vec![m.top],
             path_base: vec![0],
             net_bits: Vec::new(),
+            port_sigs: Vec::new(),
         },
         ports: vec![None; m.modules.len()],
     };
@@ -647,6 +666,11 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
     }
     for b in &mut flat.net_bits {
         b.0 = f(b.0);
+    }
+    for (module, base) in flat.path_mod.iter().zip(&flat.path_base).skip(1) {
+        let ports = &m.modules[module.index()].ports;
+        let sigs = ports.iter().map(|q| f(SigId(q.sig.0 + base)));
+        flat.port_sigs.extend(sigs);
     }
     let top = &m.modules[m.top.index()];
     flat.top_map = (0..top.sigs.len()).map(|i| SigId(rep[i])).collect();
@@ -1528,6 +1552,10 @@ pub struct Encoded {
     /// The pins of the library cell instances, inputs first, in the order of the flattened
     /// design. Empty for [`one_clock`].
     pub cells: Vec<CellPin>,
+    /// The bits of the ports of the modules below the top, by the instance path and the port. They are made
+    /// for the graph of one step only and say which signals of the two sides can be one; nothing rests
+    /// on them. A port has bits here that mean nothing when nothing reads them.
+    pub ports: BTreeMap<String, Vec<XLit>>,
     /// The bits of every register of the flattened design, in register order.
     pub regs: Vec<Vec<RegBit>>,
     /// The bits of every signal of the flattened design that has bits, in signal order; a
@@ -2005,6 +2033,7 @@ fn encode(
         return Ok(Encoded {
             sigs,
             drives: top_drives,
+            ports: BTreeMap::new(),
             cells: Vec::new(),
             regs: Vec::new(),
             all: Vec::new(),
@@ -2080,10 +2109,16 @@ fn encode(
         .flatten()
         .copied()
         .collect();
+    let mut ports = BTreeMap::new();
+    if shared.as_ref().is_some_and(|s| s.fills.is_some()) {
+        let of = |(name, sig): (String, SigId)| Some((name, values.get(&sig)?.clone()));
+        ports.extend(flat.inner_ports(m).into_iter().filter_map(of));
+    }
     Ok(Encoded {
         sigs,
         drives: top_drives,
         cells,
+        ports,
         regs,
         all,
     })

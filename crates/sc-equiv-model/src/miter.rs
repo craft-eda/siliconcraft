@@ -835,6 +835,25 @@ impl Sides<'_> {
         names
     }
 
+    /// The positions of the inputs that the encoding of the implementation made, its free values: all since
+    /// that of gold. It is for a caller that has not added one since.
+    pub(crate) fn inputs_of_impl(&self) -> std::ops::Range<usize> {
+        self.gold_inputs.end..self.b.num_inputs()
+    }
+
+    /// The bits of the ports below the top that both sides have under one name, gold first.
+    pub(crate) fn port_nets(&self) -> Vec<(Lit, Lit)> {
+        let mut nets: Vec<(Lit, Lit)> = Vec::new();
+        for (name, gold) in &self.ge.ports {
+            if let Some(imp) = self.ie.ports.get(name).filter(|i| i.len() == gold.len()) {
+                nets.extend(gold.iter().zip(imp).map(|(g, i)| (g.v, i.v)));
+            }
+        }
+        nets.sort_unstable();
+        nets.dedup();
+        nets
+    }
+
     /// `EQV0360` for each input of impl only that `read` (by variable) says is read.
     pub(crate) fn check_free_impl(&self, read: &[bool]) -> Result<(), Vec<Diagnostic>> {
         let diags: Vec<Diagnostic> = self
@@ -1861,6 +1880,7 @@ mod tests {
         let enc = Encoded {
             drives: BTreeMap::new(),
             sigs: BTreeMap::new(),
+            ports: BTreeMap::new(),
             cells: Vec::new(),
             regs: Vec::new(),
             all: vec![XLit { v, x: p }, XLit { v: !v, x: q }],

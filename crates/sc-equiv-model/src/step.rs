@@ -115,6 +115,12 @@ pub struct Step {
     pub undefined: Vec<Lit>,
     /// Where these bits come from. It says which values are worth a try; nothing rests on it.
     pub fills: Fills,
+    /// The free inputs that the encoding of the implementation made, for what the Word IR leaves open.
+    pub free: Vec<Lit>,
+    /// The bits of the ports of the modules below the top that both sides have, with an instance of one
+    /// path and a port of one name and width: gold and the implementation. They can be one signal, and
+    /// nothing rests on it.
+    pub nets: Vec<(Lit, Lit)>,
     /// The names of the register bits.
     pub names: NameTable,
     /// The reset inputs: the name, the active level (`true` is high) and the input itself. An
@@ -361,6 +367,7 @@ pub fn one_step(
         ..spec.clone()
     };
     let mut s = sides(gold, imp, &spec, *rules, Some(stuck))?;
+    let (free, nets) = (s.inputs_of_impl(), s.port_nets());
     let gtop = &gold.modules[gold.top.index()];
     let expected = Expected {
         outputs: gtop
@@ -413,6 +420,10 @@ pub fn one_step(
         boxes,
         undefined: fills.bits.iter().map(|b| b.var).collect(),
         fills,
+        free: { aig.inputs().skip(free.start).take(free.len()) }
+            .map(|(_, v)| Lit::new(v, false))
+            .collect(),
+        nets,
         names,
         resets: std::mem::take(&mut s.reset_inputs),
         held: s.held(),

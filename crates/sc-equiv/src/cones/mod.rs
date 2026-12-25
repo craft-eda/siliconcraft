@@ -402,11 +402,13 @@ impl Run<'_> {
     }
 
     /// Keeps the answers that a question about `ask` had when it was cut short, for the report, and gives
-    /// the reason. A failure can be one for the chosen values, so it is no answer.
-    fn keep(&mut self, ask: &[Point], cut: Cut<Answer>) -> Diagnostic {
+    /// the reason. Only with `free` is a failure an answer: for chosen values or for the states of
+    /// facts it says nothing.
+    fn keep(&mut self, ask: &[Point], free: bool, cut: Cut<Answer>) -> Diagnostic {
         cut.after(|so_far| {
-            let proved = ask.iter().zip(so_far).filter(|(_, a)| a.is_proved());
-            self.known.extend(proved.map(|(p, a)| (slot(p.what), a)));
+            let is_answer = |a: &Answer| a.is_proved() || free && matches!(a, Answer::Fails(_));
+            let answers = ask.iter().zip(so_far).filter(|(_, a)| is_answer(a));
+            self.known.extend(answers.map(|(p, a)| (slot(p.what), a)));
         })
     }
 
@@ -464,7 +466,7 @@ impl Run<'_> {
             let ask: Vec<Point> = (0..joined.len()).map(Point::fact).collect();
             let how = (None, true);
             let r = points::prove(step, &self.map, &ask, how, &self.effort, self.job);
-            let mut r = r.map_err(|c| self.keep(&ask, c))?;
+            let mut r = r.map_err(|c| self.keep(&ask, false, c))?;
             self.work = self.work.plus(r.work);
             if self.cfg.faults.contains(&Fault::NoFactPoints) {
                 r.answers.fill(Answer::Holds);
@@ -548,7 +550,7 @@ impl Run<'_> {
         let step = self.step;
         let how = (None, facts);
         let r = points::prove(step, &self.map, ask, how, &self.effort, self.job);
-        let mut r = r.map_err(|c| self.keep(ask, c))?;
+        let mut r = r.map_err(|c| self.keep(ask, !facts, c))?;
         if open {
             let undefined: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
             if (self.reads(ask, &|v| undefined.contains(&v))).contains(&true) {
@@ -1033,7 +1035,14 @@ impl Run<'_> {
         let ask = !fails || self.cfg.faults.contains(&Fault::OpenForFree);
         if ask && asked.answers.contains(&Answer::Open) {
             let _phase = live.phase("last");
-            self.last(&mut asked)?;
+            if let Err(d) = self.last(&mut asked) {
+                // For the report: the answers of the passes are in `asked` only.
+                let had = asked.points.list.iter().zip(&asked.answers);
+                let had = had.filter(|(_, a)| **a != Answer::Open);
+                self.known
+                    .extend(had.map(|(p, a)| (slot(p.what), a.clone())));
+                return Err(d);
+            }
         }
         if !self.map.facts().is_empty() {
             asked = self.only_needed_facts(asked)?;
@@ -1059,7 +1068,8 @@ impl Run<'_> {
     }
 
     /// Asks the points that stayed open once more, with the carries inside the words: for free values
-    /// of the undefined bits first, and those that are still open for chosen ones. A
+    /// of the undefined bits first, and those that are still open for chosen ones. Where the
+    /// implementation has free values of its own that a chosen one names, the chosen ones come first. A
     /// failure for those says nothing: the point stays open. Facts come after that, when a point is still open. Then the
     /// base again, for the run of gold with these values.
     fn last(&mut self, asked: &mut Asked) -> Result<(), Diagnostic> {
@@ -1124,6 +1134,10 @@ impl Run<'_> {
             ..free
         };
         let mut passes = vec![(false, free), (true, more)];
+        if self.choices.names_signals() {
+            // The two sides have the same undefined values then, so this is the cheap question.
+            passes.insert(0, (true, free));
+        }
         let facts = !self.map.facts().is_empty();
         if self.choices.is_empty() {
             passes = vec![(false, more)];
@@ -1143,14 +1157,7 @@ impl Run<'_> {
             let choices = chosen.then_some(&self.choices);
             let how = (choices, facts);
             let r = points::prove(step, &self.map, &points, how, &effort, self.job);
-            let r = r.map_err(|c| {
-                // The answers of the pass before are in `asked` only.
-                for (p, a) in list.iter().zip(&asked.answers) {
-                    self.known.insert(slot(p.what), a.clone());
-                }
-                // A failure for chosen values says nothing.
-                self.keep(&points, c)
-            })?;
+            let r = r.map_err(|c| self.keep(&points, !chosen && !facts, c))?;
             self.work = self.work.plus(r.work);
             self.sections.push(r.section);
             let rests = self.reads(&points, &|v| chosen && self.choices.has(v));
