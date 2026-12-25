@@ -53,6 +53,10 @@ pub fn unit_parts(unit: u32) -> (u16, usize) {
 type Chunk<T> = Arc<Vec<T>>;
 type Node<T> = Arc<Vec<Chunk<T>>>;
 
+/// The least spare rows of the copy of a shared chunk that is appended to
+/// (`Column::for_append`).
+const APPEND_ROOM: usize = 64;
+
 /// A column of rows stored in chunks of `CHUNK` rows, grouped into directory nodes
 /// of `FANOUT` chunks.
 ///
@@ -126,10 +130,26 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
         if let Some(node) = top.last_mut()
             && let Some(chunk) = Arc::make_mut(node).last_mut()
         {
-            Arc::make_mut(chunk).push(v);
+            Self::for_append(chunk).push(v);
         }
         self.len = new_len;
         row
+    }
+
+    /// The rows of `chunk` to append to. A chunk that a clone shares is copied first, into a
+    /// vector with room for a few more rows and not more: the copy of `Arc::make_mut` has no
+    /// spare room, so the first row appended to it would double it, and a snapshot that keeps
+    /// the chunk (each commit of the journal does) would hold twice its rows. A chunk that
+    /// outgrows the room grows as a vector does, so many appends stay linear.
+    fn for_append(chunk: &mut Chunk<T>) -> &mut Vec<T> {
+        if Arc::get_mut(chunk).is_none() {
+            let len = chunk.len();
+            let room = (len / 16).max(APPEND_ROOM).min(CHUNK.saturating_sub(len));
+            let mut copy = Vec::with_capacity(len + room);
+            copy.extend_from_slice(chunk);
+            *chunk = Arc::new(copy);
+        }
+        Arc::make_mut(chunk)
     }
 
     /// Builds a column from whole chunks.
@@ -309,7 +329,7 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
             let Some(chunk) = Arc::make_mut(node).last_mut() else {
                 break;
             };
-            let chunk = Arc::make_mut(chunk);
+            let chunk = Self::for_append(chunk);
             while chunk.len() < CHUNK {
                 let Some(v) = rows.next() else {
                     self.len = len;
@@ -610,6 +630,40 @@ mod tests {
         a.extend(8..10);
         assert!(a.shares_chunk_with(&since, 0) && a.shares_chunk_with(&since, 1));
         assert_eq!(a.changed_chunks(&since), vec![2]);
+    }
+
+    /// A snapshot keeps the chunk a commit appended to, so the copy must not hold twice its
+    /// rows: the room is a sixteenth of the rows (at least `APPEND_ROOM`), never past the chunk.
+    #[test]
+    fn an_append_to_a_shared_chunk_copies_it_with_bounded_room() {
+        let mut a: Column<u32> = Column::new();
+        a.extend(0..10_000);
+        let since = a.clone();
+        a.push(7);
+        assert_eq!(a.top[0][0].capacity(), 10_000 + 10_000 / 16);
+        assert_eq!(since.top[0][0].len(), 10_000);
+        let since = a.clone();
+        a.extend(0..3);
+        assert_eq!(a.top[0][0].capacity(), 10_001 + 10_001 / 16);
+        assert_eq!((a.len(), since.len()), (10_004, 10_001));
+        // A small chunk gets the least room, and no room past the end of the chunk.
+        let mut b: Column<u32> = Column::new();
+        b.extend(0..10);
+        let _since = b.clone();
+        b.push(1);
+        assert_eq!(b.top[0][0].capacity(), 10 + APPEND_ROOM);
+        let mut c: Column<u32, 8, 2> = Column::new();
+        c.extend(0..7);
+        let _since = c.clone();
+        c.push(1);
+        assert_eq!(c.top[0][0].capacity(), 8);
+        // A chunk that no clone shares is appended to in place.
+        let mut d: Column<u32> = Column::new();
+        d.extend(0..100);
+        let (at, room) = (d.top[0][0].as_ptr(), d.top[0][0].capacity());
+        assert!(room > 100);
+        d.push(1);
+        assert_eq!((d.top[0][0].as_ptr(), d.top[0][0].capacity()), (at, room));
     }
 
     #[test]
