@@ -137,10 +137,11 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
     }
 
     /// The rows of `chunk` to append to. A chunk that a clone shares is copied first, into a
-    /// vector with room for a few more rows and not more: the copy of `Arc::make_mut` has no
-    /// spare room, so the first row appended to it would double it, and a snapshot that keeps
-    /// the chunk (each commit of the journal does) would hold twice its rows. A chunk that
-    /// outgrows the room grows as a vector does, so many appends stay linear.
+    /// vector with room for a few more rows and not more (the room of the copy ends at the
+    /// chunk): the copy of `Arc::make_mut` has no spare room, so the first row appended to it
+    /// would double it, and a snapshot that keeps the chunk (each commit of the journal does)
+    /// would hold twice its rows. A chunk that outgrows the room of its copy grows as a vector
+    /// does, by doubling, so many appends in one transaction stay linear.
     fn for_append(chunk: &mut Chunk<T>) -> &mut Vec<T> {
         if Arc::get_mut(chunk).is_none() {
             let len = chunk.len();

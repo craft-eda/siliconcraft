@@ -223,7 +223,8 @@ pub struct MatchLib {
     canon: CanonMemo,
 }
 
-/// The most functions [`CanonMemo`] keeps: 48 bytes each in a map, a few megabytes in all.
+/// The most functions [`CanonMemo`] keeps: a key and a form of 16 bytes each and their share of
+/// a node of the map, a few megabytes in all.
 const CANON_MEMO_MAX: usize = 1 << 16;
 
 /// The canonical form of the functions that [`MatchLib::matches`] was asked for, by `(k, bits)`.
@@ -260,6 +261,11 @@ impl CanonMemo {
     /// The canonical form of the function `bits` of `k` variables with the first transform
     /// that gives it ([`canonical`]); `bits` has no bit above row `2^k`.
     fn form(&self, bits: u64, k: u8) -> (u64, npn::Transform) {
+        debug_assert_eq!(
+            bits & !mask(k),
+            0,
+            "the rows above 2^k are masked by the caller"
+        );
         let key = (k, bits);
         if let Some(v) = self.forms.read().ok().and_then(|m| m.get(&key).copied()) {
             return v;
@@ -1388,15 +1394,21 @@ mod tests {
             assert_eq!(&fresh.matches(f, k), want);
         }
         assert!(npn::work::steps() > searched, "a clone has an empty memo");
-        // The same rows with another number of inputs are another function.
-        let (two, three) = (lib.matches(0b0110, 2), lib.matches(0b0110, 3));
+        // The same rows with another number of inputs are another function: a NAND of two
+        // inputs, and with a third input the NOR of it with the AND of the two.
+        let direct = |k: u8| {
+            let (canon, _) = canonical(0b0111, k);
+            lib.classes.get(&(k, canon)).map_or(0, Vec::len)
+        };
+        let (two, three) = (lib.matches(0b0111, 2), lib.matches(0b0111, 3));
+        assert_ne!(two.as_slice(), []);
+        assert_ne!(three.as_slice(), []);
+        assert_eq!((two.len(), three.len()), (direct(2), direct(3)));
+        assert_ne!(two, three);
         assert_eq!(
-            (lib.matches(0b0110, 2), lib.matches(0b0110, 3)),
-            (two.clone(), three.clone())
+            (lib.matches(0b0111, 2), lib.matches(0b0111, 3)),
+            (two, three)
         );
-        let plain = MatchLib::new(&sky130(), &DontUse::none()).unwrap();
-        assert_eq!(plain.matches(0b0110, 3), three);
-        assert_eq!(plain.matches(0b0110, 2), two);
     }
 
     /// The memo keeps at most its bound: a function past it is searched at every call and the

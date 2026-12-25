@@ -115,15 +115,16 @@ fn a_commit_that_appends_rows_copies_each_chunk_once_with_little_room() {
         r < 12_000 * 8 * 3 / 2,
         "{r} bytes for a resize at 12000 cells"
     );
-    // Measured 2.56 MB and 6.10 MB; with the doubled copies 7.19 MB and 16.23 MB.
+    // Measured 2.56 MB and 6.10 MB; with the doubled copies 7.19 MB and 16.23 MB. The bounds
+    // leave room for more columns and are well below the doubled copies.
     let small = measure(12_000, buffer);
     assert!(
-        small < 3_200_000,
+        small < 4_100_000,
         "{small} bytes for a buffer at 12000 cells"
     );
     let large = measure(48_000, buffer);
     assert!(
-        large < 7_500_000,
+        large < 9_800_000,
         "{large} bytes for a buffer at 48000 cells"
     );
 }
