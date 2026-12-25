@@ -132,7 +132,7 @@ io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
                 Unplaced instances are allowed. Use `io.read_placed_def` when the flow needs every instance placed. A failed read leaves the design as it was.\n\n\
                 A row that names a site the library set does not have fails the read (`DEF0108`); with `unknown_site = \"skip\"` such rows are not read and one note (`DEF0146`) counts them per site, so the design may end with a die and no row.\n\n\
                 In annotate mode a netlist net with one connection, such as the wire on an unused output, may be missing from `NETS`: it is kept as the netlist has it, with one note (`DEF0148`). A missing net with two or more connections fails the read (`DEF0104`).\n\n\
-                A net of the file that the netlist has no net for is skipped when each of its pins and ports is tied to the same constant in the netlist, as a file that names the constants as nets with `USE TIEOFF` has it: one note (`DEF0149`) when a port is among them, `DEF0123` for pins alone. The netlist keeps its constants.",
+                A file may name a constant as a net, often with `USE TIEOFF`. Such a net, which the netlist has no net for, is skipped when each of its pins and ports is tied to the same constant in the netlist: one note (`DEF0149`) when a port is among them, `DEF0123` for pins alone. The netlist keeps its constants.",
             )
             .with_examples(const { &[
                 Example::script(

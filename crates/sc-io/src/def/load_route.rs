@@ -365,7 +365,7 @@ impl Loader<'_> {
             };
             let k = self.net_alias.get(&k).cloned().unwrap_or(k);
             if annotating && !has_net(&k) {
-                // Annotate skipped the entry (DEF0123); its wiring has no net.
+                // Annotate skipped the entry (DEF0123, DEF0149); its wiring has no net.
                 let section = if special { "SPECIALNETS" } else { "NETS" };
                 self.note(
                     DEF0141,

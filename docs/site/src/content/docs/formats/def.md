@@ -19,7 +19,7 @@ The wiring of `NETS` and `SPECIALNETS`, the `VIAS` section and `GCELLGRID` are r
 - A via names a `VIAS` entry of the file, else a via of the library set.
 - `MASK`, `STYLE`, special `POLYGON` and special `SHIELD` are errors; `TAPER`, regular `SHIELD` and route properties are skipped with a note. A net with `NONDEFAULTRULE` and wiring is `DEF0138`, as its widths come from the rule.
 - A path of zero length is `DEF0016`; a point after a via may repeat the via point to give an extension. The vias of a file, arrays expanded, are at most 16 per byte of the file, at least 65536 (`DEF0137`). A special `RECT` or `VIA` without a status is `ROUTED`, and a generated via without `ROWCOL`, `ORIGIN` or `OFFSET` takes one row and column and zero offsets, each with a `DEF0013` note. A `VIAS` name given twice or equal to a library via is `DEF0139`.
-- In build mode a net that only `SPECIALNETS` declares and that has wiring becomes a net. In annotate mode the wiring of a net the netlist lacks (an entry that annotate skips with `DEF0123`, such as a supply net) is skipped with `DEF0141`.
+- In build mode a net that only `SPECIALNETS` declares and that has wiring becomes a net. In annotate mode the wiring of a net the netlist lacks (an entry that annotate skips with `DEF0123` or `DEF0149`, such as a supply net or a tie net) is skipped with `DEF0141`.
 
 `special_via_form` of `io.write_def` picks the form of the vias in special wiring: `via` (the default) writes `+ VIA name [orient] ( x y )`, `path` writes each via as a point of a routed path on its bottom layer, `NEW layer width + SHAPE shape ( x y ) name`. Both are DEF 5.8, both are read, and both make the same rows.
 

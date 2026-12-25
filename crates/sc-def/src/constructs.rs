@@ -161,11 +161,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "MAX", "PINS");
     Ignored("COMPONENTS", "obsolete component data is lost"; "FOREIGN", "GENERATE");
     Ignored("DEFAULTCAP", "obsolete pin capacitance is lost"; "MINPINS", "WIRECAP");
-    Supported("NETS USE", ""; "ANALOG", "CLOCK", "GROUND", "POWER", "RESET", "SCAN", "SIGNAL");
-    Supported("NETS USE", "a tie net that names a netlist constant is skipped in annotate mode";
+    Supported("NETS USE", ""; "ANALOG", "CLOCK", "GROUND", "POWER", "RESET", "SCAN", "SIGNAL",
         "TIEOFF");
-    Supported("PINS USE", ""; "ANALOG", "CLOCK", "GROUND", "POWER", "RESET", "SCAN", "SIGNAL");
-    Supported("PINS USE", "the pin of a tie net; a port on a netlist constant keeps it";
+    Supported("PINS USE", ""; "ANALOG", "CLOCK", "GROUND", "POWER", "RESET", "SCAN", "SIGNAL",
         "TIEOFF");
     Supported("PINS DIRECTION", ""; "INPUT", "OUTPUT", "INOUT");
     Supported("PINS DIRECTION", "FEEDTHRU is stored as INOUT"; "FEEDTHRU");

@@ -91,15 +91,14 @@ pub const DEF0145: Code = Code::error("DEF0145");
 /// (note, one per file).
 pub const DEF0146: Code = Code::note("DEF0146");
 
-/// A net of the file that ties ports of the top module to a netlist constant is skipped (note,
-/// folded).
-pub const DEF0149: Code = Code::note("DEF0149");
-
 /// A pin name with a bus bit names a scalar port whose name is the whole text (note, folded).
 pub const DEF0147: Code = Code::note("DEF0147");
 
 /// A netlist net with one connection that `NETS` lacks (note, folded).
 pub const DEF0148: Code = Code::note("DEF0148");
+/// A net of the file that ties ports of the top module to a netlist constant is skipped (note,
+/// folded).
+pub const DEF0149: Code = Code::note("DEF0149");
 
 /// A DEF `VIAS` entry that the database cannot hold.
 pub const DEF0139: Code = Code::error("DEF0139");
@@ -755,7 +754,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0149,
         summary: "DEF net that ties ports to a netlist constant skipped",
-        explanation: "In annotate mode the netlist has no net of the name of a `NETS` entry, and every connection of the entry is a pin or a port of the top module that the netlist ties to the same constant value, at least one of them a port. A writer names the constant as one net, often with `USE TIEOFF`, where a Verilog netlist has `1'b0` or `1'b1` on each pin and an `assign` of the constant to each port. The entry is skipped and the netlist keeps its constants. An entry whose connections lie on both constant values, or with a connection that is on no constant, is compared as any other net (`DEF0104`). One note, with a count. Severity: note.",
+        explanation: "In annotate mode the netlist has no net of the name of a `NETS` entry, and every connection of the entry is a pin or a port of the top module that the netlist ties to the same constant value, at least one of them a port. No one netlist net has exactly these connections; an entry that one net matches is `DEF0143`. A writer names the constant as one net, often with `USE TIEOFF`, where a Verilog netlist has `1'b0` or `1'b1` on each pin and an `assign` of the constant to each port. The entry is skipped and the netlist keeps its constants. An entry whose connections lie on both constant values, or with a connection that is on no constant, is compared as any other net (`DEF0104`). One note, with a count. Severity: note.",
     },
     CodeInfo {
         code: DEF0139,

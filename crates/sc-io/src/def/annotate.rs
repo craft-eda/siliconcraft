@@ -548,6 +548,7 @@ impl Loader<'_> {
             let k = self.nl_key(&key(&n.name.value));
             let Some(&id) = by_key.get(&k) else {
                 // The netlist lacks the net.
+                let ties = Self::ties_to_constant(nl, &conns);
                 if n.special {
                     self.note(
                         DEF0123,
@@ -566,24 +567,14 @@ impl Loader<'_> {
                         n.name.span,
                         "a supply net is skipped, the netlist has no such net",
                     );
-                } else if let Some(ports) = Self::ties_to_constant(nl, &conns) {
-                    if ports {
-                        self.note(
-                            DEF0149,
-                            "NETS",
-                            "CONSTANT",
-                            n.name.span,
-                            "a net that ties ports of the top module to a netlist constant is skipped",
-                        );
-                    } else {
-                        self.note(
-                            DEF0123,
-                            "NETS",
-                            "CONSTANT",
-                            n.name.span,
-                            "a net that only ties pins to a netlist constant is skipped",
-                        );
-                    }
+                } else if ties == Some(false) {
+                    self.note(
+                        DEF0123,
+                        "NETS",
+                        "CONSTANT",
+                        n.name.span,
+                        "a net that only ties pins to a netlist constant is skipped",
+                    );
                 } else if let Some(id) = Self::net_of_conns(nl, &conns, &want, &in_netlist)
                     .filter(|id| !seen.contains(id))
                 {
@@ -597,6 +588,16 @@ impl Loader<'_> {
                         "alias",
                         n.name.span,
                         "a net of the file is matched to the netlist net with the same connections",
+                    );
+                } else if ties == Some(true) {
+                    // No one netlist net has these connections: each port has its own
+                    // constant net, so the file net stands for several of them.
+                    self.note(
+                        DEF0149,
+                        "NETS",
+                        "CONSTANT",
+                        n.name.span,
+                        "a net that ties ports of the top module to a netlist constant is skipped",
                     );
                 } else {
                     let mut only_def: Vec<String> =
@@ -861,8 +862,8 @@ mod tests {
     use sc_db::{Db, MasterRef, PlaceStatus, PortDir};
 
     use crate::codes::{
-        DEF0102, DEF0103, DEF0104, DEF0112, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123,
-        DEF0126, DEF0128, DEF0129, DEF0130, DEF0143, DEF0144, DEF0147, DEF0148, DEF0149,
+        DEF0102, DEF0103, DEF0104, DEF0111, DEF0112, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122,
+        DEF0123, DEF0126, DEF0128, DEF0129, DEF0130, DEF0143, DEF0144, DEF0147, DEF0148, DEF0149,
     };
     use crate::def::load::tests::{NETLIST, body, codes, db_with_libs, has, opts, parse};
     use crate::def::load::{DefSummary, LoadOptions, Mode, load};
@@ -1565,11 +1566,14 @@ mod tests {
             annotate_with(&mut db, &src, placed.clone()).unwrap_or_else(|e| panic!("{e:#?}"));
         assert_eq!(s.unplaced, 0);
         assert_eq!(has(&diags, &DEF0104), 0, "{diags:#?}");
-        // One folded note for the two nets; the pins-only reason of `DEF0123` is not used.
+        // `*Logic0*` stands for three constant nets of the netlist and is skipped; the
+        // pins-only reason of `DEF0123` is not used. `*Logic1*` has exactly the connections
+        // of the constant net of `o1` and is matched to it, as any net with another name.
         let n = notes(&diags, &DEF0149);
         assert_eq!(n.len(), 1, "{diags:#?}");
-        assert_eq!(n[0].payload["count"], 2);
+        assert_eq!(n[0].payload["count"], 1);
         assert_eq!(n[0].severity(), Severity::Note);
+        assert_eq!(notes(&diags, &DEF0143)[0].payload["count"], 1);
         assert_eq!(has(&diags, &DEF0123), 0, "{diags:#?}");
         // The netlist keeps its constants: no net is made and no connection moves.
         let d = db.snapshot().design;
@@ -1586,9 +1590,18 @@ mod tests {
             file_nets_win: true,
             ..placed.clone()
         };
-        let (_, diags) =
-            annotate_with(&mut tied_ports_db(), &src, file).unwrap_or_else(|e| panic!("{e:#?}"));
-        assert_eq!(notes(&diags, &DEF0149)[0].payload["count"], 2);
+        let mut db = tied_ports_db();
+        let (_, diags) = annotate_with(&mut db, &src, file).unwrap_or_else(|e| panic!("{e:#?}"));
+        assert_eq!(notes(&diags, &DEF0149)[0].payload["count"], 1);
+        assert_eq!(has(&diags, &DEF0144), 0, "{diags:#?}");
+        let d = db.snapshot().design;
+        for i in 0..d.ports.len() {
+            let p = PortId::new(i);
+            assert_eq!(d.ports.net_of(p), before.ports.net_of(p));
+        }
+        for i in 0..d.pins.len() {
+            assert_eq!(d.pins.net.get(i), before.pins.net.get(i));
+        }
     }
 
     #[test]
@@ -1609,12 +1622,12 @@ mod tests {
         let e = annotate_with(&mut tied_ports_db(), &src, opts())
             .err()
             .unwrap();
-        assert!(
-            e.iter()
-                .any(|d| d.code() == DEF0104 && d.payload["net"] == "*Logic0*"),
-            "{e:#?}"
-        );
-        assert_eq!(has(&e, &DEF0149), 0);
+        let lacks: Vec<_> = e
+            .iter()
+            .filter(|d| d.code() == DEF0104 && d.payload["net"] == "*Logic0*")
+            .collect();
+        assert_eq!(lacks.len(), 1, "{e:#?}");
+        assert_eq!(lacks[0].payload["kind"], "netlist_lacks");
     }
 
     /// When the netlist has tie cells in place of its constants and the file was written
@@ -1653,7 +1666,22 @@ mod tests {
             (&e[1].payload["net"], &e[1].payload["kind"]),
             (&"tie_lo_0_net".into(), &"file_lacks".into())
         );
-        assert_eq!(has(&e, &DEF0149), 0);
+        // `io.read_placed_def` also reports the tie cell, which the file gives no place.
+        let placed = LoadOptions {
+            require_placed: true,
+            file_nets_win: false,
+            skip_unknown_site_rows: false,
+        };
+        let e = annotate_with(&mut db, &src, placed).err().unwrap();
+        let mut got = codes(&e);
+        got.sort_unstable();
+        assert_eq!(got, ["DEF0104", "DEF0104", "DEF0111"], "{e:#?}");
+        let unplaced = e.iter().find(|d| d.code() == DEF0111).unwrap();
+        assert!(
+            unplaced.message.contains("`tie_lo_0`"),
+            "{}",
+            unplaced.message
+        );
     }
 
     #[test]
