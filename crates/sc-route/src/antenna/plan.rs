@@ -41,6 +41,12 @@ use super::{HopVia, Left, NetResult, Reason, RepairTech, Source, grown};
 /// each costs up to three local engines.
 pub const MAX_TRIES: usize = 24;
 
+/// How far below its limit a ratio must be left for a gate to count as fixed, as a share of the
+/// limit. The reference checker and ours differ in the ratio of some gates (thickness and area
+/// rounding), by up to 1.7 percent over ratios of 100 or more on the layouts measured, so a gate
+/// left exactly at its limit is a violation for one of them.
+pub const LIMIT_MARGIN: f64 = 0.02;
+
 /// The candidates nearest the gate that are tried when no single cut fixes it. A constant of
 /// the search: each costs one `check_net`.
 pub const PARTIAL_CANDIDATES: usize = 64;
@@ -589,7 +595,7 @@ impl Planner<'_, '_> {
         let own = || rows.iter().filter(|r| key(r) == key(target));
         let after = self.violation_keys(&rows);
         Eval {
-            fixed: own().all(|r| !r.violated()),
+            fixed: own().all(|r| score(r) <= 1.0 - LIMIT_MARGIN),
             introduces: after.iter().any(|k| !before.contains(k)),
             score: own().map(score).fold(0.0, f64::max),
         }

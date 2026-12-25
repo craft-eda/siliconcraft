@@ -303,24 +303,25 @@ fn a_single_gate_gets_one_hop_as_far_from_it_as_its_limit_allows() {
     );
     assert!(r.left.is_empty(), "{:?}", r.left);
     assert!(r.after.is_empty());
-    // The piece of the gate holds the wire from y 0 to 3950 + 50: 100 * 4000 = 0.4, the limit.
+    // The piece of the gate holds the wire from y 0 to 3870 + 50: 100 * 3920 = 0.392, the
+    // limit 0.4 less the margin of 2 percent.
     assert_eq!(r.hops.len(), 1);
     assert_eq!((r.hops[0].layer, r.hops[0].top), (M2, M3));
-    assert_eq!(r.hops[0].at, [pt(50, 3950), pt(50, 4150)]);
+    assert_eq!(r.hops[0].at, [pt(50, 3870), pt(50, 4070)]);
     assert_eq!(r.removed, [0]);
     let w: Vec<(u16, Point, Point)> = r.wires.iter().map(|w| (w.layer, w.a, w.b)).collect();
     assert_eq!(
         w,
         [
-            (M2, pt(50, 50), pt(50, 3950)),
-            (M2, pt(50, 4150), pt(50, 10_050)),
-            (M3, pt(50, 3950), pt(50, 4150)),
+            (M2, pt(50, 50), pt(50, 3870)),
+            (M2, pt(50, 4070), pt(50, 10_050)),
+            (M3, pt(50, 3870), pt(50, 4070)),
         ]
     );
     assert_eq!(r.vias.len(), 2);
     assert_eq!(
         (r.vias[0].lib, r.vias[0].at, r.vias[1].at),
-        (7, pt(50, 3950), pt(50, 4150))
+        (7, pt(50, 3870), pt(50, 4070))
     );
 }
 
@@ -343,8 +344,8 @@ fn gates_in_one_piece_share_it_and_one_hop_relieves_them_all() {
     assert_eq!(r.before.len(), 2);
     assert!(r.after.is_empty() && r.left.is_empty());
     assert_eq!(r.hops.len(), 1);
-    // 100 * (7950 + 50) = 0.8.
-    assert_eq!(r.hops[0].at, [pt(50, 7950), pt(50, 8150)]);
+    // 100 * (7790 + 50) = 0.784 = 0.98 * 0.8.
+    assert_eq!(r.hops[0].at, [pt(50, 7790), pt(50, 7990)]);
 }
 
 #[test]
@@ -370,7 +371,7 @@ fn two_gates_far_apart_get_a_hop_each() {
     let at: Vec<[Point; 2]> = r.hops.iter().map(|h| h.at).collect();
     assert_eq!(
         at,
-        [[pt(50, 3950), pt(50, 4150)], [pt(50, 5950), pt(50, 6150)]]
+        [[pt(50, 3870), pt(50, 4070)], [pt(50, 6030), pt(50, 6230)]]
     );
 }
 
@@ -404,14 +405,14 @@ fn the_diffusion_of_the_driver_in_the_piece_is_counted_with_and_without_the_cut(
     let r = &out.nets[0];
     assert_eq!(r.before.len(), 1);
     assert_eq!(r.hops.len(), 1);
-    assert_eq!(r.hops[0].at, [pt(50, 3950), pt(50, 4150)]);
+    assert_eq!(r.hops[0].at, [pt(50, 3870), pt(50, 4070)]);
     assert!(r.after.is_empty() && r.left.is_empty());
 }
 
 #[test]
 fn a_blocked_best_position_takes_the_next_one_towards_the_gate() {
     let t = tt(partial_m2_m3);
-    // Metal of another net on `m3` where the best hop would run (y 3900 to 4200).
+    // Metal of another net on `m3` where the best hop would run (y 3820 to 4120).
     let block = Shape {
         layer: M3,
         owner: Owner::Net(99),
@@ -421,8 +422,9 @@ fn a_blocked_best_position_takes_the_next_one_towards_the_gate() {
     let out = run(&t, vec![column(5, 10_000)], &[block]);
     let r = &out.nets[0];
     assert!(r.after.is_empty() && r.left.is_empty());
-    // 3750 and 3550 touch or meet the block (spacing 100); 3350 to 3550 is 200 away.
-    assert_eq!(r.hops[0].at, [pt(50, 3350), pt(50, 3550)]);
+    // 3670 to 3870 meets the block and 3470 to 3670 is 80 from it (spacing 100); 3270 to 3470
+    // is 280 away.
+    assert_eq!(r.hops[0].at, [pt(50, 3270), pt(50, 3470)]);
 }
 
 #[test]
@@ -503,8 +505,8 @@ fn a_cumulative_violation_is_fixed_on_the_layer_below_that_holds_the_area() {
     assert!(r.after.is_empty() && r.left.is_empty(), "{:?}", r.left);
     assert_eq!(r.hops.len(), 1);
     assert_eq!((r.hops[0].layer, r.hops[0].top), (M1, M2));
-    // 100 * (u + 50) / 0.1 / 1e6 plus the `m2` piece (0.04 / 0.1) is 4: u = 3550.
-    assert_eq!(r.hops[0].at, [pt(3550, 50), pt(3750, 50)]);
+    // 100 * (u + 50) / 0.1 / 1e6 plus the `m2` piece (0.04 / 0.1) is 3.92: u = 3470.
+    assert_eq!(r.hops[0].at, [pt(3470, 50), pt(3670, 50)]);
 }
 
 #[test]
@@ -598,33 +600,33 @@ fn a_hop_that_would_leave_a_branch_open_takes_the_next_position() {
         },
     }];
     t.drc = Tech::new(&layers(), &rules, 1000, 10).0;
-    // A thin branch of 40 leaves the wire at y 4050, inside the gap the best hop would leave
-    // (y 4000 to 4100), and ends in a pin that is no gate: the branch would be open.
+    // A thin branch of 40 leaves the wire at y 3970, inside the gap the best hop would leave
+    // (y 3920 to 4020), and ends in a pin that is no gate: the branch would be open.
     let mut n = column(5, 10_000);
-    let thin = path_rect(pt(50, 4_050), pt(1_050, 4_050), 40, (20, 20)).unwrap();
+    let thin = path_rect(pt(50, 3_970), pt(1_050, 3_970), 40, (20, 20)).unwrap();
     n.wires.push(Wire::of_seg(
         1,
         M2,
-        pt(50, 4_050),
-        pt(1_050, 4_050),
+        pt(50, 3_970),
+        pt(1_050, 3_970),
         40,
         (20, 20),
         true,
         thin,
     ));
-    n.vias.push(via_at(pt(1_050, 4_050)));
+    n.vias.push(via_at(pt(1_050, 3_970)));
     n.pins.push(HandPin {
         inst: 8,
         pin: 0,
         input: true,
         antenna: gate(0.0, 0.0),
-        shape: (M1, rect(1_000, 4_000, 1_100, 4_100)),
+        shape: (M1, rect(1_000, 3_920, 1_100, 4_020)),
     });
     let out = run(&t, vec![n], &[]);
     let r = &out.nets[0];
     assert!(r.after.is_empty() && r.left.is_empty(), "{:?}", r.left);
-    // The best position 3950 to 4150 is refused; the next one towards the gate is taken.
-    assert_eq!(r.hops[0].at, [pt(50, 3_750), pt(50, 3_950)]);
+    // The best position 3870 to 4070 is refused; the next one towards the gate is taken.
+    assert_eq!(r.hops[0].at, [pt(50, 3_670), pt(50, 3_870)]);
 }
 
 #[test]
@@ -653,7 +655,7 @@ fn a_gate_in_the_middle_of_a_wire_gets_the_heaviest_branch_cut_and_then_the_far_
         at,
         [
             [pt(50, 10_100), pt(50, 10_300)],
-            [pt(50, 6_000), pt(50, 6_200)]
+            [pt(50, 6_080), pt(50, 6_280)]
         ]
     );
 }

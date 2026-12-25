@@ -61,9 +61,8 @@ fn a_long_wire_gets_a_hop_and_the_result_passes_both_checks() {
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = loaded(&long, dir.path());
     let reg = standard();
-    let check = |ctx: &mut sc_kernel::Ctx, id: &str, p: serde_json::Value| {
-        run(&reg, id, ctx, p).unwrap()
-    };
+    let check =
+        |ctx: &mut sc_kernel::Ctx, id: &str, p: serde_json::Value| run(&reg, id, ctx, p).unwrap();
     let before = check(
         &mut ctx,
         "route.antenna_check",
@@ -84,7 +83,11 @@ fn a_long_wire_gets_a_hop_and_the_result_passes_both_checks() {
     assert_eq!(out["violations_before"], before["violations"], "{out}");
     assert_eq!(out["violations_after"], 0, "{out}");
     assert_eq!(out["nets_repaired"], 1, "{out}");
-    assert_eq!(out["vias_added"], 2 * out["hops"].as_u64().unwrap(), "{out}");
+    assert_eq!(
+        out["vias_added"],
+        2 * out["hops"].as_u64().unwrap(),
+        "{out}"
+    );
     assert_eq!(
         std::fs::read_to_string(&left).unwrap().lines().count(),
         1,
@@ -101,7 +104,10 @@ fn a_long_wire_gets_a_hop_and_the_result_passes_both_checks() {
         "route.check",
         json!({"require": "report", "scope": "routed"}),
     );
-    assert_eq!(drc_after["violations"], drc_before["violations"], "{drc_after}");
+    assert_eq!(
+        drc_after["violations"], drc_before["violations"],
+        "{drc_after}"
+    );
 }
 
 #[test]
