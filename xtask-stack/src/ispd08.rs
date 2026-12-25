@@ -342,6 +342,7 @@ impl<'a> Session<'a> {
             pin_layer: 0,
             z: ek.z,
             window: sc_route::router::WINDOW,
+            schedule: sc_route::router::Schedule::default(),
             negotiation,
         });
         let nets = routed_nets(p);

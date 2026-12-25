@@ -168,7 +168,7 @@ impl CongestionEstimator for PatternEstimator {
         let nets = match dirty {
             DirtySet::All => {
                 // A fresh estimate: every net, and for `global` the negotiation after it.
-                self.router.estimate(view, job)?;
+                self.router.seed(view, job, self.mode == Mode::Full)?;
                 if self.mode == Mode::Full {
                     self.router
                         .negotiate(job, &sc_api::live::Live::none(), &mut |_, _| {})?;

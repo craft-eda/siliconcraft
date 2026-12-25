@@ -26,6 +26,15 @@ read path; every change is listed in third-party/fst-reader/UPSTREAM.md. The sou
 their copyright lines (the Regents of the University of California, Cornell University) and
 the directory keeps the LICENSE file. The notice is also in THIRD_PARTY.md.
 
+InstantGR (https://github.com/cuhk-eda/InstantGR), commit
+cfce09f1d089272870a7754054cea4799e7bfa5f, licensed under the BSD 3-Clause License. The file
+crates/sc-gpu/kernels/pattern.cu is adapted from its src/graph.hpp, src/Lshape_route.hpp and
+src/Lshape_route_detour.hpp (the kernels of both routing stages); it keeps the copyright line
+(CUHK EDA) and the folder keeps the LICENSE file. The batches of
+crates/sc-route/src/instantgr.rs and the detour graph of
+crates/sc-route/src/instantgr/detour.rs follow its src/database_cuda.hpp. The notice is also
+in THIRD_PARTY.md.
+
 tree-sitter-systemverilog (https://github.com/gmlarumbe/tree-sitter-systemverilog),
 version 0.4.1, licensed under the MIT license. The file
 crates/sc-cli/src/highlight/highlights.scm is a copy of its queries/highlights.scm (with a

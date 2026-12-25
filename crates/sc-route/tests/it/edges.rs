@@ -85,6 +85,7 @@ fn overflow_sits_on_the_edges_a_net_crosses_and_nowhere_else() {
         pin_layer: -1,
         z: true,
         window: WINDOW,
+        schedule: sc_route::router::Schedule::default(),
         negotiation: Negotiation::from_knobs(
             &RouteGlobalKnobs::default(),
             &RouteMazeKnobs::default(),

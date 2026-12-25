@@ -144,9 +144,22 @@ pub enum Suite {
         /// Keep the route files in this folder.
         #[arg(long, value_name = "DIR")]
         keep: Option<std::path::PathBuf>,
-        /// The engine of `route.global`: `maze` or `nthu` (the knob default when not given).
-        #[arg(long, value_name = "ENGINE", value_parser = ["maze", "nthu"])]
+        /// The engine of `route.global`: `maze`, `nthu` or `instantgr` (the knob default when
+        /// not given). `instantgr` needs a GPU and a build with `SC_NVCC`.
+        #[arg(long, value_name = "ENGINE", value_parser = ["maze", "nthu", "instantgr"])]
         engine: Option<String>,
+        /// The schedule of the pattern stage, `route.estimate.schedule`: `two-pass` or `live`
+        /// (the knob default when not given).
+        #[arg(long, value_name = "SCHEDULE", value_parser = ["two-pass", "live"])]
+        schedule: Option<String>,
+        /// Stop after the pattern stage: no rip-up and reroute.
+        #[arg(long, conflicts_with_all = ["iterations", "engine"])]
+        estimate_only: bool,
+        /// The trees of the nets: `timing` is the router's choice (FLUTE up to
+        /// `timing.pd_degree` pins, Prim-Dijkstra above), `min-length` is FLUTE at every
+        /// degree.
+        #[arg(long, value_name = "TREES", value_parser = ["timing", "min-length"], default_value = "timing")]
+        trees: String,
     },
     /// Smoke test of the external timing references: `OpenSTA` and `OpenROAD` read the sky130
     /// Liberty file, time one buffer and must agree on the slack. Needs `SC_OPENSTA` and
@@ -1563,6 +1576,9 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             no_eval,
             keep,
             engine,
+            schedule,
+            estimate_only,
+            trees,
         } => {
             return crate::ispd24::run(&crate::ispd24::Options {
                 only: only.clone(),
@@ -1570,6 +1586,9 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 no_eval: *no_eval,
                 keep: keep.clone(),
                 engine: engine.clone(),
+                schedule: schedule.clone(),
+                estimate_only: *estimate_only,
+                min_length_trees: trees == "min-length",
             });
         }
         Suite::RefTools => return crate::reference::run(),

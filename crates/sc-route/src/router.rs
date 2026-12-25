@@ -279,6 +279,30 @@ pub struct State {
     pub maze: (Vec<u32>, Vec<GridRun>, Vec<GVia>),
 }
 
+/// Which nets the rip-up pass routes, and against what demand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Schedule {
+    /// The nets that cross an overflowed edge after the first pass, against the first-pass
+    /// demand of all the others.
+    #[default]
+    TwoPass,
+    /// Every net, against the demand of the nets routed before it alone, as `InstantGR` orders
+    /// its pattern routing (Xiao and others, TCAD 2026): the first pass gives the trees only.
+    Live,
+}
+
+impl Schedule {
+    /// The schedule a value of `route.estimate.schedule` names (`live`, else two passes).
+    #[must_use]
+    pub fn from_knob(v: &str) -> Schedule {
+        if v == "live" {
+            Schedule::Live
+        } else {
+            Schedule::TwoPass
+        }
+    }
+}
+
 /// The settings of a [`PatternRouter`].
 pub struct RouterParts {
     /// The grid and capacity.
@@ -296,6 +320,8 @@ pub struct RouterParts {
     /// The nets of `R` a batch of the rip-up pass is formed from ([`WINDOW`] by default). It
     /// sets how much runs in parallel, never the result: 1 routes the nets one by one.
     pub window: usize,
+    /// The schedule of the rip-up pass.
+    pub schedule: Schedule,
     /// The settings of rip-up and reroute by maze ([`Mode::Full`]).
     pub negotiation: Negotiation,
 }
@@ -317,6 +343,10 @@ pub struct PatternRouter {
     pub(crate) stages: StageRun,
     /// The maze routes of each net taken by the stages so far, per net, as the margin of its box.
     pub(crate) tries: Vec<u8>,
+    /// The layer of each pin where the view has pins on several layers
+    /// ([`PatternRouter::set_pin_layers`]): the first pin of each net and the pin count at
+    /// the end, and the layers.
+    pub(crate) pin_layers: Option<(Vec<u32>, Vec<u8>)>,
 }
 
 /// The stage at which a rip-up and reroute starts and ends: the main stage, then the refinement
@@ -369,6 +399,7 @@ impl PatternRouter {
                 keep_tries: false,
             },
             tries: Vec::new(),
+            pin_layers: None,
         }
     }
 
@@ -531,7 +562,7 @@ impl PatternRouter {
         job: &Job,
         live: &Live,
     ) -> Result<NegotiationReport, Diagnostic> {
-        self.estimate(view, job)?;
+        self.seed(view, job, true)?;
         self.negotiate(job, live, &mut |_, _| {})?;
         Ok(self.report.clone().unwrap_or(NegotiationReport {
             iterations: Vec::new(),
@@ -579,6 +610,14 @@ impl PatternRouter {
         &self.pass2.nets
     }
 
+    /// Gives the routing layer of every pin, for a view whose pins are not all on the pin
+    /// layer of the router: `start` has the first pin of each net and the pin count at the
+    /// end, `layer` the layers in the order of [`PlacedView::pins`]. Only the `instantgr`
+    /// engine reads it; the other engines take every pin on the pin layer.
+    pub fn set_pin_layers(&mut self, start: Vec<u32>, layer: Vec<u8>) {
+        self.pin_layers = Some((start, layer));
+    }
+
     /// The number of nets.
     #[must_use]
     pub fn net_count(&self) -> usize {
@@ -591,6 +630,45 @@ impl PatternRouter {
     /// `RTE0004` for a pin outside the grid, `RTE0005` for a demand beyond its range, a spent
     /// budget or a cancel.
     pub fn estimate(&mut self, view: &dyn PlacedView, job: &Job) -> Result<(), Diagnostic> {
+        self.first_pass(view, job)?;
+        self.second_pass(job)?;
+        self.built = true;
+        Ok(())
+    }
+
+    /// Routes every net of `view` with the first pass only: the trees and their L shapes
+    /// against no demand, no rip-up pass. For a caller that replaces every route right
+    /// after, as the `instantgr` engine does, which reads the trees and no route.
+    ///
+    /// # Errors
+    /// As [`PatternRouter::estimate`].
+    pub fn estimate_first(&mut self, view: &dyn PlacedView, job: &Job) -> Result<(), Diagnostic> {
+        self.first_pass(view, job)?;
+        self.cur = self.d1.copy();
+        self.maze = MazeStore::default();
+        self.report = None;
+        self.pass2 = Pass2::default();
+        self.built = true;
+        Ok(())
+    }
+
+    /// The estimate before a negotiation or on its own: the first pass only when the
+    /// negotiation follows (`full`) and its engine replaces every route, the whole
+    /// estimate otherwise.
+    pub(crate) fn seed(
+        &mut self,
+        view: &dyn PlacedView,
+        job: &Job,
+        full: bool,
+    ) -> Result<(), Diagnostic> {
+        if full && self.p.negotiation.engine == crate::nthu::Engine::Instantgr {
+            self.estimate_first(view, job)
+        } else {
+            self.estimate(view, job)
+        }
+    }
+
+    fn first_pass(&mut self, view: &dyn PlacedView, job: &Job) -> Result<(), Diagnostic> {
         self.nets = view.net_count();
         self.tries.clear();
         let (nl, nt) = (self.p.grid.layers(), self.p.grid.tiles().len());
@@ -600,8 +678,6 @@ impl PatternRouter {
         self.chunks = try_map(&ids, |_, &c| self.build_chunk(view, c, &none, None))?;
         self.d1.check()?;
         job.charge(self.chunks.iter().map(|c| c.edges.len() as u64).sum())?;
-        self.second_pass(job)?;
-        self.built = true;
         Ok(())
     }
 
@@ -718,8 +794,10 @@ impl PatternRouter {
         });
     }
 
-    /// The nets of `R` with their keys, in routing order.
+    /// The nets of `R` with their keys, in routing order: the nets on an overflowed edge of
+    /// `D1`, or every net with a tree edge under [`Schedule::Live`].
     fn find_ripped(&self) -> Result<Vec<(u32, Ripped)>, Diagnostic> {
+        let every = self.p.schedule == Schedule::Live;
         let cap = self.p.grid.cap();
         let over = |l: usize, t: usize| {
             #[allow(clippy::cast_possible_truncation, reason = "below MAX_TILES")]
@@ -735,10 +813,12 @@ impl PatternRouter {
             for k in 0..self.chunks[c].pins.len() {
                 let net = c * NET_GRAIN + k;
                 self.with_first(net, &mut cells, |t, r| {
-                    let mut hit = false;
-                    for_demand(&self.p.grid, t, r, &mut legs, |l, tile, _| {
-                        hit |= over(l, tile);
-                    });
+                    let mut hit = every && !t.edges.is_empty();
+                    if !every {
+                        for_demand(&self.p.grid, t, r, &mut legs, |l, tile, _| {
+                            hit |= over(l, tile);
+                        });
+                    }
                     if hit {
                         let mut lo = (GIdx::MAX, GIdx::MAX);
                         let mut hi = (0, 0);
@@ -765,10 +845,14 @@ impl PatternRouter {
         Ok(all)
     }
 
-    /// The rip-up pass over `R` from `D1`. Drops the maze routes.
+    /// The rip-up pass over `R` from `D1`, or from no demand under [`Schedule::Live`]. Drops
+    /// the maze routes.
     fn second_pass(&mut self, job: &Job) -> Result<(), Diagnostic> {
         let ripped = self.find_ripped()?;
-        self.cur = self.d1.copy();
+        self.cur = match self.p.schedule {
+            Schedule::TwoPass => self.d1.copy(),
+            Schedule::Live => DemandMap::new(self.p.grid.layers(), self.p.grid.tiles().len()),
+        };
         self.maze = MazeStore::default();
         self.report = None;
         let n = ripped.len();
@@ -816,7 +900,8 @@ impl PatternRouter {
     }
 
     /// Rips up and routes the nets `grp` (positions in `ripped`) one after the other against
-    /// the current demand; their records and offsets.
+    /// the current demand; their records and offsets. Under [`Schedule::Live`] the current
+    /// demand never held their first routes, so nothing is ripped up.
     fn reroute_group(&self, ripped: &[(u32, Ripped)], grp: &[usize]) -> (Vec<EdgeRec>, Vec<usize>) {
         let ctx = DpCtx {
             grid: &self.p.grid,
@@ -832,12 +917,15 @@ impl PatternRouter {
         let mut recs = Vec::new();
         let mut all = Vec::new();
         let mut offs = vec![0];
+        let rip = self.p.schedule == Schedule::TwoPass;
         for &k in grp {
             let net = ripped[k].0 as usize;
             self.with_first(net, &mut cells, |t, r1| {
-                for_demand(&self.p.grid, t, r1, &mut legs, |l, tile, len| {
-                    self.cur.sub(l, tile, len);
-                });
+                if rip {
+                    for_demand(&self.p.grid, t, r1, &mut legs, |l, tile, len| {
+                        self.cur.sub(l, tile, len);
+                    });
+                }
                 self.p.assign.assign(&ctx, t, &mut scratch, &mut recs);
                 for_demand(&self.p.grid, t, &recs, &mut legs, |l, tile, len| {
                     self.cur.add(l, tile, len);
@@ -944,7 +1032,7 @@ impl GlobalRouter for PatternRouter {
         job: &Job,
     ) -> Result<Vec<u32>, Diagnostic> {
         if !self.built {
-            self.estimate(view, job)?;
+            self.seed(view, job, mode == Mode::Full)?;
             if mode == Mode::Full {
                 self.negotiate(job, &Live::none(), &mut |_, _| {})?;
             }

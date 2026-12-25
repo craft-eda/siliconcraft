@@ -97,7 +97,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Job | A long-running command with a work budget, progress and cancellation. | `kernel::Job` |
 | Journal | The ordered log of committed operations, grouped by command. Each group stores the forward operations plus the design before and after it. It provides undo/redo, replay and dirty sets. | `db::journal` |
 | Journal group | The operations of one committed transaction, undone and redone as a unit. | `db::Group` |
-| Kernel | A compute routine behind a trait, with a mandatory CPU reference implementation and optional accelerator backends. | `kernel::*` |
+| Kernel | A compute routine behind a trait, with a CPU reference implementation and optional accelerator backends. The one kernel without a CPU reference is the `instantgr` routing engine, which needs a GPU. | `kernel::*` |
 | Knob | A typed, documented tuning parameter with range, default and stability tier. | `api::knob` |
 | Knob schema | The versioned definition of all knobs: the list of `KnobDef`s. | `api::knob::KnobDef` |
 | Late root | A node of the Bit IR that a register data pin, a port or a cell or instance pin reads, whose net misses its required time in the trial map by at least the least miss of the pass `late_cofactor` (two gate units by default); the pass cofactors it on its late signal. | `sc_logic::LateRoot` |

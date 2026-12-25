@@ -458,6 +458,32 @@ Clock nets route in the same call as all other nets, with no priority and no rou
 
 The grid is a struct of arrays with integer costs. A later GPU backend of the pattern-routing kernel [@fastgr22; @ispd24gr] and of the maze [@gamer21] must be bit-identical to the CPU reference. The kernel trait exists from the first stage with the CPU backend only. Revisit when: the CPU gates pass.
 
+**Decision: the `instantgr` engine is GPU-only.** The engine `instantgr` of `route.global` is the port of InstantGR [@instantgr26]: its kernels run on a GPU and have no CPU backend, the one exception to the rule that every kernel has a CPU reference. Selecting it on a host without a GPU is an error; there is no fallback to `maze` or `nthu`, because another engine gives other routes and the same run would then differ from host to host. Evidence: the engine is there to compare with the published router on the ISPD 2024 designs [@ispd24gr], where its speed comes from the device; a CPU copy of its kernels would be a second pattern router beside the one of the estimate, kept only to satisfy the rule. Its kernels are checked against the published router's scores on the contest designs, not against a CPU result.
+
+What the engine does, in the two stages of the published router:
+
+1. **L shapes.** It takes the trees of the estimate, merges the nodes of a tree that share a GCell, orders the nets by the half-perimeter of their pins (largest first) and packs them first-fit into batches of nets whose L shapes share no GCell. The device routes the batches from the last to the first, one thread per net: every tree edge an L shape, the layers by a program over the tree, against the demand of the batches before, at the cost of the contest (wire length, vias, and the exponential of half the tracks over the capacity of an edge, a via counted as demand on its layers).
+2. **Detours** (`route.global.instantgr_detours`, on by default). The device marks the nets whose wires cross more than 12 full edges. For each, largest first, the host builds a detour graph: per tree edge the two L shapes and up to 9 Z shapes in each direction, and for a run of tree nodes joined by congested edges on one row or column, copies of the run on up to 9 other rows or columns, as far away as the wires to it may grow by 15% of its length. The device takes the routes of a batch out of the demand and finds for each net the cheapest choice of shapes and layers over its graph, one thread per graph node, depth after depth.
+
+`route.global.instantgr_overflow` is the weight of the overflow term in GCell sides of wire (1, the contest's ratio) and `route.global.instantgr_device` the GPU. The routes replace the pattern routes of the estimate, as those of the other engines do. The kernels are compiled when `SC_NVCC` names the kernel compiler; a build without them, or a host without a GPU, gives `RTE0053`.
+
+Departures from the published router: where two shapes cost the same the lowest graph node wins (the source takes whichever thread writes last), so two runs give the same routes, also on two GPUs of different models (`nvdla`, byte for byte); the congestion of the plane is counted, not summed in floats; a net with a tree node of more than 8 neighbours keeps its route of the first stage; a net above 2000 pins is not split; and, in the engine, there is no choice among the access points of a pin (a design gives the engine one position per pin; the ISPD 2024 driver of the benchmark makes that choice as the published router does). Revisit when: the engine becomes a default of a flow, which needs a result that every host can reproduce.
+
+Measured on the ISPD 2024 designs with the contest evaluator (total cost, every net connected; time from the read designs to the routes, one GPU), next to the published router on the same GPU (its time is that of its routing stages). The trees are FLUTE at every degree (`--trees min-length` of `cargo xtask bench ispd2024`), as in the published router:
+
+| Design | `instantgr` | Time | Published | Time | First stage alone | Published first stage |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `mempool_tile_rank` | 13,770,499 | 2.5 s | 13,774,789 | 2.8 s | 13,977,210 | 13,972,145 |
+| `ariane133_51` | 22,436,790 | 2.5 s | 22,438,703 | 2.4 s | 22,497,564 | 22,504,751 |
+| `nvdla` | 47,962,454 | 4.4 s | 47,979,975 | 4.1 s | 78,127,868 | 79,117,396 |
+| `bsg_chip` | 112,417,914 | 13.1 s | 112,468,866 | 13.7 s | 146,660,789 | 145,313,541 |
+| `mempool_group` | 397,514,266 | 42.9 s | 397,601,456 | 42.0 s | 406,380,395 | 406,296,750 |
+
+Every design is within 0.05% of the published result, on the lower side. Two things outside the kernels decide that:
+
+- **The trees.** With the trees of the router (Prim-Dijkstra above `timing.pd_degree` pins) the first stage costs 202,260,962 on `bsg_chip`, all of the difference overflow. The data buses of its memory macros are nets of 17 pins; their Prim-Dijkstra trees have the length of the FLUTE trees but put the long trunk on the column of the macro pins, where two layers have no track, and FLUTE puts it one pin column further, where they have. The other designs change by 1% or less. The second stage moves those trunks: with both stages `bsg_chip` costs 113,390,653 with the trees of the router against 112,417,914 with FLUTE trees (0.9%), and the `maze` engine 113,976,411 against 113,316,785 (0.6%, 99 s each), so the flow keeps the trees of `timing.pd_degree` and `timing.pd_alpha` for every engine.
+- **The first pass alone.** The engine reads the trees and replaces every route, so `route.global` and the driver run the first pass of the estimate only (`PatternRouter::estimate_first`) before it: the rip-up pass on the CPU was 91% of the run of the first stage (`bsg_chip` 81 s, `mempool_group` 490 s with it) and changes no result.
+
 ## Budgets (targets)
 
 At 16 threads on design S: the estimate is O(P log P) for topologies plus O(E L^2) for pattern DP (E tree edges, L layers), with a target under 60 s and under 5 s for an incremental call touching 1 percent of nets. `route.global` has a target under 15 minutes to zero overflow on a design the pinned table shows routable. Work-unit budgets per phase count pattern-routed edges, maze node pops and rip-up iterations; cancellation is checked at batch boundaries and a cancelled command commits nothing. These are targets, not gates, until a budget measurement sets gates.

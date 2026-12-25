@@ -143,6 +143,8 @@ pub struct Negotiation {
     pub engine: Engine,
     /// The settings of the 2D stage.
     pub nthu: NthuSettings,
+    /// The settings of the `instantgr` engine.
+    pub instantgr: crate::instantgr::InstantgrSettings,
 }
 
 /// Why the iterations stopped.
@@ -327,6 +329,9 @@ impl NegotiationReport {
                     "no net on overflow could be rerouted, each spans more than `route.maze.max_nodes` nodes"
                         .to_owned()
                 }
+                Stop::Bound if self.engine == Engine::Instantgr => {
+                    "the instantgr engine routes every net once and does not reroute".to_owned()
+                }
                 Stop::Bound => {
                     let (iterations, refine) = if nthu {
                         ("route.global.nthu_iterations", "route.global.nthu_refine_iterations")
@@ -413,10 +418,18 @@ impl Negotiation {
             via_weight,
             rows,
             spec_window: SPEC_WINDOW,
-            engine: if g.engine == "nthu" {
-                Engine::Nthu
-            } else {
-                Engine::Maze
+            engine: match g.engine.as_str() {
+                "nthu" => Engine::Nthu,
+                "instantgr" => Engine::Instantgr,
+                _ => Engine::Maze,
+            },
+            #[allow(clippy::cast_precision_loss, reason = "a via cost far below 2^52")]
+            instantgr: crate::instantgr::InstantgrSettings {
+                overflow_tiles: g.instantgr_overflow,
+                layer_overflow_tiles: Vec::new(),
+                via_dbu: via_weight as f64,
+                device: usize::try_from(g.instantgr_device.max(0)).unwrap_or(0),
+                detours: g.instantgr_detours,
             },
             nthu: NthuSettings {
                 iterations: u32_of(g.nthu_iterations),
@@ -1484,8 +1497,10 @@ impl PatternRouter {
         live: &Live,
         main_end: &mut dyn FnMut(&MazeStore, &[u8]),
     ) -> Result<(), Diagnostic> {
-        if self.p.negotiation.engine == Engine::Nthu {
-            return self.negotiate_nthu(job, live, main_end);
+        match self.p.negotiation.engine {
+            Engine::Nthu => return self.negotiate_nthu(job, live, main_end),
+            Engine::Instantgr => return self.negotiate_instantgr(job),
+            Engine::Maze => {}
         }
         let track = Track::default();
         let r = self.negotiate_rows(job, live, &track, main_end);

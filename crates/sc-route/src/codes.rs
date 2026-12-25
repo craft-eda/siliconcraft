@@ -105,9 +105,23 @@ pub const RESERVE_ACCESS_LAYER: Code = Code::warning("RTE0050");
 pub const REPAIR_CANCELLED: Code = Code::warning("RTE0051");
 /// The guide of a net does not join its pins.
 pub const GUIDE_NET_SPLIT: Code = Code::warning("RTE0052");
+/// The `instantgr` engine has no GPU to run on.
+pub const GPU_NEEDED: Code = Code::error("RTE0053");
+/// The `instantgr` engine cannot take the grid, or the GPU reported an error.
+pub const GPU_FAILED: Code = Code::error("RTE0054");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
+    CodeInfo {
+        code: GPU_NEEDED,
+        summary: "the instantgr engine needs a GPU",
+        explanation: "The engine `instantgr` of `route.global.engine` runs on a GPU only and has no CPU backend. The host has no GPU or no device library, or this build was made without the kernel compiler (`SC_NVCC`). No other engine runs in its place, because it would give other routes. Choose `maze` or `nthu`, or run on a host with a GPU. The message says what is missing. Severity: error.",
+    },
+    CodeInfo {
+        code: GPU_FAILED,
+        summary: "the instantgr engine failed",
+        explanation: "The engine `instantgr` could not route: the grid has more routing layers with a track than its kernels hold, two neighbouring layers share a direction, the grid has fewer than 2 GCells along an axis, or the GPU reported an error (for example not enough memory, or `route.global.instantgr_device` names a GPU the host does not have). The message gives the cause. Severity: error.",
+    },
     CodeInfo {
         code: GUIDE_NET_UNKNOWN,
         summary: "route guide of an unknown net",

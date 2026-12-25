@@ -9,7 +9,7 @@ Each crate has a layer. A crate may depend on crates in lower layers, and on the
 | Layer | Crates |
 |---|---|
 | 0 | [sc-core](/crates/sc-core/), [sc-api](/crates/sc-api/), [sc-alloc-probe](/crates/sc-alloc-probe/) |
-| 1 | [sc-db](/crates/sc-db/), [sc-mmap](/crates/sc-mmap/), [sc-word](/crates/sc-word/), [sc-bit](/crates/sc-bit/), [sc-aiger](/crates/sc-aiger/), [sc-blif](/crates/sc-blif/), [sc-irtext](/crates/sc-irtext/) |
+| 1 | [sc-db](/crates/sc-db/), [sc-mmap](/crates/sc-mmap/), [sc-gpu](/crates/sc-gpu/), [sc-word](/crates/sc-word/), [sc-bit](/crates/sc-bit/), [sc-aiger](/crates/sc-aiger/), [sc-blif](/crates/sc-blif/), [sc-irtext](/crates/sc-irtext/) |
 | 2 | [sc-kernel](/crates/sc-kernel/), [sc-pass](/crates/sc-pass/), [sc-io](/crates/sc-io/), [sc-worker](/crates/sc-worker/), [sc-slang](/crates/sc-slang/), [sc-ghdl](/crates/sc-ghdl/), [sc-frontend](/crates/sc-frontend/), [sc-libbuild](/crates/sc-libbuild/), [sc-pins](/crates/sc-pins/), [sc-buffer](/crates/sc-buffer/), [sc-sat](/crates/sc-sat/), [sc-prove](/crates/sc-prove/) |
 | 3 | [sc-cts](/crates/sc-cts/), [sc-check](/crates/sc-check/), [sc-synth](/crates/sc-synth/), [sc-floorplan](/crates/sc-floorplan/), [sc-equiv](/crates/sc-equiv/), [sc-equiv-aig](/crates/sc-equiv-aig/), [sc-equiv-rtl](/crates/sc-equiv-rtl/), [sc-equiv-word](/crates/sc-equiv-word/), [sc-word-lean](/crates/sc-word-lean/), [sc-equiv-model](/crates/sc-equiv-model/), [sc-equiv-net](/crates/sc-equiv-net/), [sc-equiv-search](/crates/sc-equiv-search/), [sc-equiv-cert](/crates/sc-equiv-cert/), [sc-route](/crates/sc-route/), [sc-drc](/crates/sc-drc/) |
 | 4 | the command crates (`sc-cmd-*`), none yet |

@@ -18,6 +18,7 @@ mod common;
 mod detailed;
 mod edges;
 mod estimator;
+mod instantgr;
 mod maze;
 mod nthu;
 mod nthu_assign;

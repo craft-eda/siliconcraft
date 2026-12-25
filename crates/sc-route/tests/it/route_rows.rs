@@ -265,6 +265,7 @@ fn global_route_with_nets_too_large_for_a_search_stops_with_no_net() {
         pin_layer: -1,
         z: true,
         window: WINDOW,
+        schedule: sc_route::router::Schedule::default(),
         negotiation: neg,
     });
     let (r, s) = run_global(router, &view, None);

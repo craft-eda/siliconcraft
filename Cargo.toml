@@ -52,6 +52,7 @@ default-members = [
   "crates/sc-logic",
   "crates/sc-macro",
   "crates/sc-mmap",
+  "crates/sc-gpu",
   "crates/sc-opt",
   "crates/sc-pass",
   "crates/sc-grid",

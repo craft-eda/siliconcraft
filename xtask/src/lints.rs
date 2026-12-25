@@ -1,5 +1,6 @@
-//! Lint table check: the lint tables of the crates with an unsafe exception (sc-mmap, and
-//! sc-alloc-probe for the counting allocator of reader tests) equal the workspace table, except for that exception.
+//! Lint table check: the lint tables of the crates with an unsafe exception (sc-mmap,
+//! sc-alloc-probe for the counting allocator of reader tests, and sc-gpu for the device calls)
+//! equal the workspace table, except for that exception.
 
 use std::path::Path;
 
@@ -15,7 +16,7 @@ const EXTRA: [(&str, &str); 3] = [
 ];
 
 /// The crates with the unsafe exception.
-const CRATES: [&str; 2] = ["sc-mmap", "sc-alloc-probe"];
+const CRATES: [&str; 3] = ["sc-mmap", "sc-alloc-probe", "sc-gpu"];
 
 pub fn check(root: &Path) -> Result<()> {
     test_targets(root)?;

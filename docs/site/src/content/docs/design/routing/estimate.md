@@ -51,6 +51,16 @@ Both are to be implementations of one `CongestionEstimator` trait, selected by `
 
 **Decision: Z patterns in the rip-up pass, on by default.** A Z with one extra bend inside the net's box [@fastroute06] is what lets a pattern rip-up pass leave an overflowed edge at all; with L patterns only, a rerouted net has two choices per tree edge. The knob is `route.estimate.z` (`on` or `off`). Revisit when: the model comparison shows Z gives no gain in overflow correlation over L only.
 
+**Decision: the rip-up pass has two schedules, and two passes stay the default.** `route.estimate.schedule = live` routes every net in the rip-up pass, smallest box first, against the demand of the nets routed before it alone, the order of the pattern stage of InstantGR [@instantgr26]; the first pass then gives the trees only. It uses the program, the order and the batches of the two-pass schedule. Evidence: the pattern stage alone on designs of the ISPD 2024 contest [@ispd24gr], scored by the contest evaluator (`cargo xtask bench ispd2024 --estimate-only`), all nets connected:
+
+| Design | `two-pass` total | `live` total | `two-pass` via cost | `live` via cost | `two-pass` time | `live` time |
+|---|---|---|---|---|---|---|
+| mempool_tile_rank | 17,144,182 | 14,878,743 | 3,655,320 | 3,344,160 | 6.5 s | 7.6 s |
+| ariane133_51 | 23,046,856 | 22,788,108 | 3,252,532 | 3,025,456 | 9.8 s | 13.2 s |
+| mempool_group | 452,818,123 | 436,508,813 | 95,095,176 | 77,987,088 | 532 s | 556 s |
+
+The via cost falls by 4 to 18 % on all five designs measured and the wire cost stays within 0.01 %. On nvdla and bsg_chip the overflow term of either schedule is beyond 10^9, from a few edges far over their capacity that the bounded congestion term of the cost does not price, so the total says nothing about the schedule there. In the flow one design is measured, `ibex.minimal` sky130 (`bench corpus pnr --threads 16`, one run per schedule; the placement differs between the runs because the estimate feeds it): both runs end with no overflow in `route.global` and no violation in `route.detailed`, which is clean after row 7 with `live` and row 8 with two passes; the vias of the global route rise from 95 555 to 98 662 and its grid wire falls from 585 403 um to 584 670 um. Two passes stay the default because one design does not separate the schedules, and an incremental call under `live` routes every net again. Revisit when: the corpus flow has run with `live` on its other designs, or the cost prices an edge over its capacity without a bound.
+
 ## Grid and capacity
 
 The grid is the [grid type](/design/routing/global-routing/#the-grid-and-the-capacity-model): DEF `GCELLGRID` from the GCell grid table, else uniform at `route.gcell.tracks` times the pitch of the lowest routing layer above the pin layer. `route.estimate.coarsen` (default 1) applies on top.
@@ -226,6 +236,7 @@ The cost model is the `CostModel` trait; its first implementation has the logist
 | `route.estimate.via_gcells` | 0.435 GCell sides (3 um at 6.9 um, 0.25 um at 0.57 um) | proposed; see [layers](/design/routing/global-routing/#the-layers-of-a-wire) |
 | `route.estimate.layer_r_weight` | 0.8 | proposed; see [layers](/design/routing/global-routing/#the-layers-of-a-wire) |
 | `route.estimate.z` | on | the rip-up pass needs a third choice per tree edge |
+| `route.estimate.schedule` | `two-pass` | proposed; `live` is measured on the contest designs only, see the estimation model |
 | `route.estimate.coarsen` | 1 | the coarsening experiment |
 
 The tables on this page are at `layer_r_weight = 0` with a via of 3 um; [layers](/design/routing/global-routing/#the-layers-of-a-wire) has the measurements of the defaults.

@@ -64,6 +64,8 @@ pub enum Engine {
     Maze,
     /// The 2D negotiation of NTHU-Route 3.0 with a layer assignment after it.
     Nthu,
+    /// The pattern routing of `InstantGR` on a GPU ([`crate::instantgr`]).
+    Instantgr,
 }
 
 /// The settings of the stage (knobs `route.global.nthu_*`).

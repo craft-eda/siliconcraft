@@ -52,8 +52,17 @@ pub struct Options {
     pub no_eval: bool,
     /// Keep the route files in this folder.
     pub keep: Option<PathBuf>,
-    /// The engine of `route.global` (`maze` or `nthu`; the knob default when `None`).
+    /// The engine of `route.global` (`maze`, `nthu` or `instantgr`; the knob default when
+    /// `None`).
     pub engine: Option<String>,
+    /// The schedule of the pattern stage, `route.estimate.schedule` (the knob default when
+    /// `None`).
+    pub schedule: Option<String>,
+    /// Stop after the pattern stage: no rip-up and reroute.
+    pub estimate_only: bool,
+    /// FLUTE trees at every degree in place of the router's choice (Prim-Dijkstra above
+    /// `timing.pd_degree` pins).
+    pub min_length_trees: bool,
 }
 
 /// What the contest evaluator printed.
@@ -153,17 +162,98 @@ fn capacity(r: &Resources<'_>) -> Result<CapacityMap> {
     CapacityMap::from_layers(grid, layers).map_err(|d| anyhow::anyhow!("{}", d.message))
 }
 
-/// The tile and the layer of a pin: its first access point.
-fn pin_cell(n: &Nets<'_>, pin: usize) -> (u16, u16, u8) {
-    let a = n.access_of(pin)[0];
-    (a.x, a.y, a.layer)
+/// A tile and a layer.
+type Spot = (u16, u16, u8);
+
+/// The most combinations of access points tried for a net of up to four pins.
+const COMBINATIONS: usize = 1 << 16;
+
+/// Which access point each pin of a net takes, as `InstantGR` chooses it (`net::init` of the
+/// published source): for a net of up to four pins the combination with the fewest pairs of
+/// pins in different columns and rows, then the one nearest the middle of the box of all
+/// access points; for a larger net, or one with more than [`COMBINATIONS`] combinations, the
+/// point of each pin nearest that middle. The first of equals wins.
+fn choose_points(pins: &[&[Spot]]) -> Vec<usize> {
+    let all = || pins.iter().flat_map(|p| p.iter());
+    let span = |f: fn(&Spot) -> u16| {
+        let lo = all().map(f).min().unwrap_or(0);
+        let hi = all().map(f).max().unwrap_or(0);
+        i64::from(lo) + i64::from(hi)
+    };
+    let (cx, cy) = (span(|s| s.0), span(|s| s.1));
+    let off = |s: &Spot| (2 * i64::from(s.0) - cx).abs() + (2 * i64::from(s.1) - cy).abs();
+    let nearest = |p: &&[Spot]| {
+        let mut best = 0;
+        for (i, s) in p.iter().enumerate() {
+            if off(s) < off(&p[best]) {
+                best = i;
+            }
+        }
+        best
+    };
+    let combinations = pins
+        .iter()
+        .try_fold(1_usize, |n, p| n.checked_mul(p.len().max(1)))
+        .unwrap_or(usize::MAX);
+    if pins.len() > 4 || combinations > COMBINATIONS || pins.iter().any(|p| p.is_empty()) {
+        return pins.iter().map(nearest).collect();
+    }
+    let mut idx = vec![0_usize; pins.len()];
+    let mut best = (i64::MAX, i64::MAX, idx.clone());
+    for _ in 0..combinations {
+        let (mut apart, mut far) = (0_i64, 0_i64);
+        for i in 0..pins.len() {
+            let a = pins[i][idx[i]];
+            far += off(&a);
+            for j in 0..i {
+                let b = pins[j][idx[j]];
+                apart += i64::from(a.0 != b.0) + i64::from(a.1 != b.1);
+            }
+        }
+        if (apart, far) < (best.0, best.1) {
+            best = (apart, far, idx.clone());
+        }
+        // The next combination: the last pin counts fastest.
+        for k in (0..pins.len()).rev() {
+            idx[k] += 1;
+            if idx[k] < pins[k].len() {
+                break;
+            }
+            idx[k] = 0;
+        }
+    }
+    best.2
+}
+
+/// The tile and the layer of every pin: the access point [`choose_points`] takes.
+fn chosen_spots(n: &Nets<'_>) -> Vec<Spot> {
+    let mut out = Vec::new();
+    let mut spots: Vec<Vec<Spot>> = Vec::new();
+    for net in &n.nets {
+        spots.clear();
+        spots.extend(net.pins.clone().map(|p| {
+            n.access_of(p as usize)
+                .iter()
+                .map(|a| (a.x, a.y, a.layer))
+                .collect()
+        }));
+        let lists: Vec<&[Spot]> = spots.iter().map(Vec::as_slice).collect();
+        let pick = choose_points(&lists);
+        out.extend(
+            lists
+                .iter()
+                .zip(pick)
+                .map(|(l, k)| l.get(k).copied().unwrap_or((0, 0, 0))),
+        );
+    }
+    out
 }
 
 /// The nets that need a route in the router: pins in more than one tile.
-fn routed_nets(n: &Nets<'_>) -> Vec<u32> {
+fn routed_nets(n: &Nets<'_>, spot: &[Spot]) -> Vec<u32> {
     (0..n.nets.len())
         .filter(|&k| {
-            let mut pins = n.nets[k].pins.clone().map(|p| pin_cell(n, p as usize));
+            let mut pins = n.nets[k].pins.clone().map(|p| spot[p as usize]);
             let Some(first) = pins.next() else {
                 return false;
             };
@@ -179,6 +269,8 @@ struct View<'a> {
     nets: &'a Nets<'a>,
     routed: Vec<u32>,
     tile: (u32, u32),
+    /// The tile and the layer of every pin of `nets`.
+    spot: Vec<Spot>,
 }
 
 impl PlacedView for View<'_> {
@@ -198,7 +290,7 @@ impl PlacedView for View<'_> {
                 .pins
                 .clone()
                 .map(|p| {
-                    let (x, y, _) = pin_cell(self.nets, p as usize);
+                    let (x, y, _) = self.spot[p as usize];
                     Point {
                         x: centre(x, tw),
                         y: centre(y, th),
@@ -226,7 +318,10 @@ fn merge_vias(mut v: Vec<(u16, u16, u8)>) -> Vec<(u16, u16, u8, u8)> {
 /// The router on one design and its routes in the contest form.
 fn route<'a>(r: &Resources<'_>, n: &'a Nets<'a>, opts: &Options) -> Result<Vec<RouteNet<'a>>> {
     let grid = RouteGrid::from_edges(capacity(r)?).map_err(|d| anyhow::anyhow!("{}", d.message))?;
-    let ek = RouteEstimateKnobs::default();
+    let mut ek = RouteEstimateKnobs::default();
+    if let Some(s) = &opts.schedule {
+        s.clone_into(&mut ek.schedule);
+    }
     let mut gk = RouteGlobalKnobs::default();
     if let Some(i) = opts.iterations {
         gk.iterations = i;
@@ -235,6 +330,7 @@ fn route<'a>(r: &Resources<'_>, n: &'a Nets<'a>, opts: &Options) -> Result<Vec<R
     if let Some(e) = &opts.engine {
         e.clone_into(&mut gk.engine);
     }
+    let gpu = gk.engine == "instantgr";
     let mk = RouteMazeKnobs::default();
     // A via costs what its cost in the contest buys in wire, at least one unit.
     let via = r.unit_via_cost / r.unit_length_wire_cost;
@@ -255,28 +351,61 @@ fn route<'a>(r: &Resources<'_>, n: &'a Nets<'a>, opts: &Options) -> Result<Vec<R
         dbu_per_um: 1,
         layers: r.layers.iter().map(|l| l.name.to_owned()).collect(),
     };
-    let negotiation = Negotiation::from_knobs(&gk, &mk, base.clone(), side, rows);
+    let mut negotiation = Negotiation::from_knobs(&gk, &mk, base.clone(), side, rows);
+    // The overflow weights of the contest, in tiles of wire, for the `instantgr` engine.
+    let tile_cost = r.unit_length_wire_cost * f64::from(tile.0.min(tile.1));
+    if tile_cost > 0.0 && r.overflow_weight.len() == r.layers.len() {
+        negotiation.instantgr.layer_overflow_tiles =
+            r.overflow_weight.iter().map(|w| w / tile_cost).collect();
+    }
     let mut router = PatternRouter::new(RouterParts {
         grid,
         cost: Box::new(base),
         topology: Box::new(
-            SteinerTopology::new(SteinerKnobs::new(11, 0.45))
-                .map_err(|d| anyhow::anyhow!("{}", d.message))?,
+            SteinerTopology::new(if opts.min_length_trees {
+                SteinerKnobs::min_length()
+            } else {
+                SteinerKnobs::new(11, 0.45)
+            })
+            .map_err(|d| anyhow::anyhow!("{}", d.message))?,
         ),
         assign: Box::new(PatternDp),
         pin_layer: 0,
         z: ek.z,
         window: sc_route::router::WINDOW,
+        schedule: sc_route::router::Schedule::from_knob(&ek.schedule),
         negotiation,
     });
+    let spot = chosen_spots(n);
     let view = View {
         nets: n,
-        routed: routed_nets(n),
+        routed: routed_nets(n, &spot),
         tile,
+        spot,
     };
-    router
-        .estimate(&view, &Job::default())
-        .map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    // The `instantgr` engine reads the trees only, so the rip-up pass would be thrown away.
+    if gpu && !opts.estimate_only {
+        router.estimate_first(&view, &Job::default())
+    } else {
+        router.estimate(&view, &Job::default())
+    }
+    .map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    if opts.estimate_only {
+        return Ok(contest_routes(&router, &view));
+    }
+    // The pins of the contest are on several layers; the `instantgr` engine takes them.
+    let mut start = vec![0_u32];
+    let mut layer = Vec::new();
+    for &k in &view.routed {
+        layer.extend(
+            n.nets[k as usize]
+                .pins
+                .clone()
+                .map(|p| view.spot[p as usize].2),
+        );
+        start.push(u32::try_from(layer.len()).unwrap_or(u32::MAX));
+    }
+    router.set_pin_layers(start, layer);
     router
         .route_stages(
             &Job::default(),
@@ -368,7 +497,7 @@ fn contest_routes<'a>(router: &PatternRouter, view: &View<'a>) -> Vec<RouteNet<'
         }
         // The router ends a route on the lowest layer; a pin above it gets the stack up to its
         // layer, and `needed_vias` then drops what hangs below the pins and wires of a tile.
-        let pins: Vec<(u16, u16, u8)> = net.pins.clone().map(|p| pin_cell(n, p as usize)).collect();
+        let pins: Vec<Spot> = net.pins.clone().map(|p| view.spot[p as usize]).collect();
         for &(x, y, layer) in &pins {
             steps.extend((0..layer).map(|l| (x, y, l)));
         }
@@ -567,6 +696,29 @@ pub fn run(opts: &Options) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_net_takes_the_access_points_that_share_a_row_or_column() {
+        // Two pins: the first points are in different rows and columns; the second point of
+        // the first pin shares its row with the first point of the second.
+        let a: &[Spot] = &[(0, 0, 1), (0, 5, 2)];
+        let b: &[Spot] = &[(9, 5, 1), (9, 7, 1)];
+        assert_eq!(choose_points(&[a, b]), vec![1, 0]);
+        // Equal on rows and columns: the points nearest the middle of the box (4.5, 4).
+        let c: &[Spot] = &[(0, 0, 1), (3, 3, 1)];
+        let d: &[Spot] = &[(9, 8, 1), (6, 5, 1)];
+        assert_eq!(choose_points(&[c, d]), vec![1, 1]);
+        // More than four pins: each pin on its own, nearest the middle (2, 2); a tie keeps
+        // the first point.
+        let far: &[Spot] = &[(0, 0, 1), (2, 2, 1)];
+        let tie: &[Spot] = &[(4, 4, 1), (0, 0, 1)];
+        assert_eq!(
+            choose_points(&[far, far, far, far, tie]),
+            vec![1, 1, 1, 1, 0]
+        );
+        // A pin with one point has no choice.
+        assert_eq!(choose_points(&[&[(1, 1, 0)], &[(2, 2, 0)]]), vec![0, 0]);
+    }
 
     #[test]
     fn the_most_common_length_is_the_tile_size() {

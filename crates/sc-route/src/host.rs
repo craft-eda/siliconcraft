@@ -369,6 +369,7 @@ pub fn pattern_provider_with(
         pin_layer,
         z: knobs.z,
         window: crate::router::WINDOW,
+        schedule: crate::router::Schedule::from_knob(&knobs.schedule),
         negotiation,
     });
     Ok((est, res, layers))

@@ -31,6 +31,7 @@ pub mod grid;
 pub mod groute;
 pub mod guide_tree;
 pub mod host;
+pub mod instantgr;
 pub mod knobs;
 pub mod maze;
 pub mod negotiate;

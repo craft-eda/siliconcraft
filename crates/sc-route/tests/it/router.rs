@@ -6,7 +6,9 @@ use sc_kernel::{Job, run_at};
 use sc_route::cost::LogisticCost;
 use sc_route::grid::RouteGrid;
 use sc_route::pattern::{EdgeRec, PatternDp};
-use sc_route::router::{GlobalRouter, Mode, PatternRouter, PlacedView, RouterParts, WINDOW};
+use sc_route::router::{
+    GlobalRouter, Mode, PatternRouter, PlacedView, RouterParts, Schedule, WINDOW,
+};
 use sc_route::schedule::ScheduleParams;
 use sc_route::topology::SteinerTopology;
 use sc_route::{Negotiation, RouteGlobalKnobs, RouteMazeKnobs};
@@ -43,6 +45,7 @@ pub(crate) fn router_parts(g: &RouteGrid, window: usize) -> RouterParts {
         pin_layer: -1,
         z: true,
         window,
+        schedule: Schedule::default(),
         negotiation: negotiation(),
     }
 }
@@ -56,6 +59,7 @@ fn router(g: &RouteGrid, window: usize) -> PatternRouter {
         pin_layer: -1,
         z: true,
         window,
+        schedule: Schedule::default(),
         negotiation: negotiation(),
     })
 }
@@ -77,12 +81,8 @@ fn full(g: &RouteGrid, view: &Nets, window: usize) -> PatternRouter {
     r
 }
 
-#[test]
-fn the_rip_up_pass_moves_a_net_off_an_overflowed_row() {
-    // One track per GCell on each layer (tracks every 100 DBU): two equal nets from (0, 0) to
-    // (2, 2) both take the horizontal-first L in the first pass and overflow row 0 and column
-    // 2. The second pass routes the first again against the other's demand, so it turns to
-    // the free vertical-first L, and then the second, which keeps the free horizontal-first L.
+/// A 3 by 3 grid of two layers with one track per GCell on each.
+fn one_track_grid() -> RouteGrid {
     let blocked: Vec<Vec<Rect>> = vec![
         // Block 9 of the 10 tracks in every GCell of both layers: y and x from 15 to 100.
         (0..3)
@@ -92,7 +92,106 @@ fn the_rip_up_pass_moves_a_net_off_an_overflowed_row() {
             .map(|i| Rect::new(pt(100 * i + 10, 0), pt(100 * i + 100, 300)))
             .collect(),
     ];
-    let g = grid(3, 3, 2, &blocked);
+    grid(3, 3, 2, &blocked)
+}
+
+fn full_live(g: &RouteGrid, view: &Nets, window: usize) -> PatternRouter {
+    let mut r = PatternRouter::new(RouterParts {
+        schedule: Schedule::Live,
+        ..router_parts(g, window)
+    });
+    r.estimate(view, &Job::new(None)).unwrap();
+    r
+}
+
+#[test]
+fn the_live_schedule_routes_every_net_against_the_nets_before_it() {
+    // The case of the rip-up test below. The first net meets no demand and keeps the
+    // horizontal-first L, the first of the two equal shapes; the second meets the full track
+    // of the first and turns. Two passes give the shapes the other way round.
+    let g = one_track_grid();
+    let view = Nets(vec![
+        vec![pt(50, 50), pt(250, 250)],
+        vec![pt(50, 50), pt(250, 250)],
+    ]);
+    let r = full_live(&g, &view, WINDOW);
+    assert_eq!(r.ripped(), &[0, 1]);
+    let routes: Vec<u8> = (0..2)
+        .map(|n| r.with_route(n, |_, rec| rec[0].kind))
+        .collect();
+    assert_eq!(
+        routes,
+        vec![sc_route::pattern::L_HV, sc_route::pattern::L_VH]
+    );
+    assert_eq!(r.demand().get(0, 1), 100);
+    assert_eq!(r.demand().get(1, 3), 100);
+    // A net alone is routed by the pass too, on no demand; a net of one pin has no tree edge
+    // and is not.
+    let one = full_live(
+        &g,
+        &Nets(vec![vec![pt(150, 150)], view.0[0].clone()]),
+        WINDOW,
+    );
+    assert_eq!(one.ripped(), &[1]);
+    assert_eq!(one.demand().get(0, 1), 100);
+}
+
+#[test]
+fn the_first_pass_alone_rips_up_no_net_and_a_full_estimate_after_it_is_a_fresh_one() {
+    // Two equal nets on one track per GCell: the full estimate rips one up and turns it, the
+    // first pass alone leaves both on the horizontal-first L and the track twice full.
+    let g = one_track_grid();
+    let view = Nets(vec![
+        vec![pt(50, 50), pt(250, 250)],
+        vec![pt(50, 50), pt(250, 250)],
+    ]);
+    let whole = full(&g, &view, WINDOW);
+    assert_ne!(whole.ripped(), &[0_u32; 0]);
+    let mut r = router(&g, WINDOW);
+    r.estimate_first(&view, &Job::new(None)).unwrap();
+    assert_eq!(r.ripped(), &[0_u32; 0]);
+    for n in 0..2 {
+        assert_eq!(
+            r.with_route(n, |_, rec| rec[0].kind),
+            sc_route::pattern::L_HV
+        );
+    }
+    assert_eq!(r.demand().get(0, 1), 200);
+    assert_eq!(r.state().cur, r.state().d1);
+    assert_ne!(r.state(), whole.state());
+    r.estimate(&view, &Job::new(None)).unwrap();
+    assert_eq!(r.state(), whole.state());
+}
+
+#[test]
+fn the_live_schedule_gives_one_result_at_any_window_and_after_a_move() {
+    let (g, mut view, mut s) = random_case(11, 300);
+    let batched = full_live(&g, &view, WINDOW);
+    assert_eq!(batched.state(), full_live(&g, &view, 1).state());
+    assert_eq!(batched.ripped().len(), 300);
+    // The demand holds the final routes alone: it differs from two passes on this tight case.
+    assert_ne!(batched.state().cur, full(&g, &view, WINDOW).state().cur);
+    let mut moved = batched;
+    let net = usize::try_from(next(&mut s) % 300).unwrap();
+    view.0[net][0] = point(&mut s, 1200);
+    moved
+        .reroute(
+            &view,
+            &[u32::try_from(net).unwrap()],
+            Mode::Estimate,
+            &Job::new(None),
+        )
+        .unwrap();
+    assert_eq!(moved.state(), full_live(&g, &view, WINDOW).state());
+}
+
+#[test]
+fn the_rip_up_pass_moves_a_net_off_an_overflowed_row() {
+    // One track per GCell on each layer (tracks every 100 DBU): two equal nets from (0, 0) to
+    // (2, 2) both take the horizontal-first L in the first pass and overflow row 0 and column
+    // 2. The second pass routes the first again against the other's demand, so it turns to
+    // the free vertical-first L, and then the second, which keeps the free horizontal-first L.
+    let g = one_track_grid();
     assert_eq!(g.cap().tracks(0, 1), 256);
     let view = Nets(vec![
         vec![pt(50, 50), pt(250, 250)],
@@ -319,6 +418,7 @@ pub(crate) fn router_neg(
         pin_layer: -1,
         z: true,
         window,
+        schedule: Schedule::default(),
         negotiation: neg,
     })
 }
@@ -494,6 +594,7 @@ fn router_sched(g: &RouteGrid, sched: ScheduleParams, iterations: u32) -> Patter
         pin_layer: -1,
         z: true,
         window: WINDOW,
+        schedule: Schedule::default(),
         negotiation: neg,
     })
 }
@@ -656,6 +757,7 @@ fn the_refinement_stage_runs_in_regions_so_a_bulk_schedule_cannot_raise_the_over
             pin_layer: -1,
             z: true,
             window: WINDOW,
+            schedule: Schedule::default(),
             negotiation: neg,
         });
         let rep = r.route(&view, &Job::new(None)).unwrap();
@@ -682,6 +784,7 @@ fn overflow_on_nets_too_large_for_the_maze_ends_the_run_with_no_net_and_reports_
         pin_layer: -1,
         z: true,
         window: WINDOW,
+        schedule: Schedule::default(),
         negotiation: neg,
     });
     let rep = r.route(&view, &Job::new(None)).unwrap();

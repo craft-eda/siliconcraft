@@ -4994,7 +4994,6 @@ volume = "45(1)"
 year = 2026
 doi = "10.1109/TCAD.2025.3573685"
 summary = "A global router written for GPUs that routes whole unpartitioned designs in 3D, with DAG-based pattern routing in which a net may change layer at flexible points along its tree. It is relevant to the global router and to the estimate used by placement, where a routability map of a very large design is needed quickly: it shows how to batch nets so that many are routed at once without losing quality on the ISPD 2024 contest designs."
-uncited = true
 
 [kahng-inroute-pinaccess-tcad]
 authors = ["Andrew B. Kahng", "Jian Kuang", "Wen-Hao Liu", "Bangqi Xu"]

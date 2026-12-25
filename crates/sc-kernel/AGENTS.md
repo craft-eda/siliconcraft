@@ -18,7 +18,7 @@ Layer 2, see `xtask/layers.toml`. Owns the compute kernels and their runtime: `J
 - Work is counted in work units with `Job::charge` at serial points, never in wall-clock time.
 - `Env` remains Send+Sync.
 - `Env::pipeline` is the plan of the `pipeline` key of the step; a command reads it with `pipeline_plan` (the default order without a key) and takes the knob values of a pass with `pass_knobs_at(plan, i)` (by position, never the first pass of its name; and `pass_knobs_of(plan, name)` for a pass that is not repeatable) which `unread_option` checks after the command; it returns the occurrence with the knobs, for `run_pass_at` and `Live::phase_nth`. Default options of an entry are the lowest layer and are not given. `pass_knobs_of` asserts the pass is named once.
-- Every kernel has a CPU reference backend. A backend fallback warns, and under `--hermetic` it is the error `KRN0008`.
+- Every kernel has a CPU reference backend, with one exception: the `instantgr` engine of `route.global`, the port of InstantGR, runs on a GPU only (decision on the global routing page). Selecting it on a host without a GPU is an error, never a fallback to another engine. For every other kernel a backend fallback warns, and under `--hermetic` it is the error `KRN0008`.
 
 ## Recurring mistakes
 

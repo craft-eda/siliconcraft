@@ -7,6 +7,12 @@ sc_api::knobs! {
         /// edge, FastRoute's pattern set) as well as L shapes. The first pass routes L shapes
         /// only. Proposed: the design page compares both.
         z: bool = true, any, proposed, experimental, semantic;
+        /// Which nets the rip-up pass routes: `two-pass` reroutes the nets on an overflowed edge
+        /// of the first pass against the first-pass demand of the others; `live` routes every
+        /// net, smallest box first, against the demand of the nets routed before it alone, the
+        /// order of the pattern stage of InstantGR (Xiao and others, TCAD 2026). Proposed: the
+        /// design page compares both.
+        schedule: String = "two-pass", one_of("two-pass", "live"), proposed, experimental, semantic;
         /// The cost of one via level, as the length of wire that costs the same at an empty
         /// GCell, in GCell sides, so it scales with the grid of the kit. Proposed: our own value,
         /// see the global routing page.
@@ -63,12 +69,25 @@ sc_api::knobs! {
     pub struct RouteGlobalKnobs in "route.global" {
         /// The engine of rip-up and reroute: `maze` reroutes whole nets by 3D maze under negotiated
         /// congestion; `nthu` negotiates on a 2D plane with the capacity summed per direction over
-        /// the layers, one two-pin segment at a time, as NTHU-Route 3.0 does, then assigns layers.
+        /// the layers, one two-pin segment at a time, as NTHU-Route 3.0 does, then assigns layers;
+        /// `instantgr` routes every net once as L shapes on a GPU, in batches of nets that share no
+        /// GCell, with the cost of the ISPD 2024 contest, the pattern stage of InstantGR (Xiao and
+        /// others, TCAD 2026). It needs a GPU and a build with the kernels (`RTE0053` without).
         /// Temporary: `maze` stays the default until `nthu` passes the ISPD 2008 gate on the
         /// designs the reference routes clean (milestone gate of the global routing plan); if it
         /// does not by 2027-02-01 the knob and the engine that loses are removed, and with the `nthu`
         /// engine the knobs `nthu_*` go.
-        engine: String = "maze", one_of("maze", "nthu"), proposed, experimental, semantic;
+        engine: String = "maze", one_of("maze", "nthu", "instantgr"), proposed, experimental, semantic;
+        /// The weight of the overflow cost of the `instantgr` engine, in GCell sides of wire:
+        /// an edge at its capacity costs this much, and the cost grows by the exponential of
+        /// half the tracks over the capacity. 1 is the ratio of the ISPD 2024 contest.
+        instantgr_overflow: f64 = 1.0, range(0.0, 1.0e6), literature("ispd24gr"), experimental, semantic;
+        /// Whether the `instantgr` engine runs its second stage: the nets whose wires cross
+        /// more than 12 full edges are routed again over a detour graph (Z shapes, and
+        /// congested runs of a tree moved to other rows or columns).
+        instantgr_detours: bool = true, any, literature("instantgr26"), experimental, semantic;
+        /// The GPU the `instantgr` engine runs on, counted from 0.
+        instantgr_device: i64 = 0, range(0, 1024), proposed, experimental, non_semantic;
         /// The most iterations of the main stage of the `nthu` engine. The published source of
         /// NTHU-Route 3.0 runs 150.
         nthu_iterations: i64 = 150, range(0, 1000), literature("nthuroute3"), experimental, semantic;

@@ -21,6 +21,7 @@
 "sc-gds" = 1
 "sc-mmap" = 1
 "sc-bundle" = 1
+"sc-gpu" = 1
 "sc-word" = 1
 "sc-aiger" = 1
 "sc-blif" = 1
@@ -113,7 +114,7 @@
 "sc-cmd-synth" = ["sc-cmd-timing"]
 "sc-cmd-timing" = ["sc-cmd-io"]
 "sc-cmd-view" = ["sc-cmd-base"]
-"sc-route" = ["sc-drc"]
+"sc-route" = ["sc-drc", "sc-gpu"]
 "sc-extract" = ["sc-drc"]
 "sc-opt" = ["sc-synth", "sc-place", "sc-timing", "sc-floorplan", "sc-check"]
 "sc-power" = ["sc-timing"]
