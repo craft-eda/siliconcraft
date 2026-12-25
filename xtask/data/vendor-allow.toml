@@ -306,3 +306,28 @@ reason = "The output of `elaborate` shown in the guide holds the note RTL0414, w
 path = "docs/site/src/content/docs/guide/synthesis/elaboration.mdx"
 word = "vcs"
 reason = "The value `vcs` of the knob `frontend.compat`, the slang compatibility mode that users set"
+
+[[allow]]
+path = "bench/corpus/rtl-bench*.toml"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), as `slang_flags` of the package lists it"
+
+[[allow]]
+path = "bench/corpus/rtl-bench*.toml"
+word = "icc2"
+reason = "A tool name that an OpenTitan constraint file tests a Tcl variable against, as the package records it in the source of `synopsys_program_name`"
+
+[[allow]]
+path = "bench/corpus/rtl-bench*.toml"
+word = "pt_shell"
+reason = "A tool name that an OpenTitan constraint file tests a Tcl variable against, as the package records it in the source of `synopsys_program_name`"
+
+[[allow]]
+path = "xtask-stack/src/pulp/rtl_bench.rs"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "docs/site/src/content/docs/benchmarks/corpus-method.md"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"

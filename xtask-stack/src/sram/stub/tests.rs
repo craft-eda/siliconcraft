@@ -137,6 +137,26 @@ fn a_width_that_comes_from_a_parameter_changes_the_pins_and_the_bits() {
 }
 
 #[test]
+fn a_bus_of_single_bit_ports_gives_the_words_and_the_width() {
+    let mut p = vec![port("CLK", PortDir::In, 1), port("RE", PortDir::In, 1)];
+    for i in 0..7 {
+        p.push(port(&format!("RADR_{i}"), PortDir::In, 1));
+    }
+    for i in 0..11 {
+        p.push(port(&format!("WD_{i}"), PortDir::In, 1));
+    }
+    let mut s = spec();
+    s.bits = vec!["pow2count:RADR_".to_owned(), "count:WD_".to_owned()];
+    assert_eq!(s.stored_bits(&[], &p).unwrap(), 128 * 11);
+    // A name that only starts with the prefix, or no port at all, is not a bus.
+    s.bits = vec!["count:R".to_owned()];
+    assert!(s.stored_bits(&[], &p).is_err());
+    s.bits = vec!["count:NOPE_".to_owned()];
+    let e = s.stored_bits(&[], &p).unwrap_err().to_string();
+    assert_eq!(e, "bits factor: the module has no port `NOPE_` and digits");
+}
+
+#[test]
 fn a_cell_without_a_clock_has_no_arcs() {
     let mut s = spec();
     s.clock = None;

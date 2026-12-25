@@ -72,6 +72,9 @@ pub(crate) struct VariantViews {
     pub summaries: Vec<String>,
 }
 
+/// The ports of each parameter set of each definition that a macro row matches.
+type ParameterSets = BTreeMap<(String, Vec<(String, String)>), Vec<StubPort>>;
+
 impl RtlMacroData {
     /// The data of the repository.
     pub(crate) fn builtin() -> Result<RtlMacroData> {
@@ -201,17 +204,22 @@ impl RtlMacroData {
             .iter()
             .filter(|r| !skip.contains(&r.module.as_str()))
         {
-            let mut sets: BTreeMap<Vec<(String, String)>, Vec<StubPort>> = BTreeMap::new();
-            for m in ex.modules.iter().filter(|m| m.def == row.module) {
+            let mut sets: ParameterSets = BTreeMap::new();
+            for m in ex
+                .modules
+                .iter()
+                .filter(|m| rtl_bench::module_matches(&row.module, &m.def))
+            {
                 let params: Vec<(String, String)> = m
                     .params
                     .iter()
                     .map(|p| (p.name.clone(), p.value.clone()))
                     .collect();
-                if sets.contains_key(&params) {
+                let key = (m.def.clone(), params);
+                if sets.contains_key(&key) {
                     continue;
                 }
-                sets.insert(params, ports_of(&ex, m)?);
+                sets.insert(key, ports_of(&ex, m)?);
             }
             if sets.is_empty() {
                 out.summaries.push(format!(
@@ -220,8 +228,8 @@ impl RtlMacroData {
                 ));
                 continue;
             }
-            for (params, ports) in sets {
-                let cell = cell_name(&row.module, &params);
+            for ((def, params), ports) in sets {
+                let cell = cell_name(&def, &params);
                 let views = generate_stub(
                     &cell,
                     &row.stub,
@@ -231,7 +239,7 @@ impl RtlMacroData {
                     &tech,
                     (&k.power, &k.ground),
                 )
-                .with_context(|| format!("{}: {}", v.id, row.module))?;
+                .with_context(|| format!("{}: {def}", v.id))?;
                 let lef = dir.join(format!("{cell}.lef"));
                 let lib = dir.join(format!("{cell}.lib"));
                 let sclib = dir.join(format!("{cell}.sclib"));
@@ -263,7 +271,7 @@ impl RtlMacroData {
                 out.summaries.push(views.summary);
                 out.sclibs.push(sclib);
                 out.black_boxes.push(serde_json::json!({
-                    "module": row.module,
+                    "module": def,
                     "parameters": params.iter().map(|(n, x)| format!("{n}={x}")).collect::<Vec<_>>(),
                     "ignore": Vec::<String>::new(),
                     "cell": cell,
@@ -593,8 +601,7 @@ leakage_mw = 0.0
         let mut cut = m.clone();
         cut.variant[0].macros.push(rtl_bench::Macro {
             module: "extra_ram".into(),
-            model: None,
-            reason: Some("r".into()),
+            model: "m.sv".into(),
         });
         let e = data.check_against(&cut).unwrap_err().to_string();
         assert!(e.ends_with("has no row for the macro `extra_ram`"), "{e}");

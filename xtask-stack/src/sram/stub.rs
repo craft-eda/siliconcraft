@@ -52,8 +52,10 @@ pub struct StubSpec {
     /// More area per stored bit, in square microns; 0 for a module that stores nothing.
     pub per_bit_um2: f64,
     /// The factors of the stored bits: `param:NAME` (an integer parameter), `pow2:PORT` (two to
-    /// the width of a port, the words of an address) or `width:PORT`. The bits are their
-    /// product; no factor is 0 bits.
+    /// the width of a port, the words of an address), `width:PORT`, `count:PREFIX` (the number of
+    /// one-bit ports whose name is `PREFIX` and digits, a bus of single bits) or
+    /// `pow2count:PREFIX` (two to that number). The bits are their product; no factor is 0
+    /// bits.
     pub bits: Vec<String>,
     /// The leakage of the cell in milliwatts.
     pub leakage_mw: f64,
@@ -180,8 +182,18 @@ impl StubSpec {
                     .with_context(|| format!("bits factor: 2^{w} of port `{n}` is too large"))?
             } else if let Some(n) = f.strip_prefix("width:") {
                 u64::from(port(n)?.width)
+            } else if let Some(n) = f.strip_prefix("count:") {
+                bus_count(n, ports)?
+            } else if let Some(n) = f.strip_prefix("pow2count:") {
+                let c = bus_count(n, ports)?;
+                u32::try_from(c)
+                    .ok()
+                    .and_then(|c| 1u64.checked_shl(c))
+                    .with_context(|| format!("bits factor: 2^{c} of the bus `{n}` is too large"))?
             } else {
-                bail!("bits factor `{f}` is not param:NAME, pow2:PORT or width:PORT");
+                bail!(
+                    "bits factor `{f}` is not param:NAME, pow2:PORT, width:PORT, count:PREFIX or pow2count:PREFIX"
+                );
             };
             total = total
                 .checked_mul(v)
@@ -189,6 +201,22 @@ impl StubSpec {
         }
         Ok(total)
     }
+}
+
+/// The number of ports named `prefix` and digits.
+fn bus_count(prefix: &str, ports: &[StubPort]) -> Result<u64> {
+    let n = ports
+        .iter()
+        .filter(|p| {
+            p.name
+                .strip_prefix(prefix)
+                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .count();
+    if n == 0 {
+        bail!("bits factor: the module has no port `{prefix}` and digits");
+    }
+    Ok(n as u64)
 }
 
 /// An integer as slang prints a parameter value: `256`, `32'd256`, `8'h1f`.

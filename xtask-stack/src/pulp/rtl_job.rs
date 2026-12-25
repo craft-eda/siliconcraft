@@ -14,7 +14,7 @@ use crate::corpus::{Job, Macros, Runner};
 
 /// The job of an rtl-bench variant: the file list as the package gives it, one compilation
 /// unit when `single_unit` is set (else one per file, as slang reads files by default), and the
-/// `slang_flags` of the design as knobs.
+/// `slang_flags` and `frontend_flags` of the package as knobs.
 ///
 /// The modules that `kit` builds from an adapter (`[[replace]]` of the overlay) are read from the
 /// adapter in place of their upstream source, which must still have the hash of the row, and are
@@ -75,7 +75,7 @@ pub(crate) fn rtl_bench_job(
             v.vhdl_library.as_deref().unwrap_or("work")
         );
     } else if with_slang_args {
-        job.knobs = rtl_bench::knobs(&v.slang_flags)?;
+        job.knobs = v.knobs()?;
         eprintln!("Slang options of the variant, as knobs:");
         for (name, value) in &job.knobs {
             eprintln!("  knob {name} = {value:?}");

@@ -1891,7 +1891,6 @@ fn rtl_bench_period(env: &Env, id: &str) -> Result<Option<(u64, String, rtl_benc
     }
     Ok(mv
         .period_for(env.o.kit.technology())
-        .map(|(ps, source)| (ps, source.to_owned()))
         .map(|(ps, source)| (ps, source, mv)))
 }
 
@@ -4512,7 +4511,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         )
         .unwrap();
         let occamy = m.variant.iter().find(|v| v.id == "occamy.q2c2").unwrap();
-        let knobs = rtl_bench::knobs(&occamy.slang_flags).unwrap();
+        let knobs = occamy.knobs().unwrap();
         let occamy_sets =
             set_args_with(&occamy.id, &knobs, &[], None, &BTreeMap::new(), None).unwrap();
         assert!(

@@ -32,10 +32,6 @@ const OVERLAY_TOML: &str = include_str!("../../../bench/corpus/rtl-bench-overlay
 #[serde(deny_unknown_fields)]
 pub(crate) struct Overlay {
     #[serde(default)]
-    pub define: Vec<OverlayDefine>,
-    #[serde(default, rename = "macro")]
-    pub macros: Vec<OverlayMacro>,
-    #[serde(default)]
     pub tcl: Vec<OverlayTcl>,
     #[serde(default)]
     pub sdc_skip: Vec<OverlaySkip>,
@@ -188,8 +184,6 @@ pub(crate) struct OverlaySkip {
     /// The line the command starts on, from 1.
     pub line: u32,
     pub reason: String,
-    /// The release of the package that makes the row redundant, when one will.
-    pub redundant_in: Option<String>,
 }
 
 /// Objects of the constraint files that the netlist cannot have.
@@ -203,8 +197,6 @@ pub(crate) struct OverlayUnresolved {
     pub reason: String,
     /// The kit the row is for (`sky130` or `asap7`); absent: every kit.
     pub kit: Option<String>,
-    /// The release of the package that makes the row redundant, when one will.
-    pub redundant_in: Option<String>,
 }
 
 /// A command of a constraint file that the flow leaves out, as the manifest keeps it.
@@ -239,8 +231,27 @@ pub(crate) struct OverlayTcl {
     /// The kit the value is for (`sky130` or `asap7`); absent: every kit.
     pub kit: Option<String>,
     pub reason: String,
-    /// The release of the package that makes the row redundant, when one will.
-    pub redundant_in: Option<String>,
+}
+
+/// A Tcl variable of the package that has no value: the kit gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KitVariable {
+    pub name: String,
+    /// What the package says the variable stands for.
+    pub source: String,
+}
+
+/// A fault of a constraint file that the package records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SdcDefect {
+    /// The file, relative to the package root.
+    pub file: String,
+    /// The line of the command; absent: a fault of the whole file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    pub reason: String,
 }
 
 /// A Tcl variable the flow sets before it reads the constraint files of a variant.
@@ -249,38 +260,15 @@ pub(crate) struct OverlayTcl {
 pub(crate) struct SdcVariable {
     pub name: String,
     pub value: String,
+    /// Where the package says the variable is read; absent for a row of the overlay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// The kit the value is for; absent: every kit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kit: Option<String>,
 }
 
 use cpu_limits::KITS as OVERLAY_KITS;
-
-/// A define of the analysis of one variant.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OverlayDefine {
-    pub variant: String,
-    pub name: String,
-    /// Empty: a macro without a value.
-    #[serde(default)]
-    pub value: String,
-    pub reason: String,
-    /// The release of the package that makes the row redundant, when one will.
-    pub redundant_in: Option<String>,
-}
-
-/// A module that the variant keeps as a macro (a black box of the flow) and the package does not
-/// list.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OverlayMacro {
-    pub variant: String,
-    pub module: String,
-    pub reason: String,
-    /// The release of the package that makes the row redundant, when one will.
-    pub redundant_in: Option<String>,
-}
 
 impl Overlay {
     /// The overlay of the repository.
@@ -294,60 +282,6 @@ impl Overlay {
         let o: Overlay =
             toml::from_str(text).context("parsing bench/corpus/rtl-bench-overlay.toml")?;
         let mut seen = BTreeSet::new();
-        for d in &o.define {
-            if d.reason.trim().is_empty() {
-                bail!(
-                    "rtl-bench-overlay.toml: define {} of {} has no reason",
-                    d.name,
-                    d.variant
-                );
-            }
-            if d.redundant_in
-                .as_deref()
-                .is_some_and(|r| r.trim().is_empty())
-            {
-                bail!(
-                    "rtl-bench-overlay.toml: define {} of {} has an empty redundant_in",
-                    d.name,
-                    d.variant
-                );
-            }
-            if !seen.insert((d.variant.as_str(), d.name.as_str())) {
-                bail!(
-                    "rtl-bench-overlay.toml: define {} of {} is listed twice",
-                    d.name,
-                    d.variant
-                );
-            }
-        }
-        let mut seen = BTreeSet::new();
-        for m in &o.macros {
-            if m.reason.trim().is_empty() {
-                bail!(
-                    "rtl-bench-overlay.toml: macro {} of {} has no reason",
-                    m.module,
-                    m.variant
-                );
-            }
-            if m.redundant_in
-                .as_deref()
-                .is_some_and(|r| r.trim().is_empty())
-            {
-                bail!(
-                    "rtl-bench-overlay.toml: macro {} of {} has an empty redundant_in",
-                    m.module,
-                    m.variant
-                );
-            }
-            if !seen.insert((m.variant.as_str(), m.module.as_str())) {
-                bail!(
-                    "rtl-bench-overlay.toml: macro {} of {} is listed twice",
-                    m.module,
-                    m.variant
-                );
-            }
-        }
-        let mut seen = BTreeSet::new();
         for s in &o.sdc_skip {
             let what = format!("skip of line {} of {} for {}", s.line, s.file, s.variant);
             if s.reason.trim().is_empty() {
@@ -355,12 +289,6 @@ impl Overlay {
             }
             if s.line == 0 {
                 bail!("rtl-bench-overlay.toml: {what}: lines start at 1");
-            }
-            if s.redundant_in
-                .as_deref()
-                .is_some_and(|r| r.trim().is_empty())
-            {
-                bail!("rtl-bench-overlay.toml: {what} has an empty redundant_in");
             }
             if !seen.insert((s.variant.as_str(), s.file.as_str(), s.line)) {
                 bail!("rtl-bench-overlay.toml: {what} is listed twice");
@@ -376,12 +304,6 @@ impl Overlay {
                 && !OVERLAY_KITS.contains(&k)
             {
                 bail!("rtl-bench-overlay.toml: {what} is for the kit `{k}`, not sky130 or asap7");
-            }
-            if u.redundant_in
-                .as_deref()
-                .is_some_and(|r| r.trim().is_empty())
-            {
-                bail!("rtl-bench-overlay.toml: {what} has an empty redundant_in");
             }
             if !seen.insert((u.variant.as_str(), u.pattern.as_str(), u.kit.as_deref())) {
                 bail!("rtl-bench-overlay.toml: {what} is listed twice");
@@ -463,12 +385,6 @@ impl Overlay {
             if t.reason.trim().is_empty() {
                 bail!("rtl-bench-overlay.toml: {what} has no reason");
             }
-            if t.redundant_in
-                .as_deref()
-                .is_some_and(|r| r.trim().is_empty())
-            {
-                bail!("rtl-bench-overlay.toml: {what} has an empty redundant_in");
-            }
             if let Some(k) = t.kit.as_deref()
                 && !OVERLAY_KITS.contains(&k)
             {
@@ -497,35 +413,6 @@ impl Overlay {
                 format!("rtl-bench-overlay.toml: {id} is not a variant of the package")
             })
         };
-        for d in &self.define {
-            let i = find(variants, &d.variant)?;
-            if variants[i]
-                .defines
-                .insert(d.name.clone(), d.value.clone())
-                .is_some()
-            {
-                bail!(
-                    "rtl-bench-overlay.toml: the package already defines {} for {}",
-                    d.name,
-                    d.variant
-                );
-            }
-        }
-        for m in &self.macros {
-            let i = find(variants, &m.variant)?;
-            if variants[i].macros.iter().any(|x| x.module == m.module) {
-                bail!(
-                    "rtl-bench-overlay.toml: the package already lists the macro {} for {}",
-                    m.module,
-                    m.variant
-                );
-            }
-            variants[i].macros.push(Macro {
-                module: m.module.clone(),
-                model: None,
-                reason: Some(m.reason.clone()),
-            });
-        }
         for s in &self.sdc_skip {
             let i = find(variants, &s.variant)?;
             if !variants[i].sdc.contains(&s.file) {
@@ -595,9 +482,21 @@ impl Overlay {
                     t.name
                 );
             }
+            if !variants[i]
+                .sdc_kit_variables
+                .iter()
+                .any(|k| k.name == t.name)
+            {
+                bail!(
+                    "rtl-bench-overlay.toml: {} does not list {} without a value, so the kit does not give it",
+                    t.variant,
+                    t.name
+                );
+            }
             variants[i].sdc_variables.push(SdcVariable {
                 name: t.name.clone(),
                 value: t.value.clone(),
+                source: None,
                 kit: t.kit.clone(),
             });
         }
@@ -647,7 +546,10 @@ impl Overlay {
                 .filter(|c| c.variant == d.id)
                 .map(Into::into)
                 .collect();
-            periods.set(&mut v);
+            let p = periods.period.iter().find(|e| e.variant == d.id);
+            v.sky130_period_ps = p.and_then(|e| e.sky130_period_ps);
+            v.asap7_period_ps = p.and_then(|e| e.asap7_period_ps);
+            v.period_source = p.map(|e| e.source.clone());
             variants.push(v);
         }
         Ok(())
@@ -678,14 +580,6 @@ impl Periods {
         Periods::parse(PERIODS_TOML)
     }
 
-    /// Sets the periods of `v` and their source to its row, or to none without a row.
-    fn set(&self, v: &mut Variant) {
-        let p = self.period.iter().find(|e| e.variant == v.id);
-        v.sky130_period_ps = p.and_then(|e| e.sky130_period_ps);
-        v.asap7_period_ps = p.and_then(|e| e.asap7_period_ps);
-        v.period_source = p.map(|e| e.source.clone());
-    }
-
     /// Parses the table: a period is above 0, a row has at least one period and a source, a
     /// variant is listed once.
     pub(crate) fn parse(text: &str) -> Result<Periods> {
@@ -712,32 +606,52 @@ impl Periods {
 }
 
 /// The manifest file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Manifest {
     /// The variants, in the order of the package.
     pub variant: Vec<Variant>,
 }
 
-/// A memory kept as a macro: the module and the behavioural model the package names.
+/// A module kept as a macro: the name pattern and the model file the package names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Macro {
+    /// The module: a name, a pattern with `*` and `?`, or `name$*`, which is how a synthesis
+    /// frontend names the copies of a module and stands for the module `name` here.
     pub module: String,
-    /// The behavioural model, relative to the package root. Absent for a macro of the overlay.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// Why the overlay lists the module; present exactly when `model` is absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+    /// The behavioural model or black box file, relative to the package root.
+    pub model: String,
+}
+
+/// Whether the pattern of a macro names the definition `def`: `name$*` is the definition
+/// `name`, `*` is any text and `?` any one character, and any other pattern is a name.
+pub(crate) fn module_matches(pattern: &str, def: &str) -> bool {
+    fn go(p: &[u8], d: &[u8]) -> bool {
+        match p.split_first() {
+            None => d.is_empty(),
+            Some((b'*', rest)) => (0..=d.len()).any(|i| go(rest, &d[i..])),
+            Some((b'?', rest)) => d.split_first().is_some_and(|(_, t)| go(rest, t)),
+            Some((c, rest)) => d.split_first().is_some_and(|(x, t)| x == c && go(rest, t)),
+        }
+    }
+    if let Some(name) = pattern.strip_suffix("$*") {
+        return name == def;
+    }
+    go(pattern.as_bytes(), def.as_bytes())
 }
 
 /// A clock input.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Clock {
     pub name: String,
-    pub port: String,
+    /// The port; absent for a virtual clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// The period in ps that the package gives for the clock, by open PDK (`asap7`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub period_ps: BTreeMap<String, f64>,
     /// The frequency in MHz that the package states for the clock (`frequency_mhz` of its
     /// `[[variant.clock.reference]]`, for another process). Only its ratio to the first clock is
     /// used, to scale a generated constraint file ([`Variant::period_sdc`]).
@@ -746,7 +660,7 @@ pub(crate) struct Clock {
 }
 
 /// One variant of the package.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Variant {
     /// `design.variant`, the stable key in results.
@@ -762,7 +676,7 @@ pub(crate) struct Variant {
     pub top: String,
     /// `sv-2017`, `verilog-2005`, or `vhdl-2008`.
     pub language: String,
-    /// Target VHDL library (`vhdl_library` of `design.toml`, default `"work"`).
+    /// Target VHDL library (default `"work"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vhdl_library: Option<String>,
     /// The synthesis file list, relative to the package root. Its lines are relative to
@@ -772,11 +686,14 @@ pub(crate) struct Variant {
     pub include_dirs: Vec<String>,
     /// The defines; the value of a macro without one is empty.
     pub defines: BTreeMap<String, String>,
-    /// One compilation unit for the whole file list (`single_unit` of `design.toml`).
+    /// One compilation unit for the whole file list.
     pub single_unit: bool,
-    /// The further slang options of `design.toml`.
+    /// The slang options of the variant.
     pub slang_flags: Vec<String>,
-    /// The top-level parameter overrides of `design.toml`.
+    /// The options of a synthesis frontend that slang does not have (`--ignore-assertions`,
+    /// `--unroll-limit=N`, ...).
+    pub frontend_flags: Vec<String>,
+    /// The top-level parameter overrides, the value as `SystemVerilog` text.
     pub parameters: BTreeMap<String, String>,
     pub macros: Vec<Macro>,
     pub clocks: Vec<Clock>,
@@ -784,20 +701,34 @@ pub(crate) struct Variant {
     /// The sky130 clock period in ps (`bench/corpus/rtl-bench-periods.toml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sky130_period_ps: Option<u64>,
-    /// The ASAP7 clock period in ps (`bench/corpus/rtl-bench-periods.toml`).
+    /// The ASAP7 clock period in ps: the `period_ps` of the first clock in the package, or the
+    /// row of `bench/corpus/rtl-bench-periods.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asap7_period_ps: Option<u64>,
-    /// Where the periods come from; present exactly when one is.
+    /// Where the periods of the periods file come from; present exactly when the file gives one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period_source: Option<String>,
+    /// The clock the ASAP7 period is the package's `period_ps` of; present exactly when the
+    /// package gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asap7_period_clock: Option<String>,
     /// The constraint files of the package, relative to its root, in the order it lists them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sdc: Vec<String>,
-    /// The Tcl variables the constraint files read and do not set
-    /// (`bench/corpus/rtl-bench-overlay.toml`).
+    /// The Tcl variables the constraint files read and do not set, with the value the flow sets
+    /// before it reads them: those of the package with a value and the rows of
+    /// `bench/corpus/rtl-bench-overlay.toml`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sdc_variables: Vec<SdcVariable>,
-    /// The commands of the constraint files that the flow leaves out.
+    /// The Tcl variables the package lists without a value (a name of the library of a kit);
+    /// each has a row in the overlay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sdc_kit_variables: Vec<KitVariable>,
+    /// The faults of the constraint files that the package records.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sdc_defects: Vec<SdcDefect>,
+    /// The commands of the constraint files that the flow leaves out: those at the line of a
+    /// defect of the package and the rows of the overlay.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sdc_skips: Vec<SdcSkip>,
     /// The objects of the constraint files that the netlist cannot have.
@@ -868,14 +799,18 @@ impl Variant {
             .collect()
     }
 
-    /// The clock period in ps of `kit` (`sky130` or `asap7`) and the periods file's source, when
-    /// the variant has one.
-    pub(crate) fn period_for(&self, kit: &str) -> Option<(u64, &str)> {
-        let ps = match kit {
-            "sky130" => self.sky130_period_ps,
-            _ => self.asap7_period_ps,
-        }?;
-        Some((ps, self.period_source.as_deref()?))
+    /// The clock period in ps of `kit` (`sky130` or `asap7`) and its source (the periods file's
+    /// or the package's), when the variant has one.
+    pub(crate) fn period_for(&self, kit: &str) -> Option<(u64, String)> {
+        if kit == "sky130" {
+            return Some((self.sky130_period_ps?, self.period_source.clone()?));
+        }
+        let ps = self.asap7_period_ps?;
+        let source = match &self.asap7_period_clock {
+            Some(c) => format!("MANIFEST.toml of the package, period_ps.asap7 of clock {c}"),
+            None => self.period_source.clone()?,
+        };
+        Some((ps, source))
     }
 
     /// The constraint file of a variant whose package lists none: one `create_clock` for each
@@ -907,13 +842,16 @@ impl Variant {
                 };
                 (period_ps * m + f / 2) / f
             };
+            let ports = c
+                .port
+                .as_ref()
+                .map_or_else(String::new, |p| format!(" [get_ports {{{p}}}]"));
             let _ = writeln!(
                 text,
-                "create_clock -name {} -period {}.{:03} [get_ports {{{}}}]",
+                "create_clock -name {} -period {}.{:03}{ports}",
                 c.name,
                 ps / 1000,
                 ps % 1000,
-                c.port
             );
         }
         Ok(text)
@@ -969,14 +907,20 @@ impl Manifest {
                     v.design
                 );
             }
-            let has = v.sky130_period_ps.is_some() || v.asap7_period_ps.is_some();
-            if has != v.period_source.is_some() {
+            if v.sky130_period_ps.is_some() && v.period_source.is_none() {
+                bail!("variant {}: periods and period_source go together", v.id);
+            }
+            if v.asap7_period_ps.is_some()
+                && v.period_source.is_none()
+                && v.asap7_period_clock.is_none()
+            {
                 bail!("variant {}: periods and period_source go together", v.id);
             }
             if v.sky130_period_ps == Some(0) || v.asap7_period_ps == Some(0) {
                 bail!("variant {}: a period is 0", v.id);
             }
-            if !v.sdc_variables.is_empty() && v.sdc.is_empty() {
+            if (!v.sdc_variables.is_empty() || !v.sdc_kit_variables.is_empty()) && v.sdc.is_empty()
+            {
                 bail!("variant {}: Tcl variables without constraint files", v.id);
             }
             if let Some(r) = v
@@ -1001,23 +945,35 @@ impl Manifest {
             "# The variants of the rtl-bench suite (nix/rtl-bench.nix, SC_RTL_BENCH).\n\
              # Generated by `cargo xtask bench corpus manifest --corpus rtl-bench` from the package;\n\
              # do not edit. Paths are relative to the package root; the lines of the file list are\n\
-             # relative to `designs/<design>/`. `single_unit`, `slang_flags` and `parameters` come\n\
-             # from `designs/<design>/design.toml`, the rest from `MANIFEST.toml` (`sdc` is its\n\
-             # `constraints`, in its order). The periods and their source come from\n\
-             # bench/corpus/rtl-bench-periods.toml, and the rows of bench/corpus/rtl-bench-overlay.toml\n\
-             # (defines, macros without a `model`, `sdc_variables`) are added; none of them is in the\n\
-             # package.\n\n{body}"
+             # relative to `designs/<design>/`. Every key is the package's `MANIFEST.toml`, with\n\
+             # `sdc` its `constraints` (in its order), `sdc_variables` its `tcl_variables` with a\n\
+             # value, `sdc_kit_variables` those without one, `sdc_defects` its `constraint_defects`\n\
+             # and `sdc_skips` the commands at a line of one. The reference frequencies of the\n\
+             # clocks of a variant with several come from `designs/<design>/design.toml`. The\n\
+             # periods of the periods file and their source (bench/corpus/rtl-bench-periods.toml),\n\
+             # the `sdc_variables` of the kit rows and the other rows of\n\
+             # bench/corpus/rtl-bench-overlay.toml are added; none of them is in the package.\n\n{body}"
         ))
     }
 }
 
-/// `MANIFEST.toml` of the package, the fields that the corpus reads.
+/// `MANIFEST.toml` of the package. Every key is read or named: a key the corpus does not use
+/// (`upstream`, `upstream_commit`, `sim`, `workloads`, `version`, `source_commit`) is accepted and
+/// ignored, any other key is an error.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PackageManifest {
     variant: Vec<PackageVariant>,
+    #[serde(default)]
+    #[allow(dead_code, reason = "named so that deny_unknown_fields accepts it")]
+    version: serde::de::IgnoredAny,
+    #[serde(default)]
+    #[allow(dead_code, reason = "named so that deny_unknown_fields accepts it")]
+    source_commit: serde::de::IgnoredAny,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PackageVariant {
     id: String,
     design: String,
@@ -1027,11 +983,21 @@ struct PackageVariant {
     licence: String,
     top: String,
     language: String,
+    #[serde(default)]
+    vhdl_library: Option<String>,
     synthesis_files: String,
     #[serde(default)]
     include_dirs: Vec<String>,
     #[serde(default)]
     defines: BTreeMap<String, String>,
+    #[serde(default)]
+    parameters: BTreeMap<String, String>,
+    #[serde(default)]
+    single_unit: bool,
+    #[serde(default)]
+    slang_flags: Vec<String>,
+    #[serde(default)]
+    frontend_flags: Vec<String>,
     #[serde(default)]
     macros: Vec<Macro>,
     #[serde(default)]
@@ -1040,9 +1006,36 @@ struct PackageVariant {
     resets: Vec<String>,
     #[serde(default)]
     constraints: Vec<String>,
+    #[serde(default)]
+    tcl_variables: Vec<PackageTcl>,
+    #[serde(default)]
+    constraint_defects: Vec<SdcDefect>,
+    #[serde(default)]
+    #[allow(dead_code, reason = "named so that deny_unknown_fields accepts it")]
+    upstream: serde::de::IgnoredAny,
+    #[serde(default)]
+    #[allow(dead_code, reason = "named so that deny_unknown_fields accepts it")]
+    upstream_commit: serde::de::IgnoredAny,
+    #[serde(default)]
+    #[allow(dead_code, reason = "the simulation view is not read")]
+    sim: serde::de::IgnoredAny,
+    #[serde(default)]
+    #[allow(dead_code, reason = "the workloads are not read")]
+    workloads: serde::de::IgnoredAny,
 }
 
-/// `designs/<design>/design.toml`, the fields that `MANIFEST.toml` lacks.
+/// A `[[variant.tcl_variables]]` of the package.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackageTcl {
+    name: String,
+    /// Absent: a name the kit gives.
+    value: Option<String>,
+    source: String,
+}
+
+/// `designs/<design>/design.toml`: only the reference frequencies of the clocks, which the
+/// package's `MANIFEST.toml` does not have.
 #[derive(Debug, Deserialize)]
 struct DesignFile {
     variant: Vec<DesignVariant>,
@@ -1051,7 +1044,6 @@ struct DesignFile {
 #[derive(Debug, Deserialize)]
 struct DesignVariant {
     id: String,
-    synth: DesignSynth,
     #[serde(default)]
     clock: Vec<DesignClock>,
 }
@@ -1069,26 +1061,6 @@ struct DesignReference {
     frequency_mhz: u64,
 }
 
-#[derive(Debug, Deserialize)]
-struct DesignSynth {
-    #[serde(default)]
-    single_unit: bool,
-    #[serde(default)]
-    slang_flags: Vec<String>,
-    #[serde(default)]
-    parameters: BTreeMap<String, toml::Value>,
-    #[serde(default)]
-    vhdl_library: Option<String>,
-}
-
-fn parameter_text(design: &str, key: &str, v: &toml::Value) -> Result<String> {
-    match v {
-        toml::Value::String(s) => Ok(s.clone()),
-        toml::Value::Integer(i) => Ok(i.to_string()),
-        other => bail!("{design}: parameter {key} is {other}, not a string or an integer"),
-    }
-}
-
 /// The variant `id` of the checked-in manifest under `root`.
 ///
 /// # Errors
@@ -1102,80 +1074,140 @@ pub(crate) fn variant_of(root: &Path, id: &str) -> Result<Variant> {
         .with_context(|| format!("{id} is not in {manifest}"))
 }
 
+/// The clock reference frequencies of the variant `id` of `design.toml`, by clock name.
+fn reference_frequencies(
+    pkg: &Path,
+    design: &str,
+    id: &str,
+    variant: &str,
+) -> Result<Vec<(String, u64)>> {
+    let path = pkg.join("designs").join(design).join("design.toml");
+    let d: DesignFile = toml::from_str(&super::host::read(&path)?)
+        .with_context(|| format!("parsing {}", path.display()))?;
+    let dv = d
+        .variant
+        .iter()
+        .find(|d| d.id == variant)
+        .with_context(|| format!("{}: {id} is not a variant of design.toml", path.display()))?;
+    Ok(dv
+        .clock
+        .iter()
+        .filter_map(|c| Some((c.name.clone(), c.reference.first()?.frequency_mhz)))
+        .collect())
+}
+
 /// The manifest of the package at `pkg`.
 pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
-    let periods = Periods::builtin()?;
-    let overlay = Overlay::builtin()?;
+    generate_with(pkg, &Periods::builtin()?, &Overlay::builtin()?)
+}
+
+/// The variant `v` of the package at `pkg` as the manifest keeps it.
+fn variant_of_package(pkg: &Path, v: PackageVariant, periods: &Periods) -> Result<Variant> {
+    let mut clocks = v.clocks;
+    if clocks.len() > 1 {
+        // The ratio of the periods of the clocks of a variant that has no constraint file.
+        let refs = reference_frequencies(pkg, &v.design, &v.id, &v.variant)?;
+        for c in &mut clocks {
+            c.reference_mhz = refs.iter().find(|(n, _)| *n == c.name).map(|(_, f)| *f);
+        }
+    }
+    let p = periods.period.iter().find(|e| e.variant == v.id);
+    let package_period = match clocks
+        .first()
+        .and_then(|c| Some((c, c.period_ps.get("asap7")?)))
+    {
+        Some((c, ps)) => Some((c.name.clone(), whole_ps(&v.id, &c.name, *ps)?)),
+        None => None,
+    };
+    if package_period.is_some() && p.is_some_and(|e| e.asap7_period_ps.is_some()) {
+        bail!(
+            "rtl-bench-periods.toml: {} has an ASAP7 period, which the package gives too",
+            v.id
+        );
+    }
+    let mut sdc_variables = Vec::new();
+    let mut sdc_kit_variables = Vec::new();
+    for t in v.tcl_variables {
+        match t.value {
+            Some(value) => sdc_variables.push(SdcVariable {
+                name: t.name,
+                value,
+                source: Some(t.source),
+                kit: None,
+            }),
+            None => sdc_kit_variables.push(KitVariable {
+                name: t.name,
+                source: t.source,
+            }),
+        }
+    }
+    let mut sdc_skips = Vec::new();
+    for d in &v.constraint_defects {
+        if !v.constraints.contains(&d.file) {
+            bail!(
+                "{}: the constraint defect names {}, which is no constraint file of the variant",
+                v.id,
+                d.file
+            );
+        }
+        if let Some(line) = d.line {
+            sdc_skips.push(SdcSkip {
+                file: d.file.clone(),
+                line,
+                reason: d.reason.clone(),
+            });
+        }
+    }
+    Ok(Variant {
+        id: v.id,
+        design: v.design,
+        name: v.name,
+        description: v.description,
+        licence: v.licence,
+        top: v.top,
+        language: v.language,
+        vhdl_library: v.vhdl_library,
+        files: v.synthesis_files,
+        include_dirs: v.include_dirs,
+        defines: v.defines,
+        single_unit: v.single_unit,
+        slang_flags: v.slang_flags,
+        frontend_flags: v.frontend_flags,
+        parameters: v.parameters,
+        macros: v.macros,
+        clocks,
+        resets: v.resets,
+        sky130_period_ps: p.and_then(|e| e.sky130_period_ps),
+        asap7_period_ps: package_period
+            .as_ref()
+            .map(|(_, ps)| *ps)
+            .or(p.and_then(|e| e.asap7_period_ps)),
+        period_source: p.map(|e| e.source.clone()),
+        asap7_period_clock: package_period.map(|(c, _)| c),
+        sdc: v.constraints,
+        sdc_variables,
+        sdc_kit_variables,
+        sdc_defects: v.constraint_defects,
+        sdc_skips,
+        sdc_unresolved: Vec::new(),
+        cpu_limits: Vec::new(),
+        replace: Vec::new(),
+        base: None,
+        blocks: Vec::new(),
+    })
+}
+
+/// The manifest of the package at `pkg` with the given periods and overlay.
+fn generate_with(pkg: &Path, periods: &Periods, overlay: &Overlay) -> Result<Manifest> {
     let text = super::host::read(&pkg.join("MANIFEST.toml"))?;
     let pm: PackageManifest = toml::from_str(&text).context("parsing MANIFEST.toml")?;
-    let mut designs: BTreeMap<String, DesignFile> = BTreeMap::new();
-    let mut variants = Vec::new();
-    for v in pm.variant {
-        if !designs.contains_key(&v.design) {
-            let path = pkg.join("designs").join(&v.design).join("design.toml");
-            let d: DesignFile = toml::from_str(&super::host::read(&path)?)
-                .with_context(|| format!("parsing {}", path.display()))?;
-            designs.insert(v.design.clone(), d);
-        }
-        let dv = designs[&v.design]
-            .variant
-            .iter()
-            .find(|d| d.id == v.variant)
-            .with_context(|| {
-                format!(
-                    "designs/{}/design.toml has no variant {}",
-                    v.design, v.variant
-                )
-            })?;
-        let synth = &dv.synth;
-        let mut clocks = v.clocks;
-        for c in &mut clocks {
-            c.reference_mhz = dv
-                .clock
-                .iter()
-                .find(|d| d.name == c.name)
-                .and_then(|d| d.reference.first())
-                .map(|r| r.frequency_mhz);
-        }
-        let mut parameters = BTreeMap::new();
-        for (k, val) in &synth.parameters {
-            parameters.insert(k.clone(), parameter_text(&v.design, k, val)?);
-        }
-        let mut variant = Variant {
-            id: v.id,
-            design: v.design,
-            name: v.name,
-            description: v.description,
-            licence: v.licence,
-            top: v.top,
-            language: v.language,
-            vhdl_library: synth.vhdl_library.clone(),
-            files: v.synthesis_files,
-            include_dirs: v.include_dirs,
-            defines: v.defines,
-            single_unit: synth.single_unit,
-            slang_flags: synth.slang_flags.clone(),
-            parameters,
-            macros: v.macros,
-            clocks,
-            resets: v.resets,
-            sky130_period_ps: None,
-            asap7_period_ps: None,
-            period_source: None,
-            sdc: v.constraints,
-            sdc_variables: Vec::new(),
-            sdc_skips: Vec::new(),
-            sdc_unresolved: Vec::new(),
-            cpu_limits: Vec::new(),
-            replace: Vec::new(),
-            base: None,
-            blocks: Vec::new(),
-        };
-        periods.set(&mut variant);
-        variants.push(variant);
-    }
+    let mut variants = pm
+        .variant
+        .into_iter()
+        .map(|v| variant_of_package(pkg, v, periods))
+        .collect::<Result<Vec<_>>>()?;
     overlay.apply(&mut variants)?;
-    overlay.derive(&mut variants, &periods)?;
+    overlay.derive(&mut variants, periods)?;
     if let Some(e) = periods
         .period
         .iter()
@@ -1189,41 +1221,67 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
     Ok(Manifest { variant: variants })
 }
 
-/// The slang options of a variant as knobs of our frontend. Only options we know are accepted, so
-/// a new option of the package is never skipped silently. `--timescale=` is accepted and gives
-/// no knob: time has no meaning for synthesis, and the frontend always gives slang a default
-/// time scale, which only meets the rule that all design elements have one once one has.
+/// A period of the package in whole ps.
+fn whole_ps(id: &str, clock: &str, ps: f64) -> Result<u64> {
+    if !(ps.is_finite() && ps > 0.0 && ps.fract() == 0.0 && ps < 1e15) {
+        bail!("{id}: the period {ps} of clock {clock} is not a whole number of ps above 0");
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "checked above"
+    )]
+    Ok(ps as u64)
+}
+
+/// The options of a variant as knobs of our frontend: its `slang_flags` and its
+/// `frontend_flags`. Only options we know are accepted, so a new option of the package is never
+/// skipped silently. `--timescale` is accepted and gives no knob: time has no meaning for
+/// synthesis, and the frontend always gives slang a default time scale, which only meets the rule
+/// that all design elements have one once one has.
 ///
 /// # Errors
-/// An option has no meaning for our frontend yet.
-pub(crate) fn knobs(flags: &[String]) -> Result<Vec<(String, sc_api::knob::KnobValue)>> {
-    let mut out = Vec::new();
+/// An option has no meaning for our frontend yet, or its value is not valid.
+pub(crate) fn knobs(
+    slang_flags: &[String],
+    frontend_flags: &[String],
+) -> Result<Vec<(String, sc_api::knob::KnobValue)>> {
+    use sc_api::knob::KnobValue;
+    let mut out: Vec<(String, KnobValue)> = Vec::new();
+    let mut set = |name: &str, v: KnobValue| {
+        out.retain(|(n, _)| n != name);
+        out.push((name.to_owned(), v));
+    };
+    let formats = &sc_frontend::exchange::bundle::TRANSLATE_OFF_FORMATS;
     let mut i = 0;
-    while i < flags.len() {
-        let f = flags[i].as_str();
+    while i < slang_flags.len() {
+        let f = slang_flags[i].as_str();
+        // An option that takes a value as the next word.
+        let mut value = |what: &str| -> Result<&str> {
+            i += 1;
+            slang_flags
+                .get(i)
+                .map(String::as_str)
+                .with_context(|| format!("slang option `{what}` of the package has no value"))
+        };
         if f.starts_with("--timescale=") {
             // Ignored, see above.
         } else if f == "--timescale" {
-            i += 1;
-            if i >= flags.len() {
-                bail!("slang option `--timescale` of design.toml has no value");
+            value(f)?;
+        } else if let Some(c) = f.strip_prefix("--compat=") {
+            if c != "vcs" {
+                bail!("slang compatibility mode `{c}` has no meaning for our frontend yet");
             }
+            set("frontend.compat", KnobValue::Str(c.to_owned()));
         } else if f == "--allow-use-before-declare" {
-            out.push((
-                "frontend.allow_use_before_declare".to_owned(),
-                sc_api::knob::KnobValue::Bool(true),
-            ));
-        } else if let Some(fmt) = f.strip_prefix("--translate-off-format=") {
-            if !sc_frontend::exchange::bundle::TRANSLATE_OFF_FORMATS.contains(&fmt) {
-                bail!("slang translate-off format `{fmt}` is not in TRANSLATE_OFF_FORMATS");
-            }
-        } else if f == "--translate-off-format" {
-            i += 1;
-            let Some(fmt) = flags.get(i).map(String::as_str) else {
-                bail!("slang option `--translate-off-format` of design.toml has no value");
+            set("frontend.allow_use_before_declare", KnobValue::Bool(true));
+        } else if f == "--translate-off-format" || f.starts_with("--translate-off-format=") {
+            let spec = match f.strip_prefix("--translate-off-format=") {
+                Some(spec) => spec,
+                None => value(f)?,
             };
-            if !sc_frontend::exchange::bundle::TRANSLATE_OFF_FORMATS.contains(&fmt) {
-                bail!("slang translate-off format `{fmt}` is not in TRANSLATE_OFF_FORMATS");
+            if !formats.contains(&spec) {
+                bail!("slang translate-off format `{spec}` is not in TRANSLATE_OFF_FORMATS");
             }
         } else if f == "--allow-toplevel-iface-ports" {
             // Accepted: top-level interface ports are allowed by slang when elaborating a
@@ -1231,11 +1289,49 @@ pub(crate) fn knobs(flags: &[String]) -> Result<Vec<(String, sc_api::knob::KnobV
         } else if f.starts_with("-Wno-") {
             // Warning suppression: warnings never fail elaboration in our frontend.
         } else {
-            bail!("slang option `{f}` of design.toml has no meaning for our frontend yet");
+            bail!("slang option `{f}` of the package has no meaning for our frontend yet");
         }
         i += 1;
     }
+    for f in frontend_flags {
+        match f.as_str() {
+            // Already the behaviour of the frontend: assertions, initial procedures and delays
+            // are ignored, each with the note RTL0301 (an event or repeat control inside an
+            // assignment stays an error, because ignoring it would change the behaviour).
+            "--ignore-assertions" | "--ignore-initial" | "--ignore-timing" => {}
+            other => {
+                let Some(n) = other.strip_prefix("--unroll-limit=") else {
+                    bail!(
+                        "frontend option `{other}` of the package has no meaning for our frontend yet"
+                    );
+                };
+                let n = n.parse::<i64>().with_context(|| {
+                    format!("frontend option `{other}`: `{n}` is not an integer")
+                })?;
+                set("frontend.unroll_limit", KnobValue::Int(n));
+            }
+        }
+    }
     Ok(out)
+}
+
+impl Variant {
+    /// The options of the variant as knobs of our frontend ([`knobs`]).
+    ///
+    /// # Errors
+    /// An option has no meaning for our frontend yet.
+    pub(crate) fn knobs(&self) -> Result<Vec<(String, sc_api::knob::KnobValue)>> {
+        let mut k = knobs(&self.slang_flags, &self.frontend_flags)?;
+        // The package defines `SYNTHESIS` itself where it needs it (with its value), so the
+        // frontend does not define it a second time.
+        if self.defines.contains_key("SYNTHESIS") {
+            k.push((
+                "frontend.synthesis_define".to_owned(),
+                sc_api::knob::KnobValue::Bool(false),
+            ));
+        }
+        Ok(k)
+    }
 }
 
 /// Writes the manifest of `pkg`, or with `check` compares it with the file and fails on a
@@ -1281,7 +1377,8 @@ mod tests {
         let mut v = variant("a.v");
         let clock = |n: &str, mhz| Clock {
             name: n.into(),
-            port: format!("{n}_p"),
+            port: Some(format!("{n}_p")),
+            period_ps: BTreeMap::new(),
             reference_mhz: mhz,
         };
         v.clocks = vec![clock("clk_i", Some(1000)), clock("clk_periph_i", Some(300))];
@@ -1325,23 +1422,27 @@ mod tests {
             ]),
             single_unit: false,
             slang_flags: vec!["--timescale=1ns/1ps".into()],
+            frontend_flags: Vec::new(),
             parameters: BTreeMap::new(),
             macros: vec![Macro {
                 module: "m".into(),
-                model: Some("designs/a/src/m.sv".into()),
-                reason: None,
+                model: "designs/a/src/m.sv".into(),
             }],
             clocks: vec![Clock {
                 reference_mhz: None,
                 name: "clk".into(),
-                port: "clk_i".into(),
+                port: Some("clk_i".into()),
+                period_ps: BTreeMap::new(),
             }],
             resets: vec!["rst_ni".into()],
             sky130_period_ps: None,
             asap7_period_ps: None,
             period_source: None,
+            asap7_period_clock: None,
             sdc: Vec::new(),
             sdc_variables: Vec::new(),
+            sdc_kit_variables: Vec::new(),
+            sdc_defects: Vec::new(),
             sdc_skips: Vec::new(),
             sdc_unresolved: Vec::new(),
             cpu_limits: Vec::new(),
@@ -1438,59 +1539,116 @@ mod tests {
     }
 
     #[test]
-    fn the_overlay_adds_defines_and_macros_and_refuses_repeats() {
-        let t = "[[define]]\nvariant = \"a.v\"\nname = \"YOSYS\"\nreason = \"r\"\n\
-                 [[macro]]\nvariant = \"a.v\"\nmodule = \"ram\"\nreason = \"r2\"\n";
-        let o = Overlay::parse(t).unwrap();
-        let mut vs = vec![variant("a.v")];
-        o.apply(&mut vs).unwrap();
-        assert_eq!(vs[0].defines["YOSYS"], "");
-        let m = vs[0].macros.last().unwrap();
-        assert_eq!(
-            (m.module.as_str(), m.model.as_deref(), m.reason.as_deref()),
-            ("ram", None, Some("r2"))
-        );
-        // The package already has it.
-        let e = o.apply(&mut vs).unwrap_err().to_string();
-        assert_eq!(
-            e,
-            "rtl-bench-overlay.toml: the package already defines YOSYS for a.v"
-        );
-        let t2 = "[[macro]]\nvariant = \"a.v\"\nmodule = \"m\"\nreason = \"r\"\n";
-        let e = Overlay::parse(t2)
-            .unwrap()
-            .apply(&mut [variant("a.v")])
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            e,
-            "rtl-bench-overlay.toml: the package already lists the macro m for a.v"
-        );
-        let e = o.apply(&mut [variant("b.v")]).unwrap_err().to_string();
-        assert_eq!(
-            e,
-            "rtl-bench-overlay.toml: a.v is not a variant of the package"
-        );
-        assert_eq!(
-            Overlay::parse(&t.replace("\"r\"", "\" \""))
-                .unwrap_err()
-                .to_string(),
-            "rtl-bench-overlay.toml: define YOSYS of a.v has no reason"
-        );
-        assert!(Overlay::parse(&format!("{t}{t}")).is_err());
+    fn the_overlay_has_no_row_for_what_the_package_has() {
+        for kind in ["define", "macro"] {
+            let e = Overlay::parse(&format!("[[{kind}]]\nvariant = \"a.v\"\n")).unwrap_err();
+            assert!(
+                format!("{e:#}").contains(&format!("unknown field `{kind}`")),
+                "{e:#}"
+            );
+        }
+        assert!(Overlay::parse("[[sdc_skip]]\nvariant = \"a.v\"\nredundant_in = \"x\"\n").is_err());
         assert!(Overlay::builtin().is_ok());
+    }
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
     }
 
     #[test]
     fn the_timescale_flag_is_ignored_and_unknown_flags_are_errors() {
         // No knob: the time scale is a fixed setting of the request.
-        assert_eq!(knobs(&["--timescale=1ns/1ps".to_owned()]).unwrap(), []);
-        assert_eq!(knobs(&[]).unwrap(), []);
-        let e = knobs(&["--foo".to_owned()]).unwrap_err().to_string();
+        assert_eq!(knobs(&strings(&["--timescale=1ns/1ps"]), &[]).unwrap(), []);
+        assert_eq!(
+            knobs(&strings(&["--timescale", "1ns/1ps"]), &[]).unwrap(),
+            []
+        );
+        assert_eq!(knobs(&[], &[]).unwrap(), []);
+        let e = knobs(&strings(&["--foo"]), &[]).unwrap_err().to_string();
         assert_eq!(
             e,
-            "slang option `--foo` of design.toml has no meaning for our frontend yet"
+            "slang option `--foo` of the package has no meaning for our frontend yet"
         );
+        let e = knobs(&strings(&["--timescale"]), &[])
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, "slang option `--timescale` of the package has no value");
+        let e = knobs(&strings(&["--compat=all"]), &[])
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            "slang compatibility mode `all` has no meaning for our frontend yet"
+        );
+    }
+
+    #[test]
+    fn the_flags_of_the_package_become_knobs_in_the_order_of_the_manifest() {
+        use sc_api::knob::KnobValue::{Bool, Int, Str};
+        let slang = strings(&[
+            "--compat=vcs",
+            "--allow-use-before-declare",
+            "--translate-off-format=synopsys,translate_off,translate_on",
+            "--translate-off-format",
+            "pragma,translate_off,translate_on",
+            "-Wno-index-oob",
+        ]);
+        let front = strings(&[
+            "--ignore-assertions",
+            "--ignore-initial",
+            "--unroll-limit=100000",
+        ]);
+        assert_eq!(
+            knobs(&slang, &front).unwrap(),
+            [
+                ("frontend.compat".to_owned(), Str("vcs".into())),
+                ("frontend.allow_use_before_declare".to_owned(), Bool(true)),
+                ("frontend.unroll_limit".to_owned(), Int(100_000)),
+            ]
+        );
+        let e = knobs(&[], &strings(&["--unroll-limit=many"])).unwrap_err();
+        assert!(
+            format!("{e:#}").contains("`many` is not an integer"),
+            "{e:#}"
+        );
+        let e = knobs(&[], &strings(&["--frobnicate"]))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            "frontend option `--frobnicate` of the package has no meaning for our frontend yet"
+        );
+        let e = knobs(&strings(&["--translate-off-format=nope,a,b"]), &[])
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            "slang translate-off format `nope,a,b` is not in TRANSLATE_OFF_FORMATS"
+        );
+    }
+
+    #[test]
+    fn a_package_define_of_synthesis_replaces_the_one_of_the_frontend() {
+        let mut v = variant("a.v");
+        let off = (
+            "frontend.synthesis_define".to_owned(),
+            sc_api::knob::KnobValue::Bool(false),
+        );
+        assert!(v.knobs().unwrap().contains(&off));
+        v.defines.remove("SYNTHESIS");
+        assert!(!v.knobs().unwrap().contains(&off));
+    }
+
+    #[test]
+    fn a_macro_pattern_names_the_definitions_it_matches() {
+        assert!(module_matches("tc_sram_blackbox$*", "tc_sram_blackbox"));
+        assert!(!module_matches("tc_sram_blackbox$*", "tc_sram_blackbox_2"));
+        assert!(module_matches("RAMDP_*", "RAMDP_8X66_GL_M1_E2"));
+        assert!(!module_matches("RAMDP_*", "RAMPDP_8X66"));
+        assert!(module_matches("a?c", "abc"));
+        assert!(!module_matches("a?c", "ac"));
+        assert!(module_matches("cc_dir_ext", "cc_dir_ext"));
+        assert!(!module_matches("cc_dir_ext", "cc_dir_ext2"));
     }
 
     #[test]
@@ -1503,19 +1661,42 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "ara.default",
                 "blackparrot.unicore",
                 "boom.smallv3",
                 "bsg-manycore.pod_1x1_4x2y",
                 "bsg-manycore.pod_1x1",
                 "caliptra.core",
+                "cheshire.default",
+                "cv32e40p.default",
+                "cva6.default",
+                "cvfpu.fp32_fma",
+                "cvfpu.full",
                 "gemmini.rocket16x16",
+                "ibex.minimal",
+                "ibex.full",
+                "ita.default",
+                "mempool.minpool",
+                "mempool.mempool",
+                "mempool.terapool",
                 "microwatt.core",
                 "naxriscv.rv64",
                 "neorv32.default",
+                "nvdla.top",
                 "occamy.full",
                 "occamy.q2c2",
                 "opentitan.earlgrey",
+                "opope.default",
+                "pulp_c910.default",
+                "redmule.default",
                 "saturn.rocketv256d128",
+                "serial_link.default",
+                "snitch_cluster.minimal",
+                "snitch_cluster.default",
+                "snitch_cluster.default_latch",
+                "snitch_cluster.occamy",
+                "spatz.default",
+                "spi_host.default",
                 "taxi.eth_phy_10g",
                 "taxi.kc705_gmii",
                 "vortex.default",
@@ -1523,6 +1704,8 @@ mod tests {
                 "xiangshan.minimal",
                 "occamy.q2c2_blocks",
                 "occamy.full_blocks",
+                "mempool.minpool_blocks",
+                "snitch_cluster.default_blocks",
             ]
         );
         let blk = m
@@ -1542,63 +1725,6 @@ mod tests {
         assert_eq!(boom.slang_flags, ["--timescale=1ns/1ps"]);
     }
 
-    /// `m` with the overlay and the periods applied again to its package variants. A macro of the
-    /// overlay is one with a reason. A define has no such mark: a define that only the overlay
-    /// gave and that lost its row is taken for one of the package.
-    fn with_tables_applied_again(m: &Manifest, overlay: &Overlay, periods: &Periods) -> Manifest {
-        let mut variant: Vec<Variant> = m
-            .variant
-            .iter()
-            .filter(|v| v.base.is_none())
-            .cloned()
-            .collect();
-        for v in &mut variant {
-            for d in overlay.define.iter().filter(|d| d.variant == v.id) {
-                v.defines.remove(&d.name);
-            }
-            v.macros.retain(|m| m.reason.is_none());
-            v.sdc_variables.clear();
-            v.sdc_skips.clear();
-            v.sdc_unresolved.clear();
-            v.cpu_limits.clear();
-            v.replace.clear();
-            periods.set(v);
-        }
-        overlay.apply(&mut variant).unwrap();
-        overlay.derive(&mut variant, periods).unwrap();
-        Manifest { variant }
-    }
-
-    /// The comparison of `manifest --check` that needs no package. A stale manifest stops every
-    /// sweep at its start, so a table and the manifest change together.
-    #[test]
-    fn the_checked_in_manifest_has_the_rows_of_its_tables() {
-        let path = crate::xtask_dir()
-            .join("..")
-            .join("bench/corpus/rtl-bench.toml");
-        let m = Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
-        let mut overlay = Overlay::builtin().unwrap();
-        let mut periods = Periods::builtin().unwrap();
-        let again = with_tables_applied_again(&m, &overlay, &periods);
-        for (have, want) in m.variant.iter().zip(&again.variant) {
-            assert_eq!(
-                have, want,
-                "bench/corpus/rtl-bench.toml is stale; run `cargo xtask bench corpus manifest --corpus rtl-bench`"
-            );
-        }
-        assert_eq!(m, again, "bench/corpus/rtl-bench.toml is stale");
-
-        // A table that changes alone is seen: a row less, another value, another period.
-        let row = overlay.cpu_limit.pop().unwrap();
-        assert_ne!(m, with_tables_applied_again(&m, &overlay, &periods));
-        overlay.cpu_limit.push(row);
-        overlay.define[0].value.push('x');
-        assert_ne!(m, with_tables_applied_again(&m, &overlay, &periods));
-        overlay.define[0].value.pop();
-        periods.period[0].source.push('x');
-        assert_ne!(m, with_tables_applied_again(&m, &overlay, &periods));
-    }
-
     #[test]
     fn the_overlay_adds_tcl_variables_and_checks_its_rows() {
         let t = "[[tcl]]\nvariant = \"a.v\"\nname = \"X\"\nvalue = \"1\"\nreason = \"r\"\n\
@@ -1606,6 +1732,11 @@ mod tests {
         let o = Overlay::parse(t).unwrap();
         let mut with = variant("a.v");
         with.sdc = vec!["designs/a/c.sdc".into()];
+        let kit_var = |n: &str| KitVariable {
+            name: n.into(),
+            source: "s".into(),
+        };
+        with.sdc_kit_variables = vec![kit_var("X"), kit_var("Y")];
         let mut vs = vec![with];
         o.apply(&mut vs).unwrap();
         assert_eq!(
@@ -1614,11 +1745,13 @@ mod tests {
                 SdcVariable {
                     name: "X".into(),
                     value: "1".into(),
+                    source: None,
                     kit: None
                 },
                 SdcVariable {
                     name: "Y".into(),
                     value: String::new(),
+                    source: None,
                     kit: Some("sky130".into())
                 }
             ]
@@ -1628,6 +1761,15 @@ mod tests {
         assert_eq!(
             e,
             "rtl-bench-overlay.toml: a.v has no constraint files, so it reads no Tcl variable X"
+        );
+        // A variable the package does not list without a value is not the kit's to give.
+        let mut other = variant("a.v");
+        other.sdc = vec!["designs/a/c.sdc".into()];
+        other.sdc_kit_variables = vec![kit_var("Y")];
+        let e = o.apply(&mut [other]).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "rtl-bench-overlay.toml: a.v does not list X without a value, so the kit does not give it"
         );
         let msg = |t: &str| Overlay::parse(t).unwrap_err().to_string();
         assert_eq!(
@@ -1654,6 +1796,7 @@ mod tests {
                     v.sdc_variables = vec![SdcVariable {
                         name: "X".into(),
                         value: "1".into(),
+                        source: None,
                         kit: None,
                     }];
                     v
@@ -2050,7 +2193,10 @@ mod tests {
         let r = &ot.replacements_for("sky130")[0];
         let pkg = std::path::PathBuf::from(pkg);
         let upstream = std::fs::read(pkg.join(&r.upstream)).unwrap();
-        assert_eq!(super::super::host::sha256_hex(&upstream), r.upstream_sha256);
+        assert_eq!(
+            super::super::host::sha256_hex(&upstream),
+            r.upstream_sha256
+        );
         let up = header_words(&String::from_utf8(upstream).unwrap());
         let ad = std::fs::read_to_string(root.join("bench/corpus").join(&r.adapter)).unwrap();
         assert_eq!(header_words(&ad), up);
@@ -2125,6 +2271,7 @@ mod tests {
         let var = |n: &str, val: &str, kit: Option<&str>| SdcVariable {
             name: n.into(),
             value: val.into(),
+            source: None,
             kit: kit.map(str::to_owned),
         };
         v.sdc_variables = vec![
@@ -2190,13 +2337,26 @@ mod tests {
         );
         // ASAP7 has no stand-in pad cells yet: the reader reports them as undefined.
         assert_eq!(names("asap7"), common);
-        // The other variants read no constraint file.
+        // No other variant has a Tcl variable, and the package says where each is read.
         assert!(
             m.variant
                 .iter()
                 .filter(|v| v.id != "opentitan.earlgrey")
-                .all(|v| v.sdc.is_empty() && v.sdc_variables.is_empty())
+                .all(|v| v.sdc_variables.is_empty() && v.sdc_kit_variables.is_empty())
         );
+        assert!(
+            ot.sdc_variables
+                .iter()
+                .filter(|v| v.kit.is_none())
+                .all(|v| v.source.is_some())
+        );
+        // The commands at the lines of the defects are skipped, and the whole-file defect is kept.
+        let lines: Vec<Option<u32>> = ot.sdc_defects.iter().map(|d| d.line).collect();
+        assert_eq!(lines, [Some(31), Some(1500), None]);
+        for line in [31, 1500] {
+            assert!(ot.sdc_skips.iter().any(|s| s.line == line), "{line}");
+        }
+        assert_eq!(ot.sdc_skips.len(), 2 + 9);
     }
 
     #[test]
@@ -2222,5 +2382,165 @@ mod tests {
                 );
             }
         }
+    }
+
+    const MINI: &str = r#"
+[[variant]]
+id = "d.v"
+design = "d"
+name = "D"
+variant = "v"
+description = "d"
+licence = "MIT"
+top = "t"
+language = "sv-2017"
+synthesis_files = "designs/d/v/synth.f"
+single_unit = true
+slang_flags = ["--compat=vcs"]
+frontend_flags = ["--unroll-limit=77"]
+constraints = ["designs/d/c.sdc"]
+sim = { simulator = "verilator" }
+workloads = []
+upstream = "https://example.org/d"
+upstream_commit = "abc"
+
+[variant.parameters]
+W = "8"
+
+[variant.defines]
+SYNTHESIS = "1"
+
+[[variant.clocks]]
+name = "clk"
+port = "clk_i"
+[variant.clocks.period_ps]
+asap7 = 1000.0
+
+[[variant.clocks]]
+name = "virt"
+[variant.clocks.period_ps]
+asap7 = 1500.0
+
+[[variant.tcl_variables]]
+name = "A"
+value = "1"
+source = "c.sdc:1"
+
+[[variant.tcl_variables]]
+name = "LIB"
+source = "c.sdc:2"
+
+[[variant.constraint_defects]]
+file = "designs/d/c.sdc"
+line = 7
+reason = "stale"
+
+[[variant.constraint_defects]]
+file = "designs/d/c.sdc"
+reason = "whole file"
+"#;
+
+    fn mini_with(text: &str, periods: &str) -> Result<Manifest> {
+        let dir = std::env::temp_dir().join(format!("rtlb-gen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("MANIFEST.toml"), text).unwrap();
+        std::fs::create_dir_all(dir.join("designs/d")).unwrap();
+        std::fs::write(
+            dir.join("designs/d/design.toml"),
+            "[[variant]]\nid = \"v\"\n",
+        )
+        .unwrap();
+        let m = generate_with(
+            &dir,
+            &Periods::parse(periods).unwrap(),
+            &Overlay::parse("").unwrap(),
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        m
+    }
+
+    fn mini(text: &str) -> Result<Manifest> {
+        mini_with(text, "")
+    }
+
+    #[test]
+    fn the_reader_takes_every_key_from_the_package_manifest() {
+        let m = mini(MINI).unwrap();
+        let v = &m.variant[0];
+        assert!(v.single_unit);
+        assert_eq!(v.slang_flags, ["--compat=vcs"]);
+        assert_eq!(v.frontend_flags, ["--unroll-limit=77"]);
+        assert_eq!(v.parameters["W"], "8");
+        // The first clock gives the ASAP7 period; a virtual clock has no port.
+        assert_eq!(v.asap7_period_ps, Some(1000));
+        assert_eq!(v.asap7_period_clock.as_deref(), Some("clk"));
+        assert_eq!(v.clocks[1].port, None);
+        let (ps, source) = v.period_for("asap7").unwrap();
+        assert_eq!(ps, 1000);
+        assert!(source.contains("period_ps.asap7 of clock clk"), "{source}");
+        assert!(v.period_for("sky130").is_none());
+        // A variable with a value is set for every kit; one without is the kit's.
+        assert_eq!(v.sdc_variables.len(), 1);
+        assert_eq!(v.sdc_variables[0].source.as_deref(), Some("c.sdc:1"));
+        assert_eq!(v.sdc_kit_variables[0].name, "LIB");
+        // A defect with a line is a skip; one without is kept as a fault of the file.
+        assert_eq!(v.sdc_skips.len(), 1);
+        assert_eq!(
+            (v.sdc_skips[0].line, v.sdc_skips[0].reason.as_str()),
+            (7, "stale")
+        );
+        assert_eq!(v.sdc_defects.len(), 2);
+        let sdc = v.period_sdc(1000).unwrap_err().to_string();
+        assert!(sdc.contains("no frequency"), "{sdc}");
+        // The manifest of the variant survives its text.
+        assert_eq!(Manifest::parse(&m.text().unwrap()).unwrap(), m);
+    }
+
+    #[test]
+    fn a_key_the_reader_does_not_know_and_a_bad_defect_are_errors() {
+        let e = mini(&MINI.replace("workloads = []", "workloads = []\nnovel = 1")).unwrap_err();
+        assert!(format!("{e:#}").contains("unknown field `novel`"), "{e:#}");
+        let other = MINI.replace(
+            "file = \"designs/d/c.sdc\"\nline",
+            "file = \"designs/d/other.sdc\"\nline",
+        );
+        assert_eq!(
+            mini(&other).unwrap_err().to_string(),
+            "d.v: the constraint defect names designs/d/other.sdc, which is no constraint file of the variant"
+        );
+        let e = mini(&MINI.replace("asap7 = 1000.0", "asap7 = 1000.5"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            "d.v: the period 1000.5 of clock clk is not a whole number of ps above 0"
+        );
+        // The periods file and the package must not both give the period.
+        let e = mini_with(
+            MINI,
+            "[[period]]\nvariant = \"d.v\"\nasap7_period_ps = 5\nsource = \"s\"\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            e,
+            "rtl-bench-periods.toml: d.v has an ASAP7 period, which the package gives too"
+        );
+    }
+
+    #[test]
+    fn a_virtual_clock_has_a_create_clock_without_a_port() {
+        let mut v = variant("a.v");
+        v.clocks = vec![Clock {
+            name: "virt".into(),
+            port: None,
+            period_ps: BTreeMap::new(),
+            reference_mhz: None,
+        }];
+        let text = v.period_sdc(1500).unwrap();
+        assert!(
+            text.contains("create_clock -name virt -period 1.500\n"),
+            "{text}"
+        );
     }
 }

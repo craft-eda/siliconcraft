@@ -5940,10 +5940,13 @@ mod tests {
         // rtl-bench frontend knobs do not inherit the PULP compatibility mode.
         let rtl_sets = set_args_with(
             "occamy.q2c2",
-            &crate::pulp::rtl_bench::knobs(&[
-                "--allow-use-before-declare".to_owned(),
-                "-Wno-duplicate-definition".to_owned(),
-            ])
+            &crate::pulp::rtl_bench::knobs(
+                &[
+                    "--allow-use-before-declare".to_owned(),
+                    "-Wno-duplicate-definition".to_owned(),
+                ],
+                &[],
+            )
             .unwrap(),
             &[],
             &kit,
