@@ -466,7 +466,7 @@ fn setup_phases(step: &str, sets: &[String]) -> Vec<&'static str> {
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires, and so do the timing weights of legalisation and
 /// detailed placement (`place.lg.timing`, `place.dp.timing`).
-const TIMED_STEPS: [&str; 18] = [
+const TIMED_STEPS: [&str; 19] = [
     "legalize",
     "detailed",
     "timing_gp",
@@ -474,6 +474,7 @@ const TIMED_STEPS: [&str; 18] = [
     "timing_cts",
     "timing_hold",
     "io_latency",
+    "timing_pre_antenna",
     "timing_route",
     "timing_shift",
     "power",
@@ -585,6 +586,27 @@ const ROUTE_STEPS: [(&str, &str); 7] = [
     ("extract", "route.extract"),
     ("timing_route", "timing.report"),
 ];
+
+/// The antenna repair, for a kit with routing data, between `droute` and the fillers (so no
+/// filler has to be removed): `extract_pre_antenna` and `timing_pre_antenna` (the extraction and
+/// the timing report of the routed design as `route.detailed` left it, the figures to set against
+/// `extract` and `timing_route` after the repair, which read the repaired wires the same way) and
+/// `antenna_repair` (`route.repair_antennas`: rounds of jumpers, diodes and ECO routing until no
+/// violation is left, at most [`ANTENNA_ROUNDS`] rounds, a round that is no better taken back).
+/// The antenna check after the routed DEF then reports the repaired layout.
+const ANTENNA_REPAIR_STEPS: [(&str, &str); 3] = [
+    ("extract_pre_antenna", "route.extract"),
+    ("timing_pre_antenna", "timing.report"),
+    ("antenna_repair", "route.repair_antennas"),
+];
+
+/// The most rounds of `antenna_repair`. A choice of the corpus harness, not a published value:
+/// a layout of the corpus is clean after two rounds, the rest is a margin.
+const ANTENNA_ROUNDS: u32 = 5;
+
+/// How far from its gate an antenna diode may sit on a free site before the cells around it move,
+/// in microns (the value of the measurements of the design page of the antenna repair).
+const ANTENNA_REACH_UM: f64 = 10.0;
 
 /// The power step, the last step of every flow, after the timing report of the last stage the
 /// flow reaches (the routed design for a kit with routing data, else the placed one):
@@ -943,6 +965,7 @@ fn place_steps(
     if route {
         let (before, after) = ROUTE_STEPS.split_at(3);
         v.extend(before);
+        v.extend(ANTENNA_REPAIR_STEPS);
         v.push(FILL_STEPS[0]);
         v.extend(after);
         v.push(FILL_STEPS[1]);
@@ -984,7 +1007,12 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
             "cts"
         });
     }
-    if named(&ROUTE_STEPS) || named(&FILL_STEPS) || step == GDS_STEP.0 || step == POWER_STEP.0 {
+    if named(&ROUTE_STEPS)
+        || named(&ANTENNA_REPAIR_STEPS)
+        || named(&FILL_STEPS)
+        || step == GDS_STEP.0
+        || step == POWER_STEP.0
+    {
         Some("routing")
     } else if FRONT_STEPS.contains(&step)
         || named(&synth_steps(BufferOrder::Synthesis, false))
@@ -2659,6 +2687,10 @@ fn back_steps_with(
                 })
             }
             "power.report" if is_rtl_power(path) => serde_json::json!({"per_instance": false}),
+            "route.repair_antennas" => serde_json::json!({
+                "require": "report", "max_rounds": ANTENNA_ROUNDS,
+                "reach_um": ANTENNA_REACH_UM, "fillers": "refuse"
+            }),
             // Violations are results, as for `route.detailed`; the list is kept for the run.
             "route.antenna_check" => serde_json::json!({
                 "require": "report", "violations_out": "out/antenna-violations.tsv"
@@ -2678,7 +2710,9 @@ fn back_steps_with(
                     "\"timing.clocks\" = \"propagated\", ".to_owned()
                 }
                 // With a clock tree only: without one the clocks are ideal.
-                "timing_route" | "power" | "timing_shift" if cts.is_some() => {
+                "timing_pre_antenna" | "timing_route" | "power" | "timing_shift"
+                    if cts.is_some() =>
+                {
                     "\"timing.clocks\" = \"propagated\", ".to_owned()
                 }
                 p if is_rtl_power(p) && cts.is_some() => {
@@ -5663,7 +5697,7 @@ mod tests {
     #[test]
     fn the_clock_tree_steps_follow_detailed_placement_and_precede_the_final_check() {
         let with = steps(true, true);
-        assert_eq!(with.len(), steps(true, false).len() + 8);
+        assert_eq!(with.len(), steps(true, false).len() + 11);
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
@@ -6878,9 +6912,9 @@ mod tests {
         // The timing of the routed design is a step of the routing, not a repair of the timing
         // steps.
         assert!(
-            !none
-                .iter()
-                .any(|s| s.starts_with("timing_") && *s != "timing_route"),
+            !none.iter().any(|s| s.starts_with("timing_")
+                && *s != "timing_route"
+                && *s != "timing_pre_antenna"),
             "{none:?}"
         );
         assert!(none.contains(&"timing_route"), "{none:?}");
@@ -7159,6 +7193,9 @@ mod tests {
                 "groute",
                 "guides",
                 "droute",
+                "extract_pre_antenna",
+                "timing_pre_antenna",
+                "antenna_repair",
                 "fill",
                 "routed_def",
                 "antenna",
@@ -7208,7 +7245,12 @@ mod tests {
         // The routed DEF is written before the timing report: a failing report keeps it.
         // The rows are filled right after the detailed routing, so the routed DEF has the
         // fillers; the check of the rows comes last and loses nothing when it fails.
-        assert_eq!(at("fill"), at("droute") + 1);
+        // The antenna repair is between the detailed routing and the fillers, with the timing
+        // of the routed design before it.
+        assert_eq!(at("extract_pre_antenna"), at("droute") + 1);
+        assert_eq!(at("timing_pre_antenna"), at("extract_pre_antenna") + 1);
+        assert_eq!(at("antenna_repair"), at("timing_pre_antenna") + 1);
+        assert_eq!(at("fill"), at("antenna_repair") + 1);
         assert_eq!(at("routed_def"), at("fill") + 1);
         assert_eq!(at("fill_check"), at("timing_route") + 1);
         // The antenna check reads the routed design, after the DEF is written.
@@ -7247,6 +7289,16 @@ mod tests {
             Some("route.antenna_check")
         );
         assert_eq!(by("antenna")["params"]["require"].as_str(), Some("report"));
+        let rep = &by("antenna_repair");
+        assert_eq!(rep["command"].as_str(), Some("route.repair_antennas"));
+        assert_eq!(rep["params"]["require"].as_str(), Some("report"));
+        assert_eq!(rep["params"]["max_rounds"].as_integer(), Some(5));
+        // No filler exists before the fillers step: the repair refuses one instead of deleting it.
+        assert_eq!(rep["params"]["fillers"].as_str(), Some("refuse"));
+        assert_eq!(
+            by("timing_pre_antenna")["command"].as_str(),
+            Some("timing.report")
+        );
         assert_eq!(by("routed_def")["command"].as_str(), Some("io.write_def"));
         let p = &by("routed_def")["params"];
         assert_eq!(p["out"].as_str(), Some("out/routed.def"));
@@ -7256,8 +7308,16 @@ mod tests {
         // Without routing data the flow has none of the steps.
         let plain = flow_steps(Some(&cts_data()), None);
         assert!(plain.iter().all(|s| {
-            !["groute", "guides", "droute", "routed_def", "antenna"]
-                .contains(&s["path"].as_str().unwrap())
+            ![
+                "groute",
+                "guides",
+                "droute",
+                "routed_def",
+                "antenna",
+                "antenna_repair",
+                "timing_pre_antenna",
+            ]
+            .contains(&s["path"].as_str().unwrap())
         }));
     }
 

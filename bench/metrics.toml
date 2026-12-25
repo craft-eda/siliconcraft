@@ -19034,3 +19034,315 @@ label = "repair_last: nets left for a marked object"
 unit = ""
 digits = 0
 better = "none"
+
+[[metric]]
+key = "timing_pre_antenna.endpoints"
+stage = "routing"
+label = "timing_pre_antenna: endpoints, before the antenna repair, estimated wires"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_pre_antenna.timed_setup"
+stage = "routing"
+label = "timing_pre_antenna: timed setup endpoints, before the antenna repair, estimated wires"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_pre_antenna.timed_hold"
+stage = "routing"
+label = "timing_pre_antenna: timed hold endpoints, before the antenna repair, estimated wires"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_pre_antenna.setup_paths"
+ignore = true
+
+[[metric]]
+key = "timing_pre_antenna.hold_paths"
+ignore = true
+
+[[metric]]
+key = "timing_pre_antenna.points"
+ignore = true
+
+[[metric]]
+key = "timing_pre_antenna.walks"
+ignore = true
+
+[[metric]]
+key = "timing_pre_antenna.setup_wns_ps"
+stage = "routing"
+label = "timing_pre_antenna: setup wns, before the antenna repair, estimated wires"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_pre_antenna.setup_tns_ps"
+stage = "routing"
+label = "timing_pre_antenna: setup tns, before the antenna repair, estimated wires"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_pre_antenna.violating"
+stage = "routing"
+label = "timing_pre_antenna: violating, before the antenna repair, estimated wires"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_pre_antenna.hold_wns_ps"
+stage = "routing"
+label = "timing_pre_antenna: hold wns, before the antenna repair, estimated wires"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_pre_antenna.hold_violating"
+stage = "routing"
+label = "timing_pre_antenna: hold violating, before the antenna repair, estimated wires"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_pre_antenna.hold_tns_ps"
+stage = "routing"
+label = "timing_pre_antenna: hold tns, before the antenna repair, estimated wires"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_pre_antenna.files"
+ignore = true
+
+[[metric]]
+key = "timing_pre_antenna.scenarios"
+ignore = true
+
+[[metric]]
+key = "timing_pre_antenna.scenarios.*.setup.wns"
+ignore = true
+
+[[metric]]
+key = "timing_pre_antenna.scenarios.*.setup.tns"
+ignore = true
+
+[[metric]]
+key = "timing_pre_antenna.scenarios.*.setup.failing"
+ignore = true
+
+[[metric]]
+key = "timing_pre_antenna.scenarios.*.hold.wns"
+ignore = true
+
+[[metric]]
+key = "timing_pre_antenna.scenarios.*.hold.tns"
+ignore = true
+
+[[metric]]
+key = "timing_pre_antenna.scenarios.*.hold.failing"
+ignore = true
+
+
+[[metric]]
+key = "antenna_repair.rounds_kept"
+stage = "routing"
+label = "antenna repair: rounds kept"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "antenna_repair.violations_before"
+stage = "routing"
+label = "antenna repair: violations before"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "antenna_repair.violations_after"
+stage = "routing"
+label = "antenna repair: violations after"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "antenna_repair.rule_violations_before"
+stage = "routing"
+label = "antenna repair: rule violations before"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "antenna_repair.rule_violations_after"
+stage = "routing"
+label = "antenna repair: rule violations after"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "antenna_repair.hops"
+stage = "routing"
+label = "antenna repair: hops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "antenna_repair.diodes"
+stage = "routing"
+label = "antenna repair: diodes"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "antenna_repair.wire_dbu_before"
+stage = "routing"
+label = "antenna repair: wire, DBU before"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "antenna_repair.wire_dbu_after"
+stage = "routing"
+label = "antenna repair: wire, DBU after"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "antenna_repair.vias_before"
+stage = "routing"
+label = "antenna repair: vias before"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "antenna_repair.vias_after"
+stage = "routing"
+label = "antenna repair: vias after"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "antenna_repair.cells_before"
+stage = "routing"
+label = "antenna repair: cell instances before"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "antenna_repair.cells_after"
+stage = "routing"
+label = "antenna repair: cell instances after"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "antenna_repair.area_um2_before"
+stage = "routing"
+label = "antenna repair: cell area, um2 before"
+unit = ""
+digits = 2
+better = "none"
+
+[[metric]]
+key = "antenna_repair.area_um2_after"
+stage = "routing"
+label = "antenna repair: cell area, um2 after"
+unit = ""
+digits = 2
+better = "none"
+
+[[metric]]
+key = "antenna_repair.rounds.*.layers.*"
+stage = "routing"
+label = "antenna repair: violations by round and layer"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "antenna_repair.rounds.*.gates_left.*"
+stage = "routing"
+label = "antenna repair: gates left by round and reason"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "antenna_repair.rounds.*.*"
+stage = "routing"
+label = "antenna repair: figures of a round"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "extract_pre_antenna.nets"
+stage = "routing"
+label = "extract: nets"
+unit = ""
+digits = 0
+better = "none"
+
+
+[[metric]]
+key = "extract_pre_antenna.nodes"
+stage = "routing"
+label = "extract: nodes"
+unit = ""
+digits = 0
+better = "none"
+
+
+[[metric]]
+key = "extract_pre_antenna.resistors"
+stage = "routing"
+label = "extract: resistors"
+unit = ""
+digits = 0
+better = "none"
+
+
+[[metric]]
+key = "extract_pre_antenna.ground_ff"
+stage = "routing"
+label = "extract: capacitance to ground in fF"
+unit = ""
+digits = 0
+better = "none"
+
+
