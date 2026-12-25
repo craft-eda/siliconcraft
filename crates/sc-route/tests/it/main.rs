@@ -18,6 +18,7 @@ mod antenna;
 mod common;
 mod detailed;
 mod eco;
+mod diodes;
 mod edges;
 mod estimator;
 mod instantgr;

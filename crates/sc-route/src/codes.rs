@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059` the antenna repair, `RTE0060` to `RTE0062` ECO routing. `RTE0030` is retired and never reused.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059` the antenna repair, `RTE0060` to `RTE0062` ECO routing. repair, `RTE0063` to `RTE0072` the antenna diodes. `RTE0030` is retired and never reused.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -125,6 +125,26 @@ pub const ECO_NO_WIRING: Code = Code::error("RTE0060");
 pub const ECO_BAD_WIRING: Code = Code::error("RTE0061");
 /// What `route.eco` found and did.
 pub const ECO_SUMMARY: Code = Code::note("RTE0062");
+/// The antenna diodes were inserted: the counts.
+pub const DIODES_INSERTED: Code = Code::note("RTE0063");
+/// The library has no antenna cell.
+pub const DIODE_NO_CELL: Code = Code::error("RTE0064");
+/// The library has several antenna cells and none is named.
+pub const DIODE_AMBIGUOUS: Code = Code::error("RTE0065");
+/// An antenna cell has no pin that adds diffusion area.
+pub const DIODE_NO_DIFFUSION: Code = Code::error("RTE0066");
+/// The design has filler cells, which leave no free site.
+pub const DIODE_FILLERS: Code = Code::error("RTE0067");
+/// Gates keep an antenna violation after the diodes, with the reasons.
+pub const DIODE_LEFT: Code = Code::warning("RTE0068");
+/// Antenna violations remain and the step requires none.
+pub const DIODE_REMAINS: Code = Code::error("RTE0069");
+/// The design has no regular wiring to protect with diodes.
+pub const DIODE_NO_WIRING: Code = Code::error("RTE0070");
+/// The placement is not legal after the diodes were placed.
+pub const DIODE_NOT_LEGAL: Code = Code::error("RTE0071");
+/// A parameter of `route.diodes` is out of range.
+pub const DIODE_PARAM: Code = Code::error("RTE0072");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -137,6 +157,56 @@ pub const CODES: &[CodeInfo] = &[
         code: GPU_FAILED,
         summary: "the instantgr engine failed",
         explanation: "The engine `instantgr` could not route: the grid has more routing layers with a track than its kernels hold, two neighbouring layers share a direction, the grid has fewer than 2 GCells along an axis, or the GPU reported an error (for example not enough memory, or `route.global.instantgr_device` names a GPU the host does not have). The message gives the cause. Severity: error.",
+    },
+    CodeInfo {
+        code: DIODES_INSERTED,
+        summary: "antenna diodes inserted",
+        explanation: "`route.diodes` added antenna diodes at the gates that the jumper repair leaves over the limit. The message gives the diodes, the gates and nets they serve, the diodes that needed neighbours to move, the cells moved and the violations before. The wiring of the nets named in the output no longer fits the cells: run `route.eco` next. Severity: note.",
+    },
+    CodeInfo {
+        code: DIODE_NO_CELL,
+        summary: "no antenna cell in the library",
+        explanation: "`route.diodes` takes its diode from the cells of the library of class `CORE ANTENNACELL` and the library has none. Load a library that has one. Severity: error.",
+    },
+    CodeInfo {
+        code: DIODE_AMBIGUOUS,
+        summary: "several antenna cells, none named",
+        explanation: "The library has more than one antenna cell with a diffusion area and `route.diodes` was not given `cell`. The message lists them. Name one. Severity: error.",
+    },
+    CodeInfo {
+        code: DIODE_NO_DIFFUSION,
+        summary: "antenna cell without diffusion area",
+        explanation: "An antenna cell needs one input pin with `ANTENNADIFFAREA` above zero and no gate area, because the ratio check counts the diffusion of that pin. The message names the cell. A cell named by `cell` that is not an antenna cell is the same error. Severity: error.",
+    },
+    CodeInfo {
+        code: DIODE_FILLERS,
+        summary: "filler cells leave no free site",
+        explanation: "The design has filler cells (class `CORE SPACER`), which are fixed and take every free site, so no diode could be placed and no cell may move, and `route.diodes` was given `fillers = refuse`. Run it before `finish.fillers`, or give `fillers = remove` to delete the fillers (they have no connection) in the same transaction. The message gives the count and the first filler. Severity: error.",
+    },
+    CodeInfo {
+        code: DIODE_LEFT,
+        summary: "gates keep an antenna violation after the diodes",
+        explanation: "No diode fixes these gates. The message gives the count per reason and the first gate of each with its net: `no_place` (no free row space for the diode, or none within reach and no row for the fallback), `no_effect` (a diode does not lower the ratio of the gate) and `too_many` (the gate is over its limit with the most diodes one gate or net may get). Severity: warning.",
+    },
+    CodeInfo {
+        code: DIODE_REMAINS,
+        summary: "antenna violations remain after the diodes",
+        explanation: "`route.diodes` was asked for `require = clean` and gates keep a violation. The gates and their reasons are in `RTE0068`; the design is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: DIODE_NO_WIRING,
+        summary: "no regular wiring for diodes",
+        explanation: "`route.diodes` serves the gates of routed nets and the design has no regular wiring. Run `route.detailed` or read a routed DEF first. Severity: error.",
+    },
+    CodeInfo {
+        code: DIODE_NOT_LEGAL,
+        summary: "placement not legal after the diodes",
+        explanation: "The diodes were placed and the cells around them moved by the window scope of legalisation, and the result is not legal (an overlap, a cell off its site or outside the rows). The design is unchanged. The message gives the summary of the check. Severity: error.",
+    },
+    CodeInfo {
+        code: DIODE_PARAM,
+        summary: "bad parameter of route.diodes",
+        explanation: "`reach_um` must be a number of at least 0. Severity: error.",
     },
     CodeInfo {
         code: ANTENNA_REPAIRED,

@@ -27,6 +27,7 @@ pub mod codes;
 pub mod connection;
 pub mod cost;
 pub mod detailed;
+pub mod diodes;
 pub mod estimator;
 pub mod grid;
 pub mod groute;

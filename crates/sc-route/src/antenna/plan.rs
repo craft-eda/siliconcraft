@@ -147,7 +147,7 @@ struct Eval {
 }
 
 /// The largest ratio over its limit of a row.
-fn score(r: &Row) -> f64 {
+pub fn score(r: &Row) -> f64 {
     [Some(r.par), Some(r.car), r.psr, r.csr]
         .into_iter()
         .flatten()
