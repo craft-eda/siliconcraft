@@ -318,12 +318,12 @@ fn operating_conditions_are_read() {
         "tt_025C_1v80"
     );
 
-    // Every other kit library: one group each (15 ASAP7, 10 sky130 IO, 6 IHP IO), with its
+    // Every other kit library: one group each (15 ASAP7, 10 sky130 IO, 7 IHP), with its
     // voltage, and the voltage equals the nominal one where the file gives both.
     for (dir, files) in [
         (sc_testdata::asap7(), 15),
         (sc_testdata::sky130_io(), 10),
-        (sc_testdata::ihp_io(), 6),
+        (sc_testdata::ihp_io(), 7),
     ] {
         let paths = libs(&dir);
         assert_eq!(paths.len(), files, "{}", dir.display());

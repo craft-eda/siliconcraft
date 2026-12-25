@@ -83,8 +83,8 @@ pub fn openroad_pad_test() -> PathBuf {
     }
 }
 
-/// The directory of the IHP sg13g2 I/O cells (`nix/ihp-io.nix`): the technology LEF,
-/// `sg13g2_io.lef`, `bondpad_70x70.lef` and the six `sg13g2_io_*.lib` files.
+/// The directory of the IHP sg13g2 files (`nix/ihp-io.nix`), among them the technology LEF,
+/// `sg13g2_io.lef`, `bondpad_70x70.lef`, the six `sg13g2_io_*.lib` files and the standard cells.
 ///
 /// # Panics
 ///
