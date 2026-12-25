@@ -93,9 +93,9 @@ route.antenna -require report -left_out out/routing/antenna-left.tsv
 route.antenna_check -require report
 ```
 
-The output lists the violations before and after per layer, the hops, the vias and the wire length that were added and removed, and the gates that keep a violation. Each hop is placed as far from the gate as its limit allows, so one hop also relieves the gates behind it, and it is made only where it adds no design rule violation and puts none on the layer above. The nets are planned in parallel and the result is the same at any thread count. The step invalidates the parasitics: extract them again before timing.
+The output lists the violations before and after per layer, the hops, the vias and the wire length that were added and removed, and the gates that keep a violation. Each hop is placed as far from the gate as its limit allows, so one hop also relieves the gates behind it. It is made only where it adds no design rule violation and puts none on the layer above. The nets are planned in parallel and the result is the same at any thread count. The step invalidates the parasitics: extract them again before timing.
 
-Some gates stay. The layer of the violation may be the top routing layer, which has no layer above (the `no_higher_layer` reason), the partial net may have no wire a hop can replace, or every position near the gate may be taken by other wiring (`no_legal_place`). `-left_out` writes each such gate with its reason, one line each, sorted by net, layer and gate, and the warning `RTE0059` counts them. With `-require clean` a gate that stays is an error and the design is left unchanged. Diodes are not inserted. The method and its limits are on [Antenna repair](/design/routing/antenna-repair/).
+Some gates stay. The layer of the violation may be the top routing layer, which has no layer above (the `no_higher_layer` reason). The partial net may have no wire a hop can replace. Or other wiring may take every position near the gate (`no_legal_place`). `-left_out` writes each such gate with its reason, one line each, sorted by net, layer and gate, and the warning `RTE0059` counts them. With `-require clean` a gate that stays is an error and the design is left unchanged. Diodes are not inserted. The method and its limits are on [Antenna repair](/design/routing/antenna-repair/).
 </GuideSection>
 
 ## Antenna reports
