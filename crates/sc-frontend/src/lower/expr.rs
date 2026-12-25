@@ -27,7 +27,7 @@ use super::array::{self, Geom, Index};
 use super::{Cx, Reads, file_path, location, needed_error};
 use crate::codes::{
     CALL_ARGS, RANGE_SELECT, RTL0201, RTL0213, RTL0223, RTL0224, RTL0252, RTL0255, RTL0257,
-    RTL0263, RTL0264, SYS_NAME, WIDTH_RULE,
+    RTL0263, RTL0264, SYS_NAME, UNKNOWN_TWO_STATE, WIDTH_RULE,
 };
 use crate::exchange::check::{SYS_NAMES, expr_ty};
 use crate::exchange::model::{
@@ -1118,6 +1118,146 @@ fn cval(cx: &Cx<'_>, e: u32) -> R<Option<CVal>> {
         }
     }
     Ok(Some(c))
+}
+
+/// The constant that expression `e` is, looking through conversions, concatenations and
+/// replications of constants; `None` when it is not a constant. An explicit stack, no recursion.
+fn cval_tree(cx: &Cx<'_>, e: u32) -> R<Option<CVal>> {
+    enum Step {
+        Enter(u32),
+        /// The operands of a concatenation, or of a replication, are the last values: how many,
+        /// and how often they repeat.
+        Join(usize, u32, Ty),
+        /// The last value is converted: the type, and the sign and state of the operand.
+        Convert(Ty, bool, bool),
+    }
+    let mut steps = vec![Step::Enter(e)];
+    let mut vals: Vec<CVal> = Vec::new();
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Enter(i) => match node(cx, i)? {
+                Expr::Const { .. } => match cval(cx, i)? {
+                    Some(c) => vals.push(c),
+                    None => return Ok(None),
+                },
+                Expr::Concat { items, .. } => {
+                    steps.push(Step::Join(items.len(), 1, ty_of(cx, i)?));
+                    steps.extend(items.iter().rev().map(|x| Step::Enter(*x)));
+                }
+                Expr::Repl { count, a, .. } => {
+                    steps.push(Step::Join(1, *count, ty_of(cx, i)?));
+                    steps.push(Step::Enter(*a));
+                }
+                Expr::Conv {
+                    kind, a, ty, span, ..
+                } => {
+                    let (to, from) = (ty_info(cx, *ty, span)?, ty_of(cx, *a)?);
+                    let width = if *kind == ConvKind::Resize {
+                        to.width
+                    } else {
+                        from.width
+                    };
+                    steps.push(Step::Convert(Ty { width, ..to }, from.signed, from.four));
+                    steps.push(Step::Enter(*a));
+                }
+                _ => return Ok(None),
+            },
+            Step::Join(n, times, ty) => {
+                let items = vals.split_off(vals.len().saturating_sub(n));
+                let one: u64 = items.iter().map(|c| u64::from(c.width)).sum();
+                if one * u64::from(times) != u64::from(ty.width) {
+                    return Ok(None);
+                }
+                let words = (ty.width as usize).div_ceil(32);
+                let mut out = CVal {
+                    width: ty.width,
+                    signed: ty.signed,
+                    v: vec![0; words],
+                    x: vec![0; words],
+                    z: vec![0; words],
+                };
+                let mut at = 0;
+                for _ in 0..times {
+                    for c in items.iter().rev() {
+                        for b in 0..c.width {
+                            word_put(&mut out.v, at, word_get(&c.v, b));
+                            word_put(&mut out.x, at, word_get(&c.x, b));
+                            word_put(&mut out.z, at, word_get(&c.z, b));
+                            at += 1;
+                        }
+                    }
+                }
+                vals.push(out);
+            }
+            Step::Convert(to, from_signed, from_four) => {
+                let Some(c) = vals.pop() else {
+                    return Ok(None);
+                };
+                let c = c.resized(to.width, from_signed, to.signed);
+                vals.push(if from_four && !to.four {
+                    c.into_two_state()
+                } else {
+                    c
+                });
+            }
+        }
+    }
+    Ok(vals.pop())
+}
+
+/// The value of the constant `rhs` for a left side whose operands have the types `parts`, most
+/// significant first, when some x or z bit of it goes to an operand of a two-state type: such a
+/// bit is 0 there (IEEE 1800-2023 6.11.2), and the operands of a four-state type keep theirs.
+/// `None` when `rhs` is no constant or no bit changes, so that the caller lowers it as it is.
+///
+/// The left side is a concatenation, whose type is four-state as soon as one operand is, or the
+/// target of a stream: slang writes no conversion to the types of the operands there. The bit
+/// is reported as [`UNKNOWN_TWO_STATE`], as the worker does for the conversions it sees.
+///
+/// # Errors
+/// The errors of reading a constant.
+pub(crate) fn two_state_constant(
+    cx: &mut Cx<'_>,
+    parts: &[Ty],
+    rhs: u32,
+    span: &Span,
+) -> R<Option<ValueId>> {
+    if parts.iter().all(|p| p.four) || !ty_of(cx, rhs)?.four {
+        return Ok(None);
+    }
+    let Some(mut c) = cval_tree(cx, rhs)?.filter(CVal::has_xz) else {
+        return Ok(None);
+    };
+    if parts.iter().map(|p| u64::from(p.width)).sum::<u64>() != u64::from(c.width) {
+        return Ok(None);
+    }
+    let mut changed = false;
+    let mut at = 0;
+    for p in parts.iter().rev() {
+        for b in at..at + p.width {
+            if !p.four && (word_get(&c.x, b) || word_get(&c.z, b)) {
+                for w in [&mut c.v, &mut c.x, &mut c.z] {
+                    word_put(w, b, false);
+                }
+                changed = true;
+            }
+        }
+        at += p.width;
+    }
+    // A z that is left makes a three-state driver or an error, which the caller decides.
+    if !changed || any_set(&c.z) {
+        return Ok(None);
+    }
+    cx.diags.push(
+        Diagnostic::new(
+            UNKNOWN_TWO_STATE,
+            "the assignment gives x or z bits of a constant to an operand of a two-state type on \
+             its left side; they become 0 (IEEE 1800-2023 6.11.2)"
+                .to_owned(),
+        )
+        .at(location(cx.ex, span)),
+    );
+    emit_words(cx, &c.v, &c.x, &c.z, c.width, span).map(Some)
 }
 
 /// Whether expression `e` is a constant whose bits are all z: the idle value of a tri-state

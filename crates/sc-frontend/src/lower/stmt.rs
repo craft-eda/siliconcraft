@@ -46,7 +46,7 @@ use super::expr::support::{
     value_width, xz_const,
 };
 use super::expr::{BitSel, Extent, Level, static_window, unknown_cond};
-use super::lvalue::{Target, targets};
+use super::lvalue::{Target, assigned_constant, targets};
 use super::name::Layouts;
 use super::state::{
     Cond, Ctl, Seg, State, exclusive, implied, meet_opt, merge2, onehot, write_map,
@@ -2076,7 +2076,14 @@ impl<'e> Exec<'e> {
         (nonblocking, op): (bool, Option<BinOp>),
         span: &Span,
     ) -> R<()> {
-        let r = self.lower_value(cx, rhs)?;
+        let constant = match op {
+            None => assigned_constant(cx, (lhs, rhs), span)?,
+            Some(_) => None,
+        };
+        let r = match constant {
+            Some(v) => v,
+            None => self.lower_value(cx, rhs)?,
+        };
         let value = match op {
             None => r,
             Some(bop) => {

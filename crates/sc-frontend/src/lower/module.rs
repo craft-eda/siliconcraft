@@ -17,7 +17,7 @@ use sc_db::libset::LibSet;
 use sc_word::{OpId, OpSpec, SrcSpan, ValueId, WModuleId, WordIr};
 
 use super::driver::{Drivers, OutConn, declaration_assigns, eval_const_bits};
-use super::lvalue::{Target, targets};
+use super::lvalue::{Target, assigned_constant, targets};
 use super::name::{Layouts, Leaf, name_modules};
 use super::proc::{
     ProcUnit, bits_from, lower_proc, register_inits, remove_dead_ops, unit as proc_unit,
@@ -1534,7 +1534,10 @@ fn assign(
     (lhs, rhs): (u32, u32),
     span: &Span,
 ) -> Result<(), Diagnostic> {
-    let v = lower_driver(cx, d, layouts, rhs)?;
+    let v = match assigned_constant(cx, (lhs, rhs), span)? {
+        Some(v) => v,
+        None => lower_driver(cx, d, layouts, rhs)?,
+    };
     let target = targets(cx, d, lhs)?;
     drive_parts(cx, d, &target, v, span, "the assignment")
 }

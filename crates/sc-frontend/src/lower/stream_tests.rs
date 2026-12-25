@@ -16,6 +16,8 @@
 
 use std::collections::BTreeMap;
 
+use sc_api::diag::{Diagnostic, Location};
+
 use super::eval::{Built, Dc, eval};
 use super::{LowerOptions, lower};
 use crate::exchange::model::Exchange;
@@ -433,4 +435,50 @@ fn a_stream_target_with_computed_selects() {
             }
         }
     }
+}
+
+/// IEEE 1800-2023 6.11.2: an x or z bit of a constant is 0 in an operand of a two-state type,
+/// also where the left side has a four-state type (a concatenation of both kinds) or none (a
+/// stream, 11.4.14.3). An operand of a four-state type keeps the x, a don't care.
+#[test]
+fn a_two_state_operand_of_a_left_side_takes_0_for_an_x_bit_of_a_constant() {
+    let b = built("two_state_concat");
+    let (zeros, ones) = (
+        eval(&b, &[("clk", 0), ("s", 0b10)], Dc::Zero),
+        eval(&b, &[("clk", 0), ("s", 0b10)], Dc::Ones),
+    );
+    for (name, low, high) in [
+        ("a2", 0b1000, 0b1000),
+        ("a4", 0b0010, 0b1011),
+        ("b2", 0b0010, 0b0010),
+        ("b4", 0b1000, 0b1100),
+        ("r", 0b1010_0100, 0b1010_0100),
+        ("p", 0b1000_0010, 0b1000_0010),
+        ("f2", 0b1001, 0b1001),
+        ("f4", 0b0010, 0b1011),
+        ("g2", 0b0101, 0b0101),
+        ("g4", 0b0010, 0b1110),
+        ("t2", 0, 0),
+        ("t4", 0xff, 0xff),
+    ] {
+        assert_eq!((zeros[name], ones[name]), (low, high), "{name}");
+    }
+    let ex = recorded("two_state_concat");
+    let l = lower(&ex, &LowerOptions::defaults(), None).unwrap();
+    let src = std::fs::read_to_string(format!(
+        "{}/tests/rtl/two_state_concat.sv",
+        crate::manifest_dir()
+    ))
+    .unwrap();
+    let line = |d: &Diagnostic| match &d.locations[0] {
+        Location::Span { start, .. } => src[..*start as usize].lines().count(),
+        other @ Location::Object { .. } => panic!("{other:?}"),
+    };
+    let warned: Vec<usize> = l
+        .diags
+        .iter()
+        .filter(|d| *d.code() == crate::codes::UNKNOWN_TWO_STATE)
+        .map(line)
+        .collect();
+    assert_eq!(warned, [23, 25, 26, 27, 28, 34]);
 }

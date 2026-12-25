@@ -11,10 +11,12 @@ use sc_word::ValueId;
 
 use super::expr::{
     BitSel, Dynamic, ElemTarget, Extent, Fixed, Level, clipped_target, dynamic_target, elem_target,
-    fixed_target, invalid_select, packed_width, static_prefix, target_error, target_var,
+    fixed_target, invalid_select, packed_width, static_prefix, support::packed_type, target_error,
+    target_var, two_state_constant,
 };
 use super::{Cx, Reads};
-use crate::exchange::model::Expr;
+use crate::exchange::check::expr_ty;
+use crate::exchange::model::{Expr, Span, Type};
 
 /// Bits that an assignment writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +106,32 @@ fn leaves(cx: &Cx<'_>, lhs: u32) -> Result<Vec<u32>, Diagnostic> {
         }
     }
     Ok(out)
+}
+
+/// The value of the constant `rhs` for the left side `lhs`, when an x or z bit of it goes to an
+/// operand of a two-state type ([`two_state_constant`]); `None` for any other right side.
+///
+/// # Errors
+/// The errors of reading the constant and the types.
+pub(crate) fn assigned_constant(
+    cx: &mut Cx<'_>,
+    (lhs, rhs): (u32, u32),
+    span: &Span,
+) -> Result<Option<ValueId>, Diagnostic> {
+    let mut parts = Vec::new();
+    for leaf in leaves(cx, lhs)? {
+        // An operand of an unpacked type has no conversion of its bits.
+        if !matches!(
+            cx.ex
+                .types
+                .get(expr_ty(&cx.md.exprs[leaf as usize]) as usize),
+            Some(Type::Bits { .. })
+        ) {
+            return Ok(None);
+        }
+        parts.push(packed_type(cx, leaf)?);
+    }
+    two_state_constant(cx, &parts, rhs, span)
 }
 
 /// What the plan knows of one write.

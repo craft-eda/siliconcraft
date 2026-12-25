@@ -1,0 +1,91 @@
+sc.word 1
+module "two_state_concat" {
+  %0 = input "clk" : i1 loc "two_state_concat.sv" 259..262
+  %1 = input "s" : i2 loc "two_state_concat.sv" 287..288
+  %2 = const 0x8 : i4 loc "two_state_concat.sv" 677..700
+  %3 = undef : i1 loc "two_state_concat.sv" 677..700
+  %4 = const 0x1 : i2 loc "two_state_concat.sv" 677..700
+  %5 = undef : i1 loc "two_state_concat.sv" 677..700
+  %6 = concat %2, %3, %4, %5 : i8 loc "two_state_concat.sv" 677..700
+  %7 = extract %6, 4 : i4 loc "two_state_concat.sv" 677..700
+  %8 = extract %6, 0 : i4 loc "two_state_concat.sv" 677..700
+  %9 = const 0x25 : i8 loc "two_state_concat.sv" 853..875
+  %10 = extract %9, 7 : i1 loc "two_state_concat.sv" 853..875
+  %11 = extract %9, 6 : i1 loc "two_state_concat.sv" 853..875
+  %12 = extract %9, 5 : i1 loc "two_state_concat.sv" 853..875
+  %13 = extract %9, 4 : i1 loc "two_state_concat.sv" 853..875
+  %14 = extract %9, 3 : i1 loc "two_state_concat.sv" 853..875
+  %15 = extract %9, 2 : i1 loc "two_state_concat.sv" 853..875
+  %16 = extract %9, 1 : i1 loc "two_state_concat.sv" 853..875
+  %17 = extract %9, 0 : i1 loc "two_state_concat.sv" 853..875
+  %18 = const 0x1 : i2 loc "two_state_concat.sv" 985..995
+  %19 = undef : i1 loc "two_state_concat.sv" 985..995
+  %20 = const 0x1 : i2 loc "two_state_concat.sv" 985..995
+  %21 = undef : i1 loc "two_state_concat.sv" 985..995
+  %22 = concat %18, %19, %20, %21 : i6 loc "two_state_concat.sv" 985..995
+  %23 = concat %1, %22 : i8 loc "two_state_concat.sv" 981..996
+  %24 = extract %23, 4 : i4 loc "two_state_concat.sv" 970..996
+  %25 = extract %23, 0 : i4 loc "two_state_concat.sv" 970..996
+  %26 = undef : i2 loc "two_state_concat.sv" 1070..1082
+  %27 = const 0x25 : i6 loc "two_state_concat.sv" 1070..1082
+  %28 = concat %26, %27 : i8 loc "two_state_concat.sv" 1070..1082
+  %29 = extract %28, 4 : i4 loc "two_state_concat.sv" 1059..1082
+  %30 = extract %28, 0 : i4 loc "two_state_concat.sv" 1059..1082
+  %31 = const 0x1 : i1 loc "two_state_concat.sv" 751..789
+  %32 = undef : i1 loc "two_state_concat.sv" 751..789
+  %33 = const 0x2 : i6 loc "two_state_concat.sv" 751..789
+  %34 = concat %31, %32, %33 : i8 loc "two_state_concat.sv" 751..789
+  %35 = extract %34, 4 : i4 loc "two_state_concat.sv" 751..789
+  %36 = extract %34, 0 : i4 loc "two_state_concat.sv" 751..789
+  %37 = const 0x8 : i4 loc "two_state_concat.sv" 818..842
+  %38 = undef : i1 loc "two_state_concat.sv" 818..842
+  %39 = const 0x1 : i2 loc "two_state_concat.sv" 818..842
+  %40 = undef : i1 loc "two_state_concat.sv" 818..842
+  %41 = concat %37, %38, %39, %40 : i8 loc "two_state_concat.sv" 818..842
+  %42 = extract %41, 4 : i4 loc "two_state_concat.sv" 818..842
+  %43 = extract %41, 0 : i4 loc "two_state_concat.sv" 818..842
+  %44 = reg "e2[3:0]" %0, %42 : i4 loc "two_state_concat.sv" 793..843
+  %45 = reg "e4[3:0]" %0, %43 : i4 loc "two_state_concat.sv" 793..843
+  %46 = const 0x82 : i8 loc "two_state_concat.sv" 891..913
+  %47 = const 0x1 : i2 loc "two_state_concat.sv" 1124..1146
+  %48 = extract %47, 1 : i1 loc "two_state_concat.sv" 1124..1146
+  %49 = extract %47, 0 : i1 loc "two_state_concat.sv" 1124..1146
+  %50 = const 0x1 : i2 loc "two_state_concat.sv" 1124..1146
+  %51 = extract %50, 1 : i1 loc "two_state_concat.sv" 1124..1146
+  %52 = extract %50, 0 : i1 loc "two_state_concat.sv" 1124..1146
+  %53 = const 0x1 : i2 loc "two_state_concat.sv" 1124..1146
+  %54 = extract %53, 1 : i1 loc "two_state_concat.sv" 1124..1146
+  %55 = extract %53, 0 : i1 loc "two_state_concat.sv" 1124..1146
+  %56 = const 0x1 : i2 loc "two_state_concat.sv" 1124..1146
+  %57 = extract %56, 1 : i1 loc "two_state_concat.sv" 1124..1146
+  %58 = extract %56, 0 : i1 loc "two_state_concat.sv" 1124..1146
+  %59 = const 0x1 : i2 loc "two_state_concat.sv" 1124..1146
+  %60 = extract %59, 1 : i1 loc "two_state_concat.sv" 1124..1146
+  %61 = extract %59, 0 : i1 loc "two_state_concat.sv" 1124..1146
+  %62 = const 0x1 : i2 loc "two_state_concat.sv" 1124..1146
+  %63 = extract %62, 1 : i1 loc "two_state_concat.sv" 1124..1146
+  %64 = extract %62, 0 : i1 loc "two_state_concat.sv" 1124..1146
+  %65 = const 0x1 : i2 loc "two_state_concat.sv" 1124..1146
+  %66 = extract %65, 1 : i1 loc "two_state_concat.sv" 1124..1146
+  %67 = extract %65, 0 : i1 loc "two_state_concat.sv" 1124..1146
+  %68 = const 0x1 : i2 loc "two_state_concat.sv" 1124..1146
+  %69 = extract %68, 1 : i1 loc "two_state_concat.sv" 1124..1146
+  %70 = extract %68, 0 : i1 loc "two_state_concat.sv" 1124..1146
+  %71 = concat %48, %51, %54, %57, %60, %63, %66, %69 : i8 loc "two_state_concat.sv" 1086..1153
+  %72 = concat %49, %52, %55, %58, %61, %64, %67, %70 : i8 loc "two_state_concat.sv" 1086..1153
+  output "a2" %7 loc "two_state_concat.sv" 313..315
+  output "a4" %8 loc "two_state_concat.sv" 340..342
+  output "b2" %36 loc "two_state_concat.sv" 367..369
+  output "b4" %35 loc "two_state_concat.sv" 394..396
+  output "e2" %44 loc "two_state_concat.sv" 421..423
+  output "e4" %45 loc "two_state_concat.sv" 448..450
+  %73 = concat %17, %16, %15, %14, %13, %12, %11, %10 : i8 loc "two_state_concat.sv" 475..476
+  output "r" %73 loc "two_state_concat.sv" 475..476
+  output "p" %46 loc "two_state_concat.sv" 501..502
+  output "f2" %24 loc "two_state_concat.sv" 527..529
+  output "f4" %25 loc "two_state_concat.sv" 554..556
+  output "g2" %30 loc "two_state_concat.sv" 581..583
+  output "g4" %29 loc "two_state_concat.sv" 608..610
+  output "t2" %71 loc "two_state_concat.sv" 635..637
+  output "t4" %72 loc "two_state_concat.sv" 662..664
+}

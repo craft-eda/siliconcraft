@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 221] = [
+const RECORDED: [&str; 222] = [
     "array_names_2d",
     "array_names_asc",
     "array_names_desc",
@@ -231,6 +231,7 @@ const RECORDED: [&str; 221] = [
     "tristate",
     "tristate_var_output",
     "tristate_var_plain",
+    "two_state_concat",
     "two_state_x",
     "type_param_nested",
     "type_param_structs",
