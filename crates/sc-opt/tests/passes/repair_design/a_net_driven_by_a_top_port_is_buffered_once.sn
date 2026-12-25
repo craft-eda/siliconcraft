@@ -200,6 +200,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for capacitance; using the library unit of 1000 fF
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag TIM0435: 8 nets have a driver with no usable driving-point waveform and their sinks see the ramp behind the driver resistance; first: yt0, yt1, yt2
 # CHECK-NEXT: // diag TIM0438: 8 nets have a driver waveform whose continuation beyond the load points of the library is no waveform and were timed with the effective capacitance model; first: yc0, yc1, yc2
 # CHECK-NEXT: // diag TIM0441: 8 nets have a driver waveform whose continuation beyond the input slew points of the library is no waveform and were timed with the effective capacitance model; first: yc0, yc1, yc2

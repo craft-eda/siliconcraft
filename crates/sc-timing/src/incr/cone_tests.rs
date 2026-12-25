@@ -48,7 +48,7 @@ fn buffer_move(db: &Db, sinks: &[(&str, &str)]) -> Move {
 
 /// `chain()` with its instances spread out and its ports placed, so that `timing.wire = steiner`
 /// has a tree for every net.
-fn placed_chain() -> Db {
+pub(super) fn placed_chain() -> Db {
     placed_chain_with(false)
 }
 

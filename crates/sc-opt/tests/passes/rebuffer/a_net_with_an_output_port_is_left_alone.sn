@@ -257,6 +257,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0210: 17 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: z, y0, y1, y2, y3, ...)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag OPT0098: 1 input ports have no driving cell, such as `a`; their nets are not rebuffered
 # CHECK-NEXT: // diag OPT0099: 17 nets drive an output port, such as `z`; they are not rebuffered
 # CHECK-NEXT: // diag OPT0097: 0 roots rebuffered, 0 kept, 0 trees above `opt.buffer.dp_sinks` = 64 (0 of them rebuffered), 18 nets left out for other reasons; 0 buffers out, 0 in; largest gains in the slack frame: none

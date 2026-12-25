@@ -212,6 +212,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0210: 9 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1, y2, y3, y4, ...)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag OPT0125: 1 endpoints were left after 2 passes that did not improve, the first is endpoint 1
 # CHECK-NEXT: // diag OPT0148: the main phase went back to a worst endpoint it had left stuck 1 times, after its slack moved by more than the band of 0.450 ps; 1 of them raised the worst slack
 # CHECK-NEXT: // diag OPT0126: 9 endpoints have no move at any driver of their worst path, the first is endpoint 2

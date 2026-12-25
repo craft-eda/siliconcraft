@@ -102,11 +102,13 @@ endmodule
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y, z)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag OPT0169: round 1 of the restructuring covered 1 regions in the form the netlist has: their arrival-driven form has logic no usable cell covers
 # CHECK-NEXT: // diag TIM0425: 10 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__and3_1: A -> X rise, sky130_fd_sc_hd__and3_1: A -> X fall, sky130_fd_sc_hd__and3_1: B -> X rise)
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y, z)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag OPT0130: repaired 0 nets over 0 levels: 0 buffers, 0 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 0 -> 0, capacitance 0 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)
 # CHECK-NEXT: // diag TIM0425: 10 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__and3_1: A -> X rise, sky130_fd_sc_hd__and3_1: A -> X fall, sky130_fd_sc_hd__and3_1: B -> X rise)
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
@@ -116,6 +118,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0210: 2 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y, z)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag OPT0153: the main phase left 1 endpoints below the margin as they are: their slack is more than the window of 9.000 ps above the worst slack, -74.68535137176514 ps at the end of the phase
 # CHECK-NEXT: // diag OPT0126: 1 endpoints have no move at any driver of their worst path, the first is endpoint 1
 # CHECK-NEXT: // diag OPT0153: the last gasp left 1 endpoints below the margin as they are: their slack is more than the window of 9.000 ps above the worst slack, -74.68535137176514 ps at the end of the phase

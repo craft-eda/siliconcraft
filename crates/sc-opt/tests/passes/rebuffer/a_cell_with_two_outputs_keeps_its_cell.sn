@@ -637,6 +637,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 # CHECK-NEXT: // diag TIM0210: 48 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: ys0, ys1, ys2, ys3, ys4, ...)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag OPT0010: 1 nets driven from the clock network are not rebuffered
 # CHECK-NEXT: // diag OPT0098: 2 input ports have no driving cell, such as `a`; their nets are not rebuffered
 # CHECK-NEXT: // diag OPT0099: 48 nets drive an output port, such as `ys0`; they are not rebuffered

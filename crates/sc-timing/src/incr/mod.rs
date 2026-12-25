@@ -64,6 +64,8 @@ pub mod cone;
 mod cone_tests;
 #[cfg(test)]
 mod const_tests;
+#[cfg(test)]
+mod density_tests;
 pub mod dirty;
 pub(crate) mod edit;
 #[cfg(test)]
@@ -476,6 +478,7 @@ impl Timer {
     ) -> Result<(), Diagnostic> {
         let snap = db.snapshot();
         same_generation(placement, &snap.design)?;
+        self.density_made = false;
         para.sync(db, placement, job)?;
         // The stored parasitics of the new snapshot, before any net is asked for again.
         self.stored = snap
@@ -612,7 +615,13 @@ impl Timer {
             .ok_or_else(|| invariant("a local update of a timer whose source is not a netlist"))?;
         if let Some(ds) = marked {
             let list: BTreeSet<u32> = ds.iter().filter_map(|&n| nl.flat_net_of(n)).collect();
-            let list: Vec<u32> = list.into_iter().collect();
+            let mut list: Vec<u32> = list.into_iter().collect();
+            if self.bulk_for_density(list.len()) {
+                // The moves of a placement view that mark at least half of the nets: a bulk
+                // change, as in `apply`.
+                self.remake_density(placement)?;
+                list = (0..u32::try_from(self.graph.nets.driver.len()).unwrap_or(NONE)).collect();
+            }
             job.charge(list.len() as u64)?;
             return self.mark_nets(
                 &list,
@@ -624,6 +633,9 @@ impl Timer {
         let all: Vec<u32> =
             (0..u32::try_from(self.graph.nets.driver.len()).unwrap_or(NONE)).collect();
         job.charge(all.len() as u64)?;
+        // Every net is asked for again (another estimator, another placement view, or a log
+        // that does not reach back): they are built on the map of this placement.
+        self.remake_density(placement)?;
         let Some(ctx) = self.wire_ctx.clone() else {
             return self.refresh_stored(placement, &all);
         };
@@ -933,6 +945,10 @@ impl Timer {
         placement: &dyn PlacementView,
         para: &mut Estimator,
     ) -> Result<(), Diagnostic> {
+        // A bulk change of the placement: the wire density map follows it, so the timer is the
+        // one a build at the new places gives ([`crate::para::density`]).
+        self.density_made = false;
+        self.remake_density(placement)?;
         let all: Vec<u32> =
             (0..u32::try_from(self.graph.nets.driver.len()).unwrap_or(NONE)).collect();
         self.mark_nets(
@@ -944,6 +960,47 @@ impl Timer {
         // Every net moves: the full update of the values is cheaper than a refresh.
         self.clock_dirty_to_stale();
         Ok(())
+    }
+
+    /// With a density term: the map of the placement `placement` takes the place of the map of
+    /// the timer, so the wire models built from here on, by this timer and by every build again
+    /// of it, read the new one; the estimator drops its entries when the map is another.
+    ///
+    /// # Errors
+    /// As [`crate::prop::wire::density_map`].
+    fn remake_density(&mut self, placement: &dyn PlacementView) -> Result<(), Diagnostic> {
+        if self.density_made {
+            // Made from these places already, by an earlier step of the same sync.
+            return Ok(());
+        }
+        let Some(ctx) = &self.wire_ctx else {
+            return Ok(());
+        };
+        let Some(term) = &ctx.density else {
+            return Ok(());
+        };
+        let tile = crate::para::density_tile(&self.wire_knobs)?;
+        let lut = Lut::load()?;
+        let map = crate::prop::wire::density_map(
+            &self.wire_in(ctx, lut, Placed::of(placement)).spec_in(),
+            tile,
+            ctx.dbu_per_um,
+        )?;
+        let slope = term.slope;
+        if let Some(ctx) = self.wire_ctx.as_mut() {
+            ctx.density = Some(crate::para::DensityTerm { slope, map });
+        }
+        self.density_made = true;
+        Ok(())
+    }
+
+    /// Whether a sync that asks for `asked` nets again is a bulk change for the wire density
+    /// map: the timer has a density term and the nets are at least half of its nets. The sync
+    /// then makes a new map and asks for every net, which is at most twice the work it had; a
+    /// smaller edit keeps the map ([`crate::para::density`]). O(1).
+    fn bulk_for_density(&self, asked: usize) -> bool {
+        self.wire_ctx.as_ref().is_some_and(|c| c.density.is_some())
+            && 2 * asked >= self.graph.nets.driver.len()
     }
 
     /// What the syncs and incremental updates did so far.
@@ -1740,7 +1797,10 @@ impl Timer {
         if self.seeding.is_some() {
             note_seeded_build();
         }
-        let t = self.fresh(snap, placement, para, job)?;
+        // A build again builds every net, so it makes the map of its placement, whatever the
+        // cause; only the fresh build of a check takes the map of the timer.
+        let _ = why;
+        let t = self.fresh(snap, placement, para, job, false)?;
         let mut stats = self.stats;
         // No read since the last rebuild: its full run is paid for nothing. The cause is one
         // value for all scenarios: a rebuild makes every scenario stale at once and only a
@@ -1765,7 +1825,8 @@ impl Timer {
     }
 
     /// A timer built from `snap` with the configuration of this one, at the positions of
-    /// `placement` and with the models of `para`.
+    /// `placement` and with the models of `para`. With `keep_map` it takes the wire density map
+    /// of this timer, else it makes one from `placement`.
     ///
     /// # Errors
     /// The errors of [`Timer::new`].
@@ -1775,12 +1836,17 @@ impl Timer {
         placement: &dyn PlacementView,
         para: &mut Estimator,
         job: &Job,
+        keep_map: bool,
     ) -> Result<Timer, Diagnostic> {
         let src = NetlistSource::new_checked(snap, Some(job), self.cut_blocks)?;
         let libs = snap.design.libs.clone().ok_or_else(|| {
             Diagnostic::new(crate::codes::NO_LIBRARY, "the design has no library set")
         })?;
         let (views, cons) = crate::scenario::Views::of_design(&snap.design)?;
+        let mut cfg = self.config();
+        if !keep_map {
+            cfg.density = None;
+        }
         let (t, _) = Timer::build(
             Box::new(src),
             Wires {
@@ -1791,7 +1857,7 @@ impl Timer {
             &libs,
             &cons,
             &views,
-            &self.config(),
+            &cfg,
             job,
         )?;
         Ok(t)
@@ -1923,7 +1989,11 @@ impl Timer {
                 }
             }
         }
-        if local.all_placement {
+        if local.all_placement || self.bulk_for_density(nets.len()) {
+            // A bulk change (of the placement as a whole, or a commit that asks for at least half
+            // of the nets again, as a placement command writes it cell by cell): a new map,
+            // before any net is built again, and every net reads it.
+            self.remake_density(placement)?;
             nets.extend(0..u32::try_from(self.graph.nets.driver.len()).unwrap_or(NONE));
         }
         // The nets that a split added for a net the edit marks: their driver and sinks are the
@@ -2439,7 +2509,7 @@ impl Timer {
     ) -> Result<(), Diagnostic> {
         self.check_resolution(snap, job)?;
         let mut fresh_para = para.fresh();
-        let mut fresh = self.fresh(snap, placement, &mut fresh_para, job)?;
+        let mut fresh = self.fresh(snap, placement, &mut fresh_para, job, true)?;
         fresh.update_full(job)?;
         // A graph that split pins of pads has two vertices for such a pin and two nets for the
         // net of a pad: they are matched by `Graph::counterpart` and by their place among the

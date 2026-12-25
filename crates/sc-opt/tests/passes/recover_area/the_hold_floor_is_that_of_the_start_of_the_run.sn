@@ -104,6 +104,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for capacitance; using the library unit of 1000 fF
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 # CHECK-NEXT: // diag TIM0509: 1 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f1/CLK`
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag TIM0436: 1 nets have a driver waveform read below the first load point of the library and continued linearly; first: q1
 # CHECK-NEXT: // diag TIM0439: 1 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q1
 # CHECK-NEXT: // diag OPT0176: pass 2 of the area recovery: 2 parts of its 1 cells were worse on the timer and were taken back, the largest of 1 cells since 1 hold endpoints are worse; 0 of the cells were kept in smaller parts and 1 are left out of the later passes

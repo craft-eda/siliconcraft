@@ -918,6 +918,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 2 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a0, a1)
 # CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y1)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag TIM0407: 2 nets have a sink waveform that is not usable and were timed at their Elmore delay; first: a1, y1
 # CHECK-NEXT: // diag TIM0436: 14 nets have a driver waveform read below the first load point of the library and continued linearly; first: kn0, kn1, kn2
 # CHECK-NEXT: // diag TIM0505: 1 endpoints have a capture clock and no launch reaches them; first: `u0/a`
@@ -928,6 +929,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 2 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a0, a1)
 # CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y1)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag TIM0407: 2 nets have a sink waveform that is not usable and were timed at their Elmore delay; first: a1, y1
 # CHECK-NEXT: // diag TIM0436: 14 nets have a driver waveform read below the first load point of the library and continued linearly; first: kn0, kn1, kn2
 # CHECK-NEXT: // diag TIM0505: 1 endpoints have a capture clock and no launch reaches them; first: `u0/a`
@@ -941,12 +943,14 @@ endmodule
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
 # CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y)
 # CHECK-NEXT: // diag TIM0501: 1 endpoints have no capture clock and are not timed; first: `y`
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag OPT0150: 0 nets are in the tree regime of the step model (gain 4), 0 of them take a tree for the required times of their sinks; the others cannot take a tree
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
 # CHECK-NEXT: // diag TIM0425: 78 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__buf_1: A -> X rise, sky130_fd_sc_hd__buf_1: A -> X fall, sky130_fd_sc_hd__buf_2: A -> X rise)
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
 # CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y)
 # CHECK-NEXT: // diag TIM0501: 1 endpoints have no capture clock and are not timed; first: `y`
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag OPT0130: repaired 1 nets over 2 levels: 0 buffers, 1 resizes; left: 0 nets with a load in another module, 0 nets with a marked object; slew 102 -> 0, capacitance 1 -> 0, fanout 0 -> 0 (counted as `timing.drc` counts, with no fanout check of a driver with no limit, the transition limits scaled by 1 and the capacitance limits by 1)
 # CHECK-NEXT: // diag OPT0240: the buffering of the blocks raised the load at 2 input pins of block instances that the top sees; the design rules of the top are repaired again with the new loads
 # CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
@@ -955,6 +959,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 2 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a0, a1)
 # CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y1)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag TIM0407: 2 nets have a sink waveform that is not usable and were timed at their Elmore delay; first: a1, y1
 # CHECK-NEXT: // diag TIM0436: 14 nets have a driver waveform read below the first load point of the library and continued linearly; first: kn0, kn1, kn2
 # CHECK-NEXT: // diag TIM0505: 1 endpoints have a capture clock and no launch reaches them; first: `u0/a`

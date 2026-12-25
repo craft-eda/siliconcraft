@@ -92,13 +92,14 @@ note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the li
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[APP1316]: place.lg.timing false: 0 cells weighted, HPWL 14528615 dbu, WNS -617 ps, TNS -7638 ps
 ✓ lg2  place.lg.disp.max 9 134.85  place.hpwl.dbu 14 542 882.50
 ✓ sum2
 note[APP1316]: place.lg.timing true: 580 cells weighted, HPWL 14542883 dbu, WNS -613 ps, TNS -7680 ps
-18 repeated diagnostics not shown; all are in the run record
+20 repeated diagnostics not shown; all are in the run record
 ```
 
 580 cells carry a weight above 1, and the result is almost the same: the wire is 0.1 percent longer (14.543 against 14.529 mm) and the worst slack is -613 ps against -617 ps. The weights act only where cells compete for the same space in a row, and the placement of this unit leaves little of that to decide. Read the notes of such a run before you trust a knob: constraints without placed pins, or a timer that sees no negative slack, leave every weight at 1.
@@ -172,6 +173,7 @@ note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the li
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 ✓ sum1
@@ -182,7 +184,7 @@ note[APP1316]: place.dp.timing false: 8 passes, 376 moves, gain 506623 dbu, HPWL
 ✓ legal  place.hpwl.dbu 14 021 992.50  place.violations.truncated 0
 note[PLC0113]: HPWL 0.014022 m, 0.9796 m/mm2 of core, mean net 16.79 um, utilisation with taps 0.5124
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
-18 repeated diagnostics not shown; all are in the run record
+20 repeated diagnostics not shown; all are in the run record
 ```
 
 With the weights, the step makes 5 passes and 339 moves, and takes 0.37 mm off the wire (2.6 percent) to 14.16 mm; the worst slack is -565 ps. Without them it makes 8 passes and 376 moves, takes 0.51 mm off (3.5 percent) and ends at 14.02 mm, with -599 ps. The weights cost 1.0 percent of wire and buy 34 ps on the worst path of this unit.

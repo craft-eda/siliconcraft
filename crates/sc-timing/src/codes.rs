@@ -113,6 +113,12 @@ pub const WIRE_DETOUR_ROW: Code = Code::error("TIM0450");
 /// The kit table gives the capacitance and the routing layers give no mean for a wire without
 /// a net length, which takes the last row of the table.
 pub const WIRE_C_NO_LAYER_MEAN: Code = Code::note("TIM0451");
+/// The capacitance per um of signal nets takes no rise with the wire density: no slope is set.
+pub const WIRE_NO_SLOPE: Code = Code::note("TIM0452");
+/// The slope of the capacitance over the wire density is below 0 or not finite.
+pub const WIRE_SLOPE: Code = Code::error("TIM0453");
+/// A slope of the capacitance over the wire density is set and the tile of its map is not.
+pub const WIRE_TILE: Code = Code::error("TIM0454");
 
 /// The design has no top module.
 pub const NO_TOP: Code = Code::error("TIM0102");
@@ -1295,6 +1301,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The resistance of signal wires is the user's and their capacitance comes from the table of the kit by net length. A wire that has no net length (a rate per um that plans a repair before a net exists, and the clock estimate when it has no knobs of its own) then takes the mean capacitance of the routing layers. In this library the routing layers give no mean (a routing layer has no resistance or capacitance, or none has a direction), and such a wire takes the rate of the last row of the table, that of the longest nets. The message names the library, the reason the mean could not be made and the rate. The nets with a length are not affected. To choose the value, set `wire.signal_c_ff_per_um`, which takes the place of the table for every length. Severity: note.",
     },
     CodeInfo {
+        code: WIRE_NO_SLOPE,
+        summary: "no rise of the wire capacitance with the wire density, the capacitance per um is the same at every density",
+        explanation: "A routed wire couples to its neighbours on the same layer, so its capacitance per um is higher where more tracks are used. The estimate of a placed signal net can take that rise: the capacitance per um of its detoured length plus `wire.signal_c_slope_ff` times the density of wire around the net. No slope is set, so the term is left out and every signal net takes the same capacitance per um at every wire density, which is low where the wires are dense and high where they are sparse, when the rate is right in the sum. The density map is not built either. The message names the library. Set `wire.signal_c_slope_ff` and `wire.signal_density_tile_um`, a pair fitted on the extraction of a routed result of the same placed design; a value of 0 states the flat rate as a choice and gives no note. It is given at each build of a timer with Steiner wires. Severity: note.",
+    },
+    CodeInfo {
+        code: WIRE_SLOPE,
+        summary: "slope of the wire capacitance over the wire density below 0 or not finite",
+        explanation: "`wire.signal_c_slope_ff` is the rise of the capacitance per um of signal nets in fF for each um of wire per square um around the net: a finite number of 0 or more, or -1 for unset. The value is below 0 and not -1, or not finite. A negative slope would give a dense region less capacitance per um than a sparse one, against the coupling that the term stands for. The message names the value. Severity: error.",
+    },
+    CodeInfo {
+        code: WIRE_TILE,
+        summary: "slope of the wire capacitance over the wire density set with no tile of the map",
+        explanation: "`wire.signal_c_slope_ff` is above 0 and `wire.signal_density_tile_um` is not set (-1). The wire density is read from a map that spreads the half perimeter of each net over the box of its pins, on tiles of that side. For a net smaller than a tile the density scales with the tile, so a slope is only meaningful with the tile it was fitted at, and the two are one fitted pair; the tile has no default. The message names the slope. Set both knobs to the pair fitted for the kit and the placement flow on the extraction of a routed result of the same placed design. Severity: error.",
+    },
+    CodeInfo {
         code: WAVE_NO_CONVERGE,
         summary: "driver waveform solve did not converge, timed with the effective capacitance model",
         explanation: "In correlate mode the solve of the driver waveform on the pi of the net iterates the effective capacitance of each piece of the output swing, and then the cumulative effective capacitance that the delay is read at, until each changes by no more than a thousandth between trials or rounds, within a most number of trials of a piece and of rounds of the delay. For these nets one of them did not reach that within the most, or a capacitance or a time of the iteration was not finite or not positive (the example then reads no usable iterate). The driver is timed with the effective capacitance model of the tables. The message gives the count of nets and names the first three with the relative residual. It is given once at the end of an update. Severity: note.",
@@ -2431,20 +2452,21 @@ mod tests {
                 "TIM0429", "TIM0430", "TIM0431", "TIM0432", "TIM0434", "TIM0435", "TIM0436",
                 "TIM0437", "TIM0438", "TIM0439", "TIM0440", "TIM0441", "TIM0442", "TIM0443",
                 "TIM0444", "TIM0445", "TIM0446", "TIM0447", "TIM0448", "TIM0449", "TIM0450",
-                "TIM0451", "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507",
-                "TIM0508", "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514",
-                "TIM0515", "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605",
-                "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0613",
-                "TIM0614", "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706",
-                "TIM0707", "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713",
-                "TIM0714", "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0721", "TIM0722",
-                "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729",
-                "TIM0801", "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807",
-                "TIM0808", "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814",
-                "TIM0815", "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821",
-                "TIM0822", "TIM0823", "TIM0824", "TIM0825", "TIM0826", "TIM0827", "TIM0828",
-                "TIM0829", "TIM0830", "TIM0832", "TIM0833", "TIM0835", "TIM0836", "TIM0837",
-                "TIM0838", "TIM0839", "TIM0840", "TIM0841", "TIM0843", "TIM0844", "TIM0845"
+                "TIM0451", "TIM0452", "TIM0453", "TIM0454", "TIM0501", "TIM0503", "TIM0504",
+                "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
+                "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602",
+                "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610",
+                "TIM0611", "TIM0612", "TIM0613", "TIM0614", "TIM0701", "TIM0702", "TIM0703",
+                "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710",
+                "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0719",
+                "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726",
+                "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804",
+                "TIM0805", "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810", "TIM0811",
+                "TIM0812", "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817", "TIM0818",
+                "TIM0819", "TIM0820", "TIM0821", "TIM0822", "TIM0823", "TIM0824", "TIM0825",
+                "TIM0826", "TIM0827", "TIM0828", "TIM0829", "TIM0830", "TIM0832", "TIM0833",
+                "TIM0835", "TIM0836", "TIM0837", "TIM0838", "TIM0839", "TIM0840", "TIM0841",
+                "TIM0843", "TIM0844", "TIM0845"
             ]
         );
     }

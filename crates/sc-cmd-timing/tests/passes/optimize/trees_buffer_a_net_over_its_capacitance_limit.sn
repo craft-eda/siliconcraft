@@ -166,5 +166,6 @@ endmodule
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
 # CHECK-NEXT: // diag TIM0210: 8 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y0, y1, y2, y3, y4, ...)
 # CHECK-NEXT: // diag TIM0501: 8 endpoints have no capture clock and are not timed; first: `y0`, `y1`, `y2`, `y3`, `y4`, `y5`, `y6`, `y7`
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag OPT0088: 1 nets need more than one stage of `sky130_fd_sc_hd__buf_4`; the 1 of the largest load: `w`: 8 sinks, 19.120 fF, the pin load 19.12 fF is above the limit 9 fF
 # CHECK-NEXT: // diag OPT0005: net `w`: 6 buffers in 3 levels, 2.191 fF left on the driver

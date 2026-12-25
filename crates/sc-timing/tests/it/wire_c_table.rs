@@ -30,10 +30,11 @@ fn a_kit_without_a_table_gets_the_note_and_the_layer_mean() {
     };
     let ctx = wire_ctx(with_rc(), &TimingKnobs::default(), &wk).unwrap();
     assert!(ctx.c_table.is_none());
-    let [detour, note] = ctx.notes.as_slice() else {
-        panic!("the two notes of a kit with no table: {:?}", ctx.notes)
+    let [detour, note, slope] = ctx.notes.as_slice() else {
+        panic!("the three notes of a kit with no table: {:?}", ctx.notes)
     };
     assert_eq!(*detour.code(), sc_timing::codes::WIRE_NO_DETOUR);
+    assert_eq!(*slope.code(), sc_timing::codes::WIRE_NO_SLOPE);
     assert_eq!(*note.code(), sc_timing::codes::WIRE_C_NO_TABLE);
     assert_eq!(note.code().as_str(), "TIM0442");
     let name = &with_rc().libs[0].library.name;
@@ -68,9 +69,11 @@ fn an_explicit_value_or_none_is_the_choice_of_the_user_and_has_no_note() {
         let ctx = wire_ctx(with_rc(), &tk, &wk).unwrap();
         assert!(ctx.c_table.is_none());
         assert!(
-            ctx.notes
-                .iter()
-                .all(|n| *n.code() == sc_timing::codes::WIRE_NO_DETOUR),
+            ctx.notes.iter().all(|n| [
+                sc_timing::codes::WIRE_NO_DETOUR,
+                sc_timing::codes::WIRE_NO_SLOPE
+            ]
+            .contains(n.code())),
             "{:?}",
             ctx.notes
         );
@@ -125,9 +128,10 @@ fn a_kit_without_detour_factors_gets_the_note_and_the_knob_gives_them() {
     };
     let ctx = wire_ctx(with_rc(), &tk, &base).unwrap();
     assert!(ctx.detour.is_none());
-    let [note] = ctx.notes.as_slice() else {
-        panic!("one note: {:?}", ctx.notes)
+    let [note, slope] = ctx.notes.as_slice() else {
+        panic!("two notes: {:?}", ctx.notes)
     };
+    assert_eq!(*slope.code(), sc_timing::codes::WIRE_NO_SLOPE);
     assert_eq!(note.code().as_str(), "TIM0449");
     let name = &with_rc().libs[0].library.name;
     assert!(
@@ -139,7 +143,10 @@ fn a_kit_without_detour_factors_gets_the_note_and_the_knob_gives_them() {
         note.message
     );
     let lut = sc_steiner::Lut::load().unwrap();
-    assert_eq!(ctx.env(lut).unit_at(false, 10.0, 20).unwrap(), ctx.unit);
+    assert_eq!(
+        ctx.env(lut).unit_at(false, 10.0, 20, None).unwrap(),
+        ctx.unit
+    );
     // The rows of the user: no note, and a net of 20 sinks has 1.1 times the wire.
     let rows = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     let given = WireKnobs {
@@ -147,15 +154,21 @@ fn a_kit_without_detour_factors_gets_the_note_and_the_knob_gives_them() {
         ..base.clone()
     };
     let ctx = wire_ctx(with_rc(), &tk, &given).unwrap();
-    assert!(ctx.notes.is_empty(), "{:?}", ctx.notes);
+    assert!(
+        ctx.notes
+            .iter()
+            .all(|n| *n.code() == sc_timing::codes::WIRE_NO_SLOPE),
+        "{:?}",
+        ctx.notes
+    );
     assert!(ctx.signal_differs_from_clock());
     let env = ctx.env(lut);
-    assert_eq!(env.unit_at(false, 10.0, 16).unwrap(), ctx.unit);
-    let u = env.unit_at(false, 10.0, 20).unwrap();
+    assert_eq!(env.unit_at(false, 10.0, 16, None).unwrap(), ctx.unit);
+    let u = env.unit_at(false, 10.0, 20, None).unwrap();
     assert_eq!((u.h, u.sink), ((0.001 * 1.1, 0.2 * 1.1), ctx.unit.sink));
     // A clock net never takes the factor.
     assert_eq!(
-        env.unit_at(true, 10.0, 20).unwrap(),
+        env.unit_at(true, 10.0, 20, None).unwrap(),
         ctx.clock_unit.clone().unwrap()
     );
     let bad = WireKnobs {
@@ -192,9 +205,10 @@ fn the_asap7_kit_takes_its_table_and_its_detour_factors() {
     let detour = ctx.detour.clone().expect("the detour factors of the kit");
     assert_eq!(detour.rows.first().unwrap().sinks, 1);
     assert!(detour.factor(1) < detour.factor(20), "{detour:?}");
-    let [note] = ctx.notes.as_slice() else {
-        panic!("one note: {:?}", ctx.notes)
+    let [note, slope] = ctx.notes.as_slice() else {
+        panic!("two notes: {:?}", ctx.notes)
     };
+    assert_eq!(*slope.code(), sc_timing::codes::WIRE_NO_SLOPE);
     assert_eq!(note.code().as_str(), "TIM0451");
     let last = table.rows.last().unwrap().rate;
     assert!(
@@ -210,7 +224,7 @@ fn the_asap7_kit_takes_its_table_and_its_detour_factors() {
     assert_eq!(ctx.unit.v, (0.026_568_4, last));
     // A net of 2 um with one sink: the table at the detoured length, times the factor.
     let lut = sc_steiner::Lut::load().unwrap();
-    let u = ctx.env(lut).unit_at(false, 2.0, 1).unwrap();
+    let u = ctx.env(lut).unit_at(false, 2.0, 1, None).unwrap();
     let f = detour.factor(1);
     assert_eq!(u.h, (0.026_568_4 * f, table.rate(2.0 * f) * f));
     // An explicit pair: no table, the factors stay, no note.
@@ -220,13 +234,28 @@ fn the_asap7_kit_takes_its_table_and_its_detour_factors() {
     };
     let ctx = wire_ctx(asap7, &tk, &explicit).unwrap();
     assert!(ctx.c_table.is_none() && ctx.detour.is_some());
-    assert!(ctx.notes.is_empty(), "{:?}", ctx.notes);
+    assert!(
+        ctx.notes
+            .iter()
+            .all(|n| *n.code() == sc_timing::codes::WIRE_NO_SLOPE),
+        "{:?}",
+        ctx.notes
+    );
     // The factor 1 by choice.
     let off = WireKnobs {
         signal_detour_by_sinks: vec!["1:1".to_owned()],
         ..explicit
     };
     let ctx = wire_ctx(asap7, &tk, &off).unwrap();
-    assert!(ctx.notes.is_empty(), "{:?}", ctx.notes);
-    assert_eq!(ctx.env(lut).unit_at(false, 2.0, 30).unwrap(), ctx.unit);
+    assert!(
+        ctx.notes
+            .iter()
+            .all(|n| *n.code() == sc_timing::codes::WIRE_NO_SLOPE),
+        "{:?}",
+        ctx.notes
+    );
+    assert_eq!(
+        ctx.env(lut).unit_at(false, 2.0, 30, None).unwrap(),
+        ctx.unit
+    );
 }

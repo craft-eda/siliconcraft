@@ -252,7 +252,7 @@ fn the_sky130_kit_reads_its_table_and_takes_the_resistance_alone() {
     use sc_timing::{TimingKnobs, WireKnobs};
     let tk = TimingKnobs::default();
     let ctx = wire_ctx(set(), &tk, &WireKnobs::default()).unwrap();
-    assert!(ctx.c_table.is_some() && ctx.notes.is_empty());
+    assert!(ctx.c_table.is_some() && only_the_slope_note(&ctx));
     let layer_r = ctx.unit.h.0;
     // The resistance alone: the resistance is the user's, the capacitance the table's.
     let wk = WireKnobs {
@@ -260,7 +260,7 @@ fn the_sky130_kit_reads_its_table_and_takes_the_resistance_alone() {
         ..WireKnobs::default()
     };
     let ctx = wire_ctx(set(), &tk, &wk).unwrap();
-    assert!(ctx.c_table.is_some() && ctx.notes.is_empty());
+    assert!(ctx.c_table.is_some() && only_the_slope_note(&ctx));
     assert_eq!((ctx.unit.h.0, ctx.unit.v.0), (0.0123, 0.0123));
     assert_ne!(layer_r, 0.0123);
     // A capacitance alone is the pair error, with or without the table.
@@ -277,7 +277,7 @@ fn the_sky130_kit_reads_its_table_and_takes_the_resistance_alone() {
         ..WireKnobs::default()
     };
     let ctx = wire_ctx(set(), &tk, &wk).unwrap();
-    assert!(ctx.c_table.is_none() && ctx.notes.is_empty());
+    assert!(ctx.c_table.is_none() && only_the_slope_note(&ctx));
     assert_eq!(ctx.unit.h, (0.0123, 0.2));
     // With the table off the resistance alone is the pair error again.
     let wk = WireKnobs {
@@ -313,7 +313,7 @@ fn the_sky130_kit_takes_the_sink_stub_and_the_resistance_by_length() {
         ..WireKnobs::default()
     };
     let ctx = wire_ctx(set(), &tk, &wk).unwrap();
-    assert!(ctx.notes.is_empty(), "{:?}", ctx.notes);
+    assert!(only_the_slope_note(&ctx), "{:?}", ctx.notes);
     assert_eq!(ctx.unit.sink, (0.04, 0.03));
     assert_eq!((ctx.unit.h.0, ctx.unit.v.0), (0.1, 0.1));
     let clock = ctx.clock_unit.clone().unwrap();
@@ -329,7 +329,7 @@ fn the_sky130_kit_takes_the_sink_stub_and_the_resistance_by_length() {
         .unwrap()
         .factor(1);
     assert!(f < 1.0, "{f}");
-    let u = env.unit_at(false, 2.0, 1).unwrap();
+    let u = env.unit_at(false, 2.0, 1, None).unwrap();
     assert_eq!((u.h.0, u.sink), (0.2 * f, (0.04, 0.03)));
     // Both resistances: TIM0444.
     let both = WireKnobs {
@@ -385,5 +385,13 @@ fn the_sky130_kit_takes_the_sink_stub_and_the_resistance_by_length() {
         ..WireKnobs::default()
     };
     let ctx = wire_ctx(set(), &tk, &range).unwrap();
-    assert!(ctx.c_table.is_none() && ctx.notes.is_empty());
+    assert!(ctx.c_table.is_none() && only_the_slope_note(&ctx));
+}
+
+/// The only note of a wire context of this kit is `TIM0452`: no slope of the capacitance over
+/// the wire density is set.
+fn only_the_slope_note(ctx: &sc_timing::para::WireCtx) -> bool {
+    ctx.notes
+        .iter()
+        .all(|n| *n.code() == sc_timing::codes::WIRE_NO_SLOPE)
 }

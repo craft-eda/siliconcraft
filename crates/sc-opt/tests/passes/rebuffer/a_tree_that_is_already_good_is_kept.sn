@@ -254,6 +254,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 # CHECK-NEXT: // diag TIM0509: 16 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `f0/CLK`, `f1/CLK`, `f2/CLK`, `f3/CLK`, `f4/CLK`, `f5/CLK`, `f6/CLK`, `f7/CLK`, `f8/CLK`, `f9/CLK`
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag TIM0436: 16 nets have a driver waveform read below the first load point of the library and continued linearly; first: q0, q1, q2
 # CHECK-NEXT: // diag TIM0439: 16 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q0, q1, q2
 # CHECK-NEXT: // diag OPT0010: 1 nets driven from the clock network are not rebuffered

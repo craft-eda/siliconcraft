@@ -437,9 +437,9 @@ impl Timer {
 
     /// [`Timer::wire_rc_per_dbu`] for a data net of Steiner length `length_dbu` database units
     /// and `sinks` sinks: the rates are the ones the timer gives that net (the detour factor of
-    /// its sink count and the tables by length at its detoured length). A wire that is no net
-    /// yet has one sink. The sink stubs are not in a rate per length; the stages the engine
-    /// times have them.
+    /// its sink count and the tables by length at its detoured length), with no density term: a
+    /// rate by length has no place. A wire that is no net yet has one sink. The sink stubs are
+    /// not in a rate per length; the stages the engine times have them.
     #[must_use]
     pub fn wire_rc_per_dbu_at(&self, length_dbu: i64, sinks: usize) -> Option<(f64, f64)> {
         let ctx = self.wire_ctx.as_ref()?;
@@ -449,6 +449,7 @@ impl Timer {
                 false,
                 dbu_to_um(length_dbu, ctx.dbu_per_um),
                 sinks,
+                None,
             ),
             ctx.dbu_per_um,
         ))
@@ -1074,14 +1075,15 @@ impl<'a> StageCalc<'a> {
     /// [`StageCalc::wire_rc_per_dbu`] for a data net of Steiner length `length_dbu` database
     /// units and `sinks` sinks: the rates are the ones the timer gives that net, the detour
     /// factor of its sink count and the tables by length at its detoured length (the clock wire
-    /// never reads them). The one lookup the engine plans with: a caller passes the sinks of
-    /// the net it plans, and 1 for a wire that is no net yet. The sink stubs are not in a rate
-    /// per length; the stages the engine times have them.
+    /// never reads them), with no density term: a rate by length has no place. The one lookup
+    /// the engine plans with: a caller passes the sinks of the net it plans, and 1 for a wire
+    /// that is no net yet. The sink stubs are not in a rate per length; the stages the engine
+    /// times have them.
     #[must_use]
     pub fn wire_rc_per_dbu_at(&self, length_dbu: i64, sinks: usize) -> Option<(f64, f64)> {
         self.net.map(|(ctx, u, clock)| {
             let um = dbu_to_um(length_dbu, ctx.dbu_per_um);
-            per_dbu(&ctx.unit_at(u, clock, um, sinks), ctx.dbu_per_um)
+            per_dbu(&ctx.unit_at(u, clock, um, sinks, None), ctx.dbu_per_um)
         })
     }
 
@@ -1884,10 +1886,15 @@ impl sc_buffer::StageModel for StageCalc<'_> {
                 // net with the tree's length and the offset.
                 #[allow(clippy::cast_precision_loss, reason = "an offset of a few microns")]
                 let um = tree.1 + (dx.unsigned_abs() + dy.unsigned_abs()) as f64 / ctx.dbu_per_um;
+                // Its place is the box of the buffer pin and the sinks, so the density term reads
+                // the map there.
+                let over = crate::para::density::box_of(
+                    std::iter::once(at).chain(sinks.iter().map(|k| k.at)),
+                );
                 let moved = tree.offset(
                     dx,
                     dy,
-                    &ctx.unit_at(unit, clock, um, sinks.len()),
+                    &ctx.unit_at(unit, clock, um, sinks.len(), over),
                     ctx.dbu_per_um,
                 );
                 me.stage_detail_on(&moved, cell, at, sinks, in_slew_ps)

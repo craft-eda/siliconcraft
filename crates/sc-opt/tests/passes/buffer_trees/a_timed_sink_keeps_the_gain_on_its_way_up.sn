@@ -645,6 +645,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: a)
 # CHECK-NEXT: // diag TIM0210: 1 output ports have no `set_load` for the minimum or the maximum; that load is 0 (first: y)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag TIM0419: 1 high-fanout nets have the strip bound of their wire instead of a Steiner tree; first: w
 # CHECK-NEXT: // diag TIM0435: 1 nets have a driver with no usable driving-point waveform and their sinks see the ramp behind the driver resistance; first: y
 # CHECK-NEXT: // diag TIM0436: 59 nets have a driver waveform read below the first load point of the library and continued linearly; first: z1, z2, z3

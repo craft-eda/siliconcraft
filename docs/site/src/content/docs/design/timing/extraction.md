@@ -354,6 +354,50 @@ Measured with the timer and a reference timer on the same netlists and placement
 
 What would change it: a reference whose per-net capacitance or resistance does not grow linearly with the sinks (a fit with R2 near that of the rate alone), or a router of our own whose extraction gives the stub per layer; then the stub moves into the layer model.
 
+### Capacitance over the wire density
+
+#### Decision
+
+The capacitance per um of a placed signal net grows with the wire density around it: a net of Steiner length `L` with `n` sinks and detour factor `d(n)` carries
+
+`C = (c + slope * rho) * d(n) * L + c_sink * n`
+
+where `c` is the rate of its source as before (an explicit value, the kit table at the detoured length, or the layer mean), `rho` is the wire density at the net in um of wire per square um, and `slope` is `wire.signal_c_slope_ff` in fF. A routed wire couples to its neighbours on the same layer, so its capacitance per um is higher where more tracks are used. A flat rate that is right in the sum is then low where the wires are dense and high where they are sparse. The resistance, the sink stub and clock nets do not take the term.
+
+`para::signal_unit` is the one place that applies it, with the tables and the detour factor, and every reader of a placed wire goes through it: the tree of the timer, the hypothetical net of a move or a buffer, the series wire of a moved driver of a stage (read over the box of its buffer pin and its sinks), the strip bound and the trees of the SPEF writer. The readers without the term are the planning rates by length (`wire_rc_per_dbu_at`, which have no place yet), the ranking offset of a stage built with no place, and the buffered-net model: it characterises on a wire context with no placement, so a net timed through its rows takes the flat rate.
+
+The density is a RUDY map [@rudy07] of the placed pins of the signal nets (`sc_grid::rudy`, the one implementation; `sc_grid::rudy::DensityIndex` gives the mean over a box). RUDY spreads the half perimeter of a net over the box of its pins, so the map holds the half perimeter, not the Steiner length. `rho` of a net is the area-weighted mean of the map over the box of its pins; a box with no width or height is read in the one tile column or row that holds it, as the map puts the wire of such a net there, and a box outside the map is clamped to it. The tiles are square, of `wire.signal_density_tile_um`, on the box of all signal pins. For a net smaller than a tile `rho` scales with the tile, so a slope is tied to the spreading of the half perimeter over the pin box, to the tile size and to the placement the map was made from. The slope and the tile are one fitted pair of the user, fitted on the extraction of a routed result of the same placed design; no kit file carries one and the tile has no default.
+
+The map follows a bulk change of the placement and is frozen across smaller edits. The timer makes it when it is built, from the placed pins of its signal nets. The rule is by the work of a sync: whenever the timer builds every net again, it builds them on a map of the placement at hand, and an update that builds fewer than half of its nets reads the map it has. A net that is edited, moved or hypothetical then reads that map over its own box. The density of a region changes little by a few edits, and a map that followed every edit would make the capacitance of every net in a tile depend on every edit, which the incremental timer cannot bound.
+
+A new map is made by:
+
+- `Timer::locations_changed` (the timing-driven global placement calls it at each due iteration);
+- a commit that changes the placement as a whole (the placement columns, the floorplan, the I/O pins);
+- an update that asks for at least half of the nets of the timer again, which is how the commit of a placement command arrives (`place.global`, `place.legalize` and `place.detailed` write one place per cell): the update then asks for every net, at most twice the work it had;
+- an update that asks for every net because it cannot tell which moved (another estimator, another placement view, a log of moves that does not reach back);
+- every build again of the timer, whatever its cause, since it builds every net.
+
+The timer is then the one a build at the new places gives. Half is not a fitted value: it is the point up to which the new map at most doubles the work of the update. The fresh build of the self-check (`run.self_check`, `Timer::check_patched`, `timing.check_full`) is the one build that takes the map of the timer it is compared with, so a patched timer and its check have the same wires and the check stays exact. A timer built later, on the placement as smaller edits left it, makes its own map, so it can differ from a timer that was kept across those edits.
+
+The slope is unset by default (-1). Then there is no term, the estimate is the flat one bit for bit, the map is not built, and a timer with placed wires gives the note `TIM0452` once: no slope is set, so the capacitance per um is the same at every wire density. A timer of the clock network alone gives no note. A slope of 0 states the flat rate as a choice and gives no note. A negative slope other than -1 or one that is not finite is `TIM0453`. A slope above 0 needs the tile: the tile is read only then, and an unset tile is `TIM0454`. A timer without placed wires (`timing.wire = none`) never reads the knobs and gives no note.
+
+Cost: one parallel pass over the pins for the boxes (40 bytes per net, dropped after the build), the map build of `sc-grid` (8 bytes per net for the lengths and two arrays of 8 bytes per tile; integer sums, the same at any thread count), the table of box sums and its digest (a fixed tree over the table). Held for the life of the timer: the table, 8 bytes per tile; the map itself is dropped. The peak of a build is 24 bytes per tile when the table is made (the map and two arrays), or the boxes, lengths and two arrays of the map build, whichever is larger. A query is O(1) with at most nine blocks of tiles, and a comparison of two maps reads the digest. All parts run in parallel; the union of the boxes is a tree reduction.
+
+#### Evidence
+
+The published closed form for the capacitance of a line over a plane between two neighbours [@sakurai83] is a ground term from the width, the thickness and the height of the line, plus one coupling term per neighbour that grows as the spacing falls (with the spacing over the height to the power -1.34). A track with a wire on the next track has that term and a track with free neighbours does not, so the mean capacitance per um of a net rises with the share of its length that runs beside other wires, and that share rises with the wire density. The term of the estimate is the first order of this: linear in the density, with one slope.
+
+The form needs the width, the spacing, the thickness and the height of a layer and the permittivity of the dielectric. The LEF reader keeps the width, the spacing and the thickness of a routing layer and ignores the height and the dielectric constant (`HEIGHT`, `DIELECTRIC`), so the slope is not calculated from the stored technology data. It is a value of the user, as the detour factors and the table by length are fitted values.
+
+On the open kits (sky130, ASAP7) no slope is measured. The kit files `data/wire_c_<kit>.json` carry no slope and no tile, so the term is off there and the estimate is the flat one. What the open measurements show is the gap the term is for, not its size: on the routed and extracted sky130 designs of "Timing agreement" and "Flow" above, no flat rate matches the extracted slack on all three designs, and the nets of the worst paths of ibex.full carry more capacitance per um than the pool. Those runs do not separate the wire density from other causes (the layers a net is routed on, its length), and a rate per direction did not close the gap.
+
+With the slope unset the change moves no value. The tests hold the flat estimate bit for bit (`no_slope_builds_no_map_and_is_what_a_slope_of_zero_gives`), and a flow of ibex.minimal up to the legal placement, on ASAP7 at a clock period of 1000 ps and on sky130 at 8000 ps, ends with the same netlist and the same timing figures with and without the change; only the note `TIM0452` is new.
+
+#### What would change it
+
+A slope derived from technology data: a reader that keeps the height and the permittivity of the layers where a file gives them, so the two rates of the closed form follow from the geometry and the slope becomes a derived value of the layer model. A slope fitted on an open kit: the extracted capacitance per um of the nets of a routed open design against the density at their pin boxes, which gives a kit file its slope and tile, or shows no rise, or a rise that a term of the length alone explains; in the last two cases the term goes. A router of our own whose extraction gives the coupling per layer: the term then moves into the layer model.
+
 ## Revisit when
 
 Tables from a field solver on published process data exist for a platform. The extraction could then be compared with a solver, not with another extractor.

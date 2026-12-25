@@ -72,6 +72,7 @@ fn ctx() -> WireCtx {
         detour: None,
         r_table: None,
         notes: Vec::new(),
+        density: None,
     }
 }
 

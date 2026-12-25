@@ -108,6 +108,8 @@ fn characterise(
         lib.set_family_caps(libs);
         lib.gain = Some(gain_model(libs, &lib, tk.gain_target, buffer));
     }
+    // No wire density term: this context has no placement, so the rows of the model give the
+    // flat rate to a net timed through them (`sc_timing::para::density`).
     let ctx = sc_timing::para::wire_ctx(libs, tk, wk)?;
     let calc = StageCalc::new(&lib, Some(&ctx), StageWire::Signal, mode)?;
     let (cells, mut notes) = buffer_cells(libs, ids, &lib, &calc);

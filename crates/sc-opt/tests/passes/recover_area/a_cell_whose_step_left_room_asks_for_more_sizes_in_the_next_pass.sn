@@ -82,4 +82,5 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for capacitance; using the library unit of 1000 fF
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag OPT0174: the area recovery took 1 cells down by 3 size steps in 3 passes: cell area 3.754 um2 after 15.014 um2, worst setup slack 9197.825 ps after 9652.828 ps; of 1 cells above the least area of their family the guards held 0 (fixed 0, hold repair 0, clock network 0, dont_touch 0); steps refused: 0 by a design rule, 0 by the slack of an endpoint, 0 by the timer after their commit; it ended when a pass took no cell

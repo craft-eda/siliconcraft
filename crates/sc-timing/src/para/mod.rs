@@ -15,12 +15,13 @@
 
 pub mod buftable;
 pub mod cache;
+pub mod density;
 pub mod estimator;
 pub mod hypo;
 pub mod write;
 
 use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
+use sc_core::geom::{Point, Rect};
 use sc_steiner::{Lut, SteinerKnobs, Tree, steiner};
 
 use crate::types::Rf;
@@ -33,6 +34,7 @@ use crate::wire::{Fallback, NetPin, located_pins};
 
 pub use buftable::{BufMark, BufPiece, BufRef, BufRow, BufTable, BufWireKind, NO_ROW};
 pub use cache::{NetWire, RcState, WireModel};
+pub use density::{DensityTerm, WireDensity};
 pub use estimator::{
     BufReq, DIRTY_LOG_LEN, Estimator, Fingerprint, ParaStats, Placed, RcSummary, fingerprint,
 };
@@ -95,6 +97,10 @@ pub struct WireCtx {
     /// The notes of the wire knobs, given by the timer at its build: a kit with no table
     /// (`TIM0442`), no detour factors (`TIM0449`).
     pub notes: Vec<Diagnostic>,
+    /// The density term of the capacitance of signal wires (`wire.signal_c_slope_ff`): the
+    /// slope and the map of the timer, `None` without a slope. Set when the timer has built the
+    /// map ([`density`]).
+    pub density: Option<DensityTerm>,
 }
 
 impl WireCtx {
@@ -109,16 +115,26 @@ impl WireCtx {
             c_table: self.c_table.as_deref(),
             r_table: self.r_table.as_deref(),
             detour: self.detour.as_deref(),
+            density: self.density.as_ref(),
             lut,
         }
     }
 
     /// The unit RC `u` (the signal unit, or the clock unit when `clock`) for a net of Steiner
     /// length `length_um` and `sinks` sinks, per um of that Steiner length: the detour factor
-    /// and the signal tables apply to a signal net, never to a clock net. The one rule of the
-    /// estimate and of the planning that reads a rate by length.
+    /// and the signal tables apply to a signal net, never to a clock net. `over` is the box of
+    /// the pins of the net where the density term reads the map; `None` is a wire with no place
+    /// yet (a planning rate), which has no density term. The one rule of the estimate and of the
+    /// planning that reads a rate by length.
     #[must_use]
-    pub fn unit_at(&self, u: &UnitRc, clock: bool, length_um: f64, sinks: usize) -> UnitRc {
+    pub fn unit_at(
+        &self,
+        u: &UnitRc,
+        clock: bool,
+        length_um: f64,
+        sinks: usize,
+        over: Option<Rect>,
+    ) -> UnitRc {
         if clock {
             *u
         } else {
@@ -129,6 +145,7 @@ impl WireCtx {
                 self.detour.as_deref(),
                 length_um,
                 sinks,
+                extra_c(self.density.as_ref(), over),
             )
         }
     }
@@ -145,6 +162,7 @@ impl WireCtx {
                     .iter()
                     .any(|r| r.factor.to_bits() != 1.0_f64.to_bits())
             })
+            || self.density.is_some()
             || !matches!(&self.clock_unit, Ok(u) if *u == self.unit)
     }
 }
@@ -166,6 +184,8 @@ pub struct ParaEnv<'a> {
     pub r_table: Option<&'a CTable>,
     /// The detour factors of signal nets by sink count, if any.
     pub detour: Option<&'a Detour>,
+    /// The density term of the signal capacitance, if any.
+    pub density: Option<&'a DensityTerm>,
     /// The FLUTE tables.
     pub lut: &'a Lut,
 }
@@ -187,11 +207,18 @@ impl ParaEnv<'_> {
     /// The unit RC of a net of Steiner length `length_um` and `sinks` sinks, per um of that
     /// Steiner length: the clock unit for a clock net (`clock`, never a table or a detour),
     /// else the signal unit of the detoured length ([`signal_unit`]). A lookup in each table,
-    /// whatever the design.
+    /// whatever the design. `over` is the box of the pins of the net, where the density term
+    /// reads the map (`None`: no term).
     ///
     /// # Errors
     /// As [`ParaEnv::unit_of`].
-    pub fn unit_at(&self, clock: bool, length_um: f64, sinks: usize) -> Result<UnitRc, Diagnostic> {
+    pub fn unit_at(
+        &self,
+        clock: bool,
+        length_um: f64,
+        sinks: usize,
+        over: Option<Rect>,
+    ) -> Result<UnitRc, Diagnostic> {
         let unit = self.unit_of(clock)?;
         if clock {
             return Ok(*unit);
@@ -203,10 +230,12 @@ impl ParaEnv<'_> {
             self.detour,
             length_um,
             sinks,
+            extra_c(self.density, over),
         ))
     }
 
-    /// [`ParaEnv::unit_at`] for the net of `tree` with `sinks` sinks, at its length.
+    /// [`ParaEnv::unit_at`] for the net of `tree` with `sinks` sinks, at its length and over the
+    /// box of its nodes (the box of its pins).
     ///
     /// # Errors
     /// As [`ParaEnv::unit_of`].
@@ -221,7 +250,22 @@ impl ParaEnv<'_> {
             reason = "a length in DBU, far below 2^52"
         )]
         let um = tree.length() as f64 / self.dbu_per_um;
-        self.unit_at(clock, um, sinks)
+        // The box is only for the density term of a signal net.
+        let over = if clock || self.density.is_none() {
+            None
+        } else {
+            density::box_of(tree.nodes.iter().copied())
+        };
+        self.unit_at(clock, um, sinks, over)
+    }
+}
+
+/// The rise of the capacitance per um of a net over `over` from the density term, 0 without a
+/// term or a box.
+fn extra_c(term: Option<&DensityTerm>, over: Option<Rect>) -> f64 {
+    match (term, over) {
+        (Some(t), Some(o)) => t.extra_c(o),
+        _ => 0.0,
     }
 }
 
@@ -230,7 +274,10 @@ impl ParaEnv<'_> {
 /// times the detour factor of its sink count (`detour`, none is the factor 1); the tables `c`
 /// and `r` are read at that length, and the rates are multiplied by the factor, so the net
 /// carries the resistance and the capacitance of the detoured length. The sink stub is
-/// unchanged. The one place that applies the detour factor and the tables by length.
+/// unchanged. The capacitance per um of the detoured length takes the rise `extra_c` of the
+/// wire density (`slope * rho`, [`density`]) after the table, so a net carries
+/// `(c + slope * rho) * L * factor`; 0 adds nothing, bit for bit. The one place that applies the
+/// detour factor, the tables by length and the density term.
 #[must_use]
 pub fn signal_unit(
     unit: &UnitRc,
@@ -239,12 +286,20 @@ pub fn signal_unit(
     detour: Option<&Detour>,
     length_um: f64,
     sinks: usize,
+    extra_c: f64,
 ) -> UnitRc {
+    let with_density = |mut u: UnitRc| {
+        if extra_c != 0.0 {
+            u.h.1 += extra_c;
+            u.v.1 += extra_c;
+        }
+        u
+    };
     match detour {
-        None => unit.with_table(c, r, length_um),
+        None => with_density(unit.with_table(c, r, length_um)),
         Some(d) => {
             let factor = d.factor(sinks);
-            unit.with_table(c, r, length_um * factor).detoured(factor)
+            with_density(unit.with_table(c, r, length_um * factor)).detoured(factor)
         }
     }
 }
@@ -373,6 +428,7 @@ pub fn wire_ctx(
     if c_unset && wire.signal_c_table != "none" && kit_table.is_none() {
         notes.push(no_table(&first.name, &unit));
     }
+    slope_note(wire, &first.name, &mut notes)?;
     notes.extend(crate::wire::pd_unread(knobs));
     Ok(WireCtx {
         unit,
@@ -383,6 +439,7 @@ pub fn wire_ctx(
         r_table: r_table.map(std::sync::Arc::new),
         detour: detour.map(std::sync::Arc::new),
         notes,
+        density: None,
     })
 }
 
@@ -437,6 +494,78 @@ fn no_layer_mean(library: &str, rate: f64, why: &Diagnostic) -> Diagnostic {
              per um",
             why.code().as_str(),
             why.message
+        ),
+    )
+}
+
+/// The slope of the capacitance per um of signal nets over the wire density, in fF
+/// (`wire.signal_c_slope_ff`); `None` when it is unset (-1).
+///
+/// # Errors
+/// `TIM0453` for a value below 0 other than -1, or not finite.
+pub fn density_slope(wire: &crate::knobs::WireKnobs) -> Result<Option<f64>, Diagnostic> {
+    let v = wire.signal_c_slope_ff;
+    if v.to_bits() == (-1.0_f64).to_bits() {
+        return Ok(None);
+    }
+    if !v.is_finite() || v < 0.0 {
+        return Err(Diagnostic::new(
+            crate::codes::WIRE_SLOPE,
+            format!(
+                "`{SLOPE}` is {v}; it is a rise of the capacitance in fF, a finite number of 0 \
+                 or more (-1 is unset)"
+            ),
+        ));
+    }
+    Ok(Some(v))
+}
+
+/// The side of a tile of the density map in um (`wire.signal_density_tile_um`), for a slope above
+/// 0: the slope is fitted with the tile, so the tile has no default.
+///
+/// # Errors
+/// `TIM0454` when the tile is unset (-1).
+pub fn density_tile(wire: &crate::knobs::WireKnobs) -> Result<f64, Diagnostic> {
+    let v = wire.signal_density_tile_um;
+    if v.to_bits() == (-1.0_f64).to_bits() {
+        return Err(Diagnostic::new(
+            crate::codes::WIRE_TILE,
+            format!(
+                "`{SLOPE}` is {} and `{TILE}` is not set; the slope is fitted with the tile it \
+                 was measured at, so set both",
+                wire.signal_c_slope_ff
+            ),
+        ));
+    }
+    Ok(v)
+}
+
+/// The knob of the tile of the density map.
+const TILE: &str = "wire.signal_density_tile_um";
+
+/// The note `TIM0452` in `notes` when no slope is set, the error of a bad one.
+fn slope_note(
+    wire: &crate::knobs::WireKnobs,
+    library: &str,
+    notes: &mut Vec<Diagnostic>,
+) -> Result<(), Diagnostic> {
+    if density_slope(wire)?.is_none() {
+        notes.push(no_slope(library));
+    }
+    Ok(())
+}
+
+/// The knob of the slope of the signal capacitance over the wire density.
+const SLOPE: &str = "wire.signal_c_slope_ff";
+
+/// The note (`TIM0452`) of a timer with placed wires and no slope: the capacitance per um of a
+/// signal net is the same at every wire density.
+fn no_slope(library: &str) -> Diagnostic {
+    Diagnostic::new(
+        crate::codes::WIRE_NO_SLOPE,
+        format!(
+            "library `{library}`: `{SLOPE}` is not set; the capacitance per um of a signal wire is \
+             the same at every wire density"
         ),
     )
 }
@@ -749,7 +878,12 @@ pub fn bounded_wire(
 ) -> Result<(NetWire, Vec<Fallback>), Diagnostic> {
     let strips = strips_of(env, spec)?;
     // The strip length bounds the Steiner length of the net, so it reads the table.
-    let unit = env.unit_at(spec.clock_unit, strips.length(), spec.sinks())?;
+    let over = if spec.clock_unit || env.density.is_none() {
+        None
+    } else {
+        density::box_of(spec.pins.iter().filter_map(|p| p.at))
+    };
+    let unit = env.unit_at(spec.clock_unit, strips.length(), spec.sinks(), over)?;
     // Every part of the strip tree takes the larger unit RC of the two directions: only the
     // whole length is a bound of the minimum tree's, not its split between the directions.
     let (r, c) = (unit.h.0.max(unit.v.0), unit.h.1.max(unit.v.1));
@@ -952,6 +1086,7 @@ mod tree_reach_tests {
             c_table: None,
             detour: None,
             r_table: None,
+            density: None,
             lut,
         };
         let at = |x, y| Point { x, y };
@@ -1014,6 +1149,9 @@ mod tree_reach_tests {
 
 #[cfg(test)]
 mod c_table_tests;
+
+#[cfg(test)]
+mod density_tests;
 
 #[cfg(test)]
 mod tests {

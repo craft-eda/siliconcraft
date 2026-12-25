@@ -42,6 +42,7 @@ fn ctx() -> WireCtx {
         r_table: None,
         detour: None,
         notes: Vec::new(),
+        density: None,
     }
 }
 
@@ -107,7 +108,7 @@ fn a_clock_net_never_reads_the_table() {
     // The strip bound of a clock net reads the clock unit as well.
     let lut = Lut::load().unwrap();
     let env = c.env(lut);
-    let u = env.unit_at(true, 3000.0, 1).unwrap();
+    let u = env.unit_at(true, 3000.0, 1, None).unwrap();
     assert_eq!((u.h.1, u.v.1), (CLOCK_C, CLOCK_C));
 }
 
@@ -124,7 +125,7 @@ fn without_a_table_every_net_has_the_flat_unit() {
 fn the_table_leaves_the_resistance_of_each_direction() {
     let c = ctx();
     let lut = Lut::load().unwrap();
-    let u = c.env(lut).unit_at(false, 100.0, 1).unwrap();
+    let u = c.env(lut).unit_at(false, 100.0, 1, None).unwrap();
     assert_eq!((u.h.0, u.v.0), (0.001, 0.002));
     assert_eq!((u.h.1, u.v.1), (0.20, 0.20));
 }
@@ -146,7 +147,7 @@ fn a_resistance_table_sets_the_resistance_of_a_signal_net_by_its_length() {
     let lut = Lut::load().unwrap();
     let env = c.env(lut);
     for len in [5.0, 100.0, 3000.0] {
-        let u = env.unit_at(false, len, 1).unwrap();
+        let u = env.unit_at(false, len, 1, None).unwrap();
         let want = r_table().rate(len);
         assert_eq!((u.h.0, u.v.0), (want, want), "{len}");
         // The capacitance still comes from its own table.
@@ -155,7 +156,7 @@ fn a_resistance_table_sets_the_resistance_of_a_signal_net_by_its_length() {
     // The resistance falls with the length here, so the rates differ.
     assert!(r_table().rate(100.0) < r_table().rate(10.0));
     // A clock net reads neither table.
-    let u = env.unit_at(true, 100.0, 1).unwrap();
+    let u = env.unit_at(true, 100.0, 1, None).unwrap();
     assert_eq!((u.h.0, u.v.1), (0.001, CLOCK_C));
 }
 
@@ -276,12 +277,12 @@ fn the_detour_scales_the_resistance_too_and_leaves_the_sink_stub() {
     c.unit.sink = (0.04, 0.03);
     let lut = Lut::load().unwrap();
     let env = c.env(lut);
-    let u = env.unit_at(false, 50.0, 3).unwrap();
+    let u = env.unit_at(false, 50.0, 3, None).unwrap();
     assert_eq!(u.h, (0.001 * 1.2, SIGNAL_C * 1.2));
     assert_eq!(u.v, (0.002 * 1.2, SIGNAL_C * 1.2));
     assert_eq!(u.sink, (0.04, 0.03));
     // The plan of a repair and the estimate read one rule.
-    assert_eq!(c.unit_at(&c.unit, false, 50.0, 3), u);
+    assert_eq!(c.unit_at(&c.unit, false, 50.0, 3, None), u);
 }
 
 #[test]
@@ -297,7 +298,7 @@ fn a_clock_net_never_takes_the_detour_factor() {
     }
     let lut = Lut::load().unwrap();
     assert_eq!(
-        c.env(lut).unit_at(true, 100.0, 40).unwrap(),
+        c.env(lut).unit_at(true, 100.0, 40, None).unwrap(),
         c.clock_unit.clone().unwrap()
     );
 }

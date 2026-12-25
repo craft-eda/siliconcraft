@@ -234,6 +234,27 @@ sc_api::knobs! {
         /// every net, with the note `TIM0449`. The row `1:1` is the factor 1 by choice. A
         /// malformed row is `TIM0450`. Clock nets never read it. Proposed.
         signal_detour_by_sinks: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// The rise of the capacitance per um of signal nets with the wire density, in fF: the
+        /// capacitance per um of the detoured length is the rate of the kit, the layer mean or
+        /// the explicit value, plus this slope times the density of wire around the net, in um
+        /// of wire per square um. A routed wire couples to its neighbours on the same layer, so
+        /// its capacitance per um is higher where more tracks are used. The density is the RUDY
+        /// demand of the placed signal nets, read over the box of the pins of the net from one
+        /// map that the timer makes when it is built (the half perimeter of each net spread over
+        /// its pin box, on tiles of `wire.signal_density_tile_um`). A slope is tied to that
+        /// spreading, to the tile and to the placement the map was made from: fit it with its
+        /// tile. -1 is unset: no term, no map, the capacitance per um is the same at every
+        /// density, with the note `TIM0452`. A value above 0 needs the tile (`TIM0454`). A value
+        /// below 0 other than -1, or not finite, is `TIM0453`. Clock nets never read it.
+        /// Proposed.
+        signal_c_slope_ff: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
+        /// The side of a tile of the wire density map in um, read only when
+        /// `wire.signal_c_slope_ff` is above 0, which then needs it (`TIM0454`); -1 is unset.
+        /// The map spreads the half perimeter of each net over the box of its pins, so for a net
+        /// smaller than a tile the density scales with the tile: a slope is only meaningful with
+        /// the tile it was fitted at, on a placement made like the one the map is made from.
+        /// A map of more than 2^24 tiles is `GRD0003`; use a larger tile. Proposed.
+        signal_density_tile_um: f64 = -1.0, range(-1.0, 1.0e6), proposed, experimental, semantic;
         /// Resistance of the nets of the clock network in kOhm per um, instead of the layer
         /// average; -1 is unset. Both this and `wire.clock_c_ff_per_um` are set or neither,
         /// and a value excludes `wire.clock_layer_range`. Proposed.

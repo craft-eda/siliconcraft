@@ -227,6 +227,10 @@ pub struct Timer {
     /// The placement (`PlacementView::id`) and its version the wire models are at; `None`
     /// before the first build at a placement and after a failed sync.
     pub(crate) place_at: Option<(u64, u64)>,
+    /// Whether the running sync made the wire density map already: a sync whose steps each
+    /// call for a new map makes it once. Set to false where a sync starts and by
+    /// `locations_changed`, whose places change without a new version of the view.
+    pub(crate) density_made: bool,
     /// The diagnostics of the last build.
     pub(crate) build_notes: Vec<Diagnostic>,
     /// The notes of `build_notes` that the resolution made: the resolution's own, those of the
@@ -389,6 +393,9 @@ pub(crate) struct Config {
     pub(crate) cut_blocks: bool,
     /// The times of the other side of a block boundary, or `None` ([`crate::boundary`]).
     pub(crate) seeding: Option<crate::boundary::Seeding>,
+    /// The wire density map of the timer this one replaces: a build again takes it, so every
+    /// build of one timer has the same wires ([`crate::para::density`]). `None` for a first build.
+    pub(crate) density: Option<std::sync::Arc<crate::para::WireDensity>>,
 }
 
 /// The packed library of a library set, made once and given to many timers of designs on that
@@ -761,6 +768,7 @@ impl Timer {
                 packed: packed.cloned(),
                 cut_blocks,
                 seeding,
+                density: None,
             },
             job,
         )?;
@@ -795,6 +803,11 @@ impl Timer {
             packed: None,
             cut_blocks: self.cut_blocks,
             seeding: self.seeding.clone(),
+            density: self
+                .wire_ctx
+                .as_ref()
+                .and_then(|c| c.density.as_ref())
+                .map(|d| d.map.clone()),
         }
     }
 
@@ -845,6 +858,7 @@ impl Timer {
                 packed: None,
                 cut_blocks: false,
                 seeding: None,
+                density: None,
             },
             job,
         )
@@ -1294,8 +1308,44 @@ impl Timer {
         let wire_model = if knobs.wire == "steiner" {
             require_placed(any_placed(&graph, &*src, &Placed::of(placement)))?;
             let lut = Lut::load()?;
-            let ctx = crate::para::wire_ctx(libs, knobs, wire)?;
-            diags.extend(ctx.notes.iter().cloned());
+            let mut ctx = crate::para::wire_ctx(libs, knobs, wire)?;
+            // A timer of the clock network alone has no signal wire, so no note of a slope.
+            diags.extend(
+                ctx.notes
+                    .iter()
+                    .filter(|n| {
+                        !(cfg.clock_only
+                            && n.code().as_str() == crate::codes::WIRE_NO_SLOPE.as_str())
+                    })
+                    .cloned(),
+            );
+            // The density term: the map of this placement, or the one of the timer this one
+            // replaces. Not built without a slope, and not for a timer of the clock network.
+            if let Some(slope) = crate::para::density_slope(wire)?.filter(|&v| v > 0.0)
+                && !cfg.clock_only
+            {
+                let map = if let Some(m) = &cfg.density {
+                    m.clone()
+                } else {
+                    let tile = crate::para::density_tile(wire)?;
+                    crate::prop::wire::density_map(
+                        &crate::prop::wire::SpecIn {
+                            graph: &graph,
+                            lib: &lib,
+                            clk: &clk,
+                            info: &info,
+                            res: &res,
+                            src: &*src,
+                            at: Placed::of(placement),
+                            names: src.names(),
+                            stored: stored.as_deref(),
+                        },
+                        tile,
+                        ctx.dbu_per_um,
+                    )?
+                };
+                ctx.density = Some(crate::para::DensityTerm { slope, map });
+            }
             let w = WireIn {
                 graph: &graph,
                 lib: &lib,
@@ -1512,6 +1562,7 @@ impl Timer {
             para_at,
             para_bound,
             place_at,
+            density_made: false,
             build_notes: diags.clone(),
             notes_res,
             notes_loose,

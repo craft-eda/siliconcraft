@@ -68,6 +68,7 @@ note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the li
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 warning[TIM0708]: 568 pins above their transition limit; worst: `q_reg[7]/RESET_B` (rise edge) value 1194.4334237411695 ps, limit 250 ps (sdc_design)
@@ -89,7 +90,7 @@ note[APP1316]: after: 10 slew and 0 fanout violations
 ✓ legal  place.hpwl.dbu 17 207 402.50  place.violations.truncated 0
 note[PLC0113]: HPWL 0.017207 m, 1.2022 m/mm2 of core, mean net 18.74 um, utilisation with taps 0.5686
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
-20 repeated diagnostics not shown; all are in the run record
+22 repeated diagnostics not shown; all are in the run record
 ```
 
 Before the repair the unit has 568 slew and 31 fanout violations. The repair works on 139 nets over 20 levels, puts in 83 buffers and resizes 109 cells, and the check after it finds 10 slew pins over the limit and no fanout violation. The wire grows: the legal result has an HPWL of 17.2 mm, more than the placement it started from, because the limits asked for here are tight and every buffer tree adds wire.
@@ -156,10 +157,12 @@ note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, th
 note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
 note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.4972 plus 0.01 when the cells would not fit)
 note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
+note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[OPT0150]: 0 nets are in the tree regime of the step model (gain 4), 0 of them take a tree for the required times of their sinks; the others cannot take a tree
 note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__a2111o_1: A1 -> X rise, sky130_fd_sc_hd__a2111o_1: A1 -> X fall, sky130_fd_sc_hd__a2111o_1: A2 -> X rise)
+note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[OPT0172]: 10 buffers have another `cell_footprint` than the data family and are kept out of the list (first: sky130_fd_sc_hd__clkbuf_1, sky130_fd_sc_hd__clkbuf_16, sky130_fd_sc_hd__clkbuf_2)
@@ -209,6 +212,7 @@ note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the li
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[APP1316]: before: WNS -565 ps, TNS -7104 ps
@@ -221,7 +225,7 @@ note[OPT0097]: 110 roots rebuffered, 665 kept, 0 trees above `opt.buffer.dp_sink
 ✓ legalize  place.lg.disp.max 5 742.75  place.hpwl.dbu 14 588 080
 ✓ wns.after
 note[APP1316]: after: WNS -238 ps, TNS -1811 ps
-25 repeated diagnostics not shown; all are in the run record
+27 repeated diagnostics not shown; all are in the run record
 ```
 
 The step rebuilt 110 trees (`OPT0097`) and kept 665. The result is better. The worst slack rises from -565 ps to -238 ps and the TNS from -7104 ps to -1811 ps, and the legaliser moves a cell up to 5.7 micrometres to make room for the new buffers. This does not hold for every design: run it as above and keep it only if the slack gets better. In a session, `undo` takes the step back.
@@ -277,6 +281,7 @@ note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the li
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[APP1316]: timing.buffered off: WNS -565 ps, TNS -7104 ps, 20 failing endpoints
@@ -285,7 +290,7 @@ note[TIM0421]: 793 nets are timed with the buffered-net model; the largest: `qn0
 note[TIM0439]: 24 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 warning[TIM0516]: the hold checks of 133 endpoints are not timed: `timing.buffered` is on, and hold is not timed on a timer with the buffered-net model
 note[APP1316]: timing.buffered on: WNS -397 ps, TNS -4345 ps, 17 failing endpoints
-8 repeated diagnostics not shown; all are in the run record
+9 repeated diagnostics not shown; all are in the run record
 ```
 
 The worst slack is -565 ps with 20 failing endpoints with the model off, and -397 ps with 17 failing endpoints with it on.
@@ -332,6 +337,7 @@ note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the li
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[APP1316]: before: WNS -565 ps, TNS -7104 ps, 20 failing
@@ -359,7 +365,7 @@ note[OPT0044]: 141 of 178 cells the repair inserted or resized moved to the near
 note: 6 more PLC0605 in the run record
 ✓ wns.after
 note[APP1316]: after: WNS -18 ps, TNS -52 ps, 4 failing
-25 repeated diagnostics not shown; all are in the run record
+27 repeated diagnostics not shown; all are in the run record
 ```
 
 The worst slack goes from -565 ps to -18 ps and the 20 failing endpoints to 4, with 15.82 percent more area, in 332 iterations. The step line stops at `no move is left in the total phase`: the phase used every edit it has, and four endpoints stay short of the margin, the worst by 18 ps. While the clock is missed, the search repairs an endpoint only up to a window above the worst slack. The knob is `opt.repair_timing.crit_window_pct`, in percent of the period. The worst slack sets the period the design reaches, so sizing the other endpoints further would add area and no speed; a run that ends with the clock missed counts the endpoints it left for that in its notes. On a small, dense placement the per-pass legalising of the changed cells costs slack, and `-legalize_changed false` shows the search's own result, which is not a legal placement.
@@ -422,6 +428,7 @@ note[TIM0425]: 2684 arcs and output edges have no CCS current waveform in the li
 note[TIM0110]: 76 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 note[TIM0436]: 24 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[PLC0605]: 1 changed cells needed a window of twice the width
@@ -595,6 +602,7 @@ note[PIN0037]: max_move_um is not given: a pin may move any distance
      112      0.098      8.33        5.2e−11
     3 of 113 rows; all of them are in the run record
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 warning[PLC0806]: 7 timing updates saw a worst setup slack of at least 41.91010059640121 ps, so no net was weighted: either the design meets timing at this placement, or the timer has no wire resistance and capacitance (the `wire.*` knobs of the step) and sees shorter delays than the steps that judge the placement
 ✓ legalize  place.lg.disp.max 12 482.62  place.hpwl.dbu 9 276 627.50
 ✓ detailed  place.dp.gain.dbu 210 320  place.hpwl.dbu 9 066 307.50
@@ -610,7 +618,7 @@ note[OPT0068]: round 1 of the hold repair with 2 moves was undone: 5 hold endpoi
 note[OPT0068]: round 1 of the hold repair with 1 moves was undone: 6 hold endpoints are below zero and below their slack at the start of the command, the worst at Some(-10.624279960712215) ps
 ✓ hold.after
 note[APP1316]: after: hold WNS -3 ps, TNS -10 ps, 4 failing
-46 repeated diagnostics not shown; all are in the run record
+50 repeated diagnostics not shown; all are in the run record
 ```
 
 The unit starts with 4 endpoints that fail hold, a worst hold slack of -3 ps and a TNS of -10 ps. The round gives each of them a move, and the phase takes it back: with the 4 moves, 3 hold endpoints are below their slack at the start (`OPT0068`). It makes the round again with 2 moves and then with 1, and each time more endpoints are worse than at the start, so no move is kept. The step line stops because a round gained nothing or hurt hold or setup and was undone, and the design is as it was: 4 endpoints fail by up to 3 ps and the area is the same.
@@ -761,6 +769,7 @@ note[PIN0037]: max_move_um is not given: a pin may move any distance
      174      0.099     15.76        5.5e−10
     3 of 175 rows; all of them are in the run record
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `ra_reg[0]/CLK`, `ra_reg[1]/CLK`, `ra_reg[2]/CLK`, `ra_reg[3]/CLK`, `ra_reg[4]/CLK`, `ra_reg[5]/CLK`, `ra_reg[6]/CLK`, `ra_reg[7]/CLK`, `ra_reg[8]/CLK`, `ra_reg[9]/CLK`
+note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 ✓ legalize  place.lg.disp.max 6 907.43  place.hpwl.dbu 16 820 112.50
 ✓ detailed  place.dp.gain.dbu 295 382.50  place.hpwl.dbu 16 524 730
 ✓ setup  optimize   WNS −0.921 → −0.224 ns   TNS −12.09 → −2.19 ns   violators 20 → 16   area +14.23 %   250 iterations · stopped: no move is left in the total phase
@@ -785,7 +794,7 @@ note[OPT0153]: the last gasp left 9 endpoints below the margin as they are: thei
 note[OPT0044]: 127 of 167 cells the repair inserted or resized moved to the nearest free sites: median 1.5 um, largest 10.4 um (`g1539`)
 note[APP1316]: sized up 90, loads split 0, pins swapped 30
 note[APP1316]: rounds kept 120, undone 13, stop: no_gain
-35 repeated diagnostics not shown; all are in the run record
+37 repeated diagnostics not shown; all are in the run record
 ```
 
 The phase sizes up 68 cells, splits no load and swaps the pins of 8 gates. It keeps 77 rounds and undoes 8, and it ends because no move gains any more (`no_gain`). The step line has the result. The worst slack goes from -1033 ps to -493 ps, the TNS from -15.55 ns to -7.25 ns, 19 endpoints still fail (20 at the start), and the area grows by 11.86 percent. At 4.0 ns the search does not close the paths, although it used every kind of edit it has.

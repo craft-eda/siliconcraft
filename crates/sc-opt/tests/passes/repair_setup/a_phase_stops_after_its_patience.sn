@@ -359,6 +359,7 @@ endmodule
 # CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
 # CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
 # CHECK-NEXT: // diag TIM0509: 13 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `fc/CLK`, `fa_0_0/CLK`, `fb_0_0/CLK`, `fx_0/CLK`, `fa_1_0/CLK`, `fb_1_0/CLK`, `fx_1/CLK`, `fa_2_0/CLK`, `fb_2_0/CLK`, `fx_2/CLK`
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag TIM0436: 13 nets have a driver waveform read below the first load point of the library and continued linearly; first: qc, qa_0_0, qb_0_0
 # CHECK-NEXT: // diag TIM0439: 13 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: qc, qa_0_0, qb_0_0
 # CHECK-NEXT: // diag OPT0144: the main phase stopped after pass 14: 2 passes in a row gave no better state; best: worst slack -19610.079649925232 ps, total negative slack -26299.56798171997 ps, total below the margin 0 ps

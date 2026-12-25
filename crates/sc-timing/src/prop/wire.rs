@@ -466,6 +466,45 @@ fn spec_core(
     }
 }
 
+/// The box of the placed pins of every signal net of the graph, by net: a net that has a wire
+/// model and is not on the clock unit, with two or more located pins; `None` for any other. One
+/// task per net.
+#[must_use]
+pub fn signal_boxes(c: &SpecIn<'_>) -> Vec<Option<sc_grid::rudy::NetBox>> {
+    let g = c.graph;
+    sc_kernel::map_range(g.nets.driver.len(), |i| {
+        let n = u32::try_from(i).unwrap_or(NONE);
+        let driver = g.nets.driver[i];
+        if !wired(g, c.clk, n) || c.clk.is_member(VertexId(driver)) {
+            return None;
+        }
+        let at: Vec<_> = std::iter::once(driver)
+            .chain(g.nets.sinks.row(i).iter().copied())
+            .filter_map(|v| c.src.location(g.vertex_src[v as usize], &c.at))
+            .collect();
+        if at.len() < 2 {
+            return None;
+        }
+        crate::para::density::box_of(at).map(crate::para::density::net_box)
+    })
+}
+
+/// The wire density map of the placement `c` reads: the boxes of the pins of the signal nets
+/// ([`signal_boxes`]) on tiles of `tile_um` ([`crate::para::WireDensity::build`]).
+///
+/// # Errors
+/// As [`crate::para::WireDensity::build`].
+pub fn density_map(
+    c: &SpecIn<'_>,
+    tile_um: f64,
+    dbu_per_um: f64,
+) -> Result<Arc<crate::para::WireDensity>, Diagnostic> {
+    let boxes = signal_boxes(c);
+    Ok(Arc::new(crate::para::WireDensity::build(
+        &boxes, tile_um, dbu_per_um,
+    )?))
+}
+
 /// The stored model of each net of `nets` that has a usable stored network, `None` for every
 /// other net; the second part says which nets have a network that is not usable. For the timer
 /// with `timing.wire = none`, whose estimate is no wire: only the nets with a stored network

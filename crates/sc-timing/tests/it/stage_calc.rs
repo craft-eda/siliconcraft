@@ -271,6 +271,7 @@ fn ctx(clock_unit: Result<UnitRc, Diagnostic>) -> WireCtx {
         detour: Some(kit_detour()),
         r_table: None,
         notes: Vec::new(),
+        density: None,
     }
 }
 
@@ -550,6 +551,74 @@ fn a_stage_on_a_shared_wire_is_the_fresh_stage_and_ranks_an_offset_pin_close_to_
             }
         }
     }
+}
+
+/// The series segment of an offset pin is read over the box of its place (the buffer pin and the
+/// sinks), so with a density term it carries the rise of the capacitance there: the load it adds
+/// is larger than with the flat rate. The planning rate by length has no place and no term.
+#[test]
+fn the_series_wire_of_an_offset_pin_reads_the_density_over_its_place() {
+    use sc_core::geom::Rect;
+    use sc_timing::para::density::{DensityTerm, WireDensity, net_box};
+    let origin = Point { x: 0, y: 0 };
+    let moved = Point { x: dbu(-3.0), y: 0 };
+    let sinks = [
+        sink(60.0, 0.0, 1.0),
+        sink(90.0, 5.0, 2.0),
+        sink(120.0, -4.0, 1.5),
+    ];
+    let t = timer("correlate");
+    let cell = buffers(&t)[0];
+    let (lib, _) = PackedLib::build(with_rc()).unwrap();
+    let flat = ctx(Ok(UnitRc {
+        h: CLOCK,
+        v: CLOCK,
+        sink: (0.0, 0.0),
+    }));
+    let mut dense = flat.clone();
+    // One net over the whole place of the stage: the density there is above 0.
+    let over = Rect::new(
+        Point {
+            x: dbu(-10.0),
+            y: dbu(-10.0),
+        },
+        Point {
+            x: dbu(130.0),
+            y: dbu(10.0),
+        },
+    );
+    dense.density = Some(DensityTerm {
+        slope: 5.0,
+        map: std::sync::Arc::new(
+            WireDensity::build(&[Some(net_box(over))], 10.0, flat.dbu_per_um).unwrap(),
+        ),
+    });
+    // The load the series segment adds, on the same shared wire.
+    let growth = |c: &WireCtx| {
+        let calc = StageCalc::new(&lib, Some(c), StageWire::Signal, DelayMode::Correlate)
+            .unwrap()
+            .with_ranking();
+        let wire = StageModel::stage_wire(&calc, origin, &sinks)
+            .unwrap()
+            .expect("a wired stage has a wire");
+        let at = |p| {
+            StageModel::stage_detail_on(&calc, Some(&wire), origin, cell, p, &sinks, 20.0)
+                .unwrap()
+                .load_ff[0]
+        };
+        at(moved) - at(origin)
+    };
+    let (g_flat, g_dense) = (growth(&flat), growth(&dense));
+    assert!(g_flat > 0.0);
+    assert!(g_dense > g_flat * 1.05, "{g_dense} against {g_flat}");
+    // The planning rate has no place: no term.
+    let rate = |c: &WireCtx| {
+        StageCalc::new(&lib, Some(c), StageWire::Signal, DelayMode::Correlate)
+            .unwrap()
+            .wire_rc_per_dbu_at(dbu(50.0).into(), 3)
+            .unwrap()
+    };
+    assert_eq!(rate(&flat), rate(&dense));
 }
 
 /// The series segment of an offset pin takes the detour factor of the sink count of its stage:
