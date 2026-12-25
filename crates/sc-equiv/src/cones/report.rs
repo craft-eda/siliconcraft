@@ -1,6 +1,6 @@
 //! What the check found, for the verdict and for a reader.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use sc_api::diag::Diagnostic;
@@ -471,12 +471,41 @@ fn failure(run: &Run<'_>, p: &Point, values: &[(u32, bool)]) -> String {
     out
 }
 
-/// The register bits and inputs at 1 that a message lists.
+/// The registers and inputs with a value that a message lists.
 const LISTED: usize = 16;
+
+/// A bit with a higher index is listed by its name.
+const WORD_BITS: usize = 1024;
+
+/// The bits `on` as the values of their registers and inputs, all other bits 0: `q = 1`, `a = 'h3c`.
+fn words(on: impl Iterator<Item = String>) -> Vec<String> {
+    let mut of: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for name in on {
+        let bit = name.strip_suffix(']').and_then(|n| n.rsplit_once('['));
+        let bit = bit.and_then(|(n, k)| Some((n.to_owned(), k.parse().ok()?)));
+        let bit = bit.filter(|(_, k)| *k < WORD_BITS);
+        match bit {
+            Some((n, k)) => of.entry(n).or_default().push(k),
+            None => _ = of.entry(name).or_default(),
+        }
+    }
+    let word = |(name, bits): (String, Vec<usize>)| {
+        let Some(high) = bits.iter().max() else {
+            return format!("`{name}` = 1");
+        };
+        let mut digits = vec![0u32; high / 4 + 1];
+        for k in &bits {
+            digits[k / 4] |= 1 << (k % 4);
+        }
+        let digits = digits.iter().rev().filter_map(|d| char::from_digit(*d, 16));
+        format!("`{name}` = 'h{}", digits.collect::<String>())
+    };
+    of.into_iter().map(word).collect()
+}
 
 /// The mismatch to look at first: a claim that fails, with the state and the inputs that show it.
 /// A register bit that a run from reset made wrong comes first, then a claim that reads no other
-/// register bit with an open claim.
+/// register bit with an open claim. Without a claim that fails it is one that is open.
 pub(super) fn look(run: &Run<'_>, end: &Asked, out: &Outcome) -> Option<String> {
     let step = run.step;
     let list = &end.points.list;
@@ -491,46 +520,70 @@ pub(super) fn look(run: &Run<'_>, end: &Asked, out: &Outcome) -> Option<String> 
         )
     });
     // A claim about flops is about the netlist alone: no mismatch of the two sides.
-    let shown = |i: &usize| {
-        matches!(end.answers[*i], Answer::Fails(Some(_)))
-            && !matches!(list[*i].what, What::Flop(_) | What::Fact(_))
-    };
+    let of_both = |i: &usize| !matches!(list[*i].what, What::Flop(_) | What::Fact(_));
+    let shown = |i: &usize| matches!(end.answers[*i], Answer::Fails(Some(_))) && of_both(i);
     let fails = || (0..list.len()).filter(shown);
     let of_split = |i: &usize| split.is_some_and(|s| list[*i].what == What::Register(s.gold));
     let i = fails()
         .find(of_split)
         .or_else(|| fails().find(|i| out.rows[*i].first))
         .or_else(|| fails().next());
-    let Some((p, Answer::Fails(Some(values)))) = i.map(|i| (&list[i], &end.answers[i])) else {
-        return reached;
+    let subject = |i: usize| {
+        let (_, name, entry) = describe(run, list[i].what);
+        match list[i].what {
+            What::Register(_) => format!("the next value of the register bit `{name}` (`{entry}`)"),
+            What::Compare(_) | What::Flop(_) | What::Fact(_) => format!("the value of `{name}`"),
+        }
     };
-    let (_, name, entry) = describe(run, p.what);
-    let [gold, _, imp] = points::values(step, &run.map, p, values, true).map(u8::from);
-    let on = at_one(run, p, values);
-    let mut names: Vec<String> = on.iter().take(LISTED).map(|v| name_of(step, *v)).collect();
-    if on.len() > LISTED {
-        names.push(format!("{} more", on.len() - LISTED));
+    let why = reached.unwrap_or_else(|| {
+        if any_run {
+            "runs from reset end in a mismatch, but only for one start of a register without a \
+             reset or one reading of an undefined value that a register stores"
+                .to_owned()
+        } else {
+            format!(
+                "no run from reset was found that gets there ({} were tried), so this state may be \
+                 out of reach",
+                out.hunt.runs
+            )
+        }
+    });
+    let Some((i, Answer::Fails(Some(values)))) = i.map(|i| (i, &end.answers[i])) else {
+        let open = |i: &usize| end.answers[*i] == Answer::Open && of_both(i);
+        let open = || (0..list.len()).filter(open);
+        let i = open()
+            .find(|i| out.rows[*i].first)
+            .or_else(|| open().next());
+        // The base or a failure without its values: the run from reset is all there is to say.
+        let Some(i) = i else {
+            return (split.is_some() || any_run).then_some(why);
+        };
+        let runs = if split.is_some() || any_run {
+            why
+        } else {
+            format!("{} runs from reset show no difference", out.hunt.runs)
+        };
+        return Some(format!(
+            "nothing decides whether {} is the same in gold and in the netlist: the claim used its \
+             budget, and {runs}",
+            subject(i),
+        ));
+    };
+    let [gold, _, imp] = points::values(step, &run.map, &list[i], values, true).map(u8::from);
+    let on = at_one(run, &list[i], values);
+    let mut names = words(on.iter().map(|v| name_of(step, *v)));
+    if names.len() > LISTED {
+        let more = names.split_off(LISTED).len();
+        names.push(format!("{more} more"));
     }
     if names.is_empty() {
         names.push("none".to_owned());
     }
-    let (what, entry) = match p.what {
-        What::Register(_) => ("the next value of", format!(" (`{entry}`)")),
-        What::Compare(_) | What::Flop(_) | What::Fact(_) => ("the value of", String::new()),
-    };
     Some(format!(
-        "{what} `{name}` is {gold} in gold and {imp} in the netlist{entry} when these of the \
-         registers and inputs that it reads are 1 and the others 0: {}; {}",
+        "{} is {gold} in gold and {imp} in the netlist when these of the registers and inputs that it \
+         reads have these values and all others are 0: {}; {why}",
+        subject(i),
         names.join(", "),
-        reached.unwrap_or_else(|| {
-            let why = if any_run {
-                "runs from reset end in a mismatch, but only for one start of a register without a \
-                 reset or one reading of an undefined value that a register stores"
-            } else {
-                "no run from reset was found that gets there, so this state may be out of reach"
-            };
-            why.to_owned()
-        })
     ))
 }
 
@@ -543,4 +596,18 @@ pub(crate) fn first_names<'a>(list: impl Iterator<Item = &'a str>) -> String {
         let _ = write!(out, " and {} more", all.len() - MAX);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::words;
+
+    #[test]
+    fn bits_are_joined_to_words_below_a_limit() {
+        let of = |names: &[&str]| words(names.iter().map(|n| (*n).to_owned()));
+        assert_eq!(of(&["a[0]", "a[5]", "q"]), ["`a` = 'h21", "`q` = 1"]);
+        assert_eq!(of(&["m[3][4]"]), ["`m[3]` = 'h10"]);
+        assert_eq!(of(&["r[99999999999999]"]), ["`r[99999999999999]` = 1"]);
+        assert_eq!(of(&["r[4294967295]"]), ["`r[4294967295]` = 1"]);
+    }
 }

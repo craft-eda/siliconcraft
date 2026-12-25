@@ -331,13 +331,14 @@ pub const CODES: &[CodeInfo] = &[
         summary: "the mismatch to look at first",
         explanation: "A claim of the check fails and no trace from reset shows a \
                       difference, so the output bits stay undecided. The message names one \
-                      register bit or output whose claim fails, its value in gold and in the \
-                      netlist, and the registers and inputs at 1 that show it; all others that \
-                      its logic reads are 0. When a run from reset made a register bit differ, \
-                      the message says after how many steps: the netlist is wrong there or the \
-                      register map is. Without such a run the state may be out of reach, and \
-                      the netlist may be right. Compare the logic of the named bit on both \
-                      sides. Severity: note.",
+                      output, or one register bit with what stands for it in the netlist, whose \
+                      claim fails, its value in gold and in the netlist, and the values of the \
+                      registers and inputs that show it; all others that its logic reads are 0. \
+                      When a run from reset made a register bit differ, the message says after \
+                      how many steps: the netlist is wrong there or the register map is. Without \
+                      such a run the state may be out of reach, and the netlist may be right. When \
+                      no claim fails, the message names one that used its budget. Compare the \
+                      logic of the named bit on both sides. Severity: note.",
     },
     CodeInfo {
         code: EQV0039,

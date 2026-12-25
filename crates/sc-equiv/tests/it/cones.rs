@@ -807,8 +807,50 @@ fn a_mismatch_out_of_reach_is_described() {
     assert_eq!(f.runs.len(), 0);
     let look = f.look.unwrap();
     assert!(look.starts_with("the value of `y` is "), "{look}");
-    assert!(look.contains("impl.r"), "{look}");
+    assert!(look.contains("`impl.r` = 1"), "{look}");
     assert!(look.ends_with("this state may be out of reach"), "{look}");
+}
+
+/// The message names the register on both sides, its two values, and the state as the values of words.
+#[test]
+fn a_mismatch_in_a_register_names_both_sides_and_the_state() {
+    let side = |name: &str, wrong: bool| {
+        let (mut b, clk, a) = top();
+        let count = b.sig(8);
+        let one = b.konst(Bits4::from_u64(8, 1));
+        let next = b.node(Op::Add, &[count, one], 8);
+        b.reg("count[7:0]", clk, next, count).sync_rst = Some((RST, Bits4::from_u64(8, 0)));
+        // A count that no run reaches: the counter goes on at 100.
+        let last = b.konst(Bits4::from_u64(8, 100));
+        let end = b.node(Op::Eq, &[count, last], 1);
+        b.0.regs[0].sync_rst = Some((RST, Bits4::from_u64(8, 0)));
+        let zero = b.konst(Bits4::from_u64(8, 0));
+        let wrap = b.node(MUX, &[end, zero, next], 8);
+        b.0.regs[0].d = wrap;
+        let far = b.konst(Bits4::from_u64(8, 0xa5));
+        let hit = b.node(Op::Eq, &[count, far], 1);
+        let d = if wrong {
+            a
+        } else {
+            b.node(Op::Or, &[hit, a], 1)
+        };
+        let q = b.sig(1);
+        b.reg(name, clk, d, q).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+        b.output("y", q);
+        b
+    };
+    let f = models(side("flag", false), side("flag", true));
+    assert_eq!(f.proved, [false], "{}", f.table);
+    assert_eq!(f.runs.len(), 0);
+    let look = f.look.unwrap();
+    let start = "the next value of the register bit `gold.flag` (`impl.flag (name)`) is 1 in gold and 0 \
+                 in the netlist when";
+    assert!(look.starts_with(start), "{look}");
+    assert!(look.contains("`impl.count` = 'ha5"), "{look}");
+    assert!(
+        look.ends_with("so this state may be out of reach"),
+        "{look}"
+    );
 }
 
 /// A command word goes through one of two buffers, chosen by a pointer. Eight of them unlock the design in
@@ -997,6 +1039,35 @@ fn an_open_claim_starts_the_search() {
     assert_eq!(f.proved, [false], "{}", f.table);
     assert!(f.table.contains("output\ty\topen\t"), "{}", f.table);
     assert_eq!(f.shows.first(), Some(&(vec![0], true)));
+}
+
+/// A register that differs, and an output that shows it in a state that no run reaches: the message says that
+/// a run makes the register differ, also when its claim is only open.
+#[test]
+fn a_register_that_differs_is_told_when_its_claim_is_open() {
+    let side = |wrong: bool| {
+        let (mut b, clk, a) = top();
+        let stuck = b.sig(1);
+        b.reg("stuck", clk, stuck, stuck).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+        let r = b.sig(1);
+        let d = if wrong { b.node(Op::Not, &[a], 1) } else { a };
+        b.reg("r", clk, d, r).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+        let y = b.node(Op::And, &[r, stuck], 1);
+        b.output("y", y);
+        b
+    };
+    let faults = [Fault::FailuresAreOpen];
+    let reset = ("rst", Level::High);
+    let f = models_with(side(false), side(true), reset, &faults);
+    let look = f.look.unwrap_or_else(|| panic!("{}", f.table));
+    assert!(
+        look.starts_with("nothing decides whether the next value of"),
+        "{look}"
+    );
+    assert!(
+        look.contains("steps from reset makes `gold.r` differ"),
+        "{look}"
+    );
 }
 
 /// Conditions that share their parts: each is the AND of the two before it with one more signal. A walk that
