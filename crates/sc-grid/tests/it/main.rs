@@ -2,6 +2,7 @@
 
 mod capacity;
 mod congestion;
+mod density;
 mod layers;
 mod pins;
 mod rank;

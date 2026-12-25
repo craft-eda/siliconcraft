@@ -52,6 +52,9 @@ pub const DEMAND_FRAC_BITS: u32 = 16;
 /// The nets per task. A data partition, not derived from the thread count.
 const GRAIN: usize = 2048;
 
+/// The table entries per leaf of the digest of [`DensityIndex`].
+const DIGEST_GRAIN: usize = 1 << 14;
+
 /// The tiles per task of the prefix passes, rounded to whole rows or columns.
 const TILE_GRAIN: usize = 1 << 14;
 
@@ -91,6 +94,134 @@ impl RudyMap {
 #[allow(clippy::cast_precision_loss, reason = "a demand for reporting")]
 fn to_dbu(v: i128) -> f64 {
     v as f64 / f64::from(1_u32 << DEMAND_FRAC_BITS)
+}
+
+/// The mean wire density of a RUDY map over a box, in O(1) per query.
+///
+/// The density of a tile is its demand over its area. The mean over a box is the area-weighted
+/// mean of the densities of the tiles it covers: along an axis the box covers a first column, a
+/// run of whole columns and a last column with a constant overlap each (the runs of the map
+/// build), so the mean is a sum of at most nine blocks, each the demand of a rectangle of tiles
+/// (read from the summed-area table of the demand) times the share of its tiles that the box
+/// covers. A box with zero width or height is read in the one column or row that holds it, as
+/// the map itself puts the wire of such a net there. A box that leaves the grid is clamped to it.
+///
+/// Memory: 8 bytes per tile. The table is built with the prefix passes of the map, in parallel
+/// and in integers; a query is the same at any thread count.
+///
+/// Overflow: an entry of the table is the demand of a block of tiles from the corner, so at most
+/// the total demand of the map, which [`rudy_boxes`] keeps below `i64::MAX` in fixed point
+/// ([`RudyError::TooLarge`]); no entry wraps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DensityIndex {
+    grid: TileGrid,
+    /// The demand of the tiles `0..=i` by `0..=j`, in tile order, fixed point.
+    sums: Vec<i64>,
+    dbu_per_um: f64,
+    /// The tile sizes along x and y in DBU, uniform by construction.
+    pitch: [i64; 2],
+}
+
+impl RudyMap {
+    /// The index of box means of this map, with `dbu_per_um` database units per micron.
+    ///
+    /// # Errors
+    /// [`RudyError::NotUniform`] on a grid with several tile sizes.
+    pub fn density_index(&self, dbu_per_um: f64) -> Result<DensityIndex, RudyError> {
+        let g = &self.grid;
+        let ax = g.axes(1);
+        let (Some(px), Some(py)) = (ax[0].pitch(), ax[1].pitch()) else {
+            return Err(RudyError::NotUniform {
+                nx: g.nx(),
+                ny: g.ny(),
+            });
+        };
+        // The map's own prefix pass on the demand laid out with one spare column and row.
+        let sx = g.nx() + 1;
+        let mut padded = vec![0_i64; sx * (g.ny() + 1)];
+        for_chunks_mut(&mut padded, sx * (TILE_GRAIN / sx).max(1), |start, rows| {
+            for (r, row) in rows.chunks_mut(sx).enumerate() {
+                let j = start / sx + r;
+                if j < g.ny() {
+                    row[..g.nx()].copy_from_slice(&self.demand[j * g.nx()..(j + 1) * g.nx()]);
+                }
+            }
+        });
+        Ok(DensityIndex {
+            grid: g.clone(),
+            sums: prefix(g, padded),
+            dbu_per_um,
+            pitch: [px, py],
+        })
+    }
+}
+
+impl DensityIndex {
+    /// The demand of the tiles `x0..=x1` by `y0..=y1`, fixed point.
+    fn block(&self, (x0, x1): (usize, usize), (y0, y1): (usize, usize)) -> i128 {
+        let nx = self.grid.nx();
+        let at = |i: Option<usize>, j: Option<usize>| match (i, j) {
+            (Some(i), Some(j)) => i128::from(self.sums[j * nx + i]),
+            _ => 0,
+        };
+        at(Some(x1), Some(y1)) - at(x0.checked_sub(1), Some(y1)) - at(Some(x1), y0.checked_sub(1))
+            + at(x0.checked_sub(1), y0.checked_sub(1))
+    }
+
+    /// A digest of the grid, the unit and the table, equal for equal indexes (up to a collision
+    /// of 2^-64), so two indexes are compared in O(1) after the one pass that made the digest.
+    /// A fixed tree of leaves of `DIGEST_GRAIN` entries: the same at any thread count.
+    #[must_use]
+    pub fn digest(&self) -> u64 {
+        let mix = |h: u64, v: u64| (h ^ v).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23);
+        let leaf = |c: &[i64]| {
+            c.iter()
+                .fold(0xcbf2_9ce4_8422_2325, |h, &v| mix(h, v.cast_unsigned()))
+        };
+        let body = sc_kernel::tree_reduce(&self.sums, DIGEST_GRAIN, leaf, |a, b| mix(mix(a, b), 1))
+            .unwrap_or(0);
+        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        [
+            count(self.grid.nx()),
+            count(self.grid.ny()),
+            self.dbu_per_um.to_bits(),
+            self.pitch[0].cast_unsigned(),
+            self.pitch[1].cast_unsigned(),
+        ]
+        .into_iter()
+        .fold(body, mix)
+    }
+
+    /// The mean density over the box from `lo` to `hi` (database units, any order of the
+    /// corners) in um of wire per square um.
+    #[must_use]
+    pub fn mean_um(&self, lo: [i64; 2], hi: [i64; 2]) -> f64 {
+        let ax = self.grid.axes(1);
+        let [px, py] = self.pitch;
+        let clamp = |v: i64, a: &Axis| v.clamp(a.lo(), a.hi());
+        let span = |a: usize| {
+            let (p, q) = (clamp(lo[a], &ax[a]), clamp(hi[a], &ax[a]));
+            (p.min(q), p.max(q))
+        };
+        let ((x0, x1), (y0, y1)) = (span(0), span(1));
+        let (xr, nx, dx) = runs(&ax[0], px, x0, x1);
+        let (yr, ny, dy) = runs(&ax[1], py, y0, y1);
+        let mut acc = 0.0_f64;
+        for &(ya, yb, oy) in &yr[..ny] {
+            for &(xa, xb, ox) in &xr[..nx] {
+                // The tiles of a block have one size: only the last column and row are
+                // narrower and each is a run of its own.
+                let (w, h) = (ax[0].len(xa), ax[1].len(ya));
+                let sum = self.block((xa, xb), (ya, yb));
+                #[allow(clippy::cast_precision_loss, reason = "a density for an estimate")]
+                let part = sum as f64 / (w as f64 * h as f64) * (ox as f64 * oy as f64);
+                acc += part;
+            }
+        }
+        #[allow(clippy::cast_precision_loss, reason = "a density for an estimate")]
+        let per_dbu = acc / f64::from(1_u32 << DEMAND_FRAC_BITS) / (dx as f64 * dy as f64);
+        per_dbu * self.dbu_per_um
+    }
 }
 
 /// Why a RUDY map could not be built.
