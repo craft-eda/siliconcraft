@@ -4099,9 +4099,12 @@ impl Repair<'_> {
                 )]
                 let started = std::time::Instant::now();
                 let viols: &[Violation] = &cur.list;
-                // An ECO runs rows 0, 1 and 2 as the reference does with existing routes
-                // (`RipUpMode::INCR`): each queues the nets without initial routing, the changed
-                // nets, and routes them again from nothing, in the clips of their guides.
+                // An ECO routes only the changed nets in rows 0, 1 and 2, as the reference does
+                // with existing routes (`RipUpMode::INCR`: only nets without initial routing are
+                // queued, from nothing). A departure: the reference rips them clip by clip from
+                // the routes inside the clip and only after an iteration left markers; here the
+                // changed nets lose all their metal and the clips of their guides route them as
+                // in row 0, also when a changed net is open and no violation is left.
                 let eco_incr = eco.is_some() && (k == 1 || k == 2);
                 let first_row = k == 0 || eco_incr;
                 if viols.is_empty() && !first_row {
@@ -4765,6 +4768,13 @@ impl Repair<'_> {
             }
             report.search = search_done;
             report.stop = RepairStop::Cancelled;
+        }
+        if report.stop == RepairStop::Iterations
+            && eco.is_some()
+            && cur.list.is_empty()
+            && !eco_open.is_empty()
+        {
+            report.stop = RepairStop::Open;
         }
         report.best = best.1;
         // The state kept is not that of the last row: one more row of its figures at the
