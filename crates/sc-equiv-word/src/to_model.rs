@@ -203,6 +203,20 @@ fn escape_name(name: &str) -> String {
     out
 }
 
+/// The name of the bits of an array register, highest first, from the name that the text gives it. The text
+/// lists the elements from element 0 on (`m[0:3][1:0]` has element 0 first), and element 0 is in the
+/// lowest bits of the value. `w` is the width of an element.
+fn array_name(name: &RegName, w: u32) -> RegName {
+    let bits = name.width().unwrap_or(0);
+    let step = usize::try_from(w.max(1)).unwrap_or(usize::MAX);
+    let elements = (0..bits).step_by(step);
+    RegName(
+        elements
+            .flat_map(|lo| name.part(lo, lo + u64::from(w)).0)
+            .collect(),
+    )
+}
+
 fn str_of(ir: &WordIr, id: u32) -> &str {
     ir.str(StrId::new(id))
 }
@@ -1263,7 +1277,14 @@ impl Cx<'_> {
                 });
             }
             OpKind::Reg => {
-                let name = self.seq_name("register", str_of(ir, attr[1]), w);
+                let mut name = self.seq_name("register", str_of(ir, attr[1]), w);
+                let element = ir
+                    .value_ty(ValueId::new(ir.op_results(op).start))
+                    .stored()
+                    .1;
+                if element > 0 {
+                    name = array_name(&name, element);
+                }
                 self.map_reg(op, &args, out, name);
             }
             OpKind::Inst => self.map_inst(op, &args, &results, ids),

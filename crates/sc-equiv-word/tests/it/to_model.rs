@@ -1686,6 +1686,43 @@ fn a_memory_maps_to_one_register_for_each_row_with_the_meaning_of_the_page() {
     assert!(priority > 20, "both ports write one row: {priority}");
 }
 
+/// The name of an array register lists element 0 first, and element 0 is in the lowest bits of the value
+/// (page "Word IR text form", arrays). So bit `k * W + b` has the name of bit `b` of element `k`, as
+/// the row `k` of a memory does.
+#[test]
+fn a_bit_of_an_array_register_has_the_name_of_its_element() {
+    for (name, want) in [
+        (
+            "m[0:2][1:0]",
+            [
+                "m[0][0]", "m[0][1]", "m[1][0]", "m[1][1]", "m[2][0]", "m[2][1]",
+            ],
+        ),
+        // A variable `logic [1:0] m [2:0]`: element 0 is the left bound.
+        (
+            "m[2:0][1:0]",
+            [
+                "m[2][0]", "m[2][1]", "m[1][0]", "m[1][1]", "m[0][0]", "m[0][1]",
+            ],
+        ),
+        // The bits of a flat register `q[5:0]` read as an array.
+        (
+            "q[1:0],q[3:2],q[5:4]",
+            ["q[0]", "q[1]", "q[2]", "q[3]", "q[4]", "q[5]"],
+        ),
+    ] {
+        let text = format!(
+            "sc.word 1\nmodule \"top\" {{\n  %0 = input \"clk\" : i1\n  %1 = input \"d\" : i6\n  \
+             %2 = bitcast %1 : !array<3 x i2>\n  %3 = reg \"{name}\" %0, %2 : !array<3 x i2>\n  \
+             %4 = bitcast %3 : i6\n  output \"q\" %4\n}}\n"
+        );
+        let m = map(&text, "top");
+        let r = &top_module(&m).regs[0].name;
+        let bits: Vec<String> = (0..6).filter_map(|i| r.try_bit(i)).collect();
+        assert_eq!(bits, want, "{name}");
+    }
+}
+
 #[test]
 fn the_registers_of_a_memory_are_named_by_row_and_a_memory_with_no_port_keeps_its_rows() {
     let m = map(MEMORY_TEXT, "top");
