@@ -1,4 +1,4 @@
-//! The routing commands: `route.antenna`, `route.antenna_check`, `route.check`, `route.detailed`, `route.eco`, `route.estimate`, `route.extract`, `route.global`,
+//! The routing commands: `route.antenna`, `route.antenna_check`, `route.check`, `route.detailed`, `route.diodes`, `route.eco`, `route.estimate`, `route.extract`, `route.global`,
 //! `route.pin_access`, `io.write_guides` and `io.read_guides`, and the `groute` extension.
 
 mod anatomy;
