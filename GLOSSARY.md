@@ -78,6 +78,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Free value | A bit that the Word IR leaves open (an `undef`, an index past the end, a division by zero and the other cases of the format page). In the Lean export it is a field of the structure `Free`, so a proof holds for every value. | `sc_word_lean::Interface::free` |
 | Flow file | The TOML file that defines a flow. | |
 | Footprint class | Cells with the same footprint and pin positions, so one can replace another in place (Liberty `cell_footprint`). | `db::library::Footprint` |
+| Gate unit | The delay that one level stands for when a pass before the map reads arrivals as levels: the delay of the smallest usable 2-input AND cell of the library (else the inverter) at the reference load of the step model. | `sc_synth::Decompose::of` |
 | Generation tag | A counter attached to IDs that leave the process (Python, RPC, events), so a stale ID fails instead of naming another object. | `core::GenId` |
 | Gold | The reference side of an equivalence check: the RTL, read by the own mapping of `sc-equiv-rtl`. Its values carry an x mask per bit. | `sc_equiv_model::ir` |
 | Grain | The default leaf size of a parallel reduction (4096 items), a data partition that does not depend on the thread count. | `kernel::GRAIN` |
@@ -99,6 +100,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Kernel | A compute routine behind a trait, with a mandatory CPU reference implementation and optional accelerator backends. | `kernel::*` |
 | Knob | A typed, documented tuning parameter with range, default and stability tier. | `api::knob` |
 | Knob schema | The versioned definition of all knobs: the list of `KnobDef`s. | `api::knob::KnobDef` |
+| Late root | A node of the Bit IR that a register data pin, a port or a cell or instance pin reads, whose net misses its required time in the trial map by at least the least miss of the pass `late_cofactor` (two gate units by default); the pass cofactors it on its late signal. | `sc_logic::LateRoot` |
 | Layer range | The routing layers a kind of net (signal or clock) is assumed to use: from a lowest to a highest routing layer named by the technology LEF, both included; none is every routing layer. The knobs `wire.signal_layer_range` and `wire.clock_layer_range`. | `sc_timing::wire::unit_rc::routing_layers` |
 | Lean export | The Lean 4 file that `io.write_lean` writes from the Word IR: one namespace per module with `Inputs`, `State`, `Free`, `Outputs` and the functions `outputs`, `next` and `step`. One step is one clock period. | `sc_word_lean::export` |
 | Lib build | The step that compiles Liberty and LEF into a compiled library. | `sc-libbuild` |
@@ -184,6 +186,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Topology edit | A change of the flat netlist that the timer patches into its graph in place, in any module of a uniquified design: instances of plain combinational cells added or removed (a buffer insertion or removal), nets added, pins connected otherwise, and pins of module instances connected otherwise, which split and join flat nets across the hierarchy. | `sc_timing::incr::dirty::Topo` |
 | Track | A pattern of parallel routing lines on one layer: a direction, a start, a count and a step. | `db::TrackTable` |
 | Transaction (Txn) | The writer's pending set of changes. Committing it publishes a new epoch and one journal group. | `db::Txn` |
+| Trial map | A map of the Bit IR into a fork of the database, with the timing remap of the flow, timed with the step model and the constraints of the design: a pass before the map (`datapath`, `late_cofactor`) reads its times and drops it. | `sc_opt::trial_map` |
 | Tri-state port node | A Bit IR node that binds an output port driver, its enable and its data to a library tri-state or pad cell. Optimisation does not look inside it. | `sc_bit::TriId` |
 | Unconstrained endpoint | An endpoint with no capture clock (`TIM0501`), that no launch reaches (`TIM0505`), that only constant nets reach (`TIM0275`) or that only clocks of other clock groups than its capture clocks reach (`TIM0510`). It has no slack and never enters the worst or total negative slack. | `sc_timing::Timer::is_constrained` |
 | Uniquify | Copying shared modules so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original. | `db::uniquify` |
@@ -227,6 +230,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | FLUTE | A lookup-table rectilinear Steiner tree algorithm (Chu and Wong, 2008): optimal up to degree 9, with net breaking above. | `sc_steiner::flute` |
 | GBA / PBA | Graph-based analysis (worst arrival and slew merged per pin) versus path-based analysis (each path re-timed with its own slews). | |
 | GCell | A cell of the global-routing grid, with per-layer track capacity. | |
+| Generalised select transform | A node on a late path rebuilt as a select on its late input between its two cofactors, both built from the other inputs, so the late input passes two gates whatever the depth at which it entered (Berman et al. 1990). | `sc_logic::cofactor` |
 | Generated clock | A clock derived from a master clock (`create_generated_clock`): its edges are edges of the master as its source pin sees it, divided, multiplied or picked by number, optionally inverted; its latency adds the source latency of the master. | |
 | Hanan grid | The grid of the horizontal and vertical lines through the pins of a net. An optimal rectilinear Steiner tree needs branch points on it only. | `sc_steiner::bi1s` |
 | HPWL | Half-perimeter wirelength: the half-perimeter of a net's bounding box. A net with fewer than two pins has length 0. The ISPD 2005 contest script computes it in floating Bookshelf units; `place::hpwl` keeps every coordinate doubled in 64-bit integers, so a pin on a half unit is exact. | `sc_place::hpwl` |

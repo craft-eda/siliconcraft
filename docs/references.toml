@@ -1275,6 +1275,24 @@ year = 2011
 doi = "10.1109/ICCAD.2011.6105357"
 summary = "Reduces the depth of a mapped circuit by taking the cuts on the critical paths, writing their function as a sum of products and rebuilding each as a balanced tree of ANDs and ORs, then recovering area where the paths have slack. The delay recipes of the timing-driven `logic_opt` jobs run SOP balancing before depth-preserving rewriting and balancing. We take the method for critical cones only, not the full flow of the paper."
 
+[berman90]
+authors = ["C.L. Berman", "D.J. Hathaway", "A.S. LaPaugh", "L.H. Trevillyan"]
+title = "Efficient techniques for timing correction"
+venue = "IEEE International Symposium on Circuits and Systems"
+pages = "415-419"
+year = 1990
+doi = "10.1109/ISCAS.1990.112064"
+summary = "Gives the generalised select transform: a node on a late path is cofactored on its latest input, both cofactors are built from the early inputs, and one select at the output picks between them, so the late input passes two gates whatever the depth of the cone it entered. The pass `late_cofactor` of the stage `logic_opt` (`sc_logic::cofactor`) takes it for the roots with a negative slack in a trial map. The other timing corrections of the paper are not taken."
+
+[mishchenko10]
+authors = ["Alan Mishchenko", "Robert Brayton", "Stephen Jang"]
+title = "Global delay optimization using structural choices"
+venue = "ACM/SIGDA International Symposium on Field Programmable Gate Arrays (FPGA 2010)"
+pages = "181-184"
+year = 2010
+doi = "10.1145/1723112.1723144"
+summary = "Finds the timing-critical nodes, takes a window of each with its timing-critical leaves, cofactors the node on those leaves with constants propagated and joins the cofactors by selects, adding the result as a structural choice for the mapper. The pass `late_cofactor` (`sc_logic::cofactor`) takes the window and the cofactoring on one critical signal at a time, with a window of every path from the signal to the root, and replaces the root when its level falls instead of adding a choice."
+
 [mishchenko11b]
 authors = ["Alan Mishchenko", "Robert Brayton", "Jie-Hong R. Jiang", "Stephen Jang"]
 title = "Scalable don't-care-based logic optimization and resynthesis"

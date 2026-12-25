@@ -94,8 +94,9 @@ synth.check
 5. [Restructuring on the placed netlist](/design/frontend-and-synthesis/timing-driven/placed-restructuring/): the phase `restructure` of `optimize`, which covers the critical logic of a placed netlist again, repairs the result and keeps it when the placed timer is better.
 6. [Area recovery on the placed netlist](/design/frontend-and-synthesis/timing-driven/placed-area-recovery/): the phase `recovery` of `optimize`, which takes cells one size down after the setup repair while the design rules hold and every setup endpoint keeps the margin.
 7. [Logic and datapath by slack](/design/frontend-and-synthesis/timing-driven/logic-and-datapath/): the move loop, cone replacement, delay commands by slack class, datapath regions and swaps.
-8. [Verification](/design/frontend-and-synthesis/timing-driven/verification/): external verdicts, technologies, benchmarks and the gate of each stage.
-9. [Extension points](/design/frontend-and-synthesis/timing-driven/extension-points/): the interfaces that keep other methods possible and the experiments that compare them.
+8. [Late cofactoring before the map](/design/frontend-and-synthesis/timing-driven/late-cofactoring/): the pass `late_cofactor` of the stage `logic_opt`, which moves a signal that enters the cone of a failing root deep to a select at the root.
+9. [Verification](/design/frontend-and-synthesis/timing-driven/verification/): external verdicts, technologies, benchmarks and the gate of each stage.
+10. [Extension points](/design/frontend-and-synthesis/timing-driven/extension-points/): the interfaces that keep other methods possible and the experiments that compare them.
 
 ## Decisions
 
