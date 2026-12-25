@@ -19,6 +19,10 @@
 //! netlist, as in the argument of the page: gold may choose it. So a difference that is found is no
 //! difference of the design yet: the caller replays the run on the miter, whose registers hold an x.
 //!
+//! With several clocks each step has a set of edges too. The runs of a word take them all together, at
+//! random, one at a time, or each clock at a rate of its own, and the solver any set. The two edges of a
+//! port alternate, by a level that the state has, as in the miter: a run with other edges is none.
+//!
 //! Every bound counts runs, steps, gates and conflicts. The tasks depend on the seed and the step only, and
 //! the first in order wins, so the answer is the same at any thread count.
 //!
@@ -34,6 +38,7 @@ use sc_api::diag::Diagnostic;
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Init, Lit};
 use sc_equiv_model::miter::RegBitRef;
+use sc_equiv_model::step::Step;
 use sc_equiv_search::SearchBudget;
 use sc_equiv_search::bmc::{BmcResult, bmc_with_job};
 use sc_kernel::{Job, try_map};
@@ -41,9 +46,9 @@ use sc_kernel::{Job, try_map};
 use super::Run;
 use super::graph::{Edge, Graph, mix};
 use super::points::{Point, What};
-use super::program::{Places, Program, State};
+use super::program::{Places, Program, State, Taken};
 use super::values::{self, Check, Values};
-use super::view::{Known, WIDE, Word, Words, next_of};
+use super::view::{Known, Logic, WIDE, Word, Words, next_of};
 
 /// The words of 64 runs of a generation, and the steps of one: of the first after the reset phase, and of
 /// those that go on from the states of the generation before.
@@ -128,6 +133,7 @@ const LATE: [u32; 3] = [0, 24, 96];
 struct Path {
     imp: Vec<bool>,
     gold: Vec<bool>,
+    levels: Vec<bool>,
     steps: Rows,
 }
 
@@ -137,6 +143,8 @@ pub(crate) struct Trail {
     /// The start of each register bit of the netlist and of gold.
     pub(crate) imp: Vec<(RegBitRef, bool)>,
     pub(crate) gold: Vec<(RegBitRef, bool)>,
+    /// The level of each clock port with both edges at the start.
+    pub(crate) levels: Vec<(String, bool)>,
     /// The inputs: the name, and how many inputs before it have the same one.
     pub(crate) inputs: Vec<(String, usize)>,
     /// The values of the inputs in each step.
@@ -192,6 +200,7 @@ struct Search<'a> {
     inputs: Vec<(String, usize)>,
     /// The position and the active level of each reset.
     resets: Vec<(usize, bool)>,
+    edges: Edges,
     /// The sets of input values that gold compares with: those that a run keeps, and the others.
     kept: Vec<Values>,
     moving: Vec<Values>,
@@ -210,13 +219,80 @@ struct Search<'a> {
     seed: u64,
 }
 
+/// How word `w` takes several clocks: all together, at random, one edge at a time, or each clock at a rate
+/// of its own. The next words have another way, and each way has words with all kinds of inputs.
+fn way(w: u64) -> u64 {
+    w >> 2 & 3
+}
+
+/// The inputs of the designs: by variable the position plus one, and for each its name and how many before it
+/// have the same one.
+fn inputs_of(step: &Step) -> (Vec<u32>, Vec<(String, usize)>) {
+    let mut input = vec![0; step.aig.num_vars() as usize + 1];
+    let mut inputs = Vec::new();
+    let mut times: BTreeMap<&str, usize> = BTreeMap::new();
+    let undefined: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
+    for (name, v) in step.aig.inputs() {
+        // An undefined bit of gold is an input of the graph and none of the design.
+        if undefined.contains(&v) {
+            continue;
+        }
+        let t = times.entry(name).or_default();
+        inputs.push((name.to_owned(), *t));
+        input[v as usize] = number(inputs.len());
+        *t += 1;
+    }
+    (input, inputs)
+}
+
+/// The positions `input` of the inputs by variable without the edges of the clocks.
+fn without_edges(step: &Step, input: &[u32]) -> Vec<u32> {
+    let mut out = input.to_vec();
+    for t in &step.ticks {
+        out[t.input.var() as usize] = 0;
+    }
+    out
+}
+
+/// The clock edges of a run with several clocks.
+struct Edges {
+    /// The position of the input of each edge.
+    ticks: Vec<usize>,
+    /// The ports with both edges: the inputs of the rising and the falling one, by position.
+    both: Vec<[usize; 2]>,
+    /// For each edge the first and the last one of its port, by position in `ticks`.
+    port: Vec<[usize; 2]>,
+}
+
+impl Edges {
+    /// The edges whose inputs are at the positions `ticks`.
+    fn new(step: &Step, ticks: Vec<usize>) -> Edges {
+        let same = |a: usize, b: usize| {
+            let port = |k: usize| step.ticks.get(k).map(|t| &t.event.port);
+            port(a).is_some() && port(a) == port(b)
+        };
+        // The rising edge comes right before the falling one.
+        let port: Vec<[usize; 2]> = (0..ticks.len())
+            .map(|k| {
+                [
+                    k - usize::from(k > 0 && same(k - 1, k)),
+                    k + usize::from(same(k, k + 1)),
+                ]
+            })
+            .collect();
+        let both = { port.iter().zip(0..) }.filter(|(p, k)| p[0] == *k && p[1] > *k);
+        let both = both.map(|(p, _)| p.map(|k| ticks[k])).collect();
+        Edges { ticks, both, port }
+    }
+}
+
 fn number(k: usize) -> u32 {
     u32::try_from(k).unwrap_or(u32::MAX)
 }
 
-/// The inputs that are no part of a word and no reset, [`QUIET_INPUTS`] at most and those of narrow ports first:
+/// The inputs that are no part of a word, no reset and no edge of a clock (`others`), [`QUIET_INPUTS`] at most and those of narrow ports first:
 /// an enable is worth more than a bit of a wide bus.
-fn quiet(inputs: &[(String, usize)], in_word: &[bool], resets: &[(usize, bool)]) -> Vec<usize> {
+fn quiet(inputs: &[(String, usize)], in_word: &[bool], others: &BTreeSet<usize>) -> Vec<usize> {
     let port = |k: usize| {
         let name = inputs[k].0.as_str();
         name.rsplit_once('[').map_or(name, |n| n.0)
@@ -225,7 +301,7 @@ fn quiet(inputs: &[(String, usize)], in_word: &[bool], resets: &[(usize, bool)])
     for k in 0..inputs.len() {
         *width.entry(port(k)).or_default() += 1;
     }
-    let alone = (0..inputs.len()).filter(|k| !in_word[*k] && resets.iter().all(|r| r.0 != *k));
+    let alone = (0..inputs.len()).filter(|k| !in_word[*k] && !others.contains(k));
     let mut out: Vec<usize> = alone.collect();
     out.sort_by_key(|k| (width[port(*k)], *k));
     out.truncate(QUIET_INPUTS);
@@ -275,39 +351,36 @@ impl<'a> Search<'a> {
             std::mem::swap(&mut stack, &mut next);
             steps += 1;
         }
-        let mut input = vec![0; n];
-        let mut inputs = Vec::new();
-        let mut times: BTreeMap<&str, usize> = BTreeMap::new();
-        let undefined: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
-        for (name, v) in step.aig.inputs() {
-            // An undefined bit of gold is an input of the graph and none of the design.
-            if undefined.contains(&v) {
-                continue;
-            }
-            let t = times.entry(name).or_default();
-            inputs.push((name.to_owned(), *t));
-            input[v as usize] = number(inputs.len());
-            *t += 1;
-        }
+        let (input, inputs) = inputs_of(step);
         let at = |l: Lit| (input[l.var() as usize] as usize).checked_sub(1);
         let resets = step.resets.iter();
         let resets: Vec<(usize, bool)> = resets.filter_map(|r| Some((at(r.2)?, r.1))).collect();
+        let edges = Edges::new(
+            step,
+            step.ticks.iter().filter_map(|t| at(t.input)).collect(),
+        );
+        // An edge is no value that gold compares with.
+        let data = without_edges(step, &input);
         let mut sets = vec![0usize; inputs.len()];
         let mut in_word = vec![false; inputs.len()];
-        let all = values::of_gold(step, &input)?;
+        let all = values::of_gold(step, &data)?;
         for v in &all {
             for (k, _) in v {
                 sets[*k] += 1;
                 in_word[*k] |= v.len() >= WORD;
             }
         }
-        let codes = values::codes(step, &input)?;
+        let codes = values::codes(step, &data)?;
         for (bit, others, _) in codes.iter().flatten() {
             for k in others.iter().chain([bit]) {
                 in_word[*k] = true;
             }
         }
-        let quiet = quiet(&inputs, &in_word, &resets);
+        let others = resets
+            .iter()
+            .map(|r| r.0)
+            .chain(edges.ticks.iter().copied());
+        let quiet = quiet(&inputs, &in_word, &others.collect());
         let few = |v: &Values| v.iter().all(|(k, _)| sets[*k] <= KEPT);
         let (kept, moving) = all.into_iter().partition(few);
         let places = Places {
@@ -324,6 +397,7 @@ impl<'a> Search<'a> {
             imp,
             inputs,
             resets,
+            edges,
             kept,
             moving,
             codes,
@@ -333,6 +407,39 @@ impl<'a> Search<'a> {
             again: EVALUATED / 16,
             seed: mix(this.cfg.seed ^ 0x4875_6e74),
         })
+    }
+
+    /// One step of the program from `state` with the inputs that `input` gives by position. Of the two edges
+    /// of a port only the one that fits its level happens.
+    fn take<L: Logic>(
+        &self,
+        g: &mut L,
+        vals: &mut Vec<L::V>,
+        state: &State<L::V>,
+        input: &mut dyn FnMut(&mut L, usize) -> L::V,
+    ) -> Taken<L::V> {
+        if self.edges.both.is_empty() {
+            return self.program.take(g, vals, state, input);
+        }
+        let mut edges: Vec<(usize, L::V)> = Vec::new();
+        let mut levels = Vec::new();
+        for ([rise, fall], level) in self.edges.both.iter().zip(&state.levels) {
+            let (up, down) = (input(g, *rise), input(g, *fall));
+            let low = g.not(level);
+            let (up, down) = (g.and(&up, &low), g.and(&down, level));
+            let one = g.constant(true);
+            let zero = g.constant(false);
+            let now = g.mux(&down, &zero, level);
+            levels.push(g.mux(&up, &one, &now));
+            edges.extend([(*rise, up), (*fall, down)]);
+        }
+        let mut input = |g: &mut L, k: usize| match edges.iter().find(|e| e.0 == k) {
+            Some((_, on)) => on.clone(),
+            None => input(g, k),
+        };
+        let mut taken = self.program.take(g, vals, state, &mut input);
+        taken.next.levels = levels;
+        taken
     }
 
     /// The steps that `words` words may take when they evaluate [`EVALUATED`] gates, `most` at most.
@@ -380,9 +487,58 @@ impl<'a> Search<'a> {
                 None => value(g.start, u64::from(g.latch.var())),
             }
         });
+        // The words that take one clock after the other start low: the rising edge comes first.
+        let any = way(w) < 2;
+        let levels = 0..self.edges.both.len() as u64;
         State {
             gold: gold.collect(),
             imp,
+            levels: levels
+                .map(|k| if any { self.draw(w << 8 | 3, k) } else { 0 })
+                .collect(),
+        }
+    }
+
+    /// The steps of the reset phase of a run. With several clocks they are enough for each edge to
+    /// come as often as the phase needs, one after the other.
+    fn reset_steps(&self) -> u32 {
+        let edges = number(self.edges.ticks.len()).max(1);
+        self.this.cfg.reset_steps.saturating_mul(edges)
+    }
+
+    /// Whether edge `e` is asked for in step `t` of word `w`. A port with both edges drops the one that does
+    /// not fit its level.
+    fn tick(&self, w: u64, t: u32, e: usize) -> u64 {
+        let all = |on: bool| if on { u64::MAX } else { 0 };
+        let edges = self.edges.ticks.len() as u64;
+        let phase = self.reset_steps();
+        if t < phase {
+            let t = u64::from(t);
+            let steps = u64::from(self.this.cfg.reset_steps).max(1);
+            let [first, last] = self.edges.port[e];
+            // The place of the edge when the ports come one after the other, forwards or backwards.
+            let block = match w >> 4 & 1 {
+                0 => first as u64,
+                _ => edges - 1 - last as u64,
+            };
+            let own = (last - first + 1) as u64;
+            return match way(w) {
+                0 | 1 => u64::MAX,
+                2 => all(t % edges == e as u64),
+                _ => all((block * steps..(block + own) * steps).contains(&t)
+                    && (t - block * steps) % own == (e - first) as u64),
+            };
+        }
+        let draw = |j: u64| self.draw(w << 40 | u64::from(t) << 4 | j, self.edges.ticks[e] as u64);
+        match way(w) {
+            0 => u64::MAX,
+            1 => draw(3),
+            2 => all(self.draw(w << 40 | u64::from(t) << 4 | 3, u64::MAX) % edges == e as u64),
+            _ => match self.draw(w << 8 | 4, self.edges.port[e][0] as u64) % 3 {
+                0 => u64::MAX,
+                1 => draw(3),
+                _ => draw(3) & draw(4) & draw(5),
+            },
         }
     }
 
@@ -390,8 +546,11 @@ impl<'a> Search<'a> {
     /// inactive after it, but for one word in eight, where they come again. The other inputs keep a
     /// value for 1 to 32 steps, by the word and the input, and are mostly 0 or mostly 1 in some.
     fn input(&self, w: u64, t: u32, k: usize) -> u64 {
-        let reset_steps = self.this.cfg.reset_steps;
+        let reset_steps = self.reset_steps();
         let key = k as u64;
+        if let Some(e) = self.edges.ticks.iter().position(|e| *e == k) {
+            return self.tick(w, t, e);
+        }
         if let Some((_, high)) = self.resets.iter().find(|r| r.0 == k) {
             let active = if t < reset_steps {
                 u64::MAX
@@ -513,7 +672,7 @@ impl<'a> Search<'a> {
             let row = |k: usize| self.row_with(w + k as u64, t, &habits[k]);
             let rows: [Vec<u64>; WIDE] = std::array::from_fn(row);
             let mut input = |_: &mut Words, k: usize| std::array::from_fn(|w| rows[w][k]);
-            let taken = (self.program).take(&mut Words, &mut vals, &state, &mut input);
+            let taken = self.take(&mut Words, &mut vals, &state, &mut input);
             if !see(t, &taken.wrong, &state) {
                 return state;
             }
@@ -539,6 +698,7 @@ impl<'a> Search<'a> {
         State {
             imp: of(&state.imp),
             gold: of(&state.gold),
+            levels: of(&state.levels),
         }
     }
 
@@ -547,6 +707,7 @@ impl<'a> Search<'a> {
         State {
             imp: of(&state.imp),
             gold: of(&state.gold),
+            levels: of(&state.levels),
         }
     }
 
@@ -555,6 +716,7 @@ impl<'a> Search<'a> {
         State {
             imp: of(&state.imp),
             gold: of(&state.gold),
+            levels: of(&state.levels),
         }
     }
 
@@ -573,17 +735,18 @@ impl<'a> Search<'a> {
         let mut now = State {
             imp: of(&state.imp),
             gold: of(&state.gold),
+            levels: of(&state.levels),
         };
         let mut rows: Vec<Vec<Edge>> = Vec::new();
         let mut asked = 0;
         for t in 0..ahead {
             let mut row = vec![Edge::FALSE; self.inputs.len()];
             for (k, high) in &self.resets {
-                row[*k] = Edge::FALSE.flip((from + t < self.this.cfg.reset_steps) == *high);
+                row[*k] = Edge::FALSE.flip((from + t < self.reset_steps()) == *high);
             }
             let fixed: Vec<usize> = self.resets.iter().map(|r| r.0).collect();
             let mut seen = vec![false; row.len()];
-            let taken = (self.program).take(&mut graph, &mut vals, &now, &mut |g, k| {
+            let taken = self.take(&mut graph, &mut vals, &now, &mut |g, k| {
                 if !fixed.contains(&k) && !std::mem::replace(&mut seen[k], true) {
                     row[k] = g.leaf();
                 }
@@ -650,7 +813,7 @@ impl<'a> Search<'a> {
         let mut vals = Vec::new();
         for row in rows {
             let one = |_: &mut Word, k: usize| if row[k] { u64::MAX } else { 0 };
-            let taken = (self.program).take(&mut Word, &mut vals, &now, &mut { one });
+            let taken = self.take(&mut Word, &mut vals, &now, &mut { one });
             now = taken.next;
             wrong = taken.wrong.iter().map(|w| w & 1 == 1).collect();
         }
@@ -664,7 +827,7 @@ impl<'a> Search<'a> {
         starts: &[State<u64>; WIDE],
         (from, steps): (u32, u32),
     ) -> [Seen; WIDE] {
-        let reset_steps = self.this.cfg.reset_steps;
+        let reset_steps = self.reset_steps();
         // A state every few steps, at another place in each word.
         let per_word = number(STARTS.div_ceil(usize::try_from(RUNS).unwrap_or(1)));
         let every = steps / per_word;
@@ -699,6 +862,7 @@ impl<'a> Search<'a> {
         for (k, seen) in seen.iter_mut().enumerate() {
             seen.end = end.gold.iter().map(|x| x[k]).collect();
             seen.end_imp = end.imp.iter().map(|x| x[k]).collect();
+            seen.end_levels = end.levels.iter().map(|x| x[k]).collect();
         }
         seen
     }
@@ -787,7 +951,7 @@ impl<'a> Search<'a> {
             let mut has = vec![0; self.compares];
             let mut found = 0;
             for (k, (place, shows)) in shown.iter().enumerate() {
-                let is_late = place.2 > self.this.cfg.reset_steps + late;
+                let is_late = place.2 > self.reset_steps().saturating_add(late);
                 let is_new = found < FOUND && shows.iter().any(|p| has[*p] < ALIKE);
                 if is_late && (is_new || taken.contains(&k)) {
                     found += 1;
@@ -994,6 +1158,10 @@ impl<'a> Search<'a> {
                 .into_iter()
                 .map(known)
                 .collect(),
+            levels: gather(&mut |w| self.start(w).levels, &first)
+                .into_iter()
+                .map(known)
+                .collect(),
         };
         let mut vals = Vec::new();
         let mut has = vec![false; self.compares];
@@ -1005,9 +1173,9 @@ impl<'a> Search<'a> {
             });
             let row = gather(&mut |w| self.row(w, t), &now.collect::<Vec<_>>());
             let mut input = |_: &mut Known, k: usize| known(row[k]);
-            let taken = (self.program).take(&mut Known, &mut vals, &state, &mut input);
+            let taken = self.take(&mut Known, &mut vals, &state, &mut input);
             state = taken.next;
-            if t < self.this.cfg.reset_steps {
+            if t < self.reset_steps() {
                 continue;
             }
             // A lane without a run has no state that a run reaches.
@@ -1036,6 +1204,7 @@ impl<'a> Search<'a> {
         let mut path = Path {
             imp: start.imp.clone(),
             gold: start.gold.clone(),
+            levels: start.levels.clone(),
             steps: vec![],
         };
         for (k, (w, lane, from)) in stages.iter().enumerate() {
@@ -1076,6 +1245,11 @@ impl<'a> Search<'a> {
                 .iter()
                 .map(|g| g.bit)
                 .zip(path.gold.iter().copied())
+                .collect(),
+            levels: { self.edges.port.iter().zip(0..) }
+                .filter(|(p, k)| p[0] == *k && p[1] > *k)
+                .map(|(_, k)| step.ticks[k].event.port.clone())
+                .zip(path.levels.iter().copied())
                 .collect(),
             inputs: self.inputs.clone(),
             steps: path.steps.clone(),
@@ -1143,6 +1317,7 @@ struct Seen {
     /// The runs that show a compared bit that differs in some step.
     differ: u64,
     end_imp: Vec<u64>,
+    end_levels: Vec<u64>,
     wrong: u64,
 }
 
@@ -1155,6 +1330,7 @@ fn side_by_side(of: &[State<u64>; WIDE]) -> State<Wide> {
     State {
         imp: all(&|s| &s.imp),
         gold: all(&|s| &s.gold),
+        levels: all(&|s| &s.levels),
     }
 }
 
@@ -1172,6 +1348,7 @@ fn gather(seen: &[Seen], from: &[(usize, u32)]) -> State<u64> {
     State {
         imp: all(&|s| &s.end_imp),
         gold: all(&|s| &s.end),
+        levels: all(&|s| &s.end_levels),
     }
 }
 
@@ -1185,7 +1362,7 @@ pub(super) fn search(this: &Run<'_>, list: &[Point]) -> Result<Hunt, Diagnostic>
         return Ok(out);
     }
     let mut s = Search::new(this, list)?;
-    let mut from = this.cfg.reset_steps + STEPS;
+    let mut from = s.reset_steps().saturating_add(STEPS);
     let mut later = Vec::new();
     let mut newest = s.generation(0..RUNS, &[], (0, from), (&mut out, &mut later))?;
     // The first run of each word that has a register bit that differs, and the last states for the solver.

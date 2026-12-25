@@ -79,6 +79,10 @@ pub const EQV0037: Code = Code::error("EQV0037");
 pub const EQV0038: Code = Code::note("EQV0038");
 /// Entries of the record or names of registers that the register map leaves out.
 pub const EQV0039: Code = Code::note("EQV0039");
+/// The clock edges of a run with a list of clocks.
+pub const EQV0040: Code = Code::note("EQV0040");
+/// The edges that each of several clocks needs in the reset phase.
+pub const EQV0041: Code = Code::note("EQV0041");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -350,6 +354,28 @@ pub const CODES: &[CodeInfo] = &[
                       message names the lines of the record and the register bits. Look for a \
                       stale record or a renamed register. Severity: note.",
     },
+    CodeInfo {
+        code: EQV0040,
+        summary: "clock edges of the run",
+        explanation: "The run has a list of clocks, from the constraints or from `equiv.clock`. \
+                      The message names the edges that registers of the two designs use, and the \
+                      ports of the list that clock nothing. With more than one edge the result \
+                      holds for every order of them, also for several at once: no relation \
+                      between the clocks is used. With one edge every step has it. Severity: \
+                      note.",
+    },
+    CodeInfo {
+        code: EQV0041,
+        summary: "edges that each clock needs in the reset phase",
+        explanation: "The run has several clocks. The result assumes that every clock has its edge \
+                      at least `equiv.reset_steps` times while the resets are active, in any \
+                      order. The message gives for each edge how often it has to come before the \
+                      registers of the two designs agree. When a number is larger than \
+                      `equiv.reset_steps`, the outputs that read such a register are undecided: \
+                      set the knob to the largest one if the system resets that long. The \
+                      message also counts the entries that no number of edges settles, for \
+                      example a register that waits for one on another clock. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -378,7 +404,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 32);
+        assert_eq!(seen.len(), 34);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -412,6 +438,8 @@ mod tests {
             (EQV0037, Severity::Error),
             (EQV0038, Severity::Note),
             (EQV0039, Severity::Note),
+            (EQV0040, Severity::Note),
+            (EQV0041, Severity::Note),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

@@ -199,6 +199,12 @@ impl<'a> Lockstep<'a> {
             match self.step.resets.iter().find(|r| r.2.var() == v) {
                 Some(r) if (t < self.reset_steps) == r.1 => u64::MAX,
                 Some(_) => 0,
+                // Every clock has its edge in each step of the phase, and any of them after it.
+                None if t < self.reset_steps
+                    && self.step.ticks.iter().any(|t| t.input.var() == v) =>
+                {
+                    u64::MAX
+                }
                 None => mix(now ^ mix(u64::from(v))),
             }
         })

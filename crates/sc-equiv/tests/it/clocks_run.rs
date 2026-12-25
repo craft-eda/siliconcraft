@@ -1,0 +1,439 @@
+//! Netlist runs with several clocks: recorded gold `net_clk_*` against hand-written Sky130 netlists
+//! (needs `SC_SKY130_HD`, set by `nix develop`), right ones and ones with a register on a wrong clock, a
+//! wrong edge or a wrong reset.
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use crate::common::{accepted, checker, netlist_job, no_runner};
+use sc_api::diag::Severity;
+use sc_equiv::model::ir::{Edge, Level};
+use sc_equiv::model::seq::{ClockPort, ClockSpec};
+use sc_equiv::run::{NetlistJob, Report, run_netlist};
+use sc_equiv::testing::FakeMeter;
+use sc_equiv::verdict::{BitStatus, RunStatus};
+
+/// A gold design with the ports of its clocks and resets (all active low).
+struct Gold {
+    name: &'static str,
+    clocks: &'static [&'static str],
+    resets: &'static [&'static str],
+}
+
+const SYNC: Gold = Gold {
+    name: "net_clk_sync",
+    clocks: &["clk_a", "clk_b"],
+    resets: &[],
+};
+const HALF: Gold = Gold {
+    name: "net_clk_half",
+    clocks: &["clk_i"],
+    resets: &["rst_ni"],
+};
+const DOMAINS: Gold = Gold {
+    name: "net_clk_domains",
+    clocks: &["clk_a", "clk_b"],
+    resets: &["rst_an", "rst_bn"],
+};
+const FIFO: Gold = Gold {
+    name: "net_clk_fifo",
+    clocks: &["w_clk", "r_clk"],
+    resets: &["w_rst_n", "r_rst_n"],
+};
+
+fn job(d: &Path, gold: &Gold, text: &str) -> NetlistJob {
+    let mut j = netlist_job(d, gold.name, text);
+    let port = |p: &&str| ClockPort {
+        port: (*p).to_owned(),
+        pos: true,
+        neg: true,
+    };
+    j.clock = ClockSpec::Several(gold.clocks.iter().map(port).collect());
+    let reset = |r: &&str| ((*r).to_owned(), Level::Low);
+    j.resets = gold.resets.iter().map(reset).collect();
+    j
+}
+
+fn message(r: &Report, code: &str) -> String {
+    let found = r.diagnostics.iter().find(|d| d.code().as_str() == code);
+    found
+        .unwrap_or_else(|| panic!("no {code}: {:?}", r.diagnostics))
+        .message
+        .clone()
+}
+
+/// Runs a right netlist, which has to be equivalent, and gives the notes about the clocks and the reset
+/// phase and the verdict file.
+fn equivalent(gold: &Gold, text: &str) -> (String, String, String) {
+    let d = tempfile::tempdir().unwrap();
+    let meter = FakeMeter::open();
+    let r = run_netlist(&job(d.path(), gold, text), &checker(), &meter);
+    let status = r.verdict.status();
+    assert_eq!(status, RunStatus::Equivalent, "{:?}", r.diagnostics);
+    let notes = r.diagnostics.iter().all(|d| d.severity() == Severity::Note);
+    assert!(notes, "{:?}", r.diagnostics);
+    assert!(accepted(d.path()));
+    let verdict = std::fs::read_to_string(d.path().join("equiv/verdict.json")).unwrap();
+    (message(&r, "EQV0040"), message(&r, "EQV0041"), verdict)
+}
+
+/// Runs a wrong netlist, which has to be `different`, and gives the clock edges of the first trace and
+/// its waveform.
+fn different(gold: &Gold, text: &str) -> (String, String) {
+    let d = tempfile::tempdir().unwrap();
+    let meter = FakeMeter::open();
+    let r = run_netlist(&job(d.path(), gold, text), &no_runner(), &meter);
+    let status = r.verdict.status();
+    assert_eq!(status, RunStatus::Different, "{:?}", r.diagnostics);
+    let bits = r.verdict.bits().iter();
+    let first = { bits }
+        .position(|b| b.status == BitStatus::Different)
+        .unwrap();
+    let file = |ext: &str| {
+        let path = d.path().join(format!("equiv/cex/b{first}.{ext}"));
+        std::fs::read_to_string(path).unwrap()
+    };
+    (file("clocks"), file("vcd"))
+}
+
+const SYNC_NET: &str = "module net_clk_sync (clk_a, clk_b, d_i, q_o);
+  input clk_a, clk_b, d_i;
+  output q_o;
+  wire a, b;
+  sky130_fd_sc_hd__dfxtp_1 src_q_reg (.CLK(clk_a), .D(d_i), .Q(a));
+  sky130_fd_sc_hd__dfxtp_1 s1_q_reg (.CLK(clk_b), .D(a), .Q(b));
+  sky130_fd_sc_hd__dfxtp_1 s2_q_reg (.CLK(clk_b), .D(b), .Q(q_o));
+endmodule
+";
+
+#[test]
+fn a_synchroniser_is_proved_for_every_order_of_its_clocks() {
+    let (clocks, reset, verdict) = equivalent(&SYNC, SYNC_NET);
+    assert_eq!(
+        clocks,
+        "a step is any set of these clock edges, in every order: posedge clk_a, posedge clk_b"
+    );
+    assert_eq!(
+        reset,
+        "the register map holds when each clock edge comes this often in the reset phase, in any \
+         order: posedge clk_a 0, posedge clk_b 0; the run assumes 1 of each"
+    );
+    assert!(
+        verdict.contains(r#""clocks":[{"edge":"posedge clk_a","reset_edges":0}"#),
+        "{verdict}"
+    );
+}
+
+/// Each flop on the other clock, the two clocks swapped, and a flop on the falling edge: a run of the
+/// clocks shows it. The files of the trace name the edges.
+#[test]
+fn a_flop_of_a_synchroniser_on_a_wrong_clock_is_different() {
+    let on = |cell: &str, clk: &str| {
+        let line = SYNC_NET.lines().find(|l| l.contains(cell)).unwrap();
+        let other = line.replace("clk_a", clk).replace("clk_b", clk);
+        SYNC_NET.replace(line, &other)
+    };
+    for (cell, clk) in [("src_q", "clk_b"), ("s1_q", "clk_a"), ("s2_q", "clk_a")] {
+        let (edges, wave) = different(&SYNC, &on(cell, clk));
+        assert!(edges.starts_with("step 0: "), "{edges}");
+        assert!(edges.contains("posedge clk_a") && edges.contains("posedge clk_b"));
+        assert!(!edges.contains("negedge"), "{edges}");
+        for name in ["clock.posedge_clk_a", "clock.posedge_clk_b", "in.d_i"] {
+            assert!(wave.contains(name), "{wave}");
+        }
+        assert!(!wave.contains("in.posedge"), "{wave}");
+    }
+    let swapped = SYNC_NET
+        .replace(".CLK(clk_a)", ".CLK(clk_x)")
+        .replace(".CLK(clk_b)", ".CLK(clk_a)")
+        .replace(".CLK(clk_x)", ".CLK(clk_b)");
+    different(&SYNC, &swapped);
+    let falls = SYNC_NET
+        .replace(
+            "wire a, b;",
+            "wire a, b, n;\n  sky130_fd_sc_hd__conb_1 t0 (.HI(n), .LO());",
+        )
+        .replace(
+            "dfxtp_1 s2_q_reg (.CLK(clk_b), ",
+            "dfrtn_1 s2_q_reg (.CLK_N(clk_b), .RESET_B(n), ",
+        );
+    let (edges, wave) = different(&SYNC, &falls);
+    assert!(edges.contains("negedge clk_b"), "{edges}");
+    // Each step has one edge of the port at most, and the waveform has its level.
+    for l in edges.lines() {
+        assert!(!(l.contains("posedge clk_b") && l.contains("negedge clk_b")));
+    }
+    assert!(wave.contains("clock.clk_b "), "{wave}");
+}
+
+const HALF_NET: &str = "module net_clk_half (clk_i, rst_ni, d_i, q_o);
+  input clk_i, rst_ni, d_i;
+  output q_o;
+  wire a, b, x;
+  sky130_fd_sc_hd__dfrtp_1 first_q_reg (.CLK(clk_i), .D(d_i), .RESET_B(rst_ni), .Q(a));
+  sky130_fd_sc_hd__dfrtn_1 half_q_reg (.CLK_N(clk_i), .D(a), .RESET_B(rst_ni), .Q(b));
+  sky130_fd_sc_hd__xor2_1 g0 (.A(a), .B(b), .X(x));
+  sky130_fd_sc_hd__dfrtp_1 last_q_reg (.CLK(clk_i), .D(x), .RESET_B(rst_ni), .Q(q_o));
+endmodule
+";
+
+#[test]
+fn a_register_on_the_falling_edge_between_two_on_the_rising_one() {
+    let (clocks, ..) = equivalent(&HALF, HALF_NET);
+    assert_eq!(
+        clocks,
+        "a step is any set of these clock edges, in every order: posedge clk_i, negedge clk_i"
+    );
+    let rises = HALF_NET.replace(
+        "dfrtn_1 half_q_reg (.CLK_N(clk_i)",
+        "dfrtp_1 half_q_reg (.CLK(clk_i)",
+    );
+    let (edges, _) = different(&HALF, &rises);
+    let both = |l: &str| l.contains("posedge") && l.contains("negedge");
+    assert!(!edges.lines().any(both), "{edges}");
+    let late = HALF_NET.replace(
+        "dfrtp_1 last_q_reg (.CLK(clk_i)",
+        "dfrtn_1 last_q_reg (.CLK_N(clk_i)",
+    );
+    different(&HALF, &late);
+}
+
+const DOMAINS_NET: &str =
+    "module net_clk_domains (clk_a, rst_an, go_i, clk_b, rst_bn, pulse_o, busy_o);
+  input clk_a, rst_an, go_i, clk_b, rst_bn;
+  output pulse_o, busy_o;
+  wire t, tn, a, b, c;
+  sky130_fd_sc_hd__xor2_1 g0 (.A(t), .B(go_i), .X(tn));
+  sky130_fd_sc_hd__dfrtp_1 tog_q_reg (.CLK(clk_a), .D(tn), .RESET_B(rst_an), .Q(t));
+  sky130_fd_sc_hd__dfrtp_1 busy_q_reg (.CLK(clk_a), .D(go_i), .RESET_B(rst_an), .Q(busy_o));
+  sky130_fd_sc_hd__dfrtp_1 \\s_q_reg[0] (.CLK(clk_b), .D(t), .RESET_B(rst_bn), .Q(a));
+  sky130_fd_sc_hd__dfrtp_1 \\s_q_reg[1] (.CLK(clk_b), .D(a), .RESET_B(rst_bn), .Q(b));
+  sky130_fd_sc_hd__dfrtp_1 \\s_q_reg[2] (.CLK(clk_b), .D(b), .RESET_B(rst_bn), .Q(c));
+  sky130_fd_sc_hd__xor2_1 g1 (.A(b), .B(c), .X(pulse_o));
+endmodule
+";
+
+#[test]
+fn two_domains_with_resets_of_their_own() {
+    equivalent(&DOMAINS, DOMAINS_NET);
+    // A flop of one domain with the reset of the other one.
+    let other = DOMAINS_NET.replace(".D(b), .RESET_B(rst_bn)", ".D(b), .RESET_B(rst_an)");
+    different(&DOMAINS, &other);
+    // A synchronous reset: a pulse of the reset between two edges shows it, also where the next value
+    // at an edge is the same function.
+    let sync = DOMAINS_NET.replace(
+        "sky130_fd_sc_hd__dfrtp_1 busy_q_reg (.CLK(clk_a), .D(go_i), .RESET_B(rst_an), .Q(busy_o));",
+        "wire g, q;
+  sky130_fd_sc_hd__and2_1 g2 (.A(go_i), .B(rst_an), .X(g));
+  sky130_fd_sc_hd__dfxtp_1 busy_q_reg (.CLK(clk_a), .D(g), .Q(q));
+  sky130_fd_sc_hd__and2_1 g3 (.A(q), .B(rst_an), .X(busy_o));",
+    );
+    let (edges, _) = different(&DOMAINS, &sync);
+    let quiet = |l: &str| !l.contains("posedge clk_a");
+    assert!(edges.lines().any(quiet), "{edges}");
+}
+
+/// One side of the FIFO: `s` is the side, `o` the other one.
+fn fifo_side(t: &mut String, s: &str, o: &str, go: &str, ready: &str) {
+    let (clk, rst) = (format!("{s}_clk"), format!("{s}_rst_n"));
+    for (n, a, b) in [(0, "g", 0), (1, "g", 1)] {
+        let _ = writeln!(
+            t,
+            "  sky130_fd_sc_hd__xor2_1 {s}x{n} (.A({s}{a}{b}), .B({s}s2_{b}), .X({s}d{n}));"
+        );
+    }
+    // Full when both bits differ from the pointer of the other side, empty when none does.
+    let cell = if s == "w" { "nand2_1" } else { "or2_1" };
+    let out = if s == "w" { "Y" } else { "X" };
+    let _ = writeln!(
+        t,
+        "  sky130_fd_sc_hd__{cell} {s}r (.A({s}d0), .B({s}d1), .{out}({ready}));
+  sky130_fd_sc_hd__and2_1 {s}e (.A({go}), .B({ready}), .X({s}en));
+  sky130_fd_sc_hd__xor2_1 {s}n0 (.A({s}b0), .B({s}en), .X({s}b0n));
+  sky130_fd_sc_hd__and2_1 {s}c0 (.A({s}b0), .B({s}en), .X({s}c));
+  sky130_fd_sc_hd__xor2_1 {s}n1 (.A({s}b1), .B({s}c), .X({s}b1n));
+  sky130_fd_sc_hd__xor2_1 {s}gn (.A({s}b0n), .B({s}b1n), .X({s}g0n));"
+    );
+    let sync = if s == "w" { "rs" } else { "ws" };
+    for (name, d, q) in [
+        (
+            format!("{s}bin_q_reg[0]"),
+            format!("{s}b0n"),
+            format!("{s}b0"),
+        ),
+        (
+            format!("{s}bin_q_reg[1]"),
+            format!("{s}b1n"),
+            format!("{s}b1"),
+        ),
+        (
+            format!("{s}gray_q_reg[0]"),
+            format!("{s}g0n"),
+            format!("{s}g0"),
+        ),
+        (
+            format!("{s}gray_q_reg[1]"),
+            format!("{s}b1n"),
+            format!("{s}g1"),
+        ),
+        (
+            format!("{sync}1_q_reg[0]"),
+            format!("{o}g0"),
+            format!("{s}s1_0"),
+        ),
+        (
+            format!("{sync}1_q_reg[1]"),
+            format!("{o}g1"),
+            format!("{s}s1_1"),
+        ),
+        (
+            format!("{sync}2_q_reg[0]"),
+            format!("{s}s1_0"),
+            format!("{s}s2_0"),
+        ),
+        (
+            format!("{sync}2_q_reg[1]"),
+            format!("{s}s1_1"),
+            format!("{s}s2_1"),
+        ),
+    ] {
+        let _ = writeln!(
+            t,
+            "  sky130_fd_sc_hd__dfrtp_1 \\{name} (.CLK({clk}), .D({d}), .RESET_B({rst}), .Q({q}));"
+        );
+    }
+}
+
+/// The netlist of [`FIFO`].
+fn fifo() -> String {
+    let mut t =
+        "module net_clk_fifo (w_clk, w_rst_n, w_valid_i, w_ready_o, w_data_i, r_clk, r_rst_n, \
+                 r_ready_i, r_valid_o, r_data_o);
+  input w_clk, w_rst_n, w_valid_i, r_clk, r_rst_n, r_ready_i;
+  input [1:0] w_data_i;
+  output w_ready_o, r_valid_o;
+  output [1:0] r_data_o;
+  wire wd0, wd1, wen, wb0, wb1, wb0n, wb1n, wc, wg0, wg1, wg0n, ws1_0, ws1_1, ws2_0, ws2_1;
+  wire rd0, rd1, ren, rb0, rb1, rb0n, rb1n, rc, rg0, rg1, rg0n, rs1_0, rs1_1, rs2_0, rs2_1;
+  wire wb0i, row0, q00, q01, q10, q11, d00, d01, d10, d11;
+"
+        .to_owned();
+    // The two sides are alike: the enable, the binary pointer and its next value, the gray one, and the
+    // two flops for the gray pointer of the other side.
+    for (s, o, go, ready) in [
+        ("w", "r", "w_valid_i", "w_ready_o"),
+        ("r", "w", "r_ready_i", "r_valid_o"),
+    ] {
+        fifo_side(&mut t, s, o, go, ready);
+    }
+    t.push_str(
+        "  sky130_fd_sc_hd__inv_1 i0 (.A(wb0), .Y(wb0i));
+  sky130_fd_sc_hd__and2_1 we0 (.A(wen), .B(wb0i), .X(row0));\n",
+    );
+    for b in 0..2 {
+        for (row, en) in [(0, "row0"), (1, "wc")] {
+            let _ = writeln!(
+                t,
+                "  sky130_fd_sc_hd__mux2_1 m{row}{b} (.A0(q{row}{b}), .A1(w_data_i[{b}]), .S({en}), \
+                 .X(d{row}{b}));
+  sky130_fd_sc_hd__dfxtp_1 \\mem_q_reg[{row}][{b}] (.CLK(w_clk), .D(d{row}{b}), .Q(q{row}{b}));"
+            );
+        }
+        let _ = writeln!(
+            t,
+            "  sky130_fd_sc_hd__mux2_1 o{b} (.A0(q0{b}), .A1(q1{b}), .S(rb0), .X(r_data_o[{b}]));"
+        );
+    }
+    t.push_str("endmodule\n");
+    t
+}
+
+#[test]
+fn an_asynchronous_fifo_is_proved() {
+    let (clocks, _, verdict) = equivalent(&FIFO, &fifo());
+    assert!(clocks.ends_with("posedge w_clk, posedge r_clk"), "{clocks}");
+    assert!(verdict.contains("posedge r_clk"), "{verdict}");
+}
+
+/// A flop of the pointer that crosses is on the clock that it comes from, or a row of the memory is on
+/// the clock of the reader.
+#[test]
+fn a_fifo_with_a_flop_on_the_wrong_clock_is_different() {
+    let net = fifo();
+    for name in [
+        "ws1_q_reg[0]",
+        "rs2_q_reg[1]",
+        "wgray_q_reg[0]",
+        "mem_q_reg[1][0]",
+    ] {
+        let line = net.lines().find(|l| l.contains(name)).unwrap();
+        let other = if line.contains(".CLK(w_clk)") {
+            line.replace(".CLK(w_clk)", ".CLK(r_clk)")
+        } else {
+            line.replace(".CLK(r_clk)", ".CLK(w_clk)")
+        };
+        assert_ne!(line, other);
+        different(&FIFO, &net.replace(line, &other));
+    }
+}
+
+/// With one edge in use the list is the same run as that clock alone: the same files, byte by byte.
+#[test]
+fn a_list_with_one_clock_in_use_has_the_certificate_of_that_clock() {
+    let gate = "module net_gate (clk_i, rst_ni, en_i, d_i, q_o);
+  input clk_i, rst_ni, en_i, d_i;
+  output q_o;
+  wire gclk;
+  sky130_fd_sc_hd__dlclkp_1 g0 (.CLK(clk_i), .GATE(en_i), .GCLK(gclk));
+  sky130_fd_sc_hd__dfrtp_1 q_o_reg (.CLK(gclk), .D(d_i), .RESET_B(rst_ni), .Q(q_o));
+endmodule
+";
+    let gold = Gold {
+        name: "net_gate",
+        clocks: &["clk_i"],
+        resets: &["rst_ni"],
+    };
+    let run = |one: bool| {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = job(d.path(), &gold, gate);
+        if one {
+            j.clock = ClockSpec::One {
+                port: "clk_i".to_owned(),
+                edge: Edge::Pos,
+            };
+        }
+        let r = run_netlist(&j, &checker(), &FakeMeter::open());
+        assert_eq!(r.verdict.status(), RunStatus::Equivalent);
+        let clocks = r.diagnostics.iter().any(|d| d.code().as_str() == "EQV0041");
+        assert!(!clocks, "{:?}", r.diagnostics);
+        [
+            "cert/step.aig",
+            "cert/step.claims",
+            "cert/cones.cert",
+            "verdict.json",
+            "points.tsv",
+        ]
+        .map(|f| std::fs::read(d.path().join("equiv").join(f)).unwrap())
+    };
+    assert_eq!(run(true), run(false));
+}
+
+/// A clock that the run does not name is a refusal with its name.
+#[test]
+fn the_list_of_the_clocks_is_complete() {
+    let d = tempfile::tempdir().unwrap();
+    let mut j = job(d.path(), &SYNC, SYNC_NET);
+    let ClockSpec::Several(ports) = &mut j.clock else {
+        panic!("a list of clocks");
+    };
+    ports.truncate(1);
+    let r = run_netlist(&j, &no_runner(), &FakeMeter::open());
+    assert_eq!(r.verdict.status(), RunStatus::Refused);
+    let text = message(&r, "EQV0317");
+    assert!(text.contains("the input port `clk_b`"), "{text}");
+    assert!(
+        text.contains("1 more registers and clock gates are on this net"),
+        "{text}"
+    );
+}

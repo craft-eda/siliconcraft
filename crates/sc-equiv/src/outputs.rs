@@ -16,6 +16,7 @@
 //! equiv/cex/b<i>.witness        the checked counterexample of bad i
 //! equiv/cex/b<i>.confirm        what the check of the gold start said about it
 //! equiv/cex/b<i>.vcd            the same trace as a waveform of gold and impl names
+//! equiv/cex/b<i>.clocks         with several clocks the edges of each step of the trace
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -127,6 +128,12 @@ impl Layout {
     #[must_use]
     pub fn cex_vcd(&self, i: u32) -> PathBuf {
         self.root.join(format!("cex/b{i}.vcd"))
+    }
+
+    /// The clock edges of the counterexample of bad `i`.
+    #[must_use]
+    pub fn cex_clocks(&self, i: u32) -> PathBuf {
+        self.root.join(format!("cex/b{i}.clocks"))
     }
 }
 

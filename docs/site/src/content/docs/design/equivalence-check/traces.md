@@ -44,11 +44,11 @@ The traces and the stop point of the work limit do not depend on the host; only 
 
 ## Trace format
 
-A trace holds the value of every latch before step 0 and the inputs of each step. A latch with a reset value carries that value; a free latch carries its value from the model. The trace is written in the AIGER witness format by `sc_equiv_aig::write_trace` (the property line names the target as `b<index>`) and read by `read_witness`.
+A trace holds the value of every latch before step 0 and the inputs of each step. With several clocks the clock edges of a step are inputs too, and the levels of the ports with both edges are latches. `equiv/cex/b<i>.clocks` lists the edges of each step in words. A latch with a reset value carries that value; a free latch carries its value from the model. The trace is written in the AIGER witness format by `sc_equiv_aig::write_trace` (the property line names the target as `b<index>`) and read by `read_witness`.
 
 ## Confirmation and output
 
-The trace check evaluates the AIG on the trace and requires the target in the last step ([Trace check](/design/equivalence-check/certificates/#trace-check)). For a difference the bounded search then answers one more question: with the start of the netlist and the inputs of the trace fixed, is there a start of gold that keeps the bit equal (rule "paired start" of [Semantics](/design/equivalence-check/semantics/#state))? A difference that is confirmed is written as a waveform with `write_vcd`.
+The trace check evaluates the AIG on the trace and requires the target in the last step ([Trace check](/design/equivalence-check/certificates/#trace-check)). For a difference the bounded search then answers one more question: with the start of the netlist and the inputs of the trace fixed, is there a start of gold that keeps the bit equal (rule "paired start" of [Semantics](/design/equivalence-check/semantics/#state))? A difference that is confirmed is written as a waveform with `write_vcd`. With several clocks it has a signal `clock.<edge>_<port>` for each edge, 1 in the steps that have it, and the level of each port with both edges.
 
 A cover target that no run reaches within the bound (`NoneUpTo`) is open, unless a proof says that gold never defines the bit. The bit is then `undecided`.
 

@@ -68,6 +68,7 @@ pub(super) fn refuted(
         bit[g.latch.var() as usize] = k;
     }
     let undefined: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
+    let ticks: BTreeSet<u32> = step.ticks.iter().map(|t| t.input.var()).collect();
     let live = reached(step, step.gold.iter().flat_map(|g| [g.next, g.undefined]));
     let words: Vec<u64> = (0..WORDS).collect();
     let found = try_map(&words, |_, w| {
@@ -105,6 +106,8 @@ pub(super) fn refuted(
                 let x = match step.resets.iter().find(|r| r.2.var() == v) {
                     Some(r) if (t < reset_steps) == r.1 => u64::MAX,
                     Some(_) => 0,
+                    // Every clock has its edge in each step of the phase, and any of them after it.
+                    None if t < reset_steps && ticks.contains(&v) => u64::MAX,
                     None => mix(now ^ mix(u64::from(v))),
                 };
                 (x, !x)

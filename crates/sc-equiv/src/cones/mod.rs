@@ -1142,8 +1142,10 @@ fn defined(
         for k in (0..step.gold.len()).filter(|k| !out.held[*k]) {
             proved.remove(k);
         }
+        // With several clocks the phase can be longer than its number.
+        let least = if step.ticks.is_empty() { 2 } else { 1 };
         let is_early =
-            |k: &usize| step.compares[*k].kind == BadKind::CellInput && cfg.reset_steps > 1;
+            |k: &usize| step.compares[*k].kind == BadKind::CellInput && cfg.reset_steps >= least;
         let (early, after): (Vec<usize>, Vec<usize>) = left.iter().copied().partition(is_early);
         let ask = vacuous::Asked {
             after: &after,
@@ -1154,7 +1156,11 @@ fn defined(
             let map = proved.carry(step, &new);
             Ok((new, map))
         };
-        let before = cfg.reset_steps.max(1);
+        let before = if step.ticks.is_empty() {
+            cfg.reset_steps.max(1)
+        } else {
+            cfg.reset_steps.min(1)
+        };
         never = vacuous::find(step, &proved, ask, before, (&run.effort, job), &mut again)?;
     }
     let open: Vec<u32> = (missed(&runs, &never).into_iter())

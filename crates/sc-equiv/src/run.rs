@@ -36,7 +36,7 @@ use std::time::Duration;
 use sc_api::diag::Diagnostic;
 use sc_api::live::{Live, PhaseGuard};
 use sc_equiv_aig::Model as TraceModel;
-use sc_equiv_aig::{Aig, Form, Init, Lit, NameTable, Side, Trace, eval, write_trace};
+use sc_equiv_aig::{Aig, Form, Init, Lit, Side, Trace, eval, write_trace};
 use sc_equiv_model::blast::mul::MulArch;
 pub use sc_equiv_model::cells::BlackBoxEntry;
 use sc_equiv_model::cells::{CellLib, from_liberty};
@@ -56,7 +56,8 @@ use sc_equiv_search::{SearchBudget, SearchStop};
 use crate::budget::{Budget, Meter};
 use crate::codes::{
     EQV0005, EQV0007, EQV0008, EQV0010, EQV0013, EQV0015, EQV0016, EQV0020, EQV0021, EQV0022,
-    EQV0023, EQV0026, EQV0027, EQV0033, EQV0034, EQV0035, EQV0037, EQV0038, EQV0039,
+    EQV0023, EQV0026, EQV0027, EQV0033, EQV0034, EQV0035, EQV0037, EQV0038, EQV0039, EQV0040,
+    EQV0041,
 };
 use crate::cones;
 use crate::cones::cover::Shows;
@@ -571,6 +572,8 @@ struct State {
     wire_diff: Option<Diagnostic>,
     /// The held inputs and the ports left out of the miter, for the verdict.
     held: sc_equiv_model::miter::Held,
+    /// The clock edges of a run with several and what the reset phase needs of each, for the verdict.
+    clocks: Vec<(String, u32)>,
 }
 
 /// What the gold start checks of one search cost.
@@ -714,7 +717,8 @@ fn run(
         std::mem::take(&mut st.tools),
     )
     .with_held(std::mem::take(&mut st.held))
-    .with_chosen(st.chosen);
+    .with_chosen(st.chosen)
+    .with_clocks(std::mem::take(&mut st.clocks));
     // A refusal says so itself (`EQV0005` with its reasons); the summary of a verdict adds the
     // hint for an empty set of bits only when nothing was refused.
     let mut diagnostics = std::mem::take(&mut st.diags);
@@ -1242,19 +1246,28 @@ fn settle(st: &mut State, c: Checked, path: &Path) -> bool {
 
 /// The waveform of a counterexample: the inputs, the declared register bits of both sides and
 /// the bad.
-fn write_waveform(
-    st: &mut State,
-    model: &Aig,
-    names: &NameTable,
-    trace: &Trace,
-    bad: u32,
-    path: &Path,
-) {
+fn write_waveform(st: &mut State, m: &Miter, trace: &Trace, bad: u32, path: &Path) {
+    let (model, names) = (&m.model, &m.names);
     let ev = eval(model, trace);
-    let mut signals: Vec<(String, Vec<Lit>)> = model
-        .inputs()
-        .map(|(n, v)| (format!("in.{n}"), vec![Lit::new(v, false)]))
-        .collect();
+    // With several clocks: whether each edge comes in the step, and the level before the step of a
+    // port that has both.
+    let mut signals: Vec<(String, Vec<Lit>)> = Vec::new();
+    for t in &m.ticks {
+        signals.push((format!("clock.{}", t.event), vec![t.on]));
+        if let Some(l) = t.level {
+            let name = format!("clock.{}", t.event.port);
+            if signals.iter().all(|s| s.0 != name) {
+                signals.push((name, vec![l]));
+            }
+        }
+    }
+    let asked: BTreeSet<u32> = m.ticks.iter().map(|t| t.input.var()).collect();
+    signals.extend(
+        model
+            .inputs()
+            .filter(|(_, v)| !asked.contains(v))
+            .map(|(n, v)| (format!("in.{n}"), vec![Lit::new(v, false)])),
+    );
     for (id, side, name) in names.iter() {
         let Some(l) = model.latches().get(id.index()) else {
             continue;
@@ -1275,6 +1288,36 @@ fn write_waveform(
     } else if let Err(d) = write_file(path, &out) {
         st.diags.push(d);
     }
+}
+
+/// Writes what a reader looks at for the run `trace` that shows bit `target`: the waveform, and the clock
+/// edges with several clocks.
+fn put_views(cx: &Ctx<'_>, st: &mut State, m: &Miter, (trace, target): (&Trace, u32)) {
+    write_waveform(st, m, trace, target, &cx.layout.cex_vcd(target));
+    if m.ticks.is_empty() {
+        return;
+    }
+    let text = clock_edges(m, trace);
+    if let Err(d) = write_file(&cx.layout.cex_clocks(target), text.as_bytes()) {
+        st.diags.push(d);
+    }
+}
+
+/// The clock edges of each step of a trace, one line for each.
+fn clock_edges(m: &Miter, trace: &Trace) -> String {
+    let ev = eval(&m.model, trace);
+    let mut out = String::new();
+    for step in 0..trace.steps.len() {
+        let on = m.ticks.iter().filter(|t| ev.value(step, t.on));
+        let on: Vec<String> = on.map(|t| t.event.to_string()).collect();
+        let on = if on.is_empty() {
+            "none".to_owned()
+        } else {
+            on.join(", ")
+        };
+        let _ = writeln!(out, "step {step}: {on}");
+    }
+    out
 }
 
 /// Whether the certificate check failed in a way that is a defect of the run, not a missing
@@ -1434,6 +1477,7 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
         Err(ds) => return refuse(st, ds),
     };
     st.held = step.held.clone();
+    st.diags.extend(clock_note(job.clock, &step));
     for (name, n) in [
         ("inputs", step.aig.num_inputs()),
         ("gold-register-bits", step.gold.len()),
@@ -1499,6 +1543,7 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
     put_shows(cx, st, &std::mem::take(&mut found.shows));
     flush_stats(cx, st);
     cone_diagnostics(st, &found);
+    reset_edges(st, &step, (&found.needs, found.never), job.reset_steps);
     let proved: Vec<bool> = st
         .bits
         .iter()
@@ -1515,6 +1560,55 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
         }
     }
     show_difference(cx, st, &proved, found);
+}
+
+/// The clock edges that the registers of the two designs use, for a run with a list of clocks.
+fn clock_note(clock: &ClockSpec, step: &Step) -> Option<Diagnostic> {
+    if !matches!(clock, ClockSpec::Several(_)) {
+        return None;
+    }
+    let of = |v: &[String]| v.join(", ");
+    let events: Vec<String> = step.clocks.events.iter().map(ToString::to_string).collect();
+    let mut text = match events.len() {
+        0 => "no register is on a clock of the run".to_owned(),
+        1 => format!("every step is the clock edge {}", of(&events)),
+        _ => format!(
+            "a step is any set of these clock edges, in every order: {}",
+            of(&events)
+        ),
+    };
+    if !step.clocks.idle.is_empty() {
+        text = format!("{text}; nothing is clocked by {}", of(&step.clocks.idle));
+    }
+    Some(Diagnostic::new(EQV0040, text))
+}
+
+/// Says how often each clock edge has to come in the reset phase of a run with several.
+fn reset_edges(st: &mut State, step: &Step, (needs, never): (&[u32], u64), steps: u32) {
+    if needs.is_empty() {
+        return;
+    }
+    let events = step.ticks.iter().map(|t| t.event.to_string());
+    st.clocks = events.zip(needs.iter().copied()).collect();
+    let list: Vec<String> = st.clocks.iter().map(|(e, n)| format!("{e} {n}")).collect();
+    let most = needs.iter().copied().max().unwrap_or(0);
+    let what = if never == 0 {
+        "the register map holds".to_owned()
+    } else {
+        format!(
+            "{never} entries of the register map need an order of the edges or do not hold, and the \
+             others hold"
+        )
+    };
+    let mut text = format!(
+        "{what} when each clock edge comes this often in the reset phase, in any order: {}; the run \
+         assumes {steps} of each",
+        list.join(", ")
+    );
+    if most > steps {
+        text = format!("{text}, which is not enough: `equiv.reset_steps` has to be {most}");
+    }
+    st.diags.push(Diagnostic::new(EQV0041, text));
 }
 
 /// Reports why the check ended without a result: the guard, a changed input, a cancelled job or a
@@ -1630,6 +1724,10 @@ fn certify_cones(
     );
     match checked {
         Ok(s) => {
+            // What is proved rests on the numbers of the checker, not on those of the search.
+            for ((_, n), checked) in st.clocks.iter_mut().zip(&s.needs) {
+                *n = *checked;
+            }
             st.chosen = s.chosen + s.reset_chosen;
             for (name, n) in [
                 ("cert-points", s.points),
@@ -1866,8 +1964,7 @@ fn cone_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool], trails: &[Trai
                 }
                 found += 1;
                 st.bits[target as usize].status = BitStatus::Different;
-                let vcd = cx.layout.cex_vcd(target);
-                write_waveform(st, &m.model, &m.names, &trace, target, &vcd);
+                put_views(cx, st, &m, (&trace, target));
             }
             misses += u32::from(found == before);
         }
@@ -1918,6 +2015,11 @@ pub(crate) fn miter_trace(m: &Miter, t: &Trail) -> Trace {
         *k += 1;
         input_of.insert(v, i);
     }
+    let level_of = |l: Lit| {
+        let tick = m.ticks.iter().find(|t| t.level == Some(l))?;
+        let of = t.levels.iter().find(|x| x.0 == tick.event.port);
+        of.map(|x| x.1)
+    };
     let imp: std::collections::BTreeMap<RegBitRef, bool> = t.imp.iter().copied().collect();
     let gold: std::collections::BTreeMap<RegBitRef, bool> = t.gold.iter().copied().collect();
     // The start that a pair of registers shares is an input.
@@ -1934,15 +2036,17 @@ pub(crate) fn miter_trace(m: &Miter, t: &Trail) -> Trace {
         out
     });
     let init = m.model.latches().iter().map(|l| {
-        let of = m.reg_bits.get(&Lit::new(l.var, false));
+        let lit = Lit::new(l.var, false);
+        let of = m.reg_bits.get(&lit);
         let x = of.and_then(|(side, bit)| match side {
-            Side::Gold => gold.get(bit),
-            Side::Impl => imp.get(bit),
+            Side::Gold => gold.get(bit).copied(),
+            Side::Impl => imp.get(bit).copied(),
         });
+        let x = x.or_else(|| level_of(lit));
         match l.init {
             Init::Zero => false,
             Init::One => true,
-            Init::Free => x.copied().unwrap_or(false),
+            Init::Free => x.unwrap_or(false),
         }
     });
     Trace {
@@ -2575,6 +2679,7 @@ mod tests {
         reg_bits.insert(gl, (sc_equiv_aig::Side::Gold, bit));
         reg_bits.insert(il, (sc_equiv_aig::Side::Impl, bit));
         Miter {
+            ticks: Vec::new(),
             model,
             cover,
             first: None,

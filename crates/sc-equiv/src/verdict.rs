@@ -245,6 +245,8 @@ pub struct Verdict {
     held: Held,
     /// The claims that hold for chosen values of undefined bits only.
     chosen: u64,
+    /// The clock edges of a run with several, each with the number that the reset phase needs.
+    clocks: Vec<(String, u32)>,
 }
 
 impl Verdict {
@@ -301,6 +303,7 @@ impl Verdict {
             tools,
             held: Held::default(),
             chosen: 0,
+            clocks: Vec::new(),
         }
     }
 
@@ -309,6 +312,14 @@ impl Verdict {
     #[must_use]
     pub fn with_chosen(mut self, n: u64) -> Self {
         self.chosen = n;
+        self
+    }
+
+    /// The same verdict of a run with several clocks: their edges, each with the number of times that it
+    /// has to come in the reset phase. The result assumes that and no order, so `verdict.json` says it.
+    #[must_use]
+    pub fn with_clocks(mut self, clocks: Vec<(String, u32)>) -> Self {
+        self.clocks = clocks;
         self
     }
 
@@ -383,6 +394,11 @@ impl Verdict {
         // Likewise only a run with such claims.
         if self.chosen > 0 {
             value["claims_on_chosen_values"] = json!(self.chosen);
+        }
+        // And only a run with several clocks.
+        if !self.clocks.is_empty() {
+            let clock = |(edge, n): &(String, u32)| json!({"edge": edge, "reset_edges": n});
+            value["clocks"] = self.clocks.iter().map(clock).collect();
         }
         String::from_utf8_lossy(&canonical_bytes(&value)).into_owned()
     }

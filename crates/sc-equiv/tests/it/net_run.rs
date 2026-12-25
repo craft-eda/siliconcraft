@@ -1164,7 +1164,7 @@ fn a_clock_pin_off_the_clock_is_eqv0344() {
     assert_eq!(code, "EQV0344");
     assert!(
         msg.contains(
-            "clock pin `clk` of library cell instance `wide` is not on the clock of the run"
+            "clock pin `clk` of library cell instance `wide` is not on a clock of the run"
         ),
         "{msg}"
     );

@@ -21,6 +21,8 @@ use super::view::{Logic, get, next_of};
 pub(super) struct State<V> {
     pub(super) imp: Vec<V>,
     pub(super) gold: Vec<V>,
+    /// The level of each clock port with both edges. [`super::hunt`] has them; a step here gives none.
+    pub(super) levels: Vec<V>,
 }
 
 /// What a step gives.
@@ -184,6 +186,7 @@ impl Program {
         let mut next = State {
             imp: vec![zero.clone(); self.bits.0],
             gold: vec![zero; self.bits.1],
+            levels: Vec::new(),
         };
         for (k, n) in &self.imp {
             next.imp[*k as usize] = get(g, vals, *n);

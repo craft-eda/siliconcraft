@@ -43,6 +43,8 @@ use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::model::step::{Step, one_step};
 use sc_equiv::model::verify::verify;
 
+use crate::cones_clocks::{PORTS, Seen, both_ports, check_miter, port_sig, spread};
+
 pub struct R(pub u64);
 
 impl R {
@@ -360,8 +362,9 @@ fn next_state(b: &mut B, r: &mut R, pool: &[SigId], q: SigId) -> (SigId, Bits4) 
     (b.node(op, &args, 2), two(states[0]))
 }
 
-/// A random gold model. With `state` its first register is a state register.
-fn gold(r: &mut R, state: bool) -> Model {
+/// A random gold model. With `state` its first register is a state register, and for `several` clocks it
+/// has two registers at least.
+fn gold(r: &mut R, state: bool, several: bool) -> Model {
     let mut b = B::new("top");
     let clk = b.input("clk", 1);
     let rst = b.input("rst", 1);
@@ -377,6 +380,8 @@ fn gold(r: &mut R, state: bool) -> Model {
     let held = r.pct(20).then(|| b.input("tst", 1));
     let widths = if state {
         [vec![2], vec![2, 1], vec![2, 1, 1], vec![2, 2]][r.below(4)].clone()
+    } else if several {
+        [vec![1, 1], vec![2, 1], vec![1, 1, 1]][r.below(3)].clone()
     } else {
         [vec![1], vec![2], vec![1, 1], vec![2, 1], vec![1, 1, 1]][r.below(5)].clone()
     };
@@ -435,7 +440,8 @@ fn gold(r: &mut R, state: bool) -> Model {
         let d = b.fit(r, s, *w);
         let en = r.pct(35).then(|| b.pick(r, &pool, 1));
         let own = r.pct(35);
-        let sync = r.pct(40).then(|| {
+        // With several clocks more registers differ at the start and are right after a reset.
+        let sync = r.pct(if several { 65 } else { 40 }).then(|| {
             let s = if own { b.pick(r, &pool, 1) } else { rst };
             (s, constant(r, *w, 15))
         });
@@ -445,7 +451,9 @@ fn gold(r: &mut R, state: bool) -> Model {
             let l = if r.pct(70) { Level::High } else { Level::Low };
             (of_early, l, b.konst(v))
         });
-        let init = r.pct(12).then(|| constant(r, *w, 30));
+        let init = r
+            .pct(if several { 45 } else { 12 })
+            .then(|| constant(r, *w, if several { 5 } else { 30 }));
         // A clock gate, sometimes behind another one.
         let mut gated = clk;
         for _ in 0..[0, 0, 0, 1, 2][r.below(5)] {
@@ -530,7 +538,7 @@ fn spec(steps: u32) -> MiterSpec {
 }
 
 /// The values of the variables of `aig`, 64 assignments at once.
-fn sweep(aig: &Aig, of: &mut dyn FnMut(u32) -> u64) -> Vec<u64> {
+pub fn sweep(aig: &Aig, of: &mut dyn FnMut(u32) -> u64) -> Vec<u64> {
     let mut v = vec![0u64; aig.num_vars() as usize + 1];
     for k in 1..=aig.num_vars() {
         v[k as usize] = match aig.node(k) {
@@ -541,12 +549,12 @@ fn sweep(aig: &Aig, of: &mut dyn FnMut(u32) -> u64) -> Vec<u64> {
     v
 }
 
-fn word(v: &[u64], l: Lit) -> u64 {
+pub fn word(v: &[u64], l: Lit) -> u64 {
     v[l.var() as usize] ^ if l.is_negated() { u64::MAX } else { 0 }
 }
 
 /// Bit `k` of the assignments `block * 64 ..`.
-fn pattern(k: usize, block: usize) -> u64 {
+pub fn pattern(k: usize, block: usize) -> u64 {
     const LOW: [u64; 6] = [
         0xAAAA_AAAA_AAAA_AAAA,
         0xCCCC_CCCC_CCCC_CCCC,
@@ -683,15 +691,17 @@ fn implement(
     m: &Model,
     s: &Step,
     rare: Option<(u32, bool)>,
+    mut seeded: Option<&mut Errors>,
 ) -> Option<(Model, Option<Fault>, Facts)> {
     let bits = s.gold.len();
+    let edges: Vec<u32> = s.ticks.iter().map(|t| t.input.var()).collect();
     let inputs: Vec<(String, u32)> = s
         .aig
         .inputs()
-        .filter(|(n, v)| *v <= s.gold_end && !n.starts_with("undefined"))
+        .filter(|(n, v)| *v <= s.gold_end && !n.starts_with("undefined") && !edges.contains(v))
         .map(|(n, v)| (n.to_owned(), v))
         .collect();
-    if bits + inputs.len() > 10 {
+    if bits + inputs.len() > if seeded.is_some() { 7 } else { 10 } {
         return None;
     }
     let mut kept: Vec<Kept> = Vec::new();
@@ -700,6 +710,15 @@ fn implement(
         // With facts most registers are kept, so that not nearly every netlist is wrong.
         let way = r.below(100);
         let way = if rare.is_some() { way * 4 } else { way };
+        let merged = |j: usize| {
+            let on = |k: usize| s.gold_ticks.get(k);
+            on(j) != on(k)
+        };
+        if let (Some(e), 0..10, Some(j)) = (&mut seeded, way, before)
+            && merged(j)
+        {
+            e.what.insert("merged");
+        }
         kept.push(match (way, before) {
             (0..10, Some(j)) => Kept::Is(j, r.pct(20)),
             (10..18, _) => Kept::Constant(r.pct(50)),
@@ -740,6 +759,10 @@ fn implement(
                     Kept::Constant(c) => not(0, c),
                 };
             }
+            // The tables are about a step with an edge of every clock.
+            if edges.contains(&v) {
+                return u64::MAX;
+            }
             let at = inputs.iter().position(|i| i.1 == v);
             at.map_or(0, |k| pattern(k, block))
         });
@@ -779,19 +802,25 @@ fn implement(
         }
     }
     let errors = [0, 0, 0, 1, 1, 2][r.below(6)];
-    let few = rare.is_some() && r.pct(70);
+    let few = (rare.is_some() || seeded.is_some()) && r.pct(70);
     for _ in 0..if few { 0 } else { errors } {
         let t = r.below(tables.len());
         let at = r.below(size);
         tables[t][at] ^= true;
+        if let Some(e) = &mut seeded {
+            e.what.insert("table");
+        }
     }
 
     let mut b = B::new("top");
     let clk = b.input("clk", 1);
+    let second = seeded.is_some().then(|| b.input(PORTS[1], 1));
+    let ports = [clk, second.unwrap_or(clk)];
     let top = &m.modules[0];
     let mut index = Vec::new();
     let mut of_name: BTreeMap<String, SigId> = BTreeMap::new();
-    for p in top.ports.iter().filter(|p| p.dir == Dir::In).skip(1) {
+    let is_clock = |p: &&Port| PORTS.contains(&p.name.to_string().as_str());
+    for p in { top.ports.iter() }.filter(|p| p.dir == Dir::In && !is_clock(p)) {
         let w = top.sigs[p.sig.index()].width;
         let name = p.name.to_string();
         let whole = b.input(&name, w);
@@ -877,7 +906,7 @@ fn implement(
         };
         let mut asy = None;
         if let Some((_, l, _)) = g.as_ref().and_then(|g| g.async_rst.as_ref())
-            && r.pct(50)
+            && r.pct(if seeded.is_some() { 85 } else { 50 })
             && (rare.is_none() || r.pct(10))
         {
             let v = b.bit([Bit4::Zero, Bit4::One][r.below(2)]);
@@ -893,8 +922,52 @@ fn implement(
         } else {
             init.filter(Bits4::is_two_valued)
         };
-        let reg = b.reg(name, clk, d, *q);
-        (reg.async_rst, reg.init) = (asy, init.clone());
+        if let Some(e) = &mut seeded
+            && asy.is_none()
+            && g.as_ref().is_some_and(|g| g.async_rst.is_some())
+        {
+            e.what.insert("reset");
+        }
+        // The edge, and a gate that is off only where the flop holds, sometimes both wrong.
+        let (mut on, mut edge) = (clk, Edge::Pos);
+        if let Some(e) = &mut seeded {
+            let at = s.gold_ticks.get(*k).map_or(0, |e| *e as usize);
+            let of = s.clocks.events.get(at);
+            let mut port = of.map_or(0, |e| PORTS.iter().position(|p| *p == e.port).unwrap());
+            edge = of.map_or(Edge::Pos, |e| e.edge);
+            let gates = edge == Edge::Pos && r.pct(20);
+            if r.pct(7) {
+                port = 1 - port;
+                e.what.insert(if gates { "gate" } else { "clock" });
+            } else if !gates && r.pct(5) {
+                edge = if edge == Edge::Pos {
+                    Edge::Neg
+                } else {
+                    Edge::Pos
+                };
+                e.what.insert("edge");
+            }
+            on = ports[port];
+            if gates {
+                e.gate = true;
+                let own = inputs.len() + flops.iter().position(|f| f == k).unwrap();
+                let moves: Vec<bool> = { tables[t].iter().enumerate() }
+                    .map(|(at, x)| (*x != flip) != (at >> own & 1 == 1) || r.pct(50))
+                    .collect();
+                let en = table(&mut b, &moves, false, None);
+                let te = b.bit(Bit4::Zero);
+                let gclk = b.sig(1);
+                b.0.clock_gates.push(ClockGate {
+                    clk: on,
+                    en,
+                    te,
+                    gclk,
+                });
+                on = gclk;
+            }
+        }
+        let reg = b.reg(name, on, d, *q);
+        (reg.async_rst, reg.init, reg.edge) = (asy, init.clone(), edge);
         let Some((of, not, copied, _)) = copy.filter(|c| qs[c.0] == *q) else {
             continue;
         };
@@ -910,8 +983,8 @@ fn implement(
             (rst, l, v)
         });
         let same = r.pct(70);
-        let reg = b.reg("copy", clk, d, copied);
-        reg.async_rst = asy;
+        let reg = b.reg("copy", on, d, copied);
+        (reg.async_rst, reg.edge) = (asy, edge);
         let init = init.filter(|_| same && !not);
         reg.init = init;
     }
@@ -957,7 +1030,31 @@ fn implement(
             }
             _ => None,
         });
-        b.0.insts.last_mut().unwrap().target = InstTarget::Cell(gold?);
+        let gold = gold?;
+        if !gold.clock_pins.is_empty() {
+            let conns = top
+                .insts
+                .iter()
+                .filter(|i| matches!(&i.target, InstTarget::Cell(_)));
+            let mine = conns
+                .filter(|i| i.name == net_inst_name(&s.boxes[p].inst).unwrap())
+                .flat_map(|i| &i.conns)
+                .find(|c| c.port == "ck")
+                .unwrap();
+            let mut port = usize::from(mine.sig == port_sig(m, 1));
+            if r.pct(4) {
+                port = 1 - port;
+                if let Some(e) = &mut seeded {
+                    e.pin = true;
+                }
+            }
+            b.0.insts.last_mut().unwrap().conns.push(Conn {
+                port: "ck".to_owned(),
+                dir: Dir::In,
+                sig: ports[port],
+            });
+        }
+        b.0.insts.last_mut().unwrap().target = InstTarget::Cell(gold);
     }
     if r.pct(30) {
         // An output of impl only.
@@ -966,6 +1063,19 @@ fn implement(
         b.output("so", y);
     }
     Some((model(vec![b.0]), entry, said))
+}
+
+/// The seeded errors of a netlist with several clocks.
+#[derive(Default)]
+pub struct Errors {
+    /// What is wrong, not always with a difference: a register on another `clock` or `edge`, a `gate` on another
+    /// clock, no asynchronous `reset`, another value in a `table`, or a pair of registers of two clocks
+    /// that is `merged`.
+    pub what: BTreeSet<&'static str>,
+    /// Whether the clock pin of a cell is on the other port.
+    pub pin: bool,
+    /// Whether the netlist has a clock gate.
+    pub gate: bool,
 }
 
 /// Which bads of `aig` some run from a start reaches.
@@ -1028,21 +1138,25 @@ pub fn reachable(aig: &Aig) -> Vec<bool> {
 /// What the runs were.
 #[derive(Default, Debug)]
 pub struct Count {
-    spoiled: u32,
+    pub spoiled: u32,
+    /// The accepted certificates with a claim about the reset phase, and with several clocks those in
+    /// which a register waits for an edge.
+    pub in_phase: u32,
+    pub waits: u32,
     /// The runs with a proved claim that rests on a chosen value: about one step, in the reset phase,
     /// in a design with a cell, and in one with a reachable difference.
-    chosen: u32,
+    pub chosen: u32,
     chosen_reset: u32,
     chosen_cell: u32,
     chosen_differ: u32,
     /// The certificates with a spoiled choice.
     spoiled_choice: u32,
     refused: u32,
-    decided: u32,
-    all_proved: u32,
+    pub decided: u32,
+    pub all_proved: u32,
     some_proved: u32,
     /// Bits that are not proved and that the miter shows a difference for.
-    differ: u32,
+    pub differ: u32,
     /// The runs that show a difference on the miter, those that show none there, those that differ for every
     /// start and value, and the modules with a reachable difference at a bit that no run shows.
     replayed: u32,
@@ -1052,7 +1166,7 @@ pub struct Count {
     never: u32,
     with_cell: u32,
     with_cell_proved: u32,
-    asked_base: u32,
+    pub asked_base: u32,
     sub_module: u32,
     impl_loop: u32,
     faulty: u32,
@@ -1069,7 +1183,7 @@ pub struct Count {
     fixed_start: u32,
     fixed_start_needed: u32,
     /// With a flop of the netlist that has an entry, all bits proved and a claim that reads the flop.
-    flop_entry: u32,
+    pub flop_entry: u32,
     /// With a flop whose claim the engine does not make, and those of them where it proves all others
     /// and the checker refuses.
     silent: u32,
@@ -1085,7 +1199,7 @@ pub struct Count {
     with_facts: u32,
     false_facts: u32,
     /// With all bits proved and a claim that rests on a fact, and those where not all are without it.
-    on_facts: u32,
+    pub on_facts: u32,
     on_facts_needed: u32,
     /// Those of `on_facts` with a claim of a fact in the reset phase, with a claim about a flop, with one on
     /// a chosen value, with both, with a cell.
@@ -1440,7 +1554,7 @@ pub fn draw_states(seed: u64, n: &mut Count) -> Option<Case> {
 
 fn draw_from(mut rng: R, state: bool, n: &mut Count) -> Option<Case> {
     let r = &mut rng;
-    let g = gold(r, state);
+    let g = gold(r, state, false);
     // A loop through the cell, or a net that a node reads, is refused by the model.
     if verify(&g).is_err() {
         return None;
@@ -1462,7 +1576,7 @@ fn draw_from(mut rng: R, state: bool, n: &mut Count) -> Option<Case> {
     let rules = Rules::exact();
     let s = one_step(&g, &g, &sp, &rules, &BTreeSet::new()).ok()?;
     let rare = state.then_some((sp.reset_steps, sp.resets.first()?.1 == Level::High));
-    let (imp, copied, facts) = implement(r, &g, &s, rare)?;
+    let (imp, copied, facts) = implement(r, &g, &s, rare, None)?;
     if verify(&imp).is_err() {
         n.impl_loop += 1;
         return None;
@@ -1488,7 +1602,69 @@ fn draw_from(mut rng: R, state: bool, n: &mut Count) -> Option<Case> {
     })
 }
 
-fn one(seed: u64, case: Option<Case>, n: &mut Count) {
+/// A case with several clocks, and the seeded errors in its netlist.
+pub fn draw_clocks(
+    seed: u64,
+    n: &mut Count,
+    count: &mut Seen,
+) -> Option<(Case, BTreeSet<&'static str>)> {
+    let mut rng = R(seed.wrapping_mul(0xD6E8_FEB8_6659_FD93));
+    let r = &mut rng;
+    // In some the first register is a state register, and there are facts about it.
+    let state = r.pct(25);
+    let mut g = gold(r, state, true);
+    spread(r, &mut g);
+    if verify(&g).is_err() {
+        return None;
+    }
+    let mut sp = spec([0, 1, 1, 1, 2, 2, 3][r.below(7)]);
+    sp.clock = both_ports();
+    match r.below(10) {
+        0 => sp.resets.clear(),
+        1 | 2 => sp.resets[0].1 = Level::Low,
+        _ => {}
+    }
+    let rules = Rules::exact();
+    let s = one_step(&g, &g, &sp, &rules, &BTreeSet::new()).ok()?;
+    let mut errors = Errors::default();
+    let rare = state.then_some((sp.reset_steps, sp.resets.first()?.1 == Level::High));
+    let (imp, copied, facts) = implement(r, &g, &s, rare, Some(&mut errors))?;
+    if verify(&imp).is_err() {
+        return None;
+    }
+    let ports = imp.modules[0].ports.iter();
+    if { ports }.any(|p| p.name.to_string() == "so") {
+        sp.ignored_outputs = vec!["so".to_owned()];
+    }
+    match one_step(&g, &imp, &sp, &rules, &BTreeSet::new()) {
+        Err(d) => {
+            let codes: Vec<&str> = d.iter().map(|d| d.code().as_str()).collect();
+            assert!(errors.pin, "seed {seed}: {d:?}");
+            assert_eq!(codes, vec!["EQV0365"; codes.len()], "seed {seed}");
+            count.other_pin += 1;
+            return None;
+        }
+        Ok(_) => assert!(!errors.pin, "seed {seed}: a cell sees two clocks"),
+    }
+    let mut faults = faults(r, (&g, &imp), &sp, rules, state);
+    faults.extend(copied.filter(|_| r.pct(85)));
+    n.faulty += u32::from(!faults.is_empty());
+    count.gate += u32::from(errors.gate);
+    let pins = |i: &Inst| matches!(&i.target, InstTarget::Cell(c) if !c.clock_pins.is_empty());
+    count.cell_clock += u32::from(g.modules[0].insts.iter().any(pins));
+    let case = Case {
+        gold: g,
+        imp,
+        spec: sp,
+        faults,
+        facts,
+        alone: s,
+        rng,
+    };
+    Some((case, errors.what))
+}
+
+pub fn one(seed: u64, case: Option<Case>, n: &mut Count) {
     let Some(case) = case else { return };
     let facts = case.facts;
     let (g, imp, sp, s, faults) = (case.gold, case.imp, case.spec, case.alone, case.faults);
@@ -1529,6 +1705,7 @@ fn one(seed: u64, case: Option<Case>, n: &mut Count) {
     let bad = reachable(&m.model);
     let cover = reachable(&m.cover);
     assert_eq!(found.proved.len(), bad.len(), "seed {seed}");
+    check_miter(seed, (&g, &imp), &sp, &starts, (&bad, &cover));
     for (k, o) in m.outputs.iter().enumerate() {
         assert!(
             !(found.proved[k] && bad[k]),
@@ -1570,6 +1747,8 @@ fn one(seed: u64, case: Option<Case>, n: &mut Count) {
             found.table
         ),
         Ok(s) => {
+            n.in_phase += u32::from(s.reset_claims > 0);
+            n.waits += u32::from(s.needs.iter().any(|k| *k > 0));
             n.chosen += u32::from(s.chosen > 0);
             n.chosen_reset += u32::from(s.reset_chosen > 0);
             n.chosen_cell += u32::from(s.chosen > 0 && !both.boxes.is_empty());

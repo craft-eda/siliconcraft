@@ -100,7 +100,7 @@ Both edges of one port in one step are more than a clock can do. The proof cover
 2. A member whose claim reads several events, or none, is in $H$ when any step makes it right from $S$ and every step then keeps it.
 3. For each event $e$ there is a chain $L_0 = S \subseteq L_1 \subseteq L_2 \dots$ of members on $e$. $L_k$ has those that a step with $e$ makes right when $L_{k-1}$ holds before it, and from $k = 2$ on the members of rule 2 too, as long as every step keeps all of $L_k$. They hold from the $k$-th time of $e$ on: before it $e$ came $k-1$ times, so $L_{k-1}$ holds, whatever else happened. For $k \ge 2$ there was a step before, so the members of rule 2 hold as well.
 
-After the phase $S$, the members of rule 2 and each $L_N$ hold. The check reports the length of each chain, which is the number of times that $e$ has to come (`EQV0040`, and `clocks` in `verdict.json`).
+After the phase $S$, the members of rule 2 and each $L_N$ hold. The check reports the length of each chain, which is the number of times that $e$ has to come (`EQV0041`, and `clocks` in `verdict.json`).
 
 A chain stays on one clock. A member on clock $a$ that waits for one on clock $b$ does not hold for any $N$: all edges of $a$ can come before the first one of $b$. One count for a chain through both would be wrong. Such a member stays open, and what reads it is undecided.
 

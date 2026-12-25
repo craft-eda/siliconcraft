@@ -8,6 +8,10 @@
 //! each step before the first compared one. An input pin of a cell is compared in the reset phase
 //! too, from step 1 on, where the map need not hold: there one step counts, and every state of gold.
 //!
+//! With several clocks nothing is known about the order of their edges. A register that stores an x at
+//! every edge of its clock holds one after the reset phase, in which each clock has one, and that is
+//! the only step through the registers. In the phase itself no register counts.
+//!
 //! "Always" is for every state that the map allows and every input: random states first, and a
 //! question to the proof engine for what they leave. A state that defines a bit may be out of
 //! reach, so a bit that some state defines is not decided here.
@@ -61,7 +65,7 @@ fn stands<L: Logic>(
 /// count: the reset phase, in which the map need not hold yet, stores the first x.
 fn stores_x(step: &Step, effort: &Effort, job: &Job) -> Result<BTreeSet<RegBitRef>, Diagnostic> {
     let next: Vec<Lit> = step.gold.iter().map(|g| g.undefined).collect();
-    let never = decide(step, &RegisterMap::empty(step), &next, effort, job)?;
+    let never = decide(step, &RegisterMap::empty(step), &next, true, (effort, job))?;
     let bits = step.gold.iter().zip(never);
     Ok(bits.filter(|b| b.1).map(|b| b.0.bit).collect())
 }
@@ -75,19 +79,24 @@ fn compared(
     job: &Job,
 ) -> Result<BTreeSet<usize>, Diagnostic> {
     let lits: Vec<Lit> = ask.iter().map(|k| step.compares[*k].undefined).collect();
-    let never = decide(step, map, &lits, effort, job)?;
+    let never = decide(step, map, &lits, false, (effort, job))?;
     let bits = ask.iter().zip(never);
     Ok(bits.filter(|x| x.1).map(|x| *x.0).collect())
 }
 
-/// For each "undefined" literal whether it is proved that no state that `map` allows makes it 0.
+/// For each "undefined" literal whether it is proved that no state that `map` allows makes it 0. With
+/// `edges` it is about a step with an edge of every clock.
 fn decide(
     step: &Step,
     map: &RegisterMap,
     all: &[Lit],
-    effort: &Effort,
-    job: &Job,
+    edges: bool,
+    (effort, job): (&Effort, &Job),
 ) -> Result<Vec<bool>, Diagnostic> {
+    let ticks: BTreeSet<u32> = { step.ticks.iter() }
+        .filter(|_| edges)
+        .map(|t| t.input.var())
+        .collect();
     if all.is_empty() {
         return Ok(Vec::new());
     }
@@ -106,6 +115,7 @@ fn decide(
                             u64::MAX
                         }
                     }
+                    _ if ticks.contains(&v) => u64::MAX,
                     _ => mix(effort.seed ^ mix(u64::from(v) << 8 ^ w)),
                 }
             })
@@ -123,6 +133,9 @@ fn decide(
     let mut leaves = BTreeMap::new();
     let vals = run(step, &live, &mut graph, &mut |g, v| {
         stands(g, map, v, &mut |g, v| {
+            if ticks.contains(&v) {
+                return Edge::TRUE;
+            }
             *leaves.entry(v).or_insert_with(|| g.leaf())
         })
     });
@@ -167,6 +180,10 @@ pub(super) fn find(
     let mut stuck: BTreeSet<RegBitRef> = BTreeSet::new();
     let mut now: Option<(Step, RegisterMap)> = None;
     let mut early = None;
+    if !step.ticks.is_empty() {
+        let any = RegisterMap::empty(step);
+        early = Some(compared(step, &any, ask.early, effort, job)?);
+    }
     for _ in 0..before {
         let next = stores_x(now.as_ref().map_or(step, |n| &n.0), effort, job)?;
         if next == stuck {

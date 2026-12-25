@@ -655,6 +655,7 @@ impl Choices {
         };
         let banned: BTreeSet<u32> = { step.undefined.iter() }
             .chain(step.boxes.iter().flat_map(|b| &b.outputs))
+            .chain(step.ticks.iter().map(|t| &t.input))
             .map(|l| l.var())
             .collect();
         let inputs = step.aig.inputs().map(|i| i.1);

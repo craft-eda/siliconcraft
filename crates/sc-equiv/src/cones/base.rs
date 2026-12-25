@@ -27,6 +27,9 @@
 //! step the same functions of the state and the inputs of the step. A claim is asked with free values
 //! first, and with those of the step when it stays open.
 //!
+//! With several clocks the order of their edges is not known, so there are no steps to take one by
+//! one: `sc_equiv_cert::cones::order` says what to ask, and [`AnyOrder`] answers.
+//!
 //! Cost: a step without a question costs one walk over the graph. A step with questions adds the
 //! logic they read, which the constants of the resets fold.
 
@@ -37,6 +40,7 @@ use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Init, Lit};
 use sc_equiv_cert::cones::file::Section;
 use sc_equiv_cert::cones::logic::Name;
+use sc_equiv_cert::cones::order::{self, Claim, Edges, Role};
 use sc_equiv_model::miter::BadKind;
 use sc_equiv_model::step::Step;
 use sc_kernel::Job;
@@ -69,6 +73,10 @@ pub(super) struct Base {
     pub(super) work: Work,
     /// The proofs of the claims that were asked, for the checker.
     pub(super) sections: Vec<Section>,
+    /// With several clocks the edges of each after which the map holds, and the number of members that do
+    /// not hold after any number of edges.
+    pub(super) needs: Vec<u32>,
+    pub(super) never: u64,
 }
 
 /// Whether the start of gold bit `k` agrees with its entry in step 0.
@@ -300,19 +308,7 @@ impl Phase<'_> {
         let live = reached(self.step, roots);
         let mut leaf = |g: &mut Unrolled, v: u32| self.leaf(g, state, holds, (v, t));
         let mut vals = run(self.step, &live, graph, &mut leaf);
-        let rows = |graph: &mut Unrolled, vals: &[Edge]| -> Vec<[Edge; 3]> {
-            let points = open.iter().map(|p| self.points[*p]);
-            let row = |p: Point| {
-                if let What::Fact(k) = p.what {
-                    let next: Vec<Edge> = p.roots(self.map).map(|l| get(graph, vals, l)).collect();
-                    let holds = self.map.facts()[k].fact.holds(graph, &next);
-                    return [Edge::TRUE, Edge::FALSE, holds];
-                }
-                p.lits().map(|l| get(graph, vals, l))
-            };
-            points.map(row).collect()
-        };
-        let mut now = rows(graph, &vals);
+        let mut now = self.rows(graph, &vals, open);
         let mut wrong: Vec<usize> = (0..open.len()).collect();
         wrong = self.ask(graph, &now, &wrong, (t, false), out)?;
         if !self.choices.is_empty() {
@@ -321,7 +317,7 @@ impl Phase<'_> {
                 let value = self.choices.get(g, &values, v);
                 value.unwrap_or_else(|| leaf(g, v))
             });
-            now = rows(graph, &vals);
+            now = self.rows(graph, &vals, open);
             wrong = self.ask(graph, &now, &wrong, (t, true), out)?;
         }
         let mut next = State::default();
@@ -353,6 +349,20 @@ impl Phase<'_> {
 }
 
 impl Phase<'_> {
+    /// Gold, where it is undefined, and the netlist, for each of the points `open`.
+    fn rows(&self, graph: &mut Unrolled, vals: &[Edge], open: &[usize]) -> Vec<[Edge; 3]> {
+        let points = open.iter().map(|p| self.points[*p]);
+        let row = |p: Point| {
+            if let What::Fact(k) = p.what {
+                let next: Vec<Edge> = p.roots(self.map).map(|l| get(graph, vals, l)).collect();
+                let holds = self.map.facts()[k].fact.holds(graph, &next);
+                return [Edge::TRUE, Edge::FALSE, holds];
+            }
+            p.lits().map(|l| get(graph, vals, l))
+        };
+        points.map(row).collect()
+    }
+
     /// Asks the claims `which` of `rows` in step `t`; gives those that are not proved.
     fn ask(
         &self,
@@ -392,6 +402,221 @@ impl Phase<'_> {
     }
 }
 
+/// The edges of each clock that a phase could have, to tell the user how many the map needs when
+/// it does not hold after those that it has.
+const MORE_EDGES: u32 = 64;
+
+/// The clocks that a signal reads.
+struct Clocks;
+
+impl Logic for Clocks {
+    type V = Edges;
+    fn constant(&mut self, _: bool) -> Edges {
+        Edges::Free
+    }
+    fn not(&self, v: &Edges) -> Edges {
+        *v
+    }
+    fn and(&mut self, a: &Edges, b: &Edges) -> Edges {
+        match (*a, *b) {
+            (Edges::Free, x) | (x, Edges::Free) => x,
+            (Edges::One(x), Edges::One(y)) if x == y => *a,
+            _ => Edges::Many,
+        }
+    }
+}
+
+/// The search as the one that answers the questions of a reset phase with several clocks. The leaves are
+/// those of the claims about one step, but for what does not hold: that has a value of its own.
+struct AnyOrder<'a> {
+    phase: &'a Phase<'a>,
+    walk: &'a Walk<'a>,
+    on_facts: &'a [bool],
+    out: Base,
+}
+
+impl AnyOrder<'_> {
+    /// The variables of the members that `inside` leaves out, and the facts.
+    fn outside(&self, inside: &[bool]) -> (BTreeSet<u32>, BTreeSet<usize>) {
+        let (mut vars, mut facts) = (BTreeSet::new(), BTreeSet::new());
+        for (p, _) in self.phase.points.iter().zip(inside).filter(|x| !*x.1) {
+            match p.what {
+                What::Register(k) => _ = vars.insert(self.phase.step.gold[k].latch.var()),
+                What::Flop(v) => _ = vars.insert(v),
+                What::Fact(k) => _ = facts.insert(k),
+                What::Compare(_) => {}
+            }
+        }
+        (vars, facts)
+    }
+
+    /// The claims for the phase. `proved` says which points hold.
+    fn claims(&self, proved: &[bool]) -> Vec<Claim> {
+        let p = self.phase;
+        let (step, map) = (p.step, p.map);
+        let clocks: BTreeMap<u32, u32> = { step.ticks.iter().zip(0..) }
+            .map(|(t, k)| (t.input.var(), k))
+            .collect();
+        let live = reached(step, p.points.iter().flat_map(|p| p.roots(map)));
+        let reads = run(step, &live, &mut Clocks, &mut |_, v| {
+            clocks.get(&v).map_or(Edges::Free, |k| Edges::One(*k))
+        });
+        // A constant, or none for any value.
+        let start = |v: u32| match step.aig.node(v) {
+            Some(Node::Latch(id)) => match step.aig.latch(id).map(|l| l.init) {
+                Some(Init::Zero) => Some(false),
+                Some(Init::One) => Some(true),
+                _ => None,
+            },
+            _ => None,
+        };
+        let of = |(p, proved): (&Point, &bool)| {
+            let (role, holds) = match p.what {
+                What::Compare(k) if step.compares[k].kind == BadKind::CellInput => {
+                    (Role::Pin, false)
+                }
+                What::Compare(_) => (Role::Other, false),
+                What::Register(k) => (Role::Member, starts_right(step, map, k)),
+                What::Flop(v) => {
+                    let to = map.flop(v).map(|e| e.to);
+                    let to = to.and_then(|to| {
+                        if to.is_const() {
+                            Some(to == Lit::TRUE)
+                        } else {
+                            start(to.var()).map(|x| x != to.is_negated())
+                        }
+                    });
+                    (Role::Member, to.is_some() && start(v) == to)
+                }
+                What::Fact(k) => {
+                    let f = &map.facts()[k].fact;
+                    let starts: Vec<Option<bool>> = f.flops.iter().map(|v| start(*v)).collect();
+                    (Role::Member, f.holds_from(&starts))
+                }
+            };
+            let clocks = p.roots(map).map(|l| get(&Clocks, &reads, l));
+            Claim {
+                role,
+                edges: clocks.fold(Edges::Free, |a, b| Clocks.and(&a, &b)),
+                start: holds,
+                proved: *proved,
+            }
+        };
+        p.points.iter().zip(proved).map(of).collect()
+    }
+}
+
+impl order::Ask for AnyOrder<'_> {
+    type Error = Diagnostic;
+
+    fn reads_outside(&mut self, inside: &[bool]) -> Vec<bool> {
+        let (vars, facts) = self.outside(inside);
+        let mut reads = self.walk.reading(vars.iter().map(|v| Lit::new(*v, false)));
+        if !facts.is_empty() {
+            let unsure = self.walk.reading_facts(&facts);
+            for ((r, u), on) in reads.iter_mut().zip(unsure).zip(self.on_facts) {
+                *r |= *on && u;
+            }
+        }
+        reads
+    }
+
+    fn ask(&mut self, q: &order::Question<'_>) -> Result<Vec<bool>, Diagnostic> {
+        let p = self.phase;
+        let (step, map) = (p.step, p.map);
+        let (outside, _) = self.outside(q.inside);
+        let edge = q.edge.map(|c| step.ticks[c as usize].input.var());
+        let mut leaf = |g: &mut Unrolled, v: u32| {
+            if let Some(high) = p.levels.get(&v) {
+                return Edge::FALSE.flip(*high);
+            }
+            if edge == Some(v) {
+                return Edge::TRUE;
+            }
+            match map.stands_for(v).filter(|_| !outside.contains(&v)) {
+                Some(l) if l.is_const() => Edge::FALSE.flip(l == Lit::TRUE),
+                Some(l) => g.leaf(certify::name(step, l.var(), 0)).flip(l.is_negated()),
+                None => g.leaf(certify::name(step, v, 0)),
+            }
+        };
+        let mut graph = Unrolled {
+            graph: Graph::new(),
+            names: BTreeMap::new(),
+            leaves: BTreeMap::new(),
+        };
+        let live = reached(step, q.claims.iter().flat_map(|k| p.points[*k].roots(map)));
+        let vals = run(step, &live, &mut graph, &mut leaf);
+        let rows = p.rows(&mut graph, &vals, q.claims);
+        let mut wrong: Vec<usize> = (0..q.claims.len()).collect();
+        wrong = p.ask(&mut graph, &rows, &wrong, (q.number, false), &mut self.out)?;
+        if !p.choices.is_empty() && !wrong.is_empty() {
+            let values = p.choices.values(&mut graph, &mut leaf);
+            let vals = run(step, &live, &mut graph, &mut |g, v| {
+                let value = p.choices.get(g, &values, v);
+                value.unwrap_or_else(|| leaf(g, v))
+            });
+            let rows = p.rows(&mut graph, &vals, q.claims);
+            wrong = p.ask(&mut graph, &rows, &wrong, (q.number, true), &mut self.out)?;
+        }
+        let mut holds = vec![true; q.claims.len()];
+        for k in wrong {
+            holds[k] = false;
+        }
+        Ok(holds)
+    }
+}
+
+/// The base of a run with several clocks.
+fn any_order(
+    phase: &Phase<'_>,
+    walk: &Walk<'_>,
+    (proved, on_facts): (&[bool], &[bool]),
+    steps: u32,
+) -> Result<Base, Diagnostic> {
+    let mut ask = AnyOrder {
+        phase,
+        walk,
+        on_facts,
+        out: Base::default(),
+    };
+    let claims = ask.claims(proved);
+    let clocks = index(phase.step.ticks.len());
+    let end = order::settle(&claims, (clocks, steps, steps), &mut ask)?;
+    let (mut needs, mut never) = (end.needs, end.never.len());
+    if !end.open.is_empty() {
+        // The checker makes no such claim, so the proofs are of no use.
+        let kept = std::mem::take(&mut ask.out);
+        let longer = order::settle(&claims, (clocks, steps, MORE_EDGES), &mut ask)?;
+        (needs, never) = (longer.needs, longer.never.len());
+        if !longer.pins.is_empty() {
+            // A longer phase says nothing: a cell input does not hold in it.
+            never = end.open.len();
+        }
+        let more = std::mem::replace(&mut ask.out, kept);
+        ask.out.work = ask.out.work.plus(more.work);
+    }
+    let mut out = ask.out;
+    // A cell input that does not hold leaves nothing to say about the registers.
+    if end.pins.is_empty() {
+        out.needs = needs;
+    }
+    out.never = never as u64;
+    let compare = |k: &usize| match phase.points[*k].what {
+        What::Compare(pin) => Some(pin),
+        What::Register(_) | What::Flop(_) | What::Fact(_) => None,
+    };
+    out.pins = end.pins.iter().filter_map(compare).collect();
+    for k in end.open {
+        match phase.points[k].what {
+            What::Compare(_) => {}
+            What::Register(k) => out.registers.push(k),
+            What::Flop(v) => out.flops.push(v),
+            What::Fact(k) => out.facts.push(k),
+        }
+    }
+    Ok(out)
+}
+
 /// Checks the base for the register bits that `points` read. `proved` says which points hold, and
 /// `on_facts` which of them only in the states of the facts.
 ///
@@ -415,6 +640,9 @@ pub(super) fn check(
         open_for_free: this.cfg.faults.contains(&super::Fault::OpenForFree),
         levels: step.resets.iter().map(|r| (r.2.var(), r.1)).collect(),
     };
+    if !step.ticks.is_empty() {
+        return any_order(&phase, &walk, (proved, on_facts), reset_steps);
+    }
     let mut out = Base::default();
     // The register bits with a point, which are those with an entry that a cone reads.
     let mut bits: Vec<usize> = Vec::new();

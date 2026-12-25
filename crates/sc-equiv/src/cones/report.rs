@@ -120,6 +120,10 @@ pub(crate) struct Outcome {
     pub(crate) shows: Shows,
     /// What the checker has to repeat.
     pub(crate) certificate: Certificate,
+    /// With several clocks the edges of each after which the map holds, and the number of register bits,
+    /// flops and facts that do not hold after any number of edges.
+    pub(crate) needs: Vec<u32>,
+    pub(crate) never: u64,
     /// What the search from reset found, when a claim fails.
     pub(crate) hunt: Hunt,
     /// The mismatch to look at first, in words.
@@ -372,6 +376,8 @@ pub(super) fn make(run: &Run<'_>, end: &Asked) -> Outcome {
     let mut out = Outcome {
         proved: vec![false; step.compares.len()],
         held: vec![false; step.gold.len()],
+        needs: end.base.needs.clone(),
+        never: end.base.never,
         defined: vec![Defined::Unknown; step.compares.len()],
         undefined: vec![(0, 0); step.compares.len()],
         free: end

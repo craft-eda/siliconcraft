@@ -338,6 +338,13 @@ impl Runs {
             .aig;
         let resets = cover.reset_inputs;
         drop(cover.aig);
+        // With several clocks the phase ends when each edge came often enough. An edge comes in every
+        // fourth step at least: two edges of one port alternate.
+        let reset_steps = if step.ticks.is_empty() {
+            reset_steps
+        } else {
+            reset_steps.saturating_mul(8).saturating_add(32)
+        };
         let steps = STEPS.saturating_add(reset_steps);
         let (model, kind) = if resets.is_empty() {
             (SimModel::new(&aig), RunKind::Random)

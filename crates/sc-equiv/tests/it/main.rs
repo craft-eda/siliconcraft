@@ -6,8 +6,10 @@
 
 mod cells;
 mod clock_gate_run;
+mod clocks_run;
 mod common;
 mod cones;
+mod cones_clocks;
 mod cones_oracle;
 mod cones_random;
 mod dont_care_cert;
