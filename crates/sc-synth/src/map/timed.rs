@@ -1150,7 +1150,8 @@ fn relax(
         }
         let held = match mode {
             Relax::PerOutput => r.max(a),
-            Relax::Slack => add(r, miss),
+            // Never below the arrival: a miss that saturates would otherwise wrap the time.
+            Relax::Slack => add(r, miss).max(a),
             #[cfg(feature = "testing")]
             Relax::Latest => r.max(a).max(latest),
         };
@@ -1457,5 +1458,19 @@ mod tests {
     fn no_implementation_shows_as_infinite() {
         assert_eq!(shown(NO_MARK), FS_INF);
         assert_eq!(shown(42), 42);
+    }
+
+    #[test]
+    fn a_miss_that_saturates_holds_no_demand_below_its_arrival() {
+        // An arrival with no implementation against a required time below zero: the miss
+        // saturates, and the time each demand is held to is still at or after its arrival.
+        let (x, y) = (Lit::from_raw(2), Lit::from_raw(4));
+        let arrival = |l: &Lit| if *l == x { FS_INF } else { 7 };
+        let required_of = |l: Lit| if l == x { -5 } else { 3 };
+        let (held, relaxed, _) = relax(arrival, &[x, y], required_of, Relax::Slack);
+        assert_eq!(relaxed, 2);
+        for (l, r) in held {
+            assert!(r >= arrival(&l), "{l:?} is held to {r}");
+        }
     }
 }

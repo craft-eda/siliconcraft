@@ -186,7 +186,7 @@ sc_api::knobs! {
         /// `per_output` each to its own best arrival; `slack` every output of the module by
         /// the worst slack of the best arrivals, so no output is left with less slack than
         /// that.
-        relax: String = "slack", one_of("per_output", "slack"), measured("ibex.minimal and cv32e40p.default ASAP7 and ibex.minimal sky130, placed flow at five periods a point: slack is faster or equal within the spread at the points that miss and no larger at the points that meet, see the design page"), experimental, semantic;
+        relax: String = "slack", one_of("per_output", "slack"), measured("ibex.minimal and cv32e40p.default ASAP7 and ibex.minimal sky130, placed flow at five periods a point: slack is faster at one point that misses and equal within the spread at two, for -1.4 to +2.6 % area and 9 to 18 % more CPU time there, and no larger at the points that meet, see the design page"), experimental, semantic;
         /// What the map covers: `all` the whole Bit IR, written as a new netlist; `critical`
         /// the gates of the netlist that `map.critical` picks, plus `map.scope_halo` levels
         /// of their fan-in gates; `noncritical` the other gates. A gate is a library cell named
