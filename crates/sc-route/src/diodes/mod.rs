@@ -49,6 +49,8 @@ pub struct Diode {
     pub inst: u32,
     /// The index of the gate pin in its master.
     pub pin: u16,
+    /// The oxide model of the row the diode was added for.
+    pub oxide: u8,
     /// The library layer of the lowest violation the diode fixes: it must join the net there
     /// or below.
     pub layer: u16,
@@ -245,6 +247,7 @@ fn plan_net<N: Nets>(
             .collect();
         // A gate whose diode did not lower the row it was added for is left as it was before
         // the diode.
+        let mut took_back = false;
         for &(k, s0) in &chosen_last {
             if bad.iter().any(|(s, r)| key(r) == k && *s >= s0) {
                 let (inst, pin) = (k.2, k.3);
@@ -259,9 +262,14 @@ fn plan_net<N: Nets>(
                     plan.diodes.remove(d);
                 }
                 stuck.push((inst, pin));
+                took_back = true;
             }
         }
         chosen_last.clear();
+        // The rows were computed with the diode that is gone: check the net again.
+        if took_back {
+            continue;
+        }
         bad.retain(|(_, r)| !stuck.contains(&(r.inst, r.pin)));
         if bad.is_empty() {
             break;
@@ -302,6 +310,7 @@ fn plan_net<N: Nets>(
                 continue;
             }
             let Some(p) = pins.iter().find(|p| p.inst == r.inst && p.pin == r.pin) else {
+                stuck.push((r.inst, r.pin));
                 continue;
             };
             match joins.iter_mut().find(|j| j.0 == r.inst && j.1 == r.pin) {
@@ -312,6 +321,7 @@ fn plan_net<N: Nets>(
                 net,
                 inst: r.inst,
                 pin: r.pin,
+                oxide: r.oxide,
                 layer: r.layer,
                 at: gate_point(p, &shapes),
             });

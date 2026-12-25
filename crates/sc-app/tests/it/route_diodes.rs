@@ -303,15 +303,12 @@ fn a_diode_wider_than_every_row_is_left_with_no_place_and_clean_changes_nothing(
     )
     .unwrap();
     assert_eq!(out["diodes"], 0, "{out}");
-    assert!(
-        out["gates_left"]["no_place"].as_u64().unwrap() >= 1,
-        "{out}"
-    );
+    assert_eq!(out["gates_left"], json!({"no_place": 1}), "{out}");
     let text = std::fs::read_to_string(&left).unwrap();
+    let lines: Vec<&str> = text.lines().skip(1).collect();
+    assert_eq!(lines.len(), 1, "{text}");
     assert!(
-        text.lines()
-            .skip(1)
-            .all(|l| l.starts_with("a\t") && l.ends_with("no_place")),
+        lines[0].starts_with("a\tmet3\t") && lines[0].ends_with("\tno_place"),
         "{text}"
     );
     assert_eq!(ctx.db.snapshot().epoch, epoch);

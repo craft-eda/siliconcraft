@@ -29,7 +29,7 @@ use sc_kernel::Ctx;
 use sc_place::{FreeSites, ObjSrc, PlaceModel, Scope, Window, legalize_weighted};
 use sc_route::codes::{
     DIODE_AMBIGUOUS, DIODE_FILLERS, DIODE_LEFT, DIODE_NO_CELL, DIODE_NO_DIFFUSION, DIODE_NO_WIRING,
-    DIODE_NOT_LEGAL, DIODE_PARAM, DIODE_REMAINS, DIODES_INSERTED,
+    DIODE_NOT_LEGAL, DIODE_PARAM, DIODE_REMAINS, DIODE_UNKNOWN_CELL, DIODES_INSERTED,
 };
 use sc_route::diodes::{Diode, DiodeCell, Reason, plan};
 use schemars::JsonSchema;
@@ -177,7 +177,7 @@ fn choose(libs: &LibSet, named: Option<&str>) -> Result<Chosen, Diagnostic> {
     if let Some(n) = named {
         let Some(id) = libs.cell(n) else {
             return Err(Diagnostic::new(
-                DIODE_NO_DIFFUSION,
+                DIODE_UNKNOWN_CELL,
                 format!("`{n}` is not a cell of the library"),
             ));
         };
@@ -235,6 +235,15 @@ fn fillers(d: &Design, libs: &LibSet) -> Vec<u32> {
                 .all(|p| d.pins.net.get(p.raw()).is_none())
         })
         .collect()
+}
+
+/// The number after the highest `prefix<n>` instance name of the design, 0 when there is none.
+fn next_serial(d: &Design, prefix: &str) -> u64 {
+    (0..d.insts.len())
+        .filter(|&r| *d.insts.alive.get(r))
+        .filter_map(|r| d.inst_local(r).strip_prefix(prefix)?.parse::<u64>().ok())
+        .max()
+        .map_or(0, |n| n + 1)
 }
 
 /// The cell area over the row area of a model, and the cell area in square microns.
@@ -303,13 +312,13 @@ impl Command<Ctx> for DiodesCmd {
             r"lib.load -corner tt -sclib out/help/hd.sclib -label load
 io.read_placed_def -def bench/reference/routed-def/routed.def -label place
 route.antenna -require report -label jumpers
-route.diodes -require report -reach_um 10 -label diodes
+route.diodes -require report -reach_um 10 -fillers refuse -label diodes
 ",
         )]})
         .with_see_also(&["route.antenna", "route.antenna_check", "place.legalize", "finish.fillers"])
         .with_diagnostics(&[
             "RTE0063", "RTE0064", "RTE0065", "RTE0066", "RTE0067", "RTE0068", "RTE0069",
-            "RTE0070", "RTE0071", "RTE0072", "DRC0102", "DRC0103", "DRC0104", "DRC0105",
+            "RTE0070", "RTE0071", "RTE0072", "RTE0073", "DRC0102", "DRC0103", "DRC0104", "DRC0105",
             "DRC0210", "DRC0211", "DRC0212", "DRC0213", "DRC0214", "DRC0215", "DRC0216",
             "DRC0217", "IO0002", "KRN0002", "KRN0003",
         ])
@@ -445,7 +454,14 @@ route.diodes -require report -reach_um 10 -label diodes
             .map(|s| matches!(s, ObjSrc::Inst(_)))
             .collect();
         let mut free = FreeSites::new(&model, &all)?;
-        let mut rows_only = FreeSites::new(&model, &vec![false; all.len()])?;
+        let tree: BTreeSet<InstId> = sc_ctree::tree_cells(d).into_iter().collect();
+        let tree_flags: Vec<bool> = model
+            .objs
+            .src
+            .iter()
+            .map(|s| matches!(s, ObjSrc::Inst(i) if tree.contains(i)))
+            .collect();
+        let mut rows_only = FreeSites::new(&model, &tree_flags)?;
         let mut left: Vec<(u32, u16, u8, u32, u16, Reason)> = Vec::new();
         let mut placed: Vec<Placed> = Vec::new();
         {
@@ -486,11 +502,14 @@ route.diodes -require report -reach_um 10 -label diodes
                             moved: true,
                         });
                     } else {
-                        left.push((dd.net, dd.layer, 0, dd.inst, dd.pin, Reason::NoPlace));
+                        left.push((dd.net, dd.layer, dd.oxide, dd.inst, dd.pin, Reason::NoPlace));
                     }
                 }
             }
         }
+        // A gate with several diodes that found no place is one row.
+        left.sort_by_key(|l| (l.0, l.1, l.2, l.3, l.4, l.5));
+        left.dedup();
         // The rows of a gate whose diode found no place stay as they were.
         let mut left_rows: Vec<(String, u16, u8, String, Reason)> = Vec::new();
         for &(net, layer, oxide, inst, pin, reason) in &left {
@@ -551,20 +570,15 @@ route.diodes -require report -reach_um 10 -label diodes
         }
         // The commit: instances, connections, places, and the neighbours that move.
         let prefix = "antenna_diode_";
-        let mut serial = 0u64;
+        let first_serial = next_serial(d, prefix);
         let mut insts: Vec<InstId> = Vec::with_capacity(placed.len());
-        for pl in &placed {
+        for (serial, pl) in (first_serial..).zip(&placed) {
             let scope = *d.insts.scope.get(pl.d.inst);
             let parent = *d.insts.parent.get(pl.d.inst);
-            let inst = loop {
-                let name = format!("{prefix}{serial}");
-                serial += 1;
-                match t.add_inst(scope, &name, parent, MasterRef::LibCell(diode.cell)) {
-                    Ok(i) => break i,
-                    Err(_) if serial < 1_000_000 + placed.len() as u64 => {}
-                    Err(e) => return Err(Diagnostic::from(e)),
-                }
-            };
+            let name = format!("{prefix}{serial}");
+            let inst = t
+                .add_inst(scope, &name, parent, MasterRef::LibCell(diode.cell))
+                .map_err(Diagnostic::from)?;
             let pin = t.add_pin(inst, &diode.pin).map_err(Diagnostic::from)?;
             t.connect(pin, Some(NetId::new(pl.d.net)))
                 .map_err(Diagnostic::from)?;

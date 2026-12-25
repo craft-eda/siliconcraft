@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059` the antenna repair, `RTE0060` to `RTE0062` ECO routing. repair, `RTE0063` to `RTE0072` the antenna diodes. `RTE0030` is retired and never reused.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059` the antenna repair, `RTE0060` to `RTE0062` ECO routing. repair, `RTE0063` to `RTE0073` the antenna diodes. `RTE0030` is retired and never reused.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -145,6 +145,8 @@ pub const DIODE_NO_WIRING: Code = Code::error("RTE0070");
 pub const DIODE_NOT_LEGAL: Code = Code::error("RTE0071");
 /// A parameter of `route.diodes` is out of range.
 pub const DIODE_PARAM: Code = Code::error("RTE0072");
+/// `route.diodes` was given a cell that is not in the library.
+pub const DIODE_UNKNOWN_CELL: Code = Code::error("RTE0073");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -176,7 +178,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DIODE_NO_DIFFUSION,
         summary: "antenna cell without diffusion area",
-        explanation: "An antenna cell needs one input pin with `ANTENNADIFFAREA` above zero and no gate area, because the ratio check counts the diffusion of that pin. The message names the cell. A cell named by `cell` that is not an antenna cell is the same error. Severity: error.",
+        explanation: "An antenna cell needs one input pin with `ANTENNADIFFAREA` above zero and no gate area, because the ratio check counts the diffusion of that pin. The message names the cell. A cell named by `cell` that is a library cell but no antenna cell with such a pin is the same error. Severity: error.",
     },
     CodeInfo {
         code: DIODE_FILLERS,
@@ -202,6 +204,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DIODE_NOT_LEGAL,
         summary: "placement not legal after the diodes",
         explanation: "The diodes were placed and the cells around them moved by the window scope of legalisation, and the result is not legal (an overlap, a cell off its site or outside the rows). The design is unchanged. The message gives the summary of the check. Severity: error.",
+    },
+    CodeInfo {
+        code: DIODE_UNKNOWN_CELL,
+        summary: "antenna cell not in the library",
+        explanation: "`cell` of `route.diodes` names a cell that the library does not have. Severity: error.",
     },
     CodeInfo {
         code: DIODE_PARAM,
