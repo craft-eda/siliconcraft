@@ -50,7 +50,7 @@ pub use parity::{Linear, Parity};
 pub use patterns::{Patterns, keyed, patterns};
 pub use proof::{Proof, Rule, Step};
 pub use sc_sat::Budget;
-pub use shared::{SharedOpts, prove_shared};
+pub use shared::{SharedOpts, Stopped, prove_shared, prove_shared_so_far};
 pub use sweep::{prove, simulate};
 pub use task::{
     Cause, Goal, Hint, HintCounts, MEMBER_TRIES, Outcome, ProveError, ProveOpts, Stats, Task,

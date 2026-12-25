@@ -23,7 +23,7 @@ use sc_equiv_model::step::Step;
 use sc_kernel::Job;
 use sc_prove::{
     Budget, Cone, Goal, MEMBER_TRIES, Proof, ProveError, ProveOpts, SharedOpts, Task, Verdict,
-    prove_shared,
+    prove_shared_so_far,
 };
 
 use super::certify;
@@ -366,13 +366,43 @@ fn job_error(e: ProveError) -> Diagnostic {
 /// then, and a hard claim beside it can be a wrong one that no call decides.
 const REFUTED: u64 = 1 << 13;
 
+/// Why a question ended without a result, with the answers that it had by then.
+///
+/// The answers are for the report of a run that a limit stops, and prove nothing: their proof is lost,
+/// and they depend on when the limit came.
+pub(super) struct Cut<T> {
+    why: Diagnostic,
+    so_far: Vec<T>,
+}
+
+impl<T> From<Diagnostic> for Cut<T> {
+    fn from(why: Diagnostic) -> Cut<T> {
+        let so_far = Vec::new();
+        Cut { why, so_far }
+    }
+}
+
+impl<T> From<Cut<T>> for Diagnostic {
+    fn from(c: Cut<T>) -> Diagnostic {
+        c.why
+    }
+}
+
+impl<T> Cut<T> {
+    /// The reason, after `take` has seen the answers so far.
+    pub(super) fn after(self, take: impl FnOnce(Vec<T>)) -> Diagnostic {
+        take(self.so_far);
+        self.why
+    }
+}
+
 /// Asks the engine, with one answer for each goal and the proof.
 pub(super) fn ask(
     cone: &Cone,
     goals: &[Goal],
     effort: &Effort,
     job: &Job,
-) -> Result<(Vec<Verdict>, Proof, Work), Diagnostic> {
+) -> Result<(Vec<Verdict>, Proof, Work), Cut<Verdict>> {
     let opts = ProveOpts {
         sim_words: 16,
         budget: Budget::conflicts(effort.conflicts),
@@ -394,7 +424,10 @@ pub(super) fn ask(
         ..SharedOpts::default()
     };
     let before = job.progress().done;
-    let out = prove_shared(&task, &shared, job).map_err(job_error)?;
+    let out = prove_shared_so_far(&task, &shared, job).map_err(|s| Cut {
+        why: job_error(s.why),
+        so_far: s.verdicts,
+    })?;
     let work = Work {
         leaves: u64::from(cone.leaves()),
         gates: cone.len() as u64,
@@ -623,14 +656,26 @@ pub(super) fn prove(
     (choices, facts): (Option<&Choices>, bool),
     effort: &Effort,
     job: &Job,
-) -> Result<Proved, Diagnostic> {
+) -> Result<Proved, Cut<Answer>> {
     let q = question(step, map, points, choices, facts)?;
-    let (verdicts, proof, work) = ask(&q.cone, &q.goals, effort, job)?;
     let mut kept = 0;
-    let mut answers: Vec<Answer> = verdicts
-        .into_iter()
-        .map(|v| answer(v, &q.leaves, &mut kept))
-        .collect();
+    let mut answers = |verdicts: Vec<Verdict>| -> Vec<Answer> {
+        let verdicts = verdicts.into_iter();
+        verdicts.map(|v| answer(v, &q.leaves, &mut kept)).collect()
+    };
+    let (verdicts, proof, work) = match ask(&q.cone, &q.goals, effort, job) {
+        Ok(x) => x,
+        Err(Cut { why, so_far }) => {
+            // The values of a failure are not those of the facts yet, and nobody reads them.
+            let so_far = answers(so_far).into_iter().map(|a| match a {
+                Answer::Fails(_) => Answer::Fails(None),
+                a => a,
+            });
+            let so_far = so_far.collect();
+            return Err(Cut { why, so_far });
+        }
+    };
+    let mut answers = answers(verdicts);
     // The question reads the legal values of the facts.
     let places = if facts {
         legal_places(map, &q.leaves)

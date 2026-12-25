@@ -182,7 +182,7 @@ The status is `equivalent` only if every compared bit is proved by an accepted c
 | `verdict.json` | the verdict, with one entry for each output bit |
 | `stats.json` | counts, peak memory, load average |
 | `report.txt` | the diagnostics and the counts, for a reader |
-| `points.tsv` | the claims, each with its register map entry, its status and what shows a failure |
+| `points.tsv` | the claims, each with its register map entry, its status and what shows a failure; also when `equiv.time_s` stops the run |
 | `cert/step.aig`, `cert/step.claims`, `cert/cones.cert` | [the certificate](/design/equivalence-check/cones/#the-certificate) |
 | `cert/checker.log` | the log of the certificate checker |
 | `cert/model.aig` | the miter, when a run is replayed |

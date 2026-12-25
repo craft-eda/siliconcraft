@@ -74,8 +74,8 @@ use base::Base;
 use facts::{Candidate, Fact};
 use fill::Choices;
 use map::{Entry, Line, RegisterMap, Source};
-use points::{Answer, Effort, Point, Points, What, Work};
-use report::{Defined, Outcome, Status, name_of};
+use points::{Answer, Cut, Effort, Point, Points, What, Work};
+use report::{Defined, Outcome, Row, Status, name_of};
 use wrong::Without;
 
 /// The times that all points are asked at most: again only when a guess of the samples failed.
@@ -401,6 +401,15 @@ impl Run<'_> {
         Ok((points, answers))
     }
 
+    /// Keeps the answers that a question about `ask` had when it was cut short, for the report, and gives
+    /// the reason. A failure can be one for the chosen values, so it is no answer.
+    fn keep(&mut self, ask: &[Point], cut: Cut<Answer>) -> Diagnostic {
+        cut.after(|so_far| {
+            let proved = ask.iter().zip(so_far).filter(|(_, a)| a.is_proved());
+            self.known.extend(proved.map(|(p, a)| (slot(p.what), a)));
+        })
+    }
+
     /// The answers of `points`.
     fn answers(&self, points: &Points) -> Vec<Answer> {
         let answer = |p: &Point| self.known.get(&slot(p.what)).cloned();
@@ -454,7 +463,8 @@ impl Run<'_> {
             }
             let ask: Vec<Point> = (0..joined.len()).map(Point::fact).collect();
             let how = (None, true);
-            let mut r = points::prove(step, &self.map, &ask, how, &self.effort, self.job)?;
+            let r = points::prove(step, &self.map, &ask, how, &self.effort, self.job);
+            let mut r = r.map_err(|c| self.keep(&ask, c))?;
             self.work = self.work.plus(r.work);
             if self.cfg.faults.contains(&Fault::NoFactPoints) {
                 r.answers.fill(Answer::Holds);
@@ -537,7 +547,8 @@ impl Run<'_> {
         }
         let step = self.step;
         let how = (None, facts);
-        let mut r = points::prove(step, &self.map, ask, how, &self.effort, self.job)?;
+        let r = points::prove(step, &self.map, ask, how, &self.effort, self.job);
+        let mut r = r.map_err(|c| self.keep(ask, c))?;
         if open {
             let undefined: BTreeSet<u32> = step.undefined.iter().map(|l| l.var()).collect();
             if (self.reads(ask, &|v| undefined.contains(&v))).contains(&true) {
@@ -794,12 +805,36 @@ impl Run<'_> {
         for k in taken {
             self.map.remove(*k);
         }
+        let old = (&before.map, &walk, walk_proved);
+        let better = self.trial_rounds(asked, (taken, flops), old, live);
+        // After a stop too: the report is about the map from before.
+        self.map = before.map;
+        self.known = before.known;
+        self.on_facts = before.on_facts;
+        self.dropped_facts = before.dropped_facts;
+        self.candidates = before.candidates;
+        self.sections.truncate(before.sections);
+        self.gone = before.gone;
+        self.rested = before.rested;
+        better
+    }
+
+    /// The rounds of [`Run::trial`] on the changed map. `old` is the map before with the walk over it and
+    /// the number of compared bits proved.
+    fn trial_rounds(
+        &mut self,
+        asked: &Asked,
+        (taken, flops): (&BTreeSet<usize>, &BTreeSet<u32>),
+        (old, walk, walk_proved): (&RegisterMap, &exact::Walk<'_>, usize),
+        live: &Live,
+    ) -> Result<bool, Diagnostic> {
+        let step = self.step;
         let steps = self.cfg.reset_steps;
         guess::complete(step, &mut self.map, steps, &self.effort, self.job)?;
         let to = |m: &RegisterMap, k: usize| m.entry(k).map(|e| e.to);
-        let is_new = |k: &usize| to(&self.map, *k) != to(&before.map, *k);
+        let is_new = |k: &usize| to(&self.map, *k) != to(old, *k);
         let changed: BTreeSet<usize> = (0..step.gold.len()).filter(is_new).collect();
-        self.forget(&asked.points.list, &walk, (&changed, flops));
+        self.forget(&asked.points.list, walk, (&changed, flops));
         let mut better = false;
         // A guess of the samples that fails too is taken back.
         if let Some((new, _)) = self.rounds(live)? {
@@ -810,17 +845,9 @@ impl Run<'_> {
             better = proved.0 > proved.1 || (proved.0 == proved.1 && fewer);
         }
         if better {
-            let maps = (&before.map, &self.map);
+            let maps = (old, &self.map);
             better = self.without.blame(&self.lines, maps, (taken, flops));
         }
-        self.map = before.map;
-        self.known = before.known;
-        self.on_facts = before.on_facts;
-        self.dropped_facts = before.dropped_facts;
-        self.candidates = before.candidates;
-        self.sections.truncate(before.sections);
-        self.gone = before.gone;
-        self.rested = before.rested;
         Ok(better)
     }
 
@@ -983,9 +1010,57 @@ impl Run<'_> {
         }
     }
 
+    /// Asks all claims: the rounds, other entries for what fails, and the last means for what stays open.
+    /// `None` when what the map leaves out has grown, which only happens with `again`. `named` and
+    /// `guessed` are for the end.
+    fn claims(
+        &mut self,
+        (named, guessed): (usize, guess::Guessed),
+        again: bool,
+        live: &Live,
+    ) -> Result<Option<End>, Diagnostic> {
+        let Some((mut asked, rounds)) = self.rounds(live)? else {
+            return Ok(None);
+        };
+        if again && failures(&asked) > 0 {
+            let _phase = live.phase("other-entries");
+            if self.other_entries(&asked, live)? {
+                return Ok(None);
+            }
+        }
+        // With a claim that fails the netlist is not proved, whatever a hard claim beside it says.
+        let fails = asked.answers.iter().any(|a| matches!(a, Answer::Fails(_)));
+        let ask = !fails || self.cfg.faults.contains(&Fault::OpenForFree);
+        if ask && asked.answers.contains(&Answer::Open) {
+            let _phase = live.phase("last");
+            self.last(&mut asked)?;
+        }
+        if !self.map.facts().is_empty() {
+            asked = self.only_needed_facts(asked)?;
+        }
+        let mut own = report::own_status(&asked).into_iter();
+        let is_whole = own.all(|s| s == Status::Holds);
+        let mut cleaner = None;
+        if again && is_whole {
+            let mut without = self.without.clone();
+            let lines = wrong::of_flops(&self.lines, &self.map, &self.gone);
+            cleaner = without.leave_out_lines(&lines).then_some(without);
+        } else if again && self.refute()? {
+            return Ok(None);
+        }
+        Ok(Some(End {
+            asked,
+            rounds,
+            named,
+            guessed,
+            is_whole,
+            cleaner,
+        }))
+    }
+
     /// Asks the points that stayed open once more, with the carries inside the words: for free values
-    /// of the undefined bits first, and those that are still open for chosen ones. A failure for
-    /// those says nothing: the point stays open. Facts come after that, when a point is still open. Then the
+    /// of the undefined bits first, and those that are still open for chosen ones. A
+    /// failure for those says nothing: the point stays open. Facts come after that, when a point is still open. Then the
     /// base again, for the run of gold with these values.
     fn last(&mut self, asked: &mut Asked) -> Result<(), Diagnostic> {
         let step = self.step;
@@ -1035,7 +1110,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Asks the open points for free values and then for the chosen ones, for the states of the facts when
+    /// Asks the open points in the order of [`Run::last`], for the states of the facts when
     /// the map has some.
     fn passes(&mut self, asked: &mut Asked) -> Result<(), Diagnostic> {
         let step = self.step;
@@ -1053,7 +1128,7 @@ impl Run<'_> {
         if self.choices.is_empty() {
             passes = vec![(false, more)];
         } else if self.cfg.faults.contains(&Fault::OpenForFree) {
-            passes.remove(0);
+            passes.retain(|p| p.0);
         }
         // A failure in a state that no fact allows is no last word.
         let hide = !facts && self.cfg.faults.contains(&Fault::FailuresAreOpen);
@@ -1067,7 +1142,15 @@ impl Run<'_> {
             let points: Vec<Point> = open.iter().map(|k| list[*k]).collect();
             let choices = chosen.then_some(&self.choices);
             let how = (choices, facts);
-            let r = points::prove(step, &self.map, &points, how, &effort, self.job)?;
+            let r = points::prove(step, &self.map, &points, how, &effort, self.job);
+            let r = r.map_err(|c| {
+                // The answers of the pass before are in `asked` only.
+                for (p, a) in list.iter().zip(&asked.answers) {
+                    self.known.insert(slot(p.what), a.clone());
+                }
+                // A failure for chosen values says nothing.
+                self.keep(&points, c)
+            })?;
             self.work = self.work.plus(r.work);
             self.sections.push(r.section);
             let rests = self.reads(&points, &|v| chosen && self.choices.has(v));
@@ -1351,7 +1434,7 @@ fn attempt<'a>(
     (cfg, job, live): (&'a Config<'a>, &'a Job, &Live),
     candidates: &[Candidate],
     without: Without,
-) -> Result<(Run<'a>, Option<End>), Diagnostic> {
+) -> Result<(Run<'a>, Option<End>), Stopped> {
     let effort = Effort {
         conflicts: cfg.conflicts,
         again: 1,
@@ -1362,9 +1445,6 @@ fn attempt<'a>(
     let mut map = RegisterMap::empty(step);
     let lines = map.add_named(step, cfg.record, &without);
     let named = step.gold.len() - map.without_entry();
-    let guessed = guess::complete(step, &mut map, cfg.reset_steps, &effort, job)?;
-    spoil_map(step, &mut map, cfg.faults);
-    drop(phase);
     let again = without.can_grow();
     let mut run = Run {
         step,
@@ -1387,44 +1467,59 @@ fn attempt<'a>(
         gone: BTreeSet::new(),
         without,
     };
-    let Some((mut asked, rounds)) = run.rounds(live)? else {
-        return Ok((run, None));
-    };
-    if again && failures(&asked) > 0 {
-        let _phase = live.phase("other-entries");
-        if run.other_entries(&asked, live)? {
-            return Ok((run, None));
+    let guessed = guess::complete(step, &mut run.map, cfg.reset_steps, &effort, job);
+    let end = guessed.and_then(|guessed| {
+        spoil_map(step, &mut run.map, cfg.faults);
+        drop(phase);
+        run.claims((named, guessed), again, live)
+    });
+    match end {
+        Ok(end) => Ok((run, end)),
+        Err(why) => {
+            let rows = report::so_far(&run);
+            Err(Stopped { why, rows })
         }
     }
-    // With a claim that fails the netlist is not proved, whatever a hard claim beside it says.
-    let fails = asked.answers.iter().any(|a| matches!(a, Answer::Fails(_)));
-    let ask = !fails || cfg.faults.contains(&Fault::OpenForFree);
-    if ask && asked.answers.contains(&Answer::Open) {
-        let _phase = live.phase("last");
-        run.last(&mut asked)?;
-    }
-    if !run.map.facts().is_empty() {
-        asked = run.only_needed_facts(asked)?;
-    }
-    let mut own = report::own_status(&asked).into_iter();
-    let is_whole = own.all(|s| s == Status::Holds);
-    let mut cleaner = None;
-    if again && is_whole {
-        let mut without = run.without.clone();
-        let lines = wrong::of_flops(&run.lines, &run.map, &run.gone);
-        cleaner = without.leave_out_lines(&lines).then_some(without);
-    } else if again && run.refute()? {
-        return Ok((run, None));
-    }
-    let end = End {
-        asked,
-        rounds,
-        named,
-        guessed,
-        is_whole,
-        cleaner,
+}
+
+/// What the checker has to repeat.
+fn certificate(run: &mut Run<'_>, end: &mut Asked) -> Certificate {
+    let step = run.step;
+    let mut out = Certificate {
+        map: certify::map(step, &run.map),
+        flops: certify::flops(step, &run.map),
+        facts: certify::facts(step, &run.map),
+        sections: std::mem::take(&mut run.sections),
+        choices: run.choices.certificate(step),
     };
-    Ok((run, Some(end)))
+    // Without a fact the claims are about every state. A proof that was made while there were facts stays
+    // right for a point that reads none, because its question was the same.
+    if run.map.facts().is_empty() {
+        out.sections.iter_mut().for_each(|s| s.facts = false);
+    } else {
+        // The checker asks for chosen values in the states of the facts (`Run::facts_after_all`).
+        let sections = out.sections.iter_mut();
+        sections.filter(|s| s.chosen).for_each(|s| s.facts = true);
+    }
+    out.sections.append(&mut end.base.sections);
+    if run.cfg.faults.contains(&Fault::LostSteps) {
+        out.sections.iter_mut().for_each(|s| s.steps.clear());
+    }
+    out
+}
+
+/// Why the check ended without a result.
+pub(crate) struct Stopped {
+    pub(crate) why: Diagnostic,
+    /// The claims with what was known about each, once the register map was made.
+    pub(crate) rows: Vec<Row>,
+}
+
+impl From<Diagnostic> for Stopped {
+    fn from(why: Diagnostic) -> Stopped {
+        let rows = Vec::new();
+        Stopped { why, rows }
+    }
 }
 
 /// Runs the check. `live` opens the phases `map`, `points`, `base`, `other-entries`, `last`, `defined`
@@ -1439,7 +1534,7 @@ pub(crate) fn check(
     job: &Job,
     live: &Live,
     encode: Encode<'_>,
-) -> Result<Outcome, Diagnostic> {
+) -> Result<Outcome, Stopped> {
     let (candidates, too_many) = facts::candidates(step, cfg.facts);
     let found = candidates.len() as u64;
     let mut without = Without::default();
@@ -1472,38 +1567,20 @@ pub(crate) fn check(
     if out.refused.is_some() {
         return Ok(out);
     }
-    out.certificate = Certificate {
-        map: certify::map(step, &run.map),
-        flops: certify::flops(step, &run.map),
-        facts: certify::facts(step, &run.map),
-        sections: std::mem::take(&mut run.sections),
-        choices: run.choices.certificate(step),
-    };
-    // Without a fact the claims are about every state. A proof that was made while there were facts stays
-    // right for a point that reads none, because its question was the same.
-    if run.map.facts().is_empty() {
-        let sections = out.certificate.sections.iter_mut();
-        sections.for_each(|s| s.facts = false);
-    } else {
-        // The checker asks for chosen values in the states of the facts (`Run::facts_after_all`).
-        let sections = out.certificate.sections.iter_mut();
-        sections.filter(|s| s.chosen).for_each(|s| s.facts = true);
-    }
-    out.certificate.sections.append(&mut end.base.sections);
-    if cfg.faults.contains(&Fault::LostSteps) {
-        out.certificate
-            .sections
-            .iter_mut()
-            .for_each(|s| s.steps.clear());
-    }
+    out.certificate = certificate(&mut run, &mut end);
     let phase = live.phase("defined");
-    defined(&run, &mut out, cover, encode)?;
+    if let Err(why) = defined(&run, &mut out, cover, encode) {
+        return Err(out.stopped(why));
+    }
     drop(phase);
     if out.may_differ() {
         let phase = live.phase("hunt");
         let open = |p: &&Point| matches!(p.what, What::Compare(k) if !out.proved[k]);
         let list: Vec<Point> = end.points.list.iter().filter(open).copied().collect();
-        out.hunt = hunt::search(&run, &list)?;
+        out.hunt = match hunt::search(&run, &list) {
+            Ok(h) => h,
+            Err(why) => return Err(out.stopped(why)),
+        };
         out.look = report::look(&run, &end, &out);
         drop(phase);
     }
@@ -1713,7 +1790,7 @@ pub mod testing {
         };
         let live = Live::none();
         let job = Job::new(None);
-        let out = check(&step, cover, &cfg, &job, &live, &mut again).map_err(|d| vec![d])?;
+        let out = check(&step, cover, &cfg, &job, &live, &mut again).map_err(|s| vec![s.why])?;
         assert!(out.refused.is_none(), "{:?}", out.refused);
         assert!(out.unconfirmed.is_empty(), "{:?}", out.unconfirmed);
         let bad = &out.shows.unconfirmed;

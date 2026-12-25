@@ -13,7 +13,7 @@ use sc_equiv_model::step::Step;
 use super::cover::Shows;
 use super::hunt::Hunt;
 use super::points::{self, Answer, Point, Replay, What};
-use super::{Asked, Run, exact, view};
+use super::{Asked, Run, Stopped, exact, view};
 use crate::codes::EQV0036;
 
 /// The failures that are replayed on the graph of the step.
@@ -41,6 +41,8 @@ pub(crate) enum Status {
     Open,
     /// Proved for a step, but the map does not hold in or after the reset phase.
     Base,
+    /// Proved for a step, and a limit stopped the run before anything else was checked.
+    Step,
 }
 
 impl Status {
@@ -54,6 +56,7 @@ impl Status {
             Self::Fails => "fails",
             Self::Open => "open",
             Self::Base => "base",
+            Self::Step => "step",
         }
     }
 }
@@ -142,6 +145,12 @@ impl Outcome {
         }
     }
 
+    /// The end of a run that was stopped after the claims were decided.
+    pub(super) fn stopped(self, why: Diagnostic) -> Stopped {
+        let rows = self.rows;
+        Stopped { why, rows }
+    }
+
     /// Whether some point is not proved: a difference may be there.
     pub(crate) fn may_differ(&self) -> bool {
         self.causes().next().is_some()
@@ -149,9 +158,7 @@ impl Outcome {
 
     /// The rows that explain what is not proved: the points that failed or are open themselves.
     pub(crate) fn causes(&self) -> impl Iterator<Item = &Row> {
-        self.rows
-            .iter()
-            .filter(|r| !matches!(r.status, Status::Holds | Status::Lost))
+        causes(&self.rows)
     }
 
     /// Adds the number of the points of each status to the counts.
@@ -168,21 +175,32 @@ impl Outcome {
 
     /// The table of the points.
     pub(crate) fn table(&self) -> String {
-        let mut out = String::from("kind\tname\tstatus\tfirst\tentry\tnote\n");
-        for r in &self.rows {
-            let _ = writeln!(
-                out,
-                "{}\t{}\t{}\t{}\t{}\t{}",
-                r.kind,
-                r.name,
-                r.status.as_str(),
-                if r.first { "first" } else { "" },
-                r.entry,
-                r.note
-            );
-        }
-        out
+        table(&self.rows)
     }
+}
+
+/// The rows that explain what is not proved: the points that failed or are open themselves.
+pub(crate) fn causes(rows: &[Row]) -> impl Iterator<Item = &Row> {
+    let is_one = |s| !matches!(s, Status::Holds | Status::Lost | Status::Step);
+    rows.iter().filter(move |r| is_one(r.status))
+}
+
+/// The table of the points.
+pub(crate) fn table(rows: &[Row]) -> String {
+    let mut out = String::from("kind\tname\tstatus\tfirst\tentry\tnote\n");
+    for r in rows {
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            r.kind,
+            r.name,
+            r.status.as_str(),
+            if r.first { "first" } else { "" },
+            r.entry,
+            r.note
+        );
+    }
+    out
 }
 
 /// The name of variable `v` of the step.
@@ -316,7 +334,7 @@ impl view::Logic for Join {
 /// One pass over the graph.
 pub(super) fn look_first(run: &Run<'_>, list: &[Point], own: &[Status]) -> Vec<bool> {
     let step = run.step;
-    let open = |i: &usize| own[*i] != Status::Holds;
+    let open = |i: &usize| !matches!(own[*i], Status::Holds | Status::Step);
     // An open fact is dropped, so none is a reason.
     let own_var = |w: What| match w {
         What::Register(k) => Some(step.gold[k].latch.var()),
@@ -355,6 +373,35 @@ pub(super) fn look_first(run: &Run<'_>, list: &[Point], own: &[Status]) -> Vec<b
                 }
         })
         .collect()
+}
+
+/// The rows of a run that a limit stopped: what each point of the present map is by the answers so far.
+/// Nothing is proved by them.
+pub(super) fn so_far(run: &Run<'_>) -> Vec<Row> {
+    let points = points::collect(run.step, &run.map);
+    let own = run.answers(&points);
+    let own: Vec<Status> = { own.iter() }
+        .map(|a| match a {
+            Answer::Holds | Answer::Chosen => Status::Step,
+            Answer::Fails(_) => Status::Fails,
+            Answer::Open => Status::Open,
+        })
+        .collect();
+    let first = look_first(run, &points.list, &own);
+    let rows = points.list.iter().zip(own).zip(first);
+    rows.map(|((p, status), first)| {
+        let (kind, name, entry) = describe(run, p.what);
+        Row {
+            kind,
+            name,
+            status,
+            first,
+            entry,
+            note: String::new(),
+            chosen: false,
+        }
+    })
+    .collect()
 }
 
 /// The result of a run that ended with `end`.

@@ -457,8 +457,37 @@ pub fn prove_shared(
     shared: &SharedOpts,
     job: &Job,
 ) -> Result<Outcome, ProveError> {
+    prove_shared_so_far(task, shared, job).map_err(|e| e.why)
+}
+
+/// Why [`prove_shared_so_far`] stopped, and what was decided before.
+#[derive(Clone, Debug)]
+pub struct Stopped {
+    /// Why.
+    pub why: ProveError,
+    /// The verdict on each goal at the stop. It depends on when the job was cancelled, so it is for a
+    /// report and no result; the proof of a proved goal is lost.
+    pub verdicts: Vec<Verdict>,
+}
+
+/// [`prove_shared`] that says at a stop which goals were decided.
+///
+/// # Errors
+/// [`Stopped`], with the errors of [`prove_shared`].
+///
+/// # Panics
+/// As [`prove_shared`].
+pub fn prove_shared_so_far(
+    task: &Task<'_>,
+    shared: &SharedOpts,
+    job: &Job,
+) -> Result<Outcome, Stopped> {
     let mut left = task.opts.escalation;
-    let mut out = Run::new(task, shared, job)?.all(task, &mut left)?;
+    let none = || vec![Verdict::Open(Cause::NotAsked); task.goals.len()];
+    let stopped = |verdicts| move |why: ProveError| Stopped { why, verdicts };
+    let mut out = Run::new(task, shared, job)
+        .map_err(stopped(none()))?
+        .all(task, &mut left)?;
     let still: Vec<usize> = (0..task.goals.len())
         .filter(|&k| out.verdicts[k].is_open())
         .collect();
@@ -498,7 +527,9 @@ pub fn prove_shared(
         opts: &plain,
         stop_at_open: false,
     };
-    let second = Run::new(&again, shared, job)?.all(&again, &mut left)?;
+    let second = Run::new(&again, shared, job).map_err(stopped(out.verdicts.clone()))?;
+    let second = second.all(&again, &mut left);
+    let second = second.map_err(|e| stopped(out.verdicts.clone())(e.why))?;
     // The verdicts of the goals that were not asked again are passed: they are not open.
     let mut verdicts = vec![Verdict::Open(Cause::NotAsked); task.goals.len()];
     for (&k, v) in still.iter().zip(second.verdicts) {
@@ -585,7 +616,27 @@ impl<'a> Run<'a> {
     }
 
     /// The whole run: hashing, the hints, the reduction, the sweep, the goals and the escalation.
-    fn all(mut self, task: &Task<'_>, left: &mut u64) -> Result<Outcome, ProveError> {
+    fn all(mut self, task: &Task<'_>, left: &mut u64) -> Result<Outcome, Stopped> {
+        if let Err(why) = self.decide(task, left) {
+            // A goal can be decided by the merges since the goals were looked at.
+            self.settle_goals();
+            let verdicts = self.verdicts;
+            return Err(Stopped { why, verdicts });
+        }
+        let steps = self.proof.len();
+        for v in &mut self.verdicts {
+            if let Verdict::Proved { steps: s } = v {
+                *s = steps;
+            }
+        }
+        Ok(Outcome {
+            verdicts: self.verdicts,
+            proof: self.proof,
+            stats: self.stats,
+        })
+    }
+
+    fn decide(&mut self, task: &Task<'_>, left: &mut u64) -> Result<(), ProveError> {
         let mut above = BinaryHeap::new();
         for n in 1..self.cone.end() {
             if self.mark[n as usize] && self.cone.is_gate(n) {
@@ -617,7 +668,7 @@ impl<'a> Run<'a> {
                     over: OverOpen::Ask,
                 };
                 self.rounds(Kind::Reduce, &mut first, effort, None)?;
-                self.fanouts = Fanouts::new(self.cone, &self.mark, &self);
+                self.fanouts = Fanouts::new(self.cone, &self.mark, &*self);
                 self.fresh.clear();
                 let all = self.cone.split()..self.cone.end();
                 let gates = all.filter(|&n| {
@@ -684,18 +735,7 @@ impl<'a> Run<'a> {
             self.stats.rounds += self.rounds(Kind::Sweep, &mut live, rest, few)?;
             self.settle_goals();
         }
-        self.ask_goals(task.stop_at_open, left)?;
-        let steps = self.proof.len();
-        for v in &mut self.verdicts {
-            if let Verdict::Proved { steps: s } = v {
-                *s = steps;
-            }
-        }
-        Ok(Outcome {
-            verdicts: self.verdicts,
-            proof: self.proof,
-            stats: self.stats,
-        })
+        self.ask_goals(task.stop_at_open, left)
     }
 
     fn any_open(&self) -> bool {

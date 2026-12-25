@@ -410,7 +410,7 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 - **A wrong entry of the record.** It cannot make a wrong verdict. One that no run of the samples contradicts and that is no entry of a flop is not left out, so what reads it stays undecided: a line about a register that the netlist does not have and that only a rare state refutes, for example. Several wrong lines that contradict each other can cost a proof too.
 - **The list of differences.** The search ends with the first generation of runs that shows a difference, so a run that says `different` can leave a wrong output undecided when only a rarer state shows it.
 - **Deep states.** The search takes some thousand steps from reset. A difference that needs a long program, such as one that turns on a unit, fills its registers and then reads them, can stay undecided.
-- **A stop loses the proofs.** A run that the guard `equiv.time_s` stops before the certificate is checked proves no output.
+- **A stop loses the proofs.** A run that the guard `equiv.time_s` stops before the certificate is checked proves no output. `equiv/points.tsv` and `EQV0033` name the claims that had no answer (`open`) then, and those that failed. A claim that was proved for a step has the status `step`: nothing says yet that what it rests on holds. Which claims have an answer depends on the time, unlike every other output of the check.
 
 ## What would change it
 

@@ -686,6 +686,44 @@ fn a_work_stop_a_conflict_stop_and_a_guard_stop_are_reported_apart() {
     assert_eq!(run(u64::MAX, None, 100), (vec![], vec![]));
 }
 
+/// A run that the time limit stops names the claims without an answer, in the table and in a note.
+#[test]
+fn a_run_that_the_guard_stops_writes_the_open_claims() {
+    // The top bit of the sum takes a round of the proof engine, and a run without time stops before it.
+    let text = UNRESET_READ.replace(
+        "output \"q_o\" %4",
+        "%5 = add %4, %3 : i4\n  %6 = sub %5, %3 : i4\n  output \"q_o\" %6",
+    );
+    let run = |time: Option<std::time::Duration>| {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = clocked_case(d.path(), "run_unreset_read", &text);
+        j.budget.time = time.unwrap_or(j.budget.time);
+        let r = run_frontend(&j, &checker(), &meter());
+        let read = |name: &str| std::fs::read_to_string(d.path().join("equiv").join(name));
+        (r, read("points.tsv").unwrap(), read("report.txt").unwrap())
+    };
+    let (r, table, _) = run(None);
+    assert_eq!(r.verdict.status(), RunStatus::Equivalent, "{table}");
+
+    let (r, table, report) = run(Some(std::time::Duration::ZERO));
+    assert_eq!(r.verdict.status(), RunStatus::Undecided);
+    assert_eq!(r.verdict.counts().proved, 0);
+    let rows: Vec<Vec<&str>> = table.lines().map(|l| l.split('\t').collect()).collect();
+    let open: Vec<&str> = (rows.iter().filter(|r| r[2] == "open").map(|r| r[1])).collect();
+    assert_eq!(open, ["q_o[3]"], "{table}");
+    // The other claims hold for the step, and the reset phase was not asked.
+    assert_eq!(rows.iter().filter(|r| r[2] == "step").count(), 7, "{table}");
+    let note = r.diagnostics.iter().find(|x| has_code(x, "EQV0033"));
+    let note = note.unwrap_or_else(|| panic!("{:?}", r.diagnostics));
+    let want = format!("claims that are not proved: {} open;", open.len());
+    assert!(note.message.starts_with(&want), "{}", note.message);
+    assert!(report.contains(&note.message), "{report}");
+}
+
+fn has_code(d: &sc_api::diag::Diagnostic, code: &str) -> bool {
+    d.code().as_str() == code
+}
+
 /// A difference after a load holds for every gold start: the check confirms it and the bits
 /// are `different`.
 #[test]

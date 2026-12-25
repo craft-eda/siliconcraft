@@ -1528,8 +1528,8 @@ fn run_cones(cx: &Ctx<'_>, st: &mut State, gold: Model, imp: Model) {
     drop(again);
     let mut found = match result {
         Ok(o) => o,
-        Err(d) => {
-            check_stopped(st, &guard, d);
+        Err(stopped) => {
+            check_stopped(cx, st, &guard, stopped);
             st.bits = cone_bits(&step, None);
             return;
         }
@@ -1620,8 +1620,9 @@ fn reset_edges(st: &mut State, step: &Step, (needs, never): (&[u32], u64), steps
 }
 
 /// Reports why the check ended without a result: the guard, a changed input, a cancelled job or a
-/// defect.
-fn check_stopped(st: &mut State, guard: &Guard, d: Diagnostic) {
+/// defect. The claims that had no answer then are in the table of the claims and in a note.
+fn check_stopped(cx: &Ctx<'_>, st: &mut State, guard: &Guard, stopped: cones::Stopped) {
+    let cones::Stopped { why: d, rows } = stopped;
     if guard.timed_out() {
         report_stop(st, "cones", "equiv.time_s", Some(SearchStop::Time));
     } else if d.code() == EQV0037 {
@@ -1632,6 +1633,13 @@ fn check_stopped(st: &mut State, guard: &Guard, d: Diagnostic) {
             st.internal_errors += 1;
         }
         st.diags.push(d);
+    }
+    if !rows.is_empty() {
+        let table = cones::report::table(&rows);
+        if let Err(d) = write_file(&cx.layout.points(), table.as_bytes()) {
+            st.diags.push(d);
+        }
+        st.diags.extend(not_proved(&rows));
     }
 }
 
@@ -1812,6 +1820,36 @@ fn cone_bits(step: &sc_equiv_model::step::Step, found: Option<&Outcome>) -> Vec<
         .collect()
 }
 
+/// The claims that are not proved, with the ones to look at first; `None` when there is none.
+fn not_proved(rows: &[cones::report::Row]) -> Option<Diagnostic> {
+    let causes = || cones::report::causes(rows);
+    let mut by: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for r in causes() {
+        *by.entry(r.status.as_str()).or_default() += 1;
+    }
+    if by.is_empty() {
+        return None;
+    }
+    let counts: Vec<String> = by.iter().map(|(s, n)| format!("{n} {s}")).collect();
+    let first = causes().filter(|r| r.first).count();
+    let look = if first == 0 {
+        format!(
+            "each reads another register bit whose claim is not proved: {}",
+            first_names(causes().map(|r| r.name.as_str()))
+        )
+    } else {
+        format!(
+            "look first at the {first} that read no other register bit whose claim is not \
+             proved: {}",
+            first_names(causes().filter(|r| r.first).map(|r| r.name.as_str()))
+        )
+    };
+    Some(Diagnostic::new(
+        EQV0033,
+        format!("claims that are not proved: {}; {look}", counts.join(", ")),
+    ))
+}
+
 /// The diagnostics beside the verdict.
 fn cone_diagnostics(st: &mut State, found: &Outcome) {
     if let Some(d) = &found.refused {
@@ -1829,30 +1867,7 @@ fn cone_diagnostics(st: &mut State, found: &Outcome) {
             ),
         ));
     }
-    let mut by: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-    for r in found.causes() {
-        *by.entry(r.status.as_str()).or_default() += 1;
-    }
-    if !by.is_empty() {
-        let counts: Vec<String> = by.iter().map(|(s, n)| format!("{n} {s}")).collect();
-        let first = found.causes().filter(|r| r.first).count();
-        let look = if first == 0 {
-            format!(
-                "each reads another register bit whose claim is not proved: {}",
-                first_names(found.causes().map(|r| r.name.as_str()))
-            )
-        } else {
-            format!(
-                "look first at the {first} that read no other register bit whose claim is not \
-                 proved: {}",
-                first_names(found.causes().filter(|r| r.first).map(|r| r.name.as_str()))
-            )
-        };
-        st.diags.push(Diagnostic::new(
-            EQV0033,
-            format!("claims that are not proved: {}; {look}", counts.join(", ")),
-        ));
-    }
+    st.diags.extend(not_proved(&found.rows));
     if !found.left_out.is_empty() {
         let what = first_names(found.left_out.iter().map(String::as_str));
         st.diags.push(Diagnostic::new(

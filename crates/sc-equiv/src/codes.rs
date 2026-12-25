@@ -286,7 +286,8 @@ pub const CODES: &[CodeInfo] = &[
                       gives the number for each cause and names first the claims that read no \
                       other register bit whose claim is not proved: look there. `fails` has a \
                       state in which the two sides differ, which may be out of reach; `open` \
-                      used its budget; `base` holds for a step but not after the reset phase. \
+                      used its budget, or a limit stopped the run before it had an answer; \
+                      `base` holds for a step but not after the reset phase. \
                       An output bit is undecided when its cone rests on such a claim. \
                       `equiv/points.tsv` lists every claim with its register map entry and, for \
                       a failure, the values that show it. The usual causes are a register that \
