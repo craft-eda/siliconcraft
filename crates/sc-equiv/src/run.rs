@@ -1808,9 +1808,21 @@ fn cone_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool], trails: &[Trai
     let budget = cx.bmc_budget(st, "replay");
     let mut found = 0;
     let mut replayed = 0u64;
+    let mut evaluated = 0u64;
     // The bits that a run showed, but not for every start of gold.
     let mut excused: BTreeSet<usize> = BTreeSet::new();
     for t in trails {
+        // A run is evaluated for the bits that it was found for.
+        let is_open = |k: &usize| st.bits[*k].status != BitStatus::Different;
+        if found >= DIFFERENT_BITS || !t.shows.iter().any(is_open) {
+            continue;
+        }
+        // With a difference in hand the others are worth less than the time of long runs.
+        let cost = t.steps.len() as u64 * u64::from(m.model.num_vars());
+        evaluated += cost;
+        if found > 0 && evaluated > MORE_BITS {
+            break;
+        }
         let mut trace = miter_trace(&m, t);
         let values = sc_equiv_aig::eval(&m.model, &trace);
         // The run was found for its last step.
@@ -1829,9 +1841,12 @@ fn cone_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool], trails: &[Trai
         bads.sort_by_key(|k| excused.contains(k));
         let mut misses = 0;
         for bads in bads.chunks(FEW_BITS) {
-            if misses == MISSES || found >= DIFFERENT_BITS {
+            let is_enough = found > 0 && evaluated > MORE_BITS;
+            if misses == MISSES || found >= DIFFERENT_BITS || is_enough {
                 break;
             }
+            // Each bit has its own trace, which is replayed.
+            evaluated += cost * bads.len() as u64;
             let targets: Vec<u32> = bads
                 .iter()
                 .map(|k| u32::try_from(*k).unwrap_or(u32::MAX))
@@ -1877,6 +1892,9 @@ fn cone_difference(cx: &Ctx<'_>, st: &mut State, proved: &[bool], trails: &[Trai
 /// own on disk.
 const DIFFERENT_BITS: usize = 16;
 
+/// The gates of all runs that are evaluated for more bits than the first ones.
+const MORE_BITS: u64 = 1 << 30;
+
 /// The bits of a run that are checked at once, and the times that none of them is confirmed after which
 /// the run is left.
 const FEW_BITS: usize = 4;
@@ -1884,7 +1902,7 @@ const MISSES: u32 = 2;
 
 /// The trace of a run of the step on the miter `m`: the inputs by name and place among those of one
 /// name, the registers by their bits. What the miter has beside them is 0.
-fn miter_trace(m: &Miter, t: &Trail) -> Trace {
+pub(crate) fn miter_trace(m: &Miter, t: &Trail) -> Trace {
     let mut times: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     let at: std::collections::BTreeMap<(&str, usize), usize> = t
         .inputs

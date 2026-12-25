@@ -1043,6 +1043,12 @@ pub struct Count {
     some_proved: u32,
     /// Bits that are not proved and that the miter shows a difference for.
     differ: u32,
+    /// The runs that show a difference on the miter, those that show none there, those that differ for every
+    /// start and value, and the modules with a reachable difference at a bit that no run shows.
+    replayed: u32,
+    excused: u32,
+    sure: u32,
+    not_shown: u32,
     never: u32,
     with_cell: u32,
     with_cell_proved: u32,
@@ -1541,6 +1547,22 @@ fn one(seed: u64, case: Option<Case>, n: &mut Count) {
             o.bit
         );
     }
+    // What a run shows on the miter makes a bit different, so a reachable state has to show it too.
+    let mut shown = vec![false; bad.len()];
+    for (bits, of_step) in found.replay(&m).iter().zip(&found.shows) {
+        n.replayed += u32::from(!bits.is_empty());
+        n.excused += u32::from(bits.is_empty());
+        n.sure += u32::from(of_step.1);
+        for k in bits {
+            shown[*k] = true;
+            assert!(
+                bad[*k],
+                "seed {seed}: a run shows `{}` to differ, and no reachable state does\n{}",
+                m.outputs[*k].bit, found.table
+            );
+        }
+    }
+    n.not_shown += u32::from(bad != shown);
     let accepted = found.files.check(&found.files.certificate, &found.proved);
     match &accepted {
         Err(why) => panic!(
@@ -1637,6 +1659,7 @@ fn a_proved_bit_has_no_reachable_difference() {
         ("all proved", n.all_proved / 5),
         ("some proved", n.some_proved),
         ("different", n.differ / 5),
+        ("with a run that shows a difference", n.replayed / 5),
         ("never defined", n.never),
         ("with a bit that only the search defines", n.searched),
         ("with a cell", n.with_cell / 5),

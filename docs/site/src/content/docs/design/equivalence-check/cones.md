@@ -176,18 +176,24 @@ The model has the plain merge of aggregates, like the claims. So a bit that only
 
 ## The search for a difference
 
-`cones/hunt.rs` looks for a run from reset on the graph of the step, which is in memory already. It mixes simulation with short questions to a solver from the states that the simulation reached [@ho00], and takes the failed claims as its targets:
+`cones/hunt.rs` looks for a run from reset on the graph of the step, which is in memory already, when some claim is not proved. It mixes simulation with short questions to a solver from the states that the simulation reached [@ho00], and takes the claims that are not proved as its targets:
 
-1. **Run.** 2048 random runs of 192 steps. The inputs hold their values for some steps, by a rule of each word of 64 runs, and the resets come again in one word of eight.
-2. **Split.** When no run shows a difference, the solver gets 64 states of these runs, 16 at a time, and looks up to 6 steps ahead for inputs that make a register bit differ from what the map says, or a compared bit. All registers are constants in such a question, so it holds the logic of the inputs only.
+1. **Run.** Generations of 3,072 runs: one of 192 steps from reset, and then as many of 128 steps as fit in 2^38 evaluations of a gate for 64 runs, at most 16. The runs of a generation go on from states of the one before, as fuzzers of RTL keep the inputs that reach something new [@laeufer18]. A state is good when few of the others have the values of its registers, where a register counts once. When some states have a register bit that differs from what the map says, half of the runs go on from the best of these, so the difference is carried towards an output, and half as many generations more may follow. The search ends with the generation that shows a difference at a compared bit which nothing excuses, and after 4 generations in which no register bit has a new value.
+2. **Split.** When no run shows a register bit that differs, the solver gets 64 states of these runs, 16 at a time, and looks up to 6 steps ahead for inputs that make one differ, or a compared bit. All registers are constants in such a question, so it holds the logic of the inputs only.
 3. **Show.** What differs is brought closer to an output. Every register bit has a distance, the steps to a compared bit at least. From a state with a difference, random runs and then the solver look for one in a bit that is closer, again and again. A few steps are an easy question where the whole way at once is none.
+
+Random inputs make no program. So in three of four runs the inputs have the values that gold compares with (`cones/values.rs`), and nothing about a design is built in:
+
+- **Conditions.** A tree of ANDs over several signals of gold is a condition, such as the comparison of an opcode or the label of a `case`, with what gates it on every way to a register or an output. The 16,384 conditions with the most readers are followed back to the inputs, through multiplexers and up to 8 register steps, as test generation justifies a value [@goel81]. Each gives values of some input bits: on `ibex.minimal` whole instructions, on both halves of a fetched word, and the addresses of the control registers. Each step puts some of these sets in.
+- **Codes.** A condition over parities of inputs is the check of an error code. The check bits then follow the data in three of four runs. `ibex.full` checks its instructions and its data this way, and random words nearly always end in an exception.
+- **Quiet inputs.** An input bit that is in no such set is nearly always 0 in some runs and nearly always 1 in others, and a run hands this on to the runs that go on from it. An interrupt or an error at every other step would let no program go on.
 
 Both sides run on their own registers. A gold bit that is undefined takes the value of the netlist, as in the proof above. A run that is found is no difference of the design yet, for two reasons, and both are checked outside the search:
 
 - The step reads a stored x as one value. So the run is replayed on the miter with the x rail in the registers and the rule of the aggregates, and a defined gold bit has to differ there.
-- A register without a reset starts at any value in gold. So the bit counts only when no start of gold keeps it equal in every step of the run ([The run in frontend mode](/design/equivalence-check/#the-run-in-frontend-mode)). Three values decide that for most runs: with every free start unknown, a bit that differs for certain differs for every start. The rest goes to the solver. A run whose difference comes early often rests on such a start, so the search also keeps runs that differ after 24 and after 96 steps.
+- A register without a reset starts at any value in gold. So the bit counts only when no start of gold keeps it equal in every step of the run ([The run in frontend mode](/design/equivalence-check/#the-run-in-frontend-mode)). Three values decide that for most runs: with every free start unknown, a bit that differs for certain differs for every start. The rest goes to the solver. The search asks the first of these questions itself, for whole words of runs, and gives the runs that nothing excuses first. For the others it also keeps runs that differ after 24 and after 96 steps, because an early difference often rests on such a start.
 
-At most 16 bits are confirmed, each with its trace on disk; the other bits that rest on a failed claim stay undecided. The search stops at the first runs that show a difference, so beside a bit that is `different` other wrong outputs may be listed as undecided. Every bound counts runs, steps and conflicts, and the first find in the order of the tasks wins, so the result is the same at any thread count.
+The runs that are kept show each bit that differs in the generation. At most 16 bits are confirmed, each with its trace on disk, and with a difference in hand long runs of a large design are not replayed for more bits; the other bits that rest on a failed claim stay undecided. Every bound counts runs, steps, gates and conflicts, and the first find in the order of the tasks wins, so the result is the same at any thread count.
 
 ## The register map
 
@@ -306,14 +312,14 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 - **Copies of flops.** A netlist with a copy of a flop that the record does not relate to it is not proved.
 - **States out of reach.** A state that no run reaches can fail a claim. Only the facts that the RTL states rule such states out.
 - **A wrong entry of the record.** It cannot make a wrong verdict. One that no run of the samples contradicts and that is no entry of a flop is not left out, so what reads it stays undecided: a line about a register that the netlist does not have and that only a rare state refutes, for example. Several wrong lines that contradict each other can cost a proof too.
-- **The list of differences.** The search ends at the first runs that show one, so a run that says `different` does not name every wrong output.
-- **Open claims start no search.** The search for a difference starts from a claim that fails for some state. When every claim that is not proved used its conflicts, no run from reset is searched and the bits are undecided.
+- **The list of differences.** The search ends with the first generation of runs that shows a difference, so a run that says `different` can leave a wrong output undecided when only a rarer state shows it.
+- **Deep states.** The search takes some thousand steps from reset. A difference that needs a long program, such as one that turns on a unit, fills its registers and then reads them, can stay undecided.
 - **A stop loses the proofs.** A run that the guard `equiv.time_s` stops before the certificate is checked proves no output.
 
 ## What would change it
 
 - A design with more undefined bits in its arithmetic than the values here find: then a better search for them, or a claim that carries its condition through the logic, which has no need of a choice. On `cvfpu.full` 3,617 claims have a condition of their own, with up to 740,000 gates, so it would take 22 million gates.
-- A core whose errors random inputs do not reach: then inputs from a list of legal instructions, or the search from states that a program reaches.
+- A core whose errors the runs do not reach: then longer runs with the gates that change only, runs that a claim that fails steers by the registers that it reads, or a program that the user gives.
 - Netlists of another tool, or a flow that copies registers and does not record it: then the entries of flops have to come from samples, as those of the gold bits do. Retimed registers need more than that.
 - A multiplier whose top bits stay open: then a rule of the proof engine for the range of a product, with its check, or a record of the range that synthesis used.
 - A netlist that relies on facts that the RTL does not state, such as a range of a counter or a relation between registers of two modules: then facts from the samples or from the record of synthesis. The rule of the checker takes any list of values of a group of flops, but a long list is dear, so a range of a wide counter needs another form.

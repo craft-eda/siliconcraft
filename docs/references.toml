@@ -5133,6 +5133,25 @@ year = 2020
 url = "https://github.com/BLAKE3-team/BLAKE3-specs/blob/master/blake3.pdf"
 summary = "Specifies BLAKE3, a hash built as a binary tree of 1 KiB chunks, so one input can be hashed on many threads with the same result. The placement bundle names every column file and every part by its BLAKE3 hash and hashes a large column on all threads; the offload store names its objects by the same hash."
 
+[goel81]
+authors = ["P. Goel"]
+title = "An Implicit Enumeration Algorithm to Generate Tests for Combinational Logic Circuits"
+venue = "IEEE Transactions on Computers"
+year = 1981
+volume = "C-30(3)"
+pages = "215-222"
+doi = "10.1109/TC.1981.1675757"
+summary = "Test generation that justifies the values that a fault needs by a trace back to the inputs. The search of the equivalence check for a run from reset follows the conditions of gold back to the inputs this way."
+
+[laeufer18]
+authors = ["Kevin Laeufer", "Jack Koenig", "Donggyu Kim", "Jonathan Bachrach", "Koushik Sen"]
+title = "RFUZZ: Coverage-Directed Fuzz Testing of RTL on FPGAs"
+venue = "Proceedings of the International Conference on Computer-Aided Design"
+year = 2018
+pages = "1-8"
+doi = "10.1145/3240765.3240842"
+summary = "Fuzz testing of RTL that keeps the inputs that reach new coverage and goes on from them. The search of the equivalence check for a run from reset that shows a difference goes on from the states with rare register values."
+
 [ho00]
 authors = [
   "Pei-Hsin Ho",

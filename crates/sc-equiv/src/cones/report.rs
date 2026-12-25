@@ -138,11 +138,9 @@ impl Outcome {
         }
     }
 
-    /// Whether some point fails or the base is open: a difference may be there.
+    /// Whether some point is not proved: a difference may be there.
     pub(crate) fn may_differ(&self) -> bool {
-        self.rows
-            .iter()
-            .any(|r| matches!(r.status, Status::Fails | Status::Base))
+        self.causes().next().is_some()
     }
 
     /// The rows that explain what is not proved: the points that failed or are open themselves.

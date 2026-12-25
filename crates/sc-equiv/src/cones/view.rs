@@ -14,6 +14,24 @@ pub(super) trait Logic {
     fn constant(&mut self, one: bool) -> Self::V;
     fn not(&self, v: &Self::V) -> Self::V;
     fn and(&mut self, a: &Self::V, b: &Self::V) -> Self::V;
+    /// The value of a gate, from the values of its operands and whether each is negated.
+    fn gate(&mut self, (a, not_a): (&Self::V, bool), (b, not_b): (&Self::V, bool)) -> Self::V {
+        match (not_a, not_b) {
+            (false, false) => self.and(a, b),
+            (true, false) => self.and(&self.not(a), b),
+            (false, true) => self.and(a, &self.not(b)),
+            (true, true) => self.and(&self.not(a), &self.not(b)),
+        }
+    }
+    /// The value of an undefined bit of gold.
+    fn undefined(&mut self) -> Self::V {
+        self.constant(false)
+    }
+    /// The next value of a gold register bit: `gold`, or `imp`, the value of the netlist, where it is
+    /// undefined.
+    fn where_undefined(&mut self, undefined: &Self::V, imp: &Self::V, gold: &Self::V) -> Self::V {
+        self.mux(undefined, imp, gold)
+    }
     /// `s ? t : e`.
     fn mux(&mut self, s: &Self::V, t: &Self::V, e: &Self::V) -> Self::V {
         let n = self.not(s);
@@ -37,6 +55,62 @@ impl Logic for Word {
     }
     fn and(&mut self, a: &u64, b: &u64) -> u64 {
         a & b
+    }
+}
+
+/// Some words of 64 patterns at once: a gate that is not in the cache costs as much as for one.
+pub(super) struct Words;
+
+/// The words of [`Words`].
+pub(super) const WIDE: usize = 4;
+
+impl Logic for Words {
+    type V = [u64; WIDE];
+    fn constant(&mut self, one: bool) -> [u64; WIDE] {
+        [if one { u64::MAX } else { 0 }; WIDE]
+    }
+    fn not(&self, v: &[u64; WIDE]) -> [u64; WIDE] {
+        v.map(|x| !x)
+    }
+    fn and(&mut self, a: &[u64; WIDE], b: &[u64; WIDE]) -> [u64; WIDE] {
+        self.gate((a, false), (b, false))
+    }
+    // No branch: the negations of a graph follow no rule.
+    #[inline]
+    fn gate(
+        &mut self,
+        (a, not_a): (&[u64; WIDE], bool),
+        (b, not_b): (&[u64; WIDE], bool),
+    ) -> [u64; WIDE] {
+        let mask = |not: bool| u64::from(not).wrapping_neg();
+        let (p, q) = (mask(not_a), mask(not_b));
+        let mut out = [0; WIDE];
+        for (x, (a, b)) in out.iter_mut().zip(a.iter().zip(b)) {
+            *x = (a ^ p) & (b ^ q);
+        }
+        out
+    }
+}
+
+/// Values of 64 runs that are 0, 1 or unknown: the runs in which it is 1, and those in which it is 0.
+pub(super) struct Known;
+
+impl Logic for Known {
+    type V = (u64, u64);
+    fn constant(&mut self, one: bool) -> (u64, u64) {
+        if one { (u64::MAX, 0) } else { (0, u64::MAX) }
+    }
+    fn not(&self, v: &(u64, u64)) -> (u64, u64) {
+        (v.1, v.0)
+    }
+    fn and(&mut self, a: &(u64, u64), b: &(u64, u64)) -> (u64, u64) {
+        (a.0 & b.0, a.1 | b.1)
+    }
+    fn undefined(&mut self) -> (u64, u64) {
+        (0, 0)
+    }
+    fn where_undefined(&mut self, u: &(u64, u64), _: &(u64, u64), gold: &(u64, u64)) -> (u64, u64) {
+        (gold.0 & u.1, gold.1 & u.1)
     }
 }
 

@@ -811,6 +811,251 @@ fn a_mismatch_out_of_reach_is_described() {
     assert!(look.ends_with("this state may be out of reach"), "{look}");
 }
 
+/// A command word goes through one of two buffers, chosen by a pointer. Eight of them unlock the design in
+/// their order, and then the netlist is wrong. Random words never are one of them, and the way is too long
+/// for the solver, but gold has the values.
+#[test]
+fn a_difference_behind_command_words_is_found() {
+    const WORDS: [u64; 8] = [
+        0x7c10_a023,
+        0x0230_55b3,
+        0x0000_100f,
+        0x3020_2573,
+        0xfe5f_f06f,
+        0x00a1_2623,
+        0x1234_5637,
+        0x8000_0013,
+    ];
+    let side = |wrong: bool| {
+        let (mut b, clk, _) = top();
+        let word = b.input("word", 32);
+        let zero = |w| Some((RST, Bits4::from_u64(w, 0)));
+        let at = b.sig(1);
+        let other = b.node(Op::Not, &[at], 1);
+        b.reg("at", clk, other, at).sync_rst = zero(1);
+        let mut held = Vec::new();
+        for (name, on) in [("one[31:0]", at), ("two[31:0]", other)] {
+            let q = b.sig(32);
+            let d = b.node(MUX, &[on, word, q], 32);
+            b.reg(name, clk, d, q).sync_rst = zero(32);
+            held.push(q);
+        }
+        let now = b.node(MUX, &[at, held[1], held[0]], 32);
+        let mut before = b.bit(Bit4::One);
+        for (k, want) in WORDS.iter().enumerate() {
+            let want = b.konst(Bits4::from_u64(32, *want));
+            let is = b.node(Op::Eq, &[now, want], 1);
+            let next = b.node(Op::And, &[before, is], 1);
+            let open = b.sig(1);
+            let stay = b.node(Op::Or, &[open, next], 1);
+            b.reg(&format!("open{k}"), clk, stay, open).sync_rst = zero(1);
+            before = open;
+        }
+        let y = if wrong { b.bit(Bit4::Zero) } else { before };
+        b.output("y", y);
+        b
+    };
+    let f = models(side(false), side(true));
+    assert_eq!(f.proved, [false], "{}", f.table);
+    let shows = f.shows.first().unwrap_or_else(|| panic!("{:?}", f.look));
+    assert_eq!(*shows, (vec![0], true));
+}
+
+/// Whether the product of two inputs of 10 bits has one value, which one random pair of about 1,000 gives and
+/// nothing in the graph says which.
+fn rare(b: &mut B, one: SigId, two: SigId) -> SigId {
+    let product = b.node(Op::Mul, &[one, two], 10);
+    let want = b.konst(Bits4::from_u64(10, 0x2b5));
+    b.node(Op::Eq, &[product, want], 1)
+}
+
+/// Fourteen steps, each of which needs a rare pair of inputs. No run takes them all by itself, but the runs
+/// that go on from the best ones do.
+#[test]
+fn a_difference_behind_many_rare_steps_is_found() {
+    let side = |wrong: bool| {
+        let (mut b, clk, _) = top();
+        let (one, two) = (b.input("one", 10), b.input("two", 10));
+        let same = rare(&mut b, one, two);
+        let mut before = b.bit(Bit4::One);
+        for k in 0..14 {
+            let next = b.node(Op::And, &[before, same], 1);
+            let open = b.sig(1);
+            let stay = b.node(Op::Or, &[open, next], 1);
+            b.reg(&format!("open{k}"), clk, stay, open).sync_rst =
+                Some((RST, Bits4::from_u64(1, 0)));
+            before = open;
+        }
+        let y = if wrong { b.bit(Bit4::Zero) } else { before };
+        b.output("y", y);
+        b
+    };
+    let f = models(side(false), side(true));
+    let shows = f.shows.first().unwrap_or_else(|| panic!("{:?}", f.look));
+    assert_eq!(shows.0, [0]);
+}
+
+/// The netlist sets a register by a rare input at the start only, and an output shows it after fourteen rare
+/// steps. The runs with the difference have nothing rare in gold, and are followed all the same.
+#[test]
+fn a_difference_is_carried_through_many_rare_steps() {
+    let side = |wrong: bool| {
+        let (mut b, clk, _) = top();
+        let (one, two) = (b.input("one", 10), b.input("two", 10));
+        let same = rare(&mut b, one, two);
+        let zero = Some((RST, Bits4::from_u64(1, 0)));
+        let mut before = b.bit(Bit4::One);
+        let mut first = before;
+        for k in 0..14 {
+            let next = b.node(Op::And, &[before, same], 1);
+            let open = b.sig(1);
+            let stay = b.node(Op::Or, &[open, next], 1);
+            b.reg(&format!("open{k}"), clk, stay, open).sync_rst = zero.clone();
+            before = open;
+            if k == 0 {
+                first = open;
+            }
+        }
+        let flag = b.sig(1);
+        let mut d = flag;
+        if wrong {
+            let key = b.konst(Bits4::from_u64(10, 0x155));
+            let hit = b.node(Op::Eq, &[two, key], 1);
+            let closed = b.node(Op::Not, &[first], 1);
+            let set = b.node(Op::And, &[hit, closed], 1);
+            d = b.node(Op::Or, &[flag, set], 1);
+        }
+        b.reg("flag", clk, d, flag).sync_rst = zero;
+        let y = b.node(Op::And, &[flag, before], 1);
+        b.output("y", y);
+        b
+    };
+    let f = models(side(false), side(true));
+    let shows = f.shows.first().unwrap_or_else(|| panic!("{:?}", f.look));
+    assert_eq!(*shows, (vec![0], true));
+}
+
+/// Words with six check bits, and twelve right ones in a row before the netlist is wrong. The runs make the
+/// check bits from the data, with the values that gold wants for a right word.
+#[test]
+fn a_difference_behind_words_of_an_error_code_is_found() {
+    let side = |wrong: bool| {
+        let (mut b, clk, _) = top();
+        let word = b.input("word", 30);
+        let mut faults = Vec::new();
+        for k in 0..6u32 {
+            // The parity of the data bits that have bit `k` in their column, and of the check bit.
+            let column = |i: &u32| (0x2d_u64.wrapping_mul(u64::from(*i) + 3) >> (k % 5) & 1) == 1;
+            let data = (0..24).filter(column).fold(0u64, |m, i| m | 1 << i);
+            let mask = b.konst(Bits4::from_u64(30, data | 1 << (24 + k)));
+            let bits = b.node(Op::And, &[word, mask], 30);
+            let sum = b.node(Op::RedXor, &[bits], 1);
+            faults.push(if k % 2 == 0 {
+                b.node(Op::Not, &[sum], 1)
+            } else {
+                sum
+            });
+        }
+        let mut bad = b.bit(Bit4::Zero);
+        for f in faults {
+            bad = b.node(Op::Or, &[bad, f], 1);
+        }
+        let right = b.node(Op::Not, &[bad], 1);
+        let mut before = b.bit(Bit4::One);
+        for k in 0..12 {
+            let next = b.node(Op::And, &[before, right], 1);
+            let good = b.sig(1);
+            b.reg(&format!("good{k}"), clk, next, good).sync_rst =
+                Some((RST, Bits4::from_u64(1, 0)));
+            before = good;
+        }
+        let y = if wrong { b.bit(Bit4::Zero) } else { before };
+        b.output("y", y);
+        b
+    };
+    let f = models(side(false), side(true));
+    let shows = f.shows.first().unwrap_or_else(|| panic!("{:?}", f.look));
+    assert_eq!(*shows, (vec![0], true));
+}
+
+/// A claim that is open starts the search too, and its message says what is open when no run shows a
+/// difference.
+#[test]
+fn an_open_claim_starts_the_search() {
+    let side = |wrong: bool| {
+        let (mut b, _, a) = top();
+        let other = b.input("b", 8);
+        let same = b.node(Op::Mul, &[other, other], 8);
+        let odd = b.node(Op::RedXor, &[same], 1);
+        let y = b.node(if wrong { Op::And } else { Op::Or }, &[a, odd], 1);
+        b.output("y", y);
+        b
+    };
+    let faults = [Fault::FailuresAreOpen];
+    let reset = ("rst", Level::High);
+    let f = models_with(side(false), side(true), reset, &faults);
+    assert_eq!(f.proved, [false], "{}", f.table);
+    assert!(f.table.contains("output\ty\topen\t"), "{}", f.table);
+    assert_eq!(f.shows.first(), Some(&(vec![0], true)));
+}
+
+/// Conditions that share their parts: each is the AND of the two before it with one more signal. A walk that
+/// takes every way through them never ends.
+#[test]
+fn conditions_that_share_their_parts_are_read_once() {
+    let side = |wrong: bool| {
+        let (mut b, _, a) = top();
+        let bits = b.input("bits", 60);
+        let mut last = [a, a];
+        for k in 0..60 {
+            let bit = b.konst(Bits4::from_u64(60, 1 << k));
+            let bit = b.node(Op::And, &[bits, bit], 60);
+            let bit = b.node(Op::RedOr, &[bit], 1);
+            let both = b.node(Op::And, &[last[0], bit], 1);
+            let next = b.node(Op::And, &[last[1], both], 1);
+            last = [last[1], next];
+        }
+        let y = b.node(if wrong { Op::And } else { Op::Or }, &[last[1], a], 1);
+        b.output("y", y);
+        b
+    };
+    let f = models(side(false), side(true));
+    assert_eq!(f.shows.first().map(|s| s.0.clone()), Some(vec![0]));
+}
+
+/// Four outputs that are wrong under conditions that exclude each other: the runs show all of them.
+#[test]
+fn every_wrong_output_has_a_run() {
+    let side = |wrong: bool| {
+        let (mut b, clk, a) = top();
+        let sel = b.input("sel", 6);
+        let q = b.sig(6);
+        b.reg("q[5:0]", clk, sel, q).sync_rst = Some((RST, Bits4::from_u64(6, 0)));
+        for k in 0..4u64 {
+            let want = b.konst(Bits4::from_u64(6, 9 * k + 5));
+            let hit = b.node(Op::Eq, &[q, want], 1);
+            let y = if wrong {
+                a
+            } else {
+                b.node(Op::Xor, &[a, hit], 1)
+            };
+            b.output(&format!("y{k}"), y);
+        }
+        b
+    };
+    let f = models(side(false), side(true));
+    assert_eq!(f.proved, [false; 4], "{}", f.table);
+    let mut shown: Vec<usize> = f
+        .shows
+        .iter()
+        .filter(|s| s.1)
+        .flat_map(|s| s.0.clone())
+        .collect();
+    shown.sort_unstable();
+    shown.dedup();
+    assert_eq!(shown, [0, 1, 2, 3], "{:?}", f.shows);
+}
+
 /// A register that synthesis copied is not proved when nothing says that the two flops of the netlist
 /// are equal, and it is never called different. With an entry for the copy it is, and a wrong entry
 /// proves nothing.

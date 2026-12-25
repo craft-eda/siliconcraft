@@ -160,7 +160,7 @@ What would change it: a design with several clocks (the miter has one clock); a 
 flowchart TD
   read["read: map gold and the implementation"] --> step["cones: graph of one step, register map, claims, reset phase"]
   step --> defined["runs from reset that define the outputs"]
-  step -->|a claim fails| hunt["search for a run from reset"]
+  step -->|a claim is not proved| hunt["search for a run from reset"]
   defined --> cert["certificate and its checker"]
   hunt -->|a run is found| replay["miter with x rails, trace check and gold start check"]
   cert --> verdict["verdict.json"]
@@ -171,7 +171,7 @@ flowchart TD
 2. **Read.** The Liberty files, if any, are read with the `sc-liberty` reader and become one `CellLib` that both mappings get. Gold is mapped from the AST and verified; the implementation is read from the Word IR text and verified. A refusal of any of these is `EQV0005` with its reasons; nothing is searched. The [pad wires](/design/equivalence-check/wires/) of the two models are compared.
 3. **Claims.** The graph of one step and the cover model are built. The register map, the claims, the reset phase and the runs that show that gold defines an output are on the page [One check for each cone](/design/equivalence-check/cones/). `equiv/points.tsv` has a row for each claim. No output bit is `EQV0012`. Claims that are not proved are `EQV0033`.
 4. **Certificate.** When some bit is proved, `step.aig`, `step.claims` and `cones.cert` are written to `equiv/cert/` and the checker reads them from there. Its log is `equiv/cert/checker.log`. A certificate that it does not accept proves nothing and is `EQV0006`, an internal error.
-5. **Difference.** When a claim fails, the [search for a difference](/design/equivalence-check/cones/#the-search-for-a-difference) looks for a run from reset. With a run, the inputs are read again, the miter is built (`equiv/cert/model.aig`) and the run is replayed on it. A bit whose bad holds in the last step has its trace in `equiv/cex/b<i>.witness`; one that the trace check does not confirm is kept as `b<i>.unconfirmed` and is `EQV0007`, an internal error.
+5. **Difference.** When a claim is not proved, the [search for a difference](/design/equivalence-check/cones/#the-search-for-a-difference) looks for a run from reset. With a run, the inputs are read again, the miter is built (`equiv/cert/model.aig`) and the run is replayed on it. A bit whose bad holds in the last step has its trace in `equiv/cex/b<i>.witness`; one that the trace check does not confirm is kept as `b<i>.unconfirmed` and is `EQV0007`, an internal error.
 6. **Gold start.** When gold has a free start, the check of [Semantics](/design/equivalence-check/semantics/#state) (rule "paired start") asks whether some start of gold keeps the bit equal over the trace. The answer is in `b<i>.confirm`. With such a start the bit stays undecided (`EQV0016`). Otherwise it is `different`, and `b<i>.vcd` has the trace as a waveform with the inputs, the gold and impl register bits and the bad. At most 16 bits are confirmed.
 7. **Verdict.** `equiv/verdict.json` (no times, no memory, no paths: the same bytes at any thread count), `equiv/stats.json` (counts, peak memory, load average) and `equiv/report.txt`. The verdict holds the hashes of the inputs and of the models, and the version and digest of the pinned certifaiger package, whose CaDiCaL and lrat-trim the checker runs.
 

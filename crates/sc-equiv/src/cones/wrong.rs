@@ -30,7 +30,7 @@ use sc_kernel::try_map;
 use super::graph::mix;
 use super::map::{Line, RegisterMap, Source};
 use super::report::name_of;
-use super::view::{Logic, get, reached, run};
+use super::view::{Known, get, reached, run};
 
 /// The words of 64 runs of gold, and their steps after the reset phase.
 const WORDS: u64 = 16;
@@ -48,22 +48,6 @@ pub(super) struct Without {
     pub(super) names: BTreeSet<usize>,
     /// The times that each of them has grown.
     starts: [u32; 2],
-}
-
-/// Values of 64 runs that are 0, 1 or unknown: the runs in which it is 1, and those in which it is 0.
-struct Known;
-
-impl Logic for Known {
-    type V = (u64, u64);
-    fn constant(&mut self, one: bool) -> (u64, u64) {
-        if one { (u64::MAX, 0) } else { (0, u64::MAX) }
-    }
-    fn not(&self, v: &(u64, u64)) -> (u64, u64) {
-        (v.1, v.0)
-    }
-    fn and(&mut self, a: &(u64, u64), b: &(u64, u64)) -> (u64, u64) {
-        (a.0 & b.0, a.1 | b.1)
-    }
 }
 
 /// The lines, by position in the record, that a run of gold from reset refutes.

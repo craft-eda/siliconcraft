@@ -49,9 +49,11 @@ mod guess;
 pub(crate) mod hunt;
 mod map;
 mod points;
+mod program;
 pub(crate) mod report;
 mod samples;
 mod vacuous;
+mod values;
 mod view;
 mod wrong;
 
@@ -1218,6 +1220,10 @@ fn count(run: &Run<'_>, end: &Asked, out: &mut Outcome) {
         ("hunt-runs", out.hunt.runs),
         ("hunt-asked", out.hunt.asked),
         ("hunt-trails", out.hunt.trails.len() as u64),
+        (
+            "hunt-sure",
+            out.hunt.trails.iter().filter(|t| t.sure).count() as u64,
+        ),
         ("undefined-bits", step.undefined.len() as u64),
     ] {
         out.counts.push((name.to_owned(), n));
@@ -1460,6 +1466,11 @@ pub mod testing {
         /// The runs from reset that the search for a difference found: the inputs with their names
         /// in each step.
         pub runs: Vec<Vec<Vec<(String, bool)>>>,
+        /// For each of `runs` the compared bits that it shows, and whether they differ for every start
+        /// that gold may choose and every value of an undefined bit.
+        pub shows: Vec<(Vec<usize>, bool)>,
+        /// The same runs, for [`Found::replay`].
+        trails: Vec<super::hunt::Trail>,
         /// The mismatch to look at first.
         pub look: Option<String>,
         /// What the checker reads.
@@ -1476,6 +1487,22 @@ pub mod testing {
         pub facts_dropped: u64,
         /// The entries of the record and the names that the register map leaves out.
         pub left_out: Vec<String>,
+    }
+
+    impl Found {
+        /// For each of `runs` the compared bits that differ in its last step on the miter `m`, as the run
+        /// of a job replays it.
+        #[must_use]
+        pub fn replay(&self, m: &sc_equiv_model::miter::Miter) -> Vec<Vec<usize>> {
+            let of = |t: &super::hunt::Trail| {
+                let trace = crate::run::miter_trace(m, t);
+                let values = sc_equiv_aig::eval(&m.model, &trace);
+                let last = trace.steps.len().saturating_sub(1);
+                let bads = 0..m.outputs.len();
+                bads.filter(|k| values.bad_at(*k, last)).collect()
+            };
+            self.trails.iter().map(of).collect()
+        }
     }
 
     /// The design and the certificate of a check, as the checker reads them from their files.
@@ -1602,6 +1629,10 @@ pub mod testing {
         Ok(Found {
             files: files(&step, spec.reset_steps, &out.certificate),
             runs: runs.collect(),
+            shows: { out.hunt.trails.iter() }
+                .map(|t| (t.shows.clone(), t.sure))
+                .collect(),
+            trails: out.hunt.trails.clone(),
             look: out.look.clone(),
             defined: out
                 .defined
