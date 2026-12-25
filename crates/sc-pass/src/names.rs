@@ -54,6 +54,8 @@ pub const PASS_NAMES: &[&str] = &[
     "dc2",
     // The area cover by cuts and the fast extraction of common divisors (`fx` of SIS and ABC).
     "fx",
+    // The generalised select transform on the roots with a negative slack in a trial map.
+    "late_cofactor",
     "choices",
     // Clock gating, the Bit IR to the netlist, and the netlist.
     "clock_gating",

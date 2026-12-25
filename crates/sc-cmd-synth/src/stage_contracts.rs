@@ -80,8 +80,11 @@ fn logic_opt_contract_and_knobs() {
         m.knobs,
         [
             "logic_opt",
-            "synth.dont_use",
-            "synth.self_check_patterns",
+            "synth",
+            "map",
+            "opt",
+            "timing",
+            "wire",
             "run.self_check"
         ]
     );

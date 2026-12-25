@@ -135,9 +135,9 @@ pub use legalize_dff::{DffFault, DffReport, LegalizeDff, LegalizeRefinement, car
 #[cfg(feature = "testing")]
 pub use logic_opt::command::run_script_serial;
 pub use logic_opt::command::{
-    BalanceFault, Dc2Fault, FraigFault, FxFault, HookSwitch, LogicCommand, RefactorFault,
-    ResubFault, RewriteFault, ScriptCommand, ScriptReport, StepFaults, StepReport, fault_hooks,
-    run_script, run_script_into,
+    BalanceFault, Dc2Fault, FraigFault, FxFault, HookSwitch, LateModule, LateTimes, LogicCommand,
+    RefactorFault, ResubFault, RewriteFault, ScriptCommand, ScriptReport, StepFaults, StepReport,
+    fault_hooks, run_script, run_script_into,
 };
 pub use lower::{LowerOpts, Lowered, ValueMap, lower, lower_live, lower_with};
 pub use lower_pass::{Lower, LowerRefinement, LoweringRest};
@@ -173,6 +173,7 @@ pub use refine_undef::{RefineCounts, RefineFault, RefineUndef};
 pub use resource_share::{ExclusiveCounts, ResourceShare, ShareFault, ShareOpts, resource_share};
 pub use retype_array_reg::{RetypeArrayReg, RetypeCounts, RetypeFault, RetypeRefinement};
 pub use row_check::{MemoryMapRefinement, RowHooks, SroaRefinement};
+pub use sc_logic::{LateParams, LateStats};
 pub use scan_pass::{Scan, ScanPorts, ScanSelect};
 #[cfg(feature = "testing")]
 pub use scorr::ScorrFault;

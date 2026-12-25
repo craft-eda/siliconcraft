@@ -22,6 +22,10 @@ mod datapath_units;
 mod edit;
 mod expose;
 mod hier_patch;
+#[path = "../support/late_cofactor_host.rs"]
+#[allow(dead_code, reason = "the thread test uses the printed result only")]
+mod late_cofactor_host;
+mod late_cofactor_threads;
 #[path = "../support/netlist_host.rs"]
 #[allow(
     dead_code,

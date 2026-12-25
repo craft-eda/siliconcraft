@@ -20,6 +20,7 @@ use crate::remove_unread::RemoveUnreadCmd;
 use crate::tie::InsertTiesCmd;
 use crate::uniquify::UniquifyCmd;
 use sc_opt::datapath::Datapath;
+use sc_opt::late_cofactor::LateCofactor;
 use sc_synth::{
     Canonicalize, ClockGating, CsaMerge, Dce, ExpandArrayGet, ExpandMul, ExpandShiftx, ExpandXor,
     FfExtract, Gvn, Inline, InsertTies, LegalizeDff, LogicCommand, Lower, MarkArrayReads,
@@ -92,7 +93,8 @@ pub(crate) const DCE: HostedPipeline = HostedPipeline {
 /// `balance`, `resub -K 6 -N 2`, the sweep (`fraig`, budget `logic_opt.conflicts`) and `dc2`;
 /// then `fx` (the area cover and the extraction of common divisors), the thirteen commands of
 /// the script once more and a last `balance`, because nothing balances the body after the last
-/// `dc2`.
+/// `dc2`; last `late_cofactor` (`sc-opt`), which the stage runs only with `logic_opt.late_cofactor`
+/// on.
 pub(crate) const LOGIC_OPT: HostedPipeline = HostedPipeline {
     command: "synthesize",
     stage: "logic_opt",
@@ -127,6 +129,7 @@ pub(crate) const LOGIC_OPT: HostedPipeline = HostedPipeline {
         LogicCommand::FRAIG,
         LogicCommand::DC2,
         LogicCommand::BALANCE,
+        LateCofactor::META,
     ],
     subject: runner_codes,
     defaults: &[

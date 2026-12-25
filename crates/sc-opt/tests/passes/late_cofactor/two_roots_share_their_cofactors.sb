@@ -1,0 +1,52 @@
+# RUN: bit(late_cofactor) knob=logic_opt.late_cofactor_unit_levels:false knob=logic_opt.late_cofactor_min_miss:0 knob=logic_opt.late_cofactor_budget_pct:1000
+# SDC: late.sdc
+# MUTATE: late_cofactor.made_per_trial
+sc.bit 1
+module "top" {
+  %1 = input "late" 0
+  %2 = input "a" 0
+  %3 = input "a" 1
+  %4 = input "a" 2
+  %5 = input "a" 3
+  %6 = input "a" 4
+  %7 = input "a" 5
+  %8 = and %1, %2
+  %9 = and %3, %8
+  %10 = and ~%4, ~%9
+  %11 = and %5, ~%10
+  %12 = and ~%6, ~%11
+  %13 = and %7, %12
+  %14 = and ~%7, ~%12
+  output "y" 0 %13
+  output "y" 1 ~%14
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "late" 0
+# CHECK-NEXT:   %2 = input "a" 0
+# CHECK-NEXT:   %3 = input "a" 1
+# CHECK-NEXT:   %4 = input "a" 2
+# CHECK-NEXT:   %5 = input "a" 3
+# CHECK-NEXT:   %6 = input "a" 4
+# CHECK-NEXT:   %7 = input "a" 5
+# CHECK-NEXT:   %8 = and %4, %5
+# CHECK-NEXT:   %9 = and ~%6, %7
+# CHECK-NEXT:   %10 = and ~%8, %9
+# CHECK-NEXT:   %11 = and ~%1, %10
+# CHECK-NEXT:   %12 = and %2, %3
+# CHECK-NEXT:   %13 = and ~%4, ~%12
+# CHECK-NEXT:   %14 = and %5, ~%13
+# CHECK-NEXT:   %15 = and %9, ~%14
+# CHECK-NEXT:   %16 = and %1, %15
+# CHECK-NEXT:   %17 = and ~%11, ~%16
+# CHECK-NEXT:   %18 = and ~%6, ~%8
+# CHECK-NEXT:   %19 = and ~%7, ~%18
+# CHECK-NEXT:   %20 = and ~%1, %19
+# CHECK-NEXT:   %21 = and ~%6, ~%14
+# CHECK-NEXT:   %22 = and ~%7, ~%21
+# CHECK-NEXT:   %23 = and %1, %22
+# CHECK-NEXT:   %24 = and ~%20, ~%23
+# CHECK-NEXT:   output "y" 0 ~%17
+# CHECK-NEXT:   output "y" 1 %24
+# CHECK-NEXT: }
+# CHECK-NEXT: // SYN0930: late_cofactor in module `top`: latest root at 11 to 7 gate units; 2 roots, worst slack -389940 fs, 2 with a gain, 2 replaced in 2 rounds (gain 779880 fs, 17 gates made), 0 left for the budget, 0 lost at the commit, 0 windows over the bound

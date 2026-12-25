@@ -1,0 +1,38 @@
+# RUN: bit(late_cofactor) knob=logic_opt.late_cofactor_unit_levels:false knob=logic_opt.late_cofactor_min_miss:0 knob=logic_opt.late_cofactor_budget_pct:1000
+# SDC: loose.sdc
+# MUTATE: late_cofactor.met_roots_taken
+sc.bit 1
+module "top" {
+  %1 = input "late" 0
+  %2 = input "a" 0
+  %3 = input "a" 1
+  %4 = input "a" 2
+  %5 = input "a" 3
+  %6 = input "a" 4
+  %7 = input "a" 5
+  %8 = and %1, %2
+  %9 = and %3, %8
+  %10 = and ~%4, ~%9
+  %11 = and %5, ~%10
+  %12 = and ~%6, ~%11
+  %13 = and %7, ~%12
+  output "y" 0 %13
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "late" 0
+# CHECK-NEXT:   %2 = input "a" 0
+# CHECK-NEXT:   %3 = input "a" 1
+# CHECK-NEXT:   %4 = input "a" 2
+# CHECK-NEXT:   %5 = input "a" 3
+# CHECK-NEXT:   %6 = input "a" 4
+# CHECK-NEXT:   %7 = input "a" 5
+# CHECK-NEXT:   %8 = and %1, %2
+# CHECK-NEXT:   %9 = and %3, %8
+# CHECK-NEXT:   %10 = and ~%4, ~%9
+# CHECK-NEXT:   %11 = and %5, ~%10
+# CHECK-NEXT:   %12 = and ~%6, ~%11
+# CHECK-NEXT:   %13 = and %7, ~%12
+# CHECK-NEXT:   output "y" 0 %13
+# CHECK-NEXT: }
+# CHECK-NEXT: // SYN0931: the pass `late_cofactor` made no change: no node that a register, a port or a cell reads misses its required time in the trial map by at least `logic_opt.late_cofactor_min_miss` gate units

@@ -31,6 +31,7 @@ pub mod hooks;
 pub mod host;
 mod isolate;
 pub mod knobs;
+pub mod late_cofactor;
 pub mod names;
 pub mod pass_placer;
 pub mod plan;

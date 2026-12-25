@@ -24,6 +24,7 @@ use sc_bit::aiger::{export_job, module_job};
 use sc_bit::{BIT, BitIr};
 use sc_core::id::DpRegionId;
 use sc_kernel::{Ctx, fail_in};
+use sc_opt::late_cofactor::LateCofactor;
 use sc_pass::run_pass_at;
 use sc_synth::aig_estimate::{Census, Prices, census};
 use sc_synth::codes::{SYN0206, SYN0207};
@@ -165,6 +166,35 @@ fn record_steps(ctx: &mut Ctx, steps: &[StepReport]) {
     }
 }
 
+/// The counts of the pass `late_cofactor` as metrics `synth.late_cofactor.<name>` (the gain in
+/// fs, the latest root in gate units).
+fn late_metrics(ctx: &mut Ctx, report: &StepReport) {
+    let l = &report.late;
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "counts and a gain in fs, far below 2^53"
+    )]
+    let rows = [
+        ("roots", f64::from(l.roots)),
+        ("gainers", f64::from(l.gainers)),
+        ("replaced", f64::from(l.replaced)),
+        ("over_budget", f64::from(l.over_budget)),
+        ("lost", f64::from(l.lost)),
+        ("over_window", f64::from(l.over_window)),
+        ("made", f64::from(l.made)),
+        ("gain_fs", l.gain_fs as f64),
+        ("worst_slack_fs", l.worst_slack_fs as f64),
+        ("rounds", f64::from(l.rounds)),
+        ("worst_before", f64::from(l.worst_before)),
+        ("worst_after", f64::from(l.worst_after)),
+    ];
+    for (name, v) in rows {
+        ctx.env
+            .events
+            .metric(None, &format!("synth.late_cofactor.{name}"), v);
+    }
+}
+
 /// The gates of every module of `ir`, each module exported as one AIG.
 fn census_of(ir: &BitIr) -> Result<Census, Diagnostic> {
     let mut total = Census::default();
@@ -188,20 +218,26 @@ impl Command<Ctx> for LogicOptCmd {
             Stability::Experimental,
             &[
                 "logic_opt",
-                "synth.dont_use",
-                "synth.self_check_patterns",
+                "synth",
+                "map",
+                "opt",
+                "timing",
+                "wire",
                 "run.self_check",
             ],
             &[],
         )
         .with_description(
-            "Optimises the logic between the cut points of the Bit IR as a pipeline of passes, one pass for each command of the script, each on the whole stored body of the module and ending in a compaction of its rows. The pipeline is the `pipeline` key of the step or the default one: `expand_xor` (every XOR row as three AND rows, the form the passes after it see), then `balance, rewrite, refactor, balance, rewrite, rewrite{zeros=true}, balance, refactor{zeros=true}, rewrite{zeros=true}, balance, resub{k=6,n=2}, fraig, dc2` (ABC: `balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2; &fraig -x -C <logic_opt.conflicts>; &dc2`). The sweep `fraig` merges the nodes that SAT proves equal, with at most `logic_opt.conflicts` conflicts at a node; `dc2` is heavy rewriting of the AIG. After that script come `fx`, the thirteen commands of the script once more and a last `balance`, because `dc2` does not hold the levels. `fx` works on the gates without a region tag, by unit: it covers the unit by cuts of four inputs for area, extracts the common divisors of the nodes of the cover (single cubes of two literals and sums of two cubes), builds AND gates again and runs `dc2`; a round is kept only when the unit has fewer AND gates after it, and a unit gets at most `logic_opt.fx_rounds` rounds. A pass that leaves the pipeline is not run, so the pipeline text is the one way to choose the passes. Flops, latches, clock gates, cells and instances are never changed. Gates of an array region or of an arithmetic region, and with `logic_opt.keep_mux` the four-way multiplexer shapes that the library has a cell for, are left alone by every command.\n\n\
-            Each pass runs in parallel on the whole body and gives the same result at any thread count. It has its own phase and its own metric keys (`synth.<pass>.<k>.*`), numbered by its place among the entries of its name. A role of an arithmetic region that a compaction would drop is taken out first and noted (`SYN0918`, `SYN0921`, `SYN0923`); the regions that lost a boundary signal are dissolved at the end of the stage. With `run.self_check` each pass is compared with its input by simulation. The pass count and the gate counts before and after are in the output; the area is estimated by pricing each AND at the smallest usable 2-input AND cell in any phase and each XOR at the smallest usable XOR or XNOR cell, an XOR being found by its shape of three ANDs. A pass that fails is an error and the design is as it was. `synth.check` and the external checker decide equivalence.",
+            "Optimises the logic between the cut points of the Bit IR as a pipeline of passes, one pass for each command of the script, each on the whole stored body of the module and ending in a compaction of its rows. The pipeline is the `pipeline` key of the step or the default one: `expand_xor` (every XOR row as three AND rows, the form the passes after it see), then `balance, rewrite, refactor, balance, rewrite, rewrite{zeros=true}, balance, refactor{zeros=true}, rewrite{zeros=true}, balance, resub{k=6,n=2}, fraig, dc2` (ABC: `balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2; &fraig -x -C <logic_opt.conflicts>; &dc2`). The sweep `fraig` merges the nodes that SAT proves equal, with at most `logic_opt.conflicts` conflicts at a node; `dc2` is heavy rewriting of the AIG. After that script come `fx`, the thirteen commands of the script once more and a last `balance`, because `dc2` does not hold the levels; the last entry is `late_cofactor`, which runs only with `logic_opt.late_cofactor` on (off by default). `fx` works on the gates without a region tag, by unit: it covers the unit by cuts of four inputs for area, extracts the common divisors of the nodes of the cover (single cubes of two literals and sums of two cubes), builds AND gates again and runs `dc2`; a round is kept only when the unit has fewer AND gates after it, and a unit gets at most `logic_opt.fx_rounds` rounds. A pass that leaves the pipeline is not run, so the pipeline text is the one way to choose the passes; `late_cofactor` also needs its knob. Flops, latches, clock gates, cells and instances are never changed. Gates of an array region or of an arithmetic region, and with `logic_opt.keep_mux` the four-way multiplexer shapes that the library has a cell for, are left alone by every command.\n\n\
+            Each pass runs in parallel on the whole body and gives the same result at any thread count. It has its own phase and its own metric keys (`synth.<pass>.<k>.*`), numbered by its place among the entries of its name. A role of an arithmetic region that a compaction would drop is taken out first and noted (`SYN0918`, `SYN0921`, `SYN0923`); the regions that lost a boundary signal are dissolved at the end of the stage. With `run.self_check` each pass is compared with its input by simulation. The pass count and the gate counts before and after are in the output; the area is estimated by pricing each AND at the smallest usable 2-input AND cell in any phase and each XOR at the smallest usable XOR or XNOR cell, an XOR being found by its shape of three ANDs. A pass that fails is an error and the design is as it was. `synth.check` and the external checker decide equivalence.\n\n\
+            The pass `late_cofactor` maps the Bit IR once in a trial (the area cover, then the timing remap of the flow) and times it with the step model and the constraints of the design. Its roots are the nodes that a register, a port or a cell reads whose net misses its required time there by at least `logic_opt.late_cofactor_min_miss` gate units (one unit is the delay of the smallest usable 2-input AND cell at the reference load of the step model); with none (a design that meets its constraints or is within reach of them, or no clock) it changes nothing and gives the note `SYN0931`. The arrivals are the unit levels of the Bit IR (every cut point at 0, a gate one unit above its latest fanin); with `logic_opt.late_cofactor_unit_levels` off, a node with a net in the trial takes the arrival of that net in gate units. Each root is cofactored on the late signal of its cone (at most `logic_opt.late_cofactor_depth` levels and `logic_opt.late_cofactor_window` gates between them, `logic_opt.late_cofactor_candidates` signals tried) whose select gives the earliest root: the root becomes `x ? f|x=1 : f|x=0`. The trials run in parallel; a trial gains its arrival gain, at most the negative slack of its root, and the trials of at least `logic_opt.late_cofactor_min_gain` levels are committed by gain per gate made until `logic_opt.late_cofactor_budget_pct` of the AND gates of the module is made, in at most `logic_opt.late_cofactor_rounds` rounds. The note `SYN0930` gives the counts of each module.",
         )
         .with_see_also(&["synthesize", "lib.load"])
         .with_diagnostics(&[
             "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0206", "SYN0207", "SYN0301", "SYN0303",
-            "SYN0918", "SYN0921", "SYN0923", "SYN0924", "SYN0925", "SYN0926", "SYN0927",
+            "SYN0918", "SYN0921", "SYN0923", "SYN0924", "SYN0925", "SYN0926", "SYN0927", "SYN0930",
+            "SYN0931", "SYN0932", "SYN0933", "OPT0235", "OPT0236", "OPT0237", "TIM0828", "APP1439",
+            "TIM0824",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -216,6 +252,34 @@ impl Command<Ctx> for LogicOptCmd {
             "fx",
         ])
         .with_optional_phases(&[
+            "late_cofactor",
+            "late_cofactor_trial",
+            "trial_map",
+            "trial_remap",
+            "trial_time",
+            "unit_remap",
+            "unit_time",
+            "region_gates",
+            "bounds",
+            "grow",
+            "import",
+            "cover",
+            "splice",
+            "flops",
+            "flop_price",
+            "demands",
+            "cuts",
+            "pairs",
+            "candidates",
+            "flow",
+            "references",
+            "emit",
+            "write",
+            "check",
+            "size",
+            "sync",
+            "recover",
+            "unit_boundary",
             "rewrite_check",
             "sweep_simulation",
             "sweep_first_pass",
@@ -253,7 +317,9 @@ impl Command<Ctx> for LogicOptCmd {
         let entries: Vec<usize> = (0..plan.passes.len())
             .filter(|&i| {
                 let n = plan.passes[i].name.as_str();
-                n == ExpandXor::META.name || LogicCommand::METAS.iter().any(|m| m.name == n)
+                n == ExpandXor::META.name
+                    || n == LateCofactor::META.name
+                    || LogicCommand::METAS.iter().any(|m| m.name == n)
             })
             .collect();
         if entries.is_empty() {
@@ -295,6 +361,7 @@ impl Command<Ctx> for LogicOptCmd {
         let before = census_of(&subject.ir)?;
         let mut lost: Vec<DpRegionId> = Vec::new();
         let mut steps: Vec<StepReport> = Vec::new();
+        let mut ran: u32 = 0;
         for &i in &entries {
             ctx.env.job.check()?;
             let (values, occurrence) = ctx.env.pass_knobs_at(&plan, i);
@@ -307,7 +374,31 @@ impl Command<Ctx> for LogicOptCmd {
                     &mut subject,
                     &RewriteRefinement,
                 )?;
+                ran += 1;
                 lost.extend(pass.report.lost.iter().copied());
+                continue;
+            }
+            if plan.passes[i].name == LateCofactor::META.name {
+                // Off, the pass is not run: the Bit IR is the one of the entries before it.
+                if !knobs.late_cofactor {
+                    continue;
+                }
+                let mut report = {
+                    let mut pass = LateCofactor::new(&ctx.db);
+                    if knobs.keep_mux {
+                        pass = pass.with_keep_mux(lib.clone());
+                    }
+                    let check = pass.check();
+                    run_pass_at(&mut ctx.env, occurrence, &mut pass, &mut subject, &check)?;
+                    std::mem::take(&mut pass.report)
+                };
+                ran += 1;
+                late_metrics(ctx, &report);
+                for d in std::mem::take(&mut report.notes) {
+                    ctx.env.emit(d);
+                }
+                lost.extend(report.lost.iter().copied());
+                steps.push(report);
                 continue;
             }
             // Each option is read by the pass that has it, so an option the pass does not have
@@ -319,6 +410,7 @@ impl Command<Ctx> for LogicOptCmd {
             }
             let check = pass.check();
             run_pass_at(&mut ctx.env, occurrence, &mut pass, &mut subject, &check)?;
+            ran += 1;
             for d in std::mem::take(&mut pass.report.notes) {
                 ctx.env.emit(d);
             }
@@ -329,7 +421,7 @@ impl Command<Ctx> for LogicOptCmd {
         lost.dedup();
         let after = census_of(&subject.ir)?;
         let out = LogicOptimisation {
-            passes: u32::try_from(entries.len()).unwrap_or(u32::MAX),
+            passes: ran,
             aig_ands_before: before.aig_ands,
             aig_ands_after: after.aig_ands,
             and_before: before.ands,

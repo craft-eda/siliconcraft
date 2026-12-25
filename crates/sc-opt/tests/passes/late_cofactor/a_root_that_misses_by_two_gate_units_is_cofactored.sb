@@ -1,0 +1,68 @@
+# RUN: bit(late_cofactor) knob=logic_opt.late_cofactor_budget_pct:1000
+# SDC: all_late.sdc
+# MUTATE: late_cofactor.polarity_swapped
+sc.bit 1
+module "top" {
+  %1 = input "late" 0
+  %2 = input "a" 0
+  %3 = input "a" 1
+  %4 = input "a" 2
+  %5 = input "a" 3
+  %6 = input "a" 4
+  %7 = input "a" 5
+  %8 = input "a" 6
+  %9 = input "a" 7
+  %10 = input "a" 8
+  %11 = input "a" 9
+  %12 = input "a" 10
+  %13 = input "a" 11
+  %14 = and %1, %2
+  %15 = and ~%3, ~%14
+  %16 = and %4, %15
+  %17 = and ~%5, ~%16
+  %18 = and %6, %17
+  %19 = and ~%7, ~%18
+  %20 = and %8, %19
+  %21 = and ~%9, ~%20
+  %22 = and %10, %21
+  %23 = and ~%11, ~%22
+  %24 = and %12, %23
+  %25 = and ~%13, ~%24
+  output "y" 0 %25
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "late" 0
+# CHECK-NEXT:   %2 = input "a" 0
+# CHECK-NEXT:   %3 = input "a" 1
+# CHECK-NEXT:   %4 = input "a" 2
+# CHECK-NEXT:   %5 = input "a" 3
+# CHECK-NEXT:   %6 = input "a" 4
+# CHECK-NEXT:   %7 = input "a" 5
+# CHECK-NEXT:   %8 = input "a" 6
+# CHECK-NEXT:   %9 = input "a" 7
+# CHECK-NEXT:   %10 = input "a" 8
+# CHECK-NEXT:   %11 = input "a" 9
+# CHECK-NEXT:   %12 = input "a" 10
+# CHECK-NEXT:   %13 = input "a" 11
+# CHECK-NEXT:   %14 = and %1, %2
+# CHECK-NEXT:   %15 = and ~%3, ~%14
+# CHECK-NEXT:   %16 = and %4, %15
+# CHECK-NEXT:   %17 = and ~%5, ~%16
+# CHECK-NEXT:   %18 = and %6, %17
+# CHECK-NEXT:   %19 = and ~%7, ~%18
+# CHECK-NEXT:   %20 = and ~%9, %10
+# CHECK-NEXT:   %21 = and ~%11, ~%20
+# CHECK-NEXT:   %22 = and %12, %21
+# CHECK-NEXT:   %23 = and ~%13, ~%22
+# CHECK-NEXT:   %24 = and ~%19, %23
+# CHECK-NEXT:   %25 = and ~%8, ~%9
+# CHECK-NEXT:   %26 = and %10, %25
+# CHECK-NEXT:   %27 = and ~%11, ~%26
+# CHECK-NEXT:   %28 = and %12, %27
+# CHECK-NEXT:   %29 = and ~%13, ~%28
+# CHECK-NEXT:   %30 = and %19, %29
+# CHECK-NEXT:   %31 = and ~%24, ~%30
+# CHECK-NEXT:   output "y" 0 ~%31
+# CHECK-NEXT: }
+# CHECK-NEXT: // SYN0930: late_cofactor in module `top`: latest root at 12 to 8 gate units; 1 roots, worst slack -587486 fs, 1 with a gain, 1 replaced in 2 rounds (gain 484740 fs, 12 gates made), 0 left for the budget, 0 lost at the commit, 0 windows over the bound

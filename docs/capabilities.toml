@@ -2647,6 +2647,15 @@ own = true
 note = "Expected impact: medium. Own design."
 
 [[capability]]
+guide = "synthesis/logic-optimisation#timing-driven-restructuring"
+name = "Cofactoring of late roots on their late signal before the map"
+need = "Move a late signal that enters the cone of a failing root deep to a select at the root, with the roots from the timer."
+reference = "ABC speedup"
+status = "in-progress"
+issues = [1588]
+note = "The pass `late_cofactor` of the stage `logic_opt` (`logic_opt.late_cofactor`, off by default) takes the roots that miss their required time in a trial map by a least miss, cofactors each on the signal of its cone whose select is earliest by unit levels, and commits the trials by gain per gate within a budget of gates; a design that meets its constraints or is within the least miss of them is left as it is. Published source: Berman et al. ISCAS 1990; Mishchenko, Brayton, Jang FPGA 2010 (variant of)."
+
+[[capability]]
 guide = "synthesis/logic-optimisation#collapse-and-decomposition"
 name = "SOP collapse with arrival-ordered decomposition"
 need = "Collapse a cone to sum-of-products and decompose it in arrival order."

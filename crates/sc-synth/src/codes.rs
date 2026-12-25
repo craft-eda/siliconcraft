@@ -349,6 +349,15 @@ pub const SYN0925: Code = Code::error("SYN0925");
 pub const SYN0926: Code = Code::note("SYN0926");
 /// The parallel sweep of the logic optimisation stopped with pairs pending and none ready.
 pub const SYN0927: Code = Code::error("SYN0927");
+/// What the pass `late_cofactor` did in a module.
+pub const SYN0930: Code = Code::note("SYN0930");
+/// The pass `late_cofactor` made no change: the trial map has no root that misses its required
+/// time by the least miss.
+pub const SYN0931: Code = Code::note("SYN0931");
+/// The pass `late_cofactor` could not open the scratch session of the trial of a root.
+pub const SYN0932: Code = Code::error("SYN0932");
+/// The pass `late_cofactor` made no change: the step model has no gate delay for its unit.
+pub const SYN0933: Code = Code::note("SYN0933");
 
 /// A rebuilt adder region differs from the region it replaces.
 pub const SYN1401: Code = Code::error("SYN1401");
@@ -1407,6 +1416,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0927,
         summary: "the parallel sweep of the logic optimisation stopped with pairs pending and none ready",
         explanation: "The command `fraig` of the pass `logic_command` calls the pairs of nodes that are ready: a pair is ready when no pair that is still to be called lies in the cones of its two nodes. The sweep found pairs still to be called and none of them ready, which cannot happen on a correct sweep, so it stopped and made no change to the Bit IR. This is a fault of the sweep and not of the design or of the options. The message names the command, the module and the number of pairs. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0930,
+        summary: "what the pass late_cofactor did in a module",
+        explanation: "The pass `late_cofactor` of the stage `logic_opt` (knob `logic_opt.late_cofactor`) maps the Bit IR once in a trial, times it with the step model and takes as roots the nodes that a register, a port or a cell reads whose net misses its required time by at least `logic_opt.late_cofactor_min_miss` gate units. The arrivals are the unit levels of the Bit IR, or with `logic_opt.late_cofactor_unit_levels` off the arrivals of the trial map in gate units. Each root is cofactored on the late signal that gives it the earliest arrival: the root becomes a select on that signal between the two cofactors. The trials are ranked by their gain (the arrival gain, at most the negative slack) per gate made and committed until the budget of gates of the module is used. The message names the module and has the latest arrival of a root before and after in gate units, the roots, the trials with a gain, the worst slack of a root in fs, the roots replaced, the rounds, the gain in fs, the gates made, the roots left for the budget, the roots whose commit did not keep the gain and the windows over the bound. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0931,
+        summary: "the pass late_cofactor made no change: no root misses its required time by the least miss",
+        explanation: "The pass `late_cofactor` of the stage `logic_opt` found no node that a register, a port or a cell reads whose net misses its required time in the trial map by at least `logic_opt.late_cofactor_min_miss` gate units: the design meets its constraints in the step model or is within that reach of them, or it has no clock or no constraint that gives a required time. The pass made no gate and left the Bit IR as it was. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0932,
+        summary: "the pass late_cofactor could not open the scratch session of a trial",
+        explanation: "The pass `late_cofactor` of the stage `logic_opt` copies the cone of each root into a scratch session of its own to try the select there. The copy of one cone did not open as a strashed job, which cannot happen on a correct copy, so the pass stopped and the stage left the design as it was. This is a fault of the pass and not of the design or of the options. The message names the module, the output slot of the root and the step that failed. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0933,
+        summary: "the pass late_cofactor made no change: the step model has no gate delay",
+        explanation: "The pass `late_cofactor` of the stage `logic_opt` reads the arrivals of the trial map in gate units: one unit is the delay of the smallest usable 2-input AND cell of the library (else the inverter) at the reference load of the step model. The step model gives no delay for that cell, so the pass has no unit, made no gate and left the Bit IR as it was. Severity: note.",
     },
     CodeInfo {
         code: SYN1401,

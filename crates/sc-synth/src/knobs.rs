@@ -254,6 +254,30 @@ sc_api::knobs! {
         /// Leave the four-way multiplexers that the library has a cell for out of the optimisation,
         /// so that the mapper still finds their shape.
         keep_mux: bool = false, any, proposed, experimental, semantic;
+        /// Run the pass `late_cofactor` of the stage `logic_opt`: the late roots of the Bit IR (by
+        /// the slack of a trial map) are cofactored on their late signal before the map.
+        late_cofactor: bool = false, any, proposed, experimental, semantic;
+        /// The most levels between a root and its late signal, for `late_cofactor`.
+        late_cofactor_depth: i64 = 24, range(1, 1000), proposed, experimental, semantic;
+        /// The most gates between a late signal and its root, for `late_cofactor`; the cone of a
+        /// root is at most eight times as many gates.
+        late_cofactor_window: i64 = 512, range(1, 1_000_000), proposed, experimental, semantic;
+        /// The most late signals tried for one root, for `late_cofactor`.
+        late_cofactor_candidates: i64 = 64, range(1, 10_000), proposed, experimental, semantic;
+        /// The gates `late_cofactor` may make in a module, in percent of the AND gates of the
+        /// module.
+        late_cofactor_budget_pct: f64 = 20.0, range(0.0, 1000.0), proposed, experimental, semantic;
+        /// The least gain of a root that `late_cofactor` replaces, in gate units (levels).
+        late_cofactor_min_gain: i64 = 2, range(1, 1000), proposed, experimental, semantic;
+        /// The most rounds of `late_cofactor`.
+        late_cofactor_rounds: i64 = 2, range(1, 100), proposed, experimental, semantic;
+        /// Read the arrivals of `late_cofactor` as unit levels of the Bit IR (every cut point at
+        /// 0) and not from the trial map; the roots are still those with a negative slack.
+        late_cofactor_unit_levels: bool = true, any, proposed, experimental, semantic;
+        /// The least miss of a root of `late_cofactor`, in gate units: a node whose negative
+        /// slack in the trial map is smaller than this many gate units is no root, so a design
+        /// within reach of its period is left as it is.
+        late_cofactor_min_miss: i64 = 2, range(0, 1000), proposed, experimental, semantic;
     }
 }
 

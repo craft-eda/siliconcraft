@@ -436,6 +436,41 @@ pub enum DatapathFault {
     UnitWrongSiteUnit,
 }
 
+/// A fault of the cofactoring of the late roots (pass `late_cofactor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LateCofactorFault {
+    /// The select at 1 picks the cofactor made with the late signal at 0
+    /// (`late_cofactor.polarity_swapped`).
+    PolaritySwapped,
+    /// A root takes its best select also when it is not earlier than the root
+    /// (`late_cofactor.no_gain`).
+    NoGain,
+    /// The cofactors of a window of any size are built (`late_cofactor.window_unbounded`).
+    WindowUnbounded,
+    /// A root takes the first late signal whose select is earlier, not the earliest select
+    /// (`late_cofactor.earliest`).
+    Earliest,
+    /// A root is ranked by its arrival gain, not capped at its negative slack
+    /// (`late_cofactor.gain_uncapped`).
+    GainUncapped,
+    /// Every root with a gain is committed, whatever the budget (`late_cofactor.budget_ignored`).
+    BudgetIgnored,
+    /// A root is charged the gates of its trial, not those its commit made, so the cofactors two
+    /// roots share are paid twice (`late_cofactor.made_per_trial`).
+    MadePerTrial,
+    /// A gate without a net in the trial map is at arrival 0, not one gate unit above its latest
+    /// fanin (`late_cofactor.unfixed_at_zero`).
+    UnfixedAtZero,
+    /// A node whose net meets its required time is a root too (`late_cofactor.met_roots_taken`).
+    MetRootsTaken,
+    /// A node with a negative slack smaller than the least miss is a root too
+    /// (`late_cofactor.miss_ignored`).
+    MissIgnored,
+    /// The arrivals of the trial map are read also when unit levels are asked for
+    /// (`late_cofactor.trial_arrivals_kept`).
+    TrialArrivalsKept,
+}
+
 /// A fault of the restructuring on the placed timer (pass `restructure_timing`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RestructureFault {
@@ -588,11 +623,19 @@ pub enum Fault {
     Recover(RecoverFault),
     /// A fault of the units of the stage `remap`.
     RemapUnit(RemapUnitFault),
+    /// A fault of the pass `late_cofactor`.
+    LateCofactor(LateCofactorFault),
 }
 
 impl From<RemapUnitFault> for Fault {
     fn from(f: RemapUnitFault) -> Fault {
         Fault::RemapUnit(f)
+    }
+}
+
+impl From<LateCofactorFault> for Fault {
+    fn from(f: LateCofactorFault) -> Fault {
+        Fault::LateCofactor(f)
     }
 }
 
@@ -669,9 +712,9 @@ impl From<PhaseFault> for Fault {
 #[cfg(feature = "testing")]
 mod bits {
     use super::{
-        DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, LogicalFault, PhaseFault,
-        RebufferFault, RecoverFault, RemapUnitFault, RemoveFault, RestructureFault, TreesFault,
-        TrialFault,
+        DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, LateCofactorFault,
+        LogicalFault, PhaseFault, RebufferFault, RecoverFault, RemapUnitFault, RemoveFault,
+        RestructureFault, TreesFault, TrialFault,
     };
 
     pub(super) const EDIT: u8 = 0;
@@ -691,7 +734,8 @@ mod bits {
     /// One past the last bit in use.
     pub(super) const RECOVER: u8 = RESTRUCTURE + RestructureFault::COUNT;
     pub(super) const REMAP_UNIT: u8 = RECOVER + RecoverFault::COUNT;
-    pub(super) const END: u8 = REMAP_UNIT + RemapUnitFault::COUNT;
+    pub(super) const LATE_COFACTOR: u8 = REMAP_UNIT + RemapUnitFault::COUNT;
+    pub(super) const END: u8 = LATE_COFACTOR + LateCofactorFault::COUNT;
 
     // `END` is a `u8`, so a table past 255 bits fails to evaluate; the armed set has 256.
     const _: () = assert!(END as usize <= super::SET_BITS, "the faults need more bits");
@@ -716,6 +760,7 @@ impl Fault {
             Fault::Restructure(f) => bits::RESTRUCTURE + f as u8,
             Fault::Recover(f) => bits::RECOVER + f as u8,
             Fault::RemapUnit(f) => bits::REMAP_UNIT + f as u8,
+            Fault::LateCofactor(f) => bits::LATE_COFACTOR + f as u8,
         };
         ((b / 128) as usize, 1_u128 << (b % 128))
     }
@@ -987,6 +1032,17 @@ pub const MUTATION_NAMES: &[&str] = &[
     "remap.unit_unseeded",
     "remap.unit_top_keeps_blocks",
     "remap.unit_stale_top_seeds",
+    "late_cofactor.polarity_swapped",
+    "late_cofactor.no_gain",
+    "late_cofactor.window_unbounded",
+    "late_cofactor.earliest",
+    "late_cofactor.gain_uncapped",
+    "late_cofactor.budget_ignored",
+    "late_cofactor.made_per_trial",
+    "late_cofactor.unfixed_at_zero",
+    "late_cofactor.met_roots_taken",
+    "late_cofactor.miss_ignored",
+    "late_cofactor.trial_arrivals_kept",
 ];
 
 #[cfg(all(test, feature = "testing"))]
@@ -1046,6 +1102,10 @@ mod bit_tests {
                 Fault::RemapUnit(RemapUnitFault::Unseeded),
                 Fault::RemapUnit(RemapUnitFault::StaleTopSeeds),
             ),
+            (
+                Fault::LateCofactor(LateCofactorFault::PolaritySwapped),
+                Fault::LateCofactor(LateCofactorFault::TrialArrivalsKept),
+            ),
         ];
         for w in groups.windows(2) {
             assert!(
@@ -1066,6 +1126,13 @@ impl RemapUnitFault {
     /// The number of variants: the last one plus one. A variant added after `StaleTopSeeds`
     /// changes this line.
     const COUNT: u8 = RemapUnitFault::StaleTopSeeds as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl LateCofactorFault {
+    /// The number of variants: the last one plus one. A variant added after
+    /// `TrialArrivalsKept` changes this line.
+    const COUNT: u8 = LateCofactorFault::TrialArrivalsKept as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

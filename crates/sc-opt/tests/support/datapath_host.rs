@@ -48,7 +48,7 @@ impl Datapathed {
 
 /// The environment of a datapath run: the hosted defaults and the knobs that the trial map and
 /// the timer read.
-fn datapath_env() -> sc_kernel::Env {
+pub(crate) fn datapath_env() -> sc_kernel::Env {
     let mut env = host_env("pass.datapath");
     for d in MapKnobs::defs()
         .into_iter()
@@ -66,13 +66,13 @@ fn datapath_env() -> sc_kernel::Env {
 /// What a `RUN:` line says besides the pipeline: the `block=<module>` words (each marks a module
 /// as a block, `design.block`) and the `knob=<name>:<value>` words (a knob of the run, of the
 /// type of its default).
-struct Extras {
-    blocks: Vec<String>,
-    knobs: Vec<(String, String)>,
+pub(crate) struct Extras {
+    pub(crate) blocks: Vec<String>,
+    pub(crate) knobs: Vec<(String, String)>,
 }
 
 /// The pipeline text of `run` without its extra words, and the words.
-fn split_extras(run: &str) -> (String, Extras) {
+pub(crate) fn split_extras(run: &str) -> (String, Extras) {
     let mut extras = Extras {
         blocks: Vec::new(),
         knobs: Vec::new(),
@@ -95,7 +95,7 @@ fn split_extras(run: &str) -> (String, Extras) {
 ///
 /// # Panics
 /// On such a knob or value.
-fn set_knob(env: &mut sc_kernel::Env, name: &str, v: &str) {
+pub(crate) fn set_knob(env: &mut sc_kernel::Env, name: &str, v: &str) {
     use sc_api::knob::KnobValue;
     let bad = || -> ! {
         panic!("`knob={name}:{v}` of the RUN line: no such knob, or the value does not read")

@@ -1,5 +1,5 @@
-//! The trial map of a Bit IR pass that reads real times before the map (the pass `datapath`):
-//! the Bit IR mapped into a fork of the database, the timing remap of
+//! The trial map of a Bit IR pass that reads real times before the map (the passes `datapath` and
+//! `late_cofactor`): the Bit IR mapped into a fork of the database, the timing remap of
 //! the flow run on it, and the timer view of the step model leased for the reads; with blocks
 //! that several instances use, the trial is timed as units or with copies.
 
@@ -423,10 +423,6 @@ pub(crate) fn slack_in(
 
 /// The time of one node of a Bit IR module in a trial.
 #[derive(Copy, Clone, Debug, PartialEq)]
-#[allow(
-    dead_code,
-    reason = "the profile of a trial for the passes that gate on it; no pass of the crate reads it"
-)]
 pub(crate) struct NodeTime {
     /// The node.
     pub(crate) node: u32,
@@ -516,10 +512,6 @@ fn worst(a: Vec<NodeTime>, b: &[NodeTime]) -> Vec<NodeTime> {
 ///
 /// # Errors
 /// The errors of the timer; a cancelled job.
-#[allow(
-    dead_code,
-    reason = "the profile of a trial for the passes that gate on it; no pass of the crate reads it"
-)]
 pub(crate) fn node_times(
     env: &Env,
     t: &mut Trial,

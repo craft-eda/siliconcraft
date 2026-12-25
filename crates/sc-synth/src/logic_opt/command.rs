@@ -70,7 +70,7 @@ use sc_logic::{AigOps, BitNet, Edit, Faults, KernelPar, Storage, SweepError};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass_at};
 
 use crate::arith::{ModulePrune, prune_module, prune_notes_of};
-use crate::codes::{SYN0924, SYN0925, SYN0927};
+use crate::codes::{SYN0924, SYN0925, SYN0927, SYN0930, SYN0932};
 use crate::dce::BitSubject;
 use crate::matchlib::MatchLib;
 use crate::rewrite::{
@@ -111,6 +111,10 @@ pub enum ScriptCommand {
         /// cover, or `None` for rounds without it.
         dc_conflicts: Option<u64>,
     },
+    /// Cofactor the late roots of the body on their late signal (`sc_logic::late_cofactor_in`),
+    /// on the times of [`LogicCommand::late_times`]: the body of the pass `late_cofactor` of
+    /// `sc-opt`, which makes the times from a trial map. Not a command of a pipeline text.
+    LateCofactor(sc_logic::LateParams),
 }
 
 impl ScriptCommand {
@@ -146,6 +150,7 @@ impl ScriptCommand {
             ScriptCommand::Fraig { .. } => "fraig",
             ScriptCommand::Dc2 => "dc2",
             ScriptCommand::Fx { .. } => "fx",
+            ScriptCommand::LateCofactor(_) => "late_cofactor",
         }
     }
 
@@ -162,6 +167,7 @@ impl ScriptCommand {
             ScriptCommand::Fraig { .. } => "&get -n; &fraig",
             ScriptCommand::Dc2 => "&dc2",
             ScriptCommand::Fx { .. } => "&if -a -K 4; &fx; &st; &dc2",
+            ScriptCommand::LateCofactor(_) => "late_cofactor",
         }
     }
 
@@ -788,11 +794,15 @@ struct CommandStats {
     area: Option<AreaExtractStats>,
     /// What the parallel sweep of `fraig` counted.
     sweep: Option<sc_logic::par_sweep::ParStats>,
+    /// What the late cofactoring did.
+    late: Option<sc_logic::LateStats>,
 }
 
 /// What a run of the pass did, summed over the modules.
 #[derive(Clone, Debug, Default)]
 pub struct StepReport {
+    /// What the late cofactoring did, summed over the modules (`sc_logic::LateStats::plus`).
+    pub late: sc_logic::LateStats,
     /// The modules done.
     pub modules: u32,
     /// The notes of the roles, in module order: `SYN0918`, `SYN0921`, `SYN0923` and `SYN0924`.
@@ -941,6 +951,121 @@ enum Hosted {
     Resub(ResubParams),
 }
 
+/// The times of one module for [`ScriptCommand::LateCofactor`], by Bit IR node (the raw id of
+/// the row, as the module is when the pass opens it).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LateModule {
+    /// The arrival in gate units of each node whose literal (or its complement) has a net in the
+    /// trial map with an arrival, ascending by node.
+    pub arrival: Vec<(u32, u32)>,
+    /// The slack in fs of each node whose net has a negative slack, ascending by node.
+    pub slack_fs: Vec<(u32, i64)>,
+}
+
+/// The times of [`ScriptCommand::LateCofactor`]: the gate unit and the times of each module.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LateTimes {
+    /// One gate unit in fs.
+    pub unit_fs: i64,
+    /// The gates the pass may make in a module, in thousandths of a percent of the AND gates
+    /// of the module as the pass opens it.
+    pub budget_milli_pct: u64,
+    /// The times of each module that has a root, ascending by module.
+    pub modules: Vec<(sc_bit::BModuleId, LateModule)>,
+}
+
+impl LateTimes {
+    /// The times of module `m`, none when it has no root.
+    #[must_use]
+    pub fn module(&self, m: sc_bit::BModuleId) -> Option<&LateModule> {
+        self.modules
+            .binary_search_by_key(&m.raw(), |e| e.0.raw())
+            .ok()
+            .map(|i| &self.modules[i].1)
+    }
+}
+
+/// Runs the late cofactoring on the session `net` with the times `times` of its module (of
+/// `all`): the arrival of each local node from the row it names, the roots the output slots whose
+/// driver has a negative slack, in slot order; the gate unit of `all`, and the budget its share
+/// of the AND gates of the session. The count of the AND gates and the table of arrivals are
+/// one serial pass over the nodes of the module each (a binary search for each node), small next
+/// to the trial map that made the times. A cancelled job keeps its code; a scratch session that does
+/// not open is `SYN0932`, naming module `name`.
+fn late_in_module<B>(
+    net: &mut BitNet<B>,
+    params: sc_logic::LateParams,
+    all: &LateTimes,
+    times: &LateModule,
+    name: &str,
+    job: &Job,
+) -> Result<sc_logic::LateStats, Diagnostic>
+where
+    B: std::borrow::BorrowMut<sc_bit::BitIr> + Sync,
+{
+    use sc_logic::Network as _;
+    let ids = net.num_ids();
+    let ands = u64::try_from((0..ids).filter(|&l| net.and_fanins(l).is_some()).count())
+        .unwrap_or(u64::MAX);
+    let budget = ands.saturating_mul(all.budget_milli_pct) / 100_000;
+    let params = sc_logic::LateParams {
+        unit_fs: all.unit_fs,
+        budget: u32::try_from(budget).unwrap_or(u32::MAX),
+        ..params
+    };
+    let row_of = |local: u32| net.body().row_of(local);
+    let fixed: Vec<Option<u32>> = (0..ids)
+        .map(|local| {
+            row_of(local).and_then(|row| {
+                times
+                    .arrival
+                    .binary_search_by_key(&row, |e| e.0)
+                    .ok()
+                    .map(|at| times.arrival[at].1)
+            })
+        })
+        .collect();
+    let roots: Vec<sc_logic::LateRoot> = (0..net.num_outputs())
+        .filter_map(|slot| {
+            let row = row_of(net.output(slot).node())?;
+            let at = times.slack_fs.binary_search_by_key(&row, |e| e.0).ok()?;
+            Some(sc_logic::LateRoot {
+                slot,
+                slack_fs: times.slack_fs[at].1,
+            })
+        })
+        .collect();
+    sc_logic::late_cofactor_in(net, &params, &roots, &fixed, job).map_err(|e| match e {
+        sc_logic::LateError::Job(d) => d,
+        e @ sc_logic::LateError::Trial { .. } => Diagnostic::new(
+            SYN0932,
+            format!("the pass `late_cofactor` in module `{name}`: {e}"),
+        ),
+    })
+}
+
+/// The note `SYN0930` of the late cofactoring of module `name`.
+fn late_note(name: &str, l: &sc_logic::LateStats) -> Diagnostic {
+    Diagnostic::new(
+        SYN0930,
+        format!(
+            "late_cofactor in module `{name}`: latest root at {} to {} gate units; {} roots, worst slack {} fs, {} with a gain, {} replaced in {} rounds (gain {} fs, {} gates made), {} left for the budget, {} lost at the commit, {} windows over the bound",
+            l.worst_before,
+            l.worst_after,
+            l.roots,
+            l.worst_slack_fs,
+            l.gainers,
+            l.replaced,
+            l.rounds,
+            l.gain_fs,
+            l.made,
+            l.over_budget,
+            l.lost,
+            l.over_window,
+        ),
+    )
+}
+
 /// One command of the script on the stored body of every module, with a compaction at the end.
 #[derive(Debug)]
 pub struct LogicCommand {
@@ -953,6 +1078,9 @@ pub struct LogicCommand {
     /// Which entry of its name in the pipeline this is (0 for the first): the phase and the
     /// metric keys of the pass carry it.
     pub occurrence: u32,
+    /// The times of [`ScriptCommand::LateCofactor`]: the arrivals and the negative slacks of
+    /// the nodes of each module, read from a trial map. None: no root.
+    pub late_times: Option<std::sync::Arc<LateTimes>>,
     /// The cut size and the nodes added of `resub` (the options `k` and `n`).
     resub: (u32, u32),
     /// The library whose cells the four-way multiplexer shapes are kept for
@@ -997,6 +1125,7 @@ impl LogicCommand {
             faults: StepFaults::default(),
             report: StepReport::default(),
             occurrence: 0,
+            late_times: None,
             resub: (6, 2),
             keep_mux: None,
             #[cfg(feature = "testing")]
@@ -1325,6 +1454,14 @@ impl LogicCommand {
     ])
     .with_repeatable();
 
+    /// The description of [`ScriptCommand::LateCofactor`] as the body of the pass
+    /// `late_cofactor`; the pass that a pipeline names is `sc_opt::late_cofactor::LateCofactor`,
+    /// which makes the times with a trial map and runs this body.
+    pub const LATE_COFACTOR: PassMeta = command_meta!(
+        "late_cofactor",
+        "Cofactor the late roots of the stored body on their late signal, on given times"
+    );
+
     /// The passes of the script, in the order of the table of names.
     pub const METAS: [PassMeta; 7] = [
         LogicCommand::BALANCE,
@@ -1347,6 +1484,7 @@ impl LogicCommand {
             ScriptCommand::Fraig { .. } => LogicCommand::FRAIG,
             ScriptCommand::Dc2 => LogicCommand::DC2,
             ScriptCommand::Fx { .. } => LogicCommand::FX,
+            ScriptCommand::LateCofactor(_) => LogicCommand::LATE_COFACTOR,
         }
     }
 
@@ -1450,6 +1588,7 @@ impl LogicCommand {
                         units: Some(units),
                         area: None,
                         sweep: None,
+                        late: None,
                     })
                     .map_err(|e| match e {
                         Dc2Error::Job(d) => d,
@@ -1469,12 +1608,15 @@ impl LogicCommand {
                         units: Some(area.units.clone()),
                         area: Some(area),
                         sweep: None,
+                        late: None,
                     })
                     .map_err(|e| match e {
                         Dc2Error::Job(d) => d,
                         e @ Dc2Error::Unit { .. } => failed(&e),
                     })
             }
+            // run by `run`, which has the times of the module
+            ScriptCommand::LateCofactor(_) => Ok(CommandStats::default()),
             _ => command_in(net, &text)
                 .map(|()| CommandStats::default())
                 .map_err(|e| failed(&e)),
@@ -1503,7 +1645,13 @@ impl Pass<BitSubject> for LogicCommand {
             let net = if let Some(hosted) = self.hosted() {
                 self.run_host(net, m, open, hosted, &name, env)?
             } else {
-                let ran = self.run_command(&mut net, &name, &env.job)?;
+                let mut ran = self.run_command(&mut net, &name, &env.job)?;
+                if let ScriptCommand::LateCofactor(p) = self.command
+                    && let Some(all) = self.late_times.clone()
+                    && let Some(t) = all.module(m)
+                {
+                    ran.late = Some(late_in_module(&mut net, p, &all, t, &name, &env.job)?);
+                }
                 let r = &mut self.report;
                 if let Some(d) = ran.units {
                     r.units += u64::from(d.units);
@@ -1527,6 +1675,10 @@ impl Pass<BitSubject> for LogicCommand {
                     r.sweep_cex_walk += w.cex_walk;
                     r.sweep_conflicts += w.conflicts;
                     r.sweep_propagations += w.propagations;
+                }
+                if let Some(l) = ran.late {
+                    r.notes.push(late_note(&name, &l));
+                    r.late = r.late.plus(&l);
                 }
                 if let Some(a) = ran.area {
                     r.fx_rounds_kept += a.rounds_kept;

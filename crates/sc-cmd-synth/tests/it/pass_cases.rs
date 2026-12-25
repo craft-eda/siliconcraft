@@ -63,7 +63,7 @@ const GAPS: &[Gap] = &[
 /// type under `tests/passes/` of the crate is never run, so it is no case.
 const HARNESSES: &[(&str, &[&str])] = &[
     ("sc-synth", &["sw", "sb", "sn"]),
-    ("sc-opt", &["sw", "sn"]),
+    ("sc-opt", &["sw", "sb", "sn"]),
     ("sc-cmd-synth", &["sn"]),
     ("sc-cmd-timing", &["sn"]),
 ];
@@ -155,6 +155,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         group: "datapath",
         prefix: "",
         pass: "datapath",
+    },
+    FaultEnum {
+        name: "LateCofactorFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "late_cofactor",
+        prefix: "",
+        pass: "late_cofactor",
     },
     FaultEnum {
         name: "LogicalFault",
