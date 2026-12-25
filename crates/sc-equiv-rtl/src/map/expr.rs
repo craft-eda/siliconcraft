@@ -2230,8 +2230,8 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
 
 /// The value of the argument `arg` of a system function if it is a constant: one that slang wrote,
 /// or an expression whose mapping reads constants only, such as a member of a struct parameter
-/// (`Cfg.width / 8`). slang evaluates the constant expressions of the places where the language
-/// needs one and writes no value for the others. The value is the one of the model rules for the
+/// (`Cfg.width / 8`). slang writes the value of a call only where it has evaluated it, and that is not
+/// every place where the argument is a constant. The value is the one of the model rules for the
 /// operators, by the fold of the mapped cone.
 fn constant_argument(ctx: &mut ExprCtx<'_>, arg: &Node) -> R<Option<Bits4>> {
     if let Some(bits) = ctx.const_of(arg)? {

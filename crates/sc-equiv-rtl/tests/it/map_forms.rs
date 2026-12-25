@@ -186,7 +186,7 @@ fn a_default_that_one_value_takes_stays_a_latch() {
 
 #[test]
 fn clog2_of_an_expression_of_parameters_is_its_constant() {
-    assert_eq!(table("expr_clog2_const", &Rules::exact()), Ok(32));
+    assert_eq!(table("expr_clog2_const", &Rules::exact()), Ok(128));
 }
 
 #[test]

@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 
 use sc_equiv_model::aig::{AigBuilder, Trace, eval};
 use sc_equiv_model::blast::{self, Encoding, XLit};
-use sc_equiv_model::ir::{DeclName, NamePiece, Port, SelectForm};
+use sc_equiv_model::ir::{DeclName, Model, ModuleId, NamePiece, Port, SelectForm};
 use sc_equiv_model::rules::Rules;
+use sc_equiv_model::verify::verify;
 
 use super::*;
 
@@ -257,6 +258,54 @@ fn random_modules_keep_every_value_and_x() {
         after += bits(&small);
     }
     assert!(after * 2 < before, "{after} of {before}");
+}
+
+/// Nodes that read signals whose nodes come later, as in a cycle of words: every signal that is read
+/// has one driver.
+#[test]
+fn a_signal_that_is_read_before_its_node_keeps_its_driver() {
+    for seed in 1..100 {
+        let (mut m, _) = random(seed);
+        m.nodes.reverse();
+        m.sigs.iter_mut().for_each(|s| s.name = None);
+        run(&mut m).unwrap();
+        let model = Model {
+            modules: vec![m],
+            top: ModuleId(0),
+            wires: BTreeMap::new(),
+        };
+        assert_eq!(verify(&model), Ok(()), "seed {seed}");
+    }
+}
+
+/// Two nodes that drive one signal are a fault of the mapping: both stay, and the verifier reports
+/// them.
+#[test]
+fn two_nodes_that_drive_one_signal_both_stay() {
+    let mut b = Build::new(Rng(1));
+    let (c, d) = (b.sig(4), b.sig(4));
+    b.port("c", Dir::In, c);
+    b.port("d", Dir::In, d);
+    let out = b.emit(Op::Not, vec![c], 4);
+    b.m.nodes.push(Node {
+        op: Op::Not,
+        args: vec![d],
+        out,
+    });
+    b.port("o", Dir::Out, out);
+    run(&mut b.m).unwrap();
+    assert_eq!(b.m.nodes.len(), 2);
+    let model = Model {
+        modules: vec![b.m],
+        top: ModuleId(0),
+        wires: BTreeMap::new(),
+    };
+    let codes: Vec<_> = verify(&model)
+        .unwrap_err()
+        .iter()
+        .map(|d| d.code().as_str().to_owned())
+        .collect();
+    assert_eq!(codes, ["EQV0302"]);
 }
 
 /// `n` conditional writes of one element each to a variable of `n * 8` bits.

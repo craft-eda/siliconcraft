@@ -27,11 +27,13 @@ module expr_clog2_const_sub
 );
   localparam ucfg_t U = '{block: 520, len: 1};
   always_comb begin
-    y0 = 8'($clog2(Cfg.block / 32'd8));
+    // slang evaluates the call on the right side of an assignment, and not in a condition.
+    y0 = 8'(a[3:0] > $clog2(Cfg.block / 32'd8));
     y1 = a + 8'($clog2(Cfg.len + N));
-    y2 = 8'($clog2(U.block / 32'd8));
-    y3 = 8'($clog2(Cfg.len - Cfg.len));
-    y4 = 8'(2 ** $clog2(Cfg.len / N));
+    y2 = 8'(a[3:0] > $clog2(U.block / 32'd8));
+    y3 = 8'(a[3:0] > $clog2(Cfg.len / 32'd100));
+    y4 = '0;
+    if (a[3:0] > 2 ** $clog2(Cfg.len / N)) y4 = 8'd1;
     y5 = '0;
     if (a == (2 ** $clog2(((Cfg.block / N) / 2) / 1)) - 1) y5 = 8'd1;
   end

@@ -15,7 +15,7 @@ module tb;
   endfunction
   initial begin
     $display("a | y0 y1 y2 y3 y4 y5");
-    for (int row = 0; row < 32; row++) begin
+    for (int row = 0; row < 128; row++) begin
       a = 8'(pick(2 * row + 0) >> 13);
       #1;
       $display("%b | %b %b %b %b %b %b",
