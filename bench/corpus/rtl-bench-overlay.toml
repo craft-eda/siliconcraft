@@ -1,18 +1,18 @@
 # What we add to the variants of the rtl-bench package, by hand, read by
 # `cargo xtask bench corpus manifest --corpus rtl-bench` (merged into the manifest, so `--check`
-# covers it). One row per fact, each with a reason. `redundant_in` names the release of the
-# package that is expected to make the row unnecessary; a row without it stays.
+# covers it). One row per fact, each with a reason. A fact the package has (defines, macros, Tcl
+# variables with a value, constraint defects) is not here.
 #
-# `[[define]]`: a macro defined at analysis for one variant (a `read` define and a `-D` of the
-# reference run). `[[macro]]`: a module that the variant keeps as a macro and the package does not
-# list. `[[sdc_skip]]`: a command of a constraint file that the flow leaves out (file, line,
-# reason; a warning names it). `[[sdc_unresolved]]`: objects of the files that the netlist cannot
+# `[[sdc_skip]]`: a command of a constraint file that the flow leaves out (file, line, reason; a
+# warning names it); the commands at the line of a `constraint_defects` row of the package are
+# left out without a row. `[[sdc_unresolved]]`: objects of the files that the netlist cannot
 # have (a pattern and why; a note names the row; `kit` as for `[[tcl]]`). The pattern is
 # matched against the whole name that the file looks up, and `*` and `?` stay inside one level of
-# the hierarchy (they do not match `/`), so a row names as many levels as it has `/`. `[[tcl]]`: a Tcl variable
-# that the constraint files of the variant read and do not set; the
-# flow sets it before it reads the files (`kit`: only for that kit, `sky130` or `asap7`). A kit
-# without a row for a variable the files read gets the diagnostic `SDC0007`. `[[replace]]`: a
+# the hierarchy (they do not match `/`), so a row names as many levels as it has `/`. `[[tcl]]`:
+# the value of a Tcl variable that the package lists without one (a name of the library of the
+# kit); the flow sets it before it reads the files (`kit`: only for that kit, `sky130` or
+# `asap7`). A kit without a row for a variable the files read gets the diagnostic `SDC0007`.
+# `[[replace]]`: a
 # module of the variant that one kit builds from an adapter instead of keeping it as a macro: the
 # adapter (a file under `bench/corpus`) has the module's name, parameters and ports and
 # instantiates the cells of the kit's I/O package (`liberty` and `lef`, file names in it); the
@@ -23,31 +23,6 @@
 # pins of a cell through such a module). The
 # module must be a macro of the variant; the other kits keep it as one.
 
-[[define]]
-variant = "blackparrot.unicore"
-name = "YOSYS"
-reason = """basejump bsg_defines.sv:97-111: with SYNTHESIS set, BSG_VIVADO_SYNTH_FAILS expands to an \
-identifier (a syntax error where it is used) unless one of DC, CDS_TOOL_DEFINE, SURELOG or YOSYS is \
-defined. The tools define SYNTHESIS, so one of the four is needed. YOSYS also selects the pipelined \
-FMA (bp_be_pipe_fma.sv:122-128), so no retiming is needed."""
-redundant_in = "rtl-bench v0.1.1 (the synthesis defines of the variant)"
-
-[[define]]
-variant = "bsg-manycore.pod_1x1_4x2y"
-name = "YOSYS"
-reason = """basejump bsg_defines.sv: with SYNTHESIS set, BSG_VIVADO_SYNTH_FAILS expands to an \
-identifier (a syntax error where it is used) unless one of DC, CDS_TOOL_DEFINE, SURELOG or YOSYS is \
-defined. The tools define SYNTHESIS, so one of the four is needed."""
-redundant_in = "rtl-bench v0.2.1 (the synthesis defines of the variant)"
-
-[[define]]
-variant = "bsg-manycore.pod_1x1"
-name = "YOSYS"
-reason = """basejump bsg_defines.sv: with SYNTHESIS set, BSG_VIVADO_SYNTH_FAILS expands to an \
-identifier (a syntax error where it is used) unless one of DC, CDS_TOOL_DEFINE, SURELOG or YOSYS is \
-defined. The tools define SYNTHESIS, so one of the four is needed."""
-redundant_in = "rtl-bench v0.2.1 (the synthesis defines of the variant)"
-
 [[cpu_limit]]
 variant = "saturn.rocketv256d128"
 kit = "sky130"
@@ -57,94 +32,6 @@ commit = "6302ad7b1a"
 date = "2026-12-20"
 loadavg = "2.6/3.1"
 reason = "run 20261220T205439Z on a quiet host, one job, 8 threads: the whole flow with run.self_check costs about 3120 CPU s (check 2216, opt 354, buffer 154, map 137), above the default of 2200 s; the check runs on 7.4 of 8 threads and its cost follows the wide vector datapath, not the cell count (covered by the issue of the check run time)"
-
-[[macro]]
-variant = "wally.rv64gc"
-module = "ram1p1rwe"
-reason = "memory model of generic/mem; the package lists no macro for wally"
-redundant_in = "rtl-bench v0.1.1"
-
-[[macro]]
-variant = "wally.rv64gc"
-module = "ram1p1rwbe"
-reason = "memory model of generic/mem; the package lists no macro for wally"
-redundant_in = "rtl-bench v0.1.1"
-
-[[macro]]
-variant = "wally.rv64gc"
-module = "ram2p1r1wbe"
-reason = "memory model of generic/mem; the package lists no macro for wally"
-redundant_in = "rtl-bench v0.1.1"
-
-[[macro]]
-variant = "opentitan.earlgrey"
-module = "prim_usb_diff_rx"
-reason = "analog receiver of the USB pad, a model with a drive strength; the package lists the other pad and analog blocks (prim_pad_wrapper, ast) but not this one"
-redundant_in = "rtl-bench v0.1.1"
-
-[[macro]]
-variant = "boom.smallv3"
-module = "GenericDigitalInIOCell"
-reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
-redundant_in = "rtl-bench v0.1.1"
-
-[[macro]]
-variant = "boom.smallv3"
-module = "GenericDigitalOutIOCell"
-reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
-redundant_in = "rtl-bench v0.1.1"
-
-[[macro]]
-variant = "gemmini.rocket16x16"
-module = "GenericDigitalInIOCell"
-reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
-redundant_in = "rtl-bench v0.2.1"
-
-[[macro]]
-variant = "gemmini.rocket16x16"
-module = "GenericDigitalOutIOCell"
-reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
-redundant_in = "rtl-bench v0.2.1"
-
-[[macro]]
-variant = "saturn.rocketv256d128"
-module = "GenericDigitalInIOCell"
-reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
-redundant_in = "rtl-bench v0.2.1"
-
-[[macro]]
-variant = "saturn.rocketv256d128"
-module = "GenericDigitalOutIOCell"
-reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
-redundant_in = "rtl-bench v0.2.1"
-
-[[tcl]]
-variant = "opentitan.earlgrey"
-name = "synopsys_program_name"
-value = "dc_shell"
-reason = """chip_earlgrey_asic.sdc:8, :326, :1385 and :1681 test it against one tool name alone; :238, :457 and :569 test it against three names, which select the stop-propagation senses. The value is one of the three, so the file reads the branches for a synthesis run and not the branch of the tool that is tested alone. The value is the file's own text."""
-redundant_in = "rtl-bench v0.1.1 (the Tcl variables of the variant)"
-
-[[tcl]]
-variant = "opentitan.earlgrey"
-name = "IS_CDC_RUN"
-value = "0"
-reason = "chip_earlgrey_asic.sdc:25, :283, :1638, :1649: 1 selects the constraints of a clock-domain-crossing run; this is a synthesis run, so the constraints for synthesis are read (the ideal networks, the driving cell and load, the size-only and dont-touch settings)"
-redundant_in = "rtl-bench v0.1.1 (the Tcl variables of the variant)"
-
-[[tcl]]
-variant = "opentitan.earlgrey"
-name = "FOUNDRY_ROOT"
-value = ""
-reason = "chip_earlgrey_asic.sdc:64 and :810: a non-empty value reads the constraints that name the pad cells of a foundry kit; with the empty value the file takes its generic branch, which names no pad cell"
-redundant_in = "rtl-bench v0.1.1 (the Tcl variables of the variant)"
-
-[[tcl]]
-variant = "opentitan.earlgrey"
-name = "spec_constr"
-value = "0"
-reason = "chip_earlgrey_asic.sdc:415 and the tests of 19 further places: 1 reads the I/O constraints that use variables of the interface specifications, 0 the branches that set their values in the file; the package sets none of those variables, so the second kind is read"
-redundant_in = "rtl-bench v0.1.1 (the Tcl variables of the variant)"
 
 [[tcl]]
 variant = "opentitan.earlgrey"
@@ -180,18 +67,6 @@ name = "LOAD_PAD_PIN"
 value = "A"
 kit = "sky130"
 reason = "chip_earlgrey_asic.sdc:1641: the input pin of the stand-in cell (bench/reference/synth.toml, [library.sky130_hd.reference], input_pin)"
-
-[[sdc_skip]]
-variant = "opentitan.earlgrey"
-file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
-line = 1500
-reason = "the command names its cells with `gpo`, a command that SDC 2.2 does not have and that no held reference describes; the file marks it as temporary (line 1499)"
-
-[[sdc_skip]]
-variant = "opentitan.earlgrey"
-file = "designs/opentitan/constraints/chip_earlgrey_asic.sdc"
-line = 31
-reason = "set_ideal_network of u_clkgate/Q: the RTL of the package has no instance named u_clkgate (no source under designs/opentitan/src names one), so the command applies to nothing in any netlist of this design; a stale constraint"
 
 [[sdc_skip]]
 variant = "opentitan.earlgrey"
@@ -438,3 +313,15 @@ id = "occamy.full_blocks"
 base = "occamy.full"
 description = "The full Occamy of upstream, the cluster wrapper a block."
 blocks = ["occamy_cluster_wrapper"]
+
+[[derived]]
+id = "mempool.minpool_blocks"
+base = "mempool.minpool"
+description = "Shared-L1 many-core system with 16 RISC-V cores, the tile a block."
+blocks = ["mempool_tile"]
+
+[[derived]]
+id = "snitch_cluster.default_blocks"
+base = "snitch_cluster.default"
+description = "Default cluster with eight compute and one DMA core, the core complex a block."
+blocks = ["snitch_cc"]

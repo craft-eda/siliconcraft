@@ -1,17 +1,19 @@
 # The clock periods of the rtl-bench variants for sky130 and ASAP7, by hand, read by
-# `cargo xtask bench corpus manifest --corpus rtl-bench`. A row is one variant:
+# `cargo xtask bench corpus manifest --corpus rtl-bench`. The package gives the ASAP7 period of
+# a clock where a source publishes one for an open PDK (`period_ps` of its `clocks`); the first
+# clock of a variant gives the period of the variant, and no row may repeat it. A row is for a
+# period the package does not give:
 #
 #   [[period]]
 #   variant = "design.variant"
 #   sky130_period_ps = 10000      # and/or asap7_period_ps
-#   source = "rtl-bench v0.1.0 design.toml, period_ps of <clock>: <its source>"
+#   source = "where the value comes from"
 #
-# A row starts from the `period_ps` of the package (value copied, its `source` cited). The package
-# sets no `period_ps` in any variant; a variant without a row has no period and the flows that need
-# one stop with that reason. A published frequency of `[[variant.clock.reference]]` (wally.rv64gc,
-# occamy) is for another process and is not a period here. For a variant whose package lists no
-# constraint file (occamy) the flow writes one `create_clock` per clock port: the first clock gets the
-# period, each other clock the period scaled by the ratio of the stated reference frequencies.
+# A variant without a period has none and the flows that need one stop with that reason. A
+# published frequency of `[[variant.clock.reference]]` (wally.rv64gc, occamy) is for another
+# process and is not a period here. For a variant whose package lists no constraint file (occamy)
+# the flow writes one `create_clock` per clock port: the first clock gets the period, each other
+# clock the period scaled by the ratio of the stated reference frequencies.
 
 [[period]]
 variant = "opentitan.earlgrey"

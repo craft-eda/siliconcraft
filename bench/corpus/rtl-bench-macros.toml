@@ -1427,3 +1427,246 @@ clock = "RW0_clk"
 setup_ns = 0.1
 hold_ns = 0.0
 clk_to_out_ns = 0.5
+
+# The PULP designs of the package. `tc_sram_blackbox` is the leaf of `tc_sram` of tech_cells_generic
+# (a black box in `support/tc_sram_stubs.sv`); its ports and parameters are the same in every design
+# that has it, so the row is the same. The words are the parameter NumWords, the width DataWidth;
+# the ports of a multi-port memory share the array.
+
+[[variant]]
+id = "ara.default"
+
+[[variant.module]]
+module = "tc_sram_blackbox$*"
+[variant.module.stub]
+reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "cheshire.default"
+
+[[variant.module]]
+module = "tc_sram_blackbox$*"
+[variant.module.stub]
+reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "cva6.default"
+
+[[variant.module]]
+module = "tc_sram_blackbox$*"
+[variant.module.stub]
+reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "ita.default"
+
+[[variant.module]]
+module = "tc_sram_blackbox$*"
+[variant.module.stub]
+reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "mempool.minpool"
+
+[[variant.module]]
+module = "tc_sram_blackbox$*"
+[variant.module.stub]
+reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "mempool.mempool"
+
+[[variant.module]]
+module = "tc_sram_blackbox$*"
+[variant.module.stub]
+reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "mempool.terapool"
+
+[[variant.module]]
+module = "tc_sram_blackbox$*"
+[variant.module.stub]
+reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "pulp_c910.default"
+
+[[variant.module]]
+module = "tc_sram_blackbox$*"
+[variant.module.stub]
+reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "snitch_cluster.minimal"
+
+[[variant.module]]
+module = "tc_sram_blackbox$*"
+[variant.module.stub]
+reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "snitch_cluster.default"
+
+[[variant.module]]
+module = "tc_sram_blackbox$*"
+[variant.module.stub]
+reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "snitch_cluster.default_latch"
+
+[[variant.module]]
+module = "tc_sram_blackbox$*"
+[variant.module.stub]
+reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "snitch_cluster.occamy"
+
+[[variant.module]]
+module = "tc_sram_blackbox$*"
+[variant.module.stub]
+reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "spatz.default"
+
+[[variant.module]]
+module = "tc_sram_blackbox$*"
+[variant.module.stub]
+reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:NumWords", "param:DataWidth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "nvdla.top"
+
+[[variant.module]]
+module = "RAMDP_*"
+[variant.module.stub]
+reason = "NVDLA generated memory with one read port and one write port, each with its own clock; the ports are single bits, the words are 2^(read address bits) and the width the data bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2count:RADR_", "count:WD_"]
+leakage_mw = 0.0
+clock = "CLK_R"
+more_clocks = ["CLK_W"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "RAMPDP_*"
+[variant.module.stub]
+reason = "NVDLA generated memory with one read port and one write port on one clock; the ports are single bits, the words are 2^(read address bits) and the width the data bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2count:RADR_", "count:WD_"]
+leakage_mw = 0.0
+clock = "CLK"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
