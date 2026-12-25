@@ -220,7 +220,7 @@ need = "Placed design exchange"
 reference = "odb defin/defout"
 status = "done"
 issues = [50]
-note = "`io.read_def`, `io.read_placed_def`, `io.write_def`. A component halo is ignored with a note. Annotating a netlist fails on a net whose connections differ; `net_conflict = \"file\"` takes the connections of the file instead. A netlist net with one connection may be missing from the file. A row of a site the libraries do not have fails the read; `unknown_site = \"skip\"` reads the file without such rows."
+note = "`io.read_def`, `io.read_placed_def`, `io.write_def`. A component halo is ignored with a note. Annotating a netlist fails on a net whose connections differ; `net_conflict = \"file\"` takes the connections of the file instead. A netlist net with one connection may be missing from the file. A net of the file that ties pins and ports to a netlist constant is skipped. A row of a site the libraries do not have fails the read; `unknown_site = \"skip\"` reads the file without such rows."
 
 [[capability]]
 guide = "finishing/layout-output#def-with-routing-shapes"

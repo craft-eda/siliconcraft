@@ -110,7 +110,7 @@ io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
                 ),
             ]})
             .with_see_also(&["io.read_def", "place.check", "place.legalize"])
-            .with_diagnostics(&["DEF0111", "DEF0001", "DEF0101", "DEF0106", "DEF0107", "DEF0108", "DEF0146", "DEF0147", "DEF0148", "DEF0113", "DB0228"])
+            .with_diagnostics(&["DEF0111", "DEF0001", "DEF0101", "DEF0106", "DEF0107", "DEF0108", "DEF0146", "DEF0147", "DEF0148", "DEF0149", "DEF0113", "DB0228"])
             .with_undoable(true)
             .with_facts(
                 &[Fact::Library],
@@ -131,7 +131,8 @@ io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
                 Without a netlist the file builds the netlist, the die, rows, tracks, I/O pins, blockages, regions, groups and the placement (build mode). With a flat netlist the file is checked against it and adds the same physical data (annotate mode). The result says which mode ran.\n\n\
                 Unplaced instances are allowed. Use `io.read_placed_def` when the flow needs every instance placed. A failed read leaves the design as it was.\n\n\
                 A row that names a site the library set does not have fails the read (`DEF0108`); with `unknown_site = \"skip\"` such rows are not read and one note (`DEF0146`) counts them per site, so the design may end with a die and no row.\n\n\
-                In annotate mode a netlist net with one connection, such as the wire on an unused output, may be missing from `NETS`: it is kept as the netlist has it, with one note (`DEF0148`). A missing net with two or more connections fails the read (`DEF0104`).",
+                In annotate mode a netlist net with one connection, such as the wire on an unused output, may be missing from `NETS`: it is kept as the netlist has it, with one note (`DEF0148`). A missing net with two or more connections fails the read (`DEF0104`).\n\n\
+                A net of the file that the netlist has no net for is skipped when each of its pins and ports is tied to the same constant in the netlist, as a file that names the constants as nets with `USE TIEOFF` has it: one note (`DEF0149`) when a port is among them, `DEF0123` for pins alone. The netlist keeps its constants.",
             )
             .with_examples(const { &[
                 Example::script(
@@ -149,7 +150,7 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
                 ),
             ]})
             .with_see_also(&["io.read_placed_def", "io.write_def", "floorplan.init"])
-            .with_diagnostics(&["DEF0001", "DEF0101", "DEF0102", "DEF0103", "DEF0104", "DEF0144", "DEF0106", "DEF0107", "DEF0108", "DEF0146", "DEF0147", "DEF0148", "DEF0113", "DEF0121", "DB0228"])
+            .with_diagnostics(&["DEF0001", "DEF0101", "DEF0102", "DEF0103", "DEF0104", "DEF0144", "DEF0106", "DEF0107", "DEF0108", "DEF0146", "DEF0147", "DEF0148", "DEF0149", "DEF0113", "DEF0121", "DB0228"])
             .with_undoable(true)
             .with_facts(
                 &[Fact::Library],

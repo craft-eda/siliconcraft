@@ -91,6 +91,10 @@ pub const DEF0145: Code = Code::error("DEF0145");
 /// (note, one per file).
 pub const DEF0146: Code = Code::note("DEF0146");
 
+/// A net of the file that ties ports of the top module to a netlist constant is skipped (note,
+/// folded).
+pub const DEF0149: Code = Code::note("DEF0149");
+
 /// A pin name with a bus bit names a scalar port whose name is the whole text (note, folded).
 pub const DEF0147: Code = Code::note("DEF0147");
 
@@ -749,6 +753,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "In annotate mode the file has `NETS` and lacks a net of the netlist that has exactly one connection, a pin or a port, such as the wire on an unused output that a writer leaves out. One connection joins nothing, so the file has no connectivity that could contradict the netlist, and the net is kept as the netlist has it. A net with two or more connections that `NETS` lacks is `DEF0104`. One note, with a count. Severity: note.",
     },
     CodeInfo {
+        code: DEF0149,
+        summary: "DEF net that ties ports to a netlist constant skipped",
+        explanation: "In annotate mode the netlist has no net of the name of a `NETS` entry, and every connection of the entry is a pin or a port of the top module that the netlist ties to the same constant value, at least one of them a port. A writer names the constant as one net, often with `USE TIEOFF`, where a Verilog netlist has `1'b0` or `1'b1` on each pin and an `assign` of the constant to each port. The entry is skipped and the netlist keeps its constants. An entry whose connections lie on both constant values, or with a connection that is on no constant, is compared as any other net (`DEF0104`). One note, with a count. Severity: note.",
+    },
+    CodeInfo {
         code: DEF0139,
         summary: "DEF via definition that cannot be stored",
         explanation: "A `VIAS` entry has shapes on other than three layers, layers that are not a cut layer between two routing or masterslice layers, a name that is given twice or that a via of the library set has, or a value the database rejects. The message names the via. Severity: error.",
@@ -822,7 +831,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0141,
         summary: "wiring of a net the netlist lacks skipped",
-        explanation: "In annotate mode the netlist has no net of a `SPECIALNETS` or `NETS` entry with wiring: an entry that annotate skips with `DEF0123`, such as a supply net or a net that ties pins to a constant. The wiring has no net and is not loaded. In build mode a special net is made. One note per section, with a count. Severity: note.",
+        explanation: "In annotate mode the netlist has no net of a `SPECIALNETS` or `NETS` entry with wiring: an entry that annotate skips with `DEF0123` or `DEF0149`, such as a supply net or a net that ties pins or ports to a constant. The wiring has no net and is not loaded. In build mode a special net is made. One note per section, with a count. Severity: note.",
     },
     CodeInfo {
         code: DEF0217,
@@ -1290,6 +1299,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 148);
+        assert_eq!(CODES.len(), 149);
     }
 }

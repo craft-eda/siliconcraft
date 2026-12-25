@@ -18,7 +18,7 @@ use sc_db::{Design, MasterRef, PlaceStatus, PortDir};
 use crate::Span;
 use crate::codes::{
     DEF0102, DEF0103, DEF0104, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123, DEF0128,
-    DEF0129, DEF0130, DEF0131, DEF0143, DEF0144, DEF0145, DEF0147, DEF0148,
+    DEF0129, DEF0130, DEF0131, DEF0143, DEF0144, DEF0145, DEF0147, DEF0148, DEF0149,
 };
 use crate::def::load::{Bail, DefSummary, Loader, Mode, NetKey, Plan, Step, count, key};
 use crate::def::model::{DefDir, NameBit, NetConn, NetUse, Placement};
@@ -566,14 +566,24 @@ impl Loader<'_> {
                         n.name.span,
                         "a supply net is skipped, the netlist has no such net",
                     );
-                } else if Self::ties_to_constant(nl, &conns) {
-                    self.note(
-                        DEF0123,
-                        "NETS",
-                        "CONSTANT",
-                        n.name.span,
-                        "a net that only ties pins to a netlist constant is skipped",
-                    );
+                } else if let Some(ports) = Self::ties_to_constant(nl, &conns) {
+                    if ports {
+                        self.note(
+                            DEF0149,
+                            "NETS",
+                            "CONSTANT",
+                            n.name.span,
+                            "a net that ties ports of the top module to a netlist constant is skipped",
+                        );
+                    } else {
+                        self.note(
+                            DEF0123,
+                            "NETS",
+                            "CONSTANT",
+                            n.name.span,
+                            "a net that only ties pins to a netlist constant is skipped",
+                        );
+                    }
                 } else if let Some(id) = Self::net_of_conns(nl, &conns, &want, &in_netlist)
                     .filter(|id| !seen.contains(id))
                 {
@@ -720,24 +730,29 @@ impl Loader<'_> {
         (have.len() == want.len() && have.iter().all(|c| want.contains(c))).then_some(id)
     }
 
-    /// True when every connection is a pin that the netlist ties to one constant.
-    fn ties_to_constant(nl: &Design, conns: &[Option<Conn>]) -> bool {
+    /// Whether every connection is a pin or a port of the top module that the netlist ties to
+    /// one constant value: `Some(true)` when a port is among them, `Some(false)` for pins only,
+    /// `None` when a connection is on no constant, the values differ or there is no connection.
+    /// A port is tied when its net is a constant net, as a Verilog `assign port = 1'b0;` makes
+    /// it.
+    fn ties_to_constant(nl: &Design, conns: &[Option<Conn>]) -> Option<bool> {
         let mut value = None;
+        let mut ports = false;
         for c in conns {
-            let Some(Conn::Pin(p)) = c else {
-                return false;
+            let net = match c.as_ref()? {
+                Conn::Pin(p) => (*nl.pins.net.get(p.raw()))?,
+                Conn::Port(p) => {
+                    ports = true;
+                    nl.ports.net_of(*p)?
+                }
+                Conn::Other(_) => return None,
             };
-            let Some(net) = *nl.pins.net.get(p.raw()) else {
-                return false;
-            };
-            let Some(v) = nl.nets.constant_of(net) else {
-                return false;
-            };
+            let v = nl.nets.constant_of(net)?;
             if *value.get_or_insert(v) != v {
-                return false;
+                return None;
             }
         }
-        value.is_some()
+        value.map(|_| ports)
     }
 
     /// Reports a net whose connections differ.
@@ -847,7 +862,7 @@ mod tests {
 
     use crate::codes::{
         DEF0102, DEF0103, DEF0104, DEF0112, DEF0115, DEF0116, DEF0117, DEF0118, DEF0122, DEF0123,
-        DEF0126, DEF0128, DEF0129, DEF0130, DEF0143, DEF0144, DEF0147, DEF0148,
+        DEF0126, DEF0128, DEF0129, DEF0130, DEF0143, DEF0144, DEF0147, DEF0148, DEF0149,
     };
     use crate::def::load::tests::{NETLIST, body, codes, db_with_libs, has, opts, parse};
     use crate::def::load::{DefSummary, LoadOptions, Mode, load};
@@ -1506,6 +1521,139 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(codes(&e), ["DEF0104"]);
+    }
+
+    /// `verilog_db` with two output ports that the netlist drives with the constant 0 (a
+    /// Verilog `assign z0 = 1'b0;` makes the net of the port a constant net) and one with 1.
+    fn tied_ports_db() -> Db {
+        let mut db = verilog_db();
+        let mut txn = db.begin();
+        let top = txn.design().top.unwrap();
+        for (port, value) in [("z0", false), ("z1", false), ("o1", true)] {
+            let net = txn.add_net(sc_db::ROOT_SCOPE, port, top).unwrap();
+            txn.set_net_constant(net, Some(value)).unwrap();
+            let p = txn.add_port(top, port, None, PortDir::Output).unwrap();
+            txn.connect_port(p, Some(net)).unwrap();
+        }
+        let _ = txn.commit("tied ports");
+        db
+    }
+
+    /// A file that names the constants of `tied_ports_db` as nets with `USE TIEOFF`.
+    fn tied_ports_def(logic0: &str, logic1: &str) -> String {
+        body(&format!(
+            "COMPONENTS 3 ;\n - u1 BUF + PLACED ( 0 0 ) N ;\n - u2 INV + PLACED ( 9 0 ) N ;\n - u3 BUF + PLACED ( 18 0 ) N ;\nEND COMPONENTS\n\
+             PINS 5 ;\n - a + NET n1 + DIRECTION INPUT ;\n - y + NET n2 + DIRECTION OUTPUT ;\n\
+             \x20- z0 + NET *Logic0* + DIRECTION OUTPUT + USE TIEOFF ;\n - z1 + NET *Logic0* + DIRECTION OUTPUT + USE TIEOFF ;\n\
+             \x20- o1 + NET *Logic1* + DIRECTION OUTPUT + USE TIEOFF ;\nEND PINS\n\
+             NETS 5 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;\n - n3 ( u2 Y ) ;\n\
+             \x20- *Logic0* {logic0} + USE TIEOFF ;\n - *Logic1* {logic1} + USE TIEOFF ;\nEND NETS\n"
+        ))
+    }
+
+    #[test]
+    fn a_file_net_that_ties_ports_to_a_netlist_constant_is_skipped() {
+        let placed = LoadOptions {
+            require_placed: true,
+            file_nets_win: false,
+            skip_unknown_site_rows: false,
+        };
+        let src = tied_ports_def("( PIN z0 ) ( PIN z1 ) ( u3 A )", "( PIN o1 )");
+        let mut db = tied_ports_db();
+        let before = db.snapshot().design;
+        let (s, diags) =
+            annotate_with(&mut db, &src, placed.clone()).unwrap_or_else(|e| panic!("{e:#?}"));
+        assert_eq!(s.unplaced, 0);
+        assert_eq!(has(&diags, &DEF0104), 0, "{diags:#?}");
+        // One folded note for the two nets; the pins-only reason of `DEF0123` is not used.
+        let n = notes(&diags, &DEF0149);
+        assert_eq!(n.len(), 1, "{diags:#?}");
+        assert_eq!(n[0].payload["count"], 2);
+        assert_eq!(n[0].severity(), Severity::Note);
+        assert_eq!(has(&diags, &DEF0123), 0, "{diags:#?}");
+        // The netlist keeps its constants: no net is made and no connection moves.
+        let d = db.snapshot().design;
+        assert_eq!(d.nets.len(), before.nets.len());
+        for i in 0..d.ports.len() {
+            let p = PortId::new(i);
+            assert_eq!(d.ports.net_of(p), before.ports.net_of(p));
+        }
+        for i in 0..d.pins.len() {
+            assert_eq!(d.pins.net.get(i), before.pins.net.get(i));
+        }
+        // The same with the file winning a conflict.
+        let file = LoadOptions {
+            file_nets_win: true,
+            ..placed.clone()
+        };
+        let (_, diags) =
+            annotate_with(&mut tied_ports_db(), &src, file).unwrap_or_else(|e| panic!("{e:#?}"));
+        assert_eq!(notes(&diags, &DEF0149)[0].payload["count"], 2);
+    }
+
+    #[test]
+    fn a_file_net_over_two_constants_or_a_driven_port_is_still_compared() {
+        // `o1` is 1 in the netlist and the file puts it on the net of the 0 ports.
+        let src = tied_ports_def("( PIN z0 ) ( PIN z1 ) ( PIN o1 ) ( u3 A )", "")
+            .replace("o1 + NET *Logic1*", "o1 + NET *Logic0*");
+        let e = annotate_with(&mut tied_ports_db(), &src, opts())
+            .err()
+            .unwrap();
+        // The net `*Logic1*`, now without a connection, is a net the netlist lacks too.
+        assert_eq!(codes(&e), ["DEF0104", "DEF0104"], "{e:#?}");
+        assert_eq!(e[0].payload["net"], "*Logic0*");
+        assert_eq!(e[0].payload["kind"], "netlist_lacks");
+        assert_eq!(e[1].payload["net"], "*Logic1*");
+        // `y` is driven by `u1` in the netlist: no constant.
+        let src = tied_ports_def("( PIN z0 ) ( PIN z1 ) ( PIN y ) ( u3 A )", "( PIN o1 )");
+        let e = annotate_with(&mut tied_ports_db(), &src, opts())
+            .err()
+            .unwrap();
+        assert!(
+            e.iter()
+                .any(|d| d.code() == DEF0104 && d.payload["net"] == "*Logic0*"),
+            "{e:#?}"
+        );
+        assert_eq!(has(&e, &DEF0149), 0);
+    }
+
+    /// When the netlist has tie cells in place of its constants and the file was written
+    /// before they were added, the two disagree: the file has neither the cell nor its net.
+    #[test]
+    fn a_netlist_with_tie_cells_the_file_lacks_is_refused() {
+        let mut db = netlist_db();
+        let mut txn = db.begin();
+        let top = txn.design().top.unwrap();
+        let libs = txn.design().libs.clone().unwrap();
+        let tie_net = txn.add_net(sc_db::ROOT_SCOPE, "tie_lo_0_net", top).unwrap();
+        let z0 = txn.add_port(top, "z0", None, PortDir::Output).unwrap();
+        txn.connect_port(z0, Some(tie_net)).unwrap();
+        // Any cell stands in for the tie cell: the loader does not look at its function.
+        let cell = libs.cell("BUF").unwrap();
+        for (name, pin) in [("u3", "A"), ("tie_lo_0", "Y")] {
+            let inst = txn
+                .add_inst(sc_db::ROOT_SCOPE, name, top, MasterRef::LibCell(cell))
+                .unwrap();
+            let p = txn.add_pin(inst, pin).unwrap();
+            txn.connect(p, Some(tie_net)).unwrap();
+        }
+        let _ = txn.commit("tie cells");
+        let src = body(
+            "COMPONENTS 3 ;\n - u1 BUF + PLACED ( 0 0 ) N ;\n - u2 INV + PLACED ( 9 0 ) N ;\n - u3 BUF + PLACED ( 18 0 ) N ;\nEND COMPONENTS\n\
+             PINS 3 ;\n - a + NET n1 + DIRECTION INPUT ;\n - y + NET n2 + DIRECTION OUTPUT ;\n - z0 + NET *Logic0* + DIRECTION OUTPUT + USE TIEOFF ;\nEND PINS\n\
+             NETS 4 ;\n - n1 ( PIN a ) ( u1 A ) ;\n - n2 ( u1 Y ) ( u2 A ) ( PIN y ) ;\n - n3 ( u2 Y ) ;\n - *Logic0* ( PIN z0 ) ( u3 A ) + USE TIEOFF ;\nEND NETS\n",
+        );
+        let e = annotate_with(&mut db, &src, opts()).err().unwrap();
+        assert_eq!(codes(&e), ["DEF0104", "DEF0104"], "{e:#?}");
+        assert_eq!(
+            (&e[0].payload["net"], &e[0].payload["kind"]),
+            (&"*Logic0*".into(), &"netlist_lacks".into())
+        );
+        assert_eq!(
+            (&e[1].payload["net"], &e[1].payload["kind"]),
+            (&"tie_lo_0_net".into(), &"file_lacks".into())
+        );
+        assert_eq!(has(&e, &DEF0149), 0);
     }
 
     #[test]
