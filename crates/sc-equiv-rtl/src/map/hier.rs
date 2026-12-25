@@ -417,6 +417,14 @@ pub struct BodyMap<'a> {
     /// The continuous assignments that drive a piece, by [`Piece::cont`]: the `Assignment`
     /// node and the path of its generate scope (empty at the body level).
     conts: Vec<(NodeId, String)>,
+    /// The assignments and net declarations with a drive strength: the `Assignment` node or the
+    /// symbol of the net, and the place of the driver.
+    with_strength: BTreeMap<NodeId, String>,
+    /// The ranges those drive, by symbol: `(lowest bit, end, three-state, place)`.
+    strengths: BTreeMap<NodeId, Vec<(u32, u32, bool, String)>>,
+    /// The symbols of the output ports, for a body that is not the top module: a parent can
+    /// drive their nets too.
+    outer: BTreeSet<NodeId>,
 }
 
 /// A continuous assignment that drives a piece: the `Assignment` node and the path of its
@@ -473,6 +481,9 @@ impl<'a> BodyMap<'a> {
             inst_place: BTreeMap::new(),
             next_key: u32::try_from(ast.nodes().len()).unwrap_or(u32::MAX),
             conts: Vec::new(),
+            with_strength: BTreeMap::new(),
+            strengths: BTreeMap::new(),
+            outer: BTreeSet::new(),
         }
     }
 
@@ -990,6 +1001,9 @@ impl<'a> BodyMap<'a> {
         };
         let mut all: Vec<(u32, Piece)> = sym.pieces.iter().map(|(k, p)| (*k, *p)).collect();
         all.extend(std::mem::take(&mut sym.multi));
+        if let Some(strong) = self.strengths.remove(&symbol) {
+            self.strengths_decide_nothing(symbol, &name, &strong, &all)?;
+        }
         let (mut parts, defined) = self.segments(&mut all, width, net, four, init.as_ref())?;
         parts.reverse();
         self.ctx.module.nodes.push(ModelNode {
@@ -999,6 +1013,37 @@ impl<'a> BodyMap<'a> {
         });
         if defined {
             self.ctx.mark_defined(sig);
+        }
+        Ok(())
+    }
+
+    /// Checks that no strength of the drivers `strong` of the net `symbol` can decide a value
+    /// (28.12): no bit of them has another driver, in this body or, for a three-state driver of
+    /// an output port, in a parent. A plain driver of a port has the parent's own refusal
+    /// (`EQV0112`, `EQV0333`). Cost: the drivers with a strength times all drivers of the net.
+    fn strengths_decide_nothing(
+        &self,
+        symbol: NodeId,
+        name: &str,
+        strong: &[(u32, u32, bool, String)],
+        all: &[(u32, Piece)],
+    ) -> R<()> {
+        for (lo, end, tri, at) in strong {
+            // The driver itself is one of them.
+            let drivers = all
+                .iter()
+                .filter(|(from, p)| from < end && lo < &(from + p.width))
+                .count();
+            if drivers > 1 {
+                return Err(tristate::decides(name, at, "the net has another driver"));
+            }
+            if *tri && self.outer.contains(&symbol) {
+                return Err(tristate::decides(
+                    name,
+                    at,
+                    "the net is a port, which a parent can drive too",
+                ));
+            }
         }
         Ok(())
     }
@@ -1226,6 +1271,13 @@ fn discover(
             sym.input = true;
         }
     }
+    if depth > 0 {
+        bm.outer = recs
+            .iter()
+            .filter(|r| r.dir == Dir::Out)
+            .map(|r| r.symbol)
+            .collect();
+    }
     let info = &mut d.infos[i];
     info.by_plain = recs
         .iter()
@@ -1272,7 +1324,10 @@ fn declare_scope<'a>(
                 if a.kind != "Assignment" {
                     return Err(unsupported(a, "a continuous assignment of another form"));
                 }
-                tristate::refuse_strength(m)?;
+                if tristate::has_strength(m)? {
+                    bm.with_strength
+                        .insert(*aid, crate::ast::place(&ast.files, m));
+                }
                 init::note_delay(&mut bm.ctx, m);
                 let scope = path
                     .iter()
@@ -1663,13 +1718,13 @@ fn declare_iface_copy(
     Ok(alias)
 }
 
-/// The net types the mapping reads: `wire` and `tri`, without a strength.
+/// The net types the mapping reads: `wire` and `tri`, without a charge strength.
 fn check_net(ast: &Ast, net: &Node) -> R<()> {
     let Some(nt) = ast.child(net, "netType").map_err(one)? else {
         return Err(malformed(net, "netType"));
     };
     tristate::refuse_net_type(net, &nt.name)?;
-    tristate::refuse_strength(net)?;
+    tristate::has_strength(net)?;
     if nt.name != "wire" && nt.name != "tri" {
         return Err(unsupported(
             net,
@@ -2082,6 +2137,10 @@ fn declare_signal_as(
     );
     let initial = matches!(m.get("initializer"), Some(Value::Node(_)));
     if let (true, Some(Value::Node(init_id))) = (net, m.get("initializer")) {
+        if tristate::has_strength(m)? {
+            bm.with_strength
+                .insert(id, crate::ast::place(&ast.files, m));
+        }
         bm.raw.push((Raw::NetInit(id, *init_id), String::new()));
     } else if !net
         && (initial || init::has_member_defaults(&bm.ctx, m))
@@ -2343,6 +2402,21 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                     ));
                 }
                 s = w.apply(&mut bm.ctx, rhs_node, s)?;
+            }
+            // The strength belongs to the assignment, or to the net of a declaration.
+            let source = cont
+                .as_ref()
+                .map(|c| c.node)
+                .or(lhs.first().map(|p| p.symbol));
+            if let Some(at) = source.and_then(|n| bm.with_strength.get(&n)).cloned() {
+                for p in lhs {
+                    bm.strengths.entry(p.symbol).or_default().push((
+                        p.lo,
+                        p.lo + p.width,
+                        tri,
+                        at.clone(),
+                    ));
+                }
             }
             let cont = match cont {
                 Some(c) => {

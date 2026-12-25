@@ -50,7 +50,9 @@ type R<T> = Result<T, Vec<Diagnostic>>;
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 /// The forms it reads are kinds of the expression and hierarchy mapping (`ConditionalOp`,
 /// `Concatenation`, `Conversion`, the literals and `Net`), which those modules list.
-pub const SUPPORTED: &[Construct] = &[];
+pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
+    Supported("DriveStrength", "the strength of the only driver of the bits of a net, which decides nothing, 28.12; with another driver of a bit it is EQV0134"; "Supply", "Strong", "Pull", "Weak");
+};
 
 /// The deepest nesting of conditionals, concatenations and conversions that a driver form
 /// follows.
@@ -364,22 +366,53 @@ pub fn refuse_net_type(net: &Node, name: &str) -> R<()> {
     Ok(())
 }
 
-/// Refuses a drive strength or charge strength on a continuous assignment or a net declaration.
+/// Whether the continuous assignment or net `n` has a drive strength (10.3.4). A strength decides
+/// only between the drivers of one net (28.12): the caller refuses one on a bit that another
+/// driver can reach ([`decides`]).
 ///
 /// # Errors
 ///
-/// `EQV0134` if the node has a strength member.
-pub fn refuse_strength(n: &Node) -> R<()> {
-    for key in ["driveStrength0", "driveStrength1", "chargeStrength"] {
-        if matches!(n.get(key), Some(v) if !matches!(v, Value::Null)) {
-            return Err(one(Diagnostic::new(
-                EQV0134,
-                format!("`{}` has a strength; strengths are not mapped", n.kind),
-            )
-            .with_payload(crate::ast::at_payload(n))));
+/// `EQV0134` for `highz0` and `highz1`, with which a 0 or a 1 of the value is a z of the net
+/// (28.11), and for a charge strength.
+pub fn has_strength(n: &Node) -> R<bool> {
+    let refuse = |why: String| {
+        Err(one(
+            Diagnostic::new(EQV0134, why).with_payload(crate::ast::at_payload(n))
+        ))
+    };
+    if matches!(n.get("chargeStrength"), Some(v) if !matches!(v, Value::Null)) {
+        return refuse(format!(
+            "`{}` has a charge strength, which is not mapped",
+            n.kind
+        ));
+    }
+    let mut any = false;
+    for (key, level) in [("driveStrength0", 0), ("driveStrength1", 1)] {
+        match n.get(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::Str(s)) if s == "HighZ" => {
+                return refuse(format!(
+                    "`{}` has the strength `highz{level}`: a {level} of its value is a z of the \
+                     net, which is not mapped",
+                    n.kind
+                ));
+            }
+            Some(Value::Str(s)) => {
+                crate::check("DriveStrength", s).map_err(one)?;
+                any = true;
+            }
+            Some(_) => return refuse(format!("`{}` has a strength of an unknown form", n.kind)),
         }
     }
-    Ok(())
+    Ok(any)
+}
+
+/// The refusal of a strength that decides a value, `why` it does.
+pub(crate) fn decides(name: &str, at: &str, why: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0134,
+        format!("the drive strength of the driver of `{name}` at {at} can decide a value: {why}"),
+    ))
 }
 
 /// Whether the value `e` of a procedural assignment has a z bit that reaches the variable:

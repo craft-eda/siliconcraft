@@ -28,10 +28,20 @@ A plain piece that overlaps a driver is resolved too, so the model raises `EQV03
 
 A variable or a net that copies a net keeps the drive: the continuous assignment and the port connection are plain copies, which the model follows.
 
+## Strengths
+
+A drive strength (IEEE 1800-2023 10.3.4) decides between the drivers of one net (28.12) and nothing else: a net with one driver has the value of that driver, whatever its strength. So a strength is read and dropped where no other driver can reach its bits, and it is `EQV0134` where it can decide:
+
+- another driver, plain or three-state, drives one of the bits in the body;
+- the driver is a three-state one on an output port of a module below the top: a parent may drive the net too, and the mapping of the module does not know. On a port of the top module nothing in the design does: the claim is about the drive and the value that the module alone gives. A plain driver on such a port needs no rule here, because the parent refuses a second driver (`EQV0112`, `EQV0333`);
+- `highz0` and `highz1`: a 0 or a 1 of the value is then a z of the net (28.11).
+
+Mapping two drivers of different strength would need the strength levels of 28.12 in `Op::Resolve`, for example for a pull-up (`assign (weak0, weak1) n = 1;`) beside a three-state driver. A design whose logic reads such a net inside the chip would change this; at a pad the net is an `inout` port, which is a wire ([Wires](/design/equivalence-check/wires/)) and refuses logic on it (`EQV0197`) before a strength matters.
+
 ## Refusals
 
 - A procedural assignment (block or subroutine) of a value with a z to a variable is `EQV0138`; the walk follows the children that the reader gives.
-- The net types `tri0`, `tri1`, `triand`, `trior`, `trireg`, `wand` and `wor`, and a drive or charge strength on a net or a continuous assignment are `EQV0134`. `tri` is the same net as `wire` (Table 6-1, p. 87).
+- The net types `tri0`, `tri1`, `triand`, `trior`, `trireg`, `wand` and `wor`, and a charge strength are `EQV0134`. `tri` is the same net as `wire` (Table 6-1, p. 87).
 - An `inout` port is a wire, not a driver: it is read by the connections of `inout` ports and pins only ([Wires](/design/equivalence-check/wires/)); logic that reads or drives it is `EQV0197`.
 
 ## Cost

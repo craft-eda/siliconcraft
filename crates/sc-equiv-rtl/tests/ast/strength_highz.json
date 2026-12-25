@@ -1,0 +1,175 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "strength_highz",
+"kind": "Instance",
+"source_file": "strength_highz.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "strength_highz",
+"kind": "InstanceBody",
+"source_file": "strength_highz.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "d",
+"kind": "Port",
+"source_file": "strength_highz.sv",
+"source_line": 3,
+"source_column": 18,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 d"
+},
+{
+"name": "d",
+"kind": "Net",
+"source_file": "strength_highz.sv",
+"source_line": 3,
+"source_column": 18,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "strength_highz.sv",
+"source_line": 4,
+"source_column": 18,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "10 y"
+},
+{
+"name": "y",
+"kind": "Net",
+"source_file": "strength_highz.sv",
+"source_line": 4,
+"source_column": 18,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "strength_highz.sv",
+"source_line": 6,
+"source_column": 28,
+"addr": 11,
+"assignment": {
+"source_file_start": "strength_highz.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 28,
+"source_column_end": 33,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "strength_highz.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 28,
+"source_column_end": 29,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 y"
+},
+"right": {
+"source_file_start": "strength_highz.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 32,
+"source_column_end": 33,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 d"
+},
+"isNonBlocking": false
+},
+"driveStrength0": "HighZ",
+"driveStrength1": "Strong"
+}
+],
+"definition": "12 strength_highz"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "strength_highz",
+"kind": "Definition",
+"source_file": "strength_highz.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 12,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
+}

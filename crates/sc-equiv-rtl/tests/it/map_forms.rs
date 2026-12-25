@@ -14,7 +14,7 @@
 use sc_api::diag::Code;
 use sc_equiv_model::ir::{Model, Op};
 use sc_equiv_model::rules::Rules;
-use sc_equiv_rtl::codes::{EQV0101, EQV0122, EQV0157};
+use sc_equiv_rtl::codes::{EQV0101, EQV0122, EQV0134, EQV0157};
 
 use crate::map_comb::run;
 use crate::map_stream::{map_with, ok, table};
@@ -160,4 +160,23 @@ fn clog2_of_an_expression_of_parameters_is_its_constant() {
 #[test]
 fn clog2_of_a_signal_is_refused() {
     refused("expr_clog2_signal", &EQV0157, "`$clog2`");
+}
+
+// ---- strengths ----
+
+#[test]
+fn the_strength_of_the_only_driver_of_a_net_decides_nothing() {
+    assert_eq!(table("strength_single", &Rules::exact()), Ok(32));
+    let m = model("strength_single");
+    let g = |o: &str| out(&m, &[("d", "x0x1")], o);
+    assert_eq!(g("a"), "x0x1");
+    assert_eq!(g("c"), "x0x0");
+    assert_eq!(g("e"), "x1x1");
+}
+
+#[test]
+fn strengths_that_decide_are_refused() {
+    refused("strength_two", &EQV0134, "`y`");
+    refused("strength_port", &EQV0134, "a parent can drive too");
+    refused("strength_highz", &EQV0134, "`highz0`");
 }

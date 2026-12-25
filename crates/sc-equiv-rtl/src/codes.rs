@@ -441,10 +441,11 @@ pub const CODES: &[CodeInfo] = &[
         summary: "three-state form outside the mapped forms",
         explanation: "The design drives a net with z in a form that the mapping does not \
                       read as a three-state driver: a net type other than wire and tri \
-                      (tri0, tri1, triand, trior, trireg, wand, wor), a drive or charge \
-                      strength, a z that passes a conversion that changes the width, or \
-                      a conditional that merges a concatenation of drivers with another \
-                      value. Use a conditional assignment of z on a wire or tri net. \
+                      (tri0, tri1, triand, trior, trireg, wand, wor), a charge strength, \
+                      a drive strength that can decide a value (highz0, highz1, or a net \
+                      with another driver), a z that passes a conversion that changes the \
+                      width, or a conditional that merges a concatenation of drivers with \
+                      another value. Use a conditional assignment of z on a wire or tri net. \
                       Severity: error.",
     },
     CodeInfo {

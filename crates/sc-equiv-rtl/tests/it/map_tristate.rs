@@ -278,11 +278,22 @@ fn tri0_is_eqv0134() {
     assert!(d[0].message.contains("`tri0`"), "{}", d[0].message);
 }
 
+/// The strength of the only driver of a net decides nothing (28.12), of a three-state one too.
 #[test]
-fn strength_is_eqv0134() {
-    let d = err("tristate_strength");
-    assert_eq!(*d[0].code(), EQV0134);
-    assert!(d[0].message.contains("strength"), "{}", d[0].message);
+fn the_strength_of_a_single_three_state_driver_keeps_its_drive() {
+    let m = ok("tristate_strength");
+    let drivers = |m: &Model| {
+        let nodes = &top(m).nodes;
+        let count = nodes.iter().filter(|n| matches!(n.op, Op::Tristate { .. }));
+        count.count()
+    };
+    assert_eq!(drivers(&m), 1);
+    let mm = build(&m, &m, &none(), &Rules::exact()).unwrap();
+    assert_eq!(
+        bads(&mm.model).len(),
+        8,
+        "an enable and a value for each bit"
+    );
 }
 
 #[test]
