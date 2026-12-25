@@ -717,6 +717,13 @@ pub enum Suite {
     /// `OpenROAD` routes a small generated ASAP7 netlist and replaces the committed fixture
     /// `bench/reference/routed-def/asap7-routed.def`. Needs `nix develop .#ref`.
     DrcAsap7Fixture,
+    /// `OpenROAD` routes a small generated IHP sg13g2 netlist and writes the routed DEF to
+    /// `target/bench/drc-compare/ihp-fixture/routed.def`. Needs `nix develop .#ref`.
+    DrcIhpFixture {
+        /// Flops of the generated netlist (default 48).
+        #[arg(long, default_value_t = 48)]
+        flops: usize,
+    },
     /// Our clock tree against the reference tool's on the same pre-CTS placed DEFs: `siliconcraft` runs
     /// `cts.check` and `cts.build`, `OpenROAD` runs its clock tree synthesis with the same
     /// buffers (sky130) or the buffers it infers (ASAP7, as the pinned flow scripts); `OpenSTA` inside `OpenROAD` times both trees in propagated mode (latency, global
@@ -1813,7 +1820,16 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 },
             );
         }
-        Suite::DrcAsap7Fixture => return crate::drc_compare::route_asap7_fixture(root),
+        Suite::DrcAsap7Fixture => {
+            return crate::drc_compare::route_fixture(root, crate::drc_compare::Kit::Asap7, None);
+        }
+        Suite::DrcIhpFixture { flops } => {
+            return crate::drc_compare::route_fixture(
+                root,
+                crate::drc_compare::Kit::Ihp,
+                Some(*flops),
+            );
+        }
         Suite::Spice {
             stages,
             only,

@@ -63,6 +63,8 @@ pub enum Kit {
     Sky130,
     /// ASAP7 RVT (`SC_ASAP7`).
     Asap7,
+    /// IHP sg13g2, typical corner (`SC_IHP_IO`: the files of the ORFS platform `ihp-sg13g2`).
+    Ihp,
 }
 
 /// The scope of our checker.
@@ -137,6 +139,14 @@ pub(crate) fn kit_files_of(
                 d.join("asap7_tech_1x_201209.lef"),
                 vec![d.join("asap7sc7p5t_28_R_1x_220121a.lef")],
                 d.join("asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib"),
+            )
+        }
+        Kit::Ihp => {
+            let d = env_dir("SC_IHP_IO")?;
+            (
+                d.join("sg13g2_tech.lef"),
+                vec![d.join("sg13g2_stdcell.lef")],
+                d.join("sg13g2_stdcell_typ_1p20V_25C.lib"),
             )
         }
     };
@@ -1129,48 +1139,68 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     Ok(())
 }
 
-/// The flops of the generated ASAP7 netlist.
+/// The flops of the generated netlist of the ASAP7 fixture.
 const FLOPS: usize = 16;
 
-/// A generated ASAP7 netlist: flop `i` is fed by the `xor` of flop `i + 1` and flop `i + 5`
-/// (modulo `FLOPS`), except that the first two take the inputs `a` and `b`; `y` is the `xor` of
-/// two flops. An inverter gives each flop its true output.
-fn asap7_netlist() -> String {
-    let mut t = String::from("module top (clk, a, b, y);\n  input clk, a, b;\n  output y;\n");
-    for i in 0..FLOPS {
+/// The default flops of the generated netlist of the IHP fixture.
+const IHP_FLOPS: usize = 48;
+
+/// A generated netlist of `flops` flops: flop `i` is fed by the `xor` of flop `i + 1` and flop
+/// `i + 5` (modulo `flops`), except that the first two take the inputs `a` and `b`; `y` is the
+/// `xor` of two flops. On ASAP7 an inverter gives each flop its true output; the IHP flop has
+/// one, and its reset is the input `rst`.
+fn fixture_netlist(kit: Kit, flops: usize) -> String {
+    let ihp = kit == Kit::Ihp;
+    let (xor, ff, inputs) = if ihp {
+        ("sg13g2_xor2_1", "sg13g2_dfrbp_1", "clk, rst, a, b")
+    } else {
+        ("XOR2xp5_ASAP7_75t_R", "DFFHQNx1_ASAP7_75t_R", "clk, a, b")
+    };
+    let xp = if ihp { ("A", "B", "X") } else { ("A", "B", "Y") };
+    let mut t = format!("module top ({inputs}, y);\n  input {inputs};\n  output y;\n");
+    for i in 0..flops {
         let _ = writeln!(t, "  wire q{i}, d{i}, qn{i};");
     }
-    for i in 0..FLOPS {
+    for i in 0..flops {
         let second = match i {
             0 => "a".to_owned(),
             1 => "b".to_owned(),
-            _ => format!("q{}", (i + 5) % FLOPS),
+            _ => format!("q{}", (i + 5) % flops),
         };
         let _ = writeln!(
             t,
-            "  XOR2xp5_ASAP7_75t_R x{i} (.A(q{}), .B({second}), .Y(d{i}));",
-            (i + 1) % FLOPS
+            "  {xor} x{i} (.{}(q{}), .{}({second}), .{}(d{i}));",
+            xp.0,
+            (i + 1) % flops,
+            xp.1,
+            xp.2
         );
-        let _ = writeln!(
-            t,
-            "  DFFHQNx1_ASAP7_75t_R f{i} (.CLK(clk), .D(d{i}), .QN(qn{i}));"
-        );
-        let _ = writeln!(t, "  INVx1_ASAP7_75t_R n{i} (.A(qn{i}), .Y(q{i}));");
+        if ihp {
+            let _ = writeln!(
+                t,
+                "  {ff} f{i} (.CLK(clk), .D(d{i}), .RESET_B(rst), .Q(q{i}), .Q_N(qn{i}));"
+            );
+        } else {
+            let _ = writeln!(t, "  {ff} f{i} (.CLK(clk), .D(d{i}), .QN(qn{i}));");
+            let _ = writeln!(t, "  INVx1_ASAP7_75t_R n{i} (.A(qn{i}), .Y(q{i}));");
+        }
     }
-    t.push_str("  XOR2xp5_ASAP7_75t_R xo (.A(q3), .B(q9), .Y(y));\nendmodule\n");
+    let _ = writeln!(t, "  {xor} xo (.A(q3), .B(q9), .{}(y));\nendmodule", xp.2);
     t
 }
 
-/// `OpenROAD` places and routes [`asap7_netlist`] with the platform files of
+/// `OpenROAD` places and routes [`fixture_netlist`] with the platform files of
 /// OpenROAD-flow-scripts and replaces the committed fixture
-/// `bench/reference/routed-def/asap7-routed.def`.
+/// `bench/reference/routed-def/asap7-routed.def`, or for the IHP kit (`flops` flops) writes the routed DEF to
+/// `target/bench/drc-compare/ihp-fixture/routed.def` (not committed; the antenna comparison
+/// reads it).
 ///
 /// # Errors
 /// A missing tool or a failed flow.
-pub fn route_asap7_fixture(root: &Path) -> Result<()> {
+pub fn route_fixture(root: &Path, kit: Kit, flops: Option<usize>) -> Result<()> {
     let o = Options {
         def: PathBuf::new(),
-        kit: Kit::Asap7,
+        kit,
         tech_lef: None,
         cell_lefs: Vec::new(),
         inject: 0,
@@ -1184,40 +1214,73 @@ pub fn route_asap7_fixture(root: &Path) -> Result<()> {
         far: None,
         power_grid: Vec::new(),
     };
-    let work = root.join("target/bench/drc-compare/asap7-fixture");
+    let ihp = kit == Kit::Ihp;
+    let work = root.join(if ihp {
+        "target/bench/drc-compare/ihp-fixture"
+    } else {
+        "target/bench/drc-compare/asap7-fixture"
+    });
     std::fs::create_dir_all(&work)?;
     let work = work.canonicalize()?;
-    std::fs::write(work.join("top.v"), asap7_netlist())?;
-    let p = env_dir("SC_ORFS")?.join("flow/platforms/asap7");
-    let a = env_dir("SC_ASAP7")?;
-    let tcl = format!(
-        "read_lef {p}/lef/asap7_tech_1x_201209.lef\n\
-         read_lef {p}/lef/asap7sc7p5t_28_R_1x_220121a.lef\n\
-         read_liberty {a}/asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib\n\
-         read_liberty {a}/asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib\n\
-         read_liberty {a}/asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib\n\
-         read_verilog top.v\n\
-         link_design top\n\
-         initialize_floorplan -utilization 30 -aspect_ratio 1 -core_space 1 -site asap7sc7p5t\n\
-         source {p}/openRoad/make_tracks.tcl\n\
-         source {p}/openRoad/pdn/grid_strategy-M1-M2-M5-M6.tcl\n\
-         pdngen\n\
-         place_pins -hor_layers M4 -ver_layers M5\n\
-         global_placement -skip_io\n\
-         global_placement -density 0.5\n\
-         detailed_placement\n\
-         set_routing_layers -signal M2-M7\n\
-         global_route\n\
-         detailed_route\n\
-         write_def routed.def\n",
-        p = p.display(),
-        a = a.display()
-    );
+    let flops = flops.unwrap_or(if ihp { IHP_FLOPS } else { FLOPS });
+    std::fs::write(work.join("top.v"), fixture_netlist(kit, flops))?;
+    let tcl = if ihp {
+        let d = env_dir("SC_IHP_IO")?;
+        format!(
+            "read_lef {d}/sg13g2_tech.lef\n\
+             read_lef {d}/sg13g2_stdcell.lef\n\
+             read_liberty {d}/sg13g2_stdcell_typ_1p20V_25C.lib\n\
+             read_verilog top.v\n\
+             link_design top\n\
+             initialize_floorplan -utilization 30 -aspect_ratio 1 -core_space 25 -site CoreSite\n\
+             source {d}/make_tracks.tcl\n\
+             source {d}/pdn.tcl\n\
+             pdngen\n\
+             place_pins -hor_layers Metal3 -ver_layers Metal2\n\
+             global_placement -skip_io\n\
+             global_placement -density 0.5\n\
+             detailed_placement\n\
+             set_routing_layers -signal Metal2-Metal5\n\
+             global_route\n\
+             detailed_route\n\
+             write_def routed.def\n",
+            d = d.display()
+        )
+    } else {
+        let p = env_dir("SC_ORFS")?.join("flow/platforms/asap7");
+        let a = env_dir("SC_ASAP7")?;
+        format!(
+            "read_lef {p}/lef/asap7_tech_1x_201209.lef\n\
+             read_lef {p}/lef/asap7sc7p5t_28_R_1x_220121a.lef\n\
+             read_liberty {a}/asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib\n\
+             read_liberty {a}/asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib\n\
+             read_liberty {a}/asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib\n\
+             read_verilog top.v\n\
+             link_design top\n\
+             initialize_floorplan -utilization 30 -aspect_ratio 1 -core_space 1 -site asap7sc7p5t\n\
+             source {p}/openRoad/make_tracks.tcl\n\
+             source {p}/openRoad/pdn/grid_strategy-M1-M2-M5-M6.tcl\n\
+             pdngen\n\
+             place_pins -hor_layers M4 -ver_layers M5\n\
+             global_placement -skip_io\n\
+             global_placement -density 0.5\n\
+             detailed_placement\n\
+             set_routing_layers -signal M2-M7\n\
+             global_route\n\
+             detailed_route\n\
+             write_def routed.def\n",
+            p = p.display(),
+            a = a.display()
+        )
+    };
     openroad(&work, "route", &tcl, &o)?;
-    std::fs::copy(
-        work.join("routed.def"),
-        root.join("bench/reference/routed-def/asap7-routed.def"),
-    )?;
+    if !ihp {
+        std::fs::copy(
+            work.join("routed.def"),
+            root.join("bench/reference/routed-def/asap7-routed.def"),
+        )?;
+    }
+    println!("{}", work.join("routed.def").display());
     Ok(())
 }
 
