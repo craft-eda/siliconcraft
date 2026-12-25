@@ -19,20 +19,19 @@ use sc_drc::{Class, Scope, Store};
 use sc_format::IO0002;
 use sc_kernel::Ctx;
 use sc_route::RouteDetailedKnobs;
+use sc_route::codes::REPAIR_STOP;
 use sc_route::codes::{ECO_BAD_WIRING, ECO_NO_WIRING, ECO_SUMMARY, NO_GUIDES, OPEN_NETS};
-use sc_route::codes::{REPAIR_STOP};
 use sc_route::detailed::eco::{Why, route_eco};
 use sc_route::detailed::repair::RepairStop;
-use sc_route::detailed::{
-    DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire,
-};
+use sc_route::detailed::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire};
 use sc_route::groute::{GROUTE, Groute};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::check::{RuleCount, check_design, rule_counts, tally, violations_text};
 use super::detailed::{
-    PHASES, Prepared, Replace, StopOut, commit, effort_of, emit_iteration, last_row_of, prepare, stop_of,
+    PHASES, Prepared, Replace, StopOut, commit, effort_of, emit_iteration, last_row_of, prepare,
+    stop_of,
 };
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -96,6 +95,7 @@ const OPTIONAL_PHASES: &[&str] = &[
     "compact",
     "best",
     "eco_plan",
+    "eco_reset",
 ];
 
 /// The wiring rows of one net, by table row.
@@ -136,7 +136,9 @@ fn metal_of(
         }
         let lib = d.segs.layer.get(r).index();
         let Some(l) = input.layers.iter().position(|x| usize::from(x.lib) == lib) else {
-            return Err(format!("a wire on layer {lib}, which is not a routing layer"));
+            return Err(format!(
+                "a wire on layer {lib}, which is not a routing layer"
+            ));
         };
         let layer = &input.layers[l];
         let (a, b) = (*d.segs.a.get(r), *d.segs.b.get(r));
@@ -161,19 +163,21 @@ fn metal_of(
     for &r in &w.vias {
         let name = match *d.vias.via.get(r) {
             ViaRef::Lib(i) => libs.vias().get(i as usize).map(|v| v.name.clone()),
-            ViaRef::Design(id) => Some(
-                d.names
-                    .get(d.via_defs.name.get(id.raw()).raw())
-                    .to_string(),
-            ),
+            ViaRef::Design(id) => {
+                Some(d.names.get(d.via_defs.name.get(id.raw()).raw()).to_string())
+            }
         };
         let at: Point = *d.vias.at.get(r);
-        let found = name.as_ref().and_then(|n| input.vias.iter().position(|v| &v.name == n));
+        let found = name
+            .as_ref()
+            .and_then(|n| input.vias.iter().position(|v| &v.name == n));
         match found {
-            Some(v) if *d.vias.orient.get(r) == sc_core::geom::Orient::N => out.vias.push(RoutedVia {
-                via: u32::try_from(v).unwrap_or(u32::MAX),
-                at,
-            }),
+            Some(v) if *d.vias.orient.get(r) == sc_core::geom::Orient::N => {
+                out.vias.push(RoutedVia {
+                    via: u32::try_from(v).unwrap_or(u32::MAX),
+                    at,
+                })
+            }
             _ => {
                 return Err(format!(
                     "a via at ({}, {}) that is none of the vias of the router",
@@ -208,7 +212,7 @@ impl Command<Ctx> for RouteEcoCmd {
         .with_phases(PHASES)
         .with_optional_phases(OPTIONAL_PHASES)
         .with_description(
-            "Takes a design with the regular wiring of a detailed route, in which nets changed (a pin added or moved, a net added or removed) and gives back a routed design. The changed nets are found from the design: a net with no wiring, a net with a pin that no access via of its wiring reaches or whose pins the wiring does not join, and a net with wiring that joins none of its pins. Their wiring is removed and row 0 of the detailed router routes them in the clips of their guides, with the track assignment of those nets alone; the guide of a net is the `GCell`s of its wiring, with an L from each new pin, or, for a net with no wiring, the tree of its pins in their box. The wiring of the other nets stays as it is, shape by shape, with the points their pins end at. The repair then runs its rows as `route.detailed` does, from row 3 (rows 1 and 2, which rip up every net of a clip, are the incremental iterations of the reference, which route only the nets without initial routing): the clips that meet a violation, wherever it is, rip up and route their nets again, so wiring that a moved cell now hits is repaired, and a changed net that forces a neighbour out takes the neighbour's route with it. The wiring of nets that are gone is removed. The pin access is computed for the whole design again; it takes under a second on a design of 10^5 cells because instances with the same signature share one analysis. One pass over the design loads the shapes and checks every tile; the search work is that of the clips that meet a changed net or a violation. The knobs are those of `route.detailed` (`run.effort`, `route.detailed.iterations`). The output is the same at any thread count. A net that stays open is named in `RTE0023`; the changed nets found are the note `RTE0062`. Wiring the router does not make is `RTE0061`; a design without wiring is `RTE0060`. The command provides `detailed_routed`, the fact that every command that edits netlist or placement breaks, so a step that needs wiring that fits the design can require it after the ECO.",
+            "Takes a design with the regular wiring of a detailed route, in which nets changed (a pin added or moved, a net added or removed) and gives back a routed design. The changed nets are found from the design: a net with no wiring, a net with a pin that no access via of its wiring reaches or whose pins the wiring does not join, and a net with wiring that joins none of its pins. Their wiring is removed and row 0 of the detailed router routes them in the clips of their guides, with the track assignment of those nets alone; the guide of a net is the `GCell`s of its wiring, with an L from each new pin, or, for a net with no wiring, the tree of its pins in their box. The wiring of the other nets stays as it is, shape by shape, with the points their pins end at. While a changed net is open or a violation is left, rows 1 and 2 remove the wiring of the changed nets again and route them from nothing in the clips of their guides, as the reference does in its incremental iterations (it routes only the nets without initial routing there). The rows from 3 on run as in `route.detailed`: the clips that meet a violation, wherever it is, rip up and route their nets again, so wiring that a moved cell now hits is repaired, and a changed net that forces a neighbour out takes the neighbour's route with it. The repair stops when no violation is left and no changed net is open (`clean`); with no violation left and a changed net open it stops at the next row by the rule `open`. The wiring of nets that are gone is removed. The pin access is computed for the whole design again; it takes under a second on a design of 10^5 cells because instances with the same signature share one analysis. One pass over the design loads the shapes and checks every tile; the search work is that of the clips that meet a changed net or a violation. The knobs are those of `route.detailed` (`run.effort`, `route.detailed.iterations`). The output is the same at any thread count. A net that stays open is named in `RTE0023`; the changed nets found are the note `RTE0062`. Wiring the router does not make is `RTE0061`; a design without wiring is `RTE0060`. The command provides `detailed_routed`, the fact that every command that edits netlist or placement breaks, so a step that needs wiring that fits the design can require it after the ECO.",
         )
         .with_examples(const { &[Example::script(
             "Detailed routing, then ECO routing of the same design",
@@ -242,7 +246,10 @@ route.eco -label eco
         )
     }
 
-    #[allow(clippy::too_many_lines, reason = "the inputs, the pass and the report in order")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the inputs, the pass and the report in order"
+    )]
     fn run(&self, ctx: &mut Ctx, p: RouteEcoParams) -> Result<RouteEcoOut, Diagnostic> {
         let knobs = RouteDetailedKnobs::from_values(&ctx.env.knobs)?;
         let snap = ctx.db.snapshot();
@@ -280,15 +287,13 @@ route.eco -label eco
         let mut bad: Vec<(u32, String)> = Vec::new();
         for n in &input.nets {
             match wiring.get(&n.id) {
-                Some(w) => {
-                    match metal_of(d, &libs, &input, w) {
-                        Ok(m) => metal.push(m),
-                        Err(e) => {
-                            bad.push((n.id, e));
-                            metal.push(RoutedNet::default());
-                        }
+                Some(w) => match metal_of(d, &libs, &input, w) {
+                    Ok(m) => metal.push(m),
+                    Err(e) => {
+                        bad.push((n.id, e));
+                        metal.push(RoutedNet::default());
                     }
-                }
+                },
                 None => metal.push(RoutedNet::default()),
             }
         }
@@ -318,6 +323,9 @@ route.eco -label eco
             layers: g.grid.layers.iter().map(|l| l.name.clone()).collect(),
         };
         let events = &mut ctx.env.events;
+        // The wire of each layer after each row: the figures of the design at the end are those of
+        // the state kept (the commit counts only the nets it writes).
+        let mut wire_by_row: Vec<Vec<u64>> = Vec::new();
         let r = route_eco(
             &input,
             store,
@@ -326,7 +334,10 @@ route.eco -label eco
             &ctx.env.job,
             &ctx.env.live,
             &units,
-            &mut |it| emit_iteration(events, it, &units.layers),
+            &mut |it| {
+                emit_iteration(events, it, &units.layers);
+                wire_by_row.push(it.wire_by.to_vec());
+            },
         )?;
         let mut end = sc_route::rows::EndGuard::new(&ctx.env.live, r.result.repair.row_end.clone());
         for n in &r.result.notes {
@@ -419,7 +430,10 @@ route.eco -label eco
         }
         let rules = rule_counts(&libs, &tally(&violations)?);
         if !violations.is_empty() {
-            let counts: Vec<String> = rules.iter().map(|x| format!("{} {}", x.count, x.rule)).collect();
+            let counts: Vec<String> = rules
+                .iter()
+                .map(|x| format!("{} {}", x.count, x.rule))
+                .collect();
             ctx.env.emit(Diagnostic::new(
                 sc_drc::codes::REPORT,
                 format!(
@@ -429,6 +443,14 @@ route.eco -label eco
                 ),
             ));
         }
+        let best = r.result.repair.best as usize;
+        let kept = r
+            .result
+            .repair
+            .iterations
+            .get(best)
+            .cloned()
+            .unwrap_or_default();
         let mut kinds = [0_u64; sc_route::rows::CLASSES];
         for v in &violations {
             kinds[sc_route::rows::class_of(v.rule)] += 1;
@@ -437,13 +459,9 @@ route.eco -label eco
             &units,
             &sc_route::rows::FinalFigures {
                 kinds,
-                wire_dbu: done.length,
-                vias: done.vias,
-                wire_by_layer: input
-                    .layers
-                    .iter()
-                    .map(|l| done.layers.get(&u32::from(l.lib)).map_or(0, |t| t.0))
-                    .collect(),
+                wire_dbu: kept.wire_dbu,
+                vias: kept.vias,
+                wire_by_layer: wire_by_row.get(best).cloned().unwrap_or_default(),
             },
         );
         let out = RouteEcoOut {

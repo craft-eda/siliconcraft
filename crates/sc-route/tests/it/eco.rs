@@ -109,10 +109,7 @@ fn a_net_with_an_added_pin_is_routed_again_and_no_other_net_changes() {
             .iter()
             .any(|w| w.a.y == 3900 || w.b.y == 3900 || w.a == Point { x: 3500, y: 3900 })
     );
-    assert_eq!(
-        violations(&j, &e.result, vec![pin_shape(3, 3500, 3900)]),
-        0
-    );
+    assert_eq!(violations(&j, &e.result, vec![pin_shape(3, 3500, 3900)]), 0);
 }
 
 #[test]
@@ -224,7 +221,7 @@ fn the_eco_is_the_same_at_any_thread_count() {
 }
 
 #[test]
-fn a_violation_the_input_already_had_is_left_where_it_is() {
+fn a_violation_the_input_already_had_is_repaired_with_the_rest() {
     let i = rows();
     let r0 = full(&i);
     let mut metal = r0.routes.clone();
@@ -237,11 +234,70 @@ fn a_violation_the_input_already_had_is_left_where_it_is() {
     let mut j = i.clone();
     j.nets[3].terminals.push(term(3500, 3900, 0));
     j.nets[3].wires.push((1, 1, 1, 1));
-    let e = eco(&j, vec![pin_shape(3, 3500, 3900)], &metal);
+    let fixed = vec![pin_shape(3, 3500, 3900)];
+    let e = eco(&j, fixed.clone(), &metal);
     assert_eq!(e.report.changed, [(3, Why::OpenPin)]);
-    assert_eq!(e.report.rerouted, [3]);
-    assert!(e.result.routes[9].wires.contains(&metal[9].wires[metal[9].wires.len() - 1]));
-    assert_eq!(e.result.routes[10], metal[10]);
-    // The input has the short and the output still has it, and only it.
-    assert_eq!(violations(&j, &e.result, vec![pin_shape(3, 3500, 3900)]), 1);
+    assert!(
+        e.report.rerouted.contains(&9) || e.report.rerouted.contains(&10),
+        "{:?}",
+        e.report.rerouted
+    );
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    assert_eq!(violations(&j, &e.result, fixed), 0);
+}
+
+/// Net 50: two pins on either side of the clip edge at y = 14000, joined by a step of the first
+/// layer against its direction, and a third pin the metal does not reach.
+fn stepped() -> (DetailedInput, Vec<RoutedNet>, Vec<Shape>) {
+    let i = rows();
+    let r0 = full(&i);
+    let mut j = i.clone();
+    j.nets.push(net(
+        50,
+        vec![
+            term(500, 13500, 0),
+            term(500, 14500, 0),
+            term(3500, 14500, 0),
+        ],
+    ));
+    let mut metal = r0.routes.clone();
+    metal.push(RoutedNet {
+        wires: vec![RoutedWire {
+            layer: 0,
+            a: Point { x: 500, y: 13500 },
+            b: Point { x: 500, y: 14500 },
+        }],
+        vias: Vec::new(),
+    });
+    let fixed = vec![
+        pin_shape(50, 500, 13500),
+        pin_shape(50, 500, 14500),
+        pin_shape(50, 3500, 14500),
+    ];
+    (j, metal, fixed)
+}
+
+#[test]
+fn a_step_against_the_direction_of_a_layer_in_the_old_metal_guides_a_route_across_a_clip_edge() {
+    let (j, metal, fixed) = stepped();
+    let e = eco(&j, fixed.clone(), &metal);
+    assert_eq!(e.report.changed, [(12, Why::OpenPin)]);
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    assert_eq!(violations(&j, &e.result, fixed), 0);
+}
+
+#[test]
+fn rows_1_and_2_route_the_changed_nets_again_while_the_edit_has_violations() {
+    let i = rows();
+    let r0 = full(&i);
+    let mut j = i.clone();
+    // A pin of net 2 on the wire of net 5: row 0 cannot join it without a short.
+    j.nets[2].terminals.push(term(3500, 5500, 0));
+    j.nets[2].wires.push((1, 1, 1, 2));
+    let fixed = vec![pin_shape(2, 3500, 5500)];
+    let e = eco(&j, fixed, &r0.routes);
+    let it = &e.result.repair.iterations;
+    assert!(it[0].violations > 0, "row 0 {:?}", it[0]);
+    assert!(it[1].clips_run > 0 && it[1].ripped > 0, "row 1 {:?}", it[1]);
+    assert!(it[2].clips_run > 0 && it[2].ripped > 0, "row 2 {:?}", it[2]);
 }

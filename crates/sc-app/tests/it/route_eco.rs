@@ -240,7 +240,11 @@ fn the_eco_is_the_same_at_one_and_eight_threads() {
             };
             commit(&mut ctx, |t| t.delete_seg(SegId::new(row)).unwrap());
             let out = eco(&mut ctx);
-            (wiring(&ctx), out["rerouted_nets"].clone(), out["violations"].clone())
+            (
+                wiring(&ctx),
+                out["rerouted_nets"].clone(),
+                out["violations"].clone(),
+            )
         })
         .unwrap()
     };
@@ -254,12 +258,16 @@ fn a_design_with_no_wiring_is_refused_with_its_code() {
     let rows: Vec<u32> = {
         let snap = ctx.db.snapshot();
         let d = &snap.design;
-        (0..d.segs.len()).filter(|&r| *d.segs.alive.get(r)).collect()
+        (0..d.segs.len())
+            .filter(|&r| *d.segs.alive.get(r))
+            .collect()
     };
     let vias: Vec<u32> = {
         let snap = ctx.db.snapshot();
         let d = &snap.design;
-        (0..d.vias.len()).filter(|&r| *d.vias.alive.get(r)).collect()
+        (0..d.vias.len())
+            .filter(|&r| *d.vias.alive.get(r))
+            .collect()
     };
     commit(&mut ctx, |t| {
         for r in rows {

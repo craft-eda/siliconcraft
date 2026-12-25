@@ -543,7 +543,13 @@ pub(crate) fn route_inner(
         guides
             .iter()
             .enumerate()
-            .map(|(k, g)| if p.changed[k] { g.clone() } else { NetGuide::default() })
+            .map(|(k, g)| {
+                if p.changed[k] {
+                    g.clone()
+                } else {
+                    NetGuide::default()
+                }
+            })
             .collect()
     });
     let ta = crate::ta::run(
@@ -632,14 +638,15 @@ pub(crate) fn route_inner(
     // The nets of an ECO whose metal differs from what it started with, in the same form.
     let eco_report = match (&plan, eco) {
         (Some(p), Some(e)) => {
-            let before: Vec<RoutedNet> = phases.map("tidy", &chunks, |_, c| {
-                Ok(c.iter()
-                    .map(|&k| tidy_of(&e.metal[k as usize], k as usize, &p.terms).0)
-                    .collect::<Vec<_>>())
-            })?
-            .into_iter()
-            .flatten()
-            .collect();
+            let before: Vec<RoutedNet> = phases
+                .map("tidy", &chunks, |_, c| {
+                    Ok(c.iter()
+                        .map(|&k| tidy_of(&e.metal[k as usize], k as usize, &p.terms).0)
+                        .collect::<Vec<_>>())
+                })?
+                .into_iter()
+                .flatten()
+                .collect();
             let after: Vec<RoutedNet> = tidy.iter().flatten().map(|x| x.0.clone()).collect();
             Some(eco::EcoReport {
                 changed: p.why.clone(),

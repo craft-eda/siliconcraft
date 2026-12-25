@@ -102,11 +102,8 @@ fn resolve(
     metal: &RoutedNet,
 ) -> Option<Vec<Terminal>> {
     let net = &input.nets[k];
-    let mut vias: Vec<(u32, i32, i32)> = metal
-        .vias
-        .iter()
-        .map(|v| (v.via, v.at.x, v.at.y))
-        .collect();
+    let mut vias: Vec<(u32, i32, i32)> =
+        metal.vias.iter().map(|v| (v.via, v.at.x, v.at.y)).collect();
     vias.sort_unstable();
     // A planar point is reached when a wire of its layer or the pad of a via on it covers it.
     let covered = |t: &Terminal| {
@@ -119,8 +116,12 @@ fn resolve(
         let lib = kit.layers[usize::from(t.layer)].lib;
         on_wire
             || metal.vias.iter().any(|v| {
-                super::window::via_pad(input, v.via, lib, v.at)
-                    .is_some_and(|pad| pad.lo.x <= t.at.x && t.at.x <= pad.hi.x && pad.lo.y <= t.at.y && t.at.y <= pad.hi.y)
+                super::window::via_pad(input, v.via, lib, v.at).is_some_and(|pad| {
+                    pad.lo.x <= t.at.x
+                        && t.at.x <= pad.hi.x
+                        && pad.lo.y <= t.at.y
+                        && t.at.y <= pad.hi.y
+                })
             })
     };
     let has = |t: &Terminal| match t.via {
@@ -162,8 +163,22 @@ fn orphan_access(kit: &Kit<'_>, input: &DetailedInput, k: usize, metal: &RoutedN
     })
 }
 
+/// The layer next to `l` (above it, else below it) that runs the other way.
+fn other_direction(kit: &Kit<'_>, l: usize) -> Option<u8> {
+    let h = kit.layers[l].horizontal;
+    [l + 1, l.wrapping_sub(1)]
+        .into_iter()
+        .find(|&m| m < kit.layers.len() && kit.layers[m].horizontal != h)
+        .map(|m| m as u8)
+}
+
 /// The guide of net `k`: the `GCell`s of its metal, or the tree in the box of its pins.
-fn guide_of_metal(kit: &Kit<'_>, input: &DetailedInput, k: usize, metal: &RoutedNet) -> (Vec<GWire>, Vec<GGuideVia>) {
+fn guide_of_metal(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    k: usize,
+    metal: &RoutedNet,
+) -> (Vec<GWire>, Vec<GGuideVia>) {
     let mut wires: Vec<GWire> = Vec::new();
     let mut vias: Vec<GGuideVia> = Vec::new();
     for w in &metal.wires {
@@ -174,12 +189,22 @@ fn guide_of_metal(kit: &Kit<'_>, input: &DetailedInput, k: usize, metal: &Routed
         match (horizontal, along_x) {
             (true, true) => wires.push((w.layer, ay, ax.min(bx), ax.max(bx))),
             (false, false) => wires.push((w.layer, ax, ay.min(by), ay.max(by))),
-            // A step against the direction of its layer: one run per cell it crosses.
+            // A step against the direction of its layer: one run per cell it crosses, and the
+            // same crossing as a run in the direction of the next layer. The track assignment
+            // and the clips join guide cells by runs in the direction of a layer; cells that
+            // only a step against it joins would be two parts, and no wire would cross between
+            // them.
             (true, false) => {
                 wires.extend((ay.min(by)..=ay.max(by)).map(|c| (w.layer, c, ax, ax)));
+                if let Some(m) = other_direction(kit, usize::from(w.layer)) {
+                    wires.push((m, ax, ay.min(by), ay.max(by)));
+                }
             }
             (false, true) => {
                 wires.extend((ax.min(bx)..=ax.max(bx)).map(|c| (w.layer, c, ay, ay)));
+                if let Some(m) = other_direction(kit, usize::from(w.layer)) {
+                    wires.push((m, ay, ax.min(bx), ax.max(bx)));
+                }
             }
         }
     }
@@ -319,7 +344,8 @@ pub(super) fn plan(
                             } else {
                                 Why::OpenPin
                             })
-                        } else if has_dangling(kit, input, &t, m) || orphan_access(kit, input, k, m) {
+                        } else if has_dangling(kit, input, &t, m) || orphan_access(kit, input, k, m)
+                        {
                             Some(Why::Dangling)
                         } else {
                             None
@@ -430,7 +456,10 @@ pub(super) fn differing(before: &[RoutedNet], after: &[RoutedNet]) -> Vec<u32> {
 ///
 /// # Errors
 /// As [`super::route`]; `RTE0043` when `metal` has not one entry per net of `input`.
-#[allow(clippy::too_many_arguments, reason = "the inputs of the pass and its callback")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the inputs of the pass and its callback"
+)]
 pub fn route_eco(
     input: &DetailedInput,
     store: Store,

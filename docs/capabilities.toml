@@ -1740,7 +1740,7 @@ need = "Reroute only changed nets; reroute only changed nets while preserving th
 reference = "drt, grt incremental"
 status = "in-progress"
 issues = [227, 1952]
-note = "`route.eco` finds the nets that changed from the wiring of a routed design (no wiring, a pin the wiring does not reach, wiring that joins no pin), removes their wiring, routes them in the clips of their guides and repairs the violations of the design with the later rows of the repair; the wiring of the other nets stays shape by shape, and the wiring of nets that are gone is removed. The output is the same at any thread count."
+note = "`route.eco` finds the nets that changed from the wiring of a routed design (no wiring, a pin the wiring does not reach, wiring that joins no pin), removes their wiring, routes them in the clips of their guides in rows 0, 1 and 2, and repairs every violation of the design with the later rows of the repair; a changed net that stays open is no clean end; the wiring of the other nets stays shape by shape, and the wiring of nets that are gone is removed. The output is the same at any thread count."
 
 [[capability]]
 guide = "routing/clock-and-critical-nets#non-default-rules"

@@ -371,11 +371,7 @@ mod tests {
 
     #[test]
     fn a_command_that_breaks_the_global_route_breaks_the_wiring_and_the_eco_makes_it_again() {
-        let edited = [
-            step("route", "t.route", ""),
-            step("edit", "t.edit", ""),
-        ]
-        .concat();
+        let edited = [step("route", "t.route", ""), step("edit", "t.edit", "")].concat();
         let c = check(&edited, None).unwrap();
         assert_eq!(c.out[1], Some(facts(&[])), "the edit drops both facts");
         // A step that needs wiring that fits refuses it.

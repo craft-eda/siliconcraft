@@ -241,7 +241,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REPAIR_STOP,
         summary: "the repair of the detailed route stopped",
-        explanation: "The repair of `route.detailed` ended before it was clean. The message names the rule that stopped it (`iterations`: the last row of the table of the repair that runs is done; `stalled`: an ECO ran eight rows with no fewer violations of its own), the level of effort, the last iteration and the violations of that iteration. The state with the fewest violations is kept. A higher `effort` runs more rows; a lower one stops sooner. Severity: note.",
+        explanation: "The repair of `route.detailed` ended before it was clean. The message names the rule that stopped it (`iterations`: the last row of the table of the repair that runs is done; `open`: an ECO has no violation left but a changed net is still open and no row is left to route it again), the level of effort, the last iteration and the violations of that iteration. The state with the fewest violations is kept. A higher `effort` runs more rows; a lower one stops sooner. Severity: note.",
     },
     CodeInfo {
         code: LAYERS_CUT,

@@ -148,8 +148,9 @@ pub(super) fn last_row_of(level: Effort, k: &RouteDetailedKnobs, v: &KnobValues)
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StopOut {
     /// The rule: `clean`, `iterations` (the last row of the table that
-    /// runs is done) or `cancelled` (a cancel stopped it; the best state of the iterations that
-    /// ended is kept).
+    /// runs is done), `open` (`route.eco`: no violation is left but a changed net is still open)
+    /// or `cancelled` (a cancel stopped it; the best state of the iterations that ended is
+    /// kept).
     pub rule: String,
     /// The last iteration that ran; 0 is row 0, the first routes.
     pub iteration: u32,
@@ -550,7 +551,11 @@ fn grid_patterns(v: &[i32]) -> Vec<(i32, u32, i32)> {
 /// metrics `wire_dbu.<layer>` and `vias.<layer>` split the totals by routing layer (the vias by
 /// the layer below their cut).
 #[allow(clippy::cast_precision_loss, reason = "counts")]
-pub(super) fn emit_iteration(ev: &mut sc_api::event::EventBuf, d: &IterDone<'_>, layers: &[String]) {
+pub(super) fn emit_iteration(
+    ev: &mut sc_api::event::EventBuf,
+    d: &IterDone<'_>,
+    layers: &[String],
+) {
     let it = d.iter;
     let tag = Some(it.iteration);
     let mode = match it.mode {
@@ -759,15 +764,19 @@ pub(super) fn commit(
         .collect();
     if let Some(x) = replace {
         for &r in &x.segs {
-            t.delete_seg(sc_core::id::SegId::new(r)).map_err(Diagnostic::from)?;
+            t.delete_seg(sc_core::id::SegId::new(r))
+                .map_err(Diagnostic::from)?;
         }
         for &r in &x.vias {
-            t.delete_via(sc_core::id::ViaId::new(r)).map_err(Diagnostic::from)?;
+            t.delete_via(sc_core::id::ViaId::new(r))
+                .map_err(Diagnostic::from)?;
         }
     }
     for (k, (n, route)) in input.nets.iter().zip(&r.routes).enumerate() {
         if let Some(x) = replace
-            && x.nets.binary_search(&u32::try_from(k).unwrap_or(u32::MAX)).is_err()
+            && x.nets
+                .binary_search(&u32::try_from(k).unwrap_or(u32::MAX))
+                .is_err()
         {
             continue;
         }
@@ -875,59 +884,59 @@ pub(super) fn prepare(
     keep: &(dyn Fn(&Shape) -> bool + Sync),
 ) -> Result<Prepared, Diagnostic> {
     let k_access = RoutePinAccessKnobs::from_values(&ctx.env.knobs)?;
-        let (Some(first), Some(last)) = (g.grid.layers.first(), g.grid.layers.last()) else {
-            return Err(Diagnostic::new(
-                NO_GUIDES,
-                "the stored global route has no layers",
-            ));
-        };
-        let built = build(d, libs, &first.name, &last.name)?;
-        let options = AccessOptions {
-            points: usize::try_from(k_access.points).unwrap_or(3),
-            candidates: usize::try_from(k_access.candidates).unwrap_or(3),
-            patterns: usize::try_from(k_access.patterns).unwrap_or(3),
-            alpha: k_access.alpha,
-            selection: if k_access.selection == "dp" {
-                Selection::Dp
-            } else {
-                Selection::Sat
-            },
-        };
-        let access = analyse(
-            &built.input,
-            &built.rules,
-            &options,
-            &ctx.env.job,
-            &ctx.env.live,
-        )?;
-        // A plan with a conflict left is a failed plan: every pair is a warning of its own.
-        let access_conflicts = access.stats.conflicts;
-        for x in access.conflict_diagnostics(&built.input, &|i| inst_name(d, &built, i)) {
-            ctx.env.emit(x);
-        }
-        let (mut input, missing, unaccessed) = input_of(d, libs, g, &built, &access)?;
-        let (tech, notes) = Tech::new(
-            libs.layers(),
-            libs.layer_rules(),
-            libs.dbu_per_micron(),
-            libs.manufacturing_grid(),
-        );
-        for n in notes {
-            ctx.env.emit(n);
-        }
-        let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
-        let supply = |_: u32, pin: &str| {
-            supplies
-                .iter()
-                .find(|s| s.pins.iter().any(|p| p == pin))
-                .map(|s| s.net.raw())
-        };
-        let (mut shapes, diags) = sc_drc::extract::shapes_where(d, libs, &supply, keep)?;
-        for x in diags {
-            ctx.env.emit(x);
-        }
-        pin_metal_of(&mut input, &shapes);
-        access_shapes(&input, &mut shapes);
+    let (Some(first), Some(last)) = (g.grid.layers.first(), g.grid.layers.last()) else {
+        return Err(Diagnostic::new(
+            NO_GUIDES,
+            "the stored global route has no layers",
+        ));
+    };
+    let built = build(d, libs, &first.name, &last.name)?;
+    let options = AccessOptions {
+        points: usize::try_from(k_access.points).unwrap_or(3),
+        candidates: usize::try_from(k_access.candidates).unwrap_or(3),
+        patterns: usize::try_from(k_access.patterns).unwrap_or(3),
+        alpha: k_access.alpha,
+        selection: if k_access.selection == "dp" {
+            Selection::Dp
+        } else {
+            Selection::Sat
+        },
+    };
+    let access = analyse(
+        &built.input,
+        &built.rules,
+        &options,
+        &ctx.env.job,
+        &ctx.env.live,
+    )?;
+    // A plan with a conflict left is a failed plan: every pair is a warning of its own.
+    let access_conflicts = access.stats.conflicts;
+    for x in access.conflict_diagnostics(&built.input, &|i| inst_name(d, &built, i)) {
+        ctx.env.emit(x);
+    }
+    let (mut input, missing, unaccessed) = input_of(d, libs, g, &built, &access)?;
+    let (tech, notes) = Tech::new(
+        libs.layers(),
+        libs.layer_rules(),
+        libs.dbu_per_micron(),
+        libs.manufacturing_grid(),
+    );
+    for n in notes {
+        ctx.env.emit(n);
+    }
+    let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
+    let supply = |_: u32, pin: &str| {
+        supplies
+            .iter()
+            .find(|s| s.pins.iter().any(|p| p == pin))
+            .map(|s| s.net.raw())
+    };
+    let (mut shapes, diags) = sc_drc::extract::shapes_where(d, libs, &supply, keep)?;
+    for x in diags {
+        ctx.env.emit(x);
+    }
+    pin_metal_of(&mut input, &shapes);
+    access_shapes(&input, &mut shapes);
     Ok(Prepared {
         input,
         missing,

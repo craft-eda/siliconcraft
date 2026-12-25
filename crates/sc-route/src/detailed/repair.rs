@@ -208,14 +208,10 @@ pub enum RepairStop {
     /// The job was cancelled after the first iteration ended: the iteration it stopped is
     /// dropped and the best state of the iterations that ended is kept.
     Cancelled,
-    /// An ECO ran [`ECO_PATIENCE`] rows with no fewer violations of its own than before.
-    Stalled,
+    /// An ECO has no violation of its own left, but a changed net is still open and no row
+    /// is left that routes it again.
+    Open,
 }
-
-/// The rows an ECO runs with no fewer violations of the edit before it stops: a row of the
-/// table is one of seven offsets of the clip grid, and a violation that the first block of rows
-/// does not close is left to the full route.
-pub const ECO_PATIENCE: u32 = 8;
 
 impl RepairStop {
     /// The name of the rule, as the output and the note spell it.
@@ -225,7 +221,7 @@ impl RepairStop {
             Self::Clean => "clean",
             Self::Iterations => "iterations",
             Self::Cancelled => "cancelled",
-            Self::Stalled => "stalled",
+            Self::Open => "open",
         }
     }
 }
@@ -843,8 +839,8 @@ fn row0_plans(
         terminals,
         edge: &points,
     };
-    initdr::sub_nets(kit, &n, w)
-        .into_iter()
+    let subs = initdr::sub_nets(kit, &n, w);
+    subs.into_iter()
         .map(|s| {
             let mut p = RipPlan {
                 net,
@@ -3877,29 +3873,6 @@ impl Repair<'_> {
             store.push(g);
         }
         job.charge(shapes.len() as u64)?;
-        // An ECO knows no moved cell, so a violation that touches a shape of a cell may be the
-        // edit's: those are never left as the input had them. One tree over the shapes of cells.
-        let cell_shapes: rstar::RTree<
-            rstar::primitives::GeomWithData<rstar::primitives::Rectangle<[i32; 2]>, u16>,
-        > = if eco.is_some() {
-            rstar::RTree::bulk_load(
-                shapes[..fixed_len as usize]
-                    .iter()
-                    .filter(|s| s.class == sc_drc::Class::Fixed)
-                    .map(|s| {
-                        rstar::primitives::GeomWithData::new(
-                            rstar::primitives::Rectangle::from_corners(
-                                [s.rect.lo.x, s.rect.lo.y],
-                                [s.rect.hi.x, s.rect.hi.y],
-                            ),
-                            s.layer,
-                        )
-                    })
-                    .collect(),
-            )
-        } else {
-            rstar::RTree::new()
-        };
         let tech_of_store = Arc::clone(tech);
         let mut built = phases.serial("repair_build", || {
             Store::build(tech_of_store, shapes, sc_drc::Scope::Routed)
@@ -3953,35 +3926,6 @@ impl Repair<'_> {
             ..RepairIter::default()
         };
         let mut cur = Violations::new(&by_tile);
-        // An ECO repairs the violations the edit may have made: a violation of the input that
-        // touches no shape of a cell stays as it is (`new_only`).
-        let baseline: Vec<Violation> = if eco.is_some() {
-            cur.list.clone()
-        } else {
-            Vec::new()
-        };
-        let at_cell = |v: &Violation| {
-            let r = rstar::AABB::from_corners([v.rect.lo.x, v.rect.lo.y], [v.rect.hi.x, v.rect.hi.y]);
-            cell_shapes
-                .locate_in_envelope_intersecting(r)
-                .any(|s| s.data == v.layer)
-        };
-        // A violation with a changed net as an owner is the edit's: its metal and access vias are
-        // new, whatever the start state holds.
-        let of_changed = |v: &Violation| {
-            eco.as_ref().is_some_and(|e| {
-                v.owners.iter().flatten().any(|o| match o {
-                    Owner::Net(id) => index_of(*id).is_some_and(|k| e.changed[k as usize]),
-                    _ => false,
-                })
-            })
-        };
-        let new_only = |list: &[Violation]| -> Vec<Violation> {
-            list.iter()
-                .filter(|v| baseline.binary_search(v).is_err() || at_cell(v) || of_changed(v))
-                .copied()
-                .collect()
-        };
         // The row the state is at: the row of the saved file, else none (row 0 is run by this
         // loop from nothing).
         let done = resumed.as_ref().map_or(0, |c| c.row);
@@ -4112,7 +4056,37 @@ impl Repair<'_> {
         // is still at hand. Every check of the job is a safe point: the best state is a copy of
         // its own (`take_best`) that only the serial end of an iteration writes, so what a
         // stopped iteration left in the store is never read.
-        let (mut eco_best, mut eco_stall) = (usize::MAX, 0u32);
+        // The changed nets of an ECO that are open: their metal and pins as the store holds them.
+        let changed_nets: Vec<u32> = eco.as_ref().map_or_else(Vec::new, |e| {
+            (0..e.changed.len() as u32)
+                .filter(|&k| e.changed[k as usize])
+                .collect()
+        });
+        let open_changed = |store: &[NetGeom], terms: &[Vec<Terminal>]| -> Vec<u32> {
+            sc_kernel::map_range(changed_nets.len(), |i| {
+                let k = changed_nets[i] as usize;
+                let g = &store[k];
+                let mut r = RoutedNet {
+                    wires: g.wires.iter().map(|w| w.0).collect(),
+                    vias: g.vias.iter().map(|v| v.0).collect(),
+                };
+                let terminals = terminals_now(terms, input, k);
+                for t in terminals {
+                    if let Some(v) = t.via {
+                        r.vias.push(RoutedVia { via: v, at: t.at });
+                    }
+                }
+                r.vias.sort_unstable();
+                r.vias.dedup();
+                super::split_at_junctions(kit, input, &mut r);
+                (!super::connected(kit, input, terminals, &r)).then_some(k as u32)
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        };
+        // The changed nets still open after the last row (all of them before row 0).
+        let mut eco_open: Vec<u32> = changed_nets.clone();
         let rows_run = (|| -> Result<(), Diagnostic> {
             for k in first_k..=last {
                 search_done.clone_from(&report.search);
@@ -4124,28 +4098,24 @@ impl Repair<'_> {
                     reason = "the wall time of an iteration goes to a metric and never to a result"
                 )]
                 let started = std::time::Instant::now();
-                let viols_eco: Vec<Violation>;
-                let viols: &[Violation] = if eco.is_some() {
-                    viols_eco = new_only(&cur.list);
-                    &viols_eco
-                } else {
-                    &cur.list
-                };
-                let first_row = k == 0;
+                let viols: &[Violation] = &cur.list;
+                // An ECO runs rows 0, 1 and 2 as the reference does with existing routes
+                // (`RipUpMode::INCR`): each queues the nets without initial routing, the changed
+                // nets, and routes them again from nothing, in the clips of their guides.
+                let eco_incr = eco.is_some() && (k == 1 || k == 2);
+                let first_row = k == 0 || eco_incr;
                 if viols.is_empty() && !first_row {
-                    report.stop = RepairStop::Clean;
+                    report.stop = if eco_open.is_empty() {
+                        RepairStop::Clean
+                    } else {
+                        RepairStop::Open
+                    };
                     break;
                 }
                 // The clips without a marker run in the first row only.
-                let every = k == 0;
+                let every = first_row;
                 // The markers: the violations now, read again at the start of each colour.
-                // An ECO routes the nets without metal in row 0; rows 1 and 2, which rip up every
-                // net of a clip, are the reference's incremental iterations and have nothing to do.
-                let flow = if eco.is_some() && (k == 1 || k == 2) {
-                    Flow::Skip
-                } else {
-                    flow_state.next(viols.len(), row)
-                };
+                let flow = flow_state.next(viols.len(), row);
                 let size = growth.size(row);
                 let row_owned = Row { size, ..*row };
                 let row = &row_owned;
@@ -4209,6 +4179,85 @@ impl Repair<'_> {
                 for (w, win) in wins.iter().enumerate() {
                     of_colour[win.colour as usize].push(w as u32);
                 }
+                if eco_incr {
+                    // The changed nets start again from nothing: all their metal goes, the access
+                    // vias of the pins with a set of points stay (as at the start of row 0), and
+                    // the clips route them as in row 0.
+                    phases.serial("eco_reset", || {
+                        let pins = Pins {
+                            base: input,
+                            sets: self.sets,
+                            cur: &[],
+                            on,
+                        };
+                        let mut plans: Vec<Vec<RipPlan>> = Vec::new();
+                        let mut rects: Vec<Rect> = Vec::new();
+                        for &n in &changed_nets {
+                            let g = &store[n as usize];
+                            // The pins start at the points the input has them at.
+                            cur_terms[n as usize].clear();
+                            let access = |v: &RoutedVia| {
+                                pins.terminals(n).iter().enumerate().any(|(p, t)| {
+                                    pins.has_set(n, p as u32)
+                                        && t.via == Some(v.via)
+                                        && t.at == v.at
+                                })
+                            };
+                            let mut p = RipPlan {
+                                net: n,
+                                empty: true,
+                                remove_wires: g.wires.iter().map(|w| w.1).collect(),
+                                remove_vias: g
+                                    .vias
+                                    .iter()
+                                    .filter(|v| !access(&v.0))
+                                    .map(|v| v.1)
+                                    .collect(),
+                                ..RipPlan::default()
+                            };
+                            if p.remove_wires.is_empty() && p.remove_vias.is_empty() {
+                                continue;
+                            }
+                            p.remove_wires.sort_unstable();
+                            p.remove_vias.sort_unstable();
+                            let mut at = g
+                                .wires
+                                .iter()
+                                .flat_map(|w| [w.0.a, w.0.b])
+                                .chain(g.vias.iter().map(|v| v.0.at));
+                            let first = at.next().unwrap_or(Point { x: 0, y: 0 });
+                            let r = at.fold(
+                                Rect {
+                                    lo: first,
+                                    hi: first,
+                                },
+                                |r, q| Rect {
+                                    lo: Point {
+                                        x: r.lo.x.min(q.x),
+                                        y: r.lo.y.min(q.y),
+                                    },
+                                    hi: Point {
+                                        x: r.hi.x.max(q.x),
+                                        y: r.hi.y.max(q.y),
+                                    },
+                                },
+                            );
+                            rects.push(r);
+                            plans.push(vec![p]);
+                        }
+                        rip_edit(
+                            kit,
+                            input,
+                            engine,
+                            &mut store,
+                            (&mut wire_dbu, &mut n_vias),
+                            (&mut changed, &mut dirty),
+                            &mut plans,
+                            &rects,
+                            &|_, _, _| true,
+                        );
+                    });
+                }
                 for mine in of_colour {
                     if mine.is_empty() {
                         continue;
@@ -4216,11 +4265,7 @@ impl Repair<'_> {
                     // The markers of the clips of a colour are the violations as the colours before
                     // it left them (the reference reads the markers of a worker when the worker
                     // starts, after the batches before it were written back).
-                    let viols: Vec<Violation> = if eco.is_some() {
-                        new_only(&cur.list)
-                    } else {
-                        cur.list.clone()
-                    };
+                    let viols: Vec<Violation> = cur.list.clone();
                     let markers = MarkerIndex::new(
                         kit,
                         &sc_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
@@ -4617,6 +4662,14 @@ impl Repair<'_> {
                 it.most_tries = stat.most_tries;
                 it.moved = stat.moved;
                 let total = it.violations;
+                // An ECO ranks a state by its open changed nets first: the state kept joins every
+                // pin it can, whatever its violations.
+                let rank = if eco.is_some() {
+                    eco_open = open_changed(&store, &cur_terms);
+                    ((eco_open.len() as u64) << 40) | total
+                } else {
+                    total
+                };
                 send_row(env, o.iterations, &it, &wire_dbu.by);
                 report.iterations.push(it);
                 report.pops.push(pops_it);
@@ -4636,8 +4689,8 @@ impl Repair<'_> {
                         ctr: &report.row_ctr[k as usize],
                     });
                 }
-                if total < best.0 {
-                    best = (total, k);
+                if rank < best.0 {
+                    best = (rank, k);
                     phases.serial("best", || {
                         take_best(
                             &mut changed,
@@ -4696,20 +4749,7 @@ impl Repair<'_> {
                     };
                     save(&carried)?;
                 }
-                if eco.is_some() && k >= 3 {
-                    let left = new_only(&cur.list).len();
-                    if left < eco_best {
-                        eco_best = left;
-                        eco_stall = 0;
-                    } else {
-                        eco_stall += 1;
-                    }
-                    if eco_stall >= ECO_PATIENCE && left > 0 {
-                        report.stop = RepairStop::Stalled;
-                        break;
-                    }
-                }
-                if total == 0 || (eco.is_some() && new_only(&cur.list).is_empty()) {
+                if eco_open.is_empty() && total == 0 {
                     report.stop = RepairStop::Clean;
                     break;
                 }
