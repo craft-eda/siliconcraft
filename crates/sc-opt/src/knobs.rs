@@ -156,7 +156,10 @@ sc_api::knobs! {
         /// How often the setup repair rebuffers where it stalled: when the main phase leaves the
         /// worst endpoint stuck, the phase ends on its best state, the trees of the roots below
         /// slack 0 are rebuilt by the pass `rebuffer` under `stall_area_bound` and the repair
-        /// starts again (`OPT0147`). 0 never rebuffers. A step that places its changed cells
+        /// starts again (`OPT0147`). A round is taken back when it ends with a lower worst slack,
+        /// with a lower total negative slack at the same worst slack, or with more design-rule
+        /// violations (`OPT0242`).
+        /// 0 never rebuffers. A step that places its changed cells
         /// does not rebuffer, since the rebuffer places its buffers off the sites (`OPT0149`).
         stall_rounds: i64 = 2, range(0, 1000), proposed, experimental, semantic;
         /// The area bound per gain of the rebuffer where the setup repair stalled, in the units

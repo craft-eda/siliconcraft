@@ -351,7 +351,7 @@ fn seed_threshold(wns_ps: f64, band_ps: f64) -> f64 {
 
 /// The key and the rules of the timer of the phase: the key of the setup search, so the covers,
 /// the repair and the judge of a round share one timer.
-fn timer_key(env: &Env) -> Result<(TimingKey, Rules), Diagnostic> {
+pub(crate) fn timer_key(env: &Env) -> Result<(TimingKey, Rules), Diagnostic> {
     let ok = OptKnobs::from_values(&env.knobs)?;
     let bk = OptBufferKnobs::from_values(&env.knobs)?;
     let mut key = TimingKey::of(env)?;

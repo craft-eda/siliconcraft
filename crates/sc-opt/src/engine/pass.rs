@@ -8,14 +8,15 @@ use sc_core::id::LibCellId;
 use sc_kernel::{Cx, Env, fail_in};
 use sc_synth::DontUse;
 
-use crate::codes::STALL_REBUFFER;
+use crate::codes::{STALL_REBUFFER, STALL_TAKEN_BACK, STALL_UNDO_FAILED};
 use crate::engine::read::site_area;
 use crate::hooks::{EngineFault, armed};
 use crate::setup::AREA_UNIT;
 use crate::{OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, usable_buffers};
 use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
 use sc_synth::NetlistSubject;
-use sc_timing::Rules;
+use sc_timing::path::TNS_SCALE;
+use sc_timing::{PlacedRegions, Rules, Timing};
 
 use super::legacy::{Changes, DECREASING_MAX, Search, SearchCfg, Stall, StopRule};
 use super::report::StepReport;
@@ -170,7 +171,7 @@ impl RepairSetup {
     ])
     .with_codes(&[
         "OPT0004", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126", "OPT0144", "OPT0142",
-        "OPT0143", "OPT0147", "OPT0148", "OPT0231", "OPT0149", "OPT0152", "OPT0153", "OPT0001", "OPT0002", "DB0225", "OPT0010",
+        "OPT0143", "OPT0147", "OPT0242", "OPT0243", "OPT0148", "OPT0231", "OPT0149", "OPT0152", "OPT0153", "OPT0001", "OPT0002", "DB0225", "OPT0010",
         "OPT0011", "OPT0012", "OPT0013", "OPT0021", "OPT0022", "OPT0023", "OPT0028", "OPT0029",
         "OPT0030", "OPT0116", "OPT0094", "OPT0096", "OPT0097", "OPT0098", "OPT0090", "OPT0099",
         "OPT0100", "OPT0104", "OPT0105", "OPT0106", "OPT0107", "OPT0140", "OPT0145", "OPT0146",
@@ -213,42 +214,50 @@ impl Pass<NetlistSubject> for RepairSetup {
         let mut left = self.stall_rounds;
         let mut acc: Option<Outcome> = None;
         let mut offset_fp = 0_i64;
+        // The stall round that is open: its rebuffer ran and the search after it is next.
+        let mut open: Option<StallRound> = None;
         loop {
-            let mut an = sc_kernel::take(env);
-            let cfg = SearchCfg {
-                margin_fs: self.margin_fs,
-                sizes: &self.sizes,
-                site_um2: self.site_um2,
-                rules: self.rules,
-                buffers: &self.buffers,
-                legalize,
-                check,
-                label: self.label,
-                stop: self.stop,
-                wns_band_pct: self.wns_band_pct,
-                stuck_passes: self.stuck_passes,
-                revisits: self.revisits,
-                retries: self.retries,
-                crit_window_pct: self.crit_window_pct,
-                stall: match left {
-                    0 => Stall::Park,
-                    _ if trial => Stall::Trial,
-                    _ if legalize && !armed(EngineFault::StallWhenPlaced) => Stall::Placed,
-                    _ => Stall::Exit,
-                },
-                remove_guard: &self.remove_guard,
+            let stall = match left {
+                0 => Stall::Park,
+                _ if trial => Stall::Trial,
+                _ if legalize && !armed(EngineFault::StallWhenPlaced) => Stall::Placed,
+                _ => Stall::Exit,
             };
-            let r = Search::new(subject.db_mut(), &mut an, env, cfg, overlay.take())
-                .and_then(|search| search.run(&live));
-            if r.is_err() {
-                an.fail();
-            }
-            env.analyses = an;
-            let (report, changes, back) = r?;
-            overlay = back;
+            let r = self.search(subject, env, (stall, legalize, check), &mut overlay, &live);
+            // The figures of the state now, when the judge of a kept round read them: the
+            // next round starts from them.
+            let mut seen = None;
+            let (report, changes) = match (r, open.take()) {
+                (Ok(v), None) => v,
+                (Ok(v), Some(round)) => match round.judge(self.rules, subject, env, &v.0)? {
+                    RoundEnd::Kept(now) => {
+                        seen = Some(now);
+                        v
+                    }
+                    // The round is gone: the step goes on from the state before it as it
+                    // does with no rounds left, so the endpoints after the stuck one and the
+                    // last gasp, which a search that ends for a stall round leaves out, still
+                    // get their turn.
+                    RoundEnd::TakenBack(kept) => {
+                        // The rows of the next search count their area on top of the kept
+                        // searches, the one before the round included.
+                        offset_fp = kept.report.area_fp;
+                        acc = Some(*kept);
+                        left = 0;
+                        continue;
+                    }
+                },
+                (Err(e), round) => {
+                    // What the round emitted shows where it failed.
+                    if let Some(round) = round {
+                        round.failed(subject, env);
+                    }
+                    return Err(e);
+                }
+            };
             let stalled = report.stalled;
             let end_fp = report.area_fp;
-            acc = Some(match acc {
+            let mut joined = match acc.take() {
                 None => Outcome { report, changes },
                 Some(a) => {
                     let area = crate::area::design_area(&subject.db_mut().snapshot())? - area0;
@@ -257,8 +266,9 @@ impl Pass<NetlistSubject> for RepairSetup {
                         changes: a.changes.then(changes, subject.db_mut(), area),
                     }
                 }
-            });
+            };
             let Some((pass, violating)) = stalled else {
+                acc = Some(joined);
                 break;
             };
             left -= 1;
@@ -274,33 +284,293 @@ impl Pass<NetlistSubject> for RepairSetup {
             ));
             // The rows of the next step count their area from its start: on top of this step
             // and of the rebuffer.
-            let snap = subject.db_mut().snapshot();
-            let before = crate::area::design_area(&snap)?;
-            let e0 = snap.epoch;
-            drop(snap);
-            let mut cx = Cx {
-                db: subject.db_mut(),
-                env: &mut *env,
-            };
-            crate::buffering::rebuffer::run(
-                &mut cx,
-                self.label,
-                true,
-                Some(self.stall_area_bound),
-            )?;
-            // The resizes and buffers of the rebuffer join the changes of the step; the next
-            // search reads the counts again (`Changes::then`).
-            if let Some(a) = acc.as_mut() {
-                let db = subject.db_mut();
-                a.changes
-                    .note_groups(db.history().iter().filter(|g| g.epoch > e0));
-            }
-            let after = crate::area::design_area(&subject.db_mut().snapshot())?;
-            offset_fp += end_fp + fixed_sites(after - before, self.site_um2);
+            let (round, added_fp) = self.open_round(subject, env, &mut joined, seen)?;
+            offset_fp += end_fp + added_fp;
+            acc = Some(joined);
+            open = Some(round);
         }
         self.overlay = overlay;
         self.out = acc.unwrap_or_default();
         Ok(())
+    }
+}
+
+/// The figures a stall round is judged by: those of the placed timer of the search at slack 0
+/// and the design-rule violations of the design.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StallFigures {
+    /// The worst slack at `TNS_SCALE`, none without a timed endpoint.
+    wns: Option<i64>,
+    /// The total negative slack at `TNS_SCALE`.
+    tns: i64,
+    /// The design-rule violations of the design.
+    rules: u64,
+}
+
+impl StallFigures {
+    /// Whether a stall round that leaves the state `now` is kept against this state before it:
+    /// the worst slack is not lower, at an equal worst slack the total negative slack is not
+    /// lower, and the design has no more design-rule violations. No worst slack is above every
+    /// slack.
+    fn keeps(&self, now: &StallFigures) -> bool {
+        let key = |j: &StallFigures| (j.wns.unwrap_or(i64::MAX), j.tns);
+        key(now) >= key(self) && now.rules <= self.rules
+    }
+
+    /// The figures for a message.
+    fn text(&self) -> String {
+        let ps = |v: i64| format!("{:.3}", TNS_SCALE.to_f64(v) + 0.0);
+        format!(
+            "worst slack {} ps, total negative slack {} ps, {} design-rule violations",
+            self.wns.map_or_else(|| "none".to_owned(), ps),
+            ps(self.tns),
+            self.rules
+        )
+    }
+}
+
+/// What the judge made of a stall round.
+enum RoundEnd {
+    /// The round is kept, with the figures after it.
+    Kept(StallFigures),
+    /// The round is taken back: the outcome of the step before it.
+    TakenBack(Box<Outcome>),
+}
+
+/// A stall round that is not judged yet.
+struct StallRound {
+    /// The mark of the journal before the rebuffer of the round.
+    mark: sc_kernel::Mark,
+    /// The figures before the round.
+    before: StallFigures,
+    /// The outcome of the step before the round.
+    acc: Outcome,
+    /// The events of the step before the round; those of the round are in `env` until it is
+    /// judged.
+    outer: sc_api::event::EventBuf,
+}
+
+impl StallRound {
+    /// Puts the events of the round behind those before it, for a round that is kept or failed.
+    fn show(self, env: &mut Env) -> sc_kernel::Mark {
+        let inner = std::mem::replace(&mut env.events, self.outer);
+        env.events.append(inner);
+        self.mark
+    }
+
+    /// Ends a round whose step failed: its events show where, and its mark is released. The
+    /// error of the step is the one reported, so that of the release is dropped.
+    fn failed(self, subject: &mut NetlistSubject, env: &mut Env) {
+        drop(self.keep(subject, env));
+    }
+
+    /// Judges the round at the end of its search with the report `report`, by the design
+    /// rules `rules` of the step. A round that is kept keeps its events and its mark is
+    /// released. A round that is not kept is taken back to its mark with what it emitted,
+    /// since its notes and rows describe a design that is no longer there (`OPT0242`). When
+    /// the journal cannot take it back, the design still holds the round, so its events stay.
+    fn judge(
+        self,
+        rules: Rules,
+        subject: &mut NetlistSubject,
+        env: &mut Env,
+        report: &StepReport,
+    ) -> Result<RoundEnd, Diagnostic> {
+        let now = match stall_figures(rules, subject, env, report) {
+            Ok(now) => now,
+            Err(e) => {
+                self.failed(subject, env);
+                return Err(e);
+            }
+        };
+        if self.before.keeps(&now) || armed(EngineFault::KeepWorseStall) {
+            self.keep(subject, env)?;
+            return Ok(RoundEnd::Kept(now));
+        }
+        let StallRound {
+            mark,
+            before,
+            acc,
+            outer,
+        } = self;
+        let back = take_back(subject, env, mark);
+        let inner = std::mem::replace(&mut env.events, outer);
+        if let Err(e) = back {
+            env.events.append(inner);
+            return Err(e);
+        }
+        env.emit(Diagnostic::new(
+            STALL_TAKEN_BACK,
+            format!(
+                "the rebuffer where the main phase stalled and the repair after it are taken \
+                 back: {} before and {} after; the repair goes on from the state before them \
+                 with no more such rounds",
+                before.text(),
+                now.text()
+            ),
+        ));
+        Ok(RoundEnd::TakenBack(Box::new(acc)))
+    }
+
+    /// Keeps the round: its events stay and its mark is released.
+    fn keep(self, subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
+        let mark = self.show(env);
+        let mut an = sc_kernel::take(env);
+        let r = an.release(subject.db_mut(), mark, &mut []);
+        sc_kernel::put_back(env, an, r)
+    }
+}
+
+/// Takes the design back to `mark`, the state before a stall round.
+fn take_back(
+    subject: &mut NetlistSubject,
+    env: &mut Env,
+    mark: sc_kernel::Mark,
+) -> Result<(), Diagnostic> {
+    let mut an = sc_kernel::take(env);
+    let r = an
+        .back_to(subject.db_mut(), mark, &mut [])
+        .map(|_| ())
+        .map_err(|u| {
+            Diagnostic::new(
+                STALL_UNDO_FAILED,
+                format!(
+                    "the rebuffer where the setup repair stalled could not be taken back: {}",
+                    u.message
+                ),
+            )
+        });
+    sc_kernel::put_back(env, an, r)
+}
+
+/// The figures a stall round is judged by, at the end of the search with the report `report`:
+/// its end figures and the design-rule violations of the design under the rules `rules` of the
+/// step, read by the timer of the search (one pass over the nets of the design per read; a
+/// round reads once at its end and, when no round before it was kept, once at its start; small
+/// beside the search of the round).
+fn stall_figures(
+    rules: Rules,
+    subject: &mut NetlistSubject,
+    env: &mut Env,
+    report: &StepReport,
+) -> Result<StallFigures, Diagnostic> {
+    let mut an = sc_kernel::take(env);
+    let r = (|| {
+        let (key, _) = crate::restructure::timer_key(env)?;
+        let db = subject.db_mut();
+        let mut timing = an.lease::<Timing>(db, env, (), key)?;
+        let r = PlacedRegions::new(&mut timing, db, rules, &env.job)
+            .and_then(|(mut view, _)| view.all_rule_violations());
+        an.give_back(db, timing);
+        r
+    })();
+    let rules = sc_kernel::put_back(env, an, r)?;
+    Ok(StallFigures {
+        wns: report.end_fig.wns,
+        tns: report.end_fig.tns,
+        rules,
+    })
+}
+
+impl RepairSetup {
+    /// One search of the step with what its main phase does at a stuck worst endpoint
+    /// (`how`: the stall rule, whether the changed cells are placed, the self-check). The
+    /// trial placement `overlay` goes in and comes back.
+    fn search(
+        &self,
+        subject: &mut NetlistSubject,
+        env: &mut Env,
+        (stall, legalize, check): (Stall, bool, bool),
+        overlay: &mut Option<sc_db::PlacementOverlay>,
+        live: &sc_api::live::Live,
+    ) -> Result<(StepReport, Changes), Diagnostic> {
+        let mut an = sc_kernel::take(env);
+        let cfg = SearchCfg {
+            margin_fs: self.margin_fs,
+            sizes: &self.sizes,
+            site_um2: self.site_um2,
+            rules: self.rules,
+            buffers: &self.buffers,
+            legalize,
+            check,
+            label: self.label,
+            stop: self.stop,
+            wns_band_pct: self.wns_band_pct,
+            stuck_passes: self.stuck_passes,
+            revisits: self.revisits,
+            retries: self.retries,
+            crit_window_pct: self.crit_window_pct,
+            stall,
+            remove_guard: &self.remove_guard,
+        };
+        let r = Search::new(subject.db_mut(), &mut an, env, cfg, overlay.take())
+            .and_then(|search| search.run(live));
+        if r.is_err() {
+            an.fail();
+        }
+        env.analyses = an;
+        let (report, changes, back) = r?;
+        *overlay = back;
+        Ok((report, changes))
+    }
+
+    /// Opens a stall round on the step with the outcome `acc` so far and runs its rebuffer:
+    /// the figures before it (`seen` when the judge of the round before just read them), the
+    /// mark it is taken back to, and the trees of the roots below slack 0 under the area
+    /// bound. The events of the round are held until it is judged; bound: the diagnostics of
+    /// one rebuffer and one search. The cells the rebuffer resized and the buffers it inserted
+    /// join the changes of `acc`; the next search reads the counts again (`Changes::then`).
+    /// Returns the round and the area the rebuffer added in fixed point sites.
+    fn open_round(
+        &self,
+        subject: &mut NetlistSubject,
+        env: &mut Env,
+        acc: &mut Outcome,
+        seen: Option<StallFigures>,
+    ) -> Result<(StallRound, i64), Diagnostic> {
+        let before = match seen {
+            Some(f) => f,
+            None => stall_figures(self.rules, subject, env, &acc.report)?,
+        };
+        let mut an = sc_kernel::take(env);
+        let mark = an.mark(subject.db_mut(), &mut []);
+        env.analyses = an;
+        let round = StallRound {
+            mark,
+            before,
+            acc: acc.clone(),
+            outer: std::mem::take(&mut env.events),
+        };
+        match self.rebuffer(subject, env, acc) {
+            Ok(added_fp) => Ok((round, added_fp)),
+            Err(e) => {
+                round.failed(subject, env);
+                Err(e)
+            }
+        }
+    }
+
+    /// The rebuffer of a stall round. Returns the area it added in fixed point sites.
+    fn rebuffer(
+        &self,
+        subject: &mut NetlistSubject,
+        env: &mut Env,
+        acc: &mut Outcome,
+    ) -> Result<i64, Diagnostic> {
+        let snap = subject.db_mut().snapshot();
+        let before = crate::area::design_area(&snap)?;
+        let e0 = snap.epoch;
+        drop(snap);
+        let mut cx = Cx {
+            db: subject.db_mut(),
+            env: &mut *env,
+        };
+        crate::buffering::rebuffer::run(&mut cx, self.label, true, Some(self.stall_area_bound))?;
+        let db = subject.db_mut();
+        acc.changes
+            .note_groups(db.history().iter().filter(|g| g.epoch > e0));
+        let after = crate::area::design_area(&db.snapshot())?;
+        Ok(fixed_sites(after - before, self.site_um2))
     }
 }
 
@@ -313,4 +583,31 @@ pub(super) fn fixed_sites(um2: f64, site_um2: f64) -> i64 {
     )]
     let v = (um2 / site_um2 * AREA_UNIT as f64).round() as i64;
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StallFigures;
+
+    fn fig(wns: Option<i64>, tns: i64, rules: u64) -> StallFigures {
+        StallFigures { wns, tns, rules }
+    }
+
+    #[test]
+    fn a_stall_round_is_kept_by_the_worst_slack_then_the_total_and_never_with_more_violations() {
+        let before = fig(Some(-40), -900, 3);
+        // The same state, a higher worst slack whatever the total, a higher total at the same
+        // worst slack, fewer violations, and a design with no endpoint below any slack.
+        assert!(before.keeps(&before));
+        assert!(before.keeps(&fig(Some(-39), -5000, 3)));
+        assert!(before.keeps(&fig(Some(-40), -899, 3)));
+        assert!(before.keeps(&fig(Some(-40), -900, 2)));
+        assert!(before.keeps(&fig(None, 0, 3)));
+        // A lower worst slack whatever the total, a lower total at the same worst slack, and
+        // one more violation with better timing.
+        assert!(!before.keeps(&fig(Some(-41), 0, 0)));
+        assert!(!before.keeps(&fig(Some(-40), -901, 3)));
+        assert!(!before.keeps(&fig(Some(-10), -100, 4)));
+        assert!(!fig(None, 0, 0).keeps(&fig(Some(5), 0, 0)));
+    }
 }

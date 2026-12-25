@@ -60,6 +60,9 @@ pub enum EngineFault {
     /// The main phase does not end where it leaves the worst endpoint stuck, so the step never
     /// rebuffers there (`engine.no_stall_rebuffer`).
     NoStallRebuffer,
+    /// A rebuffer where the search stalled is kept with the repair after it whatever the timer
+    /// says of the result (`engine.keep_worse_stall`).
+    KeepWorseStall,
     /// A step that places the cells it changes still ends its main phase where it leaves the
     /// worst endpoint stuck and rebuffers there (`engine.stall_when_placed`).
     StallWhenPlaced,
@@ -946,6 +949,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.no_retry",
     "engine.retry_ends_no_move",
     "engine.no_stall_rebuffer",
+    "engine.keep_worse_stall",
     "engine.stall_when_placed",
     "engine.no_tabu",
     "engine.no_block_note",

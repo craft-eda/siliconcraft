@@ -49,11 +49,27 @@ fn cells(db: &Db) -> BTreeMap<String, String> {
         .collect()
 }
 
-#[test]
-fn the_changes_of_a_stalled_step_count_the_resizes_and_buffers_of_its_rebuffer() {
+/// What a run of the pass came to.
+struct Ran {
+    /// The codes it raised.
+    codes: Vec<String>,
+    /// The resizes it counted, to a larger and to a smaller cell together.
+    resizes: u64,
+    /// The cells it counted as changed.
+    changed: usize,
+    /// The instances of the design before that have another cell after, by name.
+    resized: Vec<String>,
+    /// The instances of the design after that the design before does not have.
+    inserted: usize,
+    /// The cell area the report says the step added, in fixed point sites.
+    area_fp: i64,
+}
+
+/// Runs the pass on the case `name` of `tests/passes/repair_setup` with the stall knobs `stall`
+/// (rounds and area bound) and reads its changes and the designs before and after.
+fn run_case(name: &str, stall: (i64, f64)) -> Ran {
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let dir = Path::new(&root).join("tests/passes/repair_setup");
-    let name = "a_stuck_worst_endpoint_rebuffers_the_failing_roots.sn";
     let case = std::fs::read_to_string(dir.join(name)).unwrap();
     let mut input = case
         .lines()
@@ -73,7 +89,12 @@ fn the_changes_of_a_stalled_step_count_the_resizes_and_buffers_of_its_rebuffer()
         ("timing.wire", KnobValue::Str("steiner".to_owned())),
         ("timing.delay_calc", KnobValue::Str("correlate".to_owned())),
         ("opt.repair_timing.stuck_passes", KnobValue::Int(1)),
-        ("opt.repair_timing.stall_rounds", KnobValue::Int(1)),
+        ("opt.repair_timing.stall_rounds", KnobValue::Int(stall.0)),
+        (
+            "opt.repair_timing.stall_area_bound",
+            KnobValue::Float(stall.1),
+        ),
+        ("opt.repair_timing.crit_window_pct", KnobValue::Float(1.0e6)),
         ("opt.repair_timing.revisits", KnobValue::Int(0)),
     ];
     for (k, v) in set {
@@ -106,25 +127,58 @@ fn the_changes_of_a_stalled_step_count_the_resizes_and_buffers_of_its_rebuffer()
         .into_iter()
         .map(|(_, _, d)| d.code().as_str().to_owned())
         .collect();
+    let after = cells(&ctx.db);
+    let ch = &pass.out.changes;
+    Ran {
+        codes,
+        area_fp: pass.out.report.area_fp,
+        resizes: ch.upsized + ch.downsized,
+        changed: ch.changed.len(),
+        resized: after
+            .iter()
+            .filter(|(n, c)| before.get(*n).is_some_and(|b| b != *c))
+            .map(|(n, _)| n.clone())
+            .collect(),
+        inserted: after.keys().filter(|n| !before.contains_key(*n)).count(),
+    }
+}
+
+#[test]
+fn the_changes_of_a_stalled_step_count_the_resizes_and_buffers_of_its_rebuffer() {
+    let r = run_case(
+        "a_stuck_worst_endpoint_rebuffers_the_failing_roots.sn",
+        (1, 0.5),
+    );
+    let codes = &r.codes;
     // The step stalled, and its rebuffer resized a driver (`OPT0140`).
     assert!(codes.iter().any(|c| c == "OPT0147"), "{codes:?}");
     assert!(codes.iter().any(|c| c == "OPT0140"), "{codes:?}");
-    let after = cells(&ctx.db);
-    let resized: Vec<&String> = after
-        .iter()
-        .filter(|(n, c)| before.get(*n).is_some_and(|b| b != *c))
-        .map(|(n, _)| n)
-        .collect();
-    let inserted = after.keys().filter(|n| !before.contains_key(*n)).count();
-    let ch = &pass.out.changes;
+    assert!(!codes.iter().any(|c| c == "OPT0242"), "{codes:?}");
+    assert_eq!(r.resizes, r.resized.len() as u64, "{:?}", r.resized);
+    assert_eq!(r.changed, r.resized.len() + r.inserted, "{:?}", r.resized);
+}
+
+/// The second stall round of this case ends worse and is taken back. The cells the step counts
+/// as changed are those that differ between the designs before and after, with nothing of the
+/// round that is gone, the area of the report is that of the design, and the notes of that round (its rebuffer raised `OPT0097`) are dropped
+/// with it: the step ends as it does with one round, whose second search parks the endpoint.
+#[test]
+fn the_changes_of_a_step_leave_out_a_stall_round_that_was_taken_back() {
+    let case = "a_stall_round_that_ends_worse_is_taken_back.sn";
+    let r = run_case(case, (2, 1000.0));
+    let count = |c: &str| r.codes.iter().filter(|x| *x == c).count();
+    assert_eq!(count("OPT0147"), 2, "{:?}", r.codes);
+    assert_eq!(count("OPT0242"), 1, "{:?}", r.codes);
+    // One rebuffer report for the round that stays, none for the one taken back.
+    assert_eq!(count("OPT0097"), 1, "{:?}", r.codes);
+    assert_eq!(r.changed, r.resized.len() + r.inserted, "{:?}", r.resized);
+    let one = run_case(case, (1, 1000.0));
+    assert_eq!(one.codes.iter().filter(|x| *x == "OPT0242").count(), 0);
     assert_eq!(
-        ch.upsized + ch.downsized,
-        resized.len() as u64,
-        "resized {resized:?}, changes {ch:?}"
+        (r.resized, r.inserted, r.changed, r.resizes),
+        (one.resized, one.inserted, one.changed, one.resizes)
     );
-    assert_eq!(
-        ch.changed.len(),
-        resized.len() + inserted,
-        "resized {resized:?}, inserted {inserted}, changes {ch:?}"
-    );
+    // The same design from the same start: the report counts the same area, with the area
+    // of the search before the round that is gone and nothing of the round.
+    assert_eq!(r.area_fp, one.area_fp);
 }

@@ -143,6 +143,10 @@ pub const REVISITS: Code = Code::note("OPT0148");
 pub const RETRIES: Code = Code::note("OPT0231");
 /// The setup repair rebuffered the failing roots where it stalled and started again.
 pub const STALL_REBUFFER: Code = Code::note("OPT0147");
+/// The rebuffer where the setup repair stalled and the repair after it were taken back.
+pub const STALL_TAKEN_BACK: Code = Code::note("OPT0242");
+/// The rebuffer where the setup repair stalled could not be taken back.
+pub const STALL_UNDO_FAILED: Code = Code::error("OPT0243");
 /// The setup repair stalled in a step that places its cells, so it did not rebuffer there.
 pub const STALL_PLACED: Code = Code::note("OPT0149");
 /// The setup repair stalled in a step on a trial placement, so it did not rebuffer there.
@@ -349,6 +353,16 @@ pub const CODES: &[CodeInfo] = &[
         code: STALL_REBUFFER,
         summary: "rebuffer where the setup repair stalled",
         explanation: "The main phase of the setup repair left the endpoint that follows the worst endpoint of the design after `opt.repair_timing.stuck_passes` passes in a row that were not better, and rounds of `opt.repair_timing.stall_rounds` were left. The phase ended on its best state, with no last gasp; the pass `rebuffer` rebuilt the trees of the roots below slack 0 only, keeping a wider tree only when its gain pays for its width under `opt.repair_timing.stall_area_bound` (`OPT0145`, `OPT0146`); then the repair started again from the worst endpoint. The message gives the pass, the endpoints below 0, the bound and the rounds left. Severity: note.",
+    },
+    CodeInfo {
+        code: STALL_TAKEN_BACK,
+        summary: "rebuffer where the setup repair stalled taken back",
+        explanation: "The setup repair rebuffered where its main phase stalled and started again (`OPT0147`). The placed timer judges the state after that repair against the state before the rebuffer: when the worst slack is lower, or the total negative slack is lower at the same worst slack, or the design has more design-rule violations, the rebuffer and the repair after it are taken back with their notes and rows. The repair then goes on from the state before them as it does with no rounds of `opt.repair_timing.stall_rounds` left: the stuck endpoint is parked, and the later endpoints and the last gasp run. The message gives the figures of both states. Severity: note.",
+    },
+    CodeInfo {
+        code: STALL_UNDO_FAILED,
+        summary: "rebuffer where the setup repair stalled could not be taken back",
+        explanation: "The rebuffer where the setup repair stalled and the repair after it were judged worse than the state before them and the database could not undo their transactions. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
     },
     CodeInfo {
         code: STALL_PLACED,
@@ -1115,6 +1129,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 143);
+        assert_eq!(CODES.len(), 145);
     }
 }
