@@ -480,5 +480,5 @@ fn a_two_state_operand_of_a_left_side_takes_0_for_an_x_bit_of_a_constant() {
         .filter(|d| *d.code() == crate::codes::UNKNOWN_TWO_STATE)
         .map(line)
         .collect();
-    assert_eq!(warned, [23, 25, 26, 27, 28, 34]);
+    assert_eq!(warned, [22, 24, 25, 26, 27, 33]);
 }
