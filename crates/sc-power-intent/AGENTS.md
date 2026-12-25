@@ -6,7 +6,7 @@ Layer 3, see `xtask/layers.toml`. The power intent of a design: the extension `p
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-format` and `sc-upf`; never on `sc-app` or `sc-floorplan`. The conversion of the record into the supply nets of the grid check is done where both crates are known.
 - Codes keep the prefix `PWI` (`codes.rs`). One meaning per code; a new failure is a new code.
-- Test: `nix develop -c cargo nextest run -p sc-power-intent`.
+- Test: `./dev cargo nextest run -p sc-power-intent`.
 
 ## Invariants
 

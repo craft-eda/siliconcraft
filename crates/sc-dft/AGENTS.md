@@ -7,7 +7,7 @@ Layer 3, see `xtask/layers.toml`. Owns design for test: the scan chain record (e
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-kernel`, `sc-sat`, `sc-text`, `pathfinding` and `rstar` (the reorder, exact versions as in `sc-pins` and `sc-cts`), `serde`, `serde_json` and `postcard` (the body encoding, exact version as in `sc-db`). No dependency on `sc-app`, the timer, synthesis (`sc-synth` reads the record from this crate) or the equivalence checker; so not on `sc-opt` either; the namer is `sc_db::Names`, which `sc-opt` wraps.
 - Codes use the prefix `DFT`, in `CODES`: `DFT0001` to `DFT0023` the record and the rule check, `DFT0024` to `DFT0045` the insertion, `DFT0046` to `DFT0048` the shift proof, `DFT0049` to `DFT0050` the STIL writer, `DFT0051` to `DFT0059` the reorder, the report and the DEF scan chains, `DFT0060` the shared scan enable, `DFT0061` and `DFT0063` the insertion (the polarity of a flop behind its multiplexer), `DFT0062` the STIL writer (the scan out function of a chain cell).
 - Design page: `design/frontend-and-synthesis/scan-insertion.md`.
-- Test: `nix develop -c cargo nextest run -p sc-dft`.
+- Test: `./dev cargo nextest run -p sc-dft`.
 
 ## Invariants
 

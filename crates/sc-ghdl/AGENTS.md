@@ -7,7 +7,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-worker`, its same-layer exception.
 - Depends on `sc-api` (the knob macro and diagnostics), `sc-worker`, `schemars`, `serde` and `serde_json`.
 - Has no codes. `sc-frontend` re-exports the bundle module, reads the exchange and raises the `RTL` codes.
 - Keep this crate free of `sc-frontend`, `sc-db`, `sc-word` and the other frontend and synthesis crates.
-- Test: `nix develop -c cargo nextest run -p sc-ghdl`.
+- Test: `./dev cargo nextest run -p sc-ghdl`.
 
 ## Invariants
 

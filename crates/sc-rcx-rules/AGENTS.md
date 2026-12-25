@@ -9,7 +9,7 @@ Layer 1, see `xtask/layers.toml`. The reader of OpenRCX extraction rules files (
 - Codes keep the prefix `RCX` (`codes.rs`): `RCX01xx` for the reader.
 - The reader takes the class of each keyword from `CONSTRUCTS` (`constructs.rs`); `data/rcx-inventory.tsv` lists the keywords and forms of the rules reader of OpenRCX with file and function. A new keyword needs a row and an inventory line.
 - `Rules::lookup` follows `extDistRCTable::getComputeRC` and `extDistWidthRCTable::getWidthIndex` of OpenRCX; the differences are on the doc comment of `lookup`.
-- Test: `nix develop -c cargo nextest run -p sc-rcx-rules`. The sky130hd test reads the file under `SC_ORFS`.
+- Test: `./dev cargo nextest run -p sc-rcx-rules`. The sky130hd test reads the file under `SC_ORFS`.
 
 ## Invariants
 

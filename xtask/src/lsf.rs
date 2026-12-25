@@ -237,7 +237,7 @@ pub fn job_script(
     let words: Vec<String> = command.iter().map(|w| quote(w)).collect();
     let _ = writeln!(
         s,
-        "exec nix develop {} -c {remote}{}",
+        "exec ./dev {} {remote}{}",
         quote(&format!(".#{shell}")),
         words.join(" ")
     );
@@ -519,7 +519,7 @@ mod tests {
             "export MBX_GC_MAX_TOTAL_SIZE=300GiB\n",
             "export SILICONCRAFT_BUILD_CACHE=mbx MBX_DISPLAY=plain\n",
             "cd '/nfs/wt/my tree' || exit 1\n",
-            "exec nix develop '.#synth' -c cargo xtask ci 'it'\\''s'\n",
+            "exec ./dev '.#synth' cargo xtask ci 'it'\\''s'\n",
         ] {
             assert!(s.contains(want), "{want:?} not in\n{s}");
         }
@@ -537,16 +537,11 @@ mod tests {
     fn a_job_does_not_take_over_the_mbx_run_of_the_submit_host() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let nix = dir.path().join("nix");
-        fs::write(&nix, "#!/bin/sh\nenv\n").unwrap();
-        fs::set_permissions(&nix, fs::Permissions::from_mode(0o755)).unwrap();
+        let dev = dir.path().join("dev");
+        fs::write(&dev, "#!/bin/sh\nenv\n").unwrap();
+        fs::set_permissions(&dev, fs::Permissions::from_mode(0o755)).unwrap();
         let setup = dir.path().join("env.sh");
-        let path = dir.path().display();
-        fs::write(
-            &setup,
-            format!("export PATH={path}:$PATH MBX_FROM_SETUP=kept\n"),
-        )
-        .unwrap();
+        fs::write(&setup, "export MBX_FROM_SETUP=kept\n").unwrap();
         let site = Site {
             scratch: dir.path().join("scratch"),
             setup: Some(setup),
@@ -664,7 +659,7 @@ mod tests {
             s.ends_with(" lsf-remote /home/me/remote.env cargo 'a b'\n"),
             "{s}"
         );
-        assert!(s.contains("exec nix develop '.#synth' -c bash -c '"), "{s}");
+        assert!(s.contains("exec ./dev '.#synth' bash -c '"), "{s}");
         let off = job_script(&site(), Path::new("/r"), "/r", "synth", &cmd);
         assert!(!off.contains("remote"), "{off}");
     }

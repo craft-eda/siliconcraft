@@ -11,7 +11,7 @@ Layer 4, a command crate (`command-layer` in `xtask/layers.toml`). Holds the opt
 - The unit tests of the module files are here; the tests that run a command through the registry or a flow are `sc-app` `tests/it/opt_*.rs`.
 - `predict.rs`, `reference.rs`, `regions.rs` and `size_input.rs` are the hidden readers of the benchmark harness (`xtask-stack`: `bench timing-correlate`, `bench buffered-model`): each loads a checkpoint into a `Db` of its own through a `Host` (`sc_app::harness_host()`: the checkpoint loader and the reader of a `NAME=VALUE` setting, which hold the section and knob registries of `sc-app`), reads the timer, and keeps no clock (the caller passes `now`). They are not passes: serial reads, one timer at a time.
 - `tests/passes.rs` (`harness = false`, because `datatest-stable` makes one test per case file) runs the cases under `tests/passes/**/*.sn`: netlist text with constraints and placement (`sc_libbuild::netlist_text`), a command from the `RUN:` line (`<command> [<knob>=<value> ...] [<json>]`), the printed result and the emitted diagnostics against the `CHECK` lines, a function check by the Liberty truth tables (`tests/passes_support/function.rs`) and the faults of `MUTATE:` (`repair_design.skip_last_move` (case `tests/passes/optimize/trees_buffer_a_net_over_its_capacitance_limit.sn`) and the engine faults from `sc_opt::hooks`, `remap.corrupt_splices` from `sc_synth::rewrite::Hooks`). The runner is here because the commands are layer 4; the cases move to `sc-opt` with the engines. The libraries are in `tests/libs/`.
-- Test: `nix develop -c cargo nextest run -p sc-cmd-timing`.
+- Test: `./dev cargo nextest run -p sc-cmd-timing`.
 
 ## Invariants
 

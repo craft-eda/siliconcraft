@@ -7,7 +7,7 @@ Layer 3, see `xtask/layers.toml`. Owns the design rules of routed shapes: the ru
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-kernel` and `rstar`. No engine, no timer, no floorplan: supply connections come in as a function of the caller. `sc-floorplan` depends on this crate (the short check of `floorplan.pdn_check` runs `check_tiled` over the special shapes), so a change of the short rule changes that check. `Engine::check_shorts`, `Store::shorts_only` and `check_tiled_shorts` run the short rule alone (the shorts of the full check, `the_short_only_check_is_the_shorts_of_the_full_check`), and `extract::shapes_where` keeps only the shapes a caller accepts, in the task that makes them.
 - Codes use the prefix `DRC`, in `CODES`: `DRC0001` to `DRC0020` one code per rule kind (`DRC0020` is the one rule that reads the route segments of the design, `right_way.rs`, not the shapes), `DRC0090` the report note, `DRC0201` to `DRC0206` the antenna ratios over a limit, `DRC0210` to `DRC0217` and `DRC0290` the antenna notes and the thickness warning, `DRC0101` to `DRC0106` the rules and shapes read.
 - Design pages: `design/routing/rule-checker.md`, `design/routing/antenna-check.md`.
-- Test: `nix develop -c cargo nextest run -p sc-drc`.
+- Test: `./dev cargo nextest run -p sc-drc`.
 
 ## Invariants
 

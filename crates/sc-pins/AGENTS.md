@@ -7,7 +7,7 @@ Layer 2, see `xtask/layers.toml`. Owns the I/O pin geometry that every pin step 
 - Depends on `sc-api`, `sc-core` and `sc-db` (library layers), `serde` and `postcard` for the record, `toml` for the rule file, `pathfinding` (pinned, `kuhn_munkres_min` for the section assignment) and `rayon`. No dependency on a step or an engine.
 - Codes use the prefix `PIN`, in `CODES`. `PIN0053` is the one warning.
 - Design pages: `design/floorplan/floorplan-init.md` (the pin geometry and slots), `design/floorplan/pin-rules.md` (the port rules, the steps and the check), `design/floorplan/pin-assignment.md` (the slot assignment and its measurements). Reference page of the rule file: `formats/pin-rules.md`.
-- Test: `nix develop -c cargo nextest run -p sc-pins`.
+- Test: `./dev cargo nextest run -p sc-pins`.
 
 ## Invariants
 

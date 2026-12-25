@@ -11,7 +11,7 @@ All tools come from the Nix flake:
 nix develop
 ```
 
-Run single commands with `nix develop -c <command>`.
+Run single commands with `./dev <command>`, or `./dev .#synth <command>` for another shell of the flake. It is the same shell as `nix develop -c <command>`, but `nix develop` copies every tracked file into the Nix store for each commit and each changed tree, and `./dev` copies only the files the shells are made from.
 
 ## Build from source
 
@@ -73,7 +73,7 @@ cargo xtask lsf --wait -- cargo nextest run -p sc-db      # wait, print the end 
 cargo xtask lsf --shell synth --cores 32 --mem-gib 96 --wait -- cargo xtask ci --full
 ```
 
-The job runs the command in the checkout inside `nix develop .#<shell>` (default `default`). The checkout and the log (`target/lsf/<name>.<job id>.log`) are on the shared file system; `TMPDIR`, the target folder (`<scratch>/target/<checkout name>-<hash>`) and the build cache are on the local disk of the host. A later job of the same checkout on the same host finds its target folder; on another host the build cache of that host restores what it has. `--wait` looks at the job every 30 seconds.
+The job runs the command in the checkout with `./dev .#<shell>` (default `default`). The checkout and the log (`target/lsf/<name>.<job id>.log`) are on the shared file system; `TMPDIR`, the target folder (`<scratch>/target/<checkout name>-<hash>`) and the build cache are on the local disk of the host. A later job of the same checkout on the same host finds its target folder; on another host the build cache of that host restores what it has. `--wait` looks at the job every 30 seconds.
 
 The site values are local git config of the repository, never committed:
 

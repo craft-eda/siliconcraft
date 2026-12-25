@@ -23,7 +23,7 @@ Layer 3, see `xtask/layers.toml`. Maps the Word IR (read with sc-word's text rea
 
 ## Tests
 
-- `nix develop -c cargo nextest run -p sc-equiv-word`
+- `./dev cargo nextest run -p sc-equiv-word`
 - Design pages: `design/equivalence-check/index.md`.
 - Wires: `to_model` turns the attach list into `Model::wires` (`Cx::wires`) and leaves out the input pin of each `load` member, as the other mappings do. Test: `tests/it/wires.rs` (the flat wires of the model equal `WordIr::flat_wires`).
 - A `memory` of `R` rows of `W` bits is `R` model registers of `W` bits named as the element registers of `sroa` are: row `k` is the run of bits `(R-1-k)*W` to `(R-k)*W` of the name of the memory (`sc_equiv_model::RegName::part`; the name names all `R * W` bits, `WRD0158`) with the clock of its write ports (a constant 0 when it has none, so the rows keep their value), and its value is their concatenation. Row `k` after the edge applies the write ports in order of their priority (`(row & ~m) | (data & m)`, `m` = mask where `en` is 1 and the address is `k`), so the later port wins; an address past the last row hits no row (`array_index` as for `array_inject`), and `read_port` is the `array_get` tree on the concatenation. The ports apply by their priority (`WordIr::memory_ports`). A register of the module that shares a bit with the name of the memory is `WRD0158`, raised by the verifier when the text is read. Test: `a_memory_maps_to_one_register_for_each_row_with_the_meaning_of_the_page` checks the model against an oracle in the test written from the format page (the crate may not use the evaluators of `sc-word`).

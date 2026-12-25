@@ -8,7 +8,7 @@ Layer 1, see `xtask/layers.toml`. Reads and writes AIGER 1.9 (ASCII and binary):
 - Codes use the prefix `BIT` (`BIT0201` to `BIT0214` for the reader, `BIT0301`, `BIT0304` and `BIT0305` for the writer), in `CODES` (`src/codes.rs`). `BIT0302` and `BIT0303` belong to the conversions in `sc-bit`.
 - The AIGER inventory is `data/aiger-inventory.tsv`; `cargo xtask coverage` checks it against `src/constructs.rs`.
 - Design page: `design/frontend-and-synthesis/bit-ir.mdx`.
-- Test: `nix develop -c cargo nextest run -p sc-aiger`.
+- Test: `./dev cargo nextest run -p sc-aiger`.
 
 ## Invariants
 

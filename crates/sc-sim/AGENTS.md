@@ -13,7 +13,7 @@ Layer 2, see `xtask/layers.toml`. The shared bit-parallel simulation kernel. Dep
 - the dispatch (`simd.rs`): `multiversion` compiles the two hot loops (a task of the evaluation, the counting of a chunk of rows) for AVX-512, AVX2 and SSE4.2 and picks the best at run time. The loops stay plain Rust.
 
 - Design page: `design/frontend-and-synthesis/simulation-kernel.md` (word layout, bound, SIMD choice and numbers, `W`, isolation).
-- Test: `nix develop -c cargo nextest run -p sc-sim`. The measure tests are ignored and run in release: `cargo nextest run --release -p sc-sim --run-ignored only --no-capture measure_w` (knobs in the file).
+- Test: `./dev cargo nextest run -p sc-sim`. The measure tests are ignored and run in release: `cargo nextest run --release -p sc-sim --run-ignored only --no-capture measure_w` (knobs in the file).
 
 ## Invariants
 

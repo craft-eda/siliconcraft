@@ -7,7 +7,7 @@ Layer 4, a command crate (`command-layer` in `xtask/layers.toml`). Holds the `bl
 - Depends on `sc-api`, `sc-kernel`, `sc-blocks`, `sc-bundle`, `schemars` and `serde`. Never `sc-app`.
 - Codes: none of its own; the commands raise the `BLK` codes of `sc-blocks` and the `BND` codes of `sc-bundle`.
 - Reference: `formats/blocks.md`. Design: `design/placement/blocks.md`.
-- Test: `nix develop -c cargo nextest run -p sc-cmd-blocks`; the commands end to end are the help examples (`cargo xtask help-examples`), over a small bundle that the setup of the help examples writes.
+- Test: `./dev cargo nextest run -p sc-cmd-blocks`; the commands end to end are the help examples (`cargo xtask help-examples`), over a small bundle that the setup of the help examples writes.
 
 ## Invariants
 

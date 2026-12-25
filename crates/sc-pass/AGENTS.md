@@ -13,7 +13,7 @@ Layer 2, see `xtask/layers.toml` (same-layer use of `sc-kernel`, for `Env` and `
 
 The crate knows no IR and no diagnostic code of an IR. Subjects are newtypes in the crate that owns the IR (`sc-synth`: `WordSubject`, `BitSubject`). The default pipelines of the commands and the checks that tie them to a command are in `sc-app` (`passes.rs`). Design page: `design/platform/pass-infrastructure.md`.
 
-Depends on `sc-api` and `sc-kernel`. Test: `nix develop -c cargo nextest run -p sc-pass`.
+Depends on `sc-api` and `sc-kernel`. Test: `./dev cargo nextest run -p sc-pass`.
 
 ## Invariants
 

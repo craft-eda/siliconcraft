@@ -6,7 +6,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db`, its same-layer exception. The
 
 - Depends on `sc-api`, `sc-core` and `sc-db`; `proptest` only with the `testing` feature.
 - No codes of its own: a `Dialect` carries the syntax code of the IR that uses the toolkit, and the callers pass the other codes.
-- Test: `nix develop -c cargo nextest run -p sc-irtext --features testing`.
+- Test: `./dev cargo nextest run -p sc-irtext --features testing`.
 
 ## Invariants
 

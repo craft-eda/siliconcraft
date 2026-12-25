@@ -7,8 +7,8 @@ Layer 2 (same-layer exception: `sc-kernel`), see `xtask/layers.toml`. Owns SAT s
 - Depends on `sc-api`, `sc-kernel` and `batsat` (MIT). It does not depend on `sc-worker`.
 - `batsat` is the patched copy `third-party/batsat` (one public method, `set_decision_var`; see its `UPSTREAM.md`), through the workspace `[patch.crates-io]`. `SatSolver::restrict_decisions` restricts the search to a set of variables: `BatSolver` turns the flag off for the variables of the last set and those made since, then on for the new set, so a call costs the two sets; variables made while restricted are not decision variables; `reset` and `lift_decisions` lift the restriction. The caller keeps the contract on the trait: every variable a call can reach is in the set or fixed by propagation from it. An engine that does not restrict ignores the call. `decision_vars` counts the variables that may be decided on.
 - Codes use the prefix `SAT`, in `CODES`.
-- Design page: `design/platform/sat-solving.md`. Measure the default with `nix develop -c cargo xtask sat-budget`.
-- Test: `nix develop -c cargo nextest run -p sc-sat`.
+- Design page: `design/platform/sat-solving.md`. Measure the default with `./dev cargo xtask sat-budget`.
+- Test: `./dev cargo nextest run -p sc-sat`.
 
 ## Invariants
 

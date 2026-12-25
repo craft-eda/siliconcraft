@@ -292,7 +292,7 @@ pub fn run(root: &Path, only: Only, out: Option<PathBuf>) -> Result<()> {
         }
         // The child sees the variable, so a shell without `vhs` fails instead of looping.
         return cmd::run_with(
-            "nix",
+            "./dev",
             &shell_args(only, out.as_deref()),
             None,
             &[("SC_SCREENSHOTS_IN_SHELL", "1")],
@@ -344,9 +344,7 @@ pub fn run(root: &Path, only: Only, out: Option<PathBuf>) -> Result<()> {
 
 fn shell_args(only: Only, out: Option<&Path>) -> Vec<&str> {
     let mut a = vec![
-        "develop",
         ".#demo",
-        "-c",
         "cargo",
         "xtask",
         "screenshots",
@@ -636,7 +634,7 @@ mod tests {
     #[test]
     fn the_demo_shell_command_names_the_part_and_the_folder() {
         let a = shell_args(Only::Gui, Some(Path::new("/x")));
-        assert_eq!(&a[..3], ["develop", ".#demo", "-c"]);
+        assert_eq!(&a[..2], [".#demo", "cargo"]);
         assert!(a.ends_with(&["--only", "gui", "--out", "/x"]));
     }
 

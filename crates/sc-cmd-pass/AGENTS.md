@@ -11,4 +11,4 @@ Layer 4, a command crate (`command-layer` in `xtask/layers.toml`). Holds the gen
 - Codes: `PCM0001` (input file), `PCM0002` (output file), `PCM0003` (reader failed without a diagnostic), `PCM0004` (header names no IR); the `SYN15xx` codes of the pipeline.
 - Two examples, one for each IR, read `crates/sc-app/help/data/width_reduce.sw` and `unread.sb`.
 
-Test: `nix develop -c cargo nextest run -p sc-cmd-pass`.
+Test: `./dev cargo nextest run -p sc-cmd-pass`.

@@ -7,7 +7,7 @@ Layer 3, see `xtask/layers.toml`. Owns the floorplan: `init` (`init.rs`) turns a
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-pins`, `sc-drc` (the short rule of `floorplan.pdn_check` and the spacing query of the build; the pair is listed under `same-layer` in `xtask/layers.toml`, and `sc-drc` has no dependency on this crate) and `sc-kernel` (its job), `serde` and `postcard` for the `pdn` record and `rayon`.
 - `tracks.rs` also has `add_tracks`, which adds planned patterns to a transaction.
 - Design pages: `design/floorplan/floorplan-init.md`, `design/floorplan/routing-tracks.md`, `design/floorplan/power-grid.md`, `design/floorplan/macro-placement.md`.
-- Test: `nix develop -c cargo nextest run -p sc-floorplan`.
+- Test: `./dev cargo nextest run -p sc-floorplan`.
 
 ## Invariants
 

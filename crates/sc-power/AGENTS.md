@@ -12,7 +12,7 @@ Layer 3, see `xtask/layers.toml`; same layer as `sc-timing`, whose timer it read
 - `rules.rs` (the model and the rule of each kind of net), `solve.rs` (components and sweeps).
 - `activity.rs`: `propagate` gives `Activities` (by net of the timing graph, and by design net through `Activities::get`) from the clocks of the mode of the timer, the defaults of `PowerKnobs`, user values and the cell functions. The rules for inputs, clocks, registers, latches and clock gates are in its module comment and on the design page.
 - Codes use the prefix `PWR`, in `codes.rs`. Knobs `power.*` in `knobs.rs`. `sc-app` registers both.
-- Test: `nix develop -c cargo nextest run -p sc-power`. The ignored tests in `tests/it/measure.rs` measure the cost (`SC_POWER_IBEX` is the folder of the plain netlist and SDC of `bench/reference/ibex-routed`).
+- Test: `./dev cargo nextest run -p sc-power`. The ignored tests in `tests/it/measure.rs` measure the cost (`SC_POWER_IBEX` is the folder of the plain netlist and SDC of `bench/reference/ibex-routed`).
 
 ## Invariants
 

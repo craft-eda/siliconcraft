@@ -12,7 +12,7 @@ Layer 3 (see `xtask/layers.toml`), beside `sc-power`, which it may use. The repl
 - `run.rs`: `replay` samples the trace at the rising edge of the clock (`sc_wave`), evaluates the graph per block of `64 x W` cycles (`sc_sim`), counts toggles and the cycles at 1 of every node and adds the block to the counters of the cells before the carry moves on.
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-kernel`, `sc-power`, `sc-sim` and `sc-wave`. Never on `sc-app`; the command is registered there.
 - Codes use the prefix `RPL`, in `codes.rs`; `sc-app` registers them.
-- Test: `nix develop -c cargo nextest run -p sc-replay`.
+- Test: `./dev cargo nextest run -p sc-replay`.
 
 ## Invariants
 

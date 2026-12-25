@@ -7,7 +7,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception 
 - Depends on `sc-api` (diagnostics), `sc-bundle` (the parts; `BlockKind`, `Routing` and the orientation codes are its types), `sc-core` (geometry, orientation maps, `hier_name` for every path test), `sc-kernel`, `serde` and `toml`.
 - Codes use the prefix `BLK`, in `CODES`: `BLK0001` to `BLK0006` reading, `BLK0010` to `BLK0034` the model, `BLK0041` to `BLK0052` resolve, `BLK0060` to `BLK0072` notes and warnings.
 - Format page: `formats/blocks.md`. Design page: `design/placement/blocks.md`.
-- Test: `nix develop -c cargo nextest run -p sc-blocks`.
+- Test: `./dev cargo nextest run -p sc-blocks`.
 
 ## Invariants
 

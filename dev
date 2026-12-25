@@ -1,0 +1,33 @@
+#!/bin/sh
+# Runs a command in a dev shell of `flake.nix`: ./dev [.#SHELL] COMMAND [ARGUMENT]...
+#
+# The same shells as `nix develop [.#SHELL] -c COMMAND`. `nix develop` copies every tracked file of
+# the repository into the Nix store, once per commit and per changed tree. This script gives Nix a
+# folder with only the files the shells are made from, so the copy is small and all commits and
+# worktrees with the same shell definition share it. A package made from the whole repository
+# (`.#siliconcraft`) needs `nix build`.
+set -eu
+root=$(cd "$(dirname "$0")" && pwd)
+shell=default
+case "${1:-}" in
+  .\#*) shell=${1#.\#}; shift ;;
+esac
+if [ $# -eq 0 ]; then
+  echo "usage: ./dev [.#SHELL] COMMAND [ARGUMENT]..." >&2
+  exit 2
+fi
+files="flake.nix flake.lock nix workers"
+key=$(cd "$root" && list=$(find $files -type f | LC_ALL=C sort) &&
+  { echo "$list"; echo "$list" | git hash-object --stdin-paths; } | git hash-object --stdin)
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/siliconcraft/dev
+if [ ! -d "$cache/$key" ]; then
+  # The rename makes the folder appear complete, also when two shells start at once (`-T`, which
+  # macOS does not have, keeps the later one from moving its folder into the first).
+  mkdir -p "$cache"
+  part=$(mktemp -d "$cache/part.XXXXXX")
+  (cd "$root" && cp -R $files "$part")
+  chmod 755 "$part"
+  mv -T "$part" "$cache/$key" 2>/dev/null || [ -d "$cache/$key" ] || mv "$part" "$cache/$key"
+  rm -rf "$part"
+fi
+exec nix develop "path:$cache/$key#$shell" -c "$@"

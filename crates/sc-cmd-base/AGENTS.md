@@ -14,4 +14,4 @@ Layer 4 (bottom of the command layer), see `xtask/layers.toml`. Holds the items 
 
 - Depends only on `sc-api`, `sc-kernel`, `serde_json` and `toml`. Never depends on another layer-4 crate or on `sc-app`.
 - Every code in `CODES` is registered in `sc-app/src/codes.rs` (`registered()`) and has a valid `APP` prefix and `Severity:` sentence.
-- Test: `nix develop -c cargo nextest run -p sc-cmd-base`.
+- Test: `./dev cargo nextest run -p sc-cmd-base`.

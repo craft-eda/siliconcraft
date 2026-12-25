@@ -8,7 +8,7 @@ Layer 1, see `xtask/layers.toml`. The SDC reader and writer: parse model (`model
 - Codes use the prefix `SDC`, in `CODES`.
 - The `testing` feature exposes `fuzz` (the entry point and the seeds, for the `fuzz/` crate).
 - Listed under `[readers] crates` in `xtask/layers.toml`. Design pages: `design/platform/crate-layering.md`, `design/formats-and-io/sdc-reader.mdx`, `design/timing/constraint-model.md`.
-- Test: `nix develop -c cargo nextest run -p sc-sdc`.
+- Test: `./dev cargo nextest run -p sc-sdc`.
 
 ## Invariants
 

@@ -13,7 +13,7 @@ Layer 3, see `xtask/layers.toml`. The RTL side: the slang AST JSON reader, the o
 
 ## Tests
 
-- `nix develop -c cargo nextest run -p sc-equiv-rtl`
+- `./dev cargo nextest run -p sc-equiv-rtl`
 - Feature `testing` holds `fuzz_one` and fakes.
 - Every mapping module exports `SUPPORTED` (`sc_api::coverage::Construct` rows, `Supported` or `Ignored`, enum as context and value as name); `constructs()` is the inventory `data/slang-kinds.tsv` with the listed kinds `Supported` and the rest refused (`EQV0101`). Regenerate the inventory with `cargo xtask equiv kinds` under `nix develop .#synth`.
 - `tests/it/read.rs` reads the recorded worker output `tests/ast/*.json` (from `tests/rtl/read_*.sv`; `cargo xtask equiv record|check|control|measure`, all under `nix develop .#synth`) and damaged copies of it. Fixtures are rewritten only by `equiv record`.

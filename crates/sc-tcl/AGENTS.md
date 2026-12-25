@@ -19,4 +19,4 @@ Layer 6, see `xtask/layers.toml`. The Tcl front end of flow scripts: `siliconcra
 ## Recurring mistakes
 
 - Do not use `molt_forked::Interp::eval` at the top level for a nested evaluation; inside a command use `eval_value` so `break`, `continue` and `return` keep their codes.
-- Tests: `nix develop -c cargo nextest run -p sc-tcl`. The integration tests include the test commands of `sc-app` by path (`tests/it/main.rs`).
+- Tests: `./dev cargo nextest run -p sc-tcl`. The integration tests include the test commands of `sc-app` by path (`tests/it/main.rs`).

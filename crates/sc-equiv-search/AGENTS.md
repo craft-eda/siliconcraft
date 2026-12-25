@@ -15,6 +15,6 @@ Layer 3, see `xtask/layers.toml`. What finds an answer for `sc-equiv` and is not
 
 ## Tests
 
-- `nix develop -c cargo nextest run -p sc-equiv-search`
+- `./dev cargo nextest run -p sc-equiv-search`
 - `record` reads the record file `equiv-record` (std only, untrusted, never panics, no allocation by a count of the file, every construct classified in `RecordNotes`); `seeds_of` pairs its names with the gold registers.
 - Design pages: `design/equivalence-check/index.md`, `design/equivalence-check/search.md`.

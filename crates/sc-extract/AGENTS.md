@@ -7,7 +7,7 @@ Layer 3, see `xtask/layers.toml`. Builds the RC networks of routed nets from the
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-drc`, `sc-kernel`, `sc-rcx-rules` and `rstar` (the neighbour index of each layer; the same crate and version as `sc-drc`). From `sc-drc`: the rectangle of a wire (`extract::seg_rect_at`) and the shapes of vias, the touching pairs and the union-find of the antenna check (`antenna::union`); connectivity and the attach of pins are decided on these shapes, not by a second implementation. Never on `sc-app`; the command is in `sc-app`.
 - Codes use the prefix `EXT`, in `codes.rs`. `sc-app` registers them.
 - The database stores no connectivity: nodes come from the coordinates of segment ends, via points and pin points, per layer. Do not add a connectivity table for this.
-- Test: `nix develop -c cargo nextest run -p sc-extract`.
+- Test: `./dev cargo nextest run -p sc-extract`.
 
 ## Invariants
 

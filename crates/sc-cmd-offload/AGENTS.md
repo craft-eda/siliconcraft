@@ -7,7 +7,7 @@ Layer 4, a command crate (`command-layer` in `xtask/layers.toml`). Holds the off
 - Depends on `sc-api`, `sc-kernel`, `sc-worker`, `serde`, `serde_json`, `schemars` and `toml`. Never `sc-app`.
 - Codes: none of its own; the commands raise the `WRK02xx` codes of `sc-worker`.
 - Reference pages: `formats/offload.md` (configuration, engine manifest, job contract). Design: the offload section of `design/platform/worker-processes.md`. Guide: `guide/working/threads.mdx#remote-jobs`.
-- Test: `nix develop -c cargo nextest run -p sc-cmd-offload`; the commands end to end are the help examples (`cargo xtask help-examples`), on a host of this machine with the engine `sc-test-engine` of `sc-worker`, which the help examples build. `poll_s` of 0 is refused before anything is sent (`WRK0218`).
+- Test: `./dev cargo nextest run -p sc-cmd-offload`; the commands end to end are the help examples (`cargo xtask help-examples`), on a host of this machine with the engine `sc-test-engine` of `sc-worker`, which the help examples build. `poll_s` of 0 is refused before anything is sent (`WRK0218`).
 
 ## Invariants
 

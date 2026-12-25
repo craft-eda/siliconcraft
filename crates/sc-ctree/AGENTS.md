@@ -7,7 +7,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception.
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-kernel`, `serde` and `postcard` (the body encoding, exact version as in `sc-db`). No dependency on the timer or any engine; the clock sources come from the caller (`ClockSource`).
 - Codes use the prefix `CTR`, in `CODES`: `CTR00xx` adoption (`CTR0003` a loop, `CTR0007` a trace that gives no tree, `CTR0008` trees that meet, `CTR0009` a clock on an output port, `CTR0010` every clock on one), `CTR01xx` the reasons a record is dropped (`CTR0101` an edit the hook cannot follow, `CTR0102` placement, `CTR0103` compaction, `CTR0104` no library set, `CTR0105` a kernel limit, `CTR0106` a trace that gives no tree; one `DropReason` each), `CTR02xx` removal, `CTR03xx` user data and the report.
 - Design page: `design/cts/tree-building.md` (section "The clock tree record").
-- Test: `nix develop -c cargo nextest run -p sc-ctree`.
+- Test: `./dev cargo nextest run -p sc-ctree`.
 
 ## Invariants
 

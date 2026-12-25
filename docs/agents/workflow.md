@@ -54,7 +54,7 @@ Before a task is dispatched, its write-up says:
 
 ## Merging
 
-- While working, an agent runs the tests of the crates it touches (`nix develop -c cargo nextest run -p <crate>`). The gate is the CI run inside `cargo xtask merge`; the agent does not run `cargo xtask ci` before it.
+- While working, an agent runs the tests of the crates it touches (`./dev cargo nextest run -p <crate>`). The gate is the CI run inside `cargo xtask merge`; the agent does not run `cargo xtask ci` before it.
 - A push to `main` whose exact tree passed `cargo xtask ci` locally gets `[skip ci]`, except a push that changes docs inputs (the docs selection of `cargo xtask ci`): the head commit then gets the trailer `Local-CI: <tree hash>` (written by `cargo xtask merge` after its CI run passed on that tree), and the push workflow runs `cargo xtask local-ci`: for a valid trailer it skips `cargo xtask ci` and only builds and publishes the docs; for a missing or different one (a direct push, a cherry-pick, a hand edit) it runs `cargo xtask ci --affected`. Anyone who can push to `main` can also write the trailer; it saves a redundant run among trusted pushers and is not an access control, and the nightly full run is the backstop. The nightly run publishes the docs too. Agents never run `--full` when GitHub CI or the nightly run will.
 - The implementer runs the one review round itself (a reviewer agent, fix, report the verdict) before handing back. The lead adds a second round only for soundness findings: a wrong verdict, a false pass, a crash. The review checks that no new function or type duplicates one in the workspace.
 - Land finished branches as a train: `cargo xtask merge <a> <b> <c>` runs about one CI run for all of them and drops a branch that conflicts or fails. An agent working through small tickets lands 3 to 4 per train; the lead puts the branches of agents that finish together into one train. A finished branch does not wait for a train that is not ready.
@@ -63,5 +63,5 @@ Before a task is dispatched, its write-up says:
 - An agent reports a fix as soon as it lands; long measurements follow as a separate report.
 - After a push to `main`, fast-forward the main checkout (`git merge --ff-only origin/main`, only when it is clean): worktrees branch from its local HEAD.
 - After every push, check `gh run list --limit 3` and fix a failing run first. A local pass does not replace it. A run whose `ci` job stays queued means the VM runner never registered: look at the `launch` job, then `gh run rerun`.
-- The CI inside `cargo xtask merge` runs in the dev shell of the merge worktree (`nix develop <worktree> -c cargo xtask ci`), not in that of the checkout that started the merge, so a change of `flake.nix` is tested as it will be used.
+- The CI inside `cargo xtask merge` runs in the dev shell of the merge worktree (`<worktree>/dev cargo xtask ci`), not in that of the checkout that started the merge, so a change of `flake.nix` is tested as it will be used.
 - Check the exit code of a merge run before closing an issue.

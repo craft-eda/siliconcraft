@@ -7,7 +7,7 @@ Layer 1, see `xtask/layers.toml`. The placement bundle: a library-free exchange 
 - Depends on `sc-api` (the diagnostic type), `sc-core` (`geom::Orient`; `digest` for the hex form of a hash; `names::plain_file_name`), `blake3` (with `rayon`), `bytemuck`, `rayon`, `serde` and `serde_json`. No database.
 - Columns are read into owned vectors, not mapped: `sc-mmap` maps a private copy for a file another process may touch, which costs the same as the read, and the bundle files are written by other processes.
 - Format pages: `formats/placement-bundle.md`. Design page: `design/placement/placement-bundle.md`.
-- Test: `nix develop -c cargo nextest run -p sc-bundle`.
+- Test: `./dev cargo nextest run -p sc-bundle`.
 
 ## Invariants
 

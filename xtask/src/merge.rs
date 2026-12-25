@@ -674,22 +674,13 @@ fn main_checkout(from: &Path) -> Result<PathBuf> {
 }
 
 /// The command of the CI step: `cargo xtask ci --base origin/main` in the dev shell of the merge
-/// worktree (`nix develop <worktree>`), so that the merged tree is tested as it will be used: its
+/// worktree (`<worktree>/dev`), so that the merged tree is tested as it will be used: its
 /// flake, not that of the checkout that started the merge, gives the tools and the environment
 /// (a change of the flake is tested by the merge that lands it).
 fn ci_command(dir: &Path) -> (String, Vec<String>) {
-    let args = [
-        "develop",
-        &dir.display().to_string(),
-        "-c",
-        "cargo",
-        "xtask",
-        "ci",
-        "--base",
-        "origin/main",
-    ];
+    let args = ["cargo", "xtask", "ci", "--base", "origin/main"];
     (
-        "nix".to_owned(),
+        dir.join("dev").display().to_string(),
         args.iter().map(|s| (*s).to_owned()).collect(),
     )
 }
@@ -819,9 +810,8 @@ mod tests {
     #[test]
     fn the_merge_ci_runs_in_the_dev_shell_of_the_merged_tree() {
         let (program, args) = super::ci_command(Path::new("/w/merge"));
-        assert_eq!(program, "nix");
-        assert_eq!(&args[..4], ["develop", "/w/merge", "-c", "cargo"]);
-        assert_eq!(&args[4..], ["xtask", "ci", "--base", "origin/main"]);
+        assert_eq!(program, "/w/merge/dev");
+        assert_eq!(args, ["cargo", "xtask", "ci", "--base", "origin/main"]);
     }
 
     use super::*;

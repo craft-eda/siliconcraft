@@ -16,4 +16,4 @@ Layer 1, see `xtask/layers.toml`. The sandboxed Tcl interpreter that flow script
 ## Recurring mistakes
 
 - Do not use `Interp::eval` for a nested evaluation inside a command; use `eval_value` so `break`, `continue` and `return` keep their codes.
-- Tests: `nix develop -c cargo nextest run -p sc-tclcore`.
+- Tests: `./dev cargo nextest run -p sc-tclcore`.

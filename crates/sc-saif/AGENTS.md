@@ -9,7 +9,7 @@ Layer 1, see `xtask/layers.toml`. The SAIF reader (`read.rs`) and model (`model.
 - The construct table (`constructs.rs`) and `data/saif-inventory.tsv` come from Annex I: every keyword of Table I.1, every syntax box, the lexical forms; each inventory row has clause, syntax box and printed page. One rule for the citation: every box that holds the keyword (for a keyword in a place the grammar does not allow, the box of that place). `cargo xtask coverage` checks them against each other, and `tests/it/constructs.rs` has one small file per row. A new keyword or form needs a row, an inventory line and a case.
 - There is no ignored class: every construct of the annex goes into the model. A construct the reader would skip needs its own code, a row class and a test.
 - Names stay as the file spells them (escapes included); `names.rs` decodes, normalises and finds bus bits. `Saif::walk_entries` gives both forms of every entry without allocating per entry.
-- Test: `nix develop -c cargo nextest run -p sc-saif`. The ignored tests `measure_large_backward_file` and `measure_flat_backward_file` (`tests/it/measure.rs`) time a read of a generated file (`SC_SAIF_NETS`); run each in its own process in a release build. The numbers on the design page come from them.
+- Test: `./dev cargo nextest run -p sc-saif`. The ignored tests `measure_large_backward_file` and `measure_flat_backward_file` (`tests/it/measure.rs`) time a read of a generated file (`SC_SAIF_NETS`); run each in its own process in a release build. The numbers on the design page come from them.
 - `fuzz::saif` reads and walks a file; keep it equal to the checks of the walk.
 
 ## Invariants

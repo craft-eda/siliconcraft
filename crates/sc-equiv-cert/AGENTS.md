@@ -26,8 +26,8 @@ Layer 3, see `xtask/layers.toml`. The certificate stage: the checker of a proof 
 
 ## Tests
 
-- `nix develop -c cargo nextest run -p sc-equiv-cert` (an in-process DPLL stands in for the solver).
-- `nix develop .#synth -c cargo nextest run -p sc-equiv-cert agree --run-ignored only`: agreement with the pinned certifaiger, real tools.
+- `./dev cargo nextest run -p sc-equiv-cert` (an in-process DPLL stands in for the solver).
+- `./dev .#synth cargo nextest run -p sc-equiv-cert agree --run-ignored only`: agreement with the pinned certifaiger, real tools.
 - `agree.rs` also checks the certificates of the hold-constant sign-off fixtures (`hold-*.{model,witness}.aig`, recorded once): both checkers must accept each.
 - `agree.rs` also checks the certificates of the runs with held inputs (`scan-*.{model,witness}.aig`, recorded once): both checkers must accept each.
 - `agree.rs` also checks the don't-care certificates (`dc-reg*.aig`, recorded once): the guarded witness is accepted by both checkers, the unguarded one rejected by both with the same failed checks.

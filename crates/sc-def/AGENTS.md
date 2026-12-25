@@ -8,7 +8,7 @@ Layer 1, see `xtask/layers.toml`. The DEF reader: scanner (`scan.rs`), parse mod
 - Codes use the prefix `DEF`, in `CODES`; numbers `DEF0001` to `DEF0018` are here and the others (`DEF0101` and up) are `sc-io`'s (a range rule in `xtask-stack/src/codes.rs` checks it). `DEF0002`, `DEF0005`, `DEF0006`, `DEF0010` and `DEF0013` are also raised by the loader in `sc-io`, which imports them from here.
 - The `testing` feature exposes `fuzz` (the entry point and the seeds, for the `fuzz/` crate).
 - Listed under `[readers] crates` in `xtask/layers.toml`. Design page: `design/platform/crate-layering.md`, `design/formats-and-io/def-import.mdx`.
-- Test: `nix develop -c cargo nextest run -p sc-def`.
+- Test: `./dev cargo nextest run -p sc-def`.
 
 ## Invariants
 

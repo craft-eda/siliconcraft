@@ -22,10 +22,11 @@ pub const GUI_CRATES: [&str; 3] = ["sc-ui", "sc-render", "sc-craft-adapter"];
 
 /// Files and folders whose change selects the full run: they change every build, the toolchain
 /// or the CI itself.
-const FULL_FILES: [&str; 8] = [
+const FULL_FILES: [&str; 9] = [
     "Cargo.toml",
     "Cargo.lock",
     "clippy.toml",
+    "dev",
     "flake.nix",
     "flake.lock",
     "rust-toolchain",

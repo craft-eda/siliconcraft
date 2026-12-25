@@ -8,7 +8,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-db` and `sc-irtext`, its same-laye
 - Codes use the prefix `WRD`, in `CODES` (`src/codes.rs`).
 - `text::parse` takes a `Txn`; `text::parse_with` takes any `text::RegionSink` (`Txn` implements it, `text::Detached` stores nothing) and `parse` calls it. `tests/it/parse_with.rs` holds the two equal.
 - Design page: `design/frontend-and-synthesis/word-ir.mdx`; the extension mechanism is in `design/platform/extension-sections.md`.
-- Test: `nix develop -c cargo nextest run -p sc-word`.
+- Test: `./dev cargo nextest run -p sc-word`.
 
 ## Invariants
 

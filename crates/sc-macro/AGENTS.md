@@ -7,7 +7,7 @@ Layer 3, see `xtask/layers.toml`; may use `sc-floorplan` and `sc-place`, its sam
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-floorplan` (`allowed_orients`), `sc-kernel`, `sc-place` (the placement model) and `libm`.
 - Codes use the prefix `MAC`, in `CODES`.
 - Design page: `design/floorplan/automatic-macro-placement.md`.
-- Test: `nix develop -c cargo nextest run -p sc-macro`; the command tests are `crates/sc-app/tests/it/place_macros.rs`.
+- Test: `./dev cargo nextest run -p sc-macro`; the command tests are `crates/sc-app/tests/it/place_macros.rs`.
 
 ## Invariants
 

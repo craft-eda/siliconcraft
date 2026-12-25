@@ -7,7 +7,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-kernel`, its same-layer exception.
 - Depends on `sc-api`, `sc-core` (`digest`: the hex form of a digest and the streamed hash of a file; `names::plain_file_name`), `sc-kernel` (also `try_map_costed`, the parallel hash of the offload inputs), `blake3`, `rustix`, `serde` and `serde_json`.
 - Codes use the prefix `WRK`, in `CODES`.
 - Design page: `design/platform/worker-processes.md` (offload: its section "Offload to another host"). Reference of the offload configuration and job files: `formats/offload.md`.
-- Test: `nix develop -c cargo nextest run -p sc-worker`.
+- Test: `./dev cargo nextest run -p sc-worker`.
 
 ## Invariants
 

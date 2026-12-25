@@ -8,7 +8,7 @@ Layer 4, a command crate (`command-layer` in `xtask/layers.toml`). Holds the com
 - Codes: `codes.rs` holds the codes only these commands raise (`APP1429` to `APP1432`, `APP1435` to `APP1438`, `APP1442` to `APP1446`, `APP1469`, `APP1470`; prefix `APP`, as in `sc-app`). `APP0802` (no library) and `APP1428` (no RC corner) are in `sc-kernel`, because `sc-app` raises them too.
 - The tests that run a command through the registry or a flow are `sc-app` `tests/it/cmd_io_*.rs`; the others are unit tests here.
 - `word.rs` has `io.write_word` (the frozen Word IR as `.sw` text) and `io.write_lean` (`sc_word_lean::export`, of the frozen Word IR or of a `.sw` file in `word`; the exporter's errors come back as one diagnostic with the others as related). The Lean library and its differential test are in `sc-word-lean`.
-- Test: `nix develop -c cargo nextest run -p sc-cmd-io`.
+- Test: `./dev cargo nextest run -p sc-cmd-io`.
 
 ## Invariants
 

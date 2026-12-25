@@ -8,7 +8,7 @@ Layer 1, see `xtask/layers.toml`. The LEF reader: scanner (`scan.rs`), parse mod
 - Codes use the prefix `LEF`, in `CODES` (`LEF0001` to `LEF0016`).
 - The `testing` feature exposes `fuzz` (the entry point and the seeds, for the `fuzz/` crate).
 - Listed under `[readers] crates` in `xtask/layers.toml`. Design pages: `design/platform/crate-layering.md`, `design/routing/rule-data.md`.
-- Test: `nix develop -c cargo nextest run -p sc-lef`.
+- Test: `./dev cargo nextest run -p sc-lef`.
 
 ## Invariants
 

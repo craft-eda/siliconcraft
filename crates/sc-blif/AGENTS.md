@@ -7,7 +7,7 @@ Layer 1, see `xtask/layers.toml`. Reads the Berkeley Logic Interchange Format (B
 - Depends on `sc-api` and `sc-aiger`; `proptest` is a dev-dependency.
 - Codes use the prefix `BLF` (`BLF0001` to `BLF0015` errors, `BLF0101` and `BLF0102` notes), in `CODES` (`src/codes.rs`).
 - The BLIF inventory is `data/blif-inventory.tsv`; `cargo xtask coverage` checks it against `src/constructs.rs`. Rows of version `extra` are commands that files of lsils/benchmarks have and the reference does not show; the file that has them is named in the row.
-- Test: `nix develop -c cargo nextest run -p sc-blif`.
+- Test: `./dev cargo nextest run -p sc-blif`.
 
 ## Invariants
 

@@ -14,7 +14,7 @@ Layer 3, see `xtask/layers.toml`. The equivalence model: the IR, the x rules, bi
 
 ## Tests
 
-- `nix develop -c cargo nextest run -p sc-equiv-model`
+- `./dev cargo nextest run -p sc-equiv-model`
 - It never uses `sc-equiv-search`. Feature `mutation-controls` turns on the seeded rule mutations, for the mutation control tests only.
 - Design pages: `design/equivalence-check/index.md`.
 

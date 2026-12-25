@@ -8,7 +8,7 @@ Layer 2, see `xtask/layers.toml`; may use `sc-worker`, its same-layer exception.
 - Has no codes. `sc-frontend` re-exports the bundle module as `exchange::bundle`, reads the exchange and raises the `RTL` codes, among them the notes about the options of a request (`RTL0411` to `RTL0415`).
 - The equivalence checker (`sc-equiv-rtl`) may use this crate and `sc-worker`; it may not use `sc-frontend` (`xtask/AGENTS.md`). Keep this crate free of `sc-frontend`, `sc-db`, `sc-word` and the other frontend and synthesis crates.
 - Design pages: `design/equivalence-check/slang-settings.md` and the RTL frontend page.
-- Test: `nix develop -c cargo nextest run -p sc-slang`. The bundle bytes are checked in `sc-frontend` (`exchange/tests.rs`) and by `cargo xtask frontend check`.
+- Test: `./dev cargo nextest run -p sc-slang`. The bundle bytes are checked in `sc-frontend` (`exchange/tests.rs`) and by `cargo xtask frontend check`.
 
 ## Invariants
 

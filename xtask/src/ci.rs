@@ -406,38 +406,29 @@ fn selected_step(step: Step, root: &Path, mode: &Mode, sel: &Selection) -> Resul
     }
 }
 
+/// Runs `cargo xtask <task>` in the `synth` shell.
+fn in_synth_shell(task: &str) -> Result<()> {
+    eprintln!("$ ./dev .#synth cargo xtask {task}");
+    cmd::run("./dev", &[".#synth", "cargo", "xtask", task])
+}
+
 /// The guide examples run the kit's flows from RTL, which needs the slang worker of the `synth`
-/// shell. In another shell the step runs through `nix develop .#synth`, as the help examples do.
+/// shell. In another shell the step runs through `./dev .#synth`, as the help examples do.
 fn guide_examples(root: &Path) -> Result<()> {
     if std::env::var_os("SC_WORKERS").is_some() {
         return examples::run(root, false, None);
     }
-    eprintln!("$ nix develop .#synth -c cargo xtask examples");
-    cmd::run(
-        "nix",
-        &["develop", ".#synth", "-c", "cargo", "xtask", "examples"],
-    )
+    in_synth_shell("examples")
 }
 
 /// The help examples need the slang worker and the equivalence tools, which only the `synth` shell
-/// has. In another shell the step runs through `nix develop .#synth`, so a stale recorded output
+/// has. In another shell the step runs through `./dev .#synth`, so a stale recorded output
 /// fails the gate wherever it runs; the check itself fails on an example it cannot run.
 fn help_examples() -> Result<()> {
     if std::env::var_os("SC_WORKERS").is_some() {
         return stack::run("help-examples", &[]);
     }
-    eprintln!("$ nix develop .#synth -c cargo xtask help-examples");
-    cmd::run(
-        "nix",
-        &[
-            "develop",
-            ".#synth",
-            "-c",
-            "cargo",
-            "xtask",
-            "help-examples",
-        ],
-    )
+    in_synth_shell("help-examples")
 }
 
 /// The viewer benchmark runs in the explicit full run (nightly) and when the viewer crates
@@ -452,16 +443,12 @@ fn view_bench_runs(mode: &Mode, sel: &affected::Selection) -> bool {
 
 /// The viewer gate on the designs of `bench/view.toml` that run in CI (Ibex). Our synthesis needs
 /// the slang worker and the pinned RTL, which only the `synth` shell has, so the step runs
-/// through `nix develop .#synth` in another shell, like the help examples.
+/// through `./dev .#synth` in another shell, like the help examples.
 fn view_bench() -> Result<()> {
     if std::env::var_os("SC_WORKERS").is_some() {
         return stack::run("view-bench", &[]);
     }
-    eprintln!("$ nix develop .#synth -c cargo xtask view-bench");
-    cmd::run(
-        "nix",
-        &["develop", ".#synth", "-c", "cargo", "xtask", "view-bench"],
-    )
+    in_synth_shell("view-bench")
 }
 
 /// The environment of the test runs: the seed of the property tests, `SC_REQUIRE_ADAPTER` (a

@@ -19,7 +19,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exceptions `sc-kernel`, `sc-sat` an
 - Depends on `sc-api` (the diagnostics of a job error), `sc-kernel`, `sc-sat` and `sc-sim`. Never on `sc-bit`, `sc-word`, `sc-db` or a reader.
 - Users: `sc-check`; `sc-equiv` (`src/cones/`); `sc-synth` for `linear`.
 - Design page: `design/frontend-and-synthesis/equivalence.md` (self-check section).
-- Test: `nix develop -c cargo nextest run -p sc-prove`.
+- Test: `./dev cargo nextest run -p sc-prove`.
 
 ## Invariants
 

@@ -19,7 +19,7 @@ Layer 1, see `xtask/layers.toml`; may use `sc-aiger`, `sc-db` and `sc-irtext`, i
 - Depends on `sc-aiger`, `sc-api`, `sc-core`, `sc-db`, `sc-irtext` and `serde_json`; `sc-alloc-probe` is a dev-dependency. The `testing` feature exposes `fuzz` (`aiger`, `text`, `SEEDS_AIGER`, `SEEDS_TEXT`) to other crates' tests.
 - Codes use the prefix `BIT`, in `CODES` (`src/codes.rs`); the AIGER reader and writer codes (`BIT0201` to `BIT0214`, `BIT0301`, `BIT0304`, `BIT0305`) are in `sc-aiger`.
 - Design pages: `design/frontend-and-synthesis/bit-ir.mdx`, `design/platform/content-identity.md` (the digests and the full compare).
-- Test: `nix develop -c cargo nextest run -p sc-bit`.
+- Test: `./dev cargo nextest run -p sc-bit`.
 
 ## Invariants
 

@@ -7,7 +7,7 @@ Layer 2, see `xtask/layers.toml`. The UPF reader for IEEE Std 1801-2018: it runs
 - Depends on `sc-api`, `sc-core` (for `HierPath`), `sc-format` and `sc-tclcore`; never on `sc-db` or `sc-io`. The design reaches the reader through `DesignView` (`view.rs`), the files through `Files` (`load.rs`); the caller owns both (`Arc` and `Box`, because the interpreter context is `'static`).
 - Codes keep the prefix `UPF` (`codes.rs`). One meaning per code; a new failure is a new code.
 - The construct table (`constructs.rs`) and `data/upf-inventory.tsv` list every command and option of Clauses 6, 7 and 11.1 and Annex D, one row each. `tests/it/inventory.rs` checks both ways. A command or option the reader does not read yet is an `Error` row with `UPF0009`; the task that reads it changes the row.
-- Test: `nix develop -c cargo nextest run -p sc-upf`.
+- Test: `./dev cargo nextest run -p sc-upf`.
 
 ## Invariants
 

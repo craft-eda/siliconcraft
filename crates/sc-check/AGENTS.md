@@ -14,7 +14,7 @@ Layer 3, see `xtask/layers.toml`. Owns the simulation and SAT-sweeping self-chec
 
 - Depends on `sc-api`, `sc-bit`, `sc-kernel`, `sc-prove`, `sc-sat` and `sc-sim`. `sc-app` depends on it for the code registry only.
 - Design page: `design/frontend-and-synthesis/equivalence.md` (self-check section).
-- Test: `nix develop -c cargo nextest run -p sc-check`.
+- Test: `./dev cargo nextest run -p sc-check`.
 
 ## Invariants
 

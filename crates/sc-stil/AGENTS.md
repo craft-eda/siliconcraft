@@ -9,7 +9,7 @@ Layer 1, see `xtask/layers.toml`. The model of a STIL test protocol (`model.rs`:
 - The writer cannot fail. It writes what the model holds; the caller makes the model consistent. The test parser checks the consistency of what it reads (groups, chain lengths).
 - Each block of the writer names the standard it follows (IEEE Std 1450-1999 or its extension 1450.1-2005). A statement that is not in 1450-1999 is marked 1450.1. No clause number is written that was not read in the standard text.
 - No STIL crate on crates.io fits (see the design page `design/frontend-and-synthesis/scan-insertion`), so the writer and the test parser are ours.
-- Test: `nix develop -c cargo nextest run -p sc-stil`.
+- Test: `./dev cargo nextest run -p sc-stil`.
 
 ## Invariants
 
