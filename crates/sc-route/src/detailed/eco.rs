@@ -1,0 +1,382 @@
+//! ECO routing: the repair started from the routed metal of a design, in which some nets
+//! changed (a pin added or removed, a cell moved, a net new).
+//!
+//! The reference reads the routing of the database as the initial routing of each net and, in its
+//! first iterations, routes only the nets that have none and keeps the others (`RipUpMode::INCR`
+//! of `FlexDR.cpp`, `FlexDRWorker::initNets` in `OpenROAD` at the pinned commit; key
+//! `openroad-drt-dr`); the violations that remain are the markers of the later rows. The same
+//! split is made here:
+//!
+//! - [`plan`] finds the changed nets from the metal: a net with a pin that no access via of the
+//!   metal reaches, a net whose pins the metal does not join, a net with metal that joins none of
+//!   its pins, a net with no metal. Their metal is dropped; every other net keeps its metal
+//!   shape by shape, with the pin points it ends at.
+//! - The guide of each net is the `GCell`s of its metal, with an L of guide from each pin off it
+//!   (`prep::guide_of`); a net with no metal gets the tree of [`crate::guide_tree`] in the box
+//!   of its pins.
+//! - Row 0 routes the changed nets only, in the clips their guides meet, with the track
+//!   assignment of those nets only. Rows 1 and 2 (rip up every net of a clip) do not run, the
+//!   later rows run as in a full route: the violations of the metal now, wherever they are,
+//!   start their clips. A violation of a moved cell with a wire is such a marker.
+//!
+//! **Cost.** One pass over the design builds the shapes and checks every tile once; the search
+//! work is that of the clips that meet a changed net or a violation. The passes over the nets
+//! (plan, guides, tidy) run in chunks in parallel and read each net alone.
+
+use sc_core::geom::{Point, Rect};
+
+use super::graph::Kit;
+use super::prep::cell_of;
+use super::{
+    DetailedInput, DetailedOptions, DetailedResult, GGuideVia, GWire, RoutedNet, RoutedVia,
+    RoutedWire, Terminal, connected, has_dangling, has_set,
+};
+use crate::guide_tree::{CellRect, region_tree};
+use crate::rows::RowUnits;
+use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
+use sc_drc::Store;
+use sc_kernel::Job;
+
+/// The metal an ECO starts from.
+pub struct Start<'a> {
+    /// The routed metal of each net of the input, in order: what the design holds.
+    pub metal: &'a [RoutedNet],
+}
+
+/// Why a net is routed again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The net has no metal and two pins or more.
+    New,
+    /// A pin of the net has no access via in the metal, or the metal does not join its pins.
+    OpenPin,
+    /// The net has metal that joins none of its pins.
+    Dangling,
+}
+
+/// What an ECO found and did.
+#[derive(Clone, Debug, Default)]
+pub struct EcoReport {
+    /// The nets found changed, by index into the input, ascending, with the reason.
+    pub changed: Vec<(u32, Why)>,
+    /// The nets whose metal differs from the start, by index into the input, ascending.
+    pub rerouted: Vec<u32>,
+}
+
+/// The result of [`route_eco`].
+#[derive(Debug)]
+pub struct EcoResult {
+    /// The routes of every net, the opens and the repair, as for a full route.
+    pub result: DetailedResult,
+    /// The changed and the rerouted nets.
+    pub report: EcoReport,
+}
+
+/// What the pass keeps of the plan.
+pub(super) struct Plan {
+    /// The input with the guide of every net made from its metal.
+    pub input: DetailedInput,
+    /// The nets routed again by row 0.
+    pub changed: Vec<bool>,
+    pub why: Vec<(u32, Why)>,
+    /// The terminals of the nets whose pins end at another point than the first one (empty for
+    /// the others).
+    pub terms: Vec<Vec<Terminal>>,
+    /// The routes the repair starts from.
+    pub routes: Vec<RoutedNet>,
+}
+
+/// Nets per task.
+const GRAIN: usize = 1 << 9;
+/// The `GCell`s the box of the pins of a net with no metal grows by, for its guide.
+const MARGIN: u16 = 2;
+
+/// The terminals of net `k` at the points the metal ends its pins at: of each pin the first
+/// point (the preferred one, then the others) whose access via the metal holds, or the preferred
+/// point of a pin on metal. `None` when a pin has no such point.
+fn resolve(input: &DetailedInput, k: usize, metal: &RoutedNet) -> Option<Vec<Terminal>> {
+    let net = &input.nets[k];
+    let mut vias: Vec<(u32, i32, i32)> = metal
+        .vias
+        .iter()
+        .map(|v| (v.via, v.at.x, v.at.y))
+        .collect();
+    vias.sort_unstable();
+    let has = |t: &Terminal| match t.via {
+        Some(v) => vias.binary_search(&(v, t.at.x, t.at.y)).is_ok(),
+        None => true,
+    };
+    net.terminals
+        .iter()
+        .enumerate()
+        .map(|(p, first)| {
+            std::iter::once(first)
+                .chain(net.alts.get(p).into_iter().flatten())
+                .find(|t| has(t))
+                .copied()
+        })
+        .collect()
+}
+
+/// The guide of net `k`: the `GCell`s of its metal, or the tree in the box of its pins.
+fn guide_of_metal(kit: &Kit<'_>, input: &DetailedInput, k: usize, metal: &RoutedNet) -> (Vec<GWire>, Vec<GGuideVia>) {
+    let mut wires: Vec<GWire> = Vec::new();
+    let mut vias: Vec<GGuideVia> = Vec::new();
+    for w in &metal.wires {
+        let horizontal = kit.layers[usize::from(w.layer)].horizontal;
+        let (ax, ay) = (cell_of(kit.xs, w.a.x), cell_of(kit.ys, w.a.y));
+        let (bx, by) = (cell_of(kit.xs, w.b.x), cell_of(kit.ys, w.b.y));
+        if horizontal {
+            wires.push((w.layer, ay, ax.min(bx), ax.max(bx)));
+        } else {
+            wires.push((w.layer, ax, ay.min(by), ay.max(by)));
+        }
+    }
+    for v in &metal.vias {
+        let via = &input.vias[v.via as usize];
+        if let Some(l) = kit.layers.iter().position(|x| x.lib == via.bottom)
+            && l + 1 < kit.layers.len()
+        {
+            vias.push((l as u8, cell_of(kit.xs, v.at.x), cell_of(kit.ys, v.at.y)));
+        }
+    }
+    if !wires.is_empty() || !vias.is_empty() {
+        return (wires, vias);
+    }
+    // No metal: the tree of the pins inside their box on every layer.
+    let pins: Vec<(u16, u16)> = input.nets[k]
+        .terminals
+        .iter()
+        .map(|t| (cell_of(kit.xs, t.at.x), cell_of(kit.ys, t.at.y)))
+        .collect();
+    let (Some(x0), Some(x1), Some(y0), Some(y1)) = (
+        pins.iter().map(|p| p.0).min(),
+        pins.iter().map(|p| p.0).max(),
+        pins.iter().map(|p| p.1).min(),
+        pins.iter().map(|p| p.1).max(),
+    ) else {
+        return (wires, vias);
+    };
+    let (nx, ny) = (kit.xs.len() as u16 - 1, kit.ys.len() as u16 - 1);
+    let rects: Vec<CellRect> = (0..kit.layers.len())
+        .map(|l| {
+            (
+                l as u8,
+                x0.saturating_sub(MARGIN),
+                (x1 + MARGIN).min(nx - 1),
+                y0.saturating_sub(MARGIN),
+                (y1 + MARGIN).min(ny - 1),
+            )
+        })
+        .collect();
+    let horizontal: Vec<bool> = kit.layers.iter().map(|l| l.horizontal).collect();
+    let t = region_tree(&horizontal, &rects, &pins);
+    (t.wires, t.vias)
+}
+
+/// What one net gives the plan.
+struct One {
+    why: Option<Why>,
+    terms: Vec<Terminal>,
+    guide: (Vec<GWire>, Vec<GGuideVia>),
+}
+
+/// The routes the repair starts from: the metal of the nets that stay, without the access vias
+/// of the pins that have one point (the store holds those); a changed net starts with the
+/// preferred via of each pin that has a set of points.
+fn start_routes(
+    input: &DetailedInput,
+    metal: &[RoutedNet],
+    changed: &[bool],
+    terms: &[Vec<Terminal>],
+) -> Vec<RoutedNet> {
+    let mut routes: Vec<RoutedNet> = Vec::with_capacity(metal.len());
+    for (k, m) in metal.iter().enumerate() {
+        let net = &input.nets[k];
+        if changed[k] {
+            let vias = net
+                .terminals
+                .iter()
+                .enumerate()
+                .filter(|&(p, _)| has_set(input, k, p))
+                .filter_map(|(_, t)| t.via.map(|v| RoutedVia { via: v, at: t.at }))
+                .collect();
+            routes.push(RoutedNet {
+                wires: Vec::new(),
+                vias,
+            });
+            continue;
+        }
+        let now: &[Terminal] = if terms[k].is_empty() {
+            &net.terminals
+        } else {
+            &terms[k]
+        };
+        let single: Vec<RoutedVia> = now
+            .iter()
+            .enumerate()
+            .filter(|&(p, _)| !has_set(input, k, p))
+            .filter_map(|(_, t)| t.via.map(|v| RoutedVia { via: v, at: t.at }))
+            .collect();
+        let mut r = m.clone();
+        r.vias.retain(|v| !single.contains(v));
+        routes.push(r);
+    }
+    routes
+}
+
+/// Finds the changed nets of `input` from `metal` and makes the start of the repair.
+///
+/// Parallel: nets in chunks, each net read alone. Memory: the clone of the input and the routes.
+pub(super) fn plan(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    metal: &[RoutedNet],
+    phases: &crate::access::Phased<'_>,
+) -> Result<Plan, Diagnostic> {
+    let n = input.nets.len();
+    let chunks: Vec<(usize, usize)> = (0..n)
+        .step_by(GRAIN)
+        .map(|s| (s, (s + GRAIN).min(n)))
+        .collect();
+    let parts: Vec<Vec<One>> = phases.map("eco_plan", &chunks, |_, &(s, e)| {
+        Ok((s..e)
+            .map(|k| {
+                let m = &metal[k];
+                let net = &input.nets[k];
+                let real = net.terminals.len() >= 2;
+                let (why, terms) = match resolve(input, k, m) {
+                    None => (real.then_some(Why::OpenPin), net.terminals.clone()),
+                    Some(t) => {
+                        let why = if !real {
+                            None
+                        } else if !connected(kit, input, &t, m) {
+                            Some(if m.wires.is_empty() && m.vias.is_empty() {
+                                Why::New
+                            } else {
+                                Why::OpenPin
+                            })
+                        } else if has_dangling(kit, input, &t, m) {
+                            Some(Why::Dangling)
+                        } else {
+                            None
+                        };
+                        (why, t)
+                    }
+                };
+                // A net with no metal whose pins are all unresolved is new.
+                let why = match why {
+                    Some(Why::OpenPin) if m.wires.is_empty() && m.vias.is_empty() => Some(Why::New),
+                    w => w,
+                };
+                One {
+                    why,
+                    terms,
+                    guide: guide_of_metal(kit, input, k, m),
+                }
+            })
+            .collect())
+    })?;
+    let mut input = input.clone();
+    let mut changed = vec![false; n];
+    let mut why = Vec::new();
+    let mut terms: Vec<Vec<Terminal>> = vec![Vec::new(); n];
+    let mut k = 0usize;
+    for part in parts {
+        for one in part {
+            let (wires, vias) = one.guide;
+            input.nets[k].wires = wires;
+            input.nets[k].vias = vias;
+            if let Some(w) = one.why {
+                changed[k] = true;
+                why.push((k as u32, w));
+            }
+            if one.terms != input.nets[k].terminals && !changed[k] {
+                terms[k] = one.terms;
+            }
+            k += 1;
+        }
+    }
+    let routes = start_routes(&input, metal, &changed, &terms);
+    Ok(Plan {
+        input,
+        changed,
+        why,
+        terms,
+        routes,
+    })
+}
+
+/// The nets of `after` whose metal differs from `before` (both in the canonical form), ascending.
+pub(super) fn differing(before: &[RoutedNet], after: &[RoutedNet]) -> Vec<u32> {
+    (0..after.len())
+        .filter(|&k| before[k] != after[k])
+        .map(|k| k as u32)
+        .collect()
+}
+
+/// Routes again the nets of `input` that `metal` does not serve, and repairs the violations of
+/// the result, as [`super::route_rows`] does for a full route. `store` holds the fixed shapes and
+/// the access vias of every pin, as for a full route, and no routed metal.
+///
+/// # Errors
+/// As [`super::route`]; `RTE0043` when `metal` has not one entry per net of `input`.
+#[allow(clippy::too_many_arguments, reason = "the inputs of the pass and its callback")]
+pub fn route_eco(
+    input: &DetailedInput,
+    store: Store,
+    metal: &[RoutedNet],
+    options: &DetailedOptions,
+    job: &Job,
+    live: &Live,
+    rows: &RowUnits,
+    on_iter: &mut dyn FnMut(&super::repair::IterDone<'_>),
+) -> Result<EcoResult, Diagnostic> {
+    if metal.len() != input.nets.len() {
+        return Err(Diagnostic::new(
+            crate::codes::SAVED_ROWS,
+            format!(
+                "the ECO cannot start: the metal has {} nets and the input {}",
+                metal.len(),
+                input.nets.len()
+            ),
+        ));
+    }
+    let (result, report) = super::route_inner(
+        input,
+        store,
+        options,
+        job,
+        live,
+        rows,
+        on_iter,
+        &mut super::saved::RowIo::default(),
+        Some(&Start { metal }),
+    )?;
+    Ok(EcoResult {
+        result,
+        report: report.unwrap_or_default(),
+    })
+}
+
+/// A wire of the ECO tests and the caller: the layer and the two ends.
+#[must_use]
+pub fn wire(layer: u8, a: Point, b: Point) -> RoutedWire {
+    RoutedWire { layer, a, b }
+}
+
+/// The box of two points, for the callers that find the clips of a net.
+#[must_use]
+pub fn bbox(a: Point, b: Point) -> Rect {
+    Rect {
+        lo: Point {
+            x: a.x.min(b.x),
+            y: a.y.min(b.y),
+        },
+        hi: Point {
+            x: a.x.max(b.x),
+            y: a.y.max(b.y),
+        },
+    }
+}

@@ -3679,11 +3679,22 @@ fn send_row(
     live.detail(kind, it.iteration, Some(&labels), &by);
 }
 
+/// What an ECO start gives the repair (`eco.rs`).
+pub(super) struct EcoCarry {
+    /// The nets row 0 routes; the others keep their metal.
+    pub changed: Vec<bool>,
+    /// The terminals of the nets whose pins end at other points than the first (empty for the
+    /// others).
+    pub terms: Vec<Vec<Terminal>>,
+}
+
 /// What the repair takes from and gives to saved rows: the state to go on from, and the call that
 /// takes the state after each finished row.
 #[derive(Default)]
 pub(super) struct Carry<'a> {
     pub resume: Option<Carried>,
+    /// An ECO: the nets row 0 routes and the points the other nets end their pins at.
+    pub eco: Option<EcoCarry>,
     #[allow(clippy::type_complexity, reason = "one callback")]
     pub save: Option<&'a mut dyn FnMut(&Carried) -> Result<(), Diagnostic>>,
 }
@@ -3758,6 +3769,7 @@ impl Repair<'_> {
     ) -> Result<Repaired, Diagnostic> {
         let (kit, input, o) = (self.kit, self.input, self.options);
         let resumed = carry.resume.take();
+        let eco = carry.eco.take();
         let on = o.access_points && o.repair_access;
         // The terminals of the nets whose pins moved, now and in the best state.
         let terms_of = |l: &[Vec<saved::T>]| -> Vec<Vec<Terminal>> {
@@ -3765,13 +3777,15 @@ impl Repair<'_> {
                 .map(|ts| ts.iter().map(saved::terminal).collect())
                 .collect()
         };
-        let mut cur_terms: Vec<Vec<Terminal>> = match &resumed {
-            Some(c) => terms_of(&c.terms),
-            None => vec![Vec::new(); input.nets.len()],
+        let mut cur_terms: Vec<Vec<Terminal>> = match (&resumed, &eco) {
+            (Some(c), _) => terms_of(&c.terms),
+            (None, Some(e)) => e.terms.clone(),
+            (None, None) => vec![Vec::new(); input.nets.len()],
         };
-        let mut best_terms: Vec<Vec<Terminal>> = match &resumed {
-            Some(c) => terms_of(&c.best_terms),
-            None => vec![Vec::new(); input.nets.len()],
+        let mut best_terms: Vec<Vec<Terminal>> = match (&resumed, &eco) {
+            (Some(c), _) => terms_of(&c.best_terms),
+            (None, Some(e)) => e.terms.clone(),
+            (None, None) => vec![Vec::new(); input.nets.len()],
         };
         let mut report = RepairReport::default();
         // The engine of the fixed shapes and the routes.
@@ -4058,7 +4072,13 @@ impl Repair<'_> {
                 // The clips without a marker run in the first row only.
                 let every = k == 0;
                 // The markers: the violations now, read again at the start of each colour.
-                let flow = flow_state.next(viols.len(), row);
+                // An ECO routes the nets without metal in row 0; rows 1 and 2, which rip up every
+                // net of a clip, are the reference's incremental iterations and have nothing to do.
+                let flow = if eco.is_some() && (k == 1 || k == 2) {
+                    Flow::Skip
+                } else {
+                    flow_state.next(viols.len(), row)
+                };
                 let size = growth.size(row);
                 let row_owned = Row { size, ..*row };
                 let row = &row_owned;
@@ -4067,7 +4087,7 @@ impl Repair<'_> {
                     kit,
                     &sc_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
                 );
-                let (mut wins, ids, rows, colours) = match flow {
+                let (mut wins, mut ids, mut rows, colours) = match flow {
                     Flow::Skip => (Vec::new(), Vec::new(), Vec::new(), 0),
                     Flow::Optimization => {
                         growth.start();
@@ -4093,8 +4113,39 @@ impl Repair<'_> {
                 };
                 let (clip_map, row0_members, ta_metal) = if first_row {
                     let m = initdr::ClipMap::new(&wins);
-                    let mem = initdr::members(self.guides, &m, wins.len());
-                    (m, mem, Some(initdr::TaMetal::new(kit, self.ta)))
+                    let mut mem = initdr::members(self.guides, &m, wins.len());
+                    if let Some(e) = &eco {
+                        // Only the clips a changed net meets run, with the changed nets only.
+                        for l in &mut mem {
+                            l.retain(|&n| e.changed[n as usize]);
+                        }
+                        let keep: Vec<bool> = mem.iter().map(|l| !l.is_empty()).collect();
+                        let drop_by = |i: usize| keep[i];
+                        let mut i = 0;
+                        wins.retain(|_| {
+                            i += 1;
+                            drop_by(i - 1)
+                        });
+                        let mut i = 0;
+                        ids.retain(|_| {
+                            i += 1;
+                            drop_by(i - 1)
+                        });
+                        let mut i = 0;
+                        rows.retain(|_| {
+                            i += 1;
+                            drop_by(i - 1)
+                        });
+                        let mut i = 0;
+                        mem.retain(|_| {
+                            i += 1;
+                            drop_by(i - 1)
+                        });
+                        let m = initdr::ClipMap::new(&wins);
+                        (m, mem, Some(initdr::TaMetal::new(kit, self.ta)))
+                    } else {
+                        (m, mem, Some(initdr::TaMetal::new(kit, self.ta)))
+                    }
                 } else {
                     (initdr::ClipMap::new(&[]), Vec::new(), None)
                 };

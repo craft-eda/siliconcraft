@@ -26,6 +26,7 @@
 )]
 
 pub mod counters;
+pub mod eco;
 pub(crate) mod flows;
 pub(crate) mod graph;
 pub(crate) mod incr;
@@ -468,6 +469,26 @@ pub fn route_rows(
     on_iter: &mut dyn FnMut(&repair::IterDone<'_>),
     io: &mut saved::RowIo<'_>,
 ) -> Result<DetailedResult, Diagnostic> {
+    route_inner(input, store, options, job, live, rows, on_iter, io, None).map(|r| r.0)
+}
+
+/// [`route_rows`], or with `eco` the ECO of [`eco::route_eco`].
+#[allow(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "the phases of a pass in order; the inputs and the two callbacks"
+)]
+pub(crate) fn route_inner(
+    input: &DetailedInput,
+    store: Store,
+    options: &DetailedOptions,
+    job: &Job,
+    live: &Live,
+    rows: &RowUnits,
+    on_iter: &mut dyn FnMut(&repair::IterDone<'_>),
+    io: &mut saved::RowIo<'_>,
+    eco: Option<&eco::Start<'_>>,
+) -> Result<(DetailedResult, Option<eco::EcoReport>), Diagnostic> {
     // The search memories of the windows are freed when the step ends, however it ends.
     let _release = window::release_at_end();
     let tech_arc = store.tech().clone();
@@ -498,6 +519,12 @@ pub fn route_rows(
     let pairs = choose_vias(input, tech)?;
     let mut notes = Vec::new();
     let kit = kit_of(input, pairs, tech, options, &mut notes)?;
+    // An ECO plans first: the changed nets, the guides from the metal, the start routes.
+    let plan = match eco {
+        Some(e) => Some(eco::plan(&kit, input, e.metal, &phases)?),
+        None => None,
+    };
+    let input: &DetailedInput = plan.as_ref().map_or(input, |p| &p.input);
     let ids: Vec<(usize, usize)> = (0..input.nets.len())
         .step_by(1 << 10)
         .map(|s| (s, (s + (1 << 10)).min(input.nets.len())))
@@ -511,10 +538,29 @@ pub fn route_rows(
     let guides: Vec<NetGuide> = guides.into_iter().flatten().collect();
     // Track assignment reads the guides and the fixed shapes; row 0 of the repair starts from its
     // wires.
-    let ta = crate::ta::run(&kit, input, &guides, &store, &[], job, live)?;
+    // An ECO routes the changed nets from track assignment; the others keep their metal.
+    let ta_guides: Option<Vec<NetGuide>> = plan.as_ref().map(|p| {
+        guides
+            .iter()
+            .enumerate()
+            .map(|(k, g)| if p.changed[k] { g.clone() } else { NetGuide::default() })
+            .collect()
+    });
+    let ta = crate::ta::run(
+        &kit,
+        input,
+        ta_guides.as_deref().unwrap_or(&guides),
+        &store,
+        &[],
+        job,
+        live,
+    )?;
     notes.extend(ta.report.notes.iter().cloned());
     // Row 0 of the repair makes the first routes: the store holds the access vias only.
-    let mut routes: Vec<RoutedNet> = vec![RoutedNet::default(); input.nets.len()];
+    let mut routes: Vec<RoutedNet> = match &plan {
+        Some(p) => p.routes.clone(),
+        None => vec![RoutedNet::default(); input.nets.len()],
+    };
     let sets = options.access_points && options.repair_access;
     let r = repair::Repair {
         live,
@@ -531,7 +577,7 @@ pub fn route_rows(
     let mut fixed = store.into_shapes();
     if sets {
         // A resumed run holds the access vias in the saved metal.
-        if carry_resumes {
+        if carry_resumes || plan.is_some() {
             phases.serial("swap_access", || drop_preferred_vias(&mut fixed, input));
         } else {
             access_into_routes(&mut fixed, input, &mut routes, &phases);
@@ -539,6 +585,10 @@ pub fn route_rows(
     }
     let mut carry = repair::Carry {
         resume: resumed,
+        eco: plan.as_ref().map(|p| repair::EcoCarry {
+            changed: p.changed.clone(),
+            terms: p.terms.clone(),
+        }),
         ..repair::Carry::default()
     };
     let has_save = io.save.is_some();
@@ -560,24 +610,44 @@ pub fn route_rows(
     let chunks: Vec<&[u32]> = net_ids.chunks(1 << 12).collect();
     let routes_ref: &[RoutedNet] = &routes;
     let terms_ref: &[Vec<Terminal>] = &final_terms;
+    let tidy_of = |r: &RoutedNet, k: usize, terms: &[Vec<Terminal>]| {
+        let mut r = r.clone();
+        let terminals = repair::terminals_now(terms, input, k);
+        for t in terminals {
+            if let Some(v) = t.via {
+                r.vias.push(RoutedVia { via: v, at: t.at });
+            }
+        }
+        r.vias.sort_unstable();
+        r.vias.dedup();
+        split_at_junctions(&kit, input, &mut r);
+        let open = !connected(&kit, input, terminals, &r);
+        (r, open)
+    };
     let tidy = phases.map("tidy", &chunks, |_, c| {
         Ok(c.iter()
-            .map(|&k| {
-                let mut r = routes_ref[k as usize].clone();
-                let terminals = repair::terminals_now(terms_ref, input, k as usize);
-                for t in terminals {
-                    if let Some(v) = t.via {
-                        r.vias.push(RoutedVia { via: v, at: t.at });
-                    }
-                }
-                r.vias.sort_unstable();
-                r.vias.dedup();
-                split_at_junctions(&kit, input, &mut r);
-                let open = !connected(&kit, input, terminals, &r);
-                (r, open)
-            })
+            .map(|&k| tidy_of(&routes_ref[k as usize], k as usize, terms_ref))
             .collect::<Vec<_>>())
     })?;
+    // The nets of an ECO whose metal differs from what it started with, in the same form.
+    let eco_report = match (&plan, eco) {
+        (Some(p), Some(e)) => {
+            let before: Vec<RoutedNet> = phases.map("tidy", &chunks, |_, c| {
+                Ok(c.iter()
+                    .map(|&k| tidy_of(&e.metal[k as usize], k as usize, &p.terms).0)
+                    .collect::<Vec<_>>())
+            })?
+            .into_iter()
+            .flatten()
+            .collect();
+            let after: Vec<RoutedNet> = tidy.iter().flatten().map(|x| x.0.clone()).collect();
+            Some(eco::EcoReport {
+                changed: p.why.clone(),
+                rerouted: eco::differing(&before, &after),
+            })
+        }
+        _ => None,
+    };
     drop(routes);
     let mut routes = Vec::with_capacity(input.nets.len());
     let mut opens = Vec::new();
@@ -597,13 +667,16 @@ pub fn route_rows(
             ),
         ));
     }
-    Ok(DetailedResult {
-        routes,
-        opens,
-        repair: report,
-        notes,
-        ta,
-    })
+    Ok((
+        DetailedResult {
+            routes,
+            opens,
+            repair: report,
+            notes,
+            ta,
+        },
+        eco_report,
+    ))
 }
 
 /// A shape of a via as the store holds it: layer, owner, rectangle.
@@ -776,13 +849,27 @@ fn split_at_junctions(kit: &Kit<'_>, input: &DetailedInput, r: &mut RoutedNet) {
     r.wires = out;
 }
 
-/// True when the shapes of `r` connect all the terminals of `net`: per layer the rectangles
-/// that touch are one, a via joins its two pads. Reads the routes only, none of the search.
-#[allow(clippy::cast_possible_truncation, reason = "shape counts of one net")]
-fn connected(kit: &Kit<'_>, input: &DetailedInput, terminals: &[Terminal], r: &RoutedNet) -> bool {
-    if terminals.len() < 2 {
-        return true;
+/// The union of the shapes of one net: per layer the rectangles that touch are one, a via joins
+/// its two pads. The items are the shapes of the route first, then the terminals from `t0` on.
+struct Joined {
+    parent: Vec<u32>,
+    t0: usize,
+}
+
+impl Joined {
+    fn find(&mut self, mut a: u32) -> u32 {
+        let p = &mut self.parent;
+        while p[a as usize] != a {
+            p[a as usize] = p[p[a as usize] as usize];
+            a = p[a as usize];
+        }
+        a
     }
+}
+
+/// The shapes of `r` joined; reads the routes only, none of the search.
+#[allow(clippy::cast_possible_truncation, reason = "shape counts of one net")]
+fn join(kit: &Kit<'_>, input: &DetailedInput, terminals: &[Terminal], r: &RoutedNet) -> Joined {
     // Items: (layer, rect).
     let mut items: Vec<(u8, Rect)> = Vec::new();
     let mut joins: Vec<(u32, u32)> = Vec::new();
@@ -823,37 +910,66 @@ fn connected(kit: &Kit<'_>, input: &DetailedInput, terminals: &[Terminal], r: &R
     for t in terminals {
         items.push((t.layer, Rect { lo: t.at, hi: t.at }));
     }
-    let mut parent: Vec<u32> = (0..items.len() as u32).collect();
-    fn find(p: &mut [u32], mut a: u32) -> u32 {
-        while p[a as usize] != a {
-            p[a as usize] = p[p[a as usize] as usize];
-            a = p[a as usize];
-        }
-        a
-    }
-    let union = |p: &mut [u32], a: u32, b: u32| {
-        let (a, b) = (find(p, a), find(p, b));
+    let mut j = Joined {
+        parent: (0..items.len() as u32).collect(),
+        t0,
+    };
+    let union = |j: &mut Joined, a: u32, b: u32| {
+        let (a, b) = (j.find(a), j.find(b));
         if a != b {
-            p[a.max(b) as usize] = a.min(b);
+            j.parent[a.max(b) as usize] = a.min(b);
         }
     };
     for (a, b) in joins {
-        union(&mut parent, a, b);
+        union(&mut j, a, b);
     }
     let mut order: Vec<u32> = (0..items.len() as u32).collect();
     order.sort_unstable_by_key(|&i| (items[i as usize].0, items[i as usize].1.lo.x, i));
     for (s, &i) in order.iter().enumerate() {
         let (li, ri) = items[i as usize];
-        for &j in &order[s + 1..] {
-            let (lj, rj) = items[j as usize];
+        for &j2 in &order[s + 1..] {
+            let (lj, rj) = items[j2 as usize];
             if lj != li || rj.lo.x > ri.hi.x {
                 break;
             }
             if rj.lo.y <= ri.hi.y && ri.lo.y <= rj.hi.y {
-                union(&mut parent, i, j);
+                union(&mut j, i, j2);
             }
         }
     }
-    let root = find(&mut parent, t0 as u32);
-    (t0..items.len()).all(|k| find(&mut parent, k as u32) == root)
+    j
+}
+
+/// True when the shapes of `r` connect all the terminals of `net`.
+#[allow(clippy::cast_possible_truncation, reason = "shape counts of one net")]
+fn connected(kit: &Kit<'_>, input: &DetailedInput, terminals: &[Terminal], r: &RoutedNet) -> bool {
+    if terminals.len() < 2 {
+        return true;
+    }
+    let mut j = join(kit, input, terminals, r);
+    let t0 = j.t0;
+    let n = j.parent.len();
+    let root = j.find(t0 as u32);
+    (t0..n).all(|k| j.find(k as u32) == root)
+}
+
+/// True when a shape of `r` is joined to none of the terminals: metal that leads nowhere.
+#[allow(clippy::cast_possible_truncation, reason = "shape counts of one net")]
+fn has_dangling(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    terminals: &[Terminal],
+    r: &RoutedNet,
+) -> bool {
+    if terminals.len() < 2 {
+        return false;
+    }
+    let mut j = join(kit, input, terminals, r);
+    let (t0, n) = (j.t0, j.parent.len());
+    let mut roots: Vec<u32> = (t0..n).map(|k| j.find(k as u32)).collect();
+    roots.sort_unstable();
+    (0..t0).any(|k| {
+        let root = j.find(k as u32);
+        roots.binary_search(&root).is_err()
+    })
 }

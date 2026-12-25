@@ -17,6 +17,7 @@ mod analysis;
 mod antenna;
 mod common;
 mod detailed;
+mod eco;
 mod edges;
 mod estimator;
 mod instantgr;
