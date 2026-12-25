@@ -16,7 +16,7 @@ Decision: every cone has its own claim for one step under a fixed register map, 
 
 Our measurement on `cva6.default` (10,499 output bits, a sky130 netlist of our synthesis with all flops paired): the joint induction proved no output within its work budget, and the claims prove all of them ([Evidence](#evidence)).
 
-A model checker that searches for an invariant of the whole design does not close the gap either: rIC3 1.5.2 [@ric3-cav25] got 60 minutes for each of two frontend checks whose outputs the claims leave open. It decided 0 of 73 outputs of `cvfpu.full` and 0 of 394 of `ibex.full`, with a peak of 10 GB and 7 GB for the whole run.
+A model checker that searches for an invariant of the whole design does not close the gap either: rIC3 1.5.2 [@ric3-cav25] got 60 minutes for each of two frontend checks. It decided 0 of 73 outputs of `cvfpu.full` and 0 of 394 of `ibex.full`, with a peak of 10 GB and 7 GB for the whole run.
 
 ## The claims
 
@@ -411,6 +411,19 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 - **One clock with an asynchronous reset, random modules**: 818 decided modules of the random test, 245 of them with an asynchronous reset, against a check in which every step has the edge. The answer is the same for all 573 others. In the 245, 13 bits that the other check proves have a reachable difference by a pulse of the reset between two edges. 25 more bits, in 13 modules, stay open without a reachable difference at an output. The reachable states of a miter with each register as an output show why: in 8 of these modules a register of the netlist has a wrong value that no output shows, and 5 netlists are right. 4 of these keep a register at its reset value in a flop without the reset (see [Limits](#limits)), and the fifth is proved when free values of the undefined bits count too, which the test forbids there. The same comparison on 1,640 modules with facts, 708 of them with an asynchronous reset: 139 lose a proof, 59 of them with a reachable difference at an output and 66 with a register of a wrong value that no output shows. In 14 the netlist is right: 13 are the case in Limits, and one is again proved when free values count.
 - **What stops the other designs with several clocks**: a clock that logic or a register makes (`serial_link.default`, `taxi.kc705_gmii`, `nvdla.top`, `bsg-manycore.pod_1x1_4x2y`) and a clock that is read as data at an output (`boom.smallv3`, `gemmini.rocket16x16`, `saturn.rocketv256d128`).
 - **Aggregates.** None of the four designs has a `?:` over an unpacked array with a condition that may be x (`TwoState`), so the plain merge changes nothing for them.
+- **The Word IR** (`equiv.frontend`), 16 threads, black boxes as in the elaboration. The host has 28 threads and a high load from other jobs, so the wall times are far above those of a free host:
+
+  | Design | Claims | Outputs proved | Wall | CPU | Peak memory | Mean load |
+  |---|---|---|---|---|---|---|
+  | `ibex.minimal` | 2,401 | 394 of 394 | 44 s | 57 s | 948 MiB | 145 |
+  | `cv32e40p.default` | 2,648 | 232 of 232 | 33 s | 60 s | 1,231 MiB | 145 |
+  | `cva6.default` | 39,440 | 10,499 of 10,499 | 723 s | 3,401 s | 5,785 MiB | 151 |
+  | `cva6.narrow` | 40,664 | 11,723 of 11,723 | 1,350 s | 3,154 s | 4,669 MiB | 498 |
+  | `ibex.full` | 63,936 | 394 of 394 | 1,249 s | 3,941 s | 2,561 MiB | 119 |
+  | `cvfpu.full` | 7,152 | 0 of 73 | 3,808 s | 10,940 s | 2,912 MiB | 336 |
+
+  No claim rests on a fact. `ibex.full` needs the narrow sums: gold computes the sum of the single-cycle multiplier in 35 bits, with the product behind an extension and a `case` that gives it its default again, and the Word IR in 34 bits. With one circuit on both sides the 27 pairs of bits that depended on each other, and kept one thread busy, are gone.
+- **`cvfpu.full` against the Word IR is open.** The run of the table stopped at its limit of 3,600 s with 858 of 7,152 claims open: 164 of the multiply-adds and the outputs, and 694 of the four dividers. The 185 claims of one divider are proved when they are asked alone with chosen values, so these are a matter of the allowance that all claims share. The 164 are not. With the signals of the implementation in the undefined bits 978,085 of 1,256,291 gates of gold agree with one of the Word IR in simulation, against 940,552 with zeros, and every register bit but 11 does. The operands of a multiply-add stay open that reads its own result (`i_fpnew_pace_fma_multi`), with the outputs behind it. 16 of these claims asked alone, with chosen values and the carries of the words, stay open too: the engine finds 22 parts of words among 710 tries, and a try of a hard word uses up to 331,000 conflicts. The gates that differ are small groups (654 at most) between signals that agree, so what is missing is a reason why their inputs exclude each other, not a value.
 
 ## Limits
 
@@ -420,6 +433,7 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 - **A constant register without its asynchronous reset.** A right netlist can stay unproved when a register never leaves its reset value and its flop has no asynchronous reset. The flop is then no entry in a step without the edge. The constant is one, but the samples cannot tell the two apart, and the search can keep the flop. With the constant as the entry the netlist still reads the flop, and what reads it stays open, because no claim says that the flop is constant.
 - **A wrong entry of the record.** It cannot make a wrong verdict. One that no run of the samples contradicts and that is no entry of a flop is not left out, so what reads it stays undecided: a line about a register that the netlist does not have and that only a rare state refutes, for example. Several wrong lines that contradict each other can cost a proof too.
 - **The list of differences.** The search ends with the first generation of runs that shows a difference, so a run that says `different` can leave a wrong output undecided when only a rarer state shows it.
+- **Sums under a condition.** Two sums that are equal only because of what a condition far above excludes are no word for the engine. The solver has to find it in the whole cone ([Evidence](#evidence), `cvfpu.full` against the Word IR).
 - **Deep states.** The search takes some thousand steps from reset. A difference that needs a long program, such as one that turns on a unit, fills its registers and then reads them, can stay undecided.
 - **A stop loses the proofs.** A run that the guard `equiv.time_s` stops before the certificate is checked proves no output. `equiv/points.tsv` and `EQV0033` name the claims that had no answer (`open`) then, and those that failed. A claim that was proved for a step has the status `step`: nothing says yet that what it rests on holds. Which claims have an answer depends on the time, unlike every other output of the check.
 
