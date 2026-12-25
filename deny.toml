@@ -24,10 +24,12 @@ allow = ["OFL-1.1", "Ubuntu-font-1.0"]
 [bans]
 multiple-versions = "warn"
 
-# Git sources: the pinned Tcl interpreter fork and the pinned workstation forks in Cargo.toml.
+# Git sources: the pinned Tcl interpreter fork, the pinned VHDL library and the pinned workstation
+# forks in Cargo.toml.
 [sources]
 unknown-git = "deny"
 allow-git = [
+  "https://github.com/craft-eda/downto",
   "https://github.com/silicon-org/molt-forked",
   "https://github.com/storytold/craft-libs",
   "https://github.com/storytold/egui.git",
