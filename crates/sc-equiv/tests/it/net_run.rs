@@ -588,6 +588,35 @@ fn struct_register_pairs_by_vector_bit_and_proves() {
     assert_eq!(flops, want, "{map:?}");
 }
 
+/// `net_iface_top` as synthesis writes it: the members of the interface port `s` are the ports
+/// `\\s.req ` and `\\s.rsp `, one identifier each, where gold has the port and the member.
+const IFACE: &str = "module net_iface_top (clk_i, \\s.req , \\s.rsp );
+  input clk_i;
+  input [1:0] \\s.req ;
+  output [1:0] \\s.rsp ;
+  wire [1:0] n;
+  sky130_fd_sc_hd__inv_1 i0 (.A(\\s.req [0]), .Y(n[0]));
+  sky130_fd_sc_hd__inv_1 i1 (.A(\\s.req [1]), .Y(n[1]));
+  sky130_fd_sc_hd__dfxtp_1 \\s.rsp_reg[0]  (.CLK(clk_i), .D(n[0]), .Q(\\s.rsp [0]));
+  sky130_fd_sc_hd__dfxtp_1 \\s.rsp_reg[1]  (.CLK(clk_i), .D(n[1]), .Q(\\s.rsp [1]));
+endmodule
+";
+
+#[test]
+fn an_interface_port_on_the_top_pairs_with_the_escaped_names_of_a_netlist() {
+    let d = tempfile::tempdir().unwrap();
+    let mut j = netlist_job(d.path(), "net_iface_top", IFACE);
+    j.clock = clocked(d.path(), "net_iface_top", IFACE).clock;
+    let r = run_netlist(&j, &checker(), &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert_eq!(r.verdict.counts().outputs, 2);
+}
+
 /// `net_pipe` as synthesis writes it: the registers are element 1 of two packed arrays `[0:1]`
 /// (element 0 is combinational), so the flops are named by vector bit, `res_q_reg[1:0]` and
 /// `op_q_reg[1:0]`; gold names the bits `res_q[1][1]` and `op_q[1][1]`.

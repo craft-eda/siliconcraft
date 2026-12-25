@@ -492,7 +492,7 @@ fn check_inst_names(module: &Module, diags: &mut Vec<Diagnostic>) {
 fn check_ports(module: &Module, diags: &mut Vec<Diagnostic>) {
     let mut first: BTreeMap<String, usize> = BTreeMap::new();
     for (k, p) in module.ports.iter().enumerate() {
-        let name = p.name.to_string();
+        let name = p.name.key();
         if let Some(&j) = first.get(&name) {
             diags.push(diag(
                 EQV0309,

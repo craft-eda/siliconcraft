@@ -120,24 +120,24 @@ pub(crate) fn run_with(
         .ports
         .iter()
         .filter(|p| p.dir == Dir::Out)
-        .map(|p| (p.name.pieces[0].prefix.clone(), p.sig))
+        .map(|p| (p.name.key(), p.sig))
         .collect();
     let aig = b.finish().unwrap();
     let ins: Vec<_> = module
         .ports
         .iter()
-        .filter(|p| p.dir == Dir::In && p.name.pieces[0].prefix != clock)
+        .filter(|p| p.dir == Dir::In && p.name.key() != clock)
         .collect();
     let values: Vec<Vec<bool>> = steps
         .iter()
         .map(|st| {
             let mut v = Vec::new();
             for p in &ins {
-                let name = &p.name.pieces[0].prefix;
+                let name = p.name.key();
                 let w = module.sigs[p.sig.index()].width as usize;
                 let text = st
                     .iter()
-                    .find(|(n, _)| n == name)
+                    .find(|(n, _)| *n == name)
                     .map_or("0".repeat(w), |(_, t)| (*t).to_owned());
                 assert_eq!(text.len(), w, "{name}");
                 v.extend(text.chars().rev().map(|c| c == '1'));

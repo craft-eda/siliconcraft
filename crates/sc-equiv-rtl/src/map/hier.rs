@@ -2804,11 +2804,13 @@ fn map_design_inner(
     for id in ast.root_members() {
         let n = ast.node(id).map_err(one)?;
         if n.kind == "Instance" && n.name == top {
-            top_body = Some(body_of(ast, n)?);
+            top_body = Some((body_of(ast, n)?, iface_conns_of(ast, n)?));
             break;
         }
     }
-    let Some(top_body) = top_body else {
+    // The interface ports of the top module are connected to an instance that slang makes for
+    // each: it says the modport and the types, and what is in it is not part of the design.
+    let Some((top_body, ifaces)) = top_body else {
         return Err(one(Diagnostic::new(
             EQV0141,
             format!("the AST has no top instance named `{top}`"),
@@ -2821,7 +2823,7 @@ fn map_design_inner(
         bms: Vec::new(),
         infos: Vec::new(),
     };
-    discover(&mut d, top_body, 0, BTreeMap::new())?;
+    discover(&mut d, top_body, 0, ifaces)?;
     // Parents first: a body is mapped after every body that instantiates it, so the
     // definedness of its inputs is final.
     let n = d.bms.len();

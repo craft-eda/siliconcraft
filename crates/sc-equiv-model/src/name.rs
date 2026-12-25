@@ -326,9 +326,27 @@ impl DeclName {
     /// The key that pairs a port of the golden model with one of the implementation: the pieces
     /// as written, with the trailing range selectors of the last piece dropped (an index selector, `a[0]`, stays). The implementation names a
     /// packed port by its plain name (`d`), the golden model by its declared range (`d[3:0]`);
-    /// both have the key `d`, and the widths are compared apart.
+    /// both have the key `d`, and the widths are compared apart. The key has no quotes: a member of
+    /// an interface port or of an unpacked struct port is two pieces in the golden model (`s.d`)
+    /// and one identifier with a quoted dot in a netlist. A module with two ports of one key is
+    /// refused (`EQV0309`).
     #[must_use]
     pub fn key(&self) -> String {
+        let quoted = self.quoted_key();
+        let mut out = String::with_capacity(quoted.len());
+        let mut chars = quoted.chars();
+        while let Some(c) = chars.next() {
+            out.push(if c == '\\' {
+                chars.next().unwrap_or(c)
+            } else {
+                c
+            });
+        }
+        out
+    }
+
+    /// [`DeclName::key`] with the quotes of the pieces.
+    fn quoted_key(&self) -> String {
         let mut out = String::new();
         for (k, p) in self.pieces.iter().enumerate() {
             if k > 0 {

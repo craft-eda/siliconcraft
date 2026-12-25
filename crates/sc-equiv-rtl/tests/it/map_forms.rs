@@ -12,7 +12,7 @@
 //! with x bits are worked out by hand from the clause or the semantics page.
 
 use sc_api::diag::Code;
-use sc_equiv_model::ir::{Model, Op};
+use sc_equiv_model::ir::{Dir, Model, Op};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_rtl::codes::{EQV0101, EQV0122, EQV0134, EQV0157};
 
@@ -179,4 +179,58 @@ fn strengths_that_decide_are_refused() {
     refused("strength_two", &EQV0134, "`y`");
     refused("strength_port", &EQV0134, "a parent can drive too");
     refused("strength_highz", &EQV0134, "`highz0`");
+}
+
+// ---- interface ports on the top module ----
+
+#[test]
+fn an_interface_port_on_the_top_module_is_one_port_for_each_member() {
+    let m = model("hier_iface_top");
+    let top = &m.modules[m.top.index()];
+    let ports: Vec<String> = top
+        .ports
+        .iter()
+        .map(|p| {
+            let dir = if p.dir == Dir::In { "in" } else { "out" };
+            format!("{dir} {}", p.name)
+        })
+        .collect();
+    assert_eq!(
+        ports,
+        [
+            "in clk",
+            "in s.req[4:0]",
+            "in s.tag[1:0][2:0]",
+            "out s.rsp[3:0]",
+            "out m.req[4:0]",
+            "out m.tag[1:0][2:0]",
+            "in m.rsp[3:0]",
+            "in m.both[7:0]",
+            "in v[1].req[4:0]",
+            "in v[1].tag[1:0][2:0]",
+            "out v[1].rsp[3:0]",
+            "in v[0].req[4:0]",
+            "in v[0].tag[1:0][2:0]",
+            "out v[0].rsp[3:0]",
+        ]
+    );
+    // The logic of the interface is outside: `m.both` is an input, not a copy of `m.req`.
+    let steps: [&[(&str, &str)]; 2] = [
+        &[
+            ("s.req", "11010"),
+            ("s.tag", "101011"),
+            ("m.rsp", "0110"),
+            ("m.both", "00001000"),
+            ("v[1].req", "10010"),
+            ("v[0].req", "00001"),
+            ("v[0].tag", "110000"),
+        ],
+        &[],
+    ];
+    let got = crate::map_ff::run_with(&m, "clk", &steps, &Rules::exact());
+    assert_eq!(got[0]["m.req"], "11011");
+    assert_eq!(got[0]["m.tag"], "110011");
+    assert_eq!(got[0]["v[0].rsp"], "1001");
+    assert_eq!(got[0]["v[1].rsp"], "1101");
+    assert_eq!(got[1]["s.rsp"], "1000");
 }

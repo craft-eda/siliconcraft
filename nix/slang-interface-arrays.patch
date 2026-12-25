@@ -7,7 +7,8 @@ Write to the AST JSON what a reference through an interface names: the path of a
 value (`path`), the dimensions of an interface port (`dims`), and for the connection of an
 interface port the path (`ifacePath`) and the instances (`iface`) that the connection names.
 Without them an element of an array of interface instances is a link to a symbol that the file
-does not hold.
+does not hold. For an interface port of a top module write the interface instance that slang makes
+for it (`ifaceMade`), which no scope holds.
 
 --- a/source/ast/builtins/QueryFuncs.cpp
 +++ b/source/ast/builtins/QueryFuncs.cpp
@@ -132,7 +133,7 @@ does not hold.
  }
  
  PortConnection::PortConnection(const Symbol& port) : port(port) {
-@@ -1977,6 +1984,30 @@
+@@ -1977,6 +1984,72 @@
      builder.finalize();
  }
  
@@ -160,10 +161,52 @@ does not hold.
 +    serializer.endObject();
 +}
 +
++// Writes the interface instance that is made for an interface port of a top module. No scope holds
++// it, so it is written at the connection of the port, with what the ports of the module need: the
++// modports, the types, and the nets and variables of the interface without their initial values.
++static void serializeMade(ASTSerializer& serializer, const Symbol& symbol) {
++    auto start = [&](const Symbol& s) {
++        serializer.startObject();
++        serializer.write("name", s.name);
++        serializer.write("kind", toString(s.kind));
++        serializer.write("addr", uint64_t(uintptr_t(&s)));
++    };
++    start(symbol);
++    if (symbol.kind == SymbolKind::InstanceArray) {
++        serializer.startArray("elements");
++        for (auto elem : symbol.as<InstanceArraySymbol>().elements)
++            serializeMade(serializer, *elem);
++        serializer.endArray();
++    }
++    else if (symbol.kind == SymbolKind::Instance) {
++        auto& body = symbol.as<InstanceSymbol>().body;
++        serializer.writeProperty("body");
++        start(body);
++        serializer.writeLink("definition", body.getDefinition());
++        serializer.startArray("members");
++        for (auto& member : body.members()) {
++            if (member.kind == SymbolKind::Variable || member.kind == SymbolKind::Net) {
++                start(member);
++                serializer.write("type", member.as<ValueSymbol>().getType());
++                if (member.kind == SymbolKind::Net)
++                    serializer.write("netType", member.as<NetSymbol>().netType);
++                serializer.endObject();
++            }
++            else if (member.kind == SymbolKind::Modport || member.kind == SymbolKind::TypeAlias ||
++                     member.kind == SymbolKind::TypeParameter) {
++                serializer.serialize(member, /* inMembersArray */ true);
++            }
++        }
++        serializer.endArray();
++        serializer.endObject();
++    }
++    serializer.endObject();
++}
++
  void PortConnection::serializeTo(ASTSerializer& serializer) const {
      serializer.write("port", port);
      if (port.kind == SymbolKind::InterfacePort) {
-@@ -1984,6 +2015,12 @@
+@@ -1984,6 +2057,19 @@
              serializer.writeLink("ifaceInstance", *connectedSymbol);
          if (modport)
              serializer.writeLink("modport", *modport);
@@ -172,6 +215,13 @@ does not hold.
 +            ref->hierRef.serializePath(serializer, "ifacePath");
 +            serializer.writeProperty("iface");
 +            serializeIface(serializer, *ref->symbol);
++        }
++        // An interface port of a top module has no connection in the source.
++        else if (!expr && connectedSymbol) {
++            serializer.writeProperty("ifaceMade");
++            serializeMade(serializer, *connectedSymbol);
++            serializer.writeProperty("iface");
++            serializeIface(serializer, *connectedSymbol);
 +        }
      }
      else {
