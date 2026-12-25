@@ -655,6 +655,11 @@ const ROUTE_DETAILED_ITER: Kind = Kind {
             class: StopClass::GaveUp,
         },
         Stop {
+            code: "stalled",
+            text: "an ECO ran its rows with no fewer violations of the edit",
+            class: StopClass::GaveUp,
+        },
+        Stop {
             code: "cancelled",
             text: "cancelled; the best state of the iterations that ended is kept",
             class: StopClass::GaveUp,

@@ -208,7 +208,14 @@ pub enum RepairStop {
     /// The job was cancelled after the first iteration ended: the iteration it stopped is
     /// dropped and the best state of the iterations that ended is kept.
     Cancelled,
+    /// An ECO ran [`ECO_PATIENCE`] rows with no fewer violations of its own than before.
+    Stalled,
 }
+
+/// The rows an ECO runs with no fewer violations of the edit before it stops: a row of the
+/// table is one of seven offsets of the clip grid, and a violation that the first block of rows
+/// does not close is left to the full route.
+pub const ECO_PATIENCE: u32 = 8;
 
 impl RepairStop {
     /// The name of the rule, as the output and the note spell it.
@@ -218,6 +225,7 @@ impl RepairStop {
             Self::Clean => "clean",
             Self::Iterations => "iterations",
             Self::Cancelled => "cancelled",
+            Self::Stalled => "stalled",
         }
     }
 }
@@ -4104,6 +4112,7 @@ impl Repair<'_> {
         // is still at hand. Every check of the job is a safe point: the best state is a copy of
         // its own (`take_best`) that only the serial end of an iteration writes, so what a
         // stopped iteration left in the store is never read.
+        let (mut eco_best, mut eco_stall) = (usize::MAX, 0u32);
         let rows_run = (|| -> Result<(), Diagnostic> {
             for k in first_k..=last {
                 search_done.clone_from(&report.search);
@@ -4686,6 +4695,19 @@ impl Repair<'_> {
                         growth: growth.parts(),
                     };
                     save(&carried)?;
+                }
+                if eco.is_some() && k >= 3 {
+                    let left = new_only(&cur.list).len();
+                    if left < eco_best {
+                        eco_best = left;
+                        eco_stall = 0;
+                    } else {
+                        eco_stall += 1;
+                    }
+                    if eco_stall >= ECO_PATIENCE && left > 0 {
+                        report.stop = RepairStop::Stalled;
+                        break;
+                    }
                 }
                 if total == 0 || (eco.is_some() && new_only(&cur.list).is_empty()) {
                     report.stop = RepairStop::Clean;
