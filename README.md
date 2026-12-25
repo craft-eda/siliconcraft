@@ -11,18 +11,26 @@ It turns your RTL into a placed, routed and timed layout, and proves every step 
 
 [![ci](https://github.com/craft-eda/siliconcraft/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/craft-eda/siliconcraft/actions/workflows/ci.yml)
 [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-2f6f9f)](LICENSE)
-[![Status: early development](https://img.shields.io/badge/status-early%20development-c77d2b)](#status)
 
-[**Live demo**](https://demo.craft-eda.org) ·
+[**GUI in the browser**](https://demo.craft-eda.org) ·
 [Getting started](https://docs.craft-eda.org/guide/getting-started/) ·
 [Documentation](https://docs.craft-eda.org) ·
 [Discussions](https://github.com/craft-eda/siliconcraft/discussions)
 
+</div>
+
+> [!WARNING]
+> **Early development.** The quality of results (timing, area, power) is not where we want it yet.
+> Commands, flows, file formats and results change without notice. Do not use SiliconCraft for
+> production tapeouts.
+
+<div align="center">
+
 <a href="https://demo.craft-eda.org"><img src="docs/site/public/demo/workstation.webp" alt="The SiliconCraft workstation with the routed Ibex RISC-V core: the register file and the core in two colours, the hierarchy on the left, the layers on the right and the timing paths below"></a>
 
-*The Ibex RISC-V core, from RTL to a routed layout in the open sky130 process.<br>
-[**Open it in your browser**](https://demo.craft-eda.org): switch the metal layers, colour the blocks,
-follow the worst timing path. Nothing to install.*
+*The GUI with the Ibex RISC-V core, routed in the open sky130 process.<br>
+[**Look around in your browser**](https://demo.craft-eda.org): a saved result, with its layers, blocks
+and timing paths.*
 
 </div>
 
@@ -50,7 +58,7 @@ A flow is a short Tcl script. This one takes a small counter from RTL to a route
 siliconcraft run counter.tcl
 ```
 
-And this one the RISC-V core of the demo, in a few minutes:
+And this one the Ibex core of the picture, in a few minutes:
 
 ```sh
 siliconcraft run flow.tcl
@@ -69,11 +77,6 @@ the results are and how to compare two runs.
 - [Reference](https://docs.craft-eda.org/reference/commands/): every command, setting, diagnostic and format.
 - [Overview](https://docs.craft-eda.org/overview/) and the design pages: why it works the way it
   does, with sources.
-
-## Status
-
-SiliconCraft is in early development. Commands, flows, file formats and results change without
-notice, and nothing is stable. Do not use it for production tapeouts.
 
 ## Contributing
 
