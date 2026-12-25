@@ -1156,7 +1156,11 @@ fn fixture_netlist(kit: Kit, flops: usize) -> String {
     } else {
         ("XOR2xp5_ASAP7_75t_R", "DFFHQNx1_ASAP7_75t_R", "clk, a, b")
     };
-    let xp = if ihp { ("A", "B", "X") } else { ("A", "B", "Y") };
+    let xp = if ihp {
+        ("A", "B", "X")
+    } else {
+        ("A", "B", "Y")
+    };
     let mut t = format!("module top ({inputs}, y);\n  input {inputs};\n  output y;\n");
     for i in 0..flops {
         let _ = writeln!(t, "  wire q{i}, d{i}, qn{i};");
