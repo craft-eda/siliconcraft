@@ -196,6 +196,10 @@ fn all_checks() -> Vec<Check> {
             seq::check_choice_of_one_signal_is_a_copy,
         ),
         (
+            "seq::check_choice_of_one_signal_refuses_a_z",
+            seq::check_choice_of_one_signal_refuses_a_z,
+        ),
+        (
             "seq::check_clock_none_combinational",
             seq::check_clock_none_combinational,
         ),

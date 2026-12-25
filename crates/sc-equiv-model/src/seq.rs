@@ -2680,6 +2680,20 @@ fn fold_known(sub: &mut Module, input_z: &BTreeMap<SigId, Vec<bool>>, any_arms: 
         let Some(first) = copied.as_ref().and_then(|c| c.first()).map(source) else {
             continue;
         };
+        // What decides the choice goes with it. The check of the x rules has to see a z in it, and an x
+        // or z in a label.
+        let refused = |s: &SigId| {
+            let label = def.get(s).map(|j| &sub.nodes[*j].op);
+            zs.contains(s) || matches!(label, Some(Op::Const(c)) if !c.is_two_valued())
+        };
+        let arms = copied.iter().flatten();
+        if is_choice
+            && n.args
+                .iter()
+                .any(|a| !arms.clone().any(|s| s == a) && refused(a))
+        {
+            continue;
+        }
         let one = any_arms || copied.iter().flatten().all(|s| source(s) == first);
         if !one || zs.contains(&first) || sub.sigs[first.index()].width != w {
             continue;

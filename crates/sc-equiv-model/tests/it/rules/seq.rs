@@ -1950,6 +1950,39 @@ pub fn check_tristate_net_into_a_register_is_eqv0311(rules: &Rules) -> Res {
     }
 }
 
+/// A choice whose arms are one signal keeps its rules: a z that decides it and an x in a label are
+/// refused (`EQV0311`), as with two arms.
+pub fn check_choice_of_one_signal_refuses_a_z(rules: &Rules) -> Res {
+    use sc_equiv_model::ir::SelectForm::{Case, Cond};
+    for (is_case, want) in [
+        (false, "has an operand 0 that may be z"),
+        (true, "has a label 0 with an x or z"),
+    ] {
+        let mut b = B::new("top");
+        let (a, d) = (b.input("a", 1), b.input("d", 2));
+        let bad = b.konst(Bits4::new(vec![if is_case { Bit4::X } else { Bit4::Z }]));
+        let choice = if is_case {
+            b.node(
+                Op::Select {
+                    form: Case,
+                    wild: vec![],
+                },
+                &[a, bad, d, d],
+                2,
+            )
+        } else {
+            b.node(Op::Mux { form: Cond }, &[bad, d, d], 2)
+        };
+        b.output("y", choice);
+        let m = model(vec![b.0]);
+        let spec = sc_equiv_model::seq::ClockSpec::None;
+        let nets = clock_nets_with(&m, &spec, rules).map_err(|d| fmt(&d))?;
+        let r = one_clock(&m, &nets, Encoding::Dual, rules, &mut AigBuilder::new());
+        has(&codes(r), "EQV0311", want)?;
+    }
+    Ok(())
+}
+
 /// Clause 11.4.11, Table 11-20: a bit merged with itself is itself, so a choice between arms that are
 /// all one signal is this signal, under an x condition too. The sum below the choice is then in the
 /// tree of the sum above it, and the bits of that sum that nothing reads change nothing: the source
