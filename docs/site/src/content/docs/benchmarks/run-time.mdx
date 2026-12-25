@@ -7,33 +7,16 @@ sidebar:
 
 import BenchRuntimePage from "../../../components/BenchRuntimePage.astro";
 
-The time of each flow step and of each phase of it of the placed and synthesised corpus designs, per run. Every flow step records its phases (a pass or a round of a command) in `phases.json`; the harness keeps them in the row of the step. A step with no phase is one row, and the time of a step outside its phases is the row `(other)`; an `(other)` whose CPU time is above its wall time times the threads (plus 5 %) is a measurement gap, shown as such in the table and not drawn in the scatter. The times of a place-and-route row are those of the run at the thread count of the sweep. Wall time depends on the host, so only the runs of the host of the latest run are columns. [Method](/benchmarks/corpus-pnr-method/#method), [recording](/design/platform/phase-recording/), [charts](/design/tools-and-ui/benchmark-charts/).
+The time of each flow step and of each phase of it of the placed corpus designs, per run. Every flow step records its phases (a pass or a round of a command) in `phases.json`; the harness keeps them in the row of the step. A step with no phase is one row, and the time of a step outside its phases is the row `(other)`; an `(other)` whose CPU time is above its wall time times the threads (plus 5 %) is a measurement gap, shown as such in the table and not drawn in the scatter. The times of a place-and-route row are those of the run at the thread count of the sweep. Wall time depends on the host, so only the runs of the host of the latest run are columns. [Method](/benchmarks/corpus-pnr-method/#method), [recording](/design/platform/phase-recording/), [charts](/design/tools-and-ui/benchmark-charts/).
 
-## Place and route
+## Heatmap
 
-### Heatmap
+<BenchRuntimePage section="heatmap" />
 
-<BenchRuntimePage group="pnr" section="heatmap" />
+## Wall time against efficiency
 
-### Wall time against efficiency
+<BenchRuntimePage section="wall-time-against-efficiency" />
 
-<BenchRuntimePage group="pnr" section="wall-time-against-efficiency" />
+## Table
 
-### Table
-
-<BenchRuntimePage group="pnr" section="table" />
-
-## Synthesis
-
-### Heatmap
-
-<BenchRuntimePage group="synth" section="heatmap" />
-
-### Wall time against efficiency
-
-<BenchRuntimePage group="synth" section="wall-time-against-efficiency" />
-
-### Table
-
-<BenchRuntimePage group="synth" section="table" />
-
+<BenchRuntimePage section="table" />

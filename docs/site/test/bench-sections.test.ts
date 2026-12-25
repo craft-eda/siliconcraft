@@ -2,10 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
-  RUNTIME_GROUPS,
   RUNTIME_SECTIONS,
   STAGE_SECTIONS,
-  stageSections,
   type TocItem,
   slug,
   stepId,
@@ -40,11 +38,11 @@ test("the ids of the sections are the slugs of their titles, readable and stable
 });
 
 test("every stage page has the stage sections as headings, each with its component", () => {
-  const stages = { "corpus-elaborate": "elaborate", "corpus-synth": "synth", "corpus-placement": "placement", "corpus-cts": "cts", "corpus-routing": "routing" };
+  const stages = { "corpus-placement": "placement", "corpus-cts": "cts", "corpus-routing": "routing" };
   for (const [name, stage] of Object.entries(stages)) {
     const mdx = page(name);
     const o = outline(mdx);
-    const want = stageSections(stage);
+    const want = STAGE_SECTIONS;
     assert.deepEqual(o.map((h) => h.text), want.map((s) => s.title), name);
     assert.deepEqual(o.map((h) => h.level), want.map((s) => s.level ?? 2), name);
     assert.deepEqual(o.map((h) => h.sections), want.map((s) => (s.headingOnly ? [] : [s.id])), name);
@@ -52,20 +50,15 @@ test("every stage page has the stage sections as headings, each with its compone
   }
 });
 
-test("the run-time page has the two groups as h2 and the four sections as h3 under each", () => {
+test("the run-time page has the sections as h2, each with its component", () => {
   const o = outline(page("run-time"));
-  const expected = RUNTIME_GROUPS.flatMap((g) => [
-    { level: 2, text: g.title, sections: [] as string[] },
-    ...RUNTIME_SECTIONS.map((s) => ({ level: 3, text: s.title, sections: [s.id] })),
-  ]);
+  const expected = RUNTIME_SECTIONS.map((s) => ({ level: 2, text: s.title, sections: [s.id] }));
   assert.deepEqual(o, expected);
-  const mdx = page("run-time");
-  for (const g of RUNTIME_GROUPS) assert.equal(mdx.split(`group="${g.id}"`).length - 1, RUNTIME_SECTIONS.length);
 });
 
 test("the overview page has a heading for each stage", () => {
   const o = outline(page("index"));
-  assert.deepEqual(o.map((h) => h.text), ["Elaboration", "Synthesis", "Placement", "Clock tree", "Routing"]);
+  assert.deepEqual(o.map((h) => h.text), ["Placement", "Clock tree", "Routing"]);
 });
 
 test("every section is drawn for every kit, in tabs that share their selection", () => {

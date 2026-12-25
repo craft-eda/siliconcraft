@@ -31,15 +31,8 @@ export const STAGE_SECTIONS: Section[] = [
   section("Changes and the rest"),
 ];
 
-/** The sections of the page of one stage: elaboration has no timing. */
-export const stageSections = (stage: string): Section[] =>
-  STAGE_SECTIONS.filter((s) => s.id !== "timing" || stage !== "elaborate");
-
-/** The two groups of the run-time page and the sections under each. */
-export const RUNTIME_GROUPS = [
-  { id: "pnr", title: "Place and route", target: "sc-pnr" },
-  { id: "synth", title: "Synthesis", target: "sc-synth" },
-] as const;
+/** The target of the run-time page. */
+export const RUNTIME_TARGET = "sc-pnr";
 export const RUNTIME_SECTIONS: Section[] = ["Heatmap", "Wall time against efficiency", "Table"].map(section);
 
 /** The id of the `details` of one step of a stage page in the tab of one kit. */

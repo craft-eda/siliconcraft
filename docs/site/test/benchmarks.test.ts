@@ -18,6 +18,8 @@ import {
   stageTiming,
   stageFlowChanges,
   kitTargets,
+  splitMetrics,
+  type Metric,
   trendData,
 } from "../src/lib/benchmarks.ts";
 
@@ -85,13 +87,14 @@ test("the flow changes of a stage are listed with the first run that contains ea
 });
 
 test("time follows the host of the target and a size takes every host", () => {
-  const stage = getStage("elaborate");
-  const split = splitCharts(
-    stage,
-    target("h", [run("a", "other", [row("d", { ops: 5 })]), run("b", "h", [row("d", { ops: 6 })])]),
+  const size: Metric = { key: "cells", label: "Cells", unit: "", digits: 0 };
+  const time: Metric = { key: "wall_s", label: "Wall time", unit: "s", digits: 1, hostBound: true };
+  const split = splitMetrics(
+    target("h", [run("a", "other", [row("d", { cells: 5 })]), run("b", "h", [row("d", { cells: 6 })])]),
+    [size, time],
   );
-  assert.deepEqual(split.trends.map((m) => m.key), ["ops"]);
-  assert.deepEqual(split.bars.map((m) => m.key), ["wall_s", "max_rss_mib"]);
+  assert.deepEqual(split.trends.map((m) => m.key), ["cells"]);
+  assert.deepEqual(split.bars.map((m) => m.key), ["wall_s"]);
 });
 
 test("a failed design keeps its step and code in place of the bar", () => {
@@ -160,7 +163,7 @@ const registry: RegistryEntry[] = [
   entry("cts.buffers", "cts"),
   entry("timing_legal.end.hold_wns_ps", "placement", { stage_timing: true }),
   entry("buffer.moves", "placement"),
-  entry("opt.gain", "synth"),
+  entry("opt.gain", undefined),
 ];
 
 test("the registry entries of a stage keep the file order and leave out the stage timing", () => {
@@ -259,9 +262,9 @@ test("the targets of one name in several corpora are one target: runs of one com
     at("r2", "c2", "2026-11-15T07:34:00Z", [row("rtl-bench/x", {})], true),
     at("r3", "c3", "2026-11-16T07:34:00Z", [row("rtl-bench/x", {})]),
   ]);
-  const found = kitTargets("sc-elaborate", {
-    "corpus/pulp": { targets: { "sc-elaborate": pulp } },
-    "corpus/rtl-bench": { targets: { "sc-elaborate": rtl } },
+  const found = kitTargets("sc-pnr", {
+    "corpus/pulp": { targets: { "sc-pnr": pulp } },
+    "corpus/rtl-bench": { targets: { "sc-pnr": rtl } },
   });
   assert.equal(found.length, 1);
   const t = found[0]!.target;
@@ -278,11 +281,11 @@ test("the targets of one name in several corpora are one target: runs of one com
   assert.equal(t.host_id, "h");
   assert.deepEqual(t.changed.items.map((c) => c.design_id), ["pulp/b"]);
   assert.equal(t.changed.from, "p1");
-  const single = kitTargets("sc-elaborate", { "corpus/pulp": { targets: { "sc-elaborate": pulp } } });
+  const single = kitTargets("sc-pnr", { "corpus/pulp": { targets: { "sc-pnr": pulp } } });
   assert.equal(single[0]!.target, pulp, "one corpus: the target as it is");
 });
 
-test("the key metrics of a stage leave run time and memory to the run-time page, except elaboration, which it does not cover", () => {
+test("the key metrics of a stage leave run time and memory to the run-time page", () => {
   const timed = STAGES.flatMap((s) => s.charts.filter((m) => m.hostBound).map((m) => `${s.id}: ${m.key}`));
-  assert.deepEqual(timed, ["elaborate: wall_s", "elaborate: max_rss_mib"]);
+  assert.deepEqual(timed, []);
 });

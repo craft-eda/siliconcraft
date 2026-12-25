@@ -26,8 +26,6 @@ export interface Row {
   failed_step?: string;
   error_code?: string;
   cells?: number;
-  flops?: number;
-  area_um2?: number;
   // The placement and clock tree columns of a pnr row.
   hpwl_dbu?: number;
   hpwl_after_repair_dbu?: number;
@@ -47,30 +45,8 @@ export interface Row {
   route_iterations?: number;
   route_wall_s?: number;
   route_max_rss_mib?: number;
-  // The delay of the worst setup path (no wires, harness period) by timer; `async` is the worst
-  // recovery or removal path of OpenSTA.
-  setup_path_delay_correlate_ns?: number;
-  setup_path_delay_opensta_ns?: number;
-  async_path_delay_opensta_ns?: number;
-  // The worst setup endpoint of one timer timed in the other.
-  cross_ours_in_opensta_delta_relative?: number;
-  cross_ours_in_opensta_agrees?: boolean;
-  cross_opensta_in_ours_delta_relative?: number;
-  cross_opensta_in_ours_agrees?: boolean;
-  // The clock period the run used, and the achieved period (that period minus the WNS of the
-  // timer at it: no wires; period dependent for half-cycle paths).
+  // The clock period the run used.
   clock_period_ns?: number;
-  achieved_period_correlate_ns?: number;
-  achieved_period_opensta_ns?: number;
-  // The setup checks at the clock period of the variant.
-  tns_at_design_period_correlate_ns?: number;
-  tns_at_design_period_opensta_ns?: number;
-  wns_at_design_period_correlate_ns?: number;
-  wns_at_design_period_opensta_ns?: number;
-  violating_endpoints_at_design_period_correlate?: number;
-  violating_endpoints_at_design_period_opensta?: number;
-  ops?: number;
-  registers?: number;
   wall_s: number;
   cpu_s?: number;
   max_rss_mib: number;
@@ -120,7 +96,7 @@ export interface FlowChange {
 
 export interface Change {
   design_id: string;
-  kind: "newly_ok" | "newly_failing" | "area" | "cpu" | "equiv" | "metric" | "phase";
+  kind: "newly_ok" | "newly_failing" | "cpu" | "equiv" | "metric" | "phase";
   /** The key of the registry, for the kind `metric`. */
   key?: string;
   /** The flow step and the phase path, for the kind `phase`. */
@@ -134,7 +110,7 @@ export interface Change {
 }
 
 export interface Target {
-  kind: "elaborate" | "synth" | "pnr";
+  kind: "pnr";
   host_id: string;
   runs: Run[];
   changed: { from?: string; to?: string; items: Change[] };
@@ -144,7 +120,7 @@ export interface Target {
 export interface RegistryEntry {
   key: string;
   /** The page it is drawn on; absent for a key of no stage. */
-  stage?: "synth" | "placement" | "cts" | "routing";
+  stage?: "placement" | "cts" | "routing";
   label: string;
   unit: string;
   digits: number;
@@ -156,7 +132,7 @@ export interface RegistryEntry {
 
 export interface Benchmarks {
   git: { available: boolean; main_ref: string; note?: string };
-  thresholds: { area_pct: number; cpu_pct: number; quiet_load_per_core: number };
+  thresholds: { cpu_pct: number; quiet_load_per_core: number };
   flow_changes: FlowChange[];
   /** The registry in file order, `cost.*` expanded once per step. */
   metrics?: RegistryEntry[];
@@ -248,17 +224,8 @@ export const stepOf = (key: string): string => {
 // `better`: the direction of an improvement, drawn by the watchlist. `none` for a size of the
 // design or an input of the run, where a change is neither good nor bad.
 const M = {
-  ops: { key: "ops", label: "Word operations", unit: "", digits: 0, better: "none" },
-  registers: { key: "registers", label: "Registers", unit: "", digits: 0, better: "none" },
   cells: { key: "cells", label: "Cells", unit: "", digits: 0, better: "lower" },
-  flops: { key: "flops", label: "Flip-flops", unit: "", digits: 0, better: "none" },
-  area: { key: "area_um2", label: "Area", unit: "um^2", digits: 1, better: "lower" },
   period: { key: "clock_period_ns", label: "Clock period of the run", unit: "ns", digits: 3, better: "none" },
-  achievedCorrelate: { key: "achieved_period_correlate_ns", label: "Achieved period, correlate", unit: "ns", digits: 3, better: "lower" },
-  achievedOpensta: { key: "achieved_period_opensta_ns", label: "Achieved period, OpenSTA", unit: "ns", digits: 3, better: "lower" },
-  setupCorrelate: { key: "setup_path_delay_correlate_ns", label: "Setup path, correlate", unit: "ns", digits: 3, better: "lower" },
-  setupOpensta: { key: "setup_path_delay_opensta_ns", label: "Setup path, OpenSTA", unit: "ns", digits: 3, better: "lower" },
-  asyncOpensta: { key: "async_path_delay_opensta_ns", label: "Recovery path, OpenSTA", unit: "ns", digits: 3, better: "lower" },
   hpwl: { key: "hpwl_dbu", label: "HPWL after detailed placement", unit: "dbu", digits: 0, better: "lower" },
   hpwlCts: { key: "hpwl_after_cts_dbu", label: "HPWL after the clock tree", unit: "dbu", digits: 0, better: "lower" },
   skew: { key: "cts_skew_ps", label: "Clock skew", unit: "ps", digits: 1, better: "lower" },
@@ -276,11 +243,8 @@ const M = {
   routeIterations: { key: "route_iterations", label: "Route iterations", unit: "", digits: 0, better: "none" },
   routeWall: { key: "route_wall_s", label: "Route time", unit: "s", digits: 1, hostBound: true, better: "lower" },
   routeRss: { key: "route_max_rss_mib", label: "Route peak memory", unit: "MiB", digits: 0, hostBound: true, better: "lower" },
-  wall: { key: "wall_s", label: "Wall time", unit: "s", digits: 1, hostBound: true, better: "lower" },
   flowWall: { key: "wall_s", label: "Flow wall time", unit: "s", digits: 1, hostBound: true, better: "lower" },
-  cpu: { key: "cpu_s", label: "CPU time", unit: "s", digits: 1, hostBound: true, better: "lower" },
   flowCpu: { key: "cpu_s", label: "Flow CPU time", unit: "s", digits: 1, hostBound: true, better: "lower" },
-  rss: { key: "max_rss_mib", label: "Peak memory", unit: "MiB", digits: 0, hostBound: true, better: "lower" },
   flowRss: { key: "max_rss_mib", label: "Flow peak memory", unit: "MiB", digits: 0, hostBound: true, better: "lower" },
 } satisfies Record<string, Metric>;
 
@@ -294,7 +258,7 @@ export interface OverviewMetric {
 }
 
 export interface Stage {
-  id: "elaborate" | "synth" | "placement" | "cts" | "routing";
+  id: "placement" | "cts" | "routing";
   title: string;
   href: string;
   /** The targets of the stage: this name, or this name and a kit after a dash. */
@@ -312,24 +276,6 @@ const sum = (metric: Metric): OverviewMetric => ({ metric, agg: "sum" });
 const max = (metric: Metric): OverviewMetric => ({ metric, agg: "max" });
 
 export const STAGES: Stage[] = [
-  {
-    id: "elaborate",
-    title: "Elaboration",
-    href: "/benchmarks/corpus-elaborate/",
-    target: "sc-elaborate",
-    charts: [M.ops, M.wall, M.rss],
-    columns: [M.ops, M.registers, M.wall, M.rss],
-    overview: [sum(M.ops), sum(M.wall), max(M.rss)],
-  },
-  {
-    id: "synth",
-    title: "Synthesis",
-    href: "/benchmarks/corpus-synth/",
-    target: "sc-synth",
-    charts: [M.area, M.achievedCorrelate, M.achievedOpensta, M.cells, M.setupCorrelate, M.setupOpensta, M.asyncOpensta],
-    columns: [M.cells, M.flops, M.area, M.period, M.achievedCorrelate, M.achievedOpensta, M.setupCorrelate, M.setupOpensta, M.asyncOpensta, M.wall, M.cpu, M.rss],
-    overview: [sum(M.cells), sum(M.area), sum(M.wall), max(M.rss)],
-  },
   {
     id: "placement",
     title: "Placement",
@@ -545,8 +491,6 @@ export function changeText(c: Change, registry: RegistryEntry[] = []): string {
       return `now ok (was ${c.from_status ?? "absent"})`;
     case "newly_failing":
       return `now ${c.to_status ?? "failing"} (was ${c.from_status ?? "absent"})`;
-    case "area":
-      return `area ${num(c.from, 1)} to ${num(c.to, 1)} um^2${pct}`;
     case "cpu":
       return `CPU time ${num(c.from, 1)} to ${num(c.to, 1)} s${pct}`;
     case "equiv":

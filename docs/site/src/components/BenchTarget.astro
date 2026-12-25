@@ -39,15 +39,13 @@ interface Props {
 const { stage, entry, section } = Astro.props;
 const t = entry.target;
 const latest = latestRun(t);
-const synth = stage.id === "synth";
 const rows = [...latest.rows].sort((a, b) => a.design_id.localeCompare(b.design_id));
+const hasEquiv = rows.some((r) => r.equiv !== undefined);
 const byId = new Map<string, Run>(t.runs.flatMap((r) => (r.ids ?? [r.id]).map((id): [string, Run] => [id, r])));
 const runText = (id?: string): string => {
   const r = id === undefined ? undefined : byId.get(id);
   return r ? `${shortHash(r.commit)} (${stampText(r.date)})` : (id ?? "");
 };
-const rel = (x?: number): string => (x === undefined ? "" : x.toExponential(2));
-const agree = (a?: boolean): string => (a === undefined ? "" : a ? "agrees" : "disagrees");
 
 const others = otherHostRuns(t);
 const all = loadBenchmarks();
@@ -75,7 +73,7 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
           <th scope="col">Design</th>
           <th scope="col">Status</th>
           {stage.columns.map((c) => <th scope="col" class="num">{columnHead(c.label, c.unit)}</th>)}
-          {synth ? <th scope="col">Equivalence</th> : null}
+          {hasEquiv ? <th scope="col">Equivalence</th> : null}
         </tr>
       </thead>
       <tbody>
@@ -84,10 +82,9 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
             <th scope="row"><code>{r.design_id}</code></th>
             <td>
               {r.status === "ok" ? "ok" : failureText(r)}
-              {r.marks.includes("timing_failed") ? <span class="bench-bad"> &#9670; timing failed</span> : null}
             </td>
             {stage.columns.map((c) => <td class="num">{num(rowValue(r, c.key), c.digits)}</td>)}
-            {synth ? (
+            {hasEquiv ? (
               <td>
                 {r.marks.includes("not_proved_equivalent") ? (
                   <span class="bench-bad">&#9670; not proved{r.equiv ? ` (${r.equiv})` : ""}</span>
@@ -154,50 +151,6 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
   }
 
   {section === "changes-and-the-rest" ? (<>
-
-  {
-    synth ? (
-      <details class="bench-more">
-        <summary>Timer agreement and the setup checks at the clock period</summary>
-        <div class="bench-scroll">
-          <table class="bench-table">
-            <thead>
-              <tr>
-                <th scope="col">Design</th>
-                <th scope="col" class="num">Ours in OpenSTA, relative delta</th>
-                <th scope="col">Ours in OpenSTA</th>
-                <th scope="col" class="num">OpenSTA in ours, relative delta</th>
-                <th scope="col">OpenSTA in ours</th>
-                <th scope="col" class="num">TNS, correlate (ns)</th>
-                <th scope="col" class="num">TNS, OpenSTA (ns)</th>
-                <th scope="col" class="num">WNS, correlate (ns)</th>
-                <th scope="col" class="num">WNS, OpenSTA (ns)</th>
-                <th scope="col" class="num">Violating endpoints, correlate</th>
-                <th scope="col" class="num">Violating endpoints, OpenSTA</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr>
-                  <th scope="row"><code>{r.design_id}</code></th>
-                  <td class="num">{rel(r.cross_ours_in_opensta_delta_relative)}</td>
-                  <td>{agree(r.cross_ours_in_opensta_agrees)}</td>
-                  <td class="num">{rel(r.cross_opensta_in_ours_delta_relative)}</td>
-                  <td>{agree(r.cross_opensta_in_ours_agrees)}</td>
-                  <td class="num">{num(r.tns_at_design_period_correlate_ns, 3)}</td>
-                  <td class="num">{num(r.tns_at_design_period_opensta_ns, 3)}</td>
-                  <td class="num">{num(r.wns_at_design_period_correlate_ns, 3)}</td>
-                  <td class="num">{num(r.wns_at_design_period_opensta_ns, 3)}</td>
-                  <td class="num">{num(r.violating_endpoints_at_design_period_correlate)}</td>
-                  <td class="num">{num(r.violating_endpoints_at_design_period_opensta)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
-    ) : null
-  }
 
   {
     stageChanges.length > 0 ? (

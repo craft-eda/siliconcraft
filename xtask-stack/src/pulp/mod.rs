@@ -452,7 +452,7 @@ pub enum Action {
         #[arg(long)]
         alloc: bool,
     },
-    /// Runs a command as a measured process tree, for `elaborate`: writes the measurement as
+    /// Runs a command as a measured process tree, for the steps of a sweep: writes the measurement as
     /// JSON. Runs in its own process because the child rusage covers every child it reaped. At
     /// the time or CPU limit the command gets SIGTERM and the tree is killed after a grace of
     /// 300 s; at the memory cap it is killed at once.

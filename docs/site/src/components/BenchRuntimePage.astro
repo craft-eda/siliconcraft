@@ -1,23 +1,20 @@
 ---
-// One section of one group of the run-time page (place and route or synthesis, `RUNTIME_GROUPS`)
-// for every kit in the data that has recorded phases (ASAP7 first, `kitTargets`), in kit tabs. The
-// headings are in the MDX of the page, so the table of contents has them.
+// One section of the run-time page (`RUNTIME_SECTIONS`) for every kit in the data that has
+// recorded phases (ASAP7 first, `kitTargets`), in kit tabs. The headings are in the MDX of the
+// page, so the table of contents has them.
 import BenchKitTabs from "./BenchKitTabs.astro";
 import BenchRuntimeTarget from "./BenchRuntimeTarget.astro";
 import { kitTargets } from "../lib/benchmarks.ts";
 import { designsWithPhases } from "../lib/bench-runtime.ts";
-import { RUNTIME_GROUPS, RUNTIME_SECTIONS } from "../lib/bench-sections.ts";
+import { RUNTIME_SECTIONS, RUNTIME_TARGET } from "../lib/bench-sections.ts";
 
 interface Props {
-  group: (typeof RUNTIME_GROUPS)[number]["id"];
   section: string;
 }
-const { group, section } = Astro.props;
-const g = RUNTIME_GROUPS.find((x) => x.id === group);
-if (!g) throw new Error(`unknown group "${group}"`);
+const { section } = Astro.props;
 if (!RUNTIME_SECTIONS.some((s) => s.id === section)) throw new Error(`unknown section "${section}"`);
-const entries = kitTargets(g.target).filter((e) => designsWithPhases(e.target).length > 0);
+const entries = kitTargets(RUNTIME_TARGET).filter((e) => designsWithPhases(e.target).length > 0);
 ---
 
 {entries.length === 0 ? <p>No run has recorded phases yet.</p> : null}
-<BenchKitTabs entries={entries} component={BenchRuntimeTarget} props={{ section }} anchor={group === "pnr" && section === RUNTIME_SECTIONS[0]!.id} />
+<BenchKitTabs entries={entries} component={BenchRuntimeTarget} props={{ section }} anchor={section === RUNTIME_SECTIONS[0]!.id} />
