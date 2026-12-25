@@ -150,6 +150,10 @@ pub fn plan<N: Nets>(
 /// The key of a row: layer, oxide, gate.
 type Key = (u16, u8, u32, u16);
 
+/// A diode of the last round: the instance and pin of its gate, and the score of each row of
+/// the gate that was bad when it was added.
+type Chosen = (u32, u16, Vec<(Key, f64)>);
+
 fn key(r: &Row) -> Key {
     (r.layer, r.oxide, r.inst, r.pin)
 }
@@ -211,7 +215,8 @@ fn plan_net<N: Nets>(
     let mut joins: Vec<(u32, u16, Vec<u16>)> = Vec::new();
     let mut stuck: Vec<(u32, u16)> = Vec::new();
     let mut rows: Vec<Row> = Vec::new();
-    let mut chosen_last: Vec<(Key, f64)> = Vec::new();
+    // The diodes of the last round: the gate and the score of every row of it that was bad.
+    let mut chosen_last: Vec<Chosen> = Vec::new();
     loop {
         // The pins with the diffusion of their diodes.
         let owned: Vec<Option<PinAntenna>> = pins
@@ -245,23 +250,26 @@ fn plan_net<N: Nets>(
             .filter(|r| want.contains(&key(r)) && score(r) > 1.0 - LIMIT_MARGIN)
             .map(|r| (score(r), *r))
             .collect();
-        // A gate whose diode did not lower the row it was added for is left as it was before
-        // the diode.
+        // A gate whose diode lowered none of its bad rows is left as it was before the diode.
         let mut took_back = false;
-        for &(k, s0) in &chosen_last {
-            if bad.iter().any(|(s, r)| key(r) == k && *s >= s0) {
-                let (inst, pin) = (k.2, k.3);
-                if let Some(j) = joins.iter_mut().find(|j| j.0 == inst && j.1 == pin) {
+        for (inst, pin, before) in &chosen_last {
+            let helped = before.iter().any(|(k, s0)| {
+                bad.iter()
+                    .find(|(_, r)| key(r) == *k)
+                    .is_none_or(|(s, _)| s < s0)
+            });
+            if !helped {
+                if let Some(j) = joins.iter_mut().find(|j| j.0 == *inst && j.1 == *pin) {
                     j.2.pop();
                 }
                 if let Some(d) = plan
                     .diodes
                     .iter()
-                    .rposition(|d| d.inst == inst && d.pin == pin)
+                    .rposition(|d| d.inst == *inst && d.pin == *pin)
                 {
                     plan.diodes.remove(d);
                 }
-                stuck.push((inst, pin));
+                stuck.push((*inst, *pin));
                 took_back = true;
             }
         }
@@ -277,17 +285,14 @@ fn plan_net<N: Nets>(
         bad.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| key(&a.1).cmp(&key(&b.1))));
         let mut served: Vec<(u16, u8, u64, u64)> = Vec::new();
         let mut gave = false;
-        for (sc, r) in &bad {
+        for (_, r) in &bad {
             let piece = (
                 r.layer,
                 r.oxide,
                 r.par.actual.to_bits(),
                 r.gate_um2.to_bits(),
             );
-            if served.contains(&piece)
-                || chosen_last
-                    .iter()
-                    .any(|c| c.0.2 == r.inst && c.0.3 == r.pin)
+            if served.contains(&piece) || chosen_last.iter().any(|c| c.0 == r.inst && c.1 == r.pin)
             {
                 continue;
             }
@@ -313,20 +318,28 @@ fn plan_net<N: Nets>(
                 stuck.push((r.inst, r.pin));
                 continue;
             };
+            // The diode joins at the lowest layer where the gate is over its limit: its
+            // diffusion counts there and above, so it serves the higher rows of the gate too.
+            let gate_rows: Vec<(Key, f64)> = bad
+                .iter()
+                .filter(|(_, x)| x.inst == r.inst && x.pin == r.pin)
+                .map(|(s, x)| (key(x), *s))
+                .collect();
+            let join = gate_rows.iter().map(|(k, _)| k.0).min().unwrap_or(r.layer);
             match joins.iter_mut().find(|j| j.0 == r.inst && j.1 == r.pin) {
-                Some(j) => j.2.push(r.layer),
-                None => joins.push((r.inst, r.pin, vec![r.layer])),
+                Some(j) => j.2.push(join),
+                None => joins.push((r.inst, r.pin, vec![join])),
             }
             plan.diodes.push(Diode {
                 net,
                 inst: r.inst,
                 pin: r.pin,
                 oxide: r.oxide,
-                layer: r.layer,
+                layer: join,
                 at: gate_point(p, &shapes),
             });
             served.push(piece);
-            chosen_last.push((key(r), *sc));
+            chosen_last.push((r.inst, r.pin, gate_rows));
             gave = true;
         }
         if !gave {

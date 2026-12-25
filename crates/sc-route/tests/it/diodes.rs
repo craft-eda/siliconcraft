@@ -49,6 +49,11 @@ fn layers() -> Vec<Layer> {
 }
 
 fn tech(diff: &[(f64, f64)]) -> AntennaTech {
+    tech_by(diff, diff)
+}
+
+/// The same with a diffusion ratio of its own on `m2` and on `m3`.
+fn tech_by(diff2: &[(f64, f64)], diff3: &[(f64, f64)]) -> AntennaTech {
     let mut rules = vec![LayerRules::default(); 5];
     for l in [0, 2, 4] {
         rules[l].spacing.push(Spacing {
@@ -61,7 +66,9 @@ fn tech(diff: &[(f64, f64)]) -> AntennaTech {
         };
         if l == 2 || l == 4 {
             a.area_ratio = Some(4.0);
-            a.diff_area_ratio = Some(AntennaRatio::Pwl(diff.to_vec()));
+            a.diff_area_ratio = Some(AntennaRatio::Pwl(
+                if l == 2 { diff2 } else { diff3 }.to_vec(),
+            ));
         }
         rules[l].antenna.push(a);
     }
@@ -226,9 +233,11 @@ fn a_ratio_within_the_margin_of_the_limit_is_not_fixed_and_gets_one_more_diode()
 }
 
 #[test]
-fn a_diode_joins_at_the_layer_it_fixes_so_a_lower_layer_of_the_gate_needs_its_own() {
+fn a_diode_joins_at_the_lowest_layer_of_the_gate_that_is_over_its_limit_and_serves_the_higher_rows()
+{
     // `m2` has the ratio 8 and `m3` the ratio 12, both over the limit 4. The worse row is on
-    // `m3`: its diode joins there and does not relieve `m2`, which needs a second one.
+    // `m3`, but the diode joins at `m2`, where its diffusion counts for both layers: one diode
+    // (limit 13 on both) fixes the gate.
     let mut n = net(1, &[(7, 0)], 7_900);
     n.wires.push((3, rect(25, 7_925, 75, 7_975)));
     n.wires.push((4, rect(0, 7_900, 12_000, 8_000)));
@@ -236,8 +245,43 @@ fn a_diode_joins_at_the_layer_it_fixes_so_a_lower_layer_of_the_gate_needs_its_ow
     let t = tech(&linear());
     let p = run(&h, &t, 0.25);
     let layers: Vec<u16> = p[0].diodes.iter().map(|d| d.layer).collect();
-    assert_eq!(layers, [4, 2]);
+    assert_eq!(layers, [2]);
     assert_eq!(p[0].left.len(), 0);
+}
+
+#[test]
+fn a_diode_that_lowers_one_row_of_a_gate_stays_and_the_row_it_cannot_lower_is_left() {
+    // `m3` (ratio 12, the worse row) has a flat diffusion limit; `m2` (ratio 8) has a rising one.
+    // The first diode joins at `m2` and fixes that row, so it stays although the `m3` row it was
+    // chosen for did not change. The second diode would join at `m3`, lowers nothing and is taken
+    // back; the gate is left on `m3` with the reason `no_effect`.
+    let mut n = net(1, &[(7, 0)], 7_900);
+    n.wires.push((3, rect(25, 7_925, 75, 7_975)));
+    n.wires.push((4, rect(0, 7_900, 12_000, 8_000)));
+    let h = Hand(vec![n]);
+    let t = tech_by(&linear(), &[(0.0, 4.0), (1.0, 4.0)]);
+    let p = run(&h, &t, 0.25);
+    assert_eq!(p[0].diodes.len(), 1);
+    assert_eq!((p[0].diodes[0].inst, p[0].diodes[0].layer), (7, 2));
+    assert_eq!(p[0].left.len(), 1);
+    let l = p[0].left[0];
+    assert_eq!((l.inst, l.layer, l.reason), (7, 4, Reason::NoEffect));
+}
+
+#[test]
+fn a_gate_that_needs_more_than_the_bound_of_diodes_is_left_as_too_many() {
+    // Ratio 8 over the limit 4; a diode of 0.001 square microns adds 0.036 to the limit, so
+    // `MAX_PER_GATE` diodes are not enough.
+    let h = Hand(vec![net(1, &[(7, 0)], 7_900)]);
+    let t = tech(&linear());
+    let p = run(&h, &t, 0.001);
+    assert_eq!(p[0].diodes.len(), sc_route::diodes::MAX_PER_GATE);
+    assert_eq!(p[0].left.len(), 1);
+    let l = p[0].left[0];
+    assert_eq!(
+        (l.net, l.inst, l.layer, l.reason),
+        (1, 7, 2, Reason::TooMany)
+    );
 }
 
 #[test]
