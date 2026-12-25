@@ -26,7 +26,7 @@
 //! `O(writes * parts)` for the writes of one variable, at 12 bytes a part, and none of it grows with
 //! the width of a part.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::ir::{Bit4, Bits4, Dir, Module, Node, Op, Sig, SigId};
@@ -36,7 +36,7 @@ use crate::codes::EQV0135;
 type R<T> = Result<T, Vec<Diagnostic>>;
 
 /// The bits `[lo, lo + width)` of a signal that is no wiring.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct Part {
     sig: SigId,
     lo: u32,
@@ -69,7 +69,7 @@ struct Pass {
     /// A signal that surely carries no drive of a three-state or undriven net: a register, or the
     /// result of an operator. An input port and the output of an instance may carry one.
     settled: Vec<bool>,
-    slices: HashMap<Part, SigId>,
+    slices: BTreeMap<Part, SigId>,
     out: Vec<Node>,
 }
 
@@ -102,7 +102,7 @@ pub(crate) fn run(m: &mut Module) -> R<()> {
         needed,
         reads,
         settled: vec![false; count],
-        slices: HashMap::new(),
+        slices: BTreeMap::new(),
         out: Vec::with_capacity(nodes.len()),
     };
     let stored = m.regs.iter().map(|r| r.q);

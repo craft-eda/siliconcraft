@@ -206,6 +206,46 @@ fn not_representable(what: &str) -> Vec<Diagnostic> {
     ))
 }
 
+/// The elements that an element select or an indexed part select with a computed index chooses.
+#[derive(Clone, Copy)]
+struct Window {
+    dim: Dim,
+    /// `None` for an element select, else whether the part goes up (`+:`).
+    kind: Option<bool>,
+    /// The number of elements.
+    count: i128,
+}
+
+impl Window {
+    /// The first element position of the window of the index value `d` (in elements from the
+    /// lowest bit): an element select starts at its own position.
+    fn first(self, d: i128) -> i128 {
+        let Some(up) = self.kind else {
+            return self.dim.position(d);
+        };
+        let right = i128::from(self.dim.right);
+        match (self.dim.descending(), up) {
+            (true, true) => d - right,
+            (true, false) => d - right - self.count + 1,
+            (false, true) => right - self.count + 1 - d,
+            (false, false) => right - d,
+        }
+    }
+
+    /// The least and the greatest index value whose window overlaps the vector.
+    fn values(self) -> (i128, i128) {
+        let (left, right) = (i128::from(self.dim.left), i128::from(self.dim.right));
+        if self.kind.is_none() {
+            return (left.min(right), left.max(right));
+        }
+        // first(d) = first(0) + step * d: the values for first in (-count, elements).
+        let step = if self.dim.descending() { 1 } else { -1 };
+        let low = (1 - self.count - self.first(0)) * step;
+        let high = ((left - right).abs() - self.first(0)) * step;
+        (low.min(high), low.max(high))
+    }
+}
+
 /// The outermost packed dimension of a type: the declared bounds and the width of one element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Dim {
@@ -3082,10 +3122,6 @@ impl ExprCtx<'_> {
     ///
     /// `EQV0101` for a base that is not a chain of selects of one variable or a part width that is
     /// not a positive constant.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one pass: the base, the index, the places"
-    )]
     pub fn dynamic_lvalue(&mut self, e: &Node) -> R<Option<DynLv>> {
         let ast = self.ast;
         if let Some(d) = self.part_of_chain(e)? {
@@ -3136,44 +3172,12 @@ impl ExprCtx<'_> {
         };
         let index = map_expr(self, selector)?;
         let ity = self.type_of(selector)?;
-        let ascending = !dim.descending();
-        let right = i128::from(dim.right);
-        // The first element position of the window of the index value `d` (in elements from
-        // the lowest bit): an element select starts at its own position.
-        let first_of = |d: i128| -> i128 {
-            match kind {
-                None => dim.position(d),
-                Some(up) => {
-                    let c = match (ascending, up) {
-                        (false, true) => -right,
-                        (false, false) => -right - count + 1,
-                        (true, true) => right - count + 1,
-                        (true, false) => right,
-                    };
-                    if ascending { c - d } else { c + d }
-                }
-            }
-        };
-        // The index values whose window overlaps [0, n_elems), as a range of d.
-        #[allow(clippy::single_match_else, reason = "two forms of one select")]
-        let (d_lo, d_hi) = match kind {
-            None => (
-                i128::from(dim.left.min(dim.right)),
-                i128::from(dim.left.max(dim.right)),
-            ),
-            Some(_) => {
-                let a = first_of(0);
-                // first = a -/+ d: solve first in (-count, n_elems) for d.
-                let step = if ascending { -1 } else { 1 };
-                let d1 = (-count + 1 - a) * step;
-                let d2 = (n_elems - 1 - a) * step;
-                (d1.min(d2), d1.max(d2))
-            }
-        };
+        let window = Window { dim, kind, count };
+        let (d_lo, d_hi) = window.values();
         let mut placements = Vec::new();
         let mut d = d_lo;
         while d <= d_hi {
-            let first = first_of(d);
+            let first = window.first(d);
             let (lo, hi) = (first.max(0), (first + count).min(n_elems));
             if lo < hi
                 && let Some(bits) = index_const(d, ity.width, ity.signed)

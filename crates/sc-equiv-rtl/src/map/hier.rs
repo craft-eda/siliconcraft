@@ -1175,6 +1175,32 @@ struct BodyInfo {
     children: Vec<usize>,
 }
 
+/// The body of the top instance `top` and what its interface ports are connected to: an instance
+/// that slang makes for each. It says the modport and the types, and what is in it is not part of
+/// the design.
+fn top_instance(ast: &Ast, top: &str) -> R<(NodeId, BTreeMap<String, Option<NodeId>>)> {
+    for id in ast.root_members() {
+        let n = ast.node(id).map_err(one)?;
+        if n.kind == "Instance" && n.name == top {
+            return Ok((body_of(ast, n)?, iface_conns_of(ast, n)?));
+        }
+    }
+    Err(one(Diagnostic::new(
+        EQV0141,
+        format!("the AST has no top instance named `{top}`"),
+    )))
+}
+
+/// The ports of the module of a body.
+fn model_ports(info: &BodyInfo) -> Vec<Port> {
+    let port = |p: &PortRec| Port {
+        name: p.name.clone(),
+        dir: p.dir,
+        sig: p.sig,
+    };
+    info.ports.iter().map(port).collect()
+}
+
 /// The discovery of the bodies.
 struct Disc<'a> {
     ast: &'a Ast,
@@ -2810,10 +2836,6 @@ struct Mapped {
     converts: bool,
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "one pass over the bodies, parents first"
-)]
 fn map_design_inner(
     ast: &Ast,
     top: &str,
@@ -2822,22 +2844,7 @@ fn map_design_inner(
     opts: MapOptions,
     three_state: bool,
 ) -> R<Mapped> {
-    let mut top_body = None;
-    for id in ast.root_members() {
-        let n = ast.node(id).map_err(one)?;
-        if n.kind == "Instance" && n.name == top {
-            top_body = Some((body_of(ast, n)?, iface_conns_of(ast, n)?));
-            break;
-        }
-    }
-    // The interface ports of the top module are connected to an instance that slang makes for
-    // each: it says the modport and the types, and what is in it is not part of the design.
-    let Some((top_body, ifaces)) = top_body else {
-        return Err(one(Diagnostic::new(
-            EQV0141,
-            format!("the AST has no top instance named `{top}`"),
-        )));
-    };
+    let (top_body, ifaces) = top_instance(ast, top)?;
     let mut d = Disc {
         ast,
         cells,
@@ -2889,15 +2896,7 @@ fn map_design_inner(
         }
         let mut module = bm.ctx.module;
         facts.modules[i] = crate::map::facts::resolve(&module, raw, &mut counts);
-        module.ports = d.infos[i]
-            .ports
-            .iter()
-            .map(|p| Port {
-                name: p.name.clone(),
-                dir: p.dir,
-                sig: p.sig,
-            })
-            .collect();
+        module.ports = model_ports(&d.infos[i]);
         if three_state {
             let body = crate::map::floats::Body::new(&module, &converted);
             bodies.insert(u32::try_from(i).unwrap_or(u32::MAX), body);
