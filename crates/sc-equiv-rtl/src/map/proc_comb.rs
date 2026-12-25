@@ -74,7 +74,7 @@ use crate::codes::{
     EQV0101, EQV0104, EQV0122, EQV0124, EQV0139, EQV0147, EQV0152, EQV0156, EQV0164, EQV0182,
 };
 use crate::map::constant::truth;
-use crate::map::expr::{DynLv, ExprCtx, LvPart, list_of, map_expr};
+use crate::map::expr::{DynLv, ExprCtx, LvPart, constant_pattern, list_of, map_expr};
 use crate::map::hier::BodyMap;
 use crate::map::{init, proc_ff, stream};
 
@@ -2657,36 +2657,52 @@ impl Lower<'_, '_> {
         }
         // Cover and overlap need every label to be a constant.
         let all_const = labels.iter().all(|(l, _)| l.konst.is_some());
-        // A plain case on a constant selector runs the first item whose label matches, or the
-        // default, and no other (IEEE 1800-2023 12.5): the others are dead, as the branches of
-        // an `if` with a constant condition, so a variable they leave unassigned is no latch.
-        if check == Check::None
-            && all_const
+        // A case on a constant selector runs the first item whose label matches, or the default,
+        // and no other (IEEE 1800-2023 12.5): the others are dead, as the branches of an `if` with a
+        // constant condition, so a variable they leave unassigned is no latch. A checked case that
+        // the constant violates (no item and no default, or two items of a `unique` one) stays
+        // for the rule below.
+        if all_const
             && let Some(sbits) = self.ctx.const_of(selector)?
             && sbits.is_two_valued()
         {
-            let hit = labels.iter().find(|(l, _)| {
-                l.konst.as_ref().is_some_and(|k| {
-                    sbits.bits().iter().enumerate().all(|(i, sb)| {
-                        l.wild.get(i).copied().unwrap_or(false) || k.get(i) == Some(sb)
+            let mut hits: Vec<usize> = labels
+                .iter()
+                .filter(|(l, _)| {
+                    l.konst.as_ref().is_some_and(|k| {
+                        sbits.bits().iter().enumerate().all(|(i, sb)| {
+                            l.wild.get(i).copied().unwrap_or(false) || k.get(i) == Some(sb)
+                        })
                     })
                 })
-            });
-            let live = match hit {
-                Some((_, idx)) => Some(bodies[*idx]),
+                .map(|(_, idx)| *idx)
+                .collect();
+            hits.dedup();
+            let live = match hits.first() {
+                Some(idx) => Some(bodies[*idx]),
                 None => default_stmt,
             };
-            return match live {
-                Some(body) => self.stmt(body).map(|()| false),
-                None => Ok(false),
+            let violated = match check {
+                Check::None => false,
+                Check::Priority => live.is_none(),
+                Check::Unique | Check::Unique0 => live.is_none() || hits.len() > 1,
             };
+            if !violated {
+                return match live {
+                    Some(body) => self.stmt(body).map(|()| false),
+                    None => Ok(false),
+                };
+            }
         }
-        let full = default_stmt.is_none() && all_const && Self::covers(&labels, sel_w);
-        let may_x = sel_may_x || labels.iter().any(|(l, _)| l.may_x);
-        let implicit_arm = default_stmt.is_none() && check == Check::None && !full;
+        // Items that cover every value of the selector leave no value for the default (12.5): it
+        // is dead, so it is not lowered and a variable it leaves unassigned is no latch.
+        let full = all_const && Self::covers(&labels, sel_w);
         // A checked case without `default` has a violation state for no match, and the
         // statements after it would widen that x; they stay with the caller.
         let checked_open = default_stmt.is_none() && check != Check::None;
+        let default_stmt = default_stmt.filter(|_| !full);
+        let may_x = sel_may_x || labels.iter().any(|(l, _)| l.may_x);
+        let implicit_arm = default_stmt.is_none() && check == Check::None && !full;
         let arms_n = bodies.len() + usize::from(default_stmt.is_some() || implicit_arm);
         let carry = !rest.is_empty()
             && !checked_open
@@ -2789,7 +2805,8 @@ impl Lower<'_, '_> {
         if ex.kind == "ValueRange" {
             return self.range_labels(ex, sel_w);
         }
-        let konst = self.ctx.const_of(ex)?;
+        // slang writes no value for a label like `{2'b1?, 2'd3}`.
+        let konst = constant_pattern(self.ctx, ex)?;
         let mut label = match konst {
             Some(bits) => {
                 let mut v: Vec<Bit4> = bits.bits().to_vec();
@@ -2908,8 +2925,20 @@ impl Lower<'_, '_> {
         Ok(out)
     }
 
-    /// Whether the constant labels cover every value of the selector.
+    /// Whether the constant labels cover every value of the selector. Labels that together match
+    /// fewer values than the selector has are told apart first, in one pass over the labels.
     fn covers(labels: &[(Label, usize)], width: u32) -> bool {
+        // 2^-(the bits a label tests) is its share of the values.
+        let share: f64 = labels
+            .iter()
+            .map(|(l, _)| {
+                let tested = width as usize - l.wild.iter().filter(|w| **w).count();
+                0.5f64.powi(i32::try_from(tested).unwrap_or(i32::MAX))
+            })
+            .sum();
+        if share < 1.0 - 1e-9 {
+            return false;
+        }
         let cubes: Vec<(Vec<bool>, Vec<bool>)> = labels
             .iter()
             .filter_map(|(l, _)| {

@@ -1369,31 +1369,42 @@ enum Piece {
     Sig(SigId),
 }
 
-/// The pieces of the right operand `n` of `==?`, most significant first. The operands of a
-/// concatenation are pieces of their own, because slang writes no constant for a concatenation
-/// of literals; a zero extension of an unsigned operand puts zeros in front (11.8.2). An operand
-/// that is no constant is compared by value, so it must not hold an x, which would be a wildcard
-/// (11.4.6, p. 280).
-fn wildcard_pieces(ctx: &mut ExprCtx<'_>, n: &Node, depth: u32, out: &mut Vec<Piece>) -> R<()> {
+/// A piece of an expression that is cut at its constants, before anything is mapped.
+enum Cut<'a> {
+    /// A constant, least significant bit first.
+    Const(Vec<Bit4>),
+    /// An expression that is no constant.
+    Expr(&'a Node),
+}
+
+/// Cuts the expression `n` into its constants and the rest, most significant piece first. The
+/// operands of a concatenation are pieces of their own, because slang writes no constant for a
+/// concatenation of literals; a zero extension of an unsigned operand puts zeros in front
+/// (11.8.2). Constants next to each other are one piece.
+fn cut<'n, 'a: 'n>(
+    ctx: &mut ExprCtx<'a>,
+    n: &'n Node,
+    depth: u32,
+    out: &mut Vec<Cut<'n>>,
+) -> R<()> {
     if depth > MAX_EXPR_DEPTH {
         return Err(too_deep("the pattern"));
     }
     let ast = ctx.ast;
     if let Some(bits) = ctx.const_of(n)? {
-        // Two constants next to each other are one: the bits are kept least significant first.
         let mut bits = bits.bits().to_vec();
-        if let Some(Piece::Const(high)) = out.last_mut() {
+        if let Some(Cut::Const(high)) = out.last_mut() {
             bits.append(high);
             *high = bits;
         } else {
-            out.push(Piece::Const(bits));
+            out.push(Cut::Const(bits));
         }
         return Ok(());
     }
     match n.kind.as_str() {
         "Concatenation" => {
             for op in list_of(ast, n, "operands")? {
-                wildcard_pieces(ctx, op, depth + 1, out)?;
+                cut(ctx, op, depth + 1, out)?;
             }
             return Ok(());
         }
@@ -1415,7 +1426,7 @@ fn wildcard_pieces(ctx: &mut ExprCtx<'_>, n: &Node, depth: u32, out: &mut Vec<Pi
                 ));
             };
             for _ in 0..copies {
-                wildcard_pieces(ctx, inner, depth + 1, out)?;
+                cut(ctx, inner, depth + 1, out)?;
             }
             return Ok(());
         }
@@ -1425,23 +1436,60 @@ fn wildcard_pieces(ctx: &mut ExprCtx<'_>, n: &Node, depth: u32, out: &mut Vec<Pi
             if !from.signed && !to.signed && to.four_state && to.width >= from.width {
                 let pad = Bits4::repeat(Bit4::Zero, to.width - from.width);
                 if pad.width() > 0 {
-                    out.push(Piece::Const(pad.bits().to_vec()));
+                    let mut bits = pad.bits().to_vec();
+                    if let Some(Cut::Const(high)) = out.last_mut() {
+                        bits.append(high);
+                        *high = bits;
+                    } else {
+                        out.push(Cut::Const(bits));
+                    }
                 }
-                return wildcard_pieces(ctx, operand, depth + 1, out);
+                return cut(ctx, operand, depth + 1, out);
             }
         }
         _ => {}
     }
-    let s = map_expr(ctx, n)?;
-    if ctx.type_of(n)?.four_state && !ctx.is_defined(s) {
-        return Err(unsupported(
-            n,
-            "an operand on the right of a wildcard comparison that is not a constant and may be \
-             x (its x and z bits would be wildcards)",
-        ));
-    }
-    out.push(Piece::Sig(s));
+    out.push(Cut::Expr(n));
     Ok(())
+}
+
+/// The value of `n`, with its x and z bits, if it is a constant or made of constants only
+/// (`{2'b1?, 2'd3}`), else `None`.
+pub(crate) fn constant_pattern(ctx: &mut ExprCtx<'_>, n: &Node) -> R<Option<Bits4>> {
+    let mut cuts = Vec::new();
+    cut(ctx, n, 0, &mut cuts)?;
+    Ok(match cuts.as_slice() {
+        [Cut::Const(bits)] => Some(Bits4::new(bits.clone())),
+        _ => None,
+    })
+}
+
+/// The pieces of the right operand `n` of `==?`, most significant first. An operand that is no
+/// constant is compared by value, so it must not hold an x, which would be a wildcard (11.4.6,
+/// p. 280).
+fn wildcard_pieces(ctx: &mut ExprCtx<'_>, n: &Node) -> R<Vec<Piece>> {
+    let mut cuts = Vec::new();
+    cut(ctx, n, 0, &mut cuts)?;
+    let mut out = Vec::with_capacity(cuts.len());
+    for piece in cuts {
+        let n = match piece {
+            Cut::Const(bits) => {
+                out.push(Piece::Const(bits));
+                continue;
+            }
+            Cut::Expr(n) => n,
+        };
+        let s = map_expr(ctx, n)?;
+        if ctx.type_of(n)?.four_state && !ctx.is_defined(s) {
+            return Err(unsupported(
+                n,
+                "an operand on the right of a wildcard comparison that is not a constant and may \
+                 be x (its x and z bits would be wildcards)",
+            ));
+        }
+        out.push(Piece::Sig(s));
+    }
+    Ok(out)
 }
 
 /// `a ==? b` and `a !=? b`: the x and z bits of the right operand are wildcards (IEEE 1800-2023
@@ -1456,8 +1504,7 @@ fn wildcard(
     negate: bool,
     ty: TypeInfo,
 ) -> R<SigId> {
-    let mut pieces = Vec::new();
-    wildcard_pieces(ctx, rn, 0, &mut pieces)?;
+    let pieces = wildcard_pieces(ctx, rn)?;
     let left = map_expr(ctx, ln)?;
     let width = |ctx: &ExprCtx<'_>, piece: &Piece| match piece {
         Piece::Const(b) => u32::try_from(b.len()).unwrap_or(u32::MAX),

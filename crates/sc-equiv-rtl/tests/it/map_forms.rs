@@ -12,9 +12,9 @@
 //! with x bits are worked out by hand from the clause or the semantics page.
 
 use sc_api::diag::Code;
-use sc_equiv_model::ir::Model;
+use sc_equiv_model::ir::{Model, Op};
 use sc_equiv_model::rules::Rules;
-use sc_equiv_rtl::codes::{EQV0101, EQV0157};
+use sc_equiv_rtl::codes::{EQV0101, EQV0122, EQV0157};
 
 use crate::map_comb::run;
 use crate::map_stream::{map_with, ok, table};
@@ -116,6 +116,38 @@ fn operands_of_a_concatenation_whose_order_decides_are_refused() {
         &EQV0101,
         "an index reads `i`, which the same concatenation writes",
     );
+}
+
+// ---- a default that no value takes ----
+
+#[test]
+fn a_default_that_no_value_of_the_selector_takes_is_no_latch() {
+    assert_eq!(table("comb_case_full_default", &Rules::exact()), Ok(64));
+    let m = model("comb_case_full_default");
+    // An x bit of the selector merges the items it can take, never the default.
+    let ins = [("t", "1x"), ("d", "00000000")];
+    assert_eq!(out(&m, &ins, "z"), "1001");
+    let ins = [("t", "x1"), ("d", "10010000")];
+    assert_eq!(out(&m, &ins, "z"), "1001");
+}
+
+#[test]
+fn a_checked_case_on_a_constant_runs_its_one_item() {
+    let m = model("comb_case_const_checked");
+    let got = run(&m, &[("a", "0110")]);
+    assert_eq!(got["y"], "1010");
+    assert_eq!(got["z"], "1001");
+    assert_eq!(got["w"], "xxxx", "two items of a unique case match");
+    assert_eq!(got["v"], "0110");
+    // No dead item leaves a node: the only adder is the one of `pick(4, a)`.
+    let nodes = &m.modules[m.top.index()].nodes;
+    let adders = nodes.iter().filter(|n| matches!(n.op, Op::Add)).count();
+    assert_eq!(adders, 1);
+}
+
+#[test]
+fn a_default_that_one_value_takes_stays_a_latch() {
+    refused("comb_case_open_default", &EQV0122, "`y`");
 }
 
 // ---- $clog2 ----
