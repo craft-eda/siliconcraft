@@ -63,8 +63,22 @@ fn metas<'a>(
                 invalidates: meta.invalidates.to_vec(),
             },
         };
-        Some((p.command, facts))
+        Some((p.command, with_wiring(facts)))
     })
+}
+
+/// A command that breaks `global_routed` breaks the wiring of the detailed route with it (the
+/// netlist or the placement changed, so the wiring no longer fits), unless the command requires
+/// `detailed_routed` itself: such a command starts an ECO and leaves the wiring to `route.eco`.
+/// This is the one rule, so a command that edits the design needs no second entry.
+fn with_wiring(mut f: CommandFacts) -> CommandFacts {
+    if f.invalidates.contains(&Fact::GlobalRouted)
+        && !f.requires.contains(&Fact::DetailedRouted)
+        && !f.invalidates.contains(&Fact::DetailedRouted)
+    {
+        f.invalidates.push(Fact::DetailedRouted);
+    }
+    f
 }
 
 /// True if the step is a query: its command and every hook are registered queries, and no
@@ -310,6 +324,20 @@ mod tests {
         r.add(c("t.size", &[Netlist], &[], &[Legal]));
         r.add(c("t.drop", &[], &[], &[Netlist]));
         r.add(c("t.report", &[], &[], &[]));
+        r.add(c(
+            "t.route",
+            &[],
+            &[Fact::GlobalRouted, Fact::DetailedRouted],
+            &[],
+        ));
+        r.add(c("t.edit", &[], &[], &[Fact::GlobalRouted]));
+        r.add(c(
+            "t.diode",
+            &[Fact::DetailedRouted],
+            &[],
+            &[Fact::GlobalRouted],
+        ));
+        r.add(c("t.eco", &[Fact::DetailedRouted], &[], &[]));
         r.add(c("t.write", &[Legal], &[], &[]));
         r.add(Box::new(Ask));
         r.finish().unwrap()
@@ -346,6 +374,42 @@ mod tests {
 
     fn facts(fs: &[Fact]) -> FactSet {
         fs.iter().copied().collect()
+    }
+
+    #[test]
+    fn a_command_that_breaks_the_global_route_breaks_the_wiring_unless_it_requires_it() {
+        // An edit drops the wiring with the global route; a command that requires the wiring
+        // (it starts an ECO) keeps it, and the ECO still runs after it.
+        let ok = [
+            step("route", "t.route", ""),
+            step("diode", "t.diode", ""),
+            step("eco", "t.eco", ""),
+        ]
+        .concat();
+        let c = check(&ok, None).unwrap();
+        assert_eq!(
+            c.out[1],
+            Some(facts(&[Fact::DetailedRouted])),
+            "the diode step keeps the wiring and drops the global route"
+        );
+        let stale = [
+            step("route", "t.route", ""),
+            step("edit", "t.edit", ""),
+            step("eco", "t.eco", ""),
+        ]
+        .concat();
+        let d = err(&stale);
+        assert_eq!(d.code().as_str(), "APP0701");
+        assert_eq!(d.step.as_deref(), Some("eco"));
+        assert!(d.message.contains("detailed_routed"), "{}", d.message);
+        // The same edit before the route is no harm.
+        let fresh = [
+            step("edit", "t.edit", ""),
+            step("route", "t.route", ""),
+            step("eco", "t.eco", ""),
+        ]
+        .concat();
+        check(&fresh, None).unwrap();
     }
 
     #[test]

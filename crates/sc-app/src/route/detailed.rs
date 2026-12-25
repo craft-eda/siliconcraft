@@ -115,7 +115,7 @@ fn replace_file(path: &str, bytes: &[u8]) -> Result<(), Diagnostic> {
 ///
 /// # Errors
 /// `API0003` when the knob has no value or a value that is no level.
-fn effort_of(v: &KnobValues) -> Result<Effort, Diagnostic> {
+pub(super) fn effort_of(v: &KnobValues) -> Result<Effort, Diagnostic> {
     match v.get("run.effort") {
         Some(KnobValue::Str(name)) => match name.as_str() {
             "low" => Ok(Effort::Low),
@@ -136,7 +136,7 @@ fn effort_of(v: &KnobValues) -> Result<Effort, Diagnostic> {
 /// The last row of the table the repair runs: the level's, unless `route.detailed.iterations` was
 /// given a value (by a flow table, a step table or `--set`, also one equal to its default), which
 /// wins.
-fn last_row_of(level: Effort, k: &RouteDetailedKnobs, v: &KnobValues) -> u32 {
+pub(super) fn last_row_of(level: Effort, k: &RouteDetailedKnobs, v: &KnobValues) -> u32 {
     if v.is_given("route.detailed.iterations") {
         u32::try_from(k.iterations).unwrap_or(u32::MAX)
     } else {
@@ -158,7 +158,7 @@ pub struct StopOut {
 }
 
 /// The stop of a repair.
-fn stop_of(r: &RepairReport) -> StopOut {
+pub(super) fn stop_of(r: &RepairReport) -> StopOut {
     let violations = r
         .iterations
         .get(r.stop_iteration as usize)
@@ -550,7 +550,7 @@ fn grid_patterns(v: &[i32]) -> Vec<(i32, u32, i32)> {
 /// metrics `wire_dbu.<layer>` and `vias.<layer>` split the totals by routing layer (the vias by
 /// the layer below their cut).
 #[allow(clippy::cast_precision_loss, reason = "counts")]
-fn emit_iteration(ev: &mut sc_api::event::EventBuf, d: &IterDone<'_>, layers: &[String]) {
+pub(super) fn emit_iteration(ev: &mut sc_api::event::EventBuf, d: &IterDone<'_>, layers: &[String]) {
     let it = d.iter;
     let tag = Some(it.iteration);
     let mode = match it.mode {
@@ -644,7 +644,7 @@ fn emit_row_counters(
 /// The counters of a phase as metrics `route.detailed.ctr.<phase>.*` (times in nanoseconds; the
 /// percentiles of a histogram are the low end of their bucket, within an eighth above 16).
 #[allow(clippy::cast_precision_loss, reason = "counts")]
-fn emit_counters(
+pub(super) fn emit_counters(
     ev: &mut sc_api::event::EventBuf,
     phase: &str,
     c: &sc_route::detailed::counters::Counters,
@@ -711,23 +711,32 @@ fn per_pass(
 }
 
 /// What the commit stored.
-struct Committed {
-    wires: u64,
-    vias: u64,
+pub(super) struct Committed {
+    pub(super) wires: u64,
+    pub(super) vias: u64,
     /// The length of the wires in DBU.
-    length: u64,
+    pub(super) length: u64,
     /// Per library layer index: the wire length in DBU and the vias whose lower layer it is.
-    layers: BTreeMap<u32, (u64, u64)>,
+    pub(super) layers: BTreeMap<u32, (u64, u64)>,
 }
 
 /// Stores the routes as regular wiring. Vias the library lacks (from a generate rule) become via
 /// definitions of the design. One pass over the routes; the table write is serial, and the
 /// totals per layer are one more step per wire and via of that pass.
-fn commit(
+/// What an ECO changes in the stored wiring: the nets whose routes are written (by index into the
+/// input, ascending) and the rows of the wiring that go first.
+pub(super) struct Replace {
+    pub nets: Vec<u32>,
+    pub segs: Vec<u32>,
+    pub vias: Vec<u32>,
+}
+
+pub(super) fn commit(
     ctx: &mut Ctx,
     libs: &LibSet,
     input: &DetailedInput,
     r: &DetailedResult,
+    replace: Option<&Replace>,
 ) -> Result<Committed, Diagnostic> {
     let via_lib: BTreeMap<&str, u32> = libs
         .vias()
@@ -748,7 +757,20 @@ fn commit(
         .iter()
         .map(|l| (u32::from(l.lib), (0, 0)))
         .collect();
-    for (n, route) in input.nets.iter().zip(&r.routes) {
+    if let Some(x) = replace {
+        for &r in &x.segs {
+            t.delete_seg(sc_core::id::SegId::new(r)).map_err(Diagnostic::from)?;
+        }
+        for &r in &x.vias {
+            t.delete_via(sc_core::id::ViaId::new(r)).map_err(Diagnostic::from)?;
+        }
+    }
+    for (k, (n, route)) in input.nets.iter().zip(&r.routes).enumerate() {
+        if let Some(x) = replace
+            && x.nets.binary_search(&u32::try_from(k).unwrap_or(u32::MAX)).is_err()
+        {
+            continue;
+        }
         let net = NetId::new(n.id);
         for w in &route.wires {
             let l = &input.layers[usize::from(w.layer)];
@@ -823,6 +845,96 @@ fn commit(
         vias: n_vias,
         length,
         layers,
+    })
+}
+
+/// What both routing commands that run the detailed router build from the design: the input, the
+/// counts of the pins with no access, the technology and the fixed shapes with the access vias.
+pub(super) struct Prepared {
+    pub input: DetailedInput,
+    /// The pins with a net and no access.
+    pub missing: u64,
+    /// The nets with two pins or more of which fewer than two have access.
+    pub unaccessed: Vec<u32>,
+    /// The pairs of chosen access points that conflict.
+    pub access_conflicts: u64,
+    pub tech: Tech,
+    pub shapes: Vec<Shape>,
+}
+
+/// The pin access, the input of the pass and the shapes of the design that `keep` accepts, with
+/// the access vias of the terminals; the notes and warnings of the steps go out on `ctx`.
+///
+/// # Errors
+/// `GRD`/`RTE` codes of the guides and the library, as `route.detailed` raises them.
+pub(super) fn prepare(
+    ctx: &mut Ctx,
+    d: &Design,
+    libs: &LibSet,
+    g: &Groute,
+    keep: &(dyn Fn(&Shape) -> bool + Sync),
+) -> Result<Prepared, Diagnostic> {
+    let k_access = RoutePinAccessKnobs::from_values(&ctx.env.knobs)?;
+        let (Some(first), Some(last)) = (g.grid.layers.first(), g.grid.layers.last()) else {
+            return Err(Diagnostic::new(
+                NO_GUIDES,
+                "the stored global route has no layers",
+            ));
+        };
+        let built = build(d, libs, &first.name, &last.name)?;
+        let options = AccessOptions {
+            points: usize::try_from(k_access.points).unwrap_or(3),
+            candidates: usize::try_from(k_access.candidates).unwrap_or(3),
+            patterns: usize::try_from(k_access.patterns).unwrap_or(3),
+            alpha: k_access.alpha,
+            selection: if k_access.selection == "dp" {
+                Selection::Dp
+            } else {
+                Selection::Sat
+            },
+        };
+        let access = analyse(
+            &built.input,
+            &built.rules,
+            &options,
+            &ctx.env.job,
+            &ctx.env.live,
+        )?;
+        // A plan with a conflict left is a failed plan: every pair is a warning of its own.
+        let access_conflicts = access.stats.conflicts;
+        for x in access.conflict_diagnostics(&built.input, &|i| inst_name(d, &built, i)) {
+            ctx.env.emit(x);
+        }
+        let (mut input, missing, unaccessed) = input_of(d, libs, g, &built, &access)?;
+        let (tech, notes) = Tech::new(
+            libs.layers(),
+            libs.layer_rules(),
+            libs.dbu_per_micron(),
+            libs.manufacturing_grid(),
+        );
+        for n in notes {
+            ctx.env.emit(n);
+        }
+        let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
+        let supply = |_: u32, pin: &str| {
+            supplies
+                .iter()
+                .find(|s| s.pins.iter().any(|p| p == pin))
+                .map(|s| s.net.raw())
+        };
+        let (mut shapes, diags) = sc_drc::extract::shapes_where(d, libs, &supply, keep)?;
+        for x in diags {
+            ctx.env.emit(x);
+        }
+        pin_metal_of(&mut input, &shapes);
+        access_shapes(&input, &mut shapes);
+    Ok(Prepared {
+        input,
+        missing,
+        unaccessed,
+        access_conflicts,
+        tech,
+        shapes,
     })
 }
 
@@ -911,7 +1023,7 @@ route.detailed -label detailed
                 Fact::Placed,
                 Fact::GlobalRouted,
             ],
-            &[],
+            &[Fact::DetailedRouted],
             &[],
         )
     }
@@ -923,7 +1035,6 @@ route.detailed -label detailed
     fn run(&self, ctx: &mut Ctx, p: RouteDetailedParams) -> Result<RouteDetailedOut, Diagnostic> {
         let knobs = RouteDetailedKnobs::from_values(&ctx.env.knobs)?;
         let resume_bytes = rows_request(&knobs, &p)?;
-        let k_access = RoutePinAccessKnobs::from_values(&ctx.env.knobs)?;
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         let Some(g) = d.ext::<Groute>(&GROUTE) else {
@@ -948,59 +1059,14 @@ route.detailed -label detailed
                 "the design already has regular wiring; read the placed DEF without routing",
             ));
         }
-        let (Some(first), Some(last)) = (g.grid.layers.first(), g.grid.layers.last()) else {
-            return Err(Diagnostic::new(
-                NO_GUIDES,
-                "the stored global route has no layers",
-            ));
-        };
-        let built = build(d, &libs, &first.name, &last.name)?;
-        let options = AccessOptions {
-            points: usize::try_from(k_access.points).unwrap_or(3),
-            candidates: usize::try_from(k_access.candidates).unwrap_or(3),
-            patterns: usize::try_from(k_access.patterns).unwrap_or(3),
-            alpha: k_access.alpha,
-            selection: if k_access.selection == "dp" {
-                Selection::Dp
-            } else {
-                Selection::Sat
-            },
-        };
-        let access = analyse(
-            &built.input,
-            &built.rules,
-            &options,
-            &ctx.env.job,
-            &ctx.env.live,
-        )?;
-        // A plan with a conflict left is a failed plan: every pair is a warning of its own.
-        let access_conflicts = access.stats.conflicts;
-        for x in access.conflict_diagnostics(&built.input, &|i| inst_name(d, &built, i)) {
-            ctx.env.emit(x);
-        }
-        let (mut input, missing, unaccessed) = input_of(d, &libs, g, &built, &access)?;
-        let (tech, notes) = Tech::new(
-            libs.layers(),
-            libs.layer_rules(),
-            libs.dbu_per_micron(),
-            libs.manufacturing_grid(),
-        );
-        for n in notes {
-            ctx.env.emit(n);
-        }
-        let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
-        let supply = |_: u32, pin: &str| {
-            supplies
-                .iter()
-                .find(|s| s.pins.iter().any(|p| p == pin))
-                .map(|s| s.net.raw())
-        };
-        let (mut shapes, diags) = sc_drc::extract::shapes_of(d, &libs, &supply)?;
-        for x in diags {
-            ctx.env.emit(x);
-        }
-        pin_metal_of(&mut input, &shapes);
-        access_shapes(&input, &mut shapes);
+        let Prepared {
+            input,
+            missing,
+            unaccessed,
+            access_conflicts,
+            tech,
+            shapes,
+        } = prepare(ctx, d, &libs, g, &|_| true)?;
         ctx.env.job.charge(shapes.len() as u64)?;
         // The warnings of polygons too large to build (DRC0102) come out of the check of the
         // result below, which builds the polygons of the fixed shapes and the routes.
@@ -1117,7 +1183,7 @@ route.detailed -label detailed
             vias: n_vias,
             length,
             layers: layer_totals,
-        } = commit(ctx, &libs, &input, &r)?;
+        } = commit(ctx, &libs, &input, &r, None)?;
         // What the rule engine says of the result.
         let (_, _, _, violations) = check_design(ctx, Scope::Routed)?;
         let snap = ctx.db.snapshot();

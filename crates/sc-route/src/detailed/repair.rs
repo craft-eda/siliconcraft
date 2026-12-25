@@ -3869,6 +3869,29 @@ impl Repair<'_> {
             store.push(g);
         }
         job.charge(shapes.len() as u64)?;
+        // An ECO knows no moved cell, so a violation that touches a shape of a cell may be the
+        // edit's: those are never left as the input had them. One tree over the shapes of cells.
+        let cell_shapes: rstar::RTree<
+            rstar::primitives::GeomWithData<rstar::primitives::Rectangle<[i32; 2]>, u16>,
+        > = if eco.is_some() {
+            rstar::RTree::bulk_load(
+                shapes[..fixed_len as usize]
+                    .iter()
+                    .filter(|s| s.class == sc_drc::Class::Fixed)
+                    .map(|s| {
+                        rstar::primitives::GeomWithData::new(
+                            rstar::primitives::Rectangle::from_corners(
+                                [s.rect.lo.x, s.rect.lo.y],
+                                [s.rect.hi.x, s.rect.hi.y],
+                            ),
+                            s.layer,
+                        )
+                    })
+                    .collect(),
+            )
+        } else {
+            rstar::RTree::new()
+        };
         let tech_of_store = Arc::clone(tech);
         let mut built = phases.serial("repair_build", || {
             Store::build(tech_of_store, shapes, sc_drc::Scope::Routed)
@@ -3922,6 +3945,25 @@ impl Repair<'_> {
             ..RepairIter::default()
         };
         let mut cur = Violations::new(&by_tile);
+        // An ECO repairs the violations the edit may have made: a violation of the input that
+        // touches no shape of a cell stays as it is (`new_only`).
+        let baseline: Vec<Violation> = if eco.is_some() {
+            cur.list.clone()
+        } else {
+            Vec::new()
+        };
+        let at_cell = |v: &Violation| {
+            let r = rstar::AABB::from_corners([v.rect.lo.x, v.rect.lo.y], [v.rect.hi.x, v.rect.hi.y]);
+            cell_shapes
+                .locate_in_envelope_intersecting(r)
+                .any(|s| s.data == v.layer)
+        };
+        let new_only = |list: &[Violation]| -> Vec<Violation> {
+            list.iter()
+                .filter(|v| baseline.binary_search(v).is_err() || at_cell(v))
+                .copied()
+                .collect()
+        };
         // The row the state is at: the row of the saved file, else none (row 0 is run by this
         // loop from nothing).
         let done = resumed.as_ref().map_or(0, |c| c.row);
@@ -4063,7 +4105,13 @@ impl Repair<'_> {
                     reason = "the wall time of an iteration goes to a metric and never to a result"
                 )]
                 let started = std::time::Instant::now();
-                let viols: &[Violation] = &cur.list;
+                let viols_eco: Vec<Violation>;
+                let viols: &[Violation] = if eco.is_some() {
+                    viols_eco = new_only(&cur.list);
+                    &viols_eco
+                } else {
+                    &cur.list
+                };
                 let first_row = k == 0;
                 if viols.is_empty() && !first_row {
                     report.stop = RepairStop::Clean;
@@ -4172,7 +4220,11 @@ impl Repair<'_> {
                     // The markers of the clips of a colour are the violations as the colours before
                     // it left them (the reference reads the markers of a worker when the worker
                     // starts, after the batches before it were written back).
-                    let viols: Vec<Violation> = cur.list.clone();
+                    let viols: Vec<Violation> = if eco.is_some() {
+                        new_only(&cur.list)
+                    } else {
+                        cur.list.clone()
+                    };
                     let markers = MarkerIndex::new(
                         kit,
                         &sc_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
@@ -4648,7 +4700,7 @@ impl Repair<'_> {
                     };
                     save(&carried)?;
                 }
-                if total == 0 {
+                if total == 0 || (eco.is_some() && new_only(&cur.list).is_empty()) {
                     report.stop = RepairStop::Clean;
                     break;
                 }

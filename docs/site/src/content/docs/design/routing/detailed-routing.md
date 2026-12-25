@@ -5,7 +5,7 @@ description: Pin access, track assignment, the sparse graph, clips, the rule che
 
 ## Decision
 
-Detailed routing follows TritonRoute [@tritonroute21] with pin access from the pin access oracle [@pao20] and a sparse track grid with off-track access points as in Dr. CU [@drcu20]. Negotiation uses a rule-type cost with history. The rule checker, pin access and the repair driven by the violations, whose row 0 makes the first routes (`route.detailed`), are and track assignment, whose wires row 0 starts from, are built; the repairs of antennas, ECO and redundant vias are the design the code follows.
+Detailed routing follows TritonRoute [@tritonroute21] with pin access from the pin access oracle [@pao20] and a sparse track grid with off-track access points as in Dr. CU [@drcu20]. Negotiation uses a rule-type cost with history. The rule checker, pin access and the repair driven by the violations, whose row 0 makes the first routes (`route.detailed`), are and track assignment, whose wires row 0 starts from, are built; ECO routing is built; the repairs of antennas and redundant vias are the design the code follows.
 
 ```mermaid
 flowchart TD
@@ -273,9 +273,27 @@ Pins of the sky130 high-density cells sit on `li1`; access is by `mcon` vias to 
 ## Repair
 
 - **Antenna.** Checked by the LEF antenna model (cumulative area ratio per layer, piecewise tables for diffusion) [@lefdef58]. Repair first by layer hopping in the router (jump to a higher layer near the gate), then by diode insertion at the gate with an ECO legalisation step.
-- **ECO routing.** Reroute only nets whose pins moved or whose net changed. Their old shapes are removed, the windows around them rerouted, other nets fixed unless a violation forces a rip-up.
+- **ECO routing.** `route.eco`, below.
 - **Redundant vias.** After detailed routing, single-cut vias are replaced by double-cut vias where the rules allow, for yield and via resistance. The published basis is cited when the work starts.
 - **Filler cells** follow routing in a flow; they are a placement-side command.
+
+## ECO routing
+
+`route.eco` takes a design with the wiring of a detailed route in which some nets changed (a pin added or moved by an inserted or shifted cell, a net added or removed) and gives back a routed design. It reuses the repair of this page and writes no second router.
+
+**Decision: the reference's incremental start, with the changed set found from the design.** The reference reads the wires of the database as the initial routing of each net; when a net has some, its first iterations run in the incremental mode, which skips the guides of nets with routing and queues only the nets without, and the violations that remain are the markers of the violation-driven iterations [@openroad-drt-io; @openroad-drt-dr]. The same split is made here (`detailed/eco.rs`):
+
+- **Start state.** The shape store holds the fixed shapes and the metal of every net that did not change, shape by shape, with the access point each pin ends at (the point of the pin whose via is in the metal). A changed net starts with no metal.
+- **Changed set.** It is not a list the user gives. A net is changed when a pin has no access via in its metal, when its metal does not join its pins (a pin added, or a cell moved so its pin moved), when some of its metal joins none of its pins (a pin dropped), or when it has two pins or more and no metal. A net that is gone loses its wiring. Metal that a moved cell now hits is no net property: it is a violation at a shape of a cell in the start state, and the later rows rip up its owners like any violation.
+- **Guides.** The `GCell`s of the old metal of the net, with an L of guide from each pin off it (the patching of the guide of a full route); a net with no metal gets the tree of its pins in their box grown by two `GCell`s on every layer (`guide_tree`, the tree that reads route guides). The global router is not used: its capacity is that of the whole design and its demand is that of every net, and a few nets need neither; the detailed router prices the wire outside a guide and does not forbid it.
+- **Row 0 and the next rows.** Row 0 runs only the clips that the guide of a changed net meets, with those nets as members and the track assignment of those nets only. Rows 1 and 2 (rip up every net of a clip) do not run: they are the rows the reference turns incremental. Rows 3 on run as in a full route, from the violations of the design now, so a clip runs only where a violation is, and a changed net that forces a neighbour out takes that neighbour's route with it. The stop rule is that of a full route: no violation left, or the last row of the effort level; the state with the fewest violations is kept. The violations the input already had stay where they are, so an input that is not clean is not worked over: a violation is the edit's, and repaired, when it is not in the start state or when it touches a shape of a cell (the router is not told which cells moved, so a wire that a moved cell hits shows only as a violation at a cell shape).
+- **Pin access** is computed for the whole design: instances with one signature share one analysis, so the cost follows the number of different cells and positions on the tracks, and the instances that are new or moved cost one analysis only when their signature is new.
+- **Cost.** One pass over the design builds the shapes and the engine, and every tile is checked once; the clips that run are those of the changed nets and the violations. `route.eco` is parallel as the repair is (the clips of a colour, the nets in chunks); the output is the same at any thread count.
+- **Contract.** The fact `detailed_routed` is provided by `route.detailed` and `route.eco` and is required by `route.eco`. A command that breaks `global_routed` breaks it too, unless it requires it: such a command is made to be followed by `route.eco`, so it may change cells and nets and leave the wiring to it. A design edited by any other command is refused by `route.eco` before it runs. `route.detailed` still refuses a design with wiring.
+
+**Evidence.** The tests of the crate (`tests/it/eco.rs`) hold the rules on a design of twelve nets: no change gives the input back, wire for wire; an added pin, a moved pin, a stub and a net with no metal are found with their reason and only that net changes; a pin that lands on the wire of another net rips that net up and the result has no violation; a net that is gone leaves the others as they are; the result is the same at 1, 2 and 8 threads. MEASURE
+
+**What would change it.** A measured case where the first rows of a full route near the changed nets close violations that row 3 leaves, which would bring rows 1 and 2 back for the clips of the changed nets; a net so large that the guide from its old metal costs more than the net, which would take the tree of the box; a flow that inserts thousands of cells, where one pass over the design is no longer small beside the work and the touched region should be checked alone.
 
 ## Budgets (targets)
 

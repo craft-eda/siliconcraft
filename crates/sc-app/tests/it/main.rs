@@ -93,6 +93,7 @@ mod route_antenna;
 mod route_antenna_repair;
 mod route_check;
 mod route_detailed;
+mod route_eco;
 mod route_detailed_blocked;
 mod route_estimate;
 mod route_global;

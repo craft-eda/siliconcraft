@@ -119,6 +119,26 @@ fn resolve(input: &DetailedInput, k: usize, metal: &RoutedNet) -> Option<Vec<Ter
         .collect()
 }
 
+/// True when the metal of net `k` holds an access via, a via that starts below the routing
+/// layers, at no point of a pin of the net: the pin it served is gone from the net.
+fn orphan_access(kit: &Kit<'_>, input: &DetailedInput, k: usize, metal: &RoutedNet) -> bool {
+    let net = &input.nets[k];
+    let mut points: Vec<(u32, i32, i32)> = net
+        .terminals
+        .iter()
+        .chain(net.alts.iter().flatten())
+        .filter_map(|t| t.via.map(|v| (v, t.at.x, t.at.y)))
+        .collect();
+    points.sort_unstable();
+    metal.vias.iter().any(|v| {
+        let below = !kit
+            .layers
+            .iter()
+            .any(|l| l.lib == input.vias[v.via as usize].bottom);
+        below && points.binary_search(&(v.via, v.at.x, v.at.y)).is_err()
+    })
+}
+
 /// The guide of net `k`: the `GCell`s of its metal, or the tree in the box of its pins.
 fn guide_of_metal(kit: &Kit<'_>, input: &DetailedInput, k: usize, metal: &RoutedNet) -> (Vec<GWire>, Vec<GGuideVia>) {
     let mut wires: Vec<GWire> = Vec::new();
@@ -246,18 +266,27 @@ pub(super) fn plan(
                 let m = &metal[k];
                 let net = &input.nets[k];
                 let real = net.terminals.len() >= 2;
+                // A net with fewer than two pins has nothing to join: wire left on it joins nothing.
+                let stale = !real && (!m.wires.is_empty() || orphan_access(kit, input, k, m));
                 let (why, terms) = match resolve(input, k, m) {
-                    None => (real.then_some(Why::OpenPin), net.terminals.clone()),
+                    None => (
+                        if real {
+                            Some(Why::OpenPin)
+                        } else {
+                            stale.then_some(Why::Dangling)
+                        },
+                        net.terminals.clone(),
+                    ),
                     Some(t) => {
                         let why = if !real {
-                            None
+                            stale.then_some(Why::Dangling)
                         } else if !connected(kit, input, &t, m) {
                             Some(if m.wires.is_empty() && m.vias.is_empty() {
                                 Why::New
                             } else {
                                 Why::OpenPin
                             })
-                        } else if has_dangling(kit, input, &t, m) {
+                        } else if has_dangling(kit, input, &t, m) || orphan_access(kit, input, k, m) {
                             Some(Why::Dangling)
                         } else {
                             None

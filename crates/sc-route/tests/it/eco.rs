@@ -222,3 +222,41 @@ fn the_eco_is_the_same_at_any_thread_count() {
     assert_eq!(one, at(2));
     assert_eq!(one, at(8));
 }
+
+#[test]
+fn a_violation_the_input_already_had_is_left_where_it_is() {
+    let i = rows();
+    let r0 = full(&i);
+    let mut metal = r0.routes.clone();
+    // A stub of net 9 that ends on the wire of net 10: a short the ECO did not make.
+    metal[9].wires.push(RoutedWire {
+        layer: 0,
+        a: Point { x: 4100, y: 9500 },
+        b: Point { x: 4100, y: 10500 },
+    });
+    let mut j = i.clone();
+    j.nets[3].terminals.push(term(3500, 3900, 0));
+    j.nets[3].wires.push((1, 1, 1, 1));
+    let e = eco(&j, vec![pin_shape(3, 3500, 3900)], &metal);
+    assert_eq!(e.report.changed, [(3, Why::OpenPin)]);
+    assert_eq!(e.report.rerouted, [3]);
+    assert!(e.result.routes[9].wires.contains(&metal[9].wires[metal[9].wires.len() - 1]));
+    assert_eq!(e.result.routes[10], metal[10]);
+    // The input has the short and the output still has it, and only it.
+    assert_eq!(violations(&j, &e.result, vec![pin_shape(3, 3500, 3900)]), 1);
+}
+
+#[test]
+fn a_net_left_with_one_pin_loses_its_wires() {
+    let i = rows();
+    let r0 = full(&i);
+    let mut j = i.clone();
+    j.nets[4].terminals.pop();
+    let e = eco(&j, Vec::new(), &r0.routes);
+    assert_eq!(e.report.changed, [(4, Why::Dangling)]);
+    assert_eq!(e.result.routes[4], RoutedNet::default());
+    assert_eq!(e.report.rerouted, [4]);
+    for k in (0..12).filter(|&k| k != 4) {
+        assert_eq!(e.result.routes[k], r0.routes[k], "net {k}");
+    }
+}

@@ -53,11 +53,16 @@ pub enum Fact {
     /// Broken by every command that moves or resizes a cell or changes a net. Needed by
     /// `io.write_guides`.
     GlobalRouted,
+    /// The design holds regular wiring made by detailed routing (`route.detailed`) or ECO routing
+    /// (`route.eco`). A command that invalidates `global_routed` also invalidates this fact,
+    /// unless it requires it itself: it is made to start an ECO and leaves the wiring to
+    /// `route.eco`. Needed by `route.eco`.
+    DetailedRouted,
 }
 
 impl Fact {
     /// Every fact, in declaration order.
-    pub const ALL: [Fact; 13] = [
+    pub const ALL: [Fact; 14] = [
         Fact::Library,
         Fact::Netlist,
         Fact::Constraints,
@@ -71,6 +76,7 @@ impl Fact {
         Fact::Bit,
         Fact::ClockTree,
         Fact::GlobalRouted,
+        Fact::DetailedRouted,
     ];
 
     /// The stable bit of this fact: its position in declaration order.
@@ -96,6 +102,7 @@ impl Fact {
             Fact::Bit => "bit",
             Fact::ClockTree => "clock_tree",
             Fact::GlobalRouted => "global_routed",
+            Fact::DetailedRouted => "detailed_routed",
         }
     }
 }
@@ -336,6 +343,7 @@ mod tests {
             Fact::Bit => 10,
             Fact::ClockTree => 11,
             Fact::GlobalRouted => 12,
+            Fact::DetailedRouted => 13,
         }
     }
 
@@ -345,7 +353,7 @@ mod tests {
             assert_eq!(index(f), i, "{}", f.name());
             assert_eq!(f.bit(), 1 << i);
         }
-        assert_eq!(Fact::ALL.len(), 1 + index(Fact::GlobalRouted));
+        assert_eq!(Fact::ALL.len(), 1 + index(Fact::DetailedRouted));
     }
 
     #[test]
@@ -361,7 +369,7 @@ mod tests {
             let back: Fact = serde_json::from_value(v).unwrap();
             assert_eq!(back, f);
         }
-        assert_eq!(Fact::ALL.len(), 13);
+        assert_eq!(Fact::ALL.len(), 14);
     }
 
     #[test]
@@ -377,8 +385,8 @@ mod tests {
         assert_eq!(s.bits(), 0b1_0010);
         assert_eq!(FactSet::from_bits(s.bits()), Some(s));
         assert_eq!(FactSet::from_bits(0), Some(FactSet::new()));
-        assert_eq!(FactSet::from_bits(1 << 13), None);
-        assert!(FactSet::from_bits(1 << 12).is_some());
+        assert_eq!(FactSet::from_bits(1 << 14), None);
+        assert!(FactSet::from_bits(1 << 13).is_some());
         assert_eq!(FactSet::from_bits(u64::MAX), None);
         let mut t = s;
         t.remove(Fact::Netlist);

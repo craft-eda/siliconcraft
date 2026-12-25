@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059` the antenna repair. `RTE0030` is retired and never reused.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059` the antenna repair. net, `RTE0060` to `RTE0062` ECO routing. `RTE0030` is retired and never reused.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -119,6 +119,12 @@ pub const ANTENNA_REMAINS: Code = Code::error("RTE0055");
 pub const ANTENNA_NO_WIRING: Code = Code::error("RTE0056");
 /// A shape that an antenna repair plan removes is not in the store of the design.
 pub const ANTENNA_STORE: Code = Code::error("RTE0057");
+/// `route.eco` on a design with no regular wiring.
+pub const ECO_NO_WIRING: Code = Code::error("RTE0060");
+/// `route.eco` on wiring it cannot read as the metal of a net.
+pub const ECO_BAD_WIRING: Code = Code::error("RTE0061");
+/// What `route.eco` found and did.
+pub const ECO_SUMMARY: Code = Code::note("RTE0062");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -206,6 +212,21 @@ pub const CODES: &[CodeInfo] = &[
         code: GUIDE_NET_SPLIT,
         summary: "route guide that does not join the pins of its net",
         explanation: "`io.read_guides` stores, per net, one tree inside its guide that joins its pins. The guide of some nets does not: a pin lies in a GCell that the guide does not cover, or the cells of the guide that hold pins are not connected through the cells and layers of the guide. The pins the tree does not reach are left out of it, and the detailed router joins them without the guide. The message gives the count of such nets, their pins left out and the first net names. Severity: warning.",
+    },
+    CodeInfo {
+        code: ECO_NO_WIRING,
+        summary: "ECO routing of a design with no wiring",
+        explanation: "`route.eco` starts from the regular wiring of a detailed route and the design has none. Run `route.detailed` first, or read a routed DEF. Severity: error.",
+    },
+    CodeInfo {
+        code: ECO_BAD_WIRING,
+        summary: "wiring that ECO routing cannot read",
+        explanation: "A regular wire or via of a net is not metal the detailed router makes: a wire that is not straight along the tracks, one whose width is not the width of its layer, one on a layer outside the routing layers of the global route, or a via that is none of the vias of the technology. `route.eco` keeps the metal of the nets that did not change shape by shape and cannot keep what it cannot read. The message gives the count and the first net. Route the net again with `route.detailed`, or remove its wiring. Severity: error.",
+    },
+    CodeInfo {
+        code: ECO_SUMMARY,
+        summary: "what the ECO routing found",
+        explanation: "The nets `route.eco` found changed from the wiring of the design: nets with no wiring, nets whose pins the wiring does not join (a pin added or moved), nets with wiring that joins no pin, and nets that are gone and whose wiring is removed. The message gives the counts and the first net of each kind. Severity: note.",
     },
     CodeInfo {
         code: WRONG_WAY_RULES,
