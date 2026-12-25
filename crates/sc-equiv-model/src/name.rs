@@ -377,16 +377,8 @@ impl DeclName {
         if i >= width {
             return None;
         }
-        // Position counted from the most significant bit of the item.
-        let mut rest = width - 1 - i;
         let last = self.pieces.last()?;
-        let mut stride = width;
-        let mut indexes = Vec::with_capacity(last.selectors.len());
-        for s in &last.selectors {
-            stride /= s.len()?;
-            indexes.push(s.nth(rest / stride));
-            rest %= stride;
-        }
+        let indexes = last.indexes(width, width - 1 - i)?;
         let mut out = String::new();
         for p in &self.pieces[..self.pieces.len() - 1] {
             out.push_str(&p.to_string());
@@ -411,7 +403,36 @@ impl DeclName {
     }
 }
 
+impl NamePiece {
+    /// The index of each selector for the bit at position `pos` from the most significant of the
+    /// `width` bits that the selectors hold.
+    fn indexes(&self, width: u64, pos: u64) -> Option<Vec<i64>> {
+        let (mut rest, mut stride) = (pos, width);
+        let mut out = Vec::with_capacity(self.selectors.len());
+        for s in &self.selectors {
+            stride /= s.len()?;
+            out.push(s.nth(rest / stride));
+            rest %= stride;
+        }
+        Some(out)
+    }
+}
+
 impl DeclName {
+    /// The item that names the one bit at position `pos` from the most significant bit.
+    fn bit_item(&self, pos: u64) -> Option<DeclName> {
+        let mut pieces = self.pieces.clone();
+        let width = self.width()?;
+        let last = pieces.last_mut()?;
+        last.selectors = last
+            .indexes(width, pos)?
+            .into_iter()
+            .map(Selector::Index)
+            .collect();
+        last.written = None;
+        Some(DeclName::from_pieces(pieces))
+    }
+
     /// An item of the given pieces, named by its shape ([`Flat::Shape`]).
     #[must_use]
     pub fn from_pieces(pieces: Vec<NamePiece>) -> DeclName {
@@ -605,10 +626,7 @@ impl RegName {
     /// linear in `hi - lo`.
     #[must_use]
     pub fn part(&self, lo: u64, hi: u64) -> RegName {
-        let Some(bits): Option<Vec<DeclName>> = (lo..hi)
-            .rev()
-            .map(|i| self.try_bit(i).and_then(|s| DeclName::parse(&s).ok()))
-            .collect()
+        let Some(bits): Option<Vec<DeclName>> = (lo..hi).rev().map(|i| self.bit_item(i)).collect()
         else {
             return RegName(Vec::new());
         };
@@ -623,6 +641,21 @@ impl RegName {
             top -= w;
         }
         RegName(items)
+    }
+
+    /// The item that names value bit `i` alone. It is made from the pieces: the text of the name
+    /// (`s_q[31:0].cause[6]` for a member of a packed struct) has a range in front of its last
+    /// piece, which the grammar of a written name does not have.
+    fn bit_item(&self, i: u64) -> Option<DeclName> {
+        let mut pos = self.width()?.checked_sub(1)?.checked_sub(i)?;
+        for item in &self.0 {
+            let w = item.width()?;
+            if pos < w {
+                return item.bit_item(pos);
+            }
+            pos -= w;
+        }
+        None
     }
 
     /// The vector names of the `w` bits from `top - 1` down, as one run of this name.

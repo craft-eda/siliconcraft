@@ -71,14 +71,8 @@ fn hier_facts_are_read_and_placed_on_register_bits() {
     // The enum member `st` of `p_q` lies in two registers (bit 0 is stored by a block of its
     // own); the case under `if (go)` gives none; the priority case on the input `sel_i` reaches
     // no register.
-    let unnamed = |w: u32| {
-        top.regs
-            .iter()
-            .position(|r| r.name.0.is_empty() && top.sigs[r.q.index()].width == w)
-            .unwrap()
-    };
-    let (lo, hi) = (unnamed(1), unnamed(4));
-    let st = format!("r{lo}.0 r{hi}.0 r{hi}.1");
+    let hi = "p_q[4:0].pad[1:0],p_q[4:0].st[2:1]";
+    let st = format!("p_q[4:0].st[0].0 {hi}.0 {hi}.1");
     let got: Vec<String> = f.modules[ti].iter().map(|x| show(top, x)).collect();
     assert_eq!(
         got,

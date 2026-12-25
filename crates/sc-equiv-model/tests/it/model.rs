@@ -320,6 +320,29 @@ fn a_part_of_a_variable_has_the_vector_names_of_the_whole() {
     assert_eq!(q.part(10, 13), RegName(Vec::new()));
 }
 
+/// A run of the members of a packed struct keeps the names of the members and the vector names of
+/// the bits: a register that is one member of a variable whose other members are combinational.
+#[test]
+fn part_of_a_packed_struct_names_its_members_and_its_vector_bits() {
+    let n = struct_reg(
+        "f",
+        (6, 0),
+        &[("start", None), ("evt", Some((3, 0))), ("sw", Some((1, 0)))],
+    );
+    let start = n.part(6, 7);
+    assert_eq!(start.to_string(), "f[6:0].start");
+    assert_eq!(start.bit(0), "f[6:0].start");
+    assert_eq!(start.flat_bit(0).as_deref(), Some("f[6]"));
+    // A run over the end of a member is one item for each member.
+    let run = n.part(1, 5);
+    assert_eq!(run.to_string(), "f[6:0].evt[2:0],f[6:0].sw[1]");
+    assert_eq!(run.bit(0), "f[6:0].sw[1]");
+    assert_eq!(run.flat_bit(0).as_deref(), Some("f[1]"));
+    assert_eq!(run.bit(3), "f[6:0].evt[2]");
+    assert_eq!(run.flat_bit(3).as_deref(), Some("f[4]"));
+    assert_eq!(n.part(6, 8), RegName(Vec::new()));
+}
+
 #[test]
 fn decl_name_escaped_round_trip() {
     // `a\,b[3:0]` is one item with the identifier `a\,b` and one selector.

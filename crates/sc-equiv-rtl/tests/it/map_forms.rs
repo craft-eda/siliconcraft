@@ -236,6 +236,31 @@ fn a_loop_over_a_wide_variable_makes_a_small_model() {
     assert_eq!(&y[2048 - 32..], "00000000000001100000000011111111");
 }
 
+// ---- names of registers ----
+
+/// A register that is some members of a packed struct variable has the names of those members, and
+/// the bits of the vector as synthesis names them.
+#[test]
+fn registers_of_some_members_of_a_struct_variable_have_names() {
+    let m = model("ff_struct_part");
+    let regs = &m.modules[m.top.index()].regs;
+    let mut names: Vec<(String, String)> = regs
+        .iter()
+        .map(|r| (r.name.to_string(), r.name.flat_bit(0).unwrap_or_default()))
+        .collect();
+    names.sort();
+    let want = [
+        ("flags_o[12:0].busy", "flags_o[4]"),
+        (
+            "flags_o[12:0].evt[1][2:0],flags_o[12:0].evt[0][2:0]",
+            "flags_o[6]",
+        ),
+        ("flags_o[12:0].start", "flags_o[12]"),
+        ("flags_o[12:0].sw[2:0]", "flags_o[0]"),
+    ];
+    assert_eq!(names, want.map(|(a, b)| (a.to_owned(), b.to_owned())));
+}
+
 // ---- interface ports on the top module ----
 
 #[test]

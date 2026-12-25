@@ -439,11 +439,12 @@ mod tests {
         };
         let got: Vec<String> = all.iter().map(show).collect();
         let of_three = "100 010 001";
+        let st = "gold.p_q[4:0].st[0] gold.p_q[4:0].st[1] gold.p_q[4:0].st[2]";
         assert_eq!(
             got,
             [
-                &format!("gold.reg5 gold.reg1[0] gold.reg1[1]: {of_three}"),
-                "gold.reg5 gold.reg1[0] gold.reg1[1]: 100 010",
+                &format!("{st}: {of_three}"),
+                &format!("{st}: 100 010"),
                 &format!("gold.e0_q !gold.e1_q gold.e2_q: {of_three}"),
                 "gold.e2_q: 1",
                 "gold.u0.s[0] gold.u0.s[1]: 00 10 01",
