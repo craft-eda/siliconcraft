@@ -23,9 +23,12 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--ignore-assertions", "--unroll-limit=100000"]
 resets = ["rst_ni"]
+sky130_period_ps = 25000
 asap7_period_ps = 1000
+period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 28.006 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 44 ns, a second at the target 25 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/ara/constraints/default.asap7.sdc"]
+cells = 1000000
 
 [variant.defines]
 ARIANE_ACCELERATOR_PORT = "1"
@@ -443,9 +446,12 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--ignore-assertions", "--unroll-limit=100000"]
 resets = ["rst_ni", "jtag_trst_ni", "usb_rst_ni"]
+sky130_period_ps = 59000
 asap7_period_ps = 1000
+period_source = "v0, 2026-11-08, main 39304e75d: 0.9 x 65.490 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 60 ns (WNS -5.490 ns, 91 violating register to register endpoints of the main clock); our flow does not read the period, so the achieved period does not depend on it; the pnr target does not apply (memory macros without views) and ORFS not run; rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/cheshire/constraints/default.asap7.sdc"]
+cells = 500000
 
 [variant.defines]
 SYNTHESIS = ""
@@ -504,9 +510,13 @@ slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-fo
 frontend_flags = []
 macros = []
 resets = ["rst_ni"]
+sky130_period_ps = 14000
 asap7_period_ps = 1000
+period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 15.674 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 24 ns, a second at the target 14 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/cv32e40p/constraints/default.asap7.sdc"]
+cells = 20000
+pnr = true
 
 [variant.defines]
 SYNTHESIS = ""
@@ -537,9 +547,13 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = []
 resets = ["rst_ni"]
+sky130_period_ps = 31000
 asap7_period_ps = 1000
+period_source = "v0, 2026-11-09, main dc700957a: 0.9 x 34.511 ns, the achieved period (period minus WNS, our correlate timer on the placed and clock-tree design with Steiner wires, propagated clocks) of the sky130 pnr flow, from the checkpoint after the drc step; one run at 50 ns (WNS +9.763 ns, a half-cycle path from a memory macro view, whose timing is a model estimate; the worst path from a rising edge has slack +15.488 ns, so the achieved period of the full-cycle paths, 34.511 ns, is the one below 38.7 ns, where it decides over the half-cycle paths); the timing repair steps of the flow read the period and the target 31 ns was not run on the pnr flow; ORFS not run (200k cells with memory macros); rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/cva6/constraints/default.asap7.sdc"]
+cells = 200000
+pnr = true
 
 [variant.defines]
 SYNTHESIS = ""
@@ -561,6 +575,12 @@ port = "clk_i"
 [variant.clocks.period_ps]
 asap7 = 1000.0
 
+[[variant.source_copies]]
+source = "designs/cva6/src/support/tc_sram_stubs.sv"
+sha256 = "4575ea0e349e647e8128ffa021c3c47fa280640fc715fda19e6fba0a5d9ff23a"
+with = "cva6-tc_sram_stubs.sv"
+reason = "the data cache banks of 512 bits as four columns of 256 x 128, and the top `cva6_noprobe` of the place and route flow (no probe or coprocessor ports)"
+
 [[variant]]
 id = "cvfpu.fp32_fma"
 design = "cvfpu"
@@ -576,9 +596,19 @@ slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-fo
 frontend_flags = []
 macros = []
 resets = ["rst_ni"]
+sky130_period_ps = 28000
 asap7_period_ps = 1500
+period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 30.798 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 48 ns, a second at the target 28 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 asap7_period_clock = "virtual_clk"
 sdc = ["designs/cvfpu/constraints/fp32_fma.asap7.sdc"]
+cells = 10000
+pnr = true
+sky130_min_ps = 16121
+sky130_min_source = "20261126T042114Z, 6f37d853d051fae8d1f0ba0e8318314759ae3d9e: smallest met target of the our-flow search from 42678 ps (runs 42678+ 38410+ 34569+ 31112+ 28001+ 25201+ 22681+ 20413+ 18372+ 16535+ 14882- 15708- 16121+ 15914- 16017-; + met, - missed), the judge reads our SDC at each target with ideal clocks"
+orfs_min_ps = 22254
+orfs_min_source = "20261118T033816Z, 6c44f874d6d6263384993ed9b89c5a579c585ab7: smallest met target of the ORFS search from 28000 ps (runs 28000+ 25200+ 22680+ 20412- 21546- 22113- 22396+ 22254+; + met, - missed), the judge reads our SDC at each target with ideal clocks"
+pnr_relaxed_ps = 42678
+pnr_relaxed_source = "20261118, 6c44f874d6d6263384993ed9b89c5a579c585ab7: the largest met target of the our-flow search from 28000 ps (42678+, see min_source); the ORFS search met 28000 ps and below, so 42678 is at or above both minima"
 
 [variant.defines]
 COMMON_CELLS_ASSERTS_OFF = "true"
@@ -610,9 +640,13 @@ slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-fo
 frontend_flags = ["--ignore-assertions"]
 macros = []
 resets = ["rst_ni"]
+sky130_period_ps = 48000
 asap7_period_ps = 2000
+period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 53.294 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 84 ns, a second at the target 48 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/cvfpu/constraints/full.asap7.sdc"]
+cells = 200000
+pnr = true
 
 [variant.defines]
 SYNTHESIS = ""
@@ -720,9 +754,21 @@ slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-fo
 frontend_flags = []
 macros = []
 resets = ["rst_ni", "scan_rst_ni"]
+sky130_period_ps = 13000
 asap7_period_ps = 1000
+period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 14.216 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 22 ns, a second at the target 13 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/ibex/constraints/minimal.asap7.sdc"]
+cells = 20000
+pnr = true
+sky130_min_ps = 8315
+sky130_min_source = "20261126T083121Z, 7aaad18ed2acd6f1641bcf137f39a83c5f30a8d1: smallest met target of the our-flow search from 13000 ps (runs 13000+ 11700+ 10530+ 9477+ 8529+ 7676- 8102- 8315+ 8208- 8261- 7332- 7205-; + met, - missed), the judge reads our SDC at each target with ideal clocks"
+orfs_min_ps = 9062
+orfs_min_source = "20261118T031552Z, 6c44f874d6d6263384993ed9b89c5a579c585ab7: smallest met target of the ORFS search from 13000 ps (runs 13000+ 11700+ 10530+ 9477+ 8529- 9003- 9240+ 9121+ 9062+; + met, - missed), the judge reads our SDC at each target with ideal clocks"
+pnr_relaxed_ps = 13000
+pnr_relaxed_source = "20261118: equal to sky130_period_ps, met by both flows in the 2026-11-18 searches (our-flow and ORFS, runs at 13000 ps in min_source and orfs_min_source)"
+asap7_mvt_period_ps = 890
+asap7_mvt_period_source = "v0, 2026-12-04, commit 945b64e93: 0.9 x 0.990 ns, the achieved period (period minus the setup WNS of +10 ps at the end of `timing_legal`, our timer on the placed design with Steiner wires and ideal clocks) of `bench corpus pnr --kit asap7-mvt` at the target 1000 ps; the repair met 1000 ps with no violating endpoint, so the achieved period is at most 990 ps; rounded to 2 significant digits; not from the package"
 
 [variant.defines]
 SYNTHESIS = ""
@@ -754,9 +800,13 @@ slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-fo
 frontend_flags = []
 macros = []
 resets = ["rst_ni", "scan_rst_ni"]
+sky130_period_ps = 20000
 asap7_period_ps = 1000
+period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 22.402 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 38 ns, a second at the target 20 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/ibex/constraints/full.asap7.sdc"]
+cells = 500000
+pnr = true
 
 [variant.defines]
 SYNTHESIS = ""
@@ -787,9 +837,12 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = []
 resets = ["rst_ni"]
+sky130_period_ps = 41000
 asap7_period_ps = 1000
+period_source = "v0, 2026-11-08, main 39304e75d: 0.9 x 46.044 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 60 ns (WNS +13.957 ns); our flow does not read the period, so the achieved period does not depend on it; the pnr target does not apply (memory macros without views) and ORFS not run; rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/ita/constraints/default.asap7.sdc"]
+cells = 500000
 
 [variant.defines]
 SYNTHESIS = ""
@@ -824,9 +877,12 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--ignore-assertions", "--ignore-initial", "--unroll-limit=100000"]
 resets = ["rst_ni"]
+sky130_period_ps = 41000
 asap7_period_ps = 3000
+period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 46.021 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; two runs, at 37 ns and at 46 ns, the second at the fixed point of its half-cycle path (achieved 41.521 ns at 37 ns, 46.021 ns at 46 ns); rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/mempool/constraints/minpool.asap7.sdc"]
+cells = 1000000
 
 [variant.defines]
 AXI_DATA_WIDTH = "256"
@@ -879,9 +935,12 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--ignore-assertions", "--ignore-initial", "--unroll-limit=100000"]
 resets = ["rst_ni"]
+sky130_period_ps = 41000
 asap7_period_ps = 3000
+period_source = "v0, 2026-11-10, main d153d0b62: derived from mempool.minpool (same tile, its period of 41 ns), not measured; to be measured; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/mempool/constraints/mempool.asap7.sdc"]
+cells = 10000000
 
 [variant.defines]
 AXI_DATA_WIDTH = "512"
@@ -934,9 +993,12 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--ignore-assertions", "--ignore-initial", "--unroll-limit=100000"]
 resets = ["rst_ni"]
+sky130_period_ps = 41000
 asap7_period_ps = 3000
+period_source = "v0, 2026-11-10, main d153d0b62: derived from mempool.minpool (same tile, its period of 41 ns), not measured; to be measured; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/mempool/constraints/terapool.asap7.sdc"]
+cells = 50000000
 
 [variant.defines]
 AXI_DATA_WIDTH = "512"
@@ -1065,9 +1127,12 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on", "--timescale=1ns/1ps"]
 frontend_flags = ["--unroll-limit=100000"]
 resets = ["dla_reset_rstn", "direct_reset_"]
+sky130_period_ps = 21000
 asap7_period_ps = 1000
+period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 22.781 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 35 ns, a second at the target 21 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/nvdla/constraints/top.asap7.sdc"]
+cells = 1000000
 
 [variant.defines]
 DESIGNWARE_NOEXIST = "true"
@@ -1229,6 +1294,7 @@ sky130_period_ps = 10000
 asap7_period_ps = 10000
 period_source = "upstream MAIN_TCK_TARGET_PERIOD (chip_earlgrey_asic.sdc:40), 100 MHz chosen for these PDKs; other clocks keep the upstream ratios"
 sdc = ["designs/opentitan/constraints/chip_earlgrey_asic.sdc", "designs/opentitan/constraints/ot.sdc_setup.tcl"]
+pnr = true
 
 [variant.defines]
 IBEX_CUSTOM_PMP_RESET_VALUES = "1"
@@ -1530,9 +1596,13 @@ slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-fo
 frontend_flags = []
 macros = []
 resets = ["rst_ni"]
+sky130_period_ps = 20000
 asap7_period_ps = 1000
+period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 22.476 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 34 ns, a second at the target 20 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/opope/constraints/default.asap7.sdc"]
+cells = 500000
+pnr = true
 
 [variant.defines]
 SYNTHESIS = ""
@@ -1564,9 +1634,13 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--ignore-timing"]
 resets = ["rst_ni", "jtag_trst_ni"]
+sky130_period_ps = 99000
 asap7_period_ps = 1000
+period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 109.907 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 212 ns, a second at the target 99 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/pulp_c910/constraints/default.asap7.sdc"]
+cells = 1000000
+pnr = true
 
 [variant.defines]
 SYNTHESIS = ""
@@ -1601,6 +1675,12 @@ port = "jtag_tck_i"
 [variant.clocks.period_ps]
 asap7 = 50000.0
 
+[[variant.source_copies]]
+source = "designs/pulp_c910/src/support/tc_sram_stubs.sv"
+sha256 = "4575ea0e349e647e8128ffa021c3c47fa280640fc715fda19e6fba0a5d9ff23a"
+with = "c910-tc_sram_stubs.sv"
+reason = "the joint TLB tag array of 196 bits as two columns of 256 x 98"
+
 [[variant]]
 id = "redmule.default"
 design = "redmule"
@@ -1616,9 +1696,13 @@ slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-fo
 frontend_flags = []
 macros = []
 resets = ["rst_ni"]
+sky130_period_ps = 25000
 asap7_period_ps = 1500
+period_source = "v0, 2026-11-10, main d153d0b62: derived from ara.default (floating-point datapath, its period of 25 ns), not measured; to be measured (the sky130 synth flow stops in the buffer step at 8000 CPU s, and the flow without that step gives no usable timing); not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/redmule/constraints/default.asap7.sdc"]
+cells = 5000000
+pnr = true
 
 [variant.defines]
 SYNTHESIS = ""
@@ -1634,6 +1718,15 @@ port = "clk_i"
 
 [variant.clocks.period_ps]
 asap7 = 1500.0
+
+[[variant.cpu_limits]]
+kit = "sky130"
+measured_cpu_s = 20056
+margin_percent = 125
+commit = "9cb71a9e09"
+date = "2026-12-20"
+loadavg = "10.0/9.9"
+reason = "run 20261220T095128Z, one job, 8 threads; a stray partial synthesis ran alongside for about 20 minutes: the whole flow with run.self_check costs about 20056 CPU s (check 9105, buffer 5390, map 2847, opt 850), above the default of 2200 s; check grew from 5630 and buffer from 4594 since 2026-12-17, both covered by the issue of the check and buffer run time"
 
 [[variant]]
 id = "saturn.rocketv256d128"
@@ -1727,9 +1820,19 @@ slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-fo
 frontend_flags = []
 macros = []
 resets = ["rst_ni", "rst_sl_ni", "rst_reg_ni"]
+sky130_period_ps = 4800
 asap7_period_ps = 500
+period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 5.369 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 8 ns, a second at the target 4.8 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/serial_link/constraints/default.asap7.sdc"]
+cells = 10000
+pnr = true
+sky130_min_ps = 3171
+sky130_min_source = "20261126T043516Z, 6f37d853d051fae8d1f0ba0e8318314759ae3d9e: smallest met target of the our-flow search from 5927 ps (runs 5927+ 5334+ 4801+ 4321+ 3889+ 3500+ 3150- 3325+ 3237+ 3193+ 3171+ 2835-; + met, - missed), the judge reads our SDC at each target with ideal clocks"
+orfs_min_ps = 3916
+orfs_min_source = "20261121T123231Z, 0ff948dd01b2f1a05ca213c50ac0d5edce39fc5c: smallest met target of the ORFS search from 5927 ps (runs 5927+ 5334+ 4801+ 4321+ 3889- 4105+ 3997+ 3943+ 3916+; + met, - missed), the judge reads our SDC at each target with ideal clocks"
+pnr_relaxed_ps = 5927
+pnr_relaxed_source = "20261118, 6c44f874d6d6263384993ed9b89c5a579c585ab7: the largest met target of the our-flow search from 4800 ps (5927+, see min_source); the ORFS search met 5927 ps, so 5927 is at or above both minima"
 
 [variant.defines]
 SYNTHESIS = ""
@@ -1785,9 +1888,13 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--unroll-limit=100000"]
 resets = ["rst_ni"]
+sky130_period_ps = 43000
 asap7_period_ps = 1000
+period_source = "v0, 2026-11-08, main 39304e75d: 0.9 x 48.269 ns, the achieved period (period minus WNS, our correlate timer on the placed and clock-tree design with Steiner wires, propagated clocks) of the sky130 pnr flow, from the checkpoint after the drc step; one run at 60 ns (WNS +11.731 ns, a half-cycle path from a memory macro view, whose timing is a model estimate); our flow does not read the period, so the achieved period does not depend on it; ORFS not run (memory macros); rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/snitch_cluster/constraints/minimal.asap7.sdc"]
+cells = 1000000
+pnr = true
 
 [variant.defines]
 SNITCH_ENABLE_PERF = ""
@@ -1827,9 +1934,12 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--unroll-limit=100000"]
 resets = ["rst_ni"]
+sky130_period_ps = 47000
 asap7_period_ps = 2000
+period_source = "v0, 2026-11-10, main d153d0b62: 0.9 x 52.504 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 60 ns (WNS +7.496 ns); rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/snitch_cluster/constraints/default.asap7.sdc"]
+cells = 2000000
 
 [variant.defines]
 SNITCH_ENABLE_PERF = ""
@@ -1855,6 +1965,15 @@ port = "clk_i"
 [variant.clocks.period_ps]
 asap7 = 2000.0
 
+[[variant.cpu_limits]]
+kit = "sky130"
+measured_cpu_s = 9826
+margin_percent = 125
+commit = "9cb71a9e09"
+date = "2026-12-20"
+loadavg = "112.7/63.9"
+reason = "run 20261220T085209Z, one job, 8 threads, with a merge gate on the host: the whole flow with run.self_check costs about 9826 CPU s (check 4982, buffer 2028, opt 1397, map 633), above the default of 2200 s; check grew from 2877 and buffer from 1686 since 2026-12-17, both covered by the issue of the check and buffer run time"
+
 [[variant]]
 id = "snitch_cluster.default_latch"
 design = "snitch_cluster"
@@ -1869,9 +1988,12 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--unroll-limit=100000"]
 resets = ["rst_ni"]
+sky130_period_ps = 47000
 asap7_period_ps = 2000
+period_source = "v0, 2026-11-10, main d153d0b62: 0.9 x 52.522 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 60 ns (WNS +7.478 ns); rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/snitch_cluster/constraints/default_latch.asap7.sdc"]
+cells = 2000000
 
 [variant.defines]
 SNITCH_ENABLE_PERF = ""
@@ -1897,6 +2019,15 @@ port = "clk_i"
 [variant.clocks.period_ps]
 asap7 = 2000.0
 
+[[variant.cpu_limits]]
+kit = "sky130"
+measured_cpu_s = 10558
+margin_percent = 125
+commit = "9cb71a9e09"
+date = "2026-12-20"
+loadavg = "14.6/20.7"
+reason = "run 20261220T110958Z, one job, 8 threads, with an agent build on the host: the whole flow with run.self_check costs about 10558 CPU s (check 4240, buffer 3433, opt 1571, map 588), above the default of 2200 s; check grew from 2384 and buffer from 2949 since 2026-12-17, both covered by the issue of the check and buffer run time"
+
 [[variant]]
 id = "snitch_cluster.occamy"
 design = "snitch_cluster"
@@ -1911,9 +2042,12 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--unroll-limit=100000"]
 resets = ["rst_ni"]
+sky130_period_ps = 43000
 asap7_period_ps = 2000
+period_source = "v0, 2026-11-10, main d153d0b62: derived from snitch_cluster.minimal (same cluster tile, its period of 43 ns), not measured; to be measured; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/snitch_cluster/constraints/occamy.asap7.sdc"]
+cells = 100000000
 
 [variant.defines]
 SNITCH_ENABLE_PERF = ""
@@ -1953,9 +2087,12 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--unroll-limit=100000"]
 resets = ["rst_ni"]
+sky130_period_ps = 46000
 asap7_period_ps = 2000
+period_source = "v0, 2026-11-10, main d153d0b62: 0.9 x 51.052 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 60 ns (WNS +8.948 ns); rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/spatz/constraints/default.asap7.sdc"]
+cells = 2000000
 
 [variant.defines]
 SNITCH_ENABLE_PERF = ""
@@ -1979,6 +2116,15 @@ port = "clk_i"
 [variant.clocks.period_ps]
 asap7 = 2000.0
 
+[[variant.cpu_limits]]
+kit = "sky130"
+measured_cpu_s = 8838
+margin_percent = 125
+commit = "9cb71a9e09"
+date = "2026-12-20"
+loadavg = "8.3/25.7"
+reason = "run 20261220T081321Z, one job, 8 threads, with a merge gate on the host: the whole flow with run.self_check costs about 8838 CPU s (check 4576, buffer 2509, map 513, opt 438), above the default of 2200 s; check grew from 2540 and buffer from 2188 since 2026-12-17, both covered by the issue of the check and buffer run time"
+
 [[variant]]
 id = "spi_host.default"
 design = "spi_host"
@@ -1994,9 +2140,13 @@ slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-fo
 frontend_flags = []
 macros = []
 resets = ["rst_ni"]
+sky130_period_ps = 11000
 asap7_period_ps = 500
+period_source = "v0, 2026-11-07, main 361458f47: 0.9 x 12.278 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 19 ns, a second at the target 11 ns gave the same achieved period; rounded to 2 significant digits; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/spi_host/constraints/default.asap7.sdc"]
+cells = 20000
+pnr = true
 
 [variant.defines]
 SYNTHESIS = ""
@@ -2482,10 +2632,12 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--ignore-assertions", "--ignore-initial", "--unroll-limit=100000"]
 resets = ["rst_ni"]
+sky130_period_ps = 41000
 asap7_period_ps = 3000
-period_source = "the period of its base mempool.minpool"
+period_source = "v0, 2026-12-20, main 4fb3dbb19e: derived from mempool.minpool (same design, the tile a block), its period of 41 ns, not measured; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/mempool/constraints/minpool.asap7.sdc"]
+cells = 1000000
 base = "mempool.minpool"
 blocks = ["mempool_tile"]
 
@@ -2540,10 +2692,12 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--unroll-limit=100000"]
 resets = ["rst_ni"]
+sky130_period_ps = 47000
 asap7_period_ps = 2000
-period_source = "the period of its base snitch_cluster.default"
+period_source = "v0, 2026-12-20, main 4fb3dbb19e: derived from snitch_cluster.default (same design, the core complex a block), its period of 47 ns, not measured; not from the package"
 asap7_period_clock = "clk"
 sdc = ["designs/snitch_cluster/constraints/default.asap7.sdc"]
+cells = 2000000
 base = "snitch_cluster.default"
 blocks = ["snitch_cc"]
 
@@ -2570,3 +2724,61 @@ port = "clk_i"
 
 [variant.clocks.period_ps]
 asap7 = 2000.0
+
+[[variant.cpu_limits]]
+kit = "sky130"
+measured_cpu_s = 5773
+margin_percent = 125
+commit = "862e22d928"
+date = "2026-12-20"
+loadavg = "4.6/6.4"
+reason = "run 20261220T155340Z, one job, 8 threads: the whole flow with run.self_check and the core complex as a block costs about 5773 CPU s (check 3394, buffer 1753, opt 152), above the default of 2200 s"
+
+[[variant]]
+id = "cva6.narrow"
+design = "cva6"
+name = "CVA6"
+description = "64-bit application-class RISC-V core, every memory as columns of 256 x 16."
+licence = "SHL-0.51 AND BSD-3-Clause AND Apache-2.0 AND Apache-2.0 WITH SHL-2.0 AND Apache-2.0 WITH SHL-2.1"
+top = "cva6"
+language = "sv-2017"
+files = "designs/cva6/variants/default/synth.f"
+include_dirs = ["designs/cva6/src/dependencies/axi/include", "designs/cva6/src/dependencies/common_cells/include", "designs/cva6/src/main/common/local/util", "designs/cva6/src/main/core/cache_subsystem/hpdcache/rtl/include", "designs/cva6/src/main/core/include"]
+single_unit = false
+slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
+frontend_flags = []
+resets = ["rst_ni"]
+sky130_period_ps = 23000
+asap7_period_ps = 1000
+period_source = "v0, 2026-11-10, main d153d0b62: 0.9 x 25.500 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 30 ns (a run at 23 ns gave 26.523 ns with 22 violating endpoints; a run at 70 ns is decided by a half-cycle path from a memory macro view, whose timing is a model estimate); rounded to 2 significant digits; not from the package"
+asap7_period_clock = "clk"
+sdc = ["designs/cva6/constraints/default.asap7.sdc"]
+cells = 200000
+pnr = true
+base = "cva6.default"
+
+[variant.defines]
+SYNTHESIS = ""
+TARGET_CV64A6_IMAFDC_SV39 = ""
+TARGET_FLIST = ""
+TARGET_SYNTHESIS = ""
+TARGET_TECH_CELLS_GENERIC_EXCLUDE_TC_SRAM = ""
+
+[variant.parameters]
+
+[[variant.macros]]
+module = "tc_sram_blackbox$*"
+model = "designs/cva6/src/support/tc_sram_stubs.sv"
+
+[[variant.clocks]]
+name = "clk"
+port = "clk_i"
+
+[variant.clocks.period_ps]
+asap7 = 1000.0
+
+[[variant.source_copies]]
+source = "designs/cva6/src/support/tc_sram_stubs.sv"
+sha256 = "4575ea0e349e647e8128ffa021c3c47fa280640fc715fda19e6fba0a5d9ff23a"
+with = "cva6-narrow-tc_sram_stubs.sv"
+reason = "every memory as columns of 256 x 16"

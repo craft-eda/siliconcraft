@@ -7,7 +7,7 @@
 //! blackbox` lines of `<technology>/yosys.tcl`, and the ASAP7 period from `set clk_period` in
 //! the SDC. The sky130 period is the one field that is not from the package: the package has no
 //! sky130 constraint file, so `sky130_period_ps` and its source per value come from the table
-//! `bench/corpus/pulp-periods.toml`, read at build time (a variant without an entry has none).
+//! `bench/corpus/rtl-bench-periods.toml`, read at build time (a variant without an entry has none).
 //! The manifest holds no file list, version or hash: the file lists stay in the
 //! package and the nix file pins it.
 
@@ -19,182 +19,13 @@ use serde::{Deserialize, Serialize};
 
 use super::kit::Kit;
 use super::pnr::Flow;
+use super::rtl_bench::{Periods, check_relaxed};
 
 /// The manifest, relative to the workspace root.
 pub(crate) const MANIFEST: &str = "bench/corpus/pulp.toml";
 
 /// A benchmark target of the corpus.
 pub(crate) const TARGETS: [&str; 4] = ["elaborate", "synth", "full-flow", "pnr"];
-
-/// The periods file, read at build time so that the manifest is a function of the package and of
-/// this file only.
-const PERIODS_TOML: &str = include_str!("../../../bench/corpus/pulp-periods.toml");
-
-/// The periods file: one entry per variant that has a sky130 period.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Periods {
-    #[serde(default)]
-    pub period: Vec<PeriodEntry>,
-}
-
-/// The sky130 clock period of one variant and where the value comes from.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PeriodEntry {
-    pub variant: String,
-    pub sky130_period_ps: u64,
-    pub source: String,
-    /// The smallest period the flow of `sky130_period_ps` meets (the search of
-    /// `bench corpus pnr --min-search`), and where it comes from.
-    #[serde(default)]
-    pub sky130_min_ps: Option<u64>,
-    #[serde(default)]
-    pub min_source: Option<String>,
-    /// The smallest period the competitor flow meets on this design, and its source.
-    #[serde(default)]
-    pub orfs_min_ps: Option<u64>,
-    #[serde(default)]
-    pub orfs_min_source: Option<String>,
-    /// The smallest achieved period over all runs of the search of each flow (the flow is not
-    /// monotone in the target, so it can lie below the smallest met target), and its source.
-    #[serde(default)]
-    pub sky130_best_ps: Option<u64>,
-    #[serde(default)]
-    pub best_source: Option<String>,
-    #[serde(default)]
-    pub orfs_best_ps: Option<u64>,
-    #[serde(default)]
-    pub orfs_best_source: Option<String>,
-    /// The relaxed period of the placed fronts and the start of their minimum search, and its
-    /// source. At or above every minimum of the variant.
-    #[serde(default)]
-    pub pnr_relaxed_ps: Option<u64>,
-    #[serde(default)]
-    pub pnr_relaxed_source: Option<String>,
-    /// The clock period of the flow on `--kit asap7-mvt` and its source: the package constraint
-    /// file is for the RVT kit, so the multi-Vt kit has a period of its own.
-    #[serde(default)]
-    pub asap7_mvt_period_ps: Option<u64>,
-    #[serde(default)]
-    pub asap7_mvt_period_source: Option<String>,
-}
-
-impl Periods {
-    /// The table of the repository.
-    pub(crate) fn builtin() -> Result<Periods> {
-        Periods::parse(PERIODS_TOML)
-    }
-
-    /// Parses the table: a period is above 0, its source is not empty, a variant is listed once.
-    pub(crate) fn parse(text: &str) -> Result<Periods> {
-        let p: Periods = toml::from_str(text).context("parsing bench/corpus/pulp-periods.toml")?;
-        let mut seen = std::collections::BTreeSet::new();
-        for e in &p.period {
-            if !seen.insert(e.variant.as_str()) {
-                bail!("pulp-periods.toml: variant {} is listed twice", e.variant);
-            }
-            if e.sky130_period_ps == 0 {
-                bail!("pulp-periods.toml: variant {} has period 0", e.variant);
-            }
-            if e.source.trim().is_empty() {
-                bail!("pulp-periods.toml: variant {} has no source", e.variant);
-            }
-            match (e.sky130_min_ps, &e.min_source) {
-                (Some(0), _) => bail!("pulp-periods.toml: variant {} has min period 0", e.variant),
-                (Some(_), None) => {
-                    bail!(
-                        "pulp-periods.toml: variant {} has a min period and no min_source",
-                        e.variant
-                    )
-                }
-                (None, Some(_)) => {
-                    bail!(
-                        "pulp-periods.toml: variant {} has a min_source and no min period",
-                        e.variant
-                    )
-                }
-                (Some(_), Some(s)) => {
-                    if s.trim().is_empty() {
-                        bail!(
-                            "pulp-periods.toml: variant {} has an empty min_source",
-                            e.variant
-                        );
-                    }
-                }
-                (None, None) => {}
-            }
-            match (e.orfs_min_ps, &e.orfs_min_source) {
-                (Some(0), _) => bail!(
-                    "pulp-periods.toml: variant {} has ORFS min period 0",
-                    e.variant
-                ),
-                (Some(_), Some(s)) if !s.trim().is_empty() => {}
-                (None, None) => {}
-                _ => bail!(
-                    "pulp-periods.toml: variant {}: orfs_min_ps and orfs_min_source go together",
-                    e.variant
-                ),
-            }
-            for (field, ps, src) in [
-                ("sky130_best_ps", e.sky130_best_ps, &e.best_source),
-                ("orfs_best_ps", e.orfs_best_ps, &e.orfs_best_source),
-                (
-                    "asap7_mvt_period_ps",
-                    e.asap7_mvt_period_ps,
-                    &e.asap7_mvt_period_source,
-                ),
-            ] {
-                match (ps, src) {
-                    (Some(0), _) => bail!("pulp-periods.toml: variant {}: {field} is 0", e.variant),
-                    (Some(_), Some(s)) if !s.trim().is_empty() => {}
-                    (None, None) => {}
-                    _ => bail!(
-                        "pulp-periods.toml: variant {}: {field} and its source go together",
-                        e.variant
-                    ),
-                }
-            }
-            check_relaxed(
-                &e.variant,
-                e.pnr_relaxed_ps,
-                e.pnr_relaxed_source.as_deref(),
-                e.sky130_min_ps,
-                e.orfs_min_ps,
-            )?;
-        }
-        Ok(p)
-    }
-}
-
-/// The placed relaxed period is above 0, has a source and is at or above both minima.
-fn check_relaxed(
-    id: &str,
-    relaxed: Option<u64>,
-    source: Option<&str>,
-    ours: Option<u64>,
-    orfs: Option<u64>,
-) -> Result<()> {
-    match (relaxed, source) {
-        (None, None) => return Ok(()),
-        (Some(_), None) => bail!("variant {id}: pnr_relaxed_ps has no pnr_relaxed_source"),
-        (None, Some(_)) => bail!("variant {id}: pnr_relaxed_source has no pnr_relaxed_ps"),
-        (Some(0), _) => bail!("variant {id}: pnr_relaxed_ps is 0"),
-        (Some(_), Some(s)) if s.trim().is_empty() => {
-            bail!("variant {id}: pnr_relaxed_source is empty")
-        }
-        (Some(_), Some(_)) => {}
-    }
-    let r = relaxed.unwrap_or(0);
-    for (field, m) in [("sky130_min_ps", ours), ("orfs_min_ps", orfs)] {
-        if let Some(m) = m
-            && m > r
-        {
-            bail!("variant {id}: pnr_relaxed_ps {r} is below {field} {m}");
-        }
-    }
-    Ok(())
-}
 
 /// The manifest file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,14 +60,14 @@ pub(crate) struct Variant {
     /// The period of the ASAP7 SDC (`set clk_period`), in ps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asap7_period_ps: Option<u64>,
-    /// The sky130 clock period in ps (`bench/corpus/pulp-periods.toml`; the package has no sky130
+    /// The sky130 clock period in ps (`bench/corpus/rtl-bench-periods.toml`; the package has no sky130
     /// constraint file). Absent: the variant has no sky130 period yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky130_period_ps: Option<u64>,
     /// Where `sky130_period_ps` comes from; present exactly when the period is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky130_period_source: Option<String>,
-    /// The smallest sky130 period the flow meets, in ps (`bench/corpus/pulp-periods.toml`, found
+    /// The smallest sky130 period the flow meets, in ps (`bench/corpus/rtl-bench-periods.toml`, found
     /// by `bench corpus pnr --min-search`). Absent: not searched yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sky130_min_ps: Option<u64>,
@@ -244,14 +75,14 @@ pub(crate) struct Variant {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sky130_min_source: Option<String>,
     /// The smallest sky130 period the competitor flow meets, in ps (`orfs_min_ps` of
-    /// `bench/corpus/pulp-periods.toml`). Absent: not searched yet.
+    /// `bench/corpus/rtl-bench-periods.toml`). Absent: not searched yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orfs_min_ps: Option<u64>,
     /// Where `orfs_min_ps` comes from; present exactly when the period is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orfs_min_source: Option<String>,
     /// The relaxed period of the placed fronts and of the start of `--min-search`, in ps
-    /// (`pnr_relaxed_ps` of `bench/corpus/pulp-periods.toml`), at or above the minima of both
+    /// (`pnr_relaxed_ps` of `bench/corpus/rtl-bench-periods.toml`), at or above the minima of both
     /// flows. Absent: none set; a front or a search of the variant is then an error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pnr_relaxed_ps: Option<u64>,
@@ -325,7 +156,7 @@ impl Variant {
                         in_sdc: true,
                     })),
                     None => bail!(
-                        "{} has no asap7_mvt_period_ps in bench/corpus/pulp-periods.toml; the multi-Vt period is never taken from the RVT constraint file (measure with --period-ps)",
+                        "{} has no asap7_mvt_period_ps in bench/corpus/rtl-bench-periods.toml; the multi-Vt period is never taken from the RVT constraint file (measure with --period-ps)",
                         self.id
                     ),
                 }
@@ -342,7 +173,7 @@ impl Variant {
                     in_sdc: true,
                 })),
                 _ => bail!(
-                    "{} has no sky130_period_ps in bench/corpus/pulp-periods.toml; the sky130 period is never taken from the ASAP7 file (measure with --period-ps)",
+                    "{} has no sky130_period_ps in bench/corpus/rtl-bench-periods.toml; the sky130 period is never taken from the ASAP7 file (measure with --period-ps)",
                     self.id
                 ),
             },
@@ -367,7 +198,7 @@ impl Variant {
                 in_sdc: true,
             }),
             _ => bail!(
-                "{} has no pnr_relaxed_ps in bench/corpus/pulp-periods.toml; a placed front or search starts from it",
+                "{} has no pnr_relaxed_ps in bench/corpus/rtl-bench-periods.toml; a placed front or search starts from it",
                 self.id
             ),
         }
@@ -465,7 +296,7 @@ pub(crate) fn front_targets_complete(v: &Variant, kit: Kit, flow: Flow) -> Resul
             Flow::Orfs => "bench corpus pnr --min-search --flow orfs",
         };
         bail!(
-            "{} has no {field} in bench/corpus/pulp-periods.toml; run `{how}` first",
+            "{} has no {field} in bench/corpus/rtl-bench-periods.toml; run `{how}` first",
             v.id
         );
     }
@@ -554,7 +385,7 @@ impl Manifest {
              # (a file list), synth (a Yosys script for a technology), full-flow (an SDC and no\n\
              # memory macro) and pnr (an SDC, and no memory macro or views for the memory macros\n\
              # in bench/corpus/pulp-macros.toml). `sky130_period_ps` and its source come from\n\
-             # bench/corpus/pulp-periods.toml, not from the package. A variant with a `base` is a\n\
+             # bench/corpus/rtl-bench-periods.toml, not from the package. A variant with a `base` is a\n\
              # corpus variant made from that variant of the package by the source copies of\n\
              # bench/corpus/pulp-replace.toml (`[[derived]]`).\n\n{body}"
         ))
@@ -822,8 +653,9 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             macros: !macros.is_empty(),
             views: views.has_views(&id),
         });
-        let mut v = Variant {
-            id,
+        let row_p = periods.period.iter().find(|e| e.variant == id);
+        variants.push(Variant {
+            id: id.clone(),
             base: None,
             design: row.design.clone(),
             description: row.description.clone(),
@@ -832,22 +664,22 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             size: row.size.clone(),
             period: row.period.clone(),
             asap7_period_ps,
-            sky130_period_ps: None,
-            sky130_period_source: None,
-            sky130_min_ps: None,
-            sky130_min_source: None,
-            orfs_min_ps: None,
-            orfs_min_source: None,
-            pnr_relaxed_ps: None,
-            pnr_relaxed_source: None,
+            sky130_period_ps: row_p.and_then(|e| e.sky130_period_ps),
+            sky130_period_source: row_p
+                .filter(|e| e.sky130_period_ps.is_some())
+                .map(|e| e.source.clone()),
+            sky130_min_ps: row_p.and_then(|e| e.sky130_min_ps),
+            sky130_min_source: row_p.and_then(|e| e.min_source.clone()),
+            orfs_min_ps: row_p.and_then(|e| e.orfs_min_ps),
+            orfs_min_source: row_p.and_then(|e| e.orfs_min_source.clone()),
+            pnr_relaxed_ps: row_p.and_then(|e| e.pnr_relaxed_ps),
+            pnr_relaxed_source: row_p.and_then(|e| e.pnr_relaxed_source.clone()),
             technologies,
             slang_args,
             macros,
             targets,
             blocks: vec![],
-        };
-        set_periods(&mut v, &periods);
-        variants.push(v);
+        });
     }
     add_derived(
         &mut variants,
@@ -855,16 +687,6 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
         &periods,
         |id| views.has_views(id),
     )?;
-    if let Some(e) = periods
-        .period
-        .iter()
-        .find(|e| !variants.iter().any(|v| v.id == e.variant))
-    {
-        bail!(
-            "pulp-periods.toml: {} is not a variant of the package",
-            e.variant
-        );
-    }
     super::sdc_overlay::check_variants(
         &super::sdc_overlay::overlays()?,
         &variants.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
@@ -890,20 +712,6 @@ pub(super) fn check_blocks(id: &str, blocks: &[String]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Sets the periods of `v` and their sources to its row of the periods file, or to none without a
-/// row.
-fn set_periods(v: &mut Variant, periods: &Periods) {
-    let p = periods.period.iter().find(|e| e.variant == v.id);
-    v.sky130_period_ps = p.map(|e| e.sky130_period_ps);
-    v.sky130_period_source = p.map(|e| e.source.clone());
-    v.sky130_min_ps = p.and_then(|e| e.sky130_min_ps);
-    v.sky130_min_source = p.and_then(|e| e.min_source.clone());
-    v.orfs_min_ps = p.and_then(|e| e.orfs_min_ps);
-    v.orfs_min_source = p.and_then(|e| e.orfs_min_source.clone());
-    v.pnr_relaxed_ps = p.and_then(|e| e.pnr_relaxed_ps);
-    v.pnr_relaxed_source = p.and_then(|e| e.pnr_relaxed_source.clone());
 }
 
 /// Adds the derived variants `derived` to `variants`, the package variants: each is a copy of
@@ -944,7 +752,17 @@ fn add_derived(
         if !v.macros.is_empty() && !has_views(&d.id) {
             v.targets.retain(|t| t != "pnr");
         }
-        set_periods(&mut v, periods);
+        let p = periods.period.iter().find(|e| e.variant == d.id);
+        v.sky130_period_ps = p.and_then(|e| e.sky130_period_ps);
+        v.sky130_period_source = p
+            .filter(|e| e.sky130_period_ps.is_some())
+            .map(|e| e.source.clone());
+        v.sky130_min_ps = p.and_then(|e| e.sky130_min_ps);
+        v.sky130_min_source = p.and_then(|e| e.min_source.clone());
+        v.orfs_min_ps = p.and_then(|e| e.orfs_min_ps);
+        v.orfs_min_source = p.and_then(|e| e.orfs_min_source.clone());
+        v.pnr_relaxed_ps = p.and_then(|e| e.pnr_relaxed_ps);
+        v.pnr_relaxed_source = p.and_then(|e| e.pnr_relaxed_source.clone());
         variants.push(v);
     }
     Ok(())
@@ -1240,7 +1058,7 @@ mod tests {
         // sky130 without a value is an error that names the variant and the file.
         let e = v.period_ps(Kit::Sky130, None).unwrap_err().to_string();
         assert!(e.starts_with("a.x has no sky130_period_ps"), "{e}");
-        assert!(e.contains("pulp-periods.toml"), "{e}");
+        assert!(e.contains("rtl-bench-periods.toml"), "{e}");
         assert!(v.period_ps(Kit::Sky130, Some(0)).is_err());
         // The override is a measurement and says so.
         let p = v.period_ps(Kit::Sky130, Some(9000)).unwrap().unwrap();
@@ -1574,67 +1392,6 @@ mod tests {
         let path = crate::xtask_dir().join("..").join(MANIFEST);
         let m = Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert!(m.variant.iter().any(|v| v.id == "ibex.minimal"));
-    }
-
-    /// `m` with the tables of `bench/corpus` applied again to its package variants: the periods,
-    /// the targets that the macro views allow and the derived variants.
-    fn with_tables_applied_again(
-        m: &Manifest,
-        periods: &Periods,
-        derived: &[super::super::filelist::Derived],
-        has_views: impl Fn(&str) -> bool,
-    ) -> Manifest {
-        let mut variant: Vec<Variant> = m
-            .variant
-            .iter()
-            .filter(|v| v.base.is_none())
-            .cloned()
-            .collect();
-        for v in &mut variant {
-            set_periods(v, periods);
-            let has = |t: &str| v.targets.iter().any(|x| x == t);
-            v.targets = applicable(Has {
-                filelist: has("elaborate"),
-                script: has("synth"),
-                sdc: !v.technologies.is_empty(),
-                macros: !v.macros.is_empty(),
-                views: has_views(&v.id),
-            });
-        }
-        add_derived(&mut variant, derived, periods, has_views).unwrap();
-        Manifest { variant }
-    }
-
-    /// The comparison of `manifest --check` that needs no package. A stale manifest stops every
-    /// sweep at its start, so a table and the manifest change together.
-    #[test]
-    fn the_checked_in_manifest_has_the_rows_of_its_tables() {
-        let path = crate::xtask_dir().join("..").join(MANIFEST);
-        let m = Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
-        let mut periods = Periods::builtin().unwrap();
-        let mut derived = super::super::filelist::derived().unwrap();
-        let views = super::super::macros::MacroData::builtin().unwrap();
-        let again = |p: &Periods, d: &[super::super::filelist::Derived]| {
-            with_tables_applied_again(&m, p, d, |id| views.has_views(id))
-        };
-        for (have, want) in m.variant.iter().zip(&again(&periods, &derived).variant) {
-            assert_eq!(
-                have, want,
-                "{MANIFEST} is stale; run `cargo xtask bench corpus manifest`"
-            );
-        }
-        assert_eq!(m, again(&periods, &derived), "{MANIFEST} is stale");
-
-        // A table that changes alone is seen.
-        assert_ne!(
-            m,
-            with_tables_applied_again(&m, &periods, &derived, |_| false)
-        );
-        derived[0].description.push('x');
-        assert_ne!(m, again(&periods, &derived));
-        derived[0].description.pop();
-        periods.period[0].sky130_period_ps += 1;
-        assert_ne!(m, again(&periods, &derived));
     }
 
     #[test]

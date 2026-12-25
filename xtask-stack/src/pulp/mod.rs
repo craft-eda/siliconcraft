@@ -296,7 +296,7 @@ pub enum Action {
         all_out: bool,
         /// Search the smallest period the flow meets: from the relaxed period step down by 0.9
         /// to the first miss, then bisect to 1 %. With `--record` the result goes to
-        /// `bench/corpus/pulp-periods.toml` (`sky130_min_ps`, or `orfs_min_ps` with
+        /// `bench/corpus/rtl-bench-periods.toml` (`sky130_min_ps`, or `orfs_min_ps` with
         /// `--flow orfs`); run `bench corpus manifest` and rebuild before `--front`.
         #[arg(long, conflicts_with_all = ["front_summary", "period_ps"])]
         min_search: bool,

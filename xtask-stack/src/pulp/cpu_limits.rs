@@ -1,24 +1,17 @@
-//! The vetted CPU time limits of the synthesis sweep, for both corpora.
+//! The vetted CPU time limits of the synthesis sweep.
 //!
-//! A row is the measured CPU time of a stated run times a margin, with its source. The rtl-bench
-//! corpus keeps its rows in `[[cpu_limit]]` of `bench/corpus/rtl-bench-overlay.toml`; the PULP
-//! corpus keeps them in `bench/corpus/pulp-cpu-limits.toml`. Both read the same row type and
-//! check it with [`check_rows`]; the largest limit of the selected variants for the kit of the
-//! run is the limit of the run (`synth::resolve_cpu_limit`).
+//! A row is the measured CPU time of a stated run times a margin, with its source. The rows are
+//! the `[[cpu_limit]]` of `bench/corpus/rtl-bench-overlay.toml`, checked with [`check_rows`]; the
+//! largest limit of the selected variants for the kit of the run is the limit of the run
+//! (`synth::resolve_cpu_limit`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 /// The kits a CPU limit row can be for.
 pub(super) const KITS: [&str; 2] = ["sky130", "asap7"];
-
-/// The file of the PULP corpus rows, relative to the repository root.
-const PULP: &str = "bench/corpus/pulp-cpu-limits.toml";
-
-/// The PULP rows, read at build time like the other data files of the corpus.
-const PULP_TOML: &str = include_str!("../../../bench/corpus/pulp-cpu-limits.toml");
 
 /// The CPU time limit of a variant of the synthesis sweep for one kit: the measured CPU time of
 /// a stated run times a margin, with the source of the measurement.
@@ -109,42 +102,6 @@ pub(crate) fn check_rows(file: &str, rows: &[OverlayCpuLimit]) -> Result<()> {
     Ok(())
 }
 
-/// The rows file of the PULP corpus.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PulpFile {
-    #[serde(default)]
-    cpu_limit: Vec<OverlayCpuLimit>,
-}
-
-/// The CPU limits of the PULP variants by id, from `text` (the contents of [`PULP`]).
-///
-/// # Errors
-/// The text does not parse, a row is not valid, or a row names a variant that is not in `known`.
-pub(crate) fn parse_pulp(
-    text: &str,
-    known: &BTreeSet<&str>,
-) -> Result<BTreeMap<String, Vec<CpuLimit>>> {
-    let f: PulpFile = toml::from_str(text).with_context(|| format!("bad {PULP}"))?;
-    check_rows(PULP, &f.cpu_limit)?;
-    let mut by_id: BTreeMap<String, Vec<CpuLimit>> = BTreeMap::new();
-    for c in &f.cpu_limit {
-        if !known.contains(c.variant.as_str()) {
-            bail!("{PULP}: {} is not a variant of the PULP corpus", c.variant);
-        }
-        by_id.entry(c.variant.clone()).or_default().push(c.into());
-    }
-    Ok(by_id)
-}
-
-/// The CPU limits of the PULP variants by id, from the file of the repository.
-///
-/// # Errors
-/// See [`parse_pulp`].
-pub(crate) fn pulp(known: &BTreeSet<&str>) -> Result<BTreeMap<String, Vec<CpuLimit>>> {
-    parse_pulp(PULP_TOML, known)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,52 +110,32 @@ mod tests {
                        margin_percent = 125\ncommit = \"abc\"\ndate = \"2026-12-17\"\n\
                        loadavg = \"2/4\"\nreason = \"slow\"\n";
 
-    #[test]
-    fn a_pulp_row_gives_the_limit_of_its_variant_and_kit() {
-        let known = BTreeSet::from(["a.v", "b.v"]);
-        let m = parse_pulp(ROW, &known).unwrap();
-        assert_eq!(limit_for(&m["a.v"], "sky130"), Some(1250));
-        assert_eq!(limit_for(&m["a.v"], "asap7"), None);
-        assert!(!m.contains_key("b.v"));
+    #[derive(Deserialize)]
+    struct File {
+        cpu_limit: Vec<OverlayCpuLimit>,
+    }
+
+    fn rows(text: &str) -> Vec<OverlayCpuLimit> {
+        toml::from_str::<File>(text).unwrap().cpu_limit
     }
 
     #[test]
-    fn a_pulp_row_of_an_unknown_variant_is_refused() {
-        let known = BTreeSet::from(["b.v"]);
-        let e = parse_pulp(ROW, &known).unwrap_err().to_string();
-        assert_eq!(
-            e,
-            "bench/corpus/pulp-cpu-limits.toml: a.v is not a variant of the PULP corpus"
-        );
+    fn a_row_gives_the_limit_of_its_variant_and_kit() {
+        let limits: Vec<CpuLimit> = rows(ROW).iter().map(Into::into).collect();
+        assert_eq!(limit_for(&limits, "sky130"), Some(1250));
+        assert_eq!(limit_for(&limits, "asap7"), None);
     }
 
     #[test]
-    fn a_pulp_row_is_checked_like_an_overlay_row() {
-        let known = BTreeSet::from(["a.v"]);
-        let e = |t: &str| parse_pulp(t, &known).unwrap_err().to_string();
+    fn a_row_is_checked() {
+        let e = |t: &str| check_rows("f.toml", &rows(t)).unwrap_err().to_string();
         assert_eq!(
             e(&ROW.replace("125", "99")),
-            "bench/corpus/pulp-cpu-limits.toml: CPU limit of a.v for sky130: the margin is below 100 percent"
+            "f.toml: CPU limit of a.v for sky130: the margin is below 100 percent"
         );
         assert_eq!(
             e(&format!("{ROW}\n{ROW}")),
-            "bench/corpus/pulp-cpu-limits.toml: CPU limit of a.v for sky130 is listed twice"
+            "f.toml: CPU limit of a.v for sky130 is listed twice"
         );
-    }
-
-    #[test]
-    fn the_rows_of_the_repository_name_variants_of_the_manifest() {
-        #[derive(Deserialize)]
-        struct Ids {
-            variant: Vec<Id>,
-        }
-        #[derive(Deserialize)]
-        struct Id {
-            id: String,
-        }
-        let ids: Ids = toml::from_str(include_str!("../../../bench/corpus/pulp.toml")).unwrap();
-        let known: BTreeSet<&str> = ids.variant.iter().map(|v| v.id.as_str()).collect();
-        let m = pulp(&known).unwrap();
-        assert_eq!(limit_for(&m["spatz.default"], "sky130"), Some(11048));
     }
 }

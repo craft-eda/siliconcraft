@@ -1938,31 +1938,38 @@ fn rtl_bench_inputs(
 /// The constraint file of a variant that the package lists no constraint file for.
 const EMPTY_SDC: &str = "# no constraints: the corpus has no clock period for this variant yet\n";
 
-/// The variant of the rtl-bench manifest in the shape the sweep reads. The fields that only the
-/// PULP package has are empty: its size is unknown (0) and it has no period.
+/// The variant of the rtl-bench manifest in the shape the sweep reads.
 pub(crate) fn pulp_shaped(v: &rtl_bench::Variant) -> Variant {
+    let mut targets = vec!["elaborate".to_owned(), "synth".to_owned()];
+    if v.pnr {
+        targets.push("pnr".to_owned());
+    }
     Variant {
         id: v.id.clone(),
-        base: None,
+        base: v.base.clone(),
         design: v.name.clone(),
         description: v.description.clone(),
         top: v.top.clone(),
-        size: "none".to_owned(),
-        cells: 0,
+        size: if v.cells == 0 {
+            "none".to_owned()
+        } else {
+            v.cells.to_string()
+        },
+        cells: v.cells,
         period: "TBD".to_owned(),
-        asap7_period_ps: None,
-        sky130_period_ps: None,
-        sky130_period_source: None,
-        sky130_min_ps: None,
-        sky130_min_source: None,
-        orfs_min_ps: None,
-        orfs_min_source: None,
-        pnr_relaxed_ps: None,
-        pnr_relaxed_source: None,
+        asap7_period_ps: v.asap7_period_ps,
+        sky130_period_ps: v.sky130_period_ps,
+        sky130_period_source: v.sky130_period_ps.and_then(|_| v.period_source.clone()),
+        sky130_min_ps: v.sky130_min_ps,
+        sky130_min_source: v.sky130_min_source.clone(),
+        orfs_min_ps: v.orfs_min_ps,
+        orfs_min_source: v.orfs_min_source.clone(),
+        pnr_relaxed_ps: v.pnr_relaxed_ps,
+        pnr_relaxed_source: v.pnr_relaxed_source.clone(),
         technologies: Vec::new(),
         slang_args: Vec::new(),
         macros: Vec::new(),
-        targets: Vec::new(),
+        targets,
         blocks: v.blocks.clone(),
     }
 }
@@ -2437,13 +2444,14 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 o.max_cells,
                 &o.max_size,
             )?;
-            let known = pulp.variant.iter().map(|v| v.id.as_str()).collect();
-            let limits = super::cpu_limits::pulp(&known)?;
+            let rows = rtl_bench::Overlay::builtin()?.cpu_limit;
             data_limits = run
                 .iter()
                 .filter_map(|v| {
-                    let l = super::cpu_limits::limit_for(limits.get(&v.id)?, o.kit.technology())?;
-                    Some((v.id.clone(), l))
+                    let row = rows
+                        .iter()
+                        .find(|c| c.variant == v.id && c.kit == o.kit.technology())?;
+                    Some((v.id.clone(), super::cpu_limits::CpuLimit::from(row).cpu_s()))
                 })
                 .collect();
             (run.into_iter().cloned().collect(), skipped)
@@ -3208,7 +3216,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
-    fn an_rtl_bench_variant_is_a_variant_without_size_or_period() {
+    fn an_rtl_bench_variant_is_a_variant_with_its_row_of_the_periods_file() {
         let m = rtl_bench::Manifest::parse(
             &std::fs::read_to_string(crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"))
                 .unwrap(),
@@ -3226,8 +3234,9 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         );
         assert_eq!(
             (p.cells, p.sky130_period_ps, p.slang_args.len()),
-            (0, None, 0)
+            (0, Some(10_000), 0)
         );
+        assert!(p.targets.iter().any(|t| t == "pnr"));
         assert!(
             EMPTY_SDC.starts_with('#'),
             "an empty constraint file has only a comment"

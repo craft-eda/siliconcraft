@@ -43,20 +43,58 @@ pub(crate) struct Overlay {
     pub replace: Vec<OverlayReplace>,
     #[serde(default)]
     pub derived: Vec<OverlayDerived>,
+    #[serde(default)]
+    pub source: Vec<OverlaySource>,
+}
+
+/// A source of a variant that the flow reads from a copy of the corpus: the source in the file
+/// list (relative to the package root), the SHA-256 of the source the copy was made from, the
+/// copy (relative to `bench/corpus`) and why.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OverlaySource {
+    pub variant: String,
+    pub source: String,
+    pub sha256: String,
+    pub with: String,
+    pub reason: String,
+}
+
+/// [`OverlaySource`] as the manifest keeps it, under its variant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceCopy {
+    pub source: String,
+    pub sha256: String,
+    pub with: String,
+    pub reason: String,
+}
+
+impl From<&OverlaySource> for SourceCopy {
+    fn from(r: &OverlaySource) -> Self {
+        Self {
+            source: r.source.clone(),
+            sha256: r.sha256.clone(),
+            with: r.with.clone(),
+            reason: r.reason.clone(),
+        }
+    }
 }
 
 /// A variant that the package does not have: a copy of its base (after the other rows of the
 /// overlay) with its own id and description, that runs `design.block` for each name of `blocks`
 /// (the RTL name of a definition) right after `elaborate`. Its CPU limits are its own
 /// (`[[cpu_limit]]` rows of its id); it has the periods of its own row in the periods file, and
-/// none when the base has none. It reads the sources of its base and uses the macro rows of its
-/// base.
+/// none when the base has none. It reads the sources of its base, or the copies of its own
+/// `[[source]]` rows when it has any, and uses the macro rows of its base. It has blocks, copies
+/// of sources, or both.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OverlayDerived {
     pub id: String,
     pub base: String,
     pub description: String,
+    #[serde(default)]
     pub blocks: Vec<String>,
 }
 
@@ -380,6 +418,39 @@ impl Overlay {
             }
         }
         let mut seen = BTreeSet::new();
+        for r in &o.source {
+            let what = format!("copy of {} for {}", r.source, r.variant);
+            if r.reason.trim().is_empty() {
+                bail!("rtl-bench-overlay.toml: {what} has no reason");
+            }
+            if !inside(&r.source) || !plain_name(&r.with) {
+                bail!(
+                    "rtl-bench-overlay.toml: {what}: the source is not a relative path inside the package or the copy is not a plain file name"
+                );
+            }
+            if r.sha256.len() != 64
+                || !r
+                    .sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                bail!(
+                    "rtl-bench-overlay.toml: {what}: the SHA-256 is not 64 lower case hex digits"
+                );
+            }
+            if !seen.insert((r.variant.as_str(), r.source.as_str())) {
+                bail!("rtl-bench-overlay.toml: {what} is listed twice");
+            }
+        }
+        for d in &o.derived {
+            if d.blocks.is_empty() && !o.source.iter().any(|r| r.variant == d.id) {
+                bail!(
+                    "rtl-bench-overlay.toml: derived {} has no blocks and no [[source]] row",
+                    d.id
+                );
+            }
+        }
+        let mut seen = BTreeSet::new();
         for t in &o.tcl {
             let what = format!("Tcl variable {} of {}", t.name, t.variant);
             if t.reason.trim().is_empty() {
@@ -450,6 +521,10 @@ impl Overlay {
         {
             let i = find(variants, &c.variant)?;
             variants[i].cpu_limits.push(c.into());
+        }
+        for r in self.source.iter().filter(|r| !self.is_derived(&r.variant)) {
+            let i = find(variants, &r.variant)?;
+            variants[i].source_copies.push(r.into());
         }
         for r in &self.replace {
             let i = find(variants, &r.variant)?;
@@ -522,9 +597,6 @@ impl Overlay {
                     d.id
                 );
             }
-            if d.blocks.is_empty() {
-                bail!("rtl-bench-overlay.toml: derived {} has no blocks", d.id);
-            }
             super::manifest::check_blocks(&d.id, &d.blocks)?;
             let base = variants
                 .iter()
@@ -540,6 +612,15 @@ impl Overlay {
             v.base = Some(d.base.clone());
             v.description.clone_from(&d.description);
             v.blocks.clone_from(&d.blocks);
+            let own: Vec<SourceCopy> = self
+                .source
+                .iter()
+                .filter(|r| r.variant == d.id)
+                .map(Into::into)
+                .collect();
+            if !own.is_empty() {
+                v.source_copies = own;
+            }
             v.cpu_limits = self
                 .cpu_limit
                 .iter()
@@ -547,10 +628,15 @@ impl Overlay {
                 .map(Into::into)
                 .collect();
             // A derived variant without a row of its own takes the periods of its base and says so.
+            v.take_row(&PeriodEntry::none());
             if let Some(p) = periods.period.iter().find(|e| e.variant == d.id) {
                 v.sky130_period_ps = p.sky130_period_ps;
-                v.asap7_period_ps = p.asap7_period_ps;
+                if p.asap7_period_ps.is_some() {
+                    v.asap7_period_ps = p.asap7_period_ps;
+                    v.asap7_period_clock = None;
+                }
                 v.period_source = Some(p.source.clone());
+                v.take_row(p);
             } else if v.sky130_period_ps.is_some() || v.asap7_period_ps.is_some() {
                 v.period_source = Some(format!("the period of its base {}", d.base));
             }
@@ -568,7 +654,8 @@ pub(crate) struct Periods {
     pub period: Vec<PeriodEntry>,
 }
 
-/// The clock periods of one variant and where the values come from.
+/// The clock periods of one variant and where the values come from, with the fields of the flows
+/// of `bench corpus pnr`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PeriodEntry {
@@ -576,6 +663,71 @@ pub(crate) struct PeriodEntry {
     pub sky130_period_ps: Option<u64>,
     pub asap7_period_ps: Option<u64>,
     pub source: String,
+    /// The cell count estimate of the variant.
+    #[serde(default)]
+    pub cells: Option<u64>,
+    /// The variant runs place and route.
+    #[serde(default)]
+    pub pnr: bool,
+    /// The smallest period the flow of `sky130_period_ps` meets (the search of
+    /// `bench corpus pnr --min-search`), and where it comes from.
+    #[serde(default)]
+    pub sky130_min_ps: Option<u64>,
+    #[serde(default)]
+    pub min_source: Option<String>,
+    /// The smallest period the competitor flow meets on this design, and its source.
+    #[serde(default)]
+    pub orfs_min_ps: Option<u64>,
+    #[serde(default)]
+    pub orfs_min_source: Option<String>,
+    /// The smallest achieved period over all runs of the search of each flow (the flow is not
+    /// monotone in the target, so it can lie below the smallest met target), and its source.
+    #[serde(default)]
+    pub sky130_best_ps: Option<u64>,
+    #[serde(default)]
+    pub best_source: Option<String>,
+    #[serde(default)]
+    pub orfs_best_ps: Option<u64>,
+    #[serde(default)]
+    pub orfs_best_source: Option<String>,
+    /// The relaxed period of the placed fronts and the start of their minimum search, and its
+    /// source. At or above every minimum of the variant.
+    #[serde(default)]
+    pub pnr_relaxed_ps: Option<u64>,
+    #[serde(default)]
+    pub pnr_relaxed_source: Option<String>,
+    /// The clock period of the flow on `--kit asap7-mvt` and its source: the package constraint
+    /// file is for the RVT kit, so the multi-Vt kit has a period of its own.
+    #[serde(default)]
+    pub asap7_mvt_period_ps: Option<u64>,
+    #[serde(default)]
+    pub asap7_mvt_period_source: Option<String>,
+}
+
+impl PeriodEntry {
+    /// A row with nothing in it, for a variant that has no row.
+    fn none() -> PeriodEntry {
+        PeriodEntry {
+            variant: String::new(),
+            sky130_period_ps: None,
+            asap7_period_ps: None,
+            source: String::new(),
+            cells: None,
+            pnr: false,
+            sky130_min_ps: None,
+            min_source: None,
+            orfs_min_ps: None,
+            orfs_min_source: None,
+            sky130_best_ps: None,
+            best_source: None,
+            orfs_best_ps: None,
+            orfs_best_source: None,
+            pnr_relaxed_ps: None,
+            pnr_relaxed_source: None,
+            asap7_mvt_period_ps: None,
+            asap7_mvt_period_source: None,
+        }
+    }
 }
 
 impl Periods {
@@ -585,7 +737,8 @@ impl Periods {
     }
 
     /// Parses the table: a period is above 0, a row has at least one period and a source, a
-    /// variant is listed once.
+    /// variant is listed once, a time and its source go together, and the relaxed period is at
+    /// or above both minima.
     pub(crate) fn parse(text: &str) -> Result<Periods> {
         let p: Periods =
             toml::from_str(text).context("parsing bench/corpus/rtl-bench-periods.toml")?;
@@ -604,9 +757,66 @@ impl Periods {
             if e.source.trim().is_empty() {
                 bail!("rtl-bench-periods.toml: variant {id} has no source");
             }
+            for (field, ps, src) in [
+                ("sky130_min_ps", e.sky130_min_ps, &e.min_source),
+                ("orfs_min_ps", e.orfs_min_ps, &e.orfs_min_source),
+                ("sky130_best_ps", e.sky130_best_ps, &e.best_source),
+                ("orfs_best_ps", e.orfs_best_ps, &e.orfs_best_source),
+                ("pnr_relaxed_ps", e.pnr_relaxed_ps, &e.pnr_relaxed_source),
+                (
+                    "asap7_mvt_period_ps",
+                    e.asap7_mvt_period_ps,
+                    &e.asap7_mvt_period_source,
+                ),
+            ] {
+                match (ps, src) {
+                    (Some(0), _) => bail!("rtl-bench-periods.toml: variant {id}: {field} is 0"),
+                    (Some(_), Some(s)) if !s.trim().is_empty() => {}
+                    (None, None) => {}
+                    _ => bail!(
+                        "rtl-bench-periods.toml: variant {id}: {field} and its source go together"
+                    ),
+                }
+            }
+            check_relaxed(
+                id,
+                e.pnr_relaxed_ps,
+                e.pnr_relaxed_source.as_deref(),
+                e.sky130_min_ps,
+                e.orfs_min_ps,
+            )?;
         }
         Ok(p)
     }
+}
+
+/// The placed relaxed period is above 0, has a source and is at or above both minima.
+pub(crate) fn check_relaxed(
+    id: &str,
+    relaxed: Option<u64>,
+    source: Option<&str>,
+    ours: Option<u64>,
+    orfs: Option<u64>,
+) -> Result<()> {
+    match (relaxed, source) {
+        (None, None) => return Ok(()),
+        (Some(_), None) => bail!("variant {id}: pnr_relaxed_ps has no pnr_relaxed_source"),
+        (None, Some(_)) => bail!("variant {id}: pnr_relaxed_source has no pnr_relaxed_ps"),
+        (Some(0), _) => bail!("variant {id}: pnr_relaxed_ps is 0"),
+        (Some(_), Some(s)) if s.trim().is_empty() => {
+            bail!("variant {id}: pnr_relaxed_source is empty")
+        }
+        (Some(_), Some(_)) => {}
+    }
+    let r = relaxed.unwrap_or(0);
+    for (field, m) in [("sky130_min_ps", ours), ("orfs_min_ps", orfs)] {
+        if let Some(m) = m
+            && m > r
+        {
+            bail!("variant {id}: pnr_relaxed_ps {r} is below {field} {m}");
+        }
+    }
+    Ok(())
 }
 
 /// The manifest file.
@@ -754,6 +964,38 @@ pub(crate) struct Variant {
     /// (`bench/corpus/rtl-bench-overlay.toml`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replace: Vec<Replace>,
+    /// The cell count estimate of the variant, for the size filter of the sweeps
+    /// (`bench/corpus/rtl-bench-periods.toml`). 0: none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cells: u64,
+    /// Whether the variant runs place and route (`pnr` of its row of the periods file).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pnr: bool,
+    /// The smallest sky130 period our flow meets, in ps (`bench corpus pnr --min-search`), and
+    /// its source; both or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sky130_min_ps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sky130_min_source: Option<String>,
+    /// The smallest sky130 period the competitor flow meets, in ps, and its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orfs_min_ps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orfs_min_source: Option<String>,
+    /// The relaxed period of the placed fronts and the start of `--min-search`, in ps, at or
+    /// above the minima of both flows, and its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pnr_relaxed_ps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pnr_relaxed_source: Option<String>,
+    /// The period of the multi-Vt ASAP7 kit, in ps, and its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asap7_mvt_period_ps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asap7_mvt_period_source: Option<String>,
+    /// The sources the flow reads from a copy of the corpus (`[[source]]` of the overlay).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_copies: Vec<SourceCopy>,
     /// The variant of the package this one reads the sources and the macro rows of
     /// (`[[derived]]` of the overlay). Absent: a variant of the package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -764,7 +1006,32 @@ pub(crate) struct Variant {
     pub blocks: Vec<String>,
 }
 
+/// Whether `n` is 0, for the fields that are left out of the manifest then.
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde calls"
+)]
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 impl Variant {
+    /// Takes the fields of the row `e` of the periods file that are for the flows of `bench
+    /// corpus pnr`: the size, the placed minima, the relaxed period and the multi-Vt period.
+    fn take_row(&mut self, e: &PeriodEntry) {
+        self.cells = e.cells.unwrap_or(0);
+        self.pnr = e.pnr;
+        self.sky130_min_ps = e.sky130_min_ps;
+        self.sky130_min_source.clone_from(&e.min_source);
+        self.orfs_min_ps = e.orfs_min_ps;
+        self.orfs_min_source.clone_from(&e.orfs_min_source);
+        self.pnr_relaxed_ps = e.pnr_relaxed_ps;
+        self.pnr_relaxed_source.clone_from(&e.pnr_relaxed_source);
+        self.asap7_mvt_period_ps = e.asap7_mvt_period_ps;
+        self.asap7_mvt_period_source
+            .clone_from(&e.asap7_mvt_period_source);
+    }
+
     /// The CPU time limit of the synthesis sweep for `kit` (`sky130` or `asap7`), when the
     /// variant has a row for it.
     pub(crate) fn cpu_limit_for(&self, kit: &str) -> Option<u64> {
@@ -1078,6 +1345,7 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
 }
 
 /// The variant `v` of the package at `pkg` as the manifest keeps it.
+#[allow(clippy::too_many_lines, reason = "one initialiser of every field")]
 fn variant_of_package(v: PackageVariant, periods: &Periods) -> Result<Variant> {
     if v.id != format!("{}.{}", v.design, v.variant) {
         bail!(
@@ -1135,7 +1403,7 @@ fn variant_of_package(v: PackageVariant, periods: &Periods) -> Result<Variant> {
             });
         }
     }
-    Ok(Variant {
+    let mut out = Variant {
         id: v.id,
         design: v.design,
         name: v.name,
@@ -1169,9 +1437,24 @@ fn variant_of_package(v: PackageVariant, periods: &Periods) -> Result<Variant> {
         sdc_unresolved: Vec::new(),
         cpu_limits: Vec::new(),
         replace: Vec::new(),
+        cells: 0,
+        pnr: false,
+        sky130_min_ps: None,
+        sky130_min_source: None,
+        orfs_min_ps: None,
+        orfs_min_source: None,
+        pnr_relaxed_ps: None,
+        pnr_relaxed_source: None,
+        asap7_mvt_period_ps: None,
+        asap7_mvt_period_source: None,
+        source_copies: Vec::new(),
         base: None,
         blocks: Vec::new(),
-    })
+    };
+    if let Some(e) = p {
+        out.take_row(e);
+    }
+    Ok(out)
 }
 
 /// The manifest of the package at `pkg` with the given periods and overlay.
@@ -1433,6 +1716,17 @@ mod tests {
             sdc_unresolved: Vec::new(),
             cpu_limits: Vec::new(),
             replace: Vec::new(),
+            cells: 0,
+            pnr: false,
+            sky130_min_ps: None,
+            sky130_min_source: None,
+            orfs_min_ps: None,
+            orfs_min_source: None,
+            pnr_relaxed_ps: None,
+            pnr_relaxed_source: None,
+            asap7_mvt_period_ps: None,
+            asap7_mvt_period_source: None,
+            source_copies: Vec::new(),
             base: None,
             blocks: Vec::new(),
         }
@@ -1521,6 +1815,33 @@ mod tests {
             "rtl-bench-periods.toml: variant a.v has no source"
         );
         assert!(Periods::parse(&t.replace("source", "src")).is_err());
+        // A time of the placed flows goes with its source, and the relaxed period is not below a
+        // minimum.
+        assert_eq!(
+            msg(&format!("{t}sky130_min_ps = 7000\n")),
+            "rtl-bench-periods.toml: variant a.v: sky130_min_ps and its source go together"
+        );
+        let relaxed = format!(
+            "{t}sky130_min_ps = 7000\nmin_source = \"m\"\npnr_relaxed_ps = 6000\npnr_relaxed_source = \"r\"\n"
+        );
+        assert_eq!(
+            msg(&relaxed),
+            "variant a.v: pnr_relaxed_ps 6000 is below sky130_min_ps 7000"
+        );
+        let ok =
+            format!("{t}cells = 20000\npnr = true\nsky130_min_ps = 7000\nmin_source = \"m\"\n");
+        let e = &Periods::parse(&ok).unwrap().period[0];
+        let mut v = variant("a.v");
+        v.take_row(e);
+        assert_eq!(
+            (
+                v.cells,
+                v.pnr,
+                v.sky130_min_ps,
+                v.sky130_min_source.as_deref()
+            ),
+            (20000, true, Some(7000), Some("m"))
+        );
         assert!(Periods::builtin().is_ok());
     }
 
@@ -1692,8 +2013,16 @@ mod tests {
                 "occamy.full_blocks",
                 "mempool.minpool_blocks",
                 "snitch_cluster.default_blocks",
+                "cva6.narrow",
             ]
         );
+        let narrow = m.variant.iter().find(|v| v.id == "cva6.narrow").unwrap();
+        assert_eq!(narrow.base.as_deref(), Some("cva6.default"));
+        assert_eq!(narrow.blocks, Vec::<String>::new());
+        assert_eq!(narrow.source_copies[0].with, "cva6-narrow-tc_sram_stubs.sv");
+        assert_eq!(narrow.sky130_period_ps, Some(23_000));
+        assert_eq!(narrow.asap7_period_ps, Some(1000));
+        assert!(narrow.pnr && narrow.cells > 0);
         let blk = m
             .variant
             .iter()
@@ -1900,9 +2229,22 @@ mod tests {
             "rtl-bench-overlay.toml: a.v_blocks: base q.v is not a variant of the package"
         );
         assert_eq!(
-            msg(&t.replace("blocks = [\"tile\"]", "blocks = []")),
-            "rtl-bench-overlay.toml: derived a.v_blocks has no blocks"
+            Overlay::parse(&t.replace("blocks = [\"tile\"]", "blocks = []"))
+                .unwrap_err()
+                .to_string(),
+            "rtl-bench-overlay.toml: derived a.v_blocks has no blocks and no [[source]] row"
         );
+        // A derived variant with a copy of a source and no blocks is a variant that runs the
+        // flow, with the copy in place of the source of its base.
+        let copy = "[[source]]\nvariant = \"a.v_copy\"\nsource = \"designs/a/src/m.sv\"\nsha256 = \"ce0001a0daefb3fe4640adaaab777d6432a7b46c3374ef6fd25d6da1cdc2e9f9\"\nwith = \"m-copy.sv\"\nreason = \"r\"\n";
+        let t2 =
+            format!("[[derived]]\nid = \"a.v_copy\"\nbase = \"a.v\"\ndescription = \"cp\"\n{copy}");
+        let o2 = Overlay::parse(&t2).unwrap();
+        let mut vs = vec![variant("a.v")];
+        o2.apply(&mut vs).unwrap();
+        o2.derive(&mut vs, &Periods::parse("").unwrap()).unwrap();
+        assert!(vs[0].source_copies.is_empty() && vs[1].blocks.is_empty());
+        assert_eq!(vs[1].source_copies[0].with, "m-copy.sv");
         let two = format!(
             "{t}[[derived]]\nid = \"a.v\"\nbase = \"a.v\"\ndescription = \"d\"\nblocks = [\"t\"]\n"
         );

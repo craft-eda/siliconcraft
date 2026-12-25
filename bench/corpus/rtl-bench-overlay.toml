@@ -280,8 +280,12 @@ reason = "run 20261217T105639Z at one job: the whole flow with run.self_check co
 
 # `[[derived]]`: a variant that the package does not have, a copy of `base` (after the other rows
 # of this file) that runs `design.block` for each name of `blocks` (the RTL name of a definition)
-# right after `elaborate`, and runs synthesis only. It reads the sources and the macro rows of its
-# base. Its periods and CPU limits are the rows of its own id; it does not take those of its base.
+# right after `elaborate`, and runs synthesis only; or that reads the sources of its base with the
+# copies of its own `[[source]]` rows; or both. It reads the macro rows of its base. Its periods
+# and CPU limits are the rows of its own id; it does not take those of its base.
+# `[[source]]`: a source of a variant (relative to the package root) that the flow reads from a
+# copy under `bench/corpus` instead; `sha256` is the hash of the source the copy was made from,
+# checked at every run, so a new release of the package is seen.
 [[cpu_limit]]
 variant = "occamy.q2c2_blocks"
 kit = "sky130"
@@ -325,3 +329,94 @@ id = "snitch_cluster.default_blocks"
 base = "snitch_cluster.default"
 description = "Default cluster with eight compute and one DMA core, the core complex a block."
 blocks = ["snitch_cc"]
+
+[[cpu_limit]]
+variant = "snitch_cluster.default"
+kit = "sky130"
+measured_cpu_s = 9826
+margin_percent = 125
+commit = "9cb71a9e09"
+date = "2026-12-20"
+loadavg = "112.7/63.9"
+reason = "run 20261220T085209Z, one job, 8 threads, with a merge gate on the host: the whole flow with run.self_check costs about 9826 CPU s (check 4982, buffer 2028, opt 1397, map 633), above the default of 2200 s; check grew from 2877 and buffer from 1686 since 2026-12-17, both covered by the issue of the check and buffer run time"
+
+[[cpu_limit]]
+variant = "snitch_cluster.default_latch"
+kit = "sky130"
+measured_cpu_s = 10558
+margin_percent = 125
+commit = "9cb71a9e09"
+date = "2026-12-20"
+loadavg = "14.6/20.7"
+reason = "run 20261220T110958Z, one job, 8 threads, with an agent build on the host: the whole flow with run.self_check costs about 10558 CPU s (check 4240, buffer 3433, opt 1571, map 588), above the default of 2200 s; check grew from 2384 and buffer from 2949 since 2026-12-17, both covered by the issue of the check and buffer run time"
+
+[[cpu_limit]]
+variant = "spatz.default"
+kit = "sky130"
+measured_cpu_s = 8838
+margin_percent = 125
+commit = "9cb71a9e09"
+date = "2026-12-20"
+loadavg = "8.3/25.7"
+reason = "run 20261220T081321Z, one job, 8 threads, with a merge gate on the host: the whole flow with run.self_check costs about 8838 CPU s (check 4576, buffer 2509, map 513, opt 438), above the default of 2200 s; check grew from 2540 and buffer from 2188 since 2026-12-17, both covered by the issue of the check and buffer run time"
+
+[[cpu_limit]]
+variant = "redmule.default"
+kit = "sky130"
+measured_cpu_s = 20056
+margin_percent = 125
+commit = "9cb71a9e09"
+date = "2026-12-20"
+loadavg = "10.0/9.9"
+reason = "run 20261220T095128Z, one job, 8 threads; a stray partial synthesis ran alongside for about 20 minutes: the whole flow with run.self_check costs about 20056 CPU s (check 9105, buffer 5390, map 2847, opt 850), above the default of 2200 s; check grew from 5630 and buffer from 4594 since 2026-12-17, both covered by the issue of the check and buffer run time"
+
+[[cpu_limit]]
+variant = "snitch_cluster.default_blocks"
+kit = "sky130"
+measured_cpu_s = 5773
+margin_percent = 125
+commit = "862e22d928"
+date = "2026-12-20"
+loadavg = "4.6/6.4"
+reason = "run 20261220T155340Z, one job, 8 threads: the whole flow with run.self_check and the core complex as a block costs about 5773 CPU s (check 3394, buffer 1753, opt 152), above the default of 2200 s"
+
+[[source]]
+variant = "cva6.default"
+source = "designs/cva6/src/support/tc_sram_stubs.sv"
+sha256 = "4575ea0e349e647e8128ffa021c3c47fa280640fc715fda19e6fba0a5d9ff23a"
+with = "cva6-tc_sram_stubs.sv"
+# All data arrays of the corpus CVA6 use a memory of 256 x 128 (an owner decision). The data
+# cache banks are one `tc_sram` of 512 bits (`gen_data_banks` of `wt_dcache_mem.sv`, set
+# associativity times the data width), four times the widest memory of the sky130 view model.
+# The copy makes such a `tc_sram` four columns of 128 bits (`cva6_tc_sram_split512`), with the
+# byte enables of each column's own bytes; every other `tc_sram` is the original leaf.
+reason = "the data cache banks of 512 bits as four columns of 256 x 128, and the top `cva6_noprobe` of the place and route flow (no probe or coprocessor ports)"
+
+[[source]]
+variant = "cva6.narrow"
+source = "designs/cva6/src/support/tc_sram_stubs.sv"
+sha256 = "4575ea0e349e647e8128ffa021c3c47fa280640fc715fda19e6fba0a5d9ff23a"
+with = "cva6-narrow-tc_sram_stubs.sv"
+# Every memory of CVA6 cut into columns of 256 x 16, the one memory of the CVA6 design of the
+# nangate45 platform of OpenROAD-flow-scripts (`ariane133`, `fakeram45_256x16`): many small
+# macros instead of few large ones, for the placer and the router. The copy makes every `tc_sram`
+# of one port and 8-bit bytes `cva6_tc_sram_columns16`, columns of 16 bits with the byte enables
+# of each column's own bytes; a width that is not a multiple of 16 (the tags of 45 bits) has
+# zeros above the data in its last column.
+reason = "every memory as columns of 256 x 16"
+
+[[source]]
+variant = "pulp_c910.default"
+source = "designs/pulp_c910/src/support/tc_sram_stubs.sv"
+sha256 = "4575ea0e349e647e8128ffa021c3c47fa280640fc715fda19e6fba0a5d9ff23a"
+with = "c910-tc_sram_stubs.sv"
+# The tag array of the joint TLB of C910 is one `tc_sram` of 256 x 196 bits with 1-bit bytes, wider
+# than the 128 bits of the sky130 view model. The copy makes it two columns of 98 bits
+# (`c910_tc_sram_split196`), with the bit enables of each column's own bits; every other `tc_sram`
+# is the original leaf.
+reason = "the joint TLB tag array of 196 bits as two columns of 256 x 98"
+
+[[derived]]
+id = "cva6.narrow"
+base = "cva6.default"
+description = "64-bit application-class RISC-V core, every memory as columns of 256 x 16."

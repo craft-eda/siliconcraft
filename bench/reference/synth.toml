@@ -661,7 +661,7 @@ reset = ["src_rst_ni=0", "dst_rst_ni=0"]
 # The designs of `cargo xtask bench synth-compare` (issue 1205): variants of the PULP corpus
 # (`bench/corpus/pulp.toml`), read with the file list, the Slang options of the package and those
 # of the variant (`pulp`). `top` and `target_ps` are those of the variant (`sky130_period_ps` of
-# `bench/corpus/pulp-periods.toml`); a test checks both. A design with memory macros lists the
+# `bench/corpus/rtl-bench-periods.toml`); a test checks both. A design with memory macros lists the
 # modules the script keeps as black boxes (`blackbox`, the `macros` of the variant).
 [design."ibex.minimal"]
 library = "sky130_hd"

@@ -13,7 +13,7 @@ use super::set::Corpus;
 pub(crate) trait Entry {
     fn id(&self) -> &str;
     /// The cell count estimate as written, for the log and the skip reason.
-    fn size(&self) -> &str;
+    fn size(&self) -> String;
     /// The cell count estimate as a number; 0 when the package has none.
     fn cells(&self) -> u64;
     /// Whether the elaborate target applies.
@@ -24,8 +24,8 @@ impl Entry for Variant {
     fn id(&self) -> &str {
         &self.id
     }
-    fn size(&self) -> &str {
-        &self.size
+    fn size(&self) -> String {
+        self.size.clone()
     }
     fn cells(&self) -> u64 {
         self.cells
@@ -39,11 +39,15 @@ impl Entry for rtl_bench::Variant {
     fn id(&self) -> &str {
         &self.id
     }
-    fn size(&self) -> &'static str {
-        "none"
+    fn size(&self) -> String {
+        if self.cells == 0 {
+            "none".to_owned()
+        } else {
+            self.cells.to_string()
+        }
     }
     fn cells(&self) -> u64 {
-        0
+        self.cells
     }
     fn elaborates(&self) -> bool {
         true

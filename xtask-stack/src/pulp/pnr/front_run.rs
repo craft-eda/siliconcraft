@@ -721,7 +721,7 @@ pub(super) fn context(kit: Kit, libertys: &[PathBuf]) -> Result<FrontCtx> {
 }
 
 /// The periods table, relative to the workspace root.
-const PERIODS: &str = "bench/corpus/pulp-periods.toml";
+const PERIODS: &str = "bench/corpus/rtl-bench-periods.toml";
 
 /// Prints the searches and, with `--record`, writes their minimum periods into the periods
 /// table (`sky130_min_ps` for our flow, `orfs_min_ps` for ORFS), each with its source. The
@@ -788,7 +788,7 @@ pub(super) fn finish_searches(
                             None => Ok(t),
                         })
                         .and_then(|t| {
-                            crate::pulp::manifest::Periods::parse(&t)?;
+                            crate::pulp::rtl_bench::Periods::parse(&t)?;
                             Ok(t)
                         }) {
                         Ok(t) => {
@@ -943,7 +943,7 @@ pub(crate) fn summary(root: &std::path::Path, o: &Options, args: &GradeArgs) -> 
         format!("ours {}, orfs {}", ours_pts.commit, orfs_pts.commit)
     };
     let (ours, orfs) = (ours_pts.by_design, orfs_pts.by_design);
-    let periods = crate::pulp::manifest::Periods::builtin()?;
+    let periods = crate::pulp::rtl_bench::Periods::builtin()?;
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -1984,16 +1984,16 @@ pub(super) mod tests {
         };
         finish_searches(tmp.path(), &opts, &[done_search], "abc").unwrap();
         let after = std::fs::read_to_string(tmp.path().join(PERIODS)).unwrap();
-        let table = crate::pulp::manifest::Periods::parse(&after).unwrap();
+        let table = crate::pulp::rtl_bench::Periods::parse(&after).unwrap();
         assert_eq!(table.period[0].sky130_min_ps, Some(9498));
         assert_eq!(table.period[0].sky130_best_ps, Some(9300));
         let src = table.period[0].best_source.clone().unwrap();
         assert!(src.contains("9300.0 ps at target 9498 ps"), "{src}");
         // The best is in the table of the periods parser only with its source.
         let bad = after.replace("best_source", "best_sourc_");
-        assert!(crate::pulp::manifest::Periods::parse(&bad).is_err());
+        assert!(crate::pulp::rtl_bench::Periods::parse(&bad).is_err());
         let zero = after.replace("sky130_best_ps = 9300", "sky130_best_ps = 0");
-        let e = crate::pulp::manifest::Periods::parse(&zero)
+        let e = crate::pulp::rtl_bench::Periods::parse(&zero)
             .unwrap_err()
             .to_string();
         assert!(e.contains("sky130_best_ps is 0"), "{e}");
@@ -2153,7 +2153,7 @@ pub(super) mod tests {
             "{e}"
         );
         let after = std::fs::read_to_string(tmp.path().join(PERIODS)).unwrap();
-        let p = crate::pulp::manifest::Periods::parse(&after).unwrap();
+        let p = crate::pulp::rtl_bench::Periods::parse(&after).unwrap();
         assert_eq!(p.period[0].sky130_min_ps, Some(10000));
         assert_eq!(p.period[1].sky130_min_ps, None);
         assert_eq!(p.period[2].sky130_min_ps, None);

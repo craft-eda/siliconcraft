@@ -54,7 +54,7 @@ pub(crate) const DESIGNS: [(&str, u64); 3] = [
 /// with `--design NAME` (every point of the design) or `--design NAME@PS` (one point).
 ///
 /// Each design has a loose point and tight points. The loose one is the synthesis period of
-/// `bench/corpus/pulp-periods.toml` (`sky130_period_ps`). Each tight point follows from the
+/// `bench/corpus/rtl-bench-periods.toml` (`sky130_period_ps`). Each tight point follows from the
 /// one before it by one rule: the period less the least slack that the first timer gave a
 /// role net at that point, less 300 ps (the margin the owner chose), so the first timer's own
 /// worst role net would be at -300 ps if slack moved one for one with the period. The flow

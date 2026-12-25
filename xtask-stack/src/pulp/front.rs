@@ -904,7 +904,7 @@ fn set_period_pair(
         }
     }
     let Some(at) = last.filter(|_| found) else {
-        bail!("pulp-periods.toml has no entry for {variant}");
+        bail!("rtl-bench-periods.toml has no entry for {variant}");
     };
     kept.insert(at + 1, format!("{key} = {ps}\n{source_key} = \"{source}\""));
     Ok(kept.join("\n") + "\n")
@@ -1630,7 +1630,7 @@ Path Type: max
             n.contains("source = \"v0\"\nsky130_min_ps = 7000\nmin_source = \"run 1\"\n\n"),
             "{n}"
         );
-        let p = crate::pulp::manifest::Periods::parse(&n).unwrap();
+        let p = crate::pulp::rtl_bench::Periods::parse(&n).unwrap();
         assert_eq!(p.period[0].sky130_min_ps, Some(7000));
         assert_eq!(p.period[1].sky130_min_ps, None);
         // A second search replaces the pair.
@@ -1640,7 +1640,7 @@ Path Type: max
         // The last entry of the file takes it too.
         let n3 = set_min_period(&n2, "b.y", "orfs_min_ps", 8000, "run 3").unwrap();
         assert!(n3.ends_with("orfs_min_source = \"run 3\"\n"), "{n3}");
-        crate::pulp::manifest::Periods::parse(&n3).unwrap();
+        crate::pulp::rtl_bench::Periods::parse(&n3).unwrap();
         assert!(set_min_period(t, "c.z", "sky130_min_ps", 1, "x").is_err());
     }
 
