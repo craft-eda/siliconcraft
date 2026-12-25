@@ -274,7 +274,11 @@ fn the_shared_sweep_is_right_and_the_same_under_any_budget() {
     every_case(true, |t, shared| {
         let at = |threads| {
             let job = Job::default();
-            let out = run_at(threads, || prove_shared(t, shared, &job).unwrap()).unwrap();
+            // A worker that waits for another pool runs more cases on the same stack, without a bound. A
+            // thread of its own in between makes it only wait.
+            let run = || run_at(threads, || prove_shared(t, shared, &job).unwrap()).unwrap();
+            #[allow(clippy::disallowed_methods, reason = "one thread, joined at once")]
+            let out = std::thread::scope(|s| s.spawn(run).join().unwrap());
             (out, job.progress().done)
         };
         let one = at(1);
