@@ -22,6 +22,16 @@
 //! The output bads are `!phase & ..` and the output cover targets `!phase & !first & ..`: the
 //! comparison starts after the phase. Without a clock there is no latch and a reset is refused.
 //!
+//! # Several clocks
+//!
+//! With more than one event ([`ClockEvent`]) a step is any set of them, also none and several at
+//! once. Each event has an input, and a register whose event does not happen keeps its value
+//! ([`crate::seq`]). In the graph of one step ([`crate::step`]) the inputs are free, so a claim is about every set.
+//! Here the edges of one port have to alternate, as those of a real clock do: a latch holds the
+//! level of the port, starts at any value, and an edge that does not fit it does not happen
+//! ([`Tick`]). So a trace is a run of clocks that can be. The reset phase lasts until each event
+//! happened `N` times, in any order: `N` latches for each event count them.
+//!
 //! # Library cells
 //!
 //! Instances of library cells are paired by instance name (the path of the instance with its
@@ -63,20 +73,62 @@ use crate::blast::logic::G;
 use crate::blast::{Encoding, XLit};
 use crate::codes::{
     EQV0320, EQV0323, EQV0324, EQV0325, EQV0326, EQV0327, EQV0328, EQV0329, EQV0330, EQV0331,
-    EQV0335, EQV0339, EQV0340, EQV0355, EQV0356, EQV0357, EQV0358, EQV0359, EQV0360,
+    EQV0335, EQV0339, EQV0340, EQV0355, EQV0356, EQV0357, EQV0358, EQV0359, EQV0360, EQV0365,
 };
 use sc_core::hier_name::HierPath;
 
-use crate::ir::{Dir, Level, Model, ModuleId, Port};
+use crate::ir::{Dir, Edge, Level, Model, ModuleId, Port};
 use crate::rules::Rules;
 use crate::seq::{
-    CellPin, CellPinInfo, ClockNets, ClockSpec, Encoded, Shared, bit_name, clock_nets_with,
-    one_clock_shared,
+    CellPin, CellPinInfo, ClockEvent, ClockNets, ClockSpec, Encoded, Shared, bit_name,
+    clock_nets_with, one_clock_shared,
 };
 use sc_equiv_aig::{NameTable, RailMap, Side};
 
 /// The most diagnostics of one kind that `build` returns before it counts the rest.
 const MAX_DIAGS: usize = 16;
+
+/// An event of a run with several clocks.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Tick {
+    /// The edge of the port.
+    pub event: ClockEvent,
+    /// The input that asks for the event, named as the event is.
+    pub input: Lit,
+    /// Whether the event happens: the input itself, but for a port with both edges in a graph from
+    /// reset, where the edge has to fit the level of the port.
+    pub on: Lit,
+    /// The latch with the level of the port, for a port with both edges in a graph from reset.
+    pub level: Option<Lit>,
+}
+
+/// The events of the clocks of a run, for the result of the run.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Clocks {
+    /// The events, as `ClockNets::settle` decides them for [`ClockSpec::Several`]; for one clock
+    /// the clock.
+    pub events: Vec<ClockEvent>,
+    /// The ports of the run that clock nothing.
+    pub idle: Vec<String>,
+}
+
+impl Clocks {
+    fn new(spec: &ClockSpec, events: Vec<ClockEvent>) -> Clocks {
+        if let ClockSpec::One { port, edge } = spec {
+            let (port, edge) = (port.clone(), *edge);
+            return Clocks {
+                events: vec![ClockEvent { port, edge }],
+                idle: Vec::new(),
+            };
+        }
+        let idle = spec.ports().into_iter().map(|p| p.port);
+        let idle = idle.filter(|p| events.iter().all(|e| e.port != *p));
+        Clocks {
+            idle: idle.collect(),
+            events,
+        }
+    }
+}
 
 /// What a miter is built for.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -89,6 +141,7 @@ pub struct MiterSpec {
     /// The length of the reset phase in steps (rule "reset phase"): the resets are held active
     /// and the output bads and cover targets are masked in steps `0..reset_steps`. With 0 there
     /// is no phase and no reset is forced. Without a clock there are no steps and it is unused.
+    /// With several events the phase lasts until each of them happened that many times.
     pub reset_steps: u32,
     /// The paired starts (rule "paired start"): each gold bit starts at the start of its impl
     /// bit. A gold bit is in at most one pair (`EQV0339`); both registers must have free starts
@@ -249,6 +302,9 @@ pub struct Miter {
     /// their active level (`true` is high), in port order. A simulation of the AIG holds them
     /// at the inactive level after the reset phase (`sc_equiv_search::simulate::Hold`).
     pub reset_inputs: Vec<(String, bool)>,
+    /// The events of a run with several clocks; empty for a run in which every step is the edge of the
+    /// one clock.
+    pub ticks: Vec<Tick>,
 }
 
 fn diags_cap(mut v: Vec<Diagnostic>, code_more: &str) -> Vec<Diagnostic> {
@@ -356,7 +412,7 @@ fn pair_ports(
     ins: &[BTreeMap<String, TopPort>; 2],
     gold: &Model,
     imp: &Model,
-    clock: Option<&str>,
+    clocks: &BTreeSet<String>,
     admit: &Admit<'_>,
     diags: &mut Vec<Diagnostic>,
 ) -> Paired {
@@ -368,7 +424,7 @@ fn pair_ports(
         } else {
             (&outs[0], &outs[1])
         };
-        let skip = |n: &str| dir == Dir::In && clock == Some(n);
+        let skip = |n: &str| dir == Dir::In && clocks.contains(n);
         let word = if dir == Dir::In { "input" } else { "output" };
         let mut order: Vec<(&String, &TopPort)> = g.iter().collect();
         order.sort_by_key(|(_, p)| p.port);
@@ -419,13 +475,13 @@ fn pair_ports(
 }
 
 /// The checks of the held inputs and of the left out outputs: each name once, a constant is not
-/// the clock or a reset, is an input of a side and one bit wide, and an ignored output is an
+/// a clock or a reset, is an input of a side and one bit wide, and an ignored output is an
 /// output of impl that gold has not.
 fn check_admitted(
     spec: &MiterSpec,
     ins: [&BTreeMap<String, TopPort>; 2],
     outs: [&BTreeMap<String, TopPort>; 2],
-    clock: Option<&str>,
+    clocks: &BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
@@ -437,7 +493,7 @@ fn check_admitted(
             ));
             continue;
         }
-        if clock == Some(name.as_str()) || spec.resets.iter().any(|(r, _)| r == name) {
+        if clocks.contains(name) || spec.resets.iter().any(|(r, _)| r == name) {
             diags.push(Diagnostic::new(
                 EQV0356,
                 format!("the constant port `{name}` is the clock or a reset port"),
@@ -654,13 +710,13 @@ fn flip(d: Dir) -> Dir {
 fn check_resets(
     spec: &MiterSpec,
     ins: [(&str, &BTreeMap<String, TopPort>); 2],
-    clock: Option<&str>,
+    clocks: &BTreeSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
     if spec.resets.is_empty() {
         return;
     }
-    if clock.is_none() {
+    if clocks.is_empty() {
         diags.push(Diagnostic::new(
             EQV0329,
             "resets are given, but the clock is `none`: there is no step 0 to force them in",
@@ -676,7 +732,7 @@ fn check_resets(
             ));
             continue;
         }
-        if clock == Some(name.as_str()) {
+        if clocks.contains(name) {
             diags.push(Diagnostic::new(
                 EQV0330,
                 format!("the reset port `{name}` is the clock port"),
@@ -738,6 +794,11 @@ pub(crate) struct Sides<'a> {
     /// The inputs of impl that gold has not and no constant holds, with their literals.
     free_impl: Vec<(String, Vec<Lit>)>,
     start_inputs: BTreeMap<RegBitRef, Lit>,
+    /// The events of a run with several, in their order.
+    pub(crate) ticks: Vec<Tick>,
+    pub(crate) clocks: Clocks,
+    /// For each register of gold and of impl the position of its event in `ticks`.
+    pub(crate) reg_events: [Vec<Option<u32>>; 2],
 }
 
 /// A bit of an output port: the port, the label, gold and impl, and their drives when a side has one.
@@ -989,6 +1050,66 @@ impl Inputs<'_, '_> {
     }
 }
 
+/// `EQV0365` for each clock pin of a cell that is not modelled and is on two ports in the two
+/// designs. Its outputs are one value for both sides, so the cell has to see the same edges in both. A pin
+/// that one side does not have is a matter of [`pair_cells`].
+fn check_cell_clocks(gold: &ClockNets, imp: &ClockNets, diags: &mut Vec<Diagnostic>) {
+    let theirs = imp.cell_clocks();
+    for ((inst, pin), port) in gold.cell_clocks() {
+        if let Some(other) = theirs
+            .get(&(inst.clone(), pin.clone()))
+            .filter(|o| **o != port)
+        {
+            diags.push(Diagnostic::new(
+                EQV0365,
+                format!(
+                    "the clock pin `{pin}` of the cell instance `{}` is on `{port}` in gold and on \
+                     `{other}` in impl",
+                    inst.display()
+                ),
+            ));
+        }
+    }
+}
+
+/// Makes the inputs of the events. In a graph from reset the edges of a port with both of them
+/// alternate: the level of the port decides which one can happen.
+fn make_ticks(b: &mut AigBuilder, events: &[ClockEvent], one_step: bool) -> Vec<Tick> {
+    let mut out: Vec<Tick> = Vec::new();
+    for e in events {
+        let input = b.input(e.to_string());
+        out.push(Tick {
+            event: e.clone(),
+            input,
+            on: input,
+            level: None,
+        });
+    }
+    for k in (1..out.len()).filter(|_| !one_step) {
+        // The rising edge comes right before the falling one.
+        if out[k - 1].event.port != out[k].event.port {
+            continue;
+        }
+        let id = b.latch(format!("level {}", out[k].event.port), Init::Free);
+        let level = b.latch_lit(id);
+        let rises = b.and(out[k - 1].input, !level);
+        let falls = b.and(out[k].input, level);
+        let stays = b.and(level, !falls);
+        let next = !b.and(!rises, !stays);
+        b.set_next(id, next);
+        for (t, on) in [(k - 1, rises), (k, falls)] {
+            out[t].on = on;
+            out[t].level = Some(level);
+        }
+    }
+    debug_assert!(
+        events
+            .windows(2)
+            .all(|w| w[0].port != w[1].port || w[0].edge == Edge::Pos)
+    );
+    out
+}
+
 /// The clock nets of both designs, or the diagnostics of both.
 fn both_nets(
     gold: &Model,
@@ -1012,6 +1133,53 @@ fn both_nets(
     Ok((gn, inn))
 }
 
+/// The latch that is 1 in step 0 only.
+fn first_step(b: &mut AigBuilder) -> Lit {
+    let id = b.latch("first", Init::One);
+    b.set_next(id, Lit::FALSE);
+    b.latch_lit(id)
+}
+
+/// Pairs the ports and the cells of the two models and checks the resets.
+fn pair_all(
+    [gold, imp]: [&Model; 2],
+    nets: [&ClockNets; 2],
+    ins: &[BTreeMap<String, TopPort>; 2],
+    clock: &BTreeSet<String>,
+    admit: &Admit<'_>,
+    spec: &MiterSpec,
+) -> Result<Paired, Vec<Diagnostic>> {
+    let mut ports = Vec::new();
+    let paired = pair_ports(ins, gold, imp, clock, admit, &mut ports);
+    {
+        let outs = [ports_by_name(gold, Dir::Out), ports_by_name(imp, Dir::Out)];
+        check_admitted(
+            spec,
+            [&ins[0], &ins[1]],
+            [&outs[0], &outs[1]],
+            clock,
+            &mut ports,
+        );
+    }
+    let mut cells = Vec::new();
+    pair_cells(nets[0].cell_pins(), nets[1].cell_pins(), &mut cells);
+    check_cell_clocks(nets[0], nets[1], &mut cells);
+    let mut resets = Vec::new();
+    check_resets(
+        spec,
+        [("gold", &ins[0]), ("impl", &ins[1])],
+        clock,
+        &mut resets,
+    );
+    let mut diags = diags_cap(ports, "ports");
+    diags.extend(diags_cap(cells, "cell pins"));
+    diags.extend(diags_cap(resets, "resets"));
+    if !diags.is_empty() {
+        return Err(diags);
+    }
+    Ok(paired)
+}
+
 /// Pairs the ports, the cells and the resets of the two models and encodes both. With `one_step`
 /// (the gold register bits that read as x, [`Shared::one_step`]) the graph is one step from any state: the resets are plain inputs
 /// and there is no step counter.
@@ -1028,50 +1196,25 @@ pub(crate) fn sides<'a>(
     };
     let one_step = one_step.is_some();
     let rules = &rules;
-    let (gn, inn) = both_nets(gold, imp, &spec.clock, *rules)?;
-    let clock = match &spec.clock {
-        ClockSpec::None => None,
-        ClockSpec::One { port, .. } => Some(port.as_str()),
-    };
+    let (mut gn, mut inn) = both_nets(gold, imp, &spec.clock, *rules)?;
+    let events = ClockNets::settle(&mut gn, &mut inn);
+    let clock: BTreeSet<String> = spec.clock.ports().into_iter().map(|p| p.port).collect();
+    let clock = &clock;
     let gold_reg_origins = gn.reg_origins();
     let (cell_input_bits, gold_registers) = gn.census();
     let ins = [ports_by_name(gold, Dir::In), ports_by_name(imp, Dir::In)];
     let admit = Admit::new(spec);
-    let mut ports = Vec::new();
-    let paired = pair_ports(&ins, gold, imp, clock, &admit, &mut ports);
-    {
-        let outs = [ports_by_name(gold, Dir::Out), ports_by_name(imp, Dir::Out)];
-        check_admitted(
-            spec,
-            [&ins[0], &ins[1]],
-            [&outs[0], &outs[1]],
-            clock,
-            &mut ports,
-        );
-    }
-    let mut cells = Vec::new();
-    pair_cells(gn.cell_pins(), inn.cell_pins(), &mut cells);
-    let mut resets = Vec::new();
-    check_resets(
-        spec,
-        [("gold", &ins[0]), ("impl", &ins[1])],
-        clock,
-        &mut resets,
-    );
-    let mut diags = diags_cap(ports, "ports");
-    diags.extend(diags_cap(cells, "cell pins"));
-    diags.extend(diags_cap(resets, "resets"));
-    if !diags.is_empty() {
-        return Err(diags);
-    }
+    let paired = pair_all([gold, imp], [&gn, &inn], &ins, clock, &admit, spec)?;
 
     let mut b = AigBuilder::new();
-    let first = clock.filter(|_| !one_step).map(|_| {
-        let id = b.latch("first", Init::One);
-        b.set_next(id, Lit::FALSE);
-        b.latch_lit(id)
+    let first = (!clock.is_empty() && !one_step).then(|| first_step(&mut b));
+    let several = if events.len() > 1 { &events[..] } else { &[] };
+    let ticks = make_ticks(&mut b, several, one_step);
+    shared.set_ticks(ticks.iter().map(|t| t.on).collect());
+    let phase = first.map(|f| match ticks[..] {
+        [] => reset_phase(&mut b, f, spec.reset_steps),
+        _ => phase_of_ticks(&mut b, &ticks, spec.reset_steps),
     });
-    let phase = first.map(|f| reset_phase(&mut b, f, spec.reset_steps));
     let mut inputs = Inputs {
         shared: &mut shared,
         admit: &admit,
@@ -1122,6 +1265,9 @@ pub(crate) fn sides<'a>(
         reset_inputs,
         free_impl,
         start_inputs,
+        ticks,
+        clocks: Clocks::new(&spec.clock, events),
+        reg_events: [gn.reg_events(), inn.reg_events()],
     })
 }
 
@@ -1195,6 +1341,7 @@ pub fn build(
     }
     let held = sides.held();
     Ok(Miter {
+        ticks: sides.ticks,
         model,
         cover,
         first,
@@ -1284,6 +1431,25 @@ fn reset_phase(b: &mut AigBuilder, first: Lit, steps: u32) -> Lit {
         b.set_next(id, prev);
         prev = b.latch_lit(id);
         phase = !b.and(!phase, !prev);
+    }
+    phase
+}
+
+/// The literal that is 1 until each event of `ticks` happened `steps` times: for each event a row of
+/// latches, the `k`-th one set when it happened `k` times.
+fn phase_of_ticks(b: &mut AigBuilder, ticks: &[Tick], steps: u32) -> Lit {
+    let mut phase = Lit::FALSE;
+    for t in ticks {
+        let mut before = Lit::TRUE;
+        for k in 1..=steps {
+            let id = b.latch(format!("count {} {k}", t.event), Init::Zero);
+            let done = b.latch_lit(id);
+            let now = b.and(before, t.on);
+            let next = !b.and(!done, !now);
+            b.set_next(id, next);
+            before = done;
+        }
+        phase = !b.and(!phase, before);
     }
     phase
 }

@@ -21,7 +21,9 @@ use sc_equiv_aig::NameTable;
 use crate::aig::{Aig, Init, Lit};
 use crate::blast::fill::Fills;
 use crate::ir::{Dir, Model, ModuleId, Op};
-use crate::miter::{BadKind, Held, MiterSpec, RegBitRef, internal, internal_msg, sides};
+use crate::miter::{
+    BadKind, Clocks, Held, MiterSpec, RegBitRef, Sides, Tick, internal, internal_msg, sides,
+};
 use crate::rules::Rules;
 use crate::seq::CellPin;
 
@@ -114,6 +116,15 @@ pub struct Step {
     pub held: Held,
     /// What there is to compare, counted from the models.
     pub expected: Expected,
+    /// The events of a run with several clocks. Their inputs are free, so a claim is about every set of
+    /// them. Empty for a run in which every step is the edge of the one clock.
+    pub ticks: Vec<Tick>,
+    /// For each bit in `gold` and in `imp` the position of its event in `ticks`; none without them.
+    pub gold_ticks: Vec<u32>,
+    /// See `gold_ticks`.
+    pub imp_ticks: Vec<u32>,
+    /// The events and the ports of the clocks.
+    pub clocks: Clocks,
 }
 
 /// The variables of `aig` that the roots of `step` read, through the next values of the latches.
@@ -170,6 +181,23 @@ fn black_boxes(cells: &[CellPin], compares: &[Compare]) -> Result<Vec<BlackBox>,
         ));
     }
     Ok(boxes)
+}
+
+/// For each register bit of gold and of the implementation the position of its clock event; none in a
+/// run in which every step has the one event.
+fn bit_events(s: &Sides<'_>) -> Result<[Vec<u32>; 2], Vec<Diagnostic>> {
+    let mut out = [Vec::new(), Vec::new()];
+    if s.ticks.is_empty() {
+        return Ok(out);
+    }
+    let sides = [&s.ge.regs, &s.ie.regs].into_iter().zip(&s.reg_events);
+    for (to, (regs, of)) in out.iter_mut().zip(sides) {
+        for (bits, e) in regs.iter().zip(of) {
+            let e = e.ok_or_else(|| internal_msg("a register has no event".to_owned()))?;
+            to.extend(bits.iter().map(|_| e));
+        }
+    }
+    Ok(out)
 }
 
 /// Refuses a gold model that the argument for the check of one step does not cover.
@@ -279,6 +307,7 @@ pub fn one_step(
     for id in imp_ids {
         imps.push(Lit::new(latch(id)?.var, false));
     }
+    let [gold_ticks, imp_ticks] = bit_events(&s)?;
     s.check_free_impl(&read_by(&aig, &compares, &gold_bits))?;
     Ok(Step {
         gold_end: s.gold_end,
@@ -294,6 +323,10 @@ pub fn one_step(
         resets: std::mem::take(&mut s.reset_inputs),
         held: s.held(),
         expected,
+        ticks: std::mem::take(&mut s.ticks),
+        gold_ticks,
+        imp_ticks,
+        clocks: std::mem::take(&mut s.clocks),
         aig,
     })
 }

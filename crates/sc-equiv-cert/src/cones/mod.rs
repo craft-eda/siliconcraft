@@ -37,6 +37,7 @@
 pub mod design;
 pub mod file;
 pub mod logic;
+pub mod order;
 
 mod choice;
 mod closed;
@@ -54,6 +55,7 @@ use crate::solver::{Answer, SolveError, Solver};
 use choice::Chosen;
 use closed::Closed;
 use cnf::Asked;
+use design::unordered::Unordered;
 use design::{Design, Map, Phase, Point, What};
 use file::{Certificate, Claims, FileError, Section};
 use proof::{Proof, Question};
@@ -109,6 +111,9 @@ pub struct Stats {
     pub calls: u64,
     /// See `calls`.
     pub again: u64,
+    /// In a run with several clocks the edges of each clock after which the map holds, in a reset phase
+    /// of at least that many edges of each clock in any order.
+    pub needs: Vec<u32>,
 }
 
 /// Why a certificate is not accepted.
@@ -125,6 +130,8 @@ pub enum Refusal {
     Reset(usize, Vec<What>),
     /// An input pin of a cell that is not proved in this step of the reset phase.
     Pin(u32, What),
+    /// An input pin of a cell that is not proved in every step of a reset phase with several clocks.
+    Pins(What),
     /// A solver call gave no answer.
     Solve(SolveError),
     /// The caller cancelled the check.
@@ -157,6 +164,11 @@ impl fmt::Display for Refusal {
             Self::Pin(t, w) => write!(
                 f,
                 "a cell input is not proved in step {t} of the reset phase: {}",
+                list(&[*w])
+            ),
+            Self::Pins(w) => write!(
+                f,
+                "a cell input is not proved in every step of the reset phase: {}",
                 list(&[*w])
             ),
             Self::Solve(e) => write!(f, "{e}"),
@@ -411,6 +423,9 @@ impl Run<'_> {
         points: (&[Point], &[bool]),
         chosen: &Chosen<'_>,
     ) -> Result<(), Refusal> {
+        if design.has_clocks() {
+            return self.any_order((design, map), cert, points, chosen);
+        }
         let mut phase = Phase::new(design, map, points, chosen);
         sized_graph(phase.graph())?;
         while let Some(asked) = phase.ask() {
@@ -437,6 +452,78 @@ impl Run<'_> {
             (0, _) => Ok(()),
             (n, first) => Err(Refusal::Reset(n, first)),
         }
+    }
+
+    /// The reset phase of a run with several clocks.
+    fn any_order(
+        &mut self,
+        (design, map): (&Design, &Map<'_>),
+        cert: &Certificate,
+        (points, on_facts): (&[Point], &[bool]),
+        chosen: &Chosen<'_>,
+    ) -> Result<(), Refusal> {
+        let phase = Unordered::new(design, map, (points, on_facts));
+        let clocks = u32::try_from(design.claims.clocks.len()).unwrap_or(u32::MAX);
+        let steps = design.claims.reset_steps;
+        let mut ask = AnyOrder {
+            rests: design.rests(map, points, chosen),
+            run: self,
+            cert,
+            chosen,
+            phase: &phase,
+        };
+        let settled = order::settle(&phase.claims, (clocks, steps, steps), &mut ask)?;
+        if let Some(k) = settled.pins.first() {
+            return Err(Refusal::Pins(points[*k].what));
+        }
+        self.stats.needs = settled.needs;
+        match listed(settled.open.iter().map(|k| points[*k].what)) {
+            (0, _) => Ok(()),
+            (n, first) => Err(Refusal::Reset(n, first)),
+        }
+    }
+}
+
+/// The checker as the one that answers the questions of a reset phase with several clocks.
+struct AnyOrder<'a, 'b> {
+    run: &'a mut Run<'b>,
+    cert: &'a Certificate,
+    chosen: &'a Chosen<'a>,
+    phase: &'a Unordered<'a>,
+    /// For each claim whether it reads a chosen value.
+    rests: Vec<bool>,
+}
+
+impl order::Ask for AnyOrder<'_, '_> {
+    type Error = Refusal;
+
+    fn reads_outside(&mut self, inside: &[bool]) -> Vec<bool> {
+        self.phase.reads_outside(inside)
+    }
+
+    fn ask(&mut self, q: &order::Question<'_>) -> Result<Vec<bool>, Refusal> {
+        let all = self.phase.question(q, None);
+        let kind = (Some(q.number), false, false);
+        let (mut holds, folded) = self.run.decide(self.cert, kind, &all.graph, &all.pairs)?;
+        drop(all);
+        if !self.chosen.is_empty() && holds.contains(&false) {
+            let left: Vec<usize> = (0..holds.len()).filter(|k| !holds[*k]).collect();
+            let claims: Vec<usize> = left.iter().map(|k| q.claims[*k]).collect();
+            let q = order::Question {
+                claims: &claims,
+                ..*q
+            };
+            let with = self.phase.question(&q, Some(self.chosen));
+            let kind = (Some(q.number), true, false);
+            let (now, _) = self.run.decide(self.cert, kind, &with.graph, &with.pairs)?;
+            for ((k, now), claim) in left.into_iter().zip(now).zip(&claims) {
+                holds[k] = now;
+                self.run.stats.reset_chosen += u64::from(now && self.rests[*claim]);
+            }
+        }
+        self.run.stats.reset_claims += holds.len() as u64;
+        self.run.stats.reset_folded += folded;
+        Ok(holds)
     }
 }
 

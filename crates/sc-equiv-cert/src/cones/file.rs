@@ -15,7 +15,8 @@
 //!           then the entry in the same numbers
 //! facts     <n>, for each: a list of flops of the netlist, and a list of the values that they hold
 //!           together, each one number for each flop: 0, 1, or 2 for any
-//! sections  <n>, for each: <0 for one step, or 1 + the step of the reset phase>,
+//! sections  <n>, for each: <0 for one step, or 1 + the step of the reset phase; with several clocks
+//!           1 + the number of its question>,
 //!           <1 when it is about the claims with the choices put in, plus 2 when it is about the
 //!           states in which the facts hold>
 //!   leaves    <n>, for each: <kind> <number> <step>
@@ -118,7 +119,8 @@ pub struct Cell {
 /// What the literals of the graph are, in the numbers of `step.aig`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Claims {
-    /// The steps of the reset phase.
+    /// The steps of the reset phase, or the edges that each clock has in it at least when there are
+    /// clocks.
     pub reset_steps: u32,
     /// The widths of the output ports of gold.
     pub ports: Vec<u32>,
@@ -136,6 +138,11 @@ pub struct Claims {
     pub cells: Vec<Cell>,
     /// The inputs that are undefined bits of gold. No other input may get a value by a choice.
     pub undefined: Vec<Lit>,
+    /// The edges of the clocks of a run with several: each an input that is 1 in a step with that edge.
+    /// None in a run in which every step is the edge of the one clock.
+    pub clocks: Vec<Lit>,
+    /// The latches, each with the clock that it is on, by position. All of them when there are clocks.
+    pub clocked: Vec<(u32, u32)>,
 }
 
 impl Claims {
@@ -180,6 +187,12 @@ impl Claims {
         }
         for l in &self.undefined {
             writeln!(w, "undefined {l}")?;
+        }
+        for l in &self.clocks {
+            writeln!(w, "clock {l}")?;
+        }
+        for (latch, clock) in &self.clocked {
+            writeln!(w, "clocked {latch} {clock}")?;
         }
         writeln!(w, "end")
     }
@@ -228,6 +241,8 @@ impl Claims {
                 }
                 ("port", &[k]) => out.ports.push(k),
                 ("undefined", &[l]) => out.undefined.push(l),
+                ("clock", &[l]) => out.clocks.push(l),
+                ("clocked", &[latch, clock]) => out.clocked.push((latch, clock)),
                 ("reset", &[l, high]) => out.resets.push((l, flag(high)?)),
                 ("output", &[p, gold, undefined, netlist]) => out.compares.push(Compare {
                     kind: Compared::Output(p),
@@ -406,7 +421,8 @@ pub struct Fact {
 /// A graph with a proof about it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Section {
-    /// `None` for the claims about one step from any state, else the step of the reset phase.
+    /// `None` for the claims about one step from any state, else the step of the reset phase, or with
+    /// several clocks the number of its question ([`super::order::Question::number`]).
     pub reset_step: Option<u32>,
     /// Whether it is about the claims with the choices put in.
     pub chosen: bool,

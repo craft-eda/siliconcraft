@@ -65,6 +65,51 @@ After the phase every register bit and every fact that a cone reads must be in $
 
 With chosen values the phase follows the run of gold that takes them: in every step the same functions, on the state and the inputs of that step.
 
+## Several clocks
+
+A run can have several clocks and both edges of each. Decision: a netlist is proved for **every order** of the clock edges, also for several at once. No frequency, phase or relation between the clocks is given or used. A netlist that needs one, such as a divided clock of exactly half the rate, is undecided.
+
+**The claim.** A *clock event*, in this section an event, is an edge of a clock port that a register of gold or of the netlist is on. A step is any set of events, also the empty one. The graph of the step has a free input $t_e$ for each event $e$, and a register on $e$ has the next value
+
+$$\mathrm{next} = \begin{cases} \text{reset value} & \text{asynchronous reset active} \\ F & t_e = 1 \\ \text{stored value} & t_e = 0 \end{cases}$$
+
+where $F$ is its next value in a run with one clock: data, enable, synchronous reset and clock gate, all read before the step. The points and their proofs are those of [The claims](#the-claims) on this graph. So each claim is about every set of events, like about every input.
+
+**Why it is sound.** The theorem below is about any graph of a step and any run of steps. Here a run is a sequence of sets of events with inputs, in any order, and the points say that every such step keeps the map. Nothing else changes, and every case that seems to need a rule about clocks is a claim that fails for some set:
+
+| Case | What happens |
+|---|---|
+| A flop of the netlist on another clock or edge than its register | The set with one of the two events makes the next values differ. Where they are equal for every set, the flop is right. |
+| Asynchronous reset | It acts in a step without an event too, and the output shows the reset value at once. A flop with a synchronous reset has the same $F$ and fails in the step without an event. |
+| Clock gates | Their enables are in $F$, from any clock: the latch of the gate has the value from before the rising edge. |
+| Two flops with one entry, facts about a group of flops, on two clocks | A set that moves one of them fails the point, unless the values are equal all the same. |
+| Constants, bits without an entry, paired starts | They need no clock. A gold bit has one entry, so it has one start. |
+| Chosen values | A value reads the state and the inputs of the design, never an event (the checker refuses one that does). |
+| Outputs | They read no event and are compared for every state and input, so between two edges too. |
+| Cells that are not modelled | Their inputs are compared in every step, with or without an event. Their outputs depend on the edges at their clock pins too, so each clock pin has to be on the same port in both designs (`EQV0365`). |
+
+A rule that compares the clock and the edge of a register with those of its flop, and keeps the claims of a run with one clock, is not enough. The second row shows why: with `q <= rst ? 0 : d` once with an asynchronous and once with a synchronous reset, and all readers of `q` masked by the reset, no such claim fails, and a pulse of the reset between two edges makes the two designs differ.
+
+Both edges of one port in one step are more than a clock can do. The proof covers them. A run that shows a difference has none (see below).
+
+**Falling edges behind a clock gate.** A gated clock falls with its clock when the enable was 1 at the rising edge before. A step reads the enable of now, which an input or a register on another event can have changed since. So a register on the falling edge of a gated clock is refused (`EQV0364`).
+
+**The reset phase.** It assumes one thing: each event comes at least `equiv.reset_steps` times while the resets are active. Nothing is known about the order, so the phase cannot be taken step by step. The register bits and flops with an entry and the facts are its *members*. The set $H$ grows by a rule that needs the counts only (`sc_equiv_cert::cones::order`). All questions are about one step from any state in which the members of a set hold, every other one has any value of its own, and the resets are active:
+
+1. $S$ is the largest set of members that hold at the start and that every step keeps. They hold all along. The cell inputs are compared in every step, so they have to hold with $S$ alone.
+2. A member whose claim reads several events, or none, is in $H$ when any step makes it right from $S$ and every step then keeps it.
+3. For each event $e$ there is a chain $L_0 = S \subseteq L_1 \subseteq L_2 \dots$ of members on $e$. $L_k$ has those that a step with $e$ makes right when $L_{k-1}$ holds before it, and from $k = 2$ on the members of rule 2 too, as long as every step keeps all of $L_k$. They hold from the $k$-th time of $e$ on: before it $e$ came $k-1$ times, so $L_{k-1}$ holds, whatever else happened. For $k \ge 2$ there was a step before, so the members of rule 2 hold as well.
+
+After the phase $S$, the members of rule 2 and each $L_N$ hold. The check reports the length of each chain, which is the number of times that $e$ has to come (`EQV0040`, and `clocks` in `verdict.json`).
+
+A chain stays on one clock. A member on clock $a$ that waits for one on clock $b$ does not hold for any $N$: all edges of $a$ can come before the first one of $b$. One count for a chain through both would be wrong. Such a member stays open, and what reads it is undecided.
+
+The order of the questions does not matter for the soundness, and the search and the checker run the same code for it, each with its own way to ask.
+
+**One clock.** When the registers and cells of both designs use one event only, every step has it. There is no $t_e$, and the graph, the claims, the reset phase step by step and the certificate are those of the sections above. So a list of clocks with one in use gives the same proof as that clock alone. What happens between two edges is no step then, and the check does not see it: a pulse of an asynchronous reset between two edges ([Limits](#limits)).
+
+**A run that shows a difference** is one of clocks that can be: the edges of one port alternate. The miter holds the level of each port with both events and drops an edge that does not fit, and its reset phase ends when each event came often enough, in the order of the run. The search takes the events of a run all together, at random, one at a time or each at a rate of its own. `equiv/cex/b<i>.clocks` lists the edges of each step of a trace, and the waveform has a signal for each.
+
 ## Chosen values
 
 Where gold is x the netlist may take any value, so gold may take a value too. Synthesis picked one, and a gold with the same value shares its logic with the netlist: the operands of a sum are equal in every state, and two sums are one word. With free values they are equal only where gold is defined, and the proof engine does not prove two multiply-adds equal under such a condition.
@@ -135,7 +180,8 @@ Seen from the side of gold: gold has a run with equal outputs when it may choose
 | Every register bit that a cone reads has its point, and every flop with an entry and every fact | the checker collects the points itself |
 | The points use the encoder of the miter | `step::one_step` and `miter::build` share `miter::sides` |
 | Free values of the netlist stand for each value | the two-valued encoding makes them inputs |
-| Cells that are not modelled pair one to one, with the same clock edges | `pair_cells`, `EQV0344`, `EQV0348` |
+| Cells that are not modelled pair one to one, with the same clock edges | `pair_cells`, `EQV0344`, `EQV0348`, `EQV0365` |
+| With several clocks the next value of each register reads the event of its own clock only, and no compared bit reads one | `step.claims` lists the events and the event of each latch, and the checker looks at the graph (`check_clocks`) |
 | The resets are active in the phase, and nothing else is held | the base puts their level in at the input itself, not by its name: a free value can have the name of a port |
 
 Exceptions, each handled before a claim is made:
@@ -222,7 +268,7 @@ Three files in `equiv/cert/`:
 | File | Trusted | Content |
 |---|---|---|
 | `step.aig` | yes | the graph of one step, AIGER 1.9 |
-| `step.claims` | yes | text: which literal is which output, cell input, register bit, reset, cell output and undefined bit, with the widths and counts of the models |
+| `step.claims` | yes | text: which literal is which output, cell input, register bit, reset, cell output and undefined bit, with the widths and counts of the models; with several clocks also which input is which event, and the event of each latch |
 | `cones.cert` | no | the register map with the entries of flops, the facts about flops, sections (a graph with named leaves and a list of equalities, each with the rule that proves it) and the values of undefined bits, one graph for all |
 
 A section is about one step from any state or about a step of the reset phase. Its leaves say which variable they are, so nothing has to agree on a numbering. The checker (`sc-equiv-cert`, `src/cones/`) uses no code of the search:
@@ -230,7 +276,7 @@ A section is about one step from any state or about a step of the reset phase. I
 1. **Claims.** It makes the points and their graph from the first two files and the map. The list of literals has to have every output bit, cell input bit and register bit that the models count. An entry may name no flop that has an entry itself, so a flop is read through one entry at most, and a fact names no flop with an entry and no flop of another fact.
 2. **Steps.** It checks each equality of a section under the assumption that those before it hold, so by induction over the list all of them hold. The classes keep the number of the step that merged them, so the state before any step can be read at any time and the steps are checked in parallel.
 3. **Meeting.** It reads the graph of the claims into the classes of the section, gate by gate by kind and operands. A claim is proved when its two sides land in one class. A claim that the search forgot, or proved for another map, does not. The claims that are left are made again for the states of the facts, and then with the chosen values put in too, and meet the sections that are about those.
-4. **Reset phase.** It unrolls the phase itself by the rules of [The base](#the-base). What one step does not decide needs a section for that step.
+4. **Reset phase.** It unrolls the phase itself by the rules of [The base](#the-base). What one step does not decide needs a section for that step, or for that question of the phase without an order ([Several clocks](#several-clocks)).
 
 | Rule of a step | What the checker does |
 |---|---|
@@ -316,6 +362,7 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 
 ## Limits
 
+- **One clock, between two edges.** With one clock event in use every step has it, so the check says nothing about what the inputs do between two edges. A netlist with a synchronous reset in place of an asynchronous one is `equivalent` when every reader of the register is masked by the reset, and a register on the falling edge of a gated clock, in a run that names the falling edge of that one clock, is read with the enable of the falling edge. With several events both are seen or refused.
 - **One value for a stored x.** Gold reads a register as one value. A netlist that resolves one stored x in two ways, for example the register as 0 and its copy as 1, is right by the [semantics](/design/equivalence-check/semantics/), and the bits that read it are undecided (`tests/it/dont_care_cert.rs`).
 - **Copies of flops.** A netlist with a copy of a flop that the record does not relate to it is not proved.
 - **States out of reach.** A state that no run reaches can fail a claim. Only the facts that the RTL states rule such states out.

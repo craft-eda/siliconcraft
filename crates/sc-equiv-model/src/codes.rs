@@ -145,6 +145,10 @@ pub const EQV0358: Code = Code::error("EQV0358");
 pub const EQV0359: Code = Code::error("EQV0359");
 /// An input of the implementation only is free and a compared output depends on it.
 pub const EQV0360: Code = Code::error("EQV0360");
+/// A clock pin of a paired library cell instance is on two clock ports in the two designs.
+pub const EQV0365: Code = Code::error("EQV0365");
+/// With several clocks, a register is on the falling edge of a gated clock.
+pub const EQV0364: Code = Code::error("EQV0364");
 
 /// Two occurrences of one netlist content have Gold modules of different content.
 pub const EQV0361: Code = Code::error("EQV0361");
@@ -300,8 +304,8 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0314,
         summary: "latch is not in the standard clock gate form",
-        explanation: "One-clock mode accepts a latch only as the latch of a clock gate: it \
-                      is transparent while the clock is low (clock edge positive), its data \
+        explanation: "The check accepts a latch only as the latch of a clock gate: it \
+                      is transparent while the clock is low and the run has the rising edge, its data \
                       is the gate enable, and its output is read only by `and` nodes whose \
                       other operand is that same clock; each such `and` output is a gated \
                       clock. Any other latch is refused, including a latch that is \
@@ -323,7 +327,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0316,
         summary: "clock or gated clock is read as data",
-        explanation: "One-clock mode has no clock value inside a step. The clock, a gated \
+        explanation: "A clock has no value inside a step. A clock, a gated \
                       clock or an identity copy of them may only clock a register, enter a \
                       clock gate, form a gated clock in the standard form, or pass through \
                       an instance port. Any other use is refused: an operand of a node, the \
@@ -336,11 +340,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0317,
         summary: "register or clock gate on another clock or edge",
-        explanation: "A register or a clock gate is not clocked by the clock of the run or \
-                      by a clock gated from it, or a register is clocked on the other edge \
-                      than the one given for the run. One-clock mode checks one clock and \
-                      one edge. The message names the module path, the item and the reason. \
-                      Name the right clock and edge, or split the design. Severity: error.",
+        explanation: "A register or a clock gate is not clocked by a clock of the run or \
+                      by a clock gated from it, or a register is clocked on another edge \
+                      than those given for its clock. The message names the module path, the \
+                      first item on the net, the input port that clocks it when there is one, and \
+                      the reason. Name every clock port and edge that the design uses. \
+                      Severity: error.",
     },
     CodeInfo {
         code: EQV0318,
@@ -351,7 +356,7 @@ pub const CODES: &[CodeInfo] = &[
                       registers or enables latches is not logic: it is the other edge of the \
                       clock or the other level of the latch, and is accepted. Any other \
                       inversion, and a clock that is divided or combined by logic, has a \
-                      value inside a step, which one-clock mode does not model. The message names the module path and the node. \
+                      value inside a step, which the check does not model. The message names the module path and the node. \
                       Severity: error.",
     },
     CodeInfo {
@@ -599,14 +604,14 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0344,
-        summary: "clock pin of a library cell is not on the clock of the run",
+        summary: "clock pin of a library cell is not on a clock of the run",
         explanation: "A clock pin (`clock : true`) of a library cell that is not modelled, \
-                      such as a memory view, is not driven by the clock of the run or an \
-                      identity copy of it. Such a pin takes no value in a step and is not a \
-                      property; it stands for the edges of the run, so both sides must give \
+                      such as a memory view, is not driven by a clock of the run or an \
+                      identity copy of one. Such a pin takes no value in a step and is not a \
+                      property; it stands for the edges of the clock, so both sides must give \
                       the cell those edges. A pin on a gated clock is `EQV0348`. The message \
-                      names the instance and the pin. Connect the pin to the clock of the run, \
-                      or check the design in another clock mode. Severity: error.",
+                      names the instance and the pin. Connect the pin to a clock of the run, \
+                      or name its clock. Severity: error.",
     },
     CodeInfo {
         code: EQV0345,
@@ -615,7 +620,7 @@ pub const CODES: &[CodeInfo] = &[
                       such as a memory view, is left open by its instance. The pin is no \
                       property, so an open pin would let one side give the cell no edge at all \
                       while the other does. The message names the instance and the pin. Bind \
-                      the pin to the clock of the run. Severity: error.",
+                      the pin to a clock of the run. Severity: error.",
     },
     CodeInfo {
         code: EQV0346,
@@ -741,5 +746,26 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0362,
         summary: "netlist occurrence without a Gold module at its path",
         explanation: "A module of the netlist is instantiated at a path where Gold has no module instance, so the group of the module has no Gold reference there. The message names the module and the path. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0365,
+        summary: "clock pin of a library cell is on two clocks in the two designs",
+        explanation: "A clock pin (`clock : true`) of a library cell that is not modelled, \
+                      such as a memory view, is on one clock port in gold and on another one in \
+                      impl. The check reads the outputs of the cell as one value for both \
+                      designs, which is right only when the cell sees the same edges in both. \
+                      The message names the instance, the pin and the two ports. Connect the pin \
+                      to the clock that gold gives it. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0364,
+        summary: "register on the falling edge of a gated clock with several clocks",
+        explanation: "The run has a list of clocks, and a register is clocked on the falling edge \
+                      of a clock behind a clock gate. That edge comes when the enable of the gate \
+                      was 1 at the rising edge before it. The check reads the enable of the step \
+                      itself, which an input or a register on another clock or edge can have \
+                      changed since. The \
+                      message names the register. Gate the clock of such a register with a \
+                      gate of its own on the other edge, or use an enable. Severity: error.",
     },
 ];

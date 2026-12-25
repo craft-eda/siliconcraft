@@ -84,7 +84,7 @@ use crate::aig::{AigBuilder, Init, LatchId, Lit};
 use crate::blast::fill::Fills;
 use crate::blast::logic::{self, G, Hook, mutated};
 use crate::blast::{self, Blasted, Encoding, Refusal, XLit};
-use crate::clock_gate::{self, Gates, NetSrc};
+use crate::clock_gate::{self, Gates, NetSrc, Root};
 use crate::codes::{
     EQV0308, EQV0311, EQV0315, EQV0319, EQV0320, EQV0322, EQV0340, EQV0345, EQV0346,
 };
@@ -106,6 +106,56 @@ pub enum ClockSpec {
         /// The active edge.
         edge: Edge,
     },
+    /// The clock ports of the top module, each with the edges that a register may use. The run has
+    /// the events that the two designs use of them ([`ClockEvent`]).
+    Several(Vec<ClockPort>),
+}
+
+/// A clock port of the top module and the edges that a register may use.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ClockPort {
+    /// The text of the port name.
+    pub port: String,
+    /// Whether a register may be on the rising edge.
+    pub pos: bool,
+    /// Whether a register may be on the falling edge.
+    pub neg: bool,
+}
+
+/// An edge of a clock port that clocks something.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ClockEvent {
+    /// The text of the port name.
+    pub port: String,
+    /// The edge.
+    pub edge: Edge,
+}
+
+impl std::fmt::Display for ClockEvent {
+    /// `posedge <port>` or `negedge <port>`: the name of the input that says whether it happens.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let edge = match self.edge {
+            Edge::Pos => "posedge",
+            Edge::Neg => "negedge",
+        };
+        write!(f, "{edge} {}", self.port)
+    }
+}
+
+impl ClockSpec {
+    /// The clock ports with their edges; none without a clock.
+    #[must_use]
+    pub fn ports(&self) -> Vec<ClockPort> {
+        match self {
+            ClockSpec::None => Vec::new(),
+            ClockSpec::One { port, edge } => vec![ClockPort {
+                port: port.clone(),
+                pos: *edge == Edge::Pos,
+                neg: *edge == Edge::Neg,
+            }],
+            ClockSpec::Several(ports) => ports.clone(),
+        }
+    }
 }
 
 /// Where an item of the flattened design came from: the instance path and the position in its
@@ -670,8 +720,11 @@ fn lower_async(flat: &mut Flat) {
 pub struct ClockNets {
     spec: ClockSpec,
     pub(crate) flat: Flat,
-    root: Option<SigId>,
+    roots: Vec<SigId>,
     gates: Option<Gates>,
+    /// The events that the registers wait for. Empty for a run with one: then each step has it.
+    /// `None` until the events of both designs are known ([`ClockNets::settle`]).
+    events: Option<Vec<ClockEvent>>,
 }
 
 impl ClockNets {
@@ -679,6 +732,79 @@ impl ClockNets {
     #[must_use]
     pub fn spec(&self) -> &ClockSpec {
         &self.spec
+    }
+
+    /// The event of register `i` of the flattened design.
+    fn event_of(&self, i: usize, ports: &[ClockPort]) -> Option<ClockEvent> {
+        let r = &self.flat.module.regs[i];
+        let (root, _) = *self.gates.as_ref()?.from.get(&r.clk)?;
+        Some(ClockEvent {
+            port: ports.get(root)?.port.clone(),
+            edge: r.edge,
+        })
+    }
+
+    /// The clock port of each clock pin of the cells that are not modelled, by instance and pin.
+    pub(crate) fn cell_clocks(&self) -> BTreeMap<(HierPath, String), String> {
+        let ports = self.spec.ports();
+        let f = &self.flat;
+        { f.cell_clock.iter() }
+            .filter_map(|(path, inst, pin, sig)| {
+                let (root, _) = *self.gates.as_ref()?.from.get(sig)?;
+                let port = ports.get(root)?.port.clone();
+                Some(((f.inst_key(*path, inst), pin.clone()), port))
+            })
+            .collect()
+    }
+
+    /// Decides the events of a run on `gold` and `imp`, in the order of the clock ports with the
+    /// rising edge first. An event is an edge that a register of one side is on, or for a port with
+    /// clock pins of cells and no register the rising edge, which stands for both. With one event
+    /// every step has it, and the encoding is that of one clock.
+    pub(crate) fn settle(gold: &mut ClockNets, imp: &mut ClockNets) -> Vec<ClockEvent> {
+        let ClockSpec::Several(ports) = gold.spec.clone() else {
+            return Vec::new();
+        };
+        let mut used: BTreeSet<(String, bool)> = BTreeSet::new();
+        let mut pins: BTreeSet<String> = BTreeSet::new();
+        for n in [&*gold, &*imp] {
+            let regs = (0..n.flat.module.regs.len()).filter_map(|i| n.event_of(i, &ports));
+            used.extend(regs.map(|e| (e.port, e.edge == Edge::Neg)));
+            pins.extend(n.cell_clocks().into_values());
+        }
+        for p in pins {
+            if !used.contains(&(p.clone(), false)) && !used.contains(&(p.clone(), true)) {
+                used.insert((p, false));
+            }
+        }
+        let mut events = Vec::new();
+        for p in ports {
+            for edge in [Edge::Pos, Edge::Neg] {
+                if used.contains(&(p.port.clone(), edge == Edge::Neg)) {
+                    let port = p.port.clone();
+                    events.push(ClockEvent { port, edge });
+                }
+            }
+        }
+        let free = if events.len() > 1 {
+            events.clone()
+        } else {
+            Vec::new()
+        };
+        gold.events = Some(free.clone());
+        imp.events = Some(free);
+        events
+    }
+
+    /// For each register the position of its event in those of the run; none with one event.
+    pub(crate) fn reg_events(&self) -> Vec<Option<u32>> {
+        let events = self.events.as_deref().unwrap_or(&[]);
+        let ports = self.spec.ports();
+        let of = |i: usize| {
+            let e = self.event_of(i, &ports).filter(|_| !events.is_empty())?;
+            u32::try_from(events.iter().position(|x| *x == e)?).ok()
+        };
+        (0..self.flat.module.regs.len()).map(of).collect()
     }
 
     /// The module and the index in its `Module::regs` of each register of the flattened
@@ -782,39 +908,50 @@ pub fn clock_nets_with(
                 Ok(ClockNets {
                     spec: clock.clone(),
                     flat,
-                    root: None,
+                    roots: Vec::new(),
                     gates: None,
+                    events: Some(Vec::new()),
                 })
             } else {
                 Err(diags)
             }
         }
-        ClockSpec::One { port, edge } => {
+        ClockSpec::One { .. } | ClockSpec::Several(_) => {
             let top = &m.modules[m.top.index()];
-            let Some(p) = top
-                .ports
-                .iter()
-                .find(|p| p.dir == Dir::In && p.name.key() == *port)
-            else {
-                return Err(vec![Diagnostic::new(
-                    EQV0319,
-                    format!("the top module has no input port `{port}`"),
-                )]);
-            };
-            let w = top.sigs[p.sig.index()].width;
-            if w != 1 {
-                return Err(vec![Diagnostic::new(
-                    EQV0319,
-                    format!("the clock port `{port}` has width {w}, but a clock is one bit"),
-                )]);
+            let mut roots = Vec::new();
+            let mut diags = Vec::new();
+            for c in clock.ports() {
+                let port = &c.port;
+                let mut inputs = top.ports.iter().filter(|p| p.dir == Dir::In);
+                let Some(p) = inputs.find(|p| p.name.key() == *port) else {
+                    let text = format!("the top module has no input port `{port}`");
+                    diags.push(Diagnostic::new(EQV0319, text));
+                    continue;
+                };
+                let w = top.sigs[p.sig.index()].width;
+                if w != 1 {
+                    diags.push(Diagnostic::new(
+                        EQV0319,
+                        format!("the clock port `{port}` has width {w}, but a clock is one bit"),
+                    ));
+                }
+                roots.push(Root {
+                    sig: flat.top_map[p.sig.index()],
+                    pos: c.pos,
+                    neg: c.neg,
+                });
             }
-            let root = flat.top_map[p.sig.index()];
-            let gates = clock_gate::trace(&mut flat, m, root, *edge, rules)?;
+            if !diags.is_empty() {
+                return Err(diags);
+            }
+            let several = matches!(clock, ClockSpec::Several(_));
+            let gates = clock_gate::trace(&mut flat, m, &roots, several, rules)?;
             Ok(ClockNets {
                 spec: clock.clone(),
                 flat,
-                root: Some(root),
+                roots: roots.iter().map(|r| r.sig).collect(),
                 gates: Some(gates),
+                events: (!several).then(Vec::new),
             })
         }
     }
@@ -1213,6 +1350,8 @@ pub struct Shared {
     fills: Option<Fills>,
     /// The gold register bits (register, bit) that read as x in the encoding of one step.
     stuck: BTreeSet<(u32, u32)>,
+    /// For each event of a run with several the literal that is 1 when it happens.
+    ticks: Vec<Lit>,
 }
 
 /// The paired starts of a miter (rule "paired start"): a register bit of this side that is
@@ -1248,6 +1387,11 @@ impl Shared {
             stuck,
             ..Shared::default()
         }
+    }
+
+    /// Sets the literals of the events of the run, in their order.
+    pub(crate) fn set_ticks(&mut self, ticks: Vec<Lit>) {
+        self.ticks = ticks;
     }
 
     /// The undefined bits of the gold side encoded with [`Shared::one_step`].
@@ -1506,7 +1650,27 @@ fn take_cell(
     l
 }
 
-#[allow(clippy::too_many_lines, reason = "one pass per phase of the encoding")]
+/// For each register the literal that is 1 when its clock has its edge: constant 1 in a run with one
+/// event.
+fn reg_ticks(nets: &ClockNets, shared: Option<&Shared>) -> Result<Vec<Lit>, Vec<Diagnostic>> {
+    let bad = |why: &str| one(Diagnostic::new(EQV0320, why.to_owned()));
+    let events = nets.events.as_ref();
+    let events = events.ok_or_else(|| bad("the events of the clocks are not decided"))?;
+    if events.is_empty() {
+        return Ok(vec![Lit::TRUE; nets.flat.module.regs.len()]);
+    }
+    let lits = shared.map_or(&[][..], |s| &s.ticks);
+    if lits.len() != events.len() {
+        return Err(bad("the edges of the clocks have no literals"));
+    }
+    { nets.reg_events().into_iter() }
+        .map(|e| {
+            let l = e.and_then(|e| lits.get(e as usize)).copied();
+            l.ok_or_else(|| bad("the clock of a register is no clock of the run"))
+        })
+        .collect()
+}
+
 fn encode(
     m: &Model,
     nets: &ClockNets,
@@ -1528,11 +1692,12 @@ fn encode(
     }
     let empty = Gates::default();
     let gates = nets.gates.as_ref().unwrap_or(&empty);
+    let ticks = reg_ticks(nets, shared.as_deref())?;
 
     // Inputs.
     let mut values: BTreeMap<SigId, Vec<XLit>> = BTreeMap::new();
     for (name, sig) in &flat.inputs {
-        if Some(*sig) == nets.root {
+        if nets.roots.contains(sig) {
             continue;
         }
         let w = flat.width(*sig);
@@ -1748,6 +1913,12 @@ fn encode(
         }
         if let Some(e) = edge_en.filter(|e| *e != XLit::defined(Lit::TRUE)) {
             next = mux_x(&mut g, rules, e, &next, &st.stored);
+        }
+        // A step without an edge of the clock keeps the stored value. The asynchronous reset below
+        // needs no edge.
+        if ticks[ri] != Lit::TRUE {
+            let tick = XLit::defined(ticks[ri]);
+            next = mux_x(&mut g, rules, tick, &next, &st.stored);
         }
         if let Some((sel, v)) = &arst {
             let sel = async_ctl(&mut g, rules, *sel);

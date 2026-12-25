@@ -9,7 +9,7 @@
 //! - a value for a bit that the netlist reads,
 //! - two values for one bit: gold has one run, so one value at each point of it,
 //! - a value that reads anything but register bits of the netlist and inputs of the design of the
-//!   same step: no undefined bit, no output of a cell, no register bit of gold,
+//!   same step: no undefined bit, no output of a cell, no register bit of gold, no edge of a clock,
 //! - a value that reads a flop with an entry. The claims about one step read the entry in its place,
 //!   and the reset phase the flop itself. The two differ while nothing says that the entry holds: in
 //!   the phase before it does, and always when no claim reads the flop. Then the bit has two values.

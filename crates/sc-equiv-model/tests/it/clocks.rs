@@ -1,0 +1,300 @@
+//! Runs with a list of clocks: which edges the run has, what is refused, and the clocks of the miter.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "test code: a failed unwrap is the failure"
+)]
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use sc_equiv_model::aig::{Init, Trace, eval};
+use sc_equiv_model::ir::{
+    CellTarget, ClockGate, Conn, Dir, Edge, Inst, InstTarget, Latch, Level, Model, Op, RegName,
+    SigId, net_inst_name,
+};
+use sc_equiv_model::miter::{MiterSpec, build};
+use sc_equiv_model::rules::Rules;
+use sc_equiv_model::seq::{ClockPort, ClockSpec};
+use sc_equiv_model::step::{Step, one_step};
+
+use crate::miter::input_index;
+use crate::rules::seq::{B, model};
+
+fn list(ports: &[(&str, bool, bool)]) -> MiterSpec {
+    let port = |&(port, pos, neg): &(&str, bool, bool)| ClockPort {
+        port: port.to_owned(),
+        pos,
+        neg,
+    };
+    MiterSpec {
+        clock: ClockSpec::Several(ports.iter().map(port).collect()),
+        resets: vec![("rst".to_owned(), Level::High)],
+        reset_steps: 1,
+        start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
+    }
+}
+
+const BOTH: [(&str, bool, bool); 2] = [("a", true, true), ("b", true, true)];
+
+/// Where a register or a clock pin is.
+#[derive(Clone, Copy)]
+enum On {
+    A(Edge),
+    B(Edge),
+    /// Behind a clock gate on `a`.
+    Gated(Edge),
+    /// Behind a latch and an `and` on `a`, as RTL writes a gate.
+    Latched(Edge),
+}
+
+/// A top with the clock ports `a` and `b`, one register `q<k>` for each of `regs`, and a memory cell with a
+/// clock pin when `pin` gives its port.
+fn top(regs: &[On], pin: Option<char>) -> Model {
+    let mut b = B::new("top");
+    let (ck_a, ck_b) = (b.input("a", 1), b.input("b", 1));
+    let (d, _) = (b.input("d", 1), b.input("rst", 1));
+    for (k, on) in regs.iter().enumerate() {
+        let (clk, edge) = match *on {
+            On::A(e) => (ck_a, e),
+            On::B(e) => (ck_b, e),
+            On::Gated(e) => {
+                let gclk = b.sig(1);
+                b.0.clock_gates.push(ClockGate {
+                    clk: ck_a,
+                    en: d,
+                    te: d,
+                    gclk,
+                });
+                (gclk, e)
+            }
+            On::Latched(e) => {
+                let q = b.sig(1);
+                b.0.latches.push(Latch {
+                    name: RegName::parse("en_q").unwrap(),
+                    en: ck_a,
+                    en_level: Level::Low,
+                    d,
+                    q,
+                });
+                (b.node(Op::And, &[ck_a, q], 1), e)
+            }
+        };
+        let (r, q) = b.reg(clk, d, 1);
+        b.0.regs[r].edge = edge;
+        b.0.regs[r].name = RegName::parse(&format!("q{k}")).unwrap();
+        b.output(&format!("y{k}"), q);
+    }
+    if let Some(p) = pin {
+        let o = b.sig(1);
+        let conn = |port: &str, dir, sig: SigId| Conn {
+            port: port.to_owned(),
+            dir,
+            sig,
+        };
+        let mut target = CellTarget::new("MEM").with_dep("o", &[]);
+        target.clock_pins = Arc::from(["ck".to_owned()]);
+        b.0.insts.push(Inst {
+            name: net_inst_name("u0").unwrap(),
+            target: InstTarget::Cell(target),
+            conns: vec![
+                conn("i", Dir::In, d),
+                conn("ck", Dir::In, if p == 'a' { ck_a } else { ck_b }),
+                conn("o", Dir::Out, o),
+            ],
+        });
+        b.output("m", o);
+    }
+    model(vec![b.0])
+}
+
+fn step(g: &Model, i: &Model, spec: &MiterSpec) -> Result<Step, Vec<(String, String)>> {
+    one_step(g, i, spec, &Rules::exact(), &BTreeSet::new()).map_err(|d| {
+        let of = |d: sc_api::diag::Diagnostic| (d.code().as_str().to_owned(), d.message);
+        d.into_iter().map(of).collect()
+    })
+}
+
+fn events(g: &Model, i: &Model) -> (Vec<String>, Vec<String>, usize) {
+    let s = step(g, i, &list(&BOTH)).unwrap_or_else(|d| panic!("{d:?}"));
+    let names = s.clocks.events.iter().map(ToString::to_string);
+    (names.collect(), s.clocks.idle, s.ticks.len())
+}
+
+/// The edges are those that a register of one side is on; one edge makes a run with one clock.
+#[test]
+fn the_edges_of_a_run_are_those_that_are_used() {
+    use Edge::{Neg, Pos};
+    let one = top(&[On::A(Pos)], None);
+    let of = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(events(&one, &one), (of(&["posedge a"]), of(&["b"]), 0));
+    let falls = top(&[On::B(Neg)], None);
+    assert_eq!(events(&falls, &falls), (of(&["negedge b"]), of(&["a"]), 0));
+    // An edge that only the netlist uses counts.
+    assert_eq!(
+        events(&one, &falls),
+        (of(&["posedge a", "negedge b"]), of(&[]), 2)
+    );
+    let both = top(&[On::A(Neg), On::A(Pos)], None);
+    let two = of(&["posedge a", "negedge a"]);
+    assert_eq!(events(&both, &both), (two, of(&["b"]), 2));
+    // A cell with a clock pin sees the edges of its port, also where no register is.
+    let cell = top(&[On::A(Pos)], Some('b'));
+    let two = of(&["posedge a", "posedge b"]);
+    assert_eq!(events(&cell, &cell), (two, of(&[]), 2));
+    let same = top(&[On::A(Neg)], Some('a'));
+    assert_eq!(events(&same, &same), (of(&["negedge a"]), of(&["b"]), 0));
+}
+
+/// The graph of a list in which one edge is used is the one of that clock.
+#[test]
+fn a_list_with_one_edge_in_use_is_one_clock() {
+    let m = top(&[On::A(Edge::Pos), On::Gated(Edge::Pos)], Some('a'));
+    let mut one = list(&BOTH);
+    one.clock = ClockSpec::One {
+        port: "a".to_owned(),
+        edge: Edge::Pos,
+    };
+    // The one clock leaves the other port as an input that nothing reads.
+    let (s, t) = (
+        step(&m, &m, &list(&BOTH)).unwrap(),
+        step(&m, &m, &one).unwrap(),
+    );
+    assert_eq!(s.aig.num_ands(), t.aig.num_ands());
+    assert_eq!(s.aig.latches().len(), t.aig.latches().len());
+    assert_eq!(s.aig.num_inputs() + 1, t.aig.num_inputs());
+    assert!(s.ticks.is_empty() && s.gold_ticks.is_empty());
+}
+
+#[test]
+fn a_clock_or_an_edge_that_the_list_lacks_is_refused() {
+    let m = top(&[On::A(Edge::Pos), On::B(Edge::Neg)], None);
+    let d = step(&m, &m, &list(&[("a", true, true)])).unwrap_err();
+    assert_eq!(d.len(), 2);
+    assert_eq!(d[0].0, "EQV0317");
+    assert_eq!(
+        d[0].1,
+        "gold: register `q1` in the top module is not clocked by a clock of the run or a clock \
+         gated from it: the run does not name the input port `b` that clocks it"
+    );
+    let d = step(&m, &m, &list(&[("a", true, true), ("b", true, false)])).unwrap_err();
+    assert_eq!(d[0].0, "EQV0317");
+    assert!(d[0].1.contains("is clocked on the Neg edge"), "{}", d[0].1);
+    let d = step(&m, &m, &list(&[("a", true, true), ("c", true, false)])).unwrap_err();
+    assert_eq!(d[0].0, "EQV0319");
+    // A memory on a clock that is not in the list.
+    let m = top(&[On::A(Edge::Pos)], Some('b'));
+    let d = step(&m, &m, &list(&[("a", true, true)])).unwrap_err();
+    assert_eq!(d[0].0, "EQV0344");
+}
+
+/// The enable of a gate is the one before the rising edge. At the falling edge it can be another.
+#[test]
+fn a_register_on_the_falling_edge_of_a_gated_clock_is_refused() {
+    for on in [On::Gated(Edge::Neg), On::Latched(Edge::Neg)] {
+        let m = top(&[on, On::B(Edge::Pos)], None);
+        let d = step(&m, &m, &list(&BOTH)).unwrap_err();
+        assert_eq!(d[0].0, "EQV0364", "{d:?}");
+        assert!(d[0].1.contains("register `q0`"), "{}", d[0].1);
+    }
+    for on in [On::Gated(Edge::Pos), On::Latched(Edge::Pos)] {
+        let m = top(&[on, On::B(Edge::Pos)], None);
+        step(&m, &m, &list(&BOTH)).unwrap();
+    }
+}
+
+#[test]
+fn a_cell_has_one_clock_in_both_designs() {
+    let of = |p| top(&[On::A(Edge::Pos), On::B(Edge::Pos)], Some(p));
+    step(&of('b'), &of('b'), &list(&BOTH)).unwrap();
+    let d = step(&of('a'), &of('b'), &list(&BOTH)).unwrap_err();
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].0, "EQV0365");
+    assert_eq!(
+        d[0].1,
+        "the clock pin `ck` of the cell instance `u0` is on `a` in gold and on `b` in impl"
+    );
+}
+
+/// In the miter the edges of one port alternate from the level at the start, and the comparison waits until
+/// each edge came as often as the phase asks.
+#[test]
+fn the_miter_has_clocks_that_can_be() {
+    let m = top(
+        &[On::A(Edge::Pos), On::A(Edge::Neg), On::B(Edge::Pos)],
+        None,
+    );
+    let other = top(
+        &[On::A(Edge::Pos), On::A(Edge::Pos), On::B(Edge::Pos)],
+        None,
+    );
+    let mut spec = list(&BOTH);
+    spec.reset_steps = 2;
+    let miter = build(&m, &other, &spec, &Rules::exact()).unwrap();
+    let names: Vec<String> = miter.ticks.iter().map(|t| t.event.to_string()).collect();
+    assert_eq!(names, ["posedge a", "negedge a", "posedge b"]);
+    let level = miter.ticks[0].level.unwrap();
+    assert_eq!(miter.ticks[1].level, Some(level));
+    assert_eq!(miter.ticks[2].level, None);
+    let latches = miter.model.latches();
+    let at = latches.iter().position(|l| l.var == level.var()).unwrap();
+    assert_eq!(latches[at].init, Init::Free);
+
+    let run = |start: bool, asked: &[&str]| {
+        let mut init: Vec<bool> = latches.iter().map(|l| l.init == Init::One).collect();
+        init[at] = start;
+        // The register of gold on the falling edge differs from the start.
+        let q1 = miter
+            .reg_bits
+            .iter()
+            .find(|(_, (side, r))| *side == sc_equiv_model::aig::Side::Gold && r.reg == 1);
+        let q1 = q1.unwrap().0.var();
+        init[latches.iter().position(|l| l.var == q1).unwrap()] = true;
+        let row = |asked: &&str| {
+            let mut row = vec![false; miter.model.num_inputs()];
+            for name in asked.split(',').filter(|n| !n.is_empty()) {
+                row[input_index(&miter.model, name)] = true;
+            }
+            row
+        };
+        let trace = Trace {
+            init,
+            steps: asked.iter().map(row).collect(),
+        };
+        let ev = eval(&miter.model, &trace);
+        let steps = 0..asked.len();
+        steps
+            .map(|s| {
+                let on = miter.ticks.iter().map(|t| u8::from(ev.value(s, t.on)));
+                (on.collect::<Vec<u8>>(), ev.bad_at(1, s))
+            })
+            .collect::<Vec<_>>()
+    };
+    let all = "posedge a,negedge a,posedge b";
+    // Both edges of `a` are asked for in each step, and the one that fits comes.
+    let r = run(false, &[all, all, all, all, all]);
+    let on: Vec<&[u8]> = r.iter().map(|x| x.0.as_slice()).collect();
+    let (up, down): (&[u8], &[u8]) = (&[1, 0, 1], &[0, 1, 1]);
+    assert_eq!(on, [up, down, up, down, up]);
+    let r = run(
+        true,
+        &["posedge a", "negedge a", "negedge a", "", "posedge a"],
+    );
+    let on: Vec<&[u8]> = r.iter().map(|x| x.0.as_slice()).collect();
+    let none: &[u8] = &[0, 0, 0];
+    assert_eq!(on, [none, &[0, 1, 0], none, none, &[1, 0, 0]]);
+
+    // Only the start of the register differs, which a falling edge takes away. So a difference shows
+    // when the phase ends without one, and it ends after the last of the counts.
+    let wait = run(false, &["posedge b"; 6]);
+    assert!(wait.iter().all(|x| !x.1), "{wait:?}");
+    let q = "posedge a,negedge a";
+    let late = run(
+        false,
+        &[q, q, q, q, "posedge b,d", "posedge b,posedge a,d", "", ""],
+    );
+    let bads: Vec<bool> = late.iter().map(|x| x.1).collect();
+    assert_eq!(bads, [false, false, false, false, false, false, true, true]);
+}

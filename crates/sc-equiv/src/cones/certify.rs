@@ -83,6 +83,15 @@ pub(crate) fn claims(step: &Step, reset_steps: u32) -> Result<cert::Claims, Stri
     for l in &step.undefined {
         out.undefined.push(lit(*l)?);
     }
+    for t in &step.ticks {
+        out.clocks.push(lit(t.input)?);
+    }
+    let gold = step.gold.iter().map(|g| g.latch).zip(&step.gold_ticks);
+    let imp = step.imp.iter().copied().zip(&step.imp_ticks);
+    for (l, clock) in gold.chain(imp) {
+        let latch = latch_of(step, l).ok_or("a register bit has no latch")?;
+        out.clocked.push((latch, *clock));
+    }
     Ok(out)
 }
 

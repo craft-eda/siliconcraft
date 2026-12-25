@@ -210,7 +210,7 @@ fn sim(m: &Module, clock: &ClockSpec, enc: Encoding) -> Result<Sim, String> {
     let blasted = one_clock(&model, &nets, enc, &rules, &mut b).map_err(fmt)?;
     let clk_name = match clock {
         ClockSpec::One { port, .. } => Some(port.as_str()),
-        ClockSpec::None => None,
+        ClockSpec::None | ClockSpec::Several(_) => None,
     };
     let inputs = m
         .ports

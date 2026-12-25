@@ -9,11 +9,17 @@
 //!   each such `and` output is a gated clock whose enable is the latch data;
 //! - a [`crate::ir::ClockGate`] node, whose gated clock is enabled by `en | te`.
 //!
-//! In one-clock mode a clock net has no value inside a step: it may clock a register, enter a
+//! A run can have several clocks, each a root net with the edges that the run has. Every clock net
+//! comes from one of them.
+//!
+//! A clock net has no value inside a step: it may clock a register, enter a
 //! gate or pass through an instance port, and nothing else. A gated clock edge is present in a
 //! step exactly when the enable of the gate is 1 in that step (the latch holds the enable that
 //! it saw while the clock was low, which is the enable of the step). The enable of a net is the
-//! and of the enables on the way from the root.
+//! and of the enables on the way from the root. The gated clock falls with the clock when the
+//! enable was 1 at the rising edge before. A step has the enable of now, and between the two edges
+//! an input or a register on another clock or edge can change it. So with several clocks a register on the
+//! falling edge of a gated clock is refused (`EQV0364`).
 //!
 //! Cost: linear in the flattened design, plus one pass per level of gates that clock gates.
 
@@ -29,7 +35,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use sc_api::diag::Diagnostic;
 
-use crate::codes::{EQV0314, EQV0316, EQV0317, EQV0318, EQV0344, EQV0348};
+use crate::codes::{EQV0314, EQV0316, EQV0317, EQV0318, EQV0344, EQV0348, EQV0364};
 use crate::ir::{Edge, Level, Model, Op, SigId};
 use crate::rules::Rules;
 use crate::seq::{Flat, NodeKind};
@@ -65,6 +71,25 @@ pub(crate) struct Gates {
     pub order: Vec<SigId>,
     /// The nodes that are not blasted: identity copies of nets and the gates' `and` nodes.
     pub skip_node: Vec<bool>,
+    /// For each net the root that it comes from, by position, and whether a gate is between.
+    pub from: BTreeMap<SigId, (usize, bool)>,
+}
+
+/// A clock of the run: its net and the edges that a register may use.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Root {
+    pub sig: SigId,
+    pub pos: bool,
+    pub neg: bool,
+}
+
+impl Root {
+    fn has(self, edge: Edge) -> bool {
+        match edge {
+            Edge::Pos => self.pos,
+            Edge::Neg => self.neg,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -115,9 +140,26 @@ impl Tracer<'_> {
         &self.reads[lo..hi]
     }
 
+    fn add_root(&mut self, sig: SigId, root: usize) {
+        if !self.gates.nets.contains_key(&sig) {
+            self.gates.from.insert(sig, (root, false));
+            self.add(sig, NetSrc::Root);
+        }
+    }
+
     fn add(&mut self, sig: SigId, src: NetSrc) {
         if self.gates.nets.contains_key(&sig) {
             return;
+        }
+        let from = match src {
+            NetSrc::Root => None,
+            NetSrc::Alias(s) => Some(self.gates.from[&s]),
+            NetSrc::Latch { src, .. } | NetSrc::Gate { src, .. } | NetSrc::Bare { src, .. } => {
+                Some((self.gates.from[&src].0, true))
+            }
+        };
+        if let Some(from) = from {
+            self.gates.from.insert(sig, from);
         }
         let canon = match src {
             NetSrc::Alias(s) => self.canon[&s],
@@ -369,12 +411,43 @@ fn flip(e: Edge) -> Edge {
     }
 }
 
-/// Traces the clock nets from `root` and reports every violation of the clock rules.
+/// The input port of the top that `s` comes from through identity copies and clock gates.
+fn port_behind<'a>(
+    flat: &'a Flat,
+    driver: &HashMap<SigId, usize>,
+    mut s: SigId,
+) -> Option<&'a str> {
+    let fm = &flat.module;
+    // A chain is no longer than the design, and a cycle ends here too.
+    for _ in 0..=fm.sigs.len() {
+        if let Some((name, _)) = flat.inputs.iter().find(|i| i.1 == s) {
+            return Some(name);
+        }
+        s = if let Some(g) = fm.clock_gates.iter().find(|g| g.gclk == s) {
+            g.clk
+        } else {
+            let n = &fm.nodes[*driver.get(&s)?];
+            let copies = match n.op {
+                Op::Concat | Op::Repl(1) | Op::Ext { width: 1, .. } | Op::Not => n.args.len() == 1,
+                Op::Slice { lo: 0, width: 1 } => flat.width(n.args[0]) == 1,
+                _ => false,
+            };
+            if !copies {
+                return None;
+            }
+            n.args[0]
+        };
+    }
+    None
+}
+
+/// Traces the clock nets from `roots` and reports every violation of the clock rules. With `several`
+/// a register can be on any of the clocks and edges, else the run has one root with one edge.
 pub(crate) fn trace(
     flat: &mut Flat,
     model: &Model,
-    root: SigId,
-    edge: Edge,
+    roots: &[Root],
+    several: bool,
     rules: &Rules,
 ) -> Result<Gates, Vec<Diagnostic>> {
     let reads = build_reads(flat);
@@ -395,11 +468,14 @@ pub(crate) fn trace(
             nets: BTreeMap::new(),
             order: Vec::new(),
             skip_node: vec![false; node_count],
+            from: BTreeMap::new(),
         },
         canon: HashMap::new(),
         queue: VecDeque::new(),
     };
-    t.add(root, NetSrc::Root);
+    for (r, k) in roots.iter().zip(0..) {
+        t.add_root(r.sig, k);
+    }
     t.drain(rules);
     let mut recognised: HashSet<usize> = HashSet::new();
     loop {
@@ -407,10 +483,10 @@ pub(crate) fn trace(
         t.drain(rules);
         let latches = t.flat.module.latches.clone();
         for (l, lt) in latches.iter().enumerate() {
+            let rises = |f: &(usize, bool)| roots[f.0].pos;
             if recognised.contains(&l)
-                || edge != Edge::Pos
                 || lt.en_level != Level::Low
-                || !t.gates.nets.contains_key(&lt.en)
+                || !t.gates.from.get(&lt.en).is_some_and(rises)
             {
                 continue;
             }
@@ -511,14 +587,24 @@ pub(crate) fn trace(
                 Read::Tri(i) => flat.node_label(i as usize),
                 Read::RegClk(i) => {
                     let r = &fm.regs[i as usize];
-                    if r.edge != edge {
+                    let (root, gated) = t.gates.from[&n];
+                    if !roots[root].has(r.edge) {
                         diags.push(Diagnostic::new(
                             EQV0317,
                             format!(
                                 "{} is clocked on the {:?} edge, but the run uses the {:?} edge",
                                 flat.reg_label(i as usize),
                                 r.edge,
-                                edge
+                                flip(r.edge)
+                            ),
+                        ));
+                    } else if several && gated && r.edge == Edge::Neg {
+                        diags.push(Diagnostic::new(
+                            EQV0364,
+                            format!(
+                                "{} is clocked on the falling edge of a gated clock (sig {})",
+                                flat.reg_label(i as usize),
+                                n.0
                             ),
                         ));
                     }
@@ -575,34 +661,45 @@ pub(crate) fn trace(
         }
     }
     // Registers and gates on something that is not a clock net of this run.
-    for (i, r) in fm.regs.iter().enumerate() {
-        if !t.gates.nets.contains_key(&r.clk) && !derived.contains(&r.clk) {
-            diags.push(Diagnostic::new(
-                EQV0317,
-                format!(
-                    "{} is not clocked by the clock of the run or a clock gated from it",
-                    flat.reg_label(i)
-                ),
-            ));
+    let unknown = |s: &SigId| !t.gates.nets.contains_key(s) && !derived.contains(s);
+    let regs = fm.regs.iter().enumerate().map(|(i, r)| (r.clk, i, true));
+    let gates = fm.clock_gates.iter().enumerate();
+    let gates = gates.map(|(i, g)| (g.clk, i, false));
+    // One message for each net: the first item on it and how many more there are.
+    let mut missing: BTreeMap<SigId, (String, usize)> = BTreeMap::new();
+    for (clk, i, is_reg) in regs.chain(gates).filter(|x| unknown(&x.0)) {
+        if let Some((_, more)) = missing.get_mut(&clk) {
+            *more += 1;
+            continue;
         }
+        let label = if is_reg {
+            flat.reg_label(i)
+        } else {
+            flat.gate_label(i)
+        };
+        missing.insert(clk, (label, 0));
     }
-    for (i, g) in fm.clock_gates.iter().enumerate() {
-        if !t.gates.nets.contains_key(&g.clk) && !derived.contains(&g.clk) {
-            diags.push(Diagnostic::new(
-                EQV0317,
-                format!(
-                    "{} is not clocked by the clock of the run or a clock gated from it",
-                    flat.gate_label(i)
-                ),
-            ));
+    for (clk, (label, more)) in missing {
+        let mut text =
+            format!("{label} is not clocked by a clock of the run or a clock gated from it");
+        if let Some(port) = port_behind(flat, &driver, clk) {
+            text.push_str(": the run does not name the input port `");
+            text.push_str(port);
+            text.push_str("` that clocks it");
+        } else {
+            text.push_str(": no input port clocks it, but a register, logic or a constant does");
         }
+        if more > 0 {
+            text = format!("{text}; {more} more registers and clock gates are on this net");
+        }
+        diags.push(Diagnostic::new(EQV0317, text));
     }
     for (path, inst, port, sig) in &flat.cell_clock {
         if !t.gates.nets.contains_key(sig) && !derived.contains(sig) {
             diags.push(Diagnostic::new(
                 EQV0344,
                 format!(
-                    "clock pin `{port}` of library cell instance `{}{}` is not on the clock of the run",
+                    "clock pin `{port}` of library cell instance `{}{}` is not on a clock of the run",
                     flat.paths[*path as usize],
                     inst.as_flat()
                 ),

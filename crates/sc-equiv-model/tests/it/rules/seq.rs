@@ -1081,7 +1081,7 @@ pub fn check_gate_on_other_clock_is_refused(rules: &Rules) -> Res {
     has(
         &found,
         "EQV0317",
-        "register 0 in the top module is not clocked by the clock",
+        "register 0 in the top module is not clocked by a clock of the run",
     )?;
     // A clock gate node on the other clock.
     let (mut m, _) = gate_design(true);

@@ -588,6 +588,7 @@ fn registers() -> (Aig, Claims, Certificate) {
             inputs: vec![1],
             outputs: vec![o],
         }],
+        ..Claims::default()
     };
     let proof = |reset_step| {
         let input = |k| Name::Input(k, 0);

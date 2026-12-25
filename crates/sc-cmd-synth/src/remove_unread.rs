@@ -349,7 +349,7 @@ fn registers(ir: &BitIr) -> u32 {
 ///
 /// # Errors
 ///
-/// `APP1002` when `equiv.clock` is neither empty, `["none"]` nor a port and an edge.
+/// `APP1002` when `equiv.clock` is neither empty, `["none"]` nor pairs of a port and an edge.
 pub(super) fn hold_inputs(values: &sc_api::knob::KnobValues) -> Result<HoldInputs, Diagnostic> {
     let k = EquivPortKnobs::from_values(values)?;
     // `settings` is the one reading of the shape; an empty clock is not an error here.
@@ -361,8 +361,11 @@ pub(super) fn hold_inputs(values: &sc_api::knob::KnobValues) -> Result<HoldInput
             sc_kernel::codes::EQUIV_CLOCK_MISSING,
             sc_kernel::codes::EQUIV_CLOCK_BAD,
         )? {
-            sc_equiv::model::seq::ClockSpec::None => None,
             sc_equiv::model::seq::ClockSpec::One { port, .. } => Some(port),
+            // The facts are about one clock. Without it no synchronous reset is claimed.
+            sc_equiv::model::seq::ClockSpec::None | sc_equiv::model::seq::ClockSpec::Several(_) => {
+                None
+            }
         }
     };
     Ok(HoldInputs {

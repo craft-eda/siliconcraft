@@ -14,6 +14,10 @@
 //!   (`super::fact`), and then it rests on those that it reads.
 //! - **The reset phase** (`Phase`). From every start and with the resets active, the map holds after
 //!   the last step, and the input pins of the cells that are not modelled agree in every step.
+//! - **Several clocks.** A step is any set of edges, also none. Each edge is a free input of the graph, and
+//!   a register whose clock has none keeps its value, or takes the value of its asynchronous reset. So
+//!   the claims about one step are about every set, and nothing is said about the clocks of an entry: one
+//!   on another clock has a claim that fails. The reset phase assumes no order (`unordered`).
 //!
 //! An undefined bit has a free input in the graph (`sc-equiv` makes one for each). A claim is made
 //! first with this input free, so it holds for every value of it. A claim that nothing proves then is
@@ -27,6 +31,8 @@ use super::fact;
 use super::file::{Certificate, Claims, Compared, Entry, Fact, FileError};
 use super::logic::{FALSE, Graph, Lit, Name, TRUE, node};
 use crate::aiger::{Aig, Latch, Node};
+
+pub(super) mod unordered;
 
 /// A gold register bit whose latch is not known.
 pub(super) const NONE: u32 = u32::MAX;
@@ -44,6 +50,8 @@ pub struct Design {
     cell_of: Vec<u32>,
     /// For each input whether it is an undefined bit of gold.
     undefined: Vec<bool>,
+    /// For each input the clock whose edge it is, by position, or [`NONE`].
+    clock_of: Vec<u32>,
 }
 
 /// What a claim is about.
@@ -95,6 +103,30 @@ pub(super) struct Point {
 
 fn index(k: usize) -> u32 {
     u32::try_from(k).unwrap_or(NONE)
+}
+
+/// Checks that there are as many claims as the models have bits. `owned` has the pins of the cells.
+fn check_counts(claims: &Claims, owned: &[bool]) -> Result<(), String> {
+    let mut widths = vec![0u32; claims.ports.len()];
+    let mut pins = 0u64;
+    for (c, k) in claims.compares.iter().zip(0usize..) {
+        match c.kind {
+            Compared::Output(p) => match widths.get_mut(p as usize) {
+                Some(w) => *w += 1,
+                None => return Err(format!("compared bit {k} is of no port")),
+            },
+            Compared::Pin if owned[k] => pins += 1,
+            Compared::Pin => return Err(format!("compared bit {k} is of no cell")),
+            Compared::Enable => {}
+        }
+    }
+    if widths != claims.ports {
+        return Err("an output bit of gold is not compared once".to_owned());
+    }
+    if pins != claims.pin_bits || claims.registers.len() as u64 != claims.register_bits {
+        return Err("gold has other pin or register bits than the list".to_owned());
+    }
+    Ok(())
 }
 
 impl Design {
@@ -163,33 +195,32 @@ impl Design {
             }
         }
 
-        let mut widths = vec![0u32; claims.ports.len()];
-        let mut pins = 0u64;
-        for (c, k) in claims.compares.iter().zip(0usize..) {
-            match c.kind {
-                Compared::Output(p) => match widths.get_mut(p as usize) {
-                    Some(w) => *w += 1,
-                    None => return bad(format!("compared bit {k} is of no port")),
-                },
-                Compared::Pin if owned[k] => pins += 1,
-                Compared::Pin => return bad(format!("compared bit {k} is of no cell")),
-                Compared::Enable => {}
+        let own = |i: usize| level[i].is_none() && cell_of[i] == NONE && !undefined[i];
+        let mut clock_of = vec![NONE; aig.inputs as usize];
+        for (l, c) in claims.clocks.iter().zip(0..) {
+            match input(*l) {
+                Some(i) if own(i) && clock_of[i] == NONE => clock_of[i] = c,
+                _ => return bad(format!("the edge of clock {c} is no input of its own")),
             }
         }
-        if widths != claims.ports {
-            return bad("an output bit of gold is not compared once".to_owned());
-        }
-        if pins != claims.pin_bits || claims.registers.len() as u64 != claims.register_bits {
-            return bad("gold has other pin or register bits than the list".to_owned());
-        }
-        Ok(Design {
+
+        check_counts(&claims, &owned).map_err(FileError::Claims)?;
+        let design = Design {
             aig,
             claims,
             register_of,
             level,
             cell_of,
             undefined,
-        })
+            clock_of,
+        };
+        design.check_clocks().map_err(FileError::Claims)?;
+        Ok(design)
+    }
+
+    /// Whether the run has several clocks.
+    pub(super) fn has_clocks(&self) -> bool {
+        !self.claims.clocks.is_empty()
     }
 
     pub(super) fn inputs(&self) -> usize {
@@ -201,9 +232,12 @@ impl Design {
         self.undefined.get(k as usize) == Some(&true)
     }
 
-    /// Whether input `k` is one of the design: no undefined bit and no output of a cell.
+    /// Whether input `k` is one of the design: no undefined bit, no output of a cell and no edge of a
+    /// clock.
     pub(super) fn is_design_input(&self, k: u32) -> bool {
-        self.undefined.get(k as usize) == Some(&false) && self.cell_of[k as usize] == NONE
+        self.undefined.get(k as usize) == Some(&false)
+            && self.cell_of[k as usize] == NONE
+            && self.clock_of[k as usize] == NONE
     }
 
     /// Whether latch `j` is a register bit of the netlist.
