@@ -9,7 +9,9 @@
 
 use crate::{
     AntennaRatio, ConvexOnly, CornerKind, CutClassRef, CutEdge, CutEnclosureKind, CutSameKind,
-    CutTableEntry, EnclosureSide, EolLength, ExceptSame, LayerRules, SpacingTable,
+    CutTableEntry, EnclosureSide, EolLength, ExactSpanLength, ExceptSame, LayerRules,
+    RoutingSpacingTable, RoutingTableKind, SpacingTable, SpanAllowance, SpanLengthRow,
+    SpanLengthTable, SpanRowEol, TwoWidthsRow,
 };
 use sc_api::diag::Diagnostic;
 
@@ -348,14 +350,6 @@ fn a_property_on_the_wrong_layer_kind() {
         "  PROPERTY LEF58_SPACING \"SPACING 0.1 ;\" ;",
     ));
     assert_eq!(notes(&d), note("LEF0003", "LEF58_SPACING CUT", "SPACING"));
-    let (_, d) = routing(
-        "LEF58_SPACINGTABLE",
-        "SPACINGTABLE PARALLELRUNLENGTH 0 WIDTH 0 0.1 ;",
-    );
-    assert_eq!(
-        notes(&d),
-        note("LEF0003", "LEF58_SPACINGTABLE ROUTING", "SPACINGTABLE")
-    );
 }
 
 #[test]
@@ -1370,4 +1364,414 @@ fn a_keep_out_mask_number_is_positive() {
     );
     let (r, d) = rules(&rule("1"));
     assert_eq!(r.eol_keepout.len(), 1, "{d:?}");
+}
+
+// Routing layer spacing tables. The values and the layer are invented.
+
+/// The routing spacing tables of one `LEF58_SPACINGTABLE` property, and the diagnostics.
+fn tables(value: &str) -> (Vec<RoutingSpacingTable>, Vec<Diagnostic>) {
+    let (r, d) = routing("LEF58_SPACINGTABLE", value);
+    assert!(r.spacing_tables.is_empty(), "not a classic table");
+    (r.routing_spacing_tables, d)
+}
+
+fn one_table(value: &str) -> RoutingSpacingTable {
+    let (mut t, d) = tables(value);
+    assert!(d.is_empty(), "{d:#?}");
+    assert_eq!(t.len(), 1, "{t:#?}");
+    t.remove(0)
+}
+
+#[test]
+fn a_parallel_run_length_table_is_read() {
+    let t = one_table(
+        "SPACINGTABLE PARALLELRUNLENGTH WRONGDIRECTION SAMEMASK EXCEPTEOL 0.07 -0.04 0 0.3 \
+         WIDTH 0 0.05 0.06 0.06 WIDTH 0.11 EXCEPTWITHIN 0.07 0.13 0.05 0.08 0.14 ;",
+    );
+    assert_eq!(
+        t,
+        RoutingSpacingTable {
+            wrong_direction: true,
+            same_mask: true,
+            except_eol: Some(0.07),
+            kind: RoutingTableKind::ParallelRunLength {
+                lengths: vec![-0.04, 0.0, 0.3],
+                widths: vec![0.0, 0.11],
+                spacing: vec![0.05, 0.06, 0.06, 0.05, 0.08, 0.14],
+                except_within: vec![None, Some((0.07, 0.13))],
+            },
+        }
+    );
+}
+
+/// The lookup by the last row and the last column needs no order down a column, and the
+/// reference does not clearly ask for one: the table is kept as written.
+#[test]
+fn a_run_length_table_that_decreases_down_a_column_is_kept_as_written() {
+    let t = one_table("SPACINGTABLE PARALLELRUNLENGTH 0 1 WIDTH 0 0.2 0.3 WIDTH 1 0.1 0.25 ;");
+    let RoutingTableKind::ParallelRunLength { spacing, .. } = t.kind else {
+        panic!("{t:?}")
+    };
+    assert_eq!(spacing, [0.2, 0.3, 0.1, 0.25]);
+}
+
+#[test]
+fn a_two_widths_table_is_read() {
+    let t = one_table(
+        "SPACINGTABLE TWOWIDTHS MASK 2 EXCEPTEOL 0.07 WIDTH 0 0.04 0.06 \
+         WIDTH 0.12 PRL -0.02 0.06 0.31 ;",
+    );
+    let row = |width, prl, spacing: &[f64]| TwoWidthsRow {
+        width,
+        prl,
+        spacing: spacing.to_vec(),
+    };
+    assert_eq!(
+        t,
+        RoutingSpacingTable {
+            wrong_direction: false,
+            same_mask: false,
+            except_eol: Some(0.07),
+            kind: RoutingTableKind::TwoWidths {
+                mask: Some(2),
+                rows: vec![
+                    row(0.0, None, &[0.04, 0.06]),
+                    row(0.12, Some(-0.02), &[0.06, 0.31]),
+                ],
+            },
+        }
+    );
+    let t = one_table("SPACINGTABLE TWOWIDTHS WRONGDIRECTION SAMEMASK WIDTH 0 0.04 ;");
+    assert!(t.wrong_direction && t.same_mask && t.except_eol.is_none());
+    assert!(matches!(
+        t.kind,
+        RoutingTableKind::TwoWidths { mask: None, .. }
+    ));
+}
+
+#[test]
+fn a_directional_span_length_table_is_read() {
+    let t = one_table(
+        "SPACINGTABLE DIRECTIONALSPANLENGTH WRONGDIRECTION SAMEMASK EXCEPTEOL 0.07 \
+         EXACTSPANLENGTHSPACING 0.05 TO 0.09 PRL -0.01 0.052 0.053 \
+         EXACTSPANLENGTHSPACING 0.09 TO 0.09 0.054 \
+         PRL -0.05 0 0.2 \
+         SPANLENGTH 0 EXACTSPACING 0.05 NOEXCEPTEOL 0 0.07 0.07 \
+         SPANLENGTH 0.09 SPACINGTOMINSPAN 0.06 EXACTSELFSPACING 0.055 EOLSPACING 0.075 \
+         0.08 0.08 0.11 \
+         SPANLENGTH 0.13 0.09 0.09 0.09 ;",
+    );
+    let row = |span_length, spacing: &[f64]| SpanLengthRow {
+        span_length,
+        allowance: None,
+        exact_self: None,
+        eol: None,
+        spacing: spacing.to_vec(),
+    };
+    assert_eq!(
+        t,
+        RoutingSpacingTable {
+            wrong_direction: true,
+            same_mask: true,
+            except_eol: Some(0.07),
+            kind: RoutingTableKind::DirectionalSpanLength(SpanLengthTable {
+                exact_span_lengths: vec![
+                    ExactSpanLength {
+                        from: 0.05,
+                        to: 0.09,
+                        prl: Some(-0.01),
+                        spacing: vec![0.052, 0.053],
+                    },
+                    ExactSpanLength {
+                        from: 0.09,
+                        to: 0.09,
+                        prl: None,
+                        spacing: vec![0.054],
+                    },
+                ],
+                prl: vec![-0.05, 0.0, 0.2],
+                rows: vec![
+                    SpanLengthRow {
+                        allowance: Some(SpanAllowance::Exact(0.05)),
+                        eol: Some(SpanRowEol::NoExceptEol),
+                        ..row(0.0, &[0.0, 0.07, 0.07])
+                    },
+                    SpanLengthRow {
+                        allowance: Some(SpanAllowance::ToMinSpan(0.06)),
+                        exact_self: Some(0.055),
+                        eol: Some(SpanRowEol::Spacing(0.075)),
+                        ..row(0.09, &[0.08, 0.08, 0.11])
+                    },
+                    row(0.13, &[0.09, 0.09, 0.09]),
+                ],
+            }),
+        }
+    );
+}
+
+#[test]
+fn tables_of_one_string_and_of_several_properties_are_kept_in_order() {
+    let (r, d) = rules(&layer(
+        "ROUTING",
+        "  PROPERTY LEF58_SPACINGTABLE \"SPACINGTABLE PARALLELRUNLENGTH 0 WIDTH 0 0.1 ;\n\
+         SPACINGTABLE TWOWIDTHS WIDTH 0 0.2 ; ;\" ;\n  PROPERTY LEF_CDN_SPACINGTABLE \
+         \"SPACINGTABLE DIRECTIONALSPANLENGTH PRL 0 SPANLENGTH 0 0.3 ;\" ;",
+    ));
+    assert!(d.iter().all(|d| d.code().as_str() != "LEF0003"), "{d:#?}");
+    let forms: Vec<&str> = r
+        .routing_spacing_tables
+        .iter()
+        .map(|t| match t.kind {
+            RoutingTableKind::ParallelRunLength { .. } => "prl",
+            RoutingTableKind::TwoWidths { .. } => "two",
+            RoutingTableKind::DirectionalSpanLength(_) => "span",
+        })
+        .collect();
+    assert_eq!(forms, ["prl", "two", "span"]);
+    assert!(!r.wrong_direction_spacing);
+}
+
+#[test]
+fn a_clause_that_is_dropped_keeps_the_table_and_says_which_way_it_is_wrong() {
+    for (value, clause, effect) in [
+        (
+            "SPACINGTABLE PARALLELRUNLENGTH DIAGONAL 0 WIDTH 0 0.1 ;",
+            "DIAGONAL",
+            "stricter than the reference",
+        ),
+        (
+            "SPACINGTABLE TWOWIDTHS FILLCONCAVECORNER 0.04 WIDTH 0 0.1 ;",
+            "FILLCONCAVECORNER",
+            "weaker than the reference",
+        ),
+        (
+            "SPACINGTABLE DIRECTIONALSPANLENGTH EXCEPTJOGLENGTH 0.17 PRL 0 SPANLENGTH 0 0.1 ;",
+            "EXCEPTJOGLENGTH",
+            "stricter than the reference",
+        ),
+        (
+            "SPACINGTABLE DIRECTIONALSPANLENGTH EXCEPTJOGLENGTH 0.17 EDGELENGTH INCLUDELSHAPE \
+             PRL 0 SPANLENGTH 0 0.1 ;",
+            "EXCEPTJOGLENGTH",
+            "stricter than the reference",
+        ),
+    ] {
+        let (t, d) = tables(value);
+        assert_eq!(t.len(), 1, "{value}");
+        assert_eq!(
+            notes(&d),
+            note("LEF0003", "LEF58_SPACINGTABLE ROUTING", clause),
+            "{value}"
+        );
+        let m = &d[0].message;
+        assert!(m.contains("the table kept") && m.contains(effect), "{m}");
+    }
+}
+
+#[test]
+fn a_form_that_is_not_modelled_loses_its_table_only() {
+    for (value, form) in [
+        (
+            "SPACINGTABLE JOGTOJOGSPACING 0.7 JOGWIDTH 0.2 SHORTJOGSPACING 0.08 WIDTH 0.4 \
+             PARALLEL 0.2 WITHIN 0.5 LONGJOGSPACING 0.13 ;",
+            "JOGTOJOGSPACING",
+        ),
+        (
+            "SPACINGTABLE PARALLELSPANLENGTH PRL 0.15 SPANLENGTH 0 0.1 ;",
+            "PARALLELSPANLENGTH",
+        ),
+        (
+            "SPACINGTABLE INFLUENCE WIDTH 0.3 WITHIN 0.2 SPACING 0.2 ;",
+            "INFLUENCE",
+        ),
+    ] {
+        let (t, d) = tables(&format!(
+            "SPACINGTABLE PARALLELRUNLENGTH 0 WIDTH 0 0.1 ; {value}"
+        ));
+        assert_eq!(t.len(), 1, "{value}");
+        assert_eq!(
+            notes(&d),
+            note("LEF0003", "LEF58_SPACINGTABLE ROUTING", form)
+        );
+        let m = &d[0].message;
+        assert!(
+            m.contains("table lost") && m.contains("weaker than the reference"),
+            "{m}"
+        );
+    }
+    let (t, d) = tables("SPACINGTABLE SIDEWAYS 1 ;");
+    assert_eq!(t, []);
+    assert_eq!(
+        notes(&d),
+        note("LEF0004", "LEF58_SPACINGTABLE ROUTING", "SIDEWAYS")
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "one case per malformed table")]
+fn a_malformed_table_is_an_error_at_its_word() {
+    // (value, part of the message, the text the span starts with)
+    for (value, part, at) in [
+        ("SPACINGTABLE ;", "needs a table form", "SPACINGTABLE"),
+        (
+            "SPACINGTABLE PARALLELRUNLENGTH WIDTH 0 0.1 ;",
+            "needs a run length",
+            "WIDTH",
+        ),
+        (
+            "SPACINGTABLE PARALLELRUNLENGTH 0 ;",
+            "needs a `WIDTH` row",
+            ";",
+        ),
+        (
+            "SPACINGTABLE PARALLELRUNLENGTH 0 1 WIDTH 0 0.1 ;",
+            "1 spacings for 2 columns",
+            "0.1",
+        ),
+        (
+            "SPACINGTABLE PARALLELRUNLENGTH 1 0 WIDTH 0 0.1 0.1 ;",
+            "run lengths must be ascending",
+            "1 0",
+        ),
+        (
+            "SPACINGTABLE PARALLELRUNLENGTH 0 WIDTH 0.2 0.1 WIDTH 0.1 0.1 ;",
+            "widths must be ascending",
+            "0.1 0.1",
+        ),
+        (
+            "SPACINGTABLE PARALLELRUNLENGTH 0 1 WIDTH 0 0.2 0.1 ;",
+            "spacings must not decrease",
+            "0.2",
+        ),
+        (
+            "SPACINGTABLE PARALLELRUNLENGTH 0 WIDTH 0 EXCEPTWITHIN 0.2 0.1 0.3 ;",
+            "`EXCEPTWITHIN` range is reversed",
+            "0.2",
+        ),
+        (
+            "SPACINGTABLE PARALLELRUNLENGTH 0 WIDTH 0 -0.1 ;",
+            "must not be negative",
+            "-0.1",
+        ),
+        (
+            "SPACINGTABLE PARALLELRUNLENGTH SAMEMASK SAMEMASK 0 WIDTH 0 0.1 ;",
+            "`SAMEMASK` does not fit here",
+            "SAMEMASK 0",
+        ),
+        (
+            "SPACINGTABLE PARALLELRUNLENGTH 0 WIDTH 0 0.1 DIAGONAL ;",
+            "`DIAGONAL` does not fit here",
+            "DIAGONAL",
+        ),
+        (
+            "SPACINGTABLE PARALLELRUNLENGTH 0 WIDTH 0 0.1 SPACINGTABLE TWOWIDTHS WIDTH 0 0.1 ;",
+            "`SPACINGTABLE` does not fit here",
+            "SPACINGTABLE TWO",
+        ),
+        (
+            "SPACINGTABLE PARALLELRUNLENGTH 0 WIDTH 0 0.1 ; SPACINGTABLE TWOWIDTHS WIDTH 0 0.1",
+            "a rule is not closed by `;`",
+            "SPACINGTABLE TWO",
+        ),
+        ("SPACINGTABLE TWOWIDTHS ;", "needs a `WIDTH` row", ";"),
+        (
+            "SPACINGTABLE TWOWIDTHS MASK 0 WIDTH 0 0.1 ;",
+            "`MASK` takes a positive integer",
+            "0 WIDTH",
+        ),
+        (
+            "SPACINGTABLE TWOWIDTHS WIDTH 0 0.1 0.2 ;",
+            "one spacing per row",
+            "SPACINGTABLE",
+        ),
+        (
+            "SPACINGTABLE TWOWIDTHS WIDTH 0.2 0.1 0.2 WIDTH 0.1 0.2 0.3 ;",
+            "widths must be ascending",
+            "0.1 0.2 0.3",
+        ),
+        (
+            "SPACINGTABLE TWOWIDTHS WIDTH 0 0.1 WIDTH 1 PRL 2 0.2 0.3 WIDTH 2 PRL 1 0.3 0.4 ;",
+            "run lengths must be ascending",
+            "PRL 1",
+        ),
+        (
+            "SPACINGTABLE TWOWIDTHS WIDTH 0 0.1 0.2 WIDTH 1 0.2 0.3 WIDTH 2 0.3 0.4 ;",
+            "one spacing per row",
+            "SPACINGTABLE",
+        ),
+        (
+            "SPACINGTABLE TWOWIDTHS WIDTH 0 0.2 0.1 WIDTH 1 0.2 0.3 ;",
+            "spacings must not decrease",
+            "0.2 0.1",
+        ),
+        (
+            "SPACINGTABLE TWOWIDTHS WIDTH 0 0.2 0.3 WIDTH 1 0.1 0.3 ;",
+            "spacings must not decrease",
+            "0.1 0.3",
+        ),
+        (
+            "SPACINGTABLE DIRECTIONALSPANLENGTH SPANLENGTH 0 0.1 ;",
+            "expected `PRL`",
+            "SPANLENGTH",
+        ),
+        (
+            "SPACINGTABLE DIRECTIONALSPANLENGTH PRL 0 ;",
+            "needs a `SPANLENGTH` row",
+            ";",
+        ),
+        (
+            "SPACINGTABLE DIRECTIONALSPANLENGTH PRL 0 SPANLENGTH 0 0.1 0.2 ;",
+            "2 spacings for 1 columns",
+            "0.1",
+        ),
+        (
+            "SPACINGTABLE DIRECTIONALSPANLENGTH PRL 0 0.1 SPANLENGTH 0 0.2 0.1 ;",
+            "spacings must not decrease",
+            "0.2",
+        ),
+        (
+            "SPACINGTABLE DIRECTIONALSPANLENGTH PRL 0 SPANLENGTH 1 0.1 SPANLENGTH 0 0.1 ;",
+            "span lengths must be ascending",
+            "0 0.1 ;",
+        ),
+        (
+            "SPACINGTABLE DIRECTIONALSPANLENGTH PRL 0 SPANLENGTH 0 EXACTSPACING 0.1 \
+             SPACINGTOMINSPAN 0.1 0.2 ;",
+            "`SPACINGTOMINSPAN` does not fit here",
+            "SPACINGTOMINSPAN",
+        ),
+        (
+            "SPACINGTABLE DIRECTIONALSPANLENGTH PRL 0 SPANLENGTH 0 EXACTSELFSPACING 0.2 ;",
+            "0 spacings for 1 columns",
+            ";",
+        ),
+        (
+            "SPACINGTABLE DIRECTIONALSPANLENGTH EXACTSPANLENGTHSPACING 0.1 TO 0.2 PRL 0 \
+             SPANLENGTH 0 0.1 ;",
+            "`EXACTSPANLENGTHSPACING` needs a spacing",
+            "PRL",
+        ),
+        (
+            "SPACINGTABLE DIRECTIONALSPANLENGTH EXACTSPANLENGTHSPACING 0.1 0.2 0.3 PRL 0 \
+             SPANLENGTH 0 0.1 ;",
+            "expected `TO`",
+            "0.2",
+        ),
+    ] {
+        let src = layer(
+            "ROUTING",
+            &format!("  PROPERTY LEF58_SPACINGTABLE \"{value}\" ;"),
+        );
+        one_error(&src, "LEF0005", part);
+        let all = read(src.as_bytes(), "t.lef").unwrap_err();
+        let e = all
+            .iter()
+            .find(|d| d.severity() == sc_api::diag::Severity::Error)
+            .unwrap();
+        let [sc_api::diag::Location::Span { start, .. }] = &e.locations[..] else {
+            panic!("{value}: {e:?}")
+        };
+        let got = &src[usize::try_from(*start).unwrap()..];
+        assert!(got.starts_with(at), "{value}: span at {:?}", &got[..20]);
+    }
 }

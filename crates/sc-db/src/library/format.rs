@@ -823,6 +823,13 @@ fn check_layer_rules(
     f: Arguments<'_>,
 ) -> Result<(), LibraryError> {
     use super::rules::ascending;
+    if let Some(why) = l
+        .routing_spacing_tables
+        .iter()
+        .find_map(super::rules::RoutingSpacingTable::fault)
+    {
+        return Err(invalid(format!("{f}: LEF58_SPACINGTABLE {why}")));
+    }
     let classes = l.cut_classes.len();
     let names: std::collections::BTreeSet<&str> =
         l.cut_classes.iter().map(|c| c.name.as_str()).collect();
@@ -3134,6 +3141,7 @@ mod tests {
                     widths: vec![0, 30],
                     spacing: vec![14, 28],
                 }],
+                routing_spacing_tables: routing_tables(),
                 min_enclosed_area: vec![MinEnclosedArea {
                     area_um2: 0.14,
                     width: None,
@@ -3291,6 +3299,179 @@ mod tests {
                 width: None,
             }],
             ..crate::library::LayerRules::default()
+        }
+    }
+
+    /// One routing spacing table of each form, with invented values in DBU.
+    fn routing_tables() -> Vec<crate::library::RoutingSpacingTable> {
+        use crate::library::{
+            ExactSpanLength, RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow,
+            SpanLengthTable, SpanRowEol, TwoWidthsRow,
+        };
+        let table = |kind| RoutingSpacingTable {
+            wrong_direction: false,
+            same_mask: false,
+            except_eol: Some(7),
+            kind,
+        };
+        vec![
+            table(RoutingTableKind::ParallelRunLength {
+                lengths: vec![-4, 30],
+                widths: vec![0, 11],
+                spacing: vec![5, 6, 5, 8],
+                except_within: vec![None, Some((2, 3))],
+            }),
+            table(RoutingTableKind::TwoWidths {
+                mask: Some(2),
+                rows: vec![
+                    TwoWidthsRow {
+                        width: 0,
+                        prl: None,
+                        spacing: vec![4, 6],
+                    },
+                    TwoWidthsRow {
+                        width: 12,
+                        prl: Some(-2),
+                        spacing: vec![6, 31],
+                    },
+                ],
+            }),
+            table(RoutingTableKind::DirectionalSpanLength(SpanLengthTable {
+                exact_span_lengths: vec![ExactSpanLength {
+                    from: 5,
+                    to: 9,
+                    prl: Some(-1),
+                    spacing: vec![5],
+                }],
+                prl: vec![-5, 0],
+                rows: vec![
+                    SpanLengthRow {
+                        span_length: 0,
+                        allowance: Some(SpanAllowance::Exact(5)),
+                        exact_self: None,
+                        eol: Some(SpanRowEol::NoExceptEol),
+                        spacing: vec![0, 7],
+                    },
+                    SpanLengthRow {
+                        span_length: 9,
+                        allowance: Some(SpanAllowance::ToMinSpan(6)),
+                        exact_self: Some(5),
+                        eol: Some(SpanRowEol::Spacing(8)),
+                        spacing: vec![8, 8],
+                    },
+                ],
+            })),
+        ]
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one case per rejected shape")]
+    fn crafted_routing_spacing_tables_rejected() {
+        use crate::library::{RoutingTableKind, SpanRowEol};
+        type Edit = fn(&mut crate::library::RoutingSpacingTable);
+        fn prl(
+            t: &mut crate::library::RoutingSpacingTable,
+            f: fn(&mut Vec<i32>, &mut Vec<i32>, &mut Vec<i32>),
+        ) {
+            if let RoutingTableKind::ParallelRunLength {
+                lengths,
+                widths,
+                spacing,
+                ..
+            } = &mut t.kind
+            {
+                f(lengths, widths, spacing);
+            }
+        }
+        fn two(
+            t: &mut crate::library::RoutingSpacingTable,
+            f: fn(&mut Vec<crate::library::TwoWidthsRow>),
+        ) {
+            if let RoutingTableKind::TwoWidths { rows, .. } = &mut t.kind {
+                f(rows);
+            }
+        }
+        fn span(
+            t: &mut crate::library::RoutingSpacingTable,
+            f: fn(&mut crate::library::SpanLengthTable),
+        ) {
+            if let RoutingTableKind::DirectionalSpanLength(s) = &mut t.kind {
+                f(s);
+            }
+        }
+        let cases: [(usize, &str, Edit); 18] = [
+            (0, "has the wrong shape", |t| {
+                prl(t, |_, _, s| s.truncate(3));
+            }),
+            (0, "has run lengths that are not ascending", |t| {
+                prl(t, |l, _, _| l.reverse());
+            }),
+            (0, "has widths that are not ascending", |t| {
+                prl(t, |_, w, _| w.reverse());
+            }),
+            (0, "has values that are negative or decreasing", |t| {
+                prl(t, |_, _, s| s[1] = 4);
+            }),
+            (0, "has values that are negative or decreasing", |t| {
+                prl(t, |_, _, s| s[0] = -1);
+            }),
+            (0, "has a reversed or negative EXCEPTWITHIN range", |t| {
+                if let RoutingTableKind::ParallelRunLength { except_within, .. } = &mut t.kind {
+                    except_within[1] = Some((3, 2));
+                }
+            }),
+            (0, "has a negative EXCEPTEOL width", |t| {
+                t.except_eol = Some(-1);
+            }),
+            (1, "has the wrong shape", |t| {
+                two(t, |r| r[1].spacing.truncate(1));
+            }),
+            (1, "has widths that are not ascending", |t| {
+                two(t, |r| r[0].width = 13);
+            }),
+            (1, "has run lengths that are not ascending", |t| {
+                two(t, |r| r[0].prl = Some(0));
+            }),
+            (1, "has values that are negative or decreasing", |t| {
+                two(t, |r| r[1].spacing[0] = 3);
+            }),
+            (1, "has a bad mask clause", |t| t.same_mask = true),
+            (2, "has the wrong shape", |t| {
+                span(t, |s| s.rows[0].spacing.truncate(1));
+            }),
+            (2, "has run lengths that are not ascending", |t| {
+                span(t, |s| s.prl.reverse());
+            }),
+            (2, "has span lengths that are not ascending", |t| {
+                span(t, |s| s.rows[0].span_length = 10);
+            }),
+            (2, "has values that are negative or decreasing", |t| {
+                span(t, |s| s.rows[1].spacing[1] = 7);
+            }),
+            (2, "has values that are negative or decreasing", |t| {
+                span(t, |s| s.rows[1].eol = Some(SpanRowEol::Spacing(-1)));
+            }),
+            (2, "has the wrong shape", |t| {
+                span(t, |s| s.exact_span_lengths[0].spacing.clear());
+            }),
+        ];
+        assert_eq!(route_lib().validate(), Ok(()));
+        // A run length table needs no order down a column.
+        let mut l = route_lib();
+        prl(
+            &mut l.route.layers[0].routing_spacing_tables[0],
+            |_, _, s| {
+                s[3] = 5;
+            },
+        );
+        assert_eq!(l.validate(), Ok(()));
+        for (i, want, edit) in cases {
+            let mut l = route_lib();
+            edit(&mut l.route.layers[0].routing_spacing_tables[i]);
+            let e = l.validate().unwrap_err();
+            let want = format!("route.layers[0]: LEF58_SPACINGTABLE {want}");
+            assert!(e.to_string().contains(&want), "{want}: {e}");
+            assert_eq!(decode(&raw_file(&l)).unwrap_err(), e, "{want}");
         }
     }
 

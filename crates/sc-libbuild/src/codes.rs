@@ -1195,8 +1195,10 @@ pub const CODES: &[CodeInfo] = &[
                       spacing table or cut enclosure) is not a whole number of database \
                       units. The library stores lengths in DBU, so the build rounds it to the \
                       nearest DBU, halves away from zero, as the reference router's LEF reader \
-                      does for these properties. One note per layer, with the count. Severity: \
-                      note.",
+                      does for these properties. One note per layer, with the count. A bound of \
+                      a routing layer spacing table is not rounded this way and not counted: \
+                      the build takes its floor or its ceiling, which gives the same test on \
+                      lengths in database units. Severity: note.",
     },
     CodeInfo {
         code: LB0085,

@@ -396,6 +396,7 @@ LENGTH	LAYER MINIMUMCUT	6.0	LEF/DEF 6.0 p332, Layer (Routing)
 PWL	LAYER ANTENNA	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
 DIFFUSEONLY	LAYER ANTENNA	6.0	LEF/DEF 6.0 p333, Layer (Routing)	
 LEF58_WIDTHTABLE	LAYER PROPERTY	5.8	LEF/DEF 5.8 p374, Layer (Routing)	
+LEF_CDN_SPACINGTABLE	LAYER PROPERTY	6.0	LEF/DEF 6.0 (November 2024) p403, Layer (Cut), and p835, Layer (Routing)	renamed from LEF58_SPACINGTABLE in 6.0
 LEF_CDN_WIDTHTABLE	LAYER PROPERTY	6.0	LEF/DEF 6.0 p334, Layer (Routing)	renamed from LEF58_WIDTHTABLE in 6.0
 LEF58_RECTONLY	LAYER PROPERTY	5.8	LEF/DEF 5.8 p373, Layer (Routing)	
 LEF_CDN_RECTONLY	LAYER PROPERTY	6.0	LEF/DEF 6.0 p386, Layer (Routing)	renamed from LEF58_RECTONLY in 6.0
@@ -413,7 +414,7 @@ LEF58_CORNERSPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefT
 LEF58_PITCH	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerPitchRuleParser.cpp at the pinned commit; no published reference defines it	
 LEF58_RIGHTWAYONGRIDONLY	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerRightWayOnGridOnlyParser.cpp at the pinned commit; no published reference defines it	
 LEF58_CUTCLASS	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerCutClassParser.cpp at the pinned commit; no published reference defines it	
-LEF58_SPACINGTABLE	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
+LEF58_SPACINGTABLE	LAYER PROPERTY	5.8	LEF/DEF 5.8 (November 2024) p399, Layer (Cut), and p835, Layer (Routing); LEF/DEF 6.0 (November 2024) p403 and p835 as LEF_CDN_SPACINGTABLE	
 LEF58_ENCLOSURE	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
 LEF58_MINSTEP	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerMinStepParser.cpp at the pinned commit; no published reference defines it	
 LEF58_EOLEXTENSIONSPACING	LAYER PROPERTY	extra	grammar of the OpenROAD odb parser lefTechLayerEolExtensionParser.cpp at the pinned commit; no published reference defines it	
@@ -556,7 +557,33 @@ SIDEEXTENSION	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTec
 EXACTALIGNEDSPACING	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
 NONOPPOSITEENCLOSURESPACING	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
 OPPOSITEENCLOSURERESIZESPACING	LEF58_SPACINGTABLE	extra	grammar of the OpenROAD odb parser lefTechLayerCutSpacingTableParser.cpp at the pinned commit; no published reference defines it	
-SPACINGTABLE	LEF58_SPACINGTABLE ROUTING	extra	grammar of the OpenROAD odb parser lefTechLayerSpacingTablePrlParser.cpp at the pinned commit; no published reference defines it	
+SPACINGTABLE	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p846, Layer (Routing); LEF/DEF 6.0 (November 2024) p846, Layer (Routing)	
+PARALLELRUNLENGTH	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p846, Layer (Routing); LEF/DEF 6.0 (November 2024) p846, Layer (Routing)	
+DIAGONAL	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p846 to p847, Layer (Routing); LEF/DEF 6.0 (November 2024) p846 to p847, Layer (Routing)	
+WRONGDIRECTION	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p835 to p849, Layer (Routing); LEF/DEF 6.0 (November 2024) p835 to p849, Layer (Routing)	
+SAMEMASK	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p835 to p848, Layer (Routing); LEF/DEF 6.0 (November 2024) p835 to p848, Layer (Routing)	
+EXCEPTEOL	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p835 to p847, Layer (Routing); LEF/DEF 6.0 (November 2024) p835 to p847, Layer (Routing)	
+WIDTH	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p846, Layer (Routing); LEF/DEF 6.0 (November 2024) p846, Layer (Routing)	
+EXCEPTWITHIN	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p846 to p847, Layer (Routing); LEF/DEF 6.0 (November 2024) p846 to p847, Layer (Routing)	
+TWOWIDTHS	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p844, Layer (Routing); LEF/DEF 6.0 (November 2024) p844, Layer (Routing)	
+MASK	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p844, Layer (Routing); LEF/DEF 6.0 (November 2024) p844, Layer (Routing)	
+FILLCONCAVECORNER	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p844, Layer (Routing); LEF/DEF 6.0 (November 2024) p844, Layer (Routing)	
+PRL	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p835 to p844, Layer (Routing); LEF/DEF 6.0 (November 2024) p835 to p844, Layer (Routing)	
+DIRECTIONALSPANLENGTH	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p835, Layer (Routing); LEF/DEF 6.0 (November 2024) p835, Layer (Routing)	
+EXCEPTJOGLENGTH	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p837 to p838, Layer (Routing); LEF/DEF 6.0 (November 2024) p837 to p838, Layer (Routing)	
+EDGELENGTH	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p837 to p838, Layer (Routing); LEF/DEF 6.0 (November 2024) p837 to p838, Layer (Routing)	
+INCLUDELSHAPE	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p837 to p838, Layer (Routing); LEF/DEF 6.0 (November 2024) p837 to p838, Layer (Routing)	
+EXACTSPANLENGTHSPACING	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p837, Layer (Routing); LEF/DEF 6.0 (November 2024) p837, Layer (Routing)	
+TO	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p837, Layer (Routing); LEF/DEF 6.0 (November 2024) p837, Layer (Routing)	
+SPANLENGTH	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p835 to p836, Layer (Routing); LEF/DEF 6.0 (November 2024) p835 to p836, Layer (Routing)	
+EXACTSPACING	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p836 to p837, Layer (Routing); LEF/DEF 6.0 (November 2024) p836 to p837, Layer (Routing)	
+SPACINGTOMINSPAN	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p838 to p839, Layer (Routing); LEF/DEF 6.0 (November 2024) p838 to p839, Layer (Routing)	
+EXACTSELFSPACING	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p836, Layer (Routing); LEF/DEF 6.0 (November 2024) p836, Layer (Routing)	
+NOEXCEPTEOL	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p838, Layer (Routing); LEF/DEF 6.0 (November 2024) p838, Layer (Routing)	
+EOLSPACING	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p836, Layer (Routing); LEF/DEF 6.0 (November 2024) p836, Layer (Routing)	
+JOGTOJOGSPACING	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p827, Layer (Routing); LEF/DEF 6.0 (November 2024) p827, Layer (Routing)	
+PARALLELSPANLENGTH	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p847 to p848, Layer (Routing); LEF/DEF 6.0 (November 2024) p847 to p848, Layer (Routing)	
+INFLUENCE	LEF58_SPACINGTABLE ROUTING	5.8	LEF/DEF 5.8 (November 2024) p846, Layer (Routing); LEF/DEF 6.0 (November 2024) p846, Layer (Routing)	
 ENCLOSURE	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
 CUTCLASS	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	
 ABOVE	LEF58_ENCLOSURE	extra	grammar of the OpenROAD odb parser lefTechLayerCutEnclosureParser.cpp at the pinned commit; no published reference defines it	

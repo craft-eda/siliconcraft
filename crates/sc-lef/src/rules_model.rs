@@ -2,6 +2,7 @@
 //! in microns and layer names (`f64` and `String`).
 
 use crate::route_model::EnclosureSide;
+use crate::route_model::TwoWidthsRow;
 
 /// `LEF58_SPACING` with `ENDOFLINE` on a routing layer: the end-of-line spacing rule.
 #[derive(Debug, Clone, PartialEq)]
@@ -338,6 +339,149 @@ pub struct CutTableEntry {
     pub spacing1: Option<f64>,
     /// The second spacing.
     pub spacing2: Option<f64>,
+}
+
+/// A routing-layer `LEF58_SPACINGTABLE` (LEF/DEF 5.8 of November 2024, pp. 835 to 849; 6.0
+/// the same, as `LEF_CDN_SPACINGTABLE`): a `PARALLELRUNLENGTH`, `TWOWIDTHS` or
+/// `DIRECTIONALSPANLENGTH` table. It is kept apart from the classic `SPACINGTABLE` statements
+/// of [`crate::LayerRules::spacing_tables`]. A layer can have several tables, and
+/// classic ones beside them. The reference gives no order between them, so each is a
+/// requirement of its own: a pair of shapes that several tables cover needs the largest of
+/// their spacings, apart from the allowances of a span length table. The mask fields are
+/// stored as written and not interpreted. Comparisons with a table threshold are strict
+/// (`greater than`).
+///
+/// A negative run length asks for the spacing in the `MAXXY` style: the edges are extended by
+/// its absolute value, and no neighbour may be inside that window at a distance below the
+/// spacing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutingSpacingTable {
+    /// `WRONGDIRECTION`: the table is for the edges that run across the preferred direction of
+    /// the layer (`DIRECTION`), so it gives the spacing measured along that direction. For a
+    /// span length table the one without it is for the other edges only, and the reference
+    /// asks for both. For the two forms by width the reference does not say whether a table
+    /// without it (a classic `SPACINGTABLE` or one of these) also covers those edges.
+    pub wrong_direction: bool,
+    /// `SAMEMASK`: only between shapes of one mask.
+    pub same_mask: bool,
+    /// `EXCEPTEOL eolWidth`: the table does not apply to an end-of-line edge narrower than
+    /// this (strictly); the end-of-line rules apply to it. A row of a span length table can
+    /// say otherwise ([`SpanLengthRow::eol`]).
+    pub except_eol: Option<f64>,
+    /// The form of the table.
+    pub kind: RoutingTableKind,
+}
+
+/// The form of a [`RoutingSpacingTable`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum RoutingTableKind {
+    /// `PARALLELRUNLENGTH {length}... {WIDTH width [EXCEPTWITHIN low high] {spacing}...}...`,
+    /// read like the classic table: the last row whose width is below the larger width of the
+    /// two shapes (the first row when none is) and the last column whose length is below their
+    /// parallel run length (the first column when none is). The reference adds, for a layer
+    /// with a `WRONGDIRECTION` table of this form, that the second and later columns of both
+    /// tables need the wide edge to be longer than the default wrong direction minimum width
+    /// (the right way minimum width without one); a shorter edge takes the first column
+    /// (p. 849). The library does not store that condition: it follows from the tables.
+    ParallelRunLength {
+        /// The parallel run lengths, one per column, ascending; a length may be negative.
+        lengths: Vec<f64>,
+        /// The widths, one per row, ascending.
+        widths: Vec<f64>,
+        /// The spacings, row by row: `widths.len() * lengths.len()` values, not decreasing
+        /// along a row. The order down a column is not checked (the reference does not clearly
+        /// ask for one), so a query must not assume it.
+        spacing: Vec<f64>,
+        /// `EXCEPTWITHIN low high` of each row, one entry per width: a neighbour of the wide
+        /// shape at a distance of at least `low` and below `high` is ignored, as if it did
+        /// not exist. The reference applies it only when both values are below the spacing.
+        except_within: Vec<Option<(f64, f64)>>,
+    },
+    /// `TWOWIDTHS [MASK maskNum] {WIDTH width [PRL runLength] {spacing}...}...`, read like the
+    /// classic table: row `i` is for the width of one shape, column `j` for the width of the
+    /// other, each the last whose width is exceeded and whose run length, if it has one, is
+    /// exceeded by the parallel run length.
+    TwoWidths {
+        /// `MASK maskNum`: the table applies only between two shapes of this mask, also with
+        /// a shape of any mask between them.
+        mask: Option<u32>,
+        /// The rows; each has one spacing per row. Widths, and the run lengths of the rows
+        /// that have one, are ascending; spacings do not decrease along a row nor down a
+        /// column.
+        rows: Vec<TwoWidthsRow>,
+    },
+    /// `DIRECTIONALSPANLENGTH ...`.
+    DirectionalSpanLength(SpanLengthTable),
+}
+
+/// `DIRECTIONALSPANLENGTH [EXACTSPANLENGTHSPACING ...]... PRL {prl}... {SPANLENGTH ...}...`
+/// (pp. 835 to 839). The span length is the extent of a shape in one direction, not its width
+/// (the smaller extent); the reference section does not define it further. Each of the two
+/// shapes picks the last row whose span length its own span length exceeds, both at the last
+/// column whose run length the parallel run length exceeds, and the larger of the two entries
+/// is the required spacing. A parallel run length of at most the first `prl` is outside the
+/// table. An entry of 0 means that the table asks for nothing from that shape, and the
+/// requirement of the other shape is then not checked either.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpanLengthTable {
+    /// The `EXACTSPANLENGTHSPACING` clauses, in file order.
+    pub exact_span_lengths: Vec<ExactSpanLength>,
+    /// `PRL`: the run lengths, one per column, ascending; a value may be negative.
+    pub prl: Vec<f64>,
+    /// The `SPANLENGTH` rows, ascending in span length.
+    pub rows: Vec<SpanLengthRow>,
+}
+
+/// `EXACTSPANLENGTHSPACING spanLength1 TO spanLength2 [PRL prl] {exactSpacing}...`: also
+/// allowed, besides the table, are exactly these spacings between a shape with span length
+/// exactly `from` and one with span length exactly `to`. It only relaxes the table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExactSpanLength {
+    /// `spanLength1`.
+    pub from: f64,
+    /// `spanLength2`.
+    pub to: f64,
+    /// `PRL`: the parallel run length must be greater than this, or than 0 without it.
+    pub prl: Option<f64>,
+    /// The allowed spacings.
+    pub spacing: Vec<f64>,
+}
+
+/// One `SPANLENGTH` row. A row covers span lengths above its own and up to (including) that of
+/// the next row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpanLengthRow {
+    /// The span length.
+    pub span_length: f64,
+    /// `EXACTSPACING` or `SPACINGTOMINSPAN`. It only relaxes the table.
+    pub allowance: Option<SpanAllowance>,
+    /// `EXACTSELFSPACING`: two shapes of this row may also be exactly this far apart. It only
+    /// relaxes the table.
+    pub exact_self: Option<f64>,
+    /// `NOEXCEPTEOL` or `EOLSPACING`.
+    pub eol: Option<SpanRowEol>,
+    /// The spacings, one per column, not decreasing along the row.
+    pub spacing: Vec<f64>,
+}
+
+/// The allowance of a `SPANLENGTH` row against a neighbour whose span length is in the first
+/// row (above the first span length and up to the second).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpanAllowance {
+    /// `EXACTSPACING`: a spacing of exactly this value is no violation.
+    Exact(f64),
+    /// `SPACINGTOMINSPAN`: a spacing of at least this value is no violation, and the
+    /// requirement of the neighbour is not checked. It does not override an entry of 0.
+    ToMinSpan(f64),
+}
+
+/// What a `SPANLENGTH` row says about the `EXCEPTEOL` of its table.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpanRowEol {
+    /// `NOEXCEPTEOL`: `EXCEPTEOL` does not apply to the row, so the row covers those edges.
+    NoExceptEol,
+    /// `EOLSPACING`: this spacing applies where `EXCEPTEOL` holds.
+    Spacing(f64),
 }
 
 /// `LEF58_SPACINGTABLE` of a cut layer: `SPACINGTABLE [DEFAULT defaultCutSpacing]

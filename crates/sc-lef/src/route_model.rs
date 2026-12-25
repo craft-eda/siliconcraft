@@ -2,7 +2,7 @@
 
 use crate::rules_model::{
     AntennaRules, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable, EolKeepOut, EolSpacing,
-    MinSize, MinimumCut, Pitch, RectOnly, RightWayOnGridOnly, WidthTable,
+    MinSize, MinimumCut, Pitch, RectOnly, RightWayOnGridOnly, RoutingSpacingTable, WidthTable,
 };
 
 /// The routing rules of one layer (LEF/DEF 6.0 chapters 2 and 5). A rule the file does not
@@ -23,6 +23,9 @@ pub struct LayerRules {
     pub spacing: Vec<Spacing>,
     /// The `SPACINGTABLE` statements, in file order.
     pub spacing_tables: Vec<SpacingTable>,
+    /// The routing layer `LEF58_SPACINGTABLE` tables, in file order. The classic
+    /// `SPACINGTABLE` statements are in `spacing_tables`.
+    pub routing_spacing_tables: Vec<RoutingSpacingTable>,
     /// The `MINSTEP` statements, in file order.
     pub min_step: Vec<MinStep>,
     /// The `MINENCLOSEDAREA` statements, in file order.

@@ -17,7 +17,7 @@ use sc_core::id::LayerId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::route::EnclosureSide;
+use super::route::{EnclosureSide, TwoWidthsRow};
 
 /// `LEF58_SPACING` with `ENDOFLINE` on a routing layer: the end-of-line spacing rule.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
@@ -350,6 +350,336 @@ pub struct CutTableEntry<L = Dbu> {
     pub spacing1: Option<L>,
     /// The second spacing.
     pub spacing2: Option<L>,
+}
+
+/// A routing-layer `LEF58_SPACINGTABLE` (LEF/DEF 5.8 of November 2024, pp. 835 to 849; 6.0
+/// the same, as `LEF_CDN_SPACINGTABLE`): a `PARALLELRUNLENGTH`, `TWOWIDTHS` or
+/// `DIRECTIONALSPANLENGTH` table. It is kept apart from the classic `SPACINGTABLE` statements
+/// of [`super::route::LayerRules::spacing_tables`]. A layer can have several tables, and
+/// classic ones beside them. The reference gives no order between them, so each is a
+/// requirement of its own: a pair of shapes that several tables cover needs the largest of
+/// their spacings, apart from the allowances of a span length table. The mask fields are
+/// stored as written and not interpreted. Comparisons with a table threshold are strict
+/// (`greater than`).
+///
+/// A negative run length asks for the spacing in the `MAXXY` style: the edges are extended by
+/// its absolute value, and no neighbour may be inside that window at a distance below the
+/// spacing.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct RoutingSpacingTable<L = Dbu> {
+    /// `WRONGDIRECTION`: the table is for the edges that run across the preferred direction of
+    /// the layer (`DIRECTION`), so it gives the spacing measured along that direction. For a
+    /// span length table the one without it is for the other edges only, and the reference
+    /// asks for both. For the two forms by width the reference does not say whether a table
+    /// without it (a classic `SPACINGTABLE` or one of these) also covers those edges.
+    pub wrong_direction: bool,
+    /// `SAMEMASK`: only between shapes of one mask.
+    pub same_mask: bool,
+    /// `EXCEPTEOL eolWidth`: the table does not apply to an end-of-line edge narrower than
+    /// this (strictly); the end-of-line rules apply to it. A row of a span length table can
+    /// say otherwise ([`SpanLengthRow::eol`]).
+    pub except_eol: Option<L>,
+    /// The form of the table.
+    pub kind: RoutingTableKind<L>,
+}
+
+/// The form of a [`RoutingSpacingTable`].
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub enum RoutingTableKind<L = Dbu> {
+    /// `PARALLELRUNLENGTH {length}... {WIDTH width [EXCEPTWITHIN low high] {spacing}...}...`,
+    /// read like the classic table: the last row whose width is below the larger width of the
+    /// two shapes (the first row when none is) and the last column whose length is below their
+    /// parallel run length (the first column when none is). The reference adds, for a layer
+    /// with a `WRONGDIRECTION` table of this form, that the second and later columns of both
+    /// tables need the wide edge to be longer than the default wrong direction minimum width
+    /// (the right way minimum width without one); a shorter edge takes the first column
+    /// (p. 849). The library does not store that condition: it follows from the tables.
+    ParallelRunLength {
+        /// The parallel run lengths, one per column, ascending; a length may be negative.
+        lengths: Vec<L>,
+        /// The widths, one per row, ascending.
+        widths: Vec<L>,
+        /// The spacings, row by row: `widths.len() * lengths.len()` values, not decreasing
+        /// along a row. The order down a column is not checked (the reference does not clearly
+        /// ask for one), so a query must not assume it.
+        spacing: Vec<L>,
+        /// `EXCEPTWITHIN low high` of each row, one entry per width: a neighbour of the wide
+        /// shape at a distance of at least `low` and below `high` is ignored, as if it did
+        /// not exist. The reference applies it only when both values are below the spacing.
+        except_within: Vec<Option<(L, L)>>,
+    },
+    /// `TWOWIDTHS [MASK maskNum] {WIDTH width [PRL runLength] {spacing}...}...`, read like the
+    /// classic table: row `i` is for the width of one shape, column `j` for the width of the
+    /// other, each the last whose width is exceeded and whose run length, if it has one, is
+    /// exceeded by the parallel run length.
+    TwoWidths {
+        /// `MASK maskNum`: the table applies only between two shapes of this mask, also with
+        /// a shape of any mask between them.
+        mask: Option<u32>,
+        /// The rows; each has one spacing per row. Widths, and the run lengths of the rows
+        /// that have one, are ascending; spacings do not decrease along a row nor down a
+        /// column.
+        rows: Vec<TwoWidthsRow<L>>,
+    },
+    /// `DIRECTIONALSPANLENGTH ...`.
+    DirectionalSpanLength(SpanLengthTable<L>),
+}
+
+/// `DIRECTIONALSPANLENGTH [EXACTSPANLENGTHSPACING ...]... PRL {prl}... {SPANLENGTH ...}...`
+/// (pp. 835 to 839). The span length is the extent of a shape in one direction, not its width
+/// (the smaller extent); the reference section does not define it further. Each of the two
+/// shapes picks the last row whose span length its own span length exceeds, both at the last
+/// column whose run length the parallel run length exceeds, and the larger of the two entries
+/// is the required spacing. A parallel run length of at most the first `prl` is outside the
+/// table. An entry of 0 means that the table asks for nothing from that shape, and the
+/// requirement of the other shape is then not checked either.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct SpanLengthTable<L = Dbu> {
+    /// The `EXACTSPANLENGTHSPACING` clauses, in file order.
+    pub exact_span_lengths: Vec<ExactSpanLength<L>>,
+    /// `PRL`: the run lengths, one per column, ascending; a value may be negative.
+    pub prl: Vec<L>,
+    /// The `SPANLENGTH` rows, ascending in span length.
+    pub rows: Vec<SpanLengthRow<L>>,
+}
+
+/// `EXACTSPANLENGTHSPACING spanLength1 TO spanLength2 [PRL prl] {exactSpacing}...`: also
+/// allowed, besides the table, are exactly these spacings between a shape with span length
+/// exactly `from` and one with span length exactly `to`. It only relaxes the table.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct ExactSpanLength<L = Dbu> {
+    /// `spanLength1`.
+    pub from: L,
+    /// `spanLength2`.
+    pub to: L,
+    /// `PRL`: the parallel run length must be greater than this, or than 0 without it.
+    pub prl: Option<L>,
+    /// The allowed spacings.
+    pub spacing: Vec<L>,
+}
+
+/// One `SPANLENGTH` row. A row covers span lengths above its own and up to (including) that of
+/// the next row.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct SpanLengthRow<L = Dbu> {
+    /// The span length.
+    pub span_length: L,
+    /// `EXACTSPACING` or `SPACINGTOMINSPAN`. It only relaxes the table.
+    pub allowance: Option<SpanAllowance<L>>,
+    /// `EXACTSELFSPACING`: two shapes of this row may also be exactly this far apart. It only
+    /// relaxes the table.
+    pub exact_self: Option<L>,
+    /// `NOEXCEPTEOL` or `EOLSPACING`.
+    pub eol: Option<SpanRowEol<L>>,
+    /// The spacings, one per column, not decreasing along the row.
+    pub spacing: Vec<L>,
+}
+
+/// The allowance of a `SPANLENGTH` row against a neighbour whose span length is in the first
+/// row (above the first span length and up to the second).
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq)]
+pub enum SpanAllowance<L = Dbu> {
+    /// `EXACTSPACING`: a spacing of exactly this value is no violation.
+    Exact(L),
+    /// `SPACINGTOMINSPAN`: a spacing of at least this value is no violation, and the
+    /// requirement of the neighbour is not checked. It does not override an entry of 0.
+    ToMinSpan(L),
+}
+
+/// What a `SPANLENGTH` row says about the `EXCEPTEOL` of its table.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq)]
+pub enum SpanRowEol<L = Dbu> {
+    /// `NOEXCEPTEOL`: `EXCEPTEOL` does not apply to the row, so the row covers those edges.
+    NoExceptEol,
+    /// `EOLSPACING`: this spacing applies where `EXCEPTEOL` holds.
+    Spacing(L),
+}
+
+impl<L: Copy + PartialOrd + Default> RoutingSpacingTable<L> {
+    /// Why the table does not have the shape and order that the rule queries rely on, or
+    /// `None` when it has them.
+    #[must_use]
+    pub fn fault(&self) -> Option<&'static str> {
+        let zero = L::default();
+        let negative = |v: &L| *v < zero;
+        if self.except_eol.as_ref().is_some_and(negative) {
+            return Some("has a negative EXCEPTEOL width");
+        }
+        match &self.kind {
+            RoutingTableKind::ParallelRunLength {
+                lengths,
+                widths,
+                spacing,
+                except_within,
+            } => {
+                if lengths.is_empty()
+                    || widths.is_empty()
+                    || widths.len().checked_mul(lengths.len()) != Some(spacing.len())
+                    || except_within.len() != widths.len()
+                {
+                    return Some("has the wrong shape");
+                }
+                if !ascending(lengths.iter()) {
+                    return Some("has run lengths that are not ascending");
+                }
+                if !ascending(widths.iter()) {
+                    return Some("has widths that are not ascending");
+                }
+                if except_within
+                    .iter()
+                    .flatten()
+                    .any(|(lo, hi)| negative(lo) || hi < lo)
+                {
+                    return Some("has a reversed or negative EXCEPTWITHIN range");
+                }
+                let n = lengths.len();
+                if spacing.iter().any(negative)
+                    || spacing.chunks(n).any(|r| !ascending(r.iter()))
+                    || widths.iter().any(negative)
+                {
+                    return Some("has values that are negative or decreasing");
+                }
+            }
+            RoutingTableKind::TwoWidths { mask, rows } => {
+                if rows.is_empty() || rows.iter().any(|r| r.spacing.len() != rows.len()) {
+                    return Some("has the wrong shape");
+                }
+                if *mask == Some(0) || (mask.is_some() && self.same_mask) {
+                    return Some("has a bad mask clause");
+                }
+                if !ascending(rows.iter().map(|r| r.width)) {
+                    return Some("has widths that are not ascending");
+                }
+                if !ascending(rows.iter().filter_map(|r| r.prl)) {
+                    return Some("has run lengths that are not ascending");
+                }
+                if rows.iter().any(|r| {
+                    negative(&r.width)
+                        || r.spacing.iter().any(negative)
+                        || !ascending(r.spacing.iter())
+                }) || rows
+                    .windows(2)
+                    .any(|w| w[0].spacing.iter().zip(&w[1].spacing).any(|(a, b)| b < a))
+                {
+                    return Some("has values that are negative or decreasing");
+                }
+            }
+            RoutingTableKind::DirectionalSpanLength(t) => return t.fault(),
+        }
+        None
+    }
+}
+
+impl<L: Copy + PartialOrd + Default> SpanLengthTable<L> {
+    fn fault(&self) -> Option<&'static str> {
+        let zero = L::default();
+        let negative = |v: &L| *v < zero;
+        if self.prl.is_empty()
+            || self.rows.is_empty()
+            || self.rows.iter().any(|r| r.spacing.len() != self.prl.len())
+            || self.exact_span_lengths.iter().any(|e| e.spacing.is_empty())
+        {
+            return Some("has the wrong shape");
+        }
+        if !ascending(self.prl.iter()) {
+            return Some("has run lengths that are not ascending");
+        }
+        if !ascending(self.rows.iter().map(|r| r.span_length)) {
+            return Some("has span lengths that are not ascending");
+        }
+        let bad_row = |r: &SpanLengthRow<L>| {
+            let allowance = r.allowance.map(|a| match a {
+                SpanAllowance::Exact(v) | SpanAllowance::ToMinSpan(v) => v,
+            });
+            let eol = match r.eol {
+                Some(SpanRowEol::Spacing(v)) => Some(v),
+                _ => None,
+            };
+            negative(&r.span_length)
+                || r.spacing.iter().any(negative)
+                || !ascending(r.spacing.iter())
+                || [allowance, r.exact_self, eol]
+                    .iter()
+                    .flatten()
+                    .any(negative)
+        };
+        let bad_exact = |e: &ExactSpanLength<L>| {
+            negative(&e.from) || negative(&e.to) || e.spacing.iter().any(negative)
+        };
+        if self.rows.iter().any(bad_row) || self.exact_span_lengths.iter().any(bad_exact) {
+            return Some("has values that are negative or decreasing");
+        }
+        None
+    }
+}
+
+impl<A: Copy> RoutingSpacingTable<A> {
+    pub(crate) fn map<B>(&self, f: &mut impl FnMut(A) -> B) -> RoutingSpacingTable<B> {
+        RoutingSpacingTable {
+            wrong_direction: self.wrong_direction,
+            same_mask: self.same_mask,
+            except_eol: opt(self.except_eol, f),
+            kind: match &self.kind {
+                RoutingTableKind::ParallelRunLength {
+                    lengths,
+                    widths,
+                    spacing,
+                    except_within,
+                } => RoutingTableKind::ParallelRunLength {
+                    lengths: lengths.iter().map(|v| f(*v)).collect(),
+                    widths: widths.iter().map(|v| f(*v)).collect(),
+                    spacing: spacing.iter().map(|v| f(*v)).collect(),
+                    except_within: except_within
+                        .iter()
+                        .map(|w| w.map(|(a, b)| (f(a), f(b))))
+                        .collect(),
+                },
+                RoutingTableKind::TwoWidths { mask, rows } => RoutingTableKind::TwoWidths {
+                    mask: *mask,
+                    rows: rows
+                        .iter()
+                        .map(|r| TwoWidthsRow {
+                            width: f(r.width),
+                            prl: opt(r.prl, f),
+                            spacing: r.spacing.iter().map(|v| f(*v)).collect(),
+                        })
+                        .collect(),
+                },
+                RoutingTableKind::DirectionalSpanLength(t) => {
+                    RoutingTableKind::DirectionalSpanLength(SpanLengthTable {
+                        exact_span_lengths: t
+                            .exact_span_lengths
+                            .iter()
+                            .map(|e| ExactSpanLength {
+                                from: f(e.from),
+                                to: f(e.to),
+                                prl: opt(e.prl, f),
+                                spacing: e.spacing.iter().map(|v| f(*v)).collect(),
+                            })
+                            .collect(),
+                        prl: t.prl.iter().map(|v| f(*v)).collect(),
+                        rows: t
+                            .rows
+                            .iter()
+                            .map(|r| SpanLengthRow {
+                                span_length: f(r.span_length),
+                                allowance: r.allowance.map(|a| match a {
+                                    SpanAllowance::Exact(v) => SpanAllowance::Exact(f(v)),
+                                    SpanAllowance::ToMinSpan(v) => SpanAllowance::ToMinSpan(f(v)),
+                                }),
+                                exact_self: opt(r.exact_self, f),
+                                eol: r.eol.map(|e| match e {
+                                    SpanRowEol::NoExceptEol => SpanRowEol::NoExceptEol,
+                                    SpanRowEol::Spacing(v) => SpanRowEol::Spacing(f(v)),
+                                }),
+                                spacing: r.spacing.iter().map(|v| f(*v)).collect(),
+                            })
+                            .collect(),
+                    })
+                }
+            },
+        }
+    }
 }
 
 /// `LEF58_SPACINGTABLE` of a cut layer: `SPACINGTABLE [DEFAULT defaultCutSpacing]

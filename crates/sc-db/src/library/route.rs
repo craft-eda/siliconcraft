@@ -16,7 +16,8 @@ use sc_api::diag::Diagnostic;
 use super::model::{Direction, Library, Shape};
 use super::rules::{
     AntennaRules, CornerSpacing, CutClass, CutEnclosure, CutSpacingTable, EolKeepOut, EolSpacing,
-    MinSize, MinimumCut, NonDefaultRule, Pitch, RectOnly, RightWayOnGridOnly, WidthTable,
+    MinSize, MinimumCut, NonDefaultRule, Pitch, RectOnly, RightWayOnGridOnly, RoutingSpacingTable,
+    RoutingTableKind, WidthTable,
 };
 
 /// The routing data of a technology.
@@ -225,6 +226,9 @@ pub struct LayerRules<L = Dbu, N = LayerId> {
     pub spacing: Vec<Spacing<L, N>>,
     /// The `SPACINGTABLE` statements, in file order.
     pub spacing_tables: Vec<SpacingTable<L>>,
+    /// The routing layer `LEF58_SPACINGTABLE` tables, in file order. The classic
+    /// `SPACINGTABLE` statements are in `spacing_tables`.
+    pub routing_spacing_tables: Vec<RoutingSpacingTable<L>>,
     /// The `MINSTEP` statements, in file order.
     pub min_step: Vec<MinStep<L>>,
     /// The `MINENCLOSEDAREA` statements, in file order.
@@ -285,6 +289,7 @@ impl<L, N> Default for LayerRules<L, N> {
             thickness_um: None,
             spacing: Vec::new(),
             spacing_tables: Vec::new(),
+            routing_spacing_tables: Vec::new(),
             min_step: Vec::new(),
             min_enclosed_area: Vec::new(),
             enclosure: Vec::new(),
@@ -559,8 +564,8 @@ impl<A: Copy, M> LayerRules<A, M> {
     }
 
     /// Like [`LayerRules::map`], with the lengths of the `LEF58_*` property rules (end of
-    /// line, keep-out, corner spacing, width tables, pitch, cut classes, cut spacing tables and
-    /// cut enclosures) passed through `h` instead of `f`.
+    /// line, routing spacing tables, keep-out, corner spacing, width tables, pitch, cut classes,
+    /// cut spacing tables and cut enclosures) passed through `h` instead of `f`.
     pub fn map_split<B, P>(
         &self,
         f: &mut impl FnMut(A) -> B,
@@ -582,6 +587,11 @@ impl<A: Copy, M> LayerRules<A, M> {
                 })
                 .collect(),
             spacing_tables: self.spacing_tables.iter().map(|t| t.map(f)).collect(),
+            routing_spacing_tables: self
+                .routing_spacing_tables
+                .iter()
+                .map(|t| t.map(h))
+                .collect(),
             min_step: self
                 .min_step
                 .iter()
@@ -836,6 +846,7 @@ impl<L, N> LayerRules<L, N> {
             && self.thickness_um.is_none()
             && self.spacing.is_empty()
             && self.spacing_tables.is_empty()
+            && self.routing_spacing_tables.is_empty()
             && self.min_step.is_empty()
             && self.min_enclosed_area.is_empty()
             && self.enclosure.is_empty()
@@ -912,6 +923,11 @@ fn unhonoured_in(r: &LayerRules) -> Vec<&'static str> {
     out
 }
 
+/// True when the layer has a routing spacing table of the kind `is`.
+fn has_table(r: &LayerRules, is: fn(&RoutingTableKind) -> bool) -> bool {
+    r.routing_spacing_tables.iter().any(|t| is(&t.kind))
+}
+
 /// The stored property, size, cut and antenna rules of a layer, by name: none of them is used
 /// by the router or the rule checker of the routing design yet.
 fn unused_in(r: &LayerRules) -> Vec<&'static str> {
@@ -924,6 +940,22 @@ fn unused_in(r: &LayerRules) -> Vec<&'static str> {
         ("LEF58_CORNERSPACING", !r.corner_spacing.is_empty()),
         ("LEF58_WIDTHTABLE", !r.width_tables.is_empty()),
         ("LEF58_PITCH", r.pitch.is_some()),
+        (
+            "LEF58_SPACINGTABLE PARALLELRUNLENGTH",
+            has_table(r, |k| {
+                matches!(k, RoutingTableKind::ParallelRunLength { .. })
+            }),
+        ),
+        (
+            "LEF58_SPACINGTABLE TWOWIDTHS",
+            has_table(r, |k| matches!(k, RoutingTableKind::TwoWidths { .. })),
+        ),
+        (
+            "LEF58_SPACINGTABLE DIRECTIONALSPANLENGTH",
+            has_table(r, |k| {
+                matches!(k, RoutingTableKind::DirectionalSpanLength(_))
+            }),
+        ),
         (
             "LEF58_RIGHTWAYONGRIDONLY",
             r.right_way_on_grid_only.is_some(),
@@ -970,6 +1002,7 @@ pub fn unhonoured_rule_warnings(lib: &Library) -> Vec<Diagnostic> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::rules::SpanLengthTable;
     use super::*;
 
     fn params() -> ViaParams {
@@ -1129,6 +1162,59 @@ mod tests {
                 "MINIMUMDENSITY",
                 "DENSITYCHECKWINDOW",
                 "DENSITYCHECKSTEP",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_routing_spacing_table_is_named_by_its_form_and_mapped() {
+        let table = |kind| RoutingSpacingTable {
+            wrong_direction: true,
+            same_mask: false,
+            except_eol: Some(3),
+            kind,
+        };
+        let mut r = LayerRules::<Dbu, LayerId>::default();
+        assert!(r.is_empty());
+        r.routing_spacing_tables = vec![table(RoutingTableKind::TwoWidths {
+            mask: None,
+            rows: vec![TwoWidthsRow {
+                width: 1,
+                prl: Some(-2),
+                spacing: vec![4],
+            }],
+        })];
+        assert!(!r.is_empty());
+        assert_eq!(unused_in(&r), ["LEF58_SPACINGTABLE TWOWIDTHS"]);
+        assert_eq!(unhonoured_in(&r), Vec::<&str>::new());
+        // The lengths of a property table go through the second function.
+        let m: LayerRules = r.map_split(&mut |v| v, &mut |v| v * 10, &mut |l| *l);
+        let RoutingTableKind::TwoWidths { rows, .. } = &m.routing_spacing_tables[0].kind else {
+            panic!()
+        };
+        assert_eq!(m.routing_spacing_tables[0].except_eol, Some(30));
+        assert_eq!(
+            (rows[0].width, rows[0].prl, &rows[0].spacing[..]),
+            (10, Some(-20), &[40][..])
+        );
+        r.routing_spacing_tables = vec![
+            table(RoutingTableKind::ParallelRunLength {
+                lengths: vec![0],
+                widths: vec![0],
+                spacing: vec![1],
+                except_within: vec![None],
+            }),
+            table(RoutingTableKind::DirectionalSpanLength(SpanLengthTable {
+                exact_span_lengths: Vec::new(),
+                prl: vec![0],
+                rows: Vec::new(),
+            })),
+        ];
+        assert_eq!(
+            unused_in(&r),
+            [
+                "LEF58_SPACINGTABLE PARALLELRUNLENGTH",
+                "LEF58_SPACINGTABLE DIRECTIONALSPANLENGTH"
             ]
         );
     }

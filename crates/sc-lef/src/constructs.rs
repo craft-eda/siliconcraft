@@ -47,7 +47,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("LAYER PROPERTY", "a routing rule of the library"; "LEF58_SPACING",
         "LEF58_EOLKEEPOUT", "LEF58_CORNERSPACING", "LEF58_WIDTHTABLE", "LEF_CDN_WIDTHTABLE",
         "LEF58_PITCH", "LEF58_RIGHTWAYONGRIDONLY", "LEF58_RECTONLY", "LEF_CDN_RECTONLY",
-        "LEF58_CUTCLASS", "LEF58_SPACINGTABLE", "LEF58_ENCLOSURE");
+        "LEF58_CUTCLASS", "LEF58_SPACINGTABLE", "LEF_CDN_SPACINGTABLE", "LEF58_ENCLOSURE");
     Supported("LAYER PROPERTY", "the layer type"; "LEF58_TYPE", "LEF_CDN_TYPE");
     Ignored("LAYER PROPERTY", "routing rule in a property lost"; "LEF58_MINSTEP",
         "LEF58_EOLEXTENSIONSPACING", "LEF58_MINIMUMCUT", "LEF58_AREA", "LEF58_FORBIDDENSPACING",
@@ -143,8 +143,28 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("LAYER PROPERTY OTHER KIND DEFINED", "the property is lost on a layer of this kind: \
         the reference defines it there with a grammar that the reader does not model";
         "SPACING", "CORNERSPACING", "RECTONLY", "ENCLOSURE");
-    Ignored("LEF58_SPACINGTABLE ROUTING", "routing spacing table in a property lost";
-        "SPACINGTABLE");
+    Supported("LEF58_SPACINGTABLE ROUTING", "a clause of a routing spacing table";
+        "SPACINGTABLE", "PARALLELRUNLENGTH", "WRONGDIRECTION", "SAMEMASK", "EXCEPTEOL", "WIDTH",
+        "EXCEPTWITHIN", "TWOWIDTHS", "MASK", "PRL", "DIRECTIONALSPANLENGTH",
+        "EXACTSPANLENGTHSPACING", "TO", "SPANLENGTH", "EXACTSPACING", "SPACINGTOMINSPAN",
+        "EXACTSELFSPACING", "NOEXCEPTEOL", "EOLSPACING");
+    Ignored("LEF58_SPACINGTABLE ROUTING", "clause lost and the table kept, stricter than the \
+        reference: it applies to every wire, not only to a diagonal one"; "DIAGONAL");
+    Ignored("LEF58_SPACINGTABLE ROUTING", "clause lost and the table kept, weaker than the \
+        reference: concave corners are not filled before the minimum spacing is checked";
+        "FILLCONCAVECORNER");
+    Ignored("LEF58_SPACINGTABLE ROUTING", "clause lost and the table kept, stricter than the \
+        reference: the excepted wrong direction jogs also need the spacing of the table";
+        "EXCEPTJOGLENGTH");
+    Ignored("LEF58_SPACINGTABLE ROUTING", "a word of a clause that is lost with the clause";
+        "EDGELENGTH", "INCLUDELSHAPE");
+    Ignored("LEF58_SPACINGTABLE ROUTING", "spacing table lost, weaker than the reference: the \
+        spacing to jogs and protrusions beside a wide wire is not checked"; "JOGTOJOGSPACING");
+    Ignored("LEF58_SPACINGTABLE ROUTING", "spacing table lost, weaker than the reference: the \
+        additional spacing by the span lengths of two shapes is not checked";
+        "PARALLELSPANLENGTH");
+    Ignored("LEF58_SPACINGTABLE ROUTING", "spacing table lost, weaker than the reference: the \
+        spacing between perpendicular wires near a wide wire is not checked"; "INFLUENCE");
     Supported("LEF58_ENCLOSURE", "a clause of a cut enclosure rule"; "ENCLOSURE", "CUTCLASS",
         "ABOVE", "BELOW", "EOL", "MINLENGTH", "EOLONLY", "SHORTEDGEONEOL", "END", "SIDE", "WIDTH",
         "EXCEPTEXTRACUT", "PRL", "NOSHAREDEDGE");

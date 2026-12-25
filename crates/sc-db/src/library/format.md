@@ -174,6 +174,22 @@ layer are in `LayerRules.antenna`, one entry per oxide model.
 each list has one value per layer, the oxide models are 1 to 32 and distinct, and that the
 thickness is not negative.
 
+# Routing spacing tables
+
+`LayerRules.routing_spacing_tables` holds the `LEF58_SPACINGTABLE` tables of a routing layer, in
+file order, apart from the classic `spacing_tables`. A `RoutingSpacingTable` has
+`wrong_direction`, `same_mask`, `except_eol` and `kind`: `ParallelRunLength` (`lengths`,
+`widths`, `spacing` row by row, `except_within` for each row), `TwoWidths` (`mask`, `rows`) or
+`DirectionalSpanLength` (`exact_span_lengths`, `prl`, `rows` of `SpanLengthRow`). Run lengths
+may be negative. The meaning of each field is in the documentation of the types in
+`sc_db::library`; the mask fields are stored and not interpreted.
+
+`validate` rejects a table that is empty or of the wrong size, run lengths, widths or span
+lengths that are not ascending, spacings that decrease along a row (and, for `TwoWidths`, down a
+column), a negative value other than a run length, a reversed `EXCEPTWITHIN` range, and a mask of
+0 or one given with `SAMEMASK`. The spacings of `ParallelRunLength` may decrease down a column: a
+query must not assume an order there.
+
 # Vt class
 
 `Master.vt_class` is the Vt class label that the build input declares for the Liberty file the

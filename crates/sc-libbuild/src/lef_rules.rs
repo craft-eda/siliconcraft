@@ -216,6 +216,11 @@ pub(crate) fn layer_rules(
             .iter()
             .map(|t| spacing_table(t, f))
             .collect(),
+        routing_spacing_tables: src
+            .routing_spacing_tables
+            .iter()
+            .map(|t| routing_spacing_table(t, h))
+            .collect(),
         min_step: src.min_step.iter().map(|m| min_step(m, f)).collect(),
         min_enclosed_area: src
             .min_enclosed_area
@@ -366,14 +371,7 @@ fn spacing_table(t: &lef::SpacingTable, f: &mut impl FnMut(f64) -> Dbu) -> db::S
             spacing: spacing.iter().map(|v| f(*v)).collect(),
         },
         lef::SpacingTable::TwoWidths { rows } => db::SpacingTable::TwoWidths {
-            rows: rows
-                .iter()
-                .map(|r| db::TwoWidthsRow {
-                    width: f(r.width),
-                    prl: opt(r.prl, f),
-                    spacing: r.spacing.iter().map(|v| f(*v)).collect(),
-                })
-                .collect(),
+            rows: rows.iter().map(|r| two_widths_row(r, f)).collect(),
         },
         lef::SpacingTable::Influence { rows } => db::SpacingTable::Influence {
             rows: rows.iter().map(|&(a, b, c)| (f(a), f(b), f(c))).collect(),
@@ -381,6 +379,81 @@ fn spacing_table(t: &lef::SpacingTable, f: &mut impl FnMut(f64) -> Dbu) -> db::S
         lef::SpacingTable::Orthogonal { rows } => db::SpacingTable::Orthogonal {
             rows: rows.iter().map(|&(a, b)| (f(a), f(b))).collect(),
         },
+    }
+}
+
+fn two_widths_row(r: &lef::TwoWidthsRow, f: &mut impl FnMut(f64) -> Dbu) -> db::TwoWidthsRow {
+    db::TwoWidthsRow {
+        width: f(r.width),
+        prl: opt(r.prl, f),
+        spacing: r.spacing.iter().map(|v| f(*v)).collect(),
+    }
+}
+
+fn lengths(v: &[f64], f: &mut impl FnMut(f64) -> Dbu) -> Vec<Dbu> {
+    v.iter().map(|v| f(*v)).collect()
+}
+
+fn routing_spacing_table(
+    t: &lef::RoutingSpacingTable,
+    f: &mut impl FnMut(f64) -> Dbu,
+) -> db::RoutingSpacingTable {
+    db::RoutingSpacingTable {
+        wrong_direction: t.wrong_direction,
+        same_mask: t.same_mask,
+        except_eol: opt(t.except_eol, f),
+        kind: match &t.kind {
+            lef::RoutingTableKind::ParallelRunLength {
+                lengths: run,
+                widths,
+                spacing,
+                except_within,
+            } => db::RoutingTableKind::ParallelRunLength {
+                lengths: lengths(run, f),
+                widths: lengths(widths, f),
+                spacing: lengths(spacing, f),
+                except_within: except_within
+                    .iter()
+                    .map(|w| w.map(|(a, b)| (f(a), f(b))))
+                    .collect(),
+            },
+            lef::RoutingTableKind::TwoWidths { mask, rows } => db::RoutingTableKind::TwoWidths {
+                mask: *mask,
+                rows: rows.iter().map(|r| two_widths_row(r, f)).collect(),
+            },
+            lef::RoutingTableKind::DirectionalSpanLength(s) => {
+                db::RoutingTableKind::DirectionalSpanLength(db::SpanLengthTable {
+                    exact_span_lengths: s
+                        .exact_span_lengths
+                        .iter()
+                        .map(|e| db::ExactSpanLength {
+                            from: f(e.from),
+                            to: f(e.to),
+                            prl: opt(e.prl, f),
+                            spacing: lengths(&e.spacing, f),
+                        })
+                        .collect(),
+                    prl: lengths(&s.prl, f),
+                    rows: s.rows.iter().map(|r| span_length_row(r, f)).collect(),
+                })
+            }
+        },
+    }
+}
+
+fn span_length_row(r: &lef::SpanLengthRow, f: &mut impl FnMut(f64) -> Dbu) -> db::SpanLengthRow {
+    db::SpanLengthRow {
+        span_length: f(r.span_length),
+        allowance: r.allowance.map(|a| match a {
+            lef::SpanAllowance::Exact(v) => db::SpanAllowance::Exact(f(v)),
+            lef::SpanAllowance::ToMinSpan(v) => db::SpanAllowance::ToMinSpan(f(v)),
+        }),
+        exact_self: opt(r.exact_self, f),
+        eol: r.eol.map(|e| match e {
+            lef::SpanRowEol::NoExceptEol => db::SpanRowEol::NoExceptEol,
+            lef::SpanRowEol::Spacing(v) => db::SpanRowEol::Spacing(f(v)),
+        }),
+        spacing: lengths(&r.spacing, f),
     }
 }
 

@@ -59,6 +59,59 @@ fn threshold(dbu: DbuPerMicron, v: f64) -> f64 {
     on_grid(dbu, v, f64::floor)
 }
 
+/// The bounds of a routing layer `LEF58_SPACINGTABLE` table on the DBU grid. Every length of a
+/// shape is a whole number of DBU, so a "greater than" bound (a run length, a width, a span
+/// length of a row) is exact as its floor, and a "less than" or "at least" bound (`EXCEPTEOL`,
+/// both ends of `EXCEPTWITHIN`, which is `[low, high)`, a required spacing, `EOLSPACING`,
+/// `SPACINGTOMINSPAN`) as its ceiling. The values compared for equality (the exact spacings
+/// and the two span lengths of `EXACTSPANLENGTHSPACING`) have no such form and are left to the
+/// rounding of the other property lengths.
+fn routing_bounds(dbu: DbuPerMicron, table: &mut sc_lef::RoutingSpacingTable) {
+    use sc_lef::{RoutingTableKind, SpanAllowance, SpanRowEol};
+    let floor = |v: &mut f64| *v = threshold(dbu, *v);
+    let ceil = |v: &mut f64| *v = on_grid(dbu, *v, f64::ceil);
+    table.except_eol.iter_mut().for_each(ceil);
+    match &mut table.kind {
+        RoutingTableKind::ParallelRunLength {
+            lengths,
+            widths,
+            spacing,
+            except_within,
+        } => {
+            lengths.iter_mut().chain(widths).for_each(floor);
+            spacing.iter_mut().for_each(ceil);
+            for (lo, hi) in except_within.iter_mut().flatten() {
+                ceil(lo);
+                ceil(hi);
+            }
+        }
+        RoutingTableKind::TwoWidths { rows, .. } => {
+            for row in rows {
+                floor(&mut row.width);
+                row.prl.iter_mut().for_each(floor);
+                row.spacing.iter_mut().for_each(ceil);
+            }
+        }
+        RoutingTableKind::DirectionalSpanLength(t) => {
+            t.exact_span_lengths
+                .iter_mut()
+                .flat_map(|e| &mut e.prl)
+                .for_each(floor);
+            t.prl.iter_mut().for_each(floor);
+            for row in &mut t.rows {
+                floor(&mut row.span_length);
+                row.spacing.iter_mut().for_each(ceil);
+                if let Some(SpanAllowance::ToMinSpan(v)) = &mut row.allowance {
+                    ceil(v);
+                }
+                if let Some(SpanRowEol::Spacing(v)) = &mut row.eol {
+                    ceil(v);
+                }
+            }
+        }
+    }
+}
+
 /// `v` moved to the DBU grid by `round` (`floor` or `ceil`), in microns; a value that is
 /// already whole or is not finite is kept.
 fn on_grid(dbu: DbuPerMicron, v: f64, round: fn(f64) -> f64) -> f64 {
@@ -268,6 +321,9 @@ fn layer_rules(t: &Tech<'_>, l: &sc_lef::Layer, ctx: &mut Ctx) -> LayerRules {
                 *v = threshold(t.dbu, *v);
             }
         }
+    }
+    for table in &mut src.routing_spacing_tables {
+        routing_bounds(t.dbu, table);
     }
     let rounded = std::cell::Cell::new(0);
     let overflow = std::cell::Cell::new(false);
@@ -1010,6 +1066,99 @@ NONDEFAULTRULE clk
 END clk
 END LIBRARY
 ";
+
+    /// A bound of a routing spacing table moves to the grid like a classic threshold: a
+    /// "greater than" bound to its floor, a "less than" or "at least" bound to its ceiling,
+    /// without a note. Only a value compared for equality is rounded to the nearest DBU, halves
+    /// away from zero, and counted. Each value here is off the grid such that another of the
+    /// three rules gives another number.
+    #[test]
+    fn routing_spacing_tables_are_stored_in_dbu() {
+        use sc_db::library::{
+            RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanRowEol,
+            TwoWidthsRow,
+        };
+        let src = "\
+VERSION 5.8 ;
+UNITS DATABASE MICRONS 1000 ; END UNITS
+LAYER m1 TYPE ROUTING ; DIRECTION HORIZONTAL ; PITCH 1 ; WIDTH 0.2 ;
+  PROPERTY LEF58_SPACINGTABLE \"SPACINGTABLE PARALLELRUNLENGTH EXCEPTEOL 0.0702 -0.0402 0 0.3107
+    WIDTH 0 0.0502 0.0602 0.0602 WIDTH 0.1107 EXCEPTWITHIN 0.0702 0.1302 0.0502 0.0802 0.1402 ;
+    SPACINGTABLE TWOWIDTHS WIDTH 0 0.0402 0.0602 WIDTH 0.1207 PRL -0.0202 0.0602 0.3102 ;
+    SPACINGTABLE DIRECTIONALSPANLENGTH EXACTSPANLENGTHSPACING 0.0502 TO 0.0908 PRL -0.0012
+    0.0522 0.0548 PRL -0.0502 SPANLENGTH 0.0407 EXACTSPACING 0.0548 0.0702
+    SPANLENGTH 0.0907 SPACINGTOMINSPAN 0.0602 EXACTSELFSPACING 0.0558 EOLSPACING 0.0752
+    0.0802 ;\" ;
+END m1
+END LIBRARY
+";
+        let (rr, d) = run(src);
+        let [by_length, by_widths, by_span] = &rr.layers[0].routing_spacing_tables[..] else {
+            panic!("{d:?}")
+        };
+        assert_eq!(
+            *by_length,
+            RoutingSpacingTable {
+                wrong_direction: false,
+                same_mask: false,
+                except_eol: Some(71),
+                kind: RoutingTableKind::ParallelRunLength {
+                    lengths: vec![-41, 0, 310],
+                    widths: vec![0, 110],
+                    spacing: vec![51, 61, 61, 51, 81, 141],
+                    except_within: vec![None, Some((71, 131))],
+                },
+            }
+        );
+        let RoutingTableKind::TwoWidths { rows, .. } = &by_widths.kind else {
+            panic!("{by_widths:?}")
+        };
+        let row = |width, prl, spacing: [Dbu; 2]| TwoWidthsRow {
+            width,
+            prl,
+            spacing: spacing.to_vec(),
+        };
+        assert_eq!(
+            *rows,
+            [row(0, None, [41, 61]), row(120, Some(-21), [61, 311])]
+        );
+        let RoutingTableKind::DirectionalSpanLength(s) = &by_span.kind else {
+            panic!("{by_span:?}")
+        };
+        assert_eq!(s.prl, [-51]);
+        let exact = &s.exact_span_lengths[0];
+        assert_eq!(
+            (exact.from, exact.to, exact.prl, &exact.spacing[..]),
+            (50, 91, Some(-2), &[52, 55][..])
+        );
+        assert_eq!(
+            s.rows,
+            [
+                SpanLengthRow {
+                    span_length: 40,
+                    allowance: Some(SpanAllowance::Exact(55)),
+                    exact_self: None,
+                    eol: None,
+                    spacing: vec![71],
+                },
+                SpanLengthRow {
+                    span_length: 90,
+                    allowance: Some(SpanAllowance::ToMinSpan(61)),
+                    exact_self: Some(56),
+                    eol: Some(SpanRowEol::Spacing(76)),
+                    spacing: vec![81],
+                },
+            ]
+        );
+        assert_eq!(rr.layers[0].spacing_tables, []);
+        assert!(!has(&d, "LB0002", ""), "{d:?}");
+        // The two span lengths and the two spacings of the exact clause, EXACTSPACING and
+        // EXACTSELFSPACING.
+        assert!(
+            has(&d, "LB0084", "layer m1: 6 LEF58 property length(s)"),
+            "{d:?}"
+        );
+    }
 
     /// A property length off the grid is rounded to the nearest DBU, halves away from zero,
     /// with one note per layer; a whole one is exact; a classic statement is not rounded.

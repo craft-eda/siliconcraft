@@ -28,6 +28,9 @@ use crate::coverage::Support;
 use crate::scan::{Kind, Tok};
 use crate::{Span, num};
 
+#[path = "lef58_spacing.rs"]
+mod spacing;
+
 /// The context of the properties that a layer of another kind does not apply.
 const OTHER_KIND: &str = "LAYER PROPERTY OTHER KIND";
 
@@ -232,7 +235,6 @@ impl Reader<'_> {
         // Forms of a property name that belong to the other layer kind are lost as a whole.
         let lost_form = match (base, on) {
             ("SPACING", On::Cut) => Some(("LEF58_SPACING CUT", "SPACING")),
-            ("SPACINGTABLE", On::Routing) => Some(("LEF58_SPACINGTABLE ROUTING", "SPACINGTABLE")),
             _ => None,
         };
         if let Some((ctx, kw)) = lost_form
@@ -245,6 +247,8 @@ impl Reader<'_> {
         // define it, and the database reader does not apply it there (`lefinReader::layer`).
         let want = match base {
             "TYPE" => None,
+            // The routing and the cut layer each have their own tables.
+            "SPACINGTABLE" if on == On::Routing => None,
             "SPACING" | "EOLKEEPOUT" | "CORNERSPACING" | "WIDTHTABLE" | "PITCH"
             | "RIGHTWAYONGRIDONLY" | "RECTONLY" => Some(On::Routing),
             _ => Some(On::Cut),
@@ -257,6 +261,11 @@ impl Reader<'_> {
             };
             return Err(Self::lost_fail(ctx, base, span));
         }
+        let base = if base == "SPACINGTABLE" && on == On::Routing {
+            spacing::CTX
+        } else {
+            base
+        };
         let (own_name, mut rules) = match self.stack.last_mut() {
             Some(Frame::Layer(l)) => (l.name.clone(), std::mem::take(&mut l.rules)),
             _ => return Ok(()),
@@ -340,6 +349,7 @@ impl Reader<'_> {
             "RECTONLY" => self.p_rect_only(c, rules),
             "CUTCLASS" => self.p_cut_class(c, rules),
             "SPACINGTABLE" => self.p_cut_table(c, rules, own_name),
+            spacing::CTX => self.p_routing_table(c, rules),
             _ => self.p_enclosure(c, rules),
         };
         res.map(|()| std::mem::take(&mut c.events))
