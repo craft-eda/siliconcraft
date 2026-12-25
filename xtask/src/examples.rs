@@ -70,8 +70,9 @@ use crate::cmd;
 
 const GUIDE: &str = "docs/site/src/content/docs/guide";
 
-/// The longest a `run` block may take.
-pub const TIMEOUT: Duration = Duration::from_secs(120);
+/// The longest a `run` block may take: a guard against a hang, not a limit on the work. The wall
+/// time of a block depends on the load of the host.
+pub const TIMEOUT: Duration = Duration::from_mins(10);
 
 /// Variables a block may copy into another variable (`HD=$SC_SKY130_HD`).
 pub const VARS: &[&str] = &["SC_SKY130_HD", "SC_IHP_IO"];
