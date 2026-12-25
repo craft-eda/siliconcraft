@@ -336,7 +336,7 @@ pub(crate) fn comb_encoded(
 /// [`fuse`]): the signals inside a tree get no value. `external` lists the signals that
 /// something outside the nodes of `m` reads (the caller's registers, ports, cell pins and so
 /// on): they are never inside a tree. The registers, latches, clock gates, instances and ports
-/// that `m` has itself count too.
+/// that `m` has itself count too, and so does a signal that nothing reads: it is a result.
 ///
 /// # Errors
 ///
@@ -357,7 +357,7 @@ pub fn comb_fused(
         inputs,
         &BTreeMap::new(),
         m.has_z_source(),
-        Some(external),
+        Some(&[external, &fuse::results(m)].concat()),
         None,
     )
     .map(|(b, _)| b)
@@ -543,9 +543,10 @@ fn comb_inner(
             OpClass::Logic => {
                 logic::blast(&n.op, &args, width, enc, &rules, aig).map_err(|e| e.at_node(i))?
             }
-            OpClass::Arith => {
-                arith::blast_shared(&n.op, &args, width, enc, &rules, &mut dividers, aig)?
-            }
+            OpClass::Arith => match fuse_plan.cut.get(&i) {
+                Some(low) => cut_product(n, &args, (width as usize, *low), enc, rules, aig)?,
+                None => arith::blast_shared(&n.op, &args, width, enc, &rules, &mut dividers, aig)?,
+            },
             OpClass::Tristate => {
                 let (bits, drive) = blast_tristate(i, n, &args, enc, aig, &zmap, &drives, m)?;
                 drives.insert(n.out, drive);
@@ -582,6 +583,41 @@ fn comb_inner(
         },
         zmap,
     ))
+}
+
+/// A product of which only the `low` low bits are read: the product of the low bits of its operands, with
+/// the x of all of their bits (`fuse::Needs`).
+fn cut_product(
+    n: &crate::ir::Node,
+    args: &[&[XLit]],
+    (width, low): (usize, usize),
+    enc: Encoding,
+    rules: Rules,
+    aig: &mut AigBuilder,
+) -> Result<Vec<XLit>, Refusal> {
+    let above = |a: &&[XLit]| a.get(low..).unwrap_or_default().to_vec();
+    let mut xs = args.iter().flat_map(above).filter(|b| b.x != Lit::FALSE);
+    let mut none = arith::DivCache::default();
+    let w = u32::try_from(low).unwrap_or(u32::MAX);
+    if enc == Encoding::Two && xs.next().is_some() {
+        // Such a bit would be a free value of the result. No operand has one: its x rail is 0.
+        let w = u32::try_from(width).unwrap_or(u32::MAX);
+        return arith::blast_shared(&n.op, args, w, enc, &rules, &mut none, aig);
+    }
+    let cut: Vec<&[XLit]> = args.iter().map(|a| a.get(..low).unwrap_or(a)).collect();
+    let mut bits = arith::blast_shared(&n.op, &cut, w, enc, &rules, &mut none, aig)?;
+    let mut x = bits.first().map_or(Lit::FALSE, |b| b.x);
+    for b in args.iter().flat_map(above).filter(|b| b.x != Lit::FALSE) {
+        x = if x == Lit::FALSE {
+            b.x
+        } else {
+            !aig.and(!x, !b.x)
+        };
+    }
+    for b in &mut bits {
+        b.x = x;
+    }
+    Ok(fuse::unread(bits, width, x, aig))
 }
 
 #[cfg(feature = "mutation-controls")]

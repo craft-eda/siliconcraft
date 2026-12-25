@@ -1032,3 +1032,210 @@ pub fn check_fused_sums_z_operands_are_refused(rules: &Rules) -> Result<(), Stri
     }
     Ok(())
 }
+
+/// Random nodes of every op that passes a number of low bits on, of the widths `w`, and of some that
+/// do not. What no node reads is a result.
+fn random_module(rng: &mut Rng, nodes: usize) -> Case {
+    let mut x = B::new();
+    let mut below = |n: u32| (rng.next() >> 20) as u32 % n;
+    let mut of: Vec<(SigId, u32)> = Vec::new();
+    for _ in 0..4 {
+        let w = 1 + below(5);
+        of.push((x.sig(w), w));
+    }
+    let ins: Vec<SigId> = of.iter().map(|s| s.0).collect();
+    for _ in 0..nodes {
+        // Mostly what was made last, so that most signals have one reader.
+        let mut pick = |of: &[(SigId, u32)]| {
+            let n = of.len() as u32;
+            let back = if below(3) > 0 { below(3) } else { below(n) };
+            of[(n - 1 - back.min(n - 1)) as usize]
+        };
+        let ((a, wa), (b, wb)) = (pick(&of), pick(&of));
+        let c = pick(&of);
+        let w = wa.max(wb);
+        let to = |x: &mut B, (s, ws): (SigId, u32), signed: bool| {
+            if ws == w { s } else { x.ext(s, w, signed) }
+        };
+        let signed = below(2) == 0;
+        let (out, w) = match below(14) {
+            0..=3 => {
+                let (a, b) = (to(&mut x, (a, wa), signed), to(&mut x, (b, wb), signed));
+                (x.add(a, b, w), w)
+            }
+            4 => {
+                let (a, b) = (to(&mut x, (a, wa), signed), to(&mut x, (b, wb), signed));
+                (x.sub(a, b, w), w)
+            }
+            5 => (x.node(Op::Neg, &[a], wa), wa),
+            6 | 7 => {
+                let (a, b) = (to(&mut x, (a, wa), signed), to(&mut x, (b, wb), signed));
+                (x.mul(a, b, w), w)
+            }
+            8 | 9 if wa < 10 => {
+                let w = wa + 1 + below(3);
+                (x.ext(a, w, signed), w)
+            }
+            10 | 11 => {
+                let n = 1 + below(wa);
+                let lo = if below(3) > 0 { 0 } else { below(wa - n + 1) };
+                (x.node(Op::Slice { lo, width: n }, &[a], n), n)
+            }
+            12 if wa + wb <= 12 => (x.node(Op::Concat, &[a, b], wa + wb), wa + wb),
+            13 => {
+                let (a, b) = (to(&mut x, (a, wa), signed), to(&mut x, (b, wb), signed));
+                let s = x.node(Op::RedXor, &[c.0], 1);
+                let form = sc_equiv_model::ir::SelectForm::Cond;
+                (x.node(Op::Mux { form }, &[s, a, b], w), w)
+            }
+            _ => (x.shl(a, u64::from(below(wa + 1)), wa), wa),
+        };
+        of.push((out, w));
+    }
+    let out = of[of.len() - 1].0;
+    x.finish("random", out, &ins, Box::new(|_| 0))
+}
+
+/// Random sums of which only some bits are read have the value and the x of the chain in every result
+/// bit, and some of them have bits that nothing reads.
+///
+/// # Errors
+///
+/// The first difference from the chain, or no root with an unread bit.
+pub fn check_fused_sums_of_the_low_bits(rules: &Rules, seeds: u64) -> Result<(), String> {
+    let mut unread = 0;
+    for seed in 0..seeds {
+        let mut rng = Rng(0x51ed_270b_9f3c_a4d7 ^ (seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let nodes = 4 + seed as usize % 12;
+        let case = random_module(&mut rng, nodes);
+        let mut b = [AigBuilder::new(), AigBuilder::new()];
+        let mut inputs = [BTreeMap::new(), BTreeMap::new()];
+        for (b, inputs) in b.iter_mut().zip(&mut inputs) {
+            for s in &case.ins {
+                let w = case.m.sigs[s.index()].width;
+                let mut bit = |k| XLit {
+                    v: b.input(format!("v{}_{k}", s.0)),
+                    x: b.input(format!("x{}_{k}", s.0)),
+                };
+                inputs.insert(*s, (0..w).map(&mut bit).collect::<Vec<_>>());
+            }
+        }
+        let [ref mut bf, ref mut bc] = b;
+        let chain = rules.with_fuse_sums(false);
+        let fused = comb_fused(&case.m, Encoding::Dual, rules, bf, &inputs[0], &[]).unwrap();
+        let chain = comb_fused(&case.m, Encoding::Dual, &chain, bc, &inputs[1], &[]).unwrap();
+        let [af, ac] = b.map(|b| b.finish().unwrap());
+        unread += af
+            .inputs()
+            .filter(|(n, _)| n.starts_with("unread_"))
+            .count();
+        let read: Vec<SigId> = case.m.nodes.iter().flat_map(|n| n.args.clone()).collect();
+        let results = case.m.nodes.iter().map(|n| n.out);
+        let results: Vec<SigId> = results.filter(|s| !read.contains(s)).collect();
+        for round in 0..6 {
+            // The first inputs are those of the module, on both sides.
+            let words: Vec<u64> = (0..256).map(|_| rng.next()).collect();
+            let names: BTreeMap<u32, bool> =
+                af.inputs().map(|(n, v)| (v, n.starts_with('x'))).collect();
+            let mut leaf = |v: u32| {
+                let r = words[v as usize % 256];
+                let few =
+                    r & words[(v as usize * 7 + 3) % 256] & words[(v as usize * 11 + 5) % 256];
+                match names.get(&v) {
+                    Some(true) if round == 0 => 0,
+                    Some(true) => few,
+                    _ => r,
+                }
+            };
+            let (vf, vc) = (simulate(&af, &mut leaf), simulate(&ac, &mut leaf));
+            for s in &results {
+                for (i, (f, c)) in fused.sigs[s].iter().zip(&chain.sigs[s]).enumerate() {
+                    let (xf, xc) = (word(&vf, f.x), word(&vc, c.x));
+                    let differs = !xc & (word(&vf, f.v) ^ word(&vc, c.v));
+                    if xf != xc || differs != 0 {
+                        return Err(format!(
+                            "seed {seed}: bit {i} of signal {} is {} of the chain: {:?}",
+                            s.0,
+                            if xf == xc {
+                                "not the value"
+                            } else {
+                                "not the x"
+                            },
+                            case.m.nodes
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if unread == 0 {
+        return Err("no root with a bit that nothing reads".to_owned());
+    }
+    Ok(())
+}
+
+/// The low bits of a sum that the source computes in more bits have the circuit of the sum in these
+/// bits: with a product behind an extension, and a product of its own.
+///
+/// # Errors
+///
+/// Another structure.
+pub fn check_low_bits_have_the_narrow_circuit(rules: &Rules) -> Result<(), String> {
+    let (n, w) = (8u32, 11u32);
+    let sum = |wide: bool| {
+        let mut x = B::new();
+        let (a, b) = (x.sig(n), x.sig(n));
+        let (c, d) = (x.sig(5), x.sig(5));
+        let (sc, sd) = (x.ext(c, n, true), x.ext(d, n, true));
+        let p = x.mul(sc, sd, n);
+        let y = if wide {
+            let all = [a, b, p].map(|s| x.ext(s, w, true));
+            let s = x.add(all[0], all[1], w);
+            let s = x.add(s, all[2], w);
+            x.node(Op::Slice { lo: 0, width: n }, &[s], n)
+        } else {
+            let s = x.add(a, b, n);
+            x.add(s, p, n)
+        };
+        x.finish("low bits of a+b+c*d", y, &[a, b, c, d], Box::new(|_| 0))
+    };
+    let product = |wide: bool| {
+        let mut x = B::new();
+        let (a, b) = (x.sig(w), x.sig(w));
+        let low = |x: &mut B, s: SigId| x.node(Op::Slice { lo: 0, width: n }, &[s], n);
+        let y = if wide {
+            let p = x.mul(a, b, w);
+            low(&mut x, p)
+        } else {
+            let (a, b) = (low(&mut x, a), low(&mut x, b));
+            x.mul(a, b, n)
+        };
+        x.finish("low bits of a*b", y, &[a, b], Box::new(|_| 0))
+    };
+    for (name, of) in [
+        ("sum", &sum as &dyn Fn(bool) -> Case),
+        ("product", &product),
+    ] {
+        let gates = |wide: bool| {
+            let b = build(&of(wide), rules, Encoding::Two, false);
+            let ands = b.aig.num_ands();
+            let outs: Vec<Lit> = b.out.iter().map(|o| o.v).collect();
+            (ands, simulate(&b.aig, &mut |v| u64::from(v) * 0x9e37), outs)
+        };
+        let ((aw, vw, ow), (an, vn, on)) = (gates(true), gates(false));
+        if aw != an {
+            return Err(format!(
+                "{name}: {aw} gates for the low bits, {an} for the narrow one"
+            ));
+        }
+        // The free bits have variables of their own, so the literals differ. The values do not.
+        if ow
+            .iter()
+            .zip(&on)
+            .any(|(a, b)| word(&vw, *a) != word(&vn, *b))
+        {
+            return Err(format!("{name}: other values"));
+        }
+    }
+    Ok(())
+}

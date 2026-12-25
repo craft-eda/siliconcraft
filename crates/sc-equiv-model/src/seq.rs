@@ -1826,6 +1826,7 @@ fn encode(
         sub.clock_gates.clear();
         fold_wiring(&mut sub, &mut live, &values, &input_z)
             .and_then(|()| unroll_cycles(&mut sub, &mut live, &values))
+            .map(|()| fold_known(&mut sub, &input_z, folds_any_arms(rules)))
             .map_err(|e| {
                 let d = refusal_diag(&e);
                 match &e {
@@ -2467,8 +2468,10 @@ fn decide_by_constants(
 /// The signals that something other than the live nodes of the flat module reads after the
 /// blast: the registers, latches, clock gates, instances and ports, the nodes that the clock
 /// recognition took out of the live list, and the tables of `flat` (outputs, cell pins, reset
-/// values, named nets). A signal in a fused sum tree gets no value, so none
-/// of these may be inside one (`blast::fuse`).
+/// values). A signal in a fused sum tree gets no value, so none of these may be inside one, and the
+/// bits that nothing here reads have none that means something (`blast::fuse`). The named nets of
+/// `flat` are not here: they give names to registers by their signals, and nobody reads their
+/// values. A `logic unused = sum[34]` of the source is one.
 fn external_reads(flat: &Flat, fm: &crate::ir::Module, live: &[usize]) -> Vec<SigId> {
     let mut out: Vec<SigId> = Vec::new();
     let in_live: HashSet<usize> = live.iter().copied().collect();
@@ -2503,7 +2506,6 @@ fn external_reads(flat: &Flat, fm: &crate::ir::Module, live: &[usize]) -> Vec<Si
     out.extend(flat.cell_in.iter().map(|x| x.3));
     out.extend(flat.cell_clock.iter().map(|x| x.3));
     out.extend(flat.reg_mux.iter().flatten().map(|x| x.1));
-    out.extend(flat.net_bits.iter().map(|x| x.0));
     out.sort_unstable();
     out.dedup();
     out
@@ -2608,6 +2610,122 @@ fn fold_wiring(
         n.args = args;
     }
     Ok(())
+}
+
+#[cfg(feature = "mutation-controls")]
+fn folds_any_arms(rules: &Rules) -> bool {
+    rules.mutation() == Some(crate::rules::Mutation::FoldsAnyArms)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn folds_any_arms(_rules: &Rules) -> bool {
+    false
+}
+
+/// Rewrites nodes whose result is known from the text of the design, without a change of a bit:
+///
+/// - A conditional or a select whose arms are all one signal becomes a copy of it. IEEE 1800-2023
+///   11.4.11 merges the arms bit by bit under an x condition, and a bit merged with itself is itself, x
+///   included. A variable that a `case` gives its default again in an arm is one, and the sum below it
+///   is inside the tree of the sum above only without it (`blast::fuse`). The arms are compared
+///   through copies (a one-operand concatenation, a whole slice). A signal that may be z is left
+///   alone: under an x condition two z make an x.
+/// - Wiring that reads constants only, some of them with an x, becomes a constant. `{58{1'bx}}` says
+///   nothing about any of its bits. As a replication of one constant they would be one unknown bit
+///   (`blast::fill`), and gold could not take the value of the netlist in each of them.
+///
+/// Cost: one pass over the nodes, in topological order.
+fn fold_known(sub: &mut Module, input_z: &BTreeMap<SigId, Vec<bool>>, any_arms: bool) {
+    let zs = may_be_z(sub, input_z);
+    let def: HashMap<SigId, usize> = sub.nodes.iter().map(|n| n.out).zip(0..).collect();
+    let mut waits = vec![0u32; sub.nodes.len()];
+    let mut readers: Vec<Vec<usize>> = vec![Vec::new(); sub.nodes.len()];
+    for (i, n) in sub.nodes.iter().enumerate() {
+        for j in n.args.iter().filter_map(|a| def.get(a)) {
+            readers[*j].push(i);
+            waits[i] += 1;
+        }
+    }
+    let mut ready: Vec<usize> = (0..waits.len()).filter(|i| waits[*i] == 0).collect();
+    // What each signal is a copy of.
+    let mut of: HashMap<SigId, SigId> = HashMap::new();
+    while let Some(i) = ready.pop() {
+        for &u in &readers[i] {
+            waits[u] -= 1;
+            if waits[u] == 0 {
+                ready.push(u);
+            }
+        }
+        if let Some(c) = wired_constant(sub, &def, i) {
+            let n = &mut sub.nodes[i];
+            n.op = Op::Const(c);
+            n.args.clear();
+            continue;
+        }
+        let n = &sub.nodes[i];
+        let w = sub.sigs[n.out.index()].width;
+        let is_choice = matches!(n.op, Op::Mux { .. } | Op::Select { .. });
+        let copied: Option<Vec<SigId>> = match n.op {
+            Op::Concat | Op::Repl(1) | Op::Slice { lo: 0, .. } if n.args.len() == 1 => {
+                Some(n.args.clone())
+            }
+            Op::Mux { .. } => Some(n.args[1..].to_vec()),
+            Op::Select { .. } => {
+                let values = n.args.iter().skip(2).step_by(2);
+                Some(values.chain(n.args.last()).copied().collect())
+            }
+            _ => None,
+        };
+        let source = |s: &SigId| of.get(s).copied().unwrap_or(*s);
+        let Some(first) = copied.as_ref().and_then(|c| c.first()).map(source) else {
+            continue;
+        };
+        let one = any_arms || copied.iter().flatten().all(|s| source(s) == first);
+        if !one || zs.contains(&first) || sub.sigs[first.index()].width != w {
+            continue;
+        }
+        of.insert(n.out, first);
+        if is_choice {
+            let n = &mut sub.nodes[i];
+            n.op = Op::Concat;
+            n.args = vec![first];
+        }
+    }
+}
+
+/// The value of wiring node `i` when it reads constants only and has an x bit.
+fn wired_constant(m: &Module, def: &HashMap<SigId, usize>, i: usize) -> Option<Bits4> {
+    let n = &m.nodes[i];
+    if !matches!(
+        n.op,
+        Op::Concat | Op::Repl(_) | Op::Slice { .. } | Op::Ext { .. }
+    ) {
+        return None;
+    }
+    let constant = |s: &SigId| match &m.nodes[*def.get(s)?].op {
+        Op::Const(b) => Some(b.bits()),
+        _ => None,
+    };
+    // The last operand of a concatenation has the lowest bits.
+    let args: Vec<&[Bit4]> = n.args.iter().rev().map(constant).collect::<Option<_>>()?;
+    let all = args.concat();
+    if !all.contains(&Bit4::X) {
+        return None;
+    }
+    let w = m.sigs[n.out.index()].width as usize;
+    let bits: Vec<Bit4> = match n.op {
+        Op::Repl(k) => all.repeat(k as usize),
+        Op::Slice { lo, .. } => all.into_iter().skip(lo as usize).take(w).collect(),
+        Op::Ext { signed, .. } => {
+            let top = if signed { *all.last()? } else { Bit4::Zero };
+            all.into_iter()
+                .chain(std::iter::repeat(top))
+                .take(w)
+                .collect()
+        }
+        _ => all,
+    };
+    (bits.len() == w && bits.contains(&Bit4::X)).then(|| Bits4::new(bits))
 }
 
 /// Orders the cycles of words that remain after `fold_wiring` and are no cycles of bits (a

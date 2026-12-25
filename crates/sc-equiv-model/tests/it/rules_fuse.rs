@@ -39,6 +39,16 @@ fn wiring_that_changes_nothing_is_looked_through() {
 }
 
 #[test]
+fn sums_of_which_some_bits_are_read_equal_the_chain() {
+    check_fused_sums_of_the_low_bits(&Rules::exact(), 20_000).unwrap();
+}
+
+#[test]
+fn the_low_bits_of_a_wide_sum_have_the_narrow_circuit() {
+    check_low_bits_have_the_narrow_circuit(&Rules::exact()).unwrap();
+}
+
+#[test]
 fn a_signal_read_outside_the_nodes_ends_a_tree() {
     check_fused_sums_external_readers_end_a_tree(&Rules::exact()).unwrap();
 }

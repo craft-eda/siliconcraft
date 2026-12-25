@@ -16,6 +16,13 @@
 //!   constant: the shifted copies of the other factor at its canonical signed digits.
 //! - Constants meet in one integer placed at the end of the columns, then Dadda stages
 //!   (`mul::Matrix`) and the Brent-Kung adder.
+//! - A root of which only the low `n` bits are read is built with `n` columns: the low bits of a sum, a
+//!   difference and a product are those of the low bits of their operands. An extension from `n`
+//!   bits or more is then looked through, so `(35'(x) + 35'(a * b))[33:0]` of the source is the
+//!   sum with a product that synthesis makes of it. A product outside a tree is cut the same way.
+//!   What reads a signal is counted over the live nodes only (`Needs`).
+//!   The other bits of the root are fresh free inputs: a reader that this module does not know of
+//!   makes a claim fail and never hold.
 //! - x: the root x is the OR of the x bits of every placed leaf bit, in every result bit. A bit
 //!   counts when the shift since the nearest `add`, `sub` or `neg` above it leaves it inside the
 //!   width (the x of such a node is one literal for all its bits), and every bit of a product
@@ -47,6 +54,7 @@ enum Hook {
     TwoSharesFree,
     NoLookThrough,
     IgnoresExternal,
+    NarrowsTooFar,
 }
 
 #[cfg(feature = "mutation-controls")]
@@ -63,6 +71,7 @@ fn on(rules: Rules, h: Hook) -> bool {
             Hook::TwoSharesFree => M::FuseTwoSharesFree,
             Hook::NoLookThrough => M::FuseNoLookThrough,
             Hook::IgnoresExternal => M::FuseIgnoresExternal,
+            Hook::NarrowsTooFar => M::FuseNarrowsTooFar,
         })
 }
 
@@ -100,9 +109,9 @@ pub(crate) enum Leaf {
 pub(crate) struct Term {
     pub neg: bool,
     pub shift: usize,
-    /// The shift since the nearest `add`, `sub` or `neg` above the addend: the bits of the
-    /// addend that this shift pushes out of the width carry no x, as in the chain.
-    pub xshift: usize,
+    /// The low bits of the addend that carry x: those that no constant shift between it and the
+    /// nearest `add`, `sub` or `neg` above it pushes out of the width, as in the chain.
+    pub xbits: usize,
     pub leaf: Leaf,
 }
 
@@ -111,6 +120,8 @@ pub(crate) struct Term {
 pub(crate) struct Fused {
     pub leaves: Vec<SigId>,
     pub terms: Vec<Term>,
+    /// The low bits of the root that something reads: the columns that are built.
+    pub low: usize,
 }
 
 /// The plan of a module: the trees by root node, and the nodes inside them.
@@ -118,14 +129,110 @@ pub(crate) struct Fused {
 pub(crate) struct Plan {
     pub roots: BTreeMap<usize, Fused>,
     pub inner: BTreeSet<usize>,
+    /// The products outside a tree of which only some low bits are read, with their number.
+    pub cut: BTreeMap<usize, usize>,
 }
 
 struct Ctx<'a> {
     m: &'a Module,
     def: BTreeMap<SigId, usize>,
-    /// Readers of a signal: count and, when one, the node.
+    /// The live readers of a signal.
     count: Vec<u32>,
-    reader: Vec<Option<usize>>,
+    needs: Needs,
+}
+
+/// How many low bits of each signal have to have their value, 0 for a signal that nothing reads.
+///
+/// Only the ops whose low result bits depend on the low bits of an operand alone, in the value and in
+/// the x, pass a smaller number down: the wiring, and the arithmetic, whose x is one literal of all
+/// operand bits. (The x of a sum needs the x of every operand bit. That is exact in the bits that are
+/// not built too, and it depends on no value.) Every other op needs all bits of what it reads.
+struct Needs(Vec<usize>);
+
+impl Needs {
+    /// `outside` are the signals that something else than a node reads.
+    fn new(m: &Module, def: &BTreeMap<SigId, usize>, outside: &[SigId]) -> Needs {
+        let mut needs = Needs(vec![0; m.sigs.len()]);
+        for s in outside {
+            needs.raise(m, *s, usize::MAX);
+        }
+        // Each node after its readers. A cycle, which the blaster refuses, leaves nodes out.
+        let mut readers = vec![0u32; m.nodes.len()];
+        for n in &m.nodes {
+            for j in operands(n).filter_map(|a| def.get(&a)) {
+                readers[*j] += 1;
+            }
+        }
+        let mut ready: Vec<usize> = (0..readers.len()).filter(|i| readers[*i] == 0).collect();
+        let mut done = 0;
+        while let Some(i) = ready.pop() {
+            done += 1;
+            needs.pass_down(m, &m.nodes[i]);
+            for j in operands(&m.nodes[i]).filter_map(|a| def.get(&a)) {
+                readers[*j] -= 1;
+                if readers[*j] == 0 {
+                    ready.push(*j);
+                }
+            }
+        }
+        if done < m.nodes.len() {
+            for (n, s) in needs.0.iter_mut().zip(&m.sigs) {
+                *n = s.width as usize;
+            }
+        }
+        needs
+    }
+
+    fn of(&self, s: SigId) -> usize {
+        self.0.get(s.index()).copied().unwrap_or(0)
+    }
+
+    fn raise(&mut self, m: &Module, s: SigId, n: usize) {
+        if let Some(x) = self.0.get_mut(s.index()) {
+            // A signal that a live node reads is live, also when no bit of its value matters: its x does.
+            *x = (*x).max(n.max(1).min(width(m, s)));
+        }
+    }
+
+    fn pass_down(&mut self, m: &Module, n: &Node) {
+        let need = self.of(n.out);
+        if need == 0 {
+            return;
+        }
+        match &n.op {
+            Op::Slice { lo, .. } => self.raise(m, n.args[0], *lo as usize + need),
+            Op::Concat => {
+                let mut below = 0;
+                for a in n.args.iter().rev() {
+                    self.raise(m, *a, need.saturating_sub(below));
+                    below += width(m, *a);
+                }
+            }
+            Op::Ext { .. } | Op::Repl(_) | Op::Add | Op::Sub | Op::Neg | Op::Mul => {
+                for a in &n.args {
+                    self.raise(m, *a, need);
+                }
+            }
+            Op::Shl => {
+                self.raise(m, n.args[0], need);
+                self.raise(m, n.args[1], usize::MAX);
+            }
+            _ => {
+                for a in operands(n) {
+                    self.raise(m, a, usize::MAX);
+                }
+            }
+        }
+    }
+}
+
+/// The signals that a node reads.
+fn operands(n: &Node) -> impl Iterator<Item = SigId> + '_ {
+    let drive = match n.op {
+        Op::Tristate { en, d } => [Some(en), Some(d)],
+        _ => [None, None],
+    };
+    n.args.iter().copied().chain(drive.into_iter().flatten())
 }
 
 fn width(m: &Module, s: SigId) -> usize {
@@ -133,13 +240,6 @@ fn width(m: &Module, s: SigId) -> usize {
 }
 
 impl Ctx<'_> {
-    fn read(&mut self, s: SigId, node: Option<usize>) {
-        if let Some(c) = self.count.get_mut(s.index()) {
-            *c += 1;
-            self.reader[s.index()] = node;
-        }
-    }
-
     fn const_shift(&self, node: usize) -> Option<usize> {
         let n = &self.m.nodes[node];
         if n.op != Op::Shl {
@@ -161,41 +261,13 @@ impl Ctx<'_> {
         Some(v)
     }
 
-    fn single(&self, v: SigId) -> Option<usize> {
-        if self.count[v.index()] == 1 {
-            self.reader[v.index()]
-        } else {
-            None
-        }
-    }
-
-    /// Whether the value `v` is inside a tree: its only reader is an `add`, `sub` or `neg`, or a
-    /// constant `shl` that is inside one in turn (a loop, not a recursion: a chain of shifts of
-    /// any length takes no stack).
-    fn absorbed(&self, v: SigId) -> bool {
-        let mut v = v;
-        loop {
-            let Some(r) = self.single(v) else {
-                return false;
-            };
-            let n = &self.m.nodes[r];
-            match n.op {
-                Op::Add | Op::Sub | Op::Neg => return true,
-                Op::Shl if self.const_shift(r).is_some() && n.args.first() == Some(&v) => {
-                    v = n.out;
-                }
-                _ => return false,
-            }
-        }
-    }
-
-    /// Collects the addends under the roots `start` (value, subtracted, shift, shift since the
-    /// nearest `add`, `sub` or `neg` above) into `out`, in operand order, and the nodes inside
-    /// the tree into `skip`. An explicit stack, so the depth of the sum takes no stack: a
+    /// Collects the addends under the roots `start` (value, subtracted, shift, low bits that carry x)
+    /// into `out`, in operand order, and the nodes inside the tree of `low` columns into `skip`. A
+    /// value is inside when this is its only reader and it has all the columns. An explicit stack, so the depth of the sum takes no stack: a
     /// chain of 20000 additions is as cheap as one of three.
     fn collect(
         &self,
-        w: usize,
+        low: usize,
         rules: Rules,
         start: Vec<(SigId, bool, usize, usize)>,
         leaves: &mut Vec<SigId>,
@@ -203,13 +275,13 @@ impl Ctx<'_> {
         skip: &mut Vec<usize>,
     ) {
         let mut stack = start;
-        while let Some((v, neg, shift, xs)) = stack.pop() {
+        while let Some((v, neg, shift, xbits)) = stack.pop() {
             let mut plain = |s: SigId, ext: Ext| {
                 leaves.push(s);
                 out.push(Term {
                     neg,
                     shift,
-                    xshift: xs,
+                    xbits,
                     leaf: Leaf::Plain(leaves.len() - 1, ext),
                 });
             };
@@ -218,10 +290,11 @@ impl Ctx<'_> {
             let mut v = v;
             while !on(rules, Hook::NoLookThrough)
                 && self.count[v.index()] == 1
-                && width(self.m, v) == w
+                && width(self.m, v) >= low
             {
                 let Some(&j) = self.def.get(&v) else { break };
                 let n = &self.m.nodes[j];
+                let w = width(self.m, v);
                 let same = match &n.op {
                     Op::Concat | Op::Repl(1) => n.args.len() == 1,
                     Op::Slice { lo: 0, width: sw } => *sw as usize == w && n.args.len() == 1,
@@ -234,7 +307,8 @@ impl Ctx<'_> {
                 v = n.args[0];
             }
             let node = self.def.get(&v).copied();
-            let inner = self.count[v.index()] == 1 && width(self.m, v) == w;
+            let w = width(self.m, v);
+            let inner = self.count[v.index()] == 1 && w >= low;
             let Some(node) = node.filter(|_| inner) else {
                 plain(v, Ext::None);
                 continue;
@@ -244,17 +318,17 @@ impl Ctx<'_> {
                 Op::Add => {
                     skip.push(node);
                     for &a in n.args.iter().rev() {
-                        stack.push((a, neg, shift, 0));
+                        stack.push((a, neg, shift, usize::MAX));
                     }
                 }
                 Op::Sub if n.args.len() == 2 => {
                     skip.push(node);
-                    stack.push((n.args[1], !neg, shift, 0));
-                    stack.push((n.args[0], neg, shift, 0));
+                    stack.push((n.args[1], !neg, shift, usize::MAX));
+                    stack.push((n.args[0], neg, shift, usize::MAX));
                 }
                 Op::Neg if n.args.len() == 1 => {
                     skip.push(node);
-                    stack.push((n.args[0], !neg, shift, 0));
+                    stack.push((n.args[0], !neg, shift, usize::MAX));
                 }
                 Op::Mul if n.args.len() == 2 => {
                     skip.push(node);
@@ -263,27 +337,34 @@ impl Ctx<'_> {
                     out.push(Term {
                         neg,
                         shift,
-                        xshift: 0,
+                        xbits: usize::MAX,
                         leaf: Leaf::Product(leaves.len() - 2, leaves.len() - 1),
                     });
                 }
                 Op::Shl => match self.const_shift(node) {
                     Some(k) => {
-                        // A shift of `w` or more leaves nothing: the addend is 0. Its `shl`
-                        // stays a node of its own (it is not skipped), so that a z operand
-                        // is refused there as in the chain of ops.
-                        if let Some(sh) = shift.checked_add(k).filter(|sh| *sh < w) {
+                        // A shift out of the columns leaves no value. Out of the width it leaves
+                        // no x either: the addend is 0, and its `shl` stays a node of its own (it
+                        // is not skipped), so that a z operand is refused there as in the chain of
+                        // ops.
+                        let x = xbits.min(w).saturating_sub(k);
+                        if let Some(sh) = shift.checked_add(k).filter(|sh| *sh < low) {
                             skip.push(node);
-                            stack.push((n.args[0], neg, sh, xs.saturating_add(k)));
+                            stack.push((n.args[0], neg, sh, x));
+                        } else if x > 0 {
+                            plain(v, Ext::None);
                         }
                     }
                     None => plain(v, Ext::None),
                 },
                 Op::Ext { signed, .. } if n.args.len() == 1 => {
                     let x = n.args[0];
-                    if width(self.m, x) < w {
+                    if width(self.m, x) < low {
                         skip.push(node);
                         plain(x, if *signed { Ext::Sign } else { Ext::Zero });
+                    } else if width(self.m, x) < w {
+                        skip.push(node);
+                        stack.push((x, neg, shift, xbits));
                     } else {
                         plain(v, Ext::None);
                     }
@@ -294,87 +375,119 @@ impl Ctx<'_> {
     }
 }
 
+/// The signals that no node of `m` reads: the results of a module without a list of outside readers.
+pub(crate) fn results(m: &Module) -> Vec<SigId> {
+    let read: BTreeSet<SigId> = m.nodes.iter().flat_map(operands).collect();
+    let outs = m.nodes.iter().map(|n| n.out);
+    outs.filter(|s| !read.contains(s)).collect()
+}
+
 /// Finds the trees of a module.
 pub(crate) fn plan(m: &Module, external: &[SigId], rules: Rules) -> Plan {
-    let mut cx = Ctx {
-        m,
-        def: BTreeMap::new(),
-        count: vec![0; m.sigs.len()],
-        reader: vec![None; m.sigs.len()],
-    };
-    for (i, n) in m.nodes.iter().enumerate() {
-        cx.def.insert(n.out, i);
-    }
-    for (i, n) in m.nodes.iter().enumerate() {
-        for &a in &n.args {
-            cx.read(a, Some(i));
-        }
-        if let Op::Tristate { en, d } = n.op {
-            cx.read(en, Some(i));
-            cx.read(d, Some(i));
-        }
-    }
+    let mut outside: Vec<SigId> = m.ports.iter().map(|p| p.sig).collect();
     if !on(rules, Hook::IgnoresExternal) {
-        for s in external {
-            cx.read(*s, None);
-        }
-    }
-    for p in &m.ports {
-        cx.read(p.sig, None);
+        outside.extend(external);
     }
     for r in &m.regs {
-        for s in [
-            Some(r.clk),
-            Some(r.d),
-            r.en,
-            r.sync_rst.as_ref().map(|x| x.0),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            cx.read(s, None);
-        }
+        outside.extend([r.clk, r.d]);
+        outside.extend(r.en);
+        outside.extend(r.sync_rst.as_ref().map(|x| x.0));
         if let Some((a, _, v)) = &r.async_rst {
-            cx.read(*a, None);
-            cx.read(*v, None);
+            outside.extend([*a, *v]);
         }
     }
     for l in &m.latches {
-        cx.read(l.en, None);
-        cx.read(l.d, None);
+        outside.extend([l.en, l.d]);
     }
     for g in &m.clock_gates {
-        for s in [g.clk, g.en, g.te] {
-            cx.read(s, None);
-        }
+        outside.extend([g.clk, g.en, g.te]);
     }
     for inst in &m.insts {
-        for c in &inst.conns {
-            cx.read(c.sig, None);
+        outside.extend(inst.conns.iter().map(|c| c.sig));
+    }
+    let def: BTreeMap<SigId, usize> = m.nodes.iter().map(|n| n.out).zip(0..).collect();
+    let mut needs = Needs::new(m, &def, &outside);
+    if on(rules, Hook::NarrowsTooFar) {
+        needs.0.iter_mut().filter(|n| **n > 1).for_each(|n| *n -= 1);
+    }
+    let mut cx = Ctx {
+        m,
+        def,
+        count: vec![0; m.sigs.len()],
+        needs,
+    };
+    let live = |cx: &Ctx<'_>, n: &Node| cx.needs.of(n.out) > 0;
+    let nodes = m.nodes.iter().filter(|n| live(&cx, n)).flat_map(operands);
+    let read: Vec<SigId> = nodes.chain(outside).collect();
+    for s in read {
+        if let Some(c) = cx.count.get_mut(s.index()) {
+            *c += 1;
         }
     }
     let mut plan = Plan::default();
-    for (i, n) in m.nodes.iter().enumerate() {
-        if !matches!(n.op, Op::Add | Op::Sub | Op::Neg) || cx.absorbed(n.out) {
+    // A tree is found from its root, so each node comes after those that read it.
+    let mut order: Vec<usize> = Vec::new();
+    let mut readers = vec![0u32; m.nodes.len()];
+    for n in m.nodes.iter().filter(|n| live(&cx, n)) {
+        for j in operands(n).filter_map(|a| cx.def.get(&a)) {
+            readers[*j] += 1;
+        }
+    }
+    let is_top = |i: &usize| readers[*i] == 0 && live(&cx, &m.nodes[*i]);
+    let mut ready: Vec<usize> = (0..readers.len()).filter(is_top).collect();
+    while let Some(i) = ready.pop() {
+        order.push(i);
+        for j in operands(&m.nodes[i]).filter_map(|a| cx.def.get(&a)) {
+            readers[*j] -= 1;
+            if readers[*j] == 0 {
+                ready.push(*j);
+            }
+        }
+    }
+    for i in order {
+        let n = &m.nodes[i];
+        if plan.inner.contains(&i) {
             continue;
         }
-        let w = width(m, n.out);
+        let low = cx.needs.of(n.out);
+        if matches!(n.op, Op::Mul) && low < width(m, n.out) {
+            plan.cut.insert(i, low);
+        }
+        if !matches!(n.op, Op::Add | Op::Sub | Op::Neg) {
+            continue;
+        }
         let (mut leaves, mut terms, mut skip) = (Vec::new(), Vec::new(), Vec::new());
+        let all = usize::MAX;
         let start: Vec<(SigId, bool, usize, usize)> = match n.op {
-            Op::Add => n.args.iter().rev().map(|a| (*a, false, 0, 0)).collect(),
+            Op::Add => n.args.iter().rev().map(|a| (*a, false, 0, all)).collect(),
             Op::Sub if n.args.len() == 2 => {
-                vec![(n.args[1], true, 0, 0), (n.args[0], false, 0, 0)]
+                vec![(n.args[1], true, 0, all), (n.args[0], false, 0, all)]
             }
-            Op::Neg if n.args.len() == 1 => vec![(n.args[0], true, 0, 0)],
+            Op::Neg if n.args.len() == 1 => vec![(n.args[0], true, 0, all)],
             _ => continue,
         };
-        cx.collect(w, rules, start, &mut leaves, &mut terms, &mut skip);
+        cx.collect(low, rules, start, &mut leaves, &mut terms, &mut skip);
         let product = terms.iter().any(|t| matches!(t.leaf, Leaf::Product(..)));
         if terms.len() < 3 && !product {
             continue;
         }
         plan.inner.extend(skip);
-        plan.roots.insert(i, Fused { leaves, terms });
+        plan.roots.insert(i, Fused { leaves, terms, low });
+    }
+    // A node that nothing reads and that reads a signal without a value has none either.
+    let mut dead: Vec<Vec<usize>> = vec![Vec::new(); m.sigs.len()];
+    for (i, n) in m.nodes.iter().enumerate().filter(|(_, n)| !live(&cx, n)) {
+        for a in operands(n) {
+            dead[a.index()].push(i);
+        }
+    }
+    let mut work: Vec<usize> = plan.inner.iter().copied().collect();
+    while let Some(i) = work.pop() {
+        for j in std::mem::take(&mut dead[m.nodes[i].out.index()]) {
+            if plan.inner.insert(j) {
+                work.push(j);
+            }
+        }
     }
     plan
 }
@@ -388,11 +501,22 @@ pub(crate) fn root_node(m: &Module, root: usize, f: &Fused) -> Node {
     }
 }
 
-/// Builds the sum of a tree. `args[k]` are the bits of `leaves[k]`.
+/// The bits of a root that nothing reads: fresh free inputs after the bits in `low`, with the x of the
+/// root. A value that has a reader all the same proves nothing, because a claim is about every value of
+/// an input.
+pub(crate) fn unread(mut low: Vec<XLit>, w: usize, x: Lit, aig: &mut AigBuilder) -> Vec<XLit> {
+    while low.len() < w {
+        let v = aig.input(format!("unread_{}", aig.num_inputs()));
+        low.push(XLit { v, x });
+    }
+    low
+}
+
+/// Builds the sum of a tree. `args[k]` are the bits of `leaves[k]`, `width` is the width of the root.
 pub(crate) fn blast(
     f: &Fused,
     args: &[&[XLit]],
-    w: usize,
+    width: usize,
     two: bool,
     rules: Rules,
     aig: &mut AigBuilder,
@@ -401,6 +525,7 @@ pub(crate) fn blast(
         .iter()
         .map(|a| a.iter().map(|b| b.v).collect())
         .collect();
+    let w = f.low;
     let mut mat = Matrix::new(w);
     let mut xs: Vec<Lit> = Vec::new();
     let mut terms = f.terms.clone();
@@ -415,7 +540,7 @@ pub(crate) fn blast(
                 for (i, l) in v[k].iter().enumerate() {
                     let sign = ext == Ext::Sign && i + 1 == n && !on(rules, Hook::SignBitPositive);
                     put(&mut mat, i + sh, *l, t.neg ^ sign, rules);
-                    if i + t.xshift < w || on(rules, Hook::ShiftedOutBitsMakeX) {
+                    if i < t.xbits || on(rules, Hook::ShiftedOutBitsMakeX) {
                         xs.push(args[k][i].x);
                     }
                 }
@@ -493,7 +618,8 @@ pub(crate) fn blast(
     } else {
         None
     };
-    sum.into_iter()
+    let low = sum
+        .into_iter()
         .map(|r| {
             if !two {
                 XLit { v: r, x: xall }
@@ -508,7 +634,8 @@ pub(crate) fn blast(
                 XLit::defined(!aig.and(!p, !q))
             }
         })
-        .collect()
+        .collect();
+    unread(low, width, if two { Lit::FALSE } else { xall }, aig)
 }
 
 /// What an addend of a fused tree is, as the record of synthesis keeps it.
@@ -549,7 +676,7 @@ pub struct TreeShape {
 /// side's rules without the other shows.
 #[must_use]
 pub fn shapes(m: &Module) -> Vec<TreeShape> {
-    plan(m, &[], Rules::exact())
+    plan(m, &results(m), Rules::exact())
         .roots
         .iter()
         .map(|(root, f)| TreeShape {

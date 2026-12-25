@@ -93,6 +93,10 @@ pub enum Mutation {
     FuseNoLookThrough,
     /// A fused sum ignores the signals that the caller reads outside the nodes.
     FuseIgnoresExternal,
+    /// A fused sum leaves out the highest bit that is read of a root with unread bits.
+    FuseNarrowsTooFar,
+    /// A conditional or a select is a copy of its first arm, whatever the others are.
+    FoldsAnyArms,
     /// A conversion to a two-state type reads an x bit as 0 (the rule before the don't care rule). Mapping level.
     ConversionReadsZero,
     /// A conversion to a two-state type makes every bit x, also a defined one. Mapping level.

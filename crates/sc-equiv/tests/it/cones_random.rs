@@ -2071,6 +2071,7 @@ fn cones_random_ops_are_monotone() {
     use sc_equiv::model::blast::{Encoding, XLit, comb_fused};
     let runs: u64 = std::env::var("SC_MONO").map_or(3000, |v| v.parse().unwrap());
     let (mut refused, mut done, mut checks) = (0u32, 0u32, 0u64);
+    let mut with_unread = 0u32;
     for seed in 0..runs {
         let r = &mut R(seed.wrapping_mul(0x9E37_79B9));
         let mut b = B::new("top");
@@ -2115,13 +2116,26 @@ fn cones_random_ops_are_monotone() {
         let n = aig.num_inputs();
         let aig = aig.finish().unwrap();
         let vars: Vec<u32> = aig.inputs().map(|i| i.1).collect();
-        assert_eq!(n, 12);
+        // The bits of a sum that nothing reads are inputs too, and no output depends on one.
+        let mut unread = aig.inputs().skip(12);
+        assert!(unread.all(|(name, _)| name.starts_with("unread_")));
+        with_unread += u32::from(n > 12);
         // All 4096 assignments: (value, x) of each output bit.
         let mut out = vec![vec![(false, false, false, false); 4096]; a.len()];
         for block in 0..64 {
-            let v = sweep(&aig, &mut |k| {
-                pattern(vars.iter().position(|x| *x == k).unwrap(), block)
-            });
+            let sweep = |unread: u64| {
+                sweep(
+                    &aig,
+                    &mut |k| match vars.iter().position(|x| *x == k).unwrap() {
+                        at @ 0..12 => pattern(at, block),
+                        _ => unread,
+                    },
+                )
+            };
+            let (v, other) = (sweep(0), sweep(u64::MAX));
+            for l in a.iter().chain(&p).flat_map(|l| [l.v, l.x]) {
+                assert_eq!(word(&v, l), word(&other, l), "seed {seed}: {m:?}");
+            }
             for (o, (a, p)) in out.iter_mut().zip(a.iter().zip(&p)) {
                 let w = [a.v, a.x, p.v, p.x].map(|l| word(&v, l));
                 for lane in 0..64 {
@@ -2158,5 +2172,6 @@ fn cones_random_ops_are_monotone() {
             }
         }
     }
+    assert!(with_unread > 0, "no sum with a bit that nothing reads");
     println!("done {done} refused {refused} checks {checks}");
 }

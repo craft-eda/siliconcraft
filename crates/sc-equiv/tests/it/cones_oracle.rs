@@ -283,7 +283,7 @@ fn an_accepted_certificate_is_an_invariant_of_the_miter() {
 #[test]
 fn facts_are_a_part_of_the_invariant() {
     let env = |name: &str, d: u64| std::env::var(name).map_or(d, |v| v.parse().unwrap());
-    let (from, runs) = (env("SC_CONES_SEED", 1), env("SC_CONES_RUNS", 100));
+    let (from, runs) = (env("SC_CONES_SEED", 1), env("SC_CONES_RUNS", 200));
     let (mut accepted, mut needed) = (0, 0);
     for seed in from..from + runs {
         let Some(case) = draw_states(seed, &mut Count::default()) else {

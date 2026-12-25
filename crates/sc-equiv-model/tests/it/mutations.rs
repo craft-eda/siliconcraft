@@ -192,6 +192,10 @@ fn all_checks() -> Vec<Check> {
         ),
         ("seq::check_enable_holds", seq::check_enable_holds),
         (
+            "seq::check_choice_of_one_signal_is_a_copy",
+            seq::check_choice_of_one_signal_is_a_copy,
+        ),
+        (
             "seq::check_clock_none_combinational",
             seq::check_clock_none_combinational,
         ),
@@ -390,6 +394,13 @@ fn all_checks() -> Vec<Check> {
         ),
     ];
     let fuse: &[Check] = &[
+        ("fuse::check_fused_sums_of_the_low_bits", |r| {
+            fuse::check_fused_sums_of_the_low_bits(r, 500)
+        }),
+        (
+            "fuse::check_low_bits_have_the_narrow_circuit",
+            fuse::check_low_bits_have_the_narrow_circuit,
+        ),
         (
             "fuse::check_fused_sums_values",
             fuse::check_fused_sums_values,
@@ -469,6 +480,8 @@ fn place(m: Mutation) -> Place {
         | Mutation::FuseTwoSharesFree
         | Mutation::FuseNoLookThrough
         | Mutation::FuseIgnoresExternal
+        | Mutation::FuseNarrowsTooFar
+        | Mutation::FoldsAnyArms
         | Mutation::LabelXzTaintDropped => Place::Model,
         Mutation::UniqueViolationKeepsOld
         | Mutation::JumpOnXNotTaken
@@ -495,6 +508,14 @@ fn place(m: Mutation) -> Place {
 /// that fail).
 const MODEL_LEVEL: &[(Mutation, &str)] = &[
     (Mutation::FuseDropsBorrow, "fuse::check_fused_sums_values"),
+    (
+        Mutation::FoldsAnyArms,
+        "seq::check_async_reset_visible_in_active_step",
+    ),
+    (
+        Mutation::FuseNarrowsTooFar,
+        "fuse::check_fused_sums_of_the_low_bits",
+    ),
     (
         Mutation::FuseReversesTerms,
         "fuse::check_fused_sums_structure_is_pinned",
@@ -726,6 +747,8 @@ model_mutation_tests! {
     model_mutation_fuse_two_shares_free_is_caught => Mutation::FuseTwoSharesFree,
     model_mutation_fuse_no_look_through_is_caught => Mutation::FuseNoLookThrough,
     model_mutation_fuse_ignores_external_is_caught => Mutation::FuseIgnoresExternal,
+    model_mutation_fuse_narrows_too_far_is_caught => Mutation::FuseNarrowsTooFar,
+    model_mutation_folds_any_arms_is_caught => Mutation::FoldsAnyArms,
 }
 
 /// The table and the tests above agree: every model-level mutation has a test, and only those.
@@ -803,7 +826,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 49, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 51, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");

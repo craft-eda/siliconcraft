@@ -1949,3 +1949,97 @@ pub fn check_tristate_net_into_a_register_is_eqv0311(rules: &Rules) -> Res {
         ))
     }
 }
+
+/// Clause 11.4.11, Table 11-20: a bit merged with itself is itself, so a choice between arms that are
+/// all one signal is this signal, under an x condition too. The sum below the choice is then in the
+/// tree of the sum above it, and the bits of that sum that nothing reads change nothing: the source
+/// `y = (35'(a) + 35'(b) + 35'(p))[33:0]` with `p = a * b` given again in an arm has the gates of the sum of
+/// the low bits.
+pub fn check_choice_of_one_signal_is_a_copy(rules: &Rules) -> Res {
+    use sc_equiv_model::ir::SelectForm;
+    let (n, w) = (6u32, 7u32);
+    let design = |source: bool| {
+        let mut b = B::new("top");
+        let clk = b.input("clk", 1);
+        let (s, x, y) = (b.input("s", 1), b.input("x", n), b.input("y", n));
+        let (_, never) = b.reg(clk, s, 1);
+        let p = b.node(Op::Mul, &[x, y], n);
+        let z = if source {
+            // Copies of the product, one for each arm.
+            let c1 = b.node(Op::Concat, &[p], n);
+            let c2 = b.node(Op::Slice { lo: 0, width: n }, &[p], n);
+            let form = SelectForm::Cond;
+            let inner = b.node(Op::Mux { form }, &[s, c1, c2], n);
+            let label = b.konst(Bits4::from_u64(1, 1));
+            let (form, wild) = (SelectForm::Case, vec![]);
+            let p = b.node(Op::Select { form, wild }, &[never, label, inner, c1], n);
+            let all = [x, y, p].map(|a| {
+                b.node(
+                    Op::Ext {
+                        signed: true,
+                        width: w,
+                    },
+                    &[a],
+                    w,
+                )
+            });
+            let sum = b.node(Op::Add, &[all[0], all[1]], w);
+            let sum = b.node(Op::Add, &[sum, all[2]], w);
+            // Nothing reads the top bits, and the node that does is read by nothing.
+            let top = Op::Slice {
+                lo: n,
+                width: w - n,
+            };
+            let unused = b.node(top, &[sum], w - n);
+            b.0.sigs[unused.index()].name = Some(DeclName::parse("unused").unwrap());
+            b.node(Op::Slice { lo: 0, width: n }, &[sum], n)
+        } else {
+            let sum = b.node(Op::Add, &[x, y], n);
+            b.node(Op::Add, &[sum, p], n)
+        };
+        b.output("z", z);
+        (model(vec![b.0]), z)
+    };
+    let ((ms, zs), (mn, zn)) = (design(true), design(false));
+    let one = |m: &Model, z: SigId| encode(m, &pos("clk"), Encoding::Dual, rules, &[z]);
+    let (source, narrow) = (one(&ms, zs)?.0.num_ands(), one(&mn, zn)?.0.num_ands());
+    if source != narrow {
+        return Err(format!(
+            "{source} gates for the source, {narrow} for the sum"
+        ));
+    }
+    let numbers: Vec<(u64, u64)> = (0..64).map(|k| (k * 37 % 64, k * 11 % 64)).collect();
+    let steps: Vec<Vec<bool>> = { numbers.iter() }
+        .map(|(x, y)| cat(&[bits(1, x & 1), bits(n, *x), bits(n, *y)]))
+        .collect();
+    let want: Vec<Option<u64>> = { numbers.iter() }
+        .map(|(x, y)| Some((x + y + x * y) % 64))
+        .collect();
+    for enc in BOTH {
+        let (aig, _) = encode(&ms, &pos("clk"), enc, rules, &[zs])?;
+        // The bits that nothing reads are inputs after those of the design.
+        let more = aig.num_inputs() - steps[0].len();
+        let steps: Vec<Vec<bool>> = { steps.iter() }
+            .map(|s| cat(&[s.clone(), vec![true; more]]))
+            .collect();
+        let got = run(&ms, &pos("clk"), enc, rules, &steps, &[], &[zs])?;
+        expect_nums("a sum over a choice", &got, 0, &want)?;
+    }
+    // A value that may be z is no copy: under an x condition two z make an x.
+    let mut b = B::new("top");
+    let (clk, s) = (b.input("clk", 1), b.input("s", 1));
+    let z = b.konst(Bits4::repeat(Bit4::Z, 1));
+    let form = SelectForm::Cond;
+    let m = b.node(Op::Mux { form }, &[s, z, z], 1);
+    let out = b.node(Op::Not, &[m], 1);
+    b.output("o", out);
+    let _ = clk;
+    let m = model(vec![b.0]);
+    match encode(&m, &pos("clk"), Encoding::Dual, rules, &[out]) {
+        Err(e) if e.contains("EQV0311") => Ok(()),
+        r => Err(format!(
+            "a z into a `not` is refused, found {:?}",
+            r.map(|x| x.1)
+        )),
+    }
+}
