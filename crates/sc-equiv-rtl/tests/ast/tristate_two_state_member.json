@@ -1,0 +1,481 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "tristate_two_state_member",
+"kind": "Instance",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "tristate_two_state_member",
+"kind": "InstanceBody",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "e",
+"kind": "Port",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 4,
+"source_column": 24,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 e"
+},
+{
+"name": "e",
+"kind": "Net",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 4,
+"source_column": 24,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "a",
+"kind": "Port",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 5,
+"source_column": 24,
+"addr": 9,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "11 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 5,
+"source_column": 24,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 6,
+"source_column": 24,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13,
+"isSigned": false,
+"elementType": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 14,
+"isSigned": false
+},
+"range": "[3:0]"
+},
+"direction": "Out",
+"internalSymbol": "15 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 6,
+"source_column": 24,
+"addr": 15,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"lifetime": "Static"
+},
+{
+"name": "s_t",
+"kind": "TypeAlias",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 11,
+"source_column": 5,
+"addr": 16,
+"isSigned": false,
+"target": {
+"name": "",
+"kind": "PackedStructType",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 8,
+"source_column": 11,
+"addr": 17,
+"isSigned": false,
+"members": [
+{
+"name": "l",
+"kind": "Field",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 9,
+"source_column": 17,
+"addr": 18,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"lifetime": "Automatic",
+"bitOffset": 4,
+"fieldIndex": 0
+},
+{
+"name": "b",
+"kind": "Field",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 10,
+"source_column": 15,
+"addr": 19,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"lifetime": "Automatic",
+"bitOffset": 0,
+"fieldIndex": 1
+}
+]
+}
+},
+{
+"name": "pad",
+"kind": "Net",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 12,
+"source_column": 14,
+"addr": 20,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "s",
+"kind": "Variable",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 13,
+"source_column": 7,
+"addr": 21,
+"type": "16 tristate_two_state_member.s_t",
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 14,
+"source_column": 10,
+"addr": 22,
+"assignment": {
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 10,
+"source_column_end": 17,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"left": {
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"symbol": "15 y"
+},
+"right": {
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 14,
+"source_column_end": 17,
+"kind": "MemberAccess",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"member": "19 b",
+"value": {
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 14,
+"source_line_end": 14,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": "16 tristate_two_state_member.s_t",
+"symbol": "21 s"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 15,
+"source_column": 10,
+"addr": 23,
+"assignment": {
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 15,
+"source_line_end": 15,
+"source_column_start": 10,
+"source_column_end": 26,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"left": {
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 15,
+"source_line_end": 15,
+"source_column_start": 10,
+"source_column_end": 13,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "20 pad"
+},
+"right": {
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 15,
+"source_line_end": 15,
+"source_column_start": 16,
+"source_column_end": 26,
+"kind": "ConditionalOp",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"conditions": [
+{
+"expr": {
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 15,
+"source_line_end": 15,
+"source_column_start": 16,
+"source_column_end": 17,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 e"
+}
+}
+],
+"left": {
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 15,
+"source_line_end": 15,
+"source_column_start": 20,
+"source_column_end": 21,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "11 a"
+},
+"right": {
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 15,
+"source_line_end": 15,
+"source_column_start": 24,
+"source_column_end": 26,
+"kind": "UnbasedUnsizedIntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"value": "4'bzzzz"
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 16,
+"source_column": 10,
+"addr": 24,
+"assignment": {
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 16,
+"source_line_end": 16,
+"source_column_start": 10,
+"source_column_end": 25,
+"kind": "Assignment",
+"type": "16 tristate_two_state_member.s_t",
+"left": {
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 16,
+"source_line_end": 16,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": "16 tristate_two_state_member.s_t",
+"symbol": "21 s"
+},
+"right": {
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 16,
+"source_line_end": 16,
+"source_column_start": 14,
+"source_column_end": 25,
+"kind": "Concatenation",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 25,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[7:0]"
+},
+"operands": [
+{
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 16,
+"source_line_end": 16,
+"source_column_start": 15,
+"source_column_end": 19,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 13
+},
+"value": "4'b0",
+"constant": "4'b0"
+},
+{
+"source_file_start": "tristate_two_state_member.sv",
+"source_line_start": 16,
+"source_line_end": 16,
+"source_column_start": 21,
+"source_column_end": 24,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "20 pad"
+}
+]
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "26 tristate_two_state_member"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "tristate_two_state_member",
+"kind": "Definition",
+"source_file": "tristate_two_state_member.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 26,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
+}

@@ -324,6 +324,13 @@ pub struct ExprCtx<'a> {
     /// The members of the wires of the body found so far, by wire bit (the node of the port
     /// net and the bit). The body mapping turns them into the wires of the model.
     pub wire_members: BTreeMap<(NodeId, u32), Vec<sc_equiv_model::ir::WireMember>>,
+    /// Whether the design has three-state drivers, so that a conversion to a two-state type must
+    /// not be one of a net that can be z ([`ExprCtx::end_drive`]).
+    pub(crate) three_state: bool,
+    /// Whether a value that may be x was converted to a two-state type.
+    pub(crate) converts: bool,
+    /// These conversions in a design with three-state drivers: the value and the place.
+    pub(crate) converted: Vec<(SigId, String)>,
 }
 
 impl<'a> ExprCtx<'a> {
@@ -356,6 +363,9 @@ impl<'a> ExprCtx<'a> {
             wire_syms: BTreeMap::new(),
             wire_mode: false,
             wire_members: BTreeMap::new(),
+            three_state: false,
+            converts: false,
+            converted: Vec::new(),
         }
     }
 
@@ -429,6 +439,20 @@ impl<'a> ExprCtx<'a> {
             out,
         });
         Ok(out)
+    }
+
+    /// Notes that the value `s` is converted to a two-state type at `n`. The conversion is the
+    /// identity on a value with x bits, but a z does not pass it (6.11.2): without the check of
+    /// `crate::map::floats` the variable would carry the drive of a net that can be z.
+    pub(crate) fn end_drive(&mut self, s: SigId, n: &Node) {
+        if self.is_defined(s) {
+            return;
+        }
+        self.converts = true;
+        if self.three_state {
+            let at = crate::ast::place(&self.ast.files, n);
+            self.converted.push((s, at));
+        }
     }
 
     fn set_defined(&mut self, s: SigId, defined: bool) {
@@ -2123,6 +2147,10 @@ fn member_access(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
             ft.width,
         )?
     };
+    // A two-state member of a four-state struct or union is converted when it is read (7.2.1).
+    if vt.four_state && !ft.four_state {
+        ctx.end_drive(out, e);
+    }
     ctx.expect_width(e, out, ty.width, "the field")
 }
 
@@ -2795,6 +2823,9 @@ fn conversion(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         Some(_) => return Err(malformed(e, "conversionKind")),
     };
     let s = map_expr(ctx, operand)?;
+    if from.four_state && !to.four_state {
+        ctx.end_drive(s, e);
+    }
     let out = if to.width > from.width {
         let signed = if from.signed == to.signed {
             from.signed

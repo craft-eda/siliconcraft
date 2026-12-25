@@ -1,0 +1,1167 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "tristate_two_state_clock",
+"kind": "Instance",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 21,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "tristate_two_state_clock",
+"kind": "InstanceBody",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 21,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "clk",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 22,
+"source_column": 24,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 clk"
+},
+{
+"name": "clk",
+"kind": "Net",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 22,
+"source_column": 24,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "en",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 23,
+"source_column": 24,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "10 en"
+},
+{
+"name": "en",
+"kind": "Net",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 23,
+"source_column": 24,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "d",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 24,
+"source_column": 24,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[3:0]"
+},
+"direction": "In",
+"internalSymbol": "13 d"
+},
+{
+"name": "d",
+"kind": "Net",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 24,
+"source_column": 24,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "q",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 25,
+"source_column": 24,
+"addr": 14,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"direction": "Out",
+"internalSymbol": "15 q"
+},
+{
+"name": "q",
+"kind": "Variable",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 25,
+"source_column": 24,
+"addr": 15,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"lifetime": "Static"
+},
+{
+"name": "p",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 26,
+"source_column": 24,
+"addr": 16,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "17 p"
+},
+{
+"name": "p",
+"kind": "Net",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 26,
+"source_column": 24,
+"addr": 17,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "g",
+"kind": "Variable",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 28,
+"source_column": 9,
+"addr": 18,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "u_gate",
+"kind": "Instance",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 29,
+"source_column": 33,
+"addr": 19,
+"body": {
+"name": "tristate_two_state_clock_gate",
+"kind": "InstanceBody",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 20,
+"members": [
+{
+"name": "clk",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 4,
+"source_column": 18,
+"addr": 21,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "22 clk"
+},
+{
+"name": "clk",
+"kind": "Net",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 4,
+"source_column": 18,
+"addr": 22,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "en",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 5,
+"source_column": 18,
+"addr": 23,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "24 en"
+},
+{
+"name": "en",
+"kind": "Net",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 5,
+"source_column": 18,
+"addr": 24,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "gclk",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 6,
+"source_column": 18,
+"addr": 25,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "26 gclk"
+},
+{
+"name": "gclk",
+"kind": "Variable",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 6,
+"source_column": 18,
+"addr": 26,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "l",
+"kind": "Variable",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 8,
+"source_column": 9,
+"addr": 27,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 9,
+"source_column": 3,
+"addr": 28,
+"procedureKind": "AlwaysLatch",
+"body": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 16,
+"source_column_end": 34,
+"kind": "Conditional",
+"conditions": [
+{
+"expr": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 20,
+"source_column_end": 24,
+"kind": "UnaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "LogicalNot",
+"operand": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 21,
+"source_column_end": 24,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "22 clk"
+}
+}
+}
+],
+"check": "None",
+"ifTrue": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 26,
+"source_column_end": 34,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 26,
+"source_column_end": 33,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 26,
+"source_column_end": 27,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "27 l"
+},
+"right": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 31,
+"source_column_end": 33,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "24 en"
+},
+"isNonBlocking": true
+}
+}
+}
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 10,
+"source_column": 10,
+"addr": 29,
+"assignment": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 10,
+"source_column_end": 24,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 10,
+"source_column_end": 14,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "26 gclk"
+},
+"right": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 17,
+"source_column_end": 24,
+"kind": "BinaryOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"op": "BinaryAnd",
+"left": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 17,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "22 clk"
+},
+"right": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 23,
+"source_column_end": 24,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "27 l"
+}
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "30 tristate_two_state_clock_gate"
+},
+"connections": [
+{
+"port": {
+"name": "clk",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 4,
+"source_column": 18,
+"addr": 21,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "22 clk"
+},
+"expr": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 29,
+"source_line_end": 29,
+"source_column_start": 42,
+"source_column_end": 45,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 clk"
+}
+},
+{
+"port": {
+"name": "en",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 5,
+"source_column": 18,
+"addr": 23,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "24 en"
+},
+"expr": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 29,
+"source_line_end": 29,
+"source_column_start": 48,
+"source_column_end": 50,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 en"
+}
+},
+{
+"port": {
+"name": "gclk",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 6,
+"source_column": 18,
+"addr": 25,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "26 gclk"
+},
+"expr": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 29,
+"source_line_end": 29,
+"source_column_start": 58,
+"source_column_end": 59,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 29,
+"source_line_end": 29,
+"source_column_start": 58,
+"source_column_end": 59,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "18 g"
+},
+"right": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 29,
+"source_line_end": 29,
+"source_column_start": 58,
+"source_column_end": 59,
+"kind": "EmptyArgument",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+},
+"isNonBlocking": false
+}
+}
+]
+},
+{
+"name": "u_leaf",
+"kind": "Instance",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 30,
+"source_column": 33,
+"addr": 31,
+"body": {
+"name": "tristate_two_state_clock_leaf",
+"kind": "InstanceBody",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 13,
+"source_column": 8,
+"addr": 32,
+"members": [
+{
+"name": "ck",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 14,
+"source_column": 24,
+"addr": 33,
+"type": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 34,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "35 ck"
+},
+{
+"name": "ck",
+"kind": "Net",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 14,
+"source_column": 24,
+"addr": 35,
+"type": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 34
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "d",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 15,
+"source_column": 24,
+"addr": 36,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"direction": "In",
+"internalSymbol": "37 d"
+},
+{
+"name": "d",
+"kind": "Net",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 15,
+"source_column": 24,
+"addr": 37,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "q",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 16,
+"source_column": 24,
+"addr": 38,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"direction": "Out",
+"internalSymbol": "39 q"
+},
+{
+"name": "q",
+"kind": "Variable",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 16,
+"source_column": 24,
+"addr": 39,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 18,
+"source_column": 3,
+"addr": 40,
+"procedureKind": "AlwaysFF",
+"body": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 13,
+"source_column_end": 34,
+"kind": "Timed",
+"timing": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 15,
+"source_column_end": 25,
+"kind": "SignalEvent",
+"expr": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 23,
+"source_column_end": 25,
+"kind": "NamedValue",
+"type": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 34
+},
+"symbol": "35 ck"
+},
+"edge": "PosEdge"
+},
+"stmt": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 27,
+"source_column_end": 34,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 27,
+"source_column_end": 33,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"left": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 27,
+"source_column_end": 28,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"symbol": "39 q"
+},
+"right": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 18,
+"source_line_end": 18,
+"source_column_start": 32,
+"source_column_end": 33,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"symbol": "37 d"
+},
+"isNonBlocking": true
+}
+}
+}
+}
+],
+"definition": "41 tristate_two_state_clock_leaf"
+},
+"connections": [
+{
+"port": {
+"name": "ck",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 14,
+"source_column": 24,
+"addr": 33,
+"type": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 34
+},
+"direction": "In",
+"internalSymbol": "35 ck"
+},
+"expr": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 30,
+"source_line_end": 30,
+"source_column_start": 45,
+"source_column_end": 46,
+"kind": "Conversion",
+"conversionKind": "Implicit"       ,
+"type": {
+"name": "bit",
+"kind": "ScalarType",
+"addr": 34
+},
+"operand": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 30,
+"source_line_end": 30,
+"source_column_start": 45,
+"source_column_end": 46,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "18 g"
+}
+}
+},
+{
+"port": {
+"name": "d",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 15,
+"source_column": 24,
+"addr": 36,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"direction": "In",
+"internalSymbol": "37 d"
+},
+"expr": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 30,
+"source_line_end": 30,
+"source_column_start": 50,
+"source_column_end": 51,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"symbol": "13 d"
+}
+},
+{
+"port": {
+"name": "q",
+"kind": "Port",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 16,
+"source_column": 24,
+"addr": 38,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"direction": "Out",
+"internalSymbol": "39 q"
+},
+"expr": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 30,
+"source_line_end": 30,
+"source_column_start": 54,
+"source_column_end": 55,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"left": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 30,
+"source_line_end": 30,
+"source_column_start": 54,
+"source_column_end": 55,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"symbol": "15 q"
+},
+"right": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 30,
+"source_line_end": 30,
+"source_column_start": 54,
+"source_column_end": 55,
+"kind": "EmptyArgument",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+}
+},
+"isNonBlocking": false
+}
+}
+]
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 31,
+"source_column": 10,
+"addr": 42,
+"assignment": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 31,
+"source_line_end": 31,
+"source_column_start": 10,
+"source_column_end": 30,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 31,
+"source_line_end": 31,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "17 p"
+},
+"right": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 31,
+"source_line_end": 31,
+"source_column_start": 14,
+"source_column_end": 30,
+"kind": "ConditionalOp",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"conditions": [
+{
+"expr": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 31,
+"source_line_end": 31,
+"source_column_start": 14,
+"source_column_end": 16,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 en"
+}
+}
+],
+"left": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 31,
+"source_line_end": 31,
+"source_column_start": 19,
+"source_column_end": 23,
+"kind": "ElementSelect",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"value": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 31,
+"source_line_end": 31,
+"source_column_start": 19,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 12
+},
+"symbol": "13 d"
+},
+"selector": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 31,
+"source_line_end": 31,
+"source_column_start": 21,
+"source_column_end": 22,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 43,
+"isSigned": true
+},
+"value": "0",
+"constant": "0"
+}
+},
+"right": {
+"source_file_start": "tristate_two_state_clock.sv",
+"source_line_start": 31,
+"source_line_end": 31,
+"source_column_start": 26,
+"source_column_end": 30,
+"kind": "IntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 44,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[0:0]"
+},
+"value": "1'bz"
+}
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "45 tristate_two_state_clock"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "tristate_two_state_clock",
+"kind": "Definition",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 21,
+"source_column": 8,
+"addr": 45,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+},
+{
+"name": "tristate_two_state_clock_gate",
+"kind": "Definition",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 30,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+},
+{
+"name": "tristate_two_state_clock_leaf",
+"kind": "Definition",
+"source_file": "tristate_two_state_clock.sv",
+"source_line": 13,
+"source_column": 8,
+"addr": 41,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
+}

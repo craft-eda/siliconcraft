@@ -2790,16 +2790,38 @@ pub(crate) fn map_design(
     rules: Rules,
     opts: MapOptions,
 ) -> R<(Model, Vec<Diagnostic>, Facts)> {
-    map_design_inner(ast, top, cells, rules, opts).map_err(|d| crate::ast::locate(&ast.files, d))
+    let locate = |d| crate::ast::locate(&ast.files, d);
+    let mut mapped = map_design_inner(ast, top, cells, rules, opts, false).map_err(locate)?;
+    // A design with three-state drivers is mapped again with a record of its conversions to
+    // two-state types: which nets carry a drive shows only in the whole design.
+    let nodes = |m: &Module| m.nodes.iter().any(|n| matches!(n.op, Op::Tristate { .. }));
+    if mapped.converts && mapped.model.modules.iter().any(nodes) {
+        mapped = map_design_inner(ast, top, cells, rules, opts, true).map_err(locate)?;
+    }
+    Ok((mapped.model, mapped.notes, mapped.facts))
 }
 
+/// What one mapping of a design gives.
+struct Mapped {
+    model: Model,
+    notes: Vec<Diagnostic>,
+    facts: Facts,
+    /// Whether a value that may be x was converted to a two-state type.
+    converts: bool,
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the bodies, parents first"
+)]
 fn map_design_inner(
     ast: &Ast,
     top: &str,
     cells: Option<&CellLib>,
     rules: Rules,
     opts: MapOptions,
-) -> R<(Model, Vec<Diagnostic>, Facts)> {
+    three_state: bool,
+) -> R<Mapped> {
     let mut top_body = None;
     for id in ast.root_members() {
         let n = ast.node(id).map_err(one)?;
@@ -2848,11 +2870,16 @@ fn map_design_inner(
     let mut mapped = 0usize;
     let mut model_wires = BTreeMap::new();
     let mut notes = Vec::new();
+    let mut converts = false;
+    let mut bodies = BTreeMap::new();
     while let Some(Reverse(i)) = ready.pop() {
         let Some(mut bm) = d.bms[i].take() else {
             continue;
         };
+        bm.ctx.three_state = three_state;
         map_body(&mut bm, &mut d.infos, i, cells, rules, opts)?;
+        converts |= bm.ctx.converts;
+        let converted = std::mem::take(&mut bm.ctx.converted);
         notes.append(&mut bm.ctx.notes);
         let raw = std::mem::take(&mut bm.ctx.facts);
         facts.walk_visits += bm.ctx.fact_walk_visits;
@@ -2871,6 +2898,10 @@ fn map_design_inner(
                 sig: p.sig,
             })
             .collect();
+        if three_state {
+            let body = crate::map::floats::Body::new(&module, &converted);
+            bodies.insert(u32::try_from(i).unwrap_or(u32::MAX), body);
+        }
         crate::map::compact::run(&mut module)?;
         modules[i] = Some(module);
         mapped += 1;
@@ -2887,20 +2918,22 @@ fn map_design_inner(
             "a module body instantiates itself",
         )));
     }
+    crate::map::floats::check(&bodies)?;
     let model = Model {
         modules: modules.into_iter().flatten().collect(),
         top: ModuleId(0),
         wires: model_wires,
     };
-    Ok((
+    Ok(Mapped {
         model,
         notes,
-        Facts {
+        facts: Facts {
             unresolved: counts.unresolved,
             positions_dropped: counts.positions_dropped,
             ..facts
         },
-    ))
+        converts,
+    })
 }
 
 #[cfg(test)]

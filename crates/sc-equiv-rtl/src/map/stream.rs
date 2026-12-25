@@ -332,7 +332,7 @@ pub(crate) fn map_conversion(ctx: &mut ExprCtx<'_>, e: &Node, operand: &Node) ->
             ));
         }
     };
-    let s = two_state_constant(ctx, s, &[(to.width, to.four_state)])?;
+    let s = two_state_constant(ctx, s, &[(to.width, to.four_state)], e)?;
     match stream_order(ctx, e)? {
         Some(order) => {
             let parts = layout(&order);
@@ -347,8 +347,14 @@ pub(crate) fn map_conversion(ctx: &mut ExprCtx<'_>, e: &Node, operand: &Node) ->
 /// a streaming target, so the constant is found by folding. `parts` are the parts of `s`, the
 /// first one in the most significant bits, each with its bits and whether its type is
 /// four-state.
-fn two_state_constant(ctx: &mut ExprCtx<'_>, s: SigId, parts: &[(u32, bool)]) -> R<SigId> {
+fn two_state_constant(
+    ctx: &mut ExprCtx<'_>,
+    s: SigId,
+    parts: &[(u32, bool)],
+    at: &Node,
+) -> R<SigId> {
     let Some(value) = ctx.fold(s) else {
+        computed(ctx, s, parts, at)?;
         return Ok(s);
     };
     if value.is_two_valued() {
@@ -371,6 +377,20 @@ fn two_state_constant(ctx: &mut ExprCtx<'_>, s: SigId, parts: &[(u32, bool)]) ->
         })
         .collect();
     ctx.constant(Bits4::new(bits))
+}
+
+/// Notes the conversions of the value `s`, which is no constant, for the parts `parts` as in
+/// [`two_state_constant`]: a part of a two-state type is one ([`ExprCtx::end_drive`]).
+fn computed(ctx: &mut ExprCtx<'_>, s: SigId, parts: &[(u32, bool)], at: &Node) -> R<()> {
+    let mut hi = ctx.width(s);
+    for &(width, four_state) in parts {
+        hi -= width;
+        if !four_state && !ctx.is_defined(s) {
+            let piece = ctx.emit(Op::Slice { lo: hi, width }, &[s], width)?;
+            ctx.end_drive(piece, at);
+        }
+    }
+    Ok(())
 }
 
 /// The seeded fault: the zeros of a wider target are on the left of the stream.
@@ -420,7 +440,7 @@ impl Wiring {
         };
         let parts: Vec<Part> = self.parts.iter().map(|&(lo, w)| (lo + low, w)).collect();
         let s = wire(ctx, s, &parts)?;
-        two_state_constant(ctx, s, &self.states)
+        two_state_constant(ctx, s, &self.states, right)
     }
 }
 

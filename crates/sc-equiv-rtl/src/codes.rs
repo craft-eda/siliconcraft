@@ -444,7 +444,8 @@ pub const CODES: &[CodeInfo] = &[
                       (tri0, tri1, triand, trior, trireg, wand, wor), a charge strength, \
                       a drive strength that can decide a value (highz0, highz1, or a net \
                       with another driver), a z that passes a conversion that changes the \
-                      width, or a conditional that merges a concatenation of drivers with \
+                      width, a net of a three-state driver that is converted to a \
+                      two-state type, or a conditional that merges a concatenation of drivers with \
                       another value. Use a conditional assignment of z on a wire or tri net. \
                       Severity: error.",
     },

@@ -15,6 +15,7 @@ mod compact;
 pub mod constant;
 pub mod expr;
 pub mod facts;
+mod floats;
 pub mod hier;
 pub mod iface;
 pub mod init;

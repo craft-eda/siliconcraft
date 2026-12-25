@@ -442,3 +442,44 @@ fn undriven_gold_against_a_driven_impl_differs_in_the_enable() {
     }
     assert!(!f.contains(&"w[0].en".to_owned()), "{f:?}");
 }
+
+/// The codes that the model gives for a miter of `name` with itself.
+fn refusals(name: &str) -> Vec<String> {
+    let m = ok(name);
+    let e = build(&m, &m, &none(), &Rules::exact()).expect_err(name);
+    e.iter().map(|d| d.code().as_str().to_owned()).collect()
+}
+
+/// A z does not pass a conversion to a two-state type (6.11.2), also through a concatenation as a
+/// target, the port of an instance and a two-state member of a four-state struct (7.2.1). A clock
+/// that leaves an instance and enters a two-state port is no such net.
+#[test]
+fn a_three_state_net_in_a_two_state_variable_is_refused() {
+    for (name, at) in [
+        ("tristate_two_state", "tristate_two_state.sv:11:"),
+        (
+            "tristate_two_state_concat",
+            "tristate_two_state_concat.sv:7:",
+        ),
+        (
+            "tristate_two_state_member",
+            "tristate_two_state_member.sv:14:",
+        ),
+    ] {
+        let d = err(name);
+        assert_eq!(*d[0].code(), EQV0134, "{name}: {d:?}");
+        assert!(d[0].message.contains(at), "{name}: {}", d[0].message);
+    }
+    ok("tristate_two_state_clock");
+}
+
+/// A conditional reads both arms, so a net that can be z is refused there however few bits the
+/// condition changes, and the drive of an undriven net ends.
+#[test]
+fn the_drive_of_a_net_does_not_pass_a_conditional() {
+    let codes = refusals("tristate_partial");
+    assert!(codes.iter().all(|c| c == "EQV0311"), "{codes:?}");
+    let m = ok("undriven_partial");
+    let mm = build(&m, &m, &none(), &Rules::exact()).unwrap();
+    assert!(!bads(&mm.model).iter().any(|b| b.ends_with(".en")));
+}
