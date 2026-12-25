@@ -374,11 +374,6 @@ pub(crate) struct Options {
     /// Keep the written netlist and the constraint file in `signoff/` without the trial
     /// placement (`bench synth-compare` in a mode with no the stage `buffer`). Not with `signoff`.
     pub keep_netlist: bool,
-    /// Print the research table of `pulp/epfl_gap.rs` per EPFL circuit.
-    pub abc_scripts: bool,
-    /// Print the research table of `pulp/epfl_best.rs` per EPFL circuit: the best published
-    /// LUT-6 netlist against our cover, and our flow run on that netlist.
-    pub best: bool,
 }
 
 impl Options {
@@ -1044,10 +1039,6 @@ struct Env<'a> {
     mem_cap_mib: u64,
     /// The `OpenSTA` binary (`SC_OPENSTA`); `None`: its columns are not measured.
     opensta: Option<&'a Path>,
-    /// A package folder that holds the sources of the EPFL circuits in place of `pkg` (the
-    /// published netlists written as Verilog, `--best`); the manifest is still checked
-    /// against `pkg`.
-    job_pkg: Option<&'a Path>,
 }
 
 #[allow(
@@ -2010,16 +2001,6 @@ fn prepare(
             (job, Constraints::one(&sdc), flow_libs(env, &v.id, &work)?)
         }
         Corpus::RtlBench => rtl_bench_inputs(env, v, &work)?,
-        Corpus::Epfl => {
-            let sdc = work.join("buffering.sdc");
-            std::fs::write(&sdc, EMPTY_SDC)?;
-            let ev = super::epfl::variant_of(env.root, env.pkg, &v.id)?;
-            (
-                super::epfl::job(env.job_pkg.unwrap_or(env.pkg), &ev),
-                Constraints::one(&sdc),
-                flow_libs(env, &v.id, &work)?,
-            )
-        }
     };
     let mut sets = set_args_with(
         &v.id,
@@ -2218,126 +2199,9 @@ fn clean(work: &Path) {
     let _ = std::fs::remove_dir_all(work.join("out"));
 }
 
-/// The step after which a variant stops: `--to`, or `opt` (the stage `logic_opt`) for the EPFL
-/// corpus, whose circuits have no clock and no constraints.
+/// The step after which a variant stops: `--to`.
 fn stop_step(o: &Options) -> Option<String> {
-    match (&o.to, o.corpus) {
-        (Some(t), _) => Some(t.clone()),
-        (None, Corpus::Epfl) => Some("opt".to_owned()),
-        (None, _) => None,
-    }
-}
-
-/// The research table of `--best` for one EPFL circuit: the published netlist, its check and
-/// structure, and the synthesis flow run on it as Verilog (its own run folder below `work`,
-/// removed after the table is made).
-fn best_table(env: &Env, work: &Path, v: &Variant) -> Result<String> {
-    let verilog = {
-        let path = super::epfl_best::best_file(&v.id)?;
-        let bytes = std::fs::read(&path)?;
-        let (blif, _) = sc_blif::read(&bytes, &path.display().to_string())
-            .map_err(|ds| anyhow::anyhow!("{}: {}", ds[0].code().as_str(), ds[0].message))?;
-        super::epfl_best::to_verilog(&blif.model, &v.top)?
-    };
-    let pkg = work.join("best-pkg");
-    let file = pkg.join(&v.design).join(format!("{}.v", v.id));
-    std::fs::create_dir_all(file.parent().context("a folder")?)?;
-    std::fs::write(&file, verilog)?;
-    let logs = work.join("best-run");
-    std::fs::create_dir_all(&logs)?;
-    let env2 = Env {
-        job_pkg: Some(&pkg),
-        logs: &logs,
-        ..*env
-    };
-    let ran: Result<PathBuf, String> = match prepare(&env2, v, None) {
-        Err(e) => Err(format!("{e:#}")),
-        Ok((w2, sets, _)) => {
-            let (_, failed, _) = run_steps(&env2, v, &w2, &sets);
-            match failed {
-                Some((step, status, _, why)) => Err(format!(
-                    "step {step} ended {status:?}: {}",
-                    why.unwrap_or_default()
-                )),
-                None => Ok(w2),
-            }
-        }
-    };
-    let text = super::epfl_best::report(&super::epfl_best::Inputs {
-        id: &v.id,
-        top: &v.top,
-        work,
-        flow: ran.as_deref().map_err(String::clone),
-    });
-    if let Ok(w2) = &ran {
-        clean(w2);
-    }
-    text
-}
-
-/// The output `aig` of an EPFL row: the two-input ANDs and the levels of the AIG of the Bit IR in
-/// the checkpoint of the stage `logic_opt` (an XOR counted as three ANDs, as `bench aig-stats`
-/// counts). The circuits are one module, so per module and inlined agree.
-fn aig_output(env: &Env, work: &Path, top: &str) -> Result<(serde_json::Value, serde_json::Value)> {
-    use sc_bit::{BIT, BitIr};
-    let run = work.join("run-opt");
-    let cp = std::fs::read_dir(run.join("checkpoints"))
-        .with_context(|| format!("no checkpoint of the step opt under {}", run.display()))?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.extension().is_some_and(|e| e == "sckpt"))
-        .with_context(|| format!("no checkpoint file of the step opt under {}", run.display()))?;
-    let scratch = tempfile::tempdir()?;
-    let db = crate::footprint::open_db(&cp, scratch.path())?;
-    let snap = db.snapshot();
-    let ir = snap
-        .design
-        .ext::<BitIr>(&BIT)
-        .context("the checkpoint of the step opt has no Bit IR")?;
-    let stats = crate::aig_stats::analyse(ir, top, None, scratch.path(), 1)?;
-    let _ = env;
-    let lut6 = lut6_output(ir, top)?;
-    Ok((
-        serde_json::json!({
-            "ands": stats.per_module.plain.ands,
-            "levels": stats.per_module.plain.levels,
-        }),
-        lut6,
-    ))
-}
-
-/// The output `lut6` of an EPFL row: the LUT-6 cover of the Bit IR after the stage `logic_opt` in
-/// both modes (`size`: least tables; `depth`: least levels over the kept cuts, then least
-/// tables), each with the seconds it took, and checked against the Bit IR by simulation. A
-/// table that differs from its cone is an error of the row.
-fn lut6_output(ir: &sc_bit::BitIr, top: &str) -> Result<serde_json::Value> {
-    use sc_synth::map::lut::{LutMode, LutOpts, lut_check, lut_cover};
-    let m = ir
-        .modules()
-        .into_iter()
-        .find(|&m| ir.module_name(m) == top)
-        .with_context(|| format!("no module `{top}` in the Bit IR"))?;
-    let mut out = serde_json::Map::new();
-    for (name, mode) in [("size", LutMode::Size), ("depth", LutMode::Depth)] {
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "a measured wall time of the bench"
-        )]
-        let t = std::time::Instant::now();
-        let cover = lut_cover(ir, m, mode, &LutOpts::default())
-            .map_err(|e| anyhow::anyhow!("lut6 {name}: {}", e.message))?;
-        let secs = t.elapsed().as_secs_f64();
-        lut_check(ir, m, &cover, 16, 0x5C_E9F1).map_err(|e| anyhow::anyhow!("lut6 {name}: {e}"))?;
-        out.insert(
-            name.to_owned(),
-            serde_json::json!({
-                "luts": cover.luts.len(),
-                "levels": cover.levels,
-                "seconds": secs,
-            }),
-        );
-    }
-    Ok(serde_json::Value::Object(out))
+    o.to.clone()
 }
 
 /// The constraint file of the variant in the package; with an overlay of the corpus
@@ -2394,7 +2258,6 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 in_sdc: false,
             })
         }),
-        Corpus::Epfl => Ok(None),
     };
     let prepared = match &period {
         Ok(p) => prepare(env, v, p.as_ref().filter(|p| p.in_sdc).map(|p| p.ps)),
@@ -2407,32 +2270,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             (vec![row], Some(fail), None, None, None, BTreeMap::new())
         }
         Ok((_, sets, libs)) => {
-            let (mut steps, mut failed, mut outputs) = run_steps(env, v, &work, &sets);
-            if env.o.corpus == Corpus::Epfl && failed.is_none() {
-                match aig_output(env, &work, &v.top) {
-                    Ok((o, lut6)) => {
-                        outputs.insert("aig".to_owned(), o);
-                        outputs.insert("lut6".to_owned(), lut6);
-                        if env.o.abc_scripts {
-                            match super::epfl_gap::table(&work, &v.id, &v.top, 3000) {
-                                Ok(t) => print!("{t}"),
-                                Err(e) => println!("{}: abc scripts: {e:#}", v.id),
-                            }
-                        }
-                        if env.o.best {
-                            match best_table(env, &work, v) {
-                                Ok(t) => print!("{t}"),
-                                Err(e) => println!("{}: best netlist: {e:#}", v.id),
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        let (row, fail) = failed_step("aig", Status::Error, format!("{e:#}"));
-                        steps.push(row);
-                        failed = Some(fail);
-                    }
-                }
-            }
+            let (mut steps, mut failed, outputs) = run_steps(env, v, &work, &sets);
             // The netlist exists when the flow got past its last synthesis step, also when the
             // netlist check after it failed.
             let written = stop_step(env.o).is_none()
@@ -2485,7 +2323,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         }
     };
     let constraint_files = match env.o.corpus {
-        Corpus::Pulp | Corpus::Epfl => Vec::new(),
+        Corpus::Pulp => Vec::new(),
         Corpus::RtlBench => rtl_bench_constraints(env, &v.id)
             .ok()
             .flatten()
@@ -2547,10 +2385,6 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 Some("none: the flow read an empty constraint file".to_owned())
             }
             (None, Corpus::Pulp) => None,
-            (None, Corpus::Epfl) => Some(
-                "none: the suite has no clock; the rows stop after the stage `logic_opt`"
-                    .to_owned(),
-            ),
         },
         constraint_files,
         cpu_limit_s: Some(env.cpu_limit_s),
@@ -2583,22 +2417,12 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if o.corpus != Corpus::Pulp && (o.equiv.is_some() || o.signoff) {
         bail!("--equiv and --signoff need the clock and the constraints of the PULP corpus");
     }
-    if o.corpus == Corpus::Epfl && (o.to.is_some() || o.period_ps.is_some()) {
-        bail!(
-            "--to and --period-ps are not for the EPFL corpus: its rows stop after \
-             the stage `logic_opt` and have no clock"
-        );
-    }
-    if (o.best || o.abc_scripts) && o.corpus != Corpus::Epfl {
-        bail!("--best and --abc-scripts are research tables of the EPFL corpus");
-    }
     let pkg = o.corpus.package()?;
     let manifest = o.corpus.manifest();
     let text = read(&root.join(&manifest))?;
-    let (pulp, rtl, epfl);
-    let mut epfl_reference = None;
+    let (pulp, rtl);
     // The `[[cpu_limit]]` row of each selected variant for the kit.
-    let mut data_limits: BTreeMap<String, u64> = BTreeMap::new();
+    let data_limits: BTreeMap<String, u64>;
     let (variants, skipped): (Vec<Variant>, Vec<Skipped>) = match o.corpus {
         Corpus::Pulp => {
             pulp = Manifest::parse(&text)?;
@@ -2645,21 +2469,6 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 .collect();
             (run.into_iter().map(pulp_shaped).collect(), skipped)
         }
-        Corpus::Epfl => {
-            epfl = super::epfl::load(root, &pkg)?;
-            epfl_reference = Some(super::epfl::Reference::load(root, &epfl)?);
-            let (run, skipped) = select_in(
-                &epfl.variant,
-                o.corpus,
-                &o.variants,
-                o.max_cells,
-                &o.max_size,
-            )?;
-            (
-                run.into_iter().map(super::epfl::pulp_shaped).collect(),
-                skipped,
-            )
-        }
     };
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
@@ -2701,7 +2510,6 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         areas: &areas,
         o,
         opensta: opensta.as_deref(),
-        job_pkg: None,
     };
     let rows: Vec<Row> = variants.iter().map(|v| run_variant(&env, v)).collect();
     for r in &rows {
@@ -2713,34 +2521,6 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
                 .as_ref()
                 .map_or(String::new(), |s| format!(" at {s}"))
         );
-    }
-    if let Some(reference) = &epfl_reference {
-        let ours: Vec<_> = rows
-            .iter()
-            .map(|r| {
-                let id = r
-                    .design_id
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned();
-                (id, super::epfl::ours_of(&r.outputs))
-            })
-            .collect();
-        print!("\n{}", super::epfl::report(reference, &ours));
-        let luts: Vec<_> = rows
-            .iter()
-            .map(|r| {
-                let id = r
-                    .design_id
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned();
-                (id, super::epfl::lut6_of(&r.outputs))
-            })
-            .collect();
-        print!("\n{}", super::epfl::gap_report(reference, &luts));
     }
     Ok(logs)
 }
@@ -2785,8 +2565,6 @@ mod tests {
             period_ps: None,
             signoff: false,
             keep_netlist: false,
-            abc_scripts: false,
-            best: false,
         };
         let areas = BTreeMap::new();
         let data = BTreeMap::from([("big.v".to_owned(), 6000)]);
@@ -2814,7 +2592,6 @@ mod tests {
             o: &o,
             mem_cap_mib: 1024,
             opensta: None,
-            job_pkg: None,
         };
         ["big.v", "none.v"]
             .map(|id| {
@@ -3110,8 +2887,6 @@ mod tests {
             period_ps: None,
             signoff: false,
             keep_netlist: false,
-            abc_scripts: false,
-            best: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -3138,7 +2913,6 @@ mod tests {
             o: &o,
             mem_cap_mib: 1024,
             opensta: None,
-            job_pkg: None,
         };
         let vs = [
             broken_variant("a.nofilelist"),
@@ -3206,8 +2980,6 @@ mod tests {
             period_ps,
             signoff: false,
             keep_netlist: false,
-            abc_scripts: false,
-            best: false,
         };
         let (o, o2) = (mk(None), mk(Some(9000)));
         let areas = BTreeMap::new();
@@ -3237,7 +3009,6 @@ mod tests {
             o,
             mem_cap_mib: 1024,
             opensta: None,
-            job_pkg: None,
         };
         let mut v = broken_variant("a.nop");
         v.sky130_period_ps = None;
@@ -3303,8 +3074,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
-            abc_scripts: false,
-            best: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -3331,7 +3100,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             o: &o,
             mem_cap_mib: 1024,
             opensta: None,
-            job_pkg: None,
         };
         let r = run_variant(&env, &broken_variant("c.ok"));
         assert_eq!(
@@ -3405,8 +3173,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: true,
             keep_netlist: false,
-            abc_scripts: false,
-            best: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--signoff needs --buffering full"), "{text}");
@@ -3432,8 +3198,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: true,
             keep_netlist: false,
-            abc_scripts: false,
-            best: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(
@@ -3526,8 +3290,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
-            abc_scripts: false,
-            best: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--set run.threads is refused"), "{text}");
@@ -3625,8 +3387,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
-            abc_scripts: false,
-            best: false,
         };
         // The default flow has exactly one `map` stage, for area.
         let v = o.steps();
@@ -3979,8 +3739,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
-            abc_scripts: false,
-            best: false,
         };
         assert!(!o.steps().contains(&EQUIV_RECORD_STEP));
         o.equiv = Some(EquivRun {
@@ -4314,8 +4072,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
-            abc_scripts: false,
-            best: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -4342,7 +4098,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             o: &o,
             mem_cap_mib: 1024,
             opensta: None,
-            job_pkg: None,
         };
         // The libraries of the flow, with the view of a memory macro.
         let libs = FlowLibs {
@@ -4413,8 +4168,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
-            abc_scripts: false,
-            best: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -4441,7 +4194,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             o: &o,
             mem_cap_mib: 1024,
             opensta: None,
-            job_pkg: None,
         };
         f(&env, &broken_variant("serial_link.default"), &work)
     }
@@ -4638,8 +4390,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
-            abc_scripts: false,
-            best: false,
         };
         let steps = o.steps();
         let at = |n: &str| steps.iter().position(|s| *s == n).unwrap();
@@ -4716,8 +4466,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             period_ps: None,
             signoff: false,
             keep_netlist: false,
-            abc_scripts: false,
-            best: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -4744,7 +4492,6 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             o: &o,
             mem_cap_mib: 1024,
             opensta: None,
-            job_pkg: None,
         };
         let (_, sets, _) = prepare(&env, &v, None).unwrap();
         assert!(
@@ -4778,7 +4525,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             occamy_sets.contains(&"frontend.allow_use_before_declare=true".to_owned()),
             "occamy.q2c2 must carry allow_use_before_declare: {occamy_sets:?}"
         );
-        // Empty frontend knobs (e.g. EPFL or rtl-bench without flags) add no slang knobs.
+        // Empty frontend knobs (e.g. rtl-bench without flags) add no slang knobs.
         let empty_sets = set_args_with("adder", &[], &[], None, &BTreeMap::new(), None).unwrap();
         assert!(
             empty_sets.iter().all(|s| !s.starts_with("frontend.")),

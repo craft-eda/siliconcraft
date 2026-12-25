@@ -54,7 +54,6 @@
         # The RTL frontend corpus: Ibex, the EPFL suite and sv-tests (`bench/frontend`).
         ibex-src = pkgs.callPackage ./nix/ibex-src.nix { };
         epfl = pkgs.callPackage ./nix/epfl.nix { };
-        epfl-best = pkgs.callPackage ./nix/epfl-best.nix { };
         # The clock domain crossing FIFO of the pinned gate-level designs (`bench/designs`).
         common-cells-src = pkgs.callPackage ./nix/common-cells-src.nix { };
         sv-tests = pkgs.callPackage ./nix/sv-tests.nix { };
@@ -306,7 +305,6 @@
         synth = default.overrideAttrs (_: {
           SC_IBEX = self.packages.${pkgs.stdenv.hostPlatform.system}.ibex-src;
           SC_EPFL = self.packages.${pkgs.stdenv.hostPlatform.system}.epfl;
-          SC_EPFL_BEST = self.packages.${pkgs.stdenv.hostPlatform.system}.epfl-best;
           SC_SV_TESTS = self.packages.${pkgs.stdenv.hostPlatform.system}.sv-tests;
           SC_COMMON_CELLS = self.packages.${pkgs.stdenv.hostPlatform.system}.common-cells-src;
           SC_PULP_BENCH = self.packages.${pkgs.stdenv.hostPlatform.system}.pulp-bench;

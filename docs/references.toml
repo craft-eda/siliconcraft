@@ -932,13 +932,6 @@ pages = "185-201"
 year = 1986
 doi = "10.1016/0196-6774(86)90003-9"
 
-[amaru15]
-authors = ["Luca Amaru", "Pierre-Emmanuel Gaillardon", "Giovanni De Micheli"]
-title = "The EPFL Combinational Benchmark Suite"
-venue = "International Workshop on Logic Synthesis (IWLS)"
-year = 2015
-url = "https://infoscience.epfl.ch/record/207551/files/IWLS15.pdf"
-
 [pillmeier02]
 authors = ["Matthew R. Pillmeier", "Michael J. Schulte", "E. George Walters III"]
 title = "Design alternatives for barrel shifters"
