@@ -31,6 +31,7 @@ pub mod area_extract;
 pub mod balance;
 pub mod bitnet;
 pub mod body_strash;
+pub mod cofactor;
 pub mod cut;
 pub mod cut_bank;
 pub mod dar;
@@ -54,6 +55,7 @@ pub(crate) mod fx;
 #[cfg(any(test, feature = "testing"))]
 pub mod inc;
 pub mod isop;
+pub mod late_cofactor;
 pub mod net;
 pub mod network;
 pub mod npn;
@@ -86,9 +88,11 @@ pub use body_strash::{
     KernelPar, Pass1Report, Pass2Report, StrashFaults, StrashOpts, StrashRun, strash_module,
     strash_module_with,
 };
+pub use cofactor::{CANDIDATES, CofactorParams, CofactorStats, cofactor_in};
 pub use expand_xor::expand_xor_in;
 pub use fraig::{FraigParams, fraig_in};
 pub use functional_reduction::{FrParams, FrStats, functional_reduction_in};
+pub use late_cofactor::{LateError, LateParams, LateRoot, LateStats, late_cofactor_in};
 #[cfg(any(test, feature = "testing"))]
 pub use net::from_aig;
 pub use net::{Gate, Kind, NetError, Prices, isomorphic, reachable_gates, simulate};

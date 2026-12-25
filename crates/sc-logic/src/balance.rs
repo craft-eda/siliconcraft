@@ -347,7 +347,7 @@ impl<'a, N: Rebuild> Run<'a, N> {
 
     /// `Abc_NodeBalance_rec` without the recursion: the leaves of a supergate are done in order,
     /// each before the next, so the gates are made in the order of ABC.
-    fn balance_from(&mut self, root: u32) {
+    pub(crate) fn balance_from(&mut self, root: u32) {
         if self.copy[root as usize] != NO_IMAGE {
             return;
         }

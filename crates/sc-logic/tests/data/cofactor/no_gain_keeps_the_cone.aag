@@ -1,0 +1,18 @@
+# RUN: cofactor -a 0:0
+# MUTATE: cofactor.no_gain
+aag 7 4 0 1 3
+2
+4
+6
+8
+15
+10 4 2
+12 8 6
+14 13 11
+# CHECK: inputs 4
+# CHECK-NEXT: outputs 1
+# CHECK-NEXT: ands 3
+# CHECK-NEXT: xors 0
+# CHECK-NEXT: depth 2
+# CHECK-NEXT: arrival 2
+# CHECK-NEXT: input 0 readers 1 height 2

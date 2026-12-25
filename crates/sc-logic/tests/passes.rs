@@ -3,12 +3,19 @@
 //! pass tests".
 //!
 //! A case file holds a `RUN:` line (the pass and its options: `strash`, `balance`,
-//! `rewrite [-z]`, `resub [-K k] [-N n] [-z]`), the input as ASCII AIGER (read through
+//! `sop_balance`, `rewrite [-z]`, `resub [-K k] [-N n] [-z]`, `cofactor [-a i:level]... [-d d]
+//! [-w w]`), the input as ASCII AIGER (read through
 //! `sc-aiger`, no other text form) and either `CHECK` lines on the printed statistics (inputs,
 //! outputs, ANDs, XORs, depth) or an `EXPECT-REF:` line that names the recorded output of the
 //! published tool, compared node for node (`isomorphic`) or by function (`equivalent`). Every case
 //! also gets a function check of the result against the input: the simulation of `sc-sim`
 //! (exhaustive up to 16 inputs) and a proof by `sc-sat` on the miter.
+//!
+//! `cofactor` is the one pass here with input arrivals (`-a i:level`, input `i` at `level`) and
+//! fault hooks: a `MUTATE:` line names a fault of `cofactor_in` (`cofactor.polarity`,
+//! `cofactor.no_gain`, `cofactor.window`, `cofactor.earliest`). Its statistics add the level of
+//! the latest output under the arrivals (`arrival`) and, for each input `-a` names, its readers
+//! and the most gates between it and an output (`input i readers r height h`).
 //!
 //! `SC_BLESS=1` writes the `CHECK` lines of the current output into the file. Re-recording the
 //! references is `sc_logic::parity::regenerate_cases` (the ignored tests that run ABC).
@@ -22,19 +29,24 @@
     reason = "test code; the harness gives the text by value"
 )]
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use datatest_stable::Utf8Path;
 use sc_kernel::Job;
 use sc_lit::{Case, Failure, Outcome, run_case};
 use sc_logic::balance::balance_net;
+use sc_logic::cofactor::cofactor_net;
 use sc_logic::inc::IncAig;
 use sc_logic::net::from_aig;
 use sc_logic::parity::{equivalent, read_aig};
 use sc_logic::resub::{ResubParams, resub_net};
 use sc_logic::rwr::{RewriteParams, rewrite_net};
 use sc_logic::sop_balance::sop_balance_net;
-use sc_logic::{BalanceParams, Kind, SopBalanceParams, depth, isomorphic};
+use sc_logic::{
+    AigOps, BalanceParams, CofactorParams, Fanouts, Faults, Kind, Network, SopBalanceParams,
+    Storage, depth, isomorphic,
+};
 use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver, gates};
 
 fn fail(code: &str, message: impl Into<String>) -> Failure {
@@ -45,8 +57,39 @@ fn fail(code: &str, message: impl Into<String>) -> Failure {
     }
 }
 
-/// The pass of a `RUN:` line, run on the input network.
-fn run_pass(run: &str, x: &IncAig) -> Result<IncAig, Failure> {
+/// The faults of `cofactor_in` that a `MUTATE:` line names.
+fn fault_of(name: &str) -> Option<Faults> {
+    let mut f = Faults::default();
+    match name {
+        "cofactor.polarity" => f.cofactor_polarity_swapped = true,
+        "cofactor.no_gain" => f.cofactor_no_gain = true,
+        "cofactor.window" => f.cofactor_window_unbounded = true,
+        "cofactor.earliest" => f.cofactor_earliest = true,
+        _ => return None,
+    }
+    Some(f)
+}
+
+/// The arrivals of a `RUN:` line: each `-a i:level`.
+fn arrivals(run: &str) -> Result<Vec<(u32, u32)>, Failure> {
+    let words: Vec<&str> = run.split_whitespace().collect();
+    let mut out = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        if *w != "-a" {
+            continue;
+        }
+        let pair = words
+            .get(i + 1)
+            .and_then(|p| p.split_once(':'))
+            .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+            .ok_or_else(|| fail("RUN", format!("`-a` needs `input:level` in `{run}`")))?;
+        out.push(pair);
+    }
+    Ok(out)
+}
+
+/// The pass of a `RUN:` line, run on the input network with the faults of a `MUTATE:` line.
+fn run_pass(run: &str, x: &IncAig, faults: Faults) -> Result<IncAig, Failure> {
     let words: Vec<&str> = run.split_whitespace().collect();
     let zeros = words.contains(&"-z");
     let number = |flag: &str, default: u32| -> Result<u32, Failure> {
@@ -71,6 +114,14 @@ fn run_pass(run: &str, x: &IncAig) -> Result<IncAig, Failure> {
             },
         )
         .0),
+        Some("cofactor") => {
+            let params = CofactorParams {
+                depth: number("-d", 16)?,
+                window: number("-w", 64)? as usize,
+                candidates: sc_logic::CANDIDATES,
+            };
+            Ok(cofactor_net(x, &arrivals(run)?, &params, faults).0)
+        }
         Some("resub") => {
             let p = ResubParams::new(number("-K", 8)?, number("-N", 1)?);
             Ok(resub_net(x.clone(), if zeros { p.zeros() } else { p })
@@ -84,17 +135,56 @@ fn run_pass(run: &str, x: &IncAig) -> Result<IncAig, Failure> {
     }
 }
 
-/// The statistics that the `CHECK` lines read.
-fn stats(x: &IncAig) -> String {
+/// The statistics that the `CHECK` lines read; with arrivals, the lines of `cofactor` too.
+fn stats(x: &IncAig, arrivals: &[(u32, u32)]) -> String {
     let y = x.cleanup_dangling();
     let ands = y.gates().filter(|(_, g)| g.kind == Kind::And).count();
     let xors = y.gates().count() - ands;
     let d = depth(&y);
-    format!(
+    let mut out = format!(
         "inputs {}\noutputs {}\nands {ands}\nxors {xors}\ndepth {d}\n",
         y.num_inputs(),
         y.outputs().len()
-    )
+    );
+    if arrivals.is_empty() {
+        return out;
+    }
+    let n = y.num_ids() as usize;
+    let order = y.dfs();
+    let longest = |start: &dyn Fn(u32) -> Option<u32>| -> u32 {
+        let mut at: Vec<Option<u32>> = (0..n)
+            .map(|v| start(u32::try_from(v).unwrap_or(0)))
+            .collect();
+        for &v in &order {
+            if let Some(g) = y.gate_of(v) {
+                at[v as usize] = g
+                    .fanins
+                    .iter()
+                    .filter_map(|f| at[f.node() as usize])
+                    .max()
+                    .map(|l| l + 1);
+            }
+        }
+        y.outputs()
+            .iter()
+            .filter_map(|o| at[o.node() as usize])
+            .max()
+            .unwrap_or(0)
+    };
+    let level_of = |v: u32| {
+        (0..y.num_inputs())
+            .find(|&i| y.input_node(i) == v)
+            .map(|i| arrivals.iter().find(|a| a.0 == i).map_or(0, |a| a.1))
+            .or((v == 0).then_some(0))
+    };
+    let _ = writeln!(out, "arrival {}", longest(&level_of));
+    for &(i, _) in arrivals {
+        let node = y.input_node(i);
+        let readers = y.num_fanouts(node);
+        let height = longest(&|v| (v == node).then_some(0));
+        let _ = writeln!(out, "input {i} readers {readers} height {height}");
+    }
+    out
 }
 
 /// The proof by `sc-sat`: the miter of the two networks, one variable for each node, the
@@ -184,15 +274,13 @@ fn aag_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
         .parent()
         .map_or_else(|| Path::new(".").to_owned(), |p| p.as_std_path().to_owned());
     let run = |case: &Case, mutation: Option<&str>| -> Result<Outcome, Failure> {
-        if let Some(m) = mutation {
-            return Err(Failure {
+        let faults = match mutation {
+            None => Faults::default(),
+            Some(m) => fault_of(m).ok_or_else(|| Failure {
                 bad_request: true,
-                ..fail(
-                    "RUN",
-                    format!("sc-logic has no fault hook, so `MUTATE: {m}` names nothing"),
-                )
-            });
-        }
+                ..fail("RUN", format!("`MUTATE: {m}` names no fault of sc-logic"))
+            })?,
+        };
         let aig = sc_aiger::read(case.input.as_bytes(), "case").map_err(|ds| {
             fail(
                 "AIGER",
@@ -200,9 +288,9 @@ fn aag_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
             )
         })?;
         let input = from_aig(&aig).map_err(|e| fail("NET", e.to_string()))?;
-        let output = run_pass(&case.run, &input)?;
+        let output = run_pass(&case.run, &input, faults)?;
         Ok(Outcome {
-            printed: stats(&output),
+            printed: stats(&output, &arrivals(&case.run)?),
             function: same_function(&input, &output),
             reference: reference(&dir, case, &output),
         })

@@ -1,0 +1,23 @@
+# RUN: cofactor -a 0:6
+# MUTATE: cofactor.polarity
+aag 11 6 0 2 5
+2
+4
+6
+8
+10
+12
+22
+16
+14 5 3
+16 15 6
+18 17 9
+20 19 10
+22 20 12
+# CHECK: inputs 6
+# CHECK-NEXT: outputs 2
+# CHECK-NEXT: ands 11
+# CHECK-NEXT: xors 0
+# CHECK-NEXT: depth 5
+# CHECK-NEXT: arrival 8
+# CHECK-NEXT: input 0 readers 3 height 2

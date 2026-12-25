@@ -173,6 +173,29 @@ pub struct Faults {
     /// [`crate::sop_balance::sop_balance_in`] gives a frozen gate cuts and a form like any other
     /// AND gate, so a frozen gate is built again as a sum of products.
     pub sop_frozen_not_boundary: bool,
+    /// [`crate::cofactor::cofactor_in`] swaps the cofactors under the select: the select signal
+    /// at 1 picks the cofactor made with it at 0.
+    pub cofactor_polarity_swapped: bool,
+    /// [`crate::cofactor::cofactor_in`] replaces a root by its best select also when the select
+    /// is not at a lower level than the root.
+    pub cofactor_no_gain: bool,
+    /// [`crate::cofactor::cofactor_in`] builds the cofactors of a window of any size.
+    pub cofactor_window_unbounded: bool,
+    /// [`crate::cofactor::cofactor_in`] takes the first candidate whose select is at a lower
+    /// level, not the one of the lowest level.
+    pub cofactor_earliest: bool,
+    /// [`crate::late_cofactor::late_cofactor_in`] puts a gate without an arrival of the caller
+    /// at level 0, not one above its latest fanin.
+    pub late_unfixed_at_zero: bool,
+    /// [`crate::late_cofactor::late_cofactor_in`] charges a root the gates of its trial, not
+    /// the gates its commit made, so the cofactors two roots share are paid twice.
+    pub late_made_per_trial: bool,
+    /// [`crate::late_cofactor::late_cofactor_in`] commits every root with a gain, whatever the
+    /// budget of gates.
+    pub late_budget_ignored: bool,
+    /// [`crate::late_cofactor::late_cofactor_in`] ranks a root by its arrival gain, not capped
+    /// at its negative slack.
+    pub late_gain_uncapped: bool,
     /// A sweep ([`crate::fraig::fraig_in`]) merges a node with its representative on the strength
     /// of the simulation alone: a pair is taken as proved without a SAT call.
     pub sweep_unproved: bool,
