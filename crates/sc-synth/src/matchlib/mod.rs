@@ -22,6 +22,7 @@ pub use sc_logic::npn;
 pub mod tie;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::RwLock;
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::LibCellId;
@@ -218,6 +219,59 @@ pub struct MatchLib {
     areas: Vec<f64>,
     /// The cells with several outputs, indexed or left out.
     multi: MultiIndex,
+    /// The canonical forms the matches have searched so far.
+    canon: CanonMemo,
+}
+
+/// The most functions [`CanonMemo`] keeps: 48 bytes each in a map, a few megabytes in all.
+const CANON_MEMO_MAX: usize = 1 << 16;
+
+/// The canonical form of the functions that [`MatchLib::matches`] was asked for, by `(k, bits)`.
+/// A cover asks for the same functions in every region and every round, and the search of a
+/// function of six inputs visits 46080 transforms. The form is a pure function of the key, so
+/// which thread fills an entry, and whether it is found, changes no result. At most `max`
+/// entries are kept ([`CANON_MEMO_MAX`]); a function past that is searched at every call. A
+/// clone of the library starts with an empty memo.
+#[derive(Debug)]
+struct CanonMemo {
+    forms: RwLock<BTreeMap<(u8, u64), (u64, npn::Transform)>>,
+    max: usize,
+}
+
+impl Default for CanonMemo {
+    fn default() -> CanonMemo {
+        CanonMemo {
+            forms: RwLock::new(BTreeMap::new()),
+            max: CANON_MEMO_MAX,
+        }
+    }
+}
+
+impl Clone for CanonMemo {
+    fn clone(&self) -> CanonMemo {
+        CanonMemo {
+            forms: RwLock::new(BTreeMap::new()),
+            max: self.max,
+        }
+    }
+}
+
+impl CanonMemo {
+    /// The canonical form of the function `bits` of `k` variables with the first transform
+    /// that gives it ([`canonical`]); `bits` has no bit above row `2^k`.
+    fn form(&self, bits: u64, k: u8) -> (u64, npn::Transform) {
+        let key = (k, bits);
+        if let Some(v) = self.forms.read().ok().and_then(|m| m.get(&key).copied()) {
+            return v;
+        }
+        let v = canonical(bits, k);
+        if let Ok(mut m) = self.forms.write()
+            && m.len() < self.max
+        {
+            m.insert(key, v);
+        }
+        v
+    }
 }
 
 /// The truth table `(k, bits)` of a single-output combinational cell with 1 to 6 inputs, each
@@ -804,6 +858,7 @@ impl MatchLib {
             signatures: BTreeSet::new(),
             areas: Vec::new(),
             multi: MultiIndex::new(Vec::new()),
+            canon: CanonMemo::default(),
         }
     }
 
@@ -896,6 +951,7 @@ impl MatchLib {
             signatures,
             areas,
             multi: MultiIndex::new(multi),
+            canon: CanonMemo::default(),
             classes: f.classes,
             inverter,
             flops: f.flops,
@@ -947,7 +1003,7 @@ impl MatchLib {
         if !self.may_match(tt, k) {
             return Vec::new();
         }
-        let (canon, from_target) = canonical(tt & mask(k), k);
+        let (canon, from_target) = self.canon.form(tt & mask(k), k);
         let Some(class) = self.classes.get(&(k, canon)) else {
             return Vec::new();
         };
@@ -975,7 +1031,7 @@ impl MatchLib {
         if !(1..=6).contains(&k) {
             return &[];
         }
-        let (canon, _) = canonical(tt & mask(k), k);
+        let (canon, _) = self.canon.form(tt & mask(k), k);
         self.excluded.get(&(k, canon)).map_or(&[], Vec::as_slice)
     }
 
@@ -1011,7 +1067,7 @@ impl MatchLib {
     #[must_use]
     pub fn smallest(&self, tt: u64, k: u8) -> Option<(LibCellId, f64)> {
         self.classes
-            .get(&(k, canonical(tt & mask(k), k).0))
+            .get(&(k, self.canon.form(tt & mask(k), k).0))
             .and_then(|v| v.first())
             .map(|m| (m.cell, m.area))
     }
@@ -1032,7 +1088,7 @@ impl MatchLib {
         if !self.may_match(tt, k) {
             return Vec::new();
         }
-        let (canon, _) = canonical(tt & mask(k), k);
+        let (canon, _) = self.canon.form(tt & mask(k), k);
         let Some(class) = self.classes.get(&(k, canon)) else {
             return Vec::new();
         };
@@ -1288,5 +1344,78 @@ mod tests {
             );
             assert!(lib.matches_all(f, k).len() >= class.len());
         }
+    }
+    /// A function that was asked for once is not searched again, whichever of the queries asks,
+    /// and the answers are those of the search. The key is the number of inputs and the rows:
+    /// the same rows as a function of two and of three inputs are two entries.
+    #[test]
+    fn the_canonical_form_of_a_function_is_searched_once() {
+        let lib = MatchLib::new(&sky130(), &DontUse::none()).unwrap();
+        // A function of each class, under a transform that is not the identity.
+        let fs: Vec<(u8, u64)> = lib
+            .classes
+            .keys()
+            .map(|&(k, canon)| {
+                let mut perm = [0u8, 1, 2, 3, 4, 5];
+                perm[..usize::from(k)].rotate_left(1);
+                let t = npn::Transform {
+                    perm,
+                    in_neg: 1,
+                    out_neg: true,
+                };
+                (k, npn::apply(canon, k, &t))
+            })
+            .collect();
+        assert!(
+            fs.iter().any(|f| f.0 >= 4),
+            "the library has cells of four inputs"
+        );
+        let first: Vec<Vec<Match>> = fs.iter().map(|&(k, f)| lib.matches(f, k)).collect();
+        let searched = npn::work::steps();
+        for (&(k, f), want) in fs.iter().zip(&first) {
+            assert_ne!(want.as_slice(), []);
+            assert_eq!(&lib.matches(f, k), want);
+            assert_eq!(
+                lib.smallest(f, k).map(|c| c.0),
+                want.first().map(|m| m.cell)
+            );
+            let _ = lib.excluded(f, k);
+        }
+        assert_eq!(npn::work::steps(), searched, "a function asked for again");
+        // The memo answers as the search does: a clone starts empty and searches again.
+        let fresh = lib.clone();
+        for (&(k, f), want) in fs.iter().zip(&first) {
+            assert_eq!(&fresh.matches(f, k), want);
+        }
+        assert!(npn::work::steps() > searched, "a clone has an empty memo");
+        // The same rows with another number of inputs are another function.
+        let (two, three) = (lib.matches(0b0110, 2), lib.matches(0b0110, 3));
+        assert_eq!(
+            (lib.matches(0b0110, 2), lib.matches(0b0110, 3)),
+            (two.clone(), three.clone())
+        );
+        let plain = MatchLib::new(&sky130(), &DontUse::none()).unwrap();
+        assert_eq!(plain.matches(0b0110, 3), three);
+        assert_eq!(plain.matches(0b0110, 2), two);
+    }
+
+    /// The memo keeps at most its bound: a function past it is searched at every call and the
+    /// answer is the same.
+    #[test]
+    fn the_memo_of_canonical_forms_stops_at_its_bound() {
+        let mut lib = MatchLib::new(&sky130(), &DontUse::none()).unwrap();
+        lib.canon.max = 2;
+        let fs: Vec<(u8, u64)> = lib.classes.keys().map(|&(k, c)| (k, c)).take(5).collect();
+        assert_eq!(fs.len(), 5);
+        let first: Vec<Vec<Match>> = fs.iter().map(|&(k, f)| lib.matches(f, k)).collect();
+        assert_eq!(lib.canon.forms.read().unwrap().len(), 2);
+        let before = npn::work::steps();
+        let again: Vec<Vec<Match>> = fs.iter().map(|&(k, f)| lib.matches(f, k)).collect();
+        assert_eq!(again, first);
+        assert!(
+            npn::work::steps() > before,
+            "the functions past the bound are searched"
+        );
+        assert_eq!(lib.canon.forms.read().unwrap().len(), 2);
     }
 }
