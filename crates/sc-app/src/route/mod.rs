@@ -7,6 +7,7 @@ mod antenna_repair;
 mod check;
 mod detailed;
 mod eco;
+mod diodes;
 pub(crate) mod estimate;
 mod extract;
 mod global;
@@ -27,6 +28,7 @@ pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     sc_api::command::Registry::add_knobs(reg, sc_route::RouteMazeKnobs::defs());
     antenna::add(reg);
     antenna_repair::add(reg);
+    diodes::add(reg);
     check::add(reg);
     detailed::add(reg);
     eco::add(reg);

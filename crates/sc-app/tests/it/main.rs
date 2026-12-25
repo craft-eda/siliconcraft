@@ -95,6 +95,7 @@ mod route_check;
 mod route_detailed;
 mod route_detailed_blocked;
 mod route_eco;
+mod route_diodes;
 mod route_estimate;
 mod route_global;
 mod route_map;
