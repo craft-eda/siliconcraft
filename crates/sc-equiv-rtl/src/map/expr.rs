@@ -2973,17 +2973,25 @@ impl ExprCtx<'_> {
     /// The lvalue `e` when it is an element or an indexed part of a vector chosen by an index
     /// that is not a constant: every placement the index can select, each with the 1-bit
     /// condition `index == value`. `None` if the index is a constant or `e` is another form.
+    /// The vector may itself be an element that computed indices choose
+    /// (`q[i][j].f[k +: 8]`): a placement is then one combination of the index values, with the
+    /// `&` of the conditions (as in [`ExprCtx::chain_places`]).
     ///
     /// The condition is an `==` of the four-state index, so an index with an x bit has an x
     /// condition for every placement it can select (IEEE 1800-2023 11.4.5). A
     /// placement is listed for each index value whose window overlaps the vector; a partly
-    /// outside window keeps its inside bits (11.5.1). Cost: one constant, one `==` and one
-    /// placement for each index value, `O(vector bits)` nodes of `index width` bits.
+    /// outside window keeps its inside bits (11.5.1). Cost: one constant and one `==` for each
+    /// index value, `O(vector bits)` nodes of `index width` bits, and one placement for each
+    /// index value and each placement of the vector.
     ///
     /// # Errors
     ///
-    /// `EQV0101` for a base that is not one static vector (a nested dynamic select), a part
-    /// width that is not a positive constant, or an unpacked array.
+    /// `EQV0101` for a base that is not a chain of selects of one variable or a part width that is
+    /// not a positive constant.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass: the base, the index, the places"
+    )]
     pub fn dynamic_lvalue(&mut self, e: &Node) -> R<Option<DynLv>> {
         let ast = self.ast;
         if let Some(d) = self.part_of_chain(e)? {
@@ -3012,7 +3020,13 @@ impl ExprCtx<'_> {
             return Ok(None);
         }
         let vt = self.type_of(value)?;
-        let base = self.lvalue_single(value)?;
+        // The places of the vector, each with the condition of the indices that choose it.
+        let (symbol, bases, base_four_state) = if let Some(chain) = self.chain_places(value)? {
+            chain
+        } else {
+            let base = self.lvalue_single(value)?;
+            (base.symbol, vec![(None, base.lo, base.width)], false)
+        };
         let dim = vt.dim;
         let elem = i128::from(dim.elem);
         let n_elems = (i128::from(dim.left) - i128::from(dim.right)).abs() + 1;
@@ -3071,23 +3085,29 @@ impl ExprCtx<'_> {
                 && let Some(bits) = index_const(d, ity.width, ity.signed)
             {
                 let k = self.constant(bits)?;
-                let cond = self.emit(Op::Eq, &[index, k], 1)?;
+                let hit = self.emit(Op::Eq, &[index, k], 1)?;
                 let to_u32 = |x: i128| u32::try_from(x).map_err(|_| too_big("a select"));
-                placements.push(DynPlacement {
-                    cond,
-                    dest: base.lo + to_u32(lo * elem)?,
-                    src: to_u32((lo - first) * elem)?,
-                    width: to_u32((hi - lo) * elem)?,
-                });
+                for (chosen, base_lo, _) in &bases {
+                    let cond = match chosen {
+                        Some(c) => self.emit(Op::And, &[*c, hit], 1)?,
+                        None => hit,
+                    };
+                    placements.push(DynPlacement {
+                        cond,
+                        dest: base_lo + to_u32(lo * elem)?,
+                        src: to_u32((lo - first) * elem)?,
+                        width: to_u32((hi - lo) * elem)?,
+                    });
+                }
             }
             d += 1;
         }
         let width = u32::try_from(count * elem).map_err(|_| too_big("a part select"))?;
         Ok(Some(DynLv {
-            symbol: base.symbol,
+            symbol,
             width,
             placements,
-            index_four_state: ity.four_state,
+            index_four_state: base_four_state || ity.four_state,
         }))
     }
 

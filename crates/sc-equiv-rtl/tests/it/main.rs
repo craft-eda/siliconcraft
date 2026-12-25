@@ -6,6 +6,7 @@ mod map_comb;
 mod map_expr;
 mod map_facts;
 mod map_ff;
+mod map_forms;
 mod map_hier;
 mod map_iface;
 mod map_init;

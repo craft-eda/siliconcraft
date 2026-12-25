@@ -22,7 +22,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0133, EQV0159, EQV0197};
+use sc_equiv_rtl::codes::{EQV0133, EQV0159, EQV0197};
 use sc_equiv_rtl::json::read;
 
 fn bytes(name: &str) -> Vec<u8> {
@@ -568,20 +568,15 @@ fn range_selects_of_an_element_at_a_computed_index() {
 }
 
 #[test]
-fn a_range_select_over_a_computed_element_is_eqv0101_with_its_position() {
-    let d = err("array_write_chain_range");
-    assert_eq!(*d[0].code(), EQV0101, "{d:?}");
-    assert!(
-        d[0].message
-            .contains("the index of an assigned element is not a constant"),
-        "{}",
-        d[0].message
-    );
-    assert!(
-        d[0].message.ends_with("array_write_chain_range.sv:10:7"),
-        "{}",
-        d[0].message
-    );
+fn a_part_with_a_computed_base_of_a_computed_element_writes_its_bits() {
+    let m = ok("array_write_chain_range");
+    for (i, j, want) in [
+        ("00", "0", "00000011"),
+        ("00", "1", "00000110"),
+        ("01", "0", "00000000"),
+    ] {
+        assert_eq!(out(&m, &[("i", i), ("j", j)], "o"), want, "{i} {j}");
+    }
 }
 
 #[test]

@@ -1,0 +1,443 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "comb_dyn_concat_index",
+"kind": "Instance",
+"source_file": "comb_dyn_concat_index.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "comb_dyn_concat_index",
+"kind": "InstanceBody",
+"source_file": "comb_dyn_concat_index.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "a",
+"kind": "Port",
+"source_file": "comb_dyn_concat_index.sv",
+"source_line": 3,
+"source_column": 24,
+"addr": 5,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7,
+"isSigned": false
+},
+"range": "[1:0]"
+},
+"direction": "In",
+"internalSymbol": "8 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "comb_dyn_concat_index.sv",
+"source_line": 3,
+"source_column": 24,
+"addr": 8,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+}
+}
+},
+{
+"name": "d",
+"kind": "Port",
+"source_file": "comb_dyn_concat_index.sv",
+"source_line": 4,
+"source_column": 24,
+"addr": 10,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"range": "[5:0]"
+},
+"direction": "In",
+"internalSymbol": "12 d"
+},
+{
+"name": "d",
+"kind": "Net",
+"source_file": "comb_dyn_concat_index.sv",
+"source_line": 4,
+"source_column": 24,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 9
+}
+},
+{
+"name": "i",
+"kind": "Port",
+"source_file": "comb_dyn_concat_index.sv",
+"source_line": 5,
+"source_column": 24,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "14 i"
+},
+{
+"name": "i",
+"kind": "Variable",
+"source_file": "comb_dyn_concat_index.sv",
+"source_line": 5,
+"source_column": 24,
+"addr": 14,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "m",
+"kind": "Port",
+"source_file": "comb_dyn_concat_index.sv",
+"source_line": 6,
+"source_column": 29,
+"addr": 15,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 16,
+"isSigned": false,
+"elementType": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 17,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 7
+},
+"range": "[3:0]"
+},
+"range": "[3:0]"
+},
+"direction": "Out",
+"internalSymbol": "18 m"
+},
+{
+"name": "m",
+"kind": "Variable",
+"source_file": "comb_dyn_concat_index.sv",
+"source_line": 6,
+"source_column": 29,
+"addr": 18,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 16
+},
+"lifetime": "Static"
+},
+{
+"name": "",
+"kind": "ProceduralBlock",
+"source_file": "comb_dyn_concat_index.sv",
+"source_line": 8,
+"source_column": 3,
+"addr": 19,
+"procedureKind": "AlwaysComb",
+"body": {
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 8,
+"source_line_end": 12,
+"source_column_start": 15,
+"source_column_end": 6,
+"kind": "Block",
+"blockKind": "Sequential",
+"body": {
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 8,
+"source_line_end": 12,
+"source_column_start": 15,
+"source_column_end": 6,
+"kind": "List",
+"list": [
+{
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 5,
+"source_column_end": 12,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 5,
+"source_column_end": 11,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 16
+},
+"left": {
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 5,
+"source_column_end": 6,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 16
+},
+"symbol": "18 m"
+},
+"right": {
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 9,
+"source_column_end": 11,
+"kind": "UnbasedUnsizedIntegerLiteral",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 16
+},
+"value": "16'd0"
+},
+"isNonBlocking": false
+}
+},
+{
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 5,
+"source_column_end": 11,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 5,
+"source_column_end": 10,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"left": {
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 5,
+"source_column_end": 6,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "14 i"
+},
+"right": {
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 10,
+"source_line_end": 10,
+"source_column_start": 9,
+"source_column_end": 10,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "8 a"
+},
+"isNonBlocking": false
+}
+},
+{
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 5,
+"source_column_end": 19,
+"kind": "ExpressionStatement",
+"expr": {
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 5,
+"source_column_end": 18,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"left": {
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 5,
+"source_column_end": 14,
+"kind": "Concatenation",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"operands": [
+{
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 6,
+"source_column_end": 7,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "14 i"
+},
+{
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 9,
+"source_column_end": 13,
+"kind": "ElementSelect",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 17
+},
+"value": {
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 9,
+"source_column_end": 10,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 16
+},
+"symbol": "18 m"
+},
+"selector": {
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 11,
+"source_column_end": 12,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 6
+},
+"symbol": "14 i"
+}
+}
+]
+},
+"right": {
+"source_file_start": "comb_dyn_concat_index.sv",
+"source_line_start": 11,
+"source_line_end": 11,
+"source_column_start": 17,
+"source_column_end": 18,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 11
+},
+"symbol": "12 d"
+},
+"isNonBlocking": false
+}
+}
+]
+}
+}
+}
+],
+"definition": "20 comb_dyn_concat_index"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "comb_dyn_concat_index",
+"kind": "Definition",
+"source_file": "comb_dyn_concat_index.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 20,
+"defaultNetType": "9 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
+}

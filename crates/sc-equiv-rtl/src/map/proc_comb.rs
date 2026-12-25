@@ -74,7 +74,7 @@ use crate::codes::{
     EQV0101, EQV0104, EQV0122, EQV0124, EQV0139, EQV0147, EQV0152, EQV0156, EQV0164, EQV0182,
 };
 use crate::map::constant::truth;
-use crate::map::expr::{DynLv, ExprCtx, LvPart, map_expr};
+use crate::map::expr::{DynLv, ExprCtx, LvPart, list_of, map_expr};
 use crate::map::hier::BodyMap;
 use crate::map::{init, proc_ff, stream};
 
@@ -187,9 +187,12 @@ pub enum Target {
     Static(Vec<LvPart>),
     /// An element or indexed part chosen by a run-time index.
     Dynamic(DynLv),
-    /// The parts of a streaming concatenation: the value goes through the wiring first
-    /// (`Target::wired`).
-    Stream(Vec<LvPart>, stream::Wiring),
+    /// The operands of a concatenation of which a run-time index places at least one, most
+    /// significant first: each is a `Static` or a `Dynamic` target and takes its bits of the value.
+    Concat(Vec<Target>),
+    /// A target whose value goes through the wiring first (`Target::wired`): a streaming
+    /// concatenation, or a concatenation with a two-state part.
+    Wired(Box<Target>, stream::Wiring),
 }
 
 impl Target {
@@ -201,23 +204,129 @@ impl Target {
     /// The errors of [`stream::Wiring::apply`].
     fn wired(self, ctx: &mut ExprCtx<'_>, right: &Node, value: SigId) -> R<(Target, SigId)> {
         match self {
-            Target::Stream(parts, w) => Ok((Target::Static(parts), w.apply(ctx, right, value)?)),
+            Target::Wired(target, w) => Ok((*target, w.apply(ctx, right, value)?)),
             other => Ok((other, value)),
+        }
+    }
+
+    /// The variables the target writes.
+    fn symbols(&self) -> Vec<NodeId> {
+        match self {
+            Target::Static(parts) => parts.iter().map(|p| p.symbol).collect(),
+            Target::Dynamic(d) => vec![d.symbol],
+            Target::Concat(targets) => targets.iter().flat_map(Target::symbols).collect(),
+            Target::Wired(target, _) => target.symbols(),
+        }
+    }
+
+    /// The bits of the value it takes.
+    fn width(&self) -> u64 {
+        match self {
+            Target::Static(parts) => parts.iter().map(|p| u64::from(p.width)).sum(),
+            Target::Dynamic(d) => u64::from(d.width),
+            Target::Concat(targets) => targets.iter().map(Target::width).sum(),
+            Target::Wired(target, _) => target.width(),
+        }
+    }
+
+    /// The bit ranges it can write, each with its variable.
+    fn ranges(&self) -> Vec<(NodeId, u32, u32)> {
+        match self {
+            Target::Static(parts) => parts
+                .iter()
+                .map(|p| (p.symbol, p.lo, p.lo + p.width))
+                .collect(),
+            Target::Dynamic(d) => d
+                .placements
+                .iter()
+                .map(|p| (d.symbol, p.dest, p.dest + p.width))
+                .collect(),
+            Target::Concat(targets) => targets.iter().flat_map(Target::ranges).collect(),
+            Target::Wired(target, _) => target.ranges(),
         }
     }
 }
 
+/// Whether two of `targets` can write the same bit. Cost: `O(n log n)` for `n` ranges.
+fn can_meet(targets: &[Target]) -> bool {
+    let mut all: Vec<(NodeId, u32, u32, usize)> = targets
+        .iter()
+        .enumerate()
+        .flat_map(|(i, t)| {
+            t.ranges()
+                .into_iter()
+                .map(move |(s, lo, hi)| (s, lo, hi, i))
+        })
+        .collect();
+    all.sort_unstable();
+    // The furthest end so far, and the furthest one of any other target than its own.
+    let mut top: Option<(NodeId, u32, usize)> = None;
+    let mut second = 0;
+    for (sym, lo, hi, i) in all {
+        let Some((s, end, of)) = top.filter(|t| t.0 == sym) else {
+            top = Some((sym, hi, i));
+            second = 0;
+            continue;
+        };
+        let other = if of == i { second } else { end };
+        if lo < other {
+            return true;
+        }
+        if of == i {
+            top = Some((s, end.max(hi), i));
+        } else if hi > end {
+            (top, second) = (Some((s, hi, i)), end);
+        } else {
+            second = second.max(hi);
+        }
+    }
+    false
+}
+
+/// The operands of the concatenation `e` as targets, most significant first, nested
+/// concatenations flattened.
+fn concat_targets(ctx: &mut ExprCtx<'_>, e: &Node, out: &mut Vec<Target>) -> R<()> {
+    for op in list_of(ctx.ast, e, "operands")? {
+        if op.kind == "Concatenation" {
+            concat_targets(ctx, op, out)?;
+        } else if let Some(d) = ctx.dynamic_lvalue(op)? {
+            out.push(Target::Dynamic(d));
+        } else {
+            out.push(Target::Static(ctx.lvalue_parts(op)?));
+        }
+    }
+    Ok(())
+}
+
 /// The target of the lvalue `e`: constant parts, an element or indexed part with a run-time
-/// index, or a streaming concatenation (`stream::assigned_parts`).
+/// index, a concatenation of those, or a streaming concatenation (`stream::assigned_parts`).
 ///
 /// # Errors
 ///
-/// `EQV0101` for any other form, `EQV0113` for a name outside the body.
+/// `EQV0101` for any other form and for a concatenation of which a computed operand can name the
+/// same bits as another one, `EQV0113` for a name outside the body.
 pub fn lvalue(ctx: &mut ExprCtx<'_>, e: &Node) -> R<Target> {
     if e.kind == "Streaming"
         && let (parts, Some(wiring)) = stream::assigned_parts(ctx, e)?
     {
-        return Ok(Target::Stream(parts, wiring));
+        return Ok(Target::Wired(Box::new(Target::Static(parts)), wiring));
+    }
+    if e.kind == "Concatenation" {
+        let mut targets = Vec::new();
+        concat_targets(ctx, e, &mut targets)?;
+        let target = if targets.iter().any(|t| matches!(t, Target::Dynamic(_))) {
+            if can_meet(&targets) {
+                return Err(unsupported(
+                    e,
+                    "a concatenation of which two operands can name the same bits, so the order \
+                     of the writes decides",
+                ));
+            }
+            Target::Concat(targets)
+        } else {
+            Target::Static(ctx.lvalue_parts(e)?)
+        };
+        return Ok(target);
     }
     if let Some(d) = ctx.dynamic_lvalue(e)? {
         return Ok(Target::Dynamic(d));
@@ -1132,6 +1241,12 @@ impl Lower<'_, '_> {
             self.unbind(saved);
             let target = target?;
             self.note_writes(a, &target, false)?;
+            self.refuse_own_index(left, &target)?;
+            let (target, value) = if left.kind == "Concatenation" {
+                target.wired(self.ctx, left, value)?
+            } else {
+                (target, value)
+            };
             self.store(a, target, value)?;
         }
         Ok(())
@@ -1899,6 +2014,9 @@ impl Lower<'_, '_> {
             }
         };
         self.note_writes(a, &target, nonblocking)?;
+        if !nonblocking {
+            self.refuse_own_index(left, &target)?;
+        }
         let value = if a.get("op").is_some() {
             if left.kind == "Streaming" {
                 return Err(stream::refuse(a, "a compound assignment to it"));
@@ -1914,6 +2032,33 @@ impl Lower<'_, '_> {
         };
         let (target, value) = target.wired(self.ctx, right, value)?;
         self.store(a, target, value)
+    }
+
+    /// Refuses a blocking assignment to a concatenation of which an index reads a variable that
+    /// another operand writes (`{i, y[i]} = v`): no clause says whether the index sees the value
+    /// before or after that write, and a nonblocking assignment has no such write in between.
+    fn refuse_own_index(&mut self, left: &Node, target: &Target) -> R<()> {
+        if !matches!(left.kind.as_str(), "Concatenation" | "Streaming") {
+            return Ok(());
+        }
+        let ast = self.ctx.ast;
+        let mut reads = Vec::new();
+        for r in index_nodes(ast, left) {
+            self.scan_reads(r, &mut reads);
+        }
+        let written = target.ranges();
+        for (sym, lo, w) in reads {
+            let meets =
+                |(s, a, b): &(NodeId, u32, u32)| *s == sym && (w == 0 || (*a < lo + w && lo < *b));
+            if written.iter().any(meets) {
+                let name = &ast.node(sym).map_err(one)?.name;
+                return Err(unsupported(
+                    left,
+                    &format!("an index reads `{name}`, which the same concatenation writes"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The target of an assignment that the constant path refuses, placed with the known loop
@@ -1958,13 +2103,7 @@ impl Lower<'_, '_> {
             return Ok(());
         }
         let ast = self.ctx.ast;
-        let syms: Vec<NodeId> = match target {
-            Target::Static(parts) | Target::Stream(parts, _) => {
-                parts.iter().map(|p| p.symbol).collect()
-            }
-            Target::Dynamic(d) => vec![d.symbol],
-        };
-        for sym in syms {
+        for sym in target.symbols() {
             let (own, other) = if nonblocking {
                 (&mut self.nonblocking, &self.blocking)
             } else {
@@ -2021,7 +2160,28 @@ impl Lower<'_, '_> {
                 }
                 self.write_dynamic(&d, value)
             }
-            Target::Stream(..) => Err(stream::refuse(
+            Target::Concat(targets) => {
+                let total: u64 = targets.iter().map(Target::width).sum();
+                if u64::from(self.ctx.width(value)) != total {
+                    return Err(invariant(
+                        a,
+                        &format!(
+                            "the value has {} bits, the assigned concatenation has {total}",
+                            self.ctx.width(value)
+                        ),
+                    ));
+                }
+                let mut hi = self.ctx.width(value);
+                for target in targets {
+                    // Each width is at most the total, the width of a signal.
+                    let width = u32::try_from(target.width()).unwrap_or(hi);
+                    hi -= width;
+                    let piece = self.slice(value, hi, width)?;
+                    self.store(a, target, piece)?;
+                }
+                Ok(())
+            }
+            Target::Wired(..) => Err(stream::refuse(
                 a,
                 "a target in a place that is no assignment",
             )),
@@ -2059,6 +2219,15 @@ impl Lower<'_, '_> {
             let (a, b) = (&d.placements[w[0]], &d.placements[w[1]]);
             a.dest + a.width <= b.dest
         });
+        // The furthest end of the placements up to each one, in the order of their places.
+        let reach: Vec<u32> = order
+            .iter()
+            .scan(0, |end, i| {
+                let p = &d.placements[*i];
+                *end = (p.dest + p.width).max(*end);
+                Some(*end)
+            })
+            .collect();
         let conds_defined = d.placements.iter().all(|p| self.ctx.is_defined(p.cond));
         let value_defined = self.ctx.is_defined(value);
         let placements = &d.placements;
@@ -2089,18 +2258,43 @@ impl Lower<'_, '_> {
             }
             cur = self.concat(&parts)?;
         } else {
-            for p in placements {
-                let old = self.slice(cur, p.dest, p.width)?;
-                let new = self.slice(value, p.src, p.width)?;
-                let m = self.ctx.emit(
-                    Op::Mux {
-                        form: SelectForm::If,
-                    },
-                    &[p.cond, new, old],
-                    p.width,
-                )?;
-                cur = self.splice(cur, p.dest, m)?;
+            // The placements that overlap, directly or through others, are one window of the
+            // variable: its value is built on its own and put in place once.
+            let mut parts = Vec::new();
+            let (mut pos, mut last) = (total, order.len());
+            while last > 0 {
+                let mut first = last - 1;
+                while first > 0 && reach[first - 1] > placements[order[first]].dest {
+                    first -= 1;
+                }
+                let (lo, hi) = (placements[order[first]].dest, reach[last - 1]);
+                if hi < pos {
+                    parts.push(self.slice(cur, hi, pos - hi)?);
+                }
+                let mut window = self.slice(cur, lo, hi - lo)?;
+                // In the order of the index values, as they are listed.
+                let mut members = order[first..last].to_vec();
+                members.sort_unstable();
+                for k in members {
+                    let p = placements[k];
+                    let old = self.slice(window, p.dest - lo, p.width)?;
+                    let new = self.slice(value, p.src, p.width)?;
+                    let m = self.ctx.emit(
+                        Op::Mux {
+                            form: SelectForm::If,
+                        },
+                        &[p.cond, new, old],
+                        p.width,
+                    )?;
+                    window = self.splice(window, p.dest - lo, m)?;
+                }
+                parts.push(window);
+                (pos, last) = (lo, first);
             }
+            if pos > 0 {
+                parts.push(self.slice(cur, 0, pos)?);
+            }
+            cur = self.concat(&parts)?;
         }
         st.cur = cur;
         for p in placements {

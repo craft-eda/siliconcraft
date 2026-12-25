@@ -1,4 +1,4 @@
-// A range select with a computed index inside a chain of selects is refused with its position.
+// A part with a computed base of an element that a computed index chooses.
 module array_write_chain_range (
     input  logic [1:0] i,
     input  logic       j,

@@ -1,0 +1,119 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::pedantic,
+    reason = "tests"
+)]
+
+//! Elements that computed indices place, also in a concatenation (7.4.5, 11.4.12, 11.5.1), a
+//! constant with x bits assigned to a concatenation (6.11.2), a `default` that no value takes
+//! (12.5), `$clog2` of parameters (20.8.1), drive strengths (28.12) and interface ports on the top
+//! module (25.5). The tables `tests/sim/<name>.txt` are values that a simulator printed; the values
+//! with x bits are worked out by hand from the clause or the semantics page.
+
+use sc_api::diag::Code;
+use sc_equiv_model::ir::Model;
+use sc_equiv_model::rules::Rules;
+use sc_equiv_rtl::codes::EQV0101;
+
+use crate::map_comb::run;
+use crate::map_stream::{map_with, ok, table};
+
+fn model(name: &str) -> Model {
+    ok(name, &Rules::exact())
+}
+
+fn refused(name: &str, code: &Code, text: &str) {
+    let d = map_with(name, &Rules::exact()).expect_err(name);
+    assert_eq!(d[0].code(), code, "{name}: {d:?}");
+    assert!(d[0].message.contains(text), "{name}: {}", d[0].message);
+}
+
+fn out(m: &Model, ins: &[(&str, &str)], name: &str) -> String {
+    run(m, ins)
+        .remove(name)
+        .unwrap_or_else(|| panic!("no output {name}"))
+}
+
+// ---- elements that computed indices place ----
+
+#[test]
+fn parts_and_elements_that_computed_indices_place_match_the_simulator() {
+    assert_eq!(table("comb_dyn_part", &Rules::exact()), Ok(192));
+}
+
+/// A part that is partly or wholly outside its member or element writes only the bits inside it
+/// (11.5.1), and an element that does not exist is not written (7.4.5). Verilator writes such bits
+/// to a position it wraps around to, so the values are worked out by hand.
+#[test]
+fn a_part_that_a_computed_base_puts_outside_its_element_writes_the_bits_inside() {
+    let m = model("comb_dyn_part_edge");
+    let get = |l: &str, o: &str, d: &str, name: &str| {
+        let y = out(&m, &[("l", l), ("o", o), ("d", d)], name);
+        let at: Vec<&str> = y
+            .as_bytes()
+            .chunks(if name == "y" { 12 } else { 8 })
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect();
+        at.join(" ")
+    };
+    // `w`, then `be`, of the elements 2, 1 and 0.
+    let y = |l: &str, o: &str| get(l, o, "11011", "y");
+    assert_eq!(y("00", "000"), "000000000000 000000000000 000010110001");
+    assert_eq!(y("00", "011"), "000000000000 000000000000 110000001000");
+    assert_eq!(y("00", "100"), "000000000000 000000000000 000000000000");
+    assert_eq!(y("10", "010"), "101100000100 000000000000 000000000000");
+    assert_eq!(y("11", "001"), "000000000000 000000000000 000000000000");
+    let low = |l: &str, o: &str| get(l, o, "11011", "low");
+    assert_eq!(low("01", "100"), "00011011 00000000");
+    assert_eq!(low("01", "010"), "00000110 00000000");
+    assert_eq!(low("00", "000"), "00000000 00000001");
+    assert_eq!(low("00", "111"), "00000000 11011000");
+}
+
+/// An index that may be x merges every element it can name (semantics page).
+#[test]
+fn an_x_in_an_index_of_a_concatenation_merges_the_elements_it_can_name() {
+    let m = model("comb_dyn_part");
+    let init = "0".repeat(96);
+    let cat = |l: &str| {
+        let ins = [
+            ("p", "001"),
+            ("l", l),
+            ("o", "000"),
+            ("d", "10101011"),
+            ("init", init.as_str()),
+        ];
+        out(&m, &ins, "cat")
+    };
+    // `ecc[3]` to `ecc[0]`, then `dat[3]` to `dat[0]`.
+    assert_eq!(cat("01"), "00000000000010101000000000001100");
+    assert_eq!(cat("0x"), "000000000000x0x0x0x0x0x000001100");
+    assert_eq!(cat("x1"), "x0x0x0000000x0x0x000000000001100");
+}
+
+#[test]
+fn a_clocked_concatenation_reads_its_indices_before_the_edge() {
+    let m = model("comb_dyn_concat_ff");
+    let steps: [&[(&str, &str)]; 3] = [
+        &[("a", "00"), ("d", "100101")],
+        &[("a", "00"), ("d", "011001")],
+        &[("a", "00"), ("d", "000000")],
+    ];
+    let got = crate::map_ff::run_with(&m, "clk", &steps, &Rules::exact());
+    // Every register starts at 1 here: element `i ^ a` = 3 takes 0101, then element 2 1001.
+    assert_eq!(got[1]["i"], "10");
+    assert_eq!(got[1]["m"], "0101111111111111");
+    assert_eq!(got[2]["i"], "01");
+    assert_eq!(got[2]["m"], "0101100111111111");
+}
+
+#[test]
+fn operands_of_a_concatenation_whose_order_decides_are_refused() {
+    refused("comb_dyn_concat_two", &EQV0101, "can name the same bits");
+    refused(
+        "comb_dyn_concat_index",
+        &EQV0101,
+        "an index reads `i`, which the same concatenation writes",
+    );
+}
