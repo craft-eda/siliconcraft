@@ -116,6 +116,7 @@ pub fn job(dir: &Path, gold: &str, text: &str) -> FrontendJob {
         resets: vec![],
         reset_steps: 1,
         liberty: vec![],
+        black_boxes: vec![],
         run_dir: dir.to_owned(),
         budget: Budget {
             time: Duration::from_secs(120),
@@ -165,7 +166,7 @@ pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::Netlist
         resets: f.resets,
         reset_steps: f.reset_steps,
         liberty: vec![sky130_lib()],
-        black_boxes: Vec::new(),
+        black_boxes: f.black_boxes,
         run_dir: f.run_dir,
         budget: f.budget,
         sim_rounds: f.sim_rounds,

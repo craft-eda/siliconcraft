@@ -85,7 +85,7 @@ siliconcraft run out/bb/flow.tcl --run-dir out/bb-run --print-output 2>out/bb-ru
 
 `u_dly` is an instance of the delay cell, and `q_reg` the flop that synthesis made. The ports of the module become the pins of the cell by name; a port of several bits becomes the pins `p[0]`, `p[1]` and so on. An instance of a module that no entry matches is an error that lists its parameter values, and an entry that matches nothing is a warning. `ignore` lists parameters that do not change the cell, such as simulation settings.
 
-The equivalence check needs the same entries to compare the RTL with the netlist: give them to `equiv.netlist` as well. The [elaborate](/reference/commands/elaborate/) page has the full form of an entry.
+The equivalence check needs the same entries to compare the RTL with the netlist: give them to `equiv.netlist` and `equiv.frontend` as well. The [elaborate](/reference/commands/elaborate/) page has the full form of an entry.
 </GuideSection>
 
 ## Macros in the flow

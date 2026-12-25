@@ -933,6 +933,9 @@ impl Cx<'_> {
     /// The library cell `callee`: its name and, from the inputs that each of its outputs lists,
     /// the combinational dependencies of the outputs. A registered output lists none.
     ///
+    /// A cell of the Liberty library is the target of the library, the one that the RTL and a netlist
+    /// have too: with it come the clock pins of a cell that is not modelled (a memory).
+    ///
     /// Cost: the table of a cell is built once, in time linear in its ports and listed inputs,
     /// and kept for the whole mapping; an instance clones two `Arc`s.
     fn cell_target(&mut self, callee: WModuleId) -> CellTarget {
@@ -940,8 +943,8 @@ impl Cx<'_> {
             return cell.clone();
         }
         let ir = self.ir;
-        let mut cell = CellTarget::new(ir.module_name(callee));
-        if ir.is_library(callee) {
+        let mut cell = self.lib.target(ir.module_name(callee));
+        if cell.deps.is_none() && ir.is_library(callee) {
             let port = |op: OpId| decl_name(str_of(ir, ir.op_attr(op)[0])).to_string();
             let mut deps: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for p in ir.ops_of(callee) {

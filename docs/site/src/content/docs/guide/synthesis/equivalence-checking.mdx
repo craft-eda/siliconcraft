@@ -70,7 +70,7 @@ On the counter the check proves the eight output bits:
 note[EQV0001]: equivalent: 8 output bits, 8 proved, 0 different, 0 vacuous, 0 undecided, 0 internal errors, 0 refusals
 ```
 
-The step succeeds only when every output bit is proved. `equiv.clock` is `{none}` for a design without registers. `equiv.resets` maps each reset port to its active level, `high` or `low`. The folder `-out_dir` holds the verdict (`equiv/verdict.json`), a report and the proofs.
+The step succeeds only when every output bit is proved. `equiv.clock` is `{none}` for a design without registers. `equiv.resets` maps each reset port to its active level, `high` or `low`. A design with modules that stand for library cells needs the `-black_boxes` of `elaborate` again and the Liberty files of the cells in `-liberty`. The folder `-out_dir` holds the verdict (`equiv/verdict.json`), a report and the proofs.
 
 The check runs external solvers and a certificate checker that the release archives do not include, so with a release the step stops with `EQV0008`. The example above is not run when the docs are built.
 </GuideSection>

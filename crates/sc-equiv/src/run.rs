@@ -99,6 +99,10 @@ pub struct FrontendJob {
     pub reset_steps: u32,
     /// Liberty files, optional. Their cells go to both mappings.
     pub liberty: Vec<PathBuf>,
+    /// The modules of the gold RTL that stand for library cells (`black_boxes` of
+    /// `elaborate`). The cells are not modelled: their inputs are properties and their
+    /// outputs are shared by both sides.
+    pub black_boxes: Vec<BlackBoxEntry>,
     /// The directory the files of the run are written below (`equiv/`).
     pub run_dir: PathBuf,
     /// The budget of the run.
@@ -260,7 +264,7 @@ impl<'a> Params<'a> {
             resets: &j.resets,
             reset_steps: j.reset_steps,
             liberty: &j.liberty,
-            black_boxes: &[],
+            black_boxes: &j.black_boxes,
             run_dir: &j.run_dir,
             budget: &j.budget,
             sim_rounds: j.sim_rounds,

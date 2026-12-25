@@ -10,7 +10,7 @@ use std::path::Path;
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_equiv::run::{BlackBoxEntry, NetlistJob, run_netlist_observed};
+use sc_equiv::run::{NetlistJob, run_netlist_observed};
 use sc_equiv::runner::Runner;
 use sc_equiv::verdict::RunStatus;
 use sc_frontend::codes::NO_TOP;
@@ -19,7 +19,7 @@ use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::frontend::{Host, Real, write};
+use super::frontend::{Host, Real, gold_black_boxes, write};
 use super::knobs::{default_notes, run_clocks, settings};
 use super::meter::JobMeter;
 use crate::codes::{EQUIV_FILE, EQUIV_NETLIST_NO_BUNDLE, EQUIV_NO_LIBERTY};
@@ -199,20 +199,6 @@ fn run_with(ctx: &mut Ctx, p: &NetlistParams, host: &dyn Host) -> Result<Checked
         ignored_outputs: set.ignored_outputs.clone(),
     };
     check(ctx, p, &job, runner.as_ref())
-}
-
-/// The black boxes of the param in the form of the check; checked as `elaborate` checks
-/// them (`RTL0011`, `RTL0012`).
-fn gold_black_boxes(list: &[BlackBoxParam]) -> Result<Vec<BlackBoxEntry>, Diagnostic> {
-    Ok(sc_cmd_synth::elaborate::black_boxes(list)?
-        .into_iter()
-        .map(|b| BlackBoxEntry {
-            module: b.module,
-            parameters: b.parameters,
-            ignore: b.ignore,
-            cell: b.cell,
-        })
-        .collect())
 }
 
 /// Runs the check, shows its phases and progress, and turns the verdict into the result of the

@@ -75,6 +75,7 @@ fn job(dir: &Path, case: &str, word: &str) -> FrontendJob {
         resets: vec![("rst_ni".to_owned(), Level::Low)],
         reset_steps: 1,
         liberty: vec![],
+        black_boxes: vec![],
         run_dir: dir.to_owned(),
         budget: Budget {
             time: Duration::from_secs(120),

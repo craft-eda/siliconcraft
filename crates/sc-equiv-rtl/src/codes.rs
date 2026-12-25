@@ -805,8 +805,8 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0195,
         summary: "instance of a black-box module without one matching entry",
-        explanation: "The `black_boxes` of `equiv.netlist` name the definition of an instance of \
-                      the gold RTL, but not exactly one entry matches its parameters. An entry \
+        explanation: "The `black_boxes` of `equiv.netlist` or `equiv.frontend` name the definition \
+                      of an instance of the gold RTL, but not exactly one entry matches its parameters. An entry \
                       matches when it lists every parameter of the module outside `ignore`, \
                       with the value slang gives, and no parameter the module lacks. The \
                       message names the instance and lists its parameter values. Severity: \

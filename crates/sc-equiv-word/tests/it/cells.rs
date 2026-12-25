@@ -8,7 +8,7 @@
 )]
 
 use sc_equiv_model::cells::{CellInfo, CellLib, GatePins};
-use sc_equiv_model::ir::{Dir, InstTarget, Module};
+use sc_equiv_model::ir::{CellTarget, Dir, InstTarget, Module};
 use sc_equiv_word::{Verified, read_text, to_model, to_model_with};
 
 const ICG_LIB: &str = "library \"ICG\" {\n  %0 = input \"CLK\" : i1\n  %1 = input \"EN\" : i1\n  \
@@ -163,4 +163,31 @@ fn word_gate_without_pins_is_eqv0214() {
     let d = to_model_with(&parse(&text), "top", &lib()).unwrap_err();
     assert_eq!(d[0].code().as_str(), "EQV0214", "{d:?}");
     assert!(d[0].message.contains("clock pin `CLK`"), "{d:?}");
+}
+
+#[test]
+fn a_cell_of_the_library_has_the_clock_pins_of_the_library() {
+    let ram = "library \"RAM\" {\n  %0 = input \"clk\" : i1\n  %1 = input \"en\" : i1\n  \
+               %2 = output \"q\" %0 : i1\n}\n";
+    let text = top_with(ram, "%4 = inst \"RAM\" \"m\" (%0, %1) : i1");
+    let target = |lib: &CellLib| {
+        let v = to_model_with(&parse(&text), "top", lib).unwrap();
+        let InstTarget::Cell(c) = &top(&v).insts[0].target else {
+            panic!("a cell")
+        };
+        c.clone()
+    };
+    // Without the cell in the library the text says what the output reads, and names no clock pin.
+    let own = target(&CellLib::default());
+    assert!(own.clock_pins.is_empty());
+    assert_eq!(own.deps.unwrap()["q"], ["clk"]);
+    // The target of the library is the one that the RTL and a netlist have.
+    let mut want = CellTarget::new("RAM");
+    want.clock_pins = std::sync::Arc::from(["clk".to_owned()]);
+    let lib = |t: &CellTarget| CellLib::default().with_targets([t.clone()]);
+    let got = target(&lib(&want));
+    assert_eq!(&*got.clock_pins, ["clk"]);
+    assert_eq!(got.deps.unwrap()["q"], ["clk"]);
+    let want = want.with_dep("q", &[]);
+    assert_eq!(target(&lib(&want)), want);
 }
