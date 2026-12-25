@@ -43,6 +43,7 @@
 "sc-blocks" = 2
 "sc-slang" = 2
 "sc-ghdl" = 2
+"sc-vhdl" = 2
 "sc-frontend" = 2
 "sc-libbuild" = 2
 "sc-steiner" = 2

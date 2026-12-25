@@ -82,6 +82,7 @@ default-members = [
   "crates/sc-format",
   "crates/sc-liberty",
   "crates/sc-verilog",
+  "crates/sc-vhdl",
   "crates/sc-bookshelf",
   "crates/sc-bundle",
   "crates/sc-blocks",
@@ -116,6 +117,10 @@ vcd = "0.7.0"
 molt-forked = { git = "https://github.com/silicon-org/molt-forked", rev = "9875d8d44636bec011ff363250720f73cb2f5138", default-features = false, features = [
   "full",
 ] }
+
+# The VHDL frontend library of `sc-vhdl` (Apache-2.0), pinned to a rev; it has no release. See
+# design/frontend-and-synthesis/rtl-frontend.
+downto = { git = "https://github.com/craft-eda/downto", rev = "1ddf97db51c7c145c24f3df50fc1a10beae71f32" }
 
 # Native workstation shares the pinned Craft dependency family.
 egui = { version = "0.37", features = ["default_fonts", "serde"] }
