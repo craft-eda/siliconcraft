@@ -97,13 +97,22 @@ fn submit(
 }
 
 fn wait(f: &Fixture, id: &JobId) -> Result<JobResult, Diagnostic> {
-    offload::wait(
+    let r = offload::wait(
         &f.host,
         id,
         Duration::from_millis(50),
         &Job::default(),
         &mut |_| {},
-    )
+    );
+    // The result is there before the engine and its shell have ended, and until then they write into the
+    // folder and the job counts as alive. A loaded host makes that long.
+    for _ in 0..1200 {
+        if !offload::status(&f.host, id).is_ok_and(|s| s.alive) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    r
 }
 
 #[track_caller]
