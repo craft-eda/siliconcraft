@@ -1,4 +1,4 @@
 subject = "feat(bench): the placed buffer order with the timing rebuffer is the default of the corpus flow"
 date = "2026-11-21"
 text = "The corpus flow of our tool on the PULP corpus on sky130 builds the buffer trees after the first placement (--buffer-order placed): synthesis ends with the logical trees, the flow takes every removable buffer out after the pins, builds the trees on the coarse placement, rebuffers every net for timing there (opt.rebuffer) and again after the repair, before the timing repair. The synthesis stage, the placement stage and the rows of every design change: the period at a front point is lower, the cell area is higher. --buffer-order synthesis keeps the old order."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

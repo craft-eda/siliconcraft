@@ -1,4 +1,4 @@
 subject = "feat(synth): hier.mode defaults to flat and the window planner follows it"
 date = "2026-11-16"
 text = "Synthesis runs on one flat body by default: synth.inline copies every instance into the top and the window planner runs whenever the mode is flat. Area at the map falls on 20 of 21 corpus variants (1.3 % to 21 %), and rises on cvfpu.fp32_fma (+0.49 %). A flow without synth.inline sets hier.mode = keep."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

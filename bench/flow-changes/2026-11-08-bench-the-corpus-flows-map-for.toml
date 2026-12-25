@@ -1,4 +1,4 @@
 subject = "feat(bench): the corpus flows map for delay after the area map"
 date = "2026-11-08"
 text = "The corpus synthesis and placement flows map again for delay (map.objective = delay, provider in gain mode) after design.uniquify, and the ties come after it: cells, area and every timing number step."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

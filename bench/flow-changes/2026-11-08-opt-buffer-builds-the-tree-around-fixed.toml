@@ -1,4 +1,4 @@
 subject = "fix(opt): opt.buffer builds the tree around fixed port loads over one stage instead of giving the net up (#1108)"
 date = "2026-11-08"
 text = "A net whose fixed port boundaries exceed one stage and cannot be punched (OPT0024) keeps those loads on the net and gets its tree around them, where it was left unbuffered: ibex.full sky130 design rule violations after stage C 2,946 transition and 9 capacitance to 0, correlate WNS at the design period -16.95 ns (58,260 violators) to +0.80 ns; cva6.default 154 transition and 11 capacitance to 16 and 8."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

@@ -1,4 +1,4 @@
 subject = "fix(bench): corpus pnr passes the clock and resets to the synthesis steps"
 date = "2026-11-11"
 text = "`bench corpus pnr` gives the synthesis steps the knobs `equiv.clock` and `equiv.resets` of `bench/corpus/pulp-equiv.toml`, as `bench corpus synth` does, so `synth.hold_constants` finds the reset (SYN0901 notes instead of SYN0903) and registers that only hold their reset value become constants. A variant without an entry gets neither knob. Measured on ibex.minimal sky130, 8 threads, against main a6b66b516 (back to back, same box): cells 17 760 to 17 682 (-0.4 %), HPWL after global placement 475 070 928 to 468 860 475 dbu (-1.3 %), first-pass detailed route violations 20 923 to 18 477 (-11.7 %). Every routing baseline of the corpus flow shifts."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

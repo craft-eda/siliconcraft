@@ -2,4 +2,4 @@ subject = "fix(timing): sink waveform through the driving point behind Rd, bench
 commit = "d3329079ebef3e47885409473b6dafa128b7aff1"
 date = "2026-11-08"
 text = "The slew at a sink behind a large driver resistance follows the driving point (checked against SPICE): the timing and design-rule numbers step."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

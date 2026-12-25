@@ -2,4 +2,4 @@ subject = "feat(bench): sky130 clock period per variant, recorded per row, achie
 commit = "82df5c3afe36ddd169556231511ec100dd3ab427"
 date = "2026-11-08"
 text = "sky130 runs at its own clock period per variant (sky130_period_ps, v0 targets) and other clocks scale by their ratio to the main clock: the timing numbers step on sky130, and the design-period numbers on ASAP7."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

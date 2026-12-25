@@ -1,4 +1,4 @@
 subject = "feat(flow): the corpus flow runs the stage remap of synthesize and the phase setup of optimize"
 date = "2026-12-05"
 text = "The step list of the corpus flow changes two commands and no step id. The step remap runs the stage remap of synthesize (synthesize:remap) instead of opt.remap_timing, and timing_gp, timing_legal and timing_cts run optimize with the phase setup (stage placed, placed, post_cts) instead of opt.repair_timing in its setup mode; timing_hold stays opt.repair_timing with mode hold. ibex.minimal sky130 to detailed route before and after: cells, HPWL, overflow and every key of the step outputs (setup and hold figures, route, detailed, antenna) are equal, so no result changes. The event metrics of the setup search carry the prefix optimize instead of opt.repair_timing, and the phases of the setup steps are under setup."
-stages = ["synth", "placement", "cts"]
+stages = ["placement", "cts"]

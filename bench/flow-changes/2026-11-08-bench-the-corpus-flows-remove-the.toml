@@ -1,4 +1,4 @@
 subject = "feat(bench): the corpus flows remove the unread registers (#842)"
 date = "2026-11-08"
 text = "The corpus synthesis and place-and-route flows run synth.remove_unread after synth.lower: flops, cells and area drop where registers are unread."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

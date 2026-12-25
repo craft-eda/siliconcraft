@@ -1,4 +1,4 @@
 subject = "perf(synth): stage C trial placement takes the corpus kit density"
 date = "2026-11-11"
 text = "The trial placement of `opt.buffer` takes the placement target density of the kit (`place_density`: sky130 0.6, ASAP7 0.7) instead of the knob default 1.0, in `bench corpus synth`, `synth-compare` and `bench corpus pnr`, so the trial models the placement it predicts. ibex.minimal sky130, one `bench corpus synth` run each (load average about 60 to 120 on a 64 GiB host): buffers 194 to 217 (+23, +11.9 %), buffer area 729.5 to 814.5 um2 (0.54 % to 0.60 % of the cell area), cells 17 544 to 17 691 (+0.8 %), cell area 134 705 to 135 624 um2 (+0.7 %). cv32e40p and ibex.full were not measured."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

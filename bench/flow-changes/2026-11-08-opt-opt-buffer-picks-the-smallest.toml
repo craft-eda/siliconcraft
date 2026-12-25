@@ -1,4 +1,4 @@
 subject = "fix(opt): opt.buffer picks the smallest buffer that meets the limits, the gain target only sizes the clusters (#1110)"
 date = "2026-11-08"
 text = "Stage C buffers are the smallest size that meets the capacitance, slew and fanout limits of their stage, mostly buf_1 instead of buf_16: ibex.minimal area 153,915 to 136,637 um2."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

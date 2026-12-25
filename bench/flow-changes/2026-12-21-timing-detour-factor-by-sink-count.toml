@@ -1,4 +1,4 @@
 subject = "fix(timing): the wire estimate multiplies the Steiner length of a signal net by a detour factor of its sink count"
 date = "2026-12-21"
 text = "The wire estimate before routing multiplies the Steiner length of a signal net by the detour factor of its sink count, the routed length over the Steiner length of the routed nets of the kit, and the capacitance table of sky130 is fitted again as a rate per um of that length. The estimated wire load of a net of several sinks is higher, so every step that times placed wires (the stage buffer, the repairs, the timing reports before extraction) and all that follows it changes on every design."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

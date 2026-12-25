@@ -1,4 +1,4 @@
 subject = "feat(bench): the sky130 kit library is built from the ORFS platform tech LEF and merged cell LEF"
 date = "2026-11-09"
 text = "The sky130 library is built from the LEF files of the reference flow (with the mcon cuts of the cell views) instead of the PDK per-cell LEF files; the Liberty file stays the PDK one."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

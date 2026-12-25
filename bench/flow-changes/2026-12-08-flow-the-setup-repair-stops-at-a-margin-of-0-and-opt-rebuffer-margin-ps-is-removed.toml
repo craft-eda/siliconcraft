@@ -1,4 +1,4 @@
 subject = "feat(opt): the setup repair stops at a margin of 0 and opt.rebuffer.margin_ps is removed"
 date = "2026-12-08"
 text = "The default of opt.repair_timing.setup_margin is 0 ps (was 11.9 ps), so every setup repair step stops when no endpoint is below zero slack: fewer moves, so the netlists, the placement and the stages after it change. The knob opt.rebuffer.margin_ps is removed; its default was 0, so the rebuffer output does not change."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

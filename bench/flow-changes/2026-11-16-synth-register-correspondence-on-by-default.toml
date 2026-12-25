@@ -1,4 +1,4 @@
 subject = "feat(synth): synth.seq_sweep is on by default"
 date = "2026-11-16"
 text = "synth.remove_unread replaces the flops that stay at one constant or stay equal to or the complement of another flop (found by simulation, proved by induction from the end of the reset phase), and synth.check proves the recorded relations. Area at the map falls or holds on every variant and mode run: cvfpu.full flat -3.8 % (6071 to 5259 flops), per module -0.9 %, cv32e40p -0.4 % per module and -0.2 % flat, cva6 -0.3 %, snitch_cluster.minimal -0.4 %, ibex.minimal and ibex.full -0.03 %; synth.check passes everywhere."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

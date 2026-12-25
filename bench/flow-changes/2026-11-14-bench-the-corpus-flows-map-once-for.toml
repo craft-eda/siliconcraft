@@ -1,4 +1,4 @@
 subject = "feat(bench): the corpus flows map once, for area"
 date = "2026-11-14"
 text = "Every synthesis and placement record after this commit is without the delay map: the corpus flows run the area map, design.uniquify and the ties, and no second synth.map for delay. Area after synthesis falls, and synthesis slack falls too: the worst setup slack at the design period goes negative on ibex.minimal and cv32e40p.default. Buffers, transition counts and every timing number step. The map_delay.* columns are absent from these records."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

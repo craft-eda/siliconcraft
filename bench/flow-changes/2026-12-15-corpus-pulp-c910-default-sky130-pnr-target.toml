@@ -1,4 +1,4 @@
 subject = "feat(bench): pulp_c910.default sky130 place and route target with its SRAM macros"
 date = "2026-12-15"
 text = "pulp_c910.default on sky130 gets a pnr target with its memories (twelve parameter sets of tc_sram, one port, bit write mask; the 256 x 196 one as two columns of 98 bits) as generated macros placed by the hier macro placer on the utilisation die; the synthesis of that variant changes, since these memories become black boxes instead of logic. Other variants and kits are unchanged."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

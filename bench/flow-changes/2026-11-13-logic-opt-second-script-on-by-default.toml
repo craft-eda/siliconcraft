@@ -1,4 +1,4 @@
 subject = "feat(logic_opt): the second script is on by default and a refused answer falls back to the first"
 date = "2026-11-13"
 text = "`logic_opt.recipes` defaults to 2 (SAT sweeping and heavy rewriting after the current script), and a refused answer falls back to the current script: area at the map falls by 2.9 to 8.1 % on ibex.minimal and cv32e40p.default with windows (per module and flat) and by 1.8 and 4.5 % at the default knobs; the self-check budget is its own knob, 3000."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

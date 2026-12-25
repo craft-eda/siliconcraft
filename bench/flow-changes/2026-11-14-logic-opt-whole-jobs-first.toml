@@ -1,4 +1,4 @@
 subject = "feat(logic_opt): with windows on, each job runs whole first; the windows are the fall-back (#1331)"
 date = "2026-11-14"
 text = "With logic_opt.windows on (and so in every flat run) the logic optimisation runs each job whole, one run of the worker and one check of its answer, and the windows only run for a job that neither script gets accepted. The sweeping command of the worker is bounded by logic_opt.conflicts in every flow (&fraig -x -C n). AND nodes after the optimisation and the area at the map fall on designs where the answer of a whole job is accepted; the logic-optimisation time of a flat run is one worker run plus one check on one thread for each connected job."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

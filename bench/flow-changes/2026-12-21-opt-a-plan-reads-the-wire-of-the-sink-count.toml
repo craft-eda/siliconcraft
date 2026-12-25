@@ -1,4 +1,4 @@
 subject = "fix(opt): a plan reads the wire of the sink count of its net"
 date = "2026-12-21"
 text = "The rate per um that plans a repair (the design-rule walk, the buffer move and the removal of a buffer of the setup repair, the dynamic program of the tree step) takes the detour factor of the sink count of the net it plans, where it took the factor of one sink. A net of several sinks is planned with a longer wire, so the repeaters and sizes of every step that repairs placed wires and all that follows it change on every design."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

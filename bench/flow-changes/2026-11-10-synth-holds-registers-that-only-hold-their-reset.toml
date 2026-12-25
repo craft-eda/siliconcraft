@@ -1,4 +1,4 @@
 subject = "feat(synth): synth.hold_constants is on by default (#1222)"
 date = "2026-11-10"
 text = "synth.remove_unread replaces the registers that only hold their reset value by that constant and propagates the constants across the modules, on every variant whose table entry lists a reset port. The corpus synth flow passes the clock and resets of the table to every variant. Cell counts, area, flop counts and timing change; the external equivalence check with the knob on is undecided on some variants."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

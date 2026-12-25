@@ -1,4 +1,4 @@
 subject = "feat(corpus): CVA6 data cache banks as four columns of 256x128"
 date = "2026-11-08"
 text = "The CVA6 data cache banks of 512 bits are four macros of 256x128 each (the memory stubs read from their corpus copy): the macro count, area, placement and timing numbers of cva6 step."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

@@ -2,4 +2,4 @@ subject = "fix(place): the trial adds its tap cells after the macros are placed"
 commit = "5d6b28e0d4d616fc4b6baeed519ca303408599c5"
 date = "2026-11-07"
 text = "The trial placement adds its tap cells after the macros are placed."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

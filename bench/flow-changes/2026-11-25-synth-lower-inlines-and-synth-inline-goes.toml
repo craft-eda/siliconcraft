@@ -1,4 +1,4 @@
 subject = "feat(synth): synth.lower inlines and synth.inline goes (#1550)"
 date = "2026-11-25"
 text = "The synthesis flow has no steps inline and sweep_flat: synth.lower copies the instances into their parents (every instance under hier.mode = flat, all but the boundaries under shared), and one synth.remove_unread runs on that body. Unread logic and register relations are now found once, on the inlined body, instead of once per module and again after the copy, so the synthesis steps cost different time and the netlist can differ where the first run removed less. The rows of the steps inline and sweep_flat are gone; the numbers of the copy are in the output of lower."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

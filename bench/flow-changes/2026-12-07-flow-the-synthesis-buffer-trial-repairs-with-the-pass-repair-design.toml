@@ -1,4 +1,4 @@
 subject = "feat(opt): the synthesis buffer trial repairs with the pass repair_design and the repair rounds are deleted"
 date = "2026-12-07"
 text = "The stage buffer of synthesize (default buffer order) repairs the design rules left after its trees with the pass repair_design on the trial placement, in place of the four repair rounds of opt.buffer.rounds, so the buffers and resizes of the stage change and with them every later row of the synthesis and the placement stages."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]

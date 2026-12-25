@@ -1,4 +1,4 @@
 subject = "feat(synth): the default pipeline of logic_opt runs fx and the script once more"
 date = "2026-12-20"
 text = "The default pipeline of the stage logic_opt runs the pass fx (an area cover by cuts and the extraction of common divisors on the logic outside the regions, at most logic_opt.fx_rounds = 3 rounds a unit) after the script and then the thirteen commands of the script once more. The Bit IR after the stage has fewer AND gates, so the netlists and every stage after synthesis change, and the stage takes about twice the time."
-stages = ["synth", "placement", "cts", "routing"]
+stages = ["placement", "cts", "routing"]
