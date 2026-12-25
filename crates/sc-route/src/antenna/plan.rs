@@ -24,6 +24,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::sync::Arc;
 
 use sc_core::geom::{Dbu, Point, Rect};
 use sc_drc::antenna::net::{NetInput, Row, check_net};
@@ -658,61 +659,85 @@ impl Planner<'_, '_> {
         })
     }
 
-    /// True when the cut keeps the net connected and adds no design rule violation to the
-    /// store with the earlier cuts of the plan made.
-    fn legal(&self, st: &State, cut: &Cut) -> bool {
-        if !self.keeps_connected(st, cut) {
-            return false;
-        }
+    /// An engine of the shapes of the store that meet `q`, as they are: a polygon is what the
+    /// shapes in the window make of it, not the whole polygon of the store, so a net with a
+    /// large polygon (a supply grid, a clock) costs the window and not the net. The same engine
+    /// is checked before and after the edit and only a rule with more violations after counts,
+    /// so what the cut of the polygons at the window adds to both cancels; the window reaches
+    /// one halo beyond the region that is read.
+    fn engine_in(&self, q: Rect) -> Option<Engine> {
+        let shapes = self.store.shapes_in(q);
+        let (mut e, _) = Engine::build_in(
+            Arc::clone(self.store.tech()),
+            shapes,
+            self.store.scope(),
+            Some(q),
+        )
+        .ok()?;
+        e.set_cover(vec![q]);
+        Some(e)
+    }
+
+    /// The first of `cuts` (the hop lengths of one position) that keeps the net connected and
+    /// adds no design rule violation to the store with the earlier cuts of the plan made. One
+    /// local engine serves them all.
+    fn legal_first(&self, st: &State, cuts: &[Cut]) -> Option<usize> {
+        let ok: Vec<usize> = (0..cuts.len())
+            .filter(|&i| self.keeps_connected(st, &cuts[i]))
+            .collect();
+        let bbox = hull(ok.iter().filter_map(|&i| cuts[i].changed()))?;
         let mh = self.tech.drc.max_halo();
-        let old = st.wires[cut.wire].rect;
-        let added = cut.added();
-        let Some(bbox) = cut.changed() else {
-            return false;
-        };
         let region = grown(bbox, mh.saturating_add(1));
         let halo = Dbu::try_from(self.store.halo()).unwrap_or(Dbu::MAX);
         let mut q = grown(region, halo);
+        // A violation is counted by layer, rule and owners, not by its rectangle: a cut
+        // changes the rectangle of a violation that was there before.
+        let keyed = |v: Vec<sc_drc::Violation>| -> BTreeMap<_, u32> {
+            let mut m = BTreeMap::new();
+            for v in v {
+                *m.entry((v.layer, v.rule, v.owners)).or_insert(0) += 1;
+            }
+            m
+        };
         for attempt in 0..3 {
-            let Ok(mut eng) = self.store.local_engine(q) else {
-                return false;
-            };
+            let mut eng = self.engine_in(q)?;
             for e in &st.edits {
                 if super::meets(e.bbox, q) {
                     let ids = self.ids(&eng, &e.remove);
                     if ids.len() != e.remove.len() {
-                        return false;
+                        return None;
                     }
                     let add: Vec<Shape> = e.add.iter().map(|&(l, r)| self.shape(l, r)).collect();
                     eng.edit(&ids, &add);
                 }
             }
-            // A violation is counted by layer, rule and owners, not by its rectangle: a cut
-            // changes the rectangle of a violation that was there before.
-            let keyed = |v: Vec<sc_drc::Violation>| -> BTreeMap<_, u32> {
-                let mut m = BTreeMap::new();
-                for v in v {
-                    *m.entry((v.layer, v.rule, v.owners)).or_insert(0) += 1;
-                }
-                m
-            };
             let before = keyed(eng.check_local(region));
-            let ids = self.ids(&eng, &[(st.wires[cut.wire].layer, old)]);
-            if ids.len() != 1 {
-                return false;
-            }
-            let add: Vec<Shape> = added.iter().map(|&(l, r)| self.shape(l, r)).collect();
-            eng.edit(&ids, &add);
-            let after = keyed(eng.check_local(region));
-            if eng.escaped().is_empty() || attempt == 2 {
-                let ok = after
+            let mut found = None;
+            for &i in &ok {
+                let cut = &cuts[i];
+                let old = st.wires[cut.wire];
+                let mut e = eng.clone();
+                let ids = self.ids(&e, &[(old.layer, old.rect)]);
+                if ids.len() != 1 {
+                    continue;
+                }
+                let add: Vec<Shape> = cut.added().iter().map(|&(l, r)| self.shape(l, r)).collect();
+                e.edit(&ids, &add);
+                let after = keyed(e.check_local(region));
+                if after
                     .iter()
-                    .all(|(k, n)| before.get(k).is_some_and(|b| b >= n));
-                return ok;
+                    .all(|(k, n)| before.get(k).is_some_and(|b| b >= n))
+                {
+                    found = Some(i);
+                    break;
+                }
+            }
+            if eng.escaped().is_empty() || attempt == 2 {
+                return found;
             }
             q = grown(q, halo);
         }
-        false
+        None
     }
 
     fn apply(&self, st: &mut State, cut: Cut) {
@@ -870,7 +895,7 @@ impl Planner<'_, '_> {
             |st: &mut State, ci: usize, t: Dbu, need_fix: bool| -> Result<bool, Reason> {
                 let c = &cands[ci];
                 let lens = self.lens(&st.wires[c.wire], hv, f);
-                let mut counted = false;
+                let mut cuts: Vec<Cut> = Vec::new();
                 for (li, &len) in lens.iter().enumerate() {
                     let p = probe(st, ci, t, li);
                     let ok = if need_fix {
@@ -886,14 +911,14 @@ impl Planner<'_, '_> {
                     else {
                         continue;
                     };
-                    if self.blocked(&cut) {
-                        continue;
+                    if !self.blocked(&cut) {
+                        cuts.push(cut);
                     }
-                    if !counted {
-                        counted = true;
-                        tries += 1;
-                    }
-                    if self.legal(st, &cut) {
+                }
+                if !cuts.is_empty() {
+                    tries += 1;
+                    if let Some(i) = self.legal_first(st, &cuts) {
+                        let cut = cuts.swap_remove(i);
                         self.apply(st, cut);
                         return Ok(true);
                     }
