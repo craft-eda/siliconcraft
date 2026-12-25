@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0058` to `RTE0056` the antenna repair. `RTE0030` is retired and never reused.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059` the antenna repair. `RTE0030` is retired and never reused.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -117,6 +117,8 @@ pub const ANTENNA_LEFT: Code = Code::warning("RTE0059");
 pub const ANTENNA_REMAINS: Code = Code::error("RTE0055");
 /// The design has no regular wiring to repair.
 pub const ANTENNA_NO_WIRING: Code = Code::error("RTE0056");
+/// A shape that an antenna repair plan removes is not in the store of the design.
+pub const ANTENNA_STORE: Code = Code::error("RTE0057");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -138,12 +140,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ANTENNA_LEFT,
         summary: "gates keep an antenna violation",
-        explanation: "No hop fixes these gates. The message gives the count per reason and the first gate of each: `no_higher_layer` (the layer is the top routing layer), `no_via` (the library has no via to the layer above), `no_wire` (the partial net has no wire on the layer that a hop can replace), `over_limit` (the partial net is over its limit even with its nearest wire cut off), `hop_violates` (the hop would put a violation on the layer above), `no_legal_place` (every position tried breaks a design rule) and `cut_layer` (the violation is on a cut layer). Severity: warning.",
+        explanation: "No hop fixes these gates. The message gives the count per reason and the first gate of each: `no_higher_layer` (the layer is the top routing layer), `no_via` (the library has no via to the layer above), `no_wire` (the partial net has no wire on the layer that a hop can replace), `over_limit` (the partial net is over its limit even with its nearest wire cut off), `hop_violates` (the hop would put a violation on the layer above), `no_legal_place` (every position tried breaks a design rule), `wrong_way` (the layer above takes no wire against its direction, and the hop would be one) and `cut_layer` (the violation is on a cut layer). Severity: warning.",
     },
     CodeInfo {
         code: ANTENNA_REMAINS,
         summary: "antenna violations remain after the repair",
         explanation: "`route.antenna` was asked for `require = clean` and gates keep a violation. The gates and their reasons are in `RTE0059`, and the design has the hops that were made. Severity: error.",
+    },
+    CodeInfo {
+        code: ANTENNA_STORE,
+        summary: "antenna repair lost a shape",
+        explanation: "A shape that a plan of `route.antenna` removes is not in the shape store, which was built from the same design, so the store and the wiring differ and the step stops with the design unchanged. The message names the net row. Severity: error.",
     },
     CodeInfo {
         code: ANTENNA_NO_WIRING,

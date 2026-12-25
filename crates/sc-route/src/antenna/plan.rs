@@ -44,6 +44,10 @@ pub const MAX_TRIES: usize = 24;
 /// the search: each costs one `check_net`.
 pub const PARTIAL_CANDIDATES: usize = 64;
 
+/// The positions of one hop that are visited in all, each with its `check_net`, before the
+/// gate is left with [`Reason::NoLegalPlace`]. A constant of the search.
+pub const MAX_SITES: usize = 256;
+
 /// A plan: the result and the boxes of its shapes.
 pub struct NetPlan {
     /// What the plan does and leaves.
@@ -78,6 +82,7 @@ struct State {
     foot: Vec<Rect>,
 }
 
+#[derive(Clone)]
 struct Cut {
     wire: usize,
     new_wires: Vec<Wire>,
@@ -264,6 +269,12 @@ impl Planner<'_, '_> {
             .into_iter()
             .filter(Row::violated)
             .collect();
+        // A gate that a later hop of the plan fixed is not left.
+        left.retain(|l| {
+            after
+                .iter()
+                .any(|r| key(r) == (l.oxide, l.inst, l.pin, l.layer))
+        });
         let mut removed: Vec<(u32, (u16, Rect))> = st
             .wires
             .iter()
@@ -288,7 +299,9 @@ impl Planner<'_, '_> {
         let hop_length = st
             .hops
             .iter()
-            .map(|h| u64::from(h.at[0].x.abs_diff(h.at[1].x)) + u64::from(h.at[0].y.abs_diff(h.at[1].y)))
+            .map(|h| {
+                u64::from(h.at[0].x.abs_diff(h.at[1].x)) + u64::from(h.at[0].y.abs_diff(h.at[1].y))
+            })
             .sum();
         NetPlan {
             foot: st.foot,
@@ -602,9 +615,55 @@ impl Planner<'_, '_> {
             .collect()
     }
 
-    /// True when the cut adds no design rule violation to the store with the earlier cuts of
-    /// the plan made.
+    /// The number of connected parts of the net: its wires, the shapes of its vias and of its
+    /// pins, joined as the antenna check joins them (touching on a layer, a cut with the
+    /// metal above and below it, the shapes of one pin).
+    fn components(&self, st: &State) -> usize {
+        let g = self.graph(st);
+        let mut parent: Vec<u32> = (0..g.nodes.len() as u32).collect();
+        for (i, row) in g.adj.iter().enumerate() {
+            for &j in row {
+                sc_drc::antenna::union::union(&mut parent, i as u32, j);
+            }
+        }
+        (0..parent.len() as u32)
+            .filter(|&i| sc_drc::antenna::union::find(&mut parent, i) == i)
+            .count()
+    }
+
+    /// True when the net has no more parts with the cut made than without it.
+    fn keeps_connected(&self, st: &State, cut: &Cut) -> bool {
+        let mut after = st.clone();
+        self.apply(&mut after, cut.clone());
+        self.components(&after) <= self.components(st)
+    }
+
+    /// True when a shape of the cut on a routing layer meets, or is closer than the plain
+    /// spacing of the layer to, metal of another owner in the store: a violation for sure, found
+    /// without a local engine.
+    fn blocked(&self, cut: &Cut) -> bool {
+        let own = Owner::Net(self.net);
+        cut.added().iter().any(|&(l, r)| {
+            let Some(t) = self.tech.drc.layers.get(usize::from(l)) else {
+                return false;
+            };
+            if t.kind != sc_db::library::LayerKind::Routing {
+                return false;
+            }
+            let near = grown(r, t.plain.unwrap_or(0).saturating_sub(1).max(0));
+            self.store
+                .ids_on(l, near)
+                .into_iter()
+                .any(|i| self.store.shapes()[i as usize].owner != own)
+        })
+    }
+
+    /// True when the cut keeps the net connected and adds no design rule violation to the
+    /// store with the earlier cuts of the plan made.
     fn legal(&self, st: &State, cut: &Cut) -> bool {
+        if !self.keeps_connected(st, cut) {
+            return false;
+        }
         let mh = self.tech.drc.max_halo();
         let old = st.wires[cut.wire].rect;
         let added = cut.added();
@@ -621,6 +680,9 @@ impl Planner<'_, '_> {
             for e in &st.edits {
                 if super::meets(e.bbox, q) {
                     let ids = self.ids(&eng, &e.remove);
+                    if ids.len() != e.remove.len() {
+                        return false;
+                    }
                     let add: Vec<Shape> = e.add.iter().map(|&(l, r)| self.shape(l, r)).collect();
                     eng.edit(&ids, &add);
                 }
@@ -636,6 +698,9 @@ impl Planner<'_, '_> {
             };
             let before = keyed(eng.check_local(region));
             let ids = self.ids(&eng, &[(st.wires[cut.wire].layer, old)]);
+            if ids.len() != 1 {
+                return false;
+            }
             let add: Vec<Shape> = added.iter().map(|&(l, r)| self.shape(l, r)).collect();
             eng.edit(&ids, &add);
             let after = keyed(eng.check_local(region));
@@ -643,9 +708,6 @@ impl Planner<'_, '_> {
                 let ok = after
                     .iter()
                     .all(|(k, n)| before.get(k).is_some_and(|b| b >= n));
-                if !ok && std::env::var_os("SC_ANT_DEBUG").is_some() {
-                    eprintln!("ANT no: net {} cut {:?} before {before:?} after {after:?}", self.net, cut.rec);
-                }
                 return ok;
             }
             q = grown(q, halo);
@@ -689,6 +751,8 @@ impl Planner<'_, '_> {
             return Err(Reason::NoHigherLayer);
         };
         let a = self.tech.antenna;
+        let top_rules = self.tech.drc.layer(usize::from(hv.top));
+        let wrong_way_ok = !top_rules.rect_only && !top_rules.wrong_direction_rules;
         let before = self.violation_keys(rows);
         let start = rows
             .iter()
@@ -709,12 +773,19 @@ impl Planner<'_, '_> {
         // The candidates: each wire the partial net reaches is cut in the part beyond the
         // place where the net comes to it, to either side.
         let mut cands: Vec<(u64, usize, u8, Cand)> = Vec::new();
+        let mut wrong_way = false;
         for (i, n) in g.nodes.iter().enumerate() {
             let (Some(wi), true) = (n.wire, dist[i] != u64::MAX) else {
                 continue;
             };
             let w = &st.wires[wi];
             if w.layer != f || !w.movable {
+                continue;
+            }
+            // The hop runs along the wire: against the direction of the layer above when
+            // the two layers run alike, which a layer with rules for it does not take.
+            if !wrong_way_ok && w.horizontal() != top_geom.horizontal {
+                wrong_way = true;
                 continue;
             }
             let (lo, hi, _, _) = w.span();
@@ -771,7 +842,11 @@ impl Planner<'_, '_> {
             }
         }
         if cands.is_empty() {
-            return Err(Reason::NoWire);
+            return Err(if wrong_way {
+                Reason::WrongWay
+            } else {
+                Reason::NoWire
+            });
         }
         cands.sort_by_key(|c| (c.0, c.1, c.2));
         let cands: Vec<Cand> = cands.into_iter().map(|c| c.3).collect();
@@ -788,7 +863,7 @@ impl Planner<'_, '_> {
             let c = &cands[ci];
             c.bounds.1 - c.bounds.0 - self.lens(&st.wires[c.wire], hv, f)[0]
         };
-        let mut tries = 0;
+        let (mut tries, mut visits) = (0, 0);
         // The site of candidate `ci` at `t`, each hop length in turn: the first one that
         // lowers the gate (fixes it when `need_fix`) and breaks no rule is made.
         let mut try_site =
@@ -811,6 +886,9 @@ impl Planner<'_, '_> {
                     else {
                         continue;
                     };
+                    if self.blocked(&cut) {
+                        continue;
+                    }
                     if !counted {
                         counted = true;
                         tries += 1;
@@ -820,7 +898,8 @@ impl Planner<'_, '_> {
                         return Ok(true);
                     }
                 }
-                if tries >= MAX_TRIES {
+                visits += 1;
+                if tries >= MAX_TRIES || visits >= MAX_SITES {
                     return Err(Reason::NoLegalPlace);
                 }
                 Ok(false)

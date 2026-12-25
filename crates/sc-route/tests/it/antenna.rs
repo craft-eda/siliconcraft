@@ -8,7 +8,7 @@
 use sc_core::geom::{Point, Rect};
 use sc_db::library::{
     AntennaRatio, AntennaRules, Direction, Layer, LayerArea, LayerKind, LayerRules, PinAntenna,
-    PinAntennaModel, Spacing, SpacingRule,
+    PinAntennaModel, RangeThen, Spacing, SpacingRule,
 };
 use sc_drc::antenna::AntennaTech;
 use sc_drc::antenna::net::PinRef;
@@ -569,6 +569,62 @@ fn a_hop_that_would_break_the_layer_above_is_not_made() {
         (r.left[0].reason, r.left[0].layer),
         (Reason::HopViolates, M2)
     );
+}
+
+#[test]
+fn a_hop_against_the_direction_of_a_rect_only_layer_is_not_made() {
+    let mut t = tt(partial_m2_m3);
+    // `m3` runs along x and takes rectangles only: a hop along the `m2` wire is a wire
+    // against its direction.
+    t.drc.layers[usize::from(M3)].rect_only = true;
+    let out = run(&t, vec![column(5, 10_000)], &[]);
+    let r = &out.nets[0];
+    assert!(r.hops.is_empty() && r.wires.is_empty());
+    assert_eq!(r.left.len(), 1);
+    assert_eq!((r.left[0].reason, r.left[0].layer), (Reason::WrongWay, M2));
+}
+
+#[test]
+fn a_hop_that_would_leave_a_branch_open_takes_the_next_position() {
+    let mut t = tt(partial_m2_m3);
+    // Spacing on `m2` only between different nets, so that the rules do not see the branch.
+    let mut rules = antenna_rules(partial_m2_m3);
+    rules[2].spacing = vec![Spacing {
+        min: 100,
+        rule: SpacingRule::Range {
+            lo: 0,
+            hi: 1_000_000,
+            then: RangeThen::None,
+        },
+    }];
+    t.drc = Tech::new(&layers(), &rules, 1000, 10).0;
+    // A thin branch of 40 leaves the wire at y 4050, inside the gap the best hop would leave
+    // (y 4000 to 4100), and ends in a pin that is no gate: the branch would be open.
+    let mut n = column(5, 10_000);
+    let thin = path_rect(pt(50, 4_050), pt(1_050, 4_050), 40, (20, 20)).unwrap();
+    n.wires.push(Wire::of_seg(
+        1,
+        M2,
+        pt(50, 4_050),
+        pt(1_050, 4_050),
+        40,
+        (20, 20),
+        true,
+        thin,
+    ));
+    n.vias.push(via_at(pt(1_050, 4_050)));
+    n.pins.push(HandPin {
+        inst: 8,
+        pin: 0,
+        input: true,
+        antenna: gate(0.0, 0.0),
+        shape: (M1, rect(1_000, 4_000, 1_100, 4_100)),
+    });
+    let out = run(&t, vec![n], &[]);
+    let r = &out.nets[0];
+    assert!(r.after.is_empty() && r.left.is_empty(), "{:?}", r.left);
+    // The best position 3950 to 4150 is refused; the next one towards the gate is taken.
+    assert_eq!(r.hops[0].at, [pt(50, 3_750), pt(50, 3_950)]);
 }
 
 #[test]

@@ -52,11 +52,14 @@ pub enum Reason {
     NoLegalPlace,
     /// The violation is on a cut layer, which a hop does not reduce.
     CutLayer,
+    /// The hop would run against the direction of a layer above that has rules for wires
+    /// against its direction (or takes rectangles only).
+    WrongWay,
 }
 
 impl Reason {
     /// Every reason, in report order.
-    pub const ALL: [Reason; 7] = [
+    pub const ALL: [Reason; 8] = [
         Reason::NoHigherLayer,
         Reason::NoVia,
         Reason::NoWire,
@@ -64,6 +67,7 @@ impl Reason {
         Reason::HopViolates,
         Reason::NoLegalPlace,
         Reason::CutLayer,
+        Reason::WrongWay,
     ];
 
     /// The name of the reason in files and messages.
@@ -77,6 +81,7 @@ impl Reason {
             Reason::HopViolates => "hop_violates",
             Reason::NoLegalPlace => "no_legal_place",
             Reason::CutLayer => "cut_layer",
+            Reason::WrongWay => "wrong_way",
         }
     }
 
@@ -307,6 +312,16 @@ pub fn repair<S: Source>(
                         .find(|&i| store.shapes()[i as usize] == *s)
                 })
                 .collect();
+            if ids.len() != remove.len() {
+                return Err(Diagnostic::new(
+                    crate::codes::ANTENNA_STORE,
+                    format!(
+                        "net row {n}: {} of {} shapes a plan removes are not in the store",
+                        remove.len() - ids.len(),
+                        remove.len()
+                    ),
+                ));
+            }
             store.edit_rects(&ids, &add);
             for b in boxes {
                 taken.insert(Foot(b));

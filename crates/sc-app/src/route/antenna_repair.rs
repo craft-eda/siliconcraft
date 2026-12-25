@@ -279,7 +279,7 @@ impl Command<Ctx> for AntennaRepairCmd {
         .with_description(
             "Removes antenna violations of the routed nets (as `route.antenna_check` finds them) by short hops to the routing layer above, near the gate: a piece of wire on the layer of the violation is replaced by two vias and a wire on the layer above, so the partial net of the gate holds less metal while its layer is etched. No cell moves and no net is rerouted; only nets with a violation change.\n\n\
             For each violating gate, bottom layer first, the position of the hop is the farthest from the gate at which the ratio of the partial net is within its limit (the ratios and limits are those of `route.antenna_check`, including the diffusion of the driver and the cumulative limits), found with the ratio model itself. A hop is made only where it adds no design rule violation (the rules of `route.check`, on the shapes of the whole design), does not put a violation on the layer above and keeps the net connected. The nets are planned in parallel and taken in net order, so the result is the same at any thread count; a hop that would take the space of one taken before waits for a later round.\n\n\
-            A gate that no hop fixes keeps its violation and is reported with its reason (`RTE0059`): `no_higher_layer`, `no_via`, `no_wire`, `over_limit`, `hop_violates`, `no_legal_place` or `cut_layer`. `require` is `clean` (a gate left is an error, `RTE0055`) or `report`. `left_out` writes the gates left. The step invalidates the parasitics.",
+            A gate that no hop fixes keeps its violation and is reported with its reason (`RTE0059`): `no_higher_layer`, `no_via`, `no_wire`, `over_limit`, `hop_violates`, `no_legal_place`, `wrong_way` or `cut_layer`. `require` is `clean` (a gate left is an error, `RTE0055`) or `report`. `left_out` writes the gates left. The step invalidates the parasitics.",
         )
         .with_examples(const { &[Example::script(
             "Repair the antenna violations of a routed DEF",
@@ -290,7 +290,7 @@ route.antenna -require report -label antenna
         )]})
         .with_see_also(&["route.antenna_check", "route.check"])
         .with_diagnostics(&[
-            "RTE0058", "RTE0059", "RTE0055", "RTE0056", "DRC0102", "DRC0103", "DRC0104",
+            "RTE0058", "RTE0059", "RTE0055", "RTE0056", "RTE0057", "DRC0102", "DRC0103", "DRC0104",
             "DRC0105", "DRC0210", "DRC0211", "DRC0212", "DRC0213", "DRC0214", "DRC0215",
             "DRC0216", "DRC0217", "IO0002", "KRN0002", "KRN0003",
         ])
@@ -395,11 +395,13 @@ route.antenna -require report -label antenna
             gates_left: BTreeMap::new(),
         };
         let mut left_rows: Vec<(String, u16, u8, String, Reason)> = Vec::new();
+        // Every violating row of the check is of a planned net: their rows are replaced by the
+        // rows the plans end with.
+        for row in &c.rows {
+            let n = sc_route::antenna::kinds_of(&rt, row).len() as u64;
+            after[usize::from(row.layer)] -= n;
+        }
         for r in &outcome.nets {
-            for row in &r.before {
-                let n = sc_route::antenna::kinds_of(&rt, row).len() as u64;
-                after[usize::from(row.layer)] -= n;
-            }
             for row in &r.after {
                 let n = sc_route::antenna::kinds_of(&rt, row).len() as u64;
                 after[usize::from(row.layer)] += n;

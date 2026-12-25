@@ -90,6 +90,7 @@ mod place_split_ties;
 mod power_scenario;
 mod query_steps;
 mod route_antenna;
+mod route_antenna_repair;
 mod route_check;
 mod route_detailed;
 mod route_detailed_blocked;
