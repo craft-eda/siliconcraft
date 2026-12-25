@@ -1,11 +1,11 @@
 ---
 title: Antenna repair
-description: route.antenna, jumper insertion by tree cutting, route.diodes, diode insertion, the adaptation to ratio rules, the parallel structure and the measurements.
+description: route.antenna, jumper insertion by tree cutting, route.diodes, diode insertion, route.repair_antennas, the rounds of the repair, the adaptation to ratio rules, the parallel structure and the measurements.
 ---
 
 ## Decision
 
-`route.antenna` (module `antenna` of `sc-route`, command in `sc-app`) repairs the antenna violations that `route.antenna_check` finds with jumpers: a short piece of a wire near the gate is replaced by two vias and a wire on the routing layer above, so the partial net of the gate holds less metal while its layer is etched. No cell moves and no net is rerouted. Only nets with a violation change. The gates it leaves go to `route.diodes`, which is the last section.
+`route.antenna` (module `antenna` of `sc-route`, command in `sc-app`) repairs the antenna violations that `route.antenna_check` finds with jumpers: a short piece of a wire near the gate is replaced by two vias and a wire on the routing layer above, so the partial net of the gate holds less metal while its layer is etched. No cell moves and no net is rerouted. Only nets with a violation change. The gates it leaves go to `route.diodes` (section Diodes), and the rounds of the three repair commands are one step, `route.repair_antennas` (section Rounds).
 
 The position of a hop follows the tree-cutting method of Su, Chang and Hu [@su07-obstacles]: bottom up, a cut is put as far from the gate as its limit allows, because the farther the cut, the more metal lies behind it and the more gates it relieves. The paper bounds a length (or area, or perimeter) per gate on a tree. Our limits are ratios of the library, so the position is searched with the ratio model of `sc_drc::antenna` itself and not with a length bound of our own.
 
@@ -96,11 +96,11 @@ What would change the choices: a measured case where the search misses a positio
 
 1. Rows over the limit come from `sc_drc::antenna` (the same check as `route.antenna_check`); there is no second ratio model.
 2. The diode cell is the cell of class `CORE ANTENNACELL` of the library with an input pin that has `ANTENNADIFFAREA` above zero and no gate area; the check counts the diffusion of that pin in every partial net that holds it. No such cell, several without `cell`, or a cell without diffusion area are errors (`RTE0064` to `RTE0066`). No cell name is in the code.
-3. Per net, in parallel, the plan adds one diode at a time to the worst gate and checks the net again with the diffusion of the diodes added to the pin of that gate (from the layer of the violation up). A round gives one diode to each partial net at most: gates whose rows have the same partial ratio share a diode, because the diffusion of a piece is the sum over its pins. The plan ends when every row that was over its limit is at most 98 percent of it (`LIMIT_MARGIN` of the jumper repair, one constant). A diode that does not lower the row it was added for is taken back and the gate is left (`no_effect`); a gate or net at its bound (32 and 256 diodes) is left (`too_many`). The plans are the same at any thread count (`the_plans_are_the_same_at_one_two_and_eight_threads`).
+3. Per net, in parallel, the plan adds one diode at a time to the worst gate and checks the net again with the diffusion of the diodes added to the pin of that gate (from the layer of the diode up). A round gives one diode to each partial net at most: gates whose rows have the same partial ratio share a diode, because the diffusion of a piece is the sum over its pins. A diode joins the net at the lowest layer where its gate is over its limit, so its diffusion counts on that layer and every layer above, and a gate with a violation on a high layer and one on a lower layer gets one diode for both (`a_diode_joins_at_the_lowest_layer_of_the_gate_that_is_over_its_limit_and_serves_the_higher_rows`). The plan ends when every row that was over its limit is at most 98 percent of it (`LIMIT_MARGIN` of the jumper repair, one constant). A diode that lowers none of the rows of its gate that were over the limit is taken back and the gate is left (`no_effect`); a diode that lowers one row and not another stays, and the row it cannot lower is left (`a_diode_that_lowers_one_row_of_a_gate_stays_and_the_row_it_cannot_lower_is_left`). A gate at its bound of 32 diodes, or a net at 256, is left as `too_many` (`a_gate_that_needs_more_than_the_bound_of_diodes_is_left_as_too_many`; the diodes added up to the bound stay in the plan). The plans are the same at any thread count (`the_plans_are_the_same_at_one_two_and_eight_threads`).
 4. The diode must join its net on the layer of the violation or below. The plan puts its diffusion in the partial nets from that layer up, so the wiring that connects it must stay at or below that layer; `route.eco` and the check afterwards decide.
 5. The places are taken serially in net order, one diode at a time. `FreeSites` of `sc-place` is built with every cell as an obstacle, so it gives the free row space. The nearest free site to the pad of the gate is taken as it is when the Manhattan distance of the centre of the diode is within `reach_um`; no cell moves. Otherwise the diode goes to the nearest row site with the cells ignored, and one window legalisation (`Scope::Window` of `place.legalize`, Abacus in a window around the diodes, with the diodes already on a free site and the cells of a clock tree held) moves the cells around it. The result is checked as `place.legalize` checks it (`RTE0071` if not legal and nothing changes). A gate with no row space for its diode is left (`no_place`).
 6. Filler cells (class `CORE SPACER`, no connected pin) are fixed and take every free site. The parameter `fillers` has no default: `refuse` stops with `RTE0067`, `remove` deletes them in the transaction of the diodes, and `finish.fillers` fills the free sites again. The routed layouts of the corpus are written after the fillers, so they need `remove`; nothing else of the placement changes by it.
-7. The plan, the places and the `require` check come before the commit; the transaction holds the deletion of the fillers, the new instances and the moves, and it is dropped on every error, so a failed step changes nothing (`require = clean` with gates left, `RTE0071`, a cancel).
+7. The plan, the places and the `require` check come before the commit; the transaction holds the deletion of the fillers, the new instances and the moves, and it is dropped on every error, so a failed step changes nothing (`require = clean` with gates left, `RTE0071`, a cancel). The file of `left_out` is written after the commit, or before the error of `require = clean`, which leaves the design as it was.
 
 Cost: the gather, the check and the model build are one pass over the design (as for `route.antenna`); the plans cost the violating nets; the places cost the diodes; a second model build and a window legalisation run only when a diode needs neighbours to move. The serial parts are the places (diode-sized) and the legalisation (windows around diodes). Memory beyond the design: per running task one net with the modified pin data of the gates that got a diode.
 
@@ -122,3 +122,38 @@ The cell LEF of the sky130 high density library that the corpus kit reads has no
 ### What would change it
 
 A measured case where the count is above the least that the ratio check allows, or where the neighbours that move cost more nets than a longer reach, would move the choice of the place to a joint choice over the diodes of a region. A kit whose rules make the diode join the net on a layer other than the violating one would add that layer to the plan.
+
+## Rounds
+
+`route.repair_antennas` (module `antenna_rounds` of `sc-app`) is the step that runs the repair to its end. It calls `route.antenna`, `route.diodes` and `route.eco` in that order, the same commands that run alone (the way `synthesize` calls its stage commands), so no engine has a second copy. The ECO is needed because a diode adds a pin that the wiring does not reach and a legalisation may move cells; rerouting the nets can in turn make a new antenna violation, so each round starts from a new check. A round that has no hop and no diode does not run the ECO, and a round with hops and no diode does not either (a hop is checked against the design rules when it is made).
+
+The rounds end at the first of these, and the stop is in the output:
+
+| Stop | When | Design at the end |
+| --- | --- | --- |
+| `clean` | the check finds no violation | after the last round |
+| `no_fix` | a round has no hop and no diode: the gates left cannot be fixed | after the last round kept |
+| `stalled` | a round did not lower the number of violations | the round is taken back |
+| `rejected` | a round left more rule violations than there were, or a net open | the round is taken back |
+| `rounds` | `max_rounds` rounds were kept and violations are left | after the last round |
+
+A round is a mark of the database (`Db::mark`, `Db::back_to`): taking it back undoes every commit of the three commands, so the design at the end has no more rule violations than at the start and no more antenna violations, whatever happens in a round. The rule violations are counted by the check of `route.eco` (or by `route.check` when no ECO ran) and compared with the count after the last round kept. Open nets after a round, from the ECO, take it back whatever the start was: a design that starts with open nets is left as it is (the ECO leaves them open), which is the safe side of a count that does not separate old opens from new ones. `require = clean` makes violations left an error (`RTE0076`) with the design as above; `report` returns them with the stop. A taken-back round is the warning `RTE0075` and the end is the note `RTE0074`.
+
+The stop rules are our own: the bound on rounds is a parameter with no default (the corpus flow takes 5), and the other four follow from the demand that the result is never worse than the input.
+
+Output per round: the antenna violations by layer before and after, the hops, the diodes, the cells moved, the nets routed again, the rule violations, the open nets, and the wire length and vias of the design after it; in total the same before and after, with the cell instances and the cell area. The corpus flow (`bench corpus pnr`) runs the step after `route.detailed` and before `finish.fillers`, with `timing.report` before it (`timing_pre_antenna`) so that the setup and hold worst slack before and after the repair (`timing_route`) are both in the record. The timer estimates the wires of the design from the placement, so the change in timing it shows is that of the diode pins and the cells that moved, not of the new wiring.
+
+### Measurements
+
+Input: `ibex.minimal` (sky130, `bench corpus pnr`, release build), routed by `route.detailed` with no rule violation and no open net. `route.repair_antennas` with `max_rounds` 5, `reach_um` 10 and `fillers = refuse` stops with `clean` after two rounds, and both are kept (two runs gave the same figures).
+
+| Round | Violations before | after | Hops | Diodes | Nets routed again | Rule violations | Open nets |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 111 | 2 | 86 | 19 | 58 | 0 | 0 |
+| 2 | 2 | 0 | 1 | 1 | 5 | 0 | 0 |
+
+Round 1 takes met1 from 1 to 0, met2 from 3 to 0, met3 from 97 to 2, met4 from 8 to 0 and met5 from 2 to 0; round 2 takes met3 from 2 to 0. In total the wire grows from 596749550 to 596865310 DBU (0.02 percent), the vias from 106106 to 106371, the cell instances from 13943 to 13963 and the cell area from 110902.6 to 110952.7 square microns. The antenna check after the repair finds no violation. The step takes 30.6 s wall and 236.7 s CPU, 1781 MiB at its peak (the detailed route of the same run: 126.6 s wall).
+
+Timing, with the wires extracted before and after the repair: setup WNS -213.6 ps before and -210.8 ps after, setup TNS -424.7 and -407.6 ps (4 and 2 violating endpoints), hold WNS 121.6 and 121.1 ps. The two figures are on one extraction rule set; the change is small and in both directions across endpoints, so it is the effect of the added pin capacitance and of the hops on the extracted wires, not a trend. The setup figures of the design before extraction (+3.7 ps) are those of estimated wires and do not compare.
+
+The consumers of the repaired design: `route.extract` extracts the new vias and wires (264322 to 265035 nodes); `io.write_verilog` writes the 20 diodes, each with its `DIODE` pin on the net of the gate; `equiv.netlist` of the RTL against the post-route netlist proves 394 of 394 output bits once the physical-only cells (taps, fillers) and the diodes are taken out of the text, and refuses a netlist with the diodes (`EQV0325`: an instance of the netlist with no instance of that name in the RTL). The refusal of the diodes is an open point of the equivalence check, which does not treat a cell with no output pin as free of meaning.

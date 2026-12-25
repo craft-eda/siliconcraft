@@ -60,6 +60,7 @@ Placement and timing read the estimate; the detailed router reads the global rou
 | `route.antenna` | mutation | library, netlist, floorplan | | parasitics |
 | `route.diodes` | mutation | routed, legal | | routed, parasitics |
 | `route.eco` | mutation | global_routed | routed | parasitics |
+| `route.repair_antennas` | mutation | routed, legal | routed | parasitics |
 | `io.write_guides` | query | global_routed | | |
 
 The power grid is a floorplan step; its commands are on the [power grid](/design/floorplan/power-grid/) page of the Floorplan group. The routers treat its special wiring as fixed obstacles.
@@ -69,6 +70,7 @@ The power grid is a floorplan step; its commands are on the [power grid](/design
 - A routing layer in range with no tracks is a coded error at the start of the route commands, naming the layer. Zero capacity would otherwise route nothing there without a word.
 - `route.estimate` is a query. It returns the congestion map and metrics and changes nothing. A mutation commits once, so undo restores the old chunks; engines never commit per iteration.
 - `route.diodes` adds instances and connections and legalises them, so the equivalence and LVS gates run after it. It leaves the affected nets to `route.eco`.
+- `route.repair_antennas` runs `route.antenna`, `route.diodes` and `route.eco` in rounds until no antenna violation is left, taking back a round that does not lower the violations or leaves rule violations or open nets. The corpus flow runs it after `route.detailed` and before the fillers.
 
 ## Pages, in reading order
 

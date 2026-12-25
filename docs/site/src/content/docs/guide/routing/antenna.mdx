@@ -104,6 +104,16 @@ route.diodes -require report -reach_um 10 -fillers refuse -left_out out/routing/
 ```
 
 `-reach_um` is how far from its gate a diode may sit on a free site. Where there is none within that reach, the cells around the diode move to make room; fixed cells and the cells of a clock tree stay. The output gives the diodes and the gates and nets they serve, the cells that moved and the nets they touch, the distance of the diodes from their gates and the density before and after. `nets` and `nets_of_moved` name the nets whose wiring no longer fits: route them with `route.eco`, then run `route.antenna_check` again. The library needs one antenna cell with a diffusion area (`-cell` names it when there are several), and `-fillers` says what to do with filler cells, which take every free site: `refuse` stops (run the command before `finish.fillers`), `remove` deletes them with the diodes and `finish.fillers` fills the sites again. Gates that get no diode are reported as `RTE0068`, with the reason. The step invalidates the parasitics.
+### Repair in rounds
+
+The three commands are one step. `route.repair_antennas` runs `route.antenna`, `route.diodes` and `route.eco` in rounds until the check finds no violation: rerouting the nets that got a diode can make a new violation, so a round starts from a new check. Run it after `route.detailed` and before `finish.fillers`, so no filler has to be removed:
+
+```tcl
+route.repair_antennas -require report -max_rounds 5 -reach_um 10 -fillers refuse
+route.antenna_check -require clean
+```
+
+The output has the stop and, per round, the violations by layer before and after, the hops, the diodes, the nets routed again, the rule violations, the open nets, the wire length and the vias; in total it adds the change in wire length, vias, cell instances and cell area. The stop is `clean` (no violation is left), `no_fix` (a round could change nothing), `stalled` (a round did not lower the violations), `rejected` (a round left more rule violations or a net open) or `rounds` (`-max_rounds` rounds were kept). A round that stalls or is rejected is taken back, so the design is never worse than the one the step started with: it has no more rule violations and no more antenna violations. `-require clean` makes violations that remain an error; with `report` the step goes on and the stop says why it ended. The step needs the `groute` data of `route.global` for the ECO and the library of the routed design, whose antenna cell has a diffusion area. Time the design again after it: the diodes add pin capacitance and cells may have moved. The method and the stop rules are on [Antenna repair](/design/routing/antenna-repair/).
 </GuideSection>
 
 ## Antenna reports
