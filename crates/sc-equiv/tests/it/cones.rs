@@ -938,6 +938,236 @@ fn a_merge_of_the_record_relates_two_flops_that_the_netlist_keeps() {
     assert_eq!(f.proved, [false], "{}", f.table);
 }
 
+/// The check of two designs with the lines `record`.
+fn recorded(gold: &B, imp: &B, record: &[&str]) -> Found {
+    let text = format!("equiv-record 1\n{}\n", record.join("\n"));
+    let record = sc_equiv::search::record::parse(text.as_bytes());
+    assert_eq!(
+        record.entries.len(),
+        text.lines().skip(1).filter(|l| !l.is_empty()).count()
+    );
+    let side = |b: &B| model(vec![b.0.clone()]);
+    let none = Facts::default();
+    let with = (&[][..], Some(&record), &none);
+    let spec = spec_after(1, ("rst", Level::High));
+    check_with((&side(gold), &side(imp)), &spec, &Rules::exact(), 1, with).unwrap()
+}
+
+/// A right netlist with one wrong line of the record beside the right ones: the verdict and the
+/// certificate are those of a run without the line, and the line is named.
+#[test]
+fn a_wrong_line_of_the_record_is_left_out() {
+    // `p` and `q` follow `a`, `n` its complement and `r` follows `b`. `z` stays 0 and `h`, which has no
+    // reset, holds its start. `top` is the last bit of a counter that no short run sets.
+    let gold = |keep_all: bool| {
+        let (mut b, clk, a) = top();
+        let other = b.input("b", 1);
+        let not = b.node(Op::Not, &[a], 1);
+        let zero = b.bit(Bit4::Zero);
+        let flop = |b: &mut B, name: &str, d: SigId, reset: u64| {
+            let q = b.sig(1);
+            b.reg(name, clk, d, q).sync_rst = Some((RST, Bits4::from_u64(1, reset)));
+            q
+        };
+        let p = flop(&mut b, "p", a, 0);
+        let r = flop(&mut b, "r", other, 0);
+        let (mut q, mut n, mut z) = (p, b.node(Op::Not, &[p], 1), zero);
+        let mut h = zero;
+        if keep_all {
+            q = flop(&mut b, "q", a, 0);
+            n = flop(&mut b, "n", not, 1);
+            z = flop(&mut b, "z", zero, 0);
+            h = b.sig(1);
+            b.reg("h", clk, h, h);
+        }
+        let mut last = b.bit(Bit4::One);
+        for k in 0..12 {
+            let c = b.sig(1);
+            let d = b.node(Op::Xor, &[c, last], 1);
+            b.reg(&format!("c{k}"), clk, d, c).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+            last = b.node(Op::And, &[c, last], 1);
+            if k == 11 {
+                b.output("cy", c);
+            }
+        }
+        let zy = b.node(Op::Or, &[z, a], 1);
+        let hy = b.node(Op::And, &[h, other], 1);
+        for (name, s) in [
+            ("py", p),
+            ("qy", q),
+            ("ny", n),
+            ("ry", r),
+            ("zy", zy),
+            ("hy", hy),
+        ] {
+            b.output(name, s);
+        }
+        b
+    };
+    let right = [
+        "merge q p same",
+        "merge n p inverted",
+        "const z 0",
+        "const h 0",
+    ];
+    let (small, large) = (gold(false), gold(true));
+    let base = [
+        recorded(&large, &small, &right),
+        recorded(&large, &large, &right[..3]),
+    ];
+    for f in &base {
+        assert!(!f.proved.contains(&false), "{}", f.table);
+        assert_eq!(f.left_out, Vec::<String>::new());
+    }
+    // The line, whether the netlist keeps all registers, and the right line that it stands for.
+    for (line, keep_all, instead) in [
+        // A constant, and one that only what reads the bit refutes.
+        ("const z 1", false, "const z 0"),
+        ("const h 1", false, "const h 0"),
+        ("const q 0", false, "merge q p same"),
+        // Two bits that are equal, and that are complements.
+        ("merge q r same", false, "merge q p same"),
+        ("merge q p inverted", false, "merge q p same"),
+        ("merge n p same", false, "merge n p inverted"),
+        // Entries of flops that the netlist has: a pair of them and a constant.
+        ("merge p r same", true, ""),
+        ("merge p q inverted", true, "merge q p same"),
+        ("const p 1", true, ""),
+        // No run of gold is long enough to refute it.
+        ("const c11 0", true, ""),
+        ("merge c11 z same", true, ""),
+    ] {
+        let imp = if keep_all { &large } else { &small };
+        let mut lines: Vec<&str> = right.to_vec();
+        if keep_all {
+            lines.truncate(3);
+        }
+        lines.retain(|l| *l != instead);
+        let without = recorded(&large, imp, &lines);
+        assert!(
+            !without.proved.contains(&false),
+            "{line}: {}",
+            without.table
+        );
+        for at in [0, lines.len()] {
+            let mut with = lines.clone();
+            with.insert(at, line);
+            let f = recorded(&large, imp, &with);
+            assert_eq!(f.left_out, [format!("`{line}`")], "{}", f.table);
+            assert_eq!(f.proved, without.proved, "{line}");
+            assert_eq!(f.table, without.table, "{line}");
+            assert_eq!(f.files.certificate, without.files.certificate, "{line}");
+            f.files.check(&f.files.certificate, &f.proved).unwrap();
+        }
+    }
+}
+
+/// Many wrong lines at once, and wrong ones beside an error of the netlist: what the error does not
+/// reach is proved.
+#[test]
+fn wrong_lines_beside_a_wrong_netlist_cost_no_other_output() {
+    let side = |wrong: bool, keep: bool| {
+        let (mut b, clk, a) = top();
+        let mut last = a;
+        for k in 0..6 {
+            let q = b.sig(1);
+            b.reg(&format!("p{k}"), clk, last, q).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+            let mut twin = q;
+            if keep {
+                twin = b.sig(1);
+                let r = b.reg(&format!("q{k}"), clk, last, twin);
+                r.sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+            }
+            let y = if wrong && k == 2 {
+                b.node(Op::Not, &[twin], 1)
+            } else {
+                twin
+            };
+            b.output(&format!("y{k}"), y);
+            last = q;
+        }
+        b
+    };
+    let lines: Vec<String> = (0..6)
+        .map(|k| format!("merge q{k} p{} same", (k + 1) % 6))
+        .collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let gold = side(false, true);
+    let f = recorded(&gold, &side(false, false), &lines);
+    assert_eq!(f.proved, [true; 6], "{}", f.table);
+    assert_eq!(f.left_out.len(), 6);
+    let f = recorded(&gold, &side(true, false), &lines);
+    assert_eq!(
+        f.proved,
+        [true, true, false, true, true, true],
+        "{}",
+        f.table
+    );
+    assert!(!f.runs.is_empty(), "{}", f.table);
+    // An error of the netlist alone is no reason to leave a right line out.
+    let right: Vec<String> = (0..6).map(|k| format!("merge q{k} p{k} same")).collect();
+    let right: Vec<&str> = right.iter().map(String::as_str).collect();
+    let f = recorded(&gold, &side(true, false), &right);
+    assert_eq!(f.left_out, Vec::<String>::new());
+    assert_eq!(
+        f.proved,
+        [true, true, false, true, true, true],
+        "{}",
+        f.table
+    );
+}
+
+/// A line that gold alone refutes is left out also when the netlist is wrong, and one about a register that
+/// stores an undefined value is not refuted: the netlist has the value of the line there.
+#[test]
+fn gold_alone_refutes_a_line_and_no_undefined_value_does() {
+    let side = |gold: bool| {
+        let (mut b, clk, a) = top();
+        let other = b.input("b", 1);
+        let zero = b.bit(Bit4::Zero);
+        for (name, d, y) in [("p", a, "py"), ("q", other, "qy")] {
+            let out = b.sig(1);
+            b.reg(name, clk, d, out).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+            b.output(y, out);
+        }
+        let mut u = zero;
+        if gold {
+            let x = b.bit(Bit4::X);
+            let d = b.node(MUX, &[a, x, zero], 1);
+            u = b.sig(1);
+            b.reg("u", clk, d, u).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+        }
+        b.output("uy", u);
+        let z = if gold { a } else { b.node(Op::Not, &[a], 1) };
+        b.output("z", z);
+        b
+    };
+    let f = recorded(&side(true), &side(false), &["merge p q same", "const u 0"]);
+    assert_eq!(f.proved, [true, true, true, false], "{}", f.table);
+    assert_eq!(f.left_out, ["`merge p q same`"], "{}", f.table);
+}
+
+/// Two registers of the netlist have the names of each other. The names give the wrong pairs, the
+/// samples the right ones, also when the names of both sides are right for everything else.
+#[test]
+fn a_wrong_pair_by_name_is_left_out_when_the_samples_have_another() {
+    let side = |p: &str, q: &str| {
+        let (mut b, clk, a) = top();
+        let other = b.input("b", 1);
+        for (name, d, y) in [(p, a, "py"), (q, other, "qy"), ("r", a, "ry")] {
+            let out = b.sig(1);
+            b.reg(name, clk, d, out).sync_rst = Some((RST, Bits4::from_u64(1, 0)));
+            b.output(y, out);
+        }
+        b
+    };
+    let f = recorded(&side("p", "q"), &side("q", "p"), &[]);
+    assert_eq!(f.proved, [true; 3], "{}", f.table);
+    let names = ["the name of `gold.p`", "the name of `gold.q`"];
+    assert_eq!(f.left_out, names, "{}", f.table);
+    f.files.check(&f.files.certificate, &f.proved).unwrap();
+}
+
 /// Wrong entries of the register map. None may give `equivalent`, and an output that reads no
 /// wrong entry stays proved.
 #[test]

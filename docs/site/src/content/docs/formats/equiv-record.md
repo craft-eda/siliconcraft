@@ -7,7 +7,7 @@ description: The text file of register facts that synthesis writes and the netli
 
 `io.write_equiv_record` writes the file `equiv-record` from the register facts that `dce` stage applied: the registers its hold step proved constant, and the constant and merged registers of the register correspondence. `equiv.netlist` reads it through its `record` parameter. The format is our own. The writer is in `sc-app` and the reader is `sc_equiv_search::record`.
 
-The record is an untrusted input of the sign-off. An entry only proposes what stands for a register in the netlist, and the check proves it like any other claim. So a wrong or stale entry cannot make a wrong verdict, but it is not taken back either: what reads the register stays undecided. A missing entry costs time, or a proof when the samples do not show the relation. The hash of the file is one of the input hashes of the verdict.
+The record is an untrusted input of the sign-off. An entry only proposes what stands for a register in the netlist, and the check proves it like any other claim. So a wrong or stale entry cannot make a wrong verdict. When claims fail, the check looks for wrong entries, starts again without them and names them (`EQV0039`). A missing entry costs time, or a proof when the samples do not show the relation. The hash of the file is one of the input hashes of the verdict.
 
 ## Form
 
@@ -27,7 +27,7 @@ A name is the flat name of a register bit of the golden side, the register that 
 
 Lines that are ignored for any of these three reasons are reported once as `EQV0027`, with the count of each. A merged register can still have a flop in the netlist, when something reads it. The check then takes the merge as an entry of that flop ([One check for each cone](/design/equivalence-check/cones/#the-register-map)).
 
-The counts of a run with a record are in `stats.json`: `record-entries` (entries read), the three counts above and `record-bad-header`. The entries that the register map took are the rows of `points.tsv` that name `record`.
+The counts of a run with a record are in `stats.json`: `record-entries` (entries read), the three counts above, `record-bad-header` and `map-left-out` (the wrong entries and names that the register map leaves out). The entries that the register map took are the rows of `points.tsv` that name `record`.
 
 ## Where the entries come from
 

@@ -29,7 +29,8 @@
 //! They come at once when a point fails, and after the chosen values when one is only open.
 //!
 //! A guess of the samples whose point fails is taken back and the points that read it are asked
-//! again, a bounded number of times.
+//! again, a bounded number of times. A wrong entry of the record or of the names is left out and the
+//! check starts again (`wrong`), a bounded number of times too.
 //!
 //! Parallel: the samples, the guesses and the proof. Serial:
 //! the encoding of the step and of the cover model, the building of the two sides of the question
@@ -52,6 +53,7 @@ pub(crate) mod report;
 mod samples;
 mod vacuous;
 mod view;
+mod wrong;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,9 +70,10 @@ use sc_kernel::Job;
 use base::Base;
 use facts::{Candidate, Fact};
 use fill::Choices;
-use map::{Entry, RegisterMap, Source};
+use map::{Entry, Line, RegisterMap, Source};
 use points::{Answer, Effort, Point, Points, What, Work};
-use report::{Defined, Outcome, name_of};
+use report::{Defined, Outcome, Status, name_of};
+use wrong::Without;
 
 /// The times that all points are asked at most: again only when a guess of the samples failed.
 const TRIES: u32 = 4;
@@ -323,6 +326,36 @@ struct Run<'a> {
     beside_choices: BTreeSet<(u8, usize)>,
     /// The points of `beside_choices` that were proved again for the states of facts.
     again: u64,
+    /// What the lines of the record say, and whether runs of gold were tried to refute them.
+    lines: Vec<Line>,
+    refuted: bool,
+    /// The flops whose entry from the record was taken back because its own claim did not hold.
+    gone: BTreeSet<u32>,
+    /// What the map leaves out. The check starts again when this grows.
+    without: Without,
+}
+
+/// The number of the claims that fail and of the bits for which the map does not hold after the reset
+/// phase. A claim that is only open says nothing about the map, and neither does the phase then.
+fn failures(asked: &Asked) -> usize {
+    let fails = asked.answers.iter();
+    let fails = fails.filter(|a| matches!(a, Answer::Fails(_))).count();
+    if fails == 0 && asked.answers.contains(&Answer::Open) {
+        return 0;
+    }
+    let b = &asked.base;
+    fails + b.registers.len() + b.flops.len() + b.pins.len()
+}
+
+/// The state of a run that a trial of another map changes.
+struct Before {
+    map: RegisterMap,
+    known: Answers,
+    on_facts: BTreeSet<(u8, usize)>,
+    dropped_facts: BTreeSet<Fact>,
+    candidates: Vec<Candidate>,
+    sections: usize,
+    gone: BTreeSet<u32>,
 }
 
 impl Run<'_> {
@@ -546,9 +579,13 @@ impl Run<'_> {
             let open: Vec<usize> = (0..gone.len()).filter(|k| gone[*k]).collect();
             gone = walk.lost(&open);
         }
-        for (p, gone) in asked.points.list.iter().zip(&gone) {
+        for ((p, a), gone) in asked.points.list.iter().zip(&asked.answers).zip(&gone) {
             if let (What::Flop(v), true) = (p.what, gone) {
                 flops.insert(v);
+                let of_record = self.map.flop(v).is_some_and(|e| e.source == Source::Record);
+                if of_record && open(p, a) {
+                    self.gone.insert(v);
+                }
             }
         }
         for (p, a) in asked.points.list.iter().zip(&asked.answers) {
@@ -572,11 +609,26 @@ impl Run<'_> {
             self.map.remove_flops(&flops)
         };
         let changed: BTreeSet<usize> = wrong.iter().copied().chain(other).collect();
-        let latches = changed.iter().map(|k| self.step.gold[*k].latch);
+        self.forget(&asked.points.list, &walk, (&changed, &flops));
+        for k in wrong {
+            self.map.remove(k);
+        }
+        true
+    }
+
+    /// Forgets the answers of the points about the gold bits and flops `changed`, whose entries are other
+    /// ones now, and of those that read one.
+    fn forget(
+        &mut self,
+        points: &[Point],
+        walk: &exact::Walk<'_>,
+        (bits, flops): (&BTreeSet<usize>, &BTreeSet<u32>),
+    ) {
+        let latches = bits.iter().map(|k| self.step.gold[*k].latch);
         let reads = walk.reading(latches.chain(flops.iter().map(|v| Lit::new(*v, false))));
-        for (p, r) in asked.points.list.iter().zip(reads) {
+        for (p, r) in points.iter().zip(reads) {
             let gone = match p.what {
-                What::Register(k) => changed.contains(&k),
+                What::Register(k) => bits.contains(&k),
                 What::Flop(v) => flops.contains(&v),
                 What::Compare(_) | What::Fact(_) => false,
             };
@@ -584,10 +636,172 @@ impl Run<'_> {
                 self.known.remove(&slot(p.what));
             }
         }
-        for k in wrong {
-            self.map.remove(k);
+    }
+
+    /// Leaves out the lines of the record that a run of gold alone refutes, once. `true` when there is
+    /// one.
+    fn refute(&mut self) -> Result<bool, Diagnostic> {
+        if std::mem::replace(&mut self.refuted, true) {
+            return Ok(false);
         }
-        true
+        let (steps, seed) = (self.cfg.reset_steps, self.cfg.seed);
+        let lines = wrong::refuted(self.step, &self.lines, steps, seed)?;
+        Ok(self.without.leave_out_lines(&lines))
+    }
+
+    /// The gold register bits whose entry by a name or the record may be wrong: those whose claims fail
+    /// first, and the bits without an initial value that such claims read. Such a bit can hold the wrong
+    /// value for ever, and only what reads it says so. Then the flops whose entry from the record such a
+    /// claim reads, by variable.
+    fn suspects(&self, asked: &Asked) -> (BTreeSet<usize>, BTreeSet<u32>) {
+        let list = &asked.points.list;
+        let own = report::own_status(asked);
+        let first = report::look_first(self, list, &own);
+        let is_bad = |i: &usize| matches!(own[*i], Status::Fails | Status::Base);
+        let bad: Vec<usize> = (0..list.len()).filter(is_bad).collect();
+        // In a circle of claims that read each other none is the first.
+        let any = bad.iter().any(|i| first[*i]);
+        let bad: Vec<&Point> = { bad.iter() }
+            .filter(|i| first[**i] || !any)
+            .map(|i| &list[*i])
+            .collect();
+        let of = |k: usize| self.map.entry(k).map(|e| e.source);
+        let own = bad.iter().filter_map(|p| match p.what {
+            What::Register(k) => Some(k),
+            _ => None,
+        });
+        let own = own.filter(|k| matches!(of(*k), Some(Source::Name | Source::Record)));
+        let mut out: BTreeSet<usize> = own.collect();
+        let is_free = |k: &usize| {
+            let g = &self.step.gold[*k];
+            of(*k) == Some(Source::Record) && !g.has_init && g.start == sc_equiv_aig::Init::Free
+        };
+        let free: Vec<usize> = (0..self.step.gold.len()).filter(is_free).collect();
+        let of_record = self.map.flops().filter(|f| f.1.source == Source::Record);
+        let mut flops: BTreeSet<u32> = of_record.map(|f| f.0).collect();
+        if !free.is_empty() || !flops.is_empty() {
+            let read = view::reached(self.step, bad.iter().flat_map(|p| p.roots(&self.map)));
+            let is_read = |k: &usize| read[self.step.gold[*k].latch.var() as usize];
+            let gold = (0..self.step.gold.len()).filter(|k| is_read(k) || out.contains(k));
+            let named = gold.filter_map(|k| self.map.named(k));
+            let named: BTreeSet<u32> = named.map(|e| e.to.var()).collect();
+            flops.retain(|v| read[*v as usize] || named.contains(v));
+            out.extend(free.into_iter().filter(is_read));
+        }
+        (out, flops)
+    }
+
+    /// The number of the compared bits that `asked` proves.
+    fn proved(&self, asked: &Asked) -> usize {
+        let own = report::own_status(asked);
+        let list = &asked.points.list;
+        let open: Vec<usize> = (0..own.len())
+            .filter(|k| own[*k] != Status::Holds)
+            .collect();
+        let gone = exact::Walk::new(self.step, &self.map, list).lost(&open);
+        let points = list.iter().zip(gone);
+        let points = points.filter(|(p, gone)| matches!(p.what, What::Compare(_)) && !gone);
+        points.count()
+    }
+
+    /// Those of `bits` whose entry the samples from reset contradict: gold computes other values than those
+    /// of the entry. An error of the netlist that needs a rare state leaves none, and then no other entry
+    /// is looked for.
+    fn contradicted(&self, mut bits: BTreeSet<usize>) -> Result<BTreeSet<usize>, Diagnostic> {
+        if bits.is_empty() {
+            return Ok(bits);
+        }
+        let step = self.step;
+        let mut map = self.map.clone();
+        for k in &bits {
+            map.remove(*k);
+        }
+        let open: Vec<usize> = bits.iter().copied().collect();
+        let (steps, seed) = (self.cfg.reset_steps, self.cfg.seed);
+        let trail = samples::beside(step, &map, &open, steps, seed)?;
+        let agrees = |k: usize| {
+            let own = trail.of(&step.aig, step.gold[k].latch.var())?;
+            let to = self.map.entry(k)?.to;
+            if to.is_const() {
+                return Some(!own.changes && own.first == (to == Lit::TRUE));
+            }
+            let flop = trail.of(&step.aig, to.var())?;
+            let same = own.first == (flop.first != to.is_negated());
+            Some(own.shape == flop.shape && same)
+        };
+        bits.retain(|k| agrees(*k) != Some(true));
+        Ok(bits)
+    }
+
+    /// Looks for other entries of the register bits whose claims fail first. When more compared bits are
+    /// proved with them, or fewer claims fail, what gave the old ones is left out, and the answer is
+    /// `true`. Otherwise nothing changes.
+    fn other_entries(&mut self, asked: &Asked, live: &Live) -> Result<bool, Diagnostic> {
+        let (bits, flops) = self.suspects(asked);
+        let bits = self.contradicted(bits)?;
+        if !bits.is_empty() && self.trial(asked, (&bits, &BTreeSet::new()), live)? {
+            return Ok(true);
+        }
+        // An entry of a flop that holds after the reset phase can be wrong before: it gives gold a start, and
+        // the input of a cell shows it.
+        let no_reason = bits.is_empty() && asked.base.pins.is_empty();
+        if flops.is_empty() || no_reason {
+            return Ok(false);
+        }
+        self.trial(asked, (&bits, &flops), live)
+    }
+
+    /// [`Run::other_entries`] for the register bits `taken` and the entries of `flops`.
+    fn trial(
+        &mut self,
+        asked: &Asked,
+        (taken, flops): (&BTreeSet<usize>, &BTreeSet<u32>),
+        live: &Live,
+    ) -> Result<bool, Diagnostic> {
+        let step = self.step;
+        let before = Before {
+            map: self.map.clone(),
+            known: self.known.clone(),
+            on_facts: self.on_facts.clone(),
+            dropped_facts: self.dropped_facts.clone(),
+            candidates: self.candidates.clone(),
+            sections: self.sections.len(),
+            gone: self.gone.clone(),
+        };
+        let walk = exact::Walk::new(step, &before.map, &asked.points.list);
+        let walk_proved = self.proved(asked);
+        self.without_facts();
+        self.map.remove_flops(flops);
+        for k in taken {
+            self.map.remove(*k);
+        }
+        let steps = self.cfg.reset_steps;
+        guess::complete(step, &mut self.map, steps, &self.effort, self.job)?;
+        let to = |m: &RegisterMap, k: usize| m.entry(k).map(|e| e.to);
+        let is_new = |k: &usize| to(&self.map, *k) != to(&before.map, *k);
+        let changed: BTreeSet<usize> = (0..step.gold.len()).filter(is_new).collect();
+        self.forget(&asked.points.list, &walk, (&changed, flops));
+        let mut better = false;
+        // A guess of the samples that fails too is taken back.
+        if let Some((new, _)) = self.rounds(live)? {
+            let proved = (self.proved(&new), walk_proved);
+            // A claim that is not made any more is no claim that holds.
+            let removed = taken.iter().filter(|k| self.map.entry(**k).is_none());
+            let fewer = failures(&new) + removed.count() < failures(asked);
+            better = proved.0 > proved.1 || (proved.0 == proved.1 && fewer);
+        }
+        if better {
+            let maps = (&before.map, &self.map);
+            better = self.without.blame(&self.lines, maps, (taken, flops));
+        }
+        self.map = before.map;
+        self.known = before.known;
+        self.on_facts = before.on_facts;
+        self.dropped_facts = before.dropped_facts;
+        self.candidates = before.candidates;
+        self.sections.truncate(before.sections);
+        self.gone = before.gone;
+        Ok(better)
     }
 
     /// The points with their answers and the base.
@@ -652,7 +866,8 @@ impl Run<'_> {
     }
 
     /// Asks the points and the base until no guess has to be taken back, with the number of rounds.
-    fn rounds(&mut self, live: &Live) -> Result<(Asked, u32), Diagnostic> {
+    /// `None` when a line of the record is refuted, which a round asks for only when a claim fails.
+    fn rounds(&mut self, live: &Live) -> Result<Option<(Asked, u32)>, Diagnostic> {
         let mut rounds = 0;
         let mut fact_rounds = 0;
         loop {
@@ -663,6 +878,9 @@ impl Run<'_> {
             let phase = live.phase("base");
             let asked = self.with_base(points, answers)?;
             drop(phase);
+            if failures(&asked) > 0 && self.refute()? {
+                return Ok(None);
+            }
             if asked.base.pins.is_empty() && !asked.base.facts.is_empty() {
                 fact_rounds += 1;
                 rounds -= 1;
@@ -673,7 +891,7 @@ impl Run<'_> {
                 continue;
             }
             if rounds == TRIES || !self.take_back(&asked, rounds + 1 == TRIES) {
-                return Ok((asked, rounds));
+                return Ok(Some((asked, rounds)));
             }
         }
     }
@@ -1006,8 +1224,103 @@ fn count(run: &Run<'_>, end: &Asked, out: &mut Outcome) {
     }
 }
 
-/// Runs the check. `live` opens the phases `map`, `points`, `base`, `last`, `defined` and
-/// `hunt`.
+/// How a run ended.
+struct End {
+    asked: Asked,
+    rounds: u32,
+    /// The entries of the names and the record, and what the samples did.
+    named: usize,
+    guessed: guess::Guessed,
+    /// Whether every claim holds.
+    is_whole: bool,
+    /// What to leave out for the same proof without the parts from before an entry was taken back.
+    cleaner: Option<Without>,
+}
+
+/// Makes the map without `without` and asks the claims. `None` for the end when what the map leaves out
+/// has grown, which happens a few times at most.
+fn attempt<'a>(
+    step: &'a Step,
+    (cfg, job, live): (&'a Config<'a>, &'a Job, &Live),
+    candidates: &[Candidate],
+    without: Without,
+) -> Result<(Run<'a>, Option<End>), Diagnostic> {
+    let effort = Effort {
+        conflicts: cfg.conflicts,
+        again: 1,
+        seed: cfg.seed,
+        carries: false,
+    };
+    let phase = live.phase("map");
+    let mut map = RegisterMap::empty(step);
+    let lines = map.add_named(step, cfg.record, &without);
+    let named = step.gold.len() - map.without_entry();
+    let guessed = guess::complete(step, &mut map, cfg.reset_steps, &effort, job)?;
+    spoil_map(step, &mut map, cfg.faults);
+    drop(phase);
+    let again = without.can_grow();
+    let mut run = Run {
+        step,
+        cfg,
+        effort,
+        job,
+        map,
+        known: Answers::new(),
+        on_facts: BTreeSet::new(),
+        candidates: candidates.to_vec(),
+        dropped_facts: BTreeSet::new(),
+        sections: Vec::new(),
+        work: Work::default(),
+        choices: Choices::default(),
+        beside_choices: BTreeSet::new(),
+        again: 0,
+        lines,
+        refuted: !again,
+        gone: BTreeSet::new(),
+        without,
+    };
+    let Some((mut asked, rounds)) = run.rounds(live)? else {
+        return Ok((run, None));
+    };
+    if again && failures(&asked) > 0 {
+        let _phase = live.phase("other-entries");
+        if run.other_entries(&asked, live)? {
+            return Ok((run, None));
+        }
+    }
+    // With a claim that fails the netlist is not proved, whatever a hard claim beside it says.
+    let fails = asked.answers.iter().any(|a| matches!(a, Answer::Fails(_)));
+    let ask = !fails || cfg.faults.contains(&Fault::OpenForFree);
+    if ask && asked.answers.contains(&Answer::Open) {
+        let _phase = live.phase("last");
+        run.last(&mut asked)?;
+    }
+    if !run.map.facts().is_empty() {
+        asked = run.only_needed_facts(asked)?;
+    }
+    let mut own = report::own_status(&asked).into_iter();
+    let is_whole = own.all(|s| s == Status::Holds);
+    let mut cleaner = None;
+    if again && is_whole {
+        let mut without = run.without.clone();
+        let lines = wrong::of_flops(&run.lines, &run.map, &run.gone);
+        cleaner = without.leave_out_lines(&lines).then_some(without);
+    } else if again && run.refute()? {
+        return Ok((run, None));
+    }
+    let end = End {
+        asked,
+        rounds,
+        named,
+        guessed,
+        is_whole,
+        cleaner,
+    };
+    Ok((run, Some(end)))
+}
+
+/// Runs the check. `live` opens the phases `map`, `points`, `base`, `other-entries`, `last`, `defined`
+/// and `hunt`.
 ///
 /// # Errors
 /// A diagnostic of the job (a cancel), or of a question that is too large.
@@ -1019,52 +1332,35 @@ pub(crate) fn check(
     live: &Live,
     encode: Encode<'_>,
 ) -> Result<Outcome, Diagnostic> {
-    let effort = Effort {
-        conflicts: cfg.conflicts,
-        again: 1,
-        seed: cfg.seed,
-        carries: false,
-    };
-    let phase = live.phase("map");
-    let mut map = RegisterMap::empty(step);
-    map.add_named(step, cfg.record);
-    let named = step.gold.len() - map.without_entry();
-    let guessed = guess::complete(step, &mut map, cfg.reset_steps, &effort, job)?;
-    spoil_map(step, &mut map, cfg.faults);
-    drop(phase);
-
     let (candidates, too_many) = facts::candidates(step, cfg.facts);
     let found = candidates.len() as u64;
-    let mut run = Run {
-        step,
-        cfg,
-        effort,
-        job,
-        map,
-        known: Answers::new(),
-        on_facts: BTreeSet::new(),
-        candidates,
-        dropped_facts: BTreeSet::new(),
-        sections: Vec::new(),
-        work: Work::default(),
-        choices: Choices::default(),
-        beside_choices: BTreeSet::new(),
-        again: 0,
+    let mut without = Without::default();
+    // A whole proof is kept until the one without the wrong entries is whole too.
+    let mut whole = None;
+    let (mut run, end) = loop {
+        let how = (cfg, job, live);
+        match attempt(step, how, &candidates, without)? {
+            (run, Some(mut end)) => match (end.cleaner.take(), whole.take()) {
+                (Some(cleaner), _) => {
+                    without = cleaner;
+                    whole = Some((run, end));
+                }
+                (None, Some(whole)) if !end.is_whole => break whole,
+                (None, _) => break (run, end),
+            },
+            (run, None) => without = run.without,
+        }
     };
-    let (mut end, rounds) = run.rounds(live)?;
-    // With a claim that fails the netlist is not proved, whatever a hard claim beside it says.
-    let fails = end.answers.iter().any(|a| matches!(a, Answer::Fails(_)));
-    let ask = !fails || cfg.faults.contains(&Fault::OpenForFree);
-    if ask && end.answers.contains(&Answer::Open) {
-        let phase = live.phase("last");
-        run.last(&mut end)?;
-        drop(phase);
-    }
-    if !run.map.facts().is_empty() {
-        end = run.only_needed_facts(end)?;
-    }
+    let End {
+        asked: mut end,
+        rounds,
+        named,
+        guessed,
+        ..
+    } = end;
 
     let mut out = report::make(&run, &end);
+    out.left_out = run.without.describe(step, cfg.record);
     if out.refused.is_some() {
         return Ok(out);
     }
@@ -1109,6 +1405,7 @@ pub(crate) fn check(
         ("map-open", guessed.open),
         ("map-guessed", guessed.made),
         ("map-rounds", guessed.rounds),
+        ("map-left-out", out.left_out.len() as u64),
         ("facts-candidates", found),
         ("facts-too-many", too_many),
         ("points-rounds", u64::from(rounds)),
@@ -1177,6 +1474,8 @@ pub mod testing {
         pub again: u64,
         /// The facts about flops that the check dropped.
         pub facts_dropped: u64,
+        /// The entries of the record and the names that the register map leaves out.
+        pub left_out: Vec<String>,
     }
 
     /// The design and the certificate of a check, as the checker reads them from their files.
@@ -1314,6 +1613,7 @@ pub mod testing {
             without_partner: count("netlist-without-partner"),
             base: (count("base-asked"), count("base-folded")),
             table,
+            left_out: out.left_out,
             held: out.held,
             flops_held: super::certify::latches(&step, &out.flops_held),
             facts_held: out.facts_held,

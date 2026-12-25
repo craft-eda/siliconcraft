@@ -56,7 +56,7 @@ use sc_equiv_search::{SearchBudget, SearchStop};
 use crate::budget::{Budget, Meter};
 use crate::codes::{
     EQV0005, EQV0007, EQV0008, EQV0010, EQV0013, EQV0015, EQV0016, EQV0020, EQV0021, EQV0022,
-    EQV0023, EQV0026, EQV0027, EQV0033, EQV0034, EQV0035, EQV0037, EQV0038,
+    EQV0023, EQV0026, EQV0027, EQV0033, EQV0034, EQV0035, EQV0037, EQV0038, EQV0039,
 };
 use crate::cones;
 use crate::cones::cover::Shows;
@@ -139,6 +139,7 @@ pub const OPTIONAL_PHASES: &[&str] = &[
     "map",
     "points",
     "base",
+    "other-entries",
     "last",
     "defined",
     "hunt",
@@ -156,6 +157,7 @@ pub const SUB_PHASES: &[&str] = &[
     "map",
     "points",
     "base",
+    "other-entries",
     "last",
     "defined",
     "hunt",
@@ -1743,6 +1745,13 @@ fn cone_diagnostics(st: &mut State, found: &Outcome) {
         st.diags.push(Diagnostic::new(
             EQV0033,
             format!("claims that are not proved: {}; {look}", counts.join(", ")),
+        ));
+    }
+    if !found.left_out.is_empty() {
+        let what = first_names(found.left_out.iter().map(String::as_str));
+        st.diags.push(Diagnostic::new(
+            EQV0039,
+            format!("the register map leaves out wrong entries: {what}"),
         ));
     }
     if !found.free.is_empty() {

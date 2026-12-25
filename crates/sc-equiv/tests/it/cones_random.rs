@@ -1663,6 +1663,142 @@ fn a_proved_bit_has_no_reachable_difference() {
     assert!(runs < 5000 || n.choice_reads_entry > 0, "{n:?}");
 }
 
+/// What the runs with a random record were like.
+#[derive(Default, Debug)]
+struct Recorded {
+    decided: u32,
+    /// With a line that the map leaves out, and with a name.
+    left_out: u32,
+    names: u32,
+    /// Those of `left_out` with all bits proved, and with a reachable difference.
+    all_proved: u32,
+    differ: u32,
+    /// Those of `left_out` where the run without these lines leaves out nothing else.
+    same: u32,
+    /// Those of all where a bit is not proved, and all are without the record.
+    lost: u32,
+    /// Those of all where all bits are proved with the record only.
+    won: u32,
+}
+
+/// The check with a random record. Its lines are about any two register bits, so most of them are wrong.
+fn recorded(seed: u64, case: Case, n: &mut Recorded) {
+    let (g, imp, sp, rules) = (case.gold, case.imp, case.spec, Rules::exact());
+    let r = &mut R(seed ^ 0x5ec0_4d00);
+    let both = one_step(&g, &imp, &sp, &rules, &BTreeSet::new()).unwrap();
+    let name = |k: usize| {
+        let l = both.gold[k].latch;
+        let Some(ANode::Latch(id)) = both.aig.node(l.var()) else {
+            unreachable!()
+        };
+        Some(both.names.get(id)?.1.replace('.', "/"))
+    };
+    let names: Vec<String> = (0..both.gold.len()).filter_map(name).collect();
+    if names.is_empty() {
+        return;
+    }
+    let lines: Vec<String> = (0..=r.below(3))
+        .map(|_| {
+            let (a, b) = (r.below(names.len()), r.below(names.len()));
+            if a == b || r.pct(40) {
+                format!("const {} {}", names[a], r.below(2))
+            } else {
+                let how = if r.pct(50) { "same" } else { "inverted" };
+                format!("merge {} {} {how}", names[a], names[b])
+            }
+        })
+        .collect();
+    let run = |lines: &[String]| -> Found {
+        let text = format!("equiv-record 1\n{}\n", lines.join("\n"));
+        let record = sc_equiv::search::record::parse(text.as_bytes());
+        assert_eq!(record.entries.len(), lines.len(), "seed {seed}: {text}");
+        let none = Facts::default();
+        let with = (&[][..], Some(&record), &none);
+        check_with((&g, &imp), &sp, &rules, seed, with)
+            .unwrap_or_else(|d| panic!("seed {seed}: {d:?}"))
+    };
+    let found = run(&lines);
+    let m = Starts::of(&found.files.certificate, &both).miter(&g, &imp, &sp, rules);
+    if m.model.latches().len() > 20 || m.model.num_inputs() > 12 {
+        return;
+    }
+    n.decided += 1;
+    let bad = reachable(&m.model);
+    for (k, o) in m.outputs.iter().enumerate() {
+        assert!(
+            !(found.proved[k] && bad[k]),
+            "seed {seed}: `{}` is proved with {lines:?}, and a run from reset shows a difference\n{}",
+            o.bit,
+            found.table
+        );
+    }
+    let accepted = found.files.check(&found.files.certificate, &found.proved);
+    assert!(
+        accepted.is_ok(),
+        "seed {seed}: {accepted:?}\n{}",
+        found.table
+    );
+    let is_out = |l: &String| found.left_out.contains(&format!("`{l}`"));
+    let kept: Vec<String> = lines.iter().filter(|l| !is_out(l)).cloned().collect();
+    let by_name = found.left_out.iter().any(|l| l.starts_with("the name"));
+    if kept.len() < lines.len() {
+        n.left_out += 1;
+        n.all_proved += u32::from(!found.proved.contains(&false));
+        n.differ += u32::from(bad.contains(&true));
+        let without = run(&kept);
+        let what = format!("seed {seed}: {lines:?} without {:?}", found.left_out);
+        // The check starts again a few times only, so a run with fewer lines can leave out one more.
+        let of_names = found.left_out.iter().filter(|l| l.starts_with("the name"));
+        if of_names.eq(&without.left_out) {
+            n.same += 1;
+            assert_eq!(found.proved, without.proved, "{what}");
+            assert_eq!(found.table, without.table, "{what}");
+            assert_eq!(found.files.certificate, without.files.certificate, "{what}");
+        }
+    }
+    n.names += u32::from(by_name);
+    let alone = run(&[]);
+    let all = |f: &Found| !f.proved.contains(&false);
+    if all(&alone) && !all(&found) && std::env::var("SC_CONES_SHOW").is_ok() {
+        println!(
+            "lost {seed}: {lines:?} left out {:?}\n{}",
+            found.left_out, found.table
+        );
+    }
+    n.lost += u32::from(all(&alone) && !all(&found));
+    n.won += u32::from(all(&found) && !all(&alone));
+}
+
+/// A record of random lines, most of them wrong. No bit is proved that differs, and what is left out
+/// makes the run that of a record without these lines. `SC_CONES_SHOW` prints the modules that lose a proof.
+#[test]
+fn a_random_record_proves_no_wrong_bit_and_costs_no_right_one() {
+    let env = |name: &str, d: u64| std::env::var(name).map_or(d, |v| v.parse().unwrap());
+    let (from, runs) = (env("SC_CONES_SEED", 1), env("SC_CONES_RUNS", 200));
+    let mut n = Recorded::default();
+    for seed in from..from + runs {
+        if let Some(case) = draw(seed, &mut Count::default()) {
+            recorded(seed, case, &mut n);
+        }
+    }
+    println!("{n:?}");
+    let least = u32::try_from(runs / 20).unwrap();
+    for (what, k) in [
+        ("with a line that is left out", n.left_out / 5),
+        ("with all proved without a line", n.all_proved / 2),
+        ("with a difference", n.differ / 2),
+        (
+            "with the certificate of the run without these lines",
+            n.same / 5,
+        ),
+        ("with a name that is left out", n.names),
+    ] {
+        assert!(k >= least, "too few runs {what}: {n:?}");
+    }
+    // Lines that contradict each other can cost a proof, in few of the modules.
+    assert!(100 * n.lost <= 2 * n.decided, "{n:?}");
+}
+
 /// The same for netlists that need what the RTL says about the values of its registers, some of it false.
 #[test]
 fn a_bit_proved_on_a_fact_has_no_reachable_difference() {

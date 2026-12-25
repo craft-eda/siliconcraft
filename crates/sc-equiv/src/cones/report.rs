@@ -111,6 +111,8 @@ pub(crate) struct Outcome {
     pub(crate) unconfirmed: Vec<String>,
     /// What stands for each gold register bit, for the tests.
     pub(crate) entries: Vec<Option<Lit>>,
+    /// The lines of the record and the names that are wrong and that the map leaves out.
+    pub(crate) left_out: Vec<String>,
     /// The gold register bits without an entry that a cone reads.
     pub(crate) free: Vec<String>,
     pub(crate) counts: Vec<(String, u64)>,
@@ -209,7 +211,7 @@ fn literal_name(step: &Step, l: Lit) -> String {
 }
 
 /// What each point is by itself: the answer, and the base for one that holds.
-fn own_status(end: &Asked) -> Vec<Status> {
+pub(super) fn own_status(end: &Asked) -> Vec<Status> {
     let registers: BTreeSet<usize> = end.base.registers.iter().copied().collect();
     let pins: BTreeSet<usize> = end.base.pins.iter().copied().collect();
     let flops: BTreeSet<u32> = end.base.flops.iter().copied().collect();
@@ -310,7 +312,7 @@ impl view::Logic for Join {
 
 /// The points that are not proved and read no other register bit whose own point is not proved.
 /// One pass over the graph.
-fn look_first(run: &Run<'_>, list: &[Point], own: &[Status]) -> Vec<bool> {
+pub(super) fn look_first(run: &Run<'_>, list: &[Point], own: &[Status]) -> Vec<bool> {
     let step = run.step;
     let open = |i: &usize| own[*i] != Status::Holds;
     // An open fact is dropped, so none is a reason.

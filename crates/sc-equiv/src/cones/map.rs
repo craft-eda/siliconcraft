@@ -23,6 +23,7 @@ use sc_equiv_search::record::{Record, seeds_of};
 use sc_equiv_search::regpair::register_pairs;
 
 use super::facts::Fact;
+use super::wrong::Without;
 
 /// Where an entry comes from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,6 +55,16 @@ pub(super) struct Entry {
     /// A register bit of the netlist, its complement, or a constant.
     pub(super) to: Lit,
     pub(super) source: Source,
+}
+
+/// What an entry of the record says: `a` and `b` are equal. `a` is a gold register bit, `b` another one,
+/// its complement or a constant.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Line {
+    /// The position in [`Record::entries`].
+    pub(super) at: usize,
+    pub(super) a: Lit,
+    pub(super) b: Lit,
 }
 
 /// A fact that the claims assume, which is a claim itself.
@@ -167,6 +178,11 @@ impl RegisterMap {
         })
     }
 
+    /// The entry of a gold register bit as its source gives it: it can name a flop with an entry.
+    pub(super) fn named(&self, bit: usize) -> Option<Entry> {
+        self.entries[bit]
+    }
+
     /// The entry of the flop of variable `v`.
     pub(super) fn flop(&self, v: u32) -> Option<Entry> {
         self.flops.get(&v).copied()
@@ -270,8 +286,14 @@ impl RegisterMap {
         true
     }
 
-    /// Adds the entries of the names and of the record.
-    pub(super) fn add_named(&mut self, step: &Step, record: Option<&Record>) {
+    /// Adds the entries of the names and of the record but those in `without`. Returns what the lines
+    /// of the record say, without those.
+    pub(super) fn add_named(
+        &mut self,
+        step: &Step,
+        record: Option<&Record>,
+        without: &Without,
+    ) -> Vec<Line> {
         let names = &step.names;
         let inverted = |id| Some(names.is_inverted(id));
         let pairs = name_pairs(&step.aig, names)
@@ -285,28 +307,42 @@ impl RegisterMap {
             .collect::<Vec<_>>();
         let regs = register_pairs(&step.aig, names, &inverted);
         for c in regs.iter().chain(&pairs) {
-            match *c {
-                Candidate::Equal(g, i) => self.add(step, g, i, Source::Name),
-                Candidate::Inverse(g, i) => self.add(step, g, !i, Source::Name),
-                Candidate::Const(..) => false,
+            let (g, i) = match *c {
+                Candidate::Equal(g, i) => (g, i),
+                Candidate::Inverse(g, i) => (g, !i),
+                Candidate::Const(..) => continue,
             };
-        }
-        let Some(record) = record else { return };
-        let seeds = seeds_of(record, &step.aig, names);
-        let mut equal = Vec::new();
-        for c in &seeds.consts {
-            if let Candidate::Const(l, v) = *c
-                && !self.add(step, l, constant(v), Source::Record)
-            {
-                equal.push((l, constant(v)));
+            let is_out = |k| without.names.contains(&k);
+            if !self.bit(g.var()).is_some_and(is_out) {
+                self.add(step, g, i, Source::Name);
             }
         }
-        self.spread(step, &seeds.merges);
-        equal.extend(seeds.merges.iter().filter_map(|c| match *c {
-            Candidate::Equal(a, b) => Some((a, b)),
-            Candidate::Inverse(a, b) => Some((a, !b)),
-            Candidate::Const(..) => None,
-        }));
+        let Some(record) = record else {
+            return Vec::new();
+        };
+        let seeds = seeds_of(record, &step.aig, names);
+        let of = |list: &[Candidate], at: &[usize]| -> Vec<Line> {
+            let line = |(c, at): (&Candidate, &usize)| {
+                let (a, b) = match *c {
+                    Candidate::Const(l, v) => (l, constant(v)),
+                    Candidate::Equal(a, b) => (a, b),
+                    Candidate::Inverse(a, b) => (a, !b),
+                };
+                Line { at: *at, a, b }
+            };
+            let lines = list.iter().zip(at).map(line);
+            lines.filter(|l| !without.lines.contains(&l.at)).collect()
+        };
+        let mut lines = of(&seeds.consts, &seeds.consts_at);
+        let merges = of(&seeds.merges, &seeds.merges_at);
+        let mut equal = Vec::new();
+        for l in &lines {
+            if !self.add(step, l.a, l.b, Source::Record) {
+                equal.push((l.a, l.b));
+            }
+        }
+        self.spread(step, &merges);
+        equal.extend(merges.iter().map(|l| (l.a, l.b)));
         // What stands for two gold bits that the record says are equal is equal too.
         let of = |l: Lit| {
             if l.is_const() {
@@ -319,26 +355,21 @@ impl RegisterMap {
             .filter_map(|(a, b)| Some((of(a)?, of(b)?)));
         let pairs: Vec<(Lit, Lit)> = pairs.collect();
         self.join_flops(&pairs, Source::Record);
+        lines.extend(merges);
+        lines
     }
 
     /// Spreads the entries along relations between gold register bits: a bit that is equal to a
     /// bit with an entry, or its complement, gets the same one. Breadth first from the bits with
     /// an entry, so each relation is read at most twice.
-    fn spread(&mut self, step: &Step, merges: &[Candidate]) {
+    fn spread(&mut self, step: &Step, merges: &[Line]) {
         let mut next: BTreeMap<u32, Vec<(Lit, bool)>> = BTreeMap::new();
-        for c in merges {
-            let (a, b, same) = match *c {
-                Candidate::Equal(a, b) => (a, b, true),
-                Candidate::Inverse(a, b) => (a, b, false),
-                Candidate::Const(..) => continue,
-            };
-            let same = same != (a.is_negated() != b.is_negated());
-            next.entry(a.var())
-                .or_default()
-                .push((Lit::new(b.var(), false), same));
-            next.entry(b.var())
-                .or_default()
-                .push((Lit::new(a.var(), false), same));
+        for l in merges {
+            let same = l.a.is_negated() == l.b.is_negated();
+            for (from, to) in [(l.a, l.b), (l.b, l.a)] {
+                let to = Lit::new(to.var(), false);
+                next.entry(from.var()).or_default().push((to, same));
+            }
         }
         let mut queue: VecDeque<u32> = step
             .gold

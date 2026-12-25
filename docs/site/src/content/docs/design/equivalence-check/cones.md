@@ -195,7 +195,15 @@ At most 16 bits are confirmed, each with its trace on disk; the other bits that 
 2. **Record.** The constants and merges of the [equivalence record](/formats/equiv-record/), when the run has one. A merge spreads the entry of one bit to the other. When both bits have a flop, the merge is an entry of one of the two flops.
 3. **Simulation** (`cones/guess.rs`), for the bits that a cone reads and that have no entry. The method is the correspondence by partition refinement of [@vaneijk00]. The flops of the netlist and the open bits start in classes of equal values in samples from reset, with one class for the bits that never changed and the constant. In these samples the gold bits with an entry follow the netlist (`cones/samples.rs`): on its own registers gold takes another way after the first undefined value that reaches a control register, and then a bit agrees with no flop that stands for it. An open bit that an undefined value reached is compared with the flops only where none did; runs with other values for the undefined bits show where that is. It follows a flop that agrees in the next pass, so the bits that read it see the right value, and the passes go on until no bit changes its flop. A round takes random states in which the whole partition holds, does one step and splits the classes. A longer run from reset cannot replace this: two registers that no short run moves look like two constants. The failures of the points of the open bits refine the classes further.
 
-Every entry is a guess and its point decides. A guess of the samples and an entry of a flop that fail are taken back, and what reads them is asked again. An entry of a gold bit that a name or the record gives is not taken back: when it is wrong, what reads it stays undecided.
+Every entry is a guess and its point decides. A guess of the samples and an entry of a flop that fail are taken back, and what reads them is asked again.
+
+A wrong line of the record and a wrong name are left out, and the whole check starts again without them, so the verdict and the certificate are those of a run that never had them (`cones/wrong.rs`). `EQV0039` names them. A run that proves all with the entries as they are looks for none:
+
+1. **Gold alone.** A line of the record is a statement about register bits of gold. 1,024 runs of gold from reset in three values, where an undefined value and a free start are unknown, refute each line that is false in one of them. An error of the netlist has no part in this.
+2. **Another entry.** The register bits whose claims fail first, and those without an initial value that such claims read, lose their entries when the samples contradict these, and the samples look for others. When more outputs are proved with these, or as many with fewer failures, the old ones were wrong: each line of the record that the new entries do not agree with goes, and the names when no line is at fault.
+3. **Flops.** When all is proved after the entry of a flop was taken back, the line behind it goes too.
+
+The check starts again at most twice for lines and twice for names.
 
 ## The effort
 
@@ -297,7 +305,7 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 - **One value for a stored x.** Gold reads a register as one value. A netlist that resolves one stored x in two ways, for example the register as 0 and its copy as 1, is right by the [semantics](/design/equivalence-check/semantics/), and the bits that read it are undecided (`tests/it/dont_care_cert.rs`).
 - **Copies of flops.** A netlist with a copy of a flop that the record does not relate to it is not proved.
 - **States out of reach.** A state that no run reaches can fail a claim. Only the facts that the RTL states rule such states out.
-- **A wrong entry of the record.** It cannot make a wrong verdict. It is not taken back either, so what reads it stays undecided. Without the record the entry comes from the samples, when they show it.
+- **A wrong entry of the record.** It cannot make a wrong verdict. One that no run of the samples contradicts and that is no entry of a flop is not left out, so what reads it stays undecided: a line about a register that the netlist does not have and that only a rare state refutes, for example. Several wrong lines that contradict each other can cost a proof too.
 - **The list of differences.** The search ends at the first runs that show one, so a run that says `different` does not name every wrong output.
 - **Open claims start no search.** The search for a difference starts from a claim that fails for some state. When every claim that is not proved used its conflicts, no run from reset is searched and the bits are undecided.
 - **A stop loses the proofs.** A run that the guard `equiv.time_s` stops before the certificate is checked proves no output.

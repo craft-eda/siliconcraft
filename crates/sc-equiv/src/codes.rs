@@ -77,6 +77,8 @@ pub const EQV0036: Code = Code::error("EQV0036");
 pub const EQV0037: Code = Code::error("EQV0037");
 /// The state and the inputs for which a claim fails, when no trace shows a difference.
 pub const EQV0038: Code = Code::note("EQV0038");
+/// Entries of the record or names of registers that the register map leaves out.
+pub const EQV0039: Code = Code::note("EQV0039");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -337,6 +339,16 @@ pub const CODES: &[CodeInfo] = &[
                       the netlist may be right. Compare the logic of the named bit on both \
                       sides. Severity: note.",
     },
+    CodeInfo {
+        code: EQV0039,
+        summary: "wrong entries that the register map leaves out",
+        explanation: "The record of synthesis or the name of a register proposes what stands for \
+                      a register bit of gold in the netlist, and the proposal is wrong: a run of \
+                      gold from reset refutes the line, or more claims hold without it. The check \
+                      ran again without it, so the verdict is that of a run that never had it. The \
+                      message names the lines of the record and the register bits. Look for a \
+                      stale record or a renamed register. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -365,7 +377,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 31);
+        assert_eq!(seen.len(), 32);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -398,6 +410,7 @@ mod tests {
             (EQV0036, Severity::Error),
             (EQV0037, Severity::Error),
             (EQV0038, Severity::Note),
+            (EQV0039, Severity::Note),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

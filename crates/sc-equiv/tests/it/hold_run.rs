@@ -190,10 +190,11 @@ fn a_record_entry_for_the_removed_register_is_its_entry_in_the_map() {
     }
 }
 
-/// The record says 1 for a register that every reset sets to 0. Its claim fails, so nothing that reads
-/// it is proved: the right netlist is undecided, and one that is right only with the 1 is different.
+/// The record says 1 for a register that every reset sets to 0. The line is left out with a note, and the
+/// verdict is that of a run without a record: the right netlist is equivalent, and one that is right
+/// only with the 1 is different.
 #[test]
-fn a_false_record_entry_proves_nothing() {
+fn a_false_record_entry_is_left_out() {
     let right = netlist("hold_async");
     let wrong = right.replace(
         "sky130_fd_sc_hd__conb_1 t0 (.LO(y_o));",
@@ -201,17 +202,20 @@ fn a_false_record_entry_proves_nothing() {
     );
     assert_ne!(right, wrong);
     for (text, want) in [
-        (&right, RunStatus::Undecided),
+        (&right, RunStatus::Equivalent),
         (&wrong, RunStatus::Different),
     ] {
+        let (alone, _) = with_record(text, "");
         let (r, points) = with_record(text, "const q 1\n");
         assert_eq!(r.verdict.status(), want, "{:?}", r.diagnostics);
-        assert_eq!(r.verdict.counts().proved, 0);
+        assert_eq!(alone.verdict.status(), want, "{:?}", alone.diagnostics);
+        assert_eq!(r.verdict.bits(), alone.verdict.bits());
         assert_eq!(r.verdict.counts().internal_errors, 0);
-        assert!(
-            points.contains("register\tgold.q\tfails\tfirst\t1 (record)"),
-            "{points}"
-        );
+        assert_eq!(count(&r, "map-left-out"), Some(1));
+        let note = (r.diagnostics.iter()).find(|d| d.code().as_str() == "EQV0039");
+        let message = "the register map leaves out wrong entries: `const q 1`";
+        assert_eq!(note.map(|d| d.message.as_str()), Some(message));
+        assert!(!points.contains("(record)"), "{points}");
     }
 }
 

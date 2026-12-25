@@ -52,6 +52,17 @@ pub enum Entry {
     Merge(String, String, bool),
 }
 
+impl std::fmt::Display for Entry {
+    /// The line of the file.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Const(n, v) => write!(f, "const {n} {}", u8::from(*v)),
+            Self::Merge(a, b, true) => write!(f, "merge {a} {b} same"),
+            Self::Merge(a, b, false) => write!(f, "merge {a} {b} inverted"),
+        }
+    }
+}
+
 /// The entries of a record file and the counts of what was classified.
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct Record {
@@ -139,6 +150,9 @@ pub struct RecordSeeds {
     pub consts: Vec<Candidate>,
     /// The equalities and complements of two register bits, in file order.
     pub merges: Vec<Candidate>,
+    /// The position in [`Record::entries`] of each of `consts`, and of each of `merges`.
+    pub consts_at: Vec<usize>,
+    pub merges_at: Vec<usize>,
     /// Entries whose names no single gold register bit claims.
     pub unpaired: usize,
 }
@@ -167,21 +181,27 @@ pub fn seeds_of(rec: &Record, aig: &Aig, names: &NameTable) -> RecordSeeds {
         }
     }
     let mut out = RecordSeeds::default();
-    for e in &rec.entries {
+    for (at, e) in rec.entries.iter().enumerate() {
         match e {
             Entry::Const(n, v) => match find(&gold, n).and_then(|id| aig.latch_lit(id)) {
-                Some(l) => out.consts.push(Candidate::Const(l, *v)),
+                Some(l) => {
+                    out.consts.push(Candidate::Const(l, *v));
+                    out.consts_at.push(at);
+                }
                 None => out.unpaired += 1,
             },
             Entry::Merge(a, b, same) => {
                 let la = find(&gold, a).and_then(|id| aig.latch_lit(id));
                 let lb = find(&gold, b).and_then(|id| aig.latch_lit(id));
                 match (la, lb) {
-                    (Some(x), Some(y)) if x != y => out.merges.push(if *same {
-                        Candidate::Equal(x, y)
-                    } else {
-                        Candidate::Inverse(x, y)
-                    }),
+                    (Some(x), Some(y)) if x != y => {
+                        out.merges.push(if *same {
+                            Candidate::Equal(x, y)
+                        } else {
+                            Candidate::Inverse(x, y)
+                        });
+                        out.merges_at.push(at);
+                    }
                     _ => out.unpaired += 1,
                 }
             }
@@ -208,6 +228,11 @@ mod tests {
                 Entry::Merge("u/a".into(), "u/b".into(), false),
                 Entry::Merge("a".into(), "b".into(), true),
             ]
+        );
+        let lines: Vec<String> = r.entries.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            lines,
+            ["const q[3] 1", "merge u/a u/b inverted", "merge a b same"]
         );
         assert_eq!(r.notes.entries, 3);
         assert_eq!(r.notes.comments, 1);
