@@ -437,7 +437,8 @@ pub(crate) fn assigned_parts(
     left: &Node,
 ) -> R<(Vec<LvPart>, Option<Wiring>)> {
     if left.kind != "Streaming" {
-        return Ok((ctx.lvalue_parts(left)?, None));
+        let parts = ctx.lvalue_parts(left)?;
+        return Ok((parts, two_state_wiring(ctx, left)?));
     }
     let mut lv = Vec::new();
     let mut states = Vec::new();
@@ -450,6 +451,28 @@ pub(crate) fn assigned_parts(
             states,
         }),
     ))
+}
+
+/// The wiring of the lvalue `left` if it is a concatenation of which an operand has a two-state
+/// type and another a four-state one. The type of such a concatenation is four-state, so slang
+/// converts a constant to that type and keeps its x bits; each operand then takes its bits by its
+/// own type, 0 for an x or z bit in a two-state one (6.11.2, p. 110). With operands of one kind
+/// only the conversion that slang writes is the whole rule. No bit moves.
+pub(crate) fn two_state_wiring(ctx: &mut ExprCtx<'_>, left: &Node) -> R<Option<Wiring>> {
+    if left.kind != "Concatenation" {
+        return Ok(None);
+    }
+    let mut states = Vec::new();
+    operand_states(ctx, left, &mut states)?;
+    if states.iter().all(|s| s.1 == states[0].1) {
+        return Ok(None);
+    }
+    let width = states.iter().try_fold(0, |w, s| add(left, w, s.0))?;
+    Ok(Some(Wiring {
+        width,
+        parts: vec![(0, width)],
+        states,
+    }))
 }
 
 /// Appends the bits and the state of the type of each variable or part that the target `op` names,

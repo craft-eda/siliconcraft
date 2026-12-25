@@ -326,7 +326,10 @@ pub fn lvalue(ctx: &mut ExprCtx<'_>, e: &Node) -> R<Target> {
         } else {
             Target::Static(ctx.lvalue_parts(e)?)
         };
-        return Ok(target);
+        return Ok(match stream::two_state_wiring(ctx, e)? {
+            Some(wiring) => Target::Wired(Box::new(target), wiring),
+            None => target,
+        });
     }
     if let Some(d) = ctx.dynamic_lvalue(e)? {
         return Ok(Target::Dynamic(d));

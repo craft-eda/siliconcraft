@@ -119,6 +119,37 @@ fn operands_of_a_concatenation_whose_order_decides_are_refused() {
     );
 }
 
+// ---- constants with x bits ----
+
+#[test]
+fn a_two_state_part_of_a_concatenation_takes_0_for_an_x_bit_of_a_constant() {
+    let m = model("two_state_concat");
+    let steps: [&[(&str, &str)]; 2] = [&[("s", "10")], &[("s", "10")]];
+    let got = &crate::map_ff::run_with(&m, "clk", &steps, &Rules::exact())[1];
+    for (o, want) in [
+        ("a2", "1000"),
+        ("a4", "x01x"),
+        ("b2", "0010"),
+        ("b4", "1x0x"),
+        ("c2", "1000"),
+        ("c3", "0010"),
+        ("e2", "1000"),
+        ("e4", "x01x"),
+        // Computed: the x stays.
+        ("f2", "100x"),
+        ("f4", "x01x"),
+        ("g2", "0000001000000000"),
+        ("g4", "1x0x"),
+        // `{h4[3], h2[3:1], h4[2:0], h2[0]}`.
+        ("h4", "1x01"),
+        ("h2", "0000"),
+        ("t2", "00000000"),
+        ("t4", "11111111"),
+    ] {
+        assert_eq!(got[o], want, "{o}");
+    }
+}
+
 // ---- a default that no value takes ----
 
 #[test]
