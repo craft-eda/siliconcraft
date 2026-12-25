@@ -546,10 +546,14 @@ impl Overlay {
                 .filter(|c| c.variant == d.id)
                 .map(Into::into)
                 .collect();
-            let p = periods.period.iter().find(|e| e.variant == d.id);
-            v.sky130_period_ps = p.and_then(|e| e.sky130_period_ps);
-            v.asap7_period_ps = p.and_then(|e| e.asap7_period_ps);
-            v.period_source = p.map(|e| e.source.clone());
+            // A derived variant without a row of its own takes the periods of its base and says so.
+            if let Some(p) = periods.period.iter().find(|e| e.variant == d.id) {
+                v.sky130_period_ps = p.sky130_period_ps;
+                v.asap7_period_ps = p.asap7_period_ps;
+                v.period_source = Some(p.source.clone());
+            } else if v.sky130_period_ps.is_some() || v.asap7_period_ps.is_some() {
+                v.period_source = Some(format!("the period of its base {}", d.base));
+            }
             variants.push(v);
         }
         Ok(())
@@ -1872,10 +1876,13 @@ mod tests {
         assert_eq!(d.cpu_limit_for("sky130"), Some(200));
         assert_eq!(d.cpu_limits.len(), 1);
         assert!(vs[0].blocks.is_empty() && vs[0].base.is_none());
-        // A base with a period and a derived variant without a row has none.
+        // A base with a period and a derived variant without a row: the period of the base.
         assert_eq!(vs[0].sky130_period_ps, Some(8000));
-        assert_eq!(d.sky130_period_ps, None);
-        assert_eq!(d.period_source, None);
+        assert_eq!(d.sky130_period_ps, Some(8000));
+        assert_eq!(
+            d.period_source.as_deref(),
+            Some("the period of its base a.v")
+        );
         // A derived variant with its own row has it.
         let vs = run(own);
         assert_eq!(vs[1].sky130_period_ps, Some(9000));

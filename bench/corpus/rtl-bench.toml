@@ -2482,6 +2482,8 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--ignore-assertions", "--ignore-initial", "--unroll-limit=100000"]
 resets = ["rst_ni"]
+asap7_period_ps = 3000
+period_source = "the period of its base mempool.minpool"
 asap7_period_clock = "clk"
 sdc = ["designs/mempool/constraints/minpool.asap7.sdc"]
 base = "mempool.minpool"
@@ -2538,6 +2540,8 @@ single_unit = false
 slang_flags = ["--compat=vcs", "--allow-use-before-declare", "--translate-off-format=synopsys,translate_off,translate_on", "--translate-off-format=synthesis,translate_off,translate_on", "--translate-off-format=pragma,translate_off,translate_on"]
 frontend_flags = ["--unroll-limit=100000"]
 resets = ["rst_ni"]
+asap7_period_ps = 2000
+period_source = "the period of its base snitch_cluster.default"
 asap7_period_clock = "clk"
 sdc = ["designs/snitch_cluster/constraints/default.asap7.sdc"]
 base = "snitch_cluster.default"
