@@ -213,7 +213,7 @@ The check starts again at most twice for lines and twice for names.
 
 ## The effort
 
-The repeated calls of the claims share an allowance of conflicts: that of a first call (1,000) for each claim, and for 4,096 claims at least. So the bound of the work grows with the design. Most claims need a small part of it, and the few hard ones get what is left. A call has at most 1,024 times the conflicts of a first one, so a claim that no call decides cannot use up the allowance alone. The proof engine asks the pairs that everything else waits for first ([Equivalence](/design/frontend-and-synthesis/equivalence/)).
+The repeated calls of the claims share an allowance of conflicts: that of a first call (1,000) for each claim, and for 4,096 claims at least. So the bound of the work grows with the design. Most claims need a small part of it, and the few hard ones get what is left. A call has at most 1,024 times the conflicts of a first one, so a claim that no call decides cannot use up the allowance alone. Once a claim fails, the netlist is not proved, and a hard claim beside it can be a wrong one that no call decides. Then the hard pairs get 8 million conflicts at most (`ibex.full` needs 1.3 million), and what is over an open pair and the open claims 256,000 each. The proof engine asks the pairs that everything else waits for first ([Equivalence](/design/frontend-and-synthesis/equivalence/)).
 
 ## The certificate
 

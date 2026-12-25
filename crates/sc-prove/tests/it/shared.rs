@@ -22,6 +22,7 @@ const SMALL: SharedOpts = SharedOpts {
     pairs: 4,
     conflicts: 100,
     carries: false,
+    refuted: u64::MAX,
 };
 
 fn opts(local: bool) -> ProveOpts {
@@ -167,6 +168,7 @@ fn the_outcome_is_the_same_at_any_thread_count() {
         pairs: 32,
         conflicts: 500,
         carries: false,
+        refuted: u64::MAX,
     };
     let at = |threads: usize| {
         let job = Job::default();
@@ -179,6 +181,34 @@ fn the_outcome_is_the_same_at_any_thread_count() {
     for threads in [2, 8] {
         assert!(one == at(threads), "{threads} threads");
     }
+}
+
+/// A hard goal beside a wrong one gets the calls that the option allows, and all of them without a wrong one.
+#[test]
+fn a_refuted_goal_ends_the_long_search_for_the_others() {
+    let (cone, goals) = parities(2, 10);
+    let mut o = opts(false);
+    o.budget = Budget::conflicts(10);
+    o.escalation = 10_000_000;
+    let few = SharedOpts {
+        refuted: 20,
+        ..SharedOpts::default()
+    };
+    let wrong = {
+        let [a, b] = goals[0].lits();
+        vec![Goal::Equal(a, !b), goals[1]]
+    };
+    let ends = |goals: &[Goal], shared: &SharedOpts| {
+        let out = run(&task(&cone, goals, &o), shared);
+        check(&cone, goals, &out);
+        out.verdicts
+            .iter()
+            .map(Verdict::is_open)
+            .collect::<Vec<bool>>()
+    };
+    assert_eq!(ends(&goals, &few), [false, false]);
+    assert_eq!(ends(&wrong, &SharedOpts::default()), [false, false]);
+    assert_eq!(ends(&wrong, &few), [false, true]);
 }
 
 #[test]
@@ -305,6 +335,7 @@ fn a_task_without_conflicts_still_asks_one_pair() {
         pairs: 4,
         conflicts: 0,
         carries: false,
+        refuted: u64::MAX,
     };
     for hints in [&[][..], &hints] {
         let t = Task {

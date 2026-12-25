@@ -1033,6 +1033,7 @@ fn the_shared_check_gives_the_verdicts_of_the_check_at_any_thread_count() {
             pairs: 16,
             conflicts: 100,
             carries: false,
+            ..SharedOpts::default()
         };
         let shared = determinism_check(|| {
             let (a, b) = ((&a.0, a.1), (&b.0, b.1));

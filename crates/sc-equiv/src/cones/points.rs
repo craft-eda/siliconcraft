@@ -294,6 +294,10 @@ fn job_error(e: ProveError) -> Diagnostic {
     }
 }
 
+/// The conflicts for what is hard once a claim fails, in those of a first call. The netlist is not proved
+/// then, and a hard claim beside it can be a wrong one that no call decides.
+const REFUTED: u64 = 1 << 13;
+
 /// Asks the engine, with one answer for each goal and the proof.
 pub(super) fn ask(
     cone: &Cone,
@@ -318,6 +322,7 @@ pub(super) fn ask(
     };
     let shared = SharedOpts {
         carries: effort.carries,
+        refuted: REFUTED * effort.conflicts,
         ..SharedOpts::default()
     };
     let before = job.progress().done;

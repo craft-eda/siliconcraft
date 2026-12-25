@@ -208,6 +208,7 @@ fn configs(r: &mut Rng) -> (ProveOpts, SharedOpts) {
         pairs: [1, 1, 2, 4, 64][r.below(5)],
         conflicts: [0, 1, 5, 20_000][r.below(4)],
         carries: r.flip(),
+        refuted: [0, 50, u64::MAX][r.below(3)],
     };
     (opts, shared)
 }
@@ -236,7 +237,9 @@ fn every_case(words: bool, answer: impl Fn(&Task<'_>, &SharedOpts) -> Outcome + 
             let out = answer(&task, &shared);
             check(&case.cone, &case.goals, &out);
             let open = out.verdicts.iter().any(Verdict::is_open);
-            let ample = opts.escalation == 1_000_000 && !task.stop_at_open;
+            let is_refuted = |v: &Verdict| matches!(v, Verdict::Refuted(_));
+            let is_short = shared.refuted < u64::MAX && out.verdicts.iter().any(is_refuted);
+            let ample = opts.escalation == 1_000_000 && !task.stop_at_open && !is_short;
             assert!(!ample || !open, "seed {seed}: {opts:?} {shared:?}");
             sum[3] += out.proof.parities.len();
             sum[4] += out.proof.words.len();

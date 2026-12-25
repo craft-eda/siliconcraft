@@ -85,6 +85,10 @@ pub struct SharedOpts {
     /// words below them. Each is a task of its own, so a wide word can cost many times more: it is
     /// for claims that are worth much effort.
     pub carries: bool,
+    /// The conflicts that are left for hard pairs once a goal is refuted, and then what is over an open pair
+    /// gets few calls. `u64::MAX` for no bound. For a caller whose goals are all needed: a refuted one says that
+    /// the rest is not worth a long search.
+    pub refuted: u64,
 }
 
 impl Default for SharedOpts {
@@ -93,6 +97,7 @@ impl Default for SharedOpts {
             pairs: 64,
             conflicts: 20_000,
             carries: false,
+            refuted: u64::MAX,
         }
     }
 }
@@ -142,6 +147,10 @@ fn end(to: &mut [Lit], l: Lit) -> Lit {
 /// How often the budget of a call is doubled at most: 1024 times that of a first call. What stays open
 /// then does not take the whole allowance of a cone with many goals.
 const MAX_RUNG: u8 = 10;
+
+/// The conflicts for the nodes over open pairs, and those for the open goals, once a goal is refuted and
+/// [`SharedOpts::refuted`] bounds the search, in budgets of a call.
+const REFUTED_REST: u64 = 256;
 
 /// The gates that are not merged between a new merge and a gate that is matched again by its
 /// truth table. A library cell is a few gates deep.
@@ -456,6 +465,10 @@ pub fn prove_shared(
     if out.stats.stopped || !task.opts.local || still.is_empty() {
         return Ok(out);
     }
+    let is_refuted = |v: &Verdict| matches!(v, Verdict::Refuted(_));
+    if shared.refuted < u64::MAX && out.verdicts.iter().any(is_refuted) {
+        return Ok(out);
+    }
     if !second_pass_fits(task.opts, left) {
         out.stats.second_skipped = 1;
         return Ok(out);
@@ -631,6 +644,9 @@ impl<'a> Run<'a> {
                 self.ask_all_again(&live);
             }
             self.stats.rounds += self.rounds(Kind::Sweep, &mut live, base, None)?;
+            if self.is_short() {
+                *left = self.shared.refuted.min(*left);
+            }
             if self.opts.local && !task.stop_at_open {
                 // A few hard pairs are tried with more conflicts first, as long as that is cheap
                 // for this cone. Many, or ones that stay open, can be bits of words.
@@ -640,6 +656,9 @@ impl<'a> Run<'a> {
                 self.stats.rounds += self.words(&mut live, base)?;
             }
             if !task.stop_at_open {
+                if self.is_short() {
+                    *left = self.shared.refuted.min(*left);
+                }
                 // Half of the allowance is for the goals, whatever the turns below use.
                 let keep = *left / 2;
                 self.stats.rounds += self.roots(&mut live, base, (left, keep), u64::MAX)?;
@@ -659,7 +678,10 @@ impl<'a> Run<'a> {
                 over: OverOpen::Tenth,
                 ..base
             };
-            self.stats.rounds += self.rounds(Kind::Sweep, &mut live, rest, None)?;
+            // A wrong pair makes most of what is over it wrong too, one call for each node.
+            let mut few = Ladder::new(first_rung(self.opts), REFUTED_REST * first_rung(self.opts));
+            let few = self.is_short().then_some(&mut few);
+            self.stats.rounds += self.rounds(Kind::Sweep, &mut live, rest, few)?;
             self.settle_goals();
         }
         self.ask_goals(task.stop_at_open, left)?;
@@ -678,6 +700,12 @@ impl<'a> Run<'a> {
 
     fn any_open(&self) -> bool {
         self.verdicts.iter().any(Verdict::is_open)
+    }
+
+    /// Whether a goal is refuted and the caller wants no long search then.
+    fn is_short(&self) -> bool {
+        let is_refuted = |v: &Verdict| matches!(v, Verdict::Refuted(_));
+        self.shared.refuted < u64::MAX && self.verdicts.iter().any(is_refuted)
     }
 
     /// Proves the open goals that the merges decide.
@@ -1477,6 +1505,9 @@ impl<'a> Run<'a> {
             self.goal_wave(&groups, budget)?;
             let open = wave.iter().filter(|&&k| self.verdicts[k].is_open()).count();
             if open * 8 > wave.len() * 7 {
+                if self.is_short() {
+                    break;
+                }
                 // Hardly a goal is decided by a call: the rest gets a tenth of it.
                 budget = Budget::conflicts((first_rung(self.opts) / 10).max(1));
             }
@@ -1486,9 +1517,15 @@ impl<'a> Run<'a> {
             self.stats.stopped = true;
             return Ok(());
         }
-        let mut ladder = Ladder::new(first_rung(self.opts), *left);
+        let most = if self.is_short() {
+            REFUTED_REST * first_rung(self.opts)
+        } else {
+            u64::MAX
+        };
+        let allowance = most.min(*left);
+        let mut ladder = Ladder::new(first_rung(self.opts), allowance);
         let r = self.escalate(&mut ladder);
-        *left = ladder.left();
+        *left -= allowance - ladder.left();
         r
     }
 
