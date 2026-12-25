@@ -872,7 +872,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0225,
         summary: "DEF written without rows",
-        explanation: "The design has a die and no row, so the DEF writer writes a file without a `ROW` statement. A design gets into this state when `io.read_def` or `io.read_placed_def` with `unknown_site = \"skip\"` skips every row of its file (`DEF0146`): the rows of the file that was read are not in the database and are not written. A tool that reads the written file gets a die and a placement and no row, and `io.read_def` refuses it (`DEF0107`). To write rows, read the DEF with a library set that has the sites of its rows, or make the rows with `floorplan.init`. One warning per file. Severity: warning.",
+        explanation: "The design has a die and no row, so the DEF writer writes a file without a `ROW` statement. One way into this state is `io.read_def` or `io.read_placed_def` with `unknown_site = \"skip\"` on a file whose rows all name unknown sites (`DEF0146`): skipped rows are not in the database and are not written. Another is a design whose rows were deleted or never made. A tool that reads the written file gets a die and a placement and no row, and `io.read_def` refuses it (`DEF0107`). The file is written. A design that keeps some rows is written with those rows and without this warning. To write rows, read the DEF with a library set that has the sites of its rows, or make the rows with `floorplan.init`. One warning per file. Severity: warning.",
     },
     CodeInfo {
         code: DEF0222,
@@ -1305,6 +1305,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 149);
+        assert_eq!(CODES.len(), 150);
     }
 }
