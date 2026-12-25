@@ -286,18 +286,13 @@ fn synthesis_agrees_with_the_dont_care_rule() {
 /// a replayed trace; the bits that synthesis resolves to 0 stay equal. The listed bits are what
 /// the synthesis of this repository gives; a change of the mapper that resolves one to 0 changes
 /// the list, and a case with an empty list is `Equivalent`.
-/// `dc_merge` has no named mutation whose site it reaches (the select is a two-state variable
-/// that holds a conversion), and `dc_xwrite` is not reached by `XIndexReadsZero` (the write has
-/// no read of an x index): both keep the positive check only.
+/// `dc_xwrite` is not reached by `XIndexReadsZero` (the write has no read of an x index), so it keeps the
+/// positive check only. The faults of `dc_conv` and `dc_xread` make an operator that is not monotone, and
+/// the check proves nothing about a gold that has one: it refuses it.
 #[test]
 #[ignore = "needs the pinned tools of nix develop .#synth"]
 fn the_old_zero_reading_of_each_site_is_different() {
-    let table: [(&str, Mutation, &[&str]); 5] = [
-        (
-            "dc_conv",
-            Mutation::ConversionReadsZero,
-            &["y_inside[y_inside]"],
-        ),
+    let table: [(&str, Mutation, &[&str]); 3] = [
         (
             "dc_unique",
             Mutation::ViolationReadsZero,
@@ -309,11 +304,10 @@ fn the_old_zero_reading_of_each_site_is_different() {
             ],
         ),
         (
-            "dc_xread",
-            Mutation::XIndexReadsZero,
-            &["y_x[7:0][y_x[0]]", "y_x[7:0][y_x[1]]", "b_x[b_x]"],
+            "dc_merge",
+            Mutation::IfOnXTakesElse,
+            &["y_if[3:0][y_if[2]]"],
         ),
-        ("dc_merge", Mutation::IfOnXTakesElse, &[]),
         ("dc_xwrite", Mutation::XIndexReadsZero, &[]),
     ];
     for (case, m, bits) in table {
@@ -326,6 +320,16 @@ fn the_old_zero_reading_of_each_site_is_different() {
         } else {
             assert_eq!(assert_different(&what, &r, out.path()), bits, "{what}");
         }
+    }
+    for (case, m) in [
+        ("dc_conv", Mutation::ConversionReadsZero),
+        ("dc_xread", Mutation::XIndexReadsZero),
+    ] {
+        let s = synth(case, case);
+        let out = tempfile::tempdir().unwrap();
+        let r = check(&s, &s, Rules::mutated(m), out.path());
+        assert_eq!(r.verdict.status(), RunStatus::Refused, "{:?}", codes(&r));
+        assert!(codes(&r).contains(&"EQV0320".to_owned()), "{:?}", codes(&r));
     }
 }
 
