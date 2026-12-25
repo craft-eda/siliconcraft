@@ -50,13 +50,13 @@ All measurements are the benchmark flow `bench corpus pnr` up to the legal place
 
 | point | achieved off (range) | achieved on (range) | better | area | wall time | peak memory |
 |---|---|---|---|---|---|---|
-| cv32e40p.default ASAP7 1000 ps | 1144.5 (1129.3 to 1169.8) | 1124.4 (1116.9 to 1138.2) | 4 of 5 | +2.5 % | +5 % | 3.4 to 3.4 GiB |
-| ibex.minimal ASAP7 700 ps | 1266.1 (1251.8 to 1272.6) | 1241.9 (1237.5 to 1250.0) | 5 of 5 | +5.0 % | +30 % | 2.9 to 5.3 GiB |
-| ibex.minimal ASAP7 1000 ps | 1291.6 (1247.3 to 1297.6) | 1265.0 (1242.5 to 1274.8) | 4 of 5 | +3.3 % | +24 % | 3.6 to 3.9 GiB |
-| ibex.minimal ASAP7 1600 ps | met | met, the same netlist | | 0 | +7 % | 0.6 to 0.6 GiB |
-| ibex.minimal sky130 8000 ps | 8001.4 (7935.0 to 8080.0) | 8000.0 (7920.0 to 8080.0) | 2 of 5, 3 equal | -0.9 % | -10 % | 1.5 to 0.9 GiB |
+| cv32e40p.default ASAP7 1000 ps | 1144.5 (1129.3 to 1169.8) | 1124.4 (1116.9 to 1138.2) | 4 of 5 | +2.5 % | +10 % | 2.6 to 2.5 GiB |
+| ibex.minimal ASAP7 700 ps | 1266.1 (1251.8 to 1272.6) | 1241.9 (1237.5 to 1250.0) | 5 of 5 | +5.0 % | +37 % | 2.2 to 4.0 GiB |
+| ibex.minimal ASAP7 1000 ps | 1291.6 (1247.3 to 1297.6) | 1265.0 (1242.5 to 1274.8) | 4 of 5 | +3.3 % | +15 % | 2.9 to 3.0 GiB |
+| ibex.minimal ASAP7 1600 ps | met | met, the same netlist | | 0 | +5 % | 0.6 to 0.6 GiB |
+| ibex.minimal sky130 8000 ps | 8001.4 (7935.0 to 8080.0) | 8000.0 (7920.0 to 8080.0) | 2 of 5, 3 equal | -0.9 % | -8 % | 1.1 to 0.7 GiB |
 
-At the point that meets its period no root misses by the least miss, the netlist is the one without the pass and the 7 % are the trial map. At the three points that miss, the median is below the range of the flow without the pass at ibex 700 ps and inside it at the two others.
+At the point that meets its period no root misses by the least miss, the netlist is the one without the pass and the 5 % are the trial map. At the three points that miss, the median is below the range of the flow without the pass at ibex 700 ps and inside it at the two others.
 
 **The budget.** The same selection at 10 % and 5 % of the AND gates, achieved period (periods better of five) and area against the flow without the pass:
 
@@ -89,14 +89,14 @@ The step `logic_opt` alone, the pass off and on, at 1 and 16 threads on one host
 | cv32e40p.default ASAP7 1000 ps | 1 | 2.8 s, 2.8 s | 15.5 s, 15.5 s | 12.39 s, 12.45 s, 12.38 s | 0.34 s, 0.34 s, 0.34 s | 513, 513 MiB |
 | cv32e40p.default ASAP7 1000 ps | 16 | 2.9 s, 9.7 s | 14.0 s, 28.8 s | 10.14 s, 19.13 s, 7.06 s | 0.15 s, 0.37 s, 0.10 s | 513, 556 MiB |
 
-- The pass adds 6 s to the flow of ibex and 11 s to that of cv32e40p, and almost all of it is the trial map: its timing remap has one thread busy for 88 % and 70 % of its wall time at 16 threads (parallel efficiency 0.11 and 0.12), the phases `cover` and `recover` of the remap of the stage `datapath`, which this pass shares. The body is 0.13 s and 0.15 s at 16 threads (efficiency 0.20 and 0.16; the serial commit and the compaction of the module are most of it at this size).
+- The pass adds 6 s to the flow of ibex and 11 s to that of cv32e40p, and almost all of it is the trial map: its timing remap has one thread busy for 88 % and 70 % of its wall time at 16 threads (parallel efficiency 0.11 and 0.12), the phases `cover` and `recover` of the remap of the stage `datapath`, which this pass shares. The body is 0.13 s and 0.15 s at 16 threads (efficiency 0.20 and 0.16; the serial commit and the compaction of the module are most of it at this size). The table is measured without the memo of canonical forms of the match library (page [Technology mapping](../technology-mapping/)); with it the phase `cover` of the trial of ibex takes 1.15 s where it takes 1.89 s without, and the trial 5.4 s for 6.2 s (16 threads, a host at load 55 to 70). What is left is serial for a reason: a critical round of the remap covers one region (544 to 1334 cells in the four critical rounds of the trial of ibex), so there is no second region to cover beside it, and the recovery judges its moves one after the other, because each move spends the slack budget of the endpoints the moves before it left.
 - The pass does not raise the peak memory of its step: the step stays at the size of the process before it.
-- The growth of the flow at ibex 700 ps (+30 % wall, peak memory 2.9 to 5.3 GiB) is in the placed optimisation, the step that repairs timing on the global placement: 2.5 to 3.8 GiB without the pass and 4.5 to 5.8 GiB with it over the five periods, on a netlist that is 5 % larger and has other critical paths. No step before it changes its peak.
+- The growth of the flow at ibex 700 ps (+37 % wall, peak memory 2.2 to 4.0 GiB by the medians) is in the two placed optimisation steps, which repair timing on the global and on the legal placement: the first takes 109 to 143 s without the pass and 137 to 177 s with it over the five periods, at a peak of 1.9 to 2.8 GiB and 3.3 to 4.3 GiB, on a netlist that is 5 % larger and has other critical paths. No step before it changes its peak. The time of that step is the timer sync after each edit (84 % of the samples of its worker threads are the forward pass, 70 % the waveform solve of the wire delay): about 25 ms of wall time for each sync on a quiet host, 2466 syncs of the setup and restructuring phases without the pass and 2439 with it at 700 ps (the step takes 105 s and 109 s), and 2309 against 3662 at 693 ps, where the restructuring rounds repair 1494 and 2872 times. The edits are those of the search on other critical paths; none is repeated work. The memory is the journal: it keeps the design after every commit of the step, and a commit copies each chunk of a column it writes (65536 rows, so on this design the whole column): 0.1 MB for a resize and 2.6 MB for a buffer at 12000 cells (`crates/sc-db/tests/commit_cost.rs`), so the peak follows the number of kept edits that add a cell, not the size of the netlist.
 - These designs have 15,000 and 23,000 AND gates after the script. The efficiency of the body on a design of millions of gates is not measured.
 
 ## What would change it
 
-- The default. The pass goes on by default when the wall time of the flow grows by less than a quarter at every point of the first table with the timing gain kept. One point is above that (ibex.minimal ASAP7 700 ps), and the growth is in the placed optimisation, not in the pass.
+- The default. The pass goes on by default when the wall time of the flow grows by less than a quarter at every point of the first table with the timing gain kept. One point is above that (ibex.minimal ASAP7 700 ps, +37 % by the medians of five pairs on hosts at a load average of 20 to 40; one pair on a quiet host at 700 ps is +8 %), and the growth is in the placed optimisation, not in the pass.
 - A cheaper source of the roots than a trial map with its timing remap (the pass reads only the slack of the output slots from it by default): the time the pass itself adds would fall to its body.
 - A measured point where the trial gains less than the unit model of the rounds says: a second trial map after the first round.
 - A measured point where a cofactor grows the area of the cover around it without a gain: a cleanup of the touched cones (`balance` or `rewrite` on a region, which needs an entry point in `sc-logic`).
