@@ -12,8 +12,9 @@
 //! with x bits are worked out by hand from the clause or the semantics page.
 
 use sc_api::diag::Code;
-use sc_equiv_model::ir::{Dir, Model, Op};
+use sc_equiv_model::ir::{Dir, Model, Op, SigId};
 use sc_equiv_model::rules::Rules;
+use sc_equiv_model::verify::{Limits, verify_with};
 use sc_equiv_rtl::codes::{EQV0101, EQV0122, EQV0134, EQV0157};
 
 use crate::map_comb::run;
@@ -179,6 +180,29 @@ fn strengths_that_decide_are_refused() {
     refused("strength_two", &EQV0134, "`y`");
     refused("strength_port", &EQV0134, "a parent can drive too");
     refused("strength_highz", &EQV0134, "`highz0`");
+}
+
+// ---- size ----
+
+/// The model of a loop holds the bits that its writes make, not the variable once for each
+/// iteration: 256 writes to 2048 bits. The loop check walks the bits of the cycle.
+#[test]
+fn a_loop_over_a_wide_variable_makes_a_small_model() {
+    let m = model("loop_wide");
+    let top = &m.modules[m.top.index()];
+    let bits = |s: SigId| u64::from(top.sigs[s.index()].width);
+    let total: u64 = top.nodes.iter().map(|n| bits(n.out)).sum();
+    assert!(total < 30_000, "{total}");
+    let limits = Limits {
+        nodes: 30_000,
+        ..Limits::default()
+    };
+    assert_eq!(verify_with(&m, limits).0, Ok(()));
+    let mut en = "0".repeat(253);
+    en.push_str("101");
+    let y = &crate::map_array::run_flat(&m, &[("en", &en), ("d", "00000110")])["y"];
+    // y[0] = ~6 ^ 6, y[1] = 0 and y[2] = y[1] ^ 6.
+    assert_eq!(&y[2048 - 32..], "00000000000001100000000011111111");
 }
 
 // ---- interface ports on the top module ----

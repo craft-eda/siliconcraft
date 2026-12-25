@@ -947,9 +947,10 @@ fn continuous_drivers_of_the_same_constant_merge_with_eqv0193() {
     let t = top(&m);
     let sig = sig_named(t, "t[1:0]").unwrap();
     let args = driver_args(t, sc_equiv_model::ir::SigId(u32::try_from(sig).unwrap()));
-    assert_eq!(args.len(), 1);
+    let width: u32 = args.iter().map(|a| t.sigs[a.index()].width).sum();
+    assert_eq!(width, 2);
     // The pattern is wiring over constants; its leaves are all 0.
-    let mut stack = vec![args[0]];
+    let mut stack = args;
     let mut leaves = 0;
     while let Some(s) = stack.pop() {
         let k = t.nodes.iter().find(|n| n.out == s).unwrap();

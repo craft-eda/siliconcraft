@@ -11,6 +11,7 @@ use crate::ast::Ast;
 
 pub mod array;
 pub mod cells;
+mod compact;
 pub mod constant;
 pub mod expr;
 pub mod facts;

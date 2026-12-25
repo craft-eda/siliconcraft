@@ -2871,6 +2871,7 @@ fn map_design_inner(
                 sig: p.sig,
             })
             .collect();
+        crate::map::compact::run(&mut module)?;
         modules[i] = Some(module);
         mapped += 1;
         for c in d.infos[i].children.clone() {
