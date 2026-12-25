@@ -3069,7 +3069,7 @@ impl ExprCtx<'_> {
     /// condition `index == value`. `None` if the index is a constant or `e` is another form.
     /// The vector may itself be an element that computed indices choose
     /// (`q[i][j].f[k +: 8]`): a placement is then one combination of the index values, with the
-    /// `&` of the conditions (as in [`ExprCtx::chain_places`]).
+    /// `&` of the conditions (as in `ExprCtx::chain_places`).
     ///
     /// The condition is an `==` of the four-state index, so an index with an x bit has an x
     /// condition for every placement it can select (IEEE 1800-2023 11.4.5). A
@@ -3298,7 +3298,7 @@ impl ExprCtx<'_> {
     ///
     /// # Errors
     ///
-    /// The errors of [`ExprCtx::chain_places`], `EQV0101` for a bound that is x or z or a width
+    /// The errors of `ExprCtx::chain_places`, `EQV0101` for a bound that is x or z or a width
     /// that is not positive. A bound that is not a constant gives `None`; the static rule refuses
     /// it.
     fn part_of_chain(&mut self, e: &Node) -> R<Option<DynLv>> {

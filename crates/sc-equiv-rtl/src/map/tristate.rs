@@ -368,7 +368,7 @@ pub fn refuse_net_type(net: &Node, name: &str) -> R<()> {
 
 /// Whether the continuous assignment or net `n` has a drive strength (10.3.4). A strength decides
 /// only between the drivers of one net (28.12): the caller refuses one on a bit that another
-/// driver can reach ([`decides`]).
+/// driver can reach (`decides`).
 ///
 /// # Errors
 ///
