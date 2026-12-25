@@ -84,8 +84,8 @@ sc_api::knobs! {
 /// What a run reads from the knobs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    /// The clock of the run.
-    pub clock: ClockSpec,
+    /// The clocks of the run; `None` when the knob gives none.
+    pub clock: Option<ClockSpec>,
     /// The reset ports and their active levels, in port order.
     pub resets: Vec<(String, Level)>,
     /// The budget of the run.
@@ -114,12 +114,15 @@ pub struct Settings {
 ///
 /// # Errors
 ///
-/// `APP1001` when `equiv.clock` has no value, `APP1002` when it is neither `["none"]` nor a
-/// port and an edge, `API0003` when a knob has no value of its type.
+/// `APP1002` when `equiv.clock` is neither empty, `["none"]` nor pairs of a port and an edge, `API0003` when a knob has no value of its type.
 pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
     let k = EquivKnobs::from_values(values)?;
     let ports = EquivPortKnobs::from_values(values)?;
-    let clock = clock(&ports.clock)?;
+    let clock = if ports.clock.is_empty() {
+        None
+    } else {
+        Some(clock(&ports.clock)?)
+    };
     let resets = ports
         .resets
         .iter()
@@ -171,6 +174,21 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
     })
 }
 
+/// The clocks of a run on `design`: those of the knob, else the ones of the constraints that the timer
+/// reads, with the note that says so.
+///
+/// # Errors
+/// `APP1001` when neither gives a clock, `APP1011` for a clock source that is no port name.
+pub fn run_clocks(
+    set: &Settings,
+    design: &sc_db::design::Design,
+) -> Result<(ClockSpec, Vec<Diagnostic>), Diagnostic> {
+    let constraints = sc_db::scenarios::timed_constraints(design);
+    let found = super::clocks::clocks(set.clock.clone(), &constraints)?;
+    // The reading of the empty knob is its error.
+    found.map_or_else(|| clock(&[]).map(|c| (c, Vec::new())), Ok)
+}
+
 pub(crate) fn clock(words: &[String]) -> Result<ClockSpec, Diagnostic> {
     sc_equiv::clock::parse(
         words,
@@ -180,7 +198,7 @@ pub(crate) fn clock(words: &[String]) -> Result<ClockSpec, Diagnostic> {
 }
 
 /// One note for each knob `equiv.*` whose value is the value of its default, except `clock`,
-/// which has none. The knobs cannot say whether a value was given or came from the default, so
+/// which has a note of its own ([`run_clocks`]). The knobs cannot say whether a value was given or came from the default, so
 /// a value given that equals the default is noted too; the message states the value.
 #[must_use]
 pub fn default_notes(values: &KnobValues) -> Vec<Diagnostic> {
@@ -215,6 +233,7 @@ fn note_text(def: &KnobDef) -> String {
 mod tests {
     use super::*;
     use sc_equiv::model::ir::Edge;
+    use sc_equiv::model::seq::ClockPort;
 
     fn defaults() -> KnobValues {
         let mut v = KnobValues::new();
@@ -235,7 +254,10 @@ mod tests {
 
     #[test]
     fn missing_clock_is_an_error() {
-        let e = settings(&defaults()).unwrap_err();
+        let set = settings(&defaults()).unwrap();
+        assert_eq!(set.clock, None);
+        let design = sc_db::Db::new().snapshot();
+        let e = run_clocks(&set, &design.design).unwrap_err();
         assert_eq!(e.code().as_str(), "APP1001");
         assert!(e.message.contains("equiv.clock"));
     }
@@ -244,20 +266,40 @@ mod tests {
     fn clock_forms() {
         assert_eq!(
             settings(&with_clock(&["none"])).unwrap().clock,
-            ClockSpec::None
+            Some(ClockSpec::None)
         );
         assert_eq!(
             settings(&with_clock(&["clk", "negedge"])).unwrap().clock,
-            ClockSpec::One {
+            Some(ClockSpec::One {
                 port: "clk".into(),
                 edge: Edge::Neg
-            }
+            })
+        );
+        let port = |port: &str, pos, neg| ClockPort {
+            port: port.into(),
+            pos,
+            neg,
+        };
+        assert_eq!(
+            settings(&with_clock(&[
+                "a", "posedge", "b", "negedge", "c", "posedge", "a", "negedge"
+            ]))
+            .unwrap()
+            .clock,
+            Some(ClockSpec::Several(vec![
+                port("a", true, true),
+                port("b", false, true),
+                port("c", true, false),
+            ]))
         );
         for bad in [
             &["clk"][..],
             &["clk", "up"],
             &["none", "posedge"],
             &["a", "posedge", "b"],
+            &["a", "posedge", "b", "up"],
+            &["a", "posedge", "none", "posedge"],
+            &["a", "posedge", "a", "posedge"],
         ] {
             assert_eq!(
                 settings(&with_clock(bad)).unwrap_err().code().as_str(),

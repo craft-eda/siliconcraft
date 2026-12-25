@@ -477,6 +477,10 @@ pub(crate) const EQUIV_NO_LIBERTY: Code = Code::error("APP1007");
 /// The design holds no record of the elaboration request for `equiv.netlist`.
 pub(crate) const EQUIV_NETLIST_NO_BUNDLE: Code = Code::error("APP1008");
 // `APP1009` (`equiv.sweep_log` has more than one folder) is retired and never reused: that knob is gone.
+/// An equivalence command takes its clocks from the constraints.
+pub(crate) const EQUIV_CLOCKS_FROM: Code = Code::note("APP1010");
+/// The source of a clock in the constraints is no list of port names.
+pub(crate) const EQUIV_CLOCK_SOURCE: Code = Code::error("APP1011");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1339,6 +1343,16 @@ pub const CODES: &[CodeInfo] = &[
         code: EQUIV_NETLIST_NO_BUNDLE,
         summary: "the design holds no RTL request for the netlist check",
         explanation: "`equiv.netlist` maps the RTL from the exact request that `elaborate` sent to the slang worker, kept in the design, and the design has none: it was not elaborated in this flow (for example a netlist read with `io.read_verilog`) or by an earlier build. Run `read` and `elaborate` in the flow before the check. Severity: error.",
+    },
+    CodeInfo {
+        code: EQUIV_CLOCKS_FROM,
+        summary: "the clocks of the check come from the constraints",
+        explanation: "`equiv.clock` is empty, so the equivalence check takes the ports of every `create_clock` in the constraints of the design as the clocks of the run, each with both edges. The message names the constraint files and the ports, and the clocks that are on no port (a virtual clock, a clock on a pin), which are left out. Give `equiv.clock` to name the clocks yourself. Severity: note.",
+    },
+    CodeInfo {
+        code: EQUIV_CLOCK_SOURCE,
+        summary: "a clock source in the constraints is no port name",
+        explanation: "`equiv.clock` is empty, so the equivalence check takes the clocks from `create_clock` in the constraints. It reads port names, and the source of this clock is a pattern or a query with an option. The message names the clock and the source. Give the clocks in `equiv.clock`, or write the port name in the constraint. Severity: error.",
     },
     CodeInfo {
         code: PARAM_LABEL,

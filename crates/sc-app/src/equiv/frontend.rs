@@ -21,7 +21,7 @@ use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::knobs::{default_notes, settings};
+use super::knobs::{default_notes, run_clocks, settings};
 use super::meter::JobMeter;
 use super::runner::ProcessRunner;
 use super::slang::{SlangAst, run as run_slang};
@@ -77,7 +77,7 @@ impl Command<Ctx> for FrontendCmd {
         .with_description(
             "Checks that the RTL of the design and the frozen Word IR (`word.golden`, made by `elaborate`) compute the same value at every output bit of the top module, and that each bit can be defined. The RTL is mapped from slang's own AST, read by the pinned slang worker from the exact request that `elaborate` sent for the frozen Word IR (kept in the design as `slang.bundle`, so the RTL is the one the Word IR came from), and the Word IR from its printed text; both become one model, and an independent checker has to accept the certificate of every proof (`equiv/verdict.json` lists the tools). This is a check of the frontend, not of a netlist.\n\n\
             The command succeeds only for the status `equivalent`. A difference, an output bit with no reachable defined state, an undecided bit, a refused input and an internal error each fail it, with the summary of the verdict (`EQV0001` to `EQV0005`) and the reasons.\n\n\
-            The clock is the knob `equiv.clock`; it has no default, and a run without it is `APP1001`. `[\"none\"]` is for a design without a register, otherwise give the port and `posedge`. `equiv.resets` maps the reset ports to `high` or `low`; empty means that the design has no reset port. `equiv.constants` holds input ports at 0 or 1 in every step (test ports), and `equiv.ignore_outputs` leaves out outputs that only the implementation has (a scan out); the result names both. The other knobs `equiv.*` have defaults, and a note `APP1003` states each one that has its default value. `run.work_budget` does not limit this command: its searches have limits of their own. The checker needs the pinned tools of `SC_EQUIV_TOOLS` and the slang worker (`SC_WORKERS`).\n\n\
+            The clocks are the ports of `create_clock` in the constraints of the design, and the note `APP1010` names them. The knob `equiv.clock` overrides them: `[\"none\"]` for a design without a register, otherwise a port and `posedge` or `negedge` for each edge that a register uses. A run without both is `APP1001`, and a clock that the design uses and the run does not name is `EQV0317`. With several clocks the check is for every order of their edges. `equiv.resets` maps the reset ports to `high` or `low`; empty means that the design has no reset port. `equiv.constants` holds input ports at 0 or 1 in every step (test ports), and `equiv.ignore_outputs` leaves out outputs that only the implementation has (a scan out); the result names both. The other knobs `equiv.*` have defaults, and a note `APP1003` states each one that has its default value. `run.work_budget` does not limit this command: its searches have limits of their own. The checker needs the pinned tools of `SC_EQUIV_TOOLS` and the slang worker (`SC_WORKERS`).\n\n\
             `out_dir` is the directory of the run: `word.golden.txt` (the printed Word IR), `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty; any other `equiv/` is refused with `EQV0023` and left as it is. The phases are `read` and `cones` (the claims and their proof, with the checker), then `miter` and `replay` when a run from reset that shows a difference is replayed. `equiv/points.tsv` lists the claims.",
         )
         .with_examples(const { &[
@@ -94,11 +94,11 @@ equiv.frontend -top sel_reg -out_dir out/help/equiv -label check
         ]})
         .with_see_also(&["elaborate", "synth.check", "read"])
         .with_diagnostics(&[
-            "APP1001", "APP1002", "APP1003", "APP1004", "APP1005", "APP1006", "RTL0008",
+            "APP1001", "APP1002", "APP1003", "APP1004", "APP1010", "APP1011", "APP1005", "APP1006", "RTL0008",
             "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
             "EQV0007", "EQV0008", "EQV0009", "EQV0010", "EQV0011", "EQV0012", "EQV0013",
             "EQV0015", "EQV0020", "EQV0021", "EQV0022",
-            "EQV0033", "EQV0034", "EQV0035", "EQV0036", "EQV0037", "EQV0038", "RTL0436",
+            "EQV0033", "EQV0034", "EQV0035", "EQV0036", "EQV0037", "EQV0038", "EQV0039", "EQV0040", "EQV0041", "RTL0436",
         ])
         .with_outputs(&["out_dir"])
         .with_plain_strings(&["top"])
@@ -166,6 +166,7 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
     };
     let text = sc_word::text::print(golden, design);
     let bundle = record.bytes();
+    let (clock, clock_notes) = run_clocks(&set, &snap.design)?;
     let out = Path::new(&p.out_dir);
     std::fs::create_dir_all(out).map_err(|e| {
         Diagnostic::new(EQUIV_FILE, format!("cannot create the run directory: {e}"))
@@ -174,6 +175,9 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
     write(&word_text, text.as_bytes(), "word.golden.txt")?;
     write(&out.join("bundle.json"), &bundle, "bundle.json")?;
     for d in default_notes(&ctx.env.knobs) {
+        ctx.env.emit(d);
+    }
+    for d in clock_notes {
         ctx.env.emit(d);
     }
     let mut ast = host.ast(ctx, &bundle)?;
@@ -186,7 +190,7 @@ fn run_with(ctx: &mut Ctx, p: &FrontendParams, host: &dyn Host) -> Result<Checke
         bundle_hash: ast.bundle_hash,
         word_text,
         top: p.top.clone(),
-        clock: set.clock.clone(),
+        clock,
         resets: set.resets.clone(),
         liberty: p.liberty.iter().map(Into::into).collect(),
         run_dir: out.to_owned(),

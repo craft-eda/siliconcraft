@@ -37,9 +37,9 @@ pub const NO_RC_CORNER: Code = Code::error("APP1428");
 /// A query of the library set ran on a design with no library.
 pub const NO_LIBRARY: Code = Code::error("APP0802");
 
-/// `equiv.clock` has no value.
+/// `equiv.clock` has no value, and the constraints name no clock port.
 pub const EQUIV_CLOCK_MISSING: Code = Code::error("APP1001");
-/// `equiv.clock` is neither `["none"]` nor a port and an edge.
+/// `equiv.clock` is neither `["none"]` nor pairs of a port and an edge.
 pub const EQUIV_CLOCK_BAD: Code = Code::error("APP1002");
 
 /// The codes of this crate.
@@ -47,12 +47,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQUIV_CLOCK_MISSING,
         summary: "equiv.clock has no value",
-        explanation: "An equivalence command needs the clock of the run and `equiv.clock` has no default. Give `[\"none\"]` for a design without a register, or the clock port of the top module and its edge, for example `[\"clk_i\", \"posedge\"]`. Severity: error.",
+        explanation: "An equivalence command needs the clocks of the run: `equiv.clock` is empty, and the constraints of the design have no `create_clock` on a port. Give `[\"none\"]` for a design without a register, a port of the top module and its edge for each clock, for example `[\"clk_i\", \"posedge\"]`, or read the constraints before the check. Severity: error.",
     },
     CodeInfo {
         code: EQUIV_CLOCK_BAD,
-        summary: "equiv.clock is not none or a port and an edge",
-        explanation: "The knob `equiv.clock` is a list of one entry, `none`, or of two: a port name and `posedge` or `negedge`. The message names what is wrong. Severity: error.",
+        summary: "equiv.clock is not none or ports with edges",
+        explanation: "The knob `equiv.clock` is a list of one entry, `none`, or of pairs: a port name and `posedge` or `negedge`, one pair for each edge of each clock. The message names what is wrong. Severity: error.",
     },
     CodeInfo {
         code: NO_RC_CORNER,

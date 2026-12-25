@@ -1,6 +1,7 @@
 //! The equivalence commands and the implementations of the `sc-equiv` traits: the process
-//! `Runner` and the job `Meter`. `frontend.rs` is `equiv.frontend`, `netlist.rs` is `equiv.netlist`; `knobs.rs` holds the knobs `equiv.*` that every equivalence command shares.
+//! `Runner` and the job `Meter`. `frontend.rs` is `equiv.frontend`, `netlist.rs` is `equiv.netlist`; `knobs.rs` holds the knobs `equiv.*` that every equivalence command shares, `clocks.rs` takes the clocks from the constraints.
 
+mod clocks;
 pub mod frontend;
 pub mod knobs;
 pub mod meter;

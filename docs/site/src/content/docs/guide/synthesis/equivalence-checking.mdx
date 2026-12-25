@@ -53,7 +53,7 @@ Each pass of `synthesize` also checks its own result against its input by simula
 ## RTL against the frontend
 
 <GuideSection id="rtl-against-the-frontend" written>
-`equiv.frontend` checks that the Word IR that `elaborate` built computes the same function as the RTL, read again by the parser from the same request. It is a check of the frontend, not of a netlist, and it changes nothing in the design. It needs the clock and the resets of the design as knobs:
+`equiv.frontend` checks that the Word IR that `elaborate` built computes the same function as the RTL, read again by the parser from the same request. It is a check of the frontend, not of a netlist, and it changes nothing in the design. It needs the resets of the design as a knob, and the clocks as a knob or from the constraints:
 
 ```tcl
 knob set equiv.clock {clk posedge}
@@ -70,7 +70,7 @@ On the counter the check proves the eight output bits:
 note[EQV0001]: equivalent: 8 output bits, 8 proved, 0 different, 0 vacuous, 0 undecided, 0 internal errors, 0 refusals
 ```
 
-The step succeeds only when every output bit is proved. `equiv.clock` is `{none}` for a design without registers. `equiv.resets` maps each reset port to its active level, `high` or `low`. The check handles one clock. The folder `-out_dir` holds the verdict (`equiv/verdict.json`), a report and the proofs.
+The step succeeds only when every output bit is proved. `equiv.clock` is `{none}` for a design without registers. `equiv.resets` maps each reset port to its active level, `high` or `low`. The folder `-out_dir` holds the verdict (`equiv/verdict.json`), a report and the proofs.
 
 The check runs external solvers and a certificate checker that the release archives do not include, so with a release the step stops with `EQV0008`. The example above is not run when the docs are built.
 </GuideSection>
@@ -104,7 +104,26 @@ The choices:
 - `-black_boxes` takes the same entries as `elaborate` for the modules that stand for library cells, such as memories.
 - `equiv.constants` holds input ports at 0 or 1, such as the test mode of a design with scan chains, and `equiv.ignore_outputs` leaves out outputs that only the netlist has, such as the scan outs.
 
-The step succeeds only for the verdict `equivalent`; a difference fails it with `EQV0002`, which names the bits that differ. An output that is neither proved nor different is undecided and fails the step too. `equiv/points.tsv` in `-out_dir` then lists each register and output with its state, and the note `EQV0033` names the ones to look at first ([One check for each cone](/design/equivalence-check/cones/)). Beside a difference, other wrong outputs may be listed as undecided. The check handles one clock. Like the frontend check, it needs the external tools that the release archives do not include, and stops with `EQV0008` without them. The example above is not run when the docs are built. The method is on [Equivalence check](/design/equivalence-check/).
+The step succeeds only for the verdict `equivalent`; a difference fails it with `EQV0002`, which names the bits that differ. An output that is neither proved nor different is undecided and fails the step too. `equiv/points.tsv` in `-out_dir` then lists each register and output with its state, and the note `EQV0033` names the ones to look at first ([One check for each cone](/design/equivalence-check/cones/)). Beside a difference, other wrong outputs may be listed as undecided. Like the frontend check, it needs the external tools that the release archives do not include, and stops with `EQV0008` without them. The example above is not run when the docs are built. The method is on [Equivalence check](/design/equivalence-check/).
+</GuideSection>
+
+## Several clocks
+
+<GuideSection id="several-clocks" written>
+Both checks take the clocks from the constraints: read the file with `io.read_sdc` before the check, and each port of a `create_clock` is a clock of the run. A note of the check names the ports. To name them yourself, set the knob to a list of ports and edges, one pair for each edge that a register uses:
+
+```tcl
+knob set equiv.clock {clk_a posedge clk_b posedge clk_b negedge}
+knob set equiv.resets {rst_an low rst_bn low}
+```
+
+A clock that the design uses and the run does not name stops the check with `EQV0317`, which names the port.
+
+The result holds for every order of the clock edges. The check uses no frequency and no relation between the clocks, so a netlist that is right only for a known relation is undecided. It assumes that each clock runs during the reset: `equiv.reset_steps` is the number of edges that each one has at least while the resets are active. The note `EQV0041` says how many the design needs. When it asks for more than the knob has, set the knob to that number if your system resets that long.
+
+For a difference, `equiv/cex/b<i>.clocks` in `-out_dir` lists the clock edges of each step, and the waveform `b<i>.vcd` beside it shows them.
+
+A clock that logic makes, such as a divider or a clock multiplexer, is refused with `EQV0318`. How the proof works is on [Several clocks](/design/equivalence-check/cones/#several-clocks).
 </GuideSection>
 
 ## Proofs and certificates

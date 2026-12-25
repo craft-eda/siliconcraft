@@ -43,17 +43,20 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// The ports of the top that equivalence checking and the stage `dce` read.
     pub struct EquivPortKnobs in "equiv" {
-        /// The clock of the run: `["none"]` for a design without a register, or the port of the
-        /// top module and its active edge, `["clk_i", "posedge"]`. There is no default: a
-        /// run without a value is an error. The empty list stands for "not given". The model
-        /// refuses `none` for a design that has a register, and a falling edge.
+        /// The clocks of the run: `["none"]` for a design without a register, or a port of the
+        /// top module and an edge, `["clk_i", "posedge"]`. With several clocks the list has a pair for each
+        /// edge that a register uses, `["clk_a", "posedge", "clk_b", "posedge", "clk_b", "negedge"]`, and
+        /// the check is for every order of the edges. The default is the empty list: an equivalence command
+        /// takes the ports of `create_clock` in the constraints then, and is an error without one.
+        /// The stage `dce` reads the knob only, and a list of several clocks as none.
         clock: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// The reset ports and their active levels, `high` or `low`. The reset ports are
         /// active in the steps of the reset phase (`reset_steps`) and free after it. The default is the empty table: the
         /// design has no reset port.
         resets: BTreeMap<String, String> = BTreeMap::<String, String>::new(), one_of("high", "low"), proposed, experimental, semantic;
         /// The steps of the reset phase: the resets are held active in them and the outputs
-        /// are compared after them. 0 forces no reset and compares from the first step. The
+        /// are compared after them. With several clocks each edge of each clock comes at least that
+        /// often, in any order. 0 forces no reset and compares from the first step. The
         /// register correspondence holds its relations from this step on (its base case).
         reset_steps: i64 = 1, range(0, 100_000), proposed, experimental, semantic;
     }
