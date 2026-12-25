@@ -686,6 +686,25 @@ fn a_work_stop_a_conflict_stop_and_a_guard_stop_are_reported_apart() {
     assert_eq!(run(u64::MAX, None, 100), (vec![], vec![]));
 }
 
+/// `black_boxes` without a Liberty file would do nothing, so the run refuses it.
+#[test]
+fn black_boxes_without_a_library_are_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let mut j = clocked_case(d.path(), "run_unreset_read", UNRESET_READ);
+    j.black_boxes = vec![sc_equiv::run::BlackBoxEntry {
+        module: "ram".to_owned(),
+        parameters: vec![],
+        ignore: vec![],
+        cell: "RAM16".to_owned(),
+    }];
+    let r = run_frontend(&j, &no_runner(), &meter());
+    assert_eq!(r.verdict.status(), RunStatus::Refused);
+    let why = |x: &sc_api::diag::Diagnostic| {
+        has_code(x, "EQV0005") && x.message.contains("needs the Liberty file")
+    };
+    assert!(r.diagnostics.iter().any(why), "{:?}", r.diagnostics);
+}
+
 /// A run that the time limit stops names the claims without an answer, in the table and in a note.
 #[test]
 fn a_run_that_the_guard_stops_writes_the_open_claims() {

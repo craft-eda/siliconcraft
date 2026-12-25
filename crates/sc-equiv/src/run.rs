@@ -1067,6 +1067,12 @@ fn load(cx: &Ctx<'_>, st: &mut State, rules: Rules) -> Option<(Model, Model)> {
         "black_boxes".to_owned(),
         hash(format!("{:?}", job.black_boxes).as_bytes()),
     ));
+    if job.liberty.is_empty() && !job.black_boxes.is_empty() {
+        let why =
+            "`black_boxes` names library cells, so the run needs the Liberty file that has them";
+        refuse(st, vec![Diagnostic::new(EQV0005, why)]);
+        return None;
+    }
     let libs = liberty(job.liberty, st).ok()?.map(|(cells, lib)| {
         let deps = sc_equiv_net::CellDeps::from_liberty(&lib);
         let targets = lib.cells.iter().map(|c| deps.target(&c.name));
