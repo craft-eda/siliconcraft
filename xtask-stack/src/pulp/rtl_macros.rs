@@ -116,7 +116,13 @@ impl RtlMacroData {
         {
             bail!("{MACROS}: `{}` is not a variant of the manifest", v.id);
         }
+        let views = super::macros::MacroData::builtin()?;
         for x in &m.variant {
+            // The macros of a variant with views of the sram generator are rows of
+            // `pulp-macros.toml`.
+            if views.has_views(&x.id) {
+                continue;
+            }
             let rows: Vec<&str> = self
                 .variant
                 .iter()

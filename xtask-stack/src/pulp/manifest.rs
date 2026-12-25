@@ -24,6 +24,16 @@ use super::rtl_bench::{Periods, check_relaxed};
 /// The manifest, relative to the workspace root.
 pub(crate) const MANIFEST: &str = "bench/corpus/pulp.toml";
 
+/// The directory of the PULP package (`SC_PULP_BENCH`).
+///
+/// # Errors
+/// The variable is not set.
+pub(crate) fn package() -> Result<std::path::PathBuf> {
+    std::env::var_os("SC_PULP_BENCH")
+        .map(std::path::PathBuf::from)
+        .context("SC_PULP_BENCH is not set; run inside `nix develop .#synth` or `.#ref`")
+}
+
 /// A benchmark target of the corpus.
 pub(crate) const TARGETS: [&str; 4] = ["elaborate", "synth", "full-flow", "pnr"];
 
@@ -42,7 +52,7 @@ pub(crate) struct Variant {
     /// `design.variant`, the name of `targets.mk` and the stable key in results.
     pub id: String,
     /// The variant of the package this corpus variant is made from, by the copies of
-    /// `bench/corpus/pulp-replace.toml` (`[[derived]]`). Absent: a variant of the package.
+    /// `bench/corpus/rtl-bench-overlay.toml` (`[[derived]]`). Absent: a variant of the package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     /// The design name of the README table.
@@ -98,7 +108,7 @@ pub(crate) struct Variant {
     /// The benchmark targets that apply.
     pub targets: Vec<String>,
     /// The definitions the flow makes blocks (`design.block`) right after `elaborate`, by their
-    /// RTL name (`blocks` of a `[[derived]]` entry of `bench/corpus/pulp-replace.toml`). A variant
+    /// RTL name (`blocks` of a `[[derived]]` entry of `bench/corpus/rtl-bench-overlay.toml`). A variant
     /// with blocks runs synthesis only: `targets` never has `pnr` or `full-flow`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<String>,
@@ -115,16 +125,6 @@ impl Variant {
     pub(crate) fn block_steps(&self) -> Result<Vec<&'static str>> {
         check_blocks(&self.id, &self.blocks)?;
         Ok(super::synth::BLOCK_STEPS[..self.blocks.len()].to_vec())
-    }
-
-    /// The directory of the variant in the package `pkg`: that of `base` for a derived variant.
-    ///
-    /// # Errors
-    /// The id is not `design.variant`.
-    pub(crate) fn package_dir(&self, pkg: &Path) -> Result<std::path::PathBuf> {
-        let id = self.base.as_deref().unwrap_or(&self.id);
-        let (family, name) = id.split_once('.').context("id is not design.variant")?;
-        Ok(pkg.join(family).join("variants").join(name))
     }
 
     /// The clock period in ps the flow of `kit` runs at, and where it comes from. `over` is the
@@ -387,7 +387,7 @@ impl Manifest {
              # in bench/corpus/pulp-macros.toml). `sky130_period_ps` and its source come from\n\
              # bench/corpus/rtl-bench-periods.toml, not from the package. A variant with a `base` is a\n\
              # corpus variant made from that variant of the package by the source copies of\n\
-             # bench/corpus/pulp-replace.toml (`[[derived]]`).\n\n{body}"
+             # bench/corpus/rtl-bench-overlay.toml (`[[derived]]`).\n\n{body}"
         ))
     }
 }
@@ -681,17 +681,35 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             blocks: vec![],
         });
     }
-    add_derived(
-        &mut variants,
-        &super::filelist::derived()?,
-        &periods,
-        |id| views.has_views(id),
-    )?;
+    // The derived variants of the overlay that are made from a variant of this package; the
+    // others are made from variants of the rtl-bench package only.
+    let mut derived = derived_from_overlay()?;
+    derived.retain(|d| variants.iter().any(|v| v.id == d.base && v.base.is_none()));
+    add_derived(&mut variants, &derived, &periods, |id| views.has_views(id))?;
     super::sdc_overlay::check_variants(
         &super::sdc_overlay::overlays()?,
         &variants.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
     )?;
     Ok(Manifest { variant: variants })
+}
+
+/// The derived variants of the overlay of the corpus.
+fn derived_from_overlay() -> Result<Vec<super::filelist::Derived>> {
+    Ok(derived_of(super::rtl_bench::Overlay::builtin()?))
+}
+
+/// The derived variants of `overlay`.
+fn derived_of(overlay: super::rtl_bench::Overlay) -> Vec<super::filelist::Derived> {
+    overlay
+        .derived
+        .into_iter()
+        .map(|d| super::filelist::Derived {
+            id: d.id,
+            base: d.base,
+            description: d.description,
+            blocks: d.blocks,
+        })
+        .collect()
 }
 
 /// Checks the `blocks` of variant `id`.
@@ -728,14 +746,17 @@ fn add_derived(
 ) -> Result<()> {
     for d in derived {
         if variants.iter().any(|v| v.id == d.id) {
-            bail!("pulp-replace.toml: {} is a variant of the package", d.id);
+            bail!(
+                "rtl-bench-overlay.toml: {} is a variant of the package",
+                d.id
+            );
         }
         let base = variants
             .iter()
             .find(|v| v.id == d.base && v.base.is_none())
             .with_context(|| {
                 format!(
-                    "pulp-replace.toml: {}: base {} is not a variant of the package",
+                    "rtl-bench-overlay.toml: {}: base {} is not a variant of the package",
                     d.id, d.base
                 )
             })?;
@@ -946,13 +967,13 @@ mod tests {
 
     #[test]
     fn the_blocks_key_of_a_derived_variant_is_read_and_makes_it_synthesis_only() {
-        let text = "[[replace]]\nvariant = \"x.y\"\nsource = \"s\"\nsha256 = \"0\"\nwith = \"w\"\nreason = \"r\"\n\
-                    [[derived]]\nid = \"c.blk\"\nbase = \"c.default\"\ndescription = \"d\"\nblocks = [\"tile\", \"core\"]\n";
-        let f: super::super::filelist::ReplaceFile = toml::from_str(text).unwrap();
-        assert_eq!(f.derived[0].blocks, ["tile", "core"]);
+        use super::super::rtl_bench::Overlay;
+        let text = "[[derived]]\nid = \"c.blk\"\nbase = \"c.default\"\ndescription = \"d\"\nblocks = [\"tile\", \"core\"]\n";
+        let derived = derived_of(Overlay::parse(text).unwrap());
+        assert_eq!(derived[0].blocks, ["tile", "core"]);
         // A key the file does not have is refused, `blocks` misspelt included.
         let bad = text.replace("blocks =", "block =");
-        assert!(toml::from_str::<super::super::filelist::ReplaceFile>(&bad).is_err());
+        assert!(Overlay::parse(&bad).is_err());
         let mut base = variant("c.default");
         base.targets = vec![
             "elaborate".into(),
@@ -965,7 +986,7 @@ mod tests {
         )
         .unwrap();
         let mut vs = vec![base];
-        add_derived(&mut vs, &f.derived, &periods, |_| true).unwrap();
+        add_derived(&mut vs, &derived, &periods, |_| true).unwrap();
         assert_eq!(vs[1].blocks, ["tile", "core"]);
         assert_eq!(vs[1].targets, ["elaborate", "synth"]);
         assert_eq!(vs[1].block_steps().unwrap(), ["block0", "block1"]);
@@ -1009,7 +1030,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             e.to_string(),
-            "pulp-replace.toml: c.x: base c.none is not a variant of the package"
+            "rtl-bench-overlay.toml: c.x: base c.none is not a variant of the package"
         );
         let e = add_derived(
             &mut vec![base.clone()],
@@ -1020,7 +1041,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             e.to_string(),
-            "pulp-replace.toml: c.default is a variant of the package"
+            "rtl-bench-overlay.toml: c.default is a variant of the package"
         );
     }
 

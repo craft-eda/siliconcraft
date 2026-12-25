@@ -6,7 +6,7 @@
 # in bench/corpus/pulp-macros.toml). `sky130_period_ps` and its source come from
 # bench/corpus/rtl-bench-periods.toml, not from the package. A variant with a `base` is a
 # corpus variant made from that variant of the package by the source copies of
-# bench/corpus/pulp-replace.toml (`[[derived]]`).
+# bench/corpus/rtl-bench-overlay.toml (`[[derived]]`).
 
 [[variant]]
 id = "ara.default"
@@ -395,23 +395,6 @@ macros = []
 targets = ["elaborate", "synth", "full-flow", "pnr"]
 
 [[variant]]
-id = "cva6.narrow"
-base = "cva6.default"
-design = "CVA6"
-description = "64-bit application-class RISC-V core, every memory as columns of 256 x 16."
-top = "cva6"
-size = "200k"
-cells = 200000
-period = "1.0 ns"
-asap7_period_ps = 1000
-sky130_period_ps = 23000
-sky130_period_source = "v0, 2026-11-10, main d153d0b62: 0.9 x 25.500 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 30 ns (a run at 23 ns gave 26.523 ns with 22 violating endpoints; a run at 70 ns is decided by a half-cycle path from a memory macro view, whose timing is a model estimate); rounded to 2 significant digits; not from the package"
-technologies = ["asap7"]
-slang_args = []
-macros = ["tc_sram_blackbox$*"]
-targets = ["elaborate", "synth", "pnr"]
-
-[[variant]]
 id = "mempool.minpool_blocks"
 base = "mempool.minpool"
 design = "MemPool"
@@ -446,3 +429,20 @@ slang_args = ["--unroll-limit=100000"]
 macros = ["tc_sram_blackbox$*"]
 targets = ["elaborate", "synth"]
 blocks = ["snitch_cc"]
+
+[[variant]]
+id = "cva6.narrow"
+base = "cva6.default"
+design = "CVA6"
+description = "64-bit application-class RISC-V core, every memory as columns of 256 x 16."
+top = "cva6"
+size = "200k"
+cells = 200000
+period = "1.0 ns"
+asap7_period_ps = 1000
+sky130_period_ps = 23000
+sky130_period_source = "v0, 2026-11-10, main d153d0b62: 0.9 x 25.500 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 30 ns (a run at 23 ns gave 26.523 ns with 22 violating endpoints; a run at 70 ns is decided by a half-cycle path from a memory macro view, whose timing is a model estimate); rounded to 2 significant digits; not from the package"
+technologies = ["asap7"]
+slang_args = []
+macros = ["tc_sram_blackbox$*"]
+targets = ["elaborate", "synth", "pnr"]

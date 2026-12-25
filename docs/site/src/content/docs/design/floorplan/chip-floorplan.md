@@ -5,7 +5,7 @@ description: The floorplan of a chip with a pad ring, macros and a core ring on 
 
 ## Decision
 
-A variant of the rtl-bench corpus that has a row in `bench/corpus/rtl-bench-floorplan.toml` is taken through the synthesis steps and then through the floorplan of a chip: `bench corpus pnr --corpus rtl-bench`. The flow ends with the DEF of the floorplan; global placement and the steps after it are not part of it.
+A variant of the rtl-bench corpus that has a row in `bench/corpus/rtl-bench-floorplan.toml` is taken through the synthesis steps and then through the floorplan of a chip: `bench corpus pnr`. The flow ends with the DEF of the floorplan; global placement and the steps after it are not part of it.
 
 | Step | Command | What it does |
 |---|---|---|
@@ -36,7 +36,7 @@ The row of Earl Grey on sky130 and the pad rule file `bench/corpus/floorplan/ear
 
 ## Evidence
 
-Run on the NAS, `bench corpus pnr --corpus rtl-bench --variant opentitan.earlgrey` on sky130, 20 threads, on a loaded shared host.
+Run on the NAS, `bench corpus pnr --variant opentitan.earlgrey` on sky130, 20 threads, on a loaded shared host.
 
 | Step | Wall s | CPU s | Peak MiB |
 |---|---|---|---|

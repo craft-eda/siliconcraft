@@ -1,5 +1,5 @@
 # The clock periods of the rtl-bench variants for sky130 and ASAP7, by hand, read by
-# `cargo xtask bench corpus manifest --corpus rtl-bench`. The package gives the ASAP7 period of
+# `cargo xtask bench corpus manifest`. The package gives the ASAP7 period of
 # a clock where a source publishes one for an open PDK (`period_ps` of its `clocks`); the first
 # clock of a variant gives the period of the variant, and no row may repeat it. A row is for a
 # period the package does not give:

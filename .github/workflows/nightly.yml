@@ -134,7 +134,7 @@ jobs:
         run: nix develop .#synth -c cargo xtask frontend corpus
       # The manifests of both corpora match their packages.
       - if: ${{ !cancelled() }}
-        run: nix develop .#synth -c cargo xtask bench corpus manifest --check --all-corpora
+        run: nix develop .#synth -c cargo xtask bench corpus manifest --check
 
   # The write token never reaches a VM: the site is pushed from a hosted runner.
   publish:

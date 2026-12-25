@@ -1,4 +1,4 @@
-# The chip floorplans of `cargo xtask bench corpus pnr --corpus rtl-bench`, by hand. A variant
+# The chip floorplans of `cargo xtask bench corpus pnr`, by hand. A variant
 # without a row here does not run that flow. One row per variant and kit, with the reason of its
 # numbers (`xtask-stack/src/pulp/pnr/chip.rs` reads this file).
 #

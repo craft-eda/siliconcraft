@@ -40,7 +40,6 @@ use sha2::{Digest as _, Sha256};
 
 use super::host::{git, load_average, sha256_hex};
 use super::pnr;
-use super::set::Corpus;
 
 /// Where [`capture`] writes, when set: the folder and the tag of the run (`1`, `8`), and the
 /// folders whose paths are left out of the digests.
@@ -881,7 +880,6 @@ pub(crate) struct Args {
 /// `bench corpus pnr --front-at` takes them.
 fn options(variant: &str, ps: u64, threads: u32, logs: &Path) -> pnr::Options {
     pnr::Options {
-        corpus: Corpus::Pulp,
         variants: vec![variant.to_owned()],
         max_cells: u64::MAX,
         max_size: "no limit".to_owned(),

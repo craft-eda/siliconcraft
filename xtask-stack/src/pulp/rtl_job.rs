@@ -9,7 +9,6 @@ use super::host::read;
 use super::kit::Kit;
 use super::rtl_bench;
 use super::rtl_macros;
-use super::set::Corpus;
 use crate::corpus::{Job, Macros, Runner};
 
 /// The job of an rtl-bench variant: the file list as the package gives it, one compilation
@@ -26,10 +25,11 @@ pub(crate) fn rtl_bench_job(
     with_slang_args: bool,
     runner: &Runner,
     kit: Kit,
+    stubs: bool,
 ) -> Result<(Job, Macros)> {
-    let pkg = Corpus::RtlBench.package()?;
-    let manifest = Corpus::RtlBench.manifest();
-    let m = rtl_bench::Manifest::parse(&read(&root.join(&manifest))?)?;
+    let pkg = crate::pulp::set::package()?;
+    let manifest = crate::pulp::set::MANIFEST;
+    let m = rtl_bench::Manifest::parse(&read(&root.join(manifest))?)?;
     let v = m
         .variant
         .iter()
@@ -38,7 +38,11 @@ pub(crate) fn rtl_bench_job(
     let mut list = v.file_list(&pkg)?;
     let replaced = v.replacements_for(kit.technology());
     let corpus = root.join(filelist::CORPUS_DIR);
-    let sources: Vec<filelist::Replace> = replaced.iter().map(|r| r.source_of(&v.id)).collect();
+    let sources: Vec<filelist::Replace> = replaced
+        .iter()
+        .map(|r| r.source_of(&v.id))
+        .chain(v.source_copy_replaces())
+        .collect();
     filelist::replace_sources_of(
         rtl_bench::OVERLAY,
         &mut list,
@@ -51,45 +55,24 @@ pub(crate) fn rtl_bench_job(
     if !sources.is_empty() {
         job.roots.push(format!("CORPUS={}", corpus.display()));
     }
-    job.vhdl_library.clone_from(&v.vhdl_library);
-    let is_vhdl = v.language.starts_with("vhdl-");
-    if is_vhdl {
-        job.unit.clear();
-    } else {
-        (if v.single_unit { "single" } else { "per_file" }).clone_into(&mut job.unit);
-    }
-    job.parameters = v
-        .parameters
-        .iter()
-        .map(|(k, val)| format!("{k}={val}"))
-        .collect();
+    set_options(&mut job, v, with_slang_args)?;
     log_sources(id, &job);
-    if is_vhdl {
-        job.knobs.push((
-            "frontend.vhdl_std".to_owned(),
-            sc_api::knob::KnobValue::Str(v.language.clone()),
+    // A variant whose memory macros have views of the sram generator (`pulp-macros.toml`) takes
+    // those from the caller; it has no stub rows.
+    if !stubs {
+        return Ok((
+            job,
+            Macros {
+                sclibs: Vec::new(),
+                black_boxes: Vec::new(),
+                read_only: false,
+            },
         ));
-        eprintln!(
-            "VHDL standard: {}, library: {}",
-            v.language,
-            v.vhdl_library.as_deref().unwrap_or("work")
-        );
-    } else if with_slang_args {
-        job.knobs = v.knobs()?;
-        eprintln!("Slang options of the variant, as knobs:");
-        for (name, value) in &job.knobs {
-            eprintln!("  knob {name} = {value:?}");
-        }
-    } else {
-        eprintln!("Slang options: none (--no-slang-options)");
-    }
-    if !is_vhdl {
-        eprintln!("compilation unit: {}", job.unit);
     }
     let data = rtl_macros::RtlMacroData::builtin()?;
     data.check_against(&m)?;
     let dir = root
-        .join(Corpus::RtlBench.logs_dir())
+        .join(crate::pulp::set::logs_dir())
         .join("views")
         .join(id);
     for r in &replaced {
@@ -125,6 +108,45 @@ pub(crate) fn rtl_bench_job(
         read_only: false,
     };
     Ok((job, macros))
+}
+
+/// The language, unit, parameters and knobs of the job of variant `v`.
+fn set_options(job: &mut Job, v: &rtl_bench::Variant, with_slang_args: bool) -> Result<()> {
+    job.vhdl_library.clone_from(&v.vhdl_library);
+    let is_vhdl = v.language.starts_with("vhdl-");
+    if is_vhdl {
+        job.unit.clear();
+    } else {
+        (if v.single_unit { "single" } else { "per_file" }).clone_into(&mut job.unit);
+    }
+    job.parameters = v
+        .parameters
+        .iter()
+        .map(|(k, val)| format!("{k}={val}"))
+        .collect();
+    if is_vhdl {
+        job.knobs.push((
+            "frontend.vhdl_std".to_owned(),
+            sc_api::knob::KnobValue::Str(v.language.clone()),
+        ));
+        eprintln!(
+            "VHDL standard: {}, library: {}",
+            v.language,
+            v.vhdl_library.as_deref().unwrap_or("work")
+        );
+    } else if with_slang_args {
+        job.knobs = v.knobs()?;
+        eprintln!("Slang options of the variant, as knobs:");
+        for (name, value) in &job.knobs {
+            eprintln!("  knob {name} = {value:?}");
+        }
+    } else {
+        eprintln!("Slang options: none (--no-slang-options)");
+    }
+    if !is_vhdl {
+        eprintln!("compilation unit: {}", job.unit);
+    }
+    Ok(())
 }
 
 fn log_sources(id: &str, job: &Job) {

@@ -1,5 +1,5 @@
 # What we add to the variants of the rtl-bench package, by hand, read by
-# `cargo xtask bench corpus manifest --corpus rtl-bench` (merged into the manifest, so `--check`
+# `cargo xtask bench corpus manifest` (merged into the manifest, so `--check`
 # covers it). One row per fact, each with a reason. A fact the package has (defines, macros, Tcl
 # variables with a value, constraint defects) is not here.
 #

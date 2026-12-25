@@ -1,4 +1,4 @@
-//! The chip floorplan of `bench corpus pnr --corpus rtl-bench`.
+//! The chip floorplan of `bench corpus pnr`.
 //!
 //! A variant of the rtl-bench corpus that has a row in `bench/corpus/rtl-bench-floorplan.toml` is
 //! taken through the synthesis steps of the corpus flow and then through the floorplan of a chip:
@@ -18,17 +18,9 @@ use sc_app::PdnKnobs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::super::host::read;
 use super::super::kit::{Kit, TapKit};
-use super::super::results::Skipped;
-use super::super::rtl_bench;
-use super::super::rtl_job::rtl_bench_job;
 use super::super::rtl_macros::RtlMacroData;
-use super::super::select::select_in;
-use super::super::set::Corpus;
-use super::super::synth::{Constraints, pulp_shaped};
-use super::{Env, FloorplanRecord, MacroRecord, Prepared, Variant};
-use crate::synth_area::flow_text_with;
+use super::{FloorplanRecord, MacroRecord, Variant};
 
 /// The file of the floorplan rows, relative to the repository root.
 pub(crate) const FLOORPLAN: &str = "bench/corpus/rtl-bench-floorplan.toml";
@@ -289,112 +281,19 @@ fn grid_plan(c: &ChipRecord, macros: bool, sets: &[String]) -> Result<Value> {
     Ok(json!({"patterns": patterns, "strategies": strategies}))
 }
 
-/// The variants of the rtl-bench manifest to run, in the shape of the sweep, and the ones skipped
-/// with the reason: a variant without a row of the floorplan data for the kit does not run.
-pub(super) fn select(
-    root: &Path,
-    pkg: &Path,
-    o: &super::Options,
-) -> Result<(Vec<Variant>, Vec<Skipped>)> {
-    let manifest = Corpus::RtlBench.manifest();
-    let rtl = rtl_bench::Manifest::parse(&read(&root.join(&manifest))?)?;
-    if rtl_bench::generate(pkg)? != rtl {
-        bail!(
-            "{manifest} differs from the package; run `cargo xtask bench corpus manifest --corpus rtl-bench`"
-        );
-    }
-    let (run, mut skipped) = select_in(
-        &rtl.variant,
-        Corpus::RtlBench,
-        &o.variants,
-        o.max_cells,
-        &o.max_size,
-    )?;
-    let data = ChipData::builtin()?;
-    let (variants, more) = with_rows(run, &data, o.kit);
-    skipped.extend(more);
-    Ok((variants, skipped))
-}
-
-/// The variants of `run` that the place-and-route flow takes: those with a row of `kit` in the
-/// floorplan data and no blocks. The others are skipped with their reason.
-fn with_rows(
-    run: Vec<&rtl_bench::Variant>,
-    data: &ChipData,
-    kit: Kit,
-) -> (Vec<Variant>, Vec<Skipped>) {
-    let mut variants = Vec::new();
-    let mut skipped = Vec::new();
-    for v in run {
-        let reason = if !v.blocks.is_empty() {
-            "blocks: synthesis only".to_owned()
-        } else if data.row(&v.id, kit).is_none() {
-            format!("no row for {} in {FLOORPLAN}", kit.id())
-        } else {
-            variants.push(pulp_shaped(v));
-            continue;
-        };
-        skipped.push(Skipped {
-            design_id: Corpus::RtlBench.design_id(&v.id),
-            reason,
-        });
-    }
-    (variants, skipped)
-}
-
-/// The constraint files of the variant as the synthesis flow reads them, or an empty file.
-fn constraints(env: &Env, id: &str, work: &Path) -> Result<Constraints> {
-    let mv = rtl_bench::variant_of(env.root, id)?;
-    if mv.sdc.is_empty() {
-        let sdc = work.join("buffering.sdc");
-        std::fs::write(
-            &sdc,
-            "# no constraints: the corpus has no clock period for this variant yet\n",
-        )?;
-        return Ok(Constraints::one(&sdc));
-    }
-    let pkg = Corpus::RtlBench.package()?;
-    Ok(Constraints {
-        files: mv.sdc_files(&pkg),
-        variables: mv.sdc_variables_for(env.o.kit.technology()),
-        skips: mv
-            .sdc_skips
-            .iter()
-            .map(|s| (s.file.clone(), s.line, s.reason.clone()))
-            .collect(),
-        unresolved: mv.sdc_unresolved_for(env.o.kit.technology()),
-        timed: true,
-    })
-}
-
-/// Builds the flow file and the knobs of a variant of the rtl-bench corpus.
-pub(super) fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
-    let row = ChipData::builtin()?
-        .row(&v.id, env.o.kit)
-        .cloned()
-        .with_context(|| format!("no row for {} in {FLOORPLAN}", env.o.kit.id()))?;
-    let runner = crate::corpus::Runner::new()?;
-    let (job, macros) = rtl_bench_job(env.root, &v.id, true, &runner, env.o.kit)?;
-    let work = env.logs.join(&v.id);
-    std::fs::create_dir_all(&work)?;
-    let cons = constraints(env, &v.id, &work)?;
-    let mut fp = FloorplanRecord::new(
-        &env.buffering_kit.site,
-        env.place_density,
-        &env.buffering_kit.io_layers,
-        &env.o.extra_sets,
-        env.tracks,
-    );
-    fp.pdn = env.pdn.cloned();
-    fp.buffer_order = env.o.buffer_order;
-    let rules = env.root.join(&row.pin_rules);
+/// The chip floorplan of a row, with the absolute path of its pad rule file.
+///
+/// # Errors
+/// The pad rule file does not exist.
+pub(super) fn chip_record(root: &Path, row: &ChipRow) -> Result<ChipRecord> {
+    let rules = root.join(&row.pin_rules);
     if !rules.is_file() {
         bail!(
             "{FLOORPLAN}: the pad rule file {} does not exist",
             rules.display()
         );
     }
-    fp.chip = Some(ChipRecord {
+    Ok(ChipRecord {
         die_um: row.die_um,
         core_um: row.core_um,
         pin_rules: rules,
@@ -403,74 +302,61 @@ pub(super) fn prepare(env: &Env, v: &Variant) -> Result<Prepared> {
         ring_offset_um: row.ring_offset_um,
         pad_strap_layer: row.pad_strap_layer.clone(),
         pad_strap_width_um: row.pad_strap_width_um,
-    });
-    // The macros are the modules of the macro data of the variant; the pad cells of the adapter
-    // are black boxes too, and are no macro.
+    })
+}
+
+/// The macros of a chip: the modules of the stub rows of the variant. The pad cells of an adapter
+/// are black boxes too, and are no macro. `kit_libs` is the number of libraries of the kit, which
+/// the libraries of the macros follow.
+///
+/// # Errors
+/// The kit has no macro data.
+pub(super) fn macro_record(
+    kit: Kit,
+    row: &ChipRow,
+    v: &Variant,
+    libs: &super::super::synth::FlowLibs,
+    kit_libs: usize,
+) -> Result<Option<MacroRecord>> {
     let data = RtlMacroData::builtin()?;
-    let kit = data
+    let k = data
         .kit
         .iter()
-        .find(|k| k.name == env.o.kit.technology())
-        .with_context(|| format!("no kit {} in the macro data", env.o.kit.id()))?;
+        .find(|k| k.name == kit.technology())
+        .with_context(|| format!("no kit {} in the macro data", kit.id()))?;
     let macro_modules: Vec<&str> = data
         .variant
         .iter()
         .filter(|r| r.id == v.id)
         .flat_map(|r| r.module.iter().map(|m| m.module.as_str()))
         .collect();
-    let has_macros = macros.black_boxes.iter().any(|b| {
-        b.get("module")
-            .and_then(Value::as_str)
-            .is_some_and(|m| macro_modules.contains(&m))
+    let has_macros = libs.black_boxes.as_ref().is_some_and(|b| {
+        b.as_array().is_some_and(|l| {
+            l.iter().any(|b| {
+                b.get("module")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| macro_modules.contains(&m))
+            })
+        })
     });
-    if has_macros {
-        let with = |ext: &str| -> Vec<PathBuf> {
-            macros
-                .sclibs
-                .iter()
-                .map(|p| p.with_extension(ext))
-                .filter(|p| p.is_file())
-                .collect()
-        };
-        fp.macros = Some(MacroRecord {
-            halo_um: kit.halo_um,
-            lefs: with("lef"),
-            libertys: with("lib"),
-            placement: None,
-            placer: Some(row.placer.clone()),
-            channel_um: Some(kit.channel_um),
-        });
+    if !has_macros {
+        return Ok(None);
     }
-    std::fs::write(
-        work.join(super::KEPT_FLOORPLAN),
-        serde_json::to_string_pretty(&fp)? + "\n",
-    )?;
-    let mut sclibs = env.sclibs.to_vec();
-    sclibs.extend(macros.sclibs.iter().cloned());
-    let black_boxes = (!macros.black_boxes.is_empty()).then(|| Value::Array(macros.black_boxes));
-    let timer = super::TimerSteps::new(env.timer_knobs, &[]);
-    let back = super::back_steps_with(&cons, &fp, env.tap, None, None, timer, None)?;
-    let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
-    let flow = work.join("flow.toml");
-    std::fs::write(&flow, flow_text)?;
-    let sets = super::set_args_with(
-        &v.id,
-        &job.knobs,
-        env.dont_use,
-        env.buffering_kit,
-        env.equiv,
-    )?;
-    std::fs::write(work.join("sets.txt"), crate::pulp::synth::sets_text(&sets))?;
-    let macro_flow = fp.macro_flow();
-    Ok(Prepared {
-        work,
-        flow,
-        sets,
-        macros: macro_flow,
-        macro_record: None,
-        utilisation: fp.utilisation,
-        arm: crate::pulp::arm_sets::ArmSets::default(),
-    })
+    let with = |ext: &str| -> Vec<PathBuf> {
+        libs.sclibs[kit_libs.min(libs.sclibs.len())..]
+            .iter()
+            .map(|p| p.with_extension(ext))
+            .filter(|p| p.is_file())
+            .collect()
+    };
+    Ok(Some(MacroRecord {
+        halo_um: k.halo_um,
+        lefs: with("lef"),
+        libertys: with("lib"),
+        placement: None,
+        placer: Some(row.placer.clone()),
+        channel_um: Some(k.channel_um),
+    }))
 }
 
 #[cfg(test)]
@@ -485,50 +371,6 @@ mod tests {
             let path = crate::xtask_dir().join("..").join(&r.pin_rules);
             assert!(path.is_file(), "{}", path.display());
         }
-    }
-
-    #[test]
-    fn a_variant_with_blocks_is_skipped_even_with_a_row() {
-        let path = crate::xtask_dir()
-            .join("..")
-            .join("bench/corpus/rtl-bench.toml");
-        let m = rtl_bench::Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
-        let blk = m
-            .variant
-            .iter()
-            .find(|v| v.id == "occamy.q2c2_blocks")
-            .unwrap();
-        let mut plain = blk.clone();
-        plain.id = "occamy.q2c2".into();
-        plain.blocks.clear();
-        let row = |id: &str| {
-            format!(
-                "[[variant]]\nid = \"{id}\"\nkit = \"sky130\"\npin_rules = \"x\"\ndie_um = [1.0, 1.0]\ncore_um = [0.0, 0.0, 1.0, 1.0]\nplacer = \"hier\"\nring_width_um = 2.0\nring_spacing_um = 1.0\nring_offset_um = 3.0\npad_strap_layer = \"met3\"\npad_strap_width_um = 2.0\nreason = \"r\"\n"
-            )
-        };
-        let data = ChipData::parse(&format!(
-            "{}\n{}",
-            row("occamy.q2c2_blocks"),
-            row("occamy.q2c2")
-        ))
-        .unwrap();
-        let (taken, skipped) = with_rows(vec![blk, &plain], &data, Kit::Sky130);
-        assert_eq!(
-            taken.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
-            ["occamy.q2c2"]
-        );
-        assert_eq!(skipped.len(), 1);
-        assert_eq!(skipped[0].reason, "blocks: synthesis only");
-        let (none, skipped) = with_rows(
-            vec![&plain],
-            &ChipData::parse(&row("other.v")).unwrap(),
-            Kit::Sky130,
-        );
-        assert_eq!(none.len(), 0);
-        assert_eq!(
-            skipped[0].reason,
-            format!("no row for sky130 in {FLOORPLAN}")
-        );
     }
 
     #[test]

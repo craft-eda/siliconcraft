@@ -51,8 +51,6 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use clap::Subcommand;
 
-pub use set::Corpus;
-
 /// The options of `bench corpus pnr` that make an arm of the search measurement.
 #[derive(clap::Args)]
 pub struct ArmArgs {
@@ -199,18 +197,12 @@ pub struct PnrMore {
 /// The actions of `bench corpus`.
 #[derive(Subcommand)]
 pub enum Action {
-    /// Write the manifest of a corpus (`bench/corpus/pulp.toml` from `SC_PULP_BENCH`,
-    /// `bench/corpus/rtl-bench.toml` from `SC_RTL_BENCH`) from its package, or with `--check`
-    /// fail if the file differs from what the package gives.
+    /// Write the manifests (`bench/corpus/rtl-bench.toml` from `SC_RTL_BENCH`,
+    /// `bench/corpus/pulp.toml` from `SC_PULP_BENCH`) from their packages, or with `--check`
+    /// fail if a file differs from what its package gives.
     Manifest {
         #[arg(long)]
         check: bool,
-        /// The corpus.
-        #[arg(long, value_enum, default_value_t = Corpus::Pulp)]
-        corpus: Corpus,
-        /// Every corpus, one after the other (instead of `--corpus`).
-        #[arg(long, conflicts_with = "corpus")]
-        all_corpora: bool,
     },
     /// Prints, per design, the spread of the figures of runs that differ in one setting (for
     /// example `--set run.seed=1..4`): the wirelength after each placement step, the setup
@@ -243,13 +235,6 @@ pub enum Action {
     /// (`netlist.v` and `flow.sdc` in the variant folder of `out/corpus/pulp/<sweep>/`) for the
     /// user interface and `bench ref-pnr --variant`. Needs `nix develop .#synth`.
     Pnr {
-        /// The corpus. With `rtl-bench` a variant that has a row in
-        /// `bench/corpus/rtl-bench-floorplan.toml` is taken through the synthesis steps and then
-        /// through the floorplan of a chip (the pad ring from the rule file of the row, the
-        /// macros, the power grid with the core ring, the I/O and grid checks and the DEF); the
-        /// flow ends there. `--kit sky130` only.
-        #[arg(long, value_enum, default_value_t = Corpus::Pulp)]
-        corpus: Corpus,
         /// A variant (`design.variant`); repeatable. All of the manifest when none is given.
         #[arg(long = "variant", value_name = "ID")]
         variants: Vec<String>,
@@ -511,7 +496,7 @@ fn parse_timing_steps(list: &str, record: bool) -> Result<Vec<String>> {
 
 /// The package directory.
 pub(crate) fn package() -> Result<PathBuf> {
-    Corpus::Pulp.package()
+    crate::pulp::set::package()
 }
 
 /// Runs an action.
@@ -524,26 +509,11 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         proctree::ensure_supported()?;
     }
     match action {
-        Action::Manifest {
-            check,
-            corpus,
-            all_corpora,
-        } => {
-            let all = [*corpus];
-            for c in if *all_corpora {
-                &Corpus::ALL[..]
-            } else {
-                &all[..]
-            } {
-                match c {
-                    Corpus::Pulp => manifest::run(root, &c.package()?, *check)?,
-                    Corpus::RtlBench => rtl_bench::run(root, &c.package()?, *check)?,
-                }
-            }
-            Ok(())
+        Action::Manifest { check } => {
+            rtl_bench::run(root, &set::package()?, *check)?;
+            manifest::run(root, &manifest::package()?, *check)
         }
         Action::Pnr {
-            corpus,
             variants,
             nightly,
             jobs,
@@ -588,7 +558,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 search_from,
             } = &**arm;
             let mut options = pnr::Options {
-                corpus: *corpus,
                 variants: nightly::pnr_variants(root, variants, *nightly)?,
                 max_cells: manifest::parse_cells(max_size)?,
                 max_size: max_size.clone(),
@@ -639,13 +608,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     .transpose()?,
                 macro_placer: macro_placer.clone(),
                 timing_steps: parse_timing_steps(timing_steps, *record)?,
-                buffer_order: pnr::resolve_order(
-                    *buffer_order,
-                    *corpus,
-                    *flow,
-                    *kit,
-                    *front_summary,
-                ),
+                buffer_order: pnr::resolve_order(*buffer_order, *flow, *kit, *front_summary),
                 rtl_trace: rtl_trace.then(Vec::new),
                 equiv: equiv.then_some(pnr::Equiv {
                     time_s: *equiv_time,
@@ -714,7 +677,6 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         } => pnr::run(
             root,
             &pnr::Options {
-                corpus: Corpus::Pulp,
                 variants: variants.clone(),
                 max_cells: u64::MAX,
                 max_size: "no limit".to_owned(),

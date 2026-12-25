@@ -21,12 +21,13 @@ use anyhow::{Context, Result, bail};
 
 use super::front_run::{self, Done, FrontCtx, Item, SearchDone, SearchRun};
 use super::{
-    Flow, MANIFEST, Manifest, Options, Row, Status, Sweep, ThreadRun, Variant, WALL_FACTOR,
-    generate, git, load_average, machine, read, select_pnr, sha256_hex, source_state, utc_stamp,
+    Flow, Options, Row, Status, Sweep, ThreadRun, Variant, WALL_FACTOR, git, load_average, machine,
+    read, select_variants, sha256_hex, source_state, utc_stamp,
 };
 use crate::pulp::kit::{BufferingKit, Kit};
 use crate::pulp::manifest::Period;
 use crate::pulp::results::Skipped;
+use crate::pulp::rtl_bench;
 use crate::pulp::synth::StepRow;
 use crate::ref_pnr::{CTS_ODB, CTS_STAGE, FullJob, FullRun, RtlSources};
 
@@ -100,6 +101,7 @@ fn step_row(s: &crate::ref_pnr::StageRun) -> StepRow {
 /// `4_1_cts`.
 fn job_of(env: &OrfsEnv, v: &Variant, sdc: &Path) -> Result<FullJob> {
     job_for(
+        env.root,
         env.pkg,
         env.o.kit,
         env.o.threads,
@@ -119,6 +121,7 @@ const SYNTH_STAGE: &str = "1_synth";
 /// The job of ORFS for variant `v` on sky130, stopped after its synthesis stage
 /// (`bench synth-compare --reference orfs`). The inputs are those of the corpus run.
 pub(crate) fn synth_job(
+    root: &Path,
     pkg: &Path,
     v: &Variant,
     threads: u32,
@@ -126,6 +129,7 @@ pub(crate) fn synth_job(
     sdc: &Path,
 ) -> Result<FullJob> {
     job_for(
+        root,
         pkg,
         Kit::Sky130,
         threads,
@@ -139,12 +143,8 @@ pub(crate) fn synth_job(
 
 /// The RTL files that the job of ORFS for `v` reads: the sources of the file list and the headers
 /// they include (what a cache key hashes).
-pub(crate) fn rtl_files(pkg: &Path, v: &Variant) -> Result<Vec<PathBuf>> {
-    let (family, name) =
-        v.id.split_once('.')
-            .context("the variant id is not design.variant")?;
-    let vdir = pkg.join(family).join("variants").join(name);
-    let list = crate::pulp::filelist::parse(&read(&vdir.join("filelist.f"))?, &vdir)?;
+pub(crate) fn rtl_files(root: &Path, pkg: &Path, v: &Variant) -> Result<Vec<PathBuf>> {
+    let list = rtl_bench::variant_of(root, &v.id)?.file_list(pkg)?;
     let mut files = list.sources.clone();
     files.extend(crate::pulp::filelist::headers(&list)?);
     Ok(files)
@@ -152,6 +152,7 @@ pub(crate) fn rtl_files(pkg: &Path, v: &Variant) -> Result<Vec<PathBuf>> {
 
 #[allow(clippy::too_many_arguments, reason = "the inputs of one job of ORFS")]
 fn job_for(
+    root: &Path,
     pkg: &Path,
     kit: Kit,
     threads: u32,
@@ -161,17 +162,13 @@ fn job_for(
     sdc: &Path,
     stop_after: &'static str,
 ) -> Result<FullJob> {
-    let (family, name) =
-        v.id.split_once('.')
-            .context("the variant id is not design.variant")?;
-    let vdir = pkg.join(family).join("variants").join(name);
-    let list = crate::pulp::filelist::parse(&read(&vdir.join("filelist.f"))?, &vdir)?;
-    let mut slang_args: Vec<String> = crate::pulp::slang_args::PACKAGE_ARGS
-        .iter()
-        .filter(|s| !ORFS_SLANG_ARGS.contains(s))
-        .map(|s| (*s).to_owned())
+    let rv = rtl_bench::variant_of(root, &v.id)?;
+    let list = rv.file_list(pkg)?;
+    let slang_args: Vec<String> = rv
+        .read_slang_args()
+        .into_iter()
+        .filter(|s| !ORFS_SLANG_ARGS.contains(&s.as_str()))
         .collect();
-    slang_args.extend(v.slang_args.iter().cloned());
     Ok(FullJob {
         kit: match kit {
             Kit::Sky130 => crate::ref_pnr::Kit::Sky130,
@@ -199,6 +196,7 @@ fn job_for(
 /// The constraint text of a run of ORFS: the file of the package with the overlay of the corpus
 /// for `kit`, in the units of the kit and at the period of the run.
 fn kept_sdc_text(
+    root: &Path,
     pkg: &Path,
     v: &Variant,
     kit: Kit,
@@ -206,8 +204,9 @@ fn kept_sdc_text(
     period: Option<&Period>,
     overlay: bool,
 ) -> Result<String> {
-    let dir = v.package_dir(pkg)?;
-    let file = dir.join("asap7/default.sdc");
+    let file = rtl_bench::variant_of(root, &v.id)?
+        .kit_sdc(pkg)
+        .with_context(|| format!("{} has no constraint file written for one kit", v.id))?;
     // The same condition as our flow (`pnr::prepare`): a plain run without a front mode reads the
     // package file as it is, so a plain comparison constrains the same clocks on both sides.
     let package = if overlay {
@@ -228,7 +227,7 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
     println!("{}: ORFS run ({} cells)", v.id, v.size);
     let load_start = load_average();
     let work = run_folder(env.logs, &v.id, tag);
-    let mut row = Row::blank(&env.o.corpus.design_id(&v.id), v.cells);
+    let mut row = Row::blank(&crate::pulp::set::design_id(&v.id), v.cells);
     row.clock_period_ps = period.map(|p| p.ps);
     row.period_source = period.map(|p| p.source.clone());
     row.loadavg_start = load_start;
@@ -240,6 +239,7 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
     let res = (|| -> Result<(Option<FullRun>, Option<serde_json::Value>)> {
         std::fs::create_dir_all(&work)?;
         let text = kept_sdc_text(
+            env.root,
             env.pkg,
             v,
             env.o.kit,
@@ -328,8 +328,8 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
 }
 
 /// The row of a variant whose period cannot be found: it did not run, and says why.
-fn setup_error_row(o: &Options, v: &Variant, e: &anyhow::Error) -> Row {
-    let mut row = Row::blank(&o.corpus.design_id(&v.id), v.cells);
+fn setup_error_row(v: &Variant, e: &anyhow::Error) -> Row {
+    let mut row = Row::blank(&crate::pulp::set::design_id(&v.id), v.cells);
     row.status = Status::Error;
     row.failed_step = Some("setup".to_owned());
     row.first_error = Some(format!("{e:#}"));
@@ -342,7 +342,7 @@ fn run_item(env: &OrfsEnv, item: &Item) -> Done {
         Item::Plain(v) => {
             let row = match v.period_ps(env.o.kit, env.o.period_ps) {
                 Ok(period) => run_one(env, v, period.as_ref(), None),
-                Err(e) => setup_error_row(env.o, v, &e),
+                Err(e) => setup_error_row(v, &e),
             };
             Done {
                 rows: vec![row],
@@ -411,18 +411,9 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if o.record && (o.cpu_limit_s.is_some() || o.period_ps.is_some()) {
         bail!("--record does not take --cpu-limit or --period-ps");
     }
-    if o.corpus != crate::pulp::set::Corpus::Pulp {
-        bail!("--flow orfs runs the PULP corpus");
-    }
-    let pkg = o.corpus.package()?;
-    let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
-    if generate(&pkg)? != m {
-        bail!("{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`");
-    }
-    let (run_vs, skipped): (Vec<&Variant>, Vec<Skipped>) =
-        select_pnr(&m, &o.variants, o.max_cells, &o.max_size)?;
-    let variants: Vec<Variant> = run_vs.into_iter().cloned().collect();
-    let out_dir = crate::pulp::results::output_dir_of(root, o.corpus, o.dry, o.record)?;
+    let pkg = crate::pulp::set::package()?;
+    let (variants, skipped): (Vec<Variant>, Vec<Skipped>) = select_variants(root, o)?;
+    let out_dir = crate::pulp::results::output_dir_of(root, o.dry, o.record)?;
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
     }
@@ -441,7 +432,7 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         .map_or(0, |d| d.as_secs());
     let target_id = super::target_for(Flow::Orfs, o.kit, o.front);
     let sweep_id = format!("{}-{target_id}", utc_stamp(secs));
-    let logs = root.join(o.corpus.logs_dir()).join(&sweep_id);
+    let logs = root.join(crate::pulp::set::logs_dir()).join(&sweep_id);
     std::fs::create_dir_all(&logs)?;
     let env = OrfsEnv {
         root,
@@ -519,38 +510,21 @@ mod tests {
 
     #[test]
     fn the_orfs_constraint_text_has_the_overlay_of_its_kit() {
+        let Some(pkg) = std::env::var_os("SC_RTL_BENCH").map(PathBuf::from) else {
+            eprintln!("skipped: SC_RTL_BENCH is not set (nix develop .#synth)");
+            return;
+        };
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("serial_link/variants/default/asap7");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("default.sdc"),
-            "set clk_period 500\ncreate_clock -name clk_sl -period $clk_period [get_ports clk_sl_i]\n",
+        let manifest = tmp.path().join("bench/corpus/rtl-bench.toml");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::copy(
+            crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"),
+            &manifest,
         )
         .unwrap();
-        let v = crate::pulp::manifest::Variant {
-            id: "serial_link.default".into(),
-            base: None,
-            design: "D".into(),
-            description: "d".into(),
-            top: "t".into(),
-            size: "20k".into(),
-            cells: 20_000,
-            period: "1.0 ns".into(),
-            asap7_period_ps: Some(500),
-            sky130_period_ps: None,
-            sky130_period_source: None,
-            sky130_min_ps: None,
-            sky130_min_source: None,
-            orfs_min_ps: None,
-            orfs_min_source: None,
-            pnr_relaxed_ps: None,
-            pnr_relaxed_source: None,
-            technologies: vec![],
-            slang_args: vec![],
-            macros: vec![],
-            targets: vec!["pnr".into()],
-            blocks: vec![],
-        };
+        let v = crate::pulp::synth::pulp_shaped(
+            &crate::pulp::rtl_bench::variant_of(tmp.path(), "serial_link.default").unwrap(),
+        );
         let kit = BufferingKit {
             buffers: vec![],
             site: String::new(),
@@ -560,7 +534,7 @@ mod tests {
             reference: None,
             place_density: 0.6,
         };
-        let text = kept_sdc_text(tmp.path(), &v, Kit::Sky130, &kit, None, true).unwrap();
+        let text = kept_sdc_text(tmp.path(), &pkg, &v, Kit::Sky130, &kit, None, true).unwrap();
         assert!(
             text.contains("create_generated_clock -name clk_slow"),
             "{text}"
@@ -569,10 +543,10 @@ mod tests {
             text.contains("[get_nets -hierarchical *clk_slow]"),
             "{text}"
         );
-        let text = kept_sdc_text(tmp.path(), &v, Kit::Asap7, &kit, None, true).unwrap();
+        let text = kept_sdc_text(tmp.path(), &pkg, &v, Kit::Asap7, &kit, None, true).unwrap();
         assert!(!text.contains("clk_slow"), "{text}");
         // A plain run (no front mode) reads the package file as it is, as our full flow does.
-        let text = kept_sdc_text(tmp.path(), &v, Kit::Sky130, &kit, None, false).unwrap();
+        let text = kept_sdc_text(tmp.path(), &pkg, &v, Kit::Sky130, &kit, None, false).unwrap();
         assert!(!text.contains("clk_slow"), "{text}");
     }
 
@@ -618,7 +592,7 @@ mod tests {
         v.sky130_period_ps = None;
         v.sky130_period_source = None;
         let e = v.period_ps(o.kit, None).unwrap_err();
-        let row = setup_error_row(&o, &v, &e);
+        let row = setup_error_row(&v, &e);
         assert_eq!(row.status, Status::Error);
         assert_eq!(row.failed_step.as_deref(), Some("setup"));
         assert!(

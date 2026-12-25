@@ -12,7 +12,6 @@ use anyhow::{Context, Result, bail};
 
 use super::kit::Kit;
 use super::pnr;
-use super::set::Corpus;
 
 /// The paths whose change makes a recorded result out of date.
 pub(crate) const INPUTS: &[&str] = &[
@@ -57,8 +56,6 @@ impl fmt::Display for Reason {
 /// The state of one target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stale {
-    /// The corpus of the target.
-    pub corpus: Corpus,
     pub target_id: &'static str,
     /// `None` when the newest result is current.
     pub reason: Option<Reason>,
@@ -90,11 +87,10 @@ pub(crate) fn is_stamped(name: &str) -> bool {
 /// than the file called `except`, or `None` when there is none.
 pub(crate) fn newest_path(
     root: &Path,
-    corpus: Corpus,
     target: &str,
     except: Option<&str>,
 ) -> Result<Option<PathBuf>> {
-    let dir = root.join(corpus.results_dir()).join(target);
+    let dir = root.join(super::set::results_dir()).join(target);
     let entries = match std::fs::read_dir(&dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -111,8 +107,8 @@ pub(crate) fn newest_path(
 }
 
 /// The commit and dirty flag of the newest result of `target`, or `None` when there is none.
-fn newest(root: &Path, corpus: Corpus, target: &str) -> Result<Option<Recorded>> {
-    let Some(path) = newest_path(root, corpus, target, None)? else {
+fn newest(root: &Path, target: &str) -> Result<Option<Recorded>> {
+    let Some(path) = newest_path(root, target, None)? else {
         return Ok(None);
     };
     let text = std::fs::read_to_string(&path)
@@ -178,9 +174,8 @@ fn reason_for(
 pub(crate) fn stale(root: &Path, main: &str, force: bool) -> Result<Stale> {
     main_sha(root, main)?;
     let target_id = pnr::target(Kit::Sky130);
-    let recorded = newest(root, Corpus::Pulp, target_id)?;
+    let recorded = newest(root, target_id)?;
     Ok(Stale {
-        corpus: Corpus::Pulp,
         target_id,
         reason: reason_for(root, main, recorded, force)?,
     })
@@ -194,7 +189,7 @@ fn github_output(state: &Stale, sha: &str) -> String {
 /// The command: prints the state of the target and writes `GITHUB_OUTPUT` when it is set.
 pub(crate) fn run(root: &Path, main: &str, force: bool) -> Result<()> {
     let state = stale(root, main, force)?;
-    let label = state.corpus.label(state.target_id);
+    let label = state.target_id;
     match &state.reason {
         Some(r) => println!("{label}: stale ({r})"),
         None => println!("{label}: current"),
@@ -293,7 +288,9 @@ mod tests {
         git_ok(&root, &["init", "-q", "-b", "main"]);
         let base = commit_file(&root, "README", "x\n");
         if result {
-            let d = root.join(Corpus::Pulp.results_dir()).join("sc-pnr-sky130");
+            let d = root
+                .join(crate::pulp::set::results_dir())
+                .join("sc-pnr-sky130");
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(
                 d.join("20261101T000000Z-sc-pnr-sky130.json"),
@@ -321,7 +318,7 @@ mod tests {
         let r = repo(false, true);
         commit_file(&r.root, "docs/x.md", "y\n");
         let s = stale(&r.root, "main", false).unwrap();
-        assert_eq!(s.corpus.label(s.target_id), "sc-pnr-sky130");
+        assert_eq!(s.target_id, "sc-pnr-sky130");
         assert_eq!(s.reason, None);
     }
 
@@ -359,7 +356,7 @@ mod tests {
         let absent = "0123456789abcdef0123456789abcdef01234567";
         let file = r
             .root
-            .join(Corpus::Pulp.results_dir())
+            .join(crate::pulp::set::results_dir())
             .join("sc-pnr-sky130/20261102T000000Z-sc-pnr-sky130.json");
         std::fs::write(&file, pnr_text("20261102T000000Z", absent, false)).unwrap();
         assert_eq!(reason(&r, false), Some(Reason::NotOnMain));
@@ -376,7 +373,7 @@ mod tests {
         let r = repo(false, true);
         let d = r
             .root
-            .join(Corpus::Pulp.results_dir())
+            .join(crate::pulp::set::results_dir())
             .join("sc-pnr-sky130");
         // An older stamped file that is dirty, a newer one that is clean, and junk.
         std::fs::write(
@@ -401,7 +398,7 @@ mod tests {
         let r = repo(false, true);
         let d = r
             .root
-            .join(Corpus::Pulp.results_dir())
+            .join(crate::pulp::set::results_dir())
             .join("sc-pnr-sky130");
         std::fs::write(d.join("20271231T000000Z-sc-pnr-sky130.json"), "{}").unwrap();
         let e = stale(&r.root, "main", false).unwrap_err();
@@ -418,7 +415,6 @@ mod tests {
     #[test]
     fn output_lines_are_the_pnr_flag_and_the_sha() {
         let state = |reason| Stale {
-            corpus: Corpus::Pulp,
             target_id: "sc-pnr-sky130",
             reason,
         };

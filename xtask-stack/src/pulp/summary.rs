@@ -10,7 +10,6 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use super::set::Corpus;
 use super::stale::newest_path;
 
 /// `(design id, status)` of the rows of a sweep.
@@ -74,7 +73,6 @@ pub(crate) fn markdown(
 pub(crate) fn write(
     root: &Path,
     out: &Path,
-    corpus: Corpus,
     target_id: &str,
     written: &Path,
     new: &[(String, String)],
@@ -84,7 +82,7 @@ pub(crate) fn write(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let prev = match newest_path(root, corpus, target_id, Some(&name))? {
+    let prev = match newest_path(root, target_id, Some(&name))? {
         Some(p) => {
             let text = std::fs::read_to_string(&p)
                 .with_context(|| format!("cannot read {}", p.display()))?;
@@ -92,7 +90,7 @@ pub(crate) fn write(
         }
         None => None,
     };
-    let text = markdown(&corpus.label(target_id), &name, prev.as_deref(), new);
+    let text = markdown(target_id, &name, prev.as_deref(), new);
     std::fs::write(out, text).with_context(|| format!("cannot write {}", out.display()))?;
     println!("wrote {}", out.display());
     Ok(())
@@ -141,7 +139,9 @@ mod tests {
     fn write_compares_with_the_newest_other_file() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let d = root.join(Corpus::Pulp.results_dir()).join("sc-pnr-sky130");
+        let d = root
+            .join(crate::pulp::set::results_dir())
+            .join("sc-pnr-sky130");
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("20260101T000000Z-sc-pnr-sky130.json"), "old").unwrap();
         std::fs::write(d.join("20270101T000000Z-sc-pnr-sky130.json"), "self").unwrap();
@@ -155,7 +155,6 @@ mod tests {
         write(
             root,
             &out,
-            Corpus::Pulp,
             "sc-pnr-sky130",
             &written,
             &p(&[("a", "ok")]),

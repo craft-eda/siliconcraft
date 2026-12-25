@@ -62,7 +62,7 @@ ground = "VSS"
 
 # CVA6, write-through caches of the default configuration (cv64a6_imafdc_sv39): every memory
 # is a `tc_sram` of 256 words, one port and a latency of one cycle (`sram_cache`). The data
-# cache banks of 512 bits are four columns of 128 bits (`bench/corpus/pulp-replace.toml`), so the
+# cache banks of 512 bits are four columns of 128 bits (`bench/corpus/rtl-bench-overlay.toml`), so the
 # memories are the instruction cache data arrays and the columns of 128 bits, and the tag arrays
 # of 45 bits. Every view
 # is `1rw` with the pin names of the `tc_sram_blackbox` ports, so a port binds to its pins by
@@ -204,7 +204,7 @@ rect_um = [3392.52, 3788.96, 3432.52, 3868.96]
 "place.global.target_density" = 0.35
 
 # CVA6 with every memory as columns of 256 x 16 (`cva6.narrow`, the copy of the memory stubs of
-# `bench/corpus/pulp-replace.toml`): one parameter set, the column. The data arrays fill their
+# `bench/corpus/rtl-bench-overlay.toml`): one parameter set, the column. The data arrays fill their
 # columns; a tag array of 45 bits is three columns, the third with 13 bits and 3 bits of zeros.
 # Same pin names and parameters left out as for `cva6.default`. `mux = 4` is what the generator's
 # rule takes for 256 words of 16 bits on sky130 (the smallest power of two with array rows at most

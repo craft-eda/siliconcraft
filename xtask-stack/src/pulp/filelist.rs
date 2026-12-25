@@ -16,28 +16,12 @@ use sha2::{Digest, Sha256};
 
 use crate::corpus::Job;
 
-/// The file of the replaced sources, relative to the repository root.
-pub(crate) const REPLACE: &str = "bench/corpus/pulp-replace.toml";
-
 /// The folder of the copies, relative to the repository root; the root `CORPUS` of `read`.
 pub(crate) const CORPUS_DIR: &str = "bench/corpus";
 
-/// The replaced sources, read at build time.
-const REPLACE_TOML: &str = include_str!("../../../bench/corpus/pulp-replace.toml");
-
-/// The file of the replaced sources.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ReplaceFile {
-    pub(super) replace: Vec<Replace>,
-    #[serde(default)]
-    pub(super) derived: Vec<Derived>,
-}
-
-/// A corpus variant that the package does not have: a variant of the package read with copies
-/// of its own (`[[replace]]` entries of this id).
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A corpus variant that the package does not have: a variant of the package read with copies of
+/// its own, or with blocks (`[[derived]]` of `bench/corpus/rtl-bench-overlay.toml`).
+#[derive(Debug)]
 pub(crate) struct Derived {
     /// `design.variant` of the new variant.
     pub id: String,
@@ -46,8 +30,7 @@ pub(crate) struct Derived {
     /// The description of the manifest.
     pub description: String,
     /// Definitions the flow makes blocks (`design.block`) after `elaborate`; the variant then
-    /// runs synthesis only. Without blocks the variant needs `[[replace]]` entries.
-    #[serde(default)]
+    /// runs synthesis only.
     pub blocks: Vec<String>,
 }
 
@@ -67,29 +50,6 @@ pub(crate) struct Replace {
     pub reason: String,
 }
 
-/// The replaced sources of the repository.
-pub(crate) fn replacements() -> Result<Vec<Replace>> {
-    let f: ReplaceFile = toml::from_str(REPLACE_TOML).with_context(|| format!("bad {REPLACE}"))?;
-    Ok(f.replace)
-}
-
-/// The derived variants of the repository. Each has at least one copy of its own.
-///
-/// # Errors
-/// The file does not parse, or a derived variant has no `[[replace]]` entry.
-pub(crate) fn derived() -> Result<Vec<Derived>> {
-    let f: ReplaceFile = toml::from_str(REPLACE_TOML).with_context(|| format!("bad {REPLACE}"))?;
-    for d in &f.derived {
-        if d.blocks.is_empty() && !f.replace.iter().any(|r| r.variant == d.id) {
-            bail!(
-                "{REPLACE}: derived variant {} has no [[replace]] entry and no blocks",
-                d.id
-            );
-        }
-    }
-    Ok(f.derived)
-}
-
 /// `bytes` as lower case hexadecimal.
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut s, b| {
@@ -99,24 +59,11 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 
 /// Puts the copies of `entries` for the variant `id` in place of their sources in `list`. The
-/// package is `pkg`, the copies are under `corpus`. Returns whether a source was replaced.
+/// package is `pkg`, the copies are under `corpus`; `file` is the table in the messages. Returns
+/// whether a source was replaced.
 ///
 /// # Errors
 /// The file list has no such source, or the source has another SHA-256 than the entry.
-pub(crate) fn replace_sources(
-    list: &mut FileList,
-    entries: &[Replace],
-    pkg: &Path,
-    corpus: &Path,
-    id: &str,
-) -> Result<bool> {
-    replace_sources_of(REPLACE, list, entries, pkg, corpus, id)
-}
-
-/// [`replace_sources`] for the table `file` (the name in the messages).
-///
-/// # Errors
-/// As [`replace_sources`].
 pub(crate) fn replace_sources_of(
     file: &str,
     list: &mut FileList,
@@ -253,13 +200,8 @@ pub(crate) fn headers(list: &FileList) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// The `read` and `elaborate` job of a variant: its files under the root `PULP` (the
+/// The `read` and `elaborate` job of a variant: its files under the root `root_name` (the
 /// package `pkg`), one compilation unit, the top of the manifest.
-pub(crate) fn job(pkg: &Path, list: &FileList, top: &str) -> Result<Job> {
-    job_of("PULP", pkg, list, top)
-}
-
-/// [`job`] with the files under the root `root_name` (the package `pkg`).
 pub(crate) fn job_of(root_name: &str, pkg: &Path, list: &FileList, top: &str) -> Result<Job> {
     Ok(Job {
         sources: list.sources.clone(),
@@ -300,7 +242,8 @@ mod tests {
         };
         let mut l = list();
         assert!(
-            replace_sources(
+            replace_sources_of(
+                "f.toml",
                 &mut l,
                 &[entry(&hash, "d/support/s.sv")],
                 &pkg,
@@ -313,7 +256,8 @@ mod tests {
         // Another variant keeps the package source.
         let mut l = list();
         assert!(
-            !replace_sources(
+            !replace_sources_of(
+                "f.toml",
                 &mut l,
                 &[entry(&hash, "d/support/s.sv")],
                 &pkg,
@@ -323,7 +267,8 @@ mod tests {
             .unwrap()
         );
         assert_eq!(l, list());
-        let e = replace_sources(
+        let e = replace_sources_of(
+            "f.toml",
             &mut list(),
             &[entry("00", "d/support/s.sv")],
             &pkg,
@@ -338,7 +283,8 @@ mod tests {
             )),
             "{e}"
         );
-        let e = replace_sources(
+        let e = replace_sources_of(
+            "f.toml",
             &mut list(),
             &[entry(&hash, "d/other.sv")],
             &pkg,
@@ -381,7 +327,7 @@ mod tests {
     /// exactly its own bytes.
     #[test]
     fn the_cva6_columns_take_their_own_bytes_and_enables() {
-        let r = replacements().unwrap();
+        let r = crate::pulp::rtl_bench::Overlay::builtin().unwrap().source;
         let e = r.iter().find(|r| r.variant == "cva6.default").unwrap();
         let text =
             std::fs::read_to_string(crate::xtask_dir().join("..").join(CORPUS_DIR).join(&e.with))
@@ -433,9 +379,9 @@ mod tests {
     /// clock, reset, request, write enable and address shared.
     #[test]
     fn the_cva6_narrow_columns_take_their_own_bytes_and_enables() {
-        let r = replacements().unwrap();
+        let r = crate::pulp::rtl_bench::Overlay::builtin().unwrap().source;
         let e = r.iter().find(|r| r.variant == "cva6.narrow").unwrap();
-        assert_eq!(e.source, "cva6/support/tc_sram_stubs.sv");
+        assert_eq!(e.source, "designs/cva6/src/support/tc_sram_stubs.sv");
         let text =
             std::fs::read_to_string(crate::xtask_dir().join("..").join(CORPUS_DIR).join(&e.with))
                 .unwrap();
@@ -473,7 +419,7 @@ mod tests {
             );
         }
         // The variant exists only by this copy, made from `cva6.default`.
-        let d = derived().unwrap();
+        let d = crate::pulp::rtl_bench::Overlay::builtin().unwrap().derived;
         let n = d.iter().find(|d| d.id == "cva6.narrow").unwrap();
         assert_eq!(n.base, "cva6.default");
         assert!(e.reason.contains("256 x 16"));

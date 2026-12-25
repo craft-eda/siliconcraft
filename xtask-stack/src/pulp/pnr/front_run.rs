@@ -70,10 +70,8 @@ pub(super) fn check_options(o: &Options) -> Result<()> {
         return Ok(());
     }
     if o.front == FrontMode::FrontAt {
-        if o.kit != Kit::Sky130 || o.corpus != super::Corpus::Pulp || o.compare {
-            bail!(
-                "--front-at runs on sky130 and the PULP corpus, and does not combine with the thread-count check"
-            );
+        if o.kit != Kit::Sky130 || o.compare {
+            bail!("--front-at runs on sky130, and does not combine with the thread-count check");
         }
         if o.stop_after.is_some() {
             bail!("--front-at stops at the measuring point itself");
@@ -92,9 +90,6 @@ pub(super) fn check_options(o: &Options) -> Result<()> {
         bail!(
             "--front and --min-search run on sky130: the periods of the table are sky130 periods"
         );
-    }
-    if o.corpus != super::Corpus::Pulp {
-        bail!("--front and --min-search run on the PULP corpus");
     }
     if o.stop_after.is_some() {
         bail!("--front and --min-search stop at the measuring point themselves");
@@ -838,10 +833,10 @@ struct Points {
 
 /// The front points of the newest sweep of `target`, by design, in index order. The newest file
 /// of the recorded results and of the scratch folder counts, by its stamp.
-fn newest_points(root: &std::path::Path, o: &Options, target: &str) -> Result<Points> {
+fn newest_points(root: &std::path::Path, target: &str) -> Result<Points> {
     let dirs = [
-        root.join(o.corpus.results_dir()),
-        root.join(o.corpus.scratch_dir()),
+        root.join(crate::pulp::set::results_dir()),
+        root.join(crate::pulp::set::scratch_dir()),
     ];
     let file = newest_across(&dirs, target).with_context(|| {
         format!("no result file of {target}: run `bench corpus pnr --front` first")
@@ -923,12 +918,10 @@ pub(crate) fn summary(root: &std::path::Path, o: &Options, args: &GradeArgs) -> 
     let front_mode = FrontMode::Front;
     let ours_pts = newest_points(
         root,
-        o,
         super::target_for(super::Flow::Ours, o.kit, front_mode),
     )?;
     let orfs_pts = newest_points(
         root,
-        o,
         super::target_for(super::Flow::Orfs, o.kit, front_mode),
     )?;
     for (name, p) in [("ours", &ours_pts), ("orfs", &orfs_pts)] {
@@ -973,7 +966,7 @@ pub(crate) fn summary(root: &std::path::Path, o: &Options, args: &GradeArgs) -> 
                     )
                 );
                 let dir = root
-                    .join(o.corpus.results_dir())
+                    .join(crate::pulp::set::results_dir())
                     .join(format!("{}{kit}", front::STORE_PREFIX));
                 // The newest stored front of the design is the control of the landing rule.
                 if let Some(control) = newest_stored(&dir, design) {
@@ -1167,8 +1160,8 @@ fn grades_from_sweep(
 ) -> Result<(Vec<grade::FrontGrade>, bool)> {
     let target = super::target_for(super::Flow::Ours, o.kit, FrontMode::FrontAt);
     let dirs = [
-        root.join(o.corpus.results_dir()),
-        root.join(o.corpus.scratch_dir()),
+        root.join(crate::pulp::set::results_dir()),
+        root.join(crate::pulp::set::scratch_dir()),
     ];
     let files = files_newest_first(&dirs, target);
     if files.is_empty() {
@@ -1315,8 +1308,8 @@ fn sweep_of_commit(
 ) -> Option<super::Sweep> {
     let target = super::target_for(super::Flow::Ours, o.kit, FrontMode::FrontAt);
     let dirs = [
-        root.join(o.corpus.results_dir()),
-        root.join(o.corpus.scratch_dir()),
+        root.join(crate::pulp::set::results_dir()),
+        root.join(crate::pulp::set::scratch_dir()),
     ];
     files_newest_first(&dirs, target)
         .iter()
@@ -1424,7 +1417,10 @@ fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs, head: &str)
         root.join(base)
             .join(format!("{}{kit}", grade::STORE_PREFIX))
     };
-    let (results, scratch) = (store(o.corpus.results_dir()), store(o.corpus.scratch_dir()));
+    let (results, scratch) = (
+        store(crate::pulp::set::results_dir()),
+        store(crate::pulp::set::scratch_dir()),
+    );
     let both = [results.clone(), scratch.clone()];
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1526,11 +1522,9 @@ pub(super) mod tests {
     use super::*;
     use crate::pulp::manifest::Variant;
     use crate::pulp::pnr::{Flow, Options};
-    use crate::pulp::set::Corpus;
 
     pub(in crate::pulp::pnr) fn options(front: FrontMode) -> Options {
         Options {
-            corpus: Corpus::Pulp,
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
@@ -1792,8 +1786,8 @@ pub(super) mod tests {
             "front".into(),
             serde_json::json!({"period_ps": 5000, "area_um2": 5.0, "achieved_ps": 5100.0}),
         );
-        let o = write_sweep(tmp.path(), vec![r]);
-        let e = newest_points(tmp.path(), &o, "sc-front-sky130")
+        write_sweep(tmp.path(), vec![r]);
+        let e = newest_points(tmp.path(), "sc-front-sky130")
             .err()
             .map(|e| e.to_string())
             .unwrap_or_default();
@@ -2023,7 +2017,7 @@ pub(super) mod tests {
         assert_eq!(newest_across(&dirs, "orfs-front-sky130"), None);
     }
 
-    fn write_sweep(root: &std::path::Path, rows: Vec<Row>) -> Options {
+    fn write_sweep(root: &std::path::Path, rows: Vec<Row>) {
         let mut s = crate::pulp::pnr::tests::sweep();
         s.target_id = "sc-front-sky130".into();
         s.id = "20261117T000000Z-sc-front-sky130".into();
@@ -2031,7 +2025,6 @@ pub(super) mod tests {
         let dir = root.join("target/bench/corpus/pulp/sc-front-sky130");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{}.json", s.id)), s.text().unwrap()).unwrap();
-        options(FrontMode::Front)
     }
 
     fn front_row(index: u8, achieved: Option<f64>) -> Row {
@@ -2050,26 +2043,26 @@ pub(super) mod tests {
     fn a_front_with_a_failed_run_or_no_front_rows_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let t = "sc-front-sky130";
-        let o = write_sweep(
+        write_sweep(
             tmp.path(),
             vec![front_row(0, Some(1.0)), front_row(1, None)],
         );
-        let e = newest_points(tmp.path(), &o, t)
+        let e = newest_points(tmp.path(), t)
             .err()
             .map(|e| e.to_string())
             .unwrap_or_default();
         assert!(e.contains("front point 1 has no result"), "{e}");
-        let o = write_sweep(tmp.path(), vec![crate::pulp::pnr::tests::empty_row()]);
-        let e = newest_points(tmp.path(), &o, t)
+        write_sweep(tmp.path(), vec![crate::pulp::pnr::tests::empty_row()]);
+        let e = newest_points(tmp.path(), t)
             .err()
             .map(|e| e.to_string())
             .unwrap_or_default();
         assert!(e.contains("has no front rows"), "{e}");
-        let o = write_sweep(
+        write_sweep(
             tmp.path(),
             vec![front_row(1, Some(2.0)), front_row(0, Some(1.0))],
         );
-        let p = newest_points(tmp.path(), &o, t).unwrap();
+        let p = newest_points(tmp.path(), t).unwrap();
         assert_eq!(
             p.by_design["ibex.minimal"]
                 .iter()

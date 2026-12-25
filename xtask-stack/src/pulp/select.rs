@@ -4,10 +4,9 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, bail};
 
-use super::manifest::{Manifest, Variant};
+use super::manifest::Variant;
 use super::results::Skipped;
 use super::rtl_bench;
-use super::set::Corpus;
 
 /// A variant of a corpus as the sweep sees it.
 pub(crate) trait Entry {
@@ -54,18 +53,16 @@ impl Entry for rtl_bench::Variant {
     }
 }
 
-/// The variants to run and the ones skipped, with the reason printed. `manifest` and `corpus`
-/// name the corpus in messages and ids.
+/// The variants to run and the ones skipped, with the reason printed.
 pub(crate) fn select_in<'a, V: Entry>(
     variants: &'a [V],
-    corpus: Corpus,
     ids: &[String],
     max_cells: u64,
     max_size: &str,
 ) -> Result<(Vec<&'a V>, Vec<Skipped>)> {
     let known: BTreeSet<&str> = variants.iter().map(Entry::id).collect();
     if let Some(bad) = ids.iter().find(|i| !known.contains(i.as_str())) {
-        bail!("{bad} is not a variant of {}", corpus.manifest());
+        bail!("{bad} is not a variant of {}", super::set::MANIFEST);
     }
     let mut run = Vec::new();
     let mut skipped = Vec::new();
@@ -82,23 +79,13 @@ pub(crate) fn select_in<'a, V: Entry>(
         };
         match reason {
             Some(reason) => skipped.push(Skipped {
-                design_id: corpus.design_id(v.id()),
+                design_id: super::set::design_id(v.id()),
                 reason,
             }),
             None => run.push(v),
         }
     }
     Ok((run, skipped))
-}
-
-/// [`select_in`] over the variants of the PULP manifest.
-pub(crate) fn select<'a>(
-    m: &'a Manifest,
-    ids: &[String],
-    max_cells: u64,
-    max_size: &str,
-) -> Result<(Vec<&'a Variant>, Vec<Skipped>)> {
-    select_in(&m.variant, Corpus::Pulp, ids, max_cells, max_size)
 }
 
 #[cfg(test)]
@@ -134,14 +121,12 @@ mod tests {
 
     #[test]
     fn selection_skips_large_variants_with_a_reason() {
-        let m = Manifest {
-            variant: vec![
-                variant("a.x", "20k", 20_000, &["elaborate"]),
-                variant("b.y", "10M", 10_000_000, &["elaborate"]),
-                variant("c.z", "1M", 1_000_000, &[]),
-            ],
-        };
-        let (run, skipped) = select(&m, &[], 5_000_000, "5M").unwrap();
+        let all = vec![
+            variant("a.x", "20k", 20_000, &["elaborate"]),
+            variant("b.y", "10M", 10_000_000, &["elaborate"]),
+            variant("c.z", "1M", 1_000_000, &[]),
+        ];
+        let (run, skipped) = select_in(&all, &[], 5_000_000, "5M").unwrap();
         assert_eq!(
             run.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
             ["a.x"]
@@ -159,13 +144,13 @@ mod tests {
                 },
             ]
         );
-        let (run, skipped) = select(&m, &["b.y".into()], 100_000_000, "100M").unwrap();
+        let (run, skipped) = select_in(&all, &["b.y".into()], 100_000_000, "100M").unwrap();
         assert_eq!(run.len(), 1);
         assert_eq!(skipped, []);
-        let e = select(&m, &["q.q".into()], 1, "1").unwrap_err();
+        let e = select_in(&all, &["q.q".into()], 1, "1").unwrap_err();
         assert_eq!(
             e.to_string(),
-            "q.q is not a variant of bench/corpus/pulp.toml"
+            "q.q is not a variant of bench/corpus/rtl-bench.toml"
         );
     }
 }

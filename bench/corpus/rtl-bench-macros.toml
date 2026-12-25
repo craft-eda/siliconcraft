@@ -1466,22 +1466,6 @@ hold_ns = 0.0
 clk_to_out_ns = 0.5
 
 [[variant]]
-id = "cva6.default"
-
-[[variant.module]]
-module = "tc_sram_blackbox$*"
-[variant.module.stub]
-reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
-fixed_um2 = 1500.0
-per_bit_um2 = 17.8
-bits = ["param:NumWords", "param:DataWidth"]
-leakage_mw = 0.0
-clock = "clk_i"
-setup_ns = 0.1
-hold_ns = 0.0
-clk_to_out_ns = 0.5
-
-[[variant]]
 id = "ita.default"
 
 [[variant.module]]
@@ -1531,38 +1515,6 @@ clk_to_out_ns = 0.5
 
 [[variant]]
 id = "mempool.terapool"
-
-[[variant.module]]
-module = "tc_sram_blackbox$*"
-[variant.module.stub]
-reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
-fixed_um2 = 1500.0
-per_bit_um2 = 17.8
-bits = ["param:NumWords", "param:DataWidth"]
-leakage_mw = 0.0
-clock = "clk_i"
-setup_ns = 0.1
-hold_ns = 0.0
-clk_to_out_ns = 0.5
-
-[[variant]]
-id = "pulp_c910.default"
-
-[[variant.module]]
-module = "tc_sram_blackbox$*"
-[variant.module.stub]
-reason = "tc_sram of tech_cells_generic, one array of NumWords words of DataWidth bits behind NumPorts read-write ports; the area is of the order of the sky130 view model (a fixed part and 17.8 um2 per stored bit), the timing values are the placeholders of the other stubs"
-fixed_um2 = 1500.0
-per_bit_um2 = 17.8
-bits = ["param:NumWords", "param:DataWidth"]
-leakage_mw = 0.0
-clock = "clk_i"
-setup_ns = 0.1
-hold_ns = 0.0
-clk_to_out_ns = 0.5
-
-[[variant]]
-id = "snitch_cluster.minimal"
 
 [[variant.module]]
 module = "tc_sram_blackbox$*"

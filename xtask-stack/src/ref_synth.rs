@@ -380,40 +380,24 @@ pub fn inputs(
     })
 }
 
-/// The sources and options of the PULP corpus variant `id`: the files of its list (a source the
-/// corpus reads from a copy, `bench/corpus/pulp-replace.toml`, is the copy), then the options that
-/// the package passes to `read_slang` for every variant (`slang_args::PACKAGE_ARGS`), those of the
-/// variant, and `-I` and `-D` of the list.
+/// The sources and options of the corpus variant `id`: the files of its list (a source the corpus
+/// reads from a copy, a `[[source]]` row of `bench/corpus/rtl-bench-overlay.toml`, is the copy),
+/// then the options that `read_slang` gets for every variant (`rtl_bench::Variant::read_slang_args`)
+/// and `-I` and `-D` of the list.
 fn pulp_inputs(root: &Path, id: &str) -> Result<Inputs> {
-    use crate::pulp::{filelist, manifest, slang_args};
+    use crate::pulp::{filelist, rtl_bench};
     let pkg = crate::pulp::package()?;
-    let text = std::fs::read_to_string(root.join(manifest::MANIFEST))
-        .with_context(|| format!("cannot read {}", manifest::MANIFEST))?;
-    let m = manifest::Manifest::parse(&text)?;
-    let v = m
-        .variant
-        .iter()
-        .find(|v| v.id == id)
-        .with_context(|| format!("{}: no variant `{id}`", manifest::MANIFEST))?;
-    let dir = v.package_dir(&pkg)?;
-    let file = dir.join("filelist.f");
-    let mut list = filelist::parse(
-        &std::fs::read_to_string(&file)
-            .with_context(|| format!("cannot read {}", file.display()))?,
-        &dir,
-    )?;
-    filelist::replace_sources(
+    let v = rtl_bench::variant_of(root, id)?;
+    let mut list = v.file_list(&pkg)?;
+    filelist::replace_sources_of(
+        rtl_bench::OVERLAY,
         &mut list,
-        &filelist::replacements()?,
+        &v.source_copy_replaces(),
         &pkg,
         &root.join(filelist::CORPUS_DIR),
         &v.id,
     )?;
-    let mut options: Vec<String> = slang_args::PACKAGE_ARGS
-        .iter()
-        .map(|a| (*a).to_owned())
-        .chain(v.slang_args.iter().cloned())
-        .collect();
+    let mut options = v.read_slang_args();
     options.extend(
         list.include_dirs
             .iter()

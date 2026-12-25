@@ -5,7 +5,9 @@
 //! option to a knob of `read` and `elaborate`, or says why it needs none. An option
 //! it does not know is an error, so a new option of the package is never skipped silently.
 
+#[cfg(test)]
 use anyhow::{Result, bail};
+#[cfg(test)]
 use sc_api::knob::KnobValue;
 
 /// The options that `common/yosys.tcl` of the package passes for every variant.
@@ -17,6 +19,7 @@ pub(crate) const PACKAGE_ARGS: [&str; 4] = [
 ];
 
 /// What the options of a variant mean for our frontend.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Applied {
     /// The knobs to set, in order.
@@ -26,11 +29,13 @@ pub(crate) struct Applied {
 }
 
 /// One option's meaning: a knob, or the reason it needs none.
+#[cfg(test)]
 enum Meaning {
     Knob(&'static str, KnobValue),
     Inherent(&'static str),
 }
 
+#[cfg(test)]
 fn meaning(arg: &str) -> Result<Meaning> {
     use Meaning::{Inherent, Knob};
     Ok(match arg {
@@ -73,6 +78,7 @@ fn meaning(arg: &str) -> Result<Meaning> {
 /// The meaning of the options of the package and of a variant (`args`), plus the defaults of
 /// `read_slang` (the translate-off regions and the `SYNTHESIS` define). Knob settings come in the order of the options; a repeated knob
 /// keeps the last value, as the command line does.
+#[cfg(test)]
 pub(crate) fn translate(args: &[String]) -> Result<Applied> {
     let mut knobs: Vec<(String, KnobValue)> = Vec::new();
     let mut inherent = Vec::new();

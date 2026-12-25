@@ -69,21 +69,21 @@ pub(crate) use orfs::{rtl_files, synth_job};
 use front_run::FrontCtx;
 
 use super::budget::{self, Plan, StageRow};
-use super::filelist;
+
 use super::host::{git, load_average, machine, read, sha256_hex};
 use super::kit::{BufferingKit, CtsKit, Kit, PdnKit, TapKit};
-use super::manifest::{MANIFEST, Manifest, Variant, generate};
+use super::manifest::Variant;
 use super::phases;
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, utc_stamp, write_new};
-use super::select::select;
-use super::set::Corpus;
-use super::slang_args;
+use super::rtl_bench;
+use super::select::select_in;
+
 use super::step_output::{OPTIMIZE, checkpoint_bytes, step_output_of};
 use super::summary;
 use super::synth::{
-    EQUIV_TABLE, EquivEntry, StepRow, WALL_FACTOR, equiv_sets, equiv_table, first_error_of,
-    resolve_mem_cap,
+    EQUIV_TABLE, EquivEntry, InputEnv, SdcPolicy, StepRow, WALL_FACTOR, equiv_sets, equiv_table,
+    first_error_of, pulp_shaped, resolve_mem_cap, variant_inputs, with_period,
 };
 use super::timing;
 use crate::place_eval::RouteGrid;
@@ -682,9 +682,9 @@ pub(crate) fn check_rtl_trace(o: &Options) -> Result<()> {
     if o.kit != Kit::Sky130 {
         bail!("--rtl-trace runs on sky130 only: power is measured on sky130, drop --kit");
     }
-    if o.corpus != Corpus::Pulp || o.flow != Flow::Ours || o.front != FrontMode::Off {
+    if o.flow != Flow::Ours || o.front != FrontMode::Off {
         bail!(
-            "--rtl-trace is for the whole flow of ours on the PULP corpus: drop --corpus, --flow, --front, --front-at and --min-search"
+            "--rtl-trace is for the whole flow of ours: drop --flow, --front, --front-at and --min-search"
         );
     }
     if o.variants != ["ibex.minimal"] {
@@ -1156,13 +1156,13 @@ pub(crate) fn front_steps(
 
 /// The steps of the flow of a run: the synthesis steps and the floorplan steps of a chip (the
 /// rtl-bench corpus), or the steps of [`steps_timed`].
-fn flow_steps(env: &Env, macros: MacroFlow) -> Vec<&'static str> {
-    if env.o.corpus == Corpus::RtlBench {
+fn flow_steps(env: &Env, macros: MacroFlow, chip: bool) -> Vec<&'static str> {
+    if chip {
         return FRONT_STEPS
             .iter()
             .copied()
             .chain(
-                synth_steps(env.o.buffer_order, false)
+                synth_steps(BufferOrder::Synthesis, false)
                     .into_iter()
                     .map(|(p, _)| p),
             )
@@ -1216,10 +1216,8 @@ pub(crate) fn check_equiv(o: &Options) -> Result<()> {
     if o.equiv.is_none() {
         return Ok(());
     }
-    if o.corpus != Corpus::Pulp || o.flow != Flow::Ours {
-        bail!(
-            "--equiv needs the flow of our tool on the PULP corpus (the clock and resets of {EQUIV_TABLE})"
-        );
+    if o.flow != Flow::Ours {
+        bail!("--equiv needs the flow of our tool (the clock and resets of {EQUIV_TABLE})");
     }
     if o.front != FrontMode::Off {
         bail!("--equiv does not apply to the front runs (--front, --front-at, --min-search)");
@@ -1366,13 +1364,12 @@ pub(crate) fn run_flow(root: &Path, o: &Options) -> Result<PathBuf> {
 /// `synthesis`.
 pub(crate) fn resolve_order(
     given: Option<BufferOrder>,
-    corpus: Corpus,
     flow: Flow,
     kit: Kit,
     front_summary: bool,
 ) -> BufferOrder {
     given.unwrap_or(
-        if corpus == Corpus::Pulp && flow == Flow::Ours && kit == Kit::Sky130 && !front_summary {
+        if flow == Flow::Ours && kit == Kit::Sky130 && !front_summary {
             BufferOrder::Placed
         } else {
             BufferOrder::Synthesis
@@ -1380,14 +1377,11 @@ pub(crate) fn resolve_order(
     )
 }
 
-/// Refuses `--buffer-order placed` where it has no meaning: outside the PULP corpus, with the
+/// Refuses `--buffer-order placed` where it has no meaning: with the
 /// flow of ORFS and with `--front-summary` (which runs no flow).
 pub(crate) fn check_buffer_order(o: &Options, front_summary: bool) -> Result<()> {
     if o.buffer_order != BufferOrder::Placed {
         return Ok(());
-    }
-    if o.corpus != Corpus::Pulp {
-        bail!("--buffer-order placed runs on the PULP corpus only");
     }
     if o.flow != Flow::Ours {
         bail!("--buffer-order placed is an option of our flow: the flow of ORFS has no such order");
@@ -1500,7 +1494,6 @@ pub(crate) const EQUIV_AFTER: &str = "verilog";
 #[derive(Clone)]
 pub(crate) struct Options {
     /// The corpus of the variants.
-    pub corpus: Corpus,
     pub variants: Vec<String>,
     pub max_cells: u64,
     pub max_size: String,
@@ -2860,7 +2853,7 @@ fn set_args(
     buffering: &BufferingKit,
     table: &BTreeMap<String, EquivEntry>,
 ) -> Result<Vec<String>> {
-    let applied = slang_args::translate(&v.slang_args)?;
+    let applied = super::slang_args::translate(&v.slang_args)?;
     set_args_with(&v.id, &applied.knobs, dont_use, buffering, table)
 }
 
@@ -3314,7 +3307,6 @@ struct Env<'a> {
     sclibs: &'a [PathBuf],
     /// The Liberty files of the libraries, for the netlist check.
     libertys: &'a [PathBuf],
-    pkg: &'a Path,
     logs: &'a Path,
     dont_use: &'a [String],
     /// The `dont_use` list of the synthesis steps: `dont_use` and the cells of the Vt classes that
@@ -3343,6 +3335,22 @@ struct Env<'a> {
     equiv: &'a BTreeMap<String, EquivEntry>,
 }
 
+impl Env<'_> {
+    /// What [`variant_inputs`] needs of the sweep: the place and route flow takes the views of
+    /// the sram generator of a variant that has them.
+    fn input_env(&self) -> InputEnv<'_> {
+        InputEnv {
+            root: self.root,
+            kit: self.o.kit,
+            sc: self.sc,
+            sclibs: self.sclibs,
+            libertys: self.libertys,
+            buffering_kit: self.buffering_kit,
+            views: true,
+        }
+    }
+}
+
 /// The variant's folder, the shared flow file and the base `--set` arguments (without the
 /// thread count).
 struct Prepared {
@@ -3359,6 +3367,9 @@ struct Prepared {
     /// The `--set` of a `--search-from` arm that are step knobs of the steps from the first
     /// search step on ([`super::arm_sets`]); empty outside such an arm.
     arm: super::arm_sets::ArmSets,
+    /// The flow is the floorplan of a chip (the variant has a row in
+    /// `bench/corpus/rtl-bench-floorplan.toml` for the kit).
+    chip: bool,
 }
 
 /// The folder of a run of variant `id`: the variant's folder, with the tag of the run below it.
@@ -3399,7 +3410,7 @@ fn variant_floorplan(env: &Env, v: &Variant) -> Result<FloorplanRecord> {
 fn flow_steps_text(
     env: &Env,
     fp: &FloorplanRecord,
-    sdc: &Path,
+    cons: &super::synth::Constraints,
     flow: (&crate::corpus::Job, &[PathBuf], Option<&serde_json::Value>),
     equiv_inputs: (&str, &[PathBuf]),
 ) -> Result<(String, Vec<String>, bool)> {
@@ -3409,12 +3420,14 @@ fn flow_steps_text(
         libertys: libertys.to_vec(),
         black_boxes: flow.2,
     });
+    // The flow of a chip floorplan ends with the DEF of the floorplan.
+    let chip = fp.chip.is_some();
     let back = back_steps_with(
-        &super::synth::Constraints::one(sdc),
+        cons,
         fp,
         env.tap,
-        env.cts,
-        env.route,
+        env.cts.filter(|_| !chip),
+        env.route.filter(|_| !chip),
         TimerSteps::new(env.timer_knobs, &env.o.timing()),
         equiv.as_ref(),
     )?;
@@ -3477,106 +3490,109 @@ fn check_equiv_entry(env: &Env, v: &Variant) -> Result<()> {
 
 /// Builds the flow file and the knobs of a variant, shared by both thread runs.
 ///
-/// `sdc_period_ps` is the clock period the copy of the constraint file takes, when it differs
-/// from the file of the package (`Period::in_sdc`).
-fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepared> {
+/// The job, constraints and libraries come from [`variant_inputs`]. A variant with a row for the
+/// kit in `bench/corpus/rtl-bench-floorplan.toml` gets the floorplan of a chip; any other variant
+/// gets the floorplan of the corpus (utilisation and, with memory macros, their views and
+/// placement).
+///
+/// `period` is the clock period of the run; the copy of a constraint file written for one kit
+/// takes it when it differs from the one of the file (`Period::in_sdc`).
+fn prepare(env: &Env, v: &Variant, period: Option<&super::manifest::Period>) -> Result<Prepared> {
     check_equiv_entry(env, v)?;
-    let dir = v.package_dir(env.pkg)?;
-    let mut list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
-    // A source the corpus reads from a copy (`bench/corpus/pulp-replace.toml`) is under the root
-    // `CORPUS`.
-    let corpus = env.root.join(filelist::CORPUS_DIR);
-    let replaced = filelist::replace_sources(
-        &mut list,
-        &filelist::replacements()?,
-        env.pkg,
-        &corpus,
-        &v.id,
-    )?;
-    let mut job = filelist::job(env.pkg, &list, &v.top)?;
-    job.knobs = slang_args::translate(&v.slang_args)?.knobs;
-    if replaced {
-        job.roots.push(format!("CORPUS={}", corpus.display()));
-    }
     let work = work_dir(env, &v.id);
     std::fs::create_dir_all(&work)?;
-    let sdc = dir.join("asap7/default.sdc");
-    if !sdc.is_file() {
-        bail!("no {}", sdc.display());
+    let chip_data = chip::ChipData::builtin()?;
+    let chip_row = chip_data.row(&v.id, env.o.kit);
+    if chip_row.is_some() && env.o.equiv.is_some() {
+        bail!(
+            "the chip floorplan of {} has no netlist check (--equiv)",
+            v.id
+        );
     }
+    let files = arm_files_dir(env, &v.id);
+    let from = env.o.arm.from.is_some();
+    let views_dir = files
+        .as_ref()
+        .map_or_else(|| work.join("views"), |d| d.join("views"));
     // The design-rule steps build a timer, which refuses a driving cell the kit does not have
-    // (`TIM0205`); the mapper ignores it. As `synth.rs` does, the flow reads the copy of the
-    // constraint file with the reference driving cell and load and the units of the kit.
+    // (`TIM0205`); the mapper ignores it. The flow reads the copy of the constraint file with the
+    // reference driving cell and load and the units of the kit.
     //
     // The overlay of the corpus (`pulp-sdc.toml`) is read by the front runs only: with it the
     // clock tree step of the full flow fails on the design that has one (#1444), so the full
     // flow reads the package file as it is until that is fixed.
-    let package = if env.o.front.measures() {
-        super::sdc_overlay::package_sdc(&sdc, &v.id, env.o.kit)?
-    } else {
-        read(&sdc)?
-    };
-    // The ports the wrapper top leaves out are not in the constraint file either.
-    let package = if v.top == super::sdc_overlay::NOPROBE_TOP {
-        super::sdc_overlay::without_probe_ports(&package)
-    } else {
-        package
-    };
-    let text = timing::kit_sdc(
-        &package,
-        &env.buffering_kit.sdc_units(env.o.kit),
-        sdc_period_ps,
+    let inputs = variant_inputs(
+        &env.input_env(),
+        v,
+        period,
+        &SdcPolicy {
+            overlay: env.o.front.measures(),
+            copy: true,
+            noprobe: true,
+        },
+        &views_dir,
+        from,
+        &|text| place_sdc(files.as_deref(), from, text, &work),
     )?;
-    let files = arm_files_dir(env, &v.id);
-    let from = env.o.arm.from.is_some();
-    let sdc = place_sdc(files.as_deref(), from, &text, &work)?;
     if let (true, Some(dir)) = (from, &files) {
         check_freeze_stamp(dir, &v.id, env.sc)?;
     }
     let mut fp = variant_floorplan(env, v)?;
-    let mut sclibs = env.sclibs.to_vec();
-    let mut libertys = env.libertys.to_vec();
-    let mut black_boxes = None;
-    if !v.macros.is_empty() {
+    let mut die_record = None;
+    if let Some(row) = chip_row {
+        fp.buffer_order = BufferOrder::Synthesis;
+        fp.chip = Some(chip::chip_record(env.root, row)?);
+        // The macros are the stub views of the variant; the pad cells of an adapter are black
+        // boxes too, and are no macro.
+        if let Some(m) = chip::macro_record(env.o.kit, row, v, &inputs.libs, env.sclibs.len())? {
+            fp.macros = Some(m);
+        }
+    } else if let Some(views) = &inputs.views {
         let data = super::macros::MacroData::builtin()?;
-        let views_dir = files
-            .as_ref()
-            .map_or_else(|| work.join("views"), |d| d.join("views"));
-        let views = if from {
-            data.frozen_views(&v.id, env.o.kit, &views_dir)?
-        } else {
-            data.views(&v.id, env.o.kit, env.sc, &views_dir)?
-        };
         for s in &views.summaries {
             println!("{}: {s}", v.id);
         }
-        let (hand, record) = macro_record(env, &data, &v.id, &views)?;
-        sclibs.extend(views.sclibs);
-        libertys.extend(views.files.values().map(|f| f.1.clone()));
-        black_boxes = Some(views.black_boxes);
+        let (hand, record) = macro_record(env, &data, &v.id, views)?;
         fp.pdn = env.pdn.map(PdnKit::for_macros);
         fp.hand = hand;
+        die_record = Some(record.clone());
         fp.macros = Some(record);
     }
     std::fs::write(
         work.join(KEPT_FLOORPLAN),
         serde_json::to_string_pretty(&fp)? + "\n",
     )?;
+    let chip = fp.chip.is_some();
     let (back, dont_use, split) = flow_steps_text(
         env,
         &fp,
-        &sdc,
-        (&job, &sclibs, black_boxes.as_ref()),
-        (&v.top, &libertys),
+        &inputs.cons,
+        (
+            &inputs.job,
+            &inputs.libs.sclibs,
+            inputs.libs.black_boxes.as_ref(),
+        ),
+        (&v.top, &inputs.libs.libertys),
     )?;
-    let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
+    let flow_text = flow_text_with(
+        &inputs.job,
+        &inputs.libs.sclibs,
+        &back,
+        inputs.libs.black_boxes.as_ref(),
+    )?;
     let flow = work.join("flow.toml");
     let arm = match (from, &files) {
         (true, Some(dir)) => arm_sets_of(env, &flow_text, dir, fp.macro_flow())?,
         _ => super::arm_sets::ArmSets::default(),
     };
     std::fs::write(&flow, flow_text)?;
-    let mut sets = set_args_with(&v.id, &job.knobs, &dont_use, env.buffering_kit, env.equiv)?;
+    let mut sets = set_args_with(
+        &v.id,
+        &inputs.job.knobs,
+        &dont_use,
+        env.buffering_kit,
+        env.equiv,
+    )?;
     sets.extend(super::scan::flow_sets(fp.scan_ports.as_ref()));
     let sets = if split { without_dont_use(sets) } else { sets };
     std::fs::write(work.join("sets.txt"), super::synth::sets_text(&sets))?;
@@ -3585,9 +3601,10 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         flow,
         sets,
         macros: fp.macro_flow(),
-        macro_record: fp.macros.clone(),
+        macro_record: die_record,
         utilisation: fp.utilisation,
         arm,
+        chip,
     })
 }
 
@@ -3603,7 +3620,7 @@ fn arm_sets_of(
         .map_err(|d| anyhow::anyhow!("registry: {}", d.message))?;
     let flow = sc_app::flow::Flow::parse(flow_text, "flow.toml", &reg)
         .map_err(|d| anyhow::anyhow!("flow: {}", d.message))?;
-    let all = flow_steps(env, macros);
+    let all = flow_steps(env, macros, false);
     let remap_timing = env
         .o
         .extra_sets
@@ -3779,7 +3796,7 @@ fn run_thread(
     let mut sets = p.sets.clone();
     sets.extend(["--set".to_owned(), format!("run.threads={threads}")]);
     sets.extend(run_set_args(env.o, v.sky130_period_ps, &p.arm.moved));
-    let all = flow_steps(env, p.macros);
+    let all = flow_steps(env, p.macros, p.chip);
     let cap_kib = env.mem_cap_mib * 1024;
     let stage_of = budget::stage_of(plan, &all);
     let mut rows: Vec<StepRow> = Vec::new();
@@ -3914,10 +3931,7 @@ fn run_thread(
             status = Status::Error;
             flat_err = Some(m);
         }
-        if env.o.corpus == Corpus::RtlBench
-            && matches!(*step, "drc_after" | "timing_flat")
-            && status == Status::Ok
-        {
+        if p.chip && matches!(*step, "drc_after" | "timing_flat") && status == Status::Ok {
             let counts = code_counts(&log, "TIM");
             // The constraints are accepted on the flat design: no object of them is missing, so
             // `TIM0103` (a clock that no source reaches) does not occur.
@@ -4405,21 +4419,14 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     println!("{}: run ({} cells)", v.id, v.size);
     let load_start = load_average();
     let work = work_dir(env, &v.id);
-    // The rtl-bench corpus takes its clocks from the constraint files of the package.
-    let period = match env.o.corpus {
-        Corpus::Pulp => v.period_ps(env.o.kit, env.o.period_ps),
-        Corpus::RtlBench => Ok(None),
-    };
+    let period = v.period_ps(env.o.kit, env.o.period_ps);
     let prepared = match &period {
-        Ok(p) => match env.o.corpus {
-            Corpus::Pulp => prepare(env, v, p.as_ref().filter(|p| p.in_sdc).map(|p| p.ps)),
-            Corpus::RtlBench => chip::prepare(env, v),
-        },
+        Ok(p) => prepare(env, v, p.as_ref()),
         Err(e) => Err(anyhow::anyhow!("{e:#}")),
     };
     let period = period.ok().flatten();
     let prepared = prepared.and_then(|p| {
-        let all = flow_steps(env, p.macros);
+        let all = flow_steps(env, p.macros, p.chip);
         let plan = match env.o.cpu_limit_s {
             Some(c) => budget::whole(all[0], c),
             None => env.budgets.plan(kit_name(env.o.kit), &v.id, &all)?,
@@ -4431,7 +4438,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
             let (step, status, first_error, error_code) = fail;
             return Row {
-                design_id: env.o.corpus.design_id(&v.id),
+                design_id: crate::pulp::set::design_id(&v.id),
                 cells_estimate: v.cells,
                 status,
                 failed_step: Some(step),
@@ -4474,7 +4481,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         Ok(p) => p,
     };
     let (prepared, plan) = prepared;
-    let all = flow_steps(env, prepared.macros);
+    let all = flow_steps(env, prepared.macros, prepared.chip);
     let dirs = run_dirs(&prepared.work, env.o.threads, env.o.compare);
     let two_runs = dirs.len() > 1;
     let outcomes: Vec<ThreadOutcome> = dirs
@@ -4558,7 +4565,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             (None, None) => (Status::Ok, None, None, None),
         };
     Row {
-        design_id: env.o.corpus.design_id(&v.id),
+        design_id: crate::pulp::set::design_id(&v.id),
         cells_estimate: v.cells,
         status,
         failed_step,
@@ -4656,26 +4663,64 @@ fn pairs(s: &Sweep) -> Vec<(String, String)> {
 
 /// The variants to run and the ones skipped, with the reason printed: `select` (elaborate.rs)
 /// first (it skips a variant without the `elaborate` target, or above `max_cells`), then the
-/// variants without the `pnr` target (an SDC and no memory macro) too, with their own reason.
-fn select_pnr<'a>(
-    m: &'a Manifest,
-    ids: &[String],
-    max_cells: u64,
-    max_size: &str,
-) -> Result<(Vec<&'a Variant>, Vec<Skipped>)> {
-    let (all, mut skipped) = select(m, ids, max_cells, max_size)?;
-    let mut variants = Vec::new();
-    for v in all {
-        if v.targets.iter().any(|t| t == "pnr") {
-            variants.push(v);
-        } else {
-            skipped.push(Skipped {
-                design_id: format!("pulp/{}", v.id),
-                reason: "the pnr target does not apply".to_owned(),
-            });
-        }
+/// Why variant `v` does not run place and route in this sweep, if it does not: `sram` is whether it
+/// has views of the sram generator and `chip` whether it has a chip floorplan for the kit.
+fn pnr_skip_reason(v: &rtl_bench::Variant, sram: bool, chip: bool, o: &Options) -> Option<String> {
+    if !v.blocks.is_empty() {
+        Some("blocks: synthesis only".to_owned())
+    } else if !v.pnr {
+        Some("the pnr target does not apply".to_owned())
+    } else if !v.macros.is_empty() && !sram && !chip {
+        Some(format!(
+            "no row for {} in {} for its memory macros",
+            o.kit.id(),
+            chip::FLOORPLAN
+        ))
+    } else if chip && (o.record || o.compare) {
+        Some("the chip floorplan takes neither --record nor pnr-determinism".to_owned())
+    } else {
+        None
     }
-    Ok((variants, skipped))
+}
+
+/// The variants to run and the ones skipped with the reason: those of the manifest that run place
+/// and route (`pnr` of their row in `bench/corpus/rtl-bench-periods.toml`) and have a clock
+/// period for the kit. A variant with memory macros that has no views of the sram generator needs
+/// the chip floorplan of its row in `bench/corpus/rtl-bench-floorplan.toml`; a chip floorplan
+/// takes neither `--record` nor `pnr-determinism`.
+fn select_variants(root: &Path, o: &Options) -> Result<(Vec<Variant>, Vec<Skipped>)> {
+    let pkg = crate::pulp::set::package()?;
+    let manifest = super::set::MANIFEST;
+    let rtl = rtl_bench::Manifest::parse(&read(&root.join(manifest))?)?;
+    if rtl_bench::generate(&pkg)? != rtl {
+        bail!("{manifest} differs from the package; run `cargo xtask bench corpus manifest`");
+    }
+    let (all, mut skipped) = select_in(&rtl.variant, &o.variants, o.max_cells, &o.max_size)?;
+    let chips = chip::ChipData::builtin()?;
+    let views = super::macros::MacroData::builtin()?;
+    let mut run = Vec::new();
+    for v in all {
+        let row = chips.row(&v.id, o.kit).is_some();
+        if let Some(reason) = pnr_skip_reason(v, views.has_views(&v.id), row, o) {
+            skipped.push(Skipped {
+                design_id: super::set::design_id(&v.id),
+                reason,
+            });
+            continue;
+        }
+        let mut shaped = pulp_shaped(v);
+        // The memory-stub copy of cva6.default also holds the wrapper `cva6_noprobe`, the top of
+        // this flow: `rvfi_probes_o` is verification-only (the RTL says it may be left open) and
+        // the coprocessor interface is unused in the default configuration, so a chip has
+        // neither as pins.
+        if shaped.id == super::sdc_overlay::NOPROBE_VARIANT {
+            super::sdc_overlay::NOPROBE_TOP.clone_into(&mut shaped.top);
+        }
+        run.push(shaped);
+    }
+    let (run, more) = with_period(run, o.kit, o.period_ps);
+    skipped.extend(more);
+    Ok((run, skipped))
 }
 
 /// The clock tree data and the wire estimate of the flow on `kit`: the estimate of
@@ -4703,9 +4748,6 @@ fn flow_cts_and_wire(
     reason = "the sweep set-up and the result file in one place, as `synth.rs`'s `run`"
 )]
 pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
-    if o.corpus != Corpus::Pulp && super::scan::on(&o.extra_sets) {
-        bail!("--set corpus.scan=true is for the PULP corpus only");
-    }
     if o.extra_sets.iter().any(|x| x.starts_with("run.threads=")) {
         bail!("--set run.threads is refused: the thread count is the option --threads");
     }
@@ -4741,36 +4783,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if o.macro_def.is_some() && o.macro_placer.as_deref().is_some_and(|p| p != MIXED) {
         bail!("--macro-def and --macro-placer are two sources of macro positions; give one");
     }
-    if o.corpus == Corpus::RtlBench && (o.kit != Kit::Sky130 || o.compare || o.record) {
-        bail!(
-            "--corpus rtl-bench runs the chip floorplan on sky130 only, and takes neither --record nor pnr-determinism"
-        );
-    }
     let budgets = budget::Budgets::load()?;
-    let pkg = o.corpus.package()?;
-    let (variants, skipped): (Vec<Variant>, Vec<Skipped>) = match o.corpus {
-        Corpus::Pulp => {
-            let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
-            if generate(&pkg)? != m {
-                bail!(
-                    "{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`"
-                );
-            }
-            let (run, skipped) = select_pnr(&m, &o.variants, o.max_cells, &o.max_size)?;
-            // The memory-stub copy of cva6.default also holds the wrapper `cva6_noprobe`, the top
-            // of this flow: `rvfi_probes_o` is verification-only (the RTL says it may be left
-            // open) and the coprocessor interface is unused in the default configuration, so a
-            // chip has neither as pins.
-            let mut run: Vec<Variant> = run.into_iter().cloned().collect();
-            for v in &mut run {
-                if v.id == super::sdc_overlay::NOPROBE_VARIANT {
-                    super::sdc_overlay::NOPROBE_TOP.clone_into(&mut v.top);
-                }
-            }
-            (run, skipped)
-        }
-        Corpus::RtlBench => chip::select(root, &pkg, o)?,
-    };
+    let (variants, skipped) = select_variants(root, o)?;
     check_arm_folders(o, &variants)?;
     // The compiled library of the kit is one file of the checkout, built again by every run with
     // the binary of the run, so two arms of one checkout, whose binaries may differ, must not run
@@ -4779,7 +4793,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let _library_lock = (o.arm.freeze.is_some() || o.arm.from.is_some() || o.arm.sc.is_some())
         .then(|| lock_library(root))
         .transpose()?;
-    let out_dir = super::results::output_dir_of(root, o.corpus, o.dry, o.record)?;
+    let out_dir = super::results::output_dir_of(root, o.dry, o.record)?;
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
     }
@@ -4829,6 +4843,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let areas = liberty_files_cells(&kit.libertys)?;
     let dont_use = kit.dont_use.clone();
     let synth_dont_use = kit.synth_dont_use.clone();
+    let pkg = crate::pulp::set::package()?;
     let version = read(&pkg.join("VERSION"))?.trim().to_owned();
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -4842,7 +4857,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let logs = o
         .logs
         .clone()
-        .unwrap_or_else(|| root.join(o.corpus.logs_dir()).join(&sweep_id));
+        .unwrap_or_else(|| root.join(crate::pulp::set::logs_dir()).join(&sweep_id));
     std::fs::create_dir_all(&logs)?;
     let exe = std::env::current_exe().context("the xtask binary")?;
     let machine = machine();
@@ -4865,7 +4880,6 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         sc: &sc,
         sclibs: &kit.sclibs,
         libertys: &kit.libertys,
-        pkg: &pkg,
         logs: &logs,
         dont_use: &dont_use,
         synth_dont_use: &synth_dont_use,
@@ -4938,15 +4952,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             path.strip_prefix(root).unwrap_or(&path).display()
         );
         if let Some(out) = &o.summary {
-            summary::write(
-                root,
-                out,
-                o.corpus,
-                &sweep.target_id,
-                &path,
-                &pairs(&sweep),
-                |t| Ok(pairs(&Sweep::parse(t)?)),
-            )?;
+            summary::write(root, out, &sweep.target_id, &path, &pairs(&sweep), |t| {
+                Ok(pairs(&Sweep::parse(t)?))
+            })?;
         }
     }
     if o.front == FrontMode::FrontAt {
@@ -5183,17 +5191,16 @@ mod tests {
         let e = check_equiv(&o).unwrap_err().to_string();
         assert!(e.contains("front"), "{e}");
         o.front = FrontMode::Off;
-        o.corpus = Corpus::RtlBench;
+        o.flow = Flow::Orfs;
         let e = check_equiv(&o).unwrap_err().to_string();
         assert!(
-            e.contains("PULP corpus") && e.contains("pulp-equiv.toml"),
+            e.contains("flow of our tool") && e.contains("pulp-equiv.toml"),
             "{e}"
         );
     }
 
     fn options_for_arm() -> Options {
         Options {
-            corpus: Corpus::Pulp,
             variants: Vec::new(),
             max_cells: u64::MAX,
             max_size: "x".into(),
@@ -6732,7 +6739,6 @@ mod tests {
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
-            corpus: Corpus::Pulp,
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -7646,6 +7652,7 @@ mod tests {
             macro_record: macros,
             utilisation: FLOORPLAN_UTILISATION,
             arm: crate::pulp::arm_sets::ArmSets::default(),
+            chip: false,
         }
     }
 
@@ -7990,46 +7997,42 @@ mod tests {
     }
 
     #[test]
-    fn a_variant_without_the_pnr_target_is_skipped_with_its_own_reason() {
-        // `select` (elaborate.rs) already skips a variant without `elaborate`, or above
-        // `max_size`; a variant with `elaborate` and `synth` but not `pnr` (a memory macro, or
-        // no SDC) needs the reason this module adds.
-        let m = Manifest {
-            variant: vec![
-                variant("a.x", 20_000, "20k", &["sram"], &["elaborate", "synth"]),
-                variant(
-                    "b.y",
-                    30_000,
-                    "30k",
-                    &[],
-                    &["elaborate", "synth", "full-flow", "pnr"],
-                ),
-                variant(
-                    "c.z",
-                    10_000_000,
-                    "10M",
-                    &[],
-                    &["elaborate", "synth", "pnr"],
-                ),
-            ],
-        };
-        let (run, skipped) = select_pnr(&m, &[], 5_000_000, "5M").unwrap();
+    fn a_variant_that_does_not_run_place_and_route_is_skipped_with_its_own_reason() {
+        let m = rtl_bench::Manifest::parse(
+            &std::fs::read_to_string(crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"))
+                .unwrap(),
+        )
+        .unwrap();
+        let get = |id: &str| m.variant.iter().find(|v| v.id == id).unwrap();
+        let mut o = options_for_arm();
+        o.kit = Kit::Sky130;
+        // A variant of the place and route set runs.
+        assert_eq!(pnr_skip_reason(get("ibex.minimal"), false, false, &o), None);
+        // Blocks are synthesis only, whatever else the row says.
         assert_eq!(
-            run.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
-            ["b.y"]
+            pnr_skip_reason(get("occamy.q2c2_blocks"), false, true, &o).as_deref(),
+            Some("blocks: synthesis only")
         );
+        // A variant that is not in the set.
         assert_eq!(
-            skipped,
-            [
-                Skipped {
-                    design_id: "pulp/c.z".into(),
-                    reason: "10M cells is above --max-size 5M".into(),
-                },
-                Skipped {
-                    design_id: "pulp/a.x".into(),
-                    reason: "the pnr target does not apply".into(),
-                },
-            ]
+            pnr_skip_reason(get("occamy.q2c2"), false, true, &o).as_deref(),
+            Some("the pnr target does not apply")
+        );
+        // Memory macros need views of the sram generator or a chip floorplan.
+        let ot = get("opentitan.earlgrey");
+        assert!(ot.pnr && !ot.macros.is_empty());
+        assert_eq!(
+            pnr_skip_reason(ot, false, false, &o).as_deref(),
+            Some(
+                "no row for sky130 in bench/corpus/rtl-bench-floorplan.toml for its memory macros"
+            )
+        );
+        assert_eq!(pnr_skip_reason(ot, true, false, &o), None);
+        assert_eq!(pnr_skip_reason(ot, false, true, &o), None);
+        o.record = true;
+        assert_eq!(
+            pnr_skip_reason(ot, false, true, &o).as_deref(),
+            Some("the chip floorplan takes neither --record nor pnr-determinism")
         );
     }
 
@@ -8048,7 +8051,6 @@ mod tests {
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
-            corpus: Corpus::Pulp,
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -8115,7 +8117,6 @@ mod tests {
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
-            corpus: Corpus::Pulp,
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -8143,21 +8144,32 @@ mod tests {
         assert!(!e.to_string().contains("--period-ps"), "{e}");
     }
 
+    /// The variant `id` of the checked-in manifest in the shape of the sweep, read from the copy
+    /// under `root`.
+    fn shaped_variant(root: &Path, id: &str) -> Variant {
+        pulp_shaped(&rtl_bench::variant_of(root, id).unwrap())
+    }
+
     #[test]
     #[allow(clippy::too_many_lines, reason = "one flow file and its checks")]
     fn the_flow_sdc_of_a_sky130_variant_has_its_period_and_the_ratios_of_its_clocks() {
+        if std::env::var_os("SC_RTL_BENCH").is_none() {
+            eprintln!("skipped: SC_RTL_BENCH is not set (nix develop .#synth)");
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
-        let pkg = tmp.path().join("pkg");
-        let dir = pkg.join("a/variants/p");
-        std::fs::create_dir_all(dir.join("asap7")).unwrap();
-        std::fs::write(dir.join("filelist.f"), "a.sv\n").unwrap();
-        std::fs::write(dir.join("a.sv"), "module t; endmodule\n").unwrap();
-        std::fs::write(
-            dir.join("asap7/default.sdc"),
-            "set clk_period 500\ncreate_clock -name m -period $clk_period a\n\
-             create_clock -name slow -period 8000 b\n",
+        let manifest = tmp.path().join("bench/corpus/rtl-bench.toml");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::copy(
+            crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"),
+            &manifest,
         )
         .unwrap();
+        let p8 = crate::pulp::manifest::Period {
+            ps: 8000,
+            source: "test".to_owned(),
+            in_sdc: true,
+        };
         let logs = tmp.path().join("logs");
         let kit = BufferingKit {
             buffers: vec![],
@@ -8190,7 +8202,6 @@ mod tests {
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
-            corpus: Corpus::Pulp,
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -8216,7 +8227,6 @@ mod tests {
             sc: Path::new("/nonexistent/siliconcraft"),
             sclibs: &[],
             libertys: &[],
-            pkg: &pkg,
             logs: &logs,
             dont_use: &[],
             synth_dont_use: &[],
@@ -8234,34 +8244,12 @@ mod tests {
             timer_knobs: "",
             equiv: &BTreeMap::new(),
         };
-        let mut v = crate::pulp::manifest::Variant {
-            id: "a.p".into(),
-            base: None,
-            design: "D".into(),
-            description: "d".into(),
-            top: "t".into(),
-            size: "20k".into(),
-            cells: 20_000,
-            period: "1.0 ns".into(),
-            asap7_period_ps: Some(500),
-            sky130_period_ps: None,
-            sky130_period_source: None,
-            sky130_min_ps: None,
-            sky130_min_source: None,
-            orfs_min_ps: None,
-            orfs_min_source: None,
-            pnr_relaxed_ps: None,
-            pnr_relaxed_source: None,
-            technologies: vec![],
-            slang_args: vec![],
-            macros: vec![],
-            targets: vec!["pnr".into()],
-            blocks: vec![],
-        };
+        let mut v = shaped_variant(tmp.path(), "serial_link.default");
         // The later steps of the preparation may fail in this stub environment; the constraint
         // copy is written before them.
-        let _ = prepare(&env, &v, Some(8000));
-        let text = std::fs::read_to_string(logs.join("a.p").join(KEPT_SDC)).unwrap();
+        let _ = prepare(&env, &v, Some(&p8));
+        let text =
+            std::fs::read_to_string(logs.join("serial_link.default").join(KEPT_SDC)).unwrap();
         // The placed order reaches the floorplan record and the flow file: the record says
         // `placed` and every step of the flow list is a step of the file.
         let placed = Options {
@@ -8270,12 +8258,12 @@ mod tests {
             ..o.clone()
         };
         let env_placed = Env { o: &placed, ..env };
-        let _ = prepare(&env_placed, &v, Some(8000));
-        let work = logs.join("a.p");
+        let _ = prepare(&env_placed, &v, Some(&p8));
+        let work = logs.join("serial_link.default");
         let fp = std::fs::read_to_string(work.join(KEPT_FLOORPLAN)).unwrap();
         assert!(fp.contains("\"buffer_order\": \"placed\""), "{fp}");
         let flow = std::fs::read_to_string(work.join("flow.toml")).unwrap();
-        for name in super::flow_steps(&env_placed, MacroFlow::None) {
+        for name in super::flow_steps(&env_placed, MacroFlow::None, false) {
             // The fill steps are left out when the kit has no fill cells.
             if FILL_STEPS.iter().any(|(p, _)| *p == name) {
                 continue;
@@ -8303,11 +8291,11 @@ mod tests {
             ..o.clone()
         };
         let env_rtl = Env { o: &traced, ..env };
-        let names = super::flow_steps(&env_rtl, MacroFlow::None);
+        let names = super::flow_steps(&env_rtl, MacroFlow::None, false);
         let tail: Vec<&str> = RTL_STEPS.iter().map(|s| s.0).collect();
         assert_eq!(names[names.len() - 8..], tail[..]);
-        assert!(!super::flow_steps(&env, MacroFlow::None).contains(&"replay_cts_muldiv"));
-        let _ = prepare(&env_rtl, &v, Some(8000));
+        assert!(!super::flow_steps(&env, MacroFlow::None, false).contains(&"replay_cts_muldiv"));
+        let _ = prepare(&env_rtl, &v, Some(&p8));
         let fp = std::fs::read_to_string(work.join(KEPT_FLOORPLAN)).unwrap();
         assert!(
             fp.contains("/t/muldiv/trace.fst") && fp.contains("\"begin\": 22"),
@@ -8317,7 +8305,10 @@ mod tests {
         assert!(flow.contains("path = \"replay_cts_muldiv\""), "{flow}");
         assert!(flow.contains("after = \"timing_cts\""), "{flow}");
         assert!(text.contains("set clk_period 8\n"), "{text}");
-        assert!(text.contains("-name slow -period 128 b"), "{text}");
+        assert!(
+            text.contains("-name slink_rcv_clk -period 128 [get_ports slink_rcv_clk_i]"),
+            "{text}"
+        );
         // A variant without a period never reaches the copy.
         v.sky130_period_ps = None;
         let e = v.period_ps(Kit::Sky130, None).unwrap_err();
@@ -8327,17 +8318,23 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines, reason = "one flow file and its checks")]
     fn the_front_runs_of_the_pnr_flow_read_the_overlay_and_the_full_flow_does_not() {
+        if std::env::var_os("SC_RTL_BENCH").is_none() {
+            eprintln!("skipped: SC_RTL_BENCH is not set (nix develop .#synth)");
+            return;
+        }
         let tmp = tempfile::tempdir().unwrap();
-        let pkg = tmp.path().join("pkg");
-        let dir = pkg.join("serial_link/variants/default");
-        std::fs::create_dir_all(dir.join("asap7")).unwrap();
-        std::fs::write(dir.join("filelist.f"), "a.sv\n").unwrap();
-        std::fs::write(dir.join("a.sv"), "module t; endmodule\n").unwrap();
-        std::fs::write(
-            dir.join("asap7/default.sdc"),
-            "set clk_period 500\ncreate_clock -name m -period $clk_period a\n",
+        let manifest = tmp.path().join("bench/corpus/rtl-bench.toml");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::copy(
+            crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"),
+            &manifest,
         )
         .unwrap();
+        let p8 = crate::pulp::manifest::Period {
+            ps: 8000,
+            source: "test".to_owned(),
+            in_sdc: true,
+        };
         let logs = tmp.path().join("logs");
         let kit = BufferingKit {
             buffers: vec![],
@@ -8370,7 +8367,6 @@ mod tests {
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
-            corpus: Corpus::Pulp,
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -8396,7 +8392,6 @@ mod tests {
             sc: Path::new("/nonexistent/siliconcraft"),
             sclibs: &[],
             libertys: &[],
-            pkg: &pkg,
             logs: &logs,
             dont_use: &[],
             synth_dont_use: &[],
@@ -8414,35 +8409,12 @@ mod tests {
             timer_knobs: "",
             equiv: &BTreeMap::new(),
         };
-        let v = crate::pulp::manifest::Variant {
-            id: "serial_link.default".into(),
-            base: None,
-            design: "D".into(),
-            description: "d".into(),
-            top: "t".into(),
-            size: "20k".into(),
-            cells: 20_000,
-            period: "1.0 ns".into(),
-            asap7_period_ps: Some(500),
-            sky130_period_ps: None,
-            sky130_period_source: None,
-            sky130_min_ps: None,
-            sky130_min_source: None,
-            orfs_min_ps: None,
-            orfs_min_source: None,
-            pnr_relaxed_ps: None,
-            pnr_relaxed_source: None,
-            technologies: vec![],
-            slang_args: vec![],
-            macros: vec![],
-            targets: vec!["pnr".into()],
-            blocks: vec![],
-        };
+        let v = shaped_variant(tmp.path(), "serial_link.default");
         // The later steps of the preparation may fail in this stub environment; the constraint
         // copy is written before them.
         let kept = logs.join("serial_link.default").join(KEPT_SDC);
         // The full flow (no front) reads the package file as it is (#1444).
-        let _ = prepare(&env, &v, Some(8000));
+        let _ = prepare(&env, &v, Some(&p8));
         let text = std::fs::read_to_string(&kept).unwrap();
         assert!(!text.contains("clk_slow"), "{text}");
         std::fs::remove_file(&kept).unwrap();
@@ -8453,7 +8425,7 @@ mod tests {
                 ..o.clone()
             };
             let env_front = Env { o: &front, ..env };
-            let _ = prepare(&env_front, &v, Some(8000));
+            let _ = prepare(&env_front, &v, Some(&p8));
             let text = std::fs::read_to_string(&kept).unwrap();
             assert!(
                 text.contains("create_generated_clock -name clk_slow"),
@@ -8704,14 +8676,17 @@ mod tests {
     #[test]
     fn the_committed_budgets_cover_the_flow_of_every_sky130_pnr_variant() {
         let b = budget::Budgets::load().unwrap();
-        let m =
-            Manifest::parse(&read(&crate::xtask_dir().join("..").join(MANIFEST)).unwrap()).unwrap();
+        let m = rtl_bench::Manifest::parse(
+            &read(
+                &crate::xtask_dir()
+                    .join("..")
+                    .join(super::super::set::MANIFEST),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         let mut seen = 0;
-        for v in m
-            .variant
-            .iter()
-            .filter(|v| v.targets.iter().any(|t| t == "pnr"))
-        {
+        for v in m.variant.iter().filter(|v| v.pnr) {
             for macros in [MacroFlow::None, MacroFlow::Mixed] {
                 let all = steps_with(true, true, macros, true);
                 let p = b.plan("sky130", &v.id, &all).unwrap();
@@ -9146,7 +9121,6 @@ mod tests {
             threads: 1,
             compare: true,
             extra_sets: Vec::new(),
-            corpus: Corpus::Pulp,
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -9675,7 +9649,6 @@ mod tests {
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
-            corpus: Corpus::Pulp,
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -9880,7 +9853,6 @@ mod tests {
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
-            corpus: Corpus::Pulp,
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -9920,7 +9892,6 @@ mod tests {
         let e = check_rtl_trace(&o).unwrap_err();
         assert!(e.to_string().contains("timing_cts"), "{e}");
         for edit in [
-            |o: &mut Options| o.corpus = Corpus::RtlBench,
             |o: &mut Options| o.flow = Flow::Orfs,
             |o: &mut Options| o.front = FrontMode::Front,
         ] {
@@ -9952,31 +9923,21 @@ mod tests {
     }
 
     #[test]
-    fn the_default_order_is_placed_for_our_flow_on_pulp_sky130() {
+    fn the_default_order_is_placed_for_our_flow_on_sky130() {
         use BufferOrder::{Placed, Synthesis};
-        let r = |c, f, k, s| resolve_order(None, c, f, k, s);
-        assert_eq!(r(Corpus::Pulp, Flow::Ours, Kit::Sky130, false), Placed);
-        assert_eq!(r(Corpus::Pulp, Flow::Ours, Kit::Asap7, false), Synthesis);
-        assert_eq!(r(Corpus::Pulp, Flow::Orfs, Kit::Sky130, false), Synthesis);
-        assert_eq!(
-            r(Corpus::RtlBench, Flow::Ours, Kit::Sky130, false),
-            Synthesis
-        );
-        assert_eq!(r(Corpus::Pulp, Flow::Ours, Kit::Sky130, true), Synthesis);
+        let r = |f, k, s| resolve_order(None, f, k, s);
+        assert_eq!(r(Flow::Ours, Kit::Sky130, false), Placed);
+        assert_eq!(r(Flow::Ours, Kit::Asap7, false), Synthesis);
+        assert_eq!(r(Flow::Orfs, Kit::Sky130, false), Synthesis);
+        assert_eq!(r(Flow::Ours, Kit::Sky130, true), Synthesis);
         // A given order wins.
-        let g = resolve_order(
-            Some(Synthesis),
-            Corpus::Pulp,
-            Flow::Ours,
-            Kit::Sky130,
-            false,
-        );
+        let g = resolve_order(Some(Synthesis), Flow::Ours, Kit::Sky130, false);
         assert_eq!(g, Synthesis);
     }
 
     #[test]
-    fn the_placed_order_is_refused_off_the_pulp_corpus_with_orfs_and_with_front_summary() {
-        let mk = |corpus, flow, order| Options {
+    fn the_placed_order_is_refused_with_orfs_and_with_front_summary() {
+        let mk = |flow, order| Options {
             variants: Vec::new(),
             max_cells: 1,
             max_size: "1".into(),
@@ -9989,7 +9950,6 @@ mod tests {
             threads: 1,
             compare: false,
             extra_sets: Vec::new(),
-            corpus,
             stop_after: None,
             front: FrontMode::Off,
             front_at: Vec::new(),
@@ -10008,26 +9968,17 @@ mod tests {
             summary: None,
         };
         let placed = BufferOrder::Placed;
-        let e = check_buffer_order(&mk(Corpus::RtlBench, Flow::Ours, placed), false).unwrap_err();
-        assert!(e.to_string().contains("PULP corpus only"), "{e}");
-        let e = check_buffer_order(&mk(Corpus::Pulp, Flow::Orfs, placed), false).unwrap_err();
+        let e = check_buffer_order(&mk(Flow::Orfs, placed), false).unwrap_err();
         assert!(e.to_string().contains("flow of ORFS"), "{e}");
-        let e = check_buffer_order(&mk(Corpus::Pulp, Flow::Ours, placed), true).unwrap_err();
+        let e = check_buffer_order(&mk(Flow::Ours, placed), true).unwrap_err();
         assert!(e.to_string().contains("--front-summary"), "{e}");
-        check_buffer_order(&mk(Corpus::Pulp, Flow::Ours, placed), false).unwrap();
+        check_buffer_order(&mk(Flow::Ours, placed), false).unwrap();
         // The default order is never refused.
-        for (c, f, fs) in [
-            (Corpus::RtlBench, Flow::Orfs, true),
-            (Corpus::Pulp, Flow::Ours, false),
-        ] {
-            check_buffer_order(&mk(c, f, BufferOrder::Synthesis), fs).unwrap();
+        for (f, fs) in [(Flow::Orfs, true), (Flow::Ours, false)] {
+            check_buffer_order(&mk(f, BufferOrder::Synthesis), fs).unwrap();
         }
         // `run_flow` refuses before it dispatches.
-        let e = run_flow(
-            Path::new("/nonexistent"),
-            &mk(Corpus::Pulp, Flow::Orfs, placed),
-        )
-        .unwrap_err();
+        let e = run_flow(Path::new("/nonexistent"), &mk(Flow::Orfs, placed)).unwrap_err();
         assert!(e.to_string().contains("flow of ORFS"), "{e}");
     }
 

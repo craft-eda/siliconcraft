@@ -5,7 +5,7 @@
 // wrapper preserves parameters as metadata and instantiates a blackbox leaf.
 //
 // SiliconCraft corpus copy of `pulp_c910/support/tc_sram_stubs.sv` of the PULP benchmark
-// package (bench/corpus/pulp-replace.toml has the hash of the original). The one change:
+// package (bench/corpus/rtl-bench-overlay.toml has the hash of the original). The one change:
 // `tc_sram` of 196 bits, one port and 1-bit bytes (the tag array of the joint TLB of C910)
 // is `c910_tc_sram_split196`, two columns of 98 bits; every other `tc_sram` is the original
 // blackbox leaf.

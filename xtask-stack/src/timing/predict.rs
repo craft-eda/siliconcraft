@@ -1301,12 +1301,10 @@ pub(crate) fn run(root: &Path, mode: &Mode) -> Result<()> {
 /// `bench corpus pnr` at a time.
 fn start_run(root: &Path, design: &str, ps: u64, threads: usize) -> Result<PathBuf> {
     use crate::pulp::pnr::{Flow, FrontMode, Margin, Options};
-    use crate::pulp::set::Corpus;
     let kit = crate::pulp::kit::Kit::Sky130;
     crate::pulp::pnr::run(
         root,
         &Options {
-            corpus: Corpus::Pulp,
             variants: vec![design.to_owned()],
             max_cells: u64::MAX,
             max_size: "no limit".to_owned(),
@@ -1335,13 +1333,7 @@ fn start_run(root: &Path, design: &str, ps: u64, threads: usize) -> Result<PathB
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect(),
-            buffer_order: crate::pulp::pnr::resolve_order(
-                None,
-                Corpus::Pulp,
-                Flow::Ours,
-                kit,
-                false,
-            ),
+            buffer_order: crate::pulp::pnr::resolve_order(None, Flow::Ours, kit, false),
             rtl_trace: None,
             summary: None,
         },

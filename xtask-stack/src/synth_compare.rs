@@ -414,7 +414,6 @@ fn ours_options(
     equiv: Option<synth::EquivRun>,
 ) -> Result<synth::Options> {
     Ok(synth::Options {
-        corpus: crate::pulp::set::Corpus::Pulp,
         variants: vec![id.to_owned()],
         max_cells: crate::pulp::manifest::parse_cells("5M")?,
         max_size: "5M".to_owned(),
@@ -1078,23 +1077,31 @@ fn reference_side(
     ))
 }
 
+/// The constraint file of `v` that the package writes for one kit.
+fn kit_sdc_file(root: &Path, pkg: &Path, v: &Variant) -> Result<PathBuf> {
+    crate::pulp::rtl_bench::variant_of(root, &v.id)?
+        .kit_sdc(pkg)
+        .with_context(|| format!("{} has no constraint file written for one kit", v.id))
+}
+
 /// The constraint text that ORFS reads: the constraint file of the variant at `target_ps` in the
 /// units of the library, with the driving cell and the load of the corpus flow (`kit_sdc`, as
 /// `bench corpus pnr --flow orfs` writes it).
 fn orfs_sdc(env: &Env, v: &Variant, target_ps: u64) -> Result<String> {
-    orfs_sdc_of(&env.pkg, &env.buffering, v, target_ps)
+    orfs_sdc_of(env.root, &env.pkg, &env.buffering, v, target_ps)
 }
 
 /// [`orfs_sdc`] on the package `pkg` and the kit data `buffering`.
 fn orfs_sdc_of(
+    root: &Path,
     pkg: &Path,
     buffering: &crate::pulp::kit::BufferingKit,
     v: &Variant,
     target_ps: u64,
 ) -> Result<String> {
-    let dir = v.package_dir(pkg)?;
+    let file = kit_sdc_file(root, pkg, v)?;
     crate::pulp::timing::kit_sdc(
-        &crate::pulp::sdc_overlay::package_sdc(&dir.join("asap7/default.sdc"), &v.id, Kit::Sky130)?,
+        &crate::pulp::sdc_overlay::package_sdc(&file, &v.id, Kit::Sky130)?,
         &buffering.sdc_units(Kit::Sky130),
         Some(target_ps),
     )
@@ -1113,7 +1120,14 @@ fn orfs_job(
     std::fs::create_dir_all(&out)?;
     let sdc = out.join("flow.sdc");
     std::fs::write(&sdc, &text)?;
-    let mut job = pnr::synth_job(&env.pkg, v, env.o.threads, env.o.orfs_timeout_s, &sdc)?;
+    let mut job = pnr::synth_job(
+        env.root,
+        &env.pkg,
+        v,
+        env.o.threads,
+        env.o.orfs_timeout_s,
+        &sdc,
+    )?;
     job.out = out;
     Ok((job, text))
 }
@@ -1180,7 +1194,7 @@ fn orfs_key(
     let orfs = orfs_dir()?;
     let sdc = read(&judge.sdc)?;
     let judged = judge_text(&sdc, &v.top, &cache::pin(&env.opensta), None);
-    let rtl = cache::files_hash(&crate::pulp::pnr::rtl_files(&env.pkg, v)?)?;
+    let rtl = cache::files_hash(&crate::pulp::pnr::rtl_files(env.root, &env.pkg, v)?)?;
     Ok(orfs_key_of(&OrfsKeyInputs {
         design: &v.id,
         target_ps,
@@ -1289,8 +1303,14 @@ const ORFS_NETLIST: &str = "1_2_yosys.v";
 
 /// The constraint text of the judge: the file of the package of `v` with the overlay of the
 /// corpus, with the driving cell and load of the reference script.
-fn judge_sdc_text(pkg: &Path, v: &Variant, driving_cell: &str, load_ff: f64) -> Result<String> {
-    let file = v.package_dir(pkg)?.join("asap7/default.sdc");
+fn judge_sdc_text(
+    root: &Path,
+    pkg: &Path,
+    v: &Variant,
+    driving_cell: &str,
+    load_ff: f64,
+) -> Result<String> {
+    let file = kit_sdc_file(root, pkg, v)?;
     eval_sdc(
         &crate::pulp::sdc_overlay::package_sdc(&file, &v.id, Kit::Sky130)?,
         driving_cell,
@@ -1328,7 +1348,7 @@ fn judge_of<'a>(
     let libset = sc_db::LibSet::load("tt", &paths)
         .map_err(|d| anyhow::anyhow!("loading the kit library for the cell classes: {d}"))?;
     synth_area::assign_classes(&mut areas, &libset);
-    let sdc_text = judge_sdc_text(&env.pkg, v, &lib.driving_cell, lib.load_ff)?;
+    let sdc_text = judge_sdc_text(env.root, &env.pkg, v, &lib.driving_cell, lib.load_ff)?;
     let sdc = dir.join("eval.sdc");
     std::fs::write(&sdc, sdc_text)?;
     Ok((
@@ -1678,45 +1698,29 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn serial_link_package(tmp: &Path) -> Variant {
-        let dir = tmp.join("serial_link/variants/default/asap7");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("default.sdc"),
-            "set clk_period 500\ncreate_clock -name clk_sl -period $clk_period [get_ports clk_sl_i]\n\
-             set_driving_cell -lib_cell INVx1_ASAP7_75t_R -pin Y [get_ports clk_sl_i]\nset_load 1.0 [all_outputs]\n",
+    /// `serial_link.default` of the checked-in manifest in the shape of the sweep, with the
+    /// manifest copied under `tmp`; `None` (skip the test) without the package of the corpus.
+    fn serial_link_package(tmp: &Path) -> Option<(PathBuf, Variant)> {
+        let pkg = std::env::var_os("SC_RTL_BENCH").map(PathBuf::from)?;
+        let manifest = tmp.join("bench/corpus/rtl-bench.toml");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::copy(
+            crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"),
+            &manifest,
         )
         .unwrap();
-        Variant {
-            id: "serial_link.default".into(),
-            base: None,
-            design: "D".into(),
-            description: "d".into(),
-            top: "t".into(),
-            size: "20k".into(),
-            cells: 20_000,
-            period: "1.0 ns".into(),
-            asap7_period_ps: Some(500),
-            sky130_period_ps: None,
-            sky130_period_source: None,
-            sky130_min_ps: None,
-            sky130_min_source: None,
-            orfs_min_ps: None,
-            orfs_min_source: None,
-            pnr_relaxed_ps: None,
-            pnr_relaxed_source: None,
-            technologies: vec![],
-            slang_args: vec![],
-            macros: vec![],
-            targets: vec!["pnr".into()],
-            blocks: vec![],
-        }
+        let v = crate::pulp::synth::pulp_shaped(
+            &crate::pulp::rtl_bench::variant_of(tmp, "serial_link.default").unwrap(),
+        );
+        Some((pkg, v))
     }
 
     #[test]
     fn the_orfs_reference_constraint_text_has_the_overlay() {
         let tmp = tempfile::tempdir().unwrap();
-        let v = serial_link_package(tmp.path());
+        let Some((pkg, v)) = serial_link_package(tmp.path()) else {
+            return;
+        };
         let kit = crate::pulp::kit::BufferingKit {
             buffers: vec![],
             site: String::new(),
@@ -1726,7 +1730,7 @@ mod tests {
             reference: None,
             place_density: 0.6,
         };
-        let text = orfs_sdc_of(tmp.path(), &kit, &v, 6000).unwrap();
+        let text = orfs_sdc_of(tmp.path(), &pkg, &kit, &v, 6000).unwrap();
         assert!(
             text.contains("create_generated_clock -name clk_slow"),
             "{text}"
@@ -1740,8 +1744,10 @@ mod tests {
     #[test]
     fn the_judge_constraint_text_has_the_overlay() {
         let tmp = tempfile::tempdir().unwrap();
-        let v = serial_link_package(tmp.path());
-        let text = judge_sdc_text(tmp.path(), &v, "sky130_fd_sc_hd__buf_2", 10.0).unwrap();
+        let Some((pkg, v)) = serial_link_package(tmp.path()) else {
+            return;
+        };
+        let text = judge_sdc_text(tmp.path(), &pkg, &v, "sky130_fd_sc_hd__buf_2", 10.0).unwrap();
         assert!(
             text.contains("create_generated_clock -name clk_slow"),
             "{text}"
