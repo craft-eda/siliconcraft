@@ -60,7 +60,7 @@ Placement and timing read the estimate; the detailed router reads the global rou
 | `route.antenna` | mutation | library, netlist, floorplan | | parasitics |
 | `route.diodes` | mutation | routed, legal | | routed, parasitics |
 | `route.eco` | mutation | global_routed | routed | parasitics |
-| `route.repair_antennas` | mutation | routed, legal | routed | parasitics |
+| `route.repair_antennas` | mutation | library, netlist, floorplan, placed (and the `groute` data of `route.global`, for the ECO) | routed | parasitics |
 | `io.write_guides` | query | global_routed | | |
 
 The power grid is a floorplan step; its commands are on the [power grid](/design/floorplan/power-grid/) page of the Floorplan group. The routers treat its special wiring as fixed obstacles.

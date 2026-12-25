@@ -218,6 +218,39 @@ fn layers_of(libs: &LibSet, before: &[u64], after: &[u64]) -> Vec<RoundLayer> {
         .collect()
 }
 
+/// Why a round is taken back, if it is: the stop it ends with and the words for the warning. A
+/// round that changed nothing is no cause. Open nets come first, then more rule violations than
+/// before, then violations that did not fall.
+fn judge(
+    changed: bool,
+    opens: u64,
+    rules_after: u64,
+    rules_before: u64,
+    violations_after: u64,
+    violations_before: u64,
+) -> Option<(&'static str, String)> {
+    if !changed {
+        None
+    } else if opens > 0 {
+        Some(("rejected", format!("{opens} nets are open")))
+    } else if rules_after > rules_before {
+        Some((
+            "rejected",
+            format!("{rules_after} rule violations, {rules_before} before"),
+        ))
+    } else if violations_after >= violations_before {
+        Some((
+            "stalled",
+            format!("{violations_after} violations after, {violations_before} before"),
+        ))
+    } else {
+        None
+    }
+}
+
+/// The most runs of `route.eco` in one round.
+const ECO_PASSES: u32 = 3;
+
 /// The phases of the three commands, none twice.
 fn phases() -> &'static [&'static str] {
     static P: OnceLock<&'static [&'static str]> = OnceLock::new();
@@ -251,7 +284,7 @@ impl Command<Ctx> for RepairAntennasCmd {
         .with_optional_phases(phases())
         .with_description(
             "Runs the antenna repair until no violation is left. A round is `route.antenna` (jumpers), `route.diodes` for the gates the jumpers leave, and `route.eco` for the nets that got a diode or whose pins moved with a cell; the rerouting can make a new violation, so the next round starts from a new check.\n\n\
-            The rounds end at the first of: `clean` (the check finds no violation), `no_fix` (a round has no hop and no diode: the gates left cannot be fixed), `stalled` (a round did not lower the number of violations; it is taken back), `rejected` (a round left more rule violations than there were or left a net open; it is taken back) and `rounds` (`max_rounds` rounds were kept). A round that is taken back is undone completely, so the design at the end has no more rule violations than at the start, no open net that the ECO could not close, and no more antenna violations. `require` is `clean` (violations left are an error, `RTE0076`, the design is the legal one above) or `report`. A design with open nets at the start is left as it is: the ECO leaves them open and the round is taken back.\n\n\
+            The rounds end at the first of: `clean` (the check finds no violation), `no_fix` (a round has no hop and no diode: the gates left cannot be fixed), `stalled` (a round did not lower the number of violations; it is taken back), `rejected` (a round left more rule violations than there were or left a net open; it is taken back) and `rounds` (`max_rounds` rounds were kept). A round that is taken back is undone completely, so the design at the end has no more rule violations than at the start, no open net that the ECO could not close, and no more antenna violations. `require` is `clean` (violations left are an error, `RTE0076`, the design is the legal one above) or `report`. A design with open nets at the start is left as it is when a round needs the ECO: the ECO leaves them open and the round is taken back. A step that fails for any reason, `require = clean` included, takes back every round and changes nothing.\n\n\
             The output lists for each round the violations by layer before and after, the hops, diodes, cells moved, nets routed again, rule violations, open nets, wire length and vias, and in total the change in wire length, vias, cell instances and cell area. The knobs of `route.detailed` apply to the ECO. The rounds run on the commands' own parallel parts, so the result is the same at any thread count.",
         )
         .with_examples(const { &[Example::script(
@@ -270,7 +303,9 @@ route.repair_antennas -require report -max_rounds 4 -reach_um 10 -fillers remove
         ])
         .with_diagnostics(&[
             "RTE0074", "RTE0075", "RTE0076", "RTE0077", "RTE0056", "RTE0058", "RTE0059",
-            "RTE0062", "RTE0063", "RTE0068", "KRN0002", "KRN0003",
+            "RTE0055", "RTE0057", "RTE0060", "RTE0061", "RTE0062", "RTE0063", "RTE0064",
+            "RTE0065", "RTE0066", "RTE0067", "RTE0068", "RTE0069", "RTE0070", "RTE0071",
+            "RTE0072", "RTE0073", "RTE0023", "RTE0041", "IO0002", "KRN0002", "KRN0003",
         ])
         .with_summary(&[
             "route.repair_antennas.violations_before",
@@ -284,211 +319,219 @@ route.repair_antennas -require report -max_rounds 4 -reach_um 10 -fillers remove
         )
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the rounds, the checks after each and the report in order"
-    )]
     fn run(&self, ctx: &mut Ctx, p: RepairAntennasParams) -> Result<RepairAntennasOut, Diagnostic> {
-        if p.max_rounds < 1 || !(p.reach_um.is_finite() && p.reach_um >= 0.0) {
+        // One mark over the whole step: an error anywhere (a cancel, a refusal of a command, a
+        // `clean` that is not met) takes back every round, so a failed step changes nothing.
+        let outer = ctx.db.mark();
+        match rounds(ctx, &p) {
+            Ok(out) => {
+                ctx.db.release_mark(outer).map_err(Diagnostic::from)?;
+                Ok(out)
+            }
+            Err(e) => {
+                let _ = ctx.db.back_to(outer);
+                Err(e)
+            }
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "the rounds, the checks after each and the report in order"
+)]
+fn rounds(ctx: &mut Ctx, p: &RepairAntennasParams) -> Result<RepairAntennasOut, Diagnostic> {
+    if p.max_rounds < 1 || !(p.reach_um.is_finite() && p.reach_um >= 0.0) {
+        return Err(Diagnostic::new(
+            ANTENNA_ROUNDS_PARAM,
+            format!(
+                "`max_rounds` is {} and `reach_um` is {}: they must be at least 1 and at least 0",
+                p.max_rounds, p.reach_um
+            ),
+        ));
+    }
+    let (libs, start) = {
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        let Some(libs) = d.libs.clone() else {
             return Err(Diagnostic::new(
-                ANTENNA_ROUNDS_PARAM,
-                format!(
-                    "`max_rounds` is {} and `reach_um` is {}: they must be at least 1 and at least 0",
-                    p.max_rounds, p.reach_um
-                ),
+                sc_drc::codes::NO_LIBRARY,
+                "the design has no library set",
+            ));
+        };
+        let wired = (0..d.segs.len())
+            .any(|r| *d.segs.alive.get(r) && *d.segs.kind.get(r) == RouteKind::Regular);
+        if !wired {
+            return Err(Diagnostic::new(
+                ANTENNA_NO_WIRING,
+                "the design has no regular wiring; run `route.detailed` or read a routed DEF",
             ));
         }
-        let (libs, start) = {
-            let snap = ctx.db.snapshot();
-            let d = &snap.design;
-            let Some(libs) = d.libs.clone() else {
-                return Err(Diagnostic::new(
-                    sc_drc::codes::NO_LIBRARY,
-                    "the design has no library set",
-                ));
-            };
-            let wired = (0..d.segs.len())
-                .any(|r| *d.segs.alive.get(r) && *d.segs.kind.get(r) == RouteKind::Regular);
-            if !wired {
-                return Err(Diagnostic::new(
-                    ANTENNA_NO_WIRING,
-                    "the design has no regular wiring; run `route.detailed` or read a routed DEF",
-                ));
-            }
-            let t = totals(d, &libs);
-            (libs, t)
-        };
-        let (mut wire, mut vias) = (start.wire_dbu, start.vias);
-        let (mut cells, mut area) = (start.cells, start.area_um2);
-        let mut counts = antenna_counts(ctx)?;
-        let violations_before: u64 = counts.iter().sum();
-        let rules_before = check_design(ctx, Scope::Routed)?.3.len() as u64;
-        let mut rules = rules_before;
-        let mut out = RepairAntennasOut {
-            stop: String::from("clean"),
-            rounds: Vec::new(),
-            rounds_kept: 0,
-            violations_before,
-            violations_after: violations_before,
-            rule_violations_before: rules_before,
-            rule_violations_after: rules_before,
-            hops: 0,
-            diodes: 0,
-            wire_dbu_before: wire,
-            wire_dbu_after: wire,
-            vias_before: vias,
-            vias_after: vias,
-            cells_before: cells,
-            cells_after: cells,
-            area_um2_before: area,
-            area_um2_after: area,
-        };
-        let mut left_over = violations_before;
-        for round in 1..=p.max_rounds {
-            if left_over == 0 {
-                out.stop = String::from("clean");
-                break;
-            }
-            let mark = ctx.db.mark();
-            let ran = (|| -> Result<_, Diagnostic> {
-                let j = AntennaRepairCmd.run(
-                    ctx,
-                    AntennaRepairParams {
-                        require: RequireParam::Report,
-                        left_out: None,
-                    },
-                )?;
-                let dd = DiodesCmd.run(
-                    ctx,
-                    DiodesParams {
-                        require: RequireParam::Report,
-                        reach_um: p.reach_um,
-                        cell: p.cell.clone(),
-                        fillers: p.fillers,
-                        left_out: None,
-                    },
-                )?;
-                let eco = if dd.diodes > 0 || dd.cells_moved > 0 {
-                    Some(RouteEcoCmd.run(
+        let t = totals(d, &libs);
+        (libs, t)
+    };
+    let (mut wire, mut vias) = (start.wire_dbu, start.vias);
+    let (mut cells, mut area) = (start.cells, start.area_um2);
+    let mut counts = antenna_counts(ctx)?;
+    let violations_before: u64 = counts.iter().sum();
+    let rules_before = check_design(ctx, Scope::Routed)?.3.len() as u64;
+    let mut rules = rules_before;
+    let mut out = RepairAntennasOut {
+        stop: String::from("clean"),
+        rounds: Vec::new(),
+        rounds_kept: 0,
+        violations_before,
+        violations_after: violations_before,
+        rule_violations_before: rules_before,
+        rule_violations_after: rules_before,
+        hops: 0,
+        diodes: 0,
+        wire_dbu_before: wire,
+        wire_dbu_after: wire,
+        vias_before: vias,
+        vias_after: vias,
+        cells_before: cells,
+        cells_after: cells,
+        area_um2_before: area,
+        area_um2_after: area,
+    };
+    let mut left_over = violations_before;
+    for round in 1..=p.max_rounds {
+        if left_over == 0 {
+            out.stop = String::from("clean");
+            break;
+        }
+        let mark = ctx.db.mark();
+        let ran = (|| -> Result<_, Diagnostic> {
+            let j = AntennaRepairCmd.run(
+                ctx,
+                AntennaRepairParams {
+                    require: RequireParam::Report,
+                    left_out: None,
+                },
+            )?;
+            let dd = DiodesCmd.run(
+                ctx,
+                DiodesParams {
+                    require: RequireParam::Report,
+                    reach_um: p.reach_um,
+                    cell: p.cell.clone(),
+                    fillers: p.fillers,
+                    left_out: None,
+                },
+            )?;
+            // The ECO runs again on what it left open or violated: the nets it still finds
+            // changed are routed from nothing in a new run, at most `ECO_PASSES` times.
+            let eco = if dd.diodes > 0 || dd.cells_moved > 0 {
+                let mut total = 0;
+                let mut last = None;
+                for _ in 0..ECO_PASSES {
+                    let e = RouteEcoCmd.run(
                         ctx,
                         RouteEcoParams {
                             violations_out: None,
                         },
-                    )?)
-                } else {
-                    None
-                };
-                Ok((j, dd, eco))
-            })();
-            let (j, dd, eco) = match ran {
-                Ok(x) => x,
-                Err(e) => {
-                    let _ = ctx.db.back_to(mark);
-                    return Err(e);
+                    )?;
+                    total += e.rerouted_nets;
+                    let again = e.opens > 0 || e.violations > rules;
+                    last = Some((e.violations, e.opens, total));
+                    if !again {
+                        break;
+                    }
                 }
-            };
-            let changed = j.hops > 0 || dd.diodes > 0;
-            let (rules_after, opens, rerouted) = match &eco {
-                Some(e) => (e.violations, e.opens, e.rerouted_nets),
-                None if changed => (check_design(ctx, Scope::Routed)?.3.len() as u64, 0, 0),
-                None => (rules, 0, 0),
-            };
-            let after = antenna_counts(ctx)?;
-            let total_after: u64 = after.iter().sum();
-            let t = {
-                let snap = ctx.db.snapshot();
-                totals(&snap.design, &libs)
-            };
-            let cause = if !changed {
-                None
-            } else if opens > 0 {
-                Some(("rejected", format!("{opens} nets are open")))
-            } else if rules_after > rules {
-                Some((
-                    "rejected",
-                    format!("{rules_after} rule violations, {rules} before"),
-                ))
-            } else if total_after >= left_over {
-                Some((
-                    "stalled",
-                    format!("{total_after} violations after, {left_over} before"),
-                ))
+                last
             } else {
                 None
             };
-            let mut ro = RoundOut {
-                name: round.to_string(),
-                kept: false,
-                violations_before: left_over,
-                violations_after: total_after,
-                layers: layers_of(&libs, &counts, &after),
-                hops: j.hops,
-                diodes: dd.diodes,
-                cells_moved: dd.cells_moved,
-                nets_rerouted: rerouted,
-                rule_violations: rules_after,
-                opens,
-                wire_dbu: t.wire_dbu,
-                vias: t.vias,
-                gates_left: dd.gates_left.clone(),
-            };
-            if !changed {
-                // Nothing to take back: the round did nothing.
-                let _ = ctx.db.back_to(mark);
-                ro.violations_after = left_over;
-                ro.layers = layers_of(&libs, &counts, &counts);
-                ro.wire_dbu = wire;
-                ro.vias = vias;
-                out.rounds.push(ro);
-                out.stop = String::from("no_fix");
-                break;
-            }
-            if let Some((stop, why)) = cause {
-                let _ = ctx.db.back_to(mark);
-                ctx.env.emit(Diagnostic::new(
-                    ANTENNA_ROUND_BACK,
-                    format!("round {round} taken back: {why}"),
-                ));
-                out.rounds.push(ro);
-                stop.clone_into(&mut out.stop);
-                break;
-            }
-            let _ = ctx.db.release_mark(mark);
-            ro.kept = true;
+            Ok((j, dd, eco))
+        })();
+        let (j, dd, eco) = ran?;
+        let changed = j.hops > 0 || dd.diodes > 0;
+        let (rules_after, opens, rerouted) = match &eco {
+            Some((violations, opens, nets)) => (*violations, *opens, *nets),
+            None if changed => (check_design(ctx, Scope::Routed)?.3.len() as u64, 0, 0),
+            None => (rules, 0, 0),
+        };
+        let after = antenna_counts(ctx)?;
+        let total_after: u64 = after.iter().sum();
+        let t = {
+            let snap = ctx.db.snapshot();
+            totals(&snap.design, &libs)
+        };
+        let cause = judge(changed, opens, rules_after, rules, total_after, left_over);
+        let mut ro = RoundOut {
+            name: round.to_string(),
+            kept: false,
+            violations_before: left_over,
+            violations_after: total_after,
+            layers: layers_of(&libs, &counts, &after),
+            hops: j.hops,
+            diodes: dd.diodes,
+            cells_moved: dd.cells_moved,
+            nets_rerouted: rerouted,
+            rule_violations: rules_after,
+            opens,
+            wire_dbu: t.wire_dbu,
+            vias: t.vias,
+            gates_left: dd.gates_left.clone(),
+        };
+        if !changed {
+            // Nothing to take back: the round did nothing.
+            ctx.db.back_to(mark).map_err(Diagnostic::from)?;
+            ro.violations_after = left_over;
+            ro.layers = layers_of(&libs, &counts, &counts);
+            ro.wire_dbu = wire;
+            ro.vias = vias;
             out.rounds.push(ro);
-            out.rounds_kept += 1;
-            out.hops += j.hops;
-            out.diodes += dd.diodes;
-            counts = after;
-            left_over = total_after;
-            rules = rules_after;
-            wire = t.wire_dbu;
-            vias = t.vias;
-            cells = t.cells;
-            area = t.area_um2;
-            out.stop = String::from(if left_over == 0 { "clean" } else { "rounds" });
+            out.stop = String::from("no_fix");
+            break;
         }
-        out.violations_after = left_over;
-        out.rule_violations_after = rules;
-        out.wire_dbu_after = wire;
-        out.vias_after = vias;
-        out.cells_after = cells;
-        out.area_um2_after = area;
-        #[allow(clippy::cast_precision_loss, reason = "counts")]
-        {
-            let ev = &mut ctx.env.events;
-            for (n, v) in [
-                ("violations_before", out.violations_before),
-                ("violations_after", out.violations_after),
-                ("rounds", out.rounds_kept),
-                ("hops", out.hops),
-                ("diodes", out.diodes),
-            ] {
-                ev.metric(None, &format!("route.repair_antennas.{n}"), v as f64);
-            }
+        if let Some((stop, why)) = cause {
+            ctx.db.back_to(mark).map_err(Diagnostic::from)?;
+            ctx.env.emit(Diagnostic::new(
+                ANTENNA_ROUND_BACK,
+                format!("round {round} taken back: {why}"),
+            ));
+            out.rounds.push(ro);
+            stop.clone_into(&mut out.stop);
+            break;
         }
-        let dbu = f64::from(libs.dbu_per_micron());
-        #[allow(
+        ctx.db.release_mark(mark).map_err(Diagnostic::from)?;
+        ro.kept = true;
+        out.rounds.push(ro);
+        out.rounds_kept += 1;
+        out.hops += j.hops;
+        out.diodes += dd.diodes;
+        counts = after;
+        left_over = total_after;
+        rules = rules_after;
+        wire = t.wire_dbu;
+        vias = t.vias;
+        cells = t.cells;
+        area = t.area_um2;
+        out.stop = String::from(if left_over == 0 { "clean" } else { "rounds" });
+    }
+    out.violations_after = left_over;
+    out.rule_violations_after = rules;
+    out.wire_dbu_after = wire;
+    out.vias_after = vias;
+    out.cells_after = cells;
+    out.area_um2_after = area;
+    #[allow(clippy::cast_precision_loss, reason = "counts")]
+    {
+        let ev = &mut ctx.env.events;
+        for (n, v) in [
+            ("violations_before", out.violations_before),
+            ("violations_after", out.violations_after),
+            ("rounds", out.rounds_kept),
+            ("hops", out.hops),
+            ("diodes", out.diodes),
+        ] {
+            ev.metric(None, &format!("route.repair_antennas.{n}"), v as f64);
+        }
+    }
+    let dbu = f64::from(libs.dbu_per_micron());
+    #[allow(
             clippy::cast_precision_loss,
             clippy::cast_possible_wrap,
             reason = "counts and lengths of a message"
@@ -510,15 +553,47 @@ route.repair_antennas -require report -max_rounds 4 -reach_um 10 -fillers remove
                 out.area_um2_after - out.area_um2_before,
             ),
         ));
-        if out.violations_after > 0 && p.require == RequireParam::Clean {
-            return Err(Diagnostic::new(
-                ANTENNA_ROUNDS_REMAIN,
-                format!(
-                    "{} antenna violations remain after the rounds (stop `{}`)",
-                    out.violations_after, out.stop
-                ),
-            ));
-        }
-        Ok(out)
+    if out.violations_after > 0 && p.require == RequireParam::Clean {
+        return Err(Diagnostic::new(
+            ANTENNA_ROUNDS_REMAIN,
+            format!(
+                "{} antenna violations remain after the rounds (stop `{}`)",
+                out.violations_after, out.stop
+            ),
+        ));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test code")]
+mod tests {
+    use super::judge;
+
+    #[test]
+    fn a_round_that_changed_nothing_is_no_cause() {
+        assert_eq!(judge(false, 3, 9, 0, 5, 5), None);
+    }
+
+    #[test]
+    fn a_net_left_open_is_rejected_before_anything_else() {
+        let (stop, why) = judge(true, 2, 9, 0, 9, 5).unwrap();
+        assert_eq!((stop, why.as_str()), ("rejected", "2 nets are open"));
+    }
+
+    #[test]
+    fn more_rule_violations_than_before_are_rejected_and_as_many_are_not() {
+        let (stop, why) = judge(true, 0, 3, 2, 1, 5).unwrap();
+        assert_eq!(stop, "rejected");
+        assert_eq!(why, "3 rule violations, 2 before");
+        assert_eq!(judge(true, 0, 2, 2, 1, 5), None);
+    }
+
+    #[test]
+    fn violations_that_do_not_fall_stall_the_round() {
+        let (stop, why) = judge(true, 0, 0, 0, 5, 5).unwrap();
+        assert_eq!(stop, "stalled");
+        assert_eq!(why, "5 violations after, 5 before");
+        assert_eq!(judge(true, 0, 0, 0, 4, 5), None);
     }
 }

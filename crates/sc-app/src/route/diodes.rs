@@ -284,6 +284,26 @@ fn write_left(
     rows: &[(String, u16, u8, String, Reason)],
 ) -> Result<(), Diagnostic> {
     let Some(path) = path else { return Ok(()) };
+    let text = left_text(libs, rows);
+    std::fs::write(path, text)
+        .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))
+}
+
+/// Writes the file of the gates left next to its path, to be renamed once the commit is done:
+/// the only step after the commit that can fail is the rename.
+fn stage_left(
+    path: Option<&str>,
+    libs: &LibSet,
+    rows: &[(String, u16, u8, String, Reason)],
+) -> Result<Option<(String, String)>, Diagnostic> {
+    let Some(path) = path else { return Ok(None) };
+    let part = format!("{path}.part");
+    std::fs::write(&part, left_text(libs, rows))
+        .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {part}: {e}")))?;
+    Ok(Some((part, path.to_owned())))
+}
+
+fn left_text(libs: &LibSet, rows: &[(String, u16, u8, String, Reason)]) -> String {
     let mut text = String::from("net\tlayer\toxide\tgate\treason\n");
     for (net, layer, oxide, gate, reason) in rows {
         let _ = writeln!(
@@ -293,8 +313,7 @@ fn write_left(
             reason.name()
         );
     }
-    std::fs::write(path, text)
-        .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))
+    text
 }
 
 /// A diode with the place chosen for it.
@@ -721,12 +740,16 @@ route.diodes -require report -reach_um 10 -fillers refuse -label diodes
                 0.0
             }
         };
+        let staged = stage_left(p.left_out.as_deref(), libs, &left_rows)?;
         {
             let _p = ctx.env.live.phase("commit");
             let _ = t.commit("route.diodes");
         }
-        // After the commit: the file describes a design that was changed.
-        write_left(p.left_out.as_deref(), libs, &left_rows)?;
+        // The file describes the design that was changed.
+        if let Some((part, path)) = staged {
+            std::fs::rename(&part, &path)
+                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
+        }
         #[allow(clippy::cast_precision_loss, reason = "counts")]
         {
             let ev = &mut ctx.env.events;

@@ -141,6 +141,20 @@ fn a_design_that_cannot_be_fixed_stops_with_its_reason_and_keeps_a_legal_layout(
 }
 
 #[test]
+fn a_failing_round_takes_back_the_rounds_before_it_and_changes_nothing() {
+    // The gate on `met5` needs a diode; the wiring of the fixture is no wiring of the router, so
+    // the ECO of that round refuses it (`RTE0061`) and the step fails.
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ready(&top(), dir.path(), Kit::Area);
+    let cells = ctx.db.snapshot().design.insts.len();
+    let before = antenna_violations(&mut ctx);
+    let err = repair(&mut ctx, "report").unwrap_err();
+    assert_eq!(err.code().as_str(), "RTE0061", "{err:?}");
+    assert_eq!(antenna_violations(&mut ctx), before);
+    assert_eq!(ctx.db.snapshot().design.insts.len(), cells);
+}
+
+#[test]
 fn a_bad_bound_on_the_rounds_is_rte0077() {
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = ready(&long(), dir.path(), Kit::Area);

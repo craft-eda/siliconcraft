@@ -236,7 +236,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ANTENNA_ROUNDS_REMAIN,
         summary: "antenna violations remain after the rounds",
-        explanation: "`route.repair_antennas` was asked for `require = clean` and the rounds ended with violations left. The stop and the violations are in `RTE0074`; the design is the one after the last round kept, with no more rule violations than before. Severity: error.",
+        explanation: "`route.repair_antennas` was asked for `require = clean` and the rounds ended with violations left. The stop and the violations are in `RTE0074`; every round is taken back and the design is unchanged. Severity: error.",
     },
     CodeInfo {
         code: ANTENNA_ROUNDS_PARAM,

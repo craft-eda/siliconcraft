@@ -19038,7 +19038,7 @@ better = "none"
 [[metric]]
 key = "timing_pre_antenna.endpoints"
 stage = "routing"
-label = "timing_pre_antenna: endpoints, before the antenna repair, estimated wires"
+label = "timing_pre_antenna: endpoints, before the antenna repair, extracted wires"
 unit = ""
 digits = 0
 better = "none"
@@ -19046,7 +19046,7 @@ better = "none"
 [[metric]]
 key = "timing_pre_antenna.timed_setup"
 stage = "routing"
-label = "timing_pre_antenna: timed setup endpoints, before the antenna repair, estimated wires"
+label = "timing_pre_antenna: timed setup endpoints, before the antenna repair, extracted wires"
 unit = ""
 digits = 0
 better = "none"
@@ -19054,7 +19054,7 @@ better = "none"
 [[metric]]
 key = "timing_pre_antenna.timed_hold"
 stage = "routing"
-label = "timing_pre_antenna: timed hold endpoints, before the antenna repair, estimated wires"
+label = "timing_pre_antenna: timed hold endpoints, before the antenna repair, extracted wires"
 unit = ""
 digits = 0
 better = "none"
@@ -19078,7 +19078,7 @@ ignore = true
 [[metric]]
 key = "timing_pre_antenna.setup_wns_ps"
 stage = "routing"
-label = "timing_pre_antenna: setup wns, before the antenna repair, estimated wires"
+label = "timing_pre_antenna: setup wns, before the antenna repair, extracted wires"
 unit = "ps"
 digits = 1
 better = "higher"
@@ -19087,7 +19087,7 @@ change = { abs = 20 }
 [[metric]]
 key = "timing_pre_antenna.setup_tns_ps"
 stage = "routing"
-label = "timing_pre_antenna: setup tns, before the antenna repair, estimated wires"
+label = "timing_pre_antenna: setup tns, before the antenna repair, extracted wires"
 unit = "ps"
 digits = 0
 better = "higher"
@@ -19096,7 +19096,7 @@ change = { pct = 5 }
 [[metric]]
 key = "timing_pre_antenna.violating"
 stage = "routing"
-label = "timing_pre_antenna: violating, before the antenna repair, estimated wires"
+label = "timing_pre_antenna: violating, before the antenna repair, extracted wires"
 unit = ""
 digits = 0
 better = "lower"
@@ -19105,7 +19105,7 @@ change = { pct = 5 }
 [[metric]]
 key = "timing_pre_antenna.hold_wns_ps"
 stage = "routing"
-label = "timing_pre_antenna: hold wns, before the antenna repair, estimated wires"
+label = "timing_pre_antenna: hold wns, before the antenna repair, extracted wires"
 unit = "ps"
 digits = 1
 better = "higher"
@@ -19114,7 +19114,7 @@ change = { abs = 20 }
 [[metric]]
 key = "timing_pre_antenna.hold_violating"
 stage = "routing"
-label = "timing_pre_antenna: hold violating, before the antenna repair, estimated wires"
+label = "timing_pre_antenna: hold violating, before the antenna repair, extracted wires"
 unit = ""
 digits = 0
 better = "lower"
@@ -19123,7 +19123,7 @@ change = { pct = 5 }
 [[metric]]
 key = "timing_pre_antenna.hold_tns_ps"
 stage = "routing"
-label = "timing_pre_antenna: hold tns, before the antenna repair, estimated wires"
+label = "timing_pre_antenna: hold tns, before the antenna repair, extracted wires"
 unit = "ps"
 digits = 0
 better = "higher"
