@@ -3958,9 +3958,19 @@ impl Repair<'_> {
                 .locate_in_envelope_intersecting(r)
                 .any(|s| s.data == v.layer)
         };
+        // A violation with a changed net as an owner is the edit's: its metal and access vias are
+        // new, whatever the start state holds.
+        let of_changed = |v: &Violation| {
+            eco.as_ref().is_some_and(|e| {
+                v.owners.iter().flatten().any(|o| match o {
+                    Owner::Net(id) => index_of(*id).is_some_and(|k| e.changed[k as usize]),
+                    _ => false,
+                })
+            })
+        };
         let new_only = |list: &[Violation]| -> Vec<Violation> {
             list.iter()
-                .filter(|v| baseline.binary_search(v).is_err() || at_cell(v))
+                .filter(|v| baseline.binary_search(v).is_err() || at_cell(v) || of_changed(v))
                 .copied()
                 .collect()
         };
@@ -4135,7 +4145,7 @@ impl Repair<'_> {
                     kit,
                     &sc_kernel::map_range(viols.len(), |i| (viols[i].layer, viols[i].rect)),
                 );
-                let (mut wins, mut ids, mut rows, colours) = match flow {
+                let (mut wins, ids, rows, colours) = match flow {
                     Flow::Skip => (Vec::new(), Vec::new(), Vec::new(), 0),
                     Flow::Optimization => {
                         growth.start();
@@ -4163,33 +4173,10 @@ impl Repair<'_> {
                     let m = initdr::ClipMap::new(&wins);
                     let mut mem = initdr::members(self.guides, &m, wins.len());
                     if let Some(e) = &eco {
-                        // Only the clips a changed net meets run, with the changed nets only.
+                        // Only the changed nets are members; a clip with none has nothing to route.
                         for l in &mut mem {
                             l.retain(|&n| e.changed[n as usize]);
                         }
-                        let keep: Vec<bool> = mem.iter().map(|l| !l.is_empty()).collect();
-                        let drop_by = |i: usize| keep[i];
-                        let mut i = 0;
-                        wins.retain(|_| {
-                            i += 1;
-                            drop_by(i - 1)
-                        });
-                        let mut i = 0;
-                        ids.retain(|_| {
-                            i += 1;
-                            drop_by(i - 1)
-                        });
-                        let mut i = 0;
-                        rows.retain(|_| {
-                            i += 1;
-                            drop_by(i - 1)
-                        });
-                        let mut i = 0;
-                        mem.retain(|_| {
-                            i += 1;
-                            drop_by(i - 1)
-                        });
-                        let m = initdr::ClipMap::new(&wins);
                         (m, mem, Some(initdr::TaMetal::new(kit, self.ta)))
                     } else {
                         (m, mem, Some(initdr::TaMetal::new(kit, self.ta)))

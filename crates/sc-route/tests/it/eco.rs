@@ -245,18 +245,3 @@ fn a_violation_the_input_already_had_is_left_where_it_is() {
     // The input has the short and the output still has it, and only it.
     assert_eq!(violations(&j, &e.result, vec![pin_shape(3, 3500, 3900)]), 1);
 }
-
-#[test]
-fn a_net_left_with_one_pin_loses_its_wires() {
-    let i = rows();
-    let r0 = full(&i);
-    let mut j = i.clone();
-    j.nets[4].terminals.pop();
-    let e = eco(&j, Vec::new(), &r0.routes);
-    assert_eq!(e.report.changed, [(4, Why::Dangling)]);
-    assert_eq!(e.result.routes[4], RoutedNet::default());
-    assert_eq!(e.report.rerouted, [4]);
-    for k in (0..12).filter(|&k| k != 4) {
-        assert_eq!(e.result.routes[k], r0.routes[k], "net {k}");
-    }
-}

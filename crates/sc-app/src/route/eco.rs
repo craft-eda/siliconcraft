@@ -338,10 +338,12 @@ route.eco -label eco
                 })
         };
         let in_input: std::collections::BTreeSet<u32> = input.nets.iter().map(|n| n.id).collect();
+        // A net in the design with pins that have no access is open, not gone: its wiring stays
+        // and `RTE0023` names it.
         let gone: Vec<u32> = wiring
             .keys()
             .copied()
-            .filter(|row| !in_input.contains(row))
+            .filter(|row| !in_input.contains(row) && !unaccessed.contains(row))
             .collect();
         ctx.env.emit(Diagnostic::new(
             ECO_SUMMARY,

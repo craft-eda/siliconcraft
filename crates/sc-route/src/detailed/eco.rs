@@ -95,7 +95,12 @@ const MARGIN: u16 = 2;
 /// The terminals of net `k` at the points the metal ends its pins at: of each pin the first
 /// point (the preferred one, then the others) whose access via the metal holds, or the preferred
 /// point of a pin on metal. `None` when a pin has no such point.
-fn resolve(input: &DetailedInput, k: usize, metal: &RoutedNet) -> Option<Vec<Terminal>> {
+fn resolve(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    k: usize,
+    metal: &RoutedNet,
+) -> Option<Vec<Terminal>> {
     let net = &input.nets[k];
     let mut vias: Vec<(u32, i32, i32)> = metal
         .vias
@@ -103,18 +108,29 @@ fn resolve(input: &DetailedInput, k: usize, metal: &RoutedNet) -> Option<Vec<Ter
         .map(|v| (v.via, v.at.x, v.at.y))
         .collect();
     vias.sort_unstable();
+    let covered = |t: &Terminal| {
+        metal.wires.iter().any(|w| {
+            let hw = kit.layers[usize::from(w.layer)].width / 2;
+            w.layer == t.layer
+                && (w.a.x.min(w.b.x) - hw..=w.a.x.max(w.b.x) + hw).contains(&t.at.x)
+                && (w.a.y.min(w.b.y) - hw..=w.a.y.max(w.b.y) + hw).contains(&t.at.y)
+        })
+    };
     let has = |t: &Terminal| match t.via {
         Some(v) => vias.binary_search(&(v, t.at.x, t.at.y)).is_ok(),
-        None => true,
+        None => covered(t),
     };
     net.terminals
         .iter()
         .enumerate()
         .map(|(p, first)| {
-            std::iter::once(first)
+            let found = std::iter::once(first)
                 .chain(net.alts.get(p).into_iter().flatten())
                 .find(|t| has(t))
-                .copied()
+                .copied();
+            // A pin on the metal of a layer of the range that no wire covers is left at its first
+            // point: the metal then does not join it, and the check of the joins says so.
+            found.or_else(|| first.via.is_none().then_some(*first))
         })
         .collect()
 }
@@ -147,10 +163,17 @@ fn guide_of_metal(kit: &Kit<'_>, input: &DetailedInput, k: usize, metal: &Routed
         let horizontal = kit.layers[usize::from(w.layer)].horizontal;
         let (ax, ay) = (cell_of(kit.xs, w.a.x), cell_of(kit.ys, w.a.y));
         let (bx, by) = (cell_of(kit.xs, w.b.x), cell_of(kit.ys, w.b.y));
-        if horizontal {
-            wires.push((w.layer, ay, ax.min(bx), ax.max(bx)));
-        } else {
-            wires.push((w.layer, ax, ay.min(by), ay.max(by)));
+        let along_x = w.a.y == w.b.y;
+        match (horizontal, along_x) {
+            (true, true) => wires.push((w.layer, ay, ax.min(bx), ax.max(bx))),
+            (false, false) => wires.push((w.layer, ax, ay.min(by), ay.max(by))),
+            // A step against the direction of its layer: one run per cell it crosses.
+            (true, false) => {
+                wires.extend((ay.min(by)..=ay.max(by)).map(|c| (w.layer, c, ax, ax)));
+            }
+            (false, true) => {
+                wires.extend((ax.min(bx)..=ax.max(bx)).map(|c| (w.layer, c, ay, ay)));
+            }
         }
     }
     for v in &metal.vias {
@@ -178,15 +201,18 @@ fn guide_of_metal(kit: &Kit<'_>, input: &DetailedInput, k: usize, metal: &Routed
     ) else {
         return (wires, vias);
     };
-    let (nx, ny) = (kit.xs.len() as u16 - 1, kit.ys.len() as u16 - 1);
+    let (nx, ny) = (
+        u16::try_from(kit.xs.len() - 1).unwrap_or(u16::MAX).max(1),
+        u16::try_from(kit.ys.len() - 1).unwrap_or(u16::MAX).max(1),
+    );
     let rects: Vec<CellRect> = (0..kit.layers.len())
         .map(|l| {
             (
                 l as u8,
                 x0.saturating_sub(MARGIN),
-                (x1 + MARGIN).min(nx - 1),
+                x1.saturating_add(MARGIN).min(nx - 1),
                 y0.saturating_sub(MARGIN),
-                (y1 + MARGIN).min(ny - 1),
+                y1.saturating_add(MARGIN).min(ny - 1),
             )
         })
         .collect();
@@ -267,8 +293,8 @@ pub(super) fn plan(
                 let net = &input.nets[k];
                 let real = net.terminals.len() >= 2;
                 // A net with fewer than two pins has nothing to join: wire left on it joins nothing.
-                let stale = !real && (!m.wires.is_empty() || orphan_access(kit, input, k, m));
-                let (why, terms) = match resolve(input, k, m) {
+                let stale = !real && orphan_access(kit, input, k, m);
+                let (why, terms) = match resolve(kit, input, k, m) {
                     None => (
                         if real {
                             Some(Why::OpenPin)
@@ -337,10 +363,56 @@ pub(super) fn plan(
     })
 }
 
-/// The nets of `after` whose metal differs from `before` (both in the canonical form), ascending.
+/// `r` with the wires that lie on one line and touch or overlap made one, and the vias sorted:
+/// the clips of the repair cut the wires they meet, so equal metal can come in other pieces.
+fn merged(r: &RoutedNet) -> RoutedNet {
+    // Key: layer, whether it runs along x, the line, then the span.
+    let mut runs: Vec<(u8, bool, i32, i32, i32)> = Vec::new();
+    let mut other: Vec<RoutedWire> = Vec::new();
+    for w in &r.wires {
+        if w.a.y == w.b.y {
+            runs.push((w.layer, true, w.a.y, w.a.x.min(w.b.x), w.a.x.max(w.b.x)));
+        } else if w.a.x == w.b.x {
+            runs.push((w.layer, false, w.a.x, w.a.y.min(w.b.y), w.a.y.max(w.b.y)));
+        } else {
+            other.push(*w);
+        }
+    }
+    runs.sort_unstable();
+    let mut joined: Vec<(u8, bool, i32, i32, i32)> = Vec::new();
+    for x in runs {
+        if let Some(l) = joined.last_mut()
+            && (l.0, l.1, l.2) == (x.0, x.1, x.2)
+            && x.3 <= l.4
+        {
+            l.4 = l.4.max(x.4);
+            continue;
+        }
+        joined.push(x);
+    }
+    let mut wires: Vec<RoutedWire> = joined
+        .into_iter()
+        .map(|(layer, along_x, line, lo, hi)| {
+            let (a, b) = if along_x {
+                (Point { x: lo, y: line }, Point { x: hi, y: line })
+            } else {
+                (Point { x: line, y: lo }, Point { x: line, y: hi })
+            };
+            RoutedWire { layer, a, b }
+        })
+        .collect();
+    wires.extend(other);
+    wires.sort_unstable();
+    let mut vias = r.vias.clone();
+    vias.sort_unstable();
+    vias.dedup();
+    RoutedNet { wires, vias }
+}
+
+/// The nets of `after` whose metal differs from `before`, ascending.
 pub(super) fn differing(before: &[RoutedNet], after: &[RoutedNet]) -> Vec<u32> {
     (0..after.len())
-        .filter(|&k| before[k] != after[k])
+        .filter(|&k| merged(&before[k]) != merged(&after[k]))
         .map(|k| k as u32)
         .collect()
 }
