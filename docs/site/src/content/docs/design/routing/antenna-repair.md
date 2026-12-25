@@ -1,11 +1,11 @@
 ---
 title: Antenna repair
-description: route.antenna, jumper insertion by tree cutting, the adaptation to ratio rules, the parallel structure and the measurements.
+description: route.antenna, jumper insertion by tree cutting, route.diodes, diode insertion, the adaptation to ratio rules, the parallel structure and the measurements.
 ---
 
 ## Decision
 
-`route.antenna` (module `antenna` of `sc-route`, command in `sc-app`) repairs the antenna violations that `route.antenna_check` finds with jumpers: a short piece of a wire near the gate is replaced by two vias and a wire on the routing layer above, so the partial net of the gate holds less metal while its layer is etched. No cell moves and no net is rerouted. Only nets with a violation change. Diodes are not built.
+`route.antenna` (module `antenna` of `sc-route`, command in `sc-app`) repairs the antenna violations that `route.antenna_check` finds with jumpers: a short piece of a wire near the gate is replaced by two vias and a wire on the routing layer above, so the partial net of the gate holds less metal while its layer is etched. No cell moves and no net is rerouted. Only nets with a violation change. The gates it leaves go to `route.diodes`, which is the last section.
 
 The position of a hop follows the tree-cutting method of Su, Chang and Hu [@su07-obstacles]: bottom up, a cut is put as far from the gate as its limit allows, because the farther the cut, the more metal lies behind it and the more gates it relieves. The paper bounds a length (or area, or perimeter) per gate on a tree. Our limits are ratios of the library, so the position is searched with the ratio model of `sc_drc::antenna` itself and not with a length bound of our own.
 
@@ -87,3 +87,38 @@ The bounds of the position search are not what leaves these gates. On the second
 The reference checker comparison (`cargo xtask bench antenna-compare`, `check_antennas -verbose` of the reference flow on the same DEF and LEF files) on the repaired second layout: 7117660 entries matched, none only ours and none only theirs, and the violations are the same set (3255 in both, none on one side only). The bench still ends with its verdict "disagree", because 1502 ratios differ beyond the printed digit (the worst by 2.03 absolute, 1.7 percent over ratios of 100 or more); the unrepaired layout has the same 1502 (7113790 entries, 6105 violations in both), so they are differences of the two checkers on this design (see the differences on the page of the check; their cause here is not investigated) and not an effect of the hops. The first run of the repair, which accepted a ratio exactly at the limit, left two gates that the reference counts as violations; the margin of 2 percent removed them.
 
 What would change the choices: a measured case where the search misses a position that exists (the monotone assumption of the binary search fails on loops or on several gates) would move to a scan of the positions; a repair that leaves many gates with `no_legal_place` on wiring that has room on the layer above would add hops that move a neighbouring wire; diodes are the way for the gates with `no_higher_layer`.
+
+## Diodes
+
+`route.diodes` (module `diodes` of `sc-route`, command in `sc-app`) puts an antenna diode at the gates that the jumpers leave over their limit (mostly the top routing layer, which has no layer above, and gates whose neighbouring wiring takes every hop). A diode adds its diffusion area to the partial net it joins, and the limit of every ratio of the library rises with the diffusion area of the partial net. No wire is changed: the command adds instances, their connections and places, and names the nets it changed; `route.eco` routes them. The wiring of the nets named in `nets_of_moved` also no longer fits the cells that moved.
+
+### Method
+
+1. Rows over the limit come from `sc_drc::antenna` (the same check as `route.antenna_check`); there is no second ratio model.
+2. The diode cell is the cell of class `CORE ANTENNACELL` of the library with an input pin that has `ANTENNADIFFAREA` above zero and no gate area; the check counts the diffusion of that pin in every partial net that holds it. No such cell, several without `cell`, or a cell without diffusion area are errors (`RTE0064` to `RTE0066`). No cell name is in the code.
+3. Per net, in parallel, the plan adds one diode at a time to the worst gate and checks the net again with the diffusion of the diodes added to the pin of that gate (from the layer of the violation up). A round gives one diode to each partial net at most: gates whose rows have the same partial ratio share a diode, because the diffusion of a piece is the sum over its pins. The plan ends when every row that was over its limit is at most 98 percent of it (`LIMIT_MARGIN` of the jumper repair, one constant). A diode that does not lower the row it was added for is taken back and the gate is left (`no_effect`); a gate or net at its bound (32 and 256 diodes) is left (`too_many`). The plans are the same at any thread count (`the_plans_are_the_same_at_one_two_and_eight_threads`).
+4. The diode must join its net on the layer of the violation or below. The plan puts its diffusion in the partial nets from that layer up, so the wiring that connects it must stay at or below that layer; `route.eco` and the check afterwards decide.
+5. The places are taken serially in net order, one diode at a time. `FreeSites` of `sc-place` is built with every cell as an obstacle, so it gives the free row space. The nearest free site to the pad of the gate is taken as it is when the Manhattan distance of the centre of the diode is within `reach_um`; no cell moves. Otherwise the diode goes to the nearest row site with the cells ignored, and one window legalisation (`Scope::Window` of `place.legalize`, Abacus in a window with the diodes weighted, the other new diodes and the cells of a clock tree held) moves the cells around it. The result is checked as `place.legalize` checks it (`RTE0071` if not legal and nothing changes). A gate with no row space for its diode is left (`no_place`).
+6. Filler cells (class `CORE SPACER`, no connected pin) are fixed and take every free site. The parameter `fillers` has no default: `refuse` stops with `RTE0067`, `remove` deletes them in the transaction of the diodes, and `finish.fillers` fills the free sites again. The routed layouts of the corpus are written after the fillers, so they need `remove`; nothing else of the placement changes by it.
+7. Everything that can fail runs before the transaction; `require = clean` with gates left changes nothing.
+
+Cost: the gather, the check and the model build are one pass over the design (as for `route.antenna`); the plans cost the violating nets; the places cost the diodes; a second model build and a window legalisation run only when a diode needs neighbours to move. The serial parts are the places (diode-sized) and the legalisation (windows around diodes). Memory beyond the design: per running task one net with the modified pin data of the gates that got a diode.
+
+### What is followed and what differs
+
+| Source | Here |
+| --- | --- |
+| The reference [@openroad-grt-antenna-code] takes the number of diodes per gate from its antenna checker and inserts that many at each gate listed | The count is found with the ratio check of the repair, with the diffusion added, per partial net: the fewest diodes that bring every violating gate under the limit with the margin, shared by the gates of one piece |
+| It places the diode beside the gate on the side the layer direction gives, by an alternating scan of at most 50 offsets against fixed cells and diodes placed before; with no legal offset the last one stays and the detailed placer legalises | The free site nearest to the gate by `FreeSites::nearest`; when it is beyond `reach_um`, the cells around the diode move by a window legalisation that is checked, and no diode stays illegal |
+| Cells are not moved to make room | Cells move only where there is no free site within reach, and the output names the cells moved and the nets they touch |
+| Jiang and Chang [@jiang06-diode-jumper] fix antenna violations by diode and jumper insertion together, at minimum cost, in polynomial time, by a minimum-cost network flow | Jumpers come first (`route.antenna`, tree cutting) and diodes only for what remains, so the two are not optimised together and no flow is solved. Only the abstract and the introduction of the paper were read here; the flow formulation is not used |
+
+The result is a heuristic for the count: the round adds a diode to the worst gate of each piece, which is the minimum when the gates of a piece are alike and may add one more when they are not.
+
+### Kit data
+
+The cell LEF of the sky130 high density library that the corpus kit reads has no `ANTENNADIFFAREA` on the pin of its diode (`sky130_fd_sc_hd__diode_2`, class `CORE ANTENNACELL`). Without it the antenna check cannot count the diode, and `route.diodes` stops with `RTE0066`. The SPICE model of the kit gives the junction area of that cell as 0.4347 square microns; that is the value of the pin where a LEF carries it.
+
+### What would change it
+
+A measured case where the count is above the least that the ratio check allows, or where the neighbours that move cost more nets than a longer reach, would move the choice of the place to a joint choice over the diodes of a region. A kit whose rules make the diode join the net on a layer other than the violating one would add that layer to the plan.

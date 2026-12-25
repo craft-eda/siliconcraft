@@ -3370,6 +3370,19 @@ pages = "719-733"
 year = 2007
 doi = "10.1109/TCAD.2007.892338"
 
+[jiang06-diode-jumper]
+authors = ["Zhe-Wei Jiang", "Yao-Wen Chang"]
+title = "An Optimal Simultaneous Diode/Jumper Insertion Algorithm for Antenna Fixing"
+venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD)"
+year = 2006
+url = "https://cecs.uci.edu/~papers/iccad06/papers/9A_3.pdf"
+
+[openroad-grt-antenna-code]
+authors = ["The OpenROAD Project"]
+title = "OpenROAD: antenna repair of the global router, src/grt/src/RepairAntennas.cpp"
+url = "https://github.com/The-OpenROAD-Project/OpenROAD/blob/6556255d82c707820dd400e9b8cf331b378b735e/src/grt/src/RepairAntennas.cpp"
+note = "At commit 6556255d82c707820dd400e9b8cf331b378b735e. The diode count per gate comes from the antenna checker; the diode is placed beside the gate on a site found by an alternating outward scan of at most 50 offsets, against the fixed cells and the diodes placed before; a diode with no legal offset is left to the detailed placer."
+
 [openroad-ant-code]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: antenna checker, src/ant/src/AntennaChecker.cc"
