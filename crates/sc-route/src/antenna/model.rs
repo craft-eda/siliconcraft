@@ -100,22 +100,20 @@ impl Wire {
     /// The coordinate of the centre line across the axis.
     #[must_use]
     pub fn across(&self) -> Dbu {
-        if self.horizontal() { self.a.y } else { self.a.x }
+        if self.horizontal() {
+            self.a.y
+        } else {
+            self.a.x
+        }
     }
 
     /// The point at `u` along the axis.
     #[must_use]
     pub fn at(&self, u: Dbu) -> Point {
         if self.horizontal() {
-            Point {
-                x: u,
-                y: self.a.y,
-            }
+            Point { x: u, y: self.a.y }
         } else {
-            Point {
-                x: self.a.x,
-                y: u,
-            }
+            Point { x: self.a.x, y: u }
         }
     }
 }

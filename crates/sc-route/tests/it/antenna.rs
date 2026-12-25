@@ -565,5 +565,39 @@ fn a_hop_that_would_break_the_layer_above_is_not_made() {
     let r = &out.nets[0];
     assert!(r.hops.is_empty() && r.wires.is_empty());
     assert_eq!(r.left.len(), 1);
-    assert_eq!((r.left[0].reason, r.left[0].layer), (Reason::HopViolates, M2));
+    assert_eq!(
+        (r.left[0].reason, r.left[0].layer),
+        (Reason::HopViolates, M2)
+    );
+}
+
+#[test]
+fn a_gate_in_the_middle_of_a_wire_gets_the_heaviest_branch_cut_and_then_the_far_cut() {
+    let t = tt(partial_m2_m3);
+    // The gate's via sits half way along a wire of 20 microns: neither tail alone brings
+    // the piece under 0.4, so the first hop takes one tail at the via and the second the
+    // farthest cut on the other.
+    let n = HandNet {
+        id: 5,
+        wires: vec![wire(0, M2, pt(50, 50), pt(50, 20_050))],
+        vias: vec![via_at(pt(50, 10_050))],
+        pins: vec![HandPin {
+            inst: 7,
+            pin: 0,
+            input: true,
+            antenna: gate(0.1, 0.0),
+            shape: (M1, rect(0, 10_000, 100, 10_100)),
+        }],
+    };
+    let out = run(&t, vec![n], &[]);
+    let r = &out.nets[0];
+    assert!(r.after.is_empty() && r.left.is_empty(), "{:?}", r.left);
+    let at: Vec<[Point; 2]> = r.hops.iter().map(|h| h.at).collect();
+    assert_eq!(
+        at,
+        [
+            [pt(50, 10_100), pt(50, 10_300)],
+            [pt(50, 6_000), pt(50, 6_200)]
+        ]
+    );
 }

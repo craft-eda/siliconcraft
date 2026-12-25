@@ -182,6 +182,9 @@ pub struct NetResult {
     pub vias: Vec<NewVia>,
     /// The gates that keep a violation, with the reason.
     pub left: Vec<Left>,
+    /// The length of the centre lines of the hop wires, in DBU: the wire moved from the
+    /// layer of the violation to the layer above (the wire of the net is as long as before).
+    pub hop_length: u64,
 }
 
 /// The result of a repair: the nets that were planned, in net order.
@@ -319,7 +322,10 @@ pub fn repair<S: Source>(
 /// The kind of violation of a row with a violation, for the counts of a report.
 #[must_use]
 pub fn kinds_of(tech: &RepairTech, r: &Row) -> Vec<Kind> {
-    let cut = tech.antenna.pos(r.layer).is_some_and(|p| tech.antenna.stack[p].cut);
+    let cut = tech
+        .antenna
+        .pos(r.layer)
+        .is_some_and(|p| tech.antenna.stack[p].cut);
     sc_drc::antenna::violations_of(r, cut)
         .into_iter()
         .map(|(k, _)| k)

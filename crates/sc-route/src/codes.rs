@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net. `RTE0030` is retired and never reused.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0058` to `RTE0056` the antenna repair. `RTE0030` is retired and never reused.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -109,6 +109,14 @@ pub const GUIDE_NET_SPLIT: Code = Code::warning("RTE0052");
 pub const GPU_NEEDED: Code = Code::error("RTE0053");
 /// The `instantgr` engine cannot take the grid, or the GPU reported an error.
 pub const GPU_FAILED: Code = Code::error("RTE0054");
+/// The antenna repair made its hops: the counts.
+pub const ANTENNA_REPAIRED: Code = Code::note("RTE0058");
+/// Gates keep an antenna violation after the repair, with the reasons.
+pub const ANTENNA_LEFT: Code = Code::warning("RTE0059");
+/// Antenna violations remain and the step requires none.
+pub const ANTENNA_REMAINS: Code = Code::error("RTE0055");
+/// The design has no regular wiring to repair.
+pub const ANTENNA_NO_WIRING: Code = Code::error("RTE0056");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -121,6 +129,26 @@ pub const CODES: &[CodeInfo] = &[
         code: GPU_FAILED,
         summary: "the instantgr engine failed",
         explanation: "The engine `instantgr` could not route: the grid has more routing layers with a track than its kernels hold, two neighbouring layers share a direction, the grid has fewer than 2 GCells along an axis, or the GPU reported an error (for example not enough memory, or `route.global.instantgr_device` names a GPU the host does not have). The message gives the cause. Severity: error.",
+    },
+    CodeInfo {
+        code: ANTENNA_REPAIRED,
+        summary: "antenna repair done",
+        explanation: "`route.antenna` replaced a piece of wire near each gate of the nets with an antenna violation by a hop to the routing layer above. The message gives the nets repaired, the hops, the vias and the wire length added, the violations before and after, and the rounds of planning the parallel plans needed. Severity: note.",
+    },
+    CodeInfo {
+        code: ANTENNA_LEFT,
+        summary: "gates keep an antenna violation",
+        explanation: "No hop fixes these gates. The message gives the count per reason and the first gate of each: `no_higher_layer` (the layer is the top routing layer), `no_via` (the library has no via to the layer above), `no_wire` (the partial net has no wire on the layer that a hop can replace), `over_limit` (the partial net is over its limit even with its nearest wire cut off), `hop_violates` (the hop would put a violation on the layer above), `no_legal_place` (every position tried breaks a design rule) and `cut_layer` (the violation is on a cut layer). Severity: warning.",
+    },
+    CodeInfo {
+        code: ANTENNA_REMAINS,
+        summary: "antenna violations remain after the repair",
+        explanation: "`route.antenna` was asked for `require = clean` and gates keep a violation. The gates and their reasons are in `RTE0059`, and the design has the hops that were made. Severity: error.",
+    },
+    CodeInfo {
+        code: ANTENNA_NO_WIRING,
+        summary: "no regular wiring to repair",
+        explanation: "`route.antenna` repairs routed nets with a jumper and the design has no regular wiring. Run `route.detailed` or read a routed DEF first. Severity: error.",
     },
     CodeInfo {
         code: GUIDE_NET_UNKNOWN,

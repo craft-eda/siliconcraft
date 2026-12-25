@@ -1,8 +1,9 @@
-//! The routing commands: `route.antenna_check`, `route.check`, `route.detailed`, `route.estimate`, `route.extract`, `route.global`,
+//! The routing commands: `route.antenna`, `route.antenna_check`, `route.check`, `route.detailed`, `route.estimate`, `route.extract`, `route.global`,
 //! `route.pin_access`, `io.write_guides` and `io.read_guides`, and the `groute` extension.
 
 mod anatomy;
 mod antenna;
+mod antenna_repair;
 mod check;
 mod detailed;
 pub(crate) mod estimate;
@@ -24,6 +25,7 @@ pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     sc_api::command::Registry::add_knobs(reg, sc_route::RouteGlobalKnobs::defs());
     sc_api::command::Registry::add_knobs(reg, sc_route::RouteMazeKnobs::defs());
     antenna::add(reg);
+    antenna_repair::add(reg);
     check::add(reg);
     detailed::add(reg);
     estimate::add(reg);

@@ -1704,8 +1704,9 @@ guide = "routing/antenna#antenna-repair"
 name = "Antenna repair (diodes, jumpers)"
 need = "Fix antenna violations"
 reference = "ant, grt repair_antennas"
-status = "planned"
-issues = [1270]
+status = "in-progress"
+issues = [1270, 1951]
+note = "`route.antenna` repairs violations with jumpers: a hop to the layer above near the gate, tested with the antenna ratios and the rule checker, nets planned in parallel. Gates it cannot fix are reported with a reason. Diodes are not built."
 
 [[capability]]
 guide = "routing/clock-and-critical-nets#timing-driven-routing"

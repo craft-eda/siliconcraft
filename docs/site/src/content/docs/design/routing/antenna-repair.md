@@ -1,0 +1,65 @@
+---
+title: Antenna repair
+description: route.antenna, jumper insertion by tree cutting, the adaptation to ratio rules, the parallel structure and the measurements.
+---
+
+## Decision
+
+`route.antenna` (module `antenna` of `sc-route`, command in `sc-app`) repairs the antenna violations that `route.antenna_check` finds with jumpers: a short piece of a wire near the gate is replaced by two vias and a wire on the routing layer above, so the partial net of the gate holds less metal while its layer is etched. No cell moves and no net is rerouted. Only nets with a violation change. Diodes are not built.
+
+The position of a hop follows the tree-cutting method of Su, Chang and Hu [@su07-obstacles]: bottom up, a cut is put as far from the gate as its limit allows, because the farther the cut, the more metal lies behind it and the more gates it relieves. The paper bounds a length (or area, or perimeter) per gate on a tree. Our limits are ratios of the library, so the position is searched with the ratio model of `sc_drc::antenna` itself and not with a length bound of our own.
+
+## Method
+
+For each net with a violation, bottom layer first, each violating row (gate, layer, oxide model) in row order:
+
+1. The partial net of the gate on the layer is found by Dijkstra over the touching shapes of the layers up to it, from the pins of the gate. Its wires on the layer that a hop can replace are the candidates: regular routed paths along an axis, long enough for a hop. They are ordered by distance from the gate, each with its end nearer the gate.
+2. A binary search over the candidates finds the farthest wire whose nearest cut makes the gate legal, then a binary search along that wire (on the manufacturing grid) the farthest position. Every probe is one `check_net` on the net with the hop in it. A probe is good when the row of the gate is within its limits and no violation exists that was not there before.
+3. From that position towards the gate (then on the wires nearer the gate) the positions are tested with the design rules, at most twelve in all: a local engine of the store around the hop, with the hops already made in this plan, is checked before and after the edit, and a position is legal when no rule has more violations by layer, rule and owners after than before (a hop changes the rectangle of a violation that was there before, so the rectangle is not the key). Each position is tried with three hop lengths. The first legal one is made.
+4. A hop is two vias of the library (the `DEFAULT` via of the layer pair, else the first) a hop length apart on the centre line of the wire, the wire on the layer above between them, and the two parts of the old wire on each side. The length is two pad half extents plus the spacing of the layer, rounded up to the manufacturing grid; the longer lengths are one and a half and two times that. The hop wire runs along the old wire, which is against the preferred direction of the layer above; the rule of wires on tracks does not check such a wire.
+
+A gate that keeps a violation is reported with one reason: the layer is the top routing layer (`no_higher_layer`), the library has no via to the layer above (`no_via`), the partial net has no wire that a hop can replace (`no_wire`), it is over its limit even with its nearest wire cut off (`over_limit`), a hop would put a violation on the layer above or on another gate (`hop_violates`), every position tried breaks a rule (`no_legal_place`), or the violation is on a cut layer, which a hop does not reduce (`cut_layer`). A cumulative violation that no hop on its own layer fixes is tried on the routing layers below, nearest first, because the cumulative ratio adds the pieces of the layers below. The loop of a net is bounded by twice its violating rows plus eight.
+
+## Where the model differs from the paper
+
+| Paper | Here |
+| --- | --- |
+| One bound per gate on a length, area or perimeter of the tree edges | Ratios of area or side area over gate area, one limit per layer and oxide model from the library; the model is the check itself |
+| One gate per bound | Gates in one piece share it: the piece has the sum of their gate areas, so one hop relieves them all (`gates_in_one_piece_share_it_and_one_hop_relieves_them_all`) |
+| A gate is safe when it is beside a diffusion | The limit depends on the diffusion area in the piece. A cut that takes the driver away from the gate gives the gate piece the plain limit, which the search sees because every probe is a full check (`the_diffusion_of_the_driver_in_the_piece_is_counted_with_and_without_the_cut`) |
+| No cumulative bound | Cumulative ratios (used by some kits) add the pieces of the layers below, so a violation on a layer can be fixed by a hop on a lower layer (`a_cumulative_violation_is_fixed_on_the_layer_below_that_holds_the_area`) |
+| A tree | Routes may hold loops. The distance order is a shortest path, and a cut that does not separate the gate from the metal behind it does not lower the ratio, so the probe rejects it |
+| Obstacles are forbidden regions on the layers above | The design rules of the whole design decide, by the local engine, including minimum area, spacing, via enclosure and end of line |
+| Jumpers go to the top layer | One hop goes to the layer above the violating one, and the ratio on that layer is part of every probe, so the hop never creates a violation there |
+| Minimum number of jumpers (optimal) | Optimal for one gate on a path when the ratio is monotone along it; the search is a heuristic otherwise (several gates, loops, diffusion), and one hop is made at a time with the net checked again after each |
+
+The Su and Chang paper of October 2007 (the linear-time version without obstacles) could not be read in full; the design follows the April 2007 paper, which contains the same tree-cutting problem with obstacles.
+
+## Parallel structure
+
+```mermaid
+flowchart LR
+  check["Check: rows with a violation"] --> nets["Nets with a violation"]
+  nets --> plan["Plan of each net, in parallel, against the store"]
+  store["Store of every shape"] --> plan
+  plan --> take["Take plans in net order: footprint free?"]
+  take -->|taken| edit["Edit the store"]
+  take -->|clash| wait["Plan again next round"]
+  wait --> plan
+  edit --> commit["One transaction"]
+```
+
+- The gather and the check run once, and the store is built once over every shape, as for `route.check`. Everything after that costs in proportion to the nets with a violation: the wires and vias of those nets only are listed (`DesignSource`), one task per net cut by cost (`try_map_costed`, shapes of the net plus the pins).
+- A plan is a function of the net and the store. Planning reads the store and edits nothing. Taking is serial and in net order and costs the hops of the plans: a plan is taken when its footprint (its shapes grown by one halo of the store) meets no footprint taken in the round, and then the store is edited with its shapes (`Store::edit_rects`, sized by the polygons it touches). A plan that clashes waits for the next round and is planned again against the edited store. The first plan with a hop of a round is always taken, so every round takes one at least and the rounds end. Two nets therefore never take the same space, and the result is the same at any thread count (`the_repair_is_the_same_at_one_two_and_eight_threads`).
+- Serial parts: the taking and the store edit (edit-sized), the commit (one transaction, sized by the hops) and the sort of the left list. None grows with the design.
+- Memory beyond the store: per running task one net (its wires, vias and pins), the elements and adjacency lists of its search, and one local engine of a window around a hop. The bound is threads times the largest net and window.
+
+## Evidence and what would change it
+
+The hand-made nets of `crates/sc-route/tests/it/antenna.rs` assert exact positions, layers and reasons: one gate, gates in one piece, gates far apart, the driver diffusion, a blocked best position, a position nothing serves, the top layer, a hop that would break the layer above, a cumulative limit, a band of close nets that clash in a round, and the equality at one, two and eight threads.
+
+The measurements on routed layouts of a large design are below.
+
+MEASUREMENTS
+
+What would change the choices: a measured case where the search misses a position that exists (the monotone assumption of the binary search fails on loops or on several gates) would move to a scan of the positions; a repair that leaves many gates with `no_legal_place` on wiring that has room on the layer above would add hops that move a neighbouring wire; diodes are the way for the gates with `no_higher_layer`.

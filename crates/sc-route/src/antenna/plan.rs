@@ -36,9 +36,13 @@ use super::model::{HopRecord, NetBuf, NewVia, NewWire, Wire, hull, moved, path_r
 use super::{HopVia, Left, NetResult, Reason, RepairTech, Source, grown};
 
 /// The positions of one hop that are tested against the design rules before the gate is left
-/// with [`Reason::NoLegalPlace`]. A constant of the search: more tries cost one local engine
-/// each.
-pub const MAX_TRIES: usize = 12;
+/// with [`Reason::NoLegalPlace`], each with up to three hop lengths. A constant of the search:
+/// each costs up to three local engines.
+pub const MAX_TRIES: usize = 24;
+
+/// The candidates nearest the gate that are tried when no single cut fixes it. A constant of
+/// the search: each costs one `check_net`.
+pub const PARTIAL_CANDIDATES: usize = 64;
 
 /// A plan: the result and the boxes of its shapes.
 pub struct NetPlan {
@@ -83,6 +87,15 @@ struct Cut {
 }
 
 impl Cut {
+    /// The box of what the cut changes: the hop and its vias. The parts of the old wire that
+    /// stay beside it end inside it.
+    fn changed(&self) -> Option<Rect> {
+        hull(
+            std::iter::once(self.hop.rect)
+                .chain(self.vias.iter().flat_map(|v| v.shapes.iter().map(|s| s.1))),
+        )
+    }
+
     fn added(&self) -> Vec<(u16, Rect)> {
         let mut v: Vec<(u16, Rect)> = self.new_wires.iter().map(|w| (w.layer, w.rect)).collect();
         v.push((self.hop.layer, self.hop.rect));
@@ -93,9 +106,32 @@ impl Cut {
     }
 }
 
+/// A candidate: a wire, the part of its span that a hop may lie in and the end of that part
+/// nearer the gate.
 struct Cand {
     wire: usize,
     near_lo: bool,
+    bounds: (Dbu, Dbu),
+}
+
+/// The effect of a cut on the row of the gate.
+#[derive(Clone, Copy)]
+struct Eval {
+    /// The row is within its limits.
+    fixed: bool,
+    /// The cut makes a violation that was not there.
+    introduces: bool,
+    /// The largest ratio over its limit of the row, 0 when it has no limit.
+    score: f64,
+}
+
+/// The largest ratio over its limit of a row.
+fn score(r: &Row) -> f64 {
+    [Some(r.par), Some(r.car), r.psr, r.csr]
+        .into_iter()
+        .flatten()
+        .map(|x| x.excess())
+        .fold(0.0, f64::max)
 }
 
 struct Graph {
@@ -135,12 +171,6 @@ fn centre(r: Rect) -> (i64, i64) {
         (i64::from(r.lo.x) + i64::from(r.hi.x)) / 2,
         (i64::from(r.lo.y) + i64::from(r.hi.y)) / 2,
     )
-}
-
-fn gap(r: Rect, p: Point) -> i64 {
-    let dx = (i64::from(r.lo.x) - i64::from(p.x)).max(i64::from(p.x) - i64::from(r.hi.x));
-    let dy = (i64::from(r.lo.y) - i64::from(p.y)).max(i64::from(p.y) - i64::from(r.hi.y));
-    dx.max(0) + dy.max(0)
 }
 
 impl Planner<'_, '_> {
@@ -255,6 +285,11 @@ impl Planner<'_, '_> {
                 rect: w.rect,
             })
             .collect();
+        let hop_length = st
+            .hops
+            .iter()
+            .map(|h| u64::from(h.at[0].x.abs_diff(h.at[1].x)) + u64::from(h.at[0].y.abs_diff(h.at[1].y)))
+            .sum();
         NetPlan {
             foot: st.foot,
             result: NetResult {
@@ -267,6 +302,7 @@ impl Planner<'_, '_> {
                 wires,
                 vias: st.new_vias,
                 left,
+                hop_length,
             },
         }
     }
@@ -352,7 +388,8 @@ impl Planner<'_, '_> {
         for (i, n) in nodes.iter().enumerate() {
             by_pos[usize::from(n.pos)].push(i as u32);
         }
-        let rects_of = |ids: &[u32]| -> Vec<Rect> { ids.iter().map(|&i| nodes[i as usize].rect).collect() };
+        let rects_of =
+            |ids: &[u32]| -> Vec<Rect> { ids.iter().map(|&i| nodes[i as usize].rect).collect() };
         let mut edges: Vec<(u32, u32)> = Vec::new();
         for p in 0..by_pos.len() {
             let r = rects_of(&by_pos[p]);
@@ -441,22 +478,31 @@ impl Planner<'_, '_> {
     /// spacing of the layer between them, rounded up to the manufacturing grid, then longer.
     fn lens(&self, w: &Wire, hv: &HopVia, f: u16) -> [Dbu; 3] {
         let (e, cross) = Self::pad(hv, f, w.horizontal());
-        let s = self
-            .tech
-            .drc
-            .spacing(usize::from(f), i64::from(cross), i64::from(cross), i64::from(cross), true);
+        let s = self.tech.drc.spacing(
+            usize::from(f),
+            i64::from(cross),
+            i64::from(cross),
+            i64::from(cross),
+            true,
+        );
         let g = self.tech.drc.grid.max(1);
-        let up = |x: i64| -> Dbu { Dbu::try_from((x + i64::from(g) - 1) / i64::from(g) * i64::from(g)).unwrap_or(Dbu::MAX) };
+        let up = |x: i64| -> Dbu {
+            Dbu::try_from((x + i64::from(g) - 1) / i64::from(g) * i64::from(g)).unwrap_or(Dbu::MAX)
+        };
         let base = i64::from(2 * e) + s;
         [up(base), up(base + base / 2), up(2 * base)]
     }
 
-    #[allow(clippy::too_many_arguments, reason = "the position and the hop that make a cut")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the position and the hop that make a cut"
+    )]
     fn build_cut(
         &self,
         st: &State,
         wi: usize,
         near_lo: bool,
+        bounds: (Dbu, Dbu),
         t: Dbu,
         len: Dbu,
         hv: &HopVia,
@@ -464,21 +510,22 @@ impl Planner<'_, '_> {
     ) -> Option<Cut> {
         let w = &st.wires[wi];
         let (lo, hi, elo, ehi) = w.span();
+        let (bl, bh) = bounds;
         let (e, _) = Self::pad(hv, w.layer, w.horizontal());
         let (mut u0, mut u1) = if near_lo {
-            (lo + t, lo + t + len)
+            (bl + t, bl + t + len)
         } else {
-            (hi - t - len, hi - t)
+            (bh - t - len, bh - t)
         };
-        if u0 - lo < e {
-            u0 = lo;
-            u1 = u1.max(lo + len);
+        if u0 - bl < e {
+            u0 = bl;
+            u1 = u1.max(bl + len);
         }
-        if hi - u1 < e {
-            u1 = hi;
-            u0 = u0.min(hi - len);
+        if bh - u1 < e {
+            u1 = bh;
+            u0 = u0.min(bh - len);
         }
-        if u0 < lo || u1 > hi || u1 - u0 < len {
+        if u0 < bl || u1 > bh || u1 - u0 < len {
             return None;
         }
         let half = w.width / 2;
@@ -522,16 +569,16 @@ impl Planner<'_, '_> {
         })
     }
 
-    /// Whether the cut fixes the row `target` and whether it puts a violation that `before` has
-    /// not.
-    fn eval(&self, st: &State, cut: &Cut, target: &Row, before: &BTreeSet<VKey>) -> (bool, bool) {
+    /// What a cut does to the row `target` and to the rest of the net.
+    fn eval(&self, st: &State, cut: &Cut, target: &Row, before: &BTreeSet<VKey>) -> Eval {
         let rows = self.rows(st, Some(cut));
-        let fixed = rows
-            .iter()
-            .filter(|r| key(r) == key(target))
-            .all(|r| !r.violated());
+        let own = || rows.iter().filter(|r| key(r) == key(target));
         let after = self.violation_keys(&rows);
-        (fixed, after.iter().any(|k| !before.contains(k)))
+        Eval {
+            fixed: own().all(|r| !r.violated()),
+            introduces: after.iter().any(|k| !before.contains(k)),
+            score: own().map(score).fold(0.0, f64::max),
+        }
     }
 
     fn shape(&self, layer: u16, rect: Rect) -> Shape {
@@ -561,7 +608,7 @@ impl Planner<'_, '_> {
         let mh = self.tech.drc.max_halo();
         let old = st.wires[cut.wire].rect;
         let added = cut.added();
-        let Some(bbox) = hull(added.iter().map(|x| x.1).chain([old])) else {
+        let Some(bbox) = cut.changed() else {
             return false;
         };
         let region = grown(bbox, mh.saturating_add(1));
@@ -593,7 +640,13 @@ impl Planner<'_, '_> {
             eng.edit(&ids, &add);
             let after = keyed(eng.check_local(region));
             if eng.escaped().is_empty() || attempt == 2 {
-                return after.iter().all(|(k, n)| before.get(k).is_some_and(|b| b >= n));
+                let ok = after
+                    .iter()
+                    .all(|(k, n)| before.get(k).is_some_and(|b| b >= n));
+                if !ok && std::env::var_os("SC_ANT_DEBUG").is_some() {
+                    eprintln!("ANT no: net {} cut {:?} before {before:?} after {after:?}", self.net, cut.rec);
+                }
+                return ok;
             }
             q = grown(q, halo);
         }
@@ -603,13 +656,14 @@ impl Planner<'_, '_> {
     fn apply(&self, st: &mut State, cut: Cut) {
         let old = st.wires[cut.wire];
         let added = cut.added();
-        let bbox = hull(added.iter().map(|x| x.1).chain([old.rect])).unwrap_or(old.rect);
+        let full = hull(added.iter().map(|x| x.1).chain([old.rect])).unwrap_or(old.rect);
+        let foot = cut.changed().unwrap_or(full);
         st.edits.push(Edit {
-            bbox,
+            bbox: full,
             remove: vec![(old.layer, old.rect)],
             add: added,
         });
-        st.foot.push(bbox);
+        st.foot.push(foot);
         st.wires[cut.wire].alive = false;
         st.wires.extend(cut.new_wires);
         st.wires.push(cut.hop);
@@ -619,8 +673,10 @@ impl Planner<'_, '_> {
         st.hops.push(cut.rec);
     }
 
-    /// One hop on layer `f` that fixes `target`.
-    #[allow(clippy::too_many_lines, reason = "the three steps of the search in order")]
+    /// One hop on layer `f` towards fixing `target`: the farthest position at which one cut
+    /// fixes it, else the cut that lowers it the most (the heaviest branch of the paper), the
+    /// rest left to the next round of the plan.
+    #[allow(clippy::too_many_lines, reason = "the steps of the search in order")]
     fn hop(&self, st: &mut State, rows: &[Row], target: &Row, f: u16) -> Result<(), Reason> {
         let Some(hv) = self.tech.hops.get(usize::from(f)).and_then(Option::as_ref) else {
             return Err(if self.tech.above(f).is_none() {
@@ -634,6 +690,11 @@ impl Planner<'_, '_> {
         };
         let a = self.tech.antenna;
         let before = self.violation_keys(rows);
+        let start = rows
+            .iter()
+            .filter(|r| key(r) == key(target))
+            .map(score)
+            .fold(0.0, f64::max);
         let g = self.graph(st);
         let gate: Vec<usize> = self
             .buf
@@ -645,7 +706,9 @@ impl Planner<'_, '_> {
             .collect();
         let limit = a.pos(f).ok_or(Reason::NoWire)?;
         let (dist, pred) = Self::distances(&g, &gate, limit);
-        let mut cands: Vec<(u64, usize, Cand)> = Vec::new();
+        // The candidates: each wire the partial net reaches is cut in the part beyond the
+        // place where the net comes to it, to either side.
+        let mut cands: Vec<(u64, usize, u8, Cand)> = Vec::new();
         for (i, n) in g.nodes.iter().enumerate() {
             let (Some(wi), true) = (n.wire, dist[i] != u64::MAX) else {
                 continue;
@@ -655,92 +718,181 @@ impl Planner<'_, '_> {
                 continue;
             }
             let (lo, hi, _, _) = w.span();
-            if hi - lo < self.lens(w, hv, f)[0] {
-                continue;
-            }
-            let near_lo = if pred[i] == u32::MAX {
-                true
-            } else {
-                let p = g.nodes[pred[i] as usize].rect;
-                gap(p, w.at(lo)) <= gap(p, w.at(hi))
+            let need = self.lens(w, hv, f)[0];
+            // Where the net comes to the wire: the extent along it of the pads, cuts and pin
+            // metal it touches that the partial net reaches, else of the shape it came from.
+            let span_of = |q: Rect| -> (Dbu, Dbu) {
+                let (p0, p1, w0, w1) = if w.horizontal() {
+                    (q.lo.x, q.hi.x, w.rect.lo.x, w.rect.hi.x)
+                } else {
+                    (q.lo.y, q.hi.y, w.rect.lo.y, w.rect.hi.y)
+                };
+                (p0.max(w0).clamp(lo, hi), p1.min(w1).clamp(lo, hi))
             };
-            cands.push((dist[i], wi, Cand { wire: wi, near_lo }));
+            let mut contact: Option<(Dbu, Dbu)> = None;
+            for &j in &g.adj[i] {
+                let m = &g.nodes[j as usize];
+                if m.wire.is_none() && dist[j as usize] <= dist[i] {
+                    let (x0, x1) = span_of(m.rect);
+                    contact = Some(contact.map_or((x0, x1), |(c0, c1)| (c0.min(x0), c1.max(x1))));
+                }
+            }
+            let (c0, c1) = match contact {
+                Some(c) => c,
+                None if pred[i] != u32::MAX => span_of(g.nodes[pred[i] as usize].rect),
+                None => (lo, lo),
+            };
+            let gr = self.tech.drc.grid.max(1);
+            let (c0, c1) = (c0.div_euclid(gr) * gr, (c1 + gr - 1).div_euclid(gr) * gr);
+            let (c0, c1) = (c0.min(c1), c0.max(c1));
+            if hi - c1 >= need {
+                cands.push((
+                    dist[i],
+                    wi,
+                    0,
+                    Cand {
+                        wire: wi,
+                        near_lo: true,
+                        bounds: (c1, hi),
+                    },
+                ));
+            }
+            if c0 - lo >= need {
+                cands.push((
+                    dist[i],
+                    wi,
+                    1,
+                    Cand {
+                        wire: wi,
+                        near_lo: false,
+                        bounds: (lo, c0),
+                    },
+                ));
+            }
         }
         if cands.is_empty() {
             return Err(Reason::NoWire);
         }
-        cands.sort_by_key(|c| (c.0, c.1));
-        let cands: Vec<Cand> = cands.into_iter().map(|c| c.2).collect();
+        cands.sort_by_key(|c| (c.0, c.1, c.2));
+        let cands: Vec<Cand> = cands.into_iter().map(|c| c.3).collect();
         let step_g = Dbu::from(self.tech.drc.grid.max(1));
-        let probe = |ci: usize, t: Dbu, li: usize| -> Option<(bool, bool)> {
+        let probe = |st: &State, ci: usize, t: Dbu, li: usize| -> Option<Eval> {
             let c = &cands[ci];
             let len = self.lens(&st.wires[c.wire], hv, f)[li];
-            let cut = self.build_cut(st, c.wire, c.near_lo, t, len, hv, top_geom.width)?;
+            let cut =
+                self.build_cut(st, c.wire, c.near_lo, c.bounds, t, len, hv, top_geom.width)?;
             Some(self.eval(st, &cut, target, &before))
         };
-        let good = |p: Option<(bool, bool)>| p.is_some_and(|(fixed, new)| fixed && !new);
-        let first = probe(0, 0, 0);
-        if !good(first) {
-            return Err(match first {
-                Some((true, _)) => Reason::HopViolates,
-                Some(_) => Reason::OverLimit,
-                None => Reason::NoWire,
-            });
-        }
-        let (mut lo, mut hi) = (0usize, cands.len() - 1);
-        while lo < hi {
-            let mid = (lo + hi).div_ceil(2);
-            if good(probe(mid, 0, 0)) {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        let kmax = lo;
-        let tmax_of = |ci: usize| -> Dbu {
-            let w = &st.wires[cands[ci].wire];
-            let (l, h, _, _) = w.span();
-            h - l - self.lens(w, hv, f)[0]
-        };
-        let (mut a_, mut b_) = (0, tmax_of(kmax) / step_g);
-        while a_ < b_ {
-            let mid = (a_ + b_ + 1) / 2;
-            if good(probe(kmax, mid * step_g, 0)) {
-                a_ = mid;
-            } else {
-                b_ = mid - 1;
-            }
-        }
-        let mut tries = 0;
-        for ci in (0..=kmax).rev() {
+        let good = |p: Option<Eval>| p.is_some_and(|e| e.fixed && !e.introduces);
+        let tmax_of = |st: &State, ci: usize| -> Dbu {
             let c = &cands[ci];
-            let w = &st.wires[c.wire];
-            let lens = self.lens(w, hv, f);
-            let mut t = if ci == kmax { a_ * step_g } else { tmax_of(ci) };
-            loop {
+            c.bounds.1 - c.bounds.0 - self.lens(&st.wires[c.wire], hv, f)[0]
+        };
+        let mut tries = 0;
+        // The site of candidate `ci` at `t`, each hop length in turn: the first one that
+        // lowers the gate (fixes it when `need_fix`) and breaks no rule is made.
+        let mut try_site =
+            |st: &mut State, ci: usize, t: Dbu, need_fix: bool| -> Result<bool, Reason> {
+                let c = &cands[ci];
+                let lens = self.lens(&st.wires[c.wire], hv, f);
+                let mut counted = false;
                 for (li, &len) in lens.iter().enumerate() {
-                    if !good(probe(ci, t, li)) {
+                    let p = probe(st, ci, t, li);
+                    let ok = if need_fix {
+                        good(p)
+                    } else {
+                        p.is_some_and(|e| !e.introduces && e.score < start * (1.0 - 1e-9))
+                    };
+                    if !ok {
                         continue;
                     }
-                    let Some(cut) = self.build_cut(st, c.wire, c.near_lo, t, len, hv, top_geom.width)
+                    let Some(cut) =
+                        self.build_cut(st, c.wire, c.near_lo, c.bounds, t, len, hv, top_geom.width)
                     else {
                         continue;
                     };
-                    tries += 1;
+                    if !counted {
+                        counted = true;
+                        tries += 1;
+                    }
                     if self.legal(st, &cut) {
                         self.apply(st, cut);
+                        return Ok(true);
+                    }
+                }
+                if tries >= MAX_TRIES {
+                    return Err(Reason::NoLegalPlace);
+                }
+                Ok(false)
+            };
+        let first = probe(st, 0, 0, 0);
+        if good(first) {
+            // The farthest candidate whose nearest cut fixes the gate, then the farthest
+            // position on it.
+            let (mut lo, mut hi) = (0usize, cands.len() - 1);
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                if good(probe(st, mid, 0, 0)) {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            let kmax = lo;
+            let (mut a_, mut b_) = (0, tmax_of(st, kmax) / step_g);
+            while a_ < b_ {
+                let mid = (a_ + b_ + 1) / 2;
+                if good(probe(st, kmax, mid * step_g, 0)) {
+                    a_ = mid;
+                } else {
+                    b_ = mid - 1;
+                }
+            }
+            for ci in (0..=kmax).rev() {
+                let step = self.lens(&st.wires[cands[ci].wire], hv, f)[0];
+                let mut t = if ci == kmax {
+                    a_ * step_g
+                } else {
+                    tmax_of(st, ci)
+                };
+                loop {
+                    if try_site(st, ci, t, true)? {
                         return Ok(());
                     }
-                    if tries >= MAX_TRIES {
-                        return Err(Reason::NoLegalPlace);
+                    if t <= 0 {
+                        break;
                     }
+                    t = (t - step).max(0);
                 }
-                if t <= 0 {
-                    break;
+            }
+            return Err(Reason::NoLegalPlace);
+        }
+        // No single cut fixes the gate: the cut that lowers it the most, at the nearest
+        // position of its part, among the candidates nearest the gate.
+        let mut scored: Vec<(f64, usize)> = Vec::new();
+        let mut blocked = first.is_some_and(|e| e.fixed && e.introduces);
+        for ci in 0..cands.len().min(PARTIAL_CANDIDATES) {
+            if let Some(e) = probe(st, ci, 0, 0) {
+                if e.fixed && e.introduces {
+                    blocked = true;
                 }
-                t = (t - lens[0]).max(0);
+                if !e.introduces && e.score < start * (1.0 - 1e-9) {
+                    scored.push((e.score, ci));
+                }
             }
         }
-        Err(Reason::NoLegalPlace)
+        scored.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        for &(_, ci) in &scored {
+            if try_site(st, ci, 0, false)? {
+                return Ok(());
+            }
+        }
+        Err(if !scored.is_empty() {
+            Reason::NoLegalPlace
+        } else if blocked {
+            Reason::HopViolates
+        } else {
+            Reason::OverLimit
+        })
     }
 }

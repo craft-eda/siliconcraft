@@ -3355,6 +3355,15 @@ pages = "235-246"
 year = 1980
 doi = "10.1016/0196-6774(80)90011-5"
 
+[su07-obstacles]
+authors = ["Bor-Yiing Su", "Yao-Wen Chang", "Jiang Hu"]
+title = "An Exact Jumper-Insertion Algorithm for Antenna Violation Avoidance/Fixing Considering Routing Obstacles"
+venue = "IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems"
+volume = "26(4)"
+pages = "719-733"
+year = 2007
+doi = "10.1109/TCAD.2007.892338"
+
 [openroad-ant-code]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: antenna checker, src/ant/src/AntennaChecker.cc"

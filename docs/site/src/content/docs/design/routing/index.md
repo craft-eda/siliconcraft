@@ -57,7 +57,7 @@ Placement and timing read the estimate; the detailed router reads the global rou
 | `route.pin_access` | query, cancellable | library, netlist, floorplan, placed | | |
 | `route.detailed` | mutation, cancellable | as `route.global`, plus global_routed | routed | parasitics |
 | `route.check` | query, cancellable | library, netlist, floorplan | | |
-| `route.antenna` | mutation | routed | | parasitics |
+| `route.antenna` | mutation | library, netlist, floorplan | | parasitics |
 | `route.diodes` | mutation | routed, legal | | routed, parasitics |
 | `route.eco` | mutation | global_routed | routed | parasitics |
 | `io.write_guides` | query | global_routed | | |
@@ -77,7 +77,8 @@ The power grid is a floorplan step; its commands are on the [power grid](/design
 3. [Detailed routing](/design/routing/detailed-routing/): pin access, track assignment, windows, the rule checker and repair.
 4. [Verification](/design/routing/verification/): the external verdicts, the benchmarks and the determinism tests.
 5. [Antenna check](/design/routing/antenna-check/): `route.antenna_check`, the partial net, the ratios and limits, and the differences from the reference checker.
-6. [Extension points](/design/routing/extension-points/): the interfaces that keep other strategies possible and the experiments that compare them.
+6. [Antenna repair](/design/routing/antenna-repair/): `route.antenna`, tree cutting with jumpers, the adaptation to ratio rules, and the measurements.
+7. [Extension points](/design/routing/extension-points/): the interfaces that keep other strategies possible and the experiments that compare them.
 
 ## Data model
 
