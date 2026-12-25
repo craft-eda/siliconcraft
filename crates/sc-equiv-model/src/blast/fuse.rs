@@ -406,7 +406,11 @@ pub(crate) fn plan(m: &Module, external: &[SigId], rules: Rules) -> Plan {
         outside.extend(inst.conns.iter().map(|c| c.sig));
     }
     let def: BTreeMap<SigId, usize> = m.nodes.iter().map(|n| n.out).zip(0..).collect();
-    let mut needs = Needs::new(m, &def, &outside);
+    let mut needs = if rules.read_bits_only() {
+        Needs::new(m, &def, &outside)
+    } else {
+        Needs(m.sigs.iter().map(|s| s.width as usize).collect())
+    };
     if on(rules, Hook::NarrowsTooFar) {
         needs.0.iter_mut().filter(|n| **n > 1).for_each(|n| *n -= 1);
     }

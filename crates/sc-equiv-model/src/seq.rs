@@ -232,7 +232,7 @@ pub(crate) struct Flat {
 
 impl Flat {
     /// The ports of the modules below the top with their signals: the path of the instance and the key of
-    /// the port ([`DeclName::key`]).
+    /// the port ([`crate::name::DeclName::key`]).
     fn inner_ports(&self, m: &Model) -> Vec<(String, SigId)> {
         let mut names = Vec::with_capacity(self.port_sigs.len());
         for (path, module) in self.paths.iter().zip(&self.path_mod).skip(1) {
@@ -1845,7 +1845,12 @@ fn encode(
     let mut live: Vec<usize> = (0..fm.nodes.len())
         .filter(|i| !gates.skip_node.get(*i).copied().unwrap_or(false))
         .collect();
-    let external = external_reads(flat, fm, &live);
+    let mut external = external_reads(flat, fm, &live);
+    if !rules.read_bits_only() {
+        external.extend(flat.net_bits.iter().map(|x| x.0));
+        external.sort_unstable();
+        external.dedup();
+    }
     {
         let mut sub = fm.clone();
         sub.nodes = live.iter().map(|i| fm.nodes[*i].clone()).collect();
@@ -1854,7 +1859,11 @@ fn encode(
         sub.clock_gates.clear();
         fold_wiring(&mut sub, &mut live, &values, &input_z)
             .and_then(|()| unroll_cycles(&mut sub, &mut live, &values))
-            .map(|()| fold_known(&mut sub, &input_z, folds_any_arms(rules)))
+            .map(|()| {
+                if rules.read_bits_only() {
+                    fold_known(&mut sub, &input_z, folds_any_arms(rules));
+                }
+            })
             .map_err(|e| {
                 let d = refusal_diag(&e);
                 match &e {

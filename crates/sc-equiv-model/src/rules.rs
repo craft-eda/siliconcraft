@@ -141,6 +141,9 @@ pub struct Rules {
     /// Whether a sum of several terms, or a sum with a product, is one counter tree and one
     /// final adder, as synthesis lowers it (`blast::fuse`): a structure, never a function.
     fuse_sums: bool,
+    /// Whether what nothing reads is left out of sums and products, and known results are folded
+    /// ([`Rules::with_read_bits_only`]).
+    read_bits_only: bool,
     /// Whether `?:` over an unpacked aggregate with an x condition merges bit by bit, as over any
     /// other value ([`Rules::with_plain_aggregates`]).
     plain_aggregates: bool,
@@ -155,6 +158,7 @@ impl Rules {
             mutation: None,
             mul: MulArch::default(),
             fuse_sums: true,
+            read_bits_only: true,
             plain_aggregates: false,
         }
     }
@@ -186,6 +190,23 @@ impl Rules {
         self.fuse_sums
     }
 
+    /// The same rules with `on` (`true` is the default) for what the design reads: sums and products have
+    /// the bits that are read (`blast::fuse`), a choice of one signal is a copy of it and wiring of known
+    /// bits is a constant with a fill of its own for each x (`seq::fold_known`). The Word IR has them so.
+    /// A netlist has the sums that synthesis built from the source, in full width. A structure, and
+    /// never less for the values of the undefined bits.
+    #[must_use]
+    pub fn with_read_bits_only(mut self, on: bool) -> Rules {
+        self.read_bits_only = on;
+        self
+    }
+
+    /// Whether only the bits that are read are built.
+    #[must_use]
+    pub fn read_bits_only(&self) -> bool {
+        self.read_bits_only
+    }
+
     /// The same rules with `on` for the merge of unpacked aggregates. The rule of IEEE 1800-2023
     /// 11.4.11 lets an x match an x, so more x in the operands can make a result bit defined. The
     /// check of one cone at a time needs that this never happens. The plain merge has a defined bit,
@@ -211,6 +232,7 @@ impl Rules {
             mutation: Some(mutation),
             mul: MulArch::default(),
             fuse_sums: true,
+            read_bits_only: true,
             plain_aggregates: false,
         }
     }

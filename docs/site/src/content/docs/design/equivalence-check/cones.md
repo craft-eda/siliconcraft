@@ -149,7 +149,7 @@ So gold takes the value of the implementation: $c_k$ is a signal of it, a functi
 1. the next value of a register, a compared bit or a port of a module with the same instance path and name on both sides (`Step::nets`), or else
 2. equal to a signal of the implementation when all undefined bits and free values are 0, and when all are 1. Several reads of one array can agree there. Then the simulation decides, first for the bits of a word together and then bit by bit.
 
-The undefined bits of all arms below such a gate take the one signal. For this each bit of `{58{1'bx}}` is an undefined bit of its own: wiring that reads constants only is folded before the encoding (`fold_known` in `seq.rs` of `sc-equiv-model`).
+The undefined bits of all arms below such a gate take the one signal. For this each bit of `{58{1'bx}}` is an undefined bit of its own: wiring that reads constants only is folded before the encoding (`fold_known` in `seq.rs` of `sc-equiv-model`), in a check against the Word IR.
 
 ## Facts about flops
 

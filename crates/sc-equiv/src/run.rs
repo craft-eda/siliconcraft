@@ -670,7 +670,9 @@ fn run(
         p: job,
         runner,
         meter,
-        rules: rules.with_mul(job.gold_mul),
+        rules: rules
+            .with_mul(job.gold_mul)
+            .with_read_bits_only(matches!(job.imp, ImplSrc::Word(_))),
         layout: Layout::new(job.run_dir),
         clock: Clock::start(),
         corrupt: seams.corrupt,

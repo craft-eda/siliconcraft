@@ -1223,6 +1223,19 @@ pub fn check_low_bits_have_the_narrow_circuit(rules: &Rules) -> Result<(), Strin
             (ands, simulate(&b.aig, &mut |v| u64::from(v) * 0x9e37), outs)
         };
         let ((aw, vw, ow), (an, vn, on)) = (gates(true), gates(false));
+        // Without the rule every bit is built, so nothing is left out for a netlist.
+        let full = build(
+            &of(true),
+            &rules.with_read_bits_only(false),
+            Encoding::Two,
+            false,
+        );
+        if full.aig.num_ands() <= aw {
+            return Err(format!(
+                "{name}: {} gates in full width, {aw} for the low bits",
+                full.aig.num_ands()
+            ));
+        }
         if aw != an {
             return Err(format!(
                 "{name}: {aw} gates for the low bits, {an} for the narrow one"
