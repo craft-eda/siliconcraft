@@ -12,13 +12,13 @@ use serde_json::{Value, json};
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
-const ROUTED: &str = include_str!("../../../../bench/reference/routed-def/routed.def");
+pub(crate) const ROUTED: &str = include_str!("../../../../bench/reference/routed-def/routed.def");
 const DIODE: &str = "sky130_fd_sc_hd__diode_2";
 
 /// The library of a test: the sky130 library as the kit has it, or with the LEF of its diode
 /// edited.
 #[derive(Clone, Copy)]
-enum Kit {
+pub(crate) enum Kit {
     /// As the kit has it.
     Plain,
     /// The diffusion area 0.4347 square microns, the junction area of the SPICE model.
@@ -89,7 +89,7 @@ fn kit(k: Kit) -> &'static str {
     }
 }
 
-fn loaded(text: &str, dir: &std::path::Path, k: Kit) -> sc_kernel::Ctx {
+pub(crate) fn loaded(text: &str, dir: &std::path::Path, k: Kit) -> sc_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     run(
@@ -113,7 +113,7 @@ fn loaded(text: &str, dir: &std::path::Path, k: Kit) -> sc_kernel::Ctx {
 }
 
 /// The wire of net `a` made 300 microns long: far over every limit.
-fn long() -> String {
+pub(crate) fn long() -> String {
     let t = ROUTED.replace(
         "+ ROUTED met3 ( 460 19380 0 ) ( 3910 * )",
         "+ ROUTED met3 ( 460 19380 0 ) ( 300000 * )",

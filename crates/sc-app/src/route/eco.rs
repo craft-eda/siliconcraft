@@ -77,10 +77,10 @@ pub struct RouteEcoOut {
     pub stop: StopOut,
 }
 
-struct RouteEcoCmd;
+pub(super) struct RouteEcoCmd;
 
 /// The phases a run opens only in some cases: those of the repair, and the plan of the ECO.
-const OPTIONAL_PHASES: &[&str] = &[
+pub(super) const OPTIONAL_PHASES: &[&str] = &[
     "swap_access",
     "repair_build",
     "check",

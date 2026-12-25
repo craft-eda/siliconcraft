@@ -83,7 +83,7 @@ pub struct AntennaRepairOut {
     pub gates_left: BTreeMap<String, u64>,
 }
 
-struct AntennaRepairCmd;
+pub(super) struct AntennaRepairCmd;
 
 /// The wires and vias of the nets with a violation, and the pins through the gathered design.
 struct DesignSource<'a> {

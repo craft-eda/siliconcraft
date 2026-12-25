@@ -119,6 +119,14 @@ pub const ANTENNA_REMAINS: Code = Code::error("RTE0055");
 pub const ANTENNA_NO_WIRING: Code = Code::error("RTE0056");
 /// A shape that an antenna repair plan removes is not in the store of the design.
 pub const ANTENNA_STORE: Code = Code::error("RTE0057");
+/// The antenna repair rounds ended: the stop, the rounds and the figures.
+pub const ANTENNA_ROUNDS: Code = Code::note("RTE0074");
+/// A round of the antenna repair was taken back, with its cause.
+pub const ANTENNA_ROUND_BACK: Code = Code::warning("RTE0075");
+/// Antenna violations remain after the rounds and the step requires none.
+pub const ANTENNA_ROUNDS_REMAIN: Code = Code::error("RTE0076");
+/// A bad parameter of `route.repair_antennas`.
+pub const ANTENNA_ROUNDS_PARAM: Code = Code::error("RTE0077");
 /// `route.eco` on a design with no regular wiring.
 pub const ECO_NO_WIRING: Code = Code::error("RTE0060");
 /// `route.eco` on wiring it cannot read as the metal of a net.
@@ -214,6 +222,26 @@ pub const CODES: &[CodeInfo] = &[
         code: DIODE_PARAM,
         summary: "bad parameter of route.diodes",
         explanation: "`reach_um` must be a number of at least 0. Severity: error.",
+    },
+    CodeInfo {
+        code: ANTENNA_ROUNDS,
+        summary: "antenna repair rounds done",
+        explanation: "`route.repair_antennas` ended. The message gives the stop (`clean`: no violation is left; `no_fix`: a round could change nothing; `stalled`: the last round did not lower the violations and was taken back; `rejected`: the last round left rule violations or open nets and was taken back; `rounds`: the bound on rounds was reached), the rounds kept and the violations before and after. Severity: note.",
+    },
+    CodeInfo {
+        code: ANTENNA_ROUND_BACK,
+        summary: "antenna repair round taken back",
+        explanation: "A round of `route.repair_antennas` was taken back, so the design is as it was after the last round kept. The message gives the round and the cause: the violations did not fall, the round left more rule violations than before, or it left nets open. Severity: warning.",
+    },
+    CodeInfo {
+        code: ANTENNA_ROUNDS_REMAIN,
+        summary: "antenna violations remain after the rounds",
+        explanation: "`route.repair_antennas` was asked for `require = clean` and the rounds ended with violations left. The stop and the violations are in `RTE0074`; the design is the one after the last round kept, with no more rule violations than before. Severity: error.",
+    },
+    CodeInfo {
+        code: ANTENNA_ROUNDS_PARAM,
+        summary: "bad parameter of route.repair_antennas",
+        explanation: "`max_rounds` must be at least 1, and `reach_um` a number of at least 0. Severity: error.",
     },
     CodeInfo {
         code: ANTENNA_REPAIRED,
