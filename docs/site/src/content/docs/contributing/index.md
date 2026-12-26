@@ -235,7 +235,7 @@ gcloud config set project $PROJECT
 gcloud services enable compute.googleapis.com iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com
 ```
 
-Check that the machine types exist in the region, pick the zone and check the N4D quota of the region. The benchmark VM uses 16 vCPU and each CI VM 32, three at once: the quota needs 112 vCPU (the preemptible quota applies to spot VMs).
+Check that the machine types exist in the region, pick the zone and check the quotas of the region. The benchmark VM uses 16 vCPU and each CI VM 32, three at once: the quota needs 112 vCPU (the preemptible quota applies to spot VMs). Check the Hyperdisk Balanced capacity of the region too (`HDB-TOTAL-GB-per-project-region`): the benchmark VM has a boot disk of 50 GB and the cache disk of 100 GB, and each CI VM a boot disk of 200 GB, so the quota needs 750 GB. With less, `cloud vm create` fails with `QUOTA_EXCEEDED`.
 
 ```sh
 gcloud compute machine-types list --filter="name~^n4d-standard-(16|32)$ AND zone~^$REGION" --format="value(name,zone)"
