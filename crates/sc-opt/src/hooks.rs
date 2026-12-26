@@ -597,6 +597,16 @@ pub enum RestructureFault {
     /// when it does not keep the round, so a round that repair did not mend is taken back with
     /// the figures after it (`restructure.second_judgement_replaces`).
     SecondJudgementReplaces,
+    /// No repair round follows the rounds, whatever `opt.restructure.repair_rounds` says
+    /// (`restructure.no_repair_rounds`).
+    NoRepairRounds,
+    /// The repair rounds also run on a design the rounds left with no slack to gain, and a
+    /// repair round starts on a design that meets its timing
+    /// (`restructure.repair_rounds_when_met`).
+    RepairRoundsWhenMet,
+    /// The repair rounds go on past `opt.restructure.repair_rounds` while they are kept
+    /// (`restructure.no_repair_round_limit`).
+    NoRepairRoundLimit,
     /// No region is covered in its sum-of-products form, whatever `opt.restructure.sop` says
     /// (`restructure.no_sop`).
     NoSop,
@@ -1024,6 +1034,9 @@ pub const MUTATION_NAMES: &[&str] = &[
     "restructure.library_first",
     "restructure.no_rules_again",
     "restructure.second_judgement_replaces",
+    "restructure.no_repair_rounds",
+    "restructure.repair_rounds_when_met",
+    "restructure.no_repair_round_limit",
     "restructure.no_sop",
     "restructure.worse_form_wins",
     "restructure.gates_by_name",

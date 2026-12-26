@@ -146,7 +146,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::codes::{
-    RESTRUCTURE_AGAIN, RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT, RESTRUCTURE_LEFT_OUT,
+    REPAIR_ROUND_KEPT, REPAIR_ROUND_LIMIT, REPAIR_ROUND_NO_GAIN, REPAIR_ROUND_RULES,
+    REPAIR_ROUND_RULES_AGAIN, RESTRUCTURE_AGAIN, RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT, RESTRUCTURE_LEFT_OUT,
     RESTRUCTURE_MET, RESTRUCTURE_NO_GAIN, RESTRUCTURE_NO_GATE, RESTRUCTURE_NO_SLACK,
     RESTRUCTURE_NO_UNIT, RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES, RESTRUCTURE_RULES_AGAIN,
     RESTRUCTURE_UNDO_FAILED,
@@ -228,6 +229,27 @@ pub struct RestructureOut {
     /// How it stopped: `met`, `no_slack`, `no_gain`, `rules`, `no_gate` or `limit`. A round that
     /// was taken back and runs again with no arrival-driven form is no stop.
     pub stop: String,
+    /// The repair rounds that followed the rounds (`opt.restructure.repair_rounds`), kept or
+    /// undone.
+    pub repair_rounds: Vec<RepairRound>,
+    /// The repair rounds kept.
+    pub kept_repair_rounds: u64,
+    /// How the repair rounds stopped: `off` (none allowed), `none` (the rounds ended on a
+    /// design with no slack to gain), `met`, `no_gain`, `rules` or `limit`.
+    pub repair_stop: String,
+}
+
+/// One repair round: the design-rule repair and the setup repair run again on the design the
+/// rounds left.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct RepairRound {
+    /// Whether the round was kept.
+    pub kept: bool,
+    /// The figures before the round.
+    pub before: RestructureFigures,
+    /// The figures after the repair of the round that the judge read (before the round is
+    /// taken back).
+    pub after: RestructureFigures,
 }
 
 /// The pass that restructures the critical logic of a placed netlist against the placed timer,
@@ -261,7 +283,8 @@ impl RestructureTiming {
     ])
     .with_codes(&[
         "OPT0160", "OPT0161", "OPT0162", "OPT0163", "OPT0164", "OPT0165", "OPT0166", "OPT0167",
-        "OPT0168", "OPT0169", "OPT0230", "OPT0234", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
+        "OPT0168", "OPT0169", "OPT0230", "OPT0234", "OPT0256", "OPT0257", "OPT0258", "OPT0259",
+        "OPT0260", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
         "SYN0437",
     ])
     .with_phases(&["restructure"])
@@ -444,7 +467,7 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
             Err(e) => return sc_kernel::put_back(env, an, Err(e)),
         };
         env.analyses = an;
-        let mut j = repair_and_judge(subject, env, round, &block)?;
+        let mut j = repair_and_judge(subject, env, (round, Kind::Covers), &block)?;
         let after = figures(&j.f, j.area);
         out.rounds.push(RestructureRound {
             found: block.found,
@@ -468,7 +491,7 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
             // them. One more run of the round with no form; it costs a repair, so it runs
             // only here.
             let retry = block.decomposed > 0 && !again && !armed(RestructureFault::NoFallback);
-            let why = take_back(subject, env, mark, round, &what, &block, (&j, retry))?;
+            let why = take_back(subject, env, mark, (round, Kind::Covers), &what, &block, (&j, retry))?;
             out.undone_rounds += 1;
             let Some(why) = why else {
                 again = true;
@@ -506,7 +529,172 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
         again = false;
     }
     stop.clone_into(&mut out.stop);
+    repair_rounds(subject, env, &rk, &mut out)?;
     Ok(out)
+}
+
+/// What a round is, for the notes of its repair and its take-back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// A round of covers.
+    Covers,
+    /// A repair round.
+    Repair,
+}
+
+/// The repair rounds of the phase, after its rounds of covers: the design-rule repair and the
+/// setup repair run again on the design as it is, as a block with the judge of a round (kept
+/// when the worst slack rises by more than the band or the design meets, and the design has no
+/// more design-rule violations; otherwise taken back through the journal, and the repair rounds
+/// end). Nothing of the netlist is changed before the repair: a call of the setup repair ends
+/// on the state of its search (the endpoints it parked, its stall rounds, its best state), and
+/// a new call starts that search again from the design the last one left (an iterated local
+/// search with a new start and no perturbation). At most `opt.restructure.repair_rounds`
+/// rounds. No round runs on a design the rounds left with no slack to gain (`met`,
+/// `no_slack`), and a round is not started once the worst slack is at or above zero.
+///
+/// Serial and inherently ordered (each round starts from the design the last one left); the
+/// cost of a round is its repair, which has the parallel structure of `repair_setup`, and the
+/// two reads of the judge (one pass over the nets of the design each). Peak memory is that of
+/// the repair plus its diagnostics, held until the round is judged.
+fn repair_rounds(
+    subject: &mut NetlistSubject,
+    env: &mut Env,
+    rk: &OptRestructureKnobs,
+    out: &mut RestructureOut,
+) -> Result<(), Diagnostic> {
+    let limit = if armed(RestructureFault::NoRepairRounds) {
+        0
+    } else {
+        u32::try_from(rk.repair_rounds).unwrap_or(0)
+    };
+    let when_met = armed(RestructureFault::RepairRoundsWhenMet);
+    if limit == 0 {
+        "off".clone_into(&mut out.repair_stop);
+        return Ok(());
+    }
+    if matches!(out.stop.as_str(), "met" | "no_slack") && !when_met {
+        "none".clone_into(&mut out.repair_stop);
+        return Ok(());
+    }
+    let mut stop = "limit";
+    let mut round = 1;
+    while round <= limit || armed(RestructureFault::NoRepairRoundLimit) {
+        let mut an = sc_kernel::take(env);
+        let mark = an.mark(subject.db_mut(), &mut []);
+        let r = repair_round_start(
+            &mut Cx {
+                db: subject.db_mut(),
+                env,
+            },
+            &mut an,
+            when_met,
+        );
+        let block = match r {
+            Ok(Some(b)) => b,
+            Ok(None) => {
+                let r = an.release(subject.db_mut(), mark, &mut []);
+                sc_kernel::put_back(env, an, r)?;
+                stop = "met";
+                break;
+            }
+            Err(e) => return sc_kernel::put_back(env, an, Err(e)),
+        };
+        env.analyses = an;
+        let mut j = repair_and_judge(subject, env, (round, Kind::Repair), &block)?;
+        let after = figures(&j.f, j.area);
+        out.repair_rounds.push(RepairRound {
+            kept: j.keep,
+            before: figures(&block.before, block.area_before),
+            after,
+        });
+        let what = format!(
+            "repair round {round} after the restructuring ran the design-rule repair and the setup repair again: worst slack {} -> {} ps, total negative slack {} -> {} ps, area {:.3} -> {:.3} um2",
+            show_ps(block.before.wns_ps),
+            show_ps(j.f.wns_ps),
+            show_ps(Some(block.before.tns_ps)),
+            show_ps(Some(j.f.tns_ps)),
+            block.area_before,
+            j.area,
+        );
+        if !j.keep {
+            let why = take_back(subject, env, mark, (round, Kind::Repair), &what, &block, (&j, false))?;
+            stop = why.unwrap_or("no_gain");
+            break;
+        }
+        env.events.append(std::mem::take(&mut j.repairs));
+        let mut an = sc_kernel::take(env);
+        let r = an.release(subject.db_mut(), mark, &mut []);
+        sc_kernel::put_back(env, an, r)?;
+        env.emit(Diagnostic::new(
+            REPAIR_ROUND_KEPT,
+            format!("{what}; the round is kept"),
+        ));
+        out.kept_repair_rounds += 1;
+        out.end = after;
+        if j.f.wns_fixed.is_some_and(|w| w >= 0) {
+            stop = "met";
+            break;
+        }
+        if round == limit {
+            env.emit(Diagnostic::new(
+                REPAIR_ROUND_LIMIT,
+                format!(
+                    "the repair rounds stopped at `opt.restructure.repair_rounds` = {limit} with the worst slack {} ps, still improving",
+                    show_ps(j.f.wns_ps)
+                ),
+            ));
+        }
+        round += 1;
+    }
+    stop.clone_into(&mut out.repair_stop);
+    Ok(())
+}
+
+/// The block of a repair round before its repair: the figures of the placed timer, the band
+/// of the judge, the cell area and the design-rule violations of the design. None when the
+/// design has no worst slack or meets its timing (with `when_met`, the fault hook, a met
+/// design gets a block all the same).
+fn repair_round_start(
+    cx: &mut Cx<'_>,
+    an: &mut Analyses,
+    when_met: bool,
+) -> Result<Option<Block>, Diagnostic> {
+    let wns_band_pct = OptRepairTimingKnobs::from_values(&cx.env.knobs)?.wns_band_pct;
+    let (key, rules) = timer_key(cx.env)?;
+    let mut timing = an.lease::<Timing>(cx.db, cx.env, (), key)?;
+    let r = (|| {
+        let (mut view, _) = PlacedRegions::new(&mut timing, cx.db, rules, &cx.env.job)?;
+        let f0 = view.figures()?;
+        let period = shortest_period(view.timer()?);
+        Ok((f0, period, view.all_rule_violations()?))
+    })();
+    an.give_back(cx.db, timing);
+    let (f0, period, all_rules_before) = r?;
+    match f0.wns_fixed {
+        None => return Ok(None),
+        Some(w) if w >= 0 && !when_met => return Ok(None),
+        Some(_) => {}
+    }
+    let area0 = crate::area::design_area(&cx.db.snapshot())?;
+    let covered = figures(&f0, area0);
+    Ok(Some(Block {
+        before: f0,
+        judge_band: band_of(period, wns_band_pct),
+        area_before: area0,
+        covered,
+        rule_nets: Vec::new(),
+        rules_before: 0,
+        all_rules_before,
+        found: 0,
+        regions: 0,
+        unchanged: 0,
+        spliced: 0,
+        replaced: 0,
+        created: 0,
+        decomposed: 0,
+        sop_balanced: 0,
+    }))
 }
 
 /// What the judge says of a block after its repair.
@@ -542,7 +730,7 @@ struct Judgement {
 fn repair_and_judge(
     subject: &mut NetlistSubject,
     env: &mut Env,
-    round: u32,
+    (round, kind): (u32, Kind),
     block: &Block,
 ) -> Result<Judgement, Diagnostic> {
     let mut repairs = sc_api::event::EventBuf::default();
@@ -560,13 +748,25 @@ fn repair_and_judge(
     };
     if j.for_rules && !armed(RestructureFault::NoRepair) && !armed(RestructureFault::NoRulesAgain) {
         let again = held(env, &mut repairs, |env| {
-            env.emit(Diagnostic::new(
-                RESTRUCTURE_RULES_AGAIN,
-                format!(
-                    "the setup repair of round {round} of the restructuring left the nets the covers touched with {} design-rule violations, {} before the round, and the design with {}, {} before: the design-rule repair runs again",
-                    j.rules_after, block.rules_before, j.all_rules_after, block.all_rules_before
+            env.emit(match kind {
+                Kind::Covers => Diagnostic::new(
+                    RESTRUCTURE_RULES_AGAIN,
+                    format!(
+                        "the setup repair of round {round} of the restructuring left the nets the covers touched with {} design-rule violations, {} before the round, and the design with {}, {} before: the design-rule repair runs again",
+                        j.rules_after,
+                        block.rules_before,
+                        j.all_rules_after,
+                        block.all_rules_before
+                    ),
                 ),
-            ));
+                Kind::Repair => Diagnostic::new(
+                    REPAIR_ROUND_RULES_AGAIN,
+                    format!(
+                        "the setup repair of repair round {round} after the restructuring left the design with {} design-rule violations, {} before the round: the design-rule repair runs again",
+                        j.all_rules_after, block.all_rules_before
+                    ),
+                ),
+            });
             let _phase = env.live.phase("repair");
             repair_rules(subject, env, "opt.restructure")
         })
@@ -667,7 +867,7 @@ fn take_back(
     subject: &mut NetlistSubject,
     env: &mut Env,
     mark: sc_kernel::Mark,
-    round: u32,
+    (round, kind): (u32, Kind),
     what: &str,
     block: &Block,
     (j, retry): (&Judgement, bool),
@@ -680,7 +880,11 @@ fn take_back(
             Diagnostic::new(
                 RESTRUCTURE_UNDO_FAILED,
                 format!(
-                    "round {round} of the restructuring could not be taken back: {}",
+                    "{} {round} of the restructuring could not be taken back: {}",
+                    match kind {
+                        Kind::Covers => "round",
+                        Kind::Repair => "repair round",
+                    },
                     u.message
                 ),
             )
@@ -703,6 +907,24 @@ fn take_back(
             ),
         ));
         return Ok(None);
+    }
+    if kind == Kind::Repair {
+        return Ok(Some(if j.for_rules {
+            env.emit(Diagnostic::new(
+                REPAIR_ROUND_RULES,
+                format!(
+                    "{what}; the design has {} design-rule violations, {} before: the round is taken back and the repair rounds end",
+                    j.all_rules_after, block.all_rules_before
+                ),
+            ));
+            "rules"
+        } else {
+            env.emit(Diagnostic::new(
+                REPAIR_ROUND_NO_GAIN,
+                format!("{what}; not better: the round is taken back and the repair rounds end"),
+            ));
+            "no_gain"
+        }));
     }
     if j.for_rules {
         env.emit(Diagnostic::new(

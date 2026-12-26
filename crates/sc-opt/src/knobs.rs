@@ -246,6 +246,14 @@ sc_api::knobs! {
         /// their cuts, which moves a late input up through a chain of selects. Off, the
         /// arrival-driven form is the one with the AND trees built again.
         sop: bool = true, any, literature("mishchenko11 (delay optimisation by SOP balancing)"), experimental, semantic;
+        /// The most repair rounds after the rounds: a cost cap, not a target. A repair round
+        /// runs the design-rule repair and the setup repair once more on the design as it is,
+        /// with nothing changed before them, and is kept when the placed timer judges it better
+        /// as it judges a round (`OPT0256`); the first one that is not ends them (`OPT0257`, or
+        /// `OPT0258` for the design rules). A call of the setup repair ends on the state of its
+        /// search, so a new call can gain where the last one stopped. 0 runs none. No repair
+        /// round runs on a design that meets its timing.
+        repair_rounds: i64 = 0, range(0, 64), proposed, experimental, semantic;
     }
 }
 

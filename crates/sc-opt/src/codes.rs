@@ -217,6 +217,16 @@ pub const RESTRUCTURE_FORM_UNCOVERED: Code = Code::note("OPT0169");
 pub const RESTRUCTURE_LEFT_OUT: Code = Code::note("OPT0250");
 /// The design-rule repair of a restructure round ran again after its setup repair.
 pub const RESTRUCTURE_RULES_AGAIN: Code = Code::note("OPT0230");
+/// A repair round after the restructuring was kept.
+pub const REPAIR_ROUND_KEPT: Code = Code::note("OPT0256");
+/// A repair round after the restructuring was not better and was taken back.
+pub const REPAIR_ROUND_NO_GAIN: Code = Code::note("OPT0257");
+/// A repair round after the restructuring added design-rule violations and was taken back.
+pub const REPAIR_ROUND_RULES: Code = Code::note("OPT0258");
+/// The design-rule repair of a repair round ran again after its setup repair.
+pub const REPAIR_ROUND_RULES_AGAIN: Code = Code::note("OPT0259");
+/// The repair rounds stopped at their limit while still improving.
+pub const REPAIR_ROUND_LIMIT: Code = Code::note("OPT0260");
 /// The step model has no gate delay to turn arrivals into levels; the timing remap covers no
 /// region in an arrival-driven form.
 pub const REMAP_NO_UNIT: Code = Code::warning("OPT0232");
@@ -752,6 +762,31 @@ pub const CODES: &[CodeInfo] = &[
         code: RESTRUCTURE_RULES_AGAIN,
         summary: "the design-rule repair of a restructure round ran again",
         explanation: "A round of the phase `restructure` of `optimize` runs the design-rule repair and then the setup repair on its covers. The setup repair makes cells larger and moves sinks, and that put a net over a transition, capacitance or fanout limit that held before: after it the nets the covers touched, or the design as a whole, had more violations than before the round, while the timing was better by the rule of the phase. The design-rule repair ran once more on the design and the placed timer judged the round again after it. A round that this repair does not mend is taken back for the design rules (`OPT0167`). The message gives the round and both counts, each after the setup repair and before the round. The note is dropped with a round that is taken back. Severity: note.",
+    },
+    CodeInfo {
+        code: REPAIR_ROUND_KEPT,
+        summary: "a repair round after the restructuring was kept",
+        explanation: "After its rounds of covers the phase `restructure` of `optimize` runs repair rounds, at most `opt.restructure.repair_rounds`: the design-rule repair and the setup repair run once more on the design as it is, with nothing changed before them. A call of the setup repair ends on the state of its search (the endpoints it left, its stall rounds, its best state), so a new call can gain where the last one stopped. The placed timer judged this round better than the design before it by the rule of a round (the worst slack rose by more than `opt.repair_timing.wns_band_pct` percent of the shortest clock period, or the design meets its timing) and the design has no more design-rule violations, so the round stays and the next one follows. The message gives the round and the worst slack, the total negative slack and the cell area before and after. Severity: note.",
+    },
+    CodeInfo {
+        code: REPAIR_ROUND_NO_GAIN,
+        summary: "a repair round after the restructuring was not better and was taken back",
+        explanation: "A repair round of the phase `restructure` of `optimize` (the design-rule repair and the setup repair run again on the design the rounds left, `opt.restructure.repair_rounds`) did not raise the worst slack on the placed timer by more than `opt.repair_timing.wns_band_pct` percent of the shortest clock period and the design does not meet its timing. The round is taken back through the journal with the notes of its repairs, so the design is as it was before the round, and the repair rounds end. This is how the repair rounds end on a design where another call of the repair finds nothing. The message gives the figures before the round and those the judge read. Severity: note.",
+    },
+    CodeInfo {
+        code: REPAIR_ROUND_RULES,
+        summary: "a repair round after the restructuring added design-rule violations and was taken back",
+        explanation: "A repair round of the phase `restructure` of `optimize` (`opt.restructure.repair_rounds`) was better in timing by the rule of a round, but the design had more transition, capacitance or fanout violations after it than before, also after the design-rule repair ran once more (`OPT0259`). The round is taken back through the journal with the notes of its repairs and the repair rounds end. The message gives the figures of the round and both counts. Severity: note.",
+    },
+    CodeInfo {
+        code: REPAIR_ROUND_RULES_AGAIN,
+        summary: "the design-rule repair of a repair round ran again",
+        explanation: "A repair round of the phase `restructure` of `optimize` runs the design-rule repair and then the setup repair. The setup repair makes cells larger and moves sinks, and that put a net over a transition, capacitance or fanout limit that held before: after it the design had more violations than before the round, while the timing was better by the rule of a round. The design-rule repair ran once more and the placed timer judged the round again after it. A round that this repair does not mend is taken back for the design rules (`OPT0258`). The message gives the round and both counts. The note is dropped with a round that is taken back. Severity: note.",
+    },
+    CodeInfo {
+        code: REPAIR_ROUND_LIMIT,
+        summary: "the repair rounds stopped at their limit while still improving",
+        explanation: "The repair rounds of the phase `restructure` of `optimize` ran `opt.restructure.repair_rounds` rounds and the last one was kept, so another round might have gained too. The message gives the limit and the worst slack at the end. Raise the knob to let them go on; each round costs about one run of the phase `setup`. Severity: note.",
     },
     CodeInfo {
         code: RESTRUCTURE_KEPT,

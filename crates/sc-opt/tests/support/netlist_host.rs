@@ -135,6 +135,9 @@ fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
         "restructure.library_first" => RestructureFault::LibraryFirst,
         "restructure.no_rules_again" => RestructureFault::NoRulesAgain,
         "restructure.second_judgement_replaces" => RestructureFault::SecondJudgementReplaces,
+        "restructure.no_repair_rounds" => RestructureFault::NoRepairRounds,
+        "restructure.repair_rounds_when_met" => RestructureFault::RepairRoundsWhenMet,
+        "restructure.no_repair_round_limit" => RestructureFault::NoRepairRoundLimit,
         _ => return None,
     })
 }
