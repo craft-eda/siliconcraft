@@ -454,10 +454,15 @@ fn read_spef_into_an_empty_corner_keeps_nothing() {
     assert_eq!(e.code().as_str(), "APP1428", "{e:?}");
 }
 
-/// A network the timer cannot use (a loop) is written as the Steiner estimate the timer falls
-/// back to, not as the stored network, and the counts and a note say so.
+/// A network with a loop is a stored network the timer uses: it is written as stored, with its
+/// loop, and no note says otherwise. A network the timer cannot use (it splits) is written as
+/// stored too, and the counts and a note say that the timer times the net with the estimate.
 #[test]
-fn write_spef_writes_the_estimate_for_a_network_the_timer_cannot_use() {
+#[allow(
+    clippy::too_many_lines,
+    reason = "one design, routed and extracted once for both cases"
+)]
+fn write_spef_writes_the_stored_network_of_a_loop_and_of_a_network_the_timer_cannot_use() {
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = routed(dir.path());
     let plain = dir.path().join("plain.spef");
@@ -466,12 +471,13 @@ fn write_spef_writes_the_estimate_for_a_network_the_timer_cannot_use() {
     assert_eq!(first["unusable"], 0, "{first}");
     assert_eq!(first["estimated"], first["nets"], "{first}");
     extract(&mut ctx);
-    let all = write(&mut ctx, &dir.path().join("a.spef"));
+    let all_file = dir.path().join("a.spef");
+    let all = write(&mut ctx, &all_file);
     assert_eq!(all["unusable"], 0, "{all}");
     assert!(all["stored"].as_u64().unwrap() > 10, "{all}");
     let _ = diags(&mut ctx);
-    // Break the network of one net: a resistor more than a tree has is a loop.
-    let name = {
+    // A resistor more than a tree has is a loop: the timer uses the network.
+    let (name, looped) = {
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         let p = d.parasitics.iter().find(|p| p.rc_corner == "tt").unwrap();
@@ -479,11 +485,74 @@ fn write_spef_writes_the_estimate_for_a_network_the_timer_cannot_use() {
         let mut broken = (**rc).clone();
         broken.res.push(broken.res[0]);
         let mut t = ctx.db.begin();
-        t.set_parasitics("tt", vec![(n, broken)]).unwrap();
-        let _ = t.commit("break");
-        d.net_name(n).to_string()
+        t.set_parasitics("tt", vec![(n, broken.clone())]).unwrap();
+        let _ = t.commit("loop");
+        (d.net_name(n).to_string(), broken)
     };
-    let file = dir.path().join("broken.spef");
+    let loop_file = dir.path().join("loop.spef");
+    let out = write(&mut ctx, &loop_file);
+    assert_eq!(out["unusable"], 0, "{out}");
+    assert_eq!(out["stored"], all["stored"], "{out}");
+    assert_eq!(out["estimated"], all["estimated"], "{out}");
+    assert_eq!(
+        out["resistors"].as_u64().unwrap(),
+        all["resistors"].as_u64().unwrap() + 1,
+        "{out}"
+    );
+    let key = format!("{name}None");
+    let (a, b) = (shape(&all_file), shape(&loop_file));
+    assert_eq!(b[&key].1.len(), a[&key].1.len() + 1, "{name}");
+    // Reading the file back keeps the loop: the net has one resistor more than a tree.
+    let nodes_res = |ctx: &Ctx| {
+        let snap = ctx.db.snapshot();
+        let p = snap
+            .design
+            .parasitics
+            .iter()
+            .find(|p| p.rc_corner == "tt")
+            .unwrap();
+        let (_, rc) = p
+            .iter()
+            .find(|(n, _)| snap.design.net_name(*n) == name)
+            .unwrap();
+        (rc.nodes.len(), rc.res.len())
+    };
+    let (n_nodes, n_res) = nodes_res(&ctx);
+    assert!(
+        n_res >= n_nodes,
+        "the loop: {n_nodes} nodes {n_res} resistors"
+    );
+    run(
+        &standard(),
+        "io.read_spef",
+        &mut ctx,
+        json!({"file": loop_file.display().to_string()}),
+    )
+    .unwrap();
+    let _ = diags(&mut ctx);
+    assert_eq!(nodes_res(&ctx).1, n_res, "the read keeps the loop");
+    // Drop a resistor of the stored network: the network splits, the timer cannot use it.
+    {
+        let mut split = looped;
+        split.res.truncate(1);
+        let n = {
+            let snap = ctx.db.snapshot();
+            let p = snap
+                .design
+                .parasitics
+                .iter()
+                .find(|p| p.rc_corner == "tt")
+                .unwrap();
+            p.iter()
+                .find(|(n, _)| snap.design.net_name(*n) == name)
+                .unwrap()
+                .0
+        };
+        let mut t = ctx.db.begin();
+        t.set_parasitics("tt", vec![(n, split)]).unwrap();
+        let _ = t.commit("split");
+    }
+    let file = dir.path().join("split.spef");
     let out = run(
         &standard(),
         "io.write_spef",
@@ -493,23 +562,19 @@ fn write_spef_writes_the_estimate_for_a_network_the_timer_cannot_use() {
     .unwrap();
     let notes = diags(&mut ctx);
     assert_eq!(out["unusable"], 1, "{out}");
-    assert_eq!(out["stored"], all["stored"].as_u64().unwrap() - 1, "{out}");
-    assert_eq!(
-        out["estimated"],
-        all["estimated"].as_u64().unwrap() + 1,
-        "{out}"
-    );
+    assert_eq!(out["stored"], all["stored"], "{out}");
+    assert_eq!(out["estimated"], all["estimated"], "{out}");
     assert_eq!(
         of(&notes, "APP1437"),
         [
-            "1 nets have a stored network that the timer cannot use (TIM0423); the file has their estimate"
+            "1 nets have a stored network that the timer cannot use (TIM0423); the file has their stored network and the timer times them with the estimate"
         ],
         "{notes:?}"
     );
-    // The net has the Steiner tree of the plain file, not the stored network.
-    let (a, b) = (shape(&plain), shape(&file));
-    let key = format!("{name}None");
-    assert_eq!(b.get(&key), a.get(&key), "{name}");
+    // The net has one resistor, the stored network, not the Steiner tree of the plain file.
+    let c = shape(&file);
+    assert_eq!(c[&key].1.len(), 1, "{name}");
+    assert_ne!(c.get(&key), shape(&plain).get(&key), "{name}");
     assert_eq!(
         out["nets"].as_u64().unwrap(),
         out["stored"].as_u64().unwrap() + out["estimated"].as_u64().unwrap()

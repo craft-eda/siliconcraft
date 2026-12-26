@@ -56,7 +56,7 @@ pub const BUFFERED_NETS: Code = Code::note("TIM0421");
 pub const BUFFERED_NONE: Code = Code::note("TIM0443");
 /// Sinks behind a driver with no usable driver resistance: the driving point is the ramp.
 pub const DRIVE_RES: Code = Code::note("TIM0422");
-/// Nets have a stored RC network that is not a tree reaching all their pins.
+/// Nets have a stored RC network that does not reach all their pins.
 pub const STORED_RC_UNUSABLE: Code = Code::note("TIM0423");
 /// How many nets are timed with stored parasitics and how many with the estimate.
 pub const PARASITICS_USED: Code = Code::note("TIM0424");
@@ -119,6 +119,9 @@ pub const WIRE_NO_SLOPE: Code = Code::note("TIM0452");
 pub const WIRE_SLOPE: Code = Code::error("TIM0453");
 /// A slope of the capacitance over the wire density is set and the tile of its map is not.
 pub const WIRE_TILE: Code = Code::error("TIM0454");
+/// Nets have a stored RC network with a loop of resistors, timed with its moments on the whole
+/// network.
+pub const STORED_RC_LOOP: Code = Code::note("TIM0455");
 
 /// The design has no top module.
 pub const NO_TOP: Code = Code::error("TIM0102");
@@ -1182,8 +1185,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: STORED_RC_UNUSABLE,
-        summary: "stored RC network that is not a tree reaching every pin of its net",
-        explanation: "The timer reads the RC network stored for a net in the RC corner of its corner before it estimates the wire. A network is used only when it is a tree (one resistor fewer than nodes, no loop), connected, with finite non-negative values, and a node for every pin of the net (an instance pin by its pin ID, a port by the only node without a pin at its location). For these nets it is not, so each one is timed with the estimate of `timing.wire` as a net without a network (with `timing.wire = none`, that is no wire), never with a wrong tree. The message gives the count and names the first nets. Re-extract the net or drop its network. Severity: note.",
+        summary: "stored RC network that does not reach every pin of its net",
+        explanation: "The timer reads the RC network stored for a net in the RC corner of its corner before it estimates the wire. A network is used only when every node is reached from the driver through its resistors, its values are finite and not negative, and it has a node for every pin of the net (an instance pin by its pin ID, a port by the only node without a pin at its location). A loop of resistors is no reason to refuse a network (`TIM0455`). For these nets the network fails one of those rules, so each one is timed with the estimate of `timing.wire` as a net without a network (with `timing.wire = none`, that is no wire), never with a wrong network. The message gives the count and names the first nets. Re-extract the net or drop its network. Severity: note.",
     },
     CodeInfo {
         code: PARASITICS_USED,
@@ -1314,6 +1317,11 @@ pub const CODES: &[CodeInfo] = &[
         code: WIRE_TILE,
         summary: "slope of the wire capacitance over the wire density set with no tile of the map",
         explanation: "`wire.signal_c_slope_ff` is above 0 and `wire.signal_density_tile_um` is not set (-1). The wire density is read from a map that spreads the half perimeter of each net over the box of its pins, on tiles of that side. For a net smaller than a tile the density scales with the tile, so a slope is only meaningful with the tile it was fitted at, and the two are one fitted pair; the tile has no default. The message names the slope. Set both knobs to the pair fitted for the kit and the placement flow on the extraction of a routed result of the same placed design. Severity: error.",
+    },
+    CodeInfo {
+        code: STORED_RC_LOOP,
+        summary: "stored RC network with a loop of resistors",
+        explanation: "The RC network stored for these nets has more resistors than a tree has, so a path of wire closes on itself (routed wire with a redundant piece, or a mesh). The timer does not drop a resistor: it solves the network as it is (the first two moments of the voltage at every node with the driver as ground, the Elmore delay of each sink and the pi model of the driving point), so a sink delay is the exact first moment of the network. A network without a loop is read in two sweeps from the driver and gives the same values. The message gives the count and names the first nets, to look at their routing. Severity: note.",
     },
     CodeInfo {
         code: WAVE_NO_CONVERGE,
@@ -2452,21 +2460,21 @@ mod tests {
                 "TIM0429", "TIM0430", "TIM0431", "TIM0432", "TIM0434", "TIM0435", "TIM0436",
                 "TIM0437", "TIM0438", "TIM0439", "TIM0440", "TIM0441", "TIM0442", "TIM0443",
                 "TIM0444", "TIM0445", "TIM0446", "TIM0447", "TIM0448", "TIM0449", "TIM0450",
-                "TIM0451", "TIM0452", "TIM0453", "TIM0454", "TIM0501", "TIM0503", "TIM0504",
-                "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510", "TIM0511",
-                "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601", "TIM0602",
-                "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610",
-                "TIM0611", "TIM0612", "TIM0613", "TIM0614", "TIM0701", "TIM0702", "TIM0703",
-                "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709", "TIM0710",
-                "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716", "TIM0719",
-                "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725", "TIM0726",
-                "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803", "TIM0804",
-                "TIM0805", "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810", "TIM0811",
-                "TIM0812", "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817", "TIM0818",
-                "TIM0819", "TIM0820", "TIM0821", "TIM0822", "TIM0823", "TIM0824", "TIM0825",
-                "TIM0826", "TIM0827", "TIM0828", "TIM0829", "TIM0830", "TIM0832", "TIM0833",
-                "TIM0835", "TIM0836", "TIM0837", "TIM0838", "TIM0839", "TIM0840", "TIM0841",
-                "TIM0843", "TIM0844", "TIM0845"
+                "TIM0451", "TIM0452", "TIM0453", "TIM0454", "TIM0455", "TIM0501", "TIM0503",
+                "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
+                "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601",
+                "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609",
+                "TIM0610", "TIM0611", "TIM0612", "TIM0613", "TIM0614", "TIM0701", "TIM0702",
+                "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709",
+                "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716",
+                "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725",
+                "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803",
+                "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810",
+                "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817",
+                "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822", "TIM0823", "TIM0824",
+                "TIM0825", "TIM0826", "TIM0827", "TIM0828", "TIM0829", "TIM0830", "TIM0832",
+                "TIM0833", "TIM0835", "TIM0836", "TIM0837", "TIM0838", "TIM0839", "TIM0840",
+                "TIM0841", "TIM0843", "TIM0844", "TIM0845"
             ]
         );
     }

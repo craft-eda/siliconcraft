@@ -3,6 +3,7 @@
 //! - Steiner trees (FLUTE and Prim-Dijkstra) come from the crate `sc-steiner`.
 //! - `unit_rc`: the unit resistance and capacitance of the two routing directions.
 //! - `elmore`: the RC tree of a net and its Elmore delays.
+//! - `loops`: the moments of an RC network with resistor loops.
 //! - `pi`: the pi model of the driving-point admittance of an RC tree.
 //! - `ceff`: the effective capacitance a driver sees.
 //! - `sink`: the delay and slew at a sink.
@@ -17,6 +18,7 @@ pub mod cache;
 pub mod ceff;
 pub mod detour;
 pub mod elmore;
+pub mod loops;
 pub mod pi;
 pub mod shape;
 pub mod shape_cache;
@@ -29,9 +31,10 @@ use sc_core::geom::Point;
 
 use crate::codes::{
     CEFF_FALLBACK, CEFF_NO_CONVERGE, CEFF_NO_TABLE, DRIVE_RES, DRIVER_WAVE, PI_FALLBACK,
-    PIN_UNPLACED, SINK_FALLBACK, STORED_RC_UNUSABLE, WAVE_ABOVE, WAVE_BELOW, WAVE_EXTRAPOLATION,
-    WAVE_NO_CONVERGE, WAVE_NO_WAVE, WAVE_OUT_OF_RANGE, WAVE_SHAPE, WAVE_SLEW_ABOVE,
-    WAVE_SLEW_BELOW, WAVE_SLEW_EXTRAPOLATION, WAVE_THRESHOLDS, WIRE_BOUND, WIRE_NOT_PLACED,
+    PIN_UNPLACED, SINK_FALLBACK, STORED_RC_LOOP, STORED_RC_UNUSABLE, WAVE_ABOVE, WAVE_BELOW,
+    WAVE_EXTRAPOLATION, WAVE_NO_CONVERGE, WAVE_NO_WAVE, WAVE_OUT_OF_RANGE, WAVE_SHAPE,
+    WAVE_SLEW_ABOVE, WAVE_SLEW_BELOW, WAVE_SLEW_EXTRAPOLATION, WAVE_THRESHOLDS, WIRE_BOUND,
+    WIRE_NOT_PLACED,
 };
 
 /// Why a simpler model stood in for the one that was asked for. Each reason has its own note
@@ -61,8 +64,8 @@ pub enum Fallback {
     /// No arc of the driver gave a usable driver resistance: the driving point of the sink
     /// waveform is the ramp of the driver slew (`TIM0422`).
     DriveRes = 7,
-    /// A stored RC network of the net is not a tree reaching all its pins: the net is timed
-    /// with the estimate of the wire knob (`TIM0423`).
+    /// A stored RC network of the net does not reach all its pins: the net is timed with the
+    /// estimate of the wire knob (`TIM0423`).
     StoredRc = 8,
     /// The arc of the driver has no waveform for the edge: the effective capacitance model of
     /// DMP96 times it (`TIM0430`).
@@ -97,10 +100,13 @@ pub enum Fallback {
     /// The continuation of the slew axis is no waveform (times not increasing with the level):
     /// the effective capacitance model times the driver (`TIM0441`).
     WaveSlewExtrapolation = 19,
+    /// A stored RC network of the net has a loop of resistors; its moments are solved on the
+    /// whole network and used (`TIM0455`, `wire::loops`).
+    StoredLoop = 20,
 }
 
 impl Fallback {
-    const ALL: [Fallback; 20] = [
+    const ALL: [Fallback; 21] = [
         Fallback::Pi,
         Fallback::Ceff,
         Fallback::Sink,
@@ -121,6 +127,7 @@ impl Fallback {
         Fallback::WaveSlewBelow,
         Fallback::WaveSlewAbove,
         Fallback::WaveSlewExtrapolation,
+        Fallback::StoredLoop,
     ];
 
     fn idx(self) -> usize {
@@ -144,8 +151,8 @@ impl Fallback {
 /// Record in net order so the first nets named are the same on every run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FallbackLog {
-    counts: [u64; 20],
-    first: [Vec<String>; 20],
+    counts: [u64; 21],
+    first: [Vec<String>; 21],
 }
 
 /// How many net names a note carries.
@@ -180,7 +187,7 @@ impl FallbackLog {
     /// no table, strip bound, driving-point waveform, driver resistance, stored network, no
     /// driver waveform, waveform out of range, waveform solve not converged, thresholds, sink waveform,
     /// load below the axis, load above the axis, continuation that is no waveform, slew below the axis,
-    /// slew above the axis, slew continuation that is no waveform.
+    /// slew above the axis, slew continuation that is no waveform, stored network with a loop.
     #[must_use]
     pub fn notes(&self) -> Vec<Diagnostic> {
         Fallback::ALL
@@ -263,6 +270,10 @@ impl FallbackLog {
                     Fallback::WaveSlewExtrapolation => (
                         WAVE_SLEW_EXTRAPOLATION,
                         "nets have a driver waveform whose continuation beyond the input slew points of the library is no waveform and were timed with the effective capacitance model",
+                    ),
+                    Fallback::StoredLoop => (
+                        STORED_RC_LOOP,
+                        "nets have a stored RC network with a loop of resistors and were timed with its moments on the whole network",
                     ),
                     Fallback::Sink => (
                         SINK_FALLBACK,

@@ -70,8 +70,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SPEF_WRITE_UNUSABLE,
-        summary: "SPEF written from the estimate for an unusable stored network",
-        explanation: "`io.write_spef` writes what the timer uses. The timer ignores a stored network that it cannot use (`TIM0423`: a loop, a network that does not reach every node, a pin or port without a node) and times the net with the estimate, so the file has the estimate for that net. The message gives the number of such nets. Severity: note.",
+        summary: "SPEF written from a stored network that the timer does not use",
+        explanation: "`io.write_spef` writes every stored network as it is stored. The timer ignores a stored network that it cannot use (`TIM0423`: a network that does not reach every node, a pin or port without a node) and times the net with the estimate, so the file and the timer differ for that net. The message gives the number of such nets. Severity: note.",
     },
     CodeInfo {
         code: SPEF_NET_TWICE,

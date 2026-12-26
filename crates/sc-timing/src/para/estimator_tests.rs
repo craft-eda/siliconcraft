@@ -552,15 +552,13 @@ fn stored_network_gives_its_elmore_delay() {
     assert!((tree.elmore(crate::Rf::Rise)[0] - 2.3).abs() > 1e-3);
 }
 
-/// Review focus 3: a loop, a split network or a pin without a node is never read as a tree; the
+/// Review focus 3: a split network or a pin without a node is never read as a tree; the
 /// net has the estimate, the state `Unusable`, and a note that names the net.
 #[test]
 fn net_with_a_loop_falls_back_with_a_note() {
     use crate::codes::STORED_RC_UNUSABLE;
     let c = ctx();
     let lut = Lut::load().unwrap();
-    let mut looped = line_rc();
-    looped.res.push((2, 0, 0.3));
     let mut split = line_rc();
     split.res.pop();
     let mut lost = line_rc();
@@ -569,7 +567,6 @@ fn net_with_a_loop_falls_back_with_a_note() {
     let mut neg = line_rc();
     neg.res[0].2 = -1.0;
     let cases = [
-        (looped, RcReject::Loop),
         (split, RcReject::Disconnected),
         (lost, RcReject::NoPin("p1".to_owned())),
         (neg, RcReject::Malformed),
@@ -595,6 +592,40 @@ fn net_with_a_loop_falls_back_with_a_note() {
             notes[0].message
         );
     }
+}
+
+/// A stored network with a loop is used, not replaced by the estimate: a resistor of 0.3 kOhm
+/// from the sink back to the driver is in parallel with the line, so the sink sees 1 / (1/0.3 +
+/// 1/0.3) = 0.15 kOhm to the driver behind the node 1. The Elmore delay is the exact one, not
+/// that of the tree without the resistor (2.3 ps). Both edges and the pi model are from the
+/// network; a split network keeps its note.
+#[test]
+fn a_stored_network_with_a_loop_is_timed_with_its_loop() {
+    let mut looped = line_rc();
+    looped.res.push((2, 0, 0.3));
+    let s = with_rc(looped);
+    let (w, fb) = wire_of_rc(&s, s.stored.as_ref().unwrap()).unwrap();
+    assert_eq!(fb, vec![Fallback::StoredLoop]);
+    assert_eq!(w.rc, RcState::Stored);
+    // Nodes 1 and 2 with 2 and 7 fF; conductances 10 (0-1), 5 (1-2), 3.333 (2-0).
+    let (g1, g2, g3) = (10.0, 5.0, 1.0 / 0.3);
+    let det = (g1 + g2) * (g2 + g3) - g2 * g2;
+    let v2 = ((g1 + g2) * 7.0 + g2 * 2.0) / det;
+    for rf in crate::Rf::ALL {
+        assert!(
+            (w.elmore(rf)[0] - v2).abs() < 1e-9,
+            "{} {v2}",
+            w.elmore(rf)[0]
+        );
+        assert!(v2 < 2.3 - 0.1);
+        assert!((w.pi[rf.idx()].total() - 10.0).abs() < 1e-12);
+    }
+    // Through `stored_or`: no note, and the incremental store gives the same bits.
+    let c = ctx();
+    let lut = Lut::load().unwrap();
+    let (again, fb) = stored_or(&s, || wire_of_spec(&c.env(lut), &s)).unwrap();
+    assert_eq!(fb, vec![Fallback::StoredLoop]);
+    assert!(again.same_bits(&w));
 }
 
 /// A net without a stored network has the wire it always had, bit for bit, and the origin

@@ -733,6 +733,57 @@ fn a_stored_network_is_timed_and_its_drop_gives_the_estimate_back() {
     assert_fresh(&mut t, &db, &o, None);
 }
 
+/// A stored network with a loop (a 20 kOhm resistor from the driver to the sink beside the
+/// line) is timed with its loop, not with the estimate: the Elmore delay is the exact first
+/// moment of the network, the net has no note of an unusable network, and the timer equals a
+/// fresh one before and after the edit that drops the network (needs `SC_SKY130_HD`).
+#[test]
+fn a_stored_network_with_a_loop_is_timed_with_its_loop() {
+    use crate::para::RcState;
+    let (mut db, o, mut p, mut t) = stores(0.125, 1.0);
+    let (net, mut rc, rc_corner) = n2_network(&db);
+    rc.res.push((0, 2, 20.0));
+    let flat = t.graph_net(net).unwrap() as usize;
+    let before = t.wire.as_ref().unwrap().nets[flat].clone().unwrap();
+    let mut tx = db.begin();
+    tx.set_parasitics(&rc_corner, vec![(net, rc)]).unwrap();
+    let _ = tx.commit("extract");
+    sync(&mut t, &db, &o, &mut p);
+    t.update(&Job::new(None)).unwrap();
+    let stored = t.wire.as_ref().unwrap().nets[flat].clone().unwrap();
+    assert_eq!(stored.rc, RcState::Stored);
+    // Nodes 1 and 2 with 1 fF and the sink capacitance; the conductances are 0.2 (0-1), 0.2
+    // (1-2) and 0.05 (0-2) per kOhm.
+    let c2 = stored.pi[0].total() - 1.0;
+    let (a, b, d) = (0.4, -0.2, 0.25);
+    let det = a * d - b * b;
+    let v2 = (a * c2 - b * 1.0) / det;
+    assert!(
+        (stored.elmore(crate::Rf::Rise)[0] - v2).abs() < 1e-9,
+        "{} {v2}",
+        stored.elmore(crate::Rf::Rise)[0]
+    );
+    // The tree without the loop resistor is slower.
+    assert!(v2 < 5.0 + 10.0 * c2 - 1e-3);
+    assert_fresh(&mut t, &db, &o, None);
+    let g2 = inst(&db, "g2");
+    let mut tx = db.begin();
+    tx.place(
+        g2,
+        Point { x: 0, y: 0 },
+        Orient::N,
+        sc_db::PlaceStatus::Placed,
+    )
+    .unwrap();
+    let _ = tx.commit("move");
+    sync(&mut t, &db, &o, &mut p);
+    t.update(&Job::new(None)).unwrap();
+    let after = t.wire.as_ref().unwrap().nets[flat].clone().unwrap();
+    assert_eq!(after.rc, RcState::Estimated);
+    assert!(after.same_bits(&before));
+    assert_fresh(&mut t, &db, &o, None);
+}
+
 /// A fresh timer with the knobs `k` of `db` at `o`, up to date.
 fn fresh_with(db: &Db, o: &dyn PlacementView, k: &TimingKnobs) -> Timer {
     let k = TimingKnobs {

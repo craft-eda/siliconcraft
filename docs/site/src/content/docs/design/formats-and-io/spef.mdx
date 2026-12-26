@@ -43,11 +43,11 @@ The evidence is the tests of `io.read_spef` on a synthetic netlist with a scalar
 - Numbers are the shortest decimal text that reads back to the same `f64` (the C writers print six digits), and `-0.0` is written as `0`.
 - Coupling capacitors, `*N` node coordinates, several corners and `*I` lines without a cell are not written. A coupling capacitor in the model is written as a capacitor of its net.
 
-The command `io.write_spef` feeds the writer from what the timer uses: the stored network of a net when it has one that the timer can use, and the Steiner wire model otherwise.
+The command `io.write_spef` feeds the writer from the stored network of a net when it has one (a loop of resistors included, and also a network the timer cannot use, which the timer times with the estimate), and from the Steiner wire model otherwise.
 
 ```mermaid
 flowchart TD
-  timer["Timer: stored networks, else the Steiner wire model"] --> par["Network or RC tree of every net"]
+  timer["Stored networks, else the Steiner wire model of the timer"] --> par["Network or RC tree of every net"]
   par --> recs["One SpefNet per net: connections, capacitors, resistors"]
   recs --> chk["Check names, values and nodes"]
   chk -->|"SPF0001 to SPF0006"| none["Nothing is written"]

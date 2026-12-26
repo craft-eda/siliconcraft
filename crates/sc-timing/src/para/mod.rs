@@ -28,7 +28,8 @@ use crate::types::Rf;
 use crate::wire::c_table::CTable;
 use crate::wire::detour::Detour;
 use crate::wire::elmore::{RcTree, elmore};
-use crate::wire::pi::{Pi, pi_model};
+use crate::wire::loops::{Factor, LoopError};
+use crate::wire::pi::{Pi, pi_model, pi_of_moments};
 use crate::wire::unit_rc::{NO_SINK, UnitRc};
 use crate::wire::{Fallback, NetPin, located_pins};
 
@@ -672,8 +673,6 @@ pub enum RcReject {
     /// A value is not finite or is negative, an index is out of range, or the tables differ in
     /// length.
     Malformed,
-    /// More resistors than nodes minus one: the network has a loop.
-    Loop,
     /// Not every node is reached from the driver.
     Disconnected,
     /// A pin of the net has no node (its name).
@@ -698,10 +697,12 @@ fn only_at<K: Ord + Copy>(by: &[(K, u32)], key: K) -> Option<u32> {
 /// of the network, read as an RC tree from the driver.
 ///
 /// Each pin of `spec` needs a node: an instance pin the node with its pin ID, a port the only
-/// node without a pin at its location (two such nodes, on different layers, are not told apart). The network must be a tree (one
-/// resistor fewer than nodes) that reaches every node from the driver; values must be finite
-/// and not negative. The capacitance of a node is its capacitance to ground plus the pin
-/// capacitances of the pins on it, all lumped. Cost: linear in nodes and resistors, plus a sort.
+/// node without a pin at its location (two such nodes, on different layers, are not told apart).
+/// The network must reach every node from the driver; values must be finite and not negative.
+/// A tree is read from the driver in two sweeps; a network with a loop (more resistors than nodes
+/// minus one) has its moments from the elimination of `wire::loops`. The capacitance of a node is its capacitance to ground plus the pin
+/// capacitances of the pins on it, all lumped. Cost: linear in nodes and resistors, plus a sort;
+/// a loop adds the elimination of the core that the links leave.
 ///
 /// # Errors
 /// [`RcReject`] for a network that is not usable; the caller then uses the estimate.
@@ -727,9 +728,6 @@ pub fn wire_of_rc(
     {
         return Err(RcReject::Malformed);
     }
-    if ne + 1 > n {
-        return Err(RcReject::Loop);
-    }
     if ne + 1 < n {
         return Err(RcReject::Disconnected);
     }
@@ -753,6 +751,9 @@ pub fn wire_of_rc(
             first_of(&by_pin, p.id)
         };
         pin_old.push(found.ok_or_else(|| RcReject::NoPin(p.name.clone()))?);
+    }
+    if ne + 1 > n {
+        return wire_of_loops(spec, net, &pin_old);
     }
     // Adjacency in rows (CSR), in the order of the resistors.
     let mut start = vec![0_u32; n + 1];
@@ -822,6 +823,43 @@ pub fn wire_of_rc(
         let delays = elmore(&rc);
         el[rf.idx()] = (0..spec.sink_caps[rf.idx()].len())
             .map(|s| delays[rc.node[s + 1] as usize])
+            .collect();
+    }
+    let mut w = NetWire::new(pi, el);
+    w.rc = RcState::Stored;
+    Ok((w, fallbacks))
+}
+
+/// The wire model of a stored network with a loop (more resistors than nodes minus one): the
+/// moments come from the elimination of the whole network (`wire::loops`), so the Elmore delay
+/// of every sink and the pi model are those of the network and no resistor is left out.
+/// `pin_old[p]` is the node of pin `p` of `spec`.
+fn wire_of_loops(
+    spec: &NetSpec,
+    net: &sc_db::RcNet,
+    pin_old: &[u32],
+) -> Result<(NetWire, Vec<Fallback>), RcReject> {
+    let bad = |e: LoopError| match e {
+        LoopError::Disconnected => RcReject::Disconnected,
+        LoopError::Numeric => RcReject::Malformed,
+    };
+    let factor = Factor::new(net.nodes.len(), &net.res, pin_old[0]).map_err(bad)?;
+    let mut fallbacks = vec![Fallback::StoredLoop];
+    let mut pi = [Pi::lumped(0.0); 2];
+    let mut el = [Vec::new(), Vec::new()];
+    for rf in Rf::ALL {
+        let mut c = net.gnd.clone();
+        for (s, &cap) in spec.sink_caps[rf.idx()].iter().enumerate() {
+            c[pin_old[s + 1] as usize] += cap;
+        }
+        let m = factor.moments(&c).map_err(bad)?;
+        let (p, fb) = pi_of_moments(m.y);
+        if let Some(f) = fb {
+            fallbacks.push(f);
+        }
+        pi[rf.idx()] = p;
+        el[rf.idx()] = (0..spec.sink_caps[rf.idx()].len())
+            .map(|s| m.elmore[pin_old[s + 1] as usize])
             .collect();
     }
     let mut w = NetWire::new(pi, el);
