@@ -10,11 +10,13 @@
 //! inputs, so the GitHub run publishes the docs site) and is pushed; otherwise the stack is
 //! rebuilt on the new `origin/main` and tested again, a bounded number of times.
 //!
-//! One merge runs at a time per repository. The run takes an exclusive `File::lock` on
-//! `sc-merge.lock` in the common git directory (every worktree of the repository, the merge
-//! worktree included, shares it, whatever `sc.mergeWorktree` says). A second run prints who holds
-//! it and blocks until the kernel releases the lock (also on a crash), or fails with `--no-wait`.
-//! `sc-merge.info` (branches, pid, start time) is only for the message.
+//! One merge runs at a time per user and host. The run takes two exclusive `File::lock`s on a
+//! file `sc-merge.lock`, always in this order: in the common git directory (every worktree of the
+//! clone shares it, so it guards the merge worktree), then in [`host_lock_dir`], which all clones
+//! share: without it a merge from another clone moves `origin/main` under a running one, which
+//! then tests again. A second run prints who holds the lock and blocks until the kernel releases
+//! it (also on a crash), or fails with `--no-wait`. `sc-merge.info` (branches, pid, start time)
+//! is only for the message.
 //!
 //! The CI step is injected ([`Ci`]) so the tests do not run real CI. Commit messages are kept as
 //! the agents wrote them.
@@ -49,6 +51,8 @@ pub struct Options {
     pub dry_run: bool,
     /// Block while another merge runs; if false, fail at once naming the holder.
     pub wait: bool,
+    /// The folder of the lock that all clones share.
+    pub host_lock: PathBuf,
     /// Never remove `target/` of the merge worktree after the run.
     pub keep_target: bool,
     /// Remove `target/` after the run when it is larger than this (bytes on disk).
@@ -274,6 +278,14 @@ fn status(git_dir: &Path) -> Result<Status> {
     }
 }
 
+/// The folder of the lock that every clone of the user on this host shares.
+fn host_lock_dir() -> Result<PathBuf> {
+    let home = std::env::home_dir().context("no home folder for the merge lock")?;
+    let dir = home.join(".cache/siliconcraft/merge");
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    Ok(dir)
+}
+
 fn common_git_dir(repo: &Git) -> Result<PathBuf> {
     Ok(PathBuf::from(repo.out(&[
         "rev-parse",
@@ -424,14 +436,13 @@ pub fn merge(opts: &Options, ci: Ci<'_>, docs: DocsInputs<'_>) -> Result<Report>
     let repo = Git {
         dir: opts.repo.clone(),
     };
-    let _lock = acquire(
-        &common_git_dir(&repo)?,
-        &opts.branches,
-        opts.wait,
-        &mut |h| {
+    let lock = |dir: &Path| {
+        acquire(dir, &opts.branches, opts.wait, &mut |h| {
             eprintln!("merge: waiting for the merge of {}", describe(h));
-        },
-    )?;
+        })
+    };
+    let _clone = lock(&common_git_dir(&repo)?)?;
+    let _host = lock(&opts.host_lock)?;
     let result = merge_locked(&repo, opts, ci, docs);
     // Landed or not, and while the lock is held: no other merge uses the worktree meanwhile.
     if let Err(e) = trim_target(&worktree_path(&repo), opts) {
@@ -719,7 +730,11 @@ pub fn print_status(from: &Path) -> Result<()> {
     let repo = Git {
         dir: main_checkout(from)?,
     };
-    match status(&common_git_dir(&repo)?)? {
+    let held = match status(&host_lock_dir()?)? {
+        Status::Free => status(&common_git_dir(&repo)?)?,
+        held @ Status::Held(_) => held,
+    };
+    match held {
         Status::Free => println!("free"),
         Status::Held(h) => println!("{}", describe(h.as_ref())),
     }
@@ -743,6 +758,7 @@ pub fn run(
         branches,
         dry_run,
         wait,
+        host_lock: host_lock_dir()?,
         keep_target,
         target_limit: target_limit_gib.saturating_mul(GIB),
     };
@@ -883,6 +899,7 @@ mod tests {
                 branches: branches.iter().map(|s| (*s).to_owned()).collect(),
                 dry_run,
                 wait: true,
+                host_lock: self.root.clone(),
                 keep_target: true,
                 target_limit: DEFAULT_TARGET_LIMIT_GIB * GIB,
             }
@@ -1227,6 +1244,24 @@ mod tests {
         assert_eq!(r.landed, ["one"]);
     }
 
+    /// A merge of another clone holds only the lock of the host.
+    #[test]
+    fn a_merge_of_another_clone_holds_this_one_back() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        let other = acquire(&f.root, &branches(&["theirs"]), true, &mut |_| {}).unwrap();
+        let mut o = f.opts(&["one"], false);
+        o.wait = false;
+        let e = merge(&o, &mut |_| panic!("ci must not run"), &mut |_, _| {
+            Ok(false)
+        })
+        .unwrap_err();
+        assert!(e.to_string().contains("already running: theirs"), "{e}");
+        drop(other);
+        let r = merge(&o, &mut |_| Ok(true), &mut |_, _| Ok(false)).unwrap();
+        assert_eq!(r.landed, ["one"]);
+    }
+
     #[test]
     fn status_shows_the_holder_then_free() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1248,6 +1283,7 @@ mod tests {
             branches: Vec::new(),
             dry_run: false,
             wait: true,
+            host_lock: PathBuf::new(),
             keep_target: keep,
             target_limit: limit,
         }
