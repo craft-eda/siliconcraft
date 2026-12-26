@@ -38,7 +38,7 @@ use super::graph::mix;
 use super::map::{Entry, RegisterMap, Source, constant};
 use super::points::{self, Answer, Effort, Point};
 use super::samples::{self, Trail};
-use super::view::{Word, get, next_of, reached, run};
+use super::view::{Word, get, reached, run};
 
 /// The words of 64 states of one round.
 const WORDS: usize = 16;
@@ -373,7 +373,7 @@ impl<'a> Refine<'a> {
             .collect();
         let roots = live
             .iter()
-            .filter_map(|k| next_of(&step.aig, step.imp[*k].var()))
+            .filter_map(|k| step.next_of(step.imp[*k].var()))
             .chain(open.iter().flat_map(|k| {
                 let g = &step.gold[*k];
                 [g.next, g.undefined]
@@ -472,7 +472,7 @@ impl<'a> Refine<'a> {
                 let idle = resets.iter().find(|r| r.0 == v).filter(|_| *w != 0);
                 fill(others.get(&v), idle.map_or_else(|| random(2, v), |r| r.1))
             });
-            let next = |v: u32| next_of(&step.aig, v).map_or(0, |n| get(&Word, &vals, n));
+            let next = |v: u32| step.next_of(v).map_or(0, |n| get(&Word, &vals, n));
             let flops: Vec<u64> = this.live.iter().map(|k| next(step.imp[*k].var())).collect();
             let gold: Vec<[u64; 2]> = gold
                 .iter()

@@ -11,7 +11,7 @@ use sc_api::diag::Severity;
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::{ClockPort, ClockSpec};
 use sc_equiv::run::{NetlistJob, Report, run_netlist};
-use sc_equiv::testing::FakeMeter;
+use sc_equiv::testing::{FakeMeter, FakeRunner};
 use sc_equiv::verdict::{BitStatus, RunStatus};
 
 /// A gold design with the ports of its clocks and resets (all active low).
@@ -438,6 +438,11 @@ fn the_list_of_the_clocks_is_complete() {
     );
 }
 
+const PULSE: Gold = Gold {
+    name: "net_rst_pulse",
+    clocks: &["clk_i"],
+    resets: &["rst_ni"],
+};
 const FALL: Gold = Gold {
     name: "net_clk_fall",
     clocks: &["clk_i"],
@@ -454,6 +459,16 @@ fn one_clock(d: &Path, gold: &Gold, edge: Edge, text: &str) -> NetlistJob {
     j
 }
 
+const PULSE_NET: &str = "module net_rst_pulse (clk_i, rst_ni, d_i, q_o);
+  input clk_i, rst_ni, d_i;
+  output q_o;
+  wire r, g;
+  sky130_fd_sc_hd__and2_1 g0 (.A(d_i), .B(rst_ni), .X(g));
+  sky130_fd_sc_hd__dfxtp_1 r_q_reg (.CLK(clk_i), .D(g), .Q(r));
+  sky130_fd_sc_hd__and2_1 g1 (.A(r), .B(rst_ni), .X(q_o));
+endmodule
+";
+
 const FALL_NET: &str = "module net_clk_fall (clk_i, rst_ni, en_i, d_i, q_o);
   input clk_i, rst_ni, en_i, d_i;
   output q_o;
@@ -462,6 +477,47 @@ const FALL_NET: &str = "module net_clk_fall (clk_i, rst_ni, en_i, d_i, q_o);
   sky130_fd_sc_hd__dfrtn_1 r_q_reg (.CLK_N(g), .D(d_i), .RESET_B(rst_ni), .Q(q_o));
 endmodule
 ";
+
+/// A pulse of the reset between two edges clears the register of gold and not the flop. The next value at an
+/// edge is the same function, and the reset masks the output while it is active, so only a step without
+/// an edge tells them apart.
+#[test]
+fn a_reset_that_waits_for_the_edge_is_no_asynchronous_one() {
+    let right = PULSE_NET
+        .replace(
+            "dfxtp_1 r_q_reg (.CLK(clk_i), ",
+            "dfrtp_1 r_q_reg (.RESET_B(rst_ni), .CLK(clk_i), ",
+        )
+        .replace(".D(g)", ".D(d_i)");
+    let run = |text: &str, runner: &FakeRunner| {
+        let d = tempfile::tempdir().unwrap();
+        let j = one_clock(d.path(), &PULSE, Edge::Pos, text);
+        let r = run_netlist(&j, runner, &FakeMeter::open());
+        (d, r)
+    };
+    let (d, r) = run(&right, &checker());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(accepted(d.path()));
+    let (d, r) = run(PULSE_NET, &no_runner());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Different,
+        "{:?}",
+        r.diagnostics
+    );
+    let edges = std::fs::read_to_string(d.path().join("equiv/cex/b0.clocks")).unwrap();
+    let is_quiet = |l: &str| l.ends_with(": none");
+    assert!(edges.lines().any(is_quiet), "{edges}");
+    assert!(
+        edges.lines().any(|l| l.ends_with(": posedge clk_i")),
+        "{edges}"
+    );
+}
 
 /// The gated clock falls when the enable was 1 at the rising edge, and the register reads it at the falling
 /// one.

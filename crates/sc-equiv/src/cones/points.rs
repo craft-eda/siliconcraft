@@ -54,6 +54,10 @@ pub(super) struct Point {
     pub(super) undefined: Lit,
     /// The value on the netlist side.
     pub(super) imp: Lit,
+    /// Whether the claim is about a step without the edge of the one clock. A run with one clock that a step can
+    /// be without has two claims for each register bit, flop and fact: with the edge, the logic of a
+    /// run in which every step has it, and without.
+    pub(super) at_rest: bool,
 }
 
 impl Point {
@@ -65,6 +69,7 @@ impl Point {
     /// What the claim reads: the three values, or the next values of the flops of a fact.
     pub(super) fn roots<'a>(&self, map: &'a RegisterMap) -> impl Iterator<Item = Lit> + use<'a> {
         let (lits, next) = match self.what {
+            What::Fact(k) if self.at_rest => (None, map.facts()[k].rest.as_slice()),
             What::Fact(k) => (None, map.facts()[k].next.as_slice()),
             What::Compare(_) | What::Register(_) | What::Flop(_) => (Some(self.lits()), &[][..]),
         };
@@ -78,6 +83,7 @@ impl Point {
             gold: Lit::TRUE,
             undefined: Lit::FALSE,
             imp: Lit::FALSE,
+            at_rest: false,
         }
     }
 
@@ -89,6 +95,7 @@ impl Point {
             gold: c.gold,
             undefined: c.undefined,
             imp: c.imp,
+            at_rest: false,
         }
     }
 
@@ -101,6 +108,7 @@ impl Point {
             gold: g.next,
             undefined: g.undefined,
             imp: next,
+            at_rest: false,
         })
     }
 
@@ -109,9 +117,69 @@ impl Point {
     pub(super) fn flop(step: &Step, map: &RegisterMap, v: u32) -> Option<Point> {
         Some(Point {
             what: What::Flop(v),
-            gold: next_of(&step.aig, v)?,
+            gold: step.next_of(v)?,
             undefined: Lit::FALSE,
             imp: Point::next(step, map.flop(v)?.to)?,
+            at_rest: false,
+        })
+    }
+
+    /// The same claim for a step without the edge of the one clock. `None` for a compared bit, which does
+    /// not read the edge.
+    pub(super) fn resting(&self, step: &Step, map: &RegisterMap) -> Option<Point> {
+        let next = |to: Lit| {
+            if to.is_const() {
+                return Some(to);
+            }
+            let n = step.rest_of(to.var())?;
+            Some(if to.is_negated() { !n } else { n })
+        };
+        let (gold, undefined, imp) = match self.what {
+            What::Compare(_) => return None,
+            What::Register(k) => {
+                let (gold, undefined) = step.gold[k].rest;
+                (gold, undefined, next(map.entry(k)?.to)?)
+            }
+            What::Flop(v) => (step.rest_of(v)?, Lit::FALSE, next(map.flop(v)?.to)?),
+            What::Fact(_) => (self.gold, self.undefined, self.imp),
+        };
+        Some(Point {
+            what: self.what,
+            gold,
+            undefined,
+            imp,
+            at_rest: true,
+        })
+    }
+
+    /// The claim of [`Point::resting`] for a step with the edge again.
+    pub(super) fn with_edge(self, step: &Step, map: &RegisterMap) -> Point {
+        let of = match self.what {
+            _ if !self.at_rest => None,
+            What::Compare(_) => None,
+            What::Register(k) => Point::register(step, map, k),
+            What::Flop(v) => Point::flop(step, map, v),
+            What::Fact(k) => Some(Point::fact(k)),
+        };
+        of.unwrap_or(self)
+    }
+
+    /// The point of a gold register bit with an entry for a step that has the edge or not.
+    pub(super) fn any(step: &Step, map: &RegisterMap, k: usize) -> Option<Point> {
+        let to = map.entry(k)?.to;
+        let g = &step.gold[k];
+        let imp = if to.is_const() {
+            to
+        } else {
+            let n = next_of(&step.aig, to.var())?;
+            if to.is_negated() { !n } else { n }
+        };
+        Some(Point {
+            what: What::Register(k),
+            gold: next_of(&step.aig, g.latch.var())?,
+            undefined: g.any_undefined,
+            imp,
+            at_rest: false,
         })
     }
 
@@ -120,7 +188,7 @@ impl Point {
         if to.is_const() {
             return Some(to);
         }
-        let n = next_of(&step.aig, to.var())?;
+        let n = step.next_of(to.var())?;
         Some(if to.is_negated() { !n } else { n })
     }
 }

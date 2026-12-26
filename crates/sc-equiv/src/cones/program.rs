@@ -98,7 +98,10 @@ impl Program {
         let roots = || {
             let own = points.iter().flat_map(Point::lits);
             let flops = step.imp.iter().filter_map(|l| next_of(&step.aig, l.var()));
-            let gold = step.gold.iter().flat_map(|g| [g.next, g.undefined]);
+            let gold = { step.gold.iter() }.flat_map(|g| {
+                let next = next_of(&step.aig, g.latch.var()).unwrap_or(Lit::FALSE);
+                [next, g.any_undefined]
+            });
             own.chain(gold).chain(flops)
         };
         let mut gates = Vec::new();
@@ -130,9 +133,10 @@ impl Program {
         let imp = imp.filter_map(|(l, k)| Some((k, of(next_of(&step.aig, l.var())?))));
         let gold = step.gold.iter().enumerate();
         let gold = gold.filter(|(_, g)| is_live(g.latch)).map(|(k, g)| {
-            let own = Point::register(step, map, k).map(|p| of(p.imp));
+            let own = Point::any(step, map, k).map(|p| of(p.imp));
             let at = u32::try_from(k).unwrap_or(u32::MAX);
-            (at, of(g.next), of(g.undefined), own)
+            let next = next_of(&step.aig, g.latch.var()).unwrap_or(Lit::FALSE);
+            (at, of(next), of(g.any_undefined), own)
         });
         Program {
             leaves,

@@ -251,8 +251,14 @@ type At = (u64, u32, u32);
 
 /// Which bads of `model` and which targets of `cover` a run reaches in which the phase has each event `steps`
 /// times, with the resets active, and the edges of one port alternate. `pins` says which bads count
-/// in the phase too.
-fn runs(aig: &Aig, events: &[Event], spec: &MiterSpec, pins: &[bool]) -> Vec<bool> {
+/// in the phase too. With `always` each step has all events: nothing happens between two edges of one
+/// clock without an asynchronous reset.
+fn runs(
+    aig: &Aig,
+    (events, always): (&[Event], bool),
+    spec: &MiterSpec,
+    pins: &[bool],
+) -> Vec<bool> {
     let latches = aig.latches();
     let at: BTreeMap<u32, usize> = latches.iter().map(|l| l.var).zip(0..).collect();
     let inputs: BTreeMap<u32, usize> = aig.inputs().map(|(_, v)| v).zip(0..).collect();
@@ -261,7 +267,9 @@ fn runs(aig: &Aig, events: &[Event], spec: &MiterSpec, pins: &[bool]) -> Vec<boo
     let resets: Vec<(usize, bool)> = { spec.resets.iter() }
         .filter_map(|(n, l)| Some((place(n)?, *l == Level::High)))
         .collect();
-    let always = events.len() == 1;
+    // The model has one clock, and the inputs of the events say what an edge of it does. So it has its
+    // edge in every step.
+    let own = place(&format!("posedge {}", PORTS[0]));
     let mut seen: BTreeSet<At> = BTreeSet::new();
     let mut stack: Vec<At> = Vec::new();
     let free: Vec<usize> = (0..latches.len())
@@ -295,15 +303,16 @@ fn runs(aig: &Aig, events: &[Event], spec: &MiterSpec, pins: &[bool]) -> Vec<boo
                 let given = |k: usize| pattern(k, block) >> lane & 1 == 1;
                 // An input that nothing reads is not there: its event says nothing.
                 let on = |k: usize| ticks[k].is_none_or(given);
+                if own.is_some_and(|k| !given(k)) {
+                    continue;
+                }
                 if phase && resets.iter().any(|(k, high)| given(*k) != *high) {
                     continue;
                 }
                 let mut to = (0u64, counts, levels);
                 let mut fits = true;
                 for (k, (port, falls)) in events.iter().enumerate() {
-                    if always {
-                        fits &= on(k);
-                    }
+                    fits &= !always || on(k);
                     if !on(k) {
                         continue;
                     }
@@ -342,6 +351,11 @@ pub fn exact(
 ) -> Option<(Vec<bool>, Vec<bool>)> {
     use sc_equiv::model::miter::BadKind;
     let events = events(g, i);
+    let is_async = |m: &Model| {
+        let mut regs = m.modules.iter().flat_map(|m| &m.regs);
+        regs.any(|r| r.async_rst.is_some())
+    };
+    let always = events.len() == 1 && !is_async(g) && !is_async(i);
     let models = [g, i].map(|m| onto_one_clock(m, &events));
     let one = MiterSpec {
         clock: ClockSpec::One {
@@ -352,7 +366,7 @@ pub fn exact(
         ..spec.clone()
     };
     let m: Miter = starts.miter(&models[0], &models[1], &one, Rules::exact());
-    let most = |a: &Aig| a.latches().len() <= 18 && a.num_inputs() <= 13;
+    let most = |a: &Aig| a.latches().len() <= 18 && a.num_inputs() <= 14;
     if !most(&m.model) || !most(&m.cover) {
         return None;
     }
@@ -360,8 +374,8 @@ pub fn exact(
         .map(|o| o.kind == BadKind::CellInput)
         .collect();
     Some((
-        runs(&m.model, &events, spec, &pins),
-        runs(&m.cover, &events, spec, &pins),
+        runs(&m.model, (&events, always), spec, &pins),
+        runs(&m.cover, (&events, always), spec, &pins),
     ))
 }
 
@@ -492,6 +506,17 @@ pub fn check_miter(
     };
     assert_eq!(b, bad, "seed {seed}: the miter shows other differences");
     assert_eq!(c, cover, "seed {seed}: the cover model defines other bits");
+}
+
+/// A module in which only the claim of a register about a step without the edge needs a fact. The fact stays in the
+/// certificate, and the checker accepts it.
+#[test]
+fn a_fact_that_only_a_step_without_the_edge_needs_stays() {
+    let (mut n, mut seen) = (Count::default(), Seen::default());
+    let number = 21_025_653;
+    let case = draw_clocks(number, &mut n, &mut seen).map(|c| c.0);
+    assert!(case.is_some());
+    one(number, case, &mut n);
 }
 
 /// A literal of the netlist side reads no edge of a clock but in the next value of a register.

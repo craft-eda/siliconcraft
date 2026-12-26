@@ -26,12 +26,14 @@
 //! those of the same functions on the state and the inputs of each step, so gold has one run all
 //! along.
 
+use self::between::Moves;
 use super::choice::{Chosen, Values};
 use super::fact;
 use super::file::{Certificate, Claims, Compared, Entry, Fact, FileError};
 use super::logic::{FALSE, Graph, Lit, Name, TRUE, node};
 use crate::aiger::{Aig, Latch, Node};
 
+mod between;
 pub(super) mod unordered;
 
 /// A gold register bit whose latch is not known.
@@ -65,6 +67,14 @@ pub enum What {
     Flop(u32),
     /// A fact about flops of the netlist, by position in the certificate.
     Fact(u32),
+}
+
+/// A claim to prove: a point, and with one clock that a step can be without whether the step has the edge.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Half {
+    /// The point, by position.
+    pub(super) point: usize,
+    pub(super) edge: Option<bool>,
 }
 
 /// What stands for the register bits.
@@ -218,9 +228,9 @@ impl Design {
         Ok(design)
     }
 
-    /// Whether the run has several clocks.
+    /// Whether the run has several clocks, whose order is not known.
     pub(super) fn has_clocks(&self) -> bool {
-        !self.claims.clocks.is_empty()
+        self.claims.clocks.len() > 1
     }
 
     pub(super) fn inputs(&self) -> usize {
@@ -300,8 +310,13 @@ impl Design {
 
     /// The variables that read a latch or an input for which `is` holds.
     fn reading(&self, is: &dyn Fn(Node) -> bool) -> Vec<bool> {
+        self.reading_where(&vec![None; self.aig.maxvar() as usize + 1], is)
+    }
+
+    /// The same without what only a variable with a value in `sure` reads.
+    fn reading_where(&self, sure: &[Option<bool>], is: &dyn Fn(Node) -> bool) -> Vec<bool> {
         let mut reads = vec![false; self.aig.maxvar() as usize + 1];
-        for n in 1..=self.aig.maxvar() {
+        for n in (1..=self.aig.maxvar()).filter(|n| sure[*n as usize].is_none()) {
             reads[n as usize] = match self.aig.kind(n) {
                 Node::And(k) => {
                     let of = self.aig.ands[k as usize];
@@ -550,6 +565,30 @@ impl Design {
         v
     }
 
+    /// The values of the graph where `live` says, with `leaf` for a latch or an input, and the constants of
+    /// `fixed`.
+    fn values_where(
+        &self,
+        graph: &mut Graph,
+        (live, fixed): (&[bool], &[Option<bool>]),
+        leaf: &mut dyn FnMut(&mut Graph, Node) -> Lit,
+    ) -> Vec<Lit> {
+        let mut v: Vec<Lit> = { fixed.iter() }
+            .map(|x| u32::from(*x == Some(true)))
+            .collect();
+        for n in (1..=self.aig.maxvar()).filter(|n| live[*n as usize]) {
+            v[n as usize] = match self.aig.kind(n) {
+                Node::Const => FALSE,
+                Node::And(k) => {
+                    let [a, b] = self.aig.ands[k as usize].map(|l| value(&v, l));
+                    graph.and(a, b)
+                }
+                other => leaf(graph, other),
+            };
+        }
+        v
+    }
+
     /// The variables that `roots` read.
     fn live(&self, roots: impl Iterator<Item = Lit>) -> Vec<bool> {
         let mut live = vec![false; self.aig.maxvar() as usize + 1];
@@ -566,19 +605,34 @@ impl Design {
         live
     }
 
-    /// The question whether `points` hold for a step from any state of the netlist: two literals of
-    /// the graph for each point, which have to be equal. The undefined bits have the values of
+    /// What there is to prove for `points`. With one clock that a step can be without, a claim about a register
+    /// bit, a flop or a fact is two: for a step with the edge, and for one without it. Its input has no
+    /// other value, so together they are the claim about every step. Apart, the first one has the logic of a
+    /// run in which every step has the edge. A compared bit reads no edge ([`Design::check_clocks`]).
+    pub(super) fn halves(&self, points: &[Point]) -> Vec<Half> {
+        let all = points.iter().enumerate();
+        let is_one = self.claims.clocks.len() == 1;
+        let of = |edge: Option<bool>| move |(point, _): (usize, &Point)| Half { point, edge };
+        let mut out: Vec<Half> = all.clone().map(of(is_one.then_some(true))).collect();
+        if is_one {
+            let members = all.filter(|(_, p)| !matches!(p.what, What::Compare(_)));
+            out.extend(members.map(of(Some(false))));
+        }
+        out
+    }
+
+    /// The question whether `halves` of `points` hold for a step from any state of the netlist: two literals of
+    /// the graph for each, which have to be equal. The undefined bits have the values of
     /// `chosen`, or are free without it. With `facts` the question is about the states in which the
     /// facts hold: a claim reads the legal values of each group.
     pub(super) fn question(
         &self,
         map: &Map<'_>,
         points: &[Point],
-        chosen: Option<&Chosen<'_>>,
-        facts: bool,
+        halves: &[Half],
+        (chosen, facts): (Option<&Chosen<'_>>, bool),
     ) -> Question {
         let mut graph = Graph::new();
-        let live = self.live(points.iter().flat_map(|p| self.roots(map, p)));
         // The values are functions of the state itself, as in the reset phase. A claim that reads a
         // flop through a value only does not rest on the fact about it. They read no flop with an
         // entry and no register bit of gold.
@@ -602,7 +656,7 @@ impl Design {
             }
             _ => g.leaf(Name::State(l)),
         };
-        let v = self.values(&mut graph, &live, &mut |g, n| match n {
+        let mut leaf = |g: &mut Graph, n: Node| match n {
             Node::Input(k) => {
                 let value = put(values.as_ref(), n);
                 value.unwrap_or_else(|| g.leaf(Name::Input(k, 0)))
@@ -621,9 +675,25 @@ impl Design {
                 }
             }
             Node::Const | Node::And(_) => FALSE,
-        });
-        let pairs = points.iter().map(|p| self.sides(&mut graph, map, &v, p));
-        let pairs = pairs.collect();
+        };
+        let mut pairs = vec![(FALSE, FALSE); halves.len()];
+        for edge in [None, Some(true), Some(false)] {
+            let of = halves.iter().enumerate().filter(|(_, h)| h.edge == edge);
+            let of: Vec<(usize, &Point)> = of.map(|(k, h)| (k, &points[h.point])).collect();
+            if of.is_empty() {
+                continue;
+            }
+            // The edge has its value here, and the logic that it leaves out is not there.
+            let fixed = self.fixed(&|n| match n {
+                Node::Input(k) if self.clock_of[k as usize] != NONE => edge,
+                _ => None,
+            });
+            let live = self.open(of.iter().flat_map(|(_, p)| self.roots(map, p)), &fixed);
+            let v = self.values_where(&mut graph, (&live, &fixed), &mut leaf);
+            for (k, p) in of {
+                pairs[k] = self.sides(&mut graph, map, &v, p);
+            }
+        }
         Question { graph, pairs }
     }
 
@@ -699,6 +769,8 @@ pub(super) struct Phase<'a> {
     apart: Vec<bool>,
     /// The facts that are not in `H`, by position.
     broken: Vec<bool>,
+    /// What the steps without an edge before the next one can do to each latch, by position.
+    moves: Vec<Moves>,
     /// The next step.
     step: u32,
 }
@@ -787,6 +859,15 @@ impl<'a> Phase<'a> {
             own,
             apart,
             broken,
+            moves: { design.aig.latches.iter() }
+                .map(|l| {
+                    if l.reset > TRUE {
+                        Moves::Any
+                    } else {
+                        Moves::None
+                    }
+                })
+                .collect(),
             step: 0,
         }
     }
@@ -807,14 +888,21 @@ impl<'a> Phase<'a> {
     }
 
     /// What the next step asks, or `None` when the map holds and no later step can change that, or
-    /// when the phase is over.
+    /// when the phase is over. With one clock that a step can be without the step is one with its edge, after
+    /// any number of steps without one.
     pub(super) fn ask(&mut self) -> Option<Asked> {
         let d = self.design;
-        let open = self.open();
-        if self.step == d.claims.reset_steps || open.is_empty() {
+        if self.step == d.claims.reset_steps || self.open().is_empty() {
             return None;
         }
+        self.rest();
+        let open = self.open();
         // The variables that read a bit that is not in H. A gate reads earlier variables only.
+        // With one clock the step has its edge, and what a step without it does is not read.
+        let sure = d.fixed(&|n| match n {
+            Node::Input(k) if d.clock_of[k as usize] != NONE => Some(true),
+            _ => None,
+        });
         let mut reads = vec![false; d.aig.maxvar() as usize + 1];
         for w in open {
             let latch = match w {
@@ -825,21 +913,22 @@ impl<'a> Phase<'a> {
             reads[d.latch_var(latch) as usize] = true;
         }
         for (of, n) in d.aig.ands.iter().zip(d.aig.first_and()..) {
-            reads[n as usize] = of.iter().any(|l| reads[node(*l) as usize]);
+            let is_open = sure[n as usize].is_none();
+            reads[n as usize] = is_open && of.iter().any(|l| reads[node(*l) as usize]);
         }
         // The variables that read a fact that is not in H. It counts for a claim that rests on facts.
         let unsure = self.broken.contains(&true).then(|| {
             let broken = |k: u32| self.broken[k as usize];
-            d.reading(&|n| match n {
+            d.reading_where(&sure, &|n| match n {
                 Node::Latch(j) => d.fact_of(self.map, j).is_some_and(broken),
                 _ => false,
             })
         });
-        let carried = d.reading(&|n| match n {
+        let carried = d.reading_where(&sure, &|n| match n {
             Node::Latch(j) => d.register(j).is_some_and(|k| self.carried[k]),
             _ => false,
         });
-        let rests = d.reading(&|n| match n {
+        let rests = d.reading_where(&sure, &|n| match n {
             Node::Latch(j) => d.register(j).is_some_and(|k| self.carried[k]),
             Node::Input(k) => self.chosen.has(k),
             _ => false,
@@ -865,6 +954,7 @@ impl<'a> Phase<'a> {
         let mut leaf = |g: &mut Graph, n: Node| match n {
             Node::Input(k) => match d.level[k as usize] {
                 Some(high) => u32::from(high),
+                None if d.clock_of[k as usize] != NONE => TRUE,
                 None => g.leaf(Name::Input(k, t)),
             },
             Node::Latch(j) => match d.register(j) {
@@ -916,6 +1006,7 @@ impl<'a> Phase<'a> {
         self.carried.fill(false);
         self.apart.fill(false);
         self.broken.fill(false);
+        self.moves.fill(Moves::None);
         for ((p, holds), rests) in asked.points.iter().zip(holds).zip(&asked.rests) {
             let p = &self.points[*p];
             match p.what {
@@ -935,8 +1026,14 @@ impl<'a> Phase<'a> {
                 self.netlist[j as usize] = value(&asked.values, l.next);
             }
         }
+        self.follow();
+        self.step += 1;
+        Ok(())
+    }
+
+    /// Gives each flop in `H` the value of its entry, which has no entry itself.
+    fn follow(&mut self) {
         for p in self.points {
-            // The flop has the value of its entry, which has no entry itself.
             if let What::Flop(l) = p.what
                 && !self.apart[l as usize]
                 && let Some(e) = self.map.flops[l as usize]
@@ -944,8 +1041,6 @@ impl<'a> Phase<'a> {
                 self.netlist[l as usize] = value_of(&self.netlist, e);
             }
         }
-        self.step += 1;
-        Ok(())
     }
 
     /// The number of the step that [`Phase::ask`] is about.

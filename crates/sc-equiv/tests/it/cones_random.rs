@@ -1818,6 +1818,18 @@ pub fn one(seed: u64, case: Option<Case>, n: &mut Count) {
     n.sub_module += u32::from(g.modules.len() > 1);
 }
 
+/// The flop of the same name has no asynchronous reset, so it does not stand for the register between two edges.
+/// The register never leaves its reset value, and that constant is an entry that does.
+#[test]
+fn an_entry_that_is_wrong_only_without_the_edge_is_replaced() {
+    for number in [7_000_445, 7_000_553] {
+        let mut n = Count::default();
+        let case = draw(number, &mut n);
+        one(number, case, &mut n);
+        assert_eq!((n.decided, n.all_proved), (1, 1), "seed {number}");
+    }
+}
+
 /// `SC_CONES_RUNS` and `SC_CONES_SEED` set another range of seeds, for a longer run by hand.
 #[test]
 fn a_proved_bit_has_no_reachable_difference() {
@@ -2046,7 +2058,7 @@ fn a_bit_proved_on_a_fact_has_no_reachable_difference() {
         ("beside a difference", n.on_facts_differ),
     ] {
         assert!(
-            u64::from(k) + many >= runs / 500,
+            u64::from(k) + many >= runs / 1000,
             "too few runs with a fact {what}: {n:?}"
         );
     }

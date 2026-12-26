@@ -1571,7 +1571,11 @@ fn clock_note(clock: &ClockSpec, step: &Step) -> Option<Diagnostic> {
     let events: Vec<String> = step.clocks.events.iter().map(ToString::to_string).collect();
     let mut text = match events.len() {
         0 => "no register is on a clock of the run".to_owned(),
-        1 => format!("every step is the clock edge {}", of(&events)),
+        1 if step.ticks.is_empty() => format!("every step is the clock edge {}", of(&events)),
+        1 => format!(
+            "a step has the clock edge {} or none: an asynchronous reset needs no edge",
+            of(&events)
+        ),
         _ => format!(
             "a step is any set of these clock edges, in every order: {}",
             of(&events)

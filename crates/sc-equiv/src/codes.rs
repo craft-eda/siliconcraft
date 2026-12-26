@@ -361,8 +361,9 @@ pub const CODES: &[CodeInfo] = &[
                       The message names the edges that registers of the two designs use, and the \
                       ports of the list that clock nothing. With more than one edge the result \
                       holds for every order of them, also for several at once: no relation \
-                      between the clocks is used. With one edge every step has it. Severity: \
-                      note.",
+                      between the clocks is used. With one edge, a design with an asynchronous \
+                      reset is compared between two edges too, and without one every step has the \
+                      edge. Severity: note.",
     },
     CodeInfo {
         code: EQV0041,

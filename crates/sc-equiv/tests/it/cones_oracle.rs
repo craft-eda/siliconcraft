@@ -2,7 +2,9 @@
 //!
 //! The model is the miter from reset, with the x rail in the registers of gold. Its witness is the same
 //! circuit with the property that the register map says: after the first step a gold register bit is
-//! x or has the value of its entry. The first step has the initial values. certifaiger (and the own
+//! x or has the value of its entry. The first step has the initial values. When a step can be without the
+//! edge of the clock, the first step is all up to the first edge. What holds in it, of the initial values
+//! and of the map, is found by leaving out what the judge does not find inductive. certifaiger (and the own
 //! checker of its obligations) decides whether that is an inductive invariant that implies the bads
 //! of the miter. It knows nothing of the claims of one step, so this looks at the whole argument, from the
 //! claims to the runs from reset.
@@ -19,9 +21,9 @@
 use std::path::Path;
 
 use sc_equiv::aig::aig::Node;
-use sc_equiv::aig::{Aig, Form, Init, Lit, Side, write};
+use sc_equiv::aig::{Aig, AigBuilder, Form, Init, Lit, Side, write};
 use sc_equiv::cert::checker::check::{Options, check};
-use sc_equiv::cert::checker::cones::file::{Certificate, Entry};
+use sc_equiv::cert::checker::cones::file::{Certificate, Entry, Fact};
 use sc_equiv::cones::testing::{Found, check_with};
 use sc_equiv::model::miter::Miter;
 use sc_equiv::model::rules::Rules;
@@ -30,11 +32,8 @@ use sc_equiv::testing::EngineSolver;
 
 use crate::cones_random::{Case, Count, Starts, draw, draw_states};
 
-/// The witness of `cert` for `m`: the bads of the miter, and one for each gold register bit whose entry
-/// `found` holds, each flop with an entry and each fact that a claim reads, and each initial value.
-fn witness(m: &Miter, step: &Step, cert: &Certificate, found: &Found) -> Aig {
-    let (held, read) = (&found.held, &found.flops_held);
-    let first = m.first.unwrap();
+/// The circuit of the miter with its bads.
+fn copy(m: &Miter) -> AigBuilder {
     let mut b = Aig::builder();
     let mut ids = Vec::new();
     let names: Vec<&str> = m.model.inputs().map(|i| i.0).collect();
@@ -54,6 +53,45 @@ fn witness(m: &Miter, step: &Step, cert: &Certificate, found: &Found) -> Aig {
     for (n, l) in m.model.bads() {
         b.bad(n.clone(), *l);
     }
+    b
+}
+
+/// The literal that is 1 when the flops have none of the values of the fact.
+fn no_value(b: &mut AigBuilder, f: &Fact, flop: &dyn Fn(u32) -> Lit) -> Lit {
+    let mut none = Lit::TRUE;
+    for v in &f.values {
+        let mut all = Lit::TRUE;
+        for (l, one) in f.flops.iter().zip(v) {
+            let q = flop(*l);
+            match one {
+                Some(true) => all = b.and(all, q),
+                Some(false) => all = b.and(all, !q),
+                None => {}
+            }
+        }
+        none = b.and(none, !all);
+    }
+    none
+}
+
+/// The witness of `cert` for `m`: the bads of the miter, and one for each gold register bit whose entry
+/// `found` holds, each flop with an entry and each fact that a claim reads, and each initial value. When a
+/// step can be without an edge, `early` says which of the properties before the first edge are in it, by
+/// position; all are without it. The facts are at the end.
+fn witness(
+    m: &Miter,
+    step: &Step,
+    (cert, found): (&Certificate, &Found),
+    early: &mut Option<Vec<bool>>,
+) -> Aig {
+    let (held, read) = (&found.held, &found.flops_held);
+    let first = m.first.unwrap();
+    // 1 up to the first edge.
+    let counted = m.model.latches().iter();
+    let counted = counted.filter(|l| l.name.starts_with("count ") && l.name.ends_with(" 1"));
+    let edge = counted.map(|l| Lit::new(l.var, false)).next();
+    let before = edge.map_or(first, |e| !e);
+    let mut b = copy(m);
     for l in m.model.latches() {
         let q = Lit::new(l.var, false);
         let wrong = match l.init {
@@ -64,6 +102,22 @@ fn witness(m: &Miter, step: &Step, cert: &Certificate, found: &Found) -> Aig {
         if q != first {
             let bad = b.and(first, wrong);
             b.bad(format!("start of {}", l.name), bad);
+        }
+    }
+    let mut wrong_early = Vec::new();
+    if edge.is_some() {
+        for l in m
+            .model
+            .latches()
+            .iter()
+            .filter(|l| Lit::new(l.var, false) != first)
+        {
+            let q = Lit::new(l.var, false);
+            match l.init {
+                Init::Zero => wrong_early.push(q),
+                Init::One => wrong_early.push(!q),
+                Init::Free => {}
+            }
         }
     }
     let latch = |side, bit| *m.reg_bits.iter().find(|e| *e.1 == (side, bit)).unwrap().0;
@@ -86,7 +140,8 @@ fn witness(m: &Miter, step: &Step, cert: &Certificate, found: &Found) -> Aig {
         let rail = rail.filter(|l| l.name == name);
         let known = rail.map_or(Lit::TRUE, |l| !Lit::new(l.var, false));
         let bad = b.and(known, differ);
-        let bad = b.and(!first, bad);
+        wrong_early.push(b.and(!first, bad));
+        let bad = b.and(!before, bad);
         b.bad(format!("entry of {}", g.latch.var()), bad);
     }
     // The entries of the flops that a claim reads.
@@ -99,25 +154,25 @@ fn witness(m: &Miter, step: &Step, cert: &Certificate, found: &Found) -> Aig {
         let v = flop(*l);
         let (p, q) = (b.and(v, !to), b.and(!v, to));
         let bad = !b.and(!p, !q);
-        let bad = b.and(!first, bad);
+        wrong_early.push(b.and(!first, bad));
+        let bad = b.and(!before, bad);
         b.bad(format!("entry of flop {l}"), bad);
     }
+    let mut facts = Vec::new();
     for k in &found.facts_held {
         let f = &cert.facts[*k];
-        let mut none = Lit::TRUE;
-        for v in &f.values {
-            let mut all = Lit::TRUE;
-            for (l, one) in f.flops.iter().zip(v) {
-                let q = flop(*l);
-                match one {
-                    Some(true) => all = b.and(all, q),
-                    Some(false) => all = b.and(all, !q),
-                    None => {}
-                }
-            }
-            none = b.and(none, !all);
+        let none = no_value(&mut b, f, &flop);
+        wrong_early.push(b.and(!first, none));
+        facts.push((k, b.and(!before, none)));
+    }
+    if edge.is_some() {
+        let on = early.get_or_insert_with(|| vec![true; wrong_early.len()]);
+        for ((k, wrong), _) in wrong_early.iter().enumerate().zip(on).filter(|x| *x.1) {
+            let bad = b.and(before, *wrong);
+            b.bad(format!("early {k}"), bad);
         }
-        let bad = b.and(!first, none);
+    }
+    for (k, bad) in facts {
         b.bad(format!("fact {k}"), bad);
     }
     b.finish().unwrap()
@@ -173,7 +228,25 @@ fn of_case(case: Case, seed: u64, other: bool) -> Option<([Vec<u8>; 2], usize)> 
             return None;
         }
     }
-    let w = witness(&m, &step, &cert, &found);
+    let mut early = None;
+    let w = loop {
+        let w = witness(&m, &step, (&cert, &found), &mut early);
+        let Some(on) = &mut early else { break w };
+        let [model, own] =
+            [&m.model, &w].map(|a| sc_equiv::cert::checker::aiger::read(&bytes(a)[..]).unwrap());
+        let r = check(&model, &own, &EngineSolver, &Options::default()).unwrap();
+        let mut gone = false;
+        for c in &r.failed {
+            let name = w.bads().get(c.index as usize).map(|b| b.0.as_str());
+            if let Some(k) = name.and_then(|n| n.strip_prefix("early ")) {
+                on[k.parse::<usize>().unwrap()] = false;
+                gone = true;
+            }
+        }
+        if !gone {
+            break w;
+        }
+    };
     Some(([bytes(&m.model), bytes(&w)], found.facts_held.len()))
 }
 

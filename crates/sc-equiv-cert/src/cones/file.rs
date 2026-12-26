@@ -138,8 +138,8 @@ pub struct Claims {
     pub cells: Vec<Cell>,
     /// The inputs that are undefined bits of gold. No other input may get a value by a choice.
     pub undefined: Vec<Lit>,
-    /// The edges of the clocks of a run with several: each an input that is 1 in a step with that edge.
-    /// None in a run in which every step is the edge of the one clock.
+    /// The edges of the clocks, when a step can be without them: each an input that is 1 in a step with that
+    /// edge. None in a run in which every step is the edge of the one clock.
     pub clocks: Vec<Lit>,
     /// The latches, each with the clock that it is on, by position. All of them when there are clocks.
     pub clocked: Vec<(u32, u32)>,

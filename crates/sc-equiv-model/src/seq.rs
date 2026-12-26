@@ -759,12 +759,13 @@ impl ClockNets {
 
     /// Decides the events of a run on `gold` and `imp`, in the order of the clock ports with the
     /// rising edge first. An event is an edge that a register of one side is on, or for a port with
-    /// clock pins of cells and no register the rising edge, which stands for both. With one event
-    /// every step has it, and the encoding is that of one clock.
-    pub(crate) fn settle(gold: &mut ClockNets, imp: &mut ClockNets) -> Vec<ClockEvent> {
-        let ClockSpec::Several(ports) = gold.spec.clone() else {
-            return Vec::new();
-        };
+    /// clock pins of cells and no register the rising edge, which stands for both.
+    ///
+    /// Says whether a step can have any of them or none. That is so with several events, and with one
+    /// when a register of one side has an asynchronous reset, which acts between two edges too. Without
+    /// one nothing changes between them, and every step is the edge.
+    pub(crate) fn settle(gold: &mut ClockNets, imp: &mut ClockNets) -> (Vec<ClockEvent>, bool) {
+        let ports = gold.spec.ports();
         let mut used: BTreeSet<(String, bool)> = BTreeSet::new();
         let mut pins: BTreeSet<String> = BTreeSet::new();
         for n in [&*gold, &*imp] {
@@ -786,17 +787,16 @@ impl ClockNets {
                 }
             }
         }
-        let free = if events.len() > 1 {
-            events.clone()
-        } else {
-            Vec::new()
-        };
+        let is_async = |n: &ClockNets| n.flat.module.regs.iter().any(|r| r.async_rst.is_some());
+        let is_free = events.len() > 1 || events.len() == 1 && (is_async(gold) || is_async(imp));
+        let free = if is_free { events.clone() } else { Vec::new() };
         gold.events = Some(free.clone());
         imp.events = Some(free);
-        events
+        (events, is_free)
     }
 
-    /// For each register the position of its event in those of the run; none with one event.
+    /// For each register the position of its event in those of the run; none when every step is the one
+    /// event.
     pub(crate) fn reg_events(&self) -> Vec<Option<u32>> {
         let events = self.events.as_deref().unwrap_or(&[]);
         let ports = self.spec.ports();
@@ -1486,6 +1486,33 @@ pub struct RegBit {
     /// The x of the next value of a gold bit without an x latch ([`Shared::one_step`]); 0 for
     /// every other bit.
     pub undefined: Lit,
+    /// In the graph of one step, with one clock that a step can be without: what a step with the edge makes,
+    /// and what one without it needs. The latch has the first as its next value.
+    pub(crate) rest: Option<RestBit>,
+}
+
+/// A register bit in the graph of one step whose clock is the only one ([`RegBit::rest`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RestBit {
+    /// The next value in a step with the edge.
+    pub(crate) edge: XLit,
+    /// The asynchronous reset and its value, when there is one.
+    arst: Option<(XLit, XLit)>,
+    stored: XLit,
+}
+
+impl RestBit {
+    /// The next value in a step without the edge, which only an asynchronous reset changes, and the one in any
+    /// step, with the edge when `tick` is 1.
+    pub(crate) fn split(&self, b: &mut AigBuilder, rules: &Rules, tick: Lit) -> [XLit; 2] {
+        let mut g = G::new(b);
+        let mut mux = |s: XLit, t: XLit, e: XLit| mux_x(&mut g, rules, s, &[t], &[e])[0];
+        let rest = match self.arst {
+            Some((sel, v)) => mux(sel, v, self.stored),
+            None => self.stored,
+        };
+        [rest, mux(XLit::defined(tick), self.edge, rest)]
+    }
 }
 
 /// What [`one_clock_shared`] returns.
@@ -1650,13 +1677,21 @@ fn take_cell(
     l
 }
 
-/// For each register the literal that is 1 when its clock has its edge: constant 1 in a run with one
-/// event.
+/// Whether this is the graph of one step with one clock that a step can be without. Its registers have the logic of
+/// a step with the edge, as when every step has it, and [`crate::step::one_step`] adds the other steps at the end.
+/// So every variable of that logic has the number that it has without them.
+fn is_apart(nets: &ClockNets, shared: Option<&Shared>) -> bool {
+    let is_one = nets.events.as_ref().is_some_and(|e| e.len() == 1);
+    is_one && shared.is_some_and(|s| s.fills.is_some())
+}
+
+/// For each register the literal that is 1 when its clock has its edge: constant 1 in a run in which
+/// every step is the one event, and where the steps without it are added later ([`is_apart`]).
 fn reg_ticks(nets: &ClockNets, shared: Option<&Shared>) -> Result<Vec<Lit>, Vec<Diagnostic>> {
     let bad = |why: &str| one(Diagnostic::new(EQV0320, why.to_owned()));
     let events = nets.events.as_ref();
     let events = events.ok_or_else(|| bad("the events of the clocks are not decided"))?;
-    if events.is_empty() {
+    if events.is_empty() || is_apart(nets, shared) {
         return Ok(vec![Lit::TRUE; nets.flat.module.regs.len()]);
     }
     let lits = shared.map_or(&[][..], |s| &s.ticks);
@@ -1874,6 +1909,10 @@ fn encode(
     // Next states.
     let mut nexts: Vec<(LatchId, Lit)> = Vec::new();
     let mut undefined: Vec<Vec<Lit>> = Vec::with_capacity(fm.regs.len());
+    // In the graph of one step the logic of a step with the edge of the one clock stays apart from what
+    // happens without it ([`RegBit::rest`]).
+    let apart = is_apart(nets, shared.as_deref());
+    let mut rests: Vec<Vec<Option<RestBit>>> = Vec::with_capacity(fm.regs.len());
     for (ri, r) in fm.regs.iter().enumerate() {
         let st = &states[ri];
         let d = values
@@ -1920,10 +1959,20 @@ fn encode(
             let tick = XLit::defined(ticks[ri]);
             next = mux_x(&mut g, rules, tick, &next, &st.stored);
         }
+        let mut reset = None;
         if let Some((sel, v)) = &arst {
             let sel = async_ctl(&mut g, rules, *sel);
             next = mux_x(&mut g, rules, sel, v, &next);
+            reset = Some((sel, v));
         }
+        let rest = next.iter().enumerate().map(|(k, edge)| {
+            apart.then(|| RestBit {
+                edge: *edge,
+                arst: reset.map(|(sel, v)| (sel, v[k])),
+                stored: st.stored[k],
+            })
+        });
+        rests.push(rest.collect());
         undefined.push(if one_step {
             next.iter().map(|b| b.x).collect()
         } else {
@@ -1992,6 +2041,7 @@ fn encode(
                 .iter()
                 .enumerate()
                 .map(|(k, (v, x))| {
+                    let rest = rests[ri][k];
                     if let Some((n, inverted)) = &nets[ri] {
                         return RegBit {
                             name: Some(n.clone()),
@@ -2000,6 +2050,7 @@ fn encode(
                             value: *v,
                             x: *x,
                             undefined: undefined[ri][k],
+                            rest,
                         };
                     }
                     RegBit {
@@ -2017,6 +2068,7 @@ fn encode(
                         value: *v,
                         x: *x,
                         undefined: undefined[ri][k],
+                        rest,
                     }
                 })
                 .collect()

@@ -18,7 +18,9 @@ use sc_api::diag::Diagnostic;
 use sc_core::hier_name::HierPath;
 use sc_equiv_aig::NameTable;
 
-use crate::aig::{Aig, Init, Lit};
+use crate::aig::aig::{Latch, LatchId};
+use crate::aig::{Aig, AigBuilder, Init, Lit};
+use crate::blast::XLit;
 use crate::blast::fill::Fills;
 use crate::ir::{Dir, Model, ModuleId, Op};
 use crate::miter::{
@@ -52,10 +54,16 @@ pub struct GoldBit {
     pub bit: RegBitRef,
     /// Its latch.
     pub latch: Lit,
-    /// Its next value.
+    /// Its next value. With one clock that a step can be without, the one of a step with the edge: see
+    /// [`Step::next_of`].
     pub next: Lit,
-    /// 1 where the next value is x.
+    /// 1 where the next value is x, in the same step.
     pub undefined: Lit,
+    /// The same for a step without an edge: the stored value or the asynchronous reset. Another one than
+    /// `next` with one clock only.
+    pub rest: (Lit, Lit),
+    /// 1 where the next value of the latch in `aig` is x, with the edge or without.
+    pub any_undefined: Lit,
     /// Its start: free without an initial value and for an x in it.
     pub start: Init,
     /// Whether the register has an initial value, so the start is no choice of the check.
@@ -116,8 +124,9 @@ pub struct Step {
     pub held: Held,
     /// What there is to compare, counted from the models.
     pub expected: Expected,
-    /// The events of a run with several clocks. Their inputs are free, so a claim is about every set of
-    /// them. Empty for a run in which every step is the edge of the one clock.
+    /// The events, when a step can have any of them or none. Their inputs are free, so a claim is about every set of
+    /// them. Empty for a run in which every step is the edge of the one clock: no register has an
+    /// asynchronous reset.
     pub ticks: Vec<Tick>,
     /// For each bit in `gold` and in `imp` the position of its event in `ticks`; none without them.
     pub gold_ticks: Vec<u32>,
@@ -125,6 +134,36 @@ pub struct Step {
     pub imp_ticks: Vec<u32>,
     /// The events and the ports of the clocks.
     pub clocks: Clocks,
+    /// With one clock that a step can be without, for each latch its next value in a step with the edge and
+    /// in one without it. Empty otherwise.
+    pub halves: Vec<[Lit; 2]>,
+}
+
+impl Step {
+    /// The next value of the register bit of variable `v`; `None` for another variable. With one clock that a
+    /// step can be without, it is the one of a step with the edge, the same logic as when every step
+    /// has it.
+    #[must_use]
+    pub fn next_of(&self, v: u32) -> Option<Lit> {
+        self.half(v, 0)
+    }
+
+    /// The next value of the register bit of variable `v` in a step without the edge of the one clock.
+    #[must_use]
+    pub fn rest_of(&self, v: u32) -> Option<Lit> {
+        self.half(v, 1)
+    }
+
+    fn half(&self, v: u32, k: usize) -> Option<Lit> {
+        use crate::aig::aig::Node;
+        let Some(Node::Latch(id)) = self.aig.node(v) else {
+            return None;
+        };
+        match self.halves.get(id.index()) {
+            Some(of) => Some(of[k]),
+            None => self.aig.latch(id).map(|l| l.next),
+        }
+    }
 }
 
 /// The variables of `aig` that the roots of `step` read, through the next values of the latches.
@@ -200,6 +239,89 @@ fn bit_events(s: &Sides<'_>) -> Result<[Vec<u32>; 2], Vec<Diagnostic>> {
     Ok(out)
 }
 
+/// What [`split`] makes for a register bit: the next value in a step with the edge, in one without it, and in
+/// any step.
+type Halves = [XLit; 3];
+
+/// With one clock that a step can be without, adds the steps without its edge to the graph: an input for
+/// the edge, and for each register bit its next value without it. They come last, so every variable before
+/// them has the number that it has when every step has the edge. The search draws its values by these
+/// numbers, and so it takes the same course. Gives the halves of each bit, gold first.
+fn split(
+    s: &mut Sides<'_>,
+    b: &mut AigBuilder,
+    rules: Rules,
+) -> Result<Vec<Halves>, Vec<Diagnostic>> {
+    let regs = || s.ge.regs.iter().chain(&s.ie.regs).flatten();
+    let bits: Vec<_> = regs().filter_map(|r| Some((r.value, r.rest?))).collect();
+    let [event] = s.clocks.events.as_slice() else {
+        return Ok(Vec::new());
+    };
+    if bits.is_empty() {
+        return Ok(Vec::new());
+    }
+    let input = b.input(event.to_string());
+    let tick = Tick {
+        event: event.clone(),
+        input,
+        on: input,
+        level: None,
+    };
+    let mut out = Vec::with_capacity(bits.len());
+    for (id, r) in bits {
+        if id.index() != out.len() {
+            return Err(internal_msg("the latches are in another order".to_owned()));
+        }
+        let [rest, any] = r.split(b, &rules, input);
+        b.set_next(id, any.v);
+        out.push([r.edge, rest, any]);
+    }
+    s.ticks = vec![tick];
+    Ok(out)
+}
+
+fn latch_of(aig: &Aig, id: LatchId) -> Result<&Latch, Vec<Diagnostic>> {
+    let l = aig.latch(id);
+    l.ok_or_else(|| internal_msg("a register bit has no latch".to_owned()))
+}
+
+/// The gold register bits, with what [`split`] made for them.
+fn gold_bits(s: &Sides<'_>, aig: &Aig, halves: &[Halves]) -> Result<Vec<GoldBit>, Vec<Diagnostic>> {
+    let mut bits = Vec::new();
+    for (ri, r) in s.ge.regs.iter().enumerate() {
+        for (k, bit) in r.iter().enumerate() {
+            bits.push((
+                RegBitRef {
+                    reg: u32::try_from(ri).unwrap_or(u32::MAX),
+                    bit: u32::try_from(k).unwrap_or(u32::MAX),
+                },
+                bit.value,
+                bit.undefined,
+                s.gold_registers[ri].1,
+            ));
+        }
+    }
+    let mut out = Vec::with_capacity(bits.len());
+    for (bit, id, undefined, has_init) in bits {
+        let l = latch_of(aig, id)?;
+        let own = [(l.next, undefined); 3];
+        let of = halves.get(out.len());
+        let of = of.map_or(own, |h| h.map(|x| (x.v, x.x)));
+        let [(next, undefined), rest, (_, any_undefined)] = of;
+        out.push(GoldBit {
+            bit,
+            latch: Lit::new(l.var, false),
+            next,
+            undefined,
+            rest,
+            any_undefined,
+            start: l.init,
+            has_init,
+        });
+    }
+    Ok(out)
+}
+
 /// Refuses a gold model that the argument for the check of one step does not cover.
 fn refuse(gold: &Model) -> Result<(), Vec<Diagnostic>> {
     for m in &gold.modules {
@@ -266,46 +388,18 @@ pub fn one_step(
     let boxes = black_boxes(&s.ge.cells, &compares)?;
     let names = s.names();
     let fills = s.shared.take_fills();
-    let b = std::mem::take(&mut s.b);
-    let mut bits = Vec::new();
-    for (ri, r) in s.ge.regs.iter().enumerate() {
-        for (k, bit) in r.iter().enumerate() {
-            bits.push((
-                RegBitRef {
-                    reg: u32::try_from(ri).unwrap_or(u32::MAX),
-                    bit: u32::try_from(k).unwrap_or(u32::MAX),
-                },
-                bit.value,
-                bit.undefined,
-                s.gold_registers[ri].1,
-            ));
-        }
-    }
+    let mut b = std::mem::take(&mut s.b);
+    let halves = split(&mut s, &mut b, *rules)?;
     let imp_ids: Vec<_> = s.ie.regs.iter().flatten().map(|r| r.value).collect();
     let mut imp_bits = Vec::with_capacity(imp_ids.len());
     for (r, reg) in s.ie.regs.iter().zip(0..) {
         imp_bits.extend((0..).zip(r).map(|(bit, _)| RegBitRef { reg, bit }));
     }
     let aig = b.finish().map_err(|e| internal(&e))?;
-    let latch = |id| {
-        aig.latch(id)
-            .ok_or_else(|| internal_msg("a register bit has no latch".to_owned()))
-    };
-    let mut gold_bits = Vec::with_capacity(bits.len());
-    for (bit, id, undefined, has_init) in bits {
-        let l = latch(id)?;
-        gold_bits.push(GoldBit {
-            bit,
-            latch: Lit::new(l.var, false),
-            next: l.next,
-            undefined,
-            start: l.init,
-            has_init,
-        });
-    }
+    let gold_bits = gold_bits(&s, &aig, &halves)?;
     let mut imps = Vec::with_capacity(imp_ids.len());
     for id in imp_ids {
-        imps.push(Lit::new(latch(id)?.var, false));
+        imps.push(Lit::new(latch_of(&aig, id)?.var, false));
     }
     let [gold_ticks, imp_ticks] = bit_events(&s)?;
     s.check_free_impl(&read_by(&aig, &compares, &gold_bits))?;
@@ -327,6 +421,7 @@ pub fn one_step(
         gold_ticks,
         imp_ticks,
         clocks: std::mem::take(&mut s.clocks),
+        halves: halves.iter().map(|[e, r, _]| [e.v, r.v]).collect(),
         aig,
     })
 }

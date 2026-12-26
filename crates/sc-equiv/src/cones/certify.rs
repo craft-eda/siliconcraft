@@ -65,7 +65,7 @@ pub(crate) fn claims(step: &Step, reset_steps: u32) -> Result<cert::Claims, Stri
     for g in &step.gold {
         out.registers.push(cert::Register {
             latch: latch_of(step, g.latch).ok_or("a register bit has no latch")?,
-            undefined: lit(g.undefined)?,
+            undefined: lit(g.any_undefined)?,
             has_init: g.has_init,
         });
     }

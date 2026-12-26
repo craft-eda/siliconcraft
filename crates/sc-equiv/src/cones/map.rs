@@ -71,8 +71,10 @@ pub(super) struct Line {
 #[derive(Clone, Debug)]
 pub(super) struct Held {
     pub(super) fact: Fact,
-    /// The next values of its flops.
+    /// The next values of its flops ([`Step::next_of`]).
     pub(super) next: Vec<Lit>,
+    /// The same in a step without the edge of the one clock.
+    pub(super) rest: Vec<Lit>,
     /// Where it comes from, for a reader.
     pub(super) source: String,
 }
@@ -124,9 +126,11 @@ impl RegisterMap {
             self.fact_at.extend(flops.map(|(v, at)| (*v, (k, at))));
         }
         let held = |(fact, source): (Fact, String)| {
-            let next = |v: &u32| super::view::next_of(&step.aig, *v).unwrap_or(Lit::FALSE);
+            let next = |v: &u32| step.next_of(*v).unwrap_or(Lit::FALSE);
+            let rest = |v: &u32| step.rest_of(*v).unwrap_or(Lit::FALSE);
             Held {
                 next: fact.flops.iter().map(next).collect(),
+                rest: fact.flops.iter().map(rest).collect(),
                 fact,
                 source,
             }

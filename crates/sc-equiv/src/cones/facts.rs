@@ -25,7 +25,7 @@ use sc_equiv_model::step::Step;
 
 use super::map::RegisterMap;
 use super::points::Point;
-use super::view::{Logic, next_of};
+use super::view::Logic;
 
 /// The most candidates. The facts of a design past them are left out, and counted.
 const MAX_CANDIDATES: usize = 1 << 16;
@@ -256,12 +256,12 @@ impl Candidate {
 }
 
 /// The facts of `all`, by position, that the logic of `points` reads, and those that the next values of
-/// their flops read in turn.
+/// their flops read in turn, with `rest` those in a step without the edge of the one clock too.
 pub(super) fn select<'a>(
     step: &Step,
     map: &RegisterMap,
     points: impl Iterator<Item = &'a Point>,
-    all: &[Fact],
+    (all, rest): (&[Fact], bool),
 ) -> Vec<usize> {
     let mut of: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     for (f, k) in all.iter().zip(0..) {
@@ -283,8 +283,11 @@ pub(super) fn select<'a>(
         let v = map.stands_for(v).map_or(v, Lit::var);
         for k in of.get(&v).into_iter().flatten() {
             if !std::mem::replace(&mut taken[*k], true) {
-                let next = all[*k].flops.iter().filter_map(|v| next_of(&step.aig, *v));
+                let next = all[*k].flops.iter().filter_map(|v| step.next_of(*v));
                 stack.extend(next.map(Lit::var));
+                let others = all[*k].flops.iter().filter(|_| rest);
+                let others = others.filter_map(|v| step.rest_of(*v));
+                stack.extend(others.map(Lit::var));
             }
         }
     }

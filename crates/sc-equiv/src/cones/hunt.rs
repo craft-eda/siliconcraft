@@ -337,8 +337,9 @@ impl<'a> Search<'a> {
                     stack.extend([a.var(), b.var()]);
                 } else if let Some(k) = this.map.bit(v) {
                     let g = &step.gold[k];
-                    next.extend([g.next.var(), g.undefined.var()]);
-                    if let Some(p) = Point::register(step, &this.map, k) {
+                    next.extend(next_of(&step.aig, v).map(Lit::var));
+                    next.push(g.any_undefined.var());
+                    if let Some(p) = Point::any(step, &this.map, k) {
                         next.extend(p.lits().map(Lit::var));
                         next.extend(this.map.entry(k).map(|e| e.to.var()));
                         points.push(p);
@@ -532,6 +533,8 @@ impl<'a> Search<'a> {
         let draw = |j: u64| self.draw(w << 40 | u64::from(t) << 4 | j, self.edges.ticks[e] as u64);
         match way(w) {
             0 => u64::MAX,
+            // One clock has its edge in most steps: a step without one matters for a reset only.
+            1 | 3 if edges == 1 => draw(3) | draw(4) | draw(5),
             1 => draw(3),
             2 => all(self.draw(w << 40 | u64::from(t) << 4 | 3, u64::MAX) % edges == e as u64),
             _ => match self.draw(w << 8 | 4, self.edges.port[e][0] as u64) % 3 {

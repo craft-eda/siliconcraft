@@ -25,7 +25,8 @@
 //! # Several clocks
 //!
 //! With more than one event ([`ClockEvent`]) a step is any set of them, also none and several at
-//! once. Each event has an input, and a register whose event does not happen keeps its value
+//! once. With one event and a register with an asynchronous reset a step has the event or none: the reset
+//! acts between two edges too. Each event has an input, and a register whose event does not happen keeps its value
 //! ([`crate::seq`]). In the graph of one step ([`crate::step`]) the inputs are free, so a claim is about every set.
 //! Here the edges of one port have to alternate, as those of a real clock do: a latch holds the
 //! level of the port, starts at any value, and an edge that does not fit it does not happen
@@ -302,8 +303,8 @@ pub struct Miter {
     /// their active level (`true` is high), in port order. A simulation of the AIG holds them
     /// at the inactive level after the reset phase (`sc_equiv_search::simulate::Hold`).
     pub reset_inputs: Vec<(String, bool)>,
-    /// The events of a run with several clocks; empty for a run in which every step is the edge of the
-    /// one clock.
+    /// The events, when a step can have any of them or none: with several clocks, or with an asynchronous
+    /// reset. Empty for a run in which every step is the edge of the one clock.
     pub ticks: Vec<Tick>,
 }
 
@@ -1197,7 +1198,7 @@ pub(crate) fn sides<'a>(
     let one_step = one_step.is_some();
     let rules = &rules;
     let (mut gn, mut inn) = both_nets(gold, imp, &spec.clock, *rules)?;
-    let events = ClockNets::settle(&mut gn, &mut inn);
+    let (events, is_free) = ClockNets::settle(&mut gn, &mut inn);
     let clock: BTreeSet<String> = spec.clock.ports().into_iter().map(|p| p.port).collect();
     let clock = &clock;
     let gold_reg_origins = gn.reg_origins();
@@ -1208,8 +1209,14 @@ pub(crate) fn sides<'a>(
 
     let mut b = AigBuilder::new();
     let first = (!clock.is_empty() && !one_step).then(|| first_step(&mut b));
-    let several = if events.len() > 1 { &events[..] } else { &[] };
-    let ticks = make_ticks(&mut b, several, one_step);
+    // The graph of one step gets the edge of a single clock at its end.
+    let is_last = one_step && events.len() == 1;
+    let free = if is_free && !is_last {
+        &events[..]
+    } else {
+        &[]
+    };
+    let ticks = make_ticks(&mut b, free, one_step);
     shared.set_ticks(ticks.iter().map(|t| t.on).collect());
     let phase = first.map(|f| match ticks[..] {
         [] => reset_phase(&mut b, f, spec.reset_steps),

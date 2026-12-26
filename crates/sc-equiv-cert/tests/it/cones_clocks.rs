@@ -254,8 +254,8 @@ fn the_reset_phase_needs_an_edge_of_the_clock() {
 #[test]
 fn a_flop_with_an_entry_is_not_equal_before_its_edge() {
     let design = |with_cell: bool| {
-        let mut g = G::new(3, 3);
-        let [rst, edge, out] = [0, 1, 2].map(G::input);
+        let mut g = G::new(4, 3);
+        let [rst, edge, out, other] = [0, 1, 2, 3].map(G::input);
         for k in 0..3 {
             let q = g.latch(k);
             let keep = g.and(q, rst ^ 1);
@@ -280,7 +280,7 @@ fn a_flop_with_an_entry_is_not_equal_before_its_edge() {
                 undefined: 0,
                 has_init: false,
             }],
-            clocks: vec![edge],
+            clocks: vec![edge, other],
             clocked: vec![(0, 0), (1, 0), (2, 0)],
             ..Claims::default()
         };
@@ -299,7 +299,7 @@ fn a_flop_with_an_entry_is_not_equal_before_its_edge() {
         ..to(1)
     };
     let ok = run(design(false), &cert).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!((ok.points, ok.needs), (3, vec![1]));
+    assert_eq!((ok.points, ok.needs), (3, vec![1, 0]));
     let e = run(design(true), &cert).err();
     assert_eq!(e, Some(Refusal::Pins(What::Compare(1))));
 }
@@ -309,8 +309,8 @@ fn a_flop_with_an_entry_is_not_equal_before_its_edge() {
 #[test]
 fn a_fact_waits_for_the_edge_of_its_flops() {
     let design = |with_cell: bool, with_reset: bool| {
-        let mut g = G::new(3, 1);
-        let [rst, edge, out] = [0, 1, 2].map(G::input);
+        let mut g = G::new(4, 1);
+        let [rst, edge, out, other] = [0, 1, 2, 3].map(G::input);
         let f = g.latch(0);
         let keep = g.and(f, rst ^ 1);
         g.0.latches[0].next = mux(&mut g, edge, keep, f);
@@ -325,7 +325,7 @@ fn a_fact_waits_for_the_edge_of_its_flops() {
             reset_steps: 1,
             ports: vec![1],
             compares: vec![compare(Compared::Output(0))],
-            clocks: vec![edge],
+            clocks: vec![edge, other],
             clocked: vec![(0, 0)],
             ..Claims::default()
         };
@@ -350,7 +350,7 @@ fn a_fact_waits_for_the_edge_of_its_flops() {
         ..Certificate::default()
     };
     let ok = run(design(false, true), &cert).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!((ok.points, ok.on_facts, ok.needs), (2, 2, vec![1]));
+    assert_eq!((ok.points, ok.on_facts, ok.needs), (2, 2, vec![1, 0]));
     let e = run(design(false, false), &cert).err();
     assert_eq!(e, Some(Refusal::Reset(1, vec![What::Fact(0)])));
     let e = run(design(true, true), &cert).err();

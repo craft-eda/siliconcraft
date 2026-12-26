@@ -287,7 +287,7 @@ fn back_once(step: &Step, first: &Needs, input: &[u32], salt: u64) -> Vec<Values
         for l in now.ends.iter().filter(|l| !is_reset(l.var())) {
             if let Some(k) = (input[l.var() as usize] as usize).checked_sub(1) {
                 values.push((k, !l.is_negated()));
-            } else if let Some(n) = super::view::next_of(&step.aig, l.var()) {
+            } else if let Some(n) = step.next_of(l.var()) {
                 before.push(if l.is_negated() { !n } else { n });
             }
         }

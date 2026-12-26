@@ -15,7 +15,7 @@ use sc_kernel::try_map;
 use super::graph::mix;
 use super::map::RegisterMap;
 use super::report::name_of;
-use super::view::{Word, get, next_of, reached, run};
+use super::view::{Word, get, reached, run};
 
 /// The steps after the reset phase, a value of our own.
 const STEPS: u32 = 64;
@@ -160,7 +160,7 @@ impl<'a> Lockstep<'a> {
         reset_steps: u32,
         seed: u64,
     ) -> Lockstep<'a> {
-        let roots = step.imp.iter().filter_map(|l| next_of(&step.aig, l.var()));
+        let roots = step.imp.iter().filter_map(|l| step.next_of(l.var()));
         let own = open.iter().map(|k| &step.gold[*k]);
         let own = own.flat_map(|g| [g.next, g.undefined]);
         let live = reached(step, roots.chain(own));
@@ -256,7 +256,7 @@ impl<'a> Lockstep<'a> {
                         u | of_other(g.undefined) | (of(g.next) ^ of_other(g.next))
                     })
                 };
-                let next = |l: &Lit| next_of(&step.aig, l.var()).map_or(0, of);
+                let next = |l: &Lit| step.next_of(l.var()).map_or(0, of);
                 imp = step.imp.iter().map(next).collect();
                 let own = || self.open.iter().map(|k| &step.gold[*k]);
                 let row = Row {

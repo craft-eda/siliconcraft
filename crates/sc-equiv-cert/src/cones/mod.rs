@@ -56,7 +56,7 @@ use choice::Chosen;
 use closed::Closed;
 use cnf::Asked;
 use design::unordered::Unordered;
-use design::{Design, Map, Phase, Point, What};
+use design::{Design, Half, Map, Phase, Point, What};
 use file::{Certificate, Claims, FileError, Section};
 use proof::{Proof, Question};
 
@@ -378,11 +378,15 @@ impl Run<'_> {
         points: &[Point],
         chosen: &Chosen<'_>,
     ) -> Result<Vec<bool>, Refusal> {
-        let q = design.question(map, points, None, false);
-        let (mut holds, folded) = self.decide(cert, (None, false, false), &q.graph, &q.pairs)?;
-        drop(q);
+        // The claims, and with one clock that a step can be without the halves of each.
+        let halves = design.halves(points);
+        let q = design.question(map, points, &halves, (None, false));
+        let (mut holds, _) = self.decide(cert, (None, false, false), &q.graph, &q.pairs)?;
         self.stats.points = points.len() as u64;
-        self.stats.folded = folded;
+        let folded = q.pairs.iter().zip(&halves);
+        let folded = folded.filter(|((a, b), h)| a == b && h.edge != Some(false));
+        self.stats.folded = folded.count() as u64;
+        drop(q);
         let is_fact = |p: &&Point| matches!(p.what, What::Fact(_));
         self.stats.facts = points.iter().filter(is_fact).count() as u64;
         let facts = map.has_facts();
@@ -392,24 +396,28 @@ impl Run<'_> {
         ];
         let mut on_facts = vec![false; points.len()];
         for with in passes.into_iter().flatten() {
-            let left: Vec<usize> = (0..points.len()).filter(|k| !holds[*k]).collect();
+            let left: Vec<usize> = (0..halves.len()).filter(|k| !holds[*k]).collect();
             if left.is_empty() {
                 break;
             }
-            let again: Vec<Point> = left.iter().map(|k| points[*k]).collect();
-            let q = design.question(map, &again, with, facts);
+            let again: Vec<Half> = left.iter().map(|k| halves[*k]).collect();
+            let q = design.question(map, points, &again, (with, facts));
             let kind = (None, with.is_some(), facts);
             let (now, _) = self.decide(cert, kind, &q.graph, &q.pairs)?;
-            let rests = with.map(|c| design.rests(map, &again, c));
-            for ((k, now), n) in left.into_iter().zip(now).zip(0usize..) {
+            let rests = with.map(|c| design.rests(map, points, c));
+            for ((k, now), half) in left.into_iter().zip(now).zip(&again) {
                 holds[k] = now;
-                on_facts[k] = now && facts;
-                let rests = rests.as_ref().is_some_and(|r| r[n]);
-                self.stats.chosen += u64::from(now && rests);
+                on_facts[half.point] |= now && facts;
+                let rests = rests.as_ref().is_some_and(|r| r[half.point]);
+                self.stats.chosen += u64::from(now && rests && half.edge != Some(false));
             }
         }
         self.stats.on_facts = on_facts.iter().filter(|f| **f).count() as u64;
-        let open = points.iter().zip(&holds).filter(|(_, h)| !**h);
+        let mut open = vec![false; points.len()];
+        for (half, holds) in halves.iter().zip(&holds) {
+            open[half.point] |= !holds;
+        }
+        let open = points.iter().zip(&open).filter(|(_, open)| **open);
         match listed(open.map(|(p, _)| p.what)) {
             (0, _) => Ok(on_facts),
             (n, first) => Err(Refusal::Open(n, first)),

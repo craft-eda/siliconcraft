@@ -148,6 +148,47 @@ fn the_edges_of_a_run_are_those_that_are_used() {
     assert_eq!(events(&same, &same), (of(&["negedge a"]), of(&["b"]), 0));
 }
 
+/// With one edge a step can be without it when a register of one side has an asynchronous reset, whichever
+/// side that is.
+#[test]
+fn an_asynchronous_reset_acts_between_two_edges() {
+    let plain = top(&[On::A(Edge::Pos)], None);
+    let mut reset = plain.clone();
+    let sig = |m: &Model, name: &str| {
+        let ports = &m.modules[0].ports;
+        ports.iter().find(|p| p.name.key() == *name).unwrap().sig
+    };
+    let (rst, d) = (sig(&reset, "rst"), sig(&reset, "d"));
+    reset.modules[0].regs[0].async_rst = Some((rst, Level::High, d));
+    let mut one = list(&BOTH);
+    one.clock = ClockSpec::One {
+        port: "a".to_owned(),
+        edge: Edge::Pos,
+    };
+    for spec in [&one, &list(&BOTH)] {
+        for (g, i, ticks) in [
+            (&plain, &plain, 0),
+            (&reset, &reset, 1),
+            (&reset, &plain, 1),
+            (&plain, &reset, 1),
+        ] {
+            let s = step(g, i, spec).unwrap();
+            assert_eq!((s.ticks.len(), s.gold_ticks.len()), (ticks, ticks));
+            let events: Vec<String> = s.clocks.events.iter().map(ToString::to_string).collect();
+            assert_eq!(events, ["posedge a"]);
+            // The edge comes after all logic of a step with it, so that logic has the numbers that it has when
+            // every step has the edge. The search draws its values by the numbers.
+            let next = s.imp.iter().filter_map(|l| s.next_of(l.var()));
+            let next = next.chain(s.gold.iter().flat_map(|g| [g.next, g.undefined]));
+            let all = next.chain(s.compares.iter().flat_map(|c| [c.gold, c.undefined, c.imp]));
+            let last = all.map(sc_equiv_model::aig::Lit::var).max().unwrap();
+            assert!(s.ticks.iter().all(|t| t.input.var() > last));
+            let inputs = s.aig.inputs().filter(|i| i.0.starts_with("posedge"));
+            assert_eq!(inputs.count(), ticks);
+        }
+    }
+}
+
 /// The graph of a list in which one edge is used is the one of that clock.
 #[test]
 fn a_list_with_one_edge_in_use_is_one_clock() {

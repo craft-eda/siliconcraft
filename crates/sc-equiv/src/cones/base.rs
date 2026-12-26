@@ -27,6 +27,9 @@
 //! step the same functions of the state and the inputs of the step. A claim is asked with free values
 //! first, and with those of the step when it stays open.
 //!
+//! With one clock and an asynchronous reset a step can have no edge. Any number of such steps can come before
+//! each edge of the phase; [`super::between`] adds the states that they lead to.
+//!
 //! With several clocks the order of their edges is not known, so there are no steps to take one by
 //! one: `sc_equiv_cert::cones::order` says what to ask, and [`AnyOrder`] answers.
 //!
@@ -47,13 +50,14 @@ use sc_kernel::Job;
 use sc_prove::{Cone, Goal, Verdict};
 
 use super::Run;
+use super::between::{At, Moves};
 use super::certify;
 use super::exact::Walk;
 use super::fill::Choices;
 use super::graph::{Edge, Graph, literal};
 use super::map::RegisterMap;
 use super::points::{Effort, Point, What, Work, ask};
-use super::view::{Logic, get, next_of, reached, run};
+use super::view::{Logic, get, reached, run};
 
 /// What the base found.
 #[derive(Clone, Debug, Default)]
@@ -136,15 +140,15 @@ pub(super) fn cone_of(
 }
 
 /// The graph of the unrolled logic, and the names of its variables, by node.
-struct Unrolled {
-    graph: Graph,
-    names: BTreeMap<usize, Name>,
+pub(super) struct Unrolled {
+    pub(super) graph: Graph,
+    pub(super) names: BTreeMap<usize, Name>,
     /// The leaf of each name: a step reads an input more than once, and it is one variable.
-    leaves: BTreeMap<Name, Edge>,
+    pub(super) leaves: BTreeMap<Name, Edge>,
 }
 
 impl Unrolled {
-    fn leaf(&mut self, name: Name) -> Edge {
+    pub(super) fn leaf(&mut self, name: Name) -> Edge {
         *self.leaves.entry(name).or_insert_with(|| {
             let e = self.graph.leaf();
             self.names.insert(e.node(), name);
@@ -167,36 +171,39 @@ impl Logic for Unrolled {
 }
 
 /// For which register bits the map holds before a step.
-struct Holds {
+pub(super) struct Holds {
     /// The gold register bits, by position.
-    gold: Vec<bool>,
+    pub(super) gold: Vec<bool>,
     /// The flops of the netlist with an entry for which it does not, by variable.
-    apart: BTreeSet<u32>,
+    pub(super) apart: BTreeSet<u32>,
     /// The facts that do not hold, by position in the map.
-    broken: BTreeSet<usize>,
+    pub(super) broken: BTreeSet<usize>,
 }
 
 /// The state of the unrolling before a step.
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     /// The register bits of the netlist, by variable.
-    netlist: BTreeMap<u32, Edge>,
+    pub(super) netlist: BTreeMap<u32, Edge>,
     /// The gold register bits for which the map is not known to hold, by position.
-    gold: BTreeMap<u32, Edge>,
+    pub(super) gold: BTreeMap<u32, Edge>,
+    /// What the steps without an edge before the next one can do to a register bit, by variable. One that is not
+    /// here keeps its value.
+    pub(super) moves: BTreeMap<u32, Moves>,
 }
 
 /// What stays the same over the steps of the reset phase.
-struct Phase<'a> {
-    step: &'a Step,
-    map: &'a RegisterMap,
-    points: &'a [Point],
-    choices: &'a Choices,
-    effort: &'a Effort,
-    job: &'a Job,
+pub(super) struct Phase<'a> {
+    pub(super) step: &'a Step,
+    pub(super) map: &'a RegisterMap,
+    pub(super) points: &'a [Point],
+    pub(super) choices: &'a Choices,
+    pub(super) effort: &'a Effort,
+    pub(super) job: &'a Job,
     /// Whether the claims for free values are left out, for a test.
-    open_for_free: bool,
-    /// The active level of each reset input, by variable.
-    levels: BTreeMap<u32, bool>,
+    pub(super) open_for_free: bool,
+    /// The level of each reset input in the phase, by variable, and 1 for the edge of the one clock.
+    pub(super) levels: BTreeMap<u32, bool>,
 }
 
 fn start_of(graph: &mut Unrolled, i: Init, latch: u32) -> Edge {
@@ -209,7 +216,7 @@ fn start_of(graph: &mut Unrolled, i: Init, latch: u32) -> Edge {
 
 impl Phase<'_> {
     /// The value of what stands for the flop of variable `v` in the state `netlist`.
-    fn entry_of(&self, netlist: &BTreeMap<u32, Edge>, v: u32) -> Option<Edge> {
+    pub(super) fn entry_of(&self, netlist: &BTreeMap<u32, Edge>, v: u32) -> Option<Edge> {
         let to = self.map.flop(v)?.to;
         Some(if to.is_const() {
             Edge::FALSE.flip(to == Lit::TRUE)
@@ -248,6 +255,12 @@ impl Phase<'_> {
             let e = self.start_of(graph, self.step.gold[*k].latch.var());
             state.gold.insert(index(*k), e);
         }
+        let is_leaf = |e: &Edge| ![Edge::FALSE, Edge::TRUE].contains(e);
+        let gold = state.gold.iter().filter(|(_, e)| is_leaf(e));
+        let gold = gold.map(|(k, _)| self.step.gold[*k as usize].latch.var());
+        let netlist = state.netlist.iter().filter(|(_, e)| is_leaf(e));
+        let any = netlist.map(|(v, _)| *v).chain(gold);
+        state.moves = any.map(|v| (v, Moves::Any)).collect();
         state
     }
 
@@ -299,7 +312,7 @@ impl Phase<'_> {
                 .imp
                 .iter()
                 .filter(|_| !last)
-                .filter_map(|l| Some((l.var(), next_of(&self.step.aig, l.var())?)))
+                .filter_map(|l| Some((l.var(), self.step.next_of(l.var())?)))
         };
         let roots = open
             .iter()
@@ -350,7 +363,12 @@ impl Phase<'_> {
 
 impl Phase<'_> {
     /// Gold, where it is undefined, and the netlist, for each of the points `open`.
-    fn rows(&self, graph: &mut Unrolled, vals: &[Edge], open: &[usize]) -> Vec<[Edge; 3]> {
+    pub(super) fn rows(
+        &self,
+        graph: &mut Unrolled,
+        vals: &[Edge],
+        open: &[usize],
+    ) -> Vec<[Edge; 3]> {
         let points = open.iter().map(|p| self.points[*p]);
         let row = |p: Point| {
             if let What::Fact(k) = p.what {
@@ -399,6 +417,36 @@ impl Phase<'_> {
         let open = |v: &Verdict| !matches!(v, Verdict::Proved { .. });
         let wrong = claims.iter().zip(&verdicts).filter(|(_, v)| open(v));
         Ok(wrong.map(|(c, _)| c.0).collect())
+    }
+}
+
+impl Phase<'_> {
+    /// The points that a step with the edge asks when `holds` says what holds before it: the members and pins
+    /// that read something that does not. `bits` are the gold register bits with a point.
+    fn asked(
+        &self,
+        walk: &Walk<'_>,
+        bits: &[usize],
+        holds: &Holds,
+        (proved, on_facts): (&[bool], &[bool]),
+    ) -> Vec<usize> {
+        let wrong = bits.iter().filter(|k| !holds.gold[**k]);
+        let wrong = wrong.map(|k| self.step.gold[*k].latch);
+        let apart = holds.apart.iter().map(|v| Lit::new(*v, false));
+        let reads_wrong = walk.reading(wrong.chain(apart));
+        let mut unsure = vec![false; self.points.len()];
+        if !holds.broken.is_empty() {
+            unsure = walk.reading_facts(&holds.broken);
+        }
+        (0..self.points.len())
+            .filter(|p| {
+                let asked = match self.points[*p].what {
+                    What::Register(_) | What::Flop(_) | What::Fact(_) => true,
+                    What::Compare(k) => self.step.compares[k].kind == BadKind::CellInput,
+                };
+                asked && (reads_wrong[*p] || !proved[*p] || on_facts[*p] && unsure[*p])
+            })
+            .collect()
     }
 }
 
@@ -629,8 +677,10 @@ pub(super) fn check(
 ) -> Result<Base, Diagnostic> {
     let (step, map) = (this.step, &this.map);
     let reset_steps = this.cfg.reset_steps;
+    let edge = |p: &Point| p.with_edge(step, map);
+    let points = &points.iter().map(edge).collect::<Vec<Point>>()[..];
     let walk = Walk::new(step, map, points);
-    let phase = Phase {
+    let mut phase = Phase {
         step,
         map,
         points,
@@ -640,7 +690,7 @@ pub(super) fn check(
         open_for_free: this.cfg.faults.contains(&super::Fault::OpenForFree),
         levels: step.resets.iter().map(|r| (r.2.var(), r.1)).collect(),
     };
-    if !step.ticks.is_empty() {
+    if step.ticks.len() > 1 {
         return any_order(&phase, &walk, (proved, on_facts), reset_steps);
     }
     let mut out = Base::default();
@@ -669,25 +719,30 @@ pub(super) fn check(
         names: BTreeMap::new(),
         leaves: BTreeMap::new(),
     };
+    // The claims for a step without the edge of the one clock.
+    let resting = points.iter();
+    let resting = resting.map(|p| p.resting(step, map).unwrap_or(*p));
+    let resting: Vec<Point> = resting.collect();
     let mut state = phase.start(&mut graph, (&bits, &flops, &facts), &mut holds);
+    // Each step of the phase has the edge of the one clock.
+    let edge = step.ticks.first().map(|t| (t.input.var(), true));
+    phase.levels.extend(edge);
     for t in 0..reset_steps {
-        let wrong = bits.iter().filter(|k| !holds.gold[**k]);
-        let wrong = wrong.map(|k| step.gold[*k].latch);
-        let apart = holds.apart.iter().map(|v| Lit::new(*v, false));
-        let reads_wrong = walk.reading(wrong.chain(apart));
-        let mut unsure = vec![false; points.len()];
-        if !holds.broken.is_empty() {
-            unsure = walk.reading_facts(&holds.broken);
+        let is_whole = bits.iter().all(|k| holds.gold[*k]);
+        if !is_whole || !holds.apart.is_empty() || !holds.broken.is_empty() {
+            let mut at = At {
+                state: &mut state,
+                holds: &mut holds,
+                t,
+            };
+            let of = Phase {
+                points: &resting,
+                levels: phase.levels.clone(),
+                ..phase
+            };
+            of.rest(&mut graph, &mut at, (proved, on_facts));
         }
-        let open: Vec<usize> = (0..points.len())
-            .filter(|p| {
-                let asked = match points[*p].what {
-                    What::Register(_) | What::Flop(_) | What::Fact(_) => true,
-                    What::Compare(k) => step.compares[k].kind == BadKind::CellInput,
-                };
-                asked && (reads_wrong[*p] || !proved[*p] || on_facts[*p] && unsure[*p])
-            })
-            .collect();
+        let open = phase.asked(&walk, &bits, &holds, (proved, on_facts));
         if open.is_empty() {
             // Every bit and every pin holds after this step, and so in every later one.
             holds.gold.fill(true);
@@ -721,6 +776,6 @@ pub(super) fn check(
 }
 
 /// A position as a key.
-fn index(k: usize) -> u32 {
+pub(super) fn index(k: usize) -> u32 {
     u32::try_from(k).unwrap_or(u32::MAX)
 }

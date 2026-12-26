@@ -39,6 +39,7 @@
 //! share.
 
 mod base;
+mod between;
 pub(crate) mod certify;
 pub(crate) mod cover;
 mod exact;
@@ -328,6 +329,9 @@ struct Run<'a> {
     beside_choices: BTreeSet<(u8, usize)>,
     /// The points of `beside_choices` that were proved again for the states of facts.
     again: u64,
+    /// With one clock that a step can be without, the answers of the claims about a step without the edge
+    /// ([`Point::resting`]), and whether they are about the states of the facts only.
+    rested: BTreeMap<(u8, usize), (Answer, bool)>,
     /// What the lines of the record say, and whether runs of gold were tried to refute them.
     lines: Vec<Line>,
     refuted: bool,
@@ -358,6 +362,7 @@ struct Before {
     candidates: Vec<Candidate>,
     sections: usize,
     gone: BTreeSet<u32>,
+    rested: BTreeMap<(u8, usize), (Answer, bool)>,
 }
 
 impl Run<'_> {
@@ -430,7 +435,7 @@ impl Run<'_> {
             .map(|s| s.iter().copied().collect::<Vec<_>>().join(" and "))
             .collect();
         let all: Vec<Fact> = all.into_keys().collect();
-        let mut which = facts::select(step, &self.map, open.iter(), &all);
+        let mut which = facts::select(step, &self.map, open.iter(), (&all, false));
         for round in 0.. {
             if round == FACT_ROUNDS {
                 self.dropped_facts
@@ -504,7 +509,9 @@ impl Run<'_> {
     fn without_facts(&mut self) {
         for s in std::mem::take(&mut self.on_facts) {
             self.known.remove(&s);
+            self.rested.remove(&s);
         }
+        self.rested.retain(|s, _| s.0 != FACT);
         self.map.set_facts(self.step, Vec::new());
     }
 
@@ -636,6 +643,7 @@ impl Run<'_> {
             };
             if r || gone {
                 self.known.remove(&slot(p.what));
+                self.rested.remove(&slot(p.what));
             }
         }
     }
@@ -740,7 +748,15 @@ impl Run<'_> {
     /// `true`. Otherwise nothing changes.
     fn other_entries(&mut self, asked: &Asked, live: &Live) -> Result<bool, Diagnostic> {
         let (bits, flops) = self.suspects(asked);
-        let bits = self.contradicted(bits)?;
+        // The samples have an edge in every step, so they say nothing about an entry that is wrong without one.
+        let at_rest = asked.points.list.iter().filter(|p| p.at_rest);
+        let at_rest = at_rest.filter_map(|p| match p.what {
+            What::Register(k) => Some(k),
+            _ => None,
+        });
+        let at_rest: BTreeSet<usize> = at_rest.filter(|k| bits.contains(k)).collect();
+        let mut bits = self.contradicted(&bits - &at_rest)?;
+        bits.extend(at_rest);
         if !bits.is_empty() && self.trial(asked, (&bits, &BTreeSet::new()), live)? {
             return Ok(true);
         }
@@ -769,6 +785,7 @@ impl Run<'_> {
             candidates: self.candidates.clone(),
             sections: self.sections.len(),
             gone: self.gone.clone(),
+            rested: self.rested.clone(),
         };
         let walk = exact::Walk::new(step, &before.map, &asked.points.list);
         let walk_proved = self.proved(asked);
@@ -803,15 +820,78 @@ impl Run<'_> {
         self.candidates = before.candidates;
         self.sections.truncate(before.sections);
         self.gone = before.gone;
+        self.rested = before.rested;
         Ok(better)
     }
 
+    /// With one clock that a step can be without, asks the claims about a step without the edge for the
+    /// `points` that are proved with it: together they are the claim about every step. One that is not
+    /// proved takes the place of its point, with its answer.
+    ///
+    /// Folding decides nearly all of them, because without an edge a register keeps its value or takes that of
+    /// its asynchronous reset.
+    fn at_rest(
+        &mut self,
+        points: &mut [Point],
+        answers: &mut [Answer],
+        on_facts: &mut [bool],
+    ) -> Result<(), Diagnostic> {
+        let step = self.step;
+        if step.halves.is_empty() {
+            return Ok(());
+        }
+        let is_new = |(p, a): &(&Point, &Answer)| {
+            a.is_proved() && !p.at_rest && !self.rested.contains_key(&slot(p.what))
+        };
+        let new = points.iter().zip(&*answers).filter(is_new);
+        let mut ask: Vec<Point> = new
+            .filter_map(|(p, _)| p.resting(step, &self.map))
+            .collect();
+        for facts in [false, true] {
+            if ask.is_empty() || facts && self.map.facts().is_empty() {
+                break;
+            }
+            let how = (None, facts);
+            let r = points::prove(step, &self.map, &ask, how, &self.effort, self.job)?;
+            self.work = self.work.plus(r.work);
+            self.sections.push(r.section);
+            for (p, a) in ask.iter().zip(&r.answers) {
+                self.rested.insert(slot(p.what), (a.clone(), facts));
+            }
+            let open = ask.iter().zip(r.answers);
+            ask = { open.filter(|(_, a)| *a != Answer::Holds) }
+                .map(|(p, _)| *p)
+                .collect();
+        }
+        for ((p, a), on) in points.iter_mut().zip(answers).zip(on_facts) {
+            let of = slot(p.what);
+            let Some((rest, facts)) = self.rested.get(&of).filter(|_| a.is_proved()) else {
+                continue;
+            };
+            if *rest == Answer::Holds {
+                if *facts {
+                    *on = true;
+                    self.on_facts.insert(of);
+                }
+            } else if let Some(r) = p.resting(step, &self.map).filter(|_| !p.at_rest) {
+                *p = r;
+                *a = rest.clone();
+            }
+        }
+        Ok(())
+    }
+
     /// The points with their answers and the base.
-    fn with_base(&self, points: Points, answers: Vec<Answer>) -> Result<Asked, Diagnostic> {
-        let proved: Vec<bool> = answers.iter().map(Answer::is_proved).collect();
+    fn with_base(
+        &mut self,
+        mut points: Points,
+        mut answers: Vec<Answer>,
+    ) -> Result<Asked, Diagnostic> {
         let on_facts = points.list.iter();
         let on_facts = on_facts.map(|p| self.on_facts.contains(&slot(p.what)));
-        let on_facts: Vec<bool> = on_facts.collect();
+        let mut on_facts: Vec<bool> = on_facts.collect();
+        self.at_rest(&mut points.list, &mut answers, &mut on_facts)?;
+        let proved: Vec<bool> = answers.iter().map(Answer::is_proved).collect();
         Ok(Asked {
             base: base::check(self, &points.list, (&proved, &on_facts))?,
             points,
@@ -830,8 +910,12 @@ impl Run<'_> {
         let needs = points
             .zip(&asked.on_facts)
             .filter(|((p, a), on)| **on && a.is_proved() && !matches!(p.what, What::Fact(_)));
-        let needs = needs.map(|((p, _), _)| p);
-        let needed = facts::select(step, &self.map, needs, &facts);
+        // Either half of a claim can need a fact.
+        let needs: Vec<Point> = needs
+            .flat_map(|((p, _), _)| [Some(*p), p.resting(step, &self.map)])
+            .flatten()
+            .collect();
+        let needed = facts::select(step, &self.map, needs.iter(), (&facts, true));
         if needed.len() == facts.len() {
             return Ok(asked);
         }
@@ -847,9 +931,10 @@ impl Run<'_> {
             .collect();
         // The other answers stay: those that `last` found are in `asked` only.
         let points = asked.points.list.iter().zip(asked.answers);
-        for (p, a) in points {
+        for (p, a) in points.filter(|(p, _)| !p.at_rest) {
             self.known.insert(slot(p.what), a);
         }
+        self.rested.retain(|s, _| s.0 != FACT);
         self.known.retain(|s, _| s.0 != FACT);
         self.on_facts.retain(|s| s.0 != FACT);
         if needed.is_empty() {
@@ -916,6 +1001,11 @@ impl Run<'_> {
         if is_open && self.map.facts().is_empty() && !self.candidates.is_empty() {
             self.facts_after_all(asked, &open)?;
         }
+        self.at_rest(
+            &mut asked.points.list,
+            &mut asked.answers,
+            &mut asked.on_facts,
+        )?;
         let list = &asked.points.list;
         // Simulation: does a defined bit change with one of these bits all the same? All points that
         // read one are looked at: a claim of the reset phase can rest on a value too.
@@ -1020,11 +1110,13 @@ impl Run<'_> {
                 .filter(|(p, a)| of_both(p.what) && a.is_proved())
                 .count()
         };
-        for (p, a) in asked.points.list.iter().zip(&asked.answers) {
+        let answers = asked.points.list.iter().zip(&asked.answers);
+        for (p, a) in answers.filter(|(p, _)| !p.at_rest) {
             self.known.insert(slot(p.what), a.clone());
         }
         let open = self.open(&asked.points);
-        let sections = self.sections.len();
+        // The answers without the edge go with the proofs that this adds.
+        let (sections, rested) = (self.sections.len(), self.rested.clone());
         let mut now = None;
         for _ in 0..FACT_TRIES {
             self.find_facts(&open)?;
@@ -1067,6 +1159,7 @@ impl Run<'_> {
             self.choices = choices;
         }
         self.sections.truncate(sections);
+        self.rested = rested;
         self.without_facts();
         Ok(())
     }
@@ -1156,10 +1249,12 @@ fn defined(
             let map = proved.carry(step, &new);
             Ok((new, map))
         };
-        let before = if step.ticks.is_empty() {
-            cfg.reset_steps.max(1)
-        } else {
-            cfg.reset_steps.min(1)
+        // A register that stores an x at each edge keeps it without one. So one clock gives a step for each
+        // of its edges, and of several there is one edge at least.
+        let before = match step.ticks.len() {
+            0 => cfg.reset_steps.max(1),
+            1 => cfg.reset_steps,
+            _ => cfg.reset_steps.min(1),
         };
         never = vacuous::find(step, &proved, ask, before, (&run.effort, job), &mut again)?;
     }
@@ -1282,6 +1377,7 @@ fn attempt<'a>(
         candidates: candidates.to_vec(),
         dropped_facts: BTreeSet::new(),
         sections: Vec::new(),
+        rested: BTreeMap::new(),
         work: Work::default(),
         choices: Choices::default(),
         beside_choices: BTreeSet::new(),

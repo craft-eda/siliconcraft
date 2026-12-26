@@ -37,7 +37,7 @@ use super::certify;
 use super::graph::{Edge, Graph, Readers, gate_reads, mix};
 use super::map::RegisterMap;
 use super::points::Point;
-use super::view::{self, Logic, Word, get, next_of};
+use super::view::{self, Logic, Word, get};
 
 /// A function for the undefined bits of a place.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
@@ -490,7 +490,7 @@ fn choose(
         .compares
         .iter()
         .map(|c| c.imp)
-        .chain(step.imp.iter().filter_map(|l| next_of(&step.aig, l.var())));
+        .chain(step.imp.iter().filter_map(|l| step.next_of(l.var())));
     let net = reached(step, &any, net_roots);
     let n = gold.len();
     // The bits of each place that gold reads, and the number of places below a variable.
@@ -721,7 +721,7 @@ pub(super) fn choices(
         banned[v as usize] = map.stands_for(v).is_none();
     }
     // The netlist has its own reading of an input that it shares.
-    let next = step.imp.iter().filter_map(|l| next_of(&step.aig, l.var()));
+    let next = step.imp.iter().filter_map(|l| step.next_of(l.var()));
     let netlist = view::reached(step, next.chain(step.compares.iter().map(|c| c.imp)));
 
     // What the values read, and then their graph.
