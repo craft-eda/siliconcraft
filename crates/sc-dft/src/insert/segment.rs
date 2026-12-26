@@ -11,7 +11,7 @@ use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
 
 use super::cells::mux_roles;
 use crate::codes::{DATA_POLARITY, NO_MUX, NO_STATE_FUNCTION, POLARITY_TOO_WIDE};
-use crate::rules::model::{Drv, Model};
+use sc_netlist_logic::model::{Drv, Model};
 
 /// A pin of a cell that the apply connects: the pin when the instance has it, else its name.
 #[derive(Clone, Debug, PartialEq, Eq)]

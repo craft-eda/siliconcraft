@@ -5541,6 +5541,7 @@ dependencies = [
  "sc-core",
  "sc-db",
  "sc-kernel",
+ "sc-netlist-logic",
  "sc-replay",
  "sc-sat",
  "sc-stil",
@@ -5901,6 +5902,17 @@ version = "0.0.0"
 dependencies = [
  "memmap2",
  "tempfile",
+]
+
+[[package]]
+name = "sc-netlist-logic"
+version = "0.0.0"
+dependencies = [
+ "sc-api",
+ "sc-core",
+ "sc-db",
+ "sc-kernel",
+ "sc-sat",
 ]
 
 [[package]]

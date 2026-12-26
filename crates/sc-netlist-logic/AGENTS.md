@@ -1,0 +1,13 @@
+# sc-netlist-logic
+
+## Purpose
+
+Layer 2, see `xtask/layers.toml`. The logic view of a netlist, shared by the scan rule check and the scan insertion (the netlist view, three-valued constant propagation, the SAT constant check and the backward trace of clocks and controls): `model.rs` (`Model`: modules, nets, instances and the driver of each net, on dense local indices), `value.rs` (`V3`, `eval` of a library function), `propagate.rs` (`Values`, `propagate`: constants spread over the netlist), `cone.rs` (the SAT proof that one net is constant) and `trace.rs` (`Tracer`: a net followed back to a top input through buffers, inverters, clock gates and transparent logic, across module boundaries). `sc-dft` (the scan rule check, insertion, shift proof) reads it.
+
+- Depends on `sc-api`, `sc-core`, `sc-db`, `sc-kernel` and `sc-sat` only. Never on `sc-dft`, `sc-synth` or a command crate.
+- Test: `./dev cargo nextest run -p sc-netlist-logic -p sc-dft`; the code is covered by the rule check, insertion and shift tests of `sc-dft`.
+
+## Invariants
+
+- Per module, dense local indices; SAT only for a net that the three-valued propagation leaves at X, one solver and one job per query, budget by the caller; an undecided query is reported, never silent.
+- One `Tracer` belongs to one task; it holds no shared state.

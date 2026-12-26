@@ -35,9 +35,9 @@ use sc_db::{Design, LibSet, PortDir};
 use crate::codes::{NO_LIBRARY, NO_TOP};
 use crate::record::{GONE, ScanEnd, ScanRecord};
 use crate::rules::TestConstants;
-use crate::rules::model::Model;
-use crate::rules::propagate::propagate;
-use crate::rules::value::{V3, eval};
+use sc_netlist_logic::model::Model;
+use sc_netlist_logic::propagate::propagate;
+use sc_netlist_logic::value::{V3, eval};
 
 /// The most unknown inputs of a cell that the wire test enumerates.
 const MAX_UNKNOWN: usize = 8;
@@ -538,10 +538,10 @@ fn pin_start(m: &Model<'_>, pin: PinId) -> Option<(usize, usize)> {
 /// to the net of its input.
 fn trace_ports(
     m: &Model<'_>,
-    vals: &crate::rules::propagate::Values,
+    vals: &sc_netlist_logic::propagate::Values,
     (mut mi, mut ix): (usize, usize),
 ) -> (Vec<PortId>, Vec<InstId>) {
-    use crate::rules::model::Drv;
+    use sc_netlist_logic::model::Drv;
     let mut ports = Vec::new();
     let mut cells = Vec::new();
     // A path crosses each module boundary once and each cell once; the bound only guards a loop.
@@ -612,7 +612,7 @@ fn display(m: &Model<'_>, inst: InstId) -> String {
 /// The outputs of `inst`; `None` when the cell cannot be read at all.
 fn classify(
     m: &Model<'_>,
-    vals: &crate::rules::propagate::Values,
+    vals: &sc_netlist_logic::propagate::Values,
     inst: InstId,
 ) -> Option<Vec<Out>> {
     let d = m.d;
@@ -654,7 +654,7 @@ fn classify(
 /// unknown inputs and for an input that has no net.
 fn wire_of(
     m: &Model<'_>,
-    vals: &crate::rules::propagate::Values,
+    vals: &sc_netlist_logic::propagate::Values,
     mi: usize,
     master: &Master,
     pins: &[Option<PinId>],
@@ -717,7 +717,7 @@ struct Through {
 }
 
 /// The wire and inverter cells of every module, sorted by input net.
-fn through_cells(m: &Model<'_>, vals: &crate::rules::propagate::Values) -> Vec<Through> {
+fn through_cells(m: &Model<'_>, vals: &sc_netlist_logic::propagate::Values) -> Vec<Through> {
     let rows = sc_kernel::map_range(m.mods.len(), |mi| {
         let mut v: Vec<Through> = Vec::new();
         for &inst in &m.mods[mi].insts {

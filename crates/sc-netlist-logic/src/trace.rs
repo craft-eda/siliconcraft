@@ -9,14 +9,14 @@ use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, NetId, PortId};
 use sc_db::library::{ClockGate, GateTest, Master, MasterClass, Repeater, SeqKind};
 
-use super::cone::{Proved, is_comb_driven, prove_const};
-use super::model::{Drv, Model};
-use super::propagate::Values;
-use super::value::{V3, eval};
+use crate::cone::{Proved, is_comb_driven, prove_const};
+use crate::model::{Drv, Model};
+use crate::propagate::Values;
+use crate::value::{V3, eval};
 
 /// What the trace is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     /// A clock: it follows gates and transparent logic.
     Clock,
     /// An asynchronous control: it follows repeaters only.
@@ -25,7 +25,7 @@ pub(crate) enum Kind {
 
 /// Where a trace ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Traced {
+pub enum Traced {
     /// A top input port, with the parity of the inverters on the way.
     Port { port: PortId, inverted: bool },
     /// Anything else; the text names the driver or the reason.
@@ -34,7 +34,7 @@ pub(crate) enum Traced {
 
 /// What a clock gate does in shift.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GateState {
+pub enum GateState {
     /// The enable or the test pin is 1.
     Open,
     /// The test pin is tied to 0: the stage `scan` wires it to the test signal.
@@ -46,7 +46,7 @@ pub(crate) enum GateState {
 }
 
 /// The tracer of one task.
-pub(crate) struct Tracer<'a, 'm> {
+pub struct Tracer<'a, 'm> {
     pub m: &'a Model<'m>,
     vals: &'a Values,
     conflicts: u64,
@@ -65,7 +65,7 @@ fn is_transparent(s0: V3, s1: V3) -> Option<bool> {
 }
 
 impl<'a, 'm> Tracer<'a, 'm> {
-    pub(crate) fn new(m: &'a Model<'m>, vals: &'a Values, conflicts: u64) -> Tracer<'a, 'm> {
+    pub fn new(m: &'a Model<'m>, vals: &'a Values, conflicts: u64) -> Tracer<'a, 'm> {
         Tracer {
             m,
             vals,
@@ -77,7 +77,7 @@ impl<'a, 'm> Tracer<'a, 'm> {
     }
 
     /// The value of the net at local index `ix` of module row `mi`, with the nets SAT proved.
-    pub(crate) fn val(&self, mi: usize, ix: usize) -> V3 {
+    pub fn val(&self, mi: usize, ix: usize) -> V3 {
         if let Some(o) = self.overlay.iter().find(|o| o.0 == mi && o.1 == ix) {
             return V3::from_bool(o.2);
         }
@@ -85,7 +85,7 @@ impl<'a, 'm> Tracer<'a, 'm> {
     }
 
     /// The name of a net, with its module path.
-    pub(crate) fn net_name(&self, mi: usize, ix: usize) -> String {
+    pub fn net_name(&self, mi: usize, ix: usize) -> String {
         let d = self.m.d;
         let net = self.m.mods[mi].nets[ix];
         let base = d.net_name(net);
@@ -101,7 +101,7 @@ impl<'a, 'm> Tracer<'a, 'm> {
     ///
     /// # Errors
     /// A solver job error.
-    pub(crate) fn refine(&mut self, mi: usize, ix: usize) -> Result<V3, Diagnostic> {
+    pub fn refine(&mut self, mi: usize, ix: usize) -> Result<V3, Diagnostic> {
         let v = self.val(mi, ix);
         if v != V3::X || self.tried.contains(&(mi, ix)) {
             return Ok(v);
@@ -156,7 +156,7 @@ impl<'a, 'm> Tracer<'a, 'm> {
     ///
     /// # Errors
     /// A solver job error.
-    pub(crate) fn gate_state(
+    pub fn gate_state(
         &mut self,
         mi: usize,
         inst: InstId,
@@ -200,12 +200,7 @@ impl<'a, 'm> Tracer<'a, 'm> {
     /// # Errors
     /// A solver job error.
     #[allow(clippy::too_many_lines, reason = "one walk over the kinds of driver")]
-    pub(crate) fn trace(
-        &mut self,
-        kind: Kind,
-        mut mi: usize,
-        net: NetId,
-    ) -> Result<Traced, Diagnostic> {
+    pub fn trace(&mut self, kind: Kind, mut mi: usize, net: NetId) -> Result<Traced, Diagnostic> {
         let m = self.m;
         let d = m.d;
         let Some(mut ix) = m.mods[mi].net_ix(net) else {
@@ -411,4 +406,20 @@ impl<'a, 'm> Tracer<'a, 'm> {
             "which the clock does not pass under the test constants".to_owned(),
         ))
     }
+}
+
+/// The pin and the edge of a clock condition: `CLK` is the rising edge of the pin, `!CLK` the
+/// falling edge. `None` for any other condition.
+pub fn clock_edge(f: &sc_db::library::Function) -> Option<(u16, bool)> {
+    use sc_db::library::{FnVar, Function};
+    if let Function::TruthTable { vars, bits } = f
+        && let [FnVar::Pin(p)] = vars.as_slice()
+    {
+        return match bits & 0b11 {
+            0b10 => Some((*p, true)),
+            0b01 => Some((*p, false)),
+            _ => None,
+        };
+    }
+    None
 }

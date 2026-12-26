@@ -42,11 +42,11 @@ use crate::codes::{
 use crate::record::{
     Chain, ChainCell, DomainKey, Edge, ModeValues, ScanEnd, ScanRecord, TestPorts,
 };
-use crate::rules::model::Model;
-use crate::rules::value::{V3, eval};
 use crate::rules::{Control, RuleReport};
 use apply::{Applier, ModRef, Sig};
 use cells::Kit;
+use sc_netlist_logic::model::Model;
+use sc_netlist_logic::value::{V3, eval};
 use scan::{CHUNK, Namer, names_with, top_ports, unread};
 use segment::{CellPlan, Segment, plan_segment};
 

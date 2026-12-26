@@ -8,7 +8,7 @@ use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::{Master, MasterClass, PinDirection, PinUse, Repeater};
 
-use crate::rules::value::{V3, eval};
+use sc_netlist_logic::value::{V3, eval};
 
 /// An inverter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

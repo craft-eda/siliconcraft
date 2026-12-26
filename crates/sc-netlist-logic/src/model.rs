@@ -15,7 +15,7 @@ const NONE: u32 = u32::MAX;
 
 /// What drives a net of a module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Drv {
+pub enum Drv {
     /// Nothing.
     None,
     /// An input port of the module.
@@ -29,7 +29,7 @@ pub(crate) enum Drv {
 }
 
 /// One module reachable from the top.
-pub(crate) struct ModData {
+pub struct ModData {
     pub id: ModuleId,
     /// Live instances, ascending.
     pub insts: Vec<InstId>,
@@ -50,12 +50,12 @@ pub(crate) struct ModData {
 
 impl ModData {
     /// The local index of `net`, if the module has it.
-    pub(crate) fn net_ix(&self, net: NetId) -> Option<usize> {
+    pub fn net_ix(&self, net: NetId) -> Option<usize> {
         self.nets.binary_search(&net).ok()
     }
 
     /// The port of the key (name, bit).
-    pub(crate) fn port_by_key(&self, key: (u32, i32)) -> Option<PortId> {
+    pub fn port_by_key(&self, key: (u32, i32)) -> Option<PortId> {
         self.port_keys
             .binary_search_by_key(&key, |e| e.0)
             .ok()
@@ -96,7 +96,7 @@ impl sc_db::occurrence::HierSource for RowHier<'_> {
 }
 
 /// The design with the indexes of the rule check.
-pub(crate) struct Model<'a> {
+pub struct Model<'a> {
     pub d: &'a Design,
     pub libs: &'a LibSet,
     cells: u32,
@@ -129,11 +129,7 @@ impl<'a> Model<'a> {
     /// # Errors
     /// A kernel limit (more than `u32::MAX` rows).
     #[allow(clippy::too_many_lines, reason = "the steps of the index in order")]
-    pub(crate) fn new(
-        d: &'a Design,
-        libs: &'a LibSet,
-        top: ModuleId,
-    ) -> Result<Model<'a>, Diagnostic> {
+    pub fn new(d: &'a Design, libs: &'a LibSet, top: ModuleId) -> Result<Model<'a>, Diagnostic> {
         let nmods = d.modules.len() as usize;
         let insts_p = pairs(d.insts.len(), |i| {
             let id = InstId::new(i);
@@ -281,13 +277,13 @@ impl<'a> Model<'a> {
     }
 
     /// The module row of module `m`, if the top reaches it.
-    pub(crate) fn row_of(&self, m: ModuleId) -> Option<usize> {
+    pub fn row_of(&self, m: ModuleId) -> Option<usize> {
         let k = *self.mod_of.get(m.raw() as usize)?;
         (k != NONE).then_some(k as usize)
     }
 
     /// The master of a library cell instance.
-    pub(crate) fn master(&self, inst: InstId) -> Option<&'a Master> {
+    pub fn master(&self, inst: InstId) -> Option<&'a Master> {
         if inst.raw() >= self.d.insts.len() {
             return None;
         }
@@ -298,7 +294,7 @@ impl<'a> Model<'a> {
     }
 
     /// The module row of an instance of a module of the design.
-    pub(crate) fn child_of(&self, inst: InstId) -> Option<usize> {
+    pub fn child_of(&self, inst: InstId) -> Option<usize> {
         let MasterRef::Module(c) = *self.d.insts.master.get(inst.raw()) else {
             return None;
         };
@@ -307,7 +303,7 @@ impl<'a> Model<'a> {
     }
 
     /// The live pins of `inst`.
-    pub(crate) fn pins_of(&self, inst: InstId) -> &[PinId] {
+    pub fn pins_of(&self, inst: InstId) -> &[PinId] {
         let i = inst.raw() as usize;
         if i + 1 < self.pins.offsets.len() {
             self.pins.row(i)
@@ -317,13 +313,13 @@ impl<'a> Model<'a> {
     }
 
     /// The live net of `pin`.
-    pub(crate) fn pin_net(&self, pin: PinId) -> Option<NetId> {
+    pub fn pin_net(&self, pin: PinId) -> Option<NetId> {
         (*self.d.pins.net.get(pin.raw()))
             .filter(|n| n.raw() < self.d.nets.len() && self.d.nets.is_alive(*n))
     }
 
     /// The pin of `inst` of each pin of `master`, by index.
-    pub(crate) fn pin_map(&self, inst: InstId, master: &Master) -> Vec<Option<PinId>> {
+    pub fn pin_map(&self, inst: InstId, master: &Master) -> Vec<Option<PinId>> {
         let mut out = vec![None; master.pins.len()];
         for &p in self.pins_of(inst) {
             let name = sc_core::names::NameLookup::name(self.d, *self.d.pins.port.get(p.raw()));
@@ -338,7 +334,7 @@ impl<'a> Model<'a> {
     }
 
     /// The name of an instance.
-    pub(crate) fn inst_name(&self, inst: InstId) -> &'a str {
+    pub fn inst_name(&self, inst: InstId) -> &'a str {
         if inst.raw() < self.d.insts.len() {
             self.d.inst_local(inst)
         } else {
@@ -347,12 +343,12 @@ impl<'a> Model<'a> {
     }
 
     /// `path/name` of an instance of the module row `mi`.
-    pub(crate) fn full_name(&self, mi: usize, inst: InstId) -> String {
+    pub fn full_name(&self, mi: usize, inst: InstId) -> String {
         sc_core::hier_name::object(&self.paths[mi], self.inst_name(inst))
     }
 
     /// The key of a pin on an instance of a module: its port name and bit.
-    pub(crate) fn pin_key(&self, pin: PinId) -> (u32, i32) {
+    pub fn pin_key(&self, pin: PinId) -> (u32, i32) {
         (
             self.d.pins.port.get(pin.raw()).raw(),
             *self.d.pins.bit.get(pin.raw()),
@@ -360,7 +356,7 @@ impl<'a> Model<'a> {
     }
 
     /// The pin of the instance `inst` with key `key`.
-    pub(crate) fn pin_by_key(&self, inst: InstId, key: (u32, i32)) -> Option<PinId> {
+    pub fn pin_by_key(&self, inst: InstId, key: (u32, i32)) -> Option<PinId> {
         self.pins_of(inst)
             .iter()
             .copied()

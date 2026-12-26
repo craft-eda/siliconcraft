@@ -17,18 +17,18 @@ use sc_db::library::{Aig, FnVar, Function, MasterClass};
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver};
 
-use super::model::{Drv, Model};
-use super::propagate::Values;
-use super::value::V3;
+use crate::model::{Drv, Model};
+use crate::propagate::Values;
+use crate::value::V3;
 
 /// The most cells one cone may have.
-pub(crate) const MAX_CELLS: usize = 2048;
+pub const MAX_CELLS: usize = 2048;
 /// The deepest chain of cells one cone may follow.
 const MAX_DEPTH: u32 = 512;
 
 /// The answer for a net.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Proved {
+pub enum Proved {
     /// The net is this constant under the test constants.
     Const(bool),
     /// The net can be 0 and can be 1.
@@ -150,7 +150,7 @@ impl Enc<'_, '_> {
 
 /// Whether a combinational cell with a function drives the net: only then can the cone say more
 /// than the propagation did.
-pub(crate) fn is_comb_driven(m: &Model<'_>, mi: usize, ix: usize) -> bool {
+pub fn is_comb_driven(m: &Model<'_>, mi: usize, ix: usize) -> bool {
     let Drv::Cell { inst, ix: pix, .. } = m.mods[mi].driver[ix] else {
         return false;
     };
@@ -166,7 +166,7 @@ pub(crate) fn is_comb_driven(m: &Model<'_>, mi: usize, ix: usize) -> bool {
 ///
 /// # Errors
 /// `KRN0003` or `KRN0002` from the solver job; neither happens with the unlimited job made here.
-pub(crate) fn prove_const(
+pub fn prove_const(
     m: &Model<'_>,
     vals: &Values,
     mi: usize,
@@ -204,7 +204,7 @@ pub(crate) fn prove_const(
 
 impl V3 {
     /// The value a proved constant gives.
-    pub(crate) fn of_proved(p: Proved) -> V3 {
+    pub fn of_proved(p: Proved) -> V3 {
         match p {
             Proved::Const(b) => V3::from_bool(b),
             _ => V3::X,

@@ -81,7 +81,7 @@ use crate::codes::{
     first_names,
 };
 use crate::record::{Chain, ChainCell, Edge, GONE, ScanEnd, ScanRecord};
-use crate::rules::model::{Drv, Model};
+use sc_netlist_logic::model::{Drv, Model};
 
 /// The nearest cells that a move looks at.
 pub const NEIGHBOURS: usize = 8;

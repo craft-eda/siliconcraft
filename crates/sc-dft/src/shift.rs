@@ -58,8 +58,8 @@ use serde_json::json;
 use crate::codes::{NO_LIBRARY, NO_TOP, SHIFT_CELL_REFUTED, SHIFT_LINK_REFUTED, SHIFT_UNDECIDED};
 use crate::record::{GONE, ScanEnd, ScanRecord};
 use crate::rules::TestConstants;
-use crate::rules::model::{Drv, Model};
-use crate::rules::propagate::{Values, propagate};
+use sc_netlist_logic::model::{Drv, Model};
+use sc_netlist_logic::propagate::{Values, propagate};
 
 /// The most cells one cone may have.
 pub const MAX_CELLS: usize = 2048;

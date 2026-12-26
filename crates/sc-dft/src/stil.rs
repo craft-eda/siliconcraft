@@ -43,7 +43,7 @@ use crate::codes::{
     CHAIN_CELL_GONE, CHAIN_PIN_GONE, NO_LIBRARY, NO_TOP, PORT_GONE, SCAN_OUT_NOT_STATE,
 };
 use crate::record::{ChainCell, GONE, ScanEnd, ScanRecord};
-use crate::rules::model::Model;
+use sc_netlist_logic::model::Model;
 
 /// The name of the macro that puts the design in test mode.
 pub const TEST_SETUP: &str = "test_setup";

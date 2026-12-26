@@ -4,18 +4,18 @@ use sc_db::library::{Aig, FnVar, Function};
 
 /// A value of a net under the test constants: 0, 1 or unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum V3 {
+pub enum V3 {
     Zero,
     One,
     X,
 }
 
 impl V3 {
-    pub(crate) fn from_bool(b: bool) -> V3 {
+    pub fn from_bool(b: bool) -> V3 {
         if b { V3::One } else { V3::Zero }
     }
 
-    pub(crate) fn known(self) -> Option<bool> {
+    pub fn known(self) -> Option<bool> {
         match self {
             V3::Zero => Some(false),
             V3::One => Some(true),
@@ -23,7 +23,7 @@ impl V3 {
         }
     }
 
-    pub(crate) fn not(self) -> V3 {
+    pub fn not(self) -> V3 {
         match self {
             V3::Zero => V3::One,
             V3::One => V3::Zero,
@@ -42,7 +42,7 @@ impl V3 {
 
 /// The value of `f` when pin `i` has the value `pin(i)`. A state variable is unknown. A table
 /// is evaluated by every completion of its unknown variables: known when they all agree.
-pub(crate) fn eval(f: &Function, pin: &dyn Fn(u16) -> V3) -> V3 {
+pub fn eval(f: &Function, pin: &dyn Fn(u16) -> V3) -> V3 {
     match f {
         Function::TruthTable { vars, bits } => {
             if vars.len() > 6 {

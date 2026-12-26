@@ -54,6 +54,7 @@
 "sc-buffer" = 2
 "sc-size" = 2
 "sc-sat" = 2
+"sc-netlist-logic" = 2
 "sc-prove" = 2
 "sc-tiles" = 3
 "sc-check" = 3
@@ -133,6 +134,7 @@
 "sc-grid" = ["sc-kernel"]
 "sc-sim" = ["sc-kernel"]
 "sc-sat" = ["sc-kernel"]
+"sc-netlist-logic" = ["sc-kernel", "sc-sat"]
 "sc-prove" = ["sc-kernel", "sc-sat", "sc-sim"]
 "sc-ctree" = ["sc-kernel"]
 "sc-buffer" = ["sc-steiner", "sc-kernel"]

@@ -15,11 +15,11 @@ use sc_core::id::{InstId, PortId};
 use sc_db::PortDir;
 use sc_db::library::{MasterClass, PinDirection};
 
-use super::model::{Drv, Model};
-use super::value::{V3, eval};
+use crate::model::{Drv, Model};
+use crate::value::{V3, eval};
 
 /// The value of every net of every module under one set of constants.
-pub(crate) struct Values {
+pub struct Values {
     /// By module row, then by local net index.
     pub per_mod: Vec<Vec<V3>>,
     /// The combinational cells that stayed unevaluated because they sit on a loop, by module row.
@@ -28,13 +28,13 @@ pub(crate) struct Values {
 
 impl Values {
     /// The value of the net at local index `ix` of module row `mi`.
-    pub(crate) fn get(&self, mi: usize, ix: usize) -> V3 {
+    pub fn get(&self, mi: usize, ix: usize) -> V3 {
         self.per_mod[mi][ix]
     }
 }
 
 /// The values of every module with the ports of the top at `consts` (sorted by port).
-pub(crate) fn propagate(m: &Model<'_>, consts: &[(PortId, bool)]) -> Result<Values, Diagnostic> {
+pub fn propagate(m: &Model<'_>, consts: &[(PortId, bool)]) -> Result<Values, Diagnostic> {
     let mut per_mod: Vec<Vec<V3>> = vec![Vec::new(); m.mods.len()];
     let mut loops = Vec::new();
     for level in &m.levels {

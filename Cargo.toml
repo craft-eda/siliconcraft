@@ -18,6 +18,7 @@ default-members = [
   "crates/sc-buffer",
   "crates/sc-check",
   "crates/sc-cli",
+  "crates/sc-netlist-logic",
   "crates/sc-cmd-base",
   "crates/sc-cmd-io",
   "crates/sc-cmd-offload",

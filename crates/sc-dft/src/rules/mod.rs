@@ -27,12 +27,6 @@
 //! task the arrays of the largest module and the clauses of at most 2048 cells.
 //! The result is the same at any thread count: tasks are placed by item order.
 
-mod cone;
-pub(crate) mod model;
-pub(crate) mod propagate;
-mod trace;
-pub(crate) mod value;
-
 use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
@@ -50,10 +44,10 @@ use crate::codes::{
     first_names,
 };
 use crate::record::{DomainKey, Edge, GONE, ScanEnd, ScanRecord};
-use model::Model;
-use propagate::{Values, propagate};
-use trace::{GateState, Kind, Traced, Tracer};
-use value::{V3, eval};
+use sc_netlist_logic::model::Model;
+use sc_netlist_logic::propagate::{Values, propagate};
+use sc_netlist_logic::trace::{GateState, Kind, Traced, Tracer, clock_edge};
+use sc_netlist_logic::value::{V3, eval};
 
 /// A flop of a class: hierarchy path, name, instance and the reason.
 type ClassRow = (String, String, InstId, String);
@@ -323,20 +317,6 @@ fn pin_nets(
         .iter()
         .map(|p| p.and_then(|p| t.m.pin_net(p)).and_then(|n| md.net_ix(n)))
         .collect()
-}
-
-/// The rising edge of a clock condition `CLK` or the falling edge of `!CLK`, with the pin.
-fn clock_edge(f: &Function) -> Option<(u16, bool)> {
-    if let Function::TruthTable { vars, bits } = f
-        && let [FnVar::Pin(p)] = vars.as_slice()
-    {
-        return match bits & 0b11 {
-            0b10 => Some((*p, true)),
-            0b01 => Some((*p, false)),
-            _ => None,
-        };
-    }
-    None
 }
 
 /// The checks of one flop.
