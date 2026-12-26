@@ -31,6 +31,8 @@ jobs:
     env:
       VM_NAME: sc-ci-n${{ github.run_id }}-${{ github.run_attempt }}
       RUNNER_LABEL: gce-ci-n-${{ github.run_id }}-${{ github.run_attempt }}
+    outputs:
+      vm: ${{ env.VM_NAME }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,7 +173,10 @@ jobs:
       contents: read
       id-token: write
     env:
-      VM_NAME: sc-ci-n${{ github.run_id }}-${{ github.run_attempt }}
+      # The VM that `launch` made. A second try of this job alone has a new `run_attempt`, but
+      # keeps the outputs of the `launch` of the first. A lost `launch` has no outputs: its name is
+      # made again.
+      VM_NAME: ${{ needs.launch.outputs.vm || format('sc-ci-n{0}-{1}', github.run_id, github.run_attempt) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

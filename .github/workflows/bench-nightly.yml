@@ -63,6 +63,7 @@ jobs:
       run: ${{ steps.stale.outputs.pnr }}
       sha: ${{ steps.stale.outputs.sha }}
       created: ${{ steps.create.outputs.created }}
+      vm: ${{ env.VM_NAME }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -261,6 +262,9 @@ jobs:
       contents: read
       id-token: write
     env:
+      # The VM that `plan` made. A second try of this job alone has a new `run_attempt`, but keeps
+      # the outputs of the `plan` of the first. A lost `plan` has no outputs: its name is made again.
+      VM_NAME: ${{ needs.plan.outputs.vm || format('sc-bench-{0}-{1}-{2}', github.run_id, inputs.attempt || '1', github.run_attempt) }}
       CREATED: ${{ needs.plan.outputs.created }}
       BENCH: ${{ needs.bench.result }}
     steps:

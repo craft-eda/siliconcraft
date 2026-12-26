@@ -102,4 +102,45 @@ mod tests {
     fn the_repository_workflows_pass() {
         check(&crate::workspace_root()).unwrap();
     }
+
+    /// The text of the job `job` of a workflow: from its key to the key of the next job.
+    fn job<'a>(text: &'a str, job: &str) -> &'a str {
+        let from = text.find(&format!("\n  {job}:\n")).unwrap() + 1;
+        let body = &text[from..];
+        let end = body
+            .match_indices("\n  ")
+            .map(|(i, _)| i)
+            .skip(1)
+            .find(|&i| {
+                body.as_bytes()
+                    .get(i + 3)
+                    .is_some_and(u8::is_ascii_lowercase)
+            })
+            .unwrap_or(body.len());
+        &body[..end]
+    }
+
+    #[test]
+    fn cleanup_deletes_the_vm_that_the_first_job_names() {
+        for (file, first) in [
+            ("ci.yml", "launch"),
+            ("nightly.yml", "launch"),
+            ("bench-nightly.yml", "plan"),
+        ] {
+            let path = crate::workspace_root().join(".github/workflows").join(file);
+            let text = std::fs::read_to_string(path).unwrap();
+            assert!(
+                job(&text, first).contains("\n      vm: ${{ env.VM_NAME }}\n"),
+                "{file}: `{first}` does not give the name of its VM"
+            );
+            let cleanup = job(&text, "cleanup");
+            assert!(
+                cleanup.contains(&format!(
+                    "\n      VM_NAME: ${{{{ needs.{first}.outputs.vm || "
+                )),
+                "{file}: `cleanup` does not take the name from `{first}`"
+            );
+            assert!(cleanup.contains("cloud vm delete"), "{file}");
+        }
+    }
 }
