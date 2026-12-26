@@ -789,6 +789,26 @@ fn transport_failures() {
     );
 }
 
+/// The error of a start without a pid names the exit status and the output of the start script.
+/// A folder in place of the pid file ends the script at once, with status 1 and no output.
+#[test]
+fn a_start_without_a_pid_names_the_status_and_the_output() {
+    let d = tempfile::tempdir().unwrap();
+    let host = host_config(&d.path().join("root"))
+        .open("here", Job::default())
+        .unwrap();
+    let job = d.path().join("job");
+    std::fs::create_dir_all(job.join("pid/x")).unwrap();
+    std::fs::write(job.join("nonce"), "t").unwrap();
+    let log = job.join("log");
+    fails(
+        host.transport
+            .spawn_detached(&["true"], log.to_str().unwrap(), "t"),
+        "WRK0205",
+        &["no pid in", "(exit Some(1), output ``)", "directory"],
+    );
+}
+
 #[test]
 fn shell_quoting() {
     use sc_worker::offload::transport::shell_quote;

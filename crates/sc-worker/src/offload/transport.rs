@@ -24,6 +24,8 @@ const STDOUT_CAP: usize = 4 * 1024 * 1024;
 const STDERR_CAP: usize = 64 * 1024;
 /// How much of standard error a diagnostic quotes.
 const STDERR_TAIL: usize = 2048;
+/// How much of standard output a diagnostic quotes.
+const STDOUT_TAIL: usize = 256;
 /// The time limits of the commands of a transport, from the host configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -51,6 +53,12 @@ impl Output {
     #[must_use]
     pub fn success(&self) -> bool {
         self.code == Some(0)
+    }
+
+    /// The last bytes of standard output, as text with control characters escaped.
+    #[must_use]
+    pub fn stdout_tail(&self) -> String {
+        crate::offload::job::printable(&tail_text(&self.stdout, STDOUT_TAIL))
     }
 
     /// The last bytes of standard error, as text with control characters escaped.
@@ -170,9 +178,11 @@ fn spawn_with(
         _ => Err(Diagnostic::new(
             codes::OFFLOAD_TRANSPORT,
             format!(
-                "the engine did not start on {}: no pid in `{pidf}`; {}",
+                "the engine did not start on {}: no pid in `{pidf}` (exit {:?}, output `{}`): {}",
                 t.describe(),
-                out.stderr_tail()
+                out.code,
+                out.stdout_tail().trim(),
+                out.stderr_tail().trim()
             ),
         )),
     }
