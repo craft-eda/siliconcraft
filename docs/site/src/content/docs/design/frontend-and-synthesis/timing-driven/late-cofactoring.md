@@ -11,11 +11,17 @@ A late signal that enters the cone of a root deep keeps every gate between them 
 
 **Roots from a trial map.** The pass maps the Bit IR as it finds it once (the area cover, then the timing remap of the flow) into a fork of the database and times it with the step model and the constraints of the design: the trial of the stage `datapath`, one shared module (`sc_opt::trial_map`). A root is a node that an output slot reads (a register data pin, a port, a cell or instance pin) whose net misses its required time in the trial by at least `logic_opt.late_cofactor_min_miss` gate units (2 by default). The gate unit is the one of the arrival-driven forms of the remap (`sc_synth::Decompose::of`: the delay of the smallest usable 2-input AND cell, else the inverter, at the reference load of the step model). A root that misses by less is within reach of the sizing and the placed optimisation, and a select there costs area for a gain those steps find anyway. With no root in any module (a design that meets its constraints or is within that reach of them, or no clock) the pass opens no session and the Bit IR is bit for bit the one without the pass (note `SYN0931`); with no gate unit it does nothing either (`SYN0933`).
 
+**The margin gate.** The pass acts only when the worst slack of the trial is below minus `logic_opt.late_cofactor_margin` of the longest clock period (0.10 by default; the two reads are those of the gate of `relax_area`, `sc_opt::trial_map::worst_and_period`). A trial that misses by less is a design the sizing and the placed optimisation close without the pass, and the selects cost area and run time there for nothing (Evidence). The pass then changes nothing and gives the note `SYN0945`, before the times of the nodes are read. With no clock period there is no share to take: the gate does not apply and the note `SYN0946` says so. A margin of 0 lets the pass act on any miss. The trial is mapped before clock gating, so its worst slack is that of the design with the register enables built as logic (93 to 112 ps below the trial after clock gating on ibex.minimal ASAP7, 31 ps on cv32e40p); the margin is measured on that trial.
+
 **Arrivals are unit levels.** The arrivals that choose the late signal of a root are the unit levels of the Bit IR: every cut point (an input, a register or a cell output) at 0, a gate one unit above its latest fanin (`logic_opt.late_cofactor_unit_levels`, on by default). The trial says which roots fail; the depth says which signal to move. With the knob off, a node whose literal or complement has a net in the trial takes the arrival of that net in gate units when the net still names its signal: the node is a cut point or the cells of its gates are still in the timed design. The timing remap of the trial replaces the cells of its regions and reuses their inner nets for other signals, so the net of an inner literal of a remapped region is not its signal; with units or copies the instances are those of another design and only the cut points are read. A node without an arrival is one unit above its latest fanin. The cover that the trial times is not the cover that the stage `map` makes after the pass, so the arrivals of its inner nets rank the signals of a cone worse than the depth does (Evidence).
 
 **The trial of a root.** The cone below a root (at most `logic_opt.late_cofactor_depth` levels, at most eight times `logic_opt.late_cofactor_window` gates) is copied into a scratch session of its own with the arrivals of its leaves as levels; inside it the levels are unit levels from those arrivals. Of at most `logic_opt.late_cofactor_candidates` signals on its critical paths, the one whose select gives the earliest root wins (ties: fewer gates, then the lower node). The gain of a trial is its level gain times the gate unit, at most the negative slack of its root: a root cannot gain more than it misses.
 
 **Rank and budget.** The trials with a level gain of at least `logic_opt.late_cofactor_min_gain` (in gate units) are ranked by gain per gate made, ties by output slot, and committed in that order until `logic_opt.late_cofactor_budget_pct` percent of the AND gates of the module are made (20 by default). A commit tries the root again on the session as it is and makes the result by the hashed creation, so a cofactor that a root committed before already made is found and costs nothing: two roots cofactored on the same signal share their cofactors, and the budget is charged the gates made. A root whose commit does not keep the gain is left (counted as lost).
+
+**Select fanout.** A commit puts one select on the late signal of its root, so a signal that many roots select on gets many readers, and unit levels do not see them: at ibex.minimal ASAP7 700 ps one sum bit of an adder is the late signal of 64 roots. A commit therefore reads the late signal as later by the stages of the ideal buffer tree for all its readers: the stage count of the gain regime of the step model (`sc_db::library::ideal_tree_stages` at `timing.gain_target` [@sutherland99], the count the timer and the fanout term of the mapper use, with each reader standing for one input pin) times the delay of one stage of that tree (`CellLine::stage`), in gate units. The readers are counted on the session after the gates of the root are made and before its old cone goes (an upper bound: the old gates that read the signal are still there), so the tenth root that selects on a signal is charged for the nine before it, and a select on a signal that many gates read already is charged for them. A root whose gain with that charge is below `logic_opt.late_cofactor_min_gain` is left (counted in the note `SYN0930`), and the gain of a root that is replaced is its charged gain. The level of the root before has no such charge: the rule asks a select on a signal with many readers for a larger gain, and that form is the one the measurements chose (Evidence). The trials of a round do not charge: they read the session only, and the readers of a signal are known at the commit.
+
+The tree is built: the stage `remap` prices a net above the drive of its cell family as an ideal buffer tree, and the stage `buffer` builds the tree of every such net with a critical sink (`opt.buffer.timing_trees`, page [Sizing and buffering](/design/frontend-and-synthesis/timing-driven/sizing-and-buffering/)). In the netlist after that stage the largest fanout of a full-adder output of ibex.minimal ASAP7 700 ps is 8 with the pass and without it; between the map and that stage the select net of the 64 roots has 64 loads on a cell with one size.
 
 **Rounds.** At most `logic_opt.late_cofactor_rounds` rounds; a round ends the pass when it replaces no root. A later round reads the levels the replacements left: the session updates the readers of a replaced root by unit delay over the changed cones. There is no second trial map: it costs as much as the first (a map and the timing remap of the whole design).
 
@@ -32,11 +38,14 @@ A late signal that enters the cone of a root deep keeps every gate between them 
 ```mermaid
 flowchart TD
   bit["Bit IR after the last balance"] --> trial["trial map, timing remap, step model"]
-  trial --> times["roots that miss by the least miss or more"]
+  trial --> gate{"worst slack below minus the margin of the period?"}
+  gate -->|"no"| near["Bit IR unchanged, SYN0945"]
+  trial -->|"no clock period: no gate, SYN0946"| times
+  gate -->|"yes"| times["roots that miss by the least miss or more"]
   times -->|"no root"| same["Bit IR unchanged, SYN0931"]
   times --> tr["trials in parallel: cone to a scratch session, unit levels, cofactor_in"]
   tr --> rank["gain = min(level gain x unit, -slack), per gate"]
-  rank --> commit["commit in rank order within the budget, shared cofactors"]
+  rank --> commit["commit in rank order within the budget, shared cofactors, select fanout charged"]
   commit --> round{"replaced a root and rounds left?"}
   round -->|"yes"| tr
   round -->|"no"| out["Bit IR to clock_gating, datapath, map"]
@@ -44,19 +53,36 @@ flowchart TD
 
 ## Evidence
 
-All measurements are the benchmark flow `bench corpus pnr` up to the legal placement with the two placed timing steps, 16 threads, at five clock periods for each point (the target and 0.5 % and 1 % to each side), the arms of one period back to back on one host. "Achieved" is the period less the worst slack after the timing step on the legal placement, the median of the five periods; "better" counts the periods at which the arm is below the arm without the pass. Area is the cell area after that step. `synth.check` proved every output in every run.
+All measurements are the benchmark flow `bench corpus pnr` up to the legal placement with the two placed timing steps, 16 threads, at five clock periods for each point (the target and 0.5 % and 1 % to each side), the pass off and on from one binary (`logic_opt.late_cofactor` set explicitly), the two arms of a period back to back on one host. "Achieved" is the period less the worst slack after the timing step on the legal placement, the median of the five periods; "pairs" counts the periods at which the pass is better, equal or worse than the flow without it. Area is the cell area after that step. `synth.check` proved every output in every run (5982 for ibex.minimal, 6616 for cv32e40p.default).
 
-**The default selection.** Unit levels, a least miss of 2 gate units, a budget of 20 %, 2 rounds, against the flow without the pass. Wall time is that of the whole flow and peak memory the largest step of the flow, both medians.
+**The default selection.** Unit levels, a least miss of 2 gate units, a budget of 20 %, 2 rounds, the margin gate at 0.10 and the charge of the select fanout. Wall time, CPU time and peak memory are those of the whole flow, by the medians.
 
-| point | achieved off (range) | achieved on (range) | better | area | wall time | peak memory |
-|---|---|---|---|---|---|---|
-| cv32e40p.default ASAP7 1000 ps | 1144.5 (1129.3 to 1169.8) | 1124.4 (1116.9 to 1138.2) | 4 of 5 | +2.5 % | +10 % | 2.6 to 2.5 GiB |
-| ibex.minimal ASAP7 700 ps | 1266.1 (1251.8 to 1272.6) | 1241.9 (1237.5 to 1250.0) | 5 of 5 | +5.0 % | +37 % | 2.2 to 4.0 GiB |
-| ibex.minimal ASAP7 1000 ps | 1291.6 (1247.3 to 1297.6) | 1265.0 (1242.5 to 1274.8) | 4 of 5 | +3.3 % | +15 % | 2.9 to 3.0 GiB |
-| ibex.minimal ASAP7 1600 ps | met | met, the same netlist | | 0 | +5 % | 0.6 to 0.6 GiB |
-| ibex.minimal sky130 8000 ps | 8001.4 (7935.0 to 8080.0) | 8000.0 (7920.0 to 8080.0) | 2 of 5, 3 equal | -0.9 % | -8 % | 1.1 to 0.7 GiB |
+| point | trial miss | achieved off (range) | achieved on (range) | pairs better, equal, worse | area | wall | CPU | peak memory |
+|---|---|---|---|---|---|---|---|---|
+| ibex.minimal ASAP7 700 ps | 126 to 130 % | 1209.0 (1163.0 to 1257.2) | 1232.8 (1208.3 to 1261.6) | 2, 0, 3 | +0.0 % | -11.0 % | -8.6 % | 3.1 to 2.7 GiB |
+| ibex.minimal ASAP7 1000 ps | 59 to 68 % | 1254.0 (1215.9 to 1353.6) | 1173.1 (1156.5 to 1248.8) | 4, 0, 1 | +8.8 % | +12.8 % | +11.0 % | 2.6 to 4.4 GiB |
+| cv32e40p.default ASAP7 1000 ps | 41 to 46 % | 1146.4 (1128.5 to 1169.8) | 1120.0 (1084.1 to 1153.0) | 3, 0, 2 | +1.9 % | +5.5 % | +1.1 % | 2.8 to 2.6 GiB |
+| ibex.minimal ASAP7 1600 ps | 0 to 1.2 % (declined or no root) | 1600.0, met | the same netlist | 0, 5, 0 | 0 | +8.6 % | +6.5 % | 0.6 to 0.6 GiB |
+| ibex.minimal ASAP7 2000 ps | met (no root) | 2000.0, met | the same netlist | 0, 5, 0 | 0 | +2.6 % | +3.1 % | 0.6 to 0.6 GiB |
+| ibex.minimal sky130 8000 ps | 5.0 to 7.6 % (declined) | 8000.0 (7925.7 to 8083.4) | the same netlist | 0, 5, 0 | 0 | +7.1 % | +2.4 % | 0.8 to 0.8 GiB |
+| ibex.minimal sky130 13000 ps | met (no root) | 13000.0, met | the same netlist | 0, 5, 0 | 0 | +3.1 % | +1.9 % | 0.4 to 0.4 GiB |
 
-At the point that meets its period no root misses by the least miss, the netlist is the one without the pass and the 5 % are the trial map. At the three points that miss, the median is below the range of the flow without the pass at ibex 700 ps and inside it at the two others.
+The pairs of ibex.minimal ASAP7 700 ps are +98.6, +38.1, -38.3, -24.4 and +45.3 ps (on minus off, periods 693 to 707): the pass is not a gain there, and the spread of the flow over a 1 % change of the period (94 ps without the pass) is larger than the difference of the medians. At the two points at 1000 ps the pass gains 81 and 26 ps by the medians. Where the gate declines or no root misses, the netlist is the one without the pass and the wall time it adds is its trial map.
+
+**The margin gate.** The worst slack of the trial as a share of the period, every run of the table above: the runs at which the placed flow meets the period without the pass, or comes within 10 ps of it, miss by 0 to 7.6 % in the trial (ibex.minimal sky130 8000 ps: 5.0 to 7.6 %; ASAP7 1600 ps: 0 to 1.2 %), and the runs at which it does not miss by 40.5 % or more. Without the gate (measured on the build before it) the pass acted at sky130 8000 ps on 15 roots and the placed flow ended at the same period with 1.6 to 2.3 % more area and 37 to 48 % more wall time. 0.10 lies between the two groups; the evidence for the value is thin: one point with a miss between 1.2 % and 40.5 %, and nothing that says where between 7.6 % and 40.5 % the pass starts to pay. The gate has no upper side: at a miss of 126 to 130 % (ibex.minimal ASAP7 700 ps) the pass acts and does not gain.
+
+**Select fanout.** Four forms of the rule, one binary, at ibex.minimal ASAP7 (the periods 700 and 707, and 1000): the roots replaced, the most readers of one select signal, and the worst slack of the step model at the start of the stage `remap` (right after the map) against the flow without the pass.
+
+| form | roots replaced (700, 1000) | most readers of a select signal (700, 1000) | start of remap against off: 700, 707, 1000 |
+|---|---|---|---|
+| no charge | 293, 172 | 167, 73 | -37, -39, +2 ps |
+| the stages the readers gained since the pass first selected on the signal | 243, 166 | 167, 68 | -37, -37, +2 ps |
+| at most 64 readers of a select signal | 231, 166 | 64, 63 | -45, -39, +2 ps |
+| the stages of all readers (the rule) | 184, 141 | 167, 68 | +73, +142, +141 ps |
+
+Through the whole flow at 700 ps, on minus off: the second form is worse at five of five periods (+98.3, +90.3, +0.7, +17.2, +16.1 ps), the bound of 64 readers at two of three (+103.0, +7.2, -43.5), the rule at three of five (first table). The rule leaves the roots whose gain is small against the readers of their signal and keeps a select with many readers where the gain pays for the tree: it is the only form under which the map starts ahead of the flow without the pass. The slack at the end of `remap` moves by tens of ps either way under every form and is no judge of them. At cv32e40p.default ASAP7 1000 ps the forms differ by at most four roots of 229.
+
+The rest of this section (the selection knobs, run time and memory) was measured before the gate and the charge and has not been measured again; its numbers are those of the flow then.
 
 **The budget.** The same selection at 10 % and 5 % of the AND gates, achieved period (periods better of five) and area against the flow without the pass:
 
@@ -96,7 +122,10 @@ The step `logic_opt` alone, the pass off and on, at 1 and 16 threads on one host
 
 ## What would change it
 
-- The default. The pass goes on by default when the wall time of the flow grows by less than a quarter at every point of the first table with the timing gain kept. One point is above that (ibex.minimal ASAP7 700 ps, +37 % by the medians of five pairs on hosts at a load average of 20 to 40; one pair on a quiet host at 700 ps is +8 %), and the growth is in the placed optimisation, not in the pass.
+- The default. The pass goes on by default when it is no loss at any measured point; ibex.minimal ASAP7 700 ps is worse at three of five periods.
+- The margin: a measured point with a trial miss between 7.6 % and 40.5 % of the period, or a point above 100 % where the pass gains, which would say whether the gate needs an upper side.
+- The trial after clock gating: the trial is mapped before the stage `clock_gating`, so it misses by more than the flow does (the register enables are logic in it). The pass `ClockGating` on a copy of the Bit IR in front of the trial would give the miss of the flow; it adds only rows, so the node times stay valid. It is not done: its notes, metrics and proofs would run twice in a flow, and a run of the pass after clock gating gained nothing by itself.
+- One trial for two passes: where this pass changes nothing, the trial of `relax_area` after it is the same computation (the same worst slack to 0.1 ps at every such run), so the stage could hand the two figures on and the pass would cost nothing where it declines.
 - A cheaper source of the roots than a trial map with its timing remap (the pass reads only the slack of the output slots from it by default): the time the pass itself adds would fall to its body.
 - A measured point where the trial gains less than the unit model of the rounds says: a second trial map after the first round.
 - A measured point where a cofactor grows the area of the cover around it without a gain: a cleanup of the touched cones (`balance` or `rewrite` on a region, which needs an entry point in `sc-logic`).
