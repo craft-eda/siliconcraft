@@ -263,24 +263,24 @@ fn strengths_that_decide_are_refused() {
 // ---- size ----
 
 /// The model of a loop holds the bits that its writes make, not the variable once for each
-/// iteration: 256 writes to 2048 bits. The loop check walks the bits of the cycle.
+/// iteration: 2048 writes to 16384 bits. The loop check walks the bits of the cycle.
 #[test]
 fn a_loop_over_a_wide_variable_makes_a_small_model() {
     let m = model("loop_wide");
     let top = &m.modules[m.top.index()];
     let bits = |s: SigId| u64::from(top.sigs[s.index()].width);
     let total: u64 = top.nodes.iter().map(|n| bits(n.out)).sum();
-    assert!(total < 30_000, "{total}");
+    assert!(total < 240_000, "{total}");
     let limits = Limits {
-        nodes: 30_000,
+        nodes: 240_000,
         ..Limits::default()
     };
     assert_eq!(verify_with(&m, limits).0, Ok(()));
-    let mut en = "0".repeat(253);
+    let mut en = "0".repeat(2045);
     en.push_str("101");
     let y = &crate::map_array::run_flat(&m, &[("en", &en), ("d", "00000110")])["y"];
     // y[0] = ~6 ^ 6, y[1] = 0 and y[2] = y[1] ^ 6.
-    assert_eq!(&y[2048 - 32..], "00000000000001100000000011111111");
+    assert_eq!(&y[16384 - 32..], "00000000000001100000000011111111");
 }
 
 // ---- names of registers ----

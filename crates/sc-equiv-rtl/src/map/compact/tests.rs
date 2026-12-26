@@ -240,22 +240,17 @@ fn values(m: &Module, outs: &[SigId], seed: u64) -> Vec<String> {
     out
 }
 
-fn bits(m: &Module) -> u64 {
-    let width = |n: &Node| u64::from(m.sigs[n.out.index()].width);
-    m.nodes.iter().map(width).sum()
-}
-
 #[test]
 fn random_modules_keep_every_value_and_x() {
     let (mut before, mut after) = (0, 0);
     for seed in 1..400 {
         let (m, outs) = random(seed);
         let mut small = m.clone();
-        run(&mut small).unwrap();
+        rewrite(&mut small).unwrap();
         let (want, got) = (values(&m, &outs, seed), values(&small, &outs, seed));
         assert_eq!(want, got, "seed {seed}");
-        before += bits(&m);
-        after += bits(&small);
+        before += node_bits(&m);
+        after += node_bits(&small);
     }
     assert!(after * 2 < before, "{after} of {before}");
 }
@@ -268,7 +263,7 @@ fn a_signal_that_is_read_before_its_node_keeps_its_driver() {
         let (mut m, _) = random(seed);
         m.nodes.reverse();
         m.sigs.iter_mut().for_each(|s| s.name = None);
-        run(&mut m).unwrap();
+        rewrite(&mut m).unwrap();
         let model = Model {
             modules: vec![m],
             top: ModuleId(0),
@@ -293,7 +288,7 @@ fn two_nodes_that_drive_one_signal_both_stay() {
         out,
     });
     b.port("o", Dir::Out, out);
-    run(&mut b.m).unwrap();
+    rewrite(&mut b.m).unwrap();
     assert_eq!(b.m.nodes.len(), 2);
     let model = Model {
         modules: vec![b.m],
@@ -321,8 +316,8 @@ fn loop_cost(n: u32) -> u64 {
         cur = b.emit(Op::Mux { form }, vec![bit, new, cur], n * 8);
     }
     b.port("o", Dir::Out, cur);
-    run(&mut b.m).unwrap();
-    bits(&b.m)
+    rewrite(&mut b.m).unwrap();
+    node_bits(&b.m)
 }
 
 /// For each element its old value, a mux of 8 bits, the slices of its condition and its old value,
@@ -346,7 +341,7 @@ fn a_conditional_with_little_to_pass_on_stays() {
     let all = b.emit(Op::Mux { form }, vec![cond, old, old], 12);
     b.port("y", Dir::Out, some);
     b.port("z", Dir::Out, all);
-    run(&mut b.m).unwrap();
+    rewrite(&mut b.m).unwrap();
     let muxes: Vec<SigId> =
         b.m.nodes
             .iter()
@@ -354,4 +349,45 @@ fn a_conditional_with_little_to_pass_on_stays() {
             .map(|n| n.out)
             .collect();
     assert_eq!(muxes, [some, all]);
+}
+
+/// A slice of the whole input of `half` bits and `more` slices of one bit, each of the one before.
+fn slices(half: u32, more: u32) -> Module {
+    let mut b = Build::new(Rng(1));
+    let i = b.sig(half);
+    b.port("i", Dir::In, i);
+    let whole = Op::Slice { lo: 0, width: half };
+    let one = b.emit(whole, vec![i], half);
+    let low = Op::Slice { lo: 1, width: 1 };
+    let mut last = b.emit(low.clone(), vec![one], 1);
+    for _ in 1..more {
+        last = b.emit(Op::Slice { lo: 0, width: 1 }, vec![last], 1);
+    }
+    b.port("o", Dir::Out, last);
+    b.m
+}
+
+/// A module at the bound keeps every node, and one bit more is rewritten, with the same function.
+#[test]
+fn only_a_module_above_the_bound_is_rewritten() {
+    let half = u32::try_from(LARGE).unwrap() - 2;
+    for (more, rewritten) in [(2, false), (3, true)] {
+        let mut m = slices(half, more);
+        assert_eq!(node_bits(&m), u64::from(half + more));
+        let before = m.nodes.clone();
+        run(&mut m).unwrap();
+        assert_eq!(m.nodes != before, rewritten, "{more}");
+        let want = if rewritten {
+            // The one bit of the input that is read.
+            1
+        } else {
+            before.len()
+        };
+        assert_eq!(m.nodes.len(), want);
+        if rewritten {
+            let [n] = &m.nodes[..] else { unreachable!() };
+            assert_eq!(n.op, Op::Slice { lo: 1, width: 1 });
+            assert_eq!(n.args, [m.ports[0].sig]);
+        }
+    }
 }
