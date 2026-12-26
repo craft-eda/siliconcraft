@@ -18,12 +18,11 @@ const FILES: [&str; 4] = [
 ];
 
 /// Decompresses the reference run into a new temporary folder and returns it; the plain files
-/// have the names without `.zst`. The caller removes the folder (tests may leave it to the
-/// temporary-file cleanup of the machine).
+/// have the names without `.zst`. The folder is removed when the returned value is dropped.
 ///
 /// # Errors
 /// A stored file that is missing or is not valid zstd data, or a folder that cannot be made.
-pub(crate) fn bench_reference_ibex_routed() -> Result<PathBuf> {
+pub(crate) fn bench_reference_ibex_routed() -> Result<tempfile::TempDir> {
     let from = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR")
             .context("CARGO_MANIFEST_DIR is not set (run under cargo)")?,
@@ -32,14 +31,13 @@ pub(crate) fn bench_reference_ibex_routed() -> Result<PathBuf> {
     let to = tempfile::Builder::new()
         .prefix("ibex-routed-")
         .tempdir()
-        .context("cannot make a temporary folder")?
-        .keep();
+        .context("cannot make a temporary folder")?;
     for name in FILES {
         let src = from.join(name);
         let file =
             std::fs::File::open(&src).with_context(|| format!("cannot read {}", src.display()))?;
         let stored = name.strip_suffix(".zst");
-        let plain = to.join(stored.unwrap_or(name));
+        let plain = to.path().join(stored.unwrap_or(name));
         let dst = std::fs::File::create(&plain)
             .with_context(|| format!("cannot write {}", plain.display()))?;
         if stored.is_some() {
@@ -65,11 +63,22 @@ mod tests {
     const INSTS: u32 = 39098;
     const ROUTED_NETS: usize = 16021;
 
+    /// The folder goes away with its value, so a test run leaves nothing behind.
+    #[test]
+    fn the_folder_is_removed_with_its_value() {
+        let folder = bench_reference_ibex_routed().unwrap();
+        let path = folder.path().to_owned();
+        assert!(path.join("routed.def").is_file());
+        drop(folder);
+        assert!(!path.exists(), "{} is left behind", path.display());
+    }
+
     /// The routed reference run reads with our Verilog and DEF readers without an error, and
     /// the DEF routes the number of nets the README states.
     #[test]
     fn ibex_routed_reference_reads() {
-        let dir = bench_reference_ibex_routed().unwrap();
+        let folder = bench_reference_ibex_routed().unwrap();
+        let dir = folder.path();
         let libs = crate::timing::design::sky130().unwrap();
         let mut db = Db::new();
         let mut t = db.begin();
