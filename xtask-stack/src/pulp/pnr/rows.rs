@@ -201,12 +201,12 @@ mod tests {
     fn rows_are_read_back_in_the_order_they_finished() {
         let t = tempfile::tempdir().unwrap();
         assert_eq!(read_rows(t.path()).unwrap(), []);
-        append_row(t.path(), &row("pulp/b.y")).unwrap();
-        append_row(t.path(), &row("pulp/a.x")).unwrap();
+        append_row(t.path(), &row("b.y")).unwrap();
+        append_row(t.path(), &row("a.x")).unwrap();
         let got = read_rows(t.path()).unwrap();
         assert_eq!(
             got.iter().map(|r| r.design_id.as_str()).collect::<Vec<_>>(),
-            ["pulp/b.y", "pulp/a.x"]
+            ["b.y", "a.x"]
         );
         assert_eq!(got[0].until.as_deref(), Some("synth"));
     }
@@ -214,15 +214,15 @@ mod tests {
     #[test]
     fn a_cut_off_last_line_is_left_out_and_a_bad_middle_line_is_an_error() {
         let t = tempfile::tempdir().unwrap();
-        append_row(t.path(), &row("pulp/a.x")).unwrap();
+        append_row(t.path(), &row("a.x")).unwrap();
         let mut f = std::fs::OpenOptions::new()
             .append(true)
             .open(t.path().join(ROWS))
             .unwrap();
-        f.write_all(b"{\"design_id\": \"pulp/b.y\", \"cel").unwrap();
+        f.write_all(b"{\"design_id\": \"b.y\", \"cel").unwrap();
         assert_eq!(read_rows(t.path()).unwrap().len(), 1);
         f.write_all(b"\n").unwrap();
-        append_row(t.path(), &row("pulp/c.z")).unwrap();
+        append_row(t.path(), &row("c.z")).unwrap();
         let e = read_rows(t.path()).unwrap_err().to_string();
         assert!(e.contains("rows.jsonl line 2"), "{e}");
     }
@@ -255,22 +255,20 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let mut head = crate::pulp::pnr::tests::sweep();
         head.rows.clear();
-        head.missing = ["pulp/a.x", "pulp/b.y", "pulp/c.z"]
-            .map(str::to_owned)
-            .to_vec();
+        head.missing = ["a.x", "b.y", "c.z"].map(str::to_owned).to_vec();
         write_head(t.path(), &head).unwrap();
         // Finished out of the plan order, as with two jobs at once.
-        append_row(t.path(), &row("pulp/c.z")).unwrap();
-        append_row(t.path(), &row("pulp/a.x")).unwrap();
+        append_row(t.path(), &row("c.z")).unwrap();
+        append_row(t.path(), &row("a.x")).unwrap();
         let s = assemble(t.path()).unwrap();
         assert_eq!(
             s.rows
                 .iter()
                 .map(|r| r.design_id.as_str())
                 .collect::<Vec<_>>(),
-            ["pulp/a.x", "pulp/c.z"]
+            ["a.x", "c.z"]
         );
-        assert_eq!(s.missing, ["pulp/b.y"]);
+        assert_eq!(s.missing, ["b.y"]);
         // The head file never holds rows.
         assert_eq!(read_head(t.path()).unwrap().unwrap().rows, []);
         let e = assemble(&t.path().join("none")).unwrap_err().to_string();
@@ -279,13 +277,11 @@ mod tests {
 
     #[test]
     fn a_restart_runs_the_designs_without_a_row_and_keeps_the_order_of_the_plan() {
-        let planned: Vec<String> = ["pulp/a.x", "pulp/b.y", "pulp/c.z", "pulp/d.w"]
-            .map(str::to_owned)
-            .to_vec();
+        let planned: Vec<String> = ["a.x", "b.y", "c.z", "d.w"].map(str::to_owned).to_vec();
         // The first attempt finished the third and the first design before the machine was lost.
-        let first = vec![row("pulp/c.z"), row("pulp/a.x")];
+        let first = vec![row("c.z"), row("a.x")];
         let todo = unfinished(&planned, &first);
-        assert_eq!(todo, ["pulp/b.y", "pulp/d.w"]);
+        assert_eq!(todo, ["b.y", "d.w"]);
         // The second attempt runs those and the result has all four in the order of the plan.
         let second: Vec<Row> = todo.iter().map(|i| row(i)).collect();
         let all = in_plan_order(first.into_iter().chain(second).collect(), &planned);

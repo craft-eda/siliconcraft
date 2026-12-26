@@ -26,9 +26,8 @@ first = "cts_check"
 name = "routing"
 first = "groute"
 
-# The defaults. `elaborate` and `synth`: the most costly of the six designs of the nightly route
-# list in the recorded runs of the last two weeks (`bench/results/corpus/pulp/sc-pnr-sky130/`,
-# the CPU time of the steps of the stage, the largest of the six runs: cvfpu.full). `placement` is the
+# The defaults. `elaborate` and `synth` are ceilings that stop a run that does not end, wide enough
+# for designs that were never measured; the cost of a design is in its rows. `placement` is the
 # row of the stage before the split (synthesis and placement together, ibex.full), so it is an
 # upper bound of placement alone; replace it with a measured row. The timing repair steps
 # (`timing_gp` and `timing_legal` in placement, `io_latency`, `timing_cts` and `timing_hold` in cts)
@@ -40,22 +39,22 @@ first = "groute"
 # (below the default, so no variant needs its own).
 
 [kit.sky130.default.elaborate]
-commit = "8a4d1689b"
-date = "2026-12-05"
-loadavg = "3.73/3.36"
-design = "cvfpu.full"
-measured_cpu_s = 5.9
-margin = 1.25
-note = "load, read and elaborate of the recorded run 20261205T083703Z (5.7 s) and its step constraints (0.2 s), which the recorded flow ran after clock_gate and which the synth row counts too; the largest of the six runs of the nightly list since 2026-11-23"
+commit = "0b79e884f"
+date = "2026-12-26"
+loadavg = "29.49/364.52"
+design = "ara.default"
+measured_cpu_s = 198.5
+margin = 18.0
+note = "the most of seven designs measured, with a wide margin: one ceiling of about an hour for every design, most of them not measured"
 
 [kit.sky130.default.synth]
-commit = "3005b96c5"
-date = "2026-12-01"
-loadavg = "5.27/3.23"
-design = "cvfpu.full"
-measured_cpu_s = 571.8
-margin = 1.25
-note = "the steps lower to flatten of the recorded run 20261201T082932Z (check 291 s of it), the largest of the six runs of the nightly list since 2026-11-23"
+commit = "0b79e884f"
+date = "2026-12-26"
+loadavg = "29.49/364.52"
+design = "ara.default"
+measured_cpu_s = 3390.6
+margin = 4.25
+note = "the most of seven designs measured (831098 cells, peak 4173 MiB), with a wide margin: one ceiling of about four hours for every design, most of them not measured"
 
 [kit.sky130.default.placement]
 commit = "3b5e30d28"
@@ -246,90 +245,3 @@ design = "cva6.default"
 measured_cpu_s = 15849.0
 margin = 1.25
 note = "scaled: cva6.default route 5016.1 s times the cell ratio 3.1594, rounded up; not measured on the flow"
-
-# The synth and elaborate rows of the designs that run to `synth` in the nightly: one run each of
-# `bench corpus pnr --to synth` at 8 threads on the commit of the row, with the host as loaded as
-# the `loadavg` says (other jobs ran at the same time, so the CPU time of the steps is above what an
-# idle host gives). The elaborate row is only for a design above the default.
-
-[kit.sky130.variant."ara.default".elaborate]
-commit = "0b79e884f"
-date = "2026-12-26"
-loadavg = "29.49/364.52"
-design = "ara.default"
-measured_cpu_s = 198.5
-margin = 1.25
-note = "bench corpus pnr --to synth --jobs 1 --threads 8 --mem-cap 40 --cpu-limit 14400 on this commit; 831098 cells, peak 4173 MiB, 2241 s wall for the run; the load was that of a shared host"
-
-[kit.sky130.variant."ara.default".synth]
-commit = "0b79e884f"
-date = "2026-12-26"
-loadavg = "29.49/364.52"
-design = "ara.default"
-measured_cpu_s = 3390.6
-margin = 1.25
-note = "bench corpus pnr --to synth --jobs 1 --threads 8 --mem-cap 40 --cpu-limit 14400 on this commit; 831098 cells, peak 4173 MiB, 2241 s wall for the run; the load was that of a shared host"
-
-[kit.sky130.variant."cheshire.default".elaborate]
-commit = "0b79e884f"
-date = "2026-12-26"
-loadavg = "28.81/209.95"
-design = "cheshire.default"
-measured_cpu_s = 44.0
-margin = 1.25
-note = "bench corpus pnr --to synth --jobs 1 --threads 8 --mem-cap 40 --cpu-limit 14400 on this commit; 470493 cells, peak 2041 MiB, 624 s wall for the run; the load was that of a shared host"
-
-[kit.sky130.variant."cheshire.default".synth]
-commit = "0b79e884f"
-date = "2026-12-26"
-loadavg = "28.81/209.95"
-design = "cheshire.default"
-measured_cpu_s = 1289.8
-margin = 1.25
-note = "bench corpus pnr --to synth --jobs 1 --threads 8 --mem-cap 40 --cpu-limit 14400 on this commit; 470493 cells, peak 2041 MiB, 624 s wall for the run; the load was that of a shared host"
-
-[kit.sky130.variant."cva6.default".elaborate]
-commit = "0b79e884f"
-date = "2026-12-26"
-loadavg = "46.25/29.23"
-design = "cva6.default"
-measured_cpu_s = 12.8
-margin = 1.25
-note = "bench corpus pnr --to synth --jobs 1 --threads 8 --mem-cap 40 --cpu-limit 14400 on this commit; 185295 cells, peak 1158 MiB, 368 s wall for the run; the load was that of a shared host"
-
-[kit.sky130.variant."cva6.default".synth]
-commit = "0b79e884f"
-date = "2026-12-26"
-loadavg = "46.25/29.23"
-design = "cva6.default"
-measured_cpu_s = 830.4
-margin = 1.25
-note = "bench corpus pnr --to synth --jobs 1 --threads 8 --mem-cap 40 --cpu-limit 14400 on this commit; 185295 cells, peak 1158 MiB, 368 s wall for the run; the load was that of a shared host"
-
-[kit.sky130.variant."ibex.full".synth]
-commit = "0b79e884f"
-date = "2026-12-26"
-loadavg = "46.32/22.90"
-design = "ibex.full"
-measured_cpu_s = 509.9
-margin = 1.25
-note = "bench corpus pnr --to synth --jobs 1 --threads 8 --mem-cap 40 --cpu-limit 14400 on this commit; 174010 cells, peak 907 MiB, 134 s wall for the run; the load was that of a shared host"
-
-[kit.sky130.variant."ita.default".synth]
-commit = "0b79e884f"
-date = "2026-12-26"
-loadavg = "22.90/36.87"
-design = "ita.default"
-measured_cpu_s = 997.7
-margin = 1.25
-note = "bench corpus pnr --to synth --jobs 1 --threads 8 --mem-cap 40 --cpu-limit 14400 on this commit; 351505 cells, peak 1980 MiB, 509 s wall for the run; the load was that of a shared host"
-
-[kit.sky130.variant."opope.default".synth]
-commit = "0b79e884f"
-date = "2026-12-26"
-loadavg = "36.87/30.93"
-design = "opope.default"
-measured_cpu_s = 751.1
-margin = 1.25
-note = "bench corpus pnr --to synth --jobs 1 --threads 8 --mem-cap 40 --cpu-limit 14400 on this commit; 312868 cells, peak 1427 MiB, 276 s wall for the run; the load was that of a shared host"
-

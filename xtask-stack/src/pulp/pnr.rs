@@ -4925,11 +4925,7 @@ fn flow_cts_and_wire(
 /// the commit time and the target, so every attempt of a nightly on that commit has the same one
 /// (`--run-dir`, `--resume`, `bench rows`).
 pub(crate) fn run_dir_of(commit_secs: u64, kit: Kit) -> PathBuf {
-    PathBuf::from(super::set::logs_dir()).join(format!(
-        "{}-{}",
-        utc_stamp(commit_secs),
-        target(kit)
-    ))
+    PathBuf::from(super::set::LOGS_DIR).join(format!("{}-{}", utc_stamp(commit_secs), target(kit)))
 }
 
 /// Prints the run folder of the sweep on `sha` (`bench corpus pnr-dir`).
@@ -5185,7 +5181,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let planned: Vec<String> = items
         .iter()
         .filter_map(|i| match i {
-            front_run::Item::Plain(v) => Some(super::set::design_id(&v.id)),
+            front_run::Item::Plain(v) => Some(v.id.clone()),
             _ => None,
         })
         .collect();
@@ -5218,7 +5214,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let unfinished = rows::unfinished(&planned, &resumed);
     let todo: Vec<usize> = (0..items.len())
         .filter(|&i| match &items[i] {
-            front_run::Item::Plain(v) => unfinished.contains(&super::set::design_id(&v.id)),
+            front_run::Item::Plain(v) => unfinished.contains(&v.id),
             _ => true,
         })
         .collect();
@@ -9308,7 +9304,7 @@ mod tests {
         let d = run_dir_of(1_798_243_200, Kit::Sky130);
         assert_eq!(
             d,
-            Path::new(&super::super::set::logs_dir()).join("20261226T000000Z-sc-pnr-sky130")
+            Path::new(super::super::set::LOGS_DIR).join("20261226T000000Z-sc-pnr-sky130")
         );
         assert!(
             run_dir_of(1_798_243_200, Kit::Asap7)
@@ -9386,13 +9382,13 @@ mod tests {
     fn the_notes_of_the_summary_count_the_designs_by_the_stage_asked_and_the_missing_ones() {
         let mut s = sweep();
         let mut a = empty_row();
-        a.design_id = "pulp/a.x".to_owned();
+        a.design_id = "a.x".to_owned();
         a.until = Some("synth".to_owned());
         let mut b = a.clone();
-        b.design_id = "pulp/b.y".to_owned();
+        b.design_id = "b.y".to_owned();
         b.status = Status::Timeout;
         let mut c = a.clone();
-        c.design_id = "pulp/c.z".to_owned();
+        c.design_id = "c.z".to_owned();
         c.until = Some("routing".to_owned());
         s.rows = vec![a, b, c];
         // `b` timed out at a step; no issue is known for the class, so the summary names it.
@@ -9402,15 +9398,15 @@ mod tests {
             s.notes(),
             [
                 "Ok up to the stage asked: routing 1 of 1, synth 1 of 2",
-                "New failures, no issue yet: 1 (pulp/b.y synth_check/timeout)"
+                "New failures, no issue yet: 1 (b.y synth_check/timeout)"
             ]
         );
         s.issues.insert("synth_check/timeout".to_owned(), 7);
         assert_eq!(s.notes().len(), 1);
-        s.missing = vec!["pulp/d.w".to_owned(), "pulp/e.v".to_owned()];
+        s.missing = vec!["d.w".to_owned(), "e.v".to_owned()];
         assert_eq!(
             s.notes()[1],
-            "Not run, the job was stopped: 2 designs (pulp/d.w, pulp/e.v)"
+            "Not run, the job was stopped: 2 designs (d.w, e.v)"
         );
         // A sweep that ended has no line about missing designs.
         s.missing.clear();

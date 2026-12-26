@@ -1393,7 +1393,7 @@ mod tests {
 
     #[test]
     fn the_stage_a_design_was_asked_to_run_is_the_field_of_the_row() {
-        let mut r = pnr::Row::blank("pulp/a.x", 1);
+        let mut r = pnr::Row::blank("a.x", 1);
         // A row from before the field ran the whole flow.
         assert_eq!(asked_until(&r), "routing");
         for stage in FLOW_STAGES {
