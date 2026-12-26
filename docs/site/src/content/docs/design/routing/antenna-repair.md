@@ -158,4 +158,14 @@ Timing, with the wires extracted before and after the repair: setup WNS -213.6 p
 
 On `cv32e40p.default` (sky130, same flow) the step takes 255 violations (met1 4, met2 3, met3 217, met4 19, met5 12) to 5 in round 1 (198 hops, 42 diodes, 115 nets routed again) and to 0 in round 2 (5 hops), with 0 rule violations and 0 open nets after each round. Wire grows from 805147005 to 805419780 DBU, vias from 150365 to 150928, cell instances from 20936 to 20978 and cell area from 158259.3 to 158364.4 square microns; setup WNS 394.1 to 396.2 ps, hold WNS 88.9 to 89.7 ps. The step takes 77.3 s wall and 680.5 s CPU, 3063 MiB at its peak (the detailed route of that run: 63.9 s wall, 830 s CPU). Without the repeated ECO run the first round left one net open and one rule violation, so it was taken back and the design kept its 255 violations.
 
+On `cvfpu.full` (sky130, 157850 nets with two terminals or more, the second saved layout above, which has 20 rule violations: 16 shorts, 3 metal spacings, 1 minimum area) the step runs with `fillers = remove` and stops with `clean` after three rounds:
+
+| Round | Violations before | after the hops | after the diodes and the ECO | Hops | Diodes | Nets with a diode | Rule violations | Open nets |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 6105 | 3262 | 130 | 2177 | 3952 | 1510 | 12 | 0 |
+| 2 | 130 | 43 | 17 | 52 | 56 | 23 | 11 | 0 |
+| 3 | 17 | 15 | 0 | 2 | 6 | 6 | 10 | 0 |
+
+Wire grows by 9638.6 um of 8.70 m (0.11 percent) and the vias by 11777 of 1.32 million (0.9 percent). The 10 rule violations left are shorts. The reference tool agrees with the result: its antenna checker finds no violation (7120186 entries matched, none on one side only; 1554 ratios differ beyond the printed digit, by 1.7 percent at most), its rule checker confirms the same 10 shorts and no other violation, and the independent connectivity check finds 0 of 157850 nets open. The whole script (load, checks, repair, DEF) takes 19366 s CPU on 12 threads and 14.8 GiB at its peak.
+
 The consumers of the repaired design: `route.extract` extracts the new vias and wires (264322 to 265035 nodes); `io.write_verilog` writes the 20 diodes, each with its `DIODE` pin on the net of the gate; `equiv.netlist` of the RTL against the post-route netlist proves 394 of 394 output bits once the physical-only cells (taps, fillers) and the diodes are taken out of the text, and refuses a netlist with the diodes (`EQV0325`: an instance of the netlist with no instance of that name in the RTL). The equivalence check pairs library cell instances by name and has no rule for a cell with no output pin.
