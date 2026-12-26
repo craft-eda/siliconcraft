@@ -49,6 +49,13 @@ pub struct Profile {
     pub image_family: Option<&'static str>,
 }
 
+/// The emergency stop of the benchmark VM in hours: the longest the nightly may run. The VM is
+/// deleted then, and the job (`timeout-minutes` of `bench` in `.github/workflows/bench-nightly.yml`)
+/// ends at the same time. It is no budget of the benchmark: each stage of each design has its own
+/// CPU limit (`bench/corpus/pnr-budgets.toml`) and the job has no other. A test checks the
+/// workflow against this number.
+pub const EMERGENCY_STOP_HOURS: i64 = 20;
+
 /// The base image: Debian 13.
 pub const DEBIAN: &str = "projects/debian-cloud/global/images/family/debian-13";
 
@@ -73,7 +80,7 @@ pub const PROFILES: [Profile; 2] = [
         boot: BootSource::Image(DEBIAN),
         boot_disk_gb: 50,
         cache_disk: true,
-        max_run_seconds: 4 * 3600,
+        max_run_seconds: EMERGENCY_STOP_HOURS * 3600,
         max_vms: 1,
         vm_prefix: "sc-bench-",
         image_family: None,
@@ -269,10 +276,41 @@ mod tests {
         assert_eq!(p.provisioning, Provisioning::Spot);
         assert_eq!(p.boot, BootSource::Image(DEBIAN));
         assert!(p.cache_disk);
-        assert_eq!(p.max_run_seconds, 14400);
+        assert_eq!(p.max_run_seconds, 72000);
         assert_eq!(p.max_vms, 1);
         assert_eq!(p.vm_prefix, "sc-bench-");
         assert_eq!(p.image_family, None);
+    }
+
+    /// The text of the first `timeout-minutes:` after `marker` in the workflow of the nightly.
+    fn timeout_after(marker: &str) -> i64 {
+        let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+        let path = std::path::Path::new(&dir).join("../.github/workflows/bench-nightly.yml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let at = text.find(marker).unwrap_or_else(|| panic!("no `{marker}` in the workflow"));
+        let rest = &text[at..];
+        let line = rest
+            .lines()
+            .find(|l| l.trim_start().starts_with("timeout-minutes:"))
+            .unwrap_or_else(|| panic!("no timeout-minutes after `{marker}`"));
+        line.split(':')
+            .nth(1)
+            .and_then(|v| v.split('#').next())
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or_else(|| panic!("a timeout that is no number: {line}"))
+    }
+
+    #[test]
+    fn the_job_ends_with_the_vm_and_the_sweep_ends_before_them() {
+        let vm = bench().max_run_seconds / 60;
+        assert_eq!(vm, EMERGENCY_STOP_HOURS * 60);
+        // The job timeout is the emergency stop: one number, here.
+        assert_eq!(timeout_after("\n  bench:\n"), vm);
+        // The sweep step stops earlier, so the steps after it (the rows, the upload and the pull
+        // request) still run: the VM boots and the runner starts before the job, and the build
+        // before the sweep takes time.
+        let sweep = timeout_after("name: Place and route");
+        assert!(sweep <= vm - 120 && sweep >= vm - 240, "{sweep} against {vm}");
     }
 
     #[test]

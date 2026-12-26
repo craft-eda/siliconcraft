@@ -1,0 +1,48 @@
+name: Connect to the NAS
+description: >
+  Starts a userspace Tailscale node that stays up for the later steps of the job and gives the
+  S3 endpoint of the NAS. The node is ephemeral: it leaves the tailnet when the machine ends.
+  Without the secret it only prints a notice and gives no endpoint.
+
+inputs:
+  oauth-secret:
+    description: The Tailscale OAuth client secret or auth key of the benchmark VMs.
+    required: false
+    default: ""
+
+outputs:
+  endpoint:
+    description: The S3 endpoint over the tailnet, empty when there is no connection.
+    value: ${{ steps.up.outputs.endpoint }}
+
+runs:
+  using: composite
+  steps:
+    - id: up
+      shell: nix develop .#nightly -c bash -eo pipefail {0}
+      env:
+        TS_BENCH_OAUTH_SECRET: ${{ inputs.oauth-secret }}
+      run: |
+        if [ -z "$TS_BENCH_OAUTH_SECRET" ]; then
+          echo "::notice::No connection to the NAS: TS_BENCH_OAUTH_SECRET is not set."
+          echo "endpoint=" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        # Userspace networking: no root and no TUN device. Only rclone goes through the HTTP
+        # proxy on localhost:1055. The daemon is detached so that it outlives this step.
+        sock="$RUNNER_TEMP/tailscaled.sock"
+        setsid nohup tailscaled --tun=userspace-networking --state=mem: --socket="$sock" \
+          --outbound-http-proxy-listen=localhost:1055 > "$RUNNER_TEMP/tailscaled.log" 2>&1 < /dev/null &
+        # An OAuth client secret needs the node flags in the key; an auth key carries them itself.
+        authkey="$TS_BENCH_OAUTH_SECRET"
+        case "$authkey" in
+          tskey-client-*) authkey="${authkey}?ephemeral=true&preauthorized=true" ;;
+        esac
+        tailscale --socket="$sock" up \
+          --authkey="$authkey" \
+          --advertise-tags=tag:bench-vm --hostname="bench-vm-${GITHUB_RUN_ID}-${RANDOM}" --timeout=120s
+        # The tailnet address does not depend on how the proxy resolves MagicDNS names.
+        ip=$(tailscale --socket="$sock" ip -4 nas || true)
+        endpoint=http://nas:3900
+        if [ -n "$ip" ]; then endpoint="http://$ip:3900"; fi
+        echo "endpoint=$endpoint" >> "$GITHUB_OUTPUT"

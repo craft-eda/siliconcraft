@@ -668,7 +668,10 @@ mod tests {
             s.instance_termination_action,
             Some(scheduling::InstanceTerminationAction::Delete)
         );
-        assert_eq!(s.max_run_duration.as_ref().unwrap().seconds, Some(14400));
+        assert_eq!(
+            s.max_run_duration.as_ref().unwrap().seconds,
+            Some(crate::profile::EMERGENCY_STOP_HOURS * 3600)
+        );
         assert_eq!(i.disks.len(), 2);
         let boot = &i.disks[0];
         assert_eq!(boot.boot, Some(true));

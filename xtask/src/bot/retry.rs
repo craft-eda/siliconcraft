@@ -49,8 +49,25 @@ fn open_issue() -> Result<Option<String>> {
     Ok((!n.is_empty()).then(|| n.to_owned()))
 }
 
+/// The line of the step output that tells the workflow whether a next attempt was started: the
+/// rows of a run with no next attempt are recorded from the bucket by the `cleanup` job.
+#[must_use]
+pub fn output_line(started: bool) -> String {
+    format!("next={started}\n")
+}
+
+fn set_output(started: bool) {
+    use std::io::Write as _;
+    if let Some(path) = std::env::var_os("GITHUB_OUTPUT")
+        && let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path)
+    {
+        let _ = f.write_all(output_line(started).as_bytes());
+    }
+}
+
 /// Runs the retry step.
 pub fn run(attempt: u32, cause: Cause, force: bool, run_url: &str) -> Result<()> {
+    set_output(next(attempt, cause).is_some());
     if let Some((attempt, provisioning)) = next(attempt, cause) {
         return cmd::run(
             "gh",
@@ -107,6 +124,12 @@ mod tests {
         for attempt in 1..=4 {
             assert_eq!(next(attempt, Cause::Other), None);
         }
+    }
+
+    #[test]
+    fn the_output_says_whether_a_next_attempt_started() {
+        assert_eq!(output_line(true), "next=true\n");
+        assert_eq!(output_line(false), "next=false\n");
     }
 
     #[test]
