@@ -300,7 +300,7 @@ impl Pass<NetlistSubject> for RecoverArea {
     clippy::struct_excessive_bools,
     reason = "one flag for each test fault"
 )]
-struct Faults {
+pub(crate) struct Faults {
     smallest_member: bool,
     rules_unchecked: bool,
     slack_unchecked: bool,
@@ -458,14 +458,14 @@ fn scan_block(
 }
 
 /// What the design-rule trial of a step reads.
-struct RuleCx<'a> {
-    drc: DrcReady<'a>,
-    ix: &'a DrcIndex<'a>,
-    calc: &'a StageCalc<'a>,
-    snap: &'a Snapshot,
-    libs: &'a LibSet,
-    at: &'a dyn sc_db::PlacementView,
-    fallback: Option<f64>,
+pub(crate) struct RuleCx<'a> {
+    pub(crate) drc: DrcReady<'a>,
+    pub(crate) ix: &'a DrcIndex<'a>,
+    pub(crate) calc: &'a StageCalc<'a>,
+    pub(crate) snap: &'a Snapshot,
+    pub(crate) libs: &'a LibSet,
+    pub(crate) at: &'a dyn sc_db::PlacementView,
+    pub(crate) fallback: Option<f64>,
 }
 
 /// Whether the design rules of the nets around `inst` hold with the cell `to`: each net an
@@ -475,7 +475,7 @@ struct RuleCx<'a> {
 /// held to the transition limit of the pin of `to`. A net the trial cannot read (no driver
 /// place, another driver, not a data net) refuses the step. Work: the pins of the nets of the
 /// instance.
-fn rules_hold(cx: &RuleCx<'_>, inst: InstId, to: LibCellId) -> Result<bool, Diagnostic> {
+pub(crate) fn rules_hold(cx: &RuleCx<'_>, inst: InstId, to: LibCellId) -> Result<bool, Diagnostic> {
     let d = &cx.snap.design;
     let tm = cx.drc.timer();
     let m = cx.libs.master(to);
@@ -552,7 +552,7 @@ fn rules_hold(cx: &RuleCx<'_>, inst: InstId, to: LibCellId) -> Result<bool, Diag
 /// nets the loads of their output nets drive (a slower edge at a load pin is a slower edge at
 /// its output). In net order, each once. The loads of a net are read from the graph of
 /// `timer`. Work: the pins of those nets.
-fn nets_around(
+pub(crate) fn nets_around(
     timer: &sc_timing::Timer,
     snap: &Snapshot,
     libs: &LibSet,
@@ -636,34 +636,34 @@ fn cells_around(timer: &sc_timing::Timer, snap: &Snapshot, insts: &[InstId]) -> 
 
 /// What the timer says of a state: the figures the keep rule compares, the design-rule
 /// violations on the nets asked and the hold endpoints below zero.
-struct Judged {
-    f: Figures,
-    rules: BTreeSet<RuleKey>,
-    hold: Vec<(usize, f64)>,
+pub(crate) struct Judged {
+    pub(crate) f: Figures,
+    pub(crate) rules: BTreeSet<RuleKey>,
+    pub(crate) hold: Vec<(usize, f64)>,
 }
 
 /// One design-rule violation as the keep rule reads it: the net of the graph, the pin, the
 /// class and the edge. A resize changes no pin and no net, so the key of a violation is the
 /// same before and after the commit of a part.
-type RuleKey = (u32, VertexId, DrcClass, Option<Rf>);
+pub(crate) type RuleKey = (u32, VertexId, DrcClass, Option<Rf>);
 
 /// The session of one run: the knobs, the library tables and the timer.
-struct Run<'a> {
-    sizes: Sizes,
-    vt: VtMap,
-    rules: Rules,
-    margin_ps: f64,
-    margin_fixed: i64,
-    ripple_ps: f64,
-    max_passes: u32,
-    check: bool,
-    faults: Faults,
-    timing: &'a mut Timing,
+pub(crate) struct Run<'a> {
+    pub(crate) sizes: Sizes,
+    pub(crate) vt: VtMap,
+    pub(crate) rules: Rules,
+    pub(crate) margin_ps: f64,
+    pub(crate) margin_fixed: i64,
+    pub(crate) ripple_ps: f64,
+    pub(crate) max_passes: u32,
+    pub(crate) check: bool,
+    pub(crate) faults: Faults,
+    pub(crate) timing: &'a mut Timing,
 }
 
 impl Run<'_> {
     /// The timer at the latest snapshot of `cx`, read for `nets`.
-    fn judge(&mut self, cx: &mut Cx<'_>, nets: &[NetId]) -> Result<Judged, Diagnostic> {
+    pub(crate) fn judge(&mut self, cx: &mut Cx<'_>, nets: &[NetId]) -> Result<Judged, Diagnostic> {
         let snap = cx.db.snapshot();
         let at = DesignPlacement::of(cx.db.id(), &snap);
         // The notes of a timer this call built (the pass ran first, or alone) are raised once.
@@ -696,7 +696,7 @@ impl Run<'_> {
 
     /// The design-rule violations on `nets` at the latest snapshot of `cx`: the one read of a
     /// try before its commit, whose figures are those of the state before it.
-    fn rules_on(
+    pub(crate) fn rules_on(
         &mut self,
         cx: &mut Cx<'_>,
         nets: &[NetId],
@@ -737,7 +737,7 @@ fn figures(f: &Figures, area_um2: f64) -> RecoverFigures {
     }
 }
 
-fn show_ps(v: Option<f64>) -> String {
+pub(crate) fn show_ps(v: Option<f64>) -> String {
     v.map_or_else(|| "none".to_owned(), |v| format!("{v:.3}"))
 }
 
@@ -783,7 +783,7 @@ fn worse_by_with(
 
 /// The key and the rules of the timer of the pass: those of the setup repair, so the phases of
 /// `optimize` share one timer.
-fn timer_key(env: &Env) -> Result<(TimingKey, Rules), Diagnostic> {
+pub(crate) fn timer_key(env: &Env) -> Result<(TimingKey, Rules), Diagnostic> {
     let ok = OptKnobs::from_values(&env.knobs)?;
     let bk = OptBufferKnobs::from_values(&env.knobs)?;
     let mut key = TimingKey::of(env)?;
@@ -1608,8 +1608,7 @@ fn commit(
     part: &[Step],
     run: &Run<'_>,
 ) -> Result<(), Diagnostic> {
-    let design = &snap.design;
-    let mut resizes: Vec<ResizePlan> = part
+    let resizes: Vec<ResizePlan> = part
         .iter()
         .map(|s| ResizePlan {
             inst: s.inst,
@@ -1617,6 +1616,21 @@ fn commit(
             to: s.to,
         })
         .collect();
+    commit_resizes(cx, hs, snap, libs, resizes, run.check, "recover_area")
+}
+
+/// Resizes in one transaction, in instance order, after the independent check with `check` on;
+/// `label` names the commit. The area recovery and the setup sizing share it.
+pub(crate) fn commit_resizes(
+    cx: &mut Cx<'_>,
+    hs: Option<&mut HierState>,
+    snap: &Snapshot,
+    libs: &LibSet,
+    mut resizes: Vec<ResizePlan>,
+    check: bool,
+    label: &'static str,
+) -> Result<(), Diagnostic> {
+    let design = &snap.design;
     resizes.sort_by_key(|r| r.inst);
     // A resize adds no instance and no net: no name is read, so nothing is scanned.
     let mut names = Names::none();
@@ -1634,14 +1648,14 @@ fn commit(
         drop(txn);
         return Err(e);
     }
-    if let (true, Some(hs)) = (run.check, hs) {
+    if let (true, Some(hs)) = (check, hs) {
         let hier = hs.get(snap.epoch, design, libs)?;
         if let Err(e) = crate::verify(&hier, &txn) {
             drop(txn);
             return Err(e);
         }
         let delta = crate::HierDelta::of(design, txn.design(), txn.ops());
-        let change = txn.commit("recover_area");
+        let change = txn.commit(label);
         hs.commit = Some((snap.epoch, change.epoch, delta));
         hs.keep(hier, snap.epoch);
         for n in change.notes {
@@ -1649,7 +1663,7 @@ fn commit(
         }
         return Ok(());
     }
-    let change = txn.commit("recover_area");
+    let change = txn.commit(label);
     for n in change.notes {
         cx.env.emit(n);
     }
