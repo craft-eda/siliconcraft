@@ -923,9 +923,13 @@ fn unhonoured_in(r: &LayerRules) -> Vec<&'static str> {
     out
 }
 
-/// True when the layer has a routing spacing table of the kind `is`.
-fn has_table(r: &LayerRules, is: fn(&RoutingTableKind) -> bool) -> bool {
-    r.routing_spacing_tables.iter().any(|t| is(&t.kind))
+/// True when the layer has a routing spacing table of the kind `is` with a `SAMEMASK` or
+/// `MASK` clause, which the rule checker does not check.
+fn has_masked_table(r: &LayerRules, is: fn(&RoutingTableKind) -> bool) -> bool {
+    r.routing_spacing_tables.iter().any(|t| {
+        is(&t.kind)
+            && (t.same_mask || matches!(t.kind, RoutingTableKind::TwoWidths { mask: Some(_), .. }))
+    })
 }
 
 /// The stored property, size, cut and antenna rules of a layer, by name: none of them is used
@@ -942,17 +946,17 @@ fn unused_in(r: &LayerRules) -> Vec<&'static str> {
         ("LEF58_PITCH", r.pitch.is_some()),
         (
             "LEF58_SPACINGTABLE PARALLELRUNLENGTH",
-            has_table(r, |k| {
+            has_masked_table(r, |k| {
                 matches!(k, RoutingTableKind::ParallelRunLength { .. })
             }),
         ),
         (
             "LEF58_SPACINGTABLE TWOWIDTHS",
-            has_table(r, |k| matches!(k, RoutingTableKind::TwoWidths { .. })),
+            has_masked_table(r, |k| matches!(k, RoutingTableKind::TwoWidths { .. })),
         ),
         (
             "LEF58_SPACINGTABLE DIRECTIONALSPANLENGTH",
-            has_table(r, |k| {
+            has_masked_table(r, |k| {
                 matches!(k, RoutingTableKind::DirectionalSpanLength(_))
             }),
         ),
@@ -1167,7 +1171,7 @@ mod tests {
     }
 
     #[test]
-    fn a_routing_spacing_table_is_named_by_its_form_and_mapped() {
+    fn a_routing_spacing_table_with_a_mask_clause_is_named_by_its_form_and_all_are_mapped() {
         let table = |kind| RoutingSpacingTable {
             wrong_direction: true,
             same_mask: false,
@@ -1185,7 +1189,14 @@ mod tests {
             }],
         })];
         assert!(!r.is_empty());
-        assert_eq!(unused_in(&r), ["LEF58_SPACINGTABLE TWOWIDTHS"]);
+        // The rule checker reads a table without a mask clause.
+        assert_eq!(unused_in(&r), Vec::<&str>::new());
+        let mut masked = r.clone();
+        if let RoutingTableKind::TwoWidths { mask, .. } = &mut masked.routing_spacing_tables[0].kind
+        {
+            *mask = Some(1);
+        }
+        assert_eq!(unused_in(&masked), ["LEF58_SPACINGTABLE TWOWIDTHS"]);
         assert_eq!(unhonoured_in(&r), Vec::<&str>::new());
         // The lengths of a property table go through the second function.
         let m: LayerRules = r.map_split(&mut |v| v, &mut |v| v * 10, &mut |l| *l);
@@ -1210,6 +1221,10 @@ mod tests {
                 rows: Vec::new(),
             })),
         ];
+        assert_eq!(unused_in(&r), Vec::<&str>::new());
+        for t in &mut r.routing_spacing_tables {
+            t.same_mask = true;
+        }
         assert_eq!(
             unused_in(&r),
             [

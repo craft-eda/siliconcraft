@@ -35,7 +35,7 @@ A rule the library does not model drops its statement with a "rule lost" note (`
 
 ## Routing spacing tables
 
-The routing layer tables of `LEF58_SPACINGTABLE` are read into their own list, not into `spacing_tables`: the readers of the classic list take a table as one that applies to every shape, which these tables with their clauses do not. No query or check uses them, so `DB0041` names each form on each layer that has one. The grammar and the meaning of the fields are those of the references: `PARALLELRUNLENGTH` [@lefdef58nov24, pp. 846 to 849], `TWOWIDTHS` [@lefdef58nov24, pp. 844 to 845] and `DIRECTIONALSPANLENGTH` [@lefdef58nov24, pp. 835 to 839]; the 6.0 edition has the same text on the same pages [@lefdef60nov24, pp. 835 to 849]. A statement ends at its `;`, so one string can hold several tables, and a layer can give the property more than once.
+The routing layer tables of `LEF58_SPACINGTABLE` are read into their own list, not into `spacing_tables`: the readers of the classic list take a table as one that applies to every shape, which these tables with their clauses do not. The rule query of `sc-drc` reads them ([Rule checker](/design/routing/rule-checker/#routing-spacing-tables)); a table with `SAMEMASK` or `MASK` is not checked, and `DB0041` names its form on each layer that has one. The grammar and the meaning of the fields are those of the references: `PARALLELRUNLENGTH` [@lefdef58nov24, pp. 846 to 849], `TWOWIDTHS` [@lefdef58nov24, pp. 844 to 845] and `DIRECTIONALSPANLENGTH` [@lefdef58nov24, pp. 835 to 839]; the 6.0 edition has the same text on the same pages [@lefdef60nov24, pp. 835 to 849]. A statement ends at its `;`, so one string can hold several tables, and a layer can give the property more than once.
 
 The clauses that the library does not hold, and what losing each does:
 
@@ -48,7 +48,7 @@ The clauses that the library does not hold, and what losing each does:
 | `PARALLELSPANLENGTH` | no | weaker | A supplement to the spacing by width [@lefdef58nov24, pp. 847 to 848]. |
 | `INFLUENCE` | no | weaker | The spacing between perpendicular wires near a wide wire [@lefdef58nov24, p. 593]. |
 
-`SAMEMASK` and `MASK` are stored and not interpreted. `EXACTSPANLENGTHSPACING`, `EXACTSPACING`, `EXACTSELFSPACING` and `SPACINGTOMINSPAN` only allow more than the table does, so a checker that ignores them is stricter.
+`SAMEMASK` and `MASK` are stored and not interpreted. `EXACTSPANLENGTHSPACING`, `EXACTSPACING`, `EXACTSELFSPACING`, `SPACINGTOMINSPAN` and `EXCEPTWITHIN` only allow more than the table does.
 
 ## Where the grammar comes from
 

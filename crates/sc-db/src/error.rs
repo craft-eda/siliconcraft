@@ -912,7 +912,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0041,
         summary: "layer property rule the router does not honour",
-        explanation: "A layer of the technology LEF has a stored rule from a `LEF58_*` property (end of line spacing, end of line keep-out, corner spacing, width table, pitch, right way on grid, rectangles only, cut class spacing table, cut class enclosure), a `MINSIZE` or `MINIMUMCUT` statement or an antenna statement, and neither the router nor the rule checker of the routing design uses it yet. `sc_db::library::unhonoured_rule_warnings` returns one warning for each layer and rule, after the `DB0038` warnings of the layer. The message names the layer and the rule. Severity: warning.",
+        explanation: "A layer of the technology LEF has a stored rule from a `LEF58_*` property (end of line spacing, end of line keep-out, corner spacing, width table, pitch, right way on grid, rectangles only, cut class spacing table, cut class enclosure, routing spacing table with a `SAMEMASK` or `MASK` clause), a `MINSIZE` or `MINIMUMCUT` statement or an antenna statement, and neither the router nor the rule checker of the routing design uses it yet. `sc_db::library::unhonoured_rule_warnings` returns one warning for each layer and rule, after the `DB0038` warnings of the layer. The message names the layer and the rule. Severity: warning.",
     },
     CodeInfo {
         code: DB0043,

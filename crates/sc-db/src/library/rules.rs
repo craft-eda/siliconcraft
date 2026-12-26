@@ -358,8 +358,8 @@ pub struct CutTableEntry<L = Dbu> {
 /// of [`super::route::LayerRules::spacing_tables`]. A layer can have several tables, and
 /// classic ones beside them. The reference gives no order between them, so each is a
 /// requirement of its own: a pair of shapes that several tables cover needs the largest of
-/// their spacings, apart from the allowances of a span length table. The mask fields are
-/// stored as written and not interpreted. Comparisons with a table threshold are strict
+/// their spacings, apart from the allowances of a span length table. A table with a mask
+/// clause is not checked: the mask fields are stored as written and not interpreted. Comparisons with a table threshold are strict
 /// (`greater than`).
 ///
 /// A negative run length asks for the spacing in the `MAXXY` style: the edges are extended by
@@ -371,7 +371,8 @@ pub struct RoutingSpacingTable<L = Dbu> {
     /// the layer (`DIRECTION`), so it gives the spacing measured along that direction. For a
     /// span length table the one without it is for the other edges only, and the reference
     /// asks for both. For the two forms by width the reference does not say whether a table
-    /// without it (a classic `SPACINGTABLE` or one of these) also covers those edges.
+    /// without it (a classic `SPACINGTABLE` or one of these) also covers those edges; the rule
+    /// checker applies such a table on both axes.
     pub wrong_direction: bool,
     /// `SAMEMASK`: only between shapes of one mask.
     pub same_mask: bool,

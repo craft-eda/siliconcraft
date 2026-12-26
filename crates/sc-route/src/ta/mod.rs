@@ -295,7 +295,7 @@ impl<'a> Shared<'a> {
         let lib = usize::from(self.kit.layers[l].lib);
         self.kit
             .tech
-            .spacing(lib, i64::from(w1), i64::from(w2), i64::from(prl), true) as i32
+            .classic_spacing(lib, i64::from(w1), i64::from(w2), i64::from(prl), true) as i32
     }
 
     fn has_min_spacing(&self, l: usize) -> bool {

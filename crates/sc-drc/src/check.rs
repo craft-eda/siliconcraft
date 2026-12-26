@@ -18,7 +18,7 @@ use sc_core::geom::{Point, Rect};
 
 use crate::engine::{Engine, Poly};
 use crate::poly::{self, Dir, Edge, Piece};
-use crate::rules::Side;
+use crate::rules::{Axis, FacingEdge, Side, SpacingPair};
 use crate::shape::{Class, Owner};
 use crate::violation::{Measure, Rule, Violation};
 use sc_db::library::LayerKind;
@@ -68,6 +68,14 @@ fn axis(a0: i32, a1: i32, b0: i32, b1: i32) -> (i64, i64) {
     let lo = i64::from(a0.max(b0));
     let hi = i64::from(a1.min(b1));
     ((lo - hi).max(0), hi - lo)
+}
+
+/// The extent of `r` along `axis`.
+fn extent(r: Rect, axis: Axis) -> i64 {
+    match axis {
+        Axis::X => r.width(),
+        Axis::Y => r.height(),
+    }
 }
 
 /// The generalised intersection of two rectangles: their common part, or the space between
@@ -236,8 +244,8 @@ impl Engine {
         if mrs.is_empty() {
             return;
         }
-        let max_spc = i64::from(self.tech.max_spacing(l));
-        Self::pairs(&mut mrs, max_spc, |a, b| {
+        let reach = i64::from(self.tech.reach(l));
+        Self::pairs(&mut mrs, reach, |a, b| {
             if let Some(v) = self.metal_pair(layer, a, b)
                 && owns(region, v.rect.lo)
             {
@@ -400,7 +408,7 @@ impl Engine {
                 if a.owner.is_blockage() && b.owner.is_blockage() {
                     return None;
                 }
-                if abut && self.tech.spacing(l, a.width(), b.width(), 0, true) == 0 {
+                if abut && self.abutting_spacing(l, a, b) == 0 {
                     return None;
                 }
             }
@@ -440,12 +448,7 @@ impl Engine {
             });
         }
         let prl = px.max(py);
-        let req = self
-            .tech
-            .spacing(l, a.width(), b.width(), prl, a.owner != b.owner);
-        if dx * dx + dy * dy >= req * req {
-            return None;
-        }
+        let measure = self.too_close(layer, a, b, [(dx, px), (dy, py)])?;
         let kind = if prl <= 0 { 2 } else { u8::from(dx != 0) };
         if !self.has_poly_edge(layer, a, b, marker, kind, prl) {
             return None;
@@ -458,8 +461,125 @@ impl Engine {
             rect: marker,
             rule: Rule::MetalSpacing,
             owners: pair((a.owner, b.owner)),
-            measure: Some(Measure::gap(req, dx, dy)),
+            measure: Some(measure),
         })
+    }
+
+    /// The largest spacing between `a` and `b` where they abut: at a run length of 0.
+    fn abutting_spacing(&self, l: usize, a: &Mr, b: &Mr) -> i64 {
+        [Axis::X, Axis::Y]
+            .map(|axis| {
+                let q = SpacingPair {
+                    span: [a, b].map(|m| Some(extent(m.piece.rect, axis))),
+                    run: Some(0),
+                    ..SpacingPair::unknown(axis, a.width(), b.width())
+                };
+                self.tech.spacing(l, &q).largest()
+            })
+            .into_iter()
+            .fold(0, i64::max)
+    }
+
+    /// The measure of the spacing violation between `a` and `b`, which are apart: `gaps` holds
+    /// per axis the gap and the overlap. Each axis with a gap is asked about on its own.
+    fn too_close(&self, layer: u16, a: &Mr, b: &Mr, gaps: [(i64, i64); 2]) -> Option<Measure> {
+        let l = layer as usize;
+        let t = &self.tech.layers[l];
+        let [(dx, px), (dy, py)] = gaps;
+        let distance2 = dx * dx + dy * dy;
+        let different = a.owner != b.owner;
+        // The classic rules read one run length for the pair.
+        if t.tables.is_none() {
+            let prl = px.max(py);
+            let req = self
+                .tech
+                .classic_spacing(l, a.width(), b.width(), prl, different);
+            return (distance2 < req * req).then(|| Measure::gap(req, dx, dy));
+        }
+        // What the violated rules ask for between the shapes and along an axis.
+        let (mut euclid, mut maxxy) = (0, None::<(i64, i64)>);
+        for (axis, (along, _), (_, overlap)) in
+            [(Axis::X, gaps[0], gaps[1]), (Axis::Y, gaps[1], gaps[0])]
+        {
+            if along == 0 {
+                continue;
+            }
+            let mut q = SpacingPair {
+                axis,
+                width: [a.width(), b.width()],
+                span: [a, b].map(|m| Some(extent(m.piece.rect, axis))),
+                edge: [FacingEdge::Unknown; 2],
+                run: Some(overlap),
+                gap: Some(along),
+                different,
+            };
+            let mut r = self.tech.spacing(l, &q);
+            // Unknown edges ask for no less than any edge, so the edges of the polygons are
+            // looked up only for a pair that this finds too close.
+            if (distance2 < r.euclid * r.euclid || along < r.maxxy)
+                && t.tables.as_ref().is_some_and(|x| x.except_eol)
+            {
+                q.edge = [
+                    self.facing_edge(layer, a, b, axis),
+                    self.facing_edge(layer, b, a, axis),
+                ];
+                r = self.tech.spacing(l, &q);
+            }
+            if distance2 < r.euclid * r.euclid {
+                euclid = euclid.max(r.euclid);
+            }
+            if along < r.maxxy && maxxy.is_none_or(|m| m.0 < r.maxxy) {
+                maxxy = Some((r.maxxy, along));
+            }
+        }
+        if euclid > 0 {
+            return Some(Measure::gap(euclid, dx, dy));
+        }
+        maxxy.map(|(required, value)| Measure::Spacing { required, value })
+    }
+
+    /// The edge of the rectangle of `m` that faces `other` across a gap along `axis`, as an
+    /// edge of its polygon.
+    fn facing_edge(&self, layer: u16, m: &Mr, other: &Mr, axis: Axis) -> FacingEdge {
+        let r = m.piece.rect;
+        // The side of `r` towards `other`, its direction on a boundary (the polygon on its
+        // left) and the extent of the side.
+        let (dir, at, lo, hi) = match axis {
+            Axis::X if r.hi.x <= other.piece.rect.lo.x => (Dir::N, r.hi.x, r.lo.y, r.hi.y),
+            Axis::X => (Dir::S, r.lo.x, r.lo.y, r.hi.y),
+            Axis::Y if r.hi.y <= other.piece.rect.lo.y => (Dir::W, r.hi.y, r.lo.x, r.hi.x),
+            Axis::Y => (Dir::E, r.lo.y, r.lo.x, r.hi.x),
+        };
+        // The edge holds the whole side, so it holds the point of the side nearest to `other`.
+        // A query along the side would leave a local engine for a long shape, and the window
+        // would be built again.
+        let near = match axis {
+            Axis::X => Point {
+                x: at,
+                y: other.piece.rect.lo.y.clamp(lo, hi),
+            },
+            Axis::Y => Point {
+                x: other.piece.rect.lo.x.clamp(lo, hi),
+                y: at,
+            },
+        };
+        let point = Rect { lo: near, hi: near };
+        let mut found = FacingEdge::NoLineEnd;
+        self.for_edges(layer, point, |p, li, k| {
+            if p != m.poly {
+                return;
+            }
+            let e = self.polys[p as usize].geom.loops[li as usize][k as usize];
+            let (a, b) = e.ends();
+            let (line, from, to) = match axis {
+                Axis::X => (a.x, a.y, b.y),
+                Axis::Y => (a.y, a.x, b.x),
+            };
+            if e.dir == dir && line == at && from <= lo && to >= hi && e.convex_a && e.convex_b {
+                found = FacingEdge::LineEnd(e.len());
+            }
+        });
+        found
     }
 
     /// The reference checker's non-sufficient overlap: `a` and `b`, both at least the minimum

@@ -7,6 +7,10 @@
 //! quietly. A new rule source (the `LEF58_*` properties) adds a field to [`LayerTech`], fills it
 //! here and adds its check in `check.rs`; the router and the checker read the same field.
 //!
+//! [`Tech::spacing`] is the one query of the spacing between two shapes: the classic statements
+//! and the `LEF58_SPACINGTABLE` tables of routing layers ([`Tables`]). The checker, the router,
+//! track assignment and the power grid call it.
+//!
 //! The meanings follow the LEF/DEF 6.0 reference:
 //! - `SPACINGTABLE PARALLELRUNLENGTH`: row `i` applies when the width is greater than
 //!   `widths[i]` (row 0 always), column `j` when the parallel run length is greater than
@@ -25,10 +29,110 @@ use sc_core::geom::{Dbu, Rect};
 use sc_db::library::{
     CornerKind, CornerSpacing, CutClass, CutEnclosure, CutEnclosureKind, CutSameKind, CutSpacing,
     CutSpacingTable, Direction, EnclosureSide, EolKeepOut, EolLength, Layer, LayerKind, LayerRules,
-    MinimumCut, RangeThen, RightWayOnGridOnly, SpacingRule, SpacingTable, area_dbu2,
+    MinimumCut, RangeThen, RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind, SpacingRule,
+    SpacingTable, area_dbu2,
 };
 
 use crate::codes::RULE_NOT_CHECKED;
+pub use crate::tables::Tables;
+
+/// The axis along which a gap between two shapes is measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    /// The gap is along x.
+    X,
+    /// The gap is along y.
+    Y,
+}
+
+impl Axis {
+    /// The axis along the wires of a layer whose preferred direction is horizontal
+    /// (`horizontal`) or vertical.
+    #[must_use]
+    pub fn along(horizontal: bool) -> Axis {
+        if horizontal { Axis::X } else { Axis::Y }
+    }
+
+    /// The other axis.
+    #[must_use]
+    pub fn other(self) -> Axis {
+        match self {
+            Axis::X => Axis::Y,
+            Axis::Y => Axis::X,
+        }
+    }
+}
+
+/// The edge of a shape that faces the other one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FacingEdge {
+    /// The caller does not know the edge.
+    Unknown,
+    /// It is no end of line: a corner of it is not convex.
+    NoLineEnd,
+    /// An edge of this length between two convex corners: an end of line for a rule whose
+    /// width is above it.
+    LineEnd(i64),
+}
+
+/// What a caller knows about two shapes and the gap between them along one axis. A pair that
+/// is apart along both axes is asked about once per axis. A value the caller does not know is
+/// `None` or [`FacingEdge::Unknown`], and the answer is then the largest over every value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpacingPair {
+    /// The axis of the gap.
+    pub axis: Axis,
+    /// The width of each shape: its smaller extent.
+    pub width: [i64; 2],
+    /// The span length of each shape: its extent along `axis`.
+    pub span: [Option<i64>; 2],
+    /// The edge of each shape that faces the other across the gap.
+    pub edge: [FacingEdge; 2],
+    /// The parallel run length: the overlap of the shapes along the other axis, negative when
+    /// they are apart along it.
+    pub run: Option<i64>,
+    /// The gap along `axis`. With it, the allowances that depend on the gap are applied: a
+    /// table whose allowance holds asks for nothing. Without it they are not.
+    pub gap: Option<i64>,
+    /// True when the shapes have different owners (the `RANGE` rules apply only then).
+    pub different: bool,
+}
+
+impl SpacingPair {
+    /// Two shapes of two owners and widths `width1` and `width2` about which nothing else is
+    /// known.
+    #[must_use]
+    pub fn unknown(axis: Axis, width1: i64, width2: i64) -> Self {
+        SpacingPair {
+            axis,
+            width: [width1, width2],
+            span: [None, None],
+            edge: [FacingEdge::Unknown; 2],
+            run: None,
+            gap: None,
+            different: true,
+        }
+    }
+}
+
+/// The spacing a pair needs along an axis, by the way it is measured. A pair violates it when
+/// the distance between the shapes is below `euclid`, or the gap along the axis is below
+/// `maxxy` (a negative run length, the `MAXXY` style).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Required {
+    /// The distance between the shapes, corner to corner when they are apart along both axes.
+    pub euclid: i64,
+    /// The gap along the axis.
+    pub maxxy: i64,
+}
+
+impl Required {
+    /// The larger of the two: the spacing for a caller that keeps a rectangle free.
+    #[must_use]
+    pub fn largest(self) -> i64 {
+        self.euclid.max(self.maxxy)
+    }
+}
 
 /// A `SPACINGTABLE PARALLELRUNLENGTH` in DBU.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,6 +314,8 @@ pub struct LayerTech {
     pub cut_tables: Vec<CutSpacingTable>,
     /// The `LEF58_ENCLOSURE` rules this checker checks.
     pub cut_enclosure: Vec<CutEnclosure>,
+    /// The `LEF58_SPACINGTABLE` tables of a routing layer this checker checks.
+    pub tables: Option<Box<Tables>>,
 }
 
 /// The rules of a technology.
@@ -275,7 +381,43 @@ impl Tech {
                 cut_classes: r.cut_classes.clone(),
                 cut_tables: Vec::new(),
                 cut_enclosure: Vec::new(),
+                tables: None,
             };
+            let mut checked: Vec<&RoutingSpacingTable> = Vec::new();
+            for st in &r.routing_spacing_tables {
+                let (form, masked) = match &st.kind {
+                    RoutingTableKind::ParallelRunLength { .. } => (
+                        [
+                            "LEF58_SPACINGTABLE PARALLELRUNLENGTH",
+                            "LEF58_SPACINGTABLE PARALLELRUNLENGTH with SAMEMASK",
+                        ],
+                        st.same_mask,
+                    ),
+                    RoutingTableKind::TwoWidths { mask, .. } => (
+                        [
+                            "LEF58_SPACINGTABLE TWOWIDTHS",
+                            "LEF58_SPACINGTABLE TWOWIDTHS with SAMEMASK or MASK",
+                        ],
+                        st.same_mask || mask.is_some(),
+                    ),
+                    RoutingTableKind::DirectionalSpanLength(_) => (
+                        [
+                            "LEF58_SPACINGTABLE DIRECTIONALSPANLENGTH",
+                            "LEF58_SPACINGTABLE DIRECTIONALSPANLENGTH with SAMEMASK",
+                        ],
+                        st.same_mask,
+                    ),
+                };
+                if masked {
+                    skip(form[1]);
+                } else if !routing || st.fault().is_some() {
+                    skip(form[0]);
+                } else {
+                    checked.push(st);
+                }
+            }
+            let direction = l.direction.map(|d| Axis::along(d == Direction::Horizontal));
+            t.tables = Tables::new(&checked, direction).map(Box::new);
             for e in &r.eol_spacing {
                 let par = e.parallel_edge.as_ref();
                 let plain_par = par.is_none_or(|p| {
@@ -537,12 +679,31 @@ impl Tech {
         self.layers.get(l).map_or(&[], |t| t.min_step.as_slice())
     }
 
-    /// The required spacing between metal of widths `w1` and `w2` with parallel run length
-    /// `prl` (negative when the shapes do not overlap in either direction) on routing layer
-    /// `l`; `different` when the shapes have different owners (the `RANGE` rules apply only
-    /// then). 0 when the layer has no spacing rule.
+    /// The spacing the pair `q` needs on routing layer `l`: the largest of the classic rules
+    /// ([`Tech::classic_spacing`], at the run length of `q`) and of every `LEF58_SPACINGTABLE`
+    /// table that applies to the axis of `q`. 0 when the layer has no spacing rule.
     #[must_use]
-    pub fn spacing(&self, l: usize, w1: i64, w2: i64, prl: i64, different: bool) -> i64 {
+    pub fn spacing(&self, l: usize, q: &SpacingPair) -> Required {
+        let [w1, w2] = q.width;
+        // The rows of a classic table do not decrease: the longest run gives the largest value.
+        let run = q.run.unwrap_or(i64::MAX);
+        let mut out = Required {
+            euclid: self.classic_spacing(l, w1, w2, run, q.different),
+            maxxy: 0,
+        };
+        if let Some(tables) = self.layers.get(l).and_then(|t| t.tables.as_ref()) {
+            tables.apply(q, &mut out);
+        }
+        out
+    }
+
+    /// The part of [`Tech::spacing`] of the classic statements (`SPACING`, `RANGE` and the
+    /// `SPACINGTABLE`): between widths `w1` and `w2` at the parallel run length `prl`, negative
+    /// when the shapes do not overlap in either direction. The `RANGE` rules apply only when
+    /// the owners are `different`. A router that reads them at a run length of its own reads
+    /// the tables apart, by [`Tech::table_spacing`].
+    #[must_use]
+    pub fn classic_spacing(&self, l: usize, w1: i64, w2: i64, prl: i64, different: bool) -> i64 {
         let Some(t) = self.layers.get(l) else {
             return 0;
         };
@@ -561,6 +722,16 @@ impl Tech {
         req
     }
 
+    /// The part of [`Tech::spacing`] that the `LEF58_SPACINGTABLE` tables of layer `l` ask for;
+    /// `None` when the layer has none.
+    #[must_use]
+    pub fn table_spacing(&self, l: usize, q: &SpacingPair) -> Option<Required> {
+        let tables = self.layers.get(l)?.tables.as_ref()?;
+        let mut out = Required::default();
+        tables.apply(q, &mut out);
+        Some(out)
+    }
+
     /// The largest metal spacing of routing layer `l`.
     #[must_use]
     pub fn max_spacing(&self, l: usize) -> Dbu {
@@ -574,7 +745,24 @@ impl Tech {
         for &(_, _, s) in &t.ranges {
             m = m.max(s);
         }
-        m
+        m.max(t.tables.as_ref().map_or(0, |x| x.largest))
+    }
+
+    /// How far apart along x or y two shapes of layer `l` can be and still be too close:
+    /// [`Tech::max_spacing`], or the longer window of a negative run length.
+    #[must_use]
+    pub fn reach(&self, l: usize) -> Dbu {
+        self.max_spacing(l).max(self.maxxy_reach(l))
+    }
+
+    /// The largest magnitude of a negative run length of the tables of layer `l`; 0 for none.
+    /// Two shapes apart along both axes by less than it may be in one window.
+    #[must_use]
+    pub fn maxxy_reach(&self, l: usize) -> Dbu {
+        self.layers
+            .get(l)
+            .and_then(|t| t.tables.as_ref())
+            .map_or(0, |x| x.maxxy_reach)
     }
 
     /// The end-of-line rules of layer `l`.
@@ -663,7 +851,7 @@ impl Tech {
         let Some(t) = self.layers.get(l) else {
             return 0;
         };
-        let mut h = self.max_spacing(l);
+        let mut h = self.reach(l);
         for e in t.eol.iter().chain(&t.lef58_eol) {
             let par = e.parallel.map_or(0, |(s, w, _)| s.max(w));
             let near = e

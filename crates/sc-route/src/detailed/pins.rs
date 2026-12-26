@@ -310,7 +310,7 @@ impl WindowGraph {
                 let s = if cut {
                     bound
                 } else {
-                    kit.tech.spacing(usize::from(lib), pw, rw, 0, true) as i32
+                    kit.tech.classic_spacing(usize::from(lib), pw, rw, 0, true) as i32
                 };
                 let near = rect.lo.x - s < p.hi.x
                     && p.lo.x < rect.hi.x + s

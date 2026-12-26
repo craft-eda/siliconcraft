@@ -768,6 +768,12 @@ fn rails_around_the_macro_with(wide: i32, tables: bool) -> Vec<(i32, i32)> {
             rule: SpacingRule::Plain,
         }];
     }
+    rails_around_the_macro_of(rules)
+}
+
+/// The rails at the height of the pin of a macro placed across them, with the layer rules
+/// `rules`.
+fn rails_around_the_macro_of(rules: Vec<sc_db::library::LayerRules>) -> Vec<(i32, i32)> {
     let libs = libset_full(
         Vec::new(),
         vec![rule("V12", 0, 1, 2), rule("V23", 2, 3, 4)],
@@ -812,6 +818,24 @@ fn a_rail_stops_the_spacing_for_its_width_from_a_macro_pin() {
         rails_around_the_macro_with(0, false),
         [(0, 2900), (4100, 5000)]
     );
+}
+
+#[test]
+fn a_rail_stops_the_spacing_of_a_lef58_table_from_a_macro_pin() {
+    use sc_db::library::{LayerRules, RoutingSpacingTable, RoutingTableKind};
+    let mut rules = vec![LayerRules::default(); 5];
+    rules[0].routing_spacing_tables = vec![RoutingSpacingTable {
+        wrong_direction: false,
+        same_mask: false,
+        except_eol: None,
+        kind: RoutingTableKind::ParallelRunLength {
+            lengths: vec![0],
+            widths: vec![0],
+            spacing: vec![400],
+            except_within: vec![None],
+        },
+    }];
+    assert_eq!(rails_around_the_macro_of(rules), [(0, 2600), (4400, 5000)]);
 }
 
 #[test]

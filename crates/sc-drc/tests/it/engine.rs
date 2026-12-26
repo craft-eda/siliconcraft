@@ -2,7 +2,7 @@
 
 use sc_core::geom::{Point, Rect};
 use sc_db::library::{CutSpacing, Enclosure, EnclosureSide, Spacing, SpacingRule, SpacingTable};
-use sc_drc::rules::Side;
+use sc_drc::rules::{Axis, Side, SpacingPair};
 use sc_drc::shape::rect;
 use sc_drc::{Engine, Partition, Scope, Shape, Violation};
 
@@ -43,11 +43,18 @@ fn full_tech() -> sc_drc::Tech {
 fn the_queries_read_the_rules() {
     let t = full_tech();
     // Row by width greater than the threshold, column by run length greater than it.
-    assert_eq!(t.spacing(0, 100, 100, 1000, true), 100);
-    assert_eq!(t.spacing(0, 301, 100, 501, true), 200);
-    assert_eq!(t.spacing(0, 300, 100, 501, true), 100);
-    assert_eq!(t.spacing(0, 400, 100, 500, true), 100);
-    assert_eq!(t.spacing(2, 100, 100, 0, true), 120);
+    let at = |l, w1, w2, run| {
+        let q = SpacingPair {
+            run: Some(run),
+            ..SpacingPair::unknown(Axis::X, w1, w2)
+        };
+        t.spacing(l, &q).largest()
+    };
+    assert_eq!(at(0, 100, 100, 1000), 100);
+    assert_eq!(at(0, 301, 100, 501), 200);
+    assert_eq!(at(0, 300, 100, 501), 100);
+    assert_eq!(at(0, 400, 100, 500), 100);
+    assert_eq!(at(2, 100, 100, 0), 120);
     assert_eq!(t.max_spacing(0), 200);
     assert_eq!(t.min_width(0), Some(100));
     assert_eq!(t.layer(0).min_area, Some(30_000));

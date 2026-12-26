@@ -343,7 +343,7 @@ fn mark_pins_scan(
             let s = if cut {
                 kit.tech.cut_reach(usize::from(lib))
             } else {
-                kit.tech.spacing(usize::from(lib), pw, rw, 0, true) as i32
+                kit.tech.classic_spacing(usize::from(lib), pw, rw, 0, true) as i32
             };
             let p = pad.rect;
             let near = rect.lo.x - s < p.hi.x

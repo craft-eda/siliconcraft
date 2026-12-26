@@ -25,6 +25,7 @@ use sc_core::names::NameLookup;
 use sc_db::library::{LayerKind, ViaParams, ViaRule};
 use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Snapshot, ViaRef};
 use sc_drc::Tech;
+use sc_drc::rules::{Axis as GapAxis, SpacingPair};
 
 use super::core_ring::{Meets, RingNumbers, pad_paths, ring_paths};
 use super::data::{Axis, Built, LeftOut, PatternKind, PdnData, SegRec, Strategy, ViaArray, ViaRec};
@@ -318,7 +319,18 @@ const SIGNAL_PIN: NetId = NetId::new(u32::MAX);
 /// `tech` for the wider of the two widths and of [`unqueried_spacing`].
 fn spacing_for(tech: &Tech, libs: &LibSet, layer: usize, w: Dbu, other: Dbu) -> Dbu {
     let wide = w.max(other);
-    let queried = tech.spacing(layer, i64::from(wide), i64::from(wide), i64::MAX, true);
+    let w2 = i64::from(wide);
+    let mut queried = [GapAxis::X, GapAxis::Y]
+        .map(|axis| {
+            tech.spacing(layer, &SpacingPair::unknown(axis, w2, w2))
+                .largest()
+        })
+        .into_iter()
+        .fold(0, i64::max);
+    // A shape is grown in both directions, so a window of a negative run length is in it.
+    if queried > 0 {
+        queried = queried.max(i64::from(tech.maxxy_reach(layer)));
+    }
     let queried = Dbu::try_from(queried).unwrap_or(Dbu::MAX);
     queried.max(unqueried_spacing(libs, layer, wide))
 }

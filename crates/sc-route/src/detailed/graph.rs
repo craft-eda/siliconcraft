@@ -949,8 +949,8 @@ impl WindowGraph {
         let lib = usize::from(info.lib);
         let w = i64::from(info.width);
         let hw = info.width / 2;
-        let side = kit.tech.spacing(lib, w, rmin, r_along, true) as i32;
-        let end = kit.tech.spacing(lib, w, rmin, 0, true) as i32;
+        let side = kit.tech.classic_spacing(lib, w, rmin, r_along, true) as i32;
+        let end = kit.tech.classic_spacing(lib, w, rmin, 0, true) as i32;
         // Wire steps.
         {
             let g = &self.grids[l];
@@ -1085,11 +1085,11 @@ impl WindowGraph {
         self.ww_sites_near(kit, l, (al, ah, bl, bh), reach, |i, k, s| {
             sites.push((i, k, s));
         });
-        let end = kit.tech.spacing(lib, w, rmin, 0, true) as i32;
+        let end = kit.tech.classic_spacing(lib, w, rmin, 0, true) as i32;
         for (i, k, site) in sites {
             let c = self.grids[l].ww[k] as usize;
             let (a0, a1, b0, b1) = self.ww_box(kit, l, i, c);
-            let side = kit.tech.spacing(lib, w, rmin, i64::from(a1 - a0), true) as i32;
+            let side = kit.tech.classic_spacing(lib, w, rmin, i64::from(a1 - a0), true) as i32;
             let (gap_a, gap_b) = ((al - a1).max(a0 - ah), (bl - b1).max(b0 - bh));
             if gap_a < end && gap_b < side {
                 self.marks.put(slot(ww_kind(l, WW_SPACE), site), owner);
@@ -1174,7 +1174,7 @@ fn mark_sites(
 ) {
     let pw = pad.width().min(pad.height());
     let rw = rect.width().min(rect.height());
-    let s = tech.spacing(lib, pw, rw, 0, true) as i32;
+    let s = tech.classic_spacing(lib, pw, rw, 0, true) as i32;
     let (x0, x1) = (rect.lo.x - s - pad.hi.x, rect.hi.x + s - pad.lo.x);
     let (y0, y1) = (rect.lo.y - s - pad.hi.y, rect.hi.y + s - pad.lo.y);
     let (a0, a1, b0, b1) = if horizontal {

@@ -46,6 +46,7 @@ pub mod right_way;
 pub mod rules;
 pub mod shape;
 pub mod store;
+mod tables;
 pub mod violation;
 
 pub use codes::CODES;

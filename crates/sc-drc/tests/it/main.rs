@@ -21,5 +21,6 @@ mod lef58;
 mod measure;
 mod right_way;
 mod rules;
+mod spacing_tables;
 mod store;
 mod store_edit;

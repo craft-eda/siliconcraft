@@ -33,7 +33,7 @@ One code per rule kind. The meaning of each comes from the LEF/DEF reference [@l
 | `DRC0001` | Short | Different owners overlap or touch on a routing layer | The common part, one unit wider where it has no extent |
 | `DRC0002` | Cut short | Two cuts overlap or touch | The common part |
 | `DRC0003` | Minimum width | `WIDTH`, `MINWIDTH`: the slices of the polygon in each direction | The slice |
-| `DRC0004` | Metal spacing | `SPACINGTABLE PARALLELRUNLENGTH`, `SPACING`, `SPACING RANGE` | The space between two maximal rectangles |
+| `DRC0004` | Metal spacing | `SPACINGTABLE PARALLELRUNLENGTH`, `SPACING`, `SPACING RANGE`, the [routing spacing tables](#routing-spacing-tables) of `LEF58_SPACINGTABLE` | The space between two maximal rectangles |
 | `DRC0005` | End of line | `SPACING ENDOFLINE`, with `PARALLELEDGE` | The space between the line end and the metal |
 | `DRC0006` | Cut spacing | Cut `SPACING`, with `CENTERTOCENTER` or `SAMENET` | The space between the cuts |
 | `DRC0007` | Via enclosure | `ENCLOSURE`, with `ABOVE`, `BELOW`, `WIDTH` | The cut, on the metal layer |
@@ -53,7 +53,7 @@ One code per rule kind. The meaning of each comes from the LEF/DEF reference [@l
 
 `DRC0018` takes its rules from the widest metal rectangle of the owner that holds the cut (the rules of the largest `WIDTH` at most its width; none, no rule) and holds when any rectangle that holds the cut meets one of them, as the reference checker does [@openroad-drt-gc].
 
-A stored rule without a check gives the note `DRC0101` naming the layer and the statement. The rules with that note are the density rules, `MAXWIDTH`, `ENCLOSURE` with `EXCEPTEXTRACUT` or `LENGTH`, `MINSTEP` with a corner kind or a length sum, `LEF58_ENCLOSURE` with `EOL` or without a class, `LEF58_WIDTHTABLE`, `LEF58_RIGHTWAYONGRIDONLY` with `CHECKMASK` (the mask part; the on-track part is checked) or on a layer that is no routing layer, `LEF58_PITCH` and `MINSIZE`. The last four are also not in the shape checks of the reference checker [@openroad-drt-gc], so the gate has no list to compare them with. A new rule adds a field to `LayerTech`, fills it in `Tech::new` and adds its check in `check.rs` or `lef58.rs`, and the queries read the same field.
+A stored rule without a check gives the note `DRC0101` naming the layer and the statement. The rules with that note are the density rules, `MAXWIDTH`, `ENCLOSURE` with `EXCEPTEXTRACUT` or `LENGTH`, `MINSTEP` with a corner kind or a length sum, `LEF58_ENCLOSURE` with `EOL` or without a class, `LEF58_WIDTHTABLE`, `LEF58_RIGHTWAYONGRIDONLY` with `CHECKMASK` (the mask part; the on-track part is checked) or on a layer that is no routing layer, a routing `LEF58_SPACINGTABLE` table with `SAMEMASK` or `MASK` (one note per layer and form), `LEF58_PITCH` and `MINSIZE`. The last four are also not in the shape checks of the reference checker [@openroad-drt-gc], so the gate has no list to compare them with. A new rule adds a field to `LayerTech`, fills it in `Tech::new` and adds its check in `check.rs` or `lef58.rs`, and the queries read the same field.
 
 `DRC0020` is a rule of the wire, so it reads the regular path segments of the design and not the shapes of the engine: a via enclosure that is long in the preferred direction is no wire. The tracks are those of the design (`TRACKS`, else the default rule of the floorplan over the die); a layer with the rule and no tracks gives the note `DRC0106` and is not checked. Only a segment in the preferred direction is checked, so a short wrong-direction jog from an off-track via to the track passes, as does a via off the tracks; the rule asks for the right way on the grid, and the reference router builds no preferred-direction edge off the tracks of such a layer and allows an off-grid via at an access point only [@openroad-drt-grid]. The reference checker has no shape check for the rule, so there is nothing to compare the count with. The check is one parallel pass over the segment table in fixed chunks, the same at any thread count.
 
@@ -68,6 +68,37 @@ An owner is a net, the obstructions of an instance, a routing blockage, an uncon
 **Scope.** A shape outside the scope is fixed: a pair of two fixed shapes is not checked, and a shape rule needs a part of the polygon in the scope. `routed` is regular wiring, the scope of the reference checker; `wiring` adds special wiring, so the power grid is checked against itself and against the pins; `all` adds the shapes of cells and I/O pins.
 
 **Decision: the scope is a required parameter.** Evidence: on a sky130 design the pairs of two cell shapes are the library's matter and the reference checker leaves out every fixed pair, while a check of the power grid needs them in. Neither is a safe default. Revisit when: a flow always asks for the same value.
+
+## Routing spacing tables
+
+`Tech::spacing` is the one query of the spacing between two shapes of a routing layer. The checker, the detailed router, track assignment and the power grid call it, or its two parts `classic_spacing` and `table_spacing`. A caller asks about one axis of the gap and states what it knows: the widths, the span lengths, the facing edges, the parallel run length and the gap. For a value it does not know, the answer is the largest over every value. The tables are those of `LEF58_SPACINGTABLE` [@lefdef58nov24, pp. 835 to 849]; `Tech::new` compiles them into flat arrays, and a layer without them costs one test.
+
+- **Axis.** Each axis with a gap is read on its own. The run length for a gap along one axis is the overlap of the two shapes along the other, negative when they are apart. A pair apart along both axes is read for both.
+- **Span length** is the extent of a shape along the axis of the gap, not its width. The `EXCEPTJOGLENGTH` text calls the wrong way length of a wrong way jog its span length [@lefdef58nov24, pp. 837 to 838].
+- **Direction.** A `WRONGDIRECTION` table is for gaps along the `DIRECTION` of the layer. A span length table without it is for the other axis [@lefdef58nov24, p. 839]. For the two forms by width the reference does not say whether a table without it covers the gaps along the direction: it applies to both axes, also beside a `WRONGDIRECTION` table, and the larger value counts. A layer without a direction takes every table on both axes.
+- **Combination.** The largest of the classic rules and of every table that applies.
+- **Span length table.** Each shape takes the last row its span length exceeds, at the last column the run length exceeds, and the larger entry counts. A shape that exceeds no row asks for nothing, and no exceeded column means no requirement. An entry of 0 removes the requirement of the table from the pair. The rows have no order in spacing, so an unknown span length takes the largest over all rows.
+- **`PARALLELRUNLENGTH` and `TWOWIDTHS`** read as the classic tables: the first row and column always apply, and a run length of a row or column of `TWOWIDTHS` must be exceeded. The two widths are taken in both orders.
+- **Measure.** A column with a negative run length that is exceeded, with no positive overlap, is measured in the `MAXXY` style: a violation when the gap along the axis is below the spacing. A span length table measures every column so when the overlap is not positive. Otherwise the distance between the shapes counts, as for the classic rules. The search for pairs and the halo cover the longest negative run length, also beyond the largest spacing.
+- **`EXCEPTEOL`.** The table does not apply where the facing edge of either shape is an end of line edge of its polygon, between two convex corners and shorter than the value. A row of a span length table with `NOEXCEPTEOL` still applies, and one with `EOLSPACING` asks for that spacing.
+- **Allowances** relax their own table only. `SPACINGTOMINSPAN` lowers the threshold. `EXACTSPACING`, `EXACTSELFSPACING`, `EXACTSPANLENGTHSPACING` and `EXCEPTWITHIN` (when both values are below the spacing) depend on the gap, so the query applies them only when the caller gives it, as the checker does.
+
+**Decision: stricter where the reference is silent.** Besides the direction rule above, the edge length condition of the two `PARALLELRUNLENGTH` directions [@lefdef58nov24, p. 849] is not implemented: it takes the first column, and spacings do not decrease along a row, so ignoring it asks for no less. The reference checker has no check of these tables to compare with. Revisit when: a library's own checker or a reference result shows a pair that is legal and reported.
+
+A table with `SAMEMASK` or `MASK` is not checked, because shapes have no mask here.
+
+**Decision: the worst cases of a span length table are computed once, and the facing edges are looked up only for a pair that is too close.** A query with an unknown span length reads them from `Tables`, per `EXCEPTEOL`, column and row of the known shape, and does not go over the rows; the answers are the same (`the_query_reads_the_tables_as_a_naive_reading_does`). The checker first asks with unknown edges, which ask for no less, and then looks up the edge at the point of a side nearest to the other shape, which keeps the query inside the local engine of its window.
+
+Evidence: `route.global` and `route.detailed` on ibex (`ibex.minimal` of the pulp corpus, ASAP7, 14.5k instances), with invented tables on every routing layer: two `DIRECTIONALSPANLENGTH` tables of 8 rows by 6 columns with `EXCEPTEOL` and allowances and one `PARALLELRUNLENGTH` table of 6 by 6, every spacing at most 0.7 of the smallest classic spacing of its layer, so the routes are the same with and without them (the DEF is byte-identical). 192-core host, load average 20 to 68, CPU seconds, each 16-thread figure the mean of two runs back to back:
+
+| Run | Without tables | With tables, rows gone over and edges looked up for every pair | With tables |
+|---|---|---|---|
+| 16 threads, 4 repair iterations: CPU | 2040 | 2594 | 2037 |
+| 16 threads, 4 repair iterations: wall | 158 s | 199 s | 157 s |
+| 1 thread, row 0: CPU | 393 | 520 | 396 |
+| Peak RSS, 16 threads | 3.4 GB | 3.3 GB | 3.3 GB |
+
+The table evaluation is 0.14 % of the samples of a 1-thread run (0.9 % before). The rest of the earlier cost was check windows built again because the edge lookup along a long side left the local engine. What would change it: a router that knows more of a pair than it does now, or tables with far more rows.
 
 ## Geometry
 
