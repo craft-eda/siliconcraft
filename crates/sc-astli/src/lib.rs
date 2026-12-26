@@ -1,0 +1,126 @@
+//! The `SystemVerilog` frontend on the `astli` library, linked in-process.
+//!
+//! [`elaborate`] preprocesses, parses, checks and elaborates the sources of an [`Rtl`]
+//! (IEEE Std 1800-2023), lowers what the tops build to the word-level form of `astli` and gives
+//! it as Word IR. One op of `astli` becomes one fixed form of ops, or its value where constant
+//! operands decide it ([`sc_word::fold::decide`]). Two forms of `astli` stand for ops that only
+//! the Word IR has: a part at a product is an element of an array, and a concatenation with
+//! copies of the top bit or with zeros is an extension. Nothing else is recovered here.
+
+mod design;
+mod lower;
+
+use sc_api::diag::Diagnostic;
+use sc_frontend::rtl::Rtl;
+use sc_word::{WModuleId, WordIr};
+
+/// A top module and the values of its parameters.
+#[derive(Clone, Copy, Debug)]
+pub struct Top<'a> {
+    /// The module.
+    pub name: &'a str,
+    /// Each parameter that is set, by name, with the text of a literal.
+    pub parameters: &'a [(String, String)],
+}
+
+/// How much a [`Finding`] matters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    /// The sources have no result.
+    Error,
+    /// The result may not be what the sources mean.
+    Warning,
+    /// What the result leaves out.
+    Note,
+}
+
+/// A place in a source: a file by its logical path and bytes of its text.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Place {
+    /// The logical path.
+    pub path: String,
+    /// The first byte. Text that a macro gives is reported at the outermost use of a macro.
+    pub start: u32,
+    /// One past the last byte.
+    pub end: u32,
+}
+
+/// What `astli` or the lowering says of the sources.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    /// Where it is.
+    pub place: Place,
+    /// How much it matters.
+    pub severity: Severity,
+    /// The code of `astli`, or one of [`UNDRIVEN`] and [`IGNORED`].
+    pub code: &'static str,
+    /// The message.
+    pub message: String,
+}
+
+/// The code of a finding: bits that are read and that nothing drives.
+pub const UNDRIVEN: &str = "undriven";
+/// The code of a finding: a part of the sources that has no effect on the logic.
+pub const IGNORED: &str = "ignored";
+
+/// A construct that has no form in the Word IR.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsupported {
+    /// The construct in words, with the name of what it is about.
+    pub construct: String,
+    /// Where it is.
+    pub place: Place,
+}
+
+/// Why there is no Word IR.
+#[derive(Clone, Debug)]
+pub enum Failure {
+    /// The request does not fit the sources, for example a top that is not there.
+    Request(String),
+    /// The sources have errors: every finding of `astli`, warnings included.
+    Sources(Vec<Finding>),
+    /// The design uses constructs that have no form here: every one, so that nothing is left out
+    /// in silence.
+    Unsupported(Vec<Unsupported>),
+    /// The Word IR refuses an op: a word over its size limit, or a fault of this crate.
+    Word(Diagnostic),
+}
+
+/// The Word IR of a design.
+#[derive(Debug)]
+pub struct Elaborated {
+    /// The Word IR. It passes no verifier yet: the caller runs [`sc_word::verify()`], which finds
+    /// a combinational cycle too.
+    pub ir: WordIr,
+    /// The Word modules of the tops, in the order of the request.
+    pub tops: Vec<WModuleId>,
+    /// `(module, definition)` for each module that is not the first of its definition, sorted.
+    pub parameter_sets: Vec<(String, String)>,
+    /// The warnings and notes, in the order of the files.
+    pub findings: Vec<Finding>,
+}
+
+/// Elaborates `rtl` from `tops` and gives the Word IR of what they build.
+///
+/// Each source is a compilation unit of its own, as `CompilationUnit::PerFile` says. The result
+/// does not depend on the number of threads.
+///
+/// # Errors
+///
+/// [`Failure::Request`] when the sources hold VHDL or are one compilation unit of several files,
+/// or when a top or a parameter is not there; [`Failure::Sources`] when `astli` reports an error;
+/// [`Failure::Unsupported`] when a construct has no form in the Word IR; [`Failure::Word`] when
+/// the Word IR refuses an op.
+pub fn elaborate(rtl: &Rtl, tops: &[Top<'_>]) -> Result<Elaborated, Failure> {
+    let read = design::read(rtl)?;
+    let built = read.build(tops)?;
+    let mut findings = read.check(&built)?;
+    let lowered = lower::lower(&read, &built)?;
+    findings.extend(lowered.findings);
+    Ok(Elaborated {
+        ir: lowered.ir,
+        tops: lowered.tops,
+        parameter_sets: lowered.parameter_sets,
+        findings,
+    })
+}

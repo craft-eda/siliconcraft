@@ -30,6 +30,7 @@ multiple-versions = "warn"
 unknown-git = "deny"
 allow-git = [
   "https://github.com/craft-eda/downto",
+  "https://github.com/fischeti/astli",
   "https://github.com/silicon-org/molt-forked",
   "https://github.com/storytold/craft-libs",
   "https://github.com/storytold/egui.git",

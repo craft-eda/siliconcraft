@@ -1,0 +1,56 @@
+---
+title: sc-astli
+description: The SystemVerilog library astli, linked in-process.
+---
+
+Layer 2. It depends on `sc-frontend` of the same layer, whose bundle of sources it reads, and on `sc-kernel`.
+
+`sc-astli` links the SystemVerilog library `astli` and gives the Word IR of a design. `elaborate` takes the sources as an `Rtl` and the tops with their parameters, each as the text of a literal. It returns:
+
+| Part of `Elaborated` | Meaning |
+| --- | --- |
+| `ir` | The Word IR, not verified yet |
+| `tops` | The Word modules of the tops, in the order of the request |
+| `parameter_sets` | Each module that is not the first of its definition, with the name of that definition |
+| `findings` | The warnings of `astli`, and what the lowering says: `undriven` for bits that nothing drives, `ignored` for what has no effect |
+
+It returns a `Failure` when there is no result:
+
+| `Failure` | Meaning |
+| --- | --- |
+| `Request` | A top or a parameter is not there, a source is VHDL, or the sources are one compilation unit of several files. |
+| `Sources` | The sources have errors; every finding of `astli` is in it. |
+| `Unsupported` | The design uses constructs that have no form; every use is in it, with its file and byte range. |
+| `Word` | The Word IR refuses an op, for example a word over its size limit. |
+
+No command uses the crate. SystemVerilog designs are read through `sc-slang` and `sc-frontend`. It has no codes.
+
+## How it maps a design
+
+| `astli` | Word IR |
+| --- | --- |
+| Module with its parameter values | One module, callees first. The first of a definition has its name, the others get a suffix |
+| Port | One port for each element of an unpacked array and each member of an unpacked struct, named as by [sc-frontend](/crates/sc-frontend/) |
+| Register, latch | `reg`, `latch` with the name of its bits; a clock or reset of the other edge is inverted |
+| Asynchronous reset | `reg` with a constant reset value; an undefined bit of it is 0, with a finding |
+| Array of instances | One instance for each element, `name[i]` |
+| Part of a value at a computed place | `array_get` when the place is an index times the width of the part, else `shiftx` |
+| Value with a part replaced | `array_inject` in the same case, else a mask and the part, both shifted |
+| Concatenation with zeros on top, or with copies of the top bit | `zext`, `sext` |
+| Bits that nothing drives | `undef`, with a finding |
+
+An op whose constant operands decide it is replaced by its value, with the rules that the lowering of the exchange uses.
+
+## What is unsupported
+
+- `inout` ports, tri-state drivers and a net with two drivers
+- library cells and black boxes: each module needs its source
+- an asynchronous reset to a value that is no constant
+- names that reach into another module, and streaming concatenations as targets
+- a variable of a block that is read before it is written
+- one compilation unit of several files, and VHDL
+- a comment such as `synthesis translate_off`: the text after it is read
+
+Initial values and attributes, `keep` included, have no effect; each is a finding.
+
+Design page: [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/).
