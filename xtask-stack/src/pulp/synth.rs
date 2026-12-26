@@ -4443,7 +4443,13 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             mem_cap_mib: 1024,
             opensta: None,
         };
-        let (_, sets, _) = prepare(&env, &v, None).unwrap();
+        // The variant has no constraint file: a period gives it one clock.
+        let period = rtl_bench::Period {
+            ps: 10_000,
+            source: "test".to_owned(),
+            in_sdc: true,
+        };
+        let (_, sets, _) = prepare(&env, &v, Some(&period)).unwrap();
         assert!(
             !sets.iter().any(|s| s.starts_with("frontend.compat=")),
             "rtl-bench variant must not force the PULP compatibility mode: {sets:?}"
