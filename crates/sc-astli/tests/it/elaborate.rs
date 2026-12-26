@@ -2,10 +2,18 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use sc_astli::{Elaborated, Failure, IGNORED, Place, Severity, Top, UNDRIVEN, elaborate};
+use sc_astli::{
+    Elaborated, Failure, Finding, IGNORED, Options, Place, Severity, Top, UNCLOSED, UNDRIVEN,
+    elaborate,
+};
 use sc_frontend::exchange::bundle::CompilationUnit;
 use sc_frontend::rtl::{Rtl, RtlInput};
 use sc_word::{OpKind, WordIr};
+
+/// The options of a synthesis read.
+pub(crate) const READ: Options = Options {
+    translate_off: true,
+};
 
 pub(crate) fn rtl(sources: &[(&str, &str)]) -> Rtl {
     let owned = |(path, text): &(&str, &str)| ((*path).to_owned(), (*text).to_owned());
@@ -28,7 +36,7 @@ pub(crate) fn one(text: &str) -> Result<Elaborated, Failure> {
         name: "t",
         parameters: &[],
     };
-    elaborate(&rtl(&[("t.sv", text)]), &[top])
+    elaborate(&rtl(&[("t.sv", text)]), READ, &[top])
 }
 
 pub(crate) fn print(ir: &WordIr) -> String {
@@ -93,7 +101,7 @@ fn a_parameter_of_a_top_is_set_by_name() {
             name: "t",
             parameters: &parameters,
         };
-        elaborate(&rtl, &[top])
+        elaborate(&rtl, READ, &[top])
     };
     let text = print(&run("W", "5").unwrap().ir);
     assert!(text.contains("input \"a\" : i5"), "{text}");
@@ -114,7 +122,7 @@ fn a_request_that_does_not_fit_the_sources_is_refused() {
         parameters: &[],
     };
     assert_eq!(
-        request(elaborate(&rtl(&[("t.sv", PAIR)]), &[top("u")])),
+        request(elaborate(&rtl(&[("t.sv", PAIR)]), READ, &[top("u")])),
         "no source declares the module `u`"
     );
     let single = Rtl::new(RtlInput {
@@ -128,7 +136,7 @@ fn a_request_that_does_not_fit_the_sources_is_refused() {
         unit: CompilationUnit::Single,
     });
     assert_eq!(
-        request(elaborate(&single.unwrap(), &[top("t")])),
+        request(elaborate(&single.unwrap(), READ, &[top("t")])),
         "the sources are one compilation unit of several files"
     );
     let entity = (
@@ -138,7 +146,7 @@ fn a_request_that_does_not_fit_the_sources_is_refused() {
     );
     let vhdl = Rtl::new_vhdl(vec![entity]).unwrap();
     assert_eq!(
-        request(elaborate(&vhdl, &[top("e")])),
+        request(elaborate(&vhdl, READ, &[top("e")])),
         "the sources hold VHDL"
     );
 }
@@ -465,4 +473,98 @@ endmodule
     let done = thread.spawn(move || one(&text).map(|d| print(&d.ir).matches("mux").count()));
     let muxes = done.unwrap().join().unwrap().unwrap();
     assert_eq!(muxes, 4000);
+}
+
+/// The findings of a kind with the text of their places.
+fn found<'a>(text: &'a str, all: &[Finding], code: &str) -> Vec<(&'a str, Severity)> {
+    let of_code = all.iter().filter(|f| f.code == code);
+    of_code.map(|f| (at(text, &f.place), f.severity)).collect()
+}
+
+#[test]
+fn a_region_that_a_comment_takes_out_is_not_read() {
+    // A string is no comment, a region holds text that is no SystemVerilog (an open comment
+    // and half a string), and only its own format ends it.
+    let text = "module t (input logic a, output logic y, z);
+  localparam S = \"// pragma translate_off\";
+  // synthesis\ttranslate_off  for the simulator
+  assign y = 1'b0; /* é \"
+  // pragma translate_on
+  // synthesis translate_on
+  assign y = a; /* synthesis translate_off */ assign z = 1'b1; /* synthesis translate_on */
+  // pragma translate_offset
+  logic nothing;
+  assign z = a & nothing;
+endmodule
+";
+    let read = one(text).unwrap();
+    assert_eq!(
+        found(text, &read.findings, IGNORED),
+        [
+            (
+                "// synthesis\ttranslate_off  for the simulator
+  assign y = 1'b0; /* é \"
+  // pragma translate_on
+  // synthesis translate_on",
+                Severity::Note
+            ),
+            (
+                "/* synthesis translate_off */ assign z = 1'b1; /* synthesis translate_on */",
+                Severity::Note
+            ),
+        ]
+    );
+    // What follows a region keeps its place.
+    let undriven: Vec<_> = read
+        .findings
+        .iter()
+        .filter(|f| f.code == UNDRIVEN)
+        .collect();
+    assert_eq!(undriven.len(), 1, "{undriven:?}");
+    assert!(undriven[0].message.contains("nothing"), "{undriven:?}");
+    let line = text[..undriven[0].place.start as usize].lines().count();
+    assert!((9..=10).contains(&line), "line {line}");
+}
+
+#[test]
+fn a_region_with_no_end_is_an_error_at_its_start() {
+    let text = "module t (output logic y);\n  // pragma translate_off\nendmodule\n// synthesis translate_on\n";
+    let Err(Failure::Sources(all)) = one(text) else {
+        panic!("a result for a region that never ends");
+    };
+    assert_eq!(
+        found(text, &all, UNCLOSED),
+        [("// pragma translate_off", Severity::Error)]
+    );
+}
+
+#[test]
+fn a_region_of_a_header_is_skipped_only_with_the_option() {
+    let input = RtlInput {
+        sources: vec![(
+            "t.sv".to_owned(),
+            "`include \"w.svh\"\nmodule t (output logic [`W-1:0] y);\n  assign y = '0;\nendmodule\n"
+                .to_owned(),
+        )],
+        headers: vec![(
+            "inc/w.svh".to_owned(),
+            "`define W 2\n// synthesis translate_off\n`undef W\n`define W 7\n// synthesis translate_on\n"
+                .to_owned(),
+        )],
+        include_dirs: vec!["inc".to_owned()],
+        defines: vec![],
+        unit: CompilationUnit::PerFile,
+    };
+    let rtl = Rtl::new(input).unwrap();
+    let top = Top {
+        name: "t",
+        parameters: &[],
+    };
+    for (translate_off, width) in [(true, "i2"), (false, "i7")] {
+        let read = elaborate(&rtl, Options { translate_off }, &[top]).unwrap();
+        let text = print(&read.ir);
+        assert!(text.contains(&format!(" : {width}")), "{text}");
+        let of_header = read.findings.iter().filter(|f| f.place.path == "inc/w.svh");
+        assert_eq!(of_header.count(), usize::from(translate_off));
+    }
 }
