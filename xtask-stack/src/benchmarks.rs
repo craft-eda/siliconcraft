@@ -39,7 +39,7 @@ pub(crate) const FLOW_CHANGES: &str = "bench/flow-changes";
 
 /// The stages a flow change can name: the stages of the benchmark pages
 /// (`docs/site/src/lib/benchmarks.ts`, `Stage.id`).
-pub(crate) const FLOW_STAGES: [&str; 3] = ["placement", "cts", "routing"];
+pub(crate) const FLOW_STAGES: [&str; 5] = ["elaborate", "synth", "placement", "cts", "routing"];
 
 /// The ref that a recorded run must be reachable from.
 pub(crate) const MAIN_REF: &str = "origin/main";
@@ -427,6 +427,13 @@ pub(crate) struct Row {
     status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     failed_step: Option<String>,
+    /// The stage of `failed_step` ([`FLOW_STAGES`]); absent for a step the flow does not know,
+    /// which the pages read as a failure in the first stage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed_stage: Option<&'static str>,
+    /// The last stage the design was asked to run ([`asked_until`]), a stage of
+    /// [`FLOW_STAGES`]. A stage after it was not run: it is neither ok nor failed.
+    until: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     error_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -438,6 +445,11 @@ pub(crate) struct Row {
     /// The placement and clock tree columns of a pnr row.
     #[serde(flatten)]
     pnr: PnrColumns,
+    /// The wall time, CPU time and peak memory of the steps of each stage of the last run
+    /// (`stage_<stage>_wall_s`, `_cpu_s`, `_max_rss_mib`; [`stage_costs`]): the steps of a stage
+    /// are on its page only, and the sum over the stages is the whole flow.
+    #[serde(flatten)]
+    stage_costs: BTreeMap<String, f64>,
     wall_s: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     cpu_s: Option<f64>,
@@ -562,6 +574,7 @@ struct PnrColumns {
 /// The row of a pnr sweep: the time and memory are those of its last run (the one at
 /// `--threads`).
 fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
+    let last_steps: &[synth::StepRow] = r.runs.last().map_or(&[], |x| x.steps.as_slice());
     let last = r.runs.last();
     let c = r.cts.as_ref();
     let g = r.route.as_ref();
@@ -582,6 +595,8 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
         design_id: r.design_id.clone(),
         status: r.status.as_str().to_owned(),
         failed_step: r.failed_step.clone(),
+        failed_stage: r.failed_step.as_deref().and_then(pnr::stage_of),
+        until: asked_until(r),
         error_code: r.error_code.clone(),
         cells: r.cells,
         clock_period_ns: period_ns(r.clock_period_ps),
@@ -607,6 +622,7 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
             route_wall_s: g.map(|g| norm(g.wall_s)),
             route_max_rss_mib: g.map(|g| g.max_rss_mib),
         },
+        stage_costs: stage_costs(last_steps),
         wall_s: norm(last.map_or(0.0, |x| x.wall_s)),
         cpu_s: last.map(|x| norm(x.cpu_s)),
         max_rss_mib: last.map_or(0, |x| x.max_rss_mib),
@@ -617,6 +633,35 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
         equiv: r.equiv.as_ref().map(|e| e.status.clone()),
         marks,
     })
+}
+
+/// The last stage a design was asked to run. A row records no such field yet, so every design was
+/// asked to run the whole flow. This is the one place that reads it.
+fn asked_until(_r: &pnr::Row) -> &'static str {
+    FLOW_STAGES[FLOW_STAGES.len() - 1]
+}
+
+/// The cost of the steps of each stage of a run: wall and CPU time summed, peak memory the
+/// largest of the steps, under `stage_<stage>_wall_s`, `stage_<stage>_cpu_s` and
+/// `stage_<stage>_max_rss_mib`. A stage with no step in the run has no keys, so a page shows a gap,
+/// not a zero. A step the flow does not know ([`pnr::stage_of`]) is in no stage.
+fn stage_costs(steps: &[synth::StepRow]) -> BTreeMap<String, f64> {
+    let mut out: BTreeMap<String, f64> = BTreeMap::new();
+    for s in steps {
+        let Some(stage) = pnr::stage_of(&s.step) else {
+            continue;
+        };
+        *out.entry(format!("stage_{stage}_wall_s")).or_insert(0.0) += s.wall_s;
+        *out.entry(format!("stage_{stage}_cpu_s")).or_insert(0.0) += s.cpu_s;
+        let rss = out
+            .entry(format!("stage_{stage}_max_rss_mib"))
+            .or_insert(0.0);
+        *rss = rss.max(f64::from(u32::try_from(s.max_rss_mib).unwrap_or(u32::MAX)));
+    }
+    for v in out.values_mut() {
+        *v = norm(*v);
+    }
+    out
 }
 
 /// One phase of a step in `benchmarks.json`.
@@ -2750,5 +2795,144 @@ ignore = true
                 );
             }
         }
+    }
+
+    /// A row whose last run has `steps` (name, wall, CPU, peak memory), finished or failed at `failed`.
+    fn staged_row(id: &str, steps: &[(&str, f64, f64, u64)], failed: Option<&str>) -> Value {
+        let step = |n: &str, w: f64, c: f64, m: u64| {
+            json!({"step": n, "status": "ok", "wall_s": w, "cpu_s": c, "max_rss_mib": m,
+                "sampled_peak_mib": m, "exit_code": 0, "signal": null, "first_error": null})
+        };
+        let list: Vec<Value> = steps.iter().map(|&(n, w, c, m)| step(n, w, c, m)).collect();
+        let mut row = pnr_row_json(id, failed.map(|f| (f, "stopped")));
+        row["runs"] = json!([{"threads": 4, "steps": list, "wall_s": 99.0, "cpu_s": 99.0,
+            "max_rss_mib": 9, "sampled_peak_mib": 9}]);
+        row
+    }
+
+    fn staged_rows() -> Vec<Value> {
+        let all = [
+            ("load", 1.0, 1.0, 10),
+            ("read", 2.0, 2.0, 20),
+            ("elaborate", 3.0, 4.0, 30),
+            ("constraints", 0.5, 0.5, 15),
+            ("lower", 4.0, 8.0, 40),
+            ("map", 5.0, 10.0, 50),
+            ("verilog", 1.0, 1.0, 35),
+            ("flatten", 0.25, 0.25, 12),
+            ("floorplan", 1.0, 1.0, 60),
+            ("global", 6.0, 12.0, 70),
+            ("cts", 2.0, 4.0, 80),
+            ("droute", 20.0, 80.0, 90),
+        ];
+        vec![
+            // A complete run.
+            staged_row("pulp/complete", &all, None),
+            // Failed in the map: nothing after it ran.
+            staged_row("pulp/map_failed", &all[..6], Some("map")),
+            // Failed in the detailed route: elaboration and synthesis are good.
+            staged_row("pulp/route_failed", &all, Some("droute")),
+            // An old run: no steps recorded, so no cost to sum.
+            staged_row("pulp/old", &[], None),
+        ]
+    }
+
+    #[test]
+    fn the_steps_of_a_stage_are_on_its_page_only_and_the_stages_add_up_to_the_flow() {
+        let file = (
+            path("sc-pnr-sky130", "20261106T000000Z"),
+            pnr_file("20261106T000000Z", &staged_rows()),
+        );
+        let out = render(&[file]);
+        let rows = &out["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"]["runs"][0]["rows"];
+        let at = |id: &str| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["design_id"] == id)
+                .unwrap()
+        };
+        let complete = at("pulp/complete");
+        // `load` to `constraints` are elaboration, `lower` to `flatten` synthesis.
+        assert_eq!(complete["stage_elaborate_wall_s"], 6.5);
+        assert_eq!(complete["stage_elaborate_cpu_s"], 7.5);
+        assert_eq!(complete["stage_elaborate_max_rss_mib"], 30.0);
+        assert_eq!(complete["stage_synth_wall_s"], 10.25);
+        assert_eq!(complete["stage_synth_max_rss_mib"], 50.0);
+        // The placement page has the floorplan and global placement, not the synthesis steps.
+        assert_eq!(complete["stage_placement_wall_s"], 7.0);
+        assert_eq!(complete["stage_cts_wall_s"], 2.0);
+        assert_eq!(complete["stage_routing_wall_s"], 20.0);
+        let sum: f64 = ["elaborate", "synth", "placement", "cts", "routing"]
+            .iter()
+            .map(|stage| complete[format!("stage_{stage}_wall_s")].as_f64().unwrap())
+            .sum();
+        assert_eq!(sum, 45.75, "the stages add up to the steps of the run");
+        assert_eq!(complete["until"], "routing");
+        assert!(complete.get("failed_stage").is_none());
+        // Failed in the map: the failure is in the synthesis stage, later stages have no cost.
+        let map_failed = at("pulp/map_failed");
+        assert_eq!(map_failed["failed_stage"], "synth");
+        assert_eq!(map_failed["stage_synth_wall_s"], 9.0);
+        assert!(map_failed.get("stage_placement_wall_s").is_none());
+        // Failed in the detailed route: elaboration and synthesis are as in the complete run.
+        let route_failed = at("pulp/route_failed");
+        assert_eq!(route_failed["failed_stage"], "routing");
+        assert_eq!(
+            route_failed["stage_synth_wall_s"],
+            complete["stage_synth_wall_s"]
+        );
+        assert_eq!(
+            route_failed["stage_elaborate_wall_s"],
+            complete["stage_elaborate_wall_s"]
+        );
+        // An old run without steps has a gap, never a zero.
+        let old = at("pulp/old");
+        for stage in ["elaborate", "synth", "placement", "cts", "routing"] {
+            assert!(
+                old.get(format!("stage_{stage}_wall_s")).is_none(),
+                "{stage}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_has_no_stage_it_was_not_asked_to_run_until_the_run_says_so() {
+        // Every recorded row ran the whole flow: it was asked to go up to the last stage.
+        let f = (
+            path("sc-pnr-sky130", "20261106T000000Z"),
+            pnr_file("20261106T000000Z", &staged_rows()),
+        );
+        let v = render(&[f]);
+        let rows = v["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"]["runs"][0]["rows"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(rows.iter().all(|r| r["until"] == FLOW_STAGES[4]));
+    }
+
+    #[test]
+    fn the_border_of_elaboration_and_synthesis_is_drawn_in_one_place() {
+        for step in ["load", "read", "elaborate", "constraints"] {
+            assert_eq!(pnr::stage_of(step), Some("elaborate"), "{step}");
+        }
+        for step in [
+            "lower",
+            "sweep",
+            "opt",
+            "clock_gate",
+            "datapath",
+            "map",
+            "uniquify",
+            "remap",
+            "ties",
+            "check",
+            "verilog",
+            "flatten",
+        ] {
+            assert_eq!(pnr::stage_of(step), Some("synth"), "{step}");
+        }
+        assert_eq!(pnr::stage_of("floorplan"), Some("placement"));
+        assert_eq!(pnr::stage_of("groute"), Some("routing"));
     }
 }

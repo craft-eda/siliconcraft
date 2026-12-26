@@ -39,7 +39,7 @@ use crate::pulp::pnr;
 pub(crate) const REGISTRY_FILE: &str = "bench/metrics.toml";
 
 /// The stages of the benchmark pages that own metrics.
-const STAGES: [&str; 3] = ["placement", "cts", "routing"];
+const STAGES: [&str; 5] = ["elaborate", "synth", "placement", "cts", "routing"];
 
 /// The fields that name an element of an array of objects, the first present wins.
 const KEY_FIELDS: [&str; 7] = [
@@ -691,7 +691,7 @@ host_bound = true
             r#"
 [[metric]]
 key = "uniquify.copies"
-stage = "placement"
+stage = "synth"
 label = "copies"
 unit = ""
 digits = 0
@@ -1070,7 +1070,7 @@ better = "none"
                 want("cost.global.wall_s", "placement", "global: Wall time"),
                 want(
                     "cost.timing_correlate.wall_s",
-                    "placement",
+                    "synth",
                     "timing_correlate: Wall time"
                 ),
             ]

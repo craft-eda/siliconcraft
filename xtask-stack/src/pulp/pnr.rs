@@ -988,13 +988,27 @@ fn place_steps(
 /// `read`, `elaborate`).
 const FRONT_STEPS: [&str; 3] = ["load", "read", "elaborate"];
 
-/// The stage of the benchmark pages a step of the flow belongs to (`placement`, `cts` or
-/// `routing`; the synthesis steps are `placement`; `bench/metrics.toml`), or `None` for a step the flow does not have.
+/// The steps of the stage `elaborate`: the front steps and `constraints`, which reads the
+/// constraint file. They read the library, the sources and the constraints and do no synthesis.
+/// This is the one place that draws the border to the stage `synth`: it has every other step of
+/// the flow up to the last one before `floorplan` (`flatten`).
+fn is_elaboration(step: &str) -> bool {
+    FRONT_STEPS.contains(&step)
+        || step == "constraints"
+        // The step of the files from before the flow steps had their own names; a run that
+        // fails there has run nothing.
+        || step == "setup"
+}
+
+/// The stage of the benchmark pages a step of the flow belongs to (`elaborate`, `synth`,
+/// `placement`, `cts` or `routing`; `bench/metrics.toml`), or `None` for a step the flow does
+/// not have.
 pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     // The stages of the flow of ORFS (`orfs.rs`) are named by their number: `1_synth`,
     // `3_3_place_gp`, `4_1_cts`.
     match step.get(..2) {
-        Some("1_" | "2_" | "3_") => return Some("placement"),
+        Some("1_") => return Some("synth"),
+        Some("2_" | "3_") => return Some("placement"),
         Some("4_") => return Some("cts"),
         Some("5_" | "6_") => return Some("routing"),
         _ => {}
@@ -1014,19 +1028,21 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || step == POWER_STEP.0
     {
         Some("routing")
-    } else if FRONT_STEPS.contains(&step)
-        || named(&synth_steps(BufferOrder::Synthesis, false))
+    } else if is_elaboration(step) {
+        Some("elaborate")
+    } else if named(&synth_steps(BufferOrder::Synthesis, false))
         || step == super::synth::TREES_LOGICAL
+        || step == "flatten"
+        || step == super::synth::EQUIV_RECORD_STEP
+        || step == super::synth::EQUIV_STEP
         || timing::SYNTH_TIMING_STEPS.contains(&step)
-        // The step of the files from before the flow steps had their own names.
-        || step == "setup"
         // The delay map of the files recorded before the flows left it out.
         || step == "map_delay"
         // The steps of the files recorded before the stage `lower` did the inlining.
         || step == "inline"
         || step == "sweep_flat"
     {
-        Some("placement")
+        Some("synth")
     } else if named(&CTS_STEPS)
         || named(&LAST_REPAIR_STEPS)
         || named(&FINAL_STEPS)
@@ -9323,7 +9339,7 @@ mod tests {
     #[test]
     fn the_remap_step_belongs_to_the_synthesis_stage_and_follows_uniquify() {
         assert_eq!(stage_of("remap"), stage_of("uniquify"));
-        assert_eq!(stage_of("remap"), Some("placement"));
+        assert_eq!(stage_of("remap"), Some("synth"));
         let steps = synth_steps(BufferOrder::Synthesis, false);
         let at = |k: &str| steps.iter().position(|(p, _)| *p == k).unwrap();
         assert_eq!(at("remap"), at("uniquify") + 1);
@@ -9375,10 +9391,7 @@ mod tests {
             }
         }
         // The logical step is a synthesis step of the stage `synth` and has its command.
-        assert_eq!(
-            stage_of(crate::pulp::synth::TREES_LOGICAL),
-            Some("placement")
-        );
+        assert_eq!(stage_of(crate::pulp::synth::TREES_LOGICAL), Some("synth"));
         assert!(all_step_commands().contains(&(
             crate::pulp::synth::TREES_LOGICAL,
             "synthesize:logical_trees"

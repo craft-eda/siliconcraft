@@ -7,8 +7,8 @@
 #              matches one segment (a name with dots only when no entry
 #              matches it that way); a last `*` matches the rest of the key. The pages list an entry
 #              with a `*` once for every key the rows have, with the matched part in the label.
-# stage        `placement`, `cts` or `routing`: the page the metric is drawn on (the synthesis steps
-#              are on the placement page). An entry
+# stage        `elaborate`, `synth`, `placement`, `cts` or `routing`: the page the metric is drawn on.
+#              An entry
 #              `cost.*.<measure>` has none: the stage of a cost key is that of its step
 #              (`pnr::stage_of`).
 # label, unit, digits   how the page shows it.
@@ -24,15 +24,27 @@
 
 [[metric]]
 key = "read.sources"
-ignore = true
+stage = "elaborate"
+label = "read: source files"
+unit = ""
+digits = 0
+better = "none"
 
 [[metric]]
 key = "read.headers"
-ignore = true
+stage = "elaborate"
+label = "read: header files"
+unit = ""
+digits = 0
+better = "none"
 
 [[metric]]
 key = "read.bytes"
-ignore = true
+stage = "elaborate"
+label = "read: source bytes"
+unit = "B"
+digits = 0
+better = "none"
 
 [[metric]]
 key = "*.by_cell.*"
@@ -256,7 +268,7 @@ ignore = true
 
 [[metric]]
 key = "load.cells"
-stage = "placement"
+stage = "elaborate"
 label = "load: cells"
 unit = ""
 digits = 0
@@ -264,7 +276,7 @@ better = "none"
 
 [[metric]]
 key = "elaborate.modules"
-stage = "placement"
+stage = "elaborate"
 label = "elaborate: modules"
 unit = ""
 digits = 0
@@ -272,7 +284,7 @@ better = "none"
 
 [[metric]]
 key = "elaborate.ops"
-stage = "placement"
+stage = "elaborate"
 label = "elaborate: ops"
 unit = ""
 digits = 0
@@ -280,7 +292,7 @@ better = "none"
 
 [[metric]]
 key = "elaborate.instances"
-stage = "placement"
+stage = "elaborate"
 label = "elaborate: instances"
 unit = ""
 digits = 0
@@ -288,7 +300,7 @@ better = "none"
 
 [[metric]]
 key = "lower.contents"
-stage = "placement"
+stage = "synth"
 label = "lower: distinct module contents"
 unit = ""
 digits = 0
@@ -296,7 +308,7 @@ better = "none"
 
 [[metric]]
 key = "lower.occurrences"
-stage = "placement"
+stage = "synth"
 label = "lower: module occurrences"
 unit = ""
 digits = 0
@@ -304,7 +316,7 @@ better = "none"
 
 [[metric]]
 key = "lower.modules"
-stage = "placement"
+stage = "synth"
 label = "lower: modules"
 unit = ""
 digits = 0
@@ -312,7 +324,7 @@ better = "none"
 
 [[metric]]
 key = "lower.and_nodes"
-stage = "placement"
+stage = "synth"
 label = "lower: and nodes"
 unit = ""
 digits = 0
@@ -320,7 +332,7 @@ better = "none"
 
 [[metric]]
 key = "lower.xor_nodes"
-stage = "placement"
+stage = "synth"
 label = "lower: xor nodes"
 unit = ""
 digits = 0
@@ -328,7 +340,7 @@ better = "none"
 
 [[metric]]
 key = "lower.flops"
-stage = "placement"
+stage = "synth"
 label = "lower: flops"
 unit = ""
 digits = 0
@@ -336,7 +348,7 @@ better = "none"
 
 [[metric]]
 key = "lower.latches"
-stage = "placement"
+stage = "synth"
 label = "lower: latches"
 unit = ""
 digits = 0
@@ -344,7 +356,7 @@ better = "none"
 
 [[metric]]
 key = "lower.clock_gates"
-stage = "placement"
+stage = "synth"
 label = "lower: clock gates"
 unit = ""
 digits = 0
@@ -352,7 +364,7 @@ better = "none"
 
 [[metric]]
 key = "lower.cells"
-stage = "placement"
+stage = "synth"
 label = "lower: cells"
 unit = ""
 digits = 0
@@ -360,7 +372,7 @@ better = "none"
 
 [[metric]]
 key = "lower.instances"
-stage = "placement"
+stage = "synth"
 label = "lower: instances"
 unit = ""
 digits = 0
@@ -368,7 +380,7 @@ better = "none"
 
 [[metric]]
 key = "lower.tri_ports"
-stage = "placement"
+stage = "synth"
 label = "lower: tri ports"
 unit = ""
 digits = 0
@@ -376,7 +388,7 @@ better = "none"
 
 [[metric]]
 key = "lower.fused_trees"
-stage = "placement"
+stage = "synth"
 label = "lower: addend trees"
 unit = ""
 digits = 0
@@ -384,7 +396,7 @@ better = "none"
 
 [[metric]]
 key = "lower.tree_addends_max"
-stage = "placement"
+stage = "synth"
 label = "lower: addends of the largest tree"
 unit = ""
 digits = 0
@@ -392,7 +404,7 @@ better = "none"
 
 [[metric]]
 key = "lower.tree_width_max"
-stage = "placement"
+stage = "synth"
 label = "lower: width of the largest tree"
 unit = "bit"
 digits = 0
@@ -400,7 +412,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.modules"
-stage = "placement"
+stage = "synth"
 label = "sweep: modules"
 unit = ""
 digits = 0
@@ -408,7 +420,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.registers_removed"
-stage = "placement"
+stage = "synth"
 label = "sweep: registers removed"
 unit = ""
 digits = 0
@@ -416,7 +428,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.registers_held"
-stage = "placement"
+stage = "synth"
 label = "sweep: registers replaced by constants"
 unit = ""
 digits = 0
@@ -424,7 +436,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.registers_unread"
-stage = "placement"
+stage = "synth"
 label = "sweep: registers removed as unread"
 unit = ""
 digits = 0
@@ -432,7 +444,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.gates_folded"
-stage = "placement"
+stage = "synth"
 label = "sweep: gates folded by constants"
 unit = ""
 digits = 0
@@ -440,7 +452,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.hold_reset_listed"
-stage = "placement"
+stage = "synth"
 label = "sweep: register bits with a listed reset"
 unit = ""
 digits = 0
@@ -448,7 +460,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.hold_reset_none"
-stage = "placement"
+stage = "synth"
 label = "sweep: register bits with no reset"
 unit = ""
 digits = 0
@@ -456,7 +468,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.hold_reset_other"
-stage = "placement"
+stage = "synth"
 label = "sweep: register bits with another reset"
 unit = ""
 digits = 0
@@ -464,7 +476,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.gates_removed"
-stage = "placement"
+stage = "synth"
 label = "sweep: gates removed"
 unit = ""
 digits = 0
@@ -472,7 +484,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.registers_before"
-stage = "placement"
+stage = "synth"
 label = "sweep: registers before"
 unit = ""
 digits = 0
@@ -480,7 +492,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.registers_after"
-stage = "placement"
+stage = "synth"
 label = "sweep: registers after"
 unit = ""
 digits = 0
@@ -488,7 +500,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.modules"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): modules"
 unit = ""
 digits = 0
@@ -496,7 +508,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.registers_removed"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): registers removed"
 unit = ""
 digits = 0
@@ -504,7 +516,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.registers_held"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): registers replaced by constants"
 unit = ""
 digits = 0
@@ -512,7 +524,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.registers_unread"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): registers removed as unread"
 unit = ""
 digits = 0
@@ -520,7 +532,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.gates_folded"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): gates folded by constants"
 unit = ""
 digits = 0
@@ -528,7 +540,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.hold_reset_listed"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): register bits with a listed reset"
 unit = ""
 digits = 0
@@ -536,7 +548,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.hold_reset_none"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): register bits with no reset"
 unit = ""
 digits = 0
@@ -544,7 +556,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.hold_reset_other"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): register bits with another reset"
 unit = ""
 digits = 0
@@ -552,7 +564,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.gates_removed"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): gates removed"
 unit = ""
 digits = 0
@@ -560,7 +572,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.registers_before"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): registers before"
 unit = ""
 digits = 0
@@ -568,7 +580,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.registers_after"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): registers after"
 unit = ""
 digits = 0
@@ -577,7 +589,7 @@ better = "none"
 # The steps `inline` and `sweep_flat` of the files recorded before the stage `lower` did the inlining.
 [[metric]]
 key = "inline.occurrences"
-stage = "placement"
+stage = "synth"
 label = "inline (old files): occurrences copied"
 unit = ""
 digits = 0
@@ -585,7 +597,7 @@ better = "none"
 
 [[metric]]
 key = "inline.regions"
-stage = "placement"
+stage = "synth"
 label = "inline (old files): regions created"
 unit = ""
 digits = 0
@@ -593,7 +605,7 @@ better = "none"
 
 [[metric]]
 key = "inline.modules_before"
-stage = "placement"
+stage = "synth"
 label = "inline (old files): modules before"
 unit = ""
 digits = 0
@@ -601,7 +613,7 @@ better = "none"
 
 [[metric]]
 key = "inline.modules_after"
-stage = "placement"
+stage = "synth"
 label = "inline (old files): modules after"
 unit = ""
 digits = 0
@@ -609,7 +621,7 @@ better = "none"
 
 [[metric]]
 key = "inline.nodes_before"
-stage = "placement"
+stage = "synth"
 label = "inline (old files): nodes before"
 unit = ""
 digits = 0
@@ -617,7 +629,7 @@ better = "none"
 
 [[metric]]
 key = "inline.nodes_after"
-stage = "placement"
+stage = "synth"
 label = "inline (old files): nodes after"
 unit = ""
 digits = 0
@@ -625,7 +637,7 @@ better = "none"
 
 [[metric]]
 key = "lower.inline.occurrences"
-stage = "placement"
+stage = "synth"
 label = "lower: inline, occurrences copied"
 unit = ""
 digits = 0
@@ -633,7 +645,7 @@ better = "none"
 
 [[metric]]
 key = "lower.inline.regions"
-stage = "placement"
+stage = "synth"
 label = "lower: inline, regions created"
 unit = ""
 digits = 0
@@ -641,7 +653,7 @@ better = "none"
 
 [[metric]]
 key = "lower.inline.modules_before"
-stage = "placement"
+stage = "synth"
 label = "lower: inline, modules before"
 unit = ""
 digits = 0
@@ -649,7 +661,7 @@ better = "none"
 
 [[metric]]
 key = "lower.inline.modules_after"
-stage = "placement"
+stage = "synth"
 label = "lower: inline, modules after"
 unit = ""
 digits = 0
@@ -657,7 +669,7 @@ better = "none"
 
 [[metric]]
 key = "lower.inline.nodes_before"
-stage = "placement"
+stage = "synth"
 label = "lower: inline, nodes before"
 unit = ""
 digits = 0
@@ -665,7 +677,7 @@ better = "none"
 
 [[metric]]
 key = "lower.inline.nodes_after"
-stage = "placement"
+stage = "synth"
 label = "lower: inline, nodes after"
 unit = ""
 digits = 0
@@ -673,7 +685,7 @@ better = "none"
 
 [[metric]]
 key = "lower.inline.pins_kept"
-stage = "placement"
+stage = "synth"
 label = "lower: inline, hierarchy pins kept as buffers"
 unit = ""
 digits = 0
@@ -681,7 +693,7 @@ better = "none"
 
 [[metric]]
 key = "lower.inline.pins_area_um2"
-stage = "placement"
+stage = "synth"
 label = "lower: inline, area of the pin buffers"
 unit = "um2"
 digits = 1
@@ -689,7 +701,7 @@ better = "none"
 
 [[metric]]
 key = "lower.facts_lost_at_meet"
-stage = "placement"
+stage = "synth"
 label = "lower: facts that hold at some occurrences of a module and not at all (all)"
 unit = ""
 digits = 0
@@ -697,7 +709,7 @@ better = "none"
 
 [[metric]]
 key = "lower.facts_lost_constants"
-stage = "placement"
+stage = "synth"
 label = "lower: facts that hold at some occurrences of a module and not at all (constants)"
 unit = ""
 digits = 0
@@ -705,7 +717,7 @@ better = "none"
 
 [[metric]]
 key = "lower.facts_lost_equal"
-stage = "placement"
+stage = "synth"
 label = "lower: facts that hold at some occurrences of a module and not at all (equal input pairs)"
 unit = ""
 digits = 0
@@ -713,7 +725,7 @@ better = "none"
 
 [[metric]]
 key = "lower.facts_lost_opposite"
-stage = "placement"
+stage = "synth"
 label = "lower: facts that hold at some occurrences of a module and not at all (opposite input pairs)"
 unit = ""
 digits = 0
@@ -721,7 +733,7 @@ better = "none"
 
 [[metric]]
 key = "lower.pin_kept_bits"
-stage = "placement"
+stage = "synth"
 label = "lower: input bits tied to one constant at every occurrence and kept out by a named pin"
 unit = ""
 digits = 0
@@ -729,7 +741,7 @@ better = "none"
 
 [[metric]]
 key = "clock_gate.gates"
-stage = "placement"
+stage = "synth"
 label = "clock_gate: clock gates made"
 unit = ""
 digits = 0
@@ -737,7 +749,7 @@ better = "none"
 
 [[metric]]
 key = "clock_gate.groups"
-stage = "placement"
+stage = "synth"
 label = "clock_gate: groups gated"
 unit = ""
 digits = 0
@@ -745,7 +757,7 @@ better = "none"
 
 [[metric]]
 key = "clock_gate.gated_bits"
-stage = "placement"
+stage = "synth"
 label = "clock_gate: register bits gated"
 unit = ""
 digits = 0
@@ -753,7 +765,7 @@ better = "none"
 
 [[metric]]
 key = "clock_gate.mean_bits_per_gate"
-stage = "placement"
+stage = "synth"
 label = "clock_gate: register bits per gate"
 unit = ""
 digits = 1
@@ -761,7 +773,7 @@ better = "none"
 
 [[metric]]
 key = "clock_gate.rtl_gates_taken"
-stage = "placement"
+stage = "synth"
 label = "clock_gate: RTL gates taken"
 unit = ""
 digits = 0
@@ -769,7 +781,7 @@ better = "none"
 
 [[metric]]
 key = "clock_gate.solver_calls"
-stage = "placement"
+stage = "synth"
 label = "clock_gate: solver calls"
 unit = ""
 digits = 0
@@ -777,7 +789,7 @@ better = "none"
 
 [[metric]]
 key = "clock_gate.reproof_undecided"
-stage = "placement"
+stage = "synth"
 label = "clock_gate: relations not proved again"
 unit = ""
 digits = 0
@@ -785,7 +797,7 @@ better = "none"
 
 [[metric]]
 key = "clock_gate.equal_open_bits"
-stage = "placement"
+stage = "synth"
 label = "clock_gate: register bits in groups kept apart by an open equality"
 unit = ""
 digits = 0
@@ -793,7 +805,7 @@ better = "none"
 
 [[metric]]
 key = "clock_gate.equal_open_gated"
-stage = "placement"
+stage = "synth"
 label = "clock_gate: of those, bits with a gate"
 unit = ""
 digits = 0
@@ -801,7 +813,7 @@ better = "none"
 
 [[metric]]
 key = "clock_gate.classes.*"
-stage = "placement"
+stage = "synth"
 label = "clock_gate: register bits by class"
 unit = ""
 digits = 0
@@ -809,7 +821,7 @@ better = "none"
 
 [[metric]]
 key = "opt.passes"
-stage = "placement"
+stage = "synth"
 label = "opt: passes of the pipeline that ran"
 unit = ""
 digits = 0
@@ -817,7 +829,7 @@ better = "none"
 
 [[metric]]
 key = "opt.adders_dissolved"
-stage = "placement"
+stage = "synth"
 label = "opt: arithmetic regions with a constant operand ended"
 unit = ""
 digits = 0
@@ -825,7 +837,7 @@ better = "none"
 
 [[metric]]
 key = "opt.jobs"
-stage = "placement"
+stage = "synth"
 label = "opt: jobs (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
@@ -833,7 +845,7 @@ better = "none"
 
 [[metric]]
 key = "opt.accepted"
-stage = "placement"
+stage = "synth"
 label = "opt: accepted (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
@@ -841,7 +853,7 @@ better = "none"
 
 [[metric]]
 key = "opt.below_gain"
-stage = "placement"
+stage = "synth"
 label = "opt: below gain (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
@@ -849,7 +861,7 @@ better = "none"
 
 [[metric]]
 key = "opt.refused"
-stage = "placement"
+stage = "synth"
 label = "opt: refused (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
@@ -857,7 +869,7 @@ better = "none"
 
 [[metric]]
 key = "opt.checked_proved"
-stage = "placement"
+stage = "synth"
 label = "opt: jobs checked by proof (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
@@ -865,7 +877,7 @@ better = "none"
 
 [[metric]]
 key = "opt.checked_unproved"
-stage = "placement"
+stage = "synth"
 label = "opt: jobs left unproved by the proof (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
@@ -873,7 +885,7 @@ better = "none"
 
 [[metric]]
 key = "opt.checked_simulated"
-stage = "placement"
+stage = "synth"
 label = "opt: jobs checked by simulation (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
@@ -881,7 +893,7 @@ better = "none"
 
 [[metric]]
 key = "opt.checked_unchecked"
-stage = "placement"
+stage = "synth"
 label = "opt: jobs not checked (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
@@ -889,7 +901,7 @@ better = "none"
 
 [[metric]]
 key = "opt.answers_refused"
-stage = "placement"
+stage = "synth"
 label = "opt: answers refused (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
@@ -897,7 +909,7 @@ better = "none"
 
 [[metric]]
 key = "opt.fell_back"
-stage = "placement"
+stage = "synth"
 label = "opt: jobs fallen back (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
@@ -905,7 +917,7 @@ better = "none"
 
 [[metric]]
 key = "opt.first_won"
-stage = "placement"
+stage = "synth"
 label = "opt: first answer won on price (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
@@ -913,7 +925,7 @@ better = "none"
 
 [[metric]]
 key = "opt.ands_kept"
-stage = "placement"
+stage = "synth"
 label = "opt: ANDs kept by refused jobs (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
@@ -921,7 +933,7 @@ better = "none"
 
 [[metric]]
 key = "opt.ands_lost"
-stage = "placement"
+stage = "synth"
 label = "opt: ANDs lost by refusals (no longer produced; kept for stored results)"
 unit = ""
 digits = 0
@@ -929,7 +941,7 @@ better = "none"
 
 [[metric]]
 key = "opt.aig_ands_before"
-stage = "placement"
+stage = "synth"
 label = "opt: aig ands before"
 unit = ""
 digits = 0
@@ -937,7 +949,7 @@ better = "none"
 
 [[metric]]
 key = "opt.aig_ands_after"
-stage = "placement"
+stage = "synth"
 label = "opt: aig ands after"
 unit = ""
 digits = 0
@@ -945,7 +957,7 @@ better = "none"
 
 [[metric]]
 key = "opt.and_before"
-stage = "placement"
+stage = "synth"
 label = "opt: and before"
 unit = ""
 digits = 0
@@ -953,7 +965,7 @@ better = "none"
 
 [[metric]]
 key = "opt.xor_before"
-stage = "placement"
+stage = "synth"
 label = "opt: xor before"
 unit = ""
 digits = 0
@@ -961,7 +973,7 @@ better = "none"
 
 [[metric]]
 key = "opt.and_after"
-stage = "placement"
+stage = "synth"
 label = "opt: and after"
 unit = ""
 digits = 0
@@ -969,7 +981,7 @@ better = "none"
 
 [[metric]]
 key = "opt.xor_after"
-stage = "placement"
+stage = "synth"
 label = "opt: xor after"
 unit = ""
 digits = 0
@@ -977,7 +989,7 @@ better = "none"
 
 [[metric]]
 key = "opt.area_before_um2"
-stage = "placement"
+stage = "synth"
 label = "opt: area before"
 unit = "um2"
 digits = 1
@@ -986,7 +998,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "opt.area_after_um2"
-stage = "placement"
+stage = "synth"
 label = "opt: area after"
 unit = "um2"
 digits = 1
@@ -995,7 +1007,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "constraints.commands"
-stage = "placement"
+stage = "elaborate"
 label = "constraints: commands"
 unit = ""
 digits = 0
@@ -1003,7 +1015,7 @@ better = "none"
 
 [[metric]]
 key = "constraints.ignored"
-stage = "placement"
+stage = "elaborate"
 label = "constraints: ignored"
 unit = ""
 digits = 0
@@ -1011,7 +1023,7 @@ better = "none"
 
 [[metric]]
 key = "constraints.warned"
-stage = "placement"
+stage = "elaborate"
 label = "constraints: warned"
 unit = ""
 digits = 0
@@ -1019,7 +1031,7 @@ better = "none"
 
 [[metric]]
 key = "map.modules"
-stage = "placement"
+stage = "synth"
 label = "map: modules"
 unit = ""
 digits = 0
@@ -1027,7 +1039,7 @@ better = "none"
 
 [[metric]]
 key = "map.outputs_proved"
-stage = "placement"
+stage = "synth"
 label = "map: self-check outputs proved"
 unit = ""
 digits = 0
@@ -1035,7 +1047,7 @@ better = "none"
 
 [[metric]]
 key = "map.outputs_unproved"
-stage = "placement"
+stage = "synth"
 label = "map: self-check outputs unproved"
 unit = ""
 digits = 0
@@ -1043,7 +1055,7 @@ better = "none"
 
 [[metric]]
 key = "map.outputs_different"
-stage = "placement"
+stage = "synth"
 label = "map: self-check outputs different"
 unit = ""
 digits = 0
@@ -1051,7 +1063,7 @@ better = "none"
 
 [[metric]]
 key = "map.cells"
-stage = "placement"
+stage = "synth"
 label = "map: cells"
 unit = ""
 digits = 0
@@ -1059,7 +1071,7 @@ better = "none"
 
 [[metric]]
 key = "map.area_um2"
-stage = "placement"
+stage = "synth"
 label = "map: area, each module once"
 unit = "um2"
 digits = 1
@@ -1068,7 +1080,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "map.aig_levels"
-stage = "placement"
+stage = "synth"
 label = "map: AIG levels at the map input (AND 1, XOR 2, largest over the modules)"
 unit = ""
 digits = 0
@@ -1077,7 +1089,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map.seq_area_um2"
-stage = "placement"
+stage = "synth"
 label = "map: seq area"
 unit = "um2"
 digits = 1
@@ -1086,7 +1098,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "map.flop_complements"
-stage = "placement"
+stage = "synth"
 label = "map: flops placed with a complement output"
 unit = ""
 digits = 0
@@ -1095,7 +1107,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map.gates"
-stage = "placement"
+stage = "synth"
 label = "map: gates"
 unit = ""
 digits = 0
@@ -1103,7 +1115,7 @@ better = "none"
 
 [[metric]]
 key = "map.flops"
-stage = "placement"
+stage = "synth"
 label = "map: flops"
 unit = ""
 digits = 0
@@ -1111,7 +1123,7 @@ better = "none"
 
 [[metric]]
 key = "map.latches"
-stage = "placement"
+stage = "synth"
 label = "map: latches"
 unit = ""
 digits = 0
@@ -1119,7 +1131,7 @@ better = "none"
 
 [[metric]]
 key = "map.clock_gates"
-stage = "placement"
+stage = "synth"
 label = "map: clock gates"
 unit = ""
 digits = 0
@@ -1127,7 +1139,7 @@ better = "none"
 
 [[metric]]
 key = "map.scan_mapped"
-stage = "placement"
+stage = "synth"
 label = "map: flops mapped to a scan cell"
 unit = ""
 digits = 0
@@ -1135,7 +1147,7 @@ better = "none"
 
 [[metric]]
 key = "map.scan_mux"
-stage = "placement"
+stage = "synth"
 label = "map: flops with a scan multiplexer"
 unit = ""
 digits = 0
@@ -1143,7 +1155,7 @@ better = "none"
 
 [[metric]]
 key = "map.scan_excluded_user"
-stage = "placement"
+stage = "synth"
 label = "map: flops left plain by dft.exclude"
 unit = ""
 digits = 0
@@ -1151,7 +1163,7 @@ better = "none"
 
 [[metric]]
 key = "map.scan_no_twin"
-stage = "placement"
+stage = "synth"
 label = "map: flops left plain with no scan cell"
 unit = ""
 digits = 0
@@ -1159,7 +1171,7 @@ better = "none"
 
 [[metric]]
 key = "map.fixed_cells"
-stage = "placement"
+stage = "synth"
 label = "map: fixed cells"
 unit = ""
 digits = 0
@@ -1167,7 +1179,7 @@ better = "none"
 
 [[metric]]
 key = "map.tri_cells"
-stage = "placement"
+stage = "synth"
 label = "map: tri cells"
 unit = ""
 digits = 0
@@ -1175,7 +1187,7 @@ better = "none"
 
 [[metric]]
 key = "map.instances"
-stage = "placement"
+stage = "synth"
 label = "map: instances"
 unit = ""
 digits = 0
@@ -1183,7 +1195,7 @@ better = "none"
 
 [[metric]]
 key = "map.multi.records"
-stage = "placement"
+stage = "synth"
 label = "map: pair records"
 unit = ""
 digits = 0
@@ -1191,7 +1203,7 @@ better = "none"
 
 [[metric]]
 key = "map.multi.groups"
-stage = "placement"
+stage = "synth"
 label = "map: candidate groups"
 unit = ""
 digits = 0
@@ -1199,7 +1211,7 @@ better = "none"
 
 [[metric]]
 key = "map.multi.chosen3"
-stage = "placement"
+stage = "synth"
 label = "map: groups chosen, three leaves"
 unit = ""
 digits = 0
@@ -1207,7 +1219,7 @@ better = "none"
 
 [[metric]]
 key = "map.multi.chosen2"
-stage = "placement"
+stage = "synth"
 label = "map: groups chosen, two leaves"
 unit = ""
 digits = 0
@@ -1215,7 +1227,7 @@ better = "none"
 
 [[metric]]
 key = "map.multi.cells"
-stage = "placement"
+stage = "synth"
 label = "map: cells with several outputs"
 unit = ""
 digits = 0
@@ -1223,7 +1235,7 @@ better = "none"
 
 [[metric]]
 key = "map.multi.cells_pairs"
-stage = "placement"
+stage = "synth"
 label = "map: cells with two outputs connected"
 unit = ""
 digits = 0
@@ -1231,7 +1243,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.multi.records"
-stage = "placement"
+stage = "synth"
 label = "map delay: pair records"
 unit = ""
 digits = 0
@@ -1239,7 +1251,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.multi.groups"
-stage = "placement"
+stage = "synth"
 label = "map delay: candidate groups"
 unit = ""
 digits = 0
@@ -1247,7 +1259,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.multi.chosen3"
-stage = "placement"
+stage = "synth"
 label = "map delay: groups chosen, three leaves"
 unit = ""
 digits = 0
@@ -1255,7 +1267,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.multi.chosen2"
-stage = "placement"
+stage = "synth"
 label = "map delay: groups chosen, two leaves"
 unit = ""
 digits = 0
@@ -1263,7 +1275,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.multi.cells"
-stage = "placement"
+stage = "synth"
 label = "map delay: cells with several outputs"
 unit = ""
 digits = 0
@@ -1271,7 +1283,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.multi.cells_pairs"
-stage = "placement"
+stage = "synth"
 label = "map delay: cells with two outputs connected"
 unit = ""
 digits = 0
@@ -1279,7 +1291,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.copies"
-stage = "placement"
+stage = "synth"
 label = "uniquify: copies of blocks"
 unit = ""
 digits = 0
@@ -1287,7 +1299,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.blocks_units"
-stage = "placement"
+stage = "synth"
 label = "uniquify: blocks kept as units (absent without a shared block)"
 unit = ""
 digits = 0
@@ -1295,7 +1307,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.units"
-stage = "placement"
+stage = "synth"
 label = "uniquify: the list of blocks kept as units, counted by its length"
 unit = ""
 digits = 0
@@ -1303,7 +1315,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.modules"
-stage = "placement"
+stage = "synth"
 label = "map_delay: modules"
 unit = ""
 digits = 0
@@ -1311,7 +1323,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.cells"
-stage = "placement"
+stage = "synth"
 label = "map_delay: cells"
 unit = ""
 digits = 0
@@ -1319,7 +1331,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.area_um2"
-stage = "placement"
+stage = "synth"
 label = "map_delay: area, each module once"
 unit = "um2"
 digits = 1
@@ -1328,7 +1340,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "map_delay.aig_levels"
-stage = "placement"
+stage = "synth"
 label = "map_delay: AIG levels at the map input (AND 1, XOR 2, largest over the modules)"
 unit = ""
 digits = 0
@@ -1337,7 +1349,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map_delay.seq_area_um2"
-stage = "placement"
+stage = "synth"
 label = "map_delay: seq area"
 unit = "um2"
 digits = 1
@@ -1346,7 +1358,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "map_delay.flop_complements"
-stage = "placement"
+stage = "synth"
 label = "map_delay: flops placed with a complement output"
 unit = ""
 digits = 0
@@ -1355,7 +1367,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map_delay.gates"
-stage = "placement"
+stage = "synth"
 label = "map_delay: gates"
 unit = ""
 digits = 0
@@ -1363,7 +1375,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.flops"
-stage = "placement"
+stage = "synth"
 label = "map_delay: flops"
 unit = ""
 digits = 0
@@ -1371,7 +1383,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.latches"
-stage = "placement"
+stage = "synth"
 label = "map_delay: latches"
 unit = ""
 digits = 0
@@ -1379,7 +1391,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.clock_gates"
-stage = "placement"
+stage = "synth"
 label = "map_delay: clock gates"
 unit = ""
 digits = 0
@@ -1387,7 +1399,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.fixed_cells"
-stage = "placement"
+stage = "synth"
 label = "map_delay: fixed cells"
 unit = ""
 digits = 0
@@ -1395,7 +1407,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.tri_cells"
-stage = "placement"
+stage = "synth"
 label = "map_delay: tri cells"
 unit = ""
 digits = 0
@@ -1403,7 +1415,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.instances"
-stage = "placement"
+stage = "synth"
 label = "map_delay: instances"
 unit = ""
 digits = 0
@@ -1411,7 +1423,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.relaxed"
-stage = "placement"
+stage = "synth"
 label = "map_delay: relaxed"
 unit = ""
 digits = 0
@@ -1419,7 +1431,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.worst_arrival_ps"
-stage = "placement"
+stage = "synth"
 label = "map_delay: worst arrival"
 unit = "ps"
 digits = 1
@@ -1427,7 +1439,7 @@ better = "none"
 
 [[metric]]
 key = "ties.ties_low"
-stage = "placement"
+stage = "synth"
 label = "ties: ties low"
 unit = ""
 digits = 0
@@ -1435,7 +1447,7 @@ better = "none"
 
 [[metric]]
 key = "ties.ties_high"
-stage = "placement"
+stage = "synth"
 label = "ties: ties high"
 unit = ""
 digits = 0
@@ -1443,7 +1455,7 @@ better = "none"
 
 [[metric]]
 key = "ties.ties_both"
-stage = "placement"
+stage = "synth"
 label = "ties: ties both"
 unit = ""
 digits = 0
@@ -1451,7 +1463,7 @@ better = "none"
 
 [[metric]]
 key = "ties.loads"
-stage = "placement"
+stage = "synth"
 label = "ties: loads"
 unit = ""
 digits = 0
@@ -1459,7 +1471,7 @@ better = "none"
 
 [[metric]]
 key = "ties.ties_in_design"
-stage = "placement"
+stage = "synth"
 label = "ties: tie cells in the design (a block's cells once for each instance)"
 unit = ""
 digits = 0
@@ -1467,7 +1479,7 @@ better = "none"
 
 [[metric]]
 key = "drc_before.transition.checked"
-stage = "placement"
+stage = "synth"
 label = "drc_before: transition checked"
 unit = ""
 digits = 0
@@ -1475,7 +1487,7 @@ better = "none"
 
 [[metric]]
 key = "drc_before.transition.violations"
-stage = "placement"
+stage = "synth"
 label = "drc_before: transition violations"
 unit = ""
 digits = 0
@@ -1484,7 +1496,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "drc_before.capacitance.checked"
-stage = "placement"
+stage = "synth"
 label = "drc_before: capacitance checked"
 unit = ""
 digits = 0
@@ -1492,7 +1504,7 @@ better = "none"
 
 [[metric]]
 key = "drc_before.capacitance.violations"
-stage = "placement"
+stage = "synth"
 label = "drc_before: capacitance violations"
 unit = ""
 digits = 0
@@ -1501,7 +1513,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "drc_before.fanout.checked"
-stage = "placement"
+stage = "synth"
 label = "drc_before: fanout checked"
 unit = ""
 digits = 0
@@ -1509,7 +1521,7 @@ better = "none"
 
 [[metric]]
 key = "drc_before.fanout.violations"
-stage = "placement"
+stage = "synth"
 label = "drc_before: fanout violations"
 unit = ""
 digits = 0
@@ -1518,7 +1530,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "drc_before.transition.left_out"
-stage = "placement"
+stage = "synth"
 label = "drc_before: transition left out"
 unit = ""
 digits = 0
@@ -1526,7 +1538,7 @@ better = "none"
 
 [[metric]]
 key = "drc_before.capacitance.left_out"
-stage = "placement"
+stage = "synth"
 label = "drc_before: capacitance left out"
 unit = ""
 digits = 0
@@ -1534,7 +1546,7 @@ better = "none"
 
 [[metric]]
 key = "drc_before.fanout.left_out"
-stage = "placement"
+stage = "synth"
 label = "drc_before: fanout left out"
 unit = ""
 digits = 0
@@ -1542,7 +1554,7 @@ better = "none"
 
 [[metric]]
 key = "drc_before.no_fanout_limit"
-stage = "placement"
+stage = "synth"
 label = "drc_before: no fanout limit"
 unit = ""
 digits = 0
@@ -1550,7 +1562,7 @@ better = "none"
 
 [[metric]]
 key = "drc_before.ideal_nets"
-stage = "placement"
+stage = "synth"
 label = "drc_before: ideal nets"
 unit = ""
 digits = 0
@@ -1558,7 +1570,7 @@ better = "none"
 
 [[metric]]
 key = "drc_before.constant_nets"
-stage = "placement"
+stage = "synth"
 label = "drc_before: constant nets"
 unit = ""
 digits = 0
@@ -1566,7 +1578,7 @@ better = "none"
 
 [[metric]]
 key = "drc_before.clock_nets"
-stage = "placement"
+stage = "synth"
 label = "drc_before: clock nets"
 unit = ""
 digits = 0
@@ -1574,7 +1586,7 @@ better = "none"
 
 [[metric]]
 key = "drc_before.no_slew"
-stage = "placement"
+stage = "synth"
 label = "drc_before: no slew"
 unit = ""
 digits = 0
@@ -1583,7 +1595,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "drc_before.untimed_slew"
-stage = "placement"
+stage = "synth"
 label = "drc_before: untimed slew"
 unit = ""
 digits = 0
@@ -1591,7 +1603,7 @@ better = "none"
 
 [[metric]]
 key = "drc_before.assumed_fanout_loads"
-stage = "placement"
+stage = "synth"
 label = "drc_before: assumed fanout loads"
 unit = ""
 digits = 0
@@ -1599,7 +1611,7 @@ better = "none"
 
 [[metric]]
 key = "drc_before.violations"
-stage = "placement"
+stage = "synth"
 label = "drc_before: violations"
 unit = ""
 digits = 0
@@ -1608,7 +1620,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "drc_before.units"
-stage = "placement"
+stage = "synth"
 label = "drc_before: block units read (absent without a shared block)"
 unit = ""
 digits = 0
@@ -1616,7 +1628,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.seeded_rebuilds"
-stage = "placement"
+stage = "synth"
 label = "buffer: seeded timers built again on a sync (block units only)"
 unit = ""
 digits = 0
@@ -1624,7 +1636,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.units"
-stage = "placement"
+stage = "synth"
 label = "buffer: block units buffered once each (absent without a shared block)"
 unit = ""
 digits = 0
@@ -1632,7 +1644,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.nets_selected"
-stage = "placement"
+stage = "synth"
 label = "buffer: nets selected"
 unit = ""
 digits = 0
@@ -1640,7 +1652,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.nets_buffered"
-stage = "placement"
+stage = "synth"
 label = "buffer: nets buffered"
 unit = ""
 digits = 0
@@ -1648,7 +1660,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.buffers"
-stage = "placement"
+stage = "synth"
 label = "buffer: buffers"
 unit = ""
 digits = 0
@@ -1657,7 +1669,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.buffer_area_um2"
-stage = "placement"
+stage = "synth"
 label = "buffer: buffer area"
 unit = "um2"
 digits = 1
@@ -1666,7 +1678,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "buffer.max_levels"
-stage = "placement"
+stage = "synth"
 label = "buffer: max levels"
 unit = ""
 digits = 0
@@ -1674,7 +1686,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.max_root_load_ff"
-stage = "placement"
+stage = "synth"
 label = "buffer: max root load ff"
 unit = ""
 digits = 3
@@ -1682,7 +1694,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.drc_before.transition"
-stage = "placement"
+stage = "synth"
 label = "buffer: drc before transition"
 unit = ""
 digits = 0
@@ -1691,7 +1703,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.drc_before.capacitance"
-stage = "placement"
+stage = "synth"
 label = "buffer: drc before capacitance"
 unit = ""
 digits = 0
@@ -1700,7 +1712,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.drc_before.fanout"
-stage = "placement"
+stage = "synth"
 label = "buffer: drc before fanout"
 unit = ""
 digits = 0
@@ -1709,7 +1721,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.drc_trees.transition"
-stage = "placement"
+stage = "synth"
 label = "buffer: drc trees transition"
 unit = ""
 digits = 0
@@ -1718,7 +1730,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.drc_trees.capacitance"
-stage = "placement"
+stage = "synth"
 label = "buffer: drc trees capacitance"
 unit = ""
 digits = 0
@@ -1727,7 +1739,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.drc_trees.fanout"
-stage = "placement"
+stage = "synth"
 label = "buffer: drc trees fanout"
 unit = ""
 digits = 0
@@ -1736,7 +1748,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.drc_after.transition"
-stage = "placement"
+stage = "synth"
 label = "buffer: drc after transition"
 unit = ""
 digits = 0
@@ -1745,7 +1757,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.drc_after.capacitance"
-stage = "placement"
+stage = "synth"
 label = "buffer: drc after capacitance"
 unit = ""
 digits = 0
@@ -1754,7 +1766,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.drc_after.fanout"
-stage = "placement"
+stage = "synth"
 label = "buffer: drc after fanout"
 unit = ""
 digits = 0
@@ -1763,7 +1775,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.repair.start.transition"
-stage = "placement"
+stage = "synth"
 label = "buffer: repair start transition"
 unit = ""
 digits = 0
@@ -1772,7 +1784,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.repair.start.capacitance"
-stage = "placement"
+stage = "synth"
 label = "buffer: repair start capacitance"
 unit = ""
 digits = 0
@@ -1781,7 +1793,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.repair.start.fanout"
-stage = "placement"
+stage = "synth"
 label = "buffer: repair start fanout"
 unit = ""
 digits = 0
@@ -1790,7 +1802,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.repair.left.transition"
-stage = "placement"
+stage = "synth"
 label = "buffer: repair left transition"
 unit = ""
 digits = 0
@@ -1799,7 +1811,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.repair.left.capacitance"
-stage = "placement"
+stage = "synth"
 label = "buffer: repair left capacitance"
 unit = ""
 digits = 0
@@ -1808,7 +1820,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.repair.left.fanout"
-stage = "placement"
+stage = "synth"
 label = "buffer: repair left fanout"
 unit = ""
 digits = 0
@@ -1817,7 +1829,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.repair.upsized"
-stage = "placement"
+stage = "synth"
 label = "buffer: repair upsized"
 unit = ""
 digits = 0
@@ -1825,7 +1837,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.repair.buffered_nets"
-stage = "placement"
+stage = "synth"
 label = "buffer: repair buffered nets"
 unit = ""
 digits = 0
@@ -1833,7 +1845,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.repair.nets"
-stage = "placement"
+stage = "synth"
 label = "buffer: repair nets"
 unit = ""
 digits = 0
@@ -1841,7 +1853,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.repair.buffers"
-stage = "placement"
+stage = "synth"
 label = "buffer: repair buffers"
 unit = ""
 digits = 0
@@ -1850,7 +1862,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.repair.buffer_area_um2"
-stage = "placement"
+stage = "synth"
 label = "buffer: repair buffer area"
 unit = "um2"
 digits = 1
@@ -1859,7 +1871,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "buffer.repair.area_um2"
-stage = "placement"
+stage = "synth"
 label = "buffer: repair area"
 unit = "um2"
 digits = 1
@@ -1868,7 +1880,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "buffer.repair.gain_overloads"
-stage = "placement"
+stage = "synth"
 label = "buffer: repair gain overloads"
 unit = ""
 digits = 0
@@ -1876,7 +1888,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.setup.wns_before_ps"
-stage = "placement"
+stage = "synth"
 label = "buffer: setup wns before"
 unit = "ps"
 digits = 1
@@ -1885,7 +1897,7 @@ change = { abs = 1.0 }
 
 [[metric]]
 key = "buffer.setup.tns_before_ps"
-stage = "placement"
+stage = "synth"
 label = "buffer: setup tns before"
 unit = "ps"
 digits = 1
@@ -1894,7 +1906,7 @@ change = { abs = 1.0 }
 
 [[metric]]
 key = "buffer.setup.violating_before"
-stage = "placement"
+stage = "synth"
 label = "buffer: setup violating before"
 unit = ""
 digits = 0
@@ -1903,7 +1915,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.setup.wns_after_ps"
-stage = "placement"
+stage = "synth"
 label = "buffer: setup wns after"
 unit = "ps"
 digits = 1
@@ -1912,7 +1924,7 @@ change = { abs = 1.0 }
 
 [[metric]]
 key = "buffer.setup.tns_after_ps"
-stage = "placement"
+stage = "synth"
 label = "buffer: setup tns after"
 unit = "ps"
 digits = 1
@@ -1921,7 +1933,7 @@ change = { abs = 1.0 }
 
 [[metric]]
 key = "buffer.setup.violating_after"
-stage = "placement"
+stage = "synth"
 label = "buffer: setup violating after"
 unit = ""
 digits = 0
@@ -1930,7 +1942,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.setup.passes"
-stage = "placement"
+stage = "synth"
 label = "buffer: setup passes"
 unit = ""
 digits = 0
@@ -1938,7 +1950,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.setup.upsized"
-stage = "placement"
+stage = "synth"
 label = "buffer: setup upsized"
 unit = ""
 digits = 0
@@ -1946,7 +1958,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.setup.downsized"
-stage = "placement"
+stage = "synth"
 label = "buffer: setup downsized"
 unit = ""
 digits = 0
@@ -1954,7 +1966,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.setup.area_um2"
-stage = "placement"
+stage = "synth"
 label = "buffer: setup area"
 unit = "um2"
 digits = 1
@@ -1963,7 +1975,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "drc_after.transition.checked"
-stage = "placement"
+stage = "synth"
 label = "drc_after: transition checked"
 unit = ""
 digits = 0
@@ -1971,7 +1983,7 @@ better = "none"
 
 [[metric]]
 key = "drc_after.transition.violations"
-stage = "placement"
+stage = "synth"
 label = "drc_after: transition violations"
 unit = ""
 digits = 0
@@ -1980,7 +1992,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "drc_after.capacitance.checked"
-stage = "placement"
+stage = "synth"
 label = "drc_after: capacitance checked"
 unit = ""
 digits = 0
@@ -1988,7 +2000,7 @@ better = "none"
 
 [[metric]]
 key = "drc_after.capacitance.violations"
-stage = "placement"
+stage = "synth"
 label = "drc_after: capacitance violations"
 unit = ""
 digits = 0
@@ -1997,7 +2009,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "drc_after.fanout.checked"
-stage = "placement"
+stage = "synth"
 label = "drc_after: fanout checked"
 unit = ""
 digits = 0
@@ -2005,7 +2017,7 @@ better = "none"
 
 [[metric]]
 key = "drc_after.fanout.violations"
-stage = "placement"
+stage = "synth"
 label = "drc_after: fanout violations"
 unit = ""
 digits = 0
@@ -2014,7 +2026,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "drc_after.transition.left_out"
-stage = "placement"
+stage = "synth"
 label = "drc_after: transition left out"
 unit = ""
 digits = 0
@@ -2022,7 +2034,7 @@ better = "none"
 
 [[metric]]
 key = "drc_after.capacitance.left_out"
-stage = "placement"
+stage = "synth"
 label = "drc_after: capacitance left out"
 unit = ""
 digits = 0
@@ -2030,7 +2042,7 @@ better = "none"
 
 [[metric]]
 key = "drc_after.fanout.left_out"
-stage = "placement"
+stage = "synth"
 label = "drc_after: fanout left out"
 unit = ""
 digits = 0
@@ -2038,7 +2050,7 @@ better = "none"
 
 [[metric]]
 key = "drc_after.no_fanout_limit"
-stage = "placement"
+stage = "synth"
 label = "drc_after: no fanout limit"
 unit = ""
 digits = 0
@@ -2046,7 +2058,7 @@ better = "none"
 
 [[metric]]
 key = "drc_after.ideal_nets"
-stage = "placement"
+stage = "synth"
 label = "drc_after: ideal nets"
 unit = ""
 digits = 0
@@ -2054,7 +2066,7 @@ better = "none"
 
 [[metric]]
 key = "drc_after.constant_nets"
-stage = "placement"
+stage = "synth"
 label = "drc_after: constant nets"
 unit = ""
 digits = 0
@@ -2062,7 +2074,7 @@ better = "none"
 
 [[metric]]
 key = "drc_after.clock_nets"
-stage = "placement"
+stage = "synth"
 label = "drc_after: clock nets"
 unit = ""
 digits = 0
@@ -2070,7 +2082,7 @@ better = "none"
 
 [[metric]]
 key = "drc_after.no_slew"
-stage = "placement"
+stage = "synth"
 label = "drc_after: no slew"
 unit = ""
 digits = 0
@@ -2079,7 +2091,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "drc_after.untimed_slew"
-stage = "placement"
+stage = "synth"
 label = "drc_after: untimed slew"
 unit = ""
 digits = 0
@@ -2087,7 +2099,7 @@ better = "none"
 
 [[metric]]
 key = "drc_after.assumed_fanout_loads"
-stage = "placement"
+stage = "synth"
 label = "drc_after: assumed fanout loads"
 unit = ""
 digits = 0
@@ -2095,7 +2107,7 @@ better = "none"
 
 [[metric]]
 key = "check.modules"
-stage = "placement"
+stage = "synth"
 label = "check: modules"
 unit = ""
 digits = 0
@@ -2103,7 +2115,7 @@ better = "none"
 
 [[metric]]
 key = "check.registers"
-stage = "placement"
+stage = "synth"
 label = "check: registers"
 unit = ""
 digits = 0
@@ -2111,7 +2123,7 @@ better = "none"
 
 [[metric]]
 key = "check.outputs"
-stage = "placement"
+stage = "synth"
 label = "check: outputs"
 unit = ""
 digits = 0
@@ -2119,7 +2131,7 @@ better = "none"
 
 [[metric]]
 key = "check.unread_registers"
-stage = "placement"
+stage = "synth"
 label = "check: unread registers"
 unit = ""
 digits = 0
@@ -2128,7 +2140,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "check.held_registers"
-stage = "placement"
+stage = "synth"
 label = "check: held registers"
 unit = ""
 digits = 0
@@ -2141,7 +2153,7 @@ ignore = true
 
 [[metric]]
 key = "check.gated_registers"
-stage = "placement"
+stage = "synth"
 label = "check: gated registers"
 unit = ""
 digits = 0
@@ -2149,7 +2161,7 @@ better = "none"
 
 [[metric]]
 key = "check.contents"
-stage = "placement"
+stage = "synth"
 label = "check: modules compared"
 unit = ""
 digits = 0
@@ -2157,7 +2169,7 @@ better = "none"
 
 [[metric]]
 key = "check.occurrences"
-stage = "placement"
+stage = "synth"
 label = "check: occurrences of the compared modules"
 unit = ""
 digits = 0
@@ -2165,7 +2177,7 @@ better = "none"
 
 [[metric]]
 key = "check.outputs_proved"
-stage = "placement"
+stage = "synth"
 label = "check: outputs proved"
 unit = ""
 digits = 0
@@ -2173,7 +2185,7 @@ better = "none"
 
 [[metric]]
 key = "check.outputs_unproved"
-stage = "placement"
+stage = "synth"
 label = "check: outputs unproved"
 unit = ""
 digits = 0
@@ -2181,7 +2193,7 @@ better = "none"
 
 [[metric]]
 key = "check.relations_assumed"
-stage = "placement"
+stage = "synth"
 label = "check: recorded relations assumed (open after the escalation)"
 unit = ""
 digits = 0
@@ -2189,7 +2201,7 @@ better = "none"
 
 [[metric]]
 key = "check.outputs_different"
-stage = "placement"
+stage = "synth"
 label = "check: outputs different"
 unit = ""
 digits = 0
@@ -2197,7 +2209,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.modules"
-stage = "placement"
+stage = "synth"
 label = "verilog: modules"
 unit = ""
 digits = 0
@@ -2205,7 +2217,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.cells"
-stage = "placement"
+stage = "synth"
 label = "map netlist: cells"
 unit = ""
 digits = 0
@@ -2214,7 +2226,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map.netlist.flops"
-stage = "placement"
+stage = "synth"
 label = "map netlist: flops"
 unit = ""
 digits = 0
@@ -2222,7 +2234,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.latches"
-stage = "placement"
+stage = "synth"
 label = "map netlist: latches"
 unit = ""
 digits = 0
@@ -2230,7 +2242,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.clock_gates"
-stage = "placement"
+stage = "synth"
 label = "map netlist: clock gates"
 unit = ""
 digits = 0
@@ -2238,7 +2250,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.area_um2"
-stage = "placement"
+stage = "synth"
 label = "map netlist: area, every module instance counted"
 unit = "um2"
 digits = 1
@@ -2247,7 +2259,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "map.netlist.instance_pins"
-stage = "placement"
+stage = "synth"
 label = "map netlist: instance pins"
 unit = ""
 digits = 0
@@ -2256,7 +2268,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map.netlist.ports"
-stage = "placement"
+stage = "synth"
 label = "map netlist: ports"
 unit = ""
 digits = 0
@@ -2264,7 +2276,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.nets"
-stage = "placement"
+stage = "synth"
 label = "map netlist: nets"
 unit = ""
 digits = 0
@@ -2273,7 +2285,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map.netlist.logic_depth"
-stage = "placement"
+stage = "synth"
 label = "map netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
@@ -2282,7 +2294,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map.netlist.logic_depth_no_repeaters"
-stage = "placement"
+stage = "synth"
 label = "map netlist: logic depth, inverters and buffers not a level"
 unit = ""
 digits = 0
@@ -2291,7 +2303,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map.netlist.dead_cells"
-stage = "placement"
+stage = "synth"
 label = "map netlist: cells nothing reads (module ports no instance reads count as unread)"
 unit = ""
 digits = 0
@@ -2300,7 +2312,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "map.netlist.dead_area_um2"
-stage = "placement"
+stage = "synth"
 label = "map netlist: area of cells nothing reads (module ports no instance reads count as unread)"
 unit = "um2"
 digits = 1
@@ -2309,7 +2321,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "map.netlist.classes.*.cells"
-stage = "placement"
+stage = "synth"
 label = "map netlist: class, cells"
 unit = ""
 digits = 0
@@ -2317,7 +2329,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.classes.*.area_um2"
-stage = "placement"
+stage = "synth"
 label = "map netlist: class, area"
 unit = "um2"
 digits = 1
@@ -2325,7 +2337,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.largest_fanout"
-stage = "placement"
+stage = "synth"
 label = "map netlist: largest fanout"
 unit = ""
 digits = 0
@@ -2334,7 +2346,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map.netlist.cell_mix.inverters"
-stage = "placement"
+stage = "synth"
 label = "map netlist: inverters"
 unit = ""
 digits = 0
@@ -2342,7 +2354,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.cell_mix.buffers"
-stage = "placement"
+stage = "synth"
 label = "map netlist: buffers in the mix"
 unit = ""
 digits = 0
@@ -2350,7 +2362,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.cell_mix.flops"
-stage = "placement"
+stage = "synth"
 label = "map netlist: flops in the mix"
 unit = ""
 digits = 0
@@ -2358,7 +2370,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.cell_mix.other"
-stage = "placement"
+stage = "synth"
 label = "map netlist: other cells in the mix"
 unit = ""
 digits = 0
@@ -2366,7 +2378,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.flop_area_share"
-stage = "placement"
+stage = "synth"
 label = "map netlist: flop area share"
 unit = ""
 digits = 3
@@ -2374,7 +2386,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.flop_array_cells"
-stage = "placement"
+stage = "synth"
 label = "map netlist: flops in arrays"
 unit = ""
 digits = 0
@@ -2382,7 +2394,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.flop_array_area_share"
-stage = "placement"
+stage = "synth"
 label = "map netlist: flop array area share"
 unit = ""
 digits = 3
@@ -2390,7 +2402,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.array_memories"
-stage = "placement"
+stage = "synth"
 label = "map netlist: memories in the read tree census"
 unit = ""
 digits = 0
@@ -2398,7 +2410,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.array_groupings_max"
-stage = "placement"
+stage = "synth"
 label = "map netlist: most row groupings of a memory"
 unit = ""
 digits = 0
@@ -2406,7 +2418,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.array_shared_pairs_min"
-stage = "placement"
+stage = "synth"
 label = "map netlist: fewest row sets shared by all bits"
 unit = ""
 digits = 0
@@ -2414,7 +2426,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.high_fanout_nets"
-stage = "placement"
+stage = "synth"
 label = "map netlist: nets with fanout above 32"
 unit = ""
 digits = 0
@@ -2422,7 +2434,7 @@ better = "none"
 
 [[metric]]
 key = "map.netlist.high_fanout_net_share"
-stage = "placement"
+stage = "synth"
 label = "map netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
@@ -2430,7 +2442,7 @@ better = "none"
 
 [[metric]]
 key = "map.relaxed"
-stage = "placement"
+stage = "synth"
 label = "map: relaxed"
 unit = ""
 digits = 0
@@ -2438,7 +2450,7 @@ better = "none"
 
 [[metric]]
 key = "map.scope.copies"
-stage = "placement"
+stage = "synth"
 label = "map: scope copies"
 unit = ""
 digits = 0
@@ -2446,7 +2458,7 @@ better = "none"
 
 [[metric]]
 key = "map.scope.created"
-stage = "placement"
+stage = "synth"
 label = "map: scope created"
 unit = ""
 digits = 0
@@ -2454,7 +2466,7 @@ better = "none"
 
 [[metric]]
 key = "map.scope.excluded"
-stage = "placement"
+stage = "synth"
 label = "map: scope excluded"
 unit = ""
 digits = 0
@@ -2462,7 +2474,7 @@ better = "none"
 
 [[metric]]
 key = "map.scope.regions"
-stage = "placement"
+stage = "synth"
 label = "map: scope regions"
 unit = ""
 digits = 0
@@ -2470,7 +2482,7 @@ better = "none"
 
 [[metric]]
 key = "map.scope.replaced"
-stage = "placement"
+stage = "synth"
 label = "map: scope replaced"
 unit = ""
 digits = 0
@@ -2478,7 +2490,7 @@ better = "none"
 
 [[metric]]
 key = "map.scope.worst_slack_after_ps"
-stage = "placement"
+stage = "synth"
 label = "map: scope worst slack after"
 unit = "ps"
 digits = 1
@@ -2486,7 +2498,7 @@ better = "none"
 
 [[metric]]
 key = "map.scope.worst_slack_before_ps"
-stage = "placement"
+stage = "synth"
 label = "map: scope worst slack before"
 unit = "ps"
 digits = 1
@@ -2494,7 +2506,7 @@ better = "none"
 
 [[metric]]
 key = "map.worst_arrival_ps"
-stage = "placement"
+stage = "synth"
 label = "map: worst arrival"
 unit = "ps"
 digits = 1
@@ -2502,7 +2514,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.cells"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: cells"
 unit = ""
 digits = 0
@@ -2511,7 +2523,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map_delay.netlist.flops"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: flops"
 unit = ""
 digits = 0
@@ -2519,7 +2531,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.latches"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: latches"
 unit = ""
 digits = 0
@@ -2527,7 +2539,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.clock_gates"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: clock gates"
 unit = ""
 digits = 0
@@ -2535,7 +2547,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.area_um2"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: area, every module instance counted"
 unit = "um2"
 digits = 1
@@ -2544,7 +2556,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "map_delay.netlist.instance_pins"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: instance pins"
 unit = ""
 digits = 0
@@ -2553,7 +2565,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map_delay.netlist.ports"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: ports"
 unit = ""
 digits = 0
@@ -2561,7 +2573,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.nets"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: nets"
 unit = ""
 digits = 0
@@ -2570,7 +2582,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map_delay.netlist.logic_depth"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
@@ -2579,7 +2591,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map_delay.netlist.logic_depth_no_repeaters"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: logic depth, inverters and buffers not a level"
 unit = ""
 digits = 0
@@ -2588,7 +2600,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map_delay.netlist.dead_cells"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: cells nothing reads (module ports no instance reads count as unread)"
 unit = ""
 digits = 0
@@ -2597,7 +2609,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "map_delay.netlist.dead_area_um2"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: area of cells nothing reads (module ports no instance reads count as unread)"
 unit = "um2"
 digits = 1
@@ -2606,7 +2618,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "map_delay.netlist.classes.*.cells"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: class, cells"
 unit = ""
 digits = 0
@@ -2614,7 +2626,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.classes.*.area_um2"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: class, area"
 unit = "um2"
 digits = 1
@@ -2622,7 +2634,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.largest_fanout"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: largest fanout"
 unit = ""
 digits = 0
@@ -2631,7 +2643,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "map_delay.netlist.cell_mix.inverters"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: inverters"
 unit = ""
 digits = 0
@@ -2639,7 +2651,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.cell_mix.buffers"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: buffers in the mix"
 unit = ""
 digits = 0
@@ -2647,7 +2659,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.cell_mix.flops"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: flops in the mix"
 unit = ""
 digits = 0
@@ -2655,7 +2667,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.cell_mix.other"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: other cells in the mix"
 unit = ""
 digits = 0
@@ -2663,7 +2675,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.flop_area_share"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: flop area share"
 unit = ""
 digits = 3
@@ -2671,7 +2683,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.flop_array_cells"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: flops in arrays"
 unit = ""
 digits = 0
@@ -2679,7 +2691,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.flop_array_area_share"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: flop array area share"
 unit = ""
 digits = 3
@@ -2687,7 +2699,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.array_memories"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: memories in the read tree census"
 unit = ""
 digits = 0
@@ -2695,7 +2707,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.array_groupings_max"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: most row groupings of a memory"
 unit = ""
 digits = 0
@@ -2703,7 +2715,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.array_shared_pairs_min"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: fewest row sets shared by all bits"
 unit = ""
 digits = 0
@@ -2711,7 +2723,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.high_fanout_nets"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: nets with fanout above 32"
 unit = ""
 digits = 0
@@ -2719,7 +2731,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.netlist.high_fanout_net_share"
-stage = "placement"
+stage = "synth"
 label = "map_delay netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
@@ -2727,7 +2739,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.scope.copies"
-stage = "placement"
+stage = "synth"
 label = "map_delay: scope copies"
 unit = ""
 digits = 0
@@ -2735,7 +2747,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.scope.created"
-stage = "placement"
+stage = "synth"
 label = "map_delay: scope created"
 unit = ""
 digits = 0
@@ -2743,7 +2755,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.scope.excluded"
-stage = "placement"
+stage = "synth"
 label = "map_delay: scope excluded"
 unit = ""
 digits = 0
@@ -2751,7 +2763,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.scope.regions"
-stage = "placement"
+stage = "synth"
 label = "map_delay: scope regions"
 unit = ""
 digits = 0
@@ -2759,7 +2771,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.scope.replaced"
-stage = "placement"
+stage = "synth"
 label = "map_delay: scope replaced"
 unit = ""
 digits = 0
@@ -2767,7 +2779,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.scope.worst_slack_after_ps"
-stage = "placement"
+stage = "synth"
 label = "map_delay: scope worst slack after"
 unit = "ps"
 digits = 1
@@ -2775,7 +2787,7 @@ better = "none"
 
 [[metric]]
 key = "map_delay.scope.worst_slack_before_ps"
-stage = "placement"
+stage = "synth"
 label = "map_delay: scope worst slack before"
 unit = "ps"
 digits = 1
@@ -2783,7 +2795,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.cells"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: cells"
 unit = ""
 digits = 0
@@ -2792,7 +2804,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "uniquify.netlist.flops"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: flops"
 unit = ""
 digits = 0
@@ -2800,7 +2812,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.latches"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: latches"
 unit = ""
 digits = 0
@@ -2808,7 +2820,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.clock_gates"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: clock gates"
 unit = ""
 digits = 0
@@ -2816,7 +2828,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.area_um2"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: area"
 unit = "um2"
 digits = 1
@@ -2825,7 +2837,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "uniquify.netlist.instance_pins"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: instance pins"
 unit = ""
 digits = 0
@@ -2834,7 +2846,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "uniquify.netlist.ports"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: ports"
 unit = ""
 digits = 0
@@ -2842,7 +2854,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.nets"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: nets"
 unit = ""
 digits = 0
@@ -2851,7 +2863,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "uniquify.netlist.logic_depth"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
@@ -2860,7 +2872,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "uniquify.netlist.logic_depth_no_repeaters"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: logic depth, inverters and buffers not a level"
 unit = ""
 digits = 0
@@ -2869,7 +2881,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "uniquify.netlist.dead_cells"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: cells nothing reads (module ports no instance reads count as unread)"
 unit = ""
 digits = 0
@@ -2878,7 +2890,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "uniquify.netlist.dead_area_um2"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: area of cells nothing reads (module ports no instance reads count as unread)"
 unit = "um2"
 digits = 1
@@ -2887,7 +2899,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "uniquify.netlist.classes.*.cells"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: class, cells"
 unit = ""
 digits = 0
@@ -2895,7 +2907,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.classes.*.area_um2"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: class, area"
 unit = "um2"
 digits = 1
@@ -2903,7 +2915,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.largest_fanout"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: largest fanout"
 unit = ""
 digits = 0
@@ -2912,7 +2924,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "uniquify.netlist.cell_mix.inverters"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: inverters"
 unit = ""
 digits = 0
@@ -2920,7 +2932,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.cell_mix.buffers"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: buffers in the mix"
 unit = ""
 digits = 0
@@ -2928,7 +2940,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.cell_mix.flops"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: flops in the mix"
 unit = ""
 digits = 0
@@ -2936,7 +2948,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.cell_mix.other"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: other cells in the mix"
 unit = ""
 digits = 0
@@ -2944,7 +2956,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.flop_area_share"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: flop area share"
 unit = ""
 digits = 3
@@ -2952,7 +2964,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.flop_array_cells"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: flops in arrays"
 unit = ""
 digits = 0
@@ -2960,7 +2972,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.flop_array_area_share"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: flop array area share"
 unit = ""
 digits = 3
@@ -2968,7 +2980,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.array_memories"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: memories in the read tree census"
 unit = ""
 digits = 0
@@ -2976,7 +2988,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.array_groupings_max"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: most row groupings of a memory"
 unit = ""
 digits = 0
@@ -2984,7 +2996,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.array_shared_pairs_min"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: fewest row sets shared by all bits"
 unit = ""
 digits = 0
@@ -2992,7 +3004,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.high_fanout_nets"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: nets with fanout above 32"
 unit = ""
 digits = 0
@@ -3000,7 +3012,7 @@ better = "none"
 
 [[metric]]
 key = "uniquify.netlist.high_fanout_net_share"
-stage = "placement"
+stage = "synth"
 label = "uniquify netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
@@ -3008,7 +3020,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.cells"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: cells"
 unit = ""
 digits = 0
@@ -3017,7 +3029,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "ties.netlist.flops"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: flops"
 unit = ""
 digits = 0
@@ -3025,7 +3037,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.latches"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: latches"
 unit = ""
 digits = 0
@@ -3033,7 +3045,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.clock_gates"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: clock gates"
 unit = ""
 digits = 0
@@ -3041,7 +3053,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.area_um2"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: area"
 unit = "um2"
 digits = 1
@@ -3050,7 +3062,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "ties.netlist.instance_pins"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: instance pins"
 unit = ""
 digits = 0
@@ -3059,7 +3071,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "ties.netlist.ports"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: ports"
 unit = ""
 digits = 0
@@ -3067,7 +3079,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.nets"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: nets"
 unit = ""
 digits = 0
@@ -3076,7 +3088,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "ties.netlist.logic_depth"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
@@ -3085,7 +3097,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "ties.netlist.logic_depth_no_repeaters"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: logic depth, inverters and buffers not a level"
 unit = ""
 digits = 0
@@ -3094,7 +3106,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "ties.netlist.dead_cells"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: cells nothing reads (module ports no instance reads count as unread)"
 unit = ""
 digits = 0
@@ -3103,7 +3115,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "ties.netlist.dead_area_um2"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: area of cells nothing reads (module ports no instance reads count as unread)"
 unit = "um2"
 digits = 1
@@ -3112,7 +3124,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "ties.netlist.classes.*.cells"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: class, cells"
 unit = ""
 digits = 0
@@ -3120,7 +3132,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.classes.*.area_um2"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: class, area"
 unit = "um2"
 digits = 1
@@ -3128,7 +3140,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.largest_fanout"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: largest fanout"
 unit = ""
 digits = 0
@@ -3137,7 +3149,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "ties.netlist.cell_mix.inverters"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: inverters"
 unit = ""
 digits = 0
@@ -3145,7 +3157,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.cell_mix.buffers"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: buffers in the mix"
 unit = ""
 digits = 0
@@ -3153,7 +3165,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.cell_mix.flops"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: flops in the mix"
 unit = ""
 digits = 0
@@ -3161,7 +3173,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.cell_mix.other"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: other cells in the mix"
 unit = ""
 digits = 0
@@ -3169,7 +3181,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.flop_area_share"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: flop area share"
 unit = ""
 digits = 3
@@ -3177,7 +3189,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.flop_array_cells"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: flops in arrays"
 unit = ""
 digits = 0
@@ -3185,7 +3197,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.flop_array_area_share"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: flop array area share"
 unit = ""
 digits = 3
@@ -3193,7 +3205,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.array_memories"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: memories in the read tree census"
 unit = ""
 digits = 0
@@ -3201,7 +3213,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.array_groupings_max"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: most row groupings of a memory"
 unit = ""
 digits = 0
@@ -3209,7 +3221,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.array_shared_pairs_min"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: fewest row sets shared by all bits"
 unit = ""
 digits = 0
@@ -3217,7 +3229,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.high_fanout_nets"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: nets with fanout above 32"
 unit = ""
 digits = 0
@@ -3225,7 +3237,7 @@ better = "none"
 
 [[metric]]
 key = "ties.netlist.high_fanout_net_share"
-stage = "placement"
+stage = "synth"
 label = "ties netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
@@ -3233,7 +3245,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.cells"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: cells"
 unit = ""
 digits = 0
@@ -3242,7 +3254,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.netlist.flops"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: flops"
 unit = ""
 digits = 0
@@ -3250,7 +3262,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.latches"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: latches"
 unit = ""
 digits = 0
@@ -3258,7 +3270,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.clock_gates"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: clock gates"
 unit = ""
 digits = 0
@@ -3266,7 +3278,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.area_um2"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: area"
 unit = "um2"
 digits = 1
@@ -3275,7 +3287,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "buffer.netlist.instance_pins"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: instance pins"
 unit = ""
 digits = 0
@@ -3284,7 +3296,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.netlist.ports"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: ports"
 unit = ""
 digits = 0
@@ -3292,7 +3304,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.nets"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: nets"
 unit = ""
 digits = 0
@@ -3301,7 +3313,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.netlist.logic_depth"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
@@ -3310,7 +3322,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.netlist.logic_depth_no_repeaters"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: logic depth, inverters and buffers not a level"
 unit = ""
 digits = 0
@@ -3319,7 +3331,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.netlist.dead_cells"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: cells nothing reads (module ports no instance reads count as unread)"
 unit = ""
 digits = 0
@@ -3328,7 +3340,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "buffer.netlist.dead_area_um2"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: area of cells nothing reads (module ports no instance reads count as unread)"
 unit = "um2"
 digits = 1
@@ -3337,7 +3349,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "buffer.netlist.classes.*.cells"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: class, cells"
 unit = ""
 digits = 0
@@ -3345,7 +3357,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.classes.*.area_um2"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: class, area"
 unit = "um2"
 digits = 1
@@ -3353,7 +3365,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.largest_fanout"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: largest fanout"
 unit = ""
 digits = 0
@@ -3362,7 +3374,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.netlist.cell_mix.inverters"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: inverters"
 unit = ""
 digits = 0
@@ -3370,7 +3382,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.cell_mix.buffers"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: buffers in the mix"
 unit = ""
 digits = 0
@@ -3378,7 +3390,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.cell_mix.flops"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: flops in the mix"
 unit = ""
 digits = 0
@@ -3386,7 +3398,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.cell_mix.other"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: other cells in the mix"
 unit = ""
 digits = 0
@@ -3394,7 +3406,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.flop_area_share"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: flop area share"
 unit = ""
 digits = 3
@@ -3402,7 +3414,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.flop_array_cells"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: flops in arrays"
 unit = ""
 digits = 0
@@ -3410,7 +3422,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.flop_array_area_share"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: flop array area share"
 unit = ""
 digits = 3
@@ -3418,7 +3430,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.array_memories"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: memories in the read tree census"
 unit = ""
 digits = 0
@@ -3426,7 +3438,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.array_groupings_max"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: most row groupings of a memory"
 unit = ""
 digits = 0
@@ -3434,7 +3446,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.array_shared_pairs_min"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: fewest row sets shared by all bits"
 unit = ""
 digits = 0
@@ -3442,7 +3454,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.high_fanout_nets"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: nets with fanout above 32"
 unit = ""
 digits = 0
@@ -3450,7 +3462,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.netlist.high_fanout_net_share"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
@@ -3458,7 +3470,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.legalized.cells"
-stage = "placement"
+stage = "synth"
 label = "buffer: legalized cells"
 unit = ""
 digits = 0
@@ -3466,7 +3478,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.legalized.hpwl_dbu"
-stage = "placement"
+stage = "synth"
 label = "buffer: legalized hpwl"
 unit = "dbu"
 digits = 0
@@ -3475,7 +3487,7 @@ change = { pct = 1 }
 
 [[metric]]
 key = "buffer.legalized.max_move_dbu"
-stage = "placement"
+stage = "synth"
 label = "buffer: legalized max move"
 unit = "dbu"
 digits = 0
@@ -3484,7 +3496,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.legalized.median_move_dbu"
-stage = "placement"
+stage = "synth"
 label = "buffer: legalized median move"
 unit = "dbu"
 digits = 0
@@ -3493,7 +3505,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.legalized.moved"
-stage = "placement"
+stage = "synth"
 label = "buffer: legalized moved"
 unit = ""
 digits = 0
@@ -3501,7 +3513,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.legalized.neighbours_moved"
-stage = "placement"
+stage = "synth"
 label = "buffer: legalized neighbours moved"
 unit = ""
 digits = 0
@@ -3509,7 +3521,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.recovery.candidates"
-stage = "placement"
+stage = "synth"
 label = "buffer: recovery candidates"
 unit = ""
 digits = 0
@@ -3517,7 +3529,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.recovery.inserted"
-stage = "placement"
+stage = "synth"
 label = "buffer: recovery inserted"
 unit = ""
 digits = 0
@@ -3525,7 +3537,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.recovery.measures"
-stage = "placement"
+stage = "synth"
 label = "buffer: recovery measures"
 unit = ""
 digits = 0
@@ -3533,7 +3545,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.recovery.passes"
-stage = "placement"
+stage = "synth"
 label = "buffer: recovery passes"
 unit = ""
 digits = 0
@@ -3541,7 +3553,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.recovery.removed"
-stage = "placement"
+stage = "synth"
 label = "buffer: recovery removed"
 unit = ""
 digits = 0
@@ -3549,7 +3561,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.recovery.tries"
-stage = "placement"
+stage = "synth"
 label = "buffer: recovery tries"
 unit = ""
 digits = 0
@@ -3557,7 +3569,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.removal.buffers"
-stage = "placement"
+stage = "synth"
 label = "buffer: removal buffers"
 unit = ""
 digits = 0
@@ -3566,7 +3578,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "buffer.removal.inserted"
-stage = "placement"
+stage = "synth"
 label = "buffer: removal inserted"
 unit = ""
 digits = 0
@@ -3574,7 +3586,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.removal.kept.*"
-stage = "placement"
+stage = "synth"
 label = "buffer: kept trees"
 unit = ""
 digits = 0
@@ -3582,7 +3594,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.removal.moved"
-stage = "placement"
+stage = "synth"
 label = "buffer: removal moved"
 unit = ""
 digits = 0
@@ -3590,7 +3602,7 @@ better = "none"
 
 [[metric]]
 key = "buffer.removal.trees"
-stage = "placement"
+stage = "synth"
 label = "buffer: removal trees"
 unit = ""
 digits = 0
@@ -3598,7 +3610,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.cells"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: cells"
 unit = ""
 digits = 0
@@ -3607,7 +3619,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "verilog.netlist.flops"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: flops"
 unit = ""
 digits = 0
@@ -3615,7 +3627,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.latches"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: latches"
 unit = ""
 digits = 0
@@ -3623,7 +3635,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.clock_gates"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: clock gates"
 unit = ""
 digits = 0
@@ -3631,7 +3643,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.area_um2"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: area"
 unit = "um2"
 digits = 1
@@ -3640,7 +3652,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "verilog.netlist.instance_pins"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: instance pins"
 unit = ""
 digits = 0
@@ -3649,7 +3661,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "verilog.netlist.ports"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: ports"
 unit = ""
 digits = 0
@@ -3657,7 +3669,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.nets"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: nets"
 unit = ""
 digits = 0
@@ -3666,7 +3678,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "verilog.netlist.logic_depth"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
@@ -3675,7 +3687,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "verilog.netlist.logic_depth_no_repeaters"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: logic depth, inverters and buffers not a level"
 unit = ""
 digits = 0
@@ -3684,7 +3696,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "verilog.netlist.dead_cells"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: cells nothing reads (module ports no instance reads count as unread)"
 unit = ""
 digits = 0
@@ -3693,7 +3705,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "verilog.netlist.dead_area_um2"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: area of cells nothing reads (module ports no instance reads count as unread)"
 unit = "um2"
 digits = 1
@@ -3702,7 +3714,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "verilog.netlist.classes.*.cells"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: class, cells"
 unit = ""
 digits = 0
@@ -3710,7 +3722,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.classes.*.area_um2"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: class, area"
 unit = "um2"
 digits = 1
@@ -3718,7 +3730,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.largest_fanout"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: largest fanout"
 unit = ""
 digits = 0
@@ -3727,7 +3739,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "verilog.netlist.cell_mix.inverters"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: inverters"
 unit = ""
 digits = 0
@@ -3735,7 +3747,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.cell_mix.buffers"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: buffers in the mix"
 unit = ""
 digits = 0
@@ -3743,7 +3755,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.cell_mix.flops"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: flops in the mix"
 unit = ""
 digits = 0
@@ -3751,7 +3763,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.cell_mix.other"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: other cells in the mix"
 unit = ""
 digits = 0
@@ -3759,7 +3771,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.flop_area_share"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: flop area share"
 unit = ""
 digits = 3
@@ -3767,7 +3779,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.flop_array_cells"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: flops in arrays"
 unit = ""
 digits = 0
@@ -3775,7 +3787,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.flop_array_area_share"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: flop array area share"
 unit = ""
 digits = 3
@@ -3783,7 +3795,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.array_memories"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: memories in the read tree census"
 unit = ""
 digits = 0
@@ -3791,7 +3803,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.array_groupings_max"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: most row groupings of a memory"
 unit = ""
 digits = 0
@@ -3799,7 +3811,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.array_shared_pairs_min"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: fewest row sets shared by all bits"
 unit = ""
 digits = 0
@@ -3807,7 +3819,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.high_fanout_nets"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: nets with fanout above 32"
 unit = ""
 digits = 0
@@ -3815,7 +3827,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.high_fanout_net_share"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
@@ -3823,7 +3835,7 @@ better = "none"
 
 [[metric]]
 key = "verilog.netlist.netlist_bytes"
-stage = "placement"
+stage = "synth"
 label = "verilog netlist: bytes"
 unit = "B"
 digits = 0
@@ -3832,7 +3844,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "flatten.scopes"
-stage = "placement"
+stage = "synth"
 label = "flatten: scopes"
 unit = ""
 digits = 0
@@ -3840,7 +3852,7 @@ better = "none"
 
 [[metric]]
 key = "flatten.cells"
-stage = "placement"
+stage = "synth"
 label = "flatten: cells"
 unit = ""
 digits = 0
@@ -3848,7 +3860,7 @@ better = "none"
 
 [[metric]]
 key = "flatten.nets"
-stage = "placement"
+stage = "synth"
 label = "flatten: nets"
 unit = ""
 digits = 0
@@ -3856,7 +3868,7 @@ better = "none"
 
 [[metric]]
 key = "flatten.kept"
-stage = "placement"
+stage = "synth"
 label = "flatten: kept"
 unit = ""
 digits = 0
@@ -3864,7 +3876,7 @@ better = "none"
 
 [[metric]]
 key = "flatten.modules"
-stage = "placement"
+stage = "synth"
 label = "flatten: modules"
 unit = ""
 digits = 0
@@ -3872,7 +3884,7 @@ better = "none"
 
 [[metric]]
 key = "flatten.merged_nets"
-stage = "placement"
+stage = "synth"
 label = "flatten: merged nets"
 unit = ""
 digits = 0
@@ -11823,7 +11835,7 @@ stage_timing = true
 
 [[metric]]
 key = "drc_after.violations"
-stage = "placement"
+stage = "synth"
 label = "drc_after: violations"
 unit = ""
 digits = 0
@@ -11832,7 +11844,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "drc_after.units"
-stage = "placement"
+stage = "synth"
 label = "drc_after: block units read (absent without a shared block)"
 unit = ""
 digits = 0
@@ -12347,7 +12359,7 @@ host_bound = true
 
 [[metric]]
 key = "sweep.seq.candidate_const"
-stage = "placement"
+stage = "synth"
 label = "sweep: constant candidates of the simulation"
 unit = ""
 digits = 0
@@ -12355,7 +12367,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.candidate_merge"
-stage = "placement"
+stage = "synth"
 label = "sweep: merge candidates of the simulation"
 unit = ""
 digits = 0
@@ -12363,7 +12375,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.proved_const"
-stage = "placement"
+stage = "synth"
 label = "sweep: registers replaced by a proved constant"
 unit = ""
 digits = 0
@@ -12371,7 +12383,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.merged"
-stage = "placement"
+stage = "synth"
 label = "sweep: registers merged into another, proved"
 unit = ""
 digits = 0
@@ -12379,7 +12391,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.refuted"
-stage = "placement"
+stage = "synth"
 label = "sweep: candidates refuted by induction"
 unit = ""
 digits = 0
@@ -12387,7 +12399,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.undecided"
-stage = "placement"
+stage = "synth"
 label = "sweep: candidates dropped on the budget"
 unit = ""
 digits = 0
@@ -12395,7 +12407,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.sim_steps"
-stage = "placement"
+stage = "synth"
 label = "sweep: simulation steps of the candidate runs"
 unit = ""
 digits = 0
@@ -12403,7 +12415,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.sim_last_change"
-stage = "placement"
+stage = "synth"
 label = "sweep: step of the last change in the held run"
 unit = ""
 digits = 0
@@ -12411,7 +12423,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.rounds"
-stage = "placement"
+stage = "synth"
 label = "sweep: induction rounds"
 unit = ""
 digits = 0
@@ -12419,7 +12431,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.attempts"
-stage = "placement"
+stage = "synth"
 label = "sweep: induction fixed points, first and retries"
 unit = ""
 digits = 0
@@ -12427,7 +12439,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.calls"
-stage = "placement"
+stage = "synth"
 label = "sweep: induction solver calls"
 unit = ""
 digits = 0
@@ -12435,7 +12447,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.conflicts"
-stage = "placement"
+stage = "synth"
 label = "sweep: induction solver conflicts"
 unit = ""
 digits = 0
@@ -12443,7 +12455,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.async_loops"
-stage = "placement"
+stage = "synth"
 label = "sweep: flops with a looping asynchronous control"
 unit = ""
 digits = 0
@@ -12451,7 +12463,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.reproof_undecided"
-stage = "placement"
+stage = "synth"
 label = "sweep: relations the self-check could not decide again"
 unit = ""
 digits = 0
@@ -12459,7 +12471,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.candidate_const"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): constant candidates of the simulation"
 unit = ""
 digits = 0
@@ -12467,7 +12479,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.candidate_merge"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): merge candidates of the simulation"
 unit = ""
 digits = 0
@@ -12475,7 +12487,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.proved_const"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): registers replaced by a proved constant"
 unit = ""
 digits = 0
@@ -12483,7 +12495,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.merged"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): registers merged into another, proved"
 unit = ""
 digits = 0
@@ -12491,7 +12503,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.refuted"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): candidates refuted by induction"
 unit = ""
 digits = 0
@@ -12499,7 +12511,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.undecided"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): candidates dropped on the budget"
 unit = ""
 digits = 0
@@ -12507,7 +12519,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.sim_steps"
-stage = "placement"
+stage = "synth"
 label = "sweep: simulation steps of the candidate runs"
 unit = ""
 digits = 0
@@ -12515,7 +12527,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.sim_last_change"
-stage = "placement"
+stage = "synth"
 label = "sweep: step of the last change in the held run"
 unit = ""
 digits = 0
@@ -12523,7 +12535,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.rounds"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): induction rounds"
 unit = ""
 digits = 0
@@ -12531,7 +12543,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.calls"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): induction solver calls"
 unit = ""
 digits = 0
@@ -12539,7 +12551,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.conflicts"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): induction solver conflicts"
 unit = ""
 digits = 0
@@ -12547,7 +12559,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.async_loops"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat: flops with a looping asynchronous control"
 unit = ""
 digits = 0
@@ -12555,7 +12567,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.no_reset"
-stage = "placement"
+stage = "synth"
 label = "sweep: replaced or merged registers without a reset"
 unit = ""
 digits = 0
@@ -12563,7 +12575,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.no_reset"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): replaced or merged registers without a reset"
 unit = ""
 digits = 0
@@ -12571,7 +12583,7 @@ better = "none"
 
 [[metric]]
 key = "sweep.seq.no_async"
-stage = "placement"
+stage = "synth"
 label = "sweep: replaced or merged registers without an asynchronous reset"
 unit = ""
 digits = 0
@@ -12579,7 +12591,7 @@ better = "none"
 
 [[metric]]
 key = "sweep_flat.seq.no_async"
-stage = "placement"
+stage = "synth"
 label = "sweep_flat (old files): replaced or merged registers without an asynchronous reset"
 unit = ""
 digits = 0
@@ -12732,7 +12744,7 @@ better = "lower"
 change = { abs = 1.0 }
 [[metric]]
 key = "constraints.by_command.*"
-stage = "placement"
+stage = "elaborate"
 label = "constraints: commands of the kind"
 unit = ""
 digits = 0
@@ -13665,7 +13677,7 @@ better = "none"
 
 [[metric]]
 key = "remap.start.wns_ps"
-stage = "placement"
+stage = "synth"
 label = "remap: worst slack at the start (model m1)"
 unit = "ps"
 digits = 1
@@ -13673,7 +13685,7 @@ better = "none"
 
 [[metric]]
 key = "remap.start.tns_ps"
-stage = "placement"
+stage = "synth"
 label = "remap: total negative slack at the start (model m1)"
 unit = "ps"
 digits = 1
@@ -13681,7 +13693,7 @@ better = "none"
 
 [[metric]]
 key = "remap.start.area_um2"
-stage = "placement"
+stage = "synth"
 label = "remap: area at the start"
 unit = "um2"
 digits = 1
@@ -13689,7 +13701,7 @@ better = "none"
 
 [[metric]]
 key = "remap.start.two_output_cells"
-stage = "placement"
+stage = "synth"
 label = "remap: cells with two outputs at the start"
 unit = ""
 digits = 0
@@ -13697,7 +13709,7 @@ better = "none"
 
 [[metric]]
 key = "remap.end.wns_ps"
-stage = "placement"
+stage = "synth"
 label = "remap: worst slack at the end (model m1)"
 unit = "ps"
 digits = 1
@@ -13706,7 +13718,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "remap.end.tns_ps"
-stage = "placement"
+stage = "synth"
 label = "remap: total negative slack at the end (model m1)"
 unit = "ps"
 digits = 1
@@ -13715,7 +13727,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "remap.end.area_um2"
-stage = "placement"
+stage = "synth"
 label = "remap: area at the end"
 unit = "um2"
 digits = 1
@@ -13724,7 +13736,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "remap.end.two_output_cells"
-stage = "placement"
+stage = "synth"
 label = "remap: cells with two outputs at the end"
 unit = ""
 digits = 0
@@ -13732,7 +13744,7 @@ better = "none"
 
 [[metric]]
 key = "remap.constant_gates"
-stage = "placement"
+stage = "synth"
 label = "remap: gates left out of every round because they touch a constant net of the timer"
 unit = ""
 digits = 0
@@ -13740,7 +13752,7 @@ better = "none"
 
 [[metric]]
 key = "remap.units"
-stage = "placement"
+stage = "synth"
 label = "remap: block units remapped once each (absent without a shared block)"
 unit = ""
 digits = 0
@@ -13748,7 +13760,7 @@ better = "none"
 
 [[metric]]
 key = "remap.kept_rounds"
-stage = "placement"
+stage = "synth"
 label = "remap: rounds kept"
 unit = ""
 digits = 0
@@ -13756,7 +13768,7 @@ better = "none"
 
 [[metric]]
 key = "remap.undone_rounds"
-stage = "placement"
+stage = "synth"
 label = "remap: rounds undone"
 unit = ""
 digits = 0
@@ -13764,7 +13776,7 @@ better = "none"
 
 [[metric]]
 key = "remap.area_remap.regions"
-stage = "placement"
+stage = "synth"
 label = "remap: area remap regions"
 unit = ""
 digits = 0
@@ -13772,7 +13784,7 @@ better = "none"
 
 [[metric]]
 key = "remap.area_remap.replaced"
-stage = "placement"
+stage = "synth"
 label = "remap: area remap gates replaced"
 unit = ""
 digits = 0
@@ -13780,7 +13792,7 @@ better = "none"
 
 [[metric]]
 key = "remap.area_remap.regions_kept"
-stage = "placement"
+stage = "synth"
 label = "remap: area remap regions spliced"
 unit = ""
 digits = 0
@@ -13788,7 +13800,7 @@ better = "none"
 
 [[metric]]
 key = "remap.area_remap.regions_skipped"
-stage = "placement"
+stage = "synth"
 label = "remap: area remap regions left as they were"
 unit = ""
 digits = 0
@@ -13796,7 +13808,7 @@ better = "none"
 
 [[metric]]
 key = "remap.area_remap.created"
-stage = "placement"
+stage = "synth"
 label = "remap: area remap gates made"
 unit = ""
 digits = 0
@@ -13804,7 +13816,7 @@ better = "none"
 
 [[metric]]
 key = "remap.area_remap.area_delta_um2"
-stage = "placement"
+stage = "synth"
 label = "remap: area remap area change"
 unit = "um2"
 digits = 1
@@ -13812,7 +13824,7 @@ better = "none"
 
 [[metric]]
 key = "remap.table_rebuilds"
-stage = "placement"
+stage = "synth"
 label = "remap: builds of the pin tables after the first"
 unit = ""
 digits = 0
@@ -13821,7 +13833,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "remap.timer_rebuilds.*"
-stage = "placement"
+stage = "synth"
 label = "remap: rebuilds of the timer by reason"
 unit = ""
 digits = 0
@@ -13830,7 +13842,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "remap.rounds.*"
-stage = "placement"
+stage = "synth"
 label = "remap: per-round counts and figures"
 unit = ""
 digits = 0
@@ -13838,7 +13850,7 @@ better = "none"
 
 [[metric]]
 key = "map.scope.unchanged"
-stage = "placement"
+stage = "synth"
 label = "stage `map`: scope regions left as they are (cover equals cells)"
 unit = ""
 digits = 0
@@ -13846,7 +13858,7 @@ better = "none"
 
 [[metric]]
 key = "map.scope.constant_left"
-stage = "placement"
+stage = "synth"
 label = "stage `map`: scope regions left on a constant net"
 unit = ""
 digits = 0
@@ -13854,7 +13866,7 @@ better = "none"
 
 [[metric]]
 key = "map.scope.multi_output_replaced"
-stage = "placement"
+stage = "synth"
 label = "stage `map`: scope cells with two outputs replaced"
 unit = ""
 digits = 0
@@ -13862,7 +13874,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.buffer_area_um2"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: buffer area"
 unit = "um2"
 digits = 1
@@ -13871,7 +13883,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "trees_logical.buffers"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: buffers"
 unit = ""
 digits = 0
@@ -13880,7 +13892,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.drc_after.capacitance"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: drc after capacitance"
 unit = ""
 digits = 0
@@ -13889,7 +13901,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.drc_after.fanout"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: drc after fanout"
 unit = ""
 digits = 0
@@ -13898,7 +13910,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.drc_after.transition"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: drc after transition"
 unit = ""
 digits = 0
@@ -13907,7 +13919,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.drc_before.capacitance"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: drc before capacitance"
 unit = ""
 digits = 0
@@ -13916,7 +13928,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.drc_before.fanout"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: drc before fanout"
 unit = ""
 digits = 0
@@ -13925,7 +13937,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.drc_before.transition"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: drc before transition"
 unit = ""
 digits = 0
@@ -13934,7 +13946,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.drc_trees.capacitance"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: drc trees capacitance"
 unit = ""
 digits = 0
@@ -13943,7 +13955,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.drc_trees.fanout"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: drc trees fanout"
 unit = ""
 digits = 0
@@ -13952,7 +13964,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.drc_trees.transition"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: drc trees transition"
 unit = ""
 digits = 0
@@ -13961,7 +13973,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.legalized.cells"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: legalized cells"
 unit = ""
 digits = 0
@@ -13969,7 +13981,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.legalized.hpwl_dbu"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: legalized hpwl"
 unit = "dbu"
 digits = 0
@@ -13978,7 +13990,7 @@ change = { pct = 1 }
 
 [[metric]]
 key = "trees_logical.legalized.max_move_dbu"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: legalized max move"
 unit = "dbu"
 digits = 0
@@ -13987,7 +13999,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.legalized.median_move_dbu"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: legalized median move"
 unit = "dbu"
 digits = 0
@@ -13996,7 +14008,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.legalized.moved"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: legalized moved"
 unit = ""
 digits = 0
@@ -14004,7 +14016,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.legalized.neighbours_moved"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: legalized neighbours moved"
 unit = ""
 digits = 0
@@ -14012,7 +14024,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.max_levels"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: max levels"
 unit = ""
 digits = 0
@@ -14020,7 +14032,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.max_root_load_ff"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: max root load ff"
 unit = ""
 digits = 3
@@ -14028,7 +14040,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.area_um2"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: area"
 unit = "um2"
 digits = 1
@@ -14037,7 +14049,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "trees_logical.netlist.cell_mix.buffers"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: buffers in the mix"
 unit = ""
 digits = 0
@@ -14045,7 +14057,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.cell_mix.flops"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: flops in the mix"
 unit = ""
 digits = 0
@@ -14053,7 +14065,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.cell_mix.inverters"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: inverters"
 unit = ""
 digits = 0
@@ -14061,7 +14073,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.cell_mix.other"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: other cells in the mix"
 unit = ""
 digits = 0
@@ -14069,7 +14081,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.cells"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: cells"
 unit = ""
 digits = 0
@@ -14078,7 +14090,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.netlist.classes.*.area_um2"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: class, area"
 unit = "um2"
 digits = 1
@@ -14086,7 +14098,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.classes.*.cells"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: class, cells"
 unit = ""
 digits = 0
@@ -14094,7 +14106,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.clock_gates"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: clock gates"
 unit = ""
 digits = 0
@@ -14102,7 +14114,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.dead_area_um2"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: area of cells nothing reads (module ports no instance reads count as unread)"
 unit = "um2"
 digits = 1
@@ -14111,7 +14123,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "trees_logical.netlist.dead_cells"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: cells nothing reads (module ports no instance reads count as unread)"
 unit = ""
 digits = 0
@@ -14120,7 +14132,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "trees_logical.netlist.flop_area_share"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: flop area share"
 unit = ""
 digits = 3
@@ -14128,7 +14140,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.flop_array_cells"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: flops in arrays"
 unit = ""
 digits = 0
@@ -14136,7 +14148,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.flop_array_area_share"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: flop array area share"
 unit = ""
 digits = 3
@@ -14144,7 +14156,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.array_memories"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: memories in the read tree census"
 unit = ""
 digits = 0
@@ -14152,7 +14164,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.array_groupings_max"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: most row groupings of a memory"
 unit = ""
 digits = 0
@@ -14160,7 +14172,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.array_shared_pairs_min"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: fewest row sets shared by all bits"
 unit = ""
 digits = 0
@@ -14168,7 +14180,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.high_fanout_nets"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: nets with fanout above 32"
 unit = ""
 digits = 0
@@ -14176,7 +14188,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.high_fanout_net_share"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: share of nets with fanout above 32"
 unit = ""
 digits = 3
@@ -14184,7 +14196,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.flops"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: flops"
 unit = ""
 digits = 0
@@ -14192,7 +14204,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.instance_pins"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: instance pins"
 unit = ""
 digits = 0
@@ -14201,7 +14213,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.netlist.largest_fanout"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: largest fanout"
 unit = ""
 digits = 0
@@ -14210,7 +14222,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.netlist.latches"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: latches"
 unit = ""
 digits = 0
@@ -14218,7 +14230,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.netlist.logic_depth"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
@@ -14227,7 +14239,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.netlist.logic_depth_no_repeaters"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: logic depth, inverters and buffers not a level"
 unit = ""
 digits = 0
@@ -14236,7 +14248,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.netlist.nets"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: nets"
 unit = ""
 digits = 0
@@ -14245,7 +14257,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.netlist.ports"
-stage = "placement"
+stage = "synth"
 label = "buffer netlist: ports"
 unit = ""
 digits = 0
@@ -14253,7 +14265,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.nets_buffered"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: nets buffered"
 unit = ""
 digits = 0
@@ -14261,7 +14273,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.seeded_rebuilds"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: seeded timers built again on a sync (block units only)"
 unit = ""
 digits = 0
@@ -14269,7 +14281,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.units"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: block units buffered once each (absent without a shared block)"
 unit = ""
 digits = 0
@@ -14277,7 +14289,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.nets_selected"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: nets selected"
 unit = ""
 digits = 0
@@ -14285,7 +14297,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.recovery.candidates"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: recovery candidates"
 unit = ""
 digits = 0
@@ -14293,7 +14305,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.recovery.inserted"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: recovery inserted"
 unit = ""
 digits = 0
@@ -14301,7 +14313,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.recovery.measures"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: recovery measures"
 unit = ""
 digits = 0
@@ -14309,7 +14321,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.recovery.passes"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: recovery passes"
 unit = ""
 digits = 0
@@ -14317,7 +14329,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.recovery.removed"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: recovery removed"
 unit = ""
 digits = 0
@@ -14325,7 +14337,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.recovery.tries"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: recovery tries"
 unit = ""
 digits = 0
@@ -14333,7 +14345,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.removal.buffers"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: removal buffers"
 unit = ""
 digits = 0
@@ -14342,7 +14354,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.removal.inserted"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: removal inserted"
 unit = ""
 digits = 0
@@ -14350,7 +14362,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.removal.kept.*"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: kept trees"
 unit = ""
 digits = 0
@@ -14358,7 +14370,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.removal.moved"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: removal moved"
 unit = ""
 digits = 0
@@ -14366,7 +14378,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.removal.trees"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: removal trees"
 unit = ""
 digits = 0
@@ -14374,7 +14386,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.repair.buffer_area_um2"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: repair buffer area"
 unit = "um2"
 digits = 1
@@ -14383,7 +14395,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "trees_logical.repair.area_um2"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: repair area"
 unit = "um2"
 digits = 1
@@ -14392,7 +14404,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "trees_logical.setup.wns_before_ps"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: setup wns before"
 unit = "ps"
 digits = 1
@@ -14401,7 +14413,7 @@ change = { abs = 1.0 }
 
 [[metric]]
 key = "trees_logical.setup.tns_before_ps"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: setup tns before"
 unit = "ps"
 digits = 1
@@ -14410,7 +14422,7 @@ change = { abs = 1.0 }
 
 [[metric]]
 key = "trees_logical.setup.violating_before"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: setup violating before"
 unit = ""
 digits = 0
@@ -14419,7 +14431,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.setup.wns_after_ps"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: setup wns after"
 unit = "ps"
 digits = 1
@@ -14428,7 +14440,7 @@ change = { abs = 1.0 }
 
 [[metric]]
 key = "trees_logical.setup.tns_after_ps"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: setup tns after"
 unit = "ps"
 digits = 1
@@ -14437,7 +14449,7 @@ change = { abs = 1.0 }
 
 [[metric]]
 key = "trees_logical.setup.violating_after"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: setup violating after"
 unit = ""
 digits = 0
@@ -14446,7 +14458,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.setup.passes"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: setup passes"
 unit = ""
 digits = 0
@@ -14454,7 +14466,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.setup.upsized"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: setup upsized"
 unit = ""
 digits = 0
@@ -14462,7 +14474,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.setup.downsized"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: setup downsized"
 unit = ""
 digits = 0
@@ -14470,7 +14482,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.setup.area_um2"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: setup area"
 unit = "um2"
 digits = 1
@@ -14479,7 +14491,7 @@ change = { pct = 0.5 }
 
 [[metric]]
 key = "trees_logical.repair.buffered_nets"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: repair buffered nets"
 unit = ""
 digits = 0
@@ -14487,7 +14499,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.repair.nets"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: repair nets"
 unit = ""
 digits = 0
@@ -14495,7 +14507,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.repair.buffers"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: repair buffers"
 unit = ""
 digits = 0
@@ -14504,7 +14516,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.repair.gain_overloads"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: repair gain overloads"
 unit = ""
 digits = 0
@@ -14512,7 +14524,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.repair.left.capacitance"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: repair left capacitance"
 unit = ""
 digits = 0
@@ -14521,7 +14533,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.repair.left.fanout"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: repair left fanout"
 unit = ""
 digits = 0
@@ -14530,7 +14542,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.repair.left.transition"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: repair left transition"
 unit = ""
 digits = 0
@@ -14539,7 +14551,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.repair.start.capacitance"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: repair start capacitance"
 unit = ""
 digits = 0
@@ -14548,7 +14560,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.repair.start.fanout"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: repair start fanout"
 unit = ""
 digits = 0
@@ -14557,7 +14569,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.repair.start.transition"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: repair start transition"
 unit = ""
 digits = 0
@@ -14566,7 +14578,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "trees_logical.repair.upsized"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: repair upsized"
 unit = ""
 digits = 0
@@ -16193,7 +16205,7 @@ ignore = true
 
 [[metric]]
 key = "buffer.removal.buffers_by_origin.*"
-stage = "placement"
+stage = "synth"
 label = "buffer: buffers taken out, by origin"
 unit = ""
 digits = 0
@@ -16265,7 +16277,7 @@ better = "none"
 
 [[metric]]
 key = "trees_logical.removal.buffers_by_origin.*"
-stage = "placement"
+stage = "synth"
 label = "trees_logical: buffers taken out, by origin"
 unit = ""
 digits = 0
@@ -16661,7 +16673,7 @@ ignore = true
 
 [[metric]]
 key = "dft_report.chains"
-stage = "placement"
+stage = "synth"
 label = "dft_report: chains"
 unit = ""
 digits = 0
@@ -16669,7 +16681,7 @@ better = "none"
 
 [[metric]]
 key = "dft_report.scan_flops"
-stage = "placement"
+stage = "synth"
 label = "dft_report: scan flops"
 unit = ""
 digits = 0
@@ -16677,7 +16689,7 @@ better = "none"
 
 [[metric]]
 key = "dft_report.chain_len_max"
-stage = "placement"
+stage = "synth"
 label = "dft_report: longest chain"
 unit = ""
 digits = 0
@@ -16686,7 +16698,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "dft_report.scan_wl_um"
-stage = "placement"
+stage = "synth"
 label = "dft_report: scan wirelength"
 unit = "um"
 digits = 1
@@ -16695,7 +16707,7 @@ change = { pct = 5 }
 
 [[metric]]
 key = "dft_report.unscanned_classes.*"
-stage = "placement"
+stage = "synth"
 label = "dft_report: unscanned flops by class"
 unit = ""
 digits = 0
@@ -16745,7 +16757,7 @@ better = "none"
 
 [[metric]]
 key = "dft_insert.scanned"
-stage = "placement"
+stage = "synth"
 label = "dft_insert: scan flops"
 unit = ""
 digits = 0
@@ -16753,7 +16765,7 @@ better = "none"
 
 [[metric]]
 key = "dft_insert.added_cells"
-stage = "placement"
+stage = "synth"
 label = "dft_insert: added cells"
 unit = ""
 digits = 0
@@ -16761,7 +16773,7 @@ better = "none"
 
 [[metric]]
 key = "dft_insert.mux_cells"
-stage = "placement"
+stage = "synth"
 label = "dft_insert: chain cells through a multiplexer"
 unit = ""
 digits = 0
@@ -18000,7 +18012,7 @@ ignore = true
 
 [[metric]]
 key = "datapath.regions"
-stage = "placement"
+stage = "synth"
 label = "datapath: adder regions of the Bit IR"
 unit = ""
 digits = 0
@@ -18008,7 +18020,7 @@ better = "none"
 
 [[metric]]
 key = "datapath.sites"
-stage = "placement"
+stage = "synth"
 label = "datapath: adder regions with an intact boundary"
 unit = ""
 digits = 0
@@ -18016,7 +18028,7 @@ better = "none"
 
 [[metric]]
 key = "datapath.chosen"
-stage = "placement"
+stage = "synth"
 label = "datapath: adder regions rebuilt as another architecture"
 unit = ""
 digits = 0
@@ -18024,7 +18036,7 @@ better = "none"
 
 [[metric]]
 key = "datapath.kept"
-stage = "placement"
+stage = "synth"
 label = "datapath: adder regions that keep their architecture"
 unit = ""
 digits = 0
@@ -18032,7 +18044,7 @@ better = "none"
 
 [[metric]]
 key = "datapath.timed"
-stage = "placement"
+stage = "synth"
 label = "datapath: candidate adders asked for (with repeats)"
 unit = ""
 digits = 0
@@ -18041,7 +18053,7 @@ change = { pct = 10 }
 
 [[metric]]
 key = "datapath.undone"
-stage = "placement"
+stage = "synth"
 label = "datapath: adder regions put back by the judgement"
 unit = ""
 digits = 0
@@ -18050,7 +18062,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "datapath.profile_sites"
-stage = "placement"
+stage = "synth"
 label = "datapath: adder regions with a candidate built for their arrival profile"
 unit = ""
 digits = 0
@@ -18058,7 +18070,7 @@ better = "none"
 
 [[metric]]
 key = "datapath.profile_graphs"
-stage = "placement"
+stage = "synth"
 label = "datapath: ranks asked for graphs of arrival profiles"
 unit = ""
 digits = 0
@@ -18066,7 +18078,7 @@ better = "none"
 
 [[metric]]
 key = "datapath.profile_too_wide"
-stage = "placement"
+stage = "synth"
 label = "datapath: adder regions too wide for a graph of their arrival profile"
 unit = ""
 digits = 0
@@ -18074,7 +18086,7 @@ better = "none"
 
 [[metric]]
 key = "datapath.distinct"
-stage = "placement"
+stage = "synth"
 label = "datapath: distinct candidate adders mapped and timed alone"
 unit = ""
 digits = 0
@@ -18083,7 +18095,7 @@ change = { pct = 10 }
 
 [[metric]]
 key = "datapath.gates_made"
-stage = "placement"
+stage = "synth"
 label = "datapath: gates the new adders hold"
 unit = ""
 digits = 0
@@ -18091,7 +18103,7 @@ better = "none"
 
 [[metric]]
 key = "datapath.gates_killed"
-stage = "placement"
+stage = "synth"
 label = "datapath: gates of the old adders removed"
 unit = ""
 digits = 0
@@ -18099,7 +18111,7 @@ better = "none"
 
 [[metric]]
 key = "datapath.trials"
-stage = "placement"
+stage = "synth"
 label = "datapath: trial maps made"
 unit = ""
 digits = 0
@@ -18108,7 +18120,7 @@ change = { abs = 1 }
 
 [[metric]]
 key = "datapath.skipped.*"
-stage = "placement"
+stage = "synth"
 label = "datapath: adder regions left as lowered, by reason"
 unit = ""
 digits = 0
@@ -18116,7 +18128,7 @@ better = "none"
 
 [[metric]]
 key = "datapath.by_family.*"
-stage = "placement"
+stage = "synth"
 label = "datapath: adder regions by architecture family after the step"
 unit = ""
 digits = 0
@@ -18132,7 +18144,7 @@ ignore = true
 
 [[metric]]
 key = "lower.scans.groups"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, chain groups"
 unit = ""
 digits = 0
@@ -18140,7 +18152,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.lanes"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, chains, every lane"
 unit = ""
 digits = 0
@@ -18148,7 +18160,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.steps"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, chain steps"
 unit = ""
 digits = 0
@@ -18156,7 +18168,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.general"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, groups of g|(p&c)"
 unit = ""
 digits = 0
@@ -18164,7 +18176,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.and_scan"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, groups of and-scans"
 unit = ""
 digits = 0
@@ -18172,7 +18184,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.or_scan"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, groups of or-scans"
 unit = ""
 digits = 0
@@ -18180,7 +18192,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.steps_2_3"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, groups of 2 to 3 steps"
 unit = ""
 digits = 0
@@ -18188,7 +18200,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.steps_4_7"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, groups of 4 to 7 steps"
 unit = ""
 digits = 0
@@ -18196,7 +18208,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.steps_8_15"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, groups of 8 to 15 steps"
 unit = ""
 digits = 0
@@ -18204,7 +18216,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.steps_16_31"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, groups of 16 to 31 steps"
 unit = ""
 digits = 0
@@ -18212,7 +18224,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.steps_32_63"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, groups of 32 to 63 steps"
 unit = ""
 digits = 0
@@ -18220,7 +18232,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.steps_64_up"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, groups of 64 steps or more"
 unit = ""
 digits = 0
@@ -18228,7 +18240,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.widest"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, most steps of a chain"
 unit = ""
 digits = 0
@@ -18236,7 +18248,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.circular"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, circular groups"
 unit = ""
 digits = 0
@@ -18244,7 +18256,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.unclean"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, groups with an inner node read elsewhere"
 unit = ""
 digits = 0
@@ -18252,7 +18264,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.neg"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, negations"
 unit = ""
 digits = 0
@@ -18260,7 +18272,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.increment"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, increments"
 unit = ""
 digits = 0
@@ -18268,7 +18280,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.decrement"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, decrements"
 unit = ""
 digits = 0
@@ -18276,7 +18288,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.cond_negate"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, conditional negates"
 unit = ""
 digits = 0
@@ -18284,7 +18296,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.abs"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, absolute values"
 unit = ""
 digits = 0
@@ -18292,7 +18304,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.isolate_lowest"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, x & -x"
 unit = ""
 digits = 0
@@ -18300,7 +18312,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.clear_lowest"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, x & (x - 1)"
 unit = ""
 digits = 0
@@ -18308,7 +18320,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.set_lowest_clear"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, x | (x + 1)"
 unit = ""
 digits = 0
@@ -18316,7 +18328,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.mask_up_to"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, x ^ (x - 1)"
 unit = ""
 digits = 0
@@ -18324,7 +18336,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.mask_below"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, !x & (x - 1)"
 unit = ""
 digits = 0
@@ -18332,7 +18344,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.pattern_bits"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, pattern bits"
 unit = ""
 digits = 0
@@ -18340,7 +18352,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.marked_patterns"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, marked patterns"
 unit = ""
 digits = 0
@@ -18348,7 +18360,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.chain_ands"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, chain logic, and-nodes"
 unit = ""
 digits = 0
@@ -18356,7 +18368,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.chain_area_um2"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, chain logic, area mapped alone"
 unit = "um2"
 digits = 1
@@ -18364,7 +18376,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.pattern_area_um2"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, patterns, area mapped alone"
 unit = "um2"
 digits = 1
@@ -18372,7 +18384,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.chain_area_general_um2"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, chain logic of general groups, area mapped alone"
 unit = "um2"
 digits = 1
@@ -18380,7 +18392,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.chain_area_and_um2"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, chain logic of and-scans, area mapped alone"
 unit = "um2"
 digits = 1
@@ -18388,7 +18400,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.chain_area_or_um2"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, chain logic of or-scans, area mapped alone"
 unit = "um2"
 digits = 1
@@ -18396,7 +18408,7 @@ better = "none"
 
 [[metric]]
 key = "lower.scans.chain_area_long_um2"
-stage = "placement"
+stage = "synth"
 label = "lower: scans, chains of 8 steps or more, area mapped alone"
 unit = "um2"
 digits = 1

@@ -293,7 +293,9 @@ pub(crate) fn all_steps() -> Vec<(&'static str, &'static str)> {
 /// The stage of the benchmark pages of a step of the variant: its place in the flow.
 pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     let named = |l: &[(&str, &str)]| l.iter().any(|(p, _)| *p == step);
-    if named(&INSERT) || named(&HANDOFF) || named(&PLACED) {
+    if named(&INSERT) || named(&HANDOFF) {
+        Some("synth")
+    } else if named(&PLACED) {
         Some("placement")
     } else if named(&FINAL) || named(&SHIFT) {
         Some("routing")
@@ -798,5 +800,9 @@ mod tests {
             assert!(stage_of(p).is_some(), "{p}");
         }
         assert_eq!(stage_of("map"), None);
+        // The insertion and the hand-off of the netlist are before the floorplan.
+        assert_eq!(stage_of("dft_insert"), Some("synth"));
+        assert_eq!(stage_of("dft_stil"), Some("synth"));
+        assert_eq!(stage_of("dft_reorder"), Some("placement"));
     }
 }
