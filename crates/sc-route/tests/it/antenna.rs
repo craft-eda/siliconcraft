@@ -717,3 +717,29 @@ fn a_hop_end_that_overlaps_a_cut_of_the_net_in_part_is_not_made() {
     // The far end of the best position would sit on the part-overlapping cut: it moved.
     assert_ne!(r.hops[0].at[1], pt(50, 4070));
 }
+
+#[test]
+fn a_hop_end_on_a_cut_of_a_pin_of_the_net_is_not_made() {
+    let t = tt(partial_m2_m3);
+    // The best hop ends at (50, 4070); a pin of the net has a cut of the same place in its port.
+    let mut n = column(5, 10_000);
+    n.pins.push(HandPin {
+        inst: 8,
+        pin: 0,
+        input: true,
+        antenna: gate(0.0, 0.0),
+        shape: (3, rect(25, 4045, 75, 4095)),
+    });
+    let out = run(&t, vec![n], &[]);
+    let r = &out.nets[0];
+    assert!(!r.hops.is_empty(), "{:?}", r.left);
+    for v in &r.vias {
+        for c in cut_of(&v.shapes) {
+            let b = rect(25, 4045, 75, 4095);
+            let apart =
+                c.1.hi.x < b.lo.x || b.hi.x < c.1.lo.x || c.1.hi.y < b.lo.y || b.hi.y < c.1.lo.y;
+            assert!(apart, "{:?} meets the cut of the pin", c.1);
+        }
+    }
+    assert_ne!(r.hops[0].at[1], pt(50, 4070));
+}

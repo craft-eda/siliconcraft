@@ -646,7 +646,7 @@ impl Planner<'_, '_> {
 
     /// How the cuts of `v` lie against the cuts of the vias the net has (its own and those the
     /// hops of the plan made) and of its pins: the same cut is the same via, a cut that touches
-    /// another only in part, or a cut of a pin, is a merged cut and no place for a via.
+    /// another only in part, or a cut of a pin at all, is a merged cut and no place for a via.
     fn meet(&self, st: &State, v: &NewVia) -> Meet {
         let mine = sorted_cuts(self.tech.antenna, &v.shapes);
         if mine.is_empty() {
