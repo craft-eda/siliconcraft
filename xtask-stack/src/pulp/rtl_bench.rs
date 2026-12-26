@@ -1057,6 +1057,20 @@ fn is_zero(n: &u64) -> bool {
 }
 
 impl Variant {
+    /// Sets what the periods file gives a variant of the package to its row `p`, or to nothing
+    /// without one. An ASAP7 period of the package (it names its clock) stays.
+    fn set_periods(&mut self, p: Option<&PeriodEntry>) {
+        self.sky130_period_ps = p.and_then(|e| e.sky130_period_ps);
+        if self.asap7_period_clock.is_none() {
+            self.asap7_period_ps = p.and_then(|e| e.asap7_period_ps);
+        }
+        self.period_source = p.map(|e| e.source.clone());
+        match p {
+            Some(e) => self.take_row(e),
+            None => self.take_row(&PeriodEntry::none()),
+        }
+    }
+
     /// Takes the fields of the row `e` of the periods file that are for the flows of `bench
     /// corpus pnr`: the size, the placed minima, the relaxed period and the multi-Vt period.
     fn take_row(&mut self, e: &PeriodEntry) {
@@ -1483,6 +1497,20 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
     Ok(m)
 }
 
+/// The constraint lines that the flows skip because the package names a defect at them.
+fn defect_skips(defects: &[SdcDefect]) -> Vec<SdcSkip> {
+    defects
+        .iter()
+        .filter_map(|d| {
+            Some(SdcSkip {
+                file: d.file.clone(),
+                line: d.line?,
+                reason: d.reason.clone(),
+            })
+        })
+        .collect()
+}
+
 /// The variant `v` of the package at `pkg` as the manifest keeps it.
 fn variant_of_package(v: PackageVariant, periods: &Periods) -> Result<Variant> {
     if v.id != format!("{}.{}", v.design, v.variant) {
@@ -1524,7 +1552,6 @@ fn variant_of_package(v: PackageVariant, periods: &Periods) -> Result<Variant> {
             }),
         }
     }
-    let mut sdc_skips = Vec::new();
     for d in &v.constraint_defects {
         if !v.constraints.contains(&d.file) {
             bail!(
@@ -1532,13 +1559,6 @@ fn variant_of_package(v: PackageVariant, periods: &Periods) -> Result<Variant> {
                 v.id,
                 d.file
             );
-        }
-        if let Some(line) = d.line {
-            sdc_skips.push(SdcSkip {
-                file: d.file.clone(),
-                line,
-                reason: d.reason.clone(),
-            });
         }
     }
     let mut out = Variant {
@@ -1560,24 +1580,17 @@ fn variant_of_package(v: PackageVariant, periods: &Periods) -> Result<Variant> {
         macros: v.macros,
         clocks,
         resets: v.resets,
-        sky130_period_ps: p.and_then(|e| e.sky130_period_ps),
-        asap7_period_ps: package_period
-            .as_ref()
-            .map(|(_, ps)| *ps)
-            .or(p.and_then(|e| e.asap7_period_ps)),
-        period_source: p.map(|e| e.source.clone()),
+        asap7_period_ps: package_period.as_ref().map(|(_, ps)| *ps),
         asap7_period_clock: package_period.map(|(c, _)| c),
         sdc: v.constraints,
         sdc_variables,
         sdc_kit_variables,
+        sdc_skips: defect_skips(&v.constraint_defects),
         sdc_defects: v.constraint_defects,
-        sdc_skips,
         sdc_unresolved: Vec::new(),
         ..Variant::default()
     };
-    if let Some(e) = p {
-        out.take_row(e);
-    }
+    out.set_periods(p);
     Ok(out)
 }
 
@@ -2431,6 +2444,59 @@ mod tests {
         assert!(ot.single_unit);
         let boom = m.variant.iter().find(|v| v.id == "boom.smallv3").unwrap();
         assert_eq!(boom.slang_flags, ["--timescale=1ns/1ps"]);
+    }
+
+    /// `m` with the overlay and the periods applied again to its package variants.
+    fn with_tables_applied_again(m: &Manifest, overlay: &Overlay, periods: &Periods) -> Manifest {
+        let mut variant: Vec<Variant> = m
+            .variant
+            .iter()
+            .filter(|v| v.base.is_none())
+            .cloned()
+            .collect();
+        for v in &mut variant {
+            // A variable of the package has its source, one of the overlay has none.
+            v.sdc_variables.retain(|t| t.source.is_some());
+            v.sdc_skips = defect_skips(&v.sdc_defects);
+            v.sdc_unresolved.clear();
+            v.cpu_limits.clear();
+            v.source_copies.clear();
+            v.replace.clear();
+            v.set_periods(periods.period.iter().find(|e| e.variant == v.id));
+        }
+        overlay.apply(&mut variant).unwrap();
+        overlay.derive(&mut variant, periods).unwrap();
+        Manifest { variant }
+    }
+
+    /// The comparison of `manifest --check` that needs no package. A stale manifest stops every
+    /// sweep at its start, so a table and the manifest change together.
+    #[test]
+    fn the_checked_in_manifest_has_the_rows_of_its_tables() {
+        let path = crate::xtask_dir()
+            .join("..")
+            .join("bench/corpus/rtl-bench.toml");
+        let m = Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut overlay = Overlay::builtin().unwrap();
+        let mut periods = Periods::builtin().unwrap();
+        let again = with_tables_applied_again(&m, &overlay, &periods);
+        for (have, want) in m.variant.iter().zip(&again.variant) {
+            assert_eq!(
+                have, want,
+                "bench/corpus/rtl-bench.toml is stale; run `cargo xtask bench corpus manifest`"
+            );
+        }
+        assert_eq!(m, again, "bench/corpus/rtl-bench.toml is stale");
+
+        // A table that changes alone is seen: a row less, another value, another period.
+        let row = overlay.cpu_limit.pop().unwrap();
+        assert_ne!(m, with_tables_applied_again(&m, &overlay, &periods));
+        overlay.cpu_limit.push(row);
+        overlay.tcl[0].value.push('x');
+        assert_ne!(m, with_tables_applied_again(&m, &overlay, &periods));
+        overlay.tcl[0].value.pop();
+        periods.period[0].source.push('x');
+        assert_ne!(m, with_tables_applied_again(&m, &overlay, &periods));
     }
 
     #[test]
