@@ -1965,7 +1965,7 @@ fn antenna_row(json: &str, wall_s: f64, cpu_s: f64, max_rss_mib: u64) -> Result<
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Row {
-    /// `pulp/<design.variant>`.
+    /// `<design.variant>`.
     pub design_id: String,
     pub cells_estimate: u64,
     /// `ok`, or the status of the first step of the kept run that did not end well, or

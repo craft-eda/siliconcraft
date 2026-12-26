@@ -377,7 +377,7 @@ The run is the replay from the stage `buffer` to the placed check. On cva6 the p
 
 #### Setup repair candidates on the stage model
 
-The candidates of the phase `setup` of `optimize` (resize, split, flop resize) read the stage model of the timer: the stage behind the path sink at the new slew, the port stage in front of the path pin, the buffer of a split at the slew of its own pin, the setup time of a flop at the data slew, every sink with its library pin. Graded on the placed fronts, `bench corpus pnr --front-at` at the reference targets of `bench/corpus/pulp-grade.toml`, against the commit before the change (same flow, same checkout, back to back, load average 70 to 100):
+The candidates of the phase `setup` of `optimize` (resize, split, flop resize) read the stage model of the timer: the stage behind the path sink at the new slew, the port stage in front of the path pin, the buffer of a split at the slew of its own pin, the setup time of a flop at the data slew, every sink with its library pin. Graded on the placed fronts, `bench corpus pnr --front-at` at the reference targets of `bench/corpus/grade.toml`, against the commit before the change (same flow, same checkout, back to back, load average 70 to 100):
 
 | design | hypervolume before | hypervolume after | change |
 |---|---|---|---|

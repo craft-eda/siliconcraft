@@ -2020,9 +2020,7 @@ stages = ["routing"]
         let e = build(&[good.clone(), bad], &main_commits, None).unwrap_err();
         let msg = format!("{e:#}");
         assert!(
-            msg.contains(
-                "bench/results/corpus/sc-pnr-sky130/20261102T000000Z-sc-pnr-sky130.json"
-            ),
+            msg.contains("bench/results/corpus/sc-pnr-sky130/20261102T000000Z-sc-pnr-sky130.json"),
             "{msg}"
         );
         // A name that does not match the content, and a newer schema version.

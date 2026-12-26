@@ -629,9 +629,7 @@ mod tests {
             .join(sweep)
             .join("v.1/front-at-8000");
         std::fs::create_dir_all(&run).unwrap();
-        let dir = root
-            .path()
-            .join("target/bench/corpus/sc-frontat-sky130");
+        let dir = root.path().join("target/bench/corpus/sc-frontat-sky130");
         std::fs::create_dir_all(&dir).unwrap();
         let row = |ps: u32, marker: &str| {
             format!(

@@ -295,7 +295,7 @@ pub(crate) struct Ratios {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Row {
-    /// `pulp/<variant>`.
+    /// The id of the variant.
     pub design_id: String,
     pub top: String,
     /// The clock period both flows target, ps, and where it comes from.
@@ -659,7 +659,7 @@ pub(crate) fn table(rows: &[Row]) -> String {
         let _ = writeln!(
             s,
             "{:<22} {:>6.1}  {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {:>26} {:>27} | {}",
-            r.design_id.trim_start_matches("pulp/"),
+            r.design_id,
             period_ns(r.period_ps),
             num(r.ours.area_um2, 10, 0),
             num(r.reference.area_um2, 10, 0),
@@ -685,16 +685,12 @@ pub(crate) fn table(rows: &[Row]) -> String {
     for r in rows {
         if let Some(sw) = &r.sweep {
             s.push('\n');
-            s.push_str(&sweep::table(r.design_id.trim_start_matches("pulp/"), sw));
+            s.push_str(&sweep::table(&r.design_id, sw));
         }
     }
     for r in rows {
         if let Some(l) = &r.reference_label {
-            let _ = writeln!(
-                s,
-                "reference of {}: {l}",
-                r.design_id.trim_start_matches("pulp/")
-            );
+            let _ = writeln!(s, "reference of {}: {l}", r.design_id);
         }
     }
     for r in rows {
@@ -702,7 +698,7 @@ pub(crate) fn table(rows: &[Row]) -> String {
             let _ = writeln!(
                 s,
                 "NOTE {}: the reference wall time (and netlist, area and timing) are cached from an earlier run",
-                r.design_id.trim_start_matches("pulp/")
+                r.design_id
             );
         }
     }
@@ -1518,7 +1514,7 @@ fn design_row(env: &Env, id: &str) -> Result<Row> {
     let sweep = (!plain).then(|| sweep::summarise(factors, points, period.ps));
     let r = ratios(&ours, &reference);
     Ok(Row {
-        design_id: format!("pulp/{id}"),
+        design_id: id.to_owned(),
         top: v.top.clone(),
         period_ps: period.ps,
         period_source: period.source,
@@ -1538,7 +1534,7 @@ fn design_row(env: &Env, id: &str) -> Result<Row> {
 /// A row for a flow that did not start.
 fn empty_row(id: &str) -> OursRow {
     OursRow {
-        design_id: format!("pulp/{id}"),
+        design_id: id.to_owned(),
         cells_estimate: 0,
         status: crate::pulp::results::Status::Error,
         failed_step: Some("flow".to_owned()),
@@ -2421,10 +2417,7 @@ SC_PATHS_END\n";
         assert!(!serde_json::to_string(&row()).unwrap().contains("sweep"));
         let t = table(&[r]);
         assert!(t.contains("x.y: period sweep"), "{t}");
-        assert!(
-            t.contains("FAILED x.y (target 6500 ps) ours: equiv"),
-            "{t}"
-        );
+        assert!(t.contains("FAILED x.y (target 6500 ps) ours: equiv"), "{t}");
     }
 
     #[test]

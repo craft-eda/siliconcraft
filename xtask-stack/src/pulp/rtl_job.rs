@@ -63,10 +63,7 @@ pub(crate) fn rtl_bench_job(
         ));
     }
     let data = rtl_macros::RtlMacroData::builtin()?;
-    let dir = root
-        .join(crate::pulp::set::LOGS_DIR)
-        .join("views")
-        .join(id);
+    let dir = root.join(crate::pulp::set::LOGS_DIR).join("views").join(id);
     for r in &replaced {
         r.check_also(&v.id, pkg)?;
     }

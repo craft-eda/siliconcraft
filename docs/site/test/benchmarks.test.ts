@@ -263,9 +263,9 @@ test("the targets of one name in several corpora are one target: runs of one com
   ]);
   pulp.changed = { from: "p1", to: "p2", items: [{ design_id: "b", kind: "newly_ok" }] };
   const rtl = target("h", [
-    at("r1", "c1", "2026-11-14T07:30:00Z", [row("rtl-bench/x", {})]),
-    at("r2", "c2", "2026-11-15T07:34:00Z", [row("rtl-bench/x", {})], true),
-    at("r3", "c3", "2026-11-16T07:34:00Z", [row("rtl-bench/x", {})]),
+    at("r1", "c1", "2026-11-14T07:30:00Z", [row("x", {})]),
+    at("r2", "c2", "2026-11-15T07:34:00Z", [row("x", {})], true),
+    at("r3", "c3", "2026-11-16T07:34:00Z", [row("x", {})]),
   ]);
   const found = kitTargets("sc-pnr", {
     "corpus": { targets: { "sc-pnr": pulp } },
@@ -277,10 +277,10 @@ test("the targets of one name in several corpora are one target: runs of one com
   assert.deepEqual(
     t.runs.map((r) => [r.ids ?? [r.id], r.commit, r.dirty, r.date, r.rows.map((x) => x.design_id)]),
     [
-      [["p1", "r1"], "c1", false, "2026-11-14T07:30:00Z", ["a", "rtl-bench/x"]],
+      [["p1", "r1"], "c1", false, "2026-11-14T07:30:00Z", ["a", "x"]],
       [["p2"], "c2", false, "2026-11-15T07:27:00Z", ["a", "b"]],
-      [["r2"], "c2", true, "2026-11-15T07:34:00Z", ["rtl-bench/x"]],
-      [["r3"], "c3", false, "2026-11-16T07:34:00Z", ["rtl-bench/x"]],
+      [["r2"], "c2", true, "2026-11-15T07:34:00Z", ["x"]],
+      [["r3"], "c3", false, "2026-11-16T07:34:00Z", ["x"]],
     ],
   );
   assert.equal(t.host_id, "h");

@@ -324,10 +324,7 @@ mod tests {
             .unwrap_or_default();
         assert!(p.contains("3.000"), "{t}");
         assert!(!t.contains("timing_gp"), "{t}");
-        assert!(
-            t.contains("pulp/a (2 runs)") && t.contains("pulp/b (1 runs)"),
-            "{t}"
-        );
+        assert!(t.contains("a (2 runs)") && t.contains("b (1 runs)"), "{t}");
         assert!(t.contains("1 rows are not ok"), "{t}");
     }
 

@@ -372,7 +372,7 @@ pub(crate) fn read_arm(dir: &Path) -> Result<ArmRows> {
     {
         let row: Row = serde_json::from_str(l)
             .with_context(|| format!("{}: line {} is no row", file.display(), n + 1))?;
-        let design = row.design_id.trim_start_matches("pulp/").to_owned();
+        let design = row.design_id.clone();
         let period = row
             .outputs
             .get("front")

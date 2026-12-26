@@ -552,7 +552,7 @@ pub(crate) struct StepRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Row {
-    /// `pulp/<design.variant>`.
+    /// `<design.variant>`.
     pub design_id: String,
     pub cells_estimate: u64,
     /// `ok`, or the status of the first step of the flow (and of the netlist check) that did
@@ -2644,7 +2644,7 @@ mod tests {
     fn row(id: &str, failed: Option<(&str, Status, &str)>) -> Row {
         let ok = failed.is_none();
         Row {
-            design_id: format!("pulp/{id}"),
+            design_id: id.to_owned(),
             cells_estimate: 20_000,
             status: failed.map_or(Status::Ok, |f| f.1),
             failed_step: failed.map(|f| f.0.to_owned()),

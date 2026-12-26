@@ -5,7 +5,7 @@ description: The interface of the macro placers, the hierarchical placer of the 
 
 ## Decision
 
-**One interface, several placers, chosen by name.** The corpus flow uses `hier` (the `placer` of `bench/corpus/pulp-macros.toml`); `bench corpus pnr --macro-placer NAME` selects another. `floorplan.place_macros` places every block instance (LEF `CLASS BLOCK`) that is not fixed and fixes it. The placer is the required parameter `placer`; no placer is the default, because no single published method wins on every design and metric (the survey behind this page found each method best on a different metric, flow or design). The halo and the channel are required too (`halo_um`, `channel_um`): they are kit data, not tool policy.
+**One interface, several placers, chosen by name.** The corpus flow uses `hier` (the `placer` of `bench/corpus/macros.toml`); `bench corpus pnr --macro-placer NAME` selects another. `floorplan.place_macros` places every block instance (LEF `CLASS BLOCK`) that is not fixed and fixes it. The placer is the required parameter `placer`; no placer is the default, because no single published method wins on every design and metric (the survey behind this page found each method best on a different metric, flow or design). The halo and the channel are required too (`halo_um`, `channel_um`): they are kit data, not tool policy.
 
 The interface is `sc_macro::Problem` and the trait `sc_macro::Placer`. `Problem::build` reads the snapshot once; every placer gets the same problem and returns one corner and one orientation per macro, in problem order:
 

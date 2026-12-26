@@ -600,7 +600,7 @@ mod tests {
         let why = |id: &str| {
             skipped
                 .iter()
-                .find(|s| s.design_id == format!("pulp/{id}"))
+                .find(|s| s.design_id == id)
                 .map(|s| s.reason.as_str())
                 .unwrap()
         };

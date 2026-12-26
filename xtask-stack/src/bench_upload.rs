@@ -536,16 +536,10 @@ mod tests {
                 "out/corpus/20261114T070000Z-sky130/spi_host.default/placed.def",
                 "DESIGN x ;\n",
             ),
-            (
-                "out/corpus/20261114T070000Z-sky130/rows.jsonl",
-                "row\n",
-            ),
+            ("out/corpus/20261114T070000Z-sky130/rows.jsonl", "row\n"),
             ("out/corpus/20261113T070000Z-sky130/old.log", "o"),
             ("out/corpus/notes.txt", "not a sweep"),
-            (
-                "out/corpus/20261114T070500Z-elaborate/a.json",
-                "12345",
-            ),
+            ("out/corpus/20261114T070500Z-elaborate/a.json", "12345"),
         ];
         for (p, text) in files {
             let f = root.join(p);

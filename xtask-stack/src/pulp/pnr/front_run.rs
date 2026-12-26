@@ -644,7 +644,7 @@ pub(super) fn front_at_report(rows: &[Row], frozen: bool) -> String {
     use std::fmt::Write as _;
     let mut s = String::new();
     for r in rows {
-        let name = r.design_id.trim_start_matches("pulp/");
+        let name = &r.design_id;
         if frozen && r.status == Status::Ok {
             let _ = writeln!(s, "{name}: frozen");
             continue;
@@ -859,9 +859,7 @@ fn newest_points(root: &std::path::Path, target: &str) -> Result<Points> {
                 r.first_error.as_deref().unwrap_or("-")
             );
         };
-        out.entry(r.design_id.trim_start_matches("pulp/").to_owned())
-            .or_default()
-            .push((i, p));
+        out.entry(r.design_id.clone()).or_default().push((i, p));
     }
     for v in out.values_mut() {
         v.sort_by_key(|x| x.0);
@@ -1108,7 +1106,7 @@ fn design_points(
     let rows: Vec<&Row> = sweep
         .rows
         .iter()
-        .filter(|r| r.front_index.is_none() && r.design_id.trim_start_matches("pulp/") == design)
+        .filter(|r| r.front_index.is_none() && r.design_id == design)
         .collect();
     let pts: Vec<FrontPoint> = rows
         .iter()
@@ -1180,11 +1178,7 @@ fn grades_from_sweep(
         if sweep.siliconcraft_commit != head {
             continue;
         }
-        let designs: BTreeSet<String> = sweep
-            .rows
-            .iter()
-            .map(|r| r.design_id.trim_start_matches("pulp/").to_owned())
-            .collect();
+        let designs: BTreeSet<String> = sweep.rows.iter().map(|r| r.design_id.clone()).collect();
         for d in designs {
             if seen.contains(&d) || (!o.variants.is_empty() && !o.variants.contains(&d)) {
                 continue;
@@ -1315,12 +1309,7 @@ fn sweep_of_commit(
     files_newest_first(&dirs, target)
         .iter()
         .filter_map(|f| read(f).and_then(|t| super::Sweep::parse(&t)).ok())
-        .find(|s| {
-            s.siliconcraft_commit == commit
-                && s.rows
-                    .iter()
-                    .any(|r| r.design_id.trim_start_matches("pulp/") == design)
-        })
+        .find(|s| s.siliconcraft_commit == commit && s.rows.iter().any(|r| r.design_id == design))
 }
 
 /// The folder with the `run-<step>` folders of a point: the folder of the thread count of its
@@ -1357,7 +1346,7 @@ fn explain_text(
             .iter()
             .find(|r| {
                 r.front_index.is_none()
-                    && r.design_id.trim_start_matches("pulp/") == design.as_str()
+                    && r.design_id == design.as_str()
                     && r.clock_period_ps == Some(ps)
                     && r.status == Status::Ok
             })
@@ -1414,7 +1403,7 @@ fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs, head: &str)
     use std::fmt::Write as _;
     let mut text = String::new();
     let kit = o.kit.id();
-    let store = |base: String| {
+    let store = |base: &str| {
         root.join(base)
             .join(format!("{}{kit}", grade::STORE_PREFIX))
     };
@@ -2522,11 +2511,7 @@ pub(super) mod tests {
         assert!(e.contains("unknown knob opt.nothing"), "{e}");
         assert!(e.contains("setup"), "{e}");
         // Nothing was graded or stored.
-        assert!(
-            !tmp.path()
-                .join("target/bench/corpus/grade-sky130")
-                .exists()
-        );
+        assert!(!tmp.path().join("target/bench/corpus/grade-sky130").exists());
     }
 
     #[test]
@@ -2563,11 +2548,7 @@ pub(super) mod tests {
             .to_string();
         assert!(e.contains("ibex.minimal"), "{e}");
         assert!(e.contains("commit ghi"), "{e}");
-        assert!(
-            !tmp.path()
-                .join("target/bench/corpus/grade-sky130")
-                .exists()
-        );
+        assert!(!tmp.path().join("target/bench/corpus/grade-sky130").exists());
         // Without a design named it is the same.
         let o = at_options_for(&[], &[600, 800]);
         let e = grade_text(tmp.path(), &o, &GradeArgs::default(), "ghi")

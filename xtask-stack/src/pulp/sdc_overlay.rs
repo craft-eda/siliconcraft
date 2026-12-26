@@ -82,10 +82,7 @@ fn parse(text: &str) -> Result<Vec<Overlay>> {
 pub(crate) fn check_variants(overlays: &[Overlay], ids: &[&str]) -> Result<()> {
     for o in overlays {
         if !ids.contains(&o.variant.as_str()) {
-            bail!(
-                "sdc.toml: {} is not a variant of the corpus",
-                o.variant
-            );
+            bail!("sdc.toml: {} is not a variant of the corpus", o.variant);
         }
     }
     Ok(())

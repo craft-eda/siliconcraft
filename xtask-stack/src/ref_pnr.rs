@@ -253,11 +253,7 @@ fn variant_job(root: &Path, id: &str, kit: Kit, run_dir: Option<&Path>) -> Resul
     let kit_name = kit.name();
     let dir = match run_dir {
         Some(d) => d.to_path_buf(),
-        None => latest_variant_dir(
-            &root.join("out/corpus"),
-            &format!("sc-pnr-{kit_name}"),
-            id,
-        )?,
+        None => latest_variant_dir(&root.join("out/corpus"), &format!("sc-pnr-{kit_name}"), id)?,
     };
     let dir =
         std::path::absolute(&dir).with_context(|| format!("cannot resolve {}", dir.display()))?;

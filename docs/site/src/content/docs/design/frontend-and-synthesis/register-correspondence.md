@@ -124,14 +124,14 @@ Cost of the step `sweep` (`cargo xtask bench corpus synth`, sky130, `run.self_ch
 
 | Variant | Threads | Load avg | Sweep wall, CPU, peak RSS | Candidates, proved (const / merge), rounds, undecided | Result |
 |---|---|---|---|---|---|
-| `rtl-bench/wally.rv64gc` | 8 | 58.7 -> 51.8 | 11.6 s, 6.0 s, 243 MiB | 24814, 10 / 1, 2, 0 | 617 regs, 19068 gates removed |
-| `rtl-bench/wally.rv64gc` | 1 | 51.1 -> 44.9 | 22.0 s, 6.0 s, 203 MiB | 24814, 10 / 1, 2, 0 | identical `sweep.log` |
-| `rtl-bench/vortex.default` | 8 | 44.9 -> 163.3 | 54.1 s, 34.1 s, 578 MiB | 83843, 40 / 7, 3, 0 | 11941 regs, 55569 gates removed; `synth.check` 47/47 |
-| `pulp/cva6.default` (`--buffering off`) | 8 | 155.6 -> 35.0 | 216.3 s, 267.5 s, 3361 MiB | 16919, 1292 / 58, 85, 1 | 192100 cells, 23336 flops, 1649547 um2; `synth.check` 1350/1350 |
-| `pulp/redmule.default` (`14.6M` nodes) | 8 | 31.6 -> 18.3 | 147.0 s, 410.8 s, 4269 MiB | 675014, 1 / 1, 1, 0 | 79634 regs, 2727219 gates removed |
-| `pulp/redmule.default` (`14.6M` nodes) | 1 | 17.3 -> 33.8 | 609.8 s, 396.6 s, 4197 MiB | 675014, 1 / 1, 1, 0 | identical `sweep.log` |
+| `wally.rv64gc` | 8 | 58.7 -> 51.8 | 11.6 s, 6.0 s, 243 MiB | 24814, 10 / 1, 2, 0 | 617 regs, 19068 gates removed |
+| `wally.rv64gc` | 1 | 51.1 -> 44.9 | 22.0 s, 6.0 s, 203 MiB | 24814, 10 / 1, 2, 0 | identical `sweep.log` |
+| `vortex.default` | 8 | 44.9 -> 163.3 | 54.1 s, 34.1 s, 578 MiB | 83843, 40 / 7, 3, 0 | 11941 regs, 55569 gates removed; `synth.check` 47/47 |
+| `cva6.default` (`--buffering off`) | 8 | 155.6 -> 35.0 | 216.3 s, 267.5 s, 3361 MiB | 16919, 1292 / 58, 85, 1 | 192100 cells, 23336 flops, 1649547 um2; `synth.check` 1350/1350 |
+| `redmule.default` (`14.6M` nodes) | 8 | 31.6 -> 18.3 | 147.0 s, 410.8 s, 4269 MiB | 675014, 1 / 1, 1, 0 | 79634 regs, 2727219 gates removed |
+| `redmule.default` (`14.6M` nodes) | 1 | 17.3 -> 33.8 | 609.8 s, 396.6 s, 4197 MiB | 675014, 1 / 1, 1, 0 | identical `sweep.log` |
 
-On `pulp/redmule.default` (14,645,554 Bit IR nodes, 762,112 flops), parallel efficiency at 8 threads under concurrent host load (`31.6 -> 18.3`) is 34.9% (410.8 s CPU / (147.0 s * 8)), with total CPU overhead vs 1 thread (`396.6 s` CPU, `4197 MiB`) of +3.6% and RSS +1.7%. In the `sweep` step (`147.0 s` wall), `golden_lower` takes `73.1 s` wall (`297.3 s` CPU, `17.8 s` single-thread), `golden_propagate` `9.6 s` (`9.5 s` single-thread), `rewrite_check` `8.7 s` (`7.6 s` single-thread), `golden_inline` `3.8 s`, and `unread` / `unread_check` `3.8 s` combined, while `BaseSim` filters `675,014` candidates down to `2` SAT solver calls (`seq.calls = 2`, 1 induction round). Memory of `dependents` and sparse `sc_logic::window::Marks` sets stays bounded by the touched support rather than module size.
+On `redmule.default` (14,645,554 Bit IR nodes, 762,112 flops), parallel efficiency at 8 threads under concurrent host load (`31.6 -> 18.3`) is 34.9% (410.8 s CPU / (147.0 s * 8)), with total CPU overhead vs 1 thread (`396.6 s` CPU, `4197 MiB`) of +3.6% and RSS +1.7%. In the `sweep` step (`147.0 s` wall), `golden_lower` takes `73.1 s` wall (`297.3 s` CPU, `17.8 s` single-thread), `golden_propagate` `9.6 s` (`9.5 s` single-thread), `rewrite_check` `8.7 s` (`7.6 s` single-thread), `golden_inline` `3.8 s`, and `unread` / `unread_check` `3.8 s` combined, while `BaseSim` filters `675,014` candidates down to `2` SAT solver calls (`seq.calls = 2`, 1 induction round). Memory of `dependents` and sparse `sc_logic::window::Marks` sets stays bounded by the touched support rather than module size.
 
 The check uses the pass's representatives, so a flat design in which a register is merged into another in one instance and into a third in another passes the comparison. The base is asked on the golden side before any substitution, in the pass and in the check, so the figures above are the relations that hold from step `N` on in gold itself.
 

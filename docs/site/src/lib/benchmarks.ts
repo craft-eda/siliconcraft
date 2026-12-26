@@ -392,7 +392,7 @@ export function kitTargets(prefix: string, suites: Benchmarks["suites"] = loadBe
     }
   }
   // A target of one name in several corpora (`corpus`, `corpus/rtl-bench`) is one target: its
-  // designs are one list, each named with its corpus.
+  // designs are one list.
   const merged: StageTarget[] = [];
   for (const e of found) {
     const same = merged.find((m) => m.name === e.name);
