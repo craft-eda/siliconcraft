@@ -63,10 +63,12 @@ fn eco_allowing(
         store_of(tech(|_| {}), fixed),
         metal,
         allowed,
-        &options(),
-        &Job::default(),
-        &Live::none(),
-        &crate::common::units(3),
+        &sc_route::detailed::RunEnv {
+            options: &options(),
+            job: &Job::default(),
+            live: &Live::none(),
+            rows: &crate::common::units(3),
+        },
         &mut |_| {},
     )
     .unwrap()

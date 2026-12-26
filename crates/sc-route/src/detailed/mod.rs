@@ -455,9 +455,8 @@ pub fn route_with(
 /// As [`route`]; `RTE0043` when the file cannot be used or holds another row than the one before
 /// `io.start_row`.
 #[allow(
-    clippy::too_many_lines,
     clippy::too_many_arguments,
-    reason = "the phases of a pass in order; the inputs and the two callbacks"
+    reason = "the inputs and the two callbacks"
 )]
 pub fn route_rows(
     input: &DetailedInput,
@@ -469,53 +468,223 @@ pub fn route_rows(
     on_iter: &mut dyn FnMut(&repair::IterDone<'_>),
     io: &mut saved::RowIo<'_>,
 ) -> Result<DetailedResult, Diagnostic> {
-    route_inner(input, store, options, job, live, rows, on_iter, io, None).map(|r| r.0)
+    let env = RunEnv {
+        options,
+        job,
+        live,
+        rows,
+    };
+    route_inner(input, store, &env, on_iter, io, None).map(|r| r.0)
+}
+
+/// What a run of the repair reads besides its input and its store: the options, the job, the
+/// live reporter and the row units.
+pub struct RunEnv<'a> {
+    pub options: &'a DetailedOptions,
+    pub job: &'a Job,
+    pub live: &'a Live,
+    pub rows: &'a RowUnits,
+}
+
+/// The state of the saved rows that a resumed run starts from, or `None` for a run from the
+/// start.
+///
+/// # Errors
+/// `RTE0043` when the file cannot be used, holds another row than the one before
+/// `io.start_row`, or the repair is off.
+fn resumed_rows(
+    io: &saved::RowIo<'_>,
+    input: &DetailedInput,
+    options: &DetailedOptions,
+) -> Result<Option<saved::Carried>, Diagnostic> {
+    let Some(bytes) = io.resume else {
+        return Ok(None);
+    };
+    let carried = saved::decode(bytes, input)?;
+    if io.start_row == 0 || carried.row + 1 != io.start_row {
+        return Err(Diagnostic::new(
+            crate::codes::SAVED_ROWS,
+            format!(
+                "the saved rows cannot be used: the file holds row {} and the repair was asked to start at row {}",
+                carried.row, io.start_row
+            ),
+        ));
+    }
+    if options.iterations == 0 {
+        return Err(Diagnostic::new(
+            crate::codes::SAVED_ROWS,
+            "the saved rows cannot be used: the repair is off",
+        ));
+    }
+    Ok(Some(carried))
+}
+
+/// The guide of every net of `input`, in net order.
+fn net_guides(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    phases: &Phased<'_>,
+) -> Result<Vec<NetGuide>, Diagnostic> {
+    let ids: Vec<(usize, usize)> = (0..input.nets.len())
+        .step_by(1 << 10)
+        .map(|s| (s, (s + (1 << 10)).min(input.nets.len())))
+        .collect();
+    let guides: Vec<Vec<NetGuide>> = phases.map("guides", &ids, |_, &(s, e)| {
+        Ok(input.nets[s..e]
+            .iter()
+            .map(|n| prep::guide_of(kit, n))
+            .collect())
+    })?;
+    Ok(guides.into_iter().flatten().collect())
+}
+
+/// The guides track assignment reads in an ECO: the changed nets and the nets that join an open
+/// pin to their metal keep their guide, the others get none and keep their metal. A net that
+/// keeps its metal also gets its wires: they route it if its window fails.
+fn eco_guides(plan: &eco::Plan, guides: &[NetGuide]) -> Vec<NetGuide> {
+    guides
+        .iter()
+        .enumerate()
+        .map(|(k, g)| {
+            if plan.changed[k] || plan.local[k] {
+                g.clone()
+            } else {
+                NetGuide::default()
+            }
+        })
+        .collect()
+}
+
+/// The access vias of the pins, as metal of the nets, in the store of fixed shapes: a resumed run
+/// and an ECO hold them in the metal already and drop the preferred ones from the shapes, else
+/// the routes take them.
+fn swap_access_vias(
+    fixed: &mut Vec<sc_drc::shape::Shape>,
+    input: &DetailedInput,
+    routes: &mut [RoutedNet],
+    phases: &Phased<'_>,
+    metal_holds_them: bool,
+) {
+    if metal_holds_them {
+        phases.serial("swap_access", || drop_preferred_vias(fixed, input));
+    } else {
+        access_into_routes(fixed, input, routes, phases);
+    }
+}
+
+/// A route with the access vias of its terminals, in canonical order, split at its junctions,
+/// and whether its terminals are still open.
+fn tidy_net(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    r: &RoutedNet,
+    k: usize,
+    terms: &[Vec<Terminal>],
+) -> (RoutedNet, bool) {
+    let mut r = r.clone();
+    let terminals = repair::terminals_now(terms, input, k);
+    for t in terminals {
+        if let Some(v) = t.via {
+            r.vias.push(RoutedVia { via: v, at: t.at });
+        }
+    }
+    r.vias.sort_unstable();
+    r.vias.dedup();
+    split_at_junctions(kit, input, &mut r);
+    let open = !connected(kit, input, terminals, &r);
+    (r, open)
+}
+
+/// [`tidy_net`] of every net of `metal`, in chunks of `chunks` in net order.
+fn tidy_all(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    phases: &Phased<'_>,
+    chunks: &[&[u32]],
+    metal: &[RoutedNet],
+    terms: &[Vec<Terminal>],
+) -> Result<Vec<Vec<(RoutedNet, bool)>>, Diagnostic> {
+    phases.map("tidy", chunks, |_, c| {
+        Ok(c.iter()
+            .map(|&k| tidy_net(kit, input, &metal[k as usize], k as usize, terms))
+            .collect::<Vec<_>>())
+    })
+}
+
+/// The nets of an ECO whose metal differs from what it started with (`start`), against the
+/// result (`after`) in the same form.
+fn eco_rerouted(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    phases: &Phased<'_>,
+    chunks: &[&[u32]],
+    (plan, start): (&eco::Plan, &eco::Start<'_>),
+    after: &[Vec<(RoutedNet, bool)>],
+) -> Result<Vec<u32>, Diagnostic> {
+    let before: Vec<RoutedNet> = tidy_all(kit, input, phases, chunks, start.metal, &plan.terms)?
+        .into_iter()
+        .flatten()
+        .map(|x| x.0)
+        .collect();
+    let after: Vec<RoutedNet> = after.iter().flatten().map(|x| x.0.clone()).collect();
+    Ok(eco::differing(&before, &after))
+}
+
+/// The result of a run from the tidied routes, in net order, the report of the repair and the
+/// notes so far.
+fn result_of(
+    tidy: Vec<Vec<(RoutedNet, bool)>>,
+    report: repair::RepairReport,
+    mut notes: Vec<Diagnostic>,
+    ta: crate::ta::TaResult,
+) -> DetailedResult {
+    let mut routes = Vec::with_capacity(tidy.iter().map(Vec::len).sum());
+    let mut opens = Vec::new();
+    for (k, (r, open)) in tidy.into_iter().flatten().enumerate() {
+        routes.push(r);
+        if open {
+            opens.push(k as u32);
+        }
+    }
+    if report.search.too_large > 0 {
+        notes.push(Diagnostic::new(
+            crate::codes::CLIP_TOO_LARGE,
+            format!(
+                "{} clips of the repair need more nodes than a clip may hold; their nets keep their metal",
+                report.search.too_large
+            ),
+        ));
+    }
+    DetailedResult {
+        routes,
+        opens,
+        repair: report,
+        notes,
+        ta,
+    }
 }
 
 /// [`route_rows`], or with `eco` the ECO of [`eco::route_eco`].
-#[allow(
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "the phases of a pass in order; the inputs and the two callbacks"
-)]
 pub(crate) fn route_inner(
     input: &DetailedInput,
     store: Store,
-    options: &DetailedOptions,
-    job: &Job,
-    live: &Live,
-    rows: &RowUnits,
+    env: &RunEnv<'_>,
     on_iter: &mut dyn FnMut(&repair::IterDone<'_>),
     io: &mut saved::RowIo<'_>,
     eco: Option<&eco::Start<'_>>,
 ) -> Result<(DetailedResult, Option<eco::EcoReport>), Diagnostic> {
+    let RunEnv {
+        options,
+        job,
+        live,
+        rows,
+    } = *env;
     // The search memories of the windows are freed when the step ends, however it ends.
     let _release = window::release_at_end();
     let tech_arc = store.tech().clone();
     let tech: &Tech = &tech_arc;
     let phases = Phased(live);
-    let resumed = match io.resume {
-        Some(bytes) => {
-            let carried = saved::decode(bytes, input)?;
-            if io.start_row == 0 || carried.row + 1 != io.start_row {
-                return Err(Diagnostic::new(
-                    crate::codes::SAVED_ROWS,
-                    format!(
-                        "the saved rows cannot be used: the file holds row {} and the repair was asked to start at row {}",
-                        carried.row, io.start_row
-                    ),
-                ));
-            }
-            if options.iterations == 0 {
-                return Err(Diagnostic::new(
-                    crate::codes::SAVED_ROWS,
-                    "the saved rows cannot be used: the repair is off",
-                ));
-            }
-            Some(carried)
-        }
-        None => None,
-    };
+    let resumed = resumed_rows(io, input, options)?;
     let pairs = choose_vias(input, tech)?;
     let mut notes = Vec::new();
     let kit = kit_of(input, pairs, tech, options, &mut notes)?;
@@ -525,35 +694,10 @@ pub(crate) fn route_inner(
         None => None,
     };
     let input: &DetailedInput = plan.as_ref().map_or(input, |p| &p.input);
-    let ids: Vec<(usize, usize)> = (0..input.nets.len())
-        .step_by(1 << 10)
-        .map(|s| (s, (s + (1 << 10)).min(input.nets.len())))
-        .collect();
-    let guides: Vec<Vec<NetGuide>> = phases.map("guides", &ids, |_, &(s, e)| {
-        Ok(input.nets[s..e]
-            .iter()
-            .map(|n| prep::guide_of(&kit, n))
-            .collect())
-    })?;
-    let guides: Vec<NetGuide> = guides.into_iter().flatten().collect();
+    let guides = net_guides(&kit, input, &phases)?;
     // Track assignment reads the guides and the fixed shapes; row 0 of the repair starts from its
-    // wires.
-    // An ECO routes the changed nets from track assignment; the others keep their metal.
-    let ta_guides: Option<Vec<NetGuide>> = plan.as_ref().map(|p| {
-        guides
-            .iter()
-            .enumerate()
-            .map(|(k, g)| {
-                // A net that keeps its metal also gets its wires: they route it if its window
-                // fails.
-                if p.changed[k] || p.local[k] {
-                    g.clone()
-                } else {
-                    NetGuide::default()
-                }
-            })
-            .collect()
-    });
+    // wires. An ECO routes the changed nets from track assignment; the others keep their metal.
+    let ta_guides: Option<Vec<NetGuide>> = plan.as_ref().map(|p| eco_guides(p, &guides));
     let ta = crate::ta::run(
         &kit,
         input,
@@ -585,11 +729,13 @@ pub(crate) fn route_inner(
     let mut fixed = store.into_shapes();
     if sets {
         // A resumed run holds the access vias in the saved metal.
-        if carry_resumes || plan.is_some() {
-            phases.serial("swap_access", || drop_preferred_vias(&mut fixed, input));
-        } else {
-            access_into_routes(&mut fixed, input, &mut routes, &phases);
-        }
+        swap_access_vias(
+            &mut fixed,
+            input,
+            &mut routes,
+            &phases,
+            carry_resumes || plan.is_some(),
+        );
     }
     let mut carry = repair::Carry {
         resume: resumed,
@@ -619,77 +765,17 @@ pub(crate) fn route_inner(
     // Access vias, and the canonical order, per net.
     let net_ids: Vec<u32> = (0..input.nets.len() as u32).collect();
     let chunks: Vec<&[u32]> = net_ids.chunks(1 << 12).collect();
-    let routes_ref: &[RoutedNet] = &routes;
-    let terms_ref: &[Vec<Terminal>] = &final_terms;
-    let tidy_of = |r: &RoutedNet, k: usize, terms: &[Vec<Terminal>]| {
-        let mut r = r.clone();
-        let terminals = repair::terminals_now(terms, input, k);
-        for t in terminals {
-            if let Some(v) = t.via {
-                r.vias.push(RoutedVia { via: v, at: t.at });
-            }
-        }
-        r.vias.sort_unstable();
-        r.vias.dedup();
-        split_at_junctions(&kit, input, &mut r);
-        let open = !connected(&kit, input, terminals, &r);
-        (r, open)
-    };
-    let tidy = phases.map("tidy", &chunks, |_, c| {
-        Ok(c.iter()
-            .map(|&k| tidy_of(&routes_ref[k as usize], k as usize, terms_ref))
-            .collect::<Vec<_>>())
-    })?;
-    // The nets of an ECO whose metal differs from what it started with, in the same form.
+    let tidy = tidy_all(&kit, input, &phases, &chunks, &routes, &final_terms)?;
     let eco_report = match (&plan, eco) {
-        (Some(p), Some(e)) => {
-            let before: Vec<RoutedNet> = phases
-                .map("tidy", &chunks, |_, c| {
-                    Ok(c.iter()
-                        .map(|&k| tidy_of(&e.metal[k as usize], k as usize, &p.terms).0)
-                        .collect::<Vec<_>>())
-                })?
-                .into_iter()
-                .flatten()
-                .collect();
-            let after: Vec<RoutedNet> = tidy.iter().flatten().map(|x| x.0.clone()).collect();
-            Some(eco::EcoReport {
-                changed: p.why.clone(),
-                rerouted: eco::differing(&before, &after),
-                fell_back: report.eco_fell_back.clone(),
-            })
-        }
+        (Some(p), Some(e)) => Some(eco::EcoReport {
+            changed: p.why.clone(),
+            rerouted: eco_rerouted(&kit, input, &phases, &chunks, (p, e), &tidy)?,
+            fell_back: report.eco_fell_back.clone(),
+        }),
         _ => None,
     };
     drop(routes);
-    let mut routes = Vec::with_capacity(input.nets.len());
-    let mut opens = Vec::new();
-    for (k, (r, open)) in tidy.into_iter().flatten().enumerate() {
-        routes.push(r);
-        if open {
-            opens.push(k as u32);
-        }
-    }
-    let mut notes = notes;
-    if report.search.too_large > 0 {
-        notes.push(Diagnostic::new(
-            crate::codes::CLIP_TOO_LARGE,
-            format!(
-                "{} clips of the repair need more nodes than a clip may hold; their nets keep their metal",
-                report.search.too_large
-            ),
-        ));
-    }
-    Ok((
-        DetailedResult {
-            routes,
-            opens,
-            repair: report,
-            notes,
-            ta,
-        },
-        eco_report,
-    ))
+    Ok((result_of(tidy, report, notes, ta), eco_report))
 }
 
 /// A shape of a via as the store holds it: layer, owner, rectangle.

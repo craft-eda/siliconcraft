@@ -51,17 +51,16 @@ pub fn path_rect(a: Point, b: Point, width: Dbu, ext: (Dbu, Dbu)) -> Option<Rect
 impl Wire {
     /// A wire of a design segment.
     #[must_use]
-    #[allow(clippy::too_many_arguments, reason = "the fields of a segment")]
     pub fn of_seg(
         row: u32,
         layer: u16,
-        a: Point,
-        b: Point,
+        ends: (Point, Point),
         width: Dbu,
         ext: (Dbu, Dbu),
         movable: bool,
         rect: Rect,
     ) -> Wire {
+        let (a, b) = ends;
         Wire {
             row: Some(row),
             layer,

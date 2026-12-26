@@ -28,15 +28,12 @@ use sc_core::geom::{Point, Rect};
 use super::graph::Kit;
 use super::prep::cell_of;
 use super::{
-    DetailedInput, DetailedOptions, DetailedResult, GGuideVia, GWire, RoutedNet, RoutedVia,
-    RoutedWire, Terminal, connected, has_dangling, has_set,
+    DetailedInput, DetailedResult, GGuideVia, GWire, RoutedNet, RoutedVia, RoutedWire, Terminal,
+    connected, has_dangling, has_set,
 };
 use crate::guide_tree::{CellRect, region_tree};
-use crate::rows::RowUnits;
 use sc_api::diag::Diagnostic;
-use sc_api::live::Live;
 use sc_drc::Store;
-use sc_kernel::Job;
 
 /// The metal an ECO starts from.
 pub struct Start<'a> {
@@ -551,19 +548,12 @@ pub(super) fn differing(before: &[RoutedNet], after: &[RoutedNet]) -> Vec<u32> {
 ///
 /// # Errors
 /// As [`super::route`]; `RTE0043` when `metal` has not one entry per net of `input`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the inputs of the pass and its callback"
-)]
 pub fn route_eco(
     input: &DetailedInput,
     store: Store,
     metal: &[RoutedNet],
     allowed: u64,
-    options: &DetailedOptions,
-    job: &Job,
-    live: &Live,
-    rows: &RowUnits,
+    env: &super::RunEnv<'_>,
     on_iter: &mut dyn FnMut(&super::repair::IterDone<'_>),
 ) -> Result<EcoResult, Diagnostic> {
     if metal.len() != input.nets.len() {
@@ -579,10 +569,7 @@ pub fn route_eco(
     let (result, report) = super::route_inner(
         input,
         store,
-        options,
-        job,
-        live,
-        rows,
+        env,
         on_iter,
         &mut super::saved::RowIo::default(),
         Some(&Start { metal, allowed }),

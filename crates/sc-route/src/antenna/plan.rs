@@ -559,21 +559,17 @@ impl Planner<'_, '_> {
         [up(base), up(base + base / 2), up(2 * base)]
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the position and the hop that make a cut"
-    )]
+    /// The cut of candidate `c` at distance `t` from its near end, with the hop length `len`.
     fn build_cut(
         &self,
         st: &State,
-        wi: usize,
-        near_lo: bool,
-        bounds: (Dbu, Dbu),
+        c: &Cand,
         t: Dbu,
         len: Dbu,
         hv: &HopVia,
         top_w: Dbu,
     ) -> Option<Cut> {
+        let (wi, near_lo, bounds) = (c.wire, c.near_lo, c.bounds);
         let w = &st.wires[wi];
         let (lo, hi, elo, ehi) = w.span();
         let (bl, bh) = bounds;
@@ -864,7 +860,6 @@ impl Planner<'_, '_> {
     /// One hop on layer `f` towards fixing `target`: the farthest position at which one cut
     /// fixes it, else the cut that lowers it the most (the heaviest branch of the paper), the
     /// rest left to the next round of the plan.
-    #[allow(clippy::too_many_lines, reason = "the steps of the search in order")]
     fn hop(&self, st: &mut State, rows: &[Row], target: &Row, f: u16) -> Result<(), Reason> {
         let Some(hv) = self.tech.hops.get(usize::from(f)).and_then(Option::as_ref) else {
             return Err(if self.tech.above(f).is_none() {
@@ -877,8 +872,6 @@ impl Planner<'_, '_> {
             return Err(Reason::NoHigherLayer);
         };
         let a = self.tech.antenna;
-        let top_rules = self.tech.drc.layer(usize::from(hv.top));
-        let wrong_way_ok = !top_rules.rect_only && !top_rules.wrong_direction_rules;
         let before = self.violation_keys(rows);
         let start = rows
             .iter()
@@ -896,8 +889,38 @@ impl Planner<'_, '_> {
             .collect();
         let limit = a.pos(f).ok_or(Reason::NoWire)?;
         let (dist, pred) = Self::distances(&g, &gate, limit);
-        // The candidates: each wire the partial net reaches is cut in the part beyond the
-        // place where the net comes to it, to either side.
+        let cands = self.candidates(st, &g, (&dist, &pred), f, hv, top_geom.horizontal)?;
+        HopSearch {
+            planner: self,
+            cands,
+            hv,
+            f,
+            top_w: top_geom.width,
+            target,
+            before,
+            start,
+            tries: 0,
+            visits: 0,
+        }
+        .run(st)
+    }
+
+    /// The candidates of a hop on layer `f`: each wire the partial net reaches is cut in the
+    /// part beyond the place where the net comes to it, to either side. `reach` is the
+    /// distance of each node of the graph from the gate and the node it came from. The
+    /// candidates come nearest first.
+    fn candidates(
+        &self,
+        st: &State,
+        g: &Graph,
+        reach: (&[u64], &[u32]),
+        f: u16,
+        hv: &HopVia,
+        top_horizontal: bool,
+    ) -> Result<Vec<Cand>, Reason> {
+        let (dist, pred) = reach;
+        let top_rules = self.tech.drc.layer(usize::from(hv.top));
+        let wrong_way_ok = !top_rules.rect_only && !top_rules.wrong_direction_rules;
         let mut cands: Vec<(u64, usize, u8, Cand)> = Vec::new();
         let mut wrong_way = false;
         for (i, n) in g.nodes.iter().enumerate() {
@@ -910,7 +933,7 @@ impl Planner<'_, '_> {
             }
             // The hop runs along the wire: against the direction of the layer above when
             // the two layers run alike, which a layer with rules for it does not take.
-            if !wrong_way_ok && w.horizontal() != top_geom.horizontal {
+            if !wrong_way_ok && w.horizontal() != top_horizontal {
                 wrong_way = true;
                 continue;
             }
@@ -975,120 +998,178 @@ impl Planner<'_, '_> {
             });
         }
         cands.sort_by_key(|c| (c.0, c.1, c.2));
-        let cands: Vec<Cand> = cands.into_iter().map(|c| c.3).collect();
-        let step_g = Dbu::from(self.tech.drc.grid.max(1));
-        let probe = |st: &State, ci: usize, t: Dbu, li: usize| -> Option<Eval> {
-            let c = &cands[ci];
-            let len = self.lens(&st.wires[c.wire], hv, f)[li];
-            let cut =
-                self.build_cut(st, c.wire, c.near_lo, c.bounds, t, len, hv, top_geom.width)?;
-            Some(self.eval(st, &cut, target, &before))
-        };
-        let good = |p: Option<Eval>| p.is_some_and(|e| e.fixed && !e.introduces);
-        let tmax_of = |st: &State, ci: usize| -> Dbu {
-            let c = &cands[ci];
-            c.bounds.1 - c.bounds.0 - self.lens(&st.wires[c.wire], hv, f)[0]
-        };
-        let (mut tries, mut visits) = (0, 0);
-        // The site of candidate `ci` at `t`, each hop length in turn: the first one that
-        // lowers the gate (fixes it when `need_fix`) and breaks no rule is made.
-        let mut try_site =
-            |st: &mut State, ci: usize, t: Dbu, need_fix: bool| -> Result<bool, Reason> {
-                let c = &cands[ci];
-                let lens = self.lens(&st.wires[c.wire], hv, f);
-                let mut cuts: Vec<Cut> = Vec::new();
-                for (li, &len) in lens.iter().enumerate() {
-                    let p = probe(st, ci, t, li);
-                    let ok = if need_fix {
-                        good(p)
-                    } else {
-                        p.is_some_and(|e| !e.introduces && e.score < start * (1.0 - 1e-9))
-                    };
-                    if !ok {
-                        continue;
-                    }
-                    let Some(cut) =
-                        self.build_cut(st, c.wire, c.near_lo, c.bounds, t, len, hv, top_geom.width)
-                    else {
-                        continue;
-                    };
-                    if !self.blocked(&cut) {
-                        cuts.push(cut);
-                    }
-                }
-                if !cuts.is_empty() {
-                    tries += 1;
-                    if let Some(i) = self.legal_first(st, &cuts) {
-                        let cut = cuts.swap_remove(i);
-                        self.apply(st, cut);
-                        return Ok(true);
-                    }
-                }
-                visits += 1;
-                if tries >= MAX_TRIES || visits >= MAX_SITES {
-                    return Err(Reason::NoLegalPlace);
-                }
-                Ok(false)
+        Ok(cands.into_iter().map(|c| c.3).collect())
+    }
+}
+
+/// The search for the site of one hop among the candidates of a layer.
+struct HopSearch<'p, 'a, 'b> {
+    planner: &'p Planner<'a, 'b>,
+    /// The candidates, nearest the gate first.
+    cands: Vec<Cand>,
+    hv: &'p HopVia,
+    /// The layer of the hop.
+    f: u16,
+    /// The width of the hop wire on the layer above.
+    top_w: Dbu,
+    /// The row of the gate to fix.
+    target: &'p Row,
+    /// The violations before the hop.
+    before: BTreeSet<VKey>,
+    /// The score of the row of the gate before the hop.
+    start: f64,
+    /// The sites that held a legal cut and the sites looked at, against the bounds.
+    tries: usize,
+    visits: usize,
+}
+
+impl HopSearch<'_, '_, '_> {
+    /// The cut of candidate `ci` at `t` from its near end with the hop length `len`.
+    fn cut(&self, st: &State, ci: usize, t: Dbu, len: Dbu) -> Option<Cut> {
+        let c = &self.cands[ci];
+        self.planner.build_cut(st, c, t, len, self.hv, self.top_w)
+    }
+
+    /// The three hop lengths of candidate `ci`.
+    fn lens(&self, st: &State, ci: usize) -> [Dbu; 3] {
+        let c = &self.cands[ci];
+        self.planner.lens(&st.wires[c.wire], self.hv, self.f)
+    }
+
+    /// The effect of the cut of candidate `ci` at `t` with the `li`-th hop length.
+    fn probe(&self, st: &State, ci: usize, t: Dbu, li: usize) -> Option<Eval> {
+        let len = self.lens(st, ci)[li];
+        let cut = self.cut(st, ci, t, len)?;
+        Some(self.planner.eval(st, &cut, self.target, &self.before))
+    }
+
+    /// True when the cut fixes the gate and makes no violation.
+    fn good(p: Option<Eval>) -> bool {
+        p.is_some_and(|e| e.fixed && !e.introduces)
+    }
+
+    /// The farthest position from the near end of candidate `ci` that holds the shortest hop.
+    fn tmax_of(&self, st: &State, ci: usize) -> Dbu {
+        let c = &self.cands[ci];
+        c.bounds.1 - c.bounds.0 - self.lens(st, ci)[0]
+    }
+
+    /// The site of candidate `ci` at `t`, each hop length in turn: the first one that
+    /// lowers the gate (fixes it when `need_fix`) and breaks no rule is made.
+    fn try_site(
+        &mut self,
+        st: &mut State,
+        ci: usize,
+        t: Dbu,
+        need_fix: bool,
+    ) -> Result<bool, Reason> {
+        let lens = self.lens(st, ci);
+        let mut cuts: Vec<Cut> = Vec::new();
+        for (li, &len) in lens.iter().enumerate() {
+            let p = self.probe(st, ci, t, li);
+            let ok = if need_fix {
+                Self::good(p)
+            } else {
+                p.is_some_and(|e| !e.introduces && e.score < self.start * (1.0 - 1e-9))
             };
-        let first = probe(st, 0, 0, 0);
-        if good(first) {
-            // The farthest candidate whose nearest cut fixes the gate, then the farthest
-            // position on it.
-            let (mut lo, mut hi) = (0usize, cands.len() - 1);
-            while lo < hi {
-                let mid = (lo + hi).div_ceil(2);
-                if good(probe(st, mid, 0, 0)) {
-                    lo = mid;
-                } else {
-                    hi = mid - 1;
-                }
+            if !ok {
+                continue;
             }
-            let kmax = lo;
-            let (mut a_, mut b_) = (0, tmax_of(st, kmax) / step_g);
-            while a_ < b_ {
-                let mid = (a_ + b_ + 1) / 2;
-                if good(probe(st, kmax, mid * step_g, 0)) {
-                    a_ = mid;
-                } else {
-                    b_ = mid - 1;
-                }
+            let Some(cut) = self.cut(st, ci, t, len) else {
+                continue;
+            };
+            if !self.planner.blocked(&cut) {
+                cuts.push(cut);
             }
-            for ci in (0..=kmax).rev() {
-                let step = self.lens(&st.wires[cands[ci].wire], hv, f)[0];
-                let mut t = if ci == kmax {
-                    a_ * step_g
-                } else {
-                    tmax_of(st, ci)
-                };
-                loop {
-                    if try_site(st, ci, t, true)? {
-                        return Ok(());
-                    }
-                    if t <= 0 {
-                        break;
-                    }
-                    t = (t - step).max(0);
-                }
+        }
+        if !cuts.is_empty() {
+            self.tries += 1;
+            if let Some(i) = self.planner.legal_first(st, &cuts) {
+                let cut = cuts.swap_remove(i);
+                self.planner.apply(st, cut);
+                return Ok(true);
             }
+        }
+        self.visits += 1;
+        if self.tries >= MAX_TRIES || self.visits >= MAX_SITES {
             return Err(Reason::NoLegalPlace);
         }
-        // No single cut fixes the gate: the cut that lowers it the most, at the nearest
-        // position of its part, among the candidates nearest the gate.
+        Ok(false)
+    }
+
+    /// Makes the hop: one cut that fixes the gate when there is one, else the one that
+    /// lowers it the most.
+    fn run(&mut self, st: &mut State) -> Result<(), Reason> {
+        let first = self.probe(st, 0, 0, 0);
+        if Self::good(first) {
+            self.farthest_fix(st)
+        } else {
+            self.best_partial(st, first)
+        }
+    }
+
+    /// The farthest candidate whose nearest cut fixes the gate, then the farthest position
+    /// on it, then back towards the gate until a legal site is found.
+    fn farthest_fix(&mut self, st: &mut State) -> Result<(), Reason> {
+        let step_g = Dbu::from(self.planner.tech.drc.grid.max(1));
+        let (mut lo, mut hi) = (0usize, self.cands.len() - 1);
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if Self::good(self.probe(st, mid, 0, 0)) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        let kmax = lo;
+        let (mut a_, mut b_) = (0, self.tmax_of(st, kmax) / step_g);
+        while a_ < b_ {
+            let mid = (a_ + b_ + 1) / 2;
+            if Self::good(self.probe(st, kmax, mid * step_g, 0)) {
+                a_ = mid;
+            } else {
+                b_ = mid - 1;
+            }
+        }
+        for ci in (0..=kmax).rev() {
+            let step = self.lens(st, ci)[0];
+            let mut t = if ci == kmax {
+                a_ * step_g
+            } else {
+                self.tmax_of(st, ci)
+            };
+            loop {
+                if self.try_site(st, ci, t, true)? {
+                    return Ok(());
+                }
+                if t <= 0 {
+                    break;
+                }
+                t = (t - step).max(0);
+            }
+        }
+        Err(Reason::NoLegalPlace)
+    }
+
+    /// No single cut fixes the gate: the cut that lowers it the most, at the nearest
+    /// position of its part, among the candidates nearest the gate. `first` is the effect of
+    /// the first candidate.
+    fn best_partial(&mut self, st: &mut State, first: Option<Eval>) -> Result<(), Reason> {
         let mut scored: Vec<(f64, usize)> = Vec::new();
         let mut blocked = first.is_some_and(|e| e.fixed && e.introduces);
-        for ci in 0..cands.len().min(PARTIAL_CANDIDATES) {
-            if let Some(e) = probe(st, ci, 0, 0) {
+        for ci in 0..self.cands.len().min(PARTIAL_CANDIDATES) {
+            if let Some(e) = self.probe(st, ci, 0, 0) {
                 if e.fixed && e.introduces {
                     blocked = true;
                 }
-                if !e.introduces && e.score < start * (1.0 - 1e-9) {
+                if !e.introduces && e.score < self.start * (1.0 - 1e-9) {
                     scored.push((e.score, ci));
                 }
             }
         }
         scored.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
         for &(_, ci) in &scored {
-            if try_site(st, ci, 0, false)? {
+            if self.try_site(st, ci, 0, false)? {
                 return Ok(());
             }
         }

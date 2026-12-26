@@ -201,7 +201,7 @@ impl Source for Hand {
 
 fn wire(row: u32, layer: u16, a: Point, b: Point) -> Wire {
     let r = path_rect(a, b, 100, (50, 50)).unwrap();
-    Wire::of_seg(row, layer, a, b, 100, (50, 50), true, r)
+    Wire::of_seg(row, layer, (a, b), 100, (50, 50), true, r)
 }
 
 fn via_at(at: Point) -> Vec<(u16, Rect)> {
@@ -613,8 +613,7 @@ fn a_hop_that_would_leave_a_branch_open_takes_the_next_position() {
     n.wires.push(Wire::of_seg(
         1,
         M2,
-        pt(50, 3_970),
-        pt(1_050, 3_970),
+        (pt(50, 3_970), pt(1_050, 3_970)),
         40,
         (20, 20),
         true,

@@ -190,45 +190,46 @@ fn gate_point(p: &PinRef, shapes: &[(u16, Rect)]) -> Point {
     })
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "the rounds of one net: check, choose, add, compare"
-)]
-fn plan_net<N: Nets>(
-    nets: &N,
-    tech: &AntennaTech,
+/// The state of the rounds of one net: its pins, shapes and wires, the rows to fix, the diodes
+/// chosen so far and the gates that are given up.
+struct NetRounds<'a> {
+    tech: &'a AntennaTech,
     cell: DiodeCell,
     layers: usize,
     net: u32,
-    first: &[Row],
-) -> NetPlan {
-    let mut plan = NetPlan {
-        net,
-        ..NetPlan::default()
-    };
-    let mut pins: Vec<PinRef> = Vec::new();
-    let mut shapes: Vec<(u16, Rect)> = Vec::new();
-    let mut dropped = Dropped::default();
-    let wires = nets.load(net as usize, &mut pins, &mut shapes, &mut dropped);
-    // The rows to fix, and per gate the join layers of its diodes.
-    let want: Vec<Key> = first.iter().map(key).collect();
-    let mut joins: Vec<(u32, u16, Vec<u16>)> = Vec::new();
-    let mut stuck: Vec<(u32, u16)> = Vec::new();
-    let mut rows: Vec<Row> = Vec::new();
-    // The diodes of the last round: the gate and the score of every row of it that was bad.
-    let mut chosen_last: Vec<Chosen> = Vec::new();
-    loop {
+    pins: Vec<PinRef<'a>>,
+    shapes: Vec<(u16, Rect)>,
+    wires: &'a [(u16, Rect)],
+    /// The rows to fix.
+    want: Vec<Key>,
+    plan: NetPlan,
+    /// Per gate the join layers of its diodes.
+    joins: Vec<(u32, u16, Vec<u16>)>,
+    /// The gates that no more diodes are added to.
+    stuck: Vec<(u32, u16)>,
+    /// The rows of the last check.
+    rows: Vec<Row>,
+    /// The diodes of the last round: the gate and the score of every row of it that was bad.
+    chosen_last: Vec<Chosen>,
+}
+
+impl NetRounds<'_> {
+    /// Checks the net with the diffusion of the diodes so far; the rows still to fix, worst
+    /// first by the later sort of the caller.
+    fn check(&mut self) -> Vec<(f64, Row)> {
         // The pins with the diffusion of their diodes.
-        let owned: Vec<Option<PinAntenna>> = pins
+        let owned: Vec<Option<PinAntenna>> = self
+            .pins
             .iter()
             .map(|p| {
-                joins
+                self.joins
                     .iter()
                     .find(|j| j.0 == p.inst && j.1 == p.pin)
-                    .map(|j| with_diodes(p.antenna, &j.2, cell.diff_um2, layers))
+                    .map(|j| with_diodes(p.antenna, &j.2, self.cell.diff_um2, self.layers))
             })
             .collect();
-        let view: Vec<PinRef> = pins
+        let view: Vec<PinRef> = self
+            .pins
             .iter()
             .zip(&owned)
             .map(|(p, o)| PinRef {
@@ -236,74 +237,86 @@ fn plan_net<N: Nets>(
                 ..*p
             })
             .collect();
-        rows.clear();
+        self.rows.clear();
         let input = NetInput {
-            net,
-            wires,
+            net: self.net,
+            wires: self.wires,
             pins: &view,
-            pin_shapes: &shapes,
+            pin_shapes: &self.shapes,
         };
-        check_net(tech, &input, &mut rows);
-        // The rows still to fix, worst first.
-        let mut bad: Vec<(f64, Row)> = rows
+        check_net(self.tech, &input, &mut self.rows);
+        self.bad_rows()
+    }
+
+    /// The rows of the last check that are to be fixed and still over the margin.
+    fn bad_rows(&self) -> Vec<(f64, Row)> {
+        self.rows
             .iter()
-            .filter(|r| want.contains(&key(r)) && score(r) > 1.0 - LIMIT_MARGIN)
+            .filter(|r| self.want.contains(&key(r)) && score(r) > 1.0 - LIMIT_MARGIN)
             .map(|r| (score(r), *r))
-            .collect();
-        // A gate whose diode lowered none of its bad rows is left as it was before the diode.
+            .collect()
+    }
+
+    /// A gate whose diode lowered none of its bad rows is left as it was before the diode.
+    /// True when a diode was taken back.
+    fn take_back(&mut self, bad: &[(f64, Row)]) -> bool {
         let mut took_back = false;
-        for (inst, pin, before) in &chosen_last {
+        for (inst, pin, before) in &self.chosen_last {
             let helped = before.iter().any(|(k, s0)| {
                 bad.iter()
                     .find(|(_, r)| key(r) == *k)
                     .is_none_or(|(s, _)| s < s0)
             });
             if !helped {
-                if let Some(j) = joins.iter_mut().find(|j| j.0 == *inst && j.1 == *pin) {
+                if let Some(j) = self.joins.iter_mut().find(|j| j.0 == *inst && j.1 == *pin) {
                     j.2.pop();
                 }
-                if let Some(d) = plan
+                if let Some(d) = self
+                    .plan
                     .diodes
                     .iter()
                     .rposition(|d| d.inst == *inst && d.pin == *pin)
                 {
-                    plan.diodes.remove(d);
+                    self.plan.diodes.remove(d);
                 }
-                stuck.push((*inst, *pin));
+                self.stuck.push((*inst, *pin));
                 took_back = true;
             }
         }
-        chosen_last.clear();
-        // The rows were computed with the diode that is gone: check the net again.
-        if took_back {
-            continue;
-        }
-        bad.retain(|(_, r)| !stuck.contains(&(r.inst, r.pin)));
-        if bad.is_empty() {
-            break;
-        }
-        bad.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| key(&a.1).cmp(&key(&b.1))));
+        self.chosen_last.clear();
+        took_back
+    }
+
+    /// Adds one diode to the worst row of each gate in `bad` (sorted worst first). True when
+    /// one was added.
+    fn add_diodes(&mut self, bad: &[(f64, Row)]) -> bool {
+        let net = self.net;
         let mut served: Vec<(u16, u8, u64, u64)> = Vec::new();
         let mut gave = false;
-        for (_, r) in &bad {
+        for (_, r) in bad {
             let piece = (
                 r.layer,
                 r.oxide,
                 r.par.actual.to_bits(),
                 r.gate_um2.to_bits(),
             );
-            if served.contains(&piece) || chosen_last.iter().any(|c| c.0 == r.inst && c.1 == r.pin)
+            if served.contains(&piece)
+                || self
+                    .chosen_last
+                    .iter()
+                    .any(|c| c.0 == r.inst && c.1 == r.pin)
             {
                 continue;
             }
-            let count = joins
+            let count = self
+                .joins
                 .iter()
                 .find(|j| j.0 == r.inst && j.1 == r.pin)
                 .map_or(0, |j| j.2.len());
-            if count >= MAX_PER_GATE || plan.diodes.len() >= MAX_PER_NET {
-                if !stuck.contains(&(r.inst, r.pin)) {
-                    stuck.push((r.inst, r.pin));
-                    plan.left.push(LeftGate {
+            if count >= MAX_PER_GATE || self.plan.diodes.len() >= MAX_PER_NET {
+                if !self.stuck.contains(&(r.inst, r.pin)) {
+                    self.stuck.push((r.inst, r.pin));
+                    self.plan.left.push(LeftGate {
                         net,
                         layer: r.layer,
                         oxide: r.oxide,
@@ -314,8 +327,12 @@ fn plan_net<N: Nets>(
                 }
                 continue;
             }
-            let Some(p) = pins.iter().find(|p| p.inst == r.inst && p.pin == r.pin) else {
-                stuck.push((r.inst, r.pin));
+            let Some(p) = self
+                .pins
+                .iter()
+                .find(|p| p.inst == r.inst && p.pin == r.pin)
+            else {
+                self.stuck.push((r.inst, r.pin));
                 continue;
             };
             // The diode joins at the lowest layer where the gate is over its limit: its
@@ -326,51 +343,104 @@ fn plan_net<N: Nets>(
                 .map(|(s, x)| (key(x), *s))
                 .collect();
             let join = gate_rows.iter().map(|(k, _)| k.0).min().unwrap_or(r.layer);
-            match joins.iter_mut().find(|j| j.0 == r.inst && j.1 == r.pin) {
+            let at = gate_point(p, &self.shapes);
+            match self
+                .joins
+                .iter_mut()
+                .find(|j| j.0 == r.inst && j.1 == r.pin)
+            {
                 Some(j) => j.2.push(join),
-                None => joins.push((r.inst, r.pin, vec![join])),
+                None => self.joins.push((r.inst, r.pin, vec![join])),
             }
-            plan.diodes.push(Diode {
+            self.plan.diodes.push(Diode {
                 net,
                 inst: r.inst,
                 pin: r.pin,
                 oxide: r.oxide,
                 layer: join,
-                at: gate_point(p, &shapes),
+                at,
             });
             served.push(piece);
-            chosen_last.push((r.inst, r.pin, gate_rows));
+            self.chosen_last.push((r.inst, r.pin, gate_rows));
             gave = true;
         }
-        if !gave {
+        gave
+    }
+
+    /// Every row that is still over the margin and was to be fixed is left.
+    fn leave_rest(&mut self) {
+        let net = self.net;
+        let mut seen: Vec<(u32, u16)> = self.plan.left.iter().map(|l| (l.inst, l.pin)).collect();
+        for (_, r) in self.bad_rows() {
+            if seen.contains(&(r.inst, r.pin)) {
+                continue;
+            }
+            seen.push((r.inst, r.pin));
+            let reason = if self.stuck.contains(&(r.inst, r.pin)) {
+                Reason::NoEffect
+            } else {
+                Reason::TooMany
+            };
+            self.plan.left.push(LeftGate {
+                net,
+                layer: r.layer,
+                oxide: r.oxide,
+                inst: r.inst,
+                pin: r.pin,
+                reason,
+            });
+        }
+    }
+}
+
+fn plan_net<N: Nets>(
+    nets: &N,
+    tech: &AntennaTech,
+    cell: DiodeCell,
+    layers: usize,
+    net: u32,
+    first: &[Row],
+) -> NetPlan {
+    let mut pins: Vec<PinRef> = Vec::new();
+    let mut shapes: Vec<(u16, Rect)> = Vec::new();
+    let mut dropped = Dropped::default();
+    let wires = nets.load(net as usize, &mut pins, &mut shapes, &mut dropped);
+    let mut st = NetRounds {
+        tech,
+        cell,
+        layers,
+        net,
+        pins,
+        shapes,
+        wires,
+        want: first.iter().map(key).collect(),
+        plan: NetPlan {
+            net,
+            ..NetPlan::default()
+        },
+        joins: Vec::new(),
+        stuck: Vec::new(),
+        rows: Vec::new(),
+        chosen_last: Vec::new(),
+    };
+    loop {
+        let mut bad = st.check();
+        // The rows were computed with the diode that is gone: check the net again.
+        if st.take_back(&bad) {
+            continue;
+        }
+        bad.retain(|(_, r)| !st.stuck.contains(&(r.inst, r.pin)));
+        if bad.is_empty() {
+            break;
+        }
+        bad.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| key(&a.1).cmp(&key(&b.1))));
+        if !st.add_diodes(&bad) {
             break;
         }
     }
-    // Every row that is still over the margin and was to be fixed is left.
-    let mut seen: Vec<(u32, u16)> = plan.left.iter().map(|l| (l.inst, l.pin)).collect();
-    for (_, r) in rows
-        .iter()
-        .filter(|r| want.contains(&key(r)) && score(r) > 1.0 - LIMIT_MARGIN)
-        .map(|r| (score(r), r))
-    {
-        if seen.contains(&(r.inst, r.pin)) {
-            continue;
-        }
-        seen.push((r.inst, r.pin));
-        let reason = if stuck.contains(&(r.inst, r.pin)) {
-            Reason::NoEffect
-        } else {
-            Reason::TooMany
-        };
-        plan.left.push(LeftGate {
-            net,
-            layer: r.layer,
-            oxide: r.oxide,
-            inst: r.inst,
-            pin: r.pin,
-            reason,
-        });
-    }
-    plan.left.sort_by_key(|l| (l.layer, l.oxide, l.inst, l.pin));
-    plan
+    st.leave_rest();
+    st.plan
+        .left
+        .sort_by_key(|l| (l.layer, l.oxide, l.inst, l.pin));
+    st.plan
 }
