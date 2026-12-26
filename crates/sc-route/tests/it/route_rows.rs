@@ -471,12 +471,19 @@ fn detailed_route_rows_match_their_kind() {
     assert_eq!(k.fields[1].bad_if_above, Some(0.0));
     assert_eq!(k.fields[8].shown_unit, "m");
     // The stops are the rules of the repair, and the way a run fails.
-    for s in [RepairStop::Clean, RepairStop::Iterations] {
+    for s in [
+        RepairStop::Clean,
+        RepairStop::Iterations,
+        RepairStop::Settled,
+        RepairStop::Open,
+        RepairStop::Cancelled,
+    ] {
         assert!(k.stops.iter().any(|x| x.code == s.name()), "{s:?}");
     }
     let class = |c: &str| k.stops.iter().find(|s| s.code == c).unwrap().class;
     assert_eq!(class("clean"), StopClass::Reached);
     assert_eq!(class("iterations"), StopClass::GaveUp);
+    assert_eq!(class("settled"), StopClass::Reached);
     assert_eq!(class("failed"), StopClass::Failed);
 
     // Shorts and spacing violations row 0 left, and the repair.

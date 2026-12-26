@@ -186,17 +186,40 @@ struct Planner<'a, 'b> {
     store: &'b Store,
     net: u32,
     buf: NetBuf<'a>,
+    /// The cut shapes of each via of the net, sorted (`meet`).
+    buf_cuts: Vec<Vec<(u16, Rect)>>,
+    /// The cut shapes of the pins of the net.
+    pin_cuts: Vec<(u16, Rect)>,
+}
+
+/// The cut shapes of `shapes` (by library layer), sorted.
+fn sorted_cuts(a: &sc_drc::antenna::AntennaTech, shapes: &[(u16, Rect)]) -> Vec<(u16, Rect)> {
+    let mut v: Vec<(u16, Rect)> = shapes
+        .iter()
+        .filter(|(l, _)| a.pos(*l).is_some_and(|p| a.stack[p].cut))
+        .copied()
+        .collect();
+    v.sort_unstable_by_key(|s| (s.0, s.1.lo.x, s.1.lo.y, s.1.hi.x, s.1.hi.y));
+    v
 }
 
 /// Plans the repair of net `net`.
 pub fn plan_net<S: Source>(src: &S, tech: &RepairTech, store: &Store, net: u32) -> NetPlan {
     let mut buf = NetBuf::default();
     src.load(net as usize, &mut buf);
+    let buf_cuts = buf
+        .vias
+        .iter()
+        .map(|v| sorted_cuts(tech.antenna, &v.shapes))
+        .collect();
+    let pin_cuts = sorted_cuts(tech.antenna, &buf.pin_shapes);
     let p = Planner {
         tech,
         store,
         net,
         buf,
+        buf_cuts,
+        pin_cuts,
     };
     p.run()
 }
@@ -621,37 +644,16 @@ impl Planner<'_, '_> {
         })
     }
 
-    /// The cut shapes of a via, by library layer.
-    fn cuts_of(&self, shapes: &[(u16, Rect)]) -> Vec<(u16, Rect)> {
-        let a = self.tech.antenna;
-        shapes
-            .iter()
-            .filter(|(l, _)| a.pos(*l).is_some_and(|p| a.stack[p].cut))
-            .copied()
-            .collect()
-    }
-
     /// How the cuts of `v` lie against the cuts of the vias the net has (its own and those the
-    /// hops of the plan made): the same cut is the same via, a cut that touches another only in
-    /// part is a merged cut and no place for a via.
+    /// hops of the plan made) and of its pins: the same cut is the same via, a cut that touches
+    /// another only in part, or a cut of a pin, is a merged cut and no place for a via.
     fn meet(&self, st: &State, v: &NewVia) -> Meet {
-        let mut mine = self.cuts_of(&v.shapes);
-        mine.sort_unstable_by_key(|s| (s.0, s.1.lo.x, s.1.lo.y, s.1.hi.x, s.1.hi.y));
-        let theirs = self
-            .buf
-            .vias
-            .iter()
-            .map(|e| e.shapes.as_slice())
-            .chain(st.new_vias.iter().map(|e| e.shapes.as_slice()));
-        let mut same = false;
-        for e in theirs {
-            let mut other = self.cuts_of(e);
-            other.sort_unstable_by_key(|s| (s.0, s.1.lo.x, s.1.lo.y, s.1.hi.x, s.1.hi.y));
-            if !mine.is_empty() && mine == other {
-                same = true;
-                continue;
-            }
-            let hit = mine.iter().any(|m| {
+        let mine = sorted_cuts(self.tech.antenna, &v.shapes);
+        if mine.is_empty() {
+            return Meet::Free;
+        }
+        let touch = |other: &[(u16, Rect)]| {
+            mine.iter().any(|m| {
                 other.iter().any(|o| {
                     m.0 == o.0
                         && m.1.lo.x <= o.1.hi.x
@@ -659,8 +661,21 @@ impl Planner<'_, '_> {
                         && m.1.lo.y <= o.1.hi.y
                         && o.1.lo.y <= m.1.hi.y
                 })
-            });
-            if hit {
+            })
+        };
+        if touch(&self.pin_cuts) {
+            return Meet::Clash;
+        }
+        let made: Vec<Vec<(u16, Rect)>> = st
+            .new_vias
+            .iter()
+            .map(|e| sorted_cuts(self.tech.antenna, &e.shapes))
+            .collect();
+        let mut same = false;
+        for other in self.buf_cuts.iter().chain(&made) {
+            if mine == *other {
+                same = true;
+            } else if touch(other) {
                 return Meet::Clash;
             }
         }

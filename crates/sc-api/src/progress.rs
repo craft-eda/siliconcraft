@@ -655,6 +655,11 @@ const ROUTE_DETAILED_ITER: Kind = Kind {
             class: StopClass::GaveUp,
         },
         Stop {
+            code: "settled",
+            text: "no changed net is open and no more violations are left than before the change",
+            class: StopClass::Reached,
+        },
+        Stop {
             code: "open",
             text: "no violation is left, but a changed net is still open",
             class: StopClass::GaveUp,

@@ -148,7 +148,8 @@ pub(super) fn last_row_of(level: Effort, k: &RouteDetailedKnobs, v: &KnobValues)
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StopOut {
     /// The rule: `clean`, `iterations` (the last row of the table that
-    /// runs is done), `open` (`route.eco`: no violation is left but a changed net is still open)
+    /// runs is done), `settled` (`route.eco`: no changed net is open and no more violations than
+    /// before the change), `open` (`route.eco`: no violation is left but a changed net is still open)
     /// or `cancelled` (a cancel stopped it; the best state of the iterations that ended is
     /// kept).
     pub rule: String,
