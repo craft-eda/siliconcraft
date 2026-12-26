@@ -581,6 +581,8 @@ impl Loader<'_> {
                     // The netlist names this net otherwise, for example by a Verilog `assign`
                     // that joins it to a port.
                     seen.insert(id);
+                    self.net_uses
+                        .extend(super::load::use_class(n.use_.as_ref()).map(|u| (id, u)));
                     self.net_alias.insert(k, net_key(nl, id));
                     self.note(
                         DEF0143,
@@ -609,6 +611,8 @@ impl Loader<'_> {
                 continue;
             };
             seen.insert(id);
+            self.net_uses
+                .extend(super::load::use_class(n.use_.as_ref()).map(|u| (id, u)));
             let have = in_netlist(id);
             if want.len() == have.len() && have.iter().all(|c| want.contains(c)) {
                 continue;
@@ -1362,6 +1366,43 @@ mod tests {
         let e = annotate_err(&src);
         assert!(e.iter().all(|d| d.code() == DEF0104), "{e:#?}");
         assert_eq!(e[0].payload["net"], "x");
+    }
+
+    /// The `USE` of a net and of a pin of the file go to the netlist net and port they match,
+    /// also a net matched by its connections under another name.
+    #[test]
+    fn annotate_keeps_the_use_of_nets_and_pins() {
+        let src = body(
+            &NETLIST
+                .replace(" - n3 ( u2 Y ) ;", " - x ( u2 Y ) + USE SCAN ;")
+                .replace("( u1 A ) ;", "( u1 A ) + USE CLOCK ;")
+                .replace(
+                    "- a + NET n1 + DIRECTION INPUT",
+                    "- a + NET n1 + DIRECTION INPUT + USE RESET",
+                ),
+        );
+        let (db, _, diags) = annotate_ok(&src);
+        assert!(
+            diags.iter().all(|d| d.severity() != Severity::Error),
+            "{diags:#?}"
+        );
+        let d = db.snapshot().design;
+        let rec = d
+            .ext::<crate::def::DefUse>(&crate::def::DEF_USE)
+            .expect("a record");
+        let by_name = |n: &str| {
+            NetId::new(
+                (0..d.nets.len())
+                    .find(|&i| d.net_name(i) == n)
+                    .expect("net"),
+            )
+        };
+        assert_eq!(rec.net(by_name("n1")), Some(crate::def::UseClass::Clock));
+        assert_eq!(rec.net(by_name("n2")), None);
+        assert_eq!(rec.net(by_name("n3")), Some(crate::def::UseClass::Scan));
+        assert_eq!(rec.port(PortId::new(0)), Some(crate::def::UseClass::Reset));
+        assert_eq!(rec.port(PortId::new(1)), None);
+        assert_eq!(rec.counts(), (2, 1));
     }
 
     /// Two file nets with the connections of one netlist net, and no net of its name: the first

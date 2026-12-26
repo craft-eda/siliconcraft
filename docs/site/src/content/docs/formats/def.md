@@ -25,6 +25,14 @@ The wiring of `NETS` and `SPECIALNETS`, the `VIAS` section and `GCELLGRID` are r
 
 The writer writes each route row as its own statement with its status: regular rows in `NETS`, special rows in a `SPECIALNETS` entry of the net. The power grid writes its shapes with the uses `FOLLOWPIN`, `STRIPE`, `RING` (the core ring) and `IOWIRE` (the straps from the ring to the core supply pads); the ring and the straps are on the nets of the ring cells (`VDD`, `VSS`), so one entry of such a net holds the pins of the grid cells, the pins of the pad cells and all of its wiring. DEF 5.8 cannot give a regular wire a width other than the default of its layer (`DEF0217`); DEF 6.0 has no `NOSHIELD` (`DEF0218`), and no version has a path of zero length (`DEF0219`) or a row on a net that is not live (`DEF0210`).
 
+## Use of nets and pins
+
+The `USE` of a net in `NETS` and of a pin in `PINS` (`ANALOG`, `CLOCK`, `GROUND`, `POWER`, `RESET`, `SCAN`, `SIGNAL`, `TIEOFF`) is kept with the design, as given, and `io.write_def` writes it again (`+ USE x` after `+ DIRECTION` of a pin, last in a net). A net or pin without `USE` has none in the written file. The value is kept in the design checkpoint. A net made after the read, such as the second half of a net that a buffer splits, has no `USE`.
+
+When the design has a clock tree record, the record decides which nets are clocks: its nets are written with `USE CLOCK`, and a net that the file called `CLOCK` and the record does not list is written with `USE SIGNAL`. Without a record the file's values are written as they were read. Only the writer reads the value; timing, clock tree and routing steps take the clocks from the constraints.
+
+The other net attributes that the construct table lists as ignored (`SOURCE`, `WEIGHT`, `FIXEDBUMP`, `PATTERN` and the rest) are lost with a note.
+
 ## Scan chains
 
 The reader reads the whole `SCANCHAINS` section of DEF 5.8 into `Def::scan_chains`, `None` when the file has no such section: for each chain the `PARTITION` with its `MAXBITS`, the `COMMONSCANPINS`, `START` and `STOP` (a component and a pin, or the word `PIN` and an I/O pin), the `FLOATING` list and the `ORDERED` lists, with the `IN`, `OUT` and `BITS` of each element. A value not given is `None`: an element without pins takes the common pins, and no `BITS` is one bit. Components and pins are names as written in the file, not checked against the design. The DEF 6.0 `PROPERTY` and the `NAME` of an ordered list are skipped with a note. An entry without `START` or `STOP`, or with an empty `FLOATING` list, with a statement or a pin given twice, or with a name used by an earlier chain (`DEF0018`), is an error and drops the chain; a keyword that no version defines is `DEF0017`.

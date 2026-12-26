@@ -43,12 +43,11 @@ pub fn write_def_file(
             conns: r.conns,
         })
         .collect();
-    let clock_nets = sc_ctree::ClockTreeRecord::of(design)
-        .map(sc_ctree::ClockTreeRecord::clock_nets)
-        .unwrap_or_default();
+    let clock_nets =
+        sc_ctree::ClockTreeRecord::of(design).map(sc_ctree::ClockTreeRecord::clock_nets);
     let opts = def::WriteOptions {
         special_via_form,
-        clock_nets: &clock_nets,
+        clock_nets: clock_nets.as_deref(),
     };
     let written = def::write_ring(design, version, &supplies, &rings, opts, scan)?;
     std::fs::write(out, &written.text)

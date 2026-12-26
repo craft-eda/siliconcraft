@@ -21,6 +21,7 @@ mod command_history;
 mod command_rollback;
 mod common;
 mod cts_build;
+mod def_use;
 mod design_block;
 mod dft_check;
 mod dft_insert;

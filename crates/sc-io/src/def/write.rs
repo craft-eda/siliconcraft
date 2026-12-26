@@ -19,6 +19,7 @@ use crate::codes::{
     DEF0212, DEF0215, DEF0216, DEF0220, DEF0221, DEF0222, DEF0224, DEF0225,
 };
 use crate::def::model::ScanChains;
+use crate::def::use_record::{DEF_USE, DefUse, UseClass};
 use crate::def::{Version, constructs};
 
 #[path = "write_route.rs"]
@@ -29,7 +30,8 @@ mod scan;
 /// The Supported rows (context, name) that [`write()`] emits. A test reads back the
 /// output of a design that uses every feature and checks that the rows the reader meets are
 /// exactly these. The coverage page marks them. The writer leaves out `COVER` (the database
-/// has no cover status), `SPECIAL`, `PORT` and `USE` (the database has none) and the
+/// has no cover status), `SPECIAL` and `PORT` (the database has none), the `USE` values (written
+/// from the extension `def_use`; the tests of `use_tests.rs` cover them) and the
 /// `FEEDTHRU` direction (stored as `INOUT`). `compNamePattern` is the DEF 5.8 form of a group's
 /// member list and `COMPONENTS` its DEF 6.0 form; a version writes one of them.
 pub const WRITTEN: &[(&str, &str)] = &[
@@ -380,8 +382,10 @@ struct Writer<'a> {
     /// The ring nets by name.
     rings: BTreeMap<&'a str, &'a RingNet>,
     special_via_form: SpecialViaForm,
-    /// The nets written with `+ USE CLOCK`, by net ID.
-    clocks: BTreeSet<u32>,
+    /// The nets of the live clock tree record, by net ID; `None` when there is no record.
+    clocks: Option<BTreeSet<u32>>,
+    /// The `USE` of the nets and pins of the file the design was read from.
+    uses: Option<&'a DefUse>,
 }
 
 /// How a via of special wiring is written (LEF/DEF 5.8, Special Nets).
@@ -399,10 +403,13 @@ pub enum SpecialViaForm {
 /// The options of [`write_opts`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WriteOptions<'a> {
-    /// The nets that carry a clock, in any order. The database records no net use, so the
-    /// caller names them (the nets of the clock tree record); each is written with
-    /// `+ USE CLOCK`. A net that is not live, is constant or is a supply net is `DEF0224`.
-    pub clock_nets: &'a [NetId],
+    /// The nets that carry a clock, in any order, when the design has a live clock tree
+    /// record (its nets): each is written with `+ USE CLOCK`, and a `USE CLOCK` that the file
+    /// gave to another net is written as `USE SIGNAL`, because the record knows more than the
+    /// file. `None` when there is no record: the uses of the file (the extension `def_use`) are
+    /// written as they were read. A net that is not live, is constant or is a supply net is
+    /// `DEF0224`.
+    pub clock_nets: Option<&'a [NetId]>,
     /// How the vias of special wiring are written. The reader takes both forms and makes the
     /// same via rows from them.
     pub special_via_form: SpecialViaForm,
@@ -614,6 +621,7 @@ pub fn write_ring(
         rings: by_name,
         special_via_form: opts.special_via_form,
         clocks,
+        uses: d.ext::<DefUse>(&DEF_USE),
     };
     let buses = (0..d.buses.len())
         .filter(|&i| *d.buses.alive.get(i))
@@ -669,7 +677,14 @@ fn no_row_warning(d: &Design) -> Option<Diagnostic> {
 
 /// The nets written with `+ USE CLOCK`, by net ID; `DEF0224` for a net that is not a live
 /// signal net (not live, constant or a supply net).
-fn clock_set(d: &Design, nets: &[NetId], supplies: &BTreeMap<u32, &SupplyNet>) -> R<BTreeSet<u32>> {
+fn clock_set(
+    d: &Design,
+    nets: Option<&[NetId]>,
+    supplies: &BTreeMap<u32, &SupplyNet>,
+) -> R<Option<BTreeSet<u32>>> {
+    let Some(nets) = nets else {
+        return Ok(None);
+    };
     let mut clocks = BTreeSet::new();
     for n in nets {
         if n.raw() >= d.nets.len()
@@ -687,7 +702,7 @@ fn clock_set(d: &Design, nets: &[NetId], supplies: &BTreeMap<u32, &SupplyNet>) -
         }
         clocks.insert(n.raw());
     }
-    Ok(clocks)
+    Ok(Some(clocks))
 }
 
 /// Checks that the design is flat; returns the live instances with their cells, in ID order.
@@ -894,6 +909,9 @@ impl Writer<'_> {
                 PortDir::Inout => "INOUT",
             };
             let mut line = format!(" - {pname} + NET {} + DIRECTION {dir}", self.net_name(net)?);
+            if let Some(u) = self.uses.and_then(|r| r.port(port)) {
+                let _ = write!(line, " + USE {}", u.keyword());
+            }
             let ios = self.d.io_pins_of(port);
             let groups = self.pin_ports(&ios);
             for group in &groups {
@@ -1089,13 +1107,25 @@ impl Writer<'_> {
                 let _ = write!(line, " ( PIN {pn} )");
             }
             line.push_str(&wiring);
-            if self.clocks.contains(&n) {
-                line.push_str(" + USE CLOCK");
+            if let Some(u) = self.net_use(id) {
+                let _ = write!(line, " + USE {}", u.keyword());
             }
             line.push_str(" ;");
             out.push(line);
         }
         Ok(out)
+    }
+
+    /// The `USE` written for `net`. The clock tree record, when there is one, decides what is a
+    /// clock: its nets are `CLOCK`, and a `CLOCK` of the file on another net is `SIGNAL`. A net
+    /// the file gave no use, and a net made after the read, has none.
+    fn net_use(&self, net: NetId) -> Option<UseClass> {
+        let stored = self.uses.and_then(|r| r.net(net));
+        match &self.clocks {
+            Some(c) if c.contains(&net.raw()) => Some(UseClass::Clock),
+            Some(_) if stored == Some(UseClass::Clock) => Some(UseClass::Signal),
+            _ => stored,
+        }
     }
 
     fn blockages(&self) -> R<Vec<String>> {
@@ -1944,7 +1974,7 @@ END SCANCHAINS
                 Version::V5_8,
                 &[],
                 WriteOptions {
-                    clock_nets: nets,
+                    clock_nets: Some(nets),
                     ..WriteOptions::default()
                 },
                 None,

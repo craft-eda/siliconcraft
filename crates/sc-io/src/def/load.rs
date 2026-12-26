@@ -27,6 +27,7 @@ use crate::def::model::{
     Def, DefBlockageKind, DefDir, DefOrient, DefRegionKind, DefTrackDir, NameBit, NetConn, NetUse,
     Placement, Pt,
 };
+use crate::def::use_record::{DEF_USE, DefUse, UseClass};
 use crate::folds::Folds;
 use crate::glob::Pattern;
 use sc_def::codes::{DEF0002, DEF0005, DEF0006, DEF0010};
@@ -150,6 +151,21 @@ pub(super) struct Loader<'a> {
     /// Annotate mode with `file_nets_win`: the connections no net of the file lists, which leave
     /// their net.
     pub(super) disconnects: Vec<super::annotate::Conn>,
+    /// The `USE` of each net of the file that has one, by net of the design.
+    pub(super) net_uses: Vec<(NetId, UseClass)>,
+    /// The `USE` of each pin of the file that has one, by port of the design.
+    pub(super) port_uses: Vec<(PortId, UseClass)>,
+}
+
+/// The class of a `USE` value of the file.
+pub(super) fn use_class(u: Option<&NetUse>) -> Option<UseClass> {
+    Some(match u? {
+        NetUse::Signal => UseClass::Signal,
+        NetUse::Clock => UseClass::Clock,
+        NetUse::Ground => UseClass::Ground,
+        NetUse::Power => UseClass::Power,
+        NetUse::Other(w) => UseClass::from_keyword(w)?,
+    })
 }
 
 impl Loader<'_> {
@@ -851,6 +867,8 @@ fn load_with(
         skip_unknown_site_rows: opts.skip_unknown_site_rows,
         moves: Vec::new(),
         disconnects: Vec::new(),
+        net_uses: Vec::new(),
+        port_uses: Vec::new(),
     };
     let annotating = txn.design().top.is_some();
     let netlist = annotating.then(|| txn.design());
@@ -881,6 +899,7 @@ fn load_with(
         l.build(&plan, txn)
     };
     let built = built.and_then(|summary| l.add_routes(&route, txn).map(|()| summary));
+    let built = built.and_then(|summary| l.store_uses(txn).map(|()| summary));
     match built {
         Ok(summary) => {
             let mut diags = l.diags;
@@ -909,6 +928,14 @@ impl Loader<'_> {
         for (name, bit) in &plan.nets {
             let r = txn.add_net_bit(sc_db::ROOT_SCOPE, name, *bit, top);
             nets.push(self.db(r, def.design.span)?);
+        }
+        for n in def.nets.iter().flatten() {
+            if let (Some(u), Some(&i)) = (
+                use_class(n.use_.as_ref()),
+                plan.net_index.get(&key(&n.name.value)),
+            ) {
+                self.net_uses.push((nets[i], u));
+            }
         }
         let mut ports: Vec<(PortId, NetKey)> = Vec::new();
         for p in &def.pins {
@@ -983,6 +1010,20 @@ impl Loader<'_> {
         })
     }
 
+    /// Stores the `USE` of the nets and pins in the design (the extension `def_use`), or
+    /// removes the record of an earlier read when the file has none.
+    fn store_uses(&mut self, txn: &mut Txn<'_>) -> Step<()> {
+        let nets = std::mem::take(&mut self.net_uses);
+        let ports = std::mem::take(&mut self.port_uses);
+        if let Some(rec) = DefUse::new(nets, ports) {
+            let r = txn.set_extension(Arc::new(rec));
+            self.db(r, self.def.design.span)
+        } else {
+            txn.remove_extension(&DEF_USE);
+            Ok(())
+        }
+    }
+
     /// The die area, the rows and the tracks.
     pub(super) fn floorplan(&mut self, txn: &mut Txn<'_>) -> Step<()> {
         let def = self.def;
@@ -1038,6 +1079,12 @@ impl Loader<'_> {
     ) -> Step<()> {
         let def = self.def;
         for (port, name) in ports {
+            if let Some(u) = pin_ix
+                .get(name)
+                .and_then(|&pi| use_class(def.pins[pi].use_.as_ref()))
+            {
+                self.port_uses.push((*port, u));
+            }
             let Some(&pi) = pin_ix.get(name) else {
                 let r = txn.add_io_pin(*port);
                 self.db(r, def.design.span)?;
@@ -1947,6 +1994,8 @@ pub(in crate::def) mod tests {
             skip_unknown_site_rows: false,
             moves: Vec::new(),
             disconnects: Vec::new(),
+            net_uses: Vec::new(),
+            port_uses: Vec::new(),
         };
         let span = Span { start: 3, end: 9 };
         let bad = Rect {
@@ -2021,6 +2070,8 @@ pub(in crate::def) mod tests {
             skip_unknown_site_rows: false,
             moves: Vec::new(),
             disconnects: Vec::new(),
+            net_uses: Vec::new(),
+            port_uses: Vec::new(),
         };
         let pin_ix: HashMap<NetKey, usize> = [(("a".to_owned(), None), 0)].into_iter().collect();
         let ports = [(a, ("a".to_owned(), None)), (z, ("z".to_owned(), None))];
