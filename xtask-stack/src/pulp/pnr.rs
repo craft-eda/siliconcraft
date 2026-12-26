@@ -3635,8 +3635,7 @@ fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) ->
     check_equiv_entry(env, v)?;
     let before_place = ends_before_placement(env, v)?;
     let work = work_dir(env, &v.id);
-    clear_interrupted(&work, env.o.resume)?;
-    std::fs::create_dir_all(&work)?;
+    open_work_dir(&work, env.o.resume)?;
     let chip_data = chip::ChipData::builtin()?;
     let chip_row = chip_data.row(&v.id, env.o.kit).filter(|_| !before_place);
     if chip_row.is_some() && env.o.equiv.is_some() {
@@ -4922,13 +4921,14 @@ fn flow_cts_and_wire(
     Ok((cts, wire))
 }
 
-/// Removes the folder of a variant that an earlier run left unfinished: a resumed sweep runs only
-/// variants without a row, and a step refuses a run folder that is not empty.
-fn clear_interrupted(work: &Path, resume: bool) -> Result<()> {
+/// Creates the folder of a variant. A resumed sweep empties it first: it runs only variants without
+/// a row, so what is there is of a run that was cut off, and a step refuses a run folder that is
+/// not empty.
+fn open_work_dir(work: &Path, resume: bool) -> Result<()> {
     if resume && work.exists() {
         std::fs::remove_dir_all(work).with_context(|| format!("clearing {}", work.display()))?;
     }
-    Ok(())
+    std::fs::create_dir_all(work).with_context(|| format!("creating {}", work.display()))
 }
 
 /// The run folder of the sweep of a commit, relative to the workspace root: the folder name is
@@ -9327,12 +9327,12 @@ mod tests {
     fn a_resumed_sweep_clears_the_folder_of_an_unfinished_variant_only_with_resume() {
         let t = tempfile::tempdir().unwrap();
         let work = t.path().join("a.x");
-        clear_interrupted(&work, true).unwrap();
+        open_work_dir(&work, true).unwrap();
         std::fs::create_dir_all(work.join("t8/run-flatten")).unwrap();
-        clear_interrupted(&work, false).unwrap();
+        open_work_dir(&work, false).unwrap();
         assert!(work.join("t8/run-flatten").exists());
-        clear_interrupted(&work, true).unwrap();
-        assert!(!work.exists() && t.path().exists());
+        open_work_dir(&work, true).unwrap();
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
     }
 
     #[test]
