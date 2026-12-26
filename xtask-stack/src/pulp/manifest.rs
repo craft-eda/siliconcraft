@@ -822,8 +822,8 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             macros: !macros.is_empty(),
             views: views.has_views(&id),
         });
-        variants.push(Variant {
-            id: id.clone(),
+        let mut v = Variant {
+            id,
             base: None,
             design: row.design.clone(),
             description: row.description.clone(),
@@ -832,52 +832,22 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             size: row.size.clone(),
             period: row.period.clone(),
             asap7_period_ps,
-            sky130_period_ps: periods
-                .period
-                .iter()
-                .find(|e| e.variant == id)
-                .map(|e| e.sky130_period_ps),
-            sky130_period_source: periods
-                .period
-                .iter()
-                .find(|e| e.variant == id)
-                .map(|e| e.source.clone()),
-            sky130_min_ps: periods
-                .period
-                .iter()
-                .find(|e| e.variant == id)
-                .and_then(|e| e.sky130_min_ps),
-            sky130_min_source: periods
-                .period
-                .iter()
-                .find(|e| e.variant == id)
-                .and_then(|e| e.min_source.clone()),
-            orfs_min_ps: periods
-                .period
-                .iter()
-                .find(|e| e.variant == id)
-                .and_then(|e| e.orfs_min_ps),
-            orfs_min_source: periods
-                .period
-                .iter()
-                .find(|e| e.variant == id)
-                .and_then(|e| e.orfs_min_source.clone()),
-            pnr_relaxed_ps: periods
-                .period
-                .iter()
-                .find(|e| e.variant == id)
-                .and_then(|e| e.pnr_relaxed_ps),
-            pnr_relaxed_source: periods
-                .period
-                .iter()
-                .find(|e| e.variant == id)
-                .and_then(|e| e.pnr_relaxed_source.clone()),
+            sky130_period_ps: None,
+            sky130_period_source: None,
+            sky130_min_ps: None,
+            sky130_min_source: None,
+            orfs_min_ps: None,
+            orfs_min_source: None,
+            pnr_relaxed_ps: None,
+            pnr_relaxed_source: None,
             technologies,
             slang_args,
             macros,
             targets,
             blocks: vec![],
-        });
+        };
+        set_periods(&mut v, &periods);
+        variants.push(v);
     }
     add_derived(
         &mut variants,
@@ -922,6 +892,20 @@ pub(super) fn check_blocks(id: &str, blocks: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Sets the periods of `v` and their sources to its row of the periods file, or to none without a
+/// row.
+fn set_periods(v: &mut Variant, periods: &Periods) {
+    let p = periods.period.iter().find(|e| e.variant == v.id);
+    v.sky130_period_ps = p.map(|e| e.sky130_period_ps);
+    v.sky130_period_source = p.map(|e| e.source.clone());
+    v.sky130_min_ps = p.and_then(|e| e.sky130_min_ps);
+    v.sky130_min_source = p.and_then(|e| e.min_source.clone());
+    v.orfs_min_ps = p.and_then(|e| e.orfs_min_ps);
+    v.orfs_min_source = p.and_then(|e| e.orfs_min_source.clone());
+    v.pnr_relaxed_ps = p.and_then(|e| e.pnr_relaxed_ps);
+    v.pnr_relaxed_source = p.and_then(|e| e.pnr_relaxed_source.clone());
+}
+
 /// Adds the derived variants `derived` to `variants`, the package variants: each is a copy of
 /// its base with its own id, description, base and sky130 period. A base with memory macros
 /// keeps `pnr` only when the derived variant has views of its own (`has_views`).
@@ -960,15 +944,7 @@ fn add_derived(
         if !v.macros.is_empty() && !has_views(&d.id) {
             v.targets.retain(|t| t != "pnr");
         }
-        let p = periods.period.iter().find(|e| e.variant == d.id);
-        v.sky130_period_ps = p.map(|e| e.sky130_period_ps);
-        v.sky130_period_source = p.map(|e| e.source.clone());
-        v.sky130_min_ps = p.and_then(|e| e.sky130_min_ps);
-        v.sky130_min_source = p.and_then(|e| e.min_source.clone());
-        v.orfs_min_ps = p.and_then(|e| e.orfs_min_ps);
-        v.orfs_min_source = p.and_then(|e| e.orfs_min_source.clone());
-        v.pnr_relaxed_ps = p.and_then(|e| e.pnr_relaxed_ps);
-        v.pnr_relaxed_source = p.and_then(|e| e.pnr_relaxed_source.clone());
+        set_periods(&mut v, periods);
         variants.push(v);
     }
     Ok(())
@@ -1598,6 +1574,67 @@ mod tests {
         let path = crate::xtask_dir().join("..").join(MANIFEST);
         let m = Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert!(m.variant.iter().any(|v| v.id == "ibex.minimal"));
+    }
+
+    /// `m` with the tables of `bench/corpus` applied again to its package variants: the periods,
+    /// the targets that the macro views allow and the derived variants.
+    fn with_tables_applied_again(
+        m: &Manifest,
+        periods: &Periods,
+        derived: &[super::super::filelist::Derived],
+        has_views: impl Fn(&str) -> bool,
+    ) -> Manifest {
+        let mut variant: Vec<Variant> = m
+            .variant
+            .iter()
+            .filter(|v| v.base.is_none())
+            .cloned()
+            .collect();
+        for v in &mut variant {
+            set_periods(v, periods);
+            let has = |t: &str| v.targets.iter().any(|x| x == t);
+            v.targets = applicable(Has {
+                filelist: has("elaborate"),
+                script: has("synth"),
+                sdc: !v.technologies.is_empty(),
+                macros: !v.macros.is_empty(),
+                views: has_views(&v.id),
+            });
+        }
+        add_derived(&mut variant, derived, periods, has_views).unwrap();
+        Manifest { variant }
+    }
+
+    /// The comparison of `manifest --check` that needs no package. A stale manifest stops every
+    /// sweep at its start, so a table and the manifest change together.
+    #[test]
+    fn the_checked_in_manifest_has_the_rows_of_its_tables() {
+        let path = crate::xtask_dir().join("..").join(MANIFEST);
+        let m = Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut periods = Periods::builtin().unwrap();
+        let mut derived = super::super::filelist::derived().unwrap();
+        let views = super::super::macros::MacroData::builtin().unwrap();
+        let again = |p: &Periods, d: &[super::super::filelist::Derived]| {
+            with_tables_applied_again(&m, p, d, |id| views.has_views(id))
+        };
+        for (have, want) in m.variant.iter().zip(&again(&periods, &derived).variant) {
+            assert_eq!(
+                have, want,
+                "{MANIFEST} is stale; run `cargo xtask bench corpus manifest`"
+            );
+        }
+        assert_eq!(m, again(&periods, &derived), "{MANIFEST} is stale");
+
+        // A table that changes alone is seen.
+        assert_ne!(
+            m,
+            with_tables_applied_again(&m, &periods, &derived, |_| false)
+        );
+        derived[0].description.push('x');
+        assert_ne!(m, again(&periods, &derived));
+        derived[0].description.pop();
+        periods.period[0].sky130_period_ps += 1;
+        assert_ne!(m, again(&periods, &derived));
     }
 
     #[test]

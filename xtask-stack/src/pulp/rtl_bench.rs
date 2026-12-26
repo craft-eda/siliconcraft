@@ -647,10 +647,7 @@ impl Overlay {
                 .filter(|c| c.variant == d.id)
                 .map(Into::into)
                 .collect();
-            let p = periods.period.iter().find(|e| e.variant == d.id);
-            v.sky130_period_ps = p.and_then(|e| e.sky130_period_ps);
-            v.asap7_period_ps = p.and_then(|e| e.asap7_period_ps);
-            v.period_source = p.map(|e| e.source.clone());
+            periods.set(&mut v);
             variants.push(v);
         }
         Ok(())
@@ -679,6 +676,14 @@ impl Periods {
     /// The table of the repository.
     pub(crate) fn builtin() -> Result<Periods> {
         Periods::parse(PERIODS_TOML)
+    }
+
+    /// Sets the periods of `v` and their source to its row, or to none without a row.
+    fn set(&self, v: &mut Variant) {
+        let p = self.period.iter().find(|e| e.variant == v.id);
+        v.sky130_period_ps = p.and_then(|e| e.sky130_period_ps);
+        v.asap7_period_ps = p.and_then(|e| e.asap7_period_ps);
+        v.period_source = p.map(|e| e.source.clone());
     }
 
     /// Parses the table: a period is above 0, a row has at least one period and a source, a
@@ -1136,8 +1141,7 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
         for (k, val) in &synth.parameters {
             parameters.insert(k.clone(), parameter_text(&v.design, k, val)?);
         }
-        let p = periods.period.iter().find(|e| e.variant == v.id);
-        variants.push(Variant {
+        let mut variant = Variant {
             id: v.id,
             design: v.design,
             name: v.name,
@@ -1155,9 +1159,9 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             macros: v.macros,
             clocks,
             resets: v.resets,
-            sky130_period_ps: p.and_then(|e| e.sky130_period_ps),
-            asap7_period_ps: p.and_then(|e| e.asap7_period_ps),
-            period_source: p.map(|e| e.source.clone()),
+            sky130_period_ps: None,
+            asap7_period_ps: None,
+            period_source: None,
             sdc: v.constraints,
             sdc_variables: Vec::new(),
             sdc_skips: Vec::new(),
@@ -1166,7 +1170,9 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             replace: Vec::new(),
             base: None,
             blocks: Vec::new(),
-        });
+        };
+        periods.set(&mut variant);
+        variants.push(variant);
     }
     overlay.apply(&mut variants)?;
     overlay.derive(&mut variants, &periods)?;
@@ -1534,6 +1540,63 @@ mod tests {
         assert!(ot.single_unit);
         let boom = m.variant.iter().find(|v| v.id == "boom.smallv3").unwrap();
         assert_eq!(boom.slang_flags, ["--timescale=1ns/1ps"]);
+    }
+
+    /// `m` with the overlay and the periods applied again to its package variants. A macro of the
+    /// overlay is one with a reason. A define has no such mark: a define that only the overlay
+    /// gave and that lost its row is taken for one of the package.
+    fn with_tables_applied_again(m: &Manifest, overlay: &Overlay, periods: &Periods) -> Manifest {
+        let mut variant: Vec<Variant> = m
+            .variant
+            .iter()
+            .filter(|v| v.base.is_none())
+            .cloned()
+            .collect();
+        for v in &mut variant {
+            for d in overlay.define.iter().filter(|d| d.variant == v.id) {
+                v.defines.remove(&d.name);
+            }
+            v.macros.retain(|m| m.reason.is_none());
+            v.sdc_variables.clear();
+            v.sdc_skips.clear();
+            v.sdc_unresolved.clear();
+            v.cpu_limits.clear();
+            v.replace.clear();
+            periods.set(v);
+        }
+        overlay.apply(&mut variant).unwrap();
+        overlay.derive(&mut variant, periods).unwrap();
+        Manifest { variant }
+    }
+
+    /// The comparison of `manifest --check` that needs no package. A stale manifest stops every
+    /// sweep at its start, so a table and the manifest change together.
+    #[test]
+    fn the_checked_in_manifest_has_the_rows_of_its_tables() {
+        let path = crate::xtask_dir()
+            .join("..")
+            .join("bench/corpus/rtl-bench.toml");
+        let m = Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut overlay = Overlay::builtin().unwrap();
+        let mut periods = Periods::builtin().unwrap();
+        let again = with_tables_applied_again(&m, &overlay, &periods);
+        for (have, want) in m.variant.iter().zip(&again.variant) {
+            assert_eq!(
+                have, want,
+                "bench/corpus/rtl-bench.toml is stale; run `cargo xtask bench corpus manifest --corpus rtl-bench`"
+            );
+        }
+        assert_eq!(m, again, "bench/corpus/rtl-bench.toml is stale");
+
+        // A table that changes alone is seen: a row less, another value, another period.
+        let row = overlay.cpu_limit.pop().unwrap();
+        assert_ne!(m, with_tables_applied_again(&m, &overlay, &periods));
+        overlay.cpu_limit.push(row);
+        overlay.define[0].value.push('x');
+        assert_ne!(m, with_tables_applied_again(&m, &overlay, &periods));
+        overlay.define[0].value.pop();
+        periods.period[0].source.push('x');
+        assert_ne!(m, with_tables_applied_again(&m, &overlay, &periods));
     }
 
     #[test]
