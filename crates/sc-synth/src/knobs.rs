@@ -260,7 +260,7 @@ sc_api::knobs! {
         keep_mux: bool = false, any, proposed, experimental, semantic;
         /// Run the pass `late_cofactor` of the stage `logic_opt`: the late roots of the Bit IR (by
         /// the slack of a trial map) are cofactored on their late signal before the map.
-        late_cofactor: bool = false, any, proposed, experimental, semantic;
+        late_cofactor: bool = true, any, measured("ibex.minimal and cv32e40p.default on ASAP7 and ibex.minimal on sky130, five perturbed periods at each of seven points, the pass on against the pass off, docs/design/frontend-and-synthesis/timing-driven/late-cofactoring"), experimental, semantic;
         /// The most levels between a root and its late signal, for `late_cofactor`.
         late_cofactor_depth: i64 = 24, range(1, 1000), proposed, experimental, semantic;
         /// The most gates between a late signal and its root, for `late_cofactor`; the cone of a

@@ -595,6 +595,15 @@ fn a_golden_that_fails_the_verifier_is_syn0006() {
     assert_eq!(c.db.snapshot().epoch, epoch);
 }
 
+/// The top-level phases of the pass `late_cofactor` among `phases`.
+fn late_phases(phases: &[String]) -> Vec<&str> {
+    phases
+        .iter()
+        .map(String::as_str)
+        .filter(|p| p.starts_with("late_cofactor") && !p.contains('/'))
+        .collect()
+}
+
 #[test]
 fn synth_steps_send_their_summaries_and_phases() {
     let reg = registry();
@@ -666,11 +675,16 @@ fn synth_steps_send_their_summaries_and_phases() {
     ]
     .map(str::to_owned)
     .to_vec();
-    // The pass `relax_area` runs last and opens the phases of its trial map; they are no passes
-    // of the script.
-    let got: Vec<String> = phases("logic_opt")
+    // The passes `late_cofactor` and `relax_area` run last, both on by default, and open the
+    // phases of their trial maps; they are no passes of the script. The design has no root that
+    // misses, so `late_cofactor` ends after its trial.
+    let all = phases("logic_opt");
+    assert_eq!(late_phases(&all), ["late_cofactor_trial"]);
+    let got: Vec<String> = all
         .into_iter()
-        .filter(|p| p != "rewrite_check" && !p.starts_with("relax_area"))
+        .filter(|p| {
+            p != "rewrite_check" && !p.starts_with("relax_area") && !p.starts_with("late_cofactor")
+        })
         .collect();
     assert_eq!(got, want);
     // The sub-phases of one module's map are nested in `map`; the order is the order of the passes.

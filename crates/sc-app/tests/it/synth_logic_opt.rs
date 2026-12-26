@@ -179,7 +179,11 @@ fn a_removed_knob_is_an_unknown_knob() {
 fn commits_the_smaller_bit_ir() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(duplicated()));
-    // The script alone: `relax_area` has its own test, and its trial map gives notes.
+    // The script alone: `late_cofactor` and `relax_area` have their own tests, and a trial map
+    // gives notes.
+    c.env
+        .knobs
+        .insert("logic_opt.late_cofactor".into(), KnobValue::Bool(false));
     c.env
         .knobs
         .insert("logic_opt.relax_area".into(), KnobValue::Bool(false));

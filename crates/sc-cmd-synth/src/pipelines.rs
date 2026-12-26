@@ -95,8 +95,9 @@ pub(crate) const DCE: HostedPipeline = HostedPipeline {
 /// then `fx` (the area cover and the extraction of common divisors), the thirteen commands of
 /// the script once more and a last `balance`, because nothing balances the body after the last
 /// `dc2`; then `late_cofactor` (`sc-opt`), which the stage runs only with
-/// `logic_opt.late_cofactor` on, and last `relax_area` (`sc-opt`), which runs the area forms where
-/// a trial map shows slack and which the stage runs only with `logic_opt.relax_area` on.
+/// `logic_opt.late_cofactor` on (the default), and last `relax_area` (`sc-opt`), which runs the
+/// area forms where a trial map shows slack and which the stage runs only with
+/// `logic_opt.relax_area` on.
 pub(crate) const LOGIC_OPT: HostedPipeline = HostedPipeline {
     command: "synthesize",
     stage: "logic_opt",
