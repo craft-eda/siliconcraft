@@ -24,5 +24,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 - The id of a source in `downto` and the file id in the exchange are its position in the slice of the caller.
 - An error of `downto` is never dropped: a design with one gives `Failure::Sources` with every finding. Warnings and notes of a good design are in `Top::findings` or in the diagnostics of the exchange.
 - Nothing is left out in silence. What is not mapped goes through `Adapter::report` or `refuse`, and one use fails the whole call. What has no effect on the logic goes through `Adapter::ignore` with a row of the VHDL construct table.
-- An operator of an IEEE package means what the body of the package computes, widths included. `meaning.rs` checks each one against constants that `downto` evaluates; add a case with each new operator.
-- An expression of the exchange has one parent, so an operand that is used twice is written twice.
+- An operator of an IEEE package means what the body of the package computes, width and index range included (`Dim::up`, `Dim::down`, `Val::ranged`). `meaning.rs` checks each one against constants that `downto` evaluates; add a case with each new operator.
+- An expression of the exchange has one parent, so an operand that is used twice goes through `Adapter::once` and each further use through `Adapter::again`. Never map an operand a second time: the work would double at each level (`scaling.rs`).
+- `Val::logic` has the constant `std_ulogic` elements of a value, which its bits cannot hold. An operation that drops them must not give a value that a comparison could read as driven: `Adapter::call` marks such a result with `MAYBE`, and a comparison with `MAYBE` is refused.
+- The adapter looks at each source once and searches in sorted tables. A search of the whole file or unit for each item is quadratic.

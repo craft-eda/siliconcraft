@@ -2,12 +2,12 @@
 //! instances.
 
 use downto::design::{
-    Binding, Connection, GenericKind, Init, Instance, Known, Mode, ObjectId, ObjectKind, RegionId,
-    RegionKind, Segment, SpanId, TypeKind, Value,
+    Binding, Connection, GenericKind, Init, Instance, Known, Mode, ObjectId, ObjectKind, Region,
+    RegionId, RegionKind, Segment, SpanId, TypeKind, Value,
 };
 use sc_frontend::exchange::model::{Assign, Inst, ParamValue, Port, PortDir, Var, VarKind};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::expr::Val;
 use super::shape::{Shape, positions, standard_resolution};
@@ -194,6 +194,14 @@ impl Adapter<'_> {
         index(self.module.vars.len() - 1)
     }
 
+    /// A net that the design does not have.
+    pub(super) fn net(&mut self, name: &str, shape: &Shape, span: SpanId) -> Val {
+        let name = format!("${name}{}", self.temps);
+        self.temps += 1;
+        let var = self.new_var(name, VarKind::Wire, shape, None, span);
+        self.reference(var, shape, span)
+    }
+
     /// The names of the blocks around a declaration of `region`, each followed by `$`.
     fn prefix(&self, region: RegionId) -> String {
         let regions = &self.du().unit.regions;
@@ -204,14 +212,7 @@ impl Adapter<'_> {
             if let Some(label) = &r.label {
                 names.push(match r.kind {
                     RegionKind::ForGenerate { .. } => {
-                        let ordinal = regions[..id.index()]
-                            .iter()
-                            .filter(|s| {
-                                s.parent == r.parent
-                                    && s.label == r.label
-                                    && matches!(s.kind, RegionKind::ForGenerate { .. })
-                            })
-                            .count();
+                        let ordinal = self.ordinals[id.index()];
                         format!("{label}_{ordinal}$")
                     }
                     _ => format!("{label}$"),
@@ -349,6 +350,13 @@ impl Adapter<'_> {
                 let Some(Segment::Name { name, .. }) = path.last() else {
                     return self.refuse(span, "component without a name");
                 };
+                if self.entities.contains(name.as_str()) {
+                    let text = format!(
+                        "component `{name}` without a design entity in a design that has a \
+                         design entity of this name"
+                    );
+                    return self.refuse(span, text);
+                }
                 (None, Some(name.to_string()))
             }
             Binding::Unknown(_) => return Err(Stop),
@@ -416,12 +424,30 @@ impl Adapter<'_> {
         if formal.mode == Mode::Inout {
             return self.refuse(span, "inout port with an actual of another type");
         }
-        let name = format!("$po{}", self.temps);
-        self.temps += 1;
-        let net = self.new_var(name, VarKind::Wire, &formal.shape, None, span);
-        let value = self.reference(net, &formal.shape, span);
-        self.assign(&target, &value, span)?;
-        let net = self.reference(net, &formal.shape, span);
+        let net = self.net("po", &formal.shape, span);
+        self.assign(&target, &net, span)?;
+        let net = self.again(&net);
         self.node(&net, span).map(Some)
     }
+}
+
+/// How many blocks of the same `for` generate statement are before each region.
+pub(super) fn ordinals(regions: &[Region]) -> Vec<usize> {
+    let mut seen = BTreeMap::new();
+    regions
+        .iter()
+        .map(|r| {
+            if !matches!(r.kind, RegionKind::ForGenerate { .. }) {
+                return 0;
+            }
+            let count = seen
+                .entry((
+                    r.parent.map(RegionId::index),
+                    r.label.as_ref().map(ToString::to_string),
+                ))
+                .or_insert(0);
+            *count += 1;
+            *count - 1
+        })
+        .collect()
 }

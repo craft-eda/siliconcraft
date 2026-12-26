@@ -278,11 +278,137 @@ fn an_expression_near_the_limit_is_mapped_and_a_deeper_one_is_refused() {
     }
 }
 
-/// `abs` writes its operand three times.
 #[test]
-fn an_expression_that_grows_with_every_level_is_refused_before_it_fills_the_memory() {
-    statement(
-        &format!("r <= {}s{};", "abs (".repeat(30), ")".repeat(30)),
-        &[("module with more than 4194304 expressions", "s")],
+fn a_directive_after_two_dashes_in_a_literal_is_refused() {
+    let directive = "-- synthesis translate_off";
+    let what = "translate_off directive: not in downto";
+    for before in [
+        "constant s : string(1 to 2) := \"--\";",
+        "constant s : string(1 to 4) := \"a\"\"--\";",
+        "signal \\a--b\\ : std_ulogic;",
+        "constant c : character := '-'; /* -- */",
+    ] {
+        refused(
+            &format!(
+                "entity top is end; architecture rtl of top is
+                   {before} {directive}
+                   signal t : std_ulogic;
+                 begin end;"
+            ),
+            &[(what, directive)],
+        );
+    }
+    let block = "/* pragma translate_off */";
+    let text = "entity top is end; architecture rtl of top is begin end;";
+    refused(&format!("{block} {text}"), &[(what, block)]);
+    // The words in a literal or in a longer comment are no directive.
+    let text = format!(
+        "{HEAD}entity top is port (q : out std_ulogic); end; architecture rtl of top is
+           constant s : string(1 to 26) := \"-- synthesis translate_off\";
+           /* see
+              -- synthesis translate_off */
+         begin q <= '1'; end;"
     );
+    let source = Source {
+        library: "work",
+        path: "top.vhd",
+        text: &text,
+    };
+    assert!(exchange(&[source], "work", "top").is_ok());
+}
+
+/// A cell of a library cannot have the name of a module.
+#[test]
+fn a_black_box_with_the_name_of_a_design_entity_is_refused_at_its_instance() {
+    refused(
+        "entity leaf is port (x : in std_ulogic); end;
+         architecture rtl of leaf is begin end;
+         library ieee; use ieee.std_logic_1164.all;
+         entity top is port (c : in std_ulogic); end;
+         architecture rtl of top is
+           component leaf is port (x : in std_ulogic); end component;
+           for u : leaf use open;
+         begin u : leaf port map (x => c); v : entity work.leaf port map (x => c); end;",
+        &[(
+            "component `leaf` without a design entity in a design that has a design entity of \
+             this name",
+            "u",
+        )],
+    );
+}
+
+#[test]
+fn a_vector_that_is_too_wide_is_refused_where_it_is() {
+    refused(
+        "entity top is port (a : in std_ulogic_vector(16777216 downto 0)); end;
+         architecture rtl of top is begin end;",
+        &[("vector wider than 16777216 bits", "a")],
+    );
+}
+
+/// The exchange has no place for a value that is `'-'`, `'L'` or driven, depending on another.
+#[test]
+fn a_comparison_with_a_value_that_can_be_a_metavalue_is_refused() {
+    let unsure = "comparison with a value that can be a metavalue";
+    let other = "matching with a value other than '0', '1' and '-'";
+    for (condition, want) in [
+        ("a = (a and \"1-11\")", unsure),
+        ("unsigned(a) = unsigned(not (b(2 downto 0) & '-'))", unsure),
+        ("std_match(a, a or \"1-11\")", other),
+        ("std_match(a, b(2 downto 0) & 'X')", other),
+        (
+            "a < (b(2 downto 0) & '-')",
+            "order of a std_ulogic value other than '0' and '1'",
+        ),
+        (
+            "a = (b(2 downto 0) & 'L')",
+            "comparison with the weak values 'L' and 'H'",
+        ),
+    ] {
+        statement(
+            &format!("f <= '1' when {condition} else '0';"),
+            &[(want, condition)],
+        );
+    }
+    for (e, want) in [
+        ("std_match(a, k(n))", other),
+        ("a = k(n)", unsure),
+        ("a(0) = k(1)(n)", unsure),
+        ("r = (a, '-')", unsure),
+    ] {
+        refused(
+            &format!(
+                "entity top is port (a : in std_ulogic_vector(0 to 1); n : in natural range 0 to 1;
+                   f : out std_ulogic); end;
+                 architecture rtl of top is
+                   type rom is array (0 to 1) of std_ulogic_vector(0 to 1);
+                   type pair is record x : std_ulogic_vector(0 to 1); y : std_ulogic; end record;
+                   constant k : rom := (\"1-\", \"-0\"); signal r : pair;
+                 begin f <= '1' when {e} else '0'; end;"
+            ),
+            &[(want, e)],
+        );
+    }
+}
+
+/// A shift by nothing gives the operand itself, so the index range of the result depends on the
+/// number of places.
+#[test]
+fn a_part_of_a_result_whose_index_range_depends_on_values_is_refused() {
+    let what = "part of a function result whose index range depends on values";
+    let text = |range: &str| {
+        format!(
+            "entity top is port (a : in signed({range}); n : in natural range 0 to 3;
+               f : out std_ulogic); end;
+             architecture rtl of top is begin f <= shift_right(a, n)(1); end;"
+        )
+    };
+    refused(&text("0 to 3"), &[(what, "shift_right(a, n)(1)")]);
+    let text = format!("{HEAD}{}", text("3 downto 0"));
+    let source = Source {
+        library: "work",
+        path: "top.vhd",
+        text: &text,
+    };
+    assert!(exchange(&[source], "work", "top").is_ok());
 }

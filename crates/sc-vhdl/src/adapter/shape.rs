@@ -8,6 +8,7 @@ use sc_frontend::exchange::model::{Field, Type};
 use std::rc::Rc;
 
 use super::Adapter;
+use super::expr::MAX_WIDTH;
 
 /// The position numbers of `std_ulogic` that have the value 0 or 1 of a driven bit.
 pub(super) const LOGIC_ZERO: u8 = 2;
@@ -60,6 +61,15 @@ impl Dim {
         Self {
             left: i32::try_from(len).unwrap_or(i32::MAX).saturating_sub(1),
             right: 0,
+            len,
+        }
+    }
+
+    /// `1 to len`.
+    pub(super) fn up(len: u32) -> Self {
+        Self {
+            left: 1,
+            right: i32::try_from(len).unwrap_or(i32::MAX),
             len,
         }
     }
@@ -443,6 +453,9 @@ impl Adapter<'_> {
             },
         ) = (&*dims, &elem)
         {
+            if dim.len > MAX_WIDTH {
+                return Err(format!("vector wider than {MAX_WIDTH} bits"));
+            }
             return Ok(Shape::Vector {
                 elem: *class,
                 signed: matches!(

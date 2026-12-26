@@ -4,7 +4,8 @@
 //! has any. The syntax tree of the design entity says which there are.
 
 use downto::design::{RegionKind, SourceSpan, SpanId};
-use downto::{SyntaxKind, SyntaxNode};
+use downto::{Kind, SourceId, SyntaxKind, SyntaxNode};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::Adapter;
@@ -23,26 +24,31 @@ impl Adapter<'_> {
     /// Reports the comments that switch the text after them off: `downto` reads that text, so
     /// what it declares and drives would be in the design.
     pub(super) fn scan_directives(&mut self) {
-        for source in self.sources {
-            let mut start = 0;
-            for line in source.text.split_inclusive('\n') {
-                if let Some((before, comment)) = line.split_once("--") {
-                    let comment = comment.trim_end();
-                    let words: Vec<String> = comment
-                        .split_whitespace()
-                        .take(2)
-                        .map(str::to_lowercase)
-                        .collect();
-                    if OFF.iter().any(|off| words == off) {
-                        let from = start + before.len();
-                        self.report_at(
-                            &source.path.into(),
-                            from..from + 2 + comment.len(),
-                            "translate_off directive: not in downto".to_owned(),
-                        );
-                    }
+        for (i, source) in self.sources.iter().enumerate() {
+            let lexed = downto::lex(downto::Source {
+                id: SourceId(super::index(i)),
+                text: source.text,
+            });
+            for token in lexed.tokens {
+                if token.kind != Kind::Comment {
+                    continue;
                 }
-                start += line.len();
+                let text = source
+                    .text
+                    .get(token.span.range.clone())
+                    .unwrap_or_default();
+                let words = text.get(2..).unwrap_or_default().split_whitespace().take(2);
+                let words: Vec<String> = words
+                    .map(|w| w.trim_end_matches("*/").to_lowercase())
+                    .collect();
+                if OFF.iter().any(|off| words == off) {
+                    let start = token.span.range.start;
+                    self.report_at(
+                        &source.path.into(),
+                        start..start + text.trim_end().len(),
+                        "translate_off directive: not in downto".to_owned(),
+                    );
+                }
             }
         }
     }
@@ -68,25 +74,61 @@ impl Adapter<'_> {
             self.report(span, "design unit without a source text");
             return None;
         };
-        let tree = self.trees.entry(place).or_insert_with(|| {
-            downto::parse(downto::Source {
+        let units = self.trees.entry(place).or_insert_with(|| {
+            let tree = downto::parse(downto::Source {
                 id,
                 text: source.text,
             })
-            .tree
+            .tree;
+            let is_unit = |n: &SyntaxNode| {
+                matches!(
+                    n.kind(),
+                    SyntaxKind::EntityDeclaration | SyntaxKind::ArchitectureBody
+                )
+            };
+            tree.descendants().filter(is_unit).collect()
         });
-        let node = tree
-            .descendants()
-            .find(|n| n.kind() == kind && covers(&n.text_range(), &at));
+        // The design units of a file are in order and do not overlap.
+        let after = units.partition_point(|n| n.text_range().start <= at.start);
+        let node = after
+            .checked_sub(1)
+            .and_then(|i| units.get(i))
+            .filter(|n| n.kind() == kind && covers(&n.text_range(), &at))
+            .cloned();
         if node.is_none() {
             self.report(span, "design unit without a syntax tree");
         }
         node.map(|n| (at.file, n))
     }
 
+    /// The first byte of each instance and region of the unit, in order.
+    fn places(&self) -> Places {
+        let du = self.du();
+        let mut instances: Vec<(u32, usize)> = du
+            .unit
+            .instances
+            .iter()
+            .map(|i| du.span(i.span))
+            .map(|at| (at.file, at.start))
+            .collect();
+        instances.sort_unstable();
+        let mut regions: Vec<(u32, usize, usize)> = (0..)
+            .zip(&du.unit.regions)
+            .map(|(i, r)| (i, du.span(r.span)))
+            .map(|(i, at)| (at.file, at.start, i))
+            .collect();
+        regions.sort_unstable();
+        Places {
+            instances,
+            regions,
+            blocks: BTreeMap::new(),
+        }
+    }
+
     /// Reports the processes and the procedure calls, and records the assertions and the PSL
     /// that are left out.
     pub(super) fn scan_statements(&mut self) {
+        let mut places = self.places();
         for (file, root) in self.unit_nodes() {
             for node in root.descendants() {
                 let found = match node.kind() {
@@ -95,7 +137,7 @@ impl Adapter<'_> {
                         Found::Missing("concurrent procedure call")
                     }
                     SyntaxKind::AmbiguousInstantiationOrCall
-                        if !self.is_instance(file, &node.text_range()) =>
+                        if !places.has_instance(file, &node.text_range()) =>
                     {
                         Found::Missing("concurrent procedure call")
                     }
@@ -110,7 +152,7 @@ impl Adapter<'_> {
                     }
                     _ => continue,
                 };
-                if self.elaborated(file, &node, &root) {
+                if self.elaborated(&mut places, file, &node, &root) {
                     self.found(file, &node, found);
                 }
             }
@@ -119,10 +161,11 @@ impl Adapter<'_> {
 
     /// Reports the attributes that change the logic, and records the others.
     pub(super) fn scan_attributes(&mut self) {
+        let mut places = self.places();
         for (file, root) in self.unit_nodes() {
             for node in root.descendants() {
                 if node.kind() != SyntaxKind::AttributeSpecification
-                    || !self.elaborated(file, &node, &root)
+                    || !self.elaborated(&mut places, file, &node, &root)
                 {
                     continue;
                 }
@@ -161,20 +204,25 @@ impl Adapter<'_> {
         }
     }
 
-    fn is_instance(&self, file: u32, range: &Range<usize>) -> bool {
-        let du = self.du();
-        du.unit.instances.iter().any(|i| {
-            let at = du.span(i.span);
-            at.file == file && range.contains(&at.start)
-        })
-    }
-
     /// Whether every generate statement around `node` has a block for the part that holds it.
-    fn elaborated(&self, file: u32, node: &SyntaxNode, root: &SyntaxNode) -> bool {
+    fn elaborated(
+        &self,
+        places: &mut Places,
+        file: u32,
+        node: &SyntaxNode,
+        root: &SyntaxNode,
+    ) -> bool {
         let mut inner = node.clone();
         while let Some(outer) = inner.parent() {
-            if !self.has_block(file, &outer, &inner) {
-                return false;
+            if is_generate(&outer) {
+                let part = inner.text_range();
+                let key = (file, part.start, part.end);
+                let known = places.blocks.get(&key).copied();
+                let has = known.unwrap_or_else(|| self.has_block(places, file, &outer, &inner));
+                places.blocks.insert(key, has);
+                if !has {
+                    return false;
+                }
             }
             if outer.text_range() == root.text_range() && outer.kind() == root.kind() {
                 break;
@@ -184,11 +232,15 @@ impl Adapter<'_> {
         true
     }
 
-    /// Whether `part`, a child of `statement`, has a block in the design: true for the parts
-    /// of anything but a generate statement.
-    fn has_block(&self, file: u32, statement: &SyntaxNode, part: &SyntaxNode) -> bool {
+    /// Whether `part`, a child of the generate statement `statement`, has a block in the design.
+    fn has_block(
+        &self,
+        places: &Places,
+        file: u32,
+        statement: &SyntaxNode,
+        part: &SyntaxNode,
+    ) -> bool {
         let position = match statement.kind() {
-            SyntaxKind::ForGenerate => None,
             SyntaxKind::IfGenerate | SyntaxKind::CaseGenerate => statement
                 .children()
                 .filter(|c| {
@@ -198,28 +250,62 @@ impl Adapter<'_> {
                     )
                 })
                 .position(|c| c.text_range() == part.text_range()),
-            _ => return true,
+            _ => None,
         };
         let label = statement
             .first_significant_token()
             .map(|t| t.text_range())
             .unwrap_or_default();
         let du = self.du();
-        du.unit.regions.iter().any(|r| {
-            let at = du.span(r.span);
-            let here = at.file == file && (at.start..at.end) == label;
-            match &r.kind {
-                RegionKind::ForGenerate { .. } => here && position.is_none(),
-                // The place of an alternative with a label of its own is that label.
-                RegionKind::Alternative { position: p, .. } => {
-                    position == Some(*p as usize)
-                        && (here || at.file == file && part.text_range().contains(&at.start))
+        // The place of an alternative with a label of its own is that label.
+        let part = part.text_range();
+        [label.start..label.start + 1, part]
+            .into_iter()
+            .flat_map(|range| places.regions_in(file, &range))
+            .any(|&(_, start, i)| {
+                let r = &du.unit.regions[i];
+                let here = start == label.start && du.span(r.span).end == label.end;
+                match &r.kind {
+                    RegionKind::ForGenerate { .. } => here && position.is_none(),
+                    RegionKind::Alternative { position: p, .. } => {
+                        position == Some(*p as usize) && (here || start != label.start)
+                    }
+                    RegionKind::Unknown(_) => here,
+                    RegionKind::DesignEntity | RegionKind::Block { .. } => false,
                 }
-                RegionKind::Unknown(_) => here,
-                RegionKind::DesignEntity | RegionKind::Block { .. } => false,
-            }
-        })
+            })
     }
+}
+
+/// Where the parts of a unit start: the index of the file in the design and the byte.
+struct Places {
+    instances: Vec<(u32, usize)>,
+    /// With the index of the region.
+    regions: Vec<(u32, usize, usize)>,
+    /// The parts of generate statements that were looked at, each with whether it has a block.
+    blocks: BTreeMap<(u32, usize, usize), bool>,
+}
+
+impl Places {
+    fn has_instance(&self, file: u32, range: &Range<usize>) -> bool {
+        let first = self.instances.partition_point(|i| *i < (file, range.start));
+        self.instances
+            .get(first)
+            .is_some_and(|i| *i < (file, range.end))
+    }
+
+    fn regions_in(&self, file: u32, range: &Range<usize>) -> &[(u32, usize, usize)] {
+        let place = |start| self.regions.partition_point(|r| (r.0, r.1) < (file, start));
+        let (first, end) = (place(range.start), place(range.end));
+        self.regions.get(first..end).unwrap_or_default()
+    }
+}
+
+fn is_generate(node: &SyntaxNode) -> bool {
+    matches!(
+        node.kind(),
+        SyntaxKind::ForGenerate | SyntaxKind::IfGenerate | SyntaxKind::CaseGenerate
+    )
 }
 
 /// What the scan found.

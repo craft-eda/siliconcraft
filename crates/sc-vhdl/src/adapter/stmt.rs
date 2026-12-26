@@ -10,7 +10,7 @@ use sc_frontend::exchange::model::{
 };
 
 use super::expr::{Node, Val};
-use super::shape::{Class, LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO, Shape};
+use super::shape::{Class, LOGIC_ANY, LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO, Shape};
 use super::{Adapter, R, Stop, index};
 
 impl Adapter<'_> {
@@ -182,6 +182,9 @@ impl Adapter<'_> {
         if !matches!(shape.width(), Some(1..)) {
             return self.refuse(span, "case selector that is composite or a null array");
         }
+        if sel.odd() {
+            return self.refuse(span, "case selector with a constant metavalue");
+        }
         let sel = self.fit_to(&sel, &shape, span)?;
         let mut items: Vec<CaseItem> = Vec::with_capacity(alternatives.len());
         let mut default = None;
@@ -270,16 +273,19 @@ impl Adapter<'_> {
         shape: &Shape,
         span: SpanId,
     ) -> R<Option<u32>> {
-        let mark = self.module.exprs.len();
+        let mark = self.mark();
         let val: Val = self.constant(value, shape, span)?;
         if matching {
-            self.wildcards(&val, span)?;
+            let known = [LOGIC_ZERO, LOGIC_ONE, LOGIC_ANY];
+            if val.logic.iter().flatten().any(|p| !known.contains(p)) {
+                return self.refuse(span, "matching with a value other than '0', '1' and '-'");
+            }
         } else if let Some(logic) = &val.logic {
             if logic.iter().any(|p| LOGIC_WEAK.contains(p)) {
                 return self.refuse(span, "comparison with the weak values 'L' and 'H'");
             }
             if logic.iter().any(|p| ![LOGIC_ZERO, LOGIC_ONE].contains(p)) {
-                self.module.exprs.truncate(mark);
+                self.back(&mark);
                 return Ok(None);
             }
         }

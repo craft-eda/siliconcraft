@@ -42,26 +42,35 @@ No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-front
 | Conditional and selected assignment | Combinational procedure with an `if` chain or a `case` |
 | Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Operators of the exchange |
 
-A `case` without `others` has its last alternative as the default, since the choices cover every value. An alternative that only a metavalue such as `'X'` chooses is left out. An ordinary comparison with a constant that has a metavalue is false, and `/=` is true.
+A `case` without `others` has its last alternative as the default, since the choices cover every value. An alternative that only a metavalue such as `'X'` chooses is left out. 
+An operator of an IEEE package gives what the body of the package computes, with the same length and index range. An operand that an operator reads more than once is put on a net `$op0`, `$op1` and so on, unless it is a name or a part of one.
+
+The bits of the exchange have no `'-'`, `'L'` or `'H'`, so `exchange` follows the constant elements of each expression:
+
+- The predefined `=` and `/=` compare the values of the type, so `'-'` equals only `'-'`. The relations of the numeric packages are false with a metavalue in an operand, and `/=` is true.
+- In `?=`, `?/=` and `std_match` a `'-'` matches any value, on either side.
+- A comparison that depends on an element that is not known to be a metavalue is refused.
+- A signal or port carries only 0, 1, x and z. A `'-'` that is assigned to a signal is an x for each reader of the signal.
 
 Delays, concurrent assertions, PSL and attributes other than `keep` have no effect on the logic. Each use is a construct record that the lowering reports as ignored.
 
 ## What is unsupported
 
-`downto` does not give these parts of a design yet: processes, concurrent procedure calls, user subprograms, attributes, port maps in parts or with a conversion of the port, aggregates of several dimensions. Processes, calls and the attribute `keep` are found in the syntax tree. A directive such as `synthesis translate_off` is refused too, because `downto` reads the text after it.
+`downto` does not give these parts of a design yet: processes, concurrent procedure calls, user subprograms, attributes, port maps in parts or with a conversion of the port, aggregates of several dimensions. Processes, calls and the attribute `keep` are found in the syntax tree. A directive such as `synthesis translate_off` in a comment is refused too, because `downto` reads the text after it.
 
 `exchange` does not map these:
 
 - ports of mode `linkage`, which have no direction in the standard; `inout` ports with an actual of another type; `inout` ports of a block
-- generics of a component without a design entity
+- generics of a component without a design entity, and such a component with the name of a design entity of the design
 - guarded blocks and signals, postponed assignments, waveforms of several elements or `null`
 - shared variables, files, signals of packages, external names, resolution functions other than that of `std_logic`
-- floating-point, physical, access, file and protected types, null arrays as signals, arrays with an index of type `std_ulogic`
-- slices and rotations that are not static, shifts by a number that can be negative, `mod` with an operand that can be negative, `**`, predefined `sla` and `sra`
-- comparisons with `'L'` and `'H'`, matching with a constant value other than `'0'`, `'1'` and `'-'`
+- floating-point, physical, access, file and protected types, null arrays as signals, arrays with an index of type `std_ulogic`, vectors wider than 16777216 bits
+- slices and rotations that are not static, shifts by a number that is not static and can be negative, `mod` with an operand that can be negative, an integer divided by a `signed`, `**`, predefined `sla` and `sra`
+- comparisons with `'L'` and `'H'`, or with an element that can be a metavalue, such as one of `a and "1-11"`; matching with a value other than `'0'`, `'1'` and `'-'`; a `case` selector with a constant metavalue
+- an index or slice of a function result whose index range depends on values, such as `shift_right(a, n)(1)` for a `signed` operand that is not `n - 1 downto 0`
 - concatenation of composite elements, aggregates with slices as elements, aggregate targets of composite elements
 - packages other than those of the table
-- expressions nested deeper than 256 levels and modules with more than 4194304 expressions
+- expressions nested deeper than 256 levels and modules for which more than 4194304 expressions are made
 
 The lowering refuses two uses that `exchange` maps: a concurrent assignment to an element at a computed index (`RTL0229`), and `'Z'` in a conditional or selected assignment (`RTL0201`), since a procedure is no tri-state driver.
 

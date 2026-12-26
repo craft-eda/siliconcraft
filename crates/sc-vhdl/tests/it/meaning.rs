@@ -9,6 +9,7 @@
 use sc_frontend::lower::{LowerOptions, lower};
 use sc_vhdl::{Source, exchange};
 use sc_word::{Bits, OpKind, StrId, ValueId, WordIr, eval_comb};
+use std::fmt::Write as _;
 
 /// The type of an input, with its width.
 #[derive(Clone, Copy, Debug)]
@@ -25,6 +26,28 @@ enum In {
 
 use In::{BitVector, Boolean, Integer, Logic, Natural, Signed, Unsigned, Vector};
 
+/// The package that gives `unsigned` and `signed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Package {
+    Std,
+    Bit,
+}
+
+impl Package {
+    fn head(self) -> String {
+        let name = if self == Self::Std { "std" } else { "bit" };
+        format!("library ieee; use ieee.std_logic_1164.all; use ieee.numeric_{name}.all;\n")
+    }
+
+    /// The number `e` as `std_ulogic_vector`.
+    fn vector(self, e: &str) -> String {
+        match self {
+            Self::Std => format!("std_ulogic_vector({e})"),
+            Self::Bit => format!("to_stdulogicvector(bit_vector({e}))"),
+        }
+    }
+}
+
 impl In {
     fn width(self) -> u32 {
         match self {
@@ -33,33 +56,68 @@ impl In {
         }
     }
 
-    fn name(self) -> String {
+    fn name(self, range: Option<&str>) -> String {
+        let n = i64::from(self.width());
+        let down = format!("{} downto 0", n - 1);
+        let range = range.unwrap_or(&down);
         match self {
-            Unsigned(n) => format!("unsigned({n} - 1 downto 0)"),
-            Signed(n) => format!("signed({n} - 1 downto 0)"),
-            Vector(n) => format!("std_ulogic_vector({n} - 1 downto 0)"),
-            BitVector(n) => format!("bit_vector({n} - 1 downto 0)"),
-            Natural(n) => format!("natural range 0 to {}", (1 << n) - 1),
-            Integer(n) => format!("integer range -{} to {}", 1 << (n - 1), (1 << (n - 1)) - 1),
+            Unsigned(_) => format!("unsigned({range})"),
+            Signed(_) => format!("signed({range})"),
+            Vector(_) => format!("std_ulogic_vector({range})"),
+            BitVector(_) => format!("bit_vector({range})"),
+            Natural(_) => format!("natural range 0 to {}", (1_i64 << n) - 1),
+            Integer(32) => "integer".to_owned(),
+            Integer(_) => {
+                let half = 1_i64 << (n - 1);
+                format!("integer range -{half} to {}", half - 1)
+            }
             Logic => "std_ulogic".to_owned(),
             Boolean => "boolean".to_owned(),
         }
     }
 
-    /// The value whose bits are the number `i`, as an expression.
-    fn of(self, i: &str) -> String {
+    /// The value whose bits are `bits`.
+    fn of(self, package: Package, bits: u64) -> String {
         let n = self.width();
-        let bits = format!("to_unsigned({i}, {n})");
+        let number = format!("to_unsigned({bits}, {n})");
         match self {
-            Unsigned(_) => bits,
-            Signed(_) => format!("signed({bits})"),
-            Vector(_) => format!("std_ulogic_vector({bits})"),
-            BitVector(_) => format!("to_bitvector(std_ulogic_vector({bits}))"),
-            Natural(_) => i.to_owned(),
-            Integer(_) => format!("to_integer(signed({bits}))"),
-            Logic => format!("{bits}(0)"),
-            Boolean => format!("({i} = 1)"),
+            Unsigned(_) => number,
+            Signed(_) => format!("signed({number})"),
+            Vector(_) => package.vector(&number),
+            BitVector(_) => format!("to_bitvector({})", package.vector(&number)),
+            Natural(_) => bits.to_string(),
+            Integer(_) => {
+                let value = i64::try_from(bits).unwrap();
+                let value = if value >> (n - 1) == 1 {
+                    value - (1 << n)
+                } else {
+                    value
+                };
+                if value == i64::from(i32::MIN) {
+                    // Its literal without the sign is above the greatest integer.
+                    "integer'low".to_owned()
+                } else {
+                    format!("({value})")
+                }
+            }
+            Logic => format!("'{bits}'"),
+            Boolean => format!("({bits} = 1)"),
         }
+    }
+
+    fn all(self) -> Vec<u64> {
+        (0..1 << self.width()).collect()
+    }
+
+    /// The least and the greatest numbers with and without a sign, those next to them, and one
+    /// between.
+    fn edges(self) -> Vec<u64> {
+        let end = 1_u64 << self.width();
+        let half = end / 2;
+        let mut values = vec![0, 1, half - 1, half, (half + 1) % end, end - 1, end / 3];
+        values.sort_unstable();
+        values.dedup();
+        values
     }
 }
 
@@ -72,25 +130,26 @@ enum Out {
     BitVector,
     Condition,
     Logic,
+    Bit,
     Integer,
 }
 
 impl Out {
-    fn assign(self, target: &str, e: &str, width: u32) -> String {
+    fn assign(self, package: Package, target: &str, e: &str, width: u32) -> String {
         match self {
-            Self::Number => format!("{target} <= std_ulogic_vector({e});"),
+            Self::Number => format!("{target} <= {};", package.vector(e)),
             Self::Vector => format!("{target} <= {e};"),
             Self::BitVector => format!("{target} <= to_stdulogicvector({e});"),
             Self::Condition => format!("{target} <= \"1\" when {e} else \"0\";"),
             Self::Logic => format!("{target} <= (0 => {e});"),
+            Self::Bit => format!("{target} <= (0 => to_stdulogic({e}));"),
             Self::Integer => {
-                format!("{target} <= std_ulogic_vector(to_signed({e}, {width}));")
+                let e = format!("to_signed({e}, {width})");
+                format!("{target} <= {};", package.vector(&e))
             }
         }
     }
 }
-
-const HEAD: &str = "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n";
 
 fn lowered(text: &str) -> WordIr {
     let source = Source {
@@ -104,9 +163,9 @@ fn lowered(text: &str) -> WordIr {
         .ir
 }
 
-/// The bits of output `y`, bit 0 first, with the inputs at `inputs`; `None` when a bit is not
-/// known.
-fn output(ir: &WordIr, inputs: [(&str, u64); 2]) -> Option<Vec<bool>> {
+/// The bits of output `y`, bit 0 first, with the inputs at `inputs`; `None` for a bit that is
+/// not known.
+fn bits(ir: &WordIr, inputs: [(&str, u64); 2]) -> Vec<Option<bool>> {
     let m = *ir.modules().last().unwrap();
     let name = |op| ir.str(StrId::new(ir.op_attr(op)[0]));
     let mut free = Vec::new();
@@ -125,52 +184,103 @@ fn output(ir: &WordIr, inputs: [(&str, u64); 2]) -> Option<Vec<bool>> {
         .unwrap();
     let v = ir.op_args(y)[0];
     let val = &vals.iter().find(|x| x.0 == v).unwrap().1;
-    val.is_known()
-        .then(|| (0..val.bits.width()).map(|i| val.bits.bit(i)).collect())
+    (0..val.bits.width())
+        .map(|i| val.care.bit(i).then(|| val.bits.bit(i)))
+        .collect()
+}
+
+/// Expressions of `a` and `b` and the values that they are checked for.
+struct Case {
+    package: Package,
+    /// Each expression with the width of its result.
+    results: Vec<(String, Out, u32)>,
+    a: In,
+    b: In,
+    /// The index range of `a`, where it is not `n - 1 downto 0`.
+    range: Option<&'static str>,
+    values: [Vec<u64>; 2],
+}
+
+impl Case {
+    /// The assignments of the results to `y`, from bit `low` up.
+    fn assignments(&self, mut low: u32) -> String {
+        let mut text = String::new();
+        for (e, out, width) in &self.results {
+            let place = format!("y({} downto {low})", low + width - 1);
+            text += &out.assign(self.package, &place, e, *width);
+            low += width;
+        }
+        text
+    }
+
+    /// Compares the circuit with the constants for all pairs of values.
+    fn run(&self) {
+        let (package, a, b) = (self.package, self.a, self.b);
+        let head = package.head();
+        let (ta, tb) = (a.name(self.range), b.name(None));
+        let width: u32 = self.results.iter().map(|r| r.2).sum();
+        let circuit = lowered(&format!(
+            "{head}entity top is port (a : in {ta}; b : in {tb};
+             y : out std_ulogic_vector({} downto 0)); end;
+             architecture rtl of top is begin {} end;",
+            width - 1,
+            self.assignments(0)
+        ));
+        let mut pairs = Vec::new();
+        let mut blocks = String::new();
+        for &i in &self.values[0] {
+            for &j in &self.values[1] {
+                let low = u32::try_from(pairs.len()).unwrap() * width;
+                let _ = writeln!(
+                    blocks,
+                    "p{low} : block constant a : {ta} := {}; constant b : {tb} := {}; begin {} \
+                     end block;",
+                    a.of(package, i),
+                    b.of(package, j),
+                    self.assignments(low)
+                );
+                pairs.push((i, j));
+            }
+        }
+        let table = lowered(&format!(
+            "{head}entity top is port (y : out std_ulogic_vector({} downto 0)); end;
+             architecture rtl of top is begin {blocks} end;",
+            pairs.len() * width as usize - 1
+        ));
+        let table = bits(&table, [("", 0); 2]);
+        assert!(table.iter().all(Option::is_some), "a constant is not known");
+        for ((i, j), want) in pairs.into_iter().zip(table.chunks(width as usize)) {
+            let got = bits(&circuit, [("a", i), ("b", j)]);
+            let mut low = 0;
+            for (e, _, width) in &self.results {
+                let part = low..low + *width as usize;
+                low = part.end;
+                assert_eq!(
+                    got[part.clone()],
+                    want[part],
+                    "{package:?}: {e} with a : {ta} = {i} and b : {tb} = {j}"
+                );
+            }
+        }
+    }
 }
 
 /// Checks `e`, an expression of `a` and `b`, for every value of both; `b` is never 0 when
 /// `divides` is set.
 fn check(e: &str, a: In, b: In, out: Out, width: u32, divides: bool) {
-    let (na, nb) = (1_u64 << a.width(), 1_u64 << b.width());
-    let top = width - 1;
-    let circuit = lowered(&format!(
-        "{HEAD}entity top is port (a : in {}; b : in {}; y : out std_ulogic_vector({top} downto 0));
-         end; architecture rtl of top is begin {} end;",
-        a.name(),
-        b.name(),
-        out.assign("y", e, width)
-    ));
-    let divisor = if divides { "maximum(j, 1)" } else { "j" };
-    let last = na * nb * u64::from(width) - 1;
-    let place = format!("y((i * {nb} + j) * {width} + {top} downto (i * {nb} + j) * {width})");
-    let table = lowered(&format!(
-        "{HEAD}entity top is port (y : out std_ulogic_vector({last} downto 0)); end;
-         architecture rtl of top is begin
-         ga : for i in 0 to {} generate gb : for j in 0 to {} generate
-           constant a : {} := {}; constant b : {} := {};
-         begin {} end generate; end generate; end;",
-        na - 1,
-        nb - 1,
-        a.name(),
-        a.of("i"),
-        b.name(),
-        b.of(divisor),
-        out.assign(&place, e, width)
-    ));
-    let table = output(&table, [("", 0); 2]).unwrap_or_else(|| panic!("{e}: unknown constant"));
-    for i in 0..na {
-        for j in u64::from(divides)..nb {
-            let at = usize::try_from((i * nb + j) * u64::from(width)).unwrap();
-            let want = &table[at..at + width as usize];
-            let got = output(&circuit, [("a", i), ("b", j)]);
-            assert_eq!(
-                got.as_deref(),
-                Some(want),
-                "{e} with a : {a:?} = {i} and b : {b:?} = {j}"
-            );
-        }
+    let mut values = [a.all(), b.all()];
+    if divides {
+        values[1].remove(0);
     }
+    Case {
+        package: Package::Std,
+        results: vec![(e.to_owned(), out, width)],
+        a,
+        b,
+        range: None,
+        values,
+    }
+    .run();
 }
 
 #[test]
@@ -456,4 +566,370 @@ fn a_dont_care_of_a_constant_matches_every_bit() {
     check("a = \"1-0\"", Vector(3), Logic, Out::Condition, 1, false);
     check("a /= \"1-0\"", Unsigned(3), Logic, Out::Condition, 1, false);
     check("a = 'Z'", Logic, Logic, Out::Condition, 1, false);
+}
+
+/// Checks the expressions in both packages of numbers, for the edges of the values. A divisor
+/// is never 0.
+fn check_numbers(results: &[(String, Out, u32)], a: In, b: In) {
+    let divides = |e: &str| ["/ b", "rem b", "mod b"].iter().any(|op| e.contains(op));
+    let (quotients, others): (Vec<_>, Vec<_>) =
+        results.iter().cloned().partition(|r| divides(&r.0));
+    for package in [Package::Std, Package::Bit] {
+        for (mut results, from) in [(quotients.clone(), 1), (others.clone(), 0)] {
+            if results.is_empty() {
+                continue;
+            }
+            for (_, out, _) in &mut results {
+                if matches!(out, Out::Logic) && package == Package::Bit {
+                    *out = Out::Bit;
+                }
+            }
+            let mut values = [a.edges(), b.edges()];
+            values[1].retain(|&j| j >= from);
+            Case {
+                package,
+                results,
+                a,
+                b,
+                range: None,
+                values,
+            }
+            .run();
+        }
+    }
+}
+
+/// The operators with the operands `l` and `r`, at least one of them a vector, where the
+/// result of arithmetic has `n` bits.
+fn operators(l: &str, r: &str, n: u32) -> Vec<(String, Out, u32)> {
+    let mut all = Vec::new();
+    for op in ["+", "-"] {
+        all.push((format!("{l} {op} {r}"), Out::Number, n));
+    }
+    all.push((format!("{l} * {r}"), Out::Number, 2 * n));
+    for f in ["minimum", "maximum"] {
+        all.push((format!("{f}({l}, {r})"), Out::Number, n));
+    }
+    for op in ["=", "/=", "<", "<=", ">", ">="] {
+        all.push((format!("{l} {op} {r}"), Out::Condition, 1));
+        all.push((format!("{l} ?{op} {r}"), Out::Logic, 1));
+    }
+    all
+}
+
+fn quotients(l: &str, r: &str, n: u32) -> Vec<(String, Out, u32)> {
+    ["/", "rem"]
+        .iter()
+        .map(|op| (format!("{l} {op} {r}"), Out::Number, n))
+        .collect()
+}
+
+/// An integer operand is taken at the length of the vector by some operators and exactly by
+/// others, and one that has as many bits as the vector has no room for a sign.
+#[test]
+fn every_operator_of_an_unsigned_number_and_an_integer_at_the_edges() {
+    for (n, integer) in [
+        (4, Natural(4)),
+        (4, Natural(6)),
+        (3, Natural(31)),
+        (1, Natural(2)),
+        (8, Natural(8)),
+    ] {
+        for (a, b) in [(Unsigned(n), integer), (integer, Unsigned(n))] {
+            let mut all = operators("a", "b", n);
+            all.extend(quotients("a", "b", n));
+            all.push(("a mod b".to_owned(), Out::Number, n));
+            check_numbers(&all, a, b);
+        }
+    }
+}
+
+#[test]
+fn every_operator_of_a_signed_number_and_an_integer_at_the_edges() {
+    for (n, integer) in [
+        (4, Integer(4)),
+        (4, Integer(5)),
+        (4, Integer(7)),
+        (3, Integer(32)),
+        (4, Natural(3)),
+        (4, Natural(4)),
+        (8, Natural(8)),
+        (4, Natural(31)),
+        (1, Integer(2)),
+        (1, Natural(1)),
+    ] {
+        let mut all = operators("a", "b", n);
+        check_numbers(&all, integer, Signed(n));
+        all.extend(quotients("a", "b", n));
+        check_numbers(&all, Signed(n), integer);
+    }
+    check_numbers(&quotients("a", "b", 4), Signed(4), Signed(4));
+    check_numbers(&quotients("a", "b", 4)[..1], Signed(4), Signed(3));
+    check_numbers(&quotients("a", "b", 3)[1..], Signed(5), Signed(3));
+}
+
+#[test]
+fn a_signed_number_and_a_constant_that_needs_the_whole_width() {
+    for (n, constants) in [
+        (
+            8,
+            &[0, 1, 127, 128, 129, 200, 255, 256, -1, -127, -128, -129][..],
+        ),
+        (4, &[7, 8, 9, 15, 16, -7, -8, -9]),
+        (1, &[1, -1, 2]),
+    ] {
+        for &c in constants {
+            let c_text = format!("({c})");
+            let mut all = operators("a", &c_text, n);
+            if c != 0 {
+                all.extend(quotients("a", &c_text, n));
+            }
+            all.extend(operators(&c_text, "a", n));
+            check_numbers(&all, Signed(n), Logic);
+        }
+    }
+}
+
+#[test]
+fn every_shift_by_any_number_of_places() {
+    let counts = [-9, -4, -3, -1, 0, 1, 3, 4, 9];
+    for n in [1, 4] {
+        let shifts = |ops: &[&str], out: Out| -> Vec<(String, Out, u32)> {
+            let pairs = ops.iter().flat_map(|op| counts.map(|c| (*op, c)));
+            pairs
+                .map(|(op, c)| (format!("a {op} ({c})"), out, n))
+                .collect()
+        };
+        let mut all = shifts(&["sll", "srl", "sla", "sra", "rol", "ror"], Out::Number);
+        for f in ["shift_left", "shift_right", "rotate_left", "rotate_right"] {
+            for c in counts.iter().filter(|c| **c >= 0) {
+                all.push((format!("{f}(a, {c})"), Out::Number, n));
+            }
+        }
+        check_numbers(&all, Unsigned(n), Logic);
+        check_numbers(&all, Signed(n), Logic);
+        for (a, out) in [(Vector(n), Out::Vector), (BitVector(n), Out::BitVector)] {
+            Case {
+                package: Package::Std,
+                results: shifts(&["sll", "srl", "rol", "ror"], out),
+                a,
+                b: Logic,
+                range: None,
+                values: [a.all(), vec![0]],
+            }
+            .run();
+        }
+    }
+    let by_input: Vec<_> = ["sll", "srl", "sla", "sra"]
+        .iter()
+        .map(|op| (format!("a {op} b"), Out::Number, 4))
+        .collect();
+    check_numbers(&by_input, Unsigned(4), Natural(4));
+    check_numbers(&by_input, Signed(4), Natural(4));
+}
+
+/// The index range of a result of a function.
+#[derive(Clone, Copy, Debug)]
+enum Indexes {
+    /// `1 to n`
+    Up,
+    /// `n - 1 downto 0`
+    Down,
+    /// `0 to n - 1`
+    Zero,
+    /// That of the operand `a`.
+    Own,
+}
+
+/// Checks each element and the first two elements of the function calls `calls`, of `a` with 3
+/// elements, for some index ranges of `a`.
+fn check_parts(package: Package, calls: &[(&str, Indexes)], a: In, b: In) {
+    let bits = matches!(a, BitVector(_)) || package == Package::Bit;
+    for (range, own, own_down) in [
+        ("0 to 2", [0, 1, 2], false),
+        ("2 downto 0", [2, 1, 0], true),
+        ("1 to 3", [1, 2, 3], false),
+        ("7 downto 5", [7, 6, 5], true),
+        ("5 to 7", [5, 6, 7], false),
+    ] {
+        let mut results = Vec::new();
+        for (call, indexes) in calls {
+            let (places, down) = match indexes {
+                Indexes::Up => ([1, 2, 3], false),
+                Indexes::Down => ([2, 1, 0], true),
+                Indexes::Zero => ([0, 1, 2], false),
+                Indexes::Own => (own, own_down),
+            };
+            let of_bit = bits && !call.starts_with("to_");
+            let (element, two) = match a {
+                Unsigned(_) | Signed(_) if of_bit => (Out::Bit, Out::Number),
+                Unsigned(_) | Signed(_) => (Out::Logic, Out::Number),
+                _ if of_bit => (Out::Bit, Out::BitVector),
+                _ => (Out::Logic, Out::Vector),
+            };
+            results.extend(places.map(|i| (format!("{call}({i})"), element, 1)));
+            let to = if down { "downto" } else { "to" };
+            results.push((format!("{call}({} {to} {})", places[0], places[1]), two, 2));
+        }
+        Case {
+            package,
+            results,
+            a,
+            b,
+            range: Some(range),
+            values: [vec![1, 3, 4, 6], vec![0, b.all().pop().unwrap()]],
+        }
+        .run();
+    }
+}
+
+const LOGICAL: [&str; 6] = [
+    "\"and\"(a, b)",
+    "\"or\"(a, b)",
+    "\"nand\"(a, b)",
+    "\"nor\"(b, a)",
+    "\"xor\"(b, a)",
+    "\"xnor\"(a, b)",
+];
+
+fn all_of(calls: &[&'static str], indexes: Indexes) -> Vec<(&'static str, Indexes)> {
+    calls.iter().map(|c| (*c, indexes)).collect()
+}
+
+#[test]
+fn a_part_of_a_result_of_std_logic_1164_counts_from_the_range_of_its_body() {
+    use Indexes::{Down, Own, Up, Zero};
+    let strength = ["to_x01(a)", "to_x01z(a)", "to_ux01(a)"];
+    let mut calls = all_of(&LOGICAL, Up);
+    calls.extend(all_of(&strength, Up));
+    calls.extend(all_of(
+        &[
+            "\"not\"(a)",
+            "\"sll\"(a, 0)",
+            "\"srl\"(a, 1)",
+            "\"rol\"(a, 0)",
+            "\"ror\"(a, 1)",
+        ],
+        Up,
+    ));
+    calls.push(("to_01(a)", Down));
+    calls.push(("to_stdulogicvector(to_bitvector(a))", Down));
+    calls.push(("to_stdlogicvector(a)", Down));
+    check_parts(Package::Std, &calls, Vector(3), Vector(3));
+    check_parts(Package::Std, &all_of(&LOGICAL, Up), Vector(3), Logic);
+    check_parts(Package::Std, &[("\"&\"(a, b)", Zero)], Vector(3), Logic);
+
+    let mut calls = all_of(&strength, Up);
+    calls.push(("to_01(a)", Down));
+    calls.push(("to_stdulogicvector(a)", Down));
+    // The predefined operators give the index range of the left operand (IEEE 1076-2008 9.2.2,
+    // 9.2.4).
+    calls.extend(all_of(
+        &[
+            "\"not\"(a)",
+            "\"sll\"(a, 1)",
+            "\"srl\"(a, 0)",
+            "\"rol\"(a, 1)",
+            "\"ror\"(a, 0)",
+        ],
+        Own,
+    ));
+    calls.extend(all_of(&["\"and\"(a, b)", "\"xnor\"(a, b)"], Own));
+    check_parts(Package::Std, &calls, BitVector(3), BitVector(3));
+}
+
+#[test]
+fn a_part_of_a_result_of_a_package_of_numbers_counts_from_the_range_of_its_body() {
+    use Indexes::{Down, Own};
+    let down = [
+        "\"not\"(a)",
+        "\"+\"(a, b)",
+        "\"-\"(a, 1)",
+        "\"/\"(a, 1)",
+        "\"rem\"(a, 3)",
+        "resize(a, 3)",
+        "minimum(a, b)",
+        "maximum(a, 2)",
+        "shift_left(a, 0)",
+        "shift_left(a, 1)",
+        "rotate_left(a, 0)",
+        "rotate_right(a, 1)",
+        "\"sll\"(a, 0)",
+        "\"srl\"(a, 0)",
+        "\"rol\"(a, 0)",
+        "\"ror\"(a, 1)",
+        "\"sla\"(a, 0)",
+        "\"sla\"(a, -1)",
+        "\"sra\"(a, 1)",
+        "\"sra\"(a, -1)",
+        "shift_right(a, 1)",
+    ];
+    for package in [Package::Std, Package::Bit] {
+        let mut calls = all_of(&down, Down);
+        calls.extend(all_of(&LOGICAL, Down));
+        for (a, itself) in [(Unsigned(3), Down), (Signed(3), Own)] {
+            let mut calls = calls.clone();
+            // A shift by nothing gives the operand itself where the sign is copied.
+            calls.extend(all_of(&["shift_right(a, 0)", "\"sra\"(a, 0)"], itself));
+            if matches!(a, Signed(_)) {
+                calls.extend(all_of(&["\"-\"(a)", "\"abs\"(a)"], Down));
+            }
+            if package == Package::Std {
+                calls.push(("to_01(a)", Down));
+                calls.extend(all_of(
+                    &["to_x01(a)", "to_x01z(a)", "to_ux01(a)"],
+                    Indexes::Up,
+                ));
+            }
+            check_parts(package, &calls, a, a);
+        }
+    }
+    check_parts(
+        Package::Std,
+        &all_of(&LOGICAL, Indexes::Up),
+        Unsigned(3),
+        Logic,
+    );
+    check_parts(
+        Package::Std,
+        &all_of(&LOGICAL, Indexes::Up),
+        Signed(3),
+        Logic,
+    );
+}
+
+/// Every element of a constant keeps its value in a concatenation, an aggregate, a slice and a
+/// conversion.
+#[test]
+fn a_metavalue_beside_a_driven_bit_is_compared_as_the_value_it_is() {
+    let e = |e: &str, a: In, out: Out| check(e, a, Logic, out, 1, false);
+    for a in [Vector(3), Unsigned(3), Signed(3)] {
+        for value in [
+            "b & \"--\"",
+            "\"-\" & b & '1'",
+            "(b, '-', '-')",
+            "('-', '0', b)",
+        ] {
+            e(&format!("std_match(a, {value})"), a, Out::Condition);
+            e(&format!("std_match({value}, a)"), a, Out::Condition);
+            e(&format!("a ?= ({value})"), a, Out::Logic);
+            e(&format!("a ?/= ({value})"), a, Out::Logic);
+            e(&format!("a = ({value})"), a, Out::Condition);
+            e(&format!("a /= ({value})"), a, Out::Condition);
+        }
+        e("std_match(a, \"---\")", a, Out::Condition);
+        e("std_match(a, \"1-0\")", a, Out::Condition);
+        e("a ?= \"1-0\"", a, Out::Logic);
+    }
+    let a = Vector(3);
+    e("(a(2 downto 1) & '-') = (b & \"1-\")", a, Out::Condition);
+    e("(a & '-') = (a & 'Z')", a, Out::Condition);
+    e("std_match(a & '-', \"1-01\")", a, Out::Condition);
+    e("std_match(a & b, \"-1-0\")", a, Out::Condition);
+    e("(a & 'X') /= (b & \"000\")", a, Out::Condition);
+    e("to_integer(unsigned(a & '-')) = 0", a, Out::Condition);
+    e("(a ?= \"1--\") = b", a, Out::Condition);
+    e("(a & 'L') = (b & \"00H\")", a, Out::Condition);
+    e("unsigned(a & '-') = 3", a, Out::Condition);
+    e("unsigned(a & '-') /= 3", a, Out::Condition);
 }

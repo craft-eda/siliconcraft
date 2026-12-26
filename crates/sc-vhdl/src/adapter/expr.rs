@@ -7,7 +7,8 @@ use downto::design::{
 use sc_frontend::exchange::model::{ConvKind, Expr, Type};
 
 use super::shape::{
-    Bit, Class, Dim, Shape, hex, integer_bits, integer_width, packed_bits, part, positions,
+    Bit, Class, Dim, LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO, Shape, hex, integer_bits, integer_width,
+    packed_bits, part, positions,
 };
 use super::{Adapter, R, Stop};
 
@@ -15,9 +16,20 @@ use super::{Adapter, R, Stop};
 /// could overflow the stack.
 pub(super) const MAX_DEPTH: u32 = 256;
 
-/// The most expressions of one module. Some operations write an operand more than once, so
-/// nested ones could otherwise grow without bound.
-const MAX_EXPRS: usize = 1 << 22;
+/// The most bits of a packed value, as `sc_word::MAX_WIDTH`.
+pub(super) const MAX_WIDTH: u32 = 1 << 24;
+
+/// The most expressions that are made for one module.
+pub(super) const MAX_EXPRS: usize = 1 << 22;
+
+/// The element of [`Val::logic`] that a circuit drives, so it is `'0'`, `'1'` or no value that a
+/// comparison names.
+pub(super) const DRIVEN: u8 = 9;
+/// The element of [`Val::logic`] that can be a metavalue or a weak value, unknown which.
+pub(super) const MAYBE: u8 = 10;
+
+/// How many selects and conversions of a name are written again and not put on a net.
+const CHEAP: u32 = 3;
 
 /// The value of an expression.
 #[derive(Clone, Debug)]
@@ -26,9 +38,73 @@ pub(super) struct Val {
     /// The exchange type of the node.
     pub(super) ty: u32,
     pub(super) shape: Shape,
-    /// The position numbers of a constant of `std_ulogic` elements, which has more values than
-    /// its bits.
+    /// The position numbers of the `std_ulogic` elements, or [`DRIVEN`] or [`MAYBE`], when a
+    /// constant is in the value: it has more values than its bits. A composite value has one
+    /// [`MAYBE`] when any part of it has such an element.
     pub(super) logic: Option<Vec<u8>>,
+    /// Whether the index range depends on values, so that `shape` may have another one.
+    pub(super) loose: bool,
+}
+
+impl Val {
+    pub(super) fn new(node: Node, ty: u32, shape: Shape) -> Self {
+        Self {
+            node,
+            ty,
+            shape,
+            logic: None,
+            loose: false,
+        }
+    }
+
+    pub(super) fn with_logic(self, logic: Option<Vec<u8>>) -> Self {
+        Self { logic, ..self }
+    }
+
+    /// With the index range `dim` of the same length.
+    pub(super) fn ranged(mut self, dim: Dim) -> Self {
+        if let Shape::Vector { dim: own, .. } = &mut self.shape {
+            *own = dim;
+            self.loose = false;
+        }
+        self
+    }
+
+    /// The elements of a packed value, as [`Val::logic`] has them.
+    pub(super) fn elements(&self) -> Vec<u8> {
+        self.logic.clone().unwrap_or_else(|| {
+            let len = match &self.shape {
+                Shape::Vector { dim, .. } => dim.len,
+                _ => 1,
+            };
+            vec![DRIVEN; len as usize]
+        })
+    }
+
+    /// Whether an element is not `'0'`, `'1'` or driven.
+    pub(super) fn odd(&self) -> bool {
+        self.logic.iter().flatten().any(|&p| odd(p))
+    }
+
+    /// Whether an element is or can be a value that is neither 0 nor 1.
+    pub(super) fn has_meta(&self) -> bool {
+        let meta = |p: u8| odd(p) && !LOGIC_WEAK.contains(&p);
+        self.logic.iter().flatten().any(|&p| meta(p))
+    }
+}
+
+fn odd(p: u8) -> bool {
+    ![LOGIC_ZERO, LOGIC_ONE, DRIVEN].contains(&p)
+}
+
+/// The elements of parts as one list; none when all are driven.
+pub(super) fn all_logic(parts: Vec<u8>) -> Option<Vec<u8>> {
+    parts.iter().any(|&p| p != DRIVEN).then_some(parts)
+}
+
+/// [`Val::logic`] of a composite value of these parts.
+fn any_odd(odd: bool) -> Option<Vec<u8>> {
+    odd.then(|| vec![MAYBE])
 }
 
 /// Where a value is.
@@ -75,12 +151,64 @@ impl Adapter<'_> {
     }
 
     pub(super) fn packed_value(&mut self, e: Expr, ty: u32, shape: Shape) -> Val {
-        Val {
-            node: Node::Expr(self.push(e)),
-            ty,
-            shape,
-            logic: None,
+        Val::new(Node::Expr(self.push(e)), ty, shape)
+    }
+
+    /// `val`, which is then written more than once: an expression of the exchange has one
+    /// parent, so one that is not cheap to write again is put on a net.
+    pub(super) fn once(&mut self, val: Val, span: SpanId) -> R<Val> {
+        match val.node {
+            Node::Expr(e) if !self.is_cheap(e, CHEAP) => {}
+            _ => return Ok(val),
         }
+        let net = self.net("op", &val.shape, span);
+        self.assign(&net, &val, span)?;
+        let net = self.again(&net);
+        Ok(Val {
+            node: net.node,
+            ty: net.ty,
+            ..val
+        })
+    }
+
+    fn is_cheap(&self, e: u32, depth: u32) -> bool {
+        match &self.module.exprs[e as usize] {
+            Expr::Ref { .. } | Expr::Const { .. } => true,
+            Expr::Conv { a, .. } => depth > 0 && self.is_cheap(*a, depth - 1),
+            Expr::Range { base, .. } | Expr::Field { base, .. } => {
+                depth > 0 && self.is_cheap(*base, depth - 1)
+            }
+            Expr::Index { base, index, .. } => {
+                let constant = matches!(self.module.exprs[*index as usize], Expr::Const { .. });
+                depth > 0 && constant && self.is_cheap(*base, depth - 1)
+            }
+            _ => false,
+        }
+    }
+
+    /// The value of [`Adapter::once`] for one more use.
+    pub(super) fn again(&mut self, val: &Val) -> Val {
+        match val.node {
+            Node::Expr(e) => Val {
+                node: Node::Expr(self.copy(e)),
+                ..val.clone()
+            },
+            _ => val.clone(),
+        }
+    }
+
+    fn copy(&mut self, e: u32) -> u32 {
+        let mut expr = self.module.exprs[e as usize].clone();
+        if let Expr::Conv { a, .. } | Expr::Range { base: a, .. } | Expr::Field { base: a, .. } =
+            &mut expr
+        {
+            *a = self.copy(*a);
+        }
+        if let Expr::Index { base, index, .. } = &mut expr {
+            *base = self.copy(*base);
+            *index = self.copy(*index);
+        }
+        self.push(expr)
     }
 
     fn bits_const(
@@ -103,24 +231,18 @@ impl Adapter<'_> {
 
     pub(super) fn integer(&mut self, v: i64, span: SpanId) -> Val {
         let (width, signed) = integer_width(v.min(0), v);
-        Val {
-            node: Node::Integer(v, span),
-            ty: self.bits(width, (signed, false), None),
-            shape: Shape::integer(width, signed),
-            logic: None,
-        }
+        Val::new(
+            Node::Integer(v, span),
+            self.bits(width, (signed, false), None),
+            Shape::integer(width, signed),
+        )
     }
 
     /// A constant of one bit: `true` or `'1'` for `v`.
     pub(super) fn bit(&mut self, v: bool, shape: Shape, span: SpanId) -> Val {
         let bit = if v { Bit::One } else { Bit::Zero };
         let e = self.bits_const(&[bit], shape.flags(), None, span);
-        Val {
-            node: Node::Expr(e),
-            ty: self.bits(1, shape.flags(), None),
-            shape,
-            logic: None,
-        }
+        Val::new(Node::Expr(e), self.bits(1, shape.flags(), None), shape)
     }
 
     pub(super) fn reference(&mut self, var: u32, shape: &Shape, span: SpanId) -> Val {
@@ -161,12 +283,7 @@ impl Adapter<'_> {
             let e = self.bits_const(&bits, shape.flags(), packed, span);
             (Node::Expr(e), self.bits(width, shape.flags(), packed))
         };
-        Ok(Val {
-            node,
-            ty,
-            shape: shape.clone(),
-            logic,
-        })
+        Ok(Val::new(node, ty, shape.clone()).with_logic(logic))
     }
 
     fn composite_constant(&mut self, value: &Value, shape: &Shape, span: SpanId) -> R<Val> {
@@ -183,11 +300,14 @@ impl Adapter<'_> {
             Shape::Scalar { .. } | Shape::Vector { .. } => return Err(Stop),
         };
         let mut items = Vec::with_capacity(shapes.len());
+        let mut odd = false;
         for (i, shape) in shapes.iter().enumerate() {
+            self.room(span)?;
             let Some(value) = part(value, i) else {
                 return self.refuse(span, "constant whose length differs from that of its type");
             };
             let item = self.constant(&value, shape, span)?;
+            odd |= item.odd();
             items.push(self.fit_to(&item, shape, span)?);
         }
         if part(value, items.len()).is_some() {
@@ -198,7 +318,9 @@ impl Adapter<'_> {
             ty,
             span: self.span(span),
         };
-        Ok(self.packed_value(e, ty, shape.clone()))
+        Ok(self
+            .packed_value(e, ty, shape.clone())
+            .with_logic(any_odd(odd)))
     }
 
     /// The bits of `val` at `width` with the sign and state `flags`. A wider result is extended
@@ -275,7 +397,22 @@ impl Adapter<'_> {
 
     /// The value of expression `id`.
     pub(super) fn expr(&mut self, id: ExprId) -> R<Val> {
-        self.nested(id, |a| a.expr_kind(id))
+        let val = self.nested(id, |a| a.expr_kind(id))?;
+        if val.shape.width().is_some_and(|w| w > MAX_WIDTH) {
+            let span = self.du().unit.exprs[id.index()].span;
+            return self.refuse(span, format!("value wider than {MAX_WIDTH} bits"));
+        }
+        self.meta_operand |= val.has_meta();
+        Ok(val)
+    }
+
+    /// Refuses a module with too many expressions.
+    fn room(&mut self, span: SpanId) -> R<()> {
+        if self.made > self.max_exprs {
+            let text = format!("module with more than {} expressions", self.max_exprs);
+            return self.refuse(span, text);
+        }
+        Ok(())
     }
 
     fn nested(&mut self, id: ExprId, f: impl FnOnce(&mut Self) -> R<Val>) -> R<Val> {
@@ -286,12 +423,7 @@ impl Adapter<'_> {
                 format!("expression nested deeper than {MAX_DEPTH} levels"),
             );
         }
-        if self.module.exprs.len() > MAX_EXPRS {
-            return self.refuse(
-                span,
-                format!("module with more than {MAX_EXPRS} expressions"),
-            );
-        }
+        self.room(span)?;
         self.depth += 1;
         let val = f(self);
         self.depth -= 1;
@@ -435,11 +567,20 @@ impl Adapter<'_> {
                 return self.refuse(span, "index of a value that is no array");
             }
         };
-        if let Node::Integer(i, _) = index.node
-            && dim.position(i).is_none()
-        {
-            return self.refuse(span, format!("index {i} outside the array"));
-        }
+        self.firm(val, span)?;
+        let logic = match (index.node, &val.logic) {
+            (Node::Integer(i, _), logic) => {
+                let Some(place) = dim.position(i) else {
+                    return self.refuse(span, format!("index {i} outside the array"));
+                };
+                match (logic, &val.shape) {
+                    (Some(logic), Shape::Vector { .. }) => logic.get(place as usize).copied(),
+                    (logic, _) => logic.as_ref().map(|_| MAYBE),
+                }
+            }
+            _ => val.odd().then_some(MAYBE),
+        };
+        let logic = logic.and_then(|p| all_logic(spread(p, &shape)));
         let base = self.node(val, span)?;
         let index = self.node(index, span)?;
         let ty = self.declared(&shape);
@@ -452,7 +593,18 @@ impl Adapter<'_> {
             ty,
             span: self.span(span),
         };
-        Ok(self.packed_value(e, ty, shape))
+        Ok(self.packed_value(e, ty, shape).with_logic(logic))
+    }
+
+    /// Refuses an index into a value whose index range is not known.
+    fn firm(&mut self, val: &Val, span: SpanId) -> R<()> {
+        if val.loose {
+            return self.refuse(
+                span,
+                "part of a function result whose index range depends on values",
+            );
+        }
+        Ok(())
     }
 
     /// The elements of `val` from `dim.left` to `dim.right`.
@@ -479,17 +631,19 @@ impl Adapter<'_> {
             }
         };
         if dim.len == 0 {
-            return Ok(Val {
-                node: Node::Null,
-                ty: 0,
-                shape,
-                logic: None,
-            });
+            return Ok(Val::new(Node::Null, 0, shape));
         }
+        self.firm(val, span)?;
         let inside = |i: i32| own.position(i64::from(i));
         if !matches!((inside(dim.left), inside(dim.right)), (Some(l), Some(r)) if l <= r) {
             return self.refuse(span, "slice outside the array");
         }
+        let logic = match (&val.logic, &shape) {
+            (Some(logic), Shape::Vector { .. }) => inside(dim.left)
+                .and_then(|l| logic.get(l as usize..l as usize + dim.len as usize))
+                .and_then(|part| all_logic(part.to_vec())),
+            (logic, _) => logic.clone(),
+        };
         let base = self.node(val, span)?;
         let ty = self.declared(&shape);
         let e = Expr::Range {
@@ -502,7 +656,7 @@ impl Adapter<'_> {
             ty,
             span: self.span(span),
         };
-        Ok(self.packed_value(e, ty, shape))
+        Ok(self.packed_value(e, ty, shape).with_logic(logic))
     }
 
     pub(super) fn field(&mut self, val: &Val, field: u32, span: SpanId) -> R<Val> {
@@ -518,7 +672,8 @@ impl Adapter<'_> {
             ty,
             span: self.span(span),
         };
-        Ok(self.packed_value(e, ty, shape))
+        let logic = val.logic.as_ref().map(|_| spread(MAYBE, &shape));
+        Ok(self.packed_value(e, ty, shape).with_logic(logic))
     }
 
     /// The subtype `ty` for a value of `from`, whose range an open range takes.
@@ -541,7 +696,7 @@ impl Adapter<'_> {
                     node: Node::Expr(e),
                     ty: self.bits(*width, shape.flags(), None),
                     shape,
-                    logic: val.logic,
+                    ..val
                 })
             }
             (Shape::Vector { dim, .. }, Shape::Vector { dim: own, .. }) if dim.len == own.len => {
@@ -558,7 +713,7 @@ impl Adapter<'_> {
                     node: Node::Expr(e),
                     ty,
                     shape,
-                    logic: val.logic,
+                    ..val
                 })
             }
             (Shape::Array { .. } | Shape::Record { .. } | Shape::Vector { .. }, _) => {
@@ -701,19 +856,24 @@ impl Adapter<'_> {
         let elements = self.elements(associations, ty, dim, span)?;
         if let Shape::Array { elem, ty, .. } = &shape {
             let mut items = Vec::with_capacity(elements.len());
+            let mut odd = false;
             for e in elements {
                 let val = self.expr(e)?;
+                odd |= val.odd();
                 items.push(self.fit_to(&val, elem, span)?);
             }
             let ty = *ty;
             let span = self.span(span);
-            return Ok(self.packed_value(Expr::Pattern { items, ty, span }, ty, shape));
+            let val = self.packed_value(Expr::Pattern { items, ty, span }, ty, shape);
+            return Ok(val.with_logic(any_odd(odd)));
         }
         let flags = shape.flags();
         let bit = self.bits(1, flags, None);
         let mut items = Vec::new();
+        let mut logic = Vec::with_capacity(elements.len());
         for run in elements.chunk_by(|a, b| a == b) {
             let val = self.expr(run[0])?;
+            logic.extend(val.elements().iter().take(1).cycle().take(run.len()));
             let a = self.fit(&val, 1, (false, flags.1), span)?;
             let count = super::index(run.len());
             items.push(if count == 1 {
@@ -725,16 +885,12 @@ impl Adapter<'_> {
             });
         }
         if items.is_empty() {
-            return Ok(Val {
-                node: Node::Null,
-                ty: bit,
-                shape,
-                logic: None,
-            });
+            return Ok(Val::new(Node::Null, bit, shape));
         }
         let ty = self.bits(dim.len, flags, None);
         let span = self.span(span);
-        Ok(self.packed_value(Expr::Concat { items, ty, span }, ty, shape))
+        let val = self.packed_value(Expr::Concat { items, ty, span }, ty, shape);
+        Ok(val.with_logic(all_logic(logic)))
     }
 
     fn record_aggregate(
@@ -750,6 +906,7 @@ impl Adapter<'_> {
             return Err(Stop);
         };
         let mut items = Vec::with_capacity(fields.len());
+        let mut odd = false;
         for (i, (_, field)) in fields.iter().enumerate() {
             let chosen = |c: &Choice| matches!(c, Choice::Field(f) if *f as usize == i);
             // The associations by position come first.
@@ -766,11 +923,13 @@ impl Adapter<'_> {
                 return self.refuse(span, "aggregate that leaves out an element");
             };
             let val = self.expr(association.value)?;
+            odd |= val.odd();
             items.push(self.fit_to(&val, field, span)?);
         }
         let ty = *ty;
         let span = self.span(span);
-        Ok(self.packed_value(Expr::Pattern { items, ty, span }, ty, shape.clone()))
+        let val = self.packed_value(Expr::Pattern { items, ty, span }, ty, shape.clone());
+        Ok(val.with_logic(any_odd(odd)))
     }
 
     fn target_aggregate(
@@ -792,5 +951,13 @@ impl Adapter<'_> {
         let ty = self.bits(dim.len, shape.flags(), None);
         let span = self.span(span);
         Ok(self.packed_value(Expr::Concat { items, ty, span }, ty, shape))
+    }
+}
+
+/// [`Val::logic`] of a value of `shape` whose every element is `p`.
+fn spread(p: u8, shape: &Shape) -> Vec<u8> {
+    match shape {
+        Shape::Vector { dim, .. } => vec![p; dim.len as usize],
+        _ => vec![p],
     }
 }

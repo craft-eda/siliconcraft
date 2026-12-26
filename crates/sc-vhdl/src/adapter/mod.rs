@@ -39,6 +39,8 @@ struct Adapter<'a> {
     sources: &'a [Source<'a>],
     ex: Exchange,
     unsupported: Vec<Unsupported>,
+    /// What `unsupported` has.
+    reported: BTreeSet<(String, usize, usize, String)>,
     /// Whether a part was given up, so that a missing entry of `unsupported` is noticed.
     stopped: bool,
     bit_types: BTreeMap<BitsKey, u32>,
@@ -46,17 +48,33 @@ struct Adapter<'a> {
     shapes: BTreeMap<(usize, TypeId), Shape>,
     /// The enumeration types that have their encoding note.
     noted: BTreeSet<String>,
-    /// The syntax tree of each source that was scanned.
-    trees: BTreeMap<usize, SyntaxNode>,
+    /// The entities and architectures of each source that was scanned, in order.
+    trees: BTreeMap<usize, Vec<SyntaxNode>>,
     /// The unit in hand.
     unit: usize,
     module: Module,
     /// The variable of each signal and port of the unit.
     vars: BTreeMap<ObjectId, u32>,
+    /// The place of each block of a `for` generate statement among the blocks of the statement.
+    ordinals: Vec<usize>,
     /// The number of nets made for output ports in the module.
     temps: u32,
     /// The nesting of the expression in hand.
     depth: u32,
+    /// The number of expressions made for the module, also those that were dropped again.
+    made: usize,
+    max_exprs: usize,
+    /// Whether an operand of the call in hand has a metavalue.
+    meta_operand: bool,
+    /// The names of the design entities of the design.
+    entities: BTreeSet<&'a str>,
+}
+
+/// The lengths of the tables of the module, to drop what was made after it.
+struct Mark {
+    exprs: usize,
+    vars: usize,
+    assigns: usize,
 }
 
 /// The exchange of `design`, which has no error.
@@ -65,6 +83,16 @@ pub(crate) fn adapt(
     sources: &[Source<'_>],
     findings: &[Finding],
 ) -> Result<Exchange, Failure> {
+    adapt_within(design, sources, findings, expr::MAX_EXPRS)
+}
+
+/// [`adapt`] with at most `max_exprs` expressions made for each module.
+fn adapt_within(
+    design: &Design,
+    sources: &[Source<'_>],
+    findings: &[Finding],
+    max_exprs: usize,
+) -> Result<Exchange, Failure> {
     let Some(top) = design.top else {
         return Err(Failure::Sources(findings.to_vec()));
     };
@@ -72,6 +100,7 @@ pub(crate) fn adapt(
         offset(source.text.len()).map_err(|e| Failure::Request(format!("{}: {e}", source.path)))?;
     }
     let mut a = Adapter::new(design, sources, findings);
+    a.max_exprs = max_exprs;
     for unit in 0..design.units.len() {
         a.unit(unit);
     }
@@ -143,6 +172,7 @@ impl<'a> Adapter<'a> {
                 top: Vec::new(),
             },
             unsupported: Vec::new(),
+            reported: BTreeSet::new(),
             stopped: false,
             bit_types: BTreeMap::new(),
             composites: Vec::new(),
@@ -152,8 +182,17 @@ impl<'a> Adapter<'a> {
             unit: 0,
             module: empty_module(zero),
             vars: BTreeMap::new(),
+            ordinals: Vec::new(),
             temps: 0,
             depth: 0,
+            made: 0,
+            max_exprs: expr::MAX_EXPRS,
+            meta_operand: false,
+            entities: design
+                .units
+                .iter()
+                .map(|u| u.unit.entity.as_str())
+                .collect(),
         }
     }
 
@@ -167,6 +206,7 @@ impl<'a> Adapter<'a> {
         self.unit = unit;
         self.vars.clear();
         self.temps = 0;
+        self.made = 0;
         let du = self.du();
         let span = self.span(du.unit.entity_span);
         self.module = empty_module(span);
@@ -193,6 +233,7 @@ impl<'a> Adapter<'a> {
                 }
             }
         }
+        self.ordinals = structure::ordinals(&du.unit.regions);
         self.params();
         self.objects();
         self.blocks();
@@ -213,6 +254,7 @@ impl<'a> Adapter<'a> {
     fn close(&mut self, done: &R<()>) {
         self.stopped |= done.is_err();
         self.depth = 0;
+        self.meta_operand = false;
     }
 
     /// The place of `id` in the caller's sources. A place in a bundled package, which has no
@@ -253,13 +295,13 @@ impl<'a> Adapter<'a> {
         range: std::ops::Range<usize>,
         construct: String,
     ) {
-        let entry = Unsupported {
-            construct,
-            path: path.clone(),
-            range,
-        };
-        if !self.unsupported.contains(&entry) {
-            self.unsupported.push(entry);
+        let key = (path.to_string(), range.start, range.end, construct.clone());
+        if self.reported.insert(key) {
+            self.unsupported.push(Unsupported {
+                construct,
+                path: path.clone(),
+                range,
+            });
         }
     }
 
@@ -278,7 +320,23 @@ impl<'a> Adapter<'a> {
         });
     }
 
+    fn mark(&self) -> Mark {
+        Mark {
+            exprs: self.module.exprs.len(),
+            vars: self.module.vars.len(),
+            assigns: self.module.assigns.len(),
+        }
+    }
+
+    /// Drops what was made after `mark` and that nothing uses.
+    fn back(&mut self, mark: &Mark) {
+        self.module.exprs.truncate(mark.exprs);
+        self.module.vars.truncate(mark.vars);
+        self.module.assigns.truncate(mark.assigns);
+    }
+
     fn push(&mut self, e: Expr) -> u32 {
+        self.made += 1;
         self.module.exprs.push(e);
         index(self.module.exprs.len() - 1)
     }
@@ -332,7 +390,29 @@ fn diag(finding: &Finding, sources: usize) -> SlangDiag {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, reason = "test code")]
+
     use super::*;
+
+    #[test]
+    fn a_module_with_too_many_expressions_is_refused_where_it_passes_the_limit() {
+        let source = Source {
+            library: "work",
+            path: "top.vhd",
+            text: "entity top is port (a : in bit; q : out bit); end;
+                   architecture rtl of top is type mem is array (1 to 9) of integer;
+                   signal m : mem := (others => 7); begin q <= a and a and a; end;",
+        };
+        let sources = [source];
+        let (design, findings) = crate::design(&sources, "work", "top").unwrap();
+        let run = |limit| adapt_within(&design, &sources, &findings, limit);
+        assert!(run(20).is_ok());
+        let Err(Failure::Unsupported(all)) = run(5) else {
+            panic!("a module of more than 5 expressions is mapped");
+        };
+        assert_eq!(all[0].construct, "module with more than 5 expressions");
+        assert_eq!(&source.text[all[0].range.clone()], "m");
+    }
 
     #[test]
     fn an_offset_above_32_bits_is_an_error() {

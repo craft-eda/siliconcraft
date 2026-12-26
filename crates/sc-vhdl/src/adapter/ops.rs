@@ -5,9 +5,12 @@ use downto::design::{
 };
 use sc_frontend::exchange::model::{BinOp, Expr, UnaryOp as XUnary};
 
-use super::expr::{Node, Val};
+use super::expr::{DRIVEN, MAYBE, Node, Val, all_logic};
 use super::shape::{Class, Dim, LOGIC_ANY, LOGIC_ONE, LOGIC_WEAK, LOGIC_ZERO, Shape, part};
-use super::{Adapter, R, Stop};
+use super::{Adapter, Mark, R, Stop};
+
+/// Why a comparison is refused.
+const UNSURE: &str = "comparison with a value that can be a metavalue";
 
 /// The most comparisons that an equality of composite values is written as.
 const MAX_LEAVES: usize = 4096;
@@ -39,19 +42,84 @@ impl Relation {
     }
 }
 
-/// A shift or rotation to the left or right.
+/// A shift or rotation. A negative number of places shifts the other way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shift {
     Left,
     Right,
-    /// To the right with copies of the sign bit.
+    /// To the left; the other way it is [`Shift::RightSigned`].
+    LeftSigned,
+    /// To the right with copies of the sign bit; the other way it is [`Shift::Left`].
     RightSigned,
     RotateLeft,
     RotateRight,
 }
 
+impl Shift {
+    fn reversed(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right | Self::RightSigned => Self::Left,
+            Self::LeftSigned => Self::RightSigned,
+            Self::RotateLeft => Self::RotateRight,
+            Self::RotateRight => Self::RotateLeft,
+        }
+    }
+}
+
+/// How the elements at one place of two arrays compare.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pair {
+    Same,
+    Different,
+    /// Their bits decide.
+    Bits,
+    /// The exchange cannot decide it.
+    Unknown,
+}
+
+/// Two elements for the predefined `=`, which compares the values of the type (IEEE 1076-2008
+/// 9.2.3).
+fn equal_pair(x: u8, y: u8) -> Pair {
+    let bit = |p| [LOGIC_ZERO, LOGIC_ONE].contains(&p);
+    match (x, y) {
+        (MAYBE, _) | (_, MAYBE) => Pair::Unknown,
+        (DRIVEN, DRIVEN) => Pair::Bits,
+        (DRIVEN, p) | (p, DRIVEN) if bit(p) => Pair::Bits,
+        // The exchange holds the weak values as 0 and 1.
+        (DRIVEN, p) | (p, DRIVEN) if LOGIC_WEAK.contains(&p) => Pair::Unknown,
+        _ if x == y => Pair::Same,
+        _ => Pair::Different,
+    }
+}
+
+/// Two elements for `?=` and `std_match`, where `'-'` matches any value.
+fn match_pair(x: u8, y: u8) -> Pair {
+    let plain = |p| [LOGIC_ZERO, LOGIC_ONE, DRIVEN].contains(&p);
+    if x == LOGIC_ANY || y == LOGIC_ANY {
+        Pair::Same
+    } else if plain(x) && plain(y) {
+        Pair::Bits
+    } else {
+        Pair::Unknown
+    }
+}
+
 impl Adapter<'_> {
     pub(super) fn call(&mut self, call: &Call, e: &design::Expr) -> R<Val> {
+        let outer = std::mem::take(&mut self.meta_operand);
+        let mut val = self.operation(call, e)?;
+        let meta = std::mem::replace(&mut self.meta_operand, outer);
+        // The result can have a metavalue where an operand has one. An operation that decides it
+        // sets the elements itself.
+        if val.logic.is_none() && meta && val.shape.flags().1 {
+            val.logic = Some(vec![MAYBE; val.elements().len()]);
+        }
+        val.logic = val.logic.and_then(all_logic);
+        Ok(val)
+    }
+
+    fn operation(&mut self, call: &Call, e: &design::Expr) -> R<Val> {
         let span = e.span;
         let operation = match &call.callee {
             Callee::Operation(operation) => operation,
@@ -67,7 +135,8 @@ impl Adapter<'_> {
             (Operation::Predefined(name), [a, b])
                 if matches!(name.as_str(), "minimum" | "maximum") =>
             {
-                self.extreme(name.as_str() == "maximum", *a, *b, span)
+                let vals = [self.expr(*a)?, self.expr(*b)?];
+                self.extreme(name.as_str() == "maximum", false, vals, span)
             }
             (Operation::Attribute { attribute, .. }, [a])
                 if matches!(attribute.as_str(), "pos" | "val") =>
@@ -120,12 +189,11 @@ impl Adapter<'_> {
             return self.refuse(span, format!("attribute `{attribute}` of a composite type"));
         };
         let e = self.fit(val, width, result.flags(), span)?;
-        Ok(Val {
-            node: Node::Expr(e),
-            ty: self.bits(width, result.flags(), None),
-            shape: result,
-            logic: None,
-        })
+        Ok(Val::new(
+            Node::Expr(e),
+            self.bits(width, result.flags(), None),
+            result,
+        ))
     }
 
     /// An operation whose operands and result have `width` bits.
@@ -164,6 +232,15 @@ impl Adapter<'_> {
             }
         );
         match op {
+            UnaryOp::Condition if a.logic.is_some() => match a.elements()[..] {
+                [MAYBE] => self.refuse(span, "condition of a value that can be a metavalue"),
+                [DRIVEN] => Err(Stop),
+                [p] => {
+                    let on = p == LOGIC_ONE || p == LOGIC_WEAK[1];
+                    Ok(self.bit(on, Shape::BOOLEAN, span))
+                }
+                _ => Err(Stop),
+            },
             UnaryOp::Condition => {
                 let one = self.bit(true, a.shape.clone(), span);
                 self.arithmetic(
@@ -178,7 +255,7 @@ impl Adapter<'_> {
             UnaryOp::Not => self.not(&a, span),
             UnaryOp::Plus => Ok(a),
             UnaryOp::Minus if integer => self.negated(&a, 32, span),
-            UnaryOp::Abs if integer => self.magnitude(id, &a, 32, span),
+            UnaryOp::Abs if integer => self.magnitude(a, 32, span),
             UnaryOp::Minus | UnaryOp::Abs => self.refuse(span, "sign operator of this type"),
             UnaryOp::And => self.reduce(XUnary::AndR, &a, span),
             UnaryOp::Or => self.reduce(XUnary::OrR, &a, span),
@@ -225,14 +302,14 @@ impl Adapter<'_> {
         ))
     }
 
-    /// `abs a`: the negated value when `a` is negative. `id` is the operand, which is written
-    /// once for each of its three uses.
-    pub(super) fn magnitude(&mut self, id: ExprId, a: &Val, width: u32, span: SpanId) -> R<Val> {
+    /// `abs a`: the negated value when `a` is negative.
+    pub(super) fn magnitude(&mut self, a: Val, width: u32, span: SpanId) -> R<Val> {
+        let a = self.once(a, span)?;
         let zero = self.integer(0, span);
-        let negative = self.compare(Relation::Lt, a, &zero, span)?;
-        let again = self.expr(id)?;
+        let negative = self.compare(Relation::Lt, &a, &zero, span)?;
+        let again = self.again(&a);
         let negated = self.negated(&again, width, span)?;
-        let plain = self.expr(id)?;
+        let plain = self.again(&a);
         self.choose(&negative, &negated, &plain, span)
     }
 
@@ -256,39 +333,50 @@ impl Adapter<'_> {
         Ok(self.packed_value(e, ty, a.shape.clone()))
     }
 
-    /// `minimum` and `maximum` of two values that `<` compares.
-    pub(super) fn extreme(&mut self, max: bool, a: ExprId, b: ExprId, span: SpanId) -> R<Val> {
-        let (x, y) = (self.expr(a)?, self.expr(b)?);
+    /// `minimum` and `maximum` of two values that `<` compares, as numbers or in the predefined
+    /// order. The result is one of the operands, so its index range is that of either.
+    pub(super) fn extreme(
+        &mut self,
+        max: bool,
+        numbers: bool,
+        [x, y]: [Val; 2],
+        span: SpanId,
+    ) -> R<Val> {
         self.ordered(&x, &y, span)?;
-        let (wx, wy) = (x.shape.width(), y.shape.width());
-        let less = self.compare(Relation::Lt, &x, &y, span)?;
-        let (x, y) = (self.expr(a)?, self.expr(b)?);
-        // The result has the width that holds both operands.
-        let width = wx.max(wy).unwrap_or(1) + 1;
-        let (signed, four) = x.shape.flags();
-        let signed = signed || y.shape.flags().0;
-        let is_vector = matches!(x.shape, Shape::Vector { .. });
-        let width = if is_vector { width - 1 } else { width };
-        let shape = resized(&x.shape, width, signed);
-        let fitted = self.fit(&x, width, (signed, four), span)?;
-        let x = Val {
-            node: Node::Expr(fitted),
-            ty: self.bits(width, (signed, four), None),
-            shape: shape.clone(),
-            logic: None,
-        };
-        let fitted = self.fit(&y, width, (signed, four), span)?;
-        let y = Val {
-            node: Node::Expr(fitted),
-            ty: x.ty,
-            shape,
-            logic: None,
-        };
-        if max {
-            self.choose(&less, &y, &x, span)
+        let (x, y) = (self.once(x, span)?, self.once(y, span)?);
+        let less = if numbers {
+            self.compare(Relation::Lt, &x, &y, span)?
         } else {
-            self.choose(&less, &x, &y, span)
+            self.unsigned_order(Relation::Lt, &x, &y, span)?
+        };
+        // The result has the width that holds both operands.
+        let ((sx, fx), (sy, fy)) = (x.shape.flags(), y.shape.flags());
+        let width = x.shape.width().max(y.shape.width()).unwrap_or(1) + u32::from(sx != sy);
+        let flags = (sx || sy, fx || fy);
+        let mut fitted = [None, None];
+        for (side, val) in fitted.iter_mut().zip([&x, &y]) {
+            let val = self.again(val);
+            let node = self.fit(&val, width, flags, span)?;
+            let shape = resized(&val.shape, width, flags.0);
+            *side = Some(Val::new(
+                Node::Expr(node),
+                self.bits(width, flags, None),
+                shape,
+            ));
         }
+        let [Some(a), Some(b)] = fitted else {
+            return Err(Stop);
+        };
+        let mut val = if max {
+            self.choose(&less, &b, &a, span)?
+        } else {
+            self.choose(&less, &a, &b, span)?
+        };
+        if let (Shape::Vector { dim: l, .. }, Shape::Vector { dim: r, .. }) = (&x.shape, &y.shape) {
+            val = val.ranged(*l);
+            val.loose = x.loose || y.loose || l != r;
+        }
+        Ok(val)
     }
 
     /// `a op b`, with the bits of `b` for each element of `a` when `b` is a scalar and `a` is
@@ -390,14 +478,25 @@ impl Adapter<'_> {
         Ok(self.as_boolean(val))
     }
 
-    /// Whether a constant operand has a value that no driven bit has. Such a comparison has one
-    /// result; the weak values are refused, since the exchange holds them as 0 and 1.
+    /// Whether an operand of a comparison of numbers has a metavalue, which decides it. The
+    /// weak values are refused, since the exchange holds them as 0 and 1.
     pub(super) fn meta(&mut self, vals: [&Val; 2], span: SpanId) -> R<bool> {
-        let positions = || vals.iter().filter_map(|v| v.logic.as_ref()).flatten();
-        if positions().any(|p| LOGIC_WEAK.contains(p)) {
+        let has = |p: fn(&u8) -> bool| {
+            vals.iter()
+                .filter_map(|v| v.logic.as_ref())
+                .flatten()
+                .any(p)
+        };
+        if has(|p| LOGIC_WEAK.contains(p)) {
             return self.refuse(span, "comparison with the weak values 'L' and 'H'");
         }
-        Ok(positions().any(|p| ![LOGIC_ZERO, LOGIC_ONE].contains(p)))
+        if has(|p| ![LOGIC_ZERO, LOGIC_ONE, DRIVEN, MAYBE].contains(p)) {
+            return Ok(true);
+        }
+        if has(|p| *p == MAYBE) {
+            return self.refuse(span, UNSURE);
+        }
+        Ok(false)
     }
 
     /// Refuses operands whose predefined order is not that of their bits as a number.
@@ -447,7 +546,8 @@ impl Adapter<'_> {
                 self.unsigned_order(relation, &a, &b, span)
             }
             BinaryOp::MatchEq | BinaryOp::MatchNe => {
-                let val = self.matching(op == BinaryOp::MatchEq, left, right, span)?;
+                let vals = [self.expr(left)?, self.expr(right)?];
+                let val = self.matching(op == BinaryOp::MatchEq, vals, span)?;
                 self.as_type_of(&val, e)
             }
             BinaryOp::MatchLt | BinaryOp::MatchLe | BinaryOp::MatchGt | BinaryOp::MatchGe => {
@@ -464,10 +564,16 @@ impl Adapter<'_> {
                 let val = self.compare(relation, &a, &b, span)?;
                 self.as_type_of(&val, e)
             }
-            BinaryOp::Sll => self.shift(Shift::Left, left, right, span),
-            BinaryOp::Srl => self.shift(Shift::Right, left, right, span),
-            BinaryOp::Rol => self.shift(Shift::RotateLeft, left, right, span),
-            BinaryOp::Ror => self.shift(Shift::RotateRight, left, right, span),
+            BinaryOp::Sll | BinaryOp::Srl | BinaryOp::Rol | BinaryOp::Ror => {
+                let (a, count) = (self.expr(left)?, self.expr(right)?);
+                let shift = match op {
+                    BinaryOp::Sll => Shift::Left,
+                    BinaryOp::Srl => Shift::Right,
+                    BinaryOp::Rol => Shift::RotateLeft,
+                    _ => Shift::RotateRight,
+                };
+                self.shift(shift, a, &count, span)
+            }
             // They fill with the last element, not with '0' (IEEE 1076-2008 9.2.4).
             BinaryOp::Sla | BinaryOp::Sra => {
                 self.refuse(span, "predefined arithmetic shift of an array")
@@ -499,32 +605,39 @@ impl Adapter<'_> {
     pub(super) fn as_type_of(&mut self, val: &Val, e: &design::Expr) -> R<Val> {
         let shape = self.known_shape(self.unit, e.ty, e.span)?;
         let node = self.fit(val, 1, shape.flags(), e.span)?;
-        Ok(Val {
-            node: Node::Expr(node),
-            ty: self.bits(1, shape.flags(), None),
-            shape,
-            logic: None,
-        })
+        // A relation gives '0' or '1' for bits that are driven.
+        Ok(
+            Val::new(Node::Expr(node), self.bits(1, shape.flags(), None), shape)
+                .with_logic(Some(vec![DRIVEN])),
+        )
     }
 
     /// The predefined `=` and `/=`, on the leaves of composite values.
     fn equality(&mut self, equal: bool, left: ExprId, right: ExprId, span: SpanId) -> R<Val> {
-        let mark = self.module.exprs.len();
+        let mark = self.mark();
         let (a, b) = (self.expr(left)?, self.expr(right)?);
         if a.shape.width().is_some() && b.shape.width().is_some() {
-            return self.equal_bits(equal, (&a, &b), mark, span);
+            return self.equal_bits(equal, (a, b), Some(&mark), span);
         }
-        self.module.exprs.truncate(mark);
         let mut leaves = Vec::new();
         if let Err(e) = paths(&a.shape, &b.shape, &mut Vec::new(), &mut leaves) {
             return self.refuse(span, e);
         }
+        let mut sides = Vec::with_capacity(2);
+        for (id, val) in [(left, a), (right, b)] {
+            let constant = self.constant_of(id);
+            let val = if constant.is_some() {
+                val
+            } else {
+                self.once(val, span)?
+            };
+            sides.push((val, constant));
+        }
         let mut all: Option<Val> = None;
         for path in leaves {
-            let mark = self.module.exprs.len();
-            let x = self.leaf(left, &path, span)?;
-            let y = self.leaf(right, &path, span)?;
-            let one = self.equal_bits(equal, (&x, &y), mark, span)?;
+            let x = self.leaf(&sides[0], &path, span)?;
+            let y = self.leaf(&sides[1], &path, span)?;
+            let one = self.equal_bits(equal, (x, y), None, span)?;
             all = Some(match all {
                 None => one,
                 Some(all) => {
@@ -539,44 +652,94 @@ impl Adapter<'_> {
         all.ok_or(Stop)
     }
 
-    /// `=` or `/=` of two packed values, whose expressions start at `mark`.
+    /// `=` or `/=` of two packed values. When their constants decide it, what was made after
+    /// `mark` is dropped.
     fn equal_bits(
         &mut self,
         equal: bool,
-        (a, b): (&Val, &Val),
-        mark: usize,
+        (a, b): (Val, Val),
+        mark: Option<&Mark>,
         span: SpanId,
     ) -> R<Val> {
         let lengths = match (&a.shape, &b.shape) {
             (Shape::Vector { dim: l, .. }, Shape::Vector { dim: r, .. }) => (l.len, r.len),
             _ => (1, 1),
         };
+        let relation = if equal { Relation::Eq } else { Relation::Ne };
         // Arrays of different length differ, and two null arrays are equal (IEEE 1076-2008
         // 9.2.3).
         let decided = if lengths.0 != lengths.1 {
-            Some(false)
+            false
         } else if lengths.0 == 0 {
-            Some(true)
-        } else if self.meta([a, b], span)? {
-            Some(false)
+            true
         } else {
-            None
+            if a.logic.is_none() && b.logic.is_none() {
+                return self.compare(relation, &a, &b, span);
+            }
+            let pairs = pairs(&a, &b, equal_pair);
+            if pairs.contains(&Pair::Different) {
+                false
+            } else if pairs.contains(&Pair::Unknown) {
+                let weak = |v: &Val| v.elements().iter().any(|p| LOGIC_WEAK.contains(p));
+                let why = if weak(&a) || weak(&b) {
+                    "comparison with the weak values 'L' and 'H'"
+                } else {
+                    UNSURE
+                };
+                return self.refuse(span, why);
+            } else if pairs.iter().all(|p| *p == Pair::Bits) {
+                return self.compare(relation, &a, &b, span);
+            } else if !pairs.contains(&Pair::Bits) {
+                true
+            } else {
+                return self.masked(relation, (a, b), &pairs, span);
+            }
         };
-        if let Some(same) = decided {
-            self.module.exprs.truncate(mark);
-            return Ok(self.bit(same == equal, Shape::BOOLEAN, span));
+        if let Some(mark) = mark {
+            self.back(mark);
         }
-        let relation = if equal { Relation::Eq } else { Relation::Ne };
-        self.compare(relation, a, b, span)
+        Ok(self.bit(decided == equal, Shape::BOOLEAN, span))
     }
 
-    /// The leaf at `path` of the composite expression `id`; that of a constant is a constant.
-    fn leaf(&mut self, id: ExprId, path: &[u32], span: SpanId) -> R<Val> {
-        let mark = self.module.exprs.len();
-        let mut val = self.expr(id)?;
-        if let Some(mut value) = self.constant_of(id) {
-            self.module.exprs.truncate(mark);
-            let mut shape = val.shape;
+    /// `=` or `/=` of the elements that [`Pair::Bits`] says, which are not all and not none.
+    fn masked(
+        &mut self,
+        relation: Relation,
+        (a, b): (Val, Val),
+        pairs: &[Pair],
+        span: SpanId,
+    ) -> R<Val> {
+        let (a, b) = (self.once(a, span)?, self.once(b, span)?);
+        let len = super::index(pairs.len());
+        let mut parts = [Vec::new(), Vec::new()];
+        let (mut place, mut width) = (0, 0);
+        for run in pairs.chunk_by(|x, y| (*x == Pair::Bits) == (*y == Pair::Bits)) {
+            let count = super::index(run.len());
+            place += count;
+            if run[0] != Pair::Bits {
+                continue;
+            }
+            width += count;
+            for (side, val) in parts.iter_mut().zip([&a, &b]) {
+                let val = self.again(val);
+                side.push(self.low_bits(&val, len - place, count, span)?);
+            }
+        }
+        let shape = Shape::Vector {
+            elem: Class::Logic,
+            signed: false,
+            dim: Dim::down(width),
+        };
+        let [x, y] = parts.map(|items| self.joined(items, width, shape.clone(), span));
+        self.compare(relation, &x, &y, span)
+    }
+
+    /// The leaf at `path` of a composite value, which [`Adapter::once`] made; that of a constant
+    /// is a constant.
+    fn leaf(&mut self, side: &(Val, Option<Value>), path: &[u32], span: SpanId) -> R<Val> {
+        if let (val, Some(constant)) = side {
+            let mut value = constant.clone();
+            let mut shape = val.shape.clone();
             for &step in path {
                 value = part(&value, step as usize).ok_or(Stop)?;
                 shape = match shape {
@@ -589,6 +752,7 @@ impl Adapter<'_> {
             }
             return self.constant(&value, &shape, span);
         }
+        let mut val = self.again(&side.0);
         for &step in path {
             val = match &val.shape {
                 Shape::Array { dim, .. } => {
@@ -632,10 +796,9 @@ impl Adapter<'_> {
         }
     }
 
-    /// `?=` and `?/=` of two values of one length: a `'-'` of a constant matches any bit
-    /// (IEEE 1076-2008 9.2.3). The result is one two-state bit.
-    pub(super) fn matching(&mut self, equal: bool, l: ExprId, r: ExprId, span: SpanId) -> R<Val> {
-        let (a, b) = (self.expr(l)?, self.expr(r)?);
+    /// `?=` and `?/=` of two values of one length: a `'-'` matches any value (IEEE 1076-2008
+    /// 9.2.3). The result is one two-state bit.
+    pub(super) fn matching(&mut self, equal: bool, [a, b]: [Val; 2], span: SpanId) -> R<Val> {
         let (Some(width), Some(other)) = (a.shape.width(), b.shape.width()) else {
             return self.refuse(span, "matching relation of composite values");
         };
@@ -645,102 +808,111 @@ impl Adapter<'_> {
                 "matching relation of arrays of different or no length",
             );
         }
-        // The exchange has its wildcards on the right.
-        let (a, b) = if a.logic.is_some() { (b, a) } else { (a, b) };
-        if a.logic.is_some() {
-            return self.refuse(span, "matching relation of two constants");
-        }
-        let any = self.wildcards(&b, span)?;
-        let op = match (any, equal) {
-            (true, true) => BinOp::Weq,
-            (true, false) => BinOp::Wne,
-            (false, true) => BinOp::Eq,
-            (false, false) => BinOp::Ne,
-        };
-        let flags = (false, a.shape.flags().1);
-        let val = self.arithmetic(op, (&a, &b), (width, flags), Shape::BOOLEAN, span)?;
-        Ok(self.as_boolean(val))
-    }
-
-    /// Whether the constant `val` has a `'-'`; any other value than that, `'0'` and `'1'` is
-    /// refused.
-    pub(super) fn wildcards(&mut self, val: &Val, span: SpanId) -> R<bool> {
-        let positions = val.logic.as_deref().unwrap_or_default();
-        if positions
-            .iter()
-            .any(|p| ![LOGIC_ZERO, LOGIC_ONE, LOGIC_ANY].contains(p))
-        {
+        let relation = if equal { Relation::Eq } else { Relation::Ne };
+        let pairs = pairs(&a, &b, match_pair);
+        if pairs.contains(&Pair::Unknown) {
             return self.refuse(span, "matching with a value other than '0', '1' and '-'");
         }
-        Ok(positions.contains(&LOGIC_ANY))
+        if !pairs.contains(&Pair::Bits) {
+            return Ok(self.bit(equal, Shape::BOOLEAN, span));
+        }
+        let flags = (false, a.shape.flags().1);
+        if pairs.iter().all(|p| *p == Pair::Bits) {
+            let val = self.arithmetic(
+                relation.op(),
+                (&a, &b),
+                (width, flags),
+                Shape::BOOLEAN,
+                span,
+            )?;
+            return Ok(self.as_boolean(val));
+        }
+        // The exchange has its wildcards in a constant on the right.
+        let (a, b) = if self.is_constant(&a) { (b, a) } else { (a, b) };
+        if self.is_constant(&b) && a.logic.is_none() {
+            let op = if equal { BinOp::Weq } else { BinOp::Wne };
+            let val = self.arithmetic(op, (&a, &b), (width, flags), Shape::BOOLEAN, span)?;
+            return Ok(self.as_boolean(val));
+        }
+        self.masked(relation, (a, b), &pairs, span)
     }
 
-    /// A shift of `l` by `r` places; a negative number shifts the other way.
-    pub(super) fn shift(&mut self, shift: Shift, l: ExprId, r: ExprId, span: SpanId) -> R<Val> {
-        let count = self.expr(r)?;
-        let shift = match (count.node, shift) {
-            (Node::Integer(n, _), _) if n >= 0 => shift,
-            (Node::Integer(..), Shift::Left) => Shift::Right,
-            (Node::Integer(..), Shift::Right) => Shift::Left,
-            (Node::Integer(..), Shift::RotateLeft) => Shift::RotateRight,
-            (Node::Integer(..), Shift::RotateRight) => Shift::RotateLeft,
-            (Node::Integer(..), Shift::RightSigned) => {
-                return self.refuse(span, "arithmetic shift by a negative number");
-            }
+    fn is_constant(&self, val: &Val) -> bool {
+        matches!(val.node, Node::Expr(e)
+            if matches!(self.module.exprs[e as usize], Expr::Const { .. }))
+    }
+
+    /// A shift of `val` by `count` places. The result has the index range of `val`.
+    pub(super) fn shift(&mut self, shift: Shift, val: Val, count: &Val, span: SpanId) -> R<Val> {
+        let shift = match count.node {
+            Node::Integer(n, _) if n < 0 => shift.reversed(),
+            Node::Integer(..) => shift,
             _ if count.shape.flags().0 => {
                 return self.refuse(span, "shift by a number that can be negative");
             }
             _ => shift,
         };
+        let Shape::Vector { dim, .. } = val.shape else {
+            return self.refuse(span, "shift of a value that is no vector");
+        };
+        if dim.len == 0 {
+            return self.refuse(span, "shift of a null array");
+        }
         if matches!(shift, Shift::RotateLeft | Shift::RotateRight) {
             let Node::Integer(n, _) = count.node else {
                 return self.refuse(span, "rotation by a number that is not static");
             };
-            return self.rotate(l, shift == Shift::RotateLeft, n.unsigned_abs(), span);
+            return self.rotate(val, dim, shift == Shift::RotateLeft, n.unsigned_abs(), span);
         }
-        let val = self.expr(l)?;
-        let Shape::Vector { dim, .. } = val.shape else {
-            return self.refuse(span, "shift of a value that is no vector");
-        };
         let signed = shift == Shift::RightSigned;
         let flags = (signed || val.shape.flags().0, val.shape.flags().1);
-        let a = self.fit(&val, dim.len.max(1), flags, span)?;
+        let a = self.fit(&val, dim.len, flags, span)?;
         let count = match count.node {
+            // A shift by the length is one by any larger number.
             Node::Integer(n, at) => {
-                let n = i64::try_from(n.unsigned_abs()).unwrap_or(i64::MAX);
-                self.integer(n, at)
+                let n = n.unsigned_abs().min(u64::from(dim.len));
+                self.integer(i64::try_from(n).unwrap_or(i64::MAX), at)
             }
-            _ => count,
+            _ => count.clone(),
         };
         let b = self.node(&count, span)?;
         let ty = self.bits(dim.len, flags, None);
-        let span = self.span(span);
+        let at = self.span(span);
         let op = match shift {
-            Shift::Left => BinOp::Shl,
+            Shift::Left | Shift::LeftSigned => BinOp::Shl,
             Shift::RightSigned => BinOp::Ashr,
             _ => BinOp::Shr,
         };
-        Ok(self.packed_value(Expr::Binary { op, a, b, ty, span }, ty, val.shape))
+        let e = Expr::Binary {
+            op,
+            a,
+            b,
+            ty,
+            span: at,
+        };
+        let loose = val.loose;
+        Ok(Val {
+            loose,
+            ..self.packed_value(e, ty, val.shape)
+        })
     }
 
-    fn rotate(&mut self, id: ExprId, left: bool, n: u64, span: SpanId) -> R<Val> {
-        let first = self.expr(id)?;
-        let Shape::Vector { dim, .. } = first.shape else {
-            return self.refuse(span, "rotation of a value that is no vector");
-        };
-        if dim.len == 0 {
-            return Ok(first);
-        }
+    fn rotate(&mut self, val: Val, dim: Dim, left: bool, n: u64, span: SpanId) -> R<Val> {
         // Fits: it is less than `dim.len`.
         let n = u32::try_from(n % u64::from(dim.len)).unwrap_or(0);
         let left = if left { n } else { (dim.len - n) % dim.len };
         if left == 0 {
-            return Ok(first);
+            return Ok(val);
         }
+        let first = self.once(val, span)?;
+        let second = self.again(&first);
         let low = self.low_bits(&first, 0, dim.len - left, span)?;
-        let second = self.expr(id)?;
         let high = self.low_bits(&second, dim.len - left, left, span)?;
-        Ok(self.joined(vec![low, high], dim.len, first.shape, span))
+        let loose = first.loose;
+        Ok(Val {
+            loose,
+            ..self.joined(vec![low, high], dim.len, first.shape, span)
+        })
     }
 
     /// The `width` bits of the packed value `val` from bit `lo` up.
@@ -779,6 +951,7 @@ impl Adapter<'_> {
         let (a, b) = (self.expr(left)?, self.expr(right)?);
         let mut width = 0;
         let mut items = Vec::new();
+        let mut logic = Vec::new();
         for val in [&a, &b] {
             let own = match &val.shape {
                 Shape::Vector { dim, .. } => dim.len,
@@ -791,6 +964,7 @@ impl Adapter<'_> {
             width += own;
             if own > 0 {
                 items.push(self.node(val, span)?);
+                logic.extend(val.elements());
             }
         }
         let ty = *e.ty.known().ok_or(Stop)?;
@@ -809,12 +983,7 @@ impl Adapter<'_> {
             );
         }
         match &*items {
-            [] => Ok(Val {
-                node: Node::Null,
-                ty: 0,
-                shape,
-                logic: None,
-            }),
+            [] => Ok(Val::new(Node::Null, 0, shape)),
             // A null array adds nothing, so the other operand is the value.
             [_] => {
                 let val = if a.shape.width() == Some(0) { b } else { a };
@@ -825,14 +994,11 @@ impl Adapter<'_> {
                 } else {
                     self.bits(width, shape.flags(), None)
                 };
-                Ok(Val {
-                    node: Node::Expr(e),
-                    ty,
-                    shape,
-                    logic: val.logic,
-                })
+                Ok(Val::new(Node::Expr(e), ty, shape).with_logic(Some(logic)))
             }
-            _ => Ok(self.joined(items, width, shape, span)),
+            _ => Ok(self
+                .joined(items, width, shape, span)
+                .with_logic(Some(logic))),
         }
     }
 
@@ -882,6 +1048,12 @@ pub(super) fn resized(shape: &Shape, width: u32, signed: bool) -> Shape {
         },
         Shape::Array { .. } | Shape::Record { .. } => shape.clone(),
     }
+}
+
+/// How each element of `a` compares with that of `b` at its place.
+fn pairs(a: &Val, b: &Val, pair: fn(u8, u8) -> Pair) -> Vec<Pair> {
+    let (a, b) = (a.elements(), b.elements());
+    a.iter().zip(&b).map(|(&x, &y)| pair(x, y)).collect()
 }
 
 /// The paths to the packed leaves of two composite shapes, by position. The error says why the
