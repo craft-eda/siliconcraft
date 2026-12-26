@@ -203,6 +203,15 @@ pub enum Action {
         #[arg(long)]
         check: bool,
     },
+    /// Prints the run folder of the place-and-route sweep of a commit (its commit time and the
+    /// target, under the logs folder), the same for every attempt of the nightly on it.
+    PnrDir {
+        /// The commit.
+        #[arg(long)]
+        sha: String,
+        #[arg(long, value_enum, default_value = "sky130")]
+        kit: kit::Kit,
+    },
     /// Writes the result file of a place-and-route sweep that was stopped before its end (the
     /// machine was lost, the emergency stop) from the `sweep-head.json` and `rows.jsonl` of its
     /// run folder: the rows that exist, and the designs that have none in `missing`. Does nothing
@@ -537,6 +546,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
     }
     match action {
         Action::Manifest { check } => rtl_bench::run(root, &set::package()?, *check),
+        Action::PnrDir { sha, kit } => pnr::print_run_dir(root, sha, *kit),
         Action::PnrAssemble {
             run_dir,
             record,

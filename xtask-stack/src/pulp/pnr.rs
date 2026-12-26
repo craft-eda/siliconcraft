@@ -4921,6 +4921,30 @@ fn flow_cts_and_wire(
     Ok((cts, wire))
 }
 
+/// The run folder of the sweep of a commit, relative to the workspace root: the folder name is
+/// the commit time and the target, so every attempt of a nightly on that commit has the same one
+/// (`--run-dir`, `--resume`, `bench rows`).
+pub(crate) fn run_dir_of(commit_secs: u64, kit: Kit) -> PathBuf {
+    PathBuf::from(super::set::logs_dir()).join(format!(
+        "{}-{}",
+        utc_stamp(commit_secs),
+        target(kit)
+    ))
+}
+
+/// Prints the run folder of the sweep on `sha` (`bench corpus pnr-dir`).
+///
+/// # Errors
+/// The commit is unknown.
+pub(crate) fn print_run_dir(root: &Path, sha: &str, kit: Kit) -> Result<()> {
+    let secs = git(root, &["show", "-s", "--format=%ct", sha]);
+    let secs: u64 = secs
+        .parse()
+        .with_context(|| format!("no commit time for `{sha}`"))?;
+    println!("{}", run_dir_of(secs, kit).display());
+    Ok(())
+}
+
 /// Writes the result file of a sweep that was stopped from the head and the rows of its run
 /// folder (`bench corpus pnr-assemble`), and its summary. A sweep that has its result file does
 /// nothing.
@@ -9276,6 +9300,21 @@ mod tests {
         );
         assert_eq!((at("flatten"), at("floorplan"), at("global")), (1, 2, 2));
         assert_eq!(stage_of("timing_route"), Some("routing"));
+    }
+
+    #[test]
+    fn the_run_folder_of_a_commit_is_named_by_its_time_and_the_target() {
+        // 2026-12-26T00:00:00Z
+        let d = run_dir_of(1_798_243_200, Kit::Sky130);
+        assert_eq!(
+            d,
+            Path::new(&super::super::set::logs_dir()).join("20261226T000000Z-sc-pnr-sky130")
+        );
+        assert!(
+            run_dir_of(1_798_243_200, Kit::Asap7)
+                .to_string_lossy()
+                .ends_with("-sc-pnr-asap7")
+        );
     }
 
     #[test]

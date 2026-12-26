@@ -155,9 +155,7 @@ jobs:
       # The run folder is named by the commit alone, so the next attempt of the run finds the
       # rows of this one under the same name.
       - name: Name the run folder
-        run: |
-          stamp=$(TZ=UTC git show -s --date=format-local:%Y%m%dT%H%M%SZ --format=%cd "$SHA")
-          echo "RUN_DIR=out/corpus/pulp/${stamp}-sc-pnr-sky130" >> "$GITHUB_ENV"
+        run: echo "RUN_DIR=$(nix develop -c cargo xtask bench corpus pnr-dir --sha "$SHA")" >> "$GITHUB_ENV"
       # A userspace Tailscale node that stays up for the steps below.
       - id: nas
         uses: ./.github/actions/nas
@@ -380,8 +378,7 @@ jobs:
           NAS_S3_SECRET_ACCESS_KEY: ${{ secrets.NAS_S3_SECRET_ACCESS_KEY }}
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
-          stamp=$(TZ=UTC git show -s --date=format-local:%Y%m%dT%H%M%SZ --format=%cd "$SHA")
-          dir="out/corpus/pulp/${stamp}-sc-pnr-sky130"
+          dir=$(nix develop -c cargo xtask bench corpus pnr-dir --sha "$SHA")
           nix develop .#nightly -c cargo xtask bench rows down --sha "$SHA" --dir "$dir" \
             --endpoint "${{ steps.nas.outputs.endpoint }}" --proxy http://localhost:1055
           nix develop -c cargo xtask bench corpus pnr-assemble --run-dir "$dir" --record \
