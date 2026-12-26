@@ -314,6 +314,9 @@ pub(super) struct Effort {
     pub(super) seed: u64,
     /// Whether the carries inside a word are asked ([`SharedOpts::carries`]).
     pub(super) carries: bool,
+    /// The conflicts for what is hard once a claim fails, in those of a first call ([`REFUTED`]);
+    /// `u64::MAX` for no bound.
+    pub(super) refuted: u64,
 }
 
 /// The claims that a question has at least for the allowance of its repeated calls. A question of a
@@ -362,9 +365,9 @@ fn job_error(e: ProveError) -> Diagnostic {
     }
 }
 
-/// The conflicts for what is hard once a claim fails, in those of a first call. The netlist is not proved
-/// then, and a hard claim beside it can be a wrong one that no call decides.
-const REFUTED: u64 = 1 << 13;
+/// The conflicts for what is hard once a claim fails for all values, in those of a first call. The netlist
+/// is not proved then, and a hard claim beside it can be a wrong one that no call decides.
+pub(super) const REFUTED: u64 = 1 << 13;
 
 /// Why a question ended without a result, with the answers that it had by then.
 ///
@@ -420,7 +423,7 @@ pub(super) fn ask(
     };
     let shared = SharedOpts {
         carries: effort.carries,
-        refuted: REFUTED * effort.conflicts,
+        refuted: effort.refuted.saturating_mul(effort.conflicts),
         ..SharedOpts::default()
     };
     let before = job.progress().done;
@@ -809,11 +812,58 @@ mod tests {
             again: 1,
             seed: 1,
             carries: false,
+            refuted: REFUTED,
         };
         let of = [1, FEW, 2 * FEW, 64_000].map(|n| effort.escalation(n));
         assert_eq!(of, [4_096_000, 4_096_000, 8_192_000, 64_000_000]);
         let more = Effort { again: 4, ..effort };
         assert_eq!(more.escalation(FEW), 16_384_000);
+    }
+
+    /// A claim that needs a long search beside one that fails: the bound leaves it open, and without a
+    /// bound it is proved.
+    #[test]
+    fn a_failure_ends_the_long_search_only_with_a_bound() {
+        const WIDTH: u32 = 8;
+        let mut c = Cone::new(6 * WIDTH, 0);
+        let x: Vec<sc_prove::Lit> = (0..6 * WIDTH).map(|k| c.leaf(k).unwrap()).collect();
+        // Whether at least half of `x` are 1, by a table of the inputs so far and the ones among them.
+        let half = |c: &mut Cone, x: &[sc_prove::Lit]| {
+            let mut least = vec![sc_prove::Lit::FALSE; x.len() / 2 + 1];
+            least[0] = sc_prove::Lit::TRUE;
+            for &l in x {
+                for k in (1..least.len()).rev() {
+                    let one = c.and(l, least[k - 1]).unwrap();
+                    least[k] = !c.and(!one, !least[k]).unwrap();
+                }
+            }
+            least[x.len() / 2]
+        };
+        let up: Vec<_> = { x.chunks(WIDTH as usize) }
+            .map(|x| half(&mut c, x))
+            .collect();
+        c.second_side();
+        let down: Vec<_> = { x.chunks(WIDTH as usize) }
+            .map(|x| half(&mut c, &x.iter().rev().copied().collect::<Vec<_>>()))
+            .collect();
+        let mut goals: Vec<Goal> = { up.iter().zip(&down) }
+            .map(|(a, b)| Goal::Equal(*a, *b))
+            .collect();
+        goals[0] = Goal::Equal(up[0], !down[0]);
+        let open = |refuted: u64| {
+            let effort = Effort {
+                conflicts: 1,
+                again: 1000,
+                seed: 1,
+                carries: false,
+                refuted,
+            };
+            let (verdicts, _, _) = ask(&c, &goals, &effort, &Job::default()).ok().unwrap();
+            assert!(matches!(verdicts[0], Verdict::Refuted(_)));
+            verdicts.iter().filter(|v| v.is_open()).count()
+        };
+        // Without a bound the five right claims are proved.
+        assert_eq!([open(u64::MAX), open(0)], [0, 5]);
     }
 
     /// Only a proof counts as one: a goal without an answer stays open, and a failure keeps its

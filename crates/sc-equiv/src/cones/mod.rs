@@ -1125,23 +1125,10 @@ impl Run<'_> {
     fn passes(&mut self, asked: &mut Asked) -> Result<(), Diagnostic> {
         let step = self.step;
         let list = &asked.points.list;
-        let free = Effort {
-            carries: true,
-            ..self.effort
-        };
-        let more = Effort {
-            again: 4 * self.effort.again,
-            ..free
-        };
-        let mut passes = vec![(false, free), (true, more)];
-        if self.choices.names_signals() {
-            // The two sides have the same undefined values then, so this is the cheap question.
-            passes.insert(0, (true, free));
-        }
+        let choices = (!self.choices.is_empty()).then(|| self.choices.names_signals());
+        let mut passes = passes_of(&self.effort, choices);
         let facts = !self.map.facts().is_empty();
-        if self.choices.is_empty() {
-            passes = vec![(false, more)];
-        } else if self.cfg.faults.contains(&Fault::OpenForFree) {
+        if choices.is_some() && self.cfg.faults.contains(&Fault::OpenForFree) {
             passes.retain(|p| p.0);
         }
         // A failure in a state that no fact allows is no last word.
@@ -1271,6 +1258,31 @@ impl Run<'_> {
         let read = view::run(self.step, &live, &mut view::Any, &mut |_, v| is(v));
         let any = |p: &Point| p.roots(&self.map).any(|l| read[l.var() as usize]);
         points.iter().map(any).collect()
+    }
+}
+
+/// The questions of [`Run::passes`] with their effort, and whether each is for chosen values. `choices` is
+/// none without a chosen value, else whether one names a signal of the implementation.
+fn passes_of(effort: &Effort, choices: Option<bool>) -> Vec<(bool, Effort)> {
+    let free = Effort {
+        carries: true,
+        ..*effort
+    };
+    let more = Effort {
+        again: 4 * effort.again,
+        ..free
+    };
+    // A failure for chosen values says that the choice is wrong and nothing about the netlist, so it
+    // does not end the search for the other claims.
+    let chosen = |e: Effort| Effort {
+        refuted: u64::MAX,
+        ..e
+    };
+    match choices {
+        None => vec![(false, more)],
+        Some(false) => vec![(false, free), (true, chosen(more))],
+        // The two sides have the same undefined values then, so this is the cheap question.
+        Some(true) => vec![(true, chosen(free)), (false, free), (true, chosen(more))],
     }
 }
 
@@ -1447,6 +1459,7 @@ fn attempt<'a>(
         again: 1,
         seed: cfg.seed,
         carries: false,
+        refuted: points::REFUTED,
     };
     let phase = live.phase("map");
     let mut map = RegisterMap::empty(step);
@@ -1838,5 +1851,31 @@ pub mod testing {
             facts_dropped: count("facts-dropped"),
             proved: out.proved,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A failure bounds the search for the other claims only in a question for all values.
+    #[test]
+    fn a_failure_for_chosen_values_ends_no_search() {
+        const NONE: u64 = u64::MAX;
+        let effort = Effort {
+            conflicts: 1000,
+            again: 1,
+            seed: 1,
+            carries: false,
+            refuted: points::REFUTED,
+        };
+        let of = |choices| -> Vec<(bool, u64, u64)> {
+            let passes = passes_of(&effort, choices).into_iter();
+            passes.map(|(c, e)| (c, e.again, e.refuted)).collect()
+        };
+        assert_eq!(of(None), [(false, 4, 8192)]);
+        assert_eq!(of(Some(false)), [(false, 1, 8192), (true, 4, NONE)]);
+        let named = [(true, 1, NONE), (false, 1, 8192), (true, 4, NONE)];
+        assert_eq!(of(Some(true)), named);
     }
 }
