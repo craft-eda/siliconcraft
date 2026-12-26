@@ -7,14 +7,14 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use sc_frontend::exchange::model::VarKind;
+use sc_frontend::exchange::model::{ConstructUse, Expr, Module, SlangDiag, Span, VarKind};
 use sc_frontend::exchange::{self, Exchange};
 use sc_frontend::lower::{LowerOptions, lower};
 use sc_vhdl::{Failure, Source, exchange as adapt};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use crate::render::render;
+use crate::render::render_all;
 
 const WHOLE: [(&str, &str); 4] = [
     ("vhdl", "hierarchy"),
@@ -122,8 +122,7 @@ fn a_case_without_a_process_equals_its_recording() {
     for (folder, name) in WHOLE {
         let adapted = run(name, &text(folder, name)).unwrap_or_else(|e| panic!("{name}: {e:#?}"));
         let recorded = recorded(folder, name);
-        assert_eq!(render(&adapted), render(&recorded), "{name}");
-        assert_eq!(adapted.constructs, recorded.constructs, "{name}");
+        check_same(name, &adapted, &recorded);
         let word_ir = word(&recorded);
         assert_eq!(word(&adapted), word_ir, "{name}");
         let is_cell = name == "vhdl_top_sv_sub";
@@ -174,22 +173,82 @@ fn what_is_around_the_processes_equals_the_recording() {
         {
             m.vars.pop();
         }
-        assert_eq!(render(&adapted), render(&recorded), "{name}");
         recorded.constructs.retain(|c| !inside(c.span.start));
-        assert_eq!(notes(&adapted), notes(&recorded), "{name}");
+        check_same(name, &adapted, &recorded);
     }
 }
 
-/// The ignored constructs and the notes on encodings, each with its start.
-fn notes(ex: &Exchange) -> Vec<(String, u32)> {
-    let constructs = ex
-        .constructs
-        .iter()
-        .map(|c| (format!("{}: {}", c.context, c.name), c.span.start));
-    let encodings = ex
-        .diags
-        .iter()
-        .filter(|d| d.name == "EnumBinaryEncoding")
-        .map(|d| (d.msg.clone(), d.span.unwrap().start));
-    constructs.chain(encodings).collect()
+/// The two exchanges are equal in all that the recording holds, apart from what `render` leaves
+/// out and the ends of the places.
+fn check_same(name: &str, adapted: &Exchange, recorded: &Exchange) {
+    assert_eq!(render_all(adapted), render_all(recorded), "{name}");
+    assert_eq!(adapted.files, recorded.files, "{name}");
+    assert_eq!(adapted.top, recorded.top, "{name}");
+    assert_eq!(constructs(adapted), constructs(recorded), "{name}");
+    let mut expected = diags(recorded);
+    if name == "vhdl_top_sv_sub" {
+        // GHDL warns about a component without a design entity. `downto` does not.
+        let only_ghdl: Vec<_> = expected
+            .extract_if(.., |d| d.starts_with("Warning GhdlWarn_binding"))
+            .collect();
+        assert_eq!(
+            only_ghdl,
+            [
+                "Warning GhdlWarn_binding @0:787: \
+                 instance \"u_ff\" of component \"ff_async_reset\" is not bound",
+                "Warning GhdlWarn_binding @0:344: \
+                 (in default configuration of vhdl_top_sv_sub(rtl))",
+            ]
+        );
+    }
+    assert_eq!(diags(adapted), expected, "{name}");
+}
+
+fn constructs(ex: &Exchange) -> Vec<String> {
+    let text = |c: &ConstructUse| {
+        let Span { file, start, .. } = c.span;
+        format!("{} {} @{file}:{start}", c.context, c.name)
+    };
+    ex.constructs.iter().map(text).collect()
+}
+
+fn diags(ex: &Exchange) -> Vec<String> {
+    let text = |d: &SlangDiag| {
+        let place = d.span.map(|s| format!("{}:{}", s.file, s.start));
+        let place = place.unwrap_or_default();
+        format!("{:?} {} @{place}: {}", d.severity, d.name, d.msg)
+    };
+    ex.diags.iter().map(text).collect()
+}
+
+#[test]
+fn the_comparison_sees_bounds_widths_keep_and_starts() {
+    let recorded = recorded("vhdl", "for_generate");
+    let same = render_all(&recorded);
+    let differs = |what: &str, change: &dyn Fn(&mut Module)| {
+        let mut other = recorded.clone();
+        change(other.modules.last_mut().unwrap());
+        assert_ne!(render_all(&other), same, "{what}");
+    };
+    differs("module", &|m| m.span.start += 1);
+    differs("variable", &|m| m.vars[0].span.start += 1);
+    differs("keep", &|m| m.vars[0].keep ^= true);
+    differs("assignment", &|m| m.assigns[0].span.start += 1);
+    differs("procedure", &|m| m.procs[0].span.start += 1);
+    let index = |change: &dyn Fn(&mut i32, &mut i32, &mut u32), m: &mut Module| {
+        for e in &mut m.exprs {
+            if let Expr::Index {
+                left, right, elem, ..
+            }
+            | Expr::Range {
+                left, right, elem, ..
+            } = e
+            {
+                change(left, right, elem);
+            }
+        }
+    };
+    differs("left", &|m| index(&|left, _, _| *left += 1, m));
+    differs("right", &|m| index(&|_, right, _| *right += 1, m));
+    differs("element", &|m| index(&|_, _, elem| *elem += 1, m));
 }

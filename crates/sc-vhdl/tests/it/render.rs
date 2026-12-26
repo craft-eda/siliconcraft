@@ -6,19 +6,28 @@
 //! else: it gives a name to the bits and no reader of an expression uses it. A constant index is
 //! its number alone, since an index has a width of its own. The continuous assignments are in
 //! alphabetical order, since they all hold at once. A field of a constant record is the constant
-//! of the field.
+//! of the field. The place of an expression is left out.
 
-use sc_frontend::exchange::model::{CaseItem, Exchange, Expr, Module, Proc, Stmt, Type};
+use sc_frontend::exchange::model::{
+    CaseItem, Check, Exchange, Expr, Module, Proc, Span, Stmt, Type,
+};
 use std::fmt::Write as _;
 
 /// The modules of `ex` in order.
 pub(crate) fn render(ex: &Exchange) -> String {
-    ex.modules.iter().map(|m| module(ex, m)).collect()
+    ex.modules.iter().map(|m| module(ex, m, false)).collect()
 }
 
-pub(crate) fn module(ex: &Exchange, m: &Module) -> String {
-    let r = Render { ex, m };
-    let mut out = format!("module {}", m.def);
+/// [`render`] with the attribute `keep`, the bounds and the element width of each index and
+/// slice, the check of each `if` and `case`, and the file and first byte of each module, variable, assignment, procedure, statement
+/// and instance.
+pub(crate) fn render_all(ex: &Exchange) -> String {
+    ex.modules.iter().map(|m| module(ex, m, true)).collect()
+}
+
+fn module(ex: &Exchange, m: &Module, all: bool) -> String {
+    let r = Render { ex, m, all };
+    let mut out = format!("module {}{}", m.def, r.at(&m.span));
     for p in &m.params {
         let _ = write!(out, " {}={}", p.name, p.value);
     }
@@ -31,12 +40,18 @@ pub(crate) fn module(ex: &Exchange, m: &Module) -> String {
         if let Some(init) = v.init {
             let _ = write!(out, " = {}", r.expr(init));
         }
+        if all {
+            let _ = write!(out, " keep={}{}", v.keep, r.at(&v.span));
+        }
         out.push('\n');
     }
     let mut assigns: Vec<String> = m
         .assigns
         .iter()
-        .map(|a| format!("  assign {} = {}\n", r.expr(a.lhs), r.expr(a.rhs)))
+        .map(|a| {
+            let at = r.at(&a.span);
+            format!("  assign {} = {}{at}\n", r.expr(a.lhs), r.expr(a.rhs))
+        })
         .collect();
     assigns.sort();
     out.extend(assigns);
@@ -61,7 +76,13 @@ pub(crate) fn module(ex: &Exchange, m: &Module) -> String {
                 format!("{name}{}", c.map_or("open".to_owned(), |c| r.expr(c)))
             })
             .collect();
-        let _ = writeln!(out, "  inst {}: {callee} ({})", i.name, conns.join(", "));
+        let conns = conns.join(", ");
+        let _ = writeln!(
+            out,
+            "  inst {}: {callee} ({conns}){}",
+            i.name,
+            r.at(&i.span)
+        );
     }
     out
 }
@@ -73,9 +94,36 @@ fn word(value: impl std::fmt::Debug) -> String {
 struct Render<'a> {
     ex: &'a Exchange,
     m: &'a Module,
+    all: bool,
 }
 
 impl Render<'_> {
+    /// The start of a place.
+    fn at(&self, span: &Span) -> String {
+        if self.all {
+            format!(" @{}:{}", span.file, span.start)
+        } else {
+            String::new()
+        }
+    }
+
+    fn check(&self, check: Check) -> String {
+        if self.all {
+            format!(" {}", word(check))
+        } else {
+            String::new()
+        }
+    }
+
+    /// The bounds of the value that is indexed and the bits of its elements.
+    fn within(&self, left: i32, right: i32, elem: u32) -> String {
+        if self.all {
+            format!(" of {left}:{right} by {elem}")
+        } else {
+            String::new()
+        }
+    }
+
     fn name(&self, var: u32) -> &str {
         &self.m.vars[var as usize].name
     }
@@ -159,14 +207,33 @@ impl Render<'_> {
             Expr::Repl { count, a, .. } => format!("{{{count} x {}}}", self.expr(*a)),
             Expr::Conv { a, .. } if self.type_of(*a) == ty => self.expr(*a),
             Expr::Conv { kind, a, .. } => format!("({}:{ty} {})", word(kind), self.expr(*a)),
-            Expr::Index { base, index, .. } => {
+            Expr::Index {
+                base,
+                index,
+                left,
+                right,
+                elem,
+                ..
+            } => {
                 let index = match &self.m.exprs[*index as usize] {
                     Expr::Const { value, .. } => value.clone(),
                     _ => self.expr(*index),
                 };
-                format!("{}[{index}]", self.expr(*base))
+                let within = self.within(*left, *right, *elem);
+                format!("{}[{index}{within}]", self.expr(*base))
             }
-            Expr::Range { base, msb, lsb, .. } => format!("{}[{msb}:{lsb}]", self.expr(*base)),
+            Expr::Range {
+                base,
+                msb,
+                lsb,
+                left,
+                right,
+                elem,
+                ..
+            } => {
+                let within = self.within(*left, *right, *elem);
+                format!("{}[{msb}:{lsb}{within}]", self.expr(*base))
+            }
             Expr::Field { base, index, .. } => match &self.m.exprs[*base as usize] {
                 Expr::Pattern { items, .. } => self.expr(items[*index as usize]),
                 _ => format!("{}.{index}", self.expr(*base)),
@@ -180,23 +247,34 @@ impl Render<'_> {
     }
 
     fn process(&self, p: &Proc, out: &mut String) {
-        let _ = writeln!(out, "  proc {} {:?}", word(p.kind), p.timing);
+        let at = self.at(&p.span);
+        let _ = writeln!(out, "  proc {} {:?}{at}", word(p.kind), p.timing);
         self.stmt(p.body, 2, out);
     }
 
     fn stmt(&self, s: u32, depth: usize, out: &mut String) {
         let pad = "  ".repeat(depth);
         match &self.m.stmts[s as usize] {
-            Stmt::Empty { .. } => {
-                let _ = writeln!(out, "{pad}nothing");
+            Stmt::Empty { span } => {
+                let _ = writeln!(out, "{pad}nothing{}", self.at(span));
             }
-            Stmt::Expr { e, .. } => {
-                let _ = writeln!(out, "{pad}{}", self.expr(*e));
+            Stmt::Expr { e, span } => {
+                let _ = writeln!(out, "{pad}{}{}", self.expr(*e), self.at(span));
             }
             Stmt::If {
-                cond, then_, else_, ..
+                cond,
+                then_,
+                else_,
+                check,
+                span,
             } => {
-                let _ = writeln!(out, "{pad}if {}", self.expr(*cond));
+                let at = self.at(span);
+                let _ = writeln!(
+                    out,
+                    "{pad}if{} {}{at}",
+                    self.check(*check),
+                    self.expr(*cond)
+                );
                 self.stmt(*then_, depth + 1, out);
                 if let Some(e) = else_ {
                     let _ = writeln!(out, "{pad}else");
@@ -208,9 +286,17 @@ impl Render<'_> {
                 sel,
                 items,
                 default,
-                ..
+                check,
+                span,
             } => {
-                let _ = writeln!(out, "{pad}{} {}", word(kind), self.expr(*sel));
+                let _ = writeln!(
+                    out,
+                    "{pad}{}{} {}{}",
+                    word(kind),
+                    self.check(*check),
+                    self.expr(*sel),
+                    self.at(span)
+                );
                 for CaseItem {
                     matches,
                     ranges,
