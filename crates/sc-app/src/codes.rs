@@ -419,6 +419,8 @@ pub const SCRIPT_GLOB_OPTION: Code = Code::error("APP1330");
 pub const SCRIPT_GLOB_LIMIT: Code = Code::error("APP1331");
 /// A `glob` of a Tcl flow script matches nothing.
 pub const SCRIPT_GLOB_NONE: Code = Code::error("APP1332");
+/// `--library-folder` is given without a flow script.
+pub const SCRIPT_FOLDER_NO_SCRIPT: Code = Code::error("APP1333");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -1396,7 +1398,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SCRIPT_SOURCE_OUTSIDE,
         summary: "a script sources a file outside its folders",
-        explanation: "A flow script may source files only under the folder of the script and the library folders named on the command line. The message names the file. Severity: error.",
+        explanation: "A flow script may source files only under the folder of the script and the library folders named on the command line (`siliconcraft run --library-folder DIR`). The message names the file. Severity: error.",
     },
     CodeInfo {
         code: SCRIPT_NOT_TEXT,
@@ -1561,7 +1563,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SCRIPT_GLOB_OUTSIDE,
         summary: "a glob of a Tcl flow script reads outside its folders",
-        explanation: "`glob` in a Tcl flow script lists files only under the folder of the script and the library folders named on the command line, as `source` reads them. A folder of the pattern, after links are resolved, is outside them. The message names the folder. Severity: error.",
+        explanation: "`glob` in a Tcl flow script lists files only under the folder of the script and the library folders named on the command line (`siliconcraft run --library-folder DIR`), as `source` reads them. A folder of the pattern, after links are resolved, is outside them. The message names the folder. Severity: error.",
     },
     CodeInfo {
         code: SCRIPT_GLOB_OPTION,
@@ -1577,6 +1579,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SCRIPT_GLOB_NONE,
         summary: "a glob of a Tcl flow script matches nothing",
         explanation: "A `glob` in a Tcl flow script matched no file or folder, as Tcl's `glob` fails then. The message names the patterns. Give `-nocomplain` to get an empty list instead. Severity: error.",
+    },
+    CodeInfo {
+        code: SCRIPT_FOLDER_NO_SCRIPT,
+        summary: "a library folder is given without a flow script",
+        explanation: "`--library-folder` of `siliconcraft run` names a folder that `source` and `glob` of a flow script may read. The run has a TOML flow or no flow, and neither reads files that way, so the option has no effect. Leave the option out, or run a flow script. Severity: error.",
     },
     CodeInfo {
         code: SCRIPT_PRINT,

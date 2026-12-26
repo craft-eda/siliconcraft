@@ -16,7 +16,7 @@ use std::sync::Arc;
 use clap::ArgMatches;
 use sc_api::diag::Diagnostic;
 use sc_app::Registry;
-use sc_app::codes::{FLOW_EMPTY, NO_TERMINAL, TRACE_NO_RUN_DIR};
+use sc_app::codes::{FLOW_EMPTY, NO_TERMINAL, SCRIPT_FOLDER_NO_SCRIPT, TRACE_NO_RUN_DIR};
 use sc_app::flow::Flow;
 use sc_app::prepare::RunOptions;
 use sc_app::run::{Invocation, open_execution_live};
@@ -213,6 +213,27 @@ fn script_option(m: &ArgMatches, interactive: bool) -> Option<Diagnostic> {
     interactive.then(|| sc_app::script::flow_option("-i"))
 }
 
+/// The folders of `--library-folder`, in the order given.
+fn library_folders(m: &ArgMatches) -> Vec<PathBuf> {
+    m.get_many::<String>("library_folder")
+        .into_iter()
+        .flatten()
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// `--library-folder` given to a run without a flow script, if so (`APP1333`).
+fn folder_without_script(m: &ArgMatches) -> Option<Diagnostic> {
+    let folder = library_folders(m).into_iter().next()?;
+    Some(Diagnostic::new(
+        SCRIPT_FOLDER_NO_SCRIPT,
+        format!(
+            "`--library-folder {}` is for a flow script, and this run has none",
+            folder.display()
+        ),
+    ))
+}
+
 /// `siliconcraft run SCRIPT`: a run option of TOML flows is `APP1302`; else the script runs.
 #[allow(
     clippy::too_many_arguments,
@@ -288,7 +309,7 @@ fn run_tcl(
     };
     let inv = sc_app::script::ScriptInvocation {
         script: PathBuf::from(file),
-        libraries: Vec::new(),
+        libraries: library_folders(m),
         opts: RunOptions {
             from: None,
             to: None,
@@ -433,6 +454,9 @@ pub(crate) fn run(
         && sc_app::script::language_of(Path::new(f)).is_some()
     {
         return run_script(reg, build, workers, m, host, notes, f, io);
+    }
+    if let Some(d) = folder_without_script(m) {
+        return io.fail(d);
     }
     if interactive && !host.interactive {
         return io.fail(Diagnostic::new(

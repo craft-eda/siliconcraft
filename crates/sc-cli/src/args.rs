@@ -100,6 +100,15 @@ fn run_command() -> Command {
                 .value_hint(ValueHint::DirPath)
                 .requires("flow")
                 .help("The run directory to resume from"),
+        )
+        .arg(
+            Arg::new("library_folder")
+                .long("library-folder")
+                .value_name("DIR")
+                .value_hint(ValueHint::DirPath)
+                .action(ArgAction::Append)
+                .requires("flow")
+                .help("A folder that `source` and `glob` of a flow script may read besides the folder of the script (repeatable)"),
         );
     if cfg!(feature = "tui") {
         c = c.arg(

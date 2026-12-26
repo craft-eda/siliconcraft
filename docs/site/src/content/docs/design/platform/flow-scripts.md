@@ -73,7 +73,7 @@ A knob of the whole run (`run.threads`, the list `RUN_SCOPED` that also forbids 
 
 The knobs are part of the hash of each call. At the end of the run, `config.lock` is written again with every call as a step and the knobs that step read, so a script and a TOML flow with the same knobs and steps give the same `config.lock` steps. `script.json` records the script file and its digest, every file the script sourced with its digest, every `glob` with its patterns and the paths it returned, and the front end with its version.
 
-A script sources files only under its own folder and the library folders named on the command line (`APP1311` otherwise). A relative path is relative to the folder of the file that sources it. A line the script prints goes to the run log as the note `APP1316`.
+A script sources files only under its own folder and the library folders named on the command line with `siliconcraft run --library-folder DIR` (repeatable; `APP1311` for another folder, `APP1333` for the option without a script). A relative path is relative to the folder of the file that sources it. A line the script prints goes to the run log as the note `APP1316`.
 
 ### Files from a pattern
 

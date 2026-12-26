@@ -412,6 +412,49 @@ fn a_flow_script_with_a_flow_option_is_app1302() {
     assert!(!Path::new(run).exists());
 }
 
+/// `--library-folder` lets a script in another folder `source` and `glob` a kit (#1814). Without
+/// it both are refused, and a TOML flow refuses the option.
+#[test]
+fn a_flow_script_reads_the_library_folders() {
+    let d = tempfile::tempdir().unwrap();
+    let kit = d.path().join("kit");
+    let out = d.path().join("out");
+    std::fs::create_dir_all(&kit).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    write(&kit, "a.lef", "");
+    write(&kit, "steps.tcl", "proc kit_step {} { return from_kit }\n");
+    let kit = kit.to_str().unwrap();
+    let source = write(
+        &out,
+        "source.tcl",
+        &format!("source {{{kit}/steps.tcl}}\nputs [kit_step]\n"),
+    );
+    let glob = write(&out, "glob.tcl", &format!("puts [glob {{{kit}/*.lef}}]\n"));
+    for (script, code, text) in [
+        (&source, "APP1311", "from_kit"),
+        (&glob, "APP1329", "a.lef"),
+    ] {
+        let (exit, _, err) = go(&["run", script]);
+        assert_eq!(exit, 1, "{err}");
+        assert!(err.contains(code), "{err}");
+        let run = d.path().join(code);
+        let (exit, _, err) = go(&[
+            "--run-dir",
+            run.to_str().unwrap(),
+            "run",
+            script,
+            "--library-folder",
+            kit,
+        ]);
+        assert_eq!(exit, 0, "{err}");
+        assert!(err.contains(text) && !err.contains(code), "{err}");
+    }
+    let flow = write(&out, "f.toml", TWO_STATS);
+    let (exit, _, err) = go(&["run", &flow, "--library-folder", kit]);
+    assert_eq!(exit, 1);
+    assert!(err.contains("APP1333") && err.contains(kit), "{err}");
+}
+
 /// `siliconcraft run flow.tcl` runs the script: the steps of its calls, `puts`
 /// in the run log, `script.json` with the front end. The exit status comes from the error
 /// that ended the script, not from a failed call it caught.
