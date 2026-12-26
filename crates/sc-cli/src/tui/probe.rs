@@ -136,6 +136,44 @@ pub fn query_background_and_row() -> (Option<(u8, u8, u8)>, Option<u16>) {
     (background_reply(&reply), cursor_report(&reply))
 }
 
+/// What a wait for input ended with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    /// There may be input to read, or the time is over.
+    Open,
+    /// The other side is gone: a read gives the end of the file or an error from now on.
+    Gone,
+}
+
+/// Waits until `fd` has input or hangs up, at most `limit`. Ask it before crossterm reads a
+/// terminal: on a terminal that is gone, `crossterm::event::poll` reads the end of the file (or
+/// `EIO`) in a loop without an end, whatever its time limit (crossterm 0.29,
+/// `event/source/unix/mio.rs`). A signal ends the wait early.
+///
+/// # Errors
+/// The error of the operating system.
+#[cfg(unix)]
+pub fn wait_input(fd: impl std::os::fd::AsFd, limit: std::time::Duration) -> io::Result<Input> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    let ts = Timespec {
+        tv_sec: i64::try_from(limit.as_secs()).unwrap_or(i64::MAX),
+        tv_nsec: i64::from(limit.subsec_nanos()),
+    };
+    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+    match poll(&mut fds, Some(&ts)) {
+        Ok(_) => {}
+        Err(rustix::io::Errno::INTR) => return Ok(Input::Open),
+        Err(e) => return Err(e.into()),
+    }
+    let gone = PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL;
+    Ok(if fds[0].revents().intersects(gone) {
+        Input::Gone
+    } else {
+        Input::Open
+    })
+}
+
 /// Without unix there is no query.
 #[cfg(not(unix))]
 #[must_use]
@@ -175,6 +213,19 @@ fn background_reply(reply: &[u8]) -> Option<(u8, u8, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wait_for_input_sees_that_the_other_side_is_gone() {
+        use std::time::Duration;
+        let (reader, mut writer) = io::pipe().unwrap();
+        let wait = |ms| wait_input(&reader, Duration::from_millis(ms)).unwrap();
+        assert_eq!(wait(1), Input::Open, "the time is over");
+        writer.write_all(b"q").unwrap();
+        assert_eq!(wait(60_000), Input::Open, "a key waits");
+        drop(writer);
+        assert_eq!(wait(60_000), Input::Gone);
+    }
 
     #[test]
     fn only_a_homed_cursor_counts() {

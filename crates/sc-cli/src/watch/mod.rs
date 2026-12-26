@@ -31,6 +31,8 @@ use crate::tui::{
     FrameClock, Guard, InlineTerminal, Motion, braille_works, draw_live, draw_status,
     history_lines_with, live_height, scroll_regions_work, set_look, stdout_sink,
 };
+#[cfg(unix)]
+use crate::tui::{Input, wait_input};
 use crate::view::{HistoryItem, MAX_ENDED, MAX_TEXT, View};
 use tail::{Line as TailLine, MAX_PER_POLL, Poll, Tail};
 
@@ -227,7 +229,8 @@ fn live_time(l: &StreamLine) -> u64 {
 }
 
 /// Shows the run in `run` until the user quits (`q`, `Esc` or Ctrl-C) or SIGTERM or SIGHUP
-/// arrives. Returns the exit code: 0, or `128 + signal`.
+/// arrives. Returns the exit code: 0, or `128 + signal`. A terminal that is gone counts as
+/// SIGHUP, which does not reach a process that left the session of the terminal.
 ///
 /// Without scroll regions (the probe fails) it prints the history read so far as plain lines
 /// and returns 0.
@@ -260,7 +263,11 @@ pub fn watch(reg: &Registry, run: &Path, interactive: bool) -> Result<i32, Diagn
         crossterm::terminal::size().map_err(|e| io_error("cannot set up the terminal", &e))?;
     crossterm::terminal::enable_raw_mode()
         .map_err(|e| io_error("cannot set up the terminal", &e))?;
-    let guard = match Guard::install(stdout_sink()) {
+    let guard = Guard::install(stdout_sink()).and_then(|mut g| {
+        g.leave_on_second_signal()?;
+        Ok(g)
+    });
+    let guard = match guard {
         Ok(g) => g,
         Err(e) => {
             let _ = crossterm::terminal::disable_raw_mode();
@@ -274,6 +281,8 @@ pub fn watch(reg: &Registry, run: &Path, interactive: bool) -> Result<i32, Diagn
     let restored = term.restore();
     guard.restore_mode();
     match result {
+        // The screen that cannot be restored is the reason to leave.
+        Ok(HANGUP) => Ok(HANGUP),
         Ok(code) => restored
             .map(|()| code)
             .map_err(|e| io_error("terminal error", &e)),
@@ -298,6 +307,21 @@ fn lines_of(items: &[HistoryItem], width: u16, snippets: &mut Snippets) -> Vec<L
         .iter()
         .flat_map(|i| history_lines_with(i, width, snippets))
         .collect()
+}
+
+/// The exit code of a terminal that is gone: `128 + SIGHUP`.
+const HANGUP: i32 = 128 + 1;
+
+/// Waits at most `wait` for a key. True if the terminal on standard input is gone.
+#[cfg(unix)]
+fn terminal_gone(wait: Duration) -> io::Result<bool> {
+    Ok(wait_input(io::stdin(), wait)? == Input::Gone)
+}
+
+/// Without unix the wait is that of crossterm.
+#[cfg(not(unix))]
+fn terminal_gone(wait: Duration) -> io::Result<bool> {
+    event::poll(wait).map(|_| false)
 }
 
 fn event_loop(
@@ -337,7 +361,10 @@ fn event_loop(
         } else {
             clock.wait()
         };
-        if event::poll(wait)? {
+        if terminal_gone(wait)? {
+            return Ok(HANGUP);
+        }
+        if event::poll(Duration::ZERO)? {
             // Take every key that is waiting before the next draw.
             loop {
                 match event::read()? {
@@ -353,6 +380,9 @@ fn event_loop(
                         term.resize(Size::new(w, h));
                     }
                     _ => {}
+                }
+                if terminal_gone(Duration::ZERO)? {
+                    return Ok(HANGUP);
                 }
                 if !event::poll(Duration::ZERO)? {
                     break;
