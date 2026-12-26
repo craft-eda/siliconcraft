@@ -12,6 +12,7 @@ default-members = [
   "crates/sc-alloc-probe",
   "crates/sc-api",
   "crates/sc-app",
+  "crates/sc-astli",
   "crates/sc-bit",
   "crates/sc-blif",
   "crates/sc-buffer",
@@ -121,6 +122,15 @@ molt-forked = { git = "https://github.com/silicon-org/molt-forked", rev = "9875d
 # The VHDL frontend library of `sc-vhdl` (Apache-2.0), pinned to a rev; it has no release. See
 # design/frontend-and-synthesis/rtl-frontend.
 downto = { git = "https://github.com/craft-eda/downto", rev = "01a9c3ee862a413e2303af412aab8f316d27187b" }
+
+# The SystemVerilog frontend library of `sc-astli` (MIT or Apache-2.0), pinned to a rev. See
+# design/frontend-and-synthesis/rtl-frontend.
+astli-ir = { git = "https://github.com/fischeti/astli", rev = "1a9756a0d63572227f798b85c65ad88a44026102" }
+astli-parse = { git = "https://github.com/fischeti/astli", rev = "1a9756a0d63572227f798b85c65ad88a44026102" }
+astli-preproc = { git = "https://github.com/fischeti/astli", rev = "1a9756a0d63572227f798b85c65ad88a44026102" }
+astli-sema = { git = "https://github.com/fischeti/astli", rev = "1a9756a0d63572227f798b85c65ad88a44026102" }
+astli-syntax = { git = "https://github.com/fischeti/astli", rev = "1a9756a0d63572227f798b85c65ad88a44026102" }
+astli-text = { git = "https://github.com/fischeti/astli", rev = "1a9756a0d63572227f798b85c65ad88a44026102" }
 
 # Native workstation shares the pinned Craft dependency family.
 egui = { version = "0.37", features = ["default_fonts", "serde"] }

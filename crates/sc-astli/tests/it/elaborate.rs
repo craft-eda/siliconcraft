@@ -1,0 +1,468 @@
+//! What a request gives: the tops, the names, the findings with their places and the refusals.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+
+use sc_astli::{Elaborated, Failure, IGNORED, Place, Severity, Top, UNDRIVEN, elaborate};
+use sc_frontend::exchange::bundle::CompilationUnit;
+use sc_frontend::rtl::{Rtl, RtlInput};
+use sc_word::{OpKind, WordIr};
+
+pub(crate) fn rtl(sources: &[(&str, &str)]) -> Rtl {
+    let owned = |(path, text): &(&str, &str)| ((*path).to_owned(), (*text).to_owned());
+    Rtl::new(RtlInput {
+        sources: sources.iter().map(owned).collect(),
+        headers: vec![(
+            "inc/width.svh".to_owned(),
+            "`define TWICE(x) (2 * (x))\n".to_owned(),
+        )],
+        include_dirs: vec!["inc".to_owned()],
+        defines: vec![("WIDTH".to_owned(), Some("3".to_owned()))],
+        unit: CompilationUnit::PerFile,
+    })
+    .unwrap()
+}
+
+/// The result for one source `t.sv` with the top `t`.
+pub(crate) fn one(text: &str) -> Result<Elaborated, Failure> {
+    let top = Top {
+        name: "t",
+        parameters: &[],
+    };
+    elaborate(&rtl(&[("t.sv", text)]), &[top])
+}
+
+pub(crate) fn print(ir: &WordIr) -> String {
+    let text = sc_word::print(ir, &sc_db::Design::new());
+    let lines = text.lines();
+    lines
+        .map(|line| line.split(" loc ").next().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The text of a place in `text`.
+fn at<'a>(text: &'a str, place: &Place) -> &'a str {
+    assert_eq!(place.path, "t.sv");
+    &text[place.start as usize..place.end as usize]
+}
+
+fn request(result: Result<Elaborated, Failure>) -> String {
+    match result {
+        Err(Failure::Request(why)) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
+const PAIR: &str = "
+module leaf #(parameter int W = 1) (input logic [W-1:0] a, output logic [W-1:0] y);
+  assign y = ~a;
+endmodule
+module t #(parameter int W = 2) (input logic [W-1:0] a, output logic [W-1:0] y, z, output logic v);
+  leaf #(.W(W)) one (.a, .y(y));
+  leaf #(.W(W)) two (.a(y), .y(z));
+  leaf three (.a(a[0]), .y(v));
+endmodule
+";
+
+#[test]
+fn a_definition_with_two_parameter_sets_gives_a_module_and_a_copy() {
+    let done = one(PAIR).unwrap();
+    let names: Vec<&str> = done
+        .ir
+        .modules()
+        .into_iter()
+        .map(|m| done.ir.module_name(m))
+        .collect();
+    assert_eq!(names, ["leaf", "leaf_1", "t"]);
+    assert_eq!(done.ir.module_name(done.tops[0]), "t");
+    assert_eq!(done.tops.len(), 1);
+    let links = [("leaf_1".to_owned(), "leaf".to_owned())];
+    assert_eq!(done.parameter_sets, links);
+    let text = print(&done.ir);
+    assert!(text.contains("inst \"leaf\" \"one\""), "{text}");
+    assert!(text.contains("inst \"leaf\" \"two\""), "{text}");
+    assert!(text.contains("inst \"leaf_1\" \"three\""), "{text}");
+}
+
+#[test]
+fn a_parameter_of_a_top_is_set_by_name() {
+    let rtl = rtl(&[("t.sv", PAIR)]);
+    let run = |name: &str, value: &str| {
+        let parameters = [(name.to_owned(), value.to_owned())];
+        let top = Top {
+            name: "t",
+            parameters: &parameters,
+        };
+        elaborate(&rtl, &[top])
+    };
+    let text = print(&run("W", "5").unwrap().ir);
+    assert!(text.contains("input \"a\" : i5"), "{text}");
+    assert_eq!(
+        request(run("V", "5")),
+        "the parameter `V` of `t` is not declared"
+    );
+    assert_eq!(
+        request(run("W", "five")),
+        "the parameter `W` of `t` does not take `five`"
+    );
+}
+
+#[test]
+fn a_request_that_does_not_fit_the_sources_is_refused() {
+    let top = |name| Top {
+        name,
+        parameters: &[],
+    };
+    assert_eq!(
+        request(elaborate(&rtl(&[("t.sv", PAIR)]), &[top("u")])),
+        "no source declares the module `u`"
+    );
+    let single = Rtl::new(RtlInput {
+        sources: vec![
+            ("a.sv".to_owned(), String::new()),
+            ("t.sv".to_owned(), PAIR.to_owned()),
+        ],
+        headers: Vec::new(),
+        include_dirs: Vec::new(),
+        defines: Vec::new(),
+        unit: CompilationUnit::Single,
+    });
+    assert_eq!(
+        request(elaborate(&single.unwrap(), &[top("t")])),
+        "the sources are one compilation unit of several files"
+    );
+    let entity = (
+        "work".to_owned(),
+        "e.vhd".to_owned(),
+        "entity e is end;".to_owned(),
+    );
+    let vhdl = Rtl::new_vhdl(vec![entity]).unwrap();
+    assert_eq!(
+        request(elaborate(&vhdl, &[top("e")])),
+        "the sources hold VHDL"
+    );
+}
+
+#[test]
+fn headers_and_defines_reach_every_source() {
+    let done = one("`include \"width.svh\"
+module t (input logic [`TWICE(`WIDTH)-1:0] a, output logic y);
+  assign y = ^a;
+endmodule
+")
+    .unwrap();
+    let text = print(&done.ir);
+    assert!(text.contains("input \"a\" : i6"), "{text}");
+    assert!(text.contains("xor_r"), "{text}");
+}
+
+#[test]
+fn an_op_has_the_place_of_its_expression() {
+    let text = "module t (input logic [3:0] a, b, output logic [3:0] y);
+  assign y = a * b;
+endmodule
+";
+    let done = one(text).unwrap();
+    let mut ops = done.ir.ops_of(done.tops[0]).into_iter();
+    let mul = ops.find(|op| done.ir.op_kind(*op) == OpKind::Mul).unwrap();
+    let span = done.ir.op_span(mul).unwrap();
+    assert_eq!(span.file, "t.sv");
+    assert_eq!(&text[span.start as usize..span.end as usize], "a * b");
+}
+
+#[test]
+fn what_is_left_out_and_what_is_undriven_is_found() {
+    let text = "module t (input logic clk, output logic [3:0] y);
+  logic q = 1'b0;
+  logic [3:0] a;
+  assign a[1:0] = 2'b01;
+  assign y = {a[3:1], q};
+  always_ff @(posedge clk) q <= ~q;
+endmodule
+";
+    let done = one(text).unwrap();
+    let found: Vec<_> = done
+        .findings
+        .iter()
+        .filter(|f| [UNDRIVEN, IGNORED].contains(&f.code))
+        .map(|f| (f.severity, f.code, f.message.as_str(), at(text, &f.place)))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                Severity::Note,
+                IGNORED,
+                "the initial value of `q` has no effect",
+                "q"
+            ),
+            (
+                Severity::Warning,
+                UNDRIVEN,
+                "nothing drives the bits 2 to 3 of `a`",
+                "a[3:1]"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_attribute_is_found_as_ignored() {
+    let text = "module t (input logic clk, d, output logic q);
+  (* keep = 1 *) logic r;
+  (* mark, other *) always_ff @(posedge clk) r <= d;
+  assign q = r;
+endmodule
+";
+    let done = one(text).unwrap();
+    let found: Vec<_> = done
+        .findings
+        .iter()
+        .map(|f| (f.severity, f.code, f.message.as_str(), at(text, &f.place)))
+        .collect();
+    let ignored = |severity, message, text| (severity, IGNORED, message, text);
+    assert_eq!(
+        found,
+        [
+            ignored(
+                Severity::Warning,
+                "the attribute `keep = 1` has no effect",
+                "keep = 1"
+            ),
+            ignored(Severity::Note, "the attribute `mark` has no effect", "mark"),
+            ignored(
+                Severity::Note,
+                "the attribute `other` has no effect",
+                "other"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_undefined_bit_of_a_reset_value_is_zero_with_a_note() {
+    let done = one("module t (input logic clk, rst_n, d, output logic [1:0] q);
+  always_ff @(posedge clk or negedge rst_n)
+    if (!rst_n) q <= 2'b1x;
+    else q <= {d, d};
+endmodule
+")
+    .unwrap();
+    let notes: Vec<&str> = done.findings.iter().map(|f| f.message.as_str()).collect();
+    assert!(
+        notes.contains(&"undefined bits of the reset value of `q` are 0"),
+        "{notes:?}"
+    );
+    let text = print(&done.ir);
+    assert!(text.contains("const 0x2 : i2"), "{text}");
+}
+
+#[test]
+fn every_unsupported_construct_is_named_at_its_place() {
+    let text = "module leaf (inout wire p, inout wire q);
+endmodule
+module t (inout wire pad);
+  leaf u (.p(pad), .q(pad));
+endmodule
+";
+    let Err(Failure::Unsupported(all)) = one(text) else {
+        panic!("an inout is not supported");
+    };
+    let found: Vec<_> = all
+        .iter()
+        .map(|u| (u.construct.as_str(), at(text, &u.place)))
+        .collect();
+    let instance = "leaf u (.p(pad), .q(pad))";
+    assert_eq!(
+        found,
+        [
+            ("the `inout` port `p`", "p"),
+            ("the `inout` port `q`", "q"),
+            ("the `inout` port `pad`", "pad"),
+            ("the port `p` of `u`, which is no output", instance),
+            ("the port `q` of `u`, which is no output", instance),
+        ]
+    );
+}
+
+#[test]
+fn an_error_of_the_sources_is_given_with_its_place() {
+    let text = "module t (output logic y);
+  assign y = nothing;
+endmodule
+";
+    let Err(Failure::Sources(all)) = one(text) else {
+        panic!("an undeclared name is an error");
+    };
+    let first = all.iter().find(|f| f.severity == Severity::Error).unwrap();
+    assert_eq!(first.code, "undeclared-name");
+    assert_eq!(at(text, &first.place), "nothing");
+}
+
+/// The grammar of `astli` keeps such text and only warns of it.
+#[test]
+fn text_that_is_not_parsed_is_an_error() {
+    let text = "module t (input logic a, output logic y);
+  assign y = a;
+  + begin
+    a;
+  end
+endmodule
+";
+    let Err(Failure::Sources(all)) = one(text) else {
+        panic!("a part of the module would be left out");
+    };
+    let errors: Vec<_> = all
+        .iter()
+        .filter(|f| f.severity == Severity::Error)
+        .map(|f| f.code)
+        .collect();
+    assert_eq!(errors, ["not-parsed"]);
+}
+
+#[test]
+fn a_net_with_two_drivers_is_unsupported() {
+    let text = "module t (input logic a, b, output wire y);
+  assign y = a;
+  assign y = b;
+endmodule
+";
+    let Err(Failure::Unsupported(all)) = one(text) else {
+        panic!("the Word IR has no resolution");
+    };
+    let found: Vec<_> = all
+        .iter()
+        .map(|u| (u.construct.as_str(), at(text, &u.place)))
+        .collect();
+    assert_eq!(found, [("two drivers of bit 0 of `y`", "y")]);
+}
+
+/// Each element of an unpacked port is a port of its own.
+#[test]
+fn the_leaves_of_a_port_are_connected_in_order() {
+    let done = one("module leaf (output logic [1:0] y [2]);
+  assign y[0] = 2'd1;
+  assign y[1] = 2'd2;
+endmodule
+module t (output logic [1:0] y [2]);
+  leaf u (.y);
+endmodule
+")
+    .unwrap();
+    let text = print(&done.ir);
+    let top = "
+  %0, %1 = inst \"leaf\" \"u\" () : i2, i2
+  %2 = concat %1, %0 : i4
+  %3 = extract %2, 0 : i2
+  output \"y[0]\" %3
+  %4 = extract %2, 2 : i2
+  output \"y[1]\" %4
+";
+    assert!(text.contains(top), "{text}");
+}
+
+#[test]
+fn a_port_of_one_bit_keeps_that_it_has_a_range() {
+    let done = one(
+        "module t (input logic [0:0] a, input logic b, output logic [0:0] y);
+  assign y = a & b;
+endmodule
+",
+    )
+    .unwrap();
+    let text = print(&done.ir);
+    assert!(text.contains("input \"a\" vector : i1"), "{text}");
+    assert!(text.contains("input \"b\" : i1"), "{text}");
+    assert!(text.contains("output \"y\" vector"), "{text}");
+}
+
+/// The parameter masks the input `y`, so nothing reads it: an op that keeps it could close a
+/// cycle through the instance that drives `y`.
+#[test]
+fn a_constant_that_decides_an_op_leaves_out_its_other_operand() {
+    let done = one(
+        "module t #(parameter bit THROUGH = 0) (input logic a, y, output logic b);
+  assign b = a | (THROUGH & y);
+endmodule
+",
+    )
+    .unwrap();
+    let text = print(&done.ir);
+    assert!(text.contains("= input \"y\""), "{text}");
+    assert!(text.contains("%4 = or %0, %3 : i1"), "{text}");
+    assert_eq!(text.matches("%1").count(), 1, "{text}");
+}
+
+/// One bit of a word drives the next.
+#[test]
+fn bits_of_one_word_that_depend_on_each_other_are_no_cycle() {
+    let done = one("module t (input logic a, s, output logic [3:0] y);
+  always_comb begin
+    y[0] = a;
+    y[1] = s ? y[0] : 1'b0;
+    y[2] = ~y[1];
+    y[3] = y[2] & a;
+  end
+  logic [1:0] w;
+  assign w = {w[0], a};
+endmodule
+")
+    .unwrap();
+    let report = sc_word::verify(
+        &done.ir,
+        &sc_db::DpRegionTable::default(),
+        &sc_word::VerifyOptions::structural(100),
+    );
+    assert!(report.diags.is_empty(), "{:?}", report.diags);
+}
+
+#[test]
+fn the_result_is_the_same_on_one_thread_and_on_many() {
+    let modules: Vec<String> = (0..40)
+        .map(|i| {
+            format!(
+                "module m{i} (input logic [7:0] a, output logic [7:0] y);
+  assign y = a + 8'd{i};
+endmodule
+"
+            )
+        })
+        .collect();
+    let calls: Vec<String> = (0..40)
+        .map(|i| format!("  m{i} u{i} (.a, .y(y[{i}]));\n"))
+        .collect();
+    let text = format!(
+        "{}module t (input logic [7:0] a, output logic [39:0][7:0] y);\n{}endmodule\n",
+        modules.concat(),
+        calls.concat()
+    );
+    let on = |threads| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
+        pool.unwrap()
+            .install(|| sc_word::print(&one(&text).unwrap().ir, &sc_db::Design::new()))
+    };
+    let single = on(1);
+    assert!(single.contains("module \"m39\""), "{single}");
+    assert_eq!(single, on(7));
+}
+
+/// A chain of 4,000 assignments is one value of that depth: the walks keep their own stack.
+#[test]
+fn a_deep_chain_needs_no_deep_stack() {
+    let steps: Vec<String> = (0..4000)
+        .map(|i| format!("    if (s == 12'd{i}) y = ~y;\n"))
+        .collect();
+    let text = format!(
+        "module t (input logic [11:0] s, input logic a, output logic y);
+  always_comb begin
+    y = a;
+{}  end
+endmodule
+",
+        steps.concat()
+    );
+    let thread = std::thread::Builder::new().stack_size(512 * 1024);
+    let done = thread.spawn(move || one(&text).map(|d| print(&d.ir).matches("mux").count()));
+    let muxes = done.unwrap().join().unwrap().unwrap();
+    assert_eq!(muxes, 4000);
+}

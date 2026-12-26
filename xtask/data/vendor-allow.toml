@@ -93,6 +93,11 @@ word = "*"
 reason = "The word list itself"
 
 [[allow]]
+path = "crates/sc-astli/tests/it/differential.rs"
+word = "vcs"
+reason = "Names the fixture of the compat mode `vcs` of the third-party slang driver"
+
+[[allow]]
 path = "crates/sc-frontend/tests/it/lower.rs"
 word = "vcs"
 reason = "Names the fixture of the compat mode `vcs` of the third-party slang driver"

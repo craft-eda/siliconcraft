@@ -60,7 +60,8 @@ pub use numbering::{
 pub use op::{Ext, MaccTerm, OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan};
 pub use rank::ValueRank;
 pub use seqname::{
-    Overlaps, array_element_name, array_name_of_flat, bit_count, bit_names, element_name, overlap,
+    NameStep, Overlaps, array_element_name, array_name_of_flat, bit_count, bit_names, element_name,
+    name_of_bits, overlap, packed_steps, quote_name,
 };
 pub use text::{MAX_CONST_WORDS, MAX_TEXT_BYTES, parse, print};
 pub use ty::Ty;

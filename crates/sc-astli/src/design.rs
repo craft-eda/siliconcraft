@@ -1,0 +1,263 @@
+//! The design of `astli`: the sources read, elaborated and checked.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use astli_parse::{Parsed, parse_expanded};
+use astli_preproc::{Build, Session};
+use astli_sema::{BodyId, Built, Design, Elaboration, FileId, TopError, TopSetting};
+use astli_syntax::SyntaxKind;
+use astli_text::{Diagnostic, Origins, Reader, Severity, Span};
+use rayon::prelude::*;
+use sc_frontend::exchange::bundle::CompilationUnit;
+use sc_frontend::rtl::{FileKind, Rtl};
+
+use crate::{Failure, Finding, IGNORED, Place, Top};
+
+/// The sources by path, for `` `include ``.
+struct Sources<'a>(BTreeMap<PathBuf, &'a str>);
+
+impl Reader for Sources<'_> {
+    fn exists(&self, path: &Path) -> bool {
+        self.0.contains_key(&astli_text::clean(path))
+    }
+
+    fn read(&self, path: &Path) -> io::Result<String> {
+        match self.0.get(&astli_text::clean(path)) {
+            Some(text) => Ok((*text).to_owned()),
+            None => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+}
+
+/// The design of the sources, with no top yet.
+pub(crate) struct Read {
+    pub(crate) elaboration: Elaboration,
+    /// Per file of the design: what its spans resolve against.
+    origins: Vec<Origins>,
+    /// Per file: what the preprocessor and the parser found.
+    parsed: Vec<Vec<Diagnostic>>,
+    /// Per file: its attributes, none of which has an effect.
+    attributes: Vec<Vec<(Span, String)>>,
+}
+
+/// What the tops build.
+pub(crate) struct Tops {
+    pub(crate) built: Built,
+    pub(crate) bodies: Vec<BodyId>,
+}
+
+/// Reads every source, each as a compilation unit of its own, in parallel.
+pub(crate) fn read(rtl: &Rtl) -> Result<Read, Failure> {
+    if rtl.has_vhdl() {
+        return Err(Failure::Request("the sources hold VHDL".to_owned()));
+    }
+    let files = rtl.files();
+    let sources: Vec<(&str, &str)> = files
+        .iter()
+        .filter(|(kind, ..)| *kind == FileKind::Source)
+        .map(|(_, path, text)| (*path, *text))
+        .collect();
+    if rtl.unit() != CompilationUnit::PerFile && sources.len() > 1 {
+        return Err(Failure::Request(
+            "the sources are one compilation unit of several files".to_owned(),
+        ));
+    }
+    let reader = Sources(
+        files
+            .iter()
+            .map(|(_, path, text)| (PathBuf::from(path), *text))
+            .collect(),
+    );
+    let mut build = Build::new();
+    for dir in rtl.include_dirs() {
+        build = build.include_dir(dir);
+    }
+    for (name, value) in rtl.defines() {
+        // A define without a value is 1, as the slang worker takes it.
+        build = build.define(name, value.unwrap_or("1"));
+    }
+    let each: Vec<_> = sources
+        .par_iter()
+        .map(|(path, text)| {
+            let mut session = Session::reading(&reader).building(build.clone());
+            let file = session.add(*path, (*text).to_owned());
+            let expanded = session.expand(file);
+            let parsed = parse_expanded(&session, &expanded.tokens);
+            let hir = Arc::new(astli_sema::lower(&parsed));
+            let mut found = expanded.diagnostics;
+            // What the grammar does not cover would be left out of the design.
+            found.extend(parsed.unparsed().into_iter().map(|mut d| {
+                d.severity = Severity::Error;
+                d
+            }));
+            let attributes = attributes(&parsed);
+            found.extend(parsed.diagnostics);
+            (hir, session.into_origins(), found, attributes)
+        })
+        .collect();
+    let mut hirs = Vec::with_capacity(each.len());
+    let mut origins = Vec::with_capacity(each.len());
+    let mut parsed = Vec::with_capacity(each.len());
+    let mut ignored = Vec::with_capacity(each.len());
+    for (hir, origin, found, attributes) in each {
+        hirs.push(hir);
+        ignored.push(attributes);
+        origins.push(origin);
+        parsed.push(found);
+    }
+    Ok(Read {
+        elaboration: Elaboration::new(Arc::new(Design::new(hirs))),
+        origins,
+        parsed,
+        attributes: ignored,
+    })
+}
+
+/// The attributes of a file (IEEE 1800-2023, 5.12), which the lowering of `astli` drops.
+fn attributes(parsed: &Parsed) -> Vec<(Span, String)> {
+    let specs = parsed.root.descendants();
+    specs
+        .filter(|node| node.kind() == SyntaxKind::ATTRIBUTE_SPEC)
+        .filter_map(|node| {
+            let tokens = node.descendants_with_tokens();
+            let mut spans = tokens
+                .filter_map(|t| t.into_token())
+                .filter(|t| !t.kind().is_trivia())
+                .filter_map(|t| parsed.span(&t));
+            let first = spans.next()?;
+            let all = spans.last().and_then(|last| first.cover(last));
+            Some((
+                all.unwrap_or(first),
+                node.text().to_string().trim().to_owned(),
+            ))
+        })
+        .collect()
+}
+
+impl Read {
+    /// Elaborates the tops.
+    pub(crate) fn build(&self, tops: &[Top<'_>]) -> Result<Tops, Failure> {
+        let mut bodies = Vec::with_capacity(tops.len());
+        for top in tops {
+            let set: Vec<(&str, TopSetting)> = top
+                .parameters
+                .iter()
+                .map(|(name, value)| (name.as_str(), TopSetting::Literal(value.clone())))
+                .collect();
+            let body = self
+                .elaboration
+                .top_with(top.name, &set)
+                .map_err(|e| Failure::Request(refused(top.name, &e)))?;
+            bodies.push(body);
+        }
+        let built = Built::new(&self.elaboration, &bodies);
+        Ok(Tops { built, bodies })
+    }
+
+    /// Checks every file and what the tops build. Gives the findings in the order of the files,
+    /// each file's by place.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Sources`] with every finding when one of them is an error.
+    pub(crate) fn check(&self, tops: &Tops) -> Result<Vec<Finding>, Failure> {
+        let design = self.elaboration.design();
+        let files: Vec<FileId> = design.files().map(|(file, _)| file).collect();
+        let mut found: Vec<Vec<Diagnostic>> = files
+            .par_iter()
+            .map(|file| astli_sema::check(&self.elaboration, *file, Some(&tops.built)))
+            .collect();
+        for (all, parsed) in found.iter_mut().zip(&self.parsed) {
+            all.extend(parsed.iter().cloned());
+        }
+        let of_built = astli_sema::check_built(&self.elaboration, &tops.built);
+        let of_hardware = astli_ir::check(&self.elaboration, &tops.built, &tops.bodies);
+        for (file, diagnostic) in of_built.into_iter().chain(of_hardware) {
+            if let Some(all) = found.get_mut(file.index()) {
+                all.push(diagnostic);
+            }
+        }
+        let mut out = Vec::new();
+        for (file, all) in files.iter().zip(found) {
+            let mut all: Vec<Finding> = all
+                .into_iter()
+                .map(|d| Finding {
+                    place: self.place(*file, d.at),
+                    severity: match d.severity {
+                        Severity::Error => crate::Severity::Error,
+                        _ => crate::Severity::Warning,
+                    },
+                    code: d.code.as_str(),
+                    message: d.message,
+                })
+                .collect();
+            let attributes = self.attributes.get(file.index()).into_iter().flatten();
+            all.extend(attributes.map(|(at, text)| {
+                // `keep` has a meaning in the Word IR, so its loss can change the result.
+                let is_keep = text.split('=').next().is_some_and(|n| n.trim() == "keep");
+                Finding {
+                    place: self.place(*file, *at),
+                    severity: if is_keep {
+                        crate::Severity::Warning
+                    } else {
+                        crate::Severity::Note
+                    },
+                    code: IGNORED,
+                    message: format!("the attribute `{text}` has no effect"),
+                }
+            }));
+            all.sort_by(|a, b| {
+                (&a.place, a.severity, a.code, &a.message)
+                    .cmp(&(&b.place, b.severity, b.code, &b.message))
+            });
+            all.dedup();
+            out.extend(all);
+        }
+        if out.iter().any(|f| f.severity == crate::Severity::Error) {
+            return Err(Failure::Sources(out));
+        }
+        Ok(out)
+    }
+
+    /// Where `span` of `file` is written.
+    pub(crate) fn place(&self, file: FileId, span: Span) -> Place {
+        let (path, start, end) = self.at(file, span);
+        Place {
+            path: path.to_owned(),
+            start,
+            end,
+        }
+    }
+
+    /// [`Read::place`] as the path and the bytes.
+    pub(crate) fn at(&self, file: FileId, span: Span) -> (&str, u32, u32) {
+        let Some(origins) = self.origins.get(file.index()) else {
+            return ("", 0, 0);
+        };
+        let span = origins.reported_at(span);
+        let path = origins.path(span.src_id).and_then(Path::to_str);
+        (path.unwrap_or(""), span.start, span.end)
+    }
+}
+
+/// Why there is no top `name` with its parameters.
+fn refused(name: &str, why: &TopError) -> String {
+    let (parameter, why) = match why {
+        TopError::NoTop => return format!("no source declares the module `{name}`"),
+        TopError::NoParameter(p) => (p, "is not declared".to_owned()),
+        TopError::Local(p) | TopError::Listed(p) => (p, "is local".to_owned()),
+        TopError::Type(p) => (p, "is a type".to_owned()),
+        TopError::Unknown(p) => (p, "has a type that is not known".to_owned()),
+        TopError::NoSpelling(p) | TopError::NoValues(p) => {
+            (p, "has a type that no literal gives".to_owned())
+        }
+        TopError::NotAValue(p, value)
+        | TopError::OutOfRange(p, value)
+        | TopError::NoMember(p, value)
+        | TopError::NoMemberValued(p, value) => (p, format!("does not take `{value}`")),
+    };
+    format!("the parameter `{parameter}` of `{name}` {why}")
+}

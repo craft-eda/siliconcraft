@@ -1,0 +1,1068 @@
+//! Building one Word module from one module of `astli`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use astli_ir::{
+    Binary, Bits as PartBits, Connection, Direction, Edge, Instance, Link, Module, Node, NodeKind,
+    Of, Op, Part, SignalId, Source, ValueId as Value, What,
+};
+use astli_sema::Bit;
+use sc_api::diag::Diagnostic;
+use sc_word::fold::{Decided, Operand, decide};
+use sc_word::{
+    Bits, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan, Ty, ValueId, WModuleId,
+};
+
+use super::Build;
+use super::names::{self, Leaf};
+use super::slices::{self, Form, Needed, Run};
+use crate::{Failure, Finding, IGNORED, Severity, UNDRIVEN};
+
+/// A port of a built module: a leaf of a signal of `astli`.
+struct PortLeaf {
+    /// The signal, as a connection names it.
+    port: Box<str>,
+    low: u64,
+    width: u32,
+}
+
+/// A built module with its ports in the order of the Word IR.
+pub(super) struct Interface {
+    pub(super) module: WModuleId,
+    inputs: Vec<PortLeaf>,
+    outputs: Vec<PortLeaf>,
+}
+
+/// A run of bits of a signal and what drives it.
+struct Piece {
+    low: u64,
+    end: u64,
+    /// A placeholder or an input; `None` for bits that nothing drives, until they are read.
+    value: Option<ValueId>,
+}
+
+/// What stands for a driver until its value is made: the width and the placeholder of each piece
+/// that it drives, in the order of the driver.
+type Holes = Vec<(u64, ValueId)>;
+
+struct Body<'b, 'a> {
+    build: &'b mut Build<'a>,
+    md: &'b Module,
+    m: WModuleId,
+    /// Per signal, from the lowest bit up without a gap.
+    pieces: Vec<Vec<Piece>>,
+    /// The value of each run that is made.
+    made: BTreeMap<(usize, Run), ValueId>,
+    /// The value of each placeholder of this module.
+    drivers: BTreeMap<ValueId, ValueId>,
+}
+
+type Made<T> = Result<T, Failure>;
+
+/// The bits of a value that is made of constants only, the lowest first; an undefined bit is
+/// `None`. A value of `astli` comes after those it is made of, and the walk goes to each operand
+/// at most once for each use of its bits.
+pub(super) fn constant(md: &Module, value: Value) -> Option<Vec<Option<bool>>> {
+    let mut out = Vec::new();
+    // The runs that are left, the lowest on top, and whether they are inverted.
+    let mut todo = vec![(value, (0, md[value].width), false)];
+    while let Some((value, (low, width), inverted)) = todo.pop() {
+        match &md[value].op {
+            Op::Constant(bits) => {
+                for at in low..low + width {
+                    let bit = bits.bit(u32::try_from(at).ok()?);
+                    out.push(Some((bit == Bit::One) != inverted));
+                }
+            }
+            Op::Undef => out.extend((0..width).map(|_| None)),
+            Op::Not(of) => todo.push((*of, (low, width), !inverted)),
+            Op::Extract { of, low: at } => todo.push((*of, (at + low, width), inverted)),
+            Op::Concat(parts) => {
+                let under = slices::under(md, parts, (low, width));
+                todo.extend(under.into_iter().rev().map(|(of, run)| (of, run, inverted)));
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// A run of bits that is one of the rows that a word is made of.
+struct Row {
+    /// Which row, counted from the lowest bits.
+    index: Value,
+    count: u32,
+    width: u32,
+}
+
+/// The row that the `count` bits of `of` from the bit `at` up are: `at` is a product with that
+/// number of bits, `astli`'s form of an element of an array. `None` where the word is no whole
+/// number of rows, and where the product could lose its top bits, as it would then name
+/// another row.
+fn row(md: &Module, of: Value, at: Value, count: u64) -> Option<Row> {
+    let Op::Binary {
+        op: Binary::Mul,
+        lhs: index,
+        rhs,
+    } = md[at].op
+    else {
+        return None;
+    };
+    let factor = constant(md, rhs)?;
+    let factor = factor.iter().enumerate().try_fold(0u64, |sum, (at, bit)| {
+        let bit = u64::from((*bit)?);
+        let place = u32::try_from(at).ok()?;
+        (bit == 0 || place < u64::BITS).then(|| sum | bit.checked_shl(place).unwrap_or(0))
+    })?;
+    let all = md[of].width;
+    if factor != count || count == 0 || !all.is_multiple_of(count) || all == count {
+        return None;
+    }
+    let greatest = (1u128.checked_shl(significant(md, index)?)? - 1).checked_mul(count.into())?;
+    let limit = 1u128.checked_shl(u32::try_from(md[at].width).ok()?);
+    if limit.is_some_and(|limit| greatest >= limit) {
+        return None;
+    }
+    Some(Row {
+        index,
+        count: u32::try_from(all / count).ok()?,
+        width: u32::try_from(count).ok()?,
+    })
+}
+
+/// Whether a concatenation is an extension, which `astli` has no op for: the op, and how many
+/// parts are above the value that is extended. They are one constant 0, or copies of the top bit
+/// of the part below them.
+fn extension(md: &Module, parts: &[Value]) -> Option<(OpKind, usize)> {
+    let first = *parts.first()?;
+    if parts.len() > 1 && is_zero(md, first) {
+        return Some((OpKind::Zext, 1));
+    }
+    let copies = parts.iter().take_while(|part| **part == first).count();
+    let below = *parts.get(copies)?;
+    is_top_bit(md, first, below).then_some((OpKind::Sext, copies))
+}
+
+fn is_zero(md: &Module, value: Value) -> bool {
+    constant(md, value).is_some_and(|bits| bits.iter().all(|bit| *bit == Some(false)))
+}
+
+/// Whether `bit` is the top bit of `of`, as a part of it or as the first part that it is made
+/// of.
+fn is_top_bit(md: &Module, bit: Value, mut of: Value) -> bool {
+    if md[bit].width != 1 {
+        return false;
+    }
+    loop {
+        if bit == of {
+            return true;
+        }
+        let is_top = match (&md[bit].op, &md[of].op) {
+            (Op::Extract { of: whole, low }, _) if *whole == of => low + 1 == md[of].width,
+            (Op::Extract { of: a, low: i }, Op::Extract { of: b, low: j }) if a == b => {
+                *i == j + md[of].width - 1
+            }
+            (Op::Read { signal: a, low: i }, Op::Read { signal: b, low: j }) if a == b => {
+                *i == j + md[of].width - 1
+            }
+            _ => false,
+        };
+        if is_top {
+            return true;
+        }
+        match &md[of].op {
+            Op::Concat(parts) => match parts.first() {
+                Some(first) => of = *first,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+}
+
+/// How many bits of a value there are below the zeros that it is extended with.
+fn significant(md: &Module, value: Value) -> Option<u32> {
+    let mut width = md[value].width;
+    if let Op::Concat(parts) = &md[value].op {
+        for part in parts {
+            let is_zero =
+                constant(md, *part).is_some_and(|bits| bits.iter().all(|bit| *bit == Some(false)));
+            if !is_zero {
+                break;
+            }
+            width -= md[*part].width;
+        }
+    }
+    u32::try_from(width).ok()
+}
+
+/// A width of the Word IR. One that does not fit is given to the Word IR, which refuses it.
+fn width(width: u64) -> u32 {
+    u32::try_from(width).unwrap_or(u32::MAX)
+}
+
+/// The words of `count` bits.
+fn words(count: u32, bit: impl Fn(u32) -> bool) -> Vec<u32> {
+    let mut words = vec![0u32; count.div_ceil(32) as usize];
+    for at in (0..count).filter(|at| bit(*at)) {
+        words[(at / 32) as usize] |= 1 << (at % 32);
+    }
+    words
+}
+
+/// Builds `md` as the module `name`.
+pub(super) fn build(build: &mut Build<'_>, md: &Module, name: &str) -> Made<Interface> {
+    let m = build.ir.add_module(name).map_err(Failure::Word)?;
+    let mut body = Body {
+        build,
+        md,
+        m,
+        pieces: md.signals.iter().map(|_| Vec::new()).collect(),
+        made: BTreeMap::new(),
+        drivers: BTreeMap::new(),
+    };
+    let inputs = body.inputs()?;
+    let cuts = cuts(md);
+    let nodes = body.hold_nodes(&cuts)?;
+    let instances = body.hold_instances()?;
+    body.close_signals()?;
+    body.values(&nodes)?;
+    for (node, holes) in md.nodes.iter().zip(&nodes) {
+        body.node(node, holes)?;
+    }
+    for (instance, holes) in md.instances.iter().zip(&instances) {
+        body.instance(instance, holes)?;
+    }
+    let outputs = body.outputs()?;
+    body.settle()?;
+    Ok(Interface {
+        module: m,
+        inputs,
+        outputs,
+    })
+}
+
+/// Per signal, the bits where a read begins or ends.
+fn cuts(md: &Module) -> Vec<BTreeSet<u64>> {
+    let mut cuts = vec![BTreeSet::new(); md.signals.len()];
+    for value in &md.values {
+        if let Op::Read { signal, low } = value.op {
+            cuts[signal.index()].extend([low, low + value.width]);
+        }
+    }
+    cuts
+}
+
+impl Body<'_, '_> {
+    fn op(&mut self, spec: OpSpec<'_>, source: Source) -> Made<OpId> {
+        let (file, start, end) = self.build.read.at(source.file, source.span);
+        let span = SrcSpan { file, start, end };
+        let op = self.build.ir.add_op(self.m, spec, None, Some(span));
+        op.map_err(Failure::Word)
+    }
+
+    fn value(&mut self, spec: OpSpec<'_>, source: Source) -> Made<ValueId> {
+        let op = self.op(spec, source)?;
+        Ok(ValueId::new(self.build.ir.op_results(op).start))
+    }
+
+    /// The value that constant operands make of an op, by the rules that the lowering of the
+    /// exchange uses too. A parameter that selects an arm so leaves the other out, whose reads
+    /// could close a cycle that the design does not have.
+    fn decided(
+        &mut self,
+        kind: OpKind,
+        attr: [u32; 2],
+        width: u32,
+        args: &[ValueId],
+        source: Source,
+    ) -> Made<Option<ValueId>> {
+        let ir = &self.build.ir;
+        let constants: Vec<Option<Bits>> = args
+            .iter()
+            .map(|a| ir.value_op(*a))
+            .map(|op| (ir.op_kind(op) == OpKind::Const).then(|| ir.const_bits(op)))
+            .collect();
+        if constants.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        let operands: Vec<Operand<'_>> = constants
+            .iter()
+            .map(|c| c.as_ref().map_or(Operand::Opaque, Operand::Const))
+            .collect();
+        match decide(kind, attr, width, &operands) {
+            None => Ok(None),
+            Some((_, Decided::Arg(at))) => Ok(args.get(at).copied()),
+            Some((_, Decided::Const(bits))) => self.value(OpSpec::Const(&bits), source).map(Some),
+        }
+    }
+
+    fn nary(&mut self, kind: OpKind, args: &[ValueId], source: Source) -> Made<ValueId> {
+        let ir = &self.build.ir;
+        let widths = args.iter().map(|a| ir.value_width(*a));
+        let width = match kind {
+            OpKind::XorR => 1,
+            OpKind::Concat => widths.fold(0, u32::saturating_add),
+            _ => widths.max().unwrap_or(0),
+        };
+        match self.decided(kind, [0, 0], width, args, source)? {
+            Some(value) => Ok(value),
+            None => self.value(OpSpec::Nary { kind, args }, source),
+        }
+    }
+
+    fn mux(&mut self, args: [ValueId; 3], source: Source) -> Made<ValueId> {
+        let [sel, t, f] = args;
+        let width = self.build.ir.value_width(t);
+        match self.decided(OpKind::Mux, [0, 0], width, &args, source)? {
+            Some(value) => Ok(value),
+            None => self.value(OpSpec::Mux { sel, t, f }, source),
+        }
+    }
+
+    fn constant(&mut self, count: u32, bit: impl Fn(u32) -> bool, source: Source) -> Made<ValueId> {
+        let bits = Bits::from_words(count, &words(count, bit)).map_err(Failure::Word)?;
+        self.value(OpSpec::Const(&bits), source)
+    }
+
+    /// The values side by side, the most significant first.
+    fn concat(&mut self, args: &[ValueId], source: Source) -> Made<ValueId> {
+        match args {
+            [one] => Ok(*one),
+            _ => self.nary(OpKind::Concat, args, source),
+        }
+    }
+
+    fn extract(&mut self, a: ValueId, (low, count): Run, source: Source) -> Made<ValueId> {
+        if low == 0 && count == u64::from(self.build.ir.value_width(a)) {
+            return Ok(a);
+        }
+        let (low, width) = (width(low), width(count));
+        match self.decided(OpKind::Extract, [low, 0], width, &[a], source)? {
+            Some(value) => Ok(value),
+            None => self.value(OpSpec::Extract { a, low, width }, source),
+        }
+    }
+
+    fn zext(&mut self, a: ValueId, width: u32, source: Source) -> Made<ValueId> {
+        self.extend(OpKind::Zext, a, width, source)
+    }
+
+    /// `kind` is a `zext` or a `sext`.
+    fn extend(&mut self, kind: OpKind, a: ValueId, width: u32, source: Source) -> Made<ValueId> {
+        if self.build.ir.value_width(a) == width {
+            return Ok(a);
+        }
+        match self.decided(kind, [0, 0], width, &[a], source)? {
+            Some(value) => Ok(value),
+            None => self.value(OpSpec::Ext { kind, a, width }, source),
+        }
+    }
+
+    /// Where a signal is declared.
+    fn declared(&self, signal: SignalId) -> Source {
+        let declared = self.md[signal].declared;
+        let design = self.build.read.elaboration.design();
+        Source {
+            frame: self.md.frame,
+            file: declared.file,
+            span: design.symbol(declared).name.span,
+        }
+    }
+
+    fn find(&mut self, severity: Severity, code: &'static str, source: Source, message: String) {
+        self.build.findings.push(Finding {
+            place: self.build.read.place(source.file, source.span),
+            severity,
+            code,
+            message,
+        });
+    }
+
+    /// The ports of one direction, a leaf each.
+    fn leaves(&self, direction: Direction) -> Vec<(SignalId, Leaf)> {
+        let ports = self.md.ports.iter().filter(|p| p.direction == direction);
+        ports
+            .flat_map(|port| {
+                let leaves = names::leaves(&self.md[port.signal].ty).unwrap_or_default();
+                leaves.into_iter().map(|leaf| (port.signal, leaf))
+            })
+            .collect()
+    }
+
+    /// Marks a port of one bit that is declared with a range.
+    fn mark(&mut self, op: OpId, signal: SignalId, leaf: &Leaf) -> Made<()> {
+        let is_vector = leaf.width == 1 && names::ranged(&self.md[signal].ty);
+        if is_vector {
+            let marked = self.build.ir.set_port_vector(op);
+            marked.map_err(Failure::Word)?;
+        }
+        Ok(())
+    }
+
+    fn port(&self, signal: SignalId, leaf: &Leaf) -> PortLeaf {
+        PortLeaf {
+            port: self.md[signal].name.clone(),
+            low: leaf.low,
+            width: width(leaf.width),
+        }
+    }
+
+    fn inputs(&mut self) -> Made<Vec<PortLeaf>> {
+        let mut out = Vec::new();
+        for (signal, leaf) in self.leaves(Direction::Input) {
+            let port = self.port(signal, &leaf);
+            let name = format!("{}{}", names::path(&port.port), leaf.suffix);
+            let width = port.width;
+            let op = self.op(OpSpec::Input { name: &name, width }, self.declared(signal))?;
+            self.mark(op, signal, &leaf)?;
+            let value = ValueId::new(self.build.ir.op_results(op).start);
+            self.pieces[signal.index()].push(Piece {
+                low: leaf.low,
+                end: leaf.low + leaf.width,
+                value: Some(value),
+            });
+            out.push(port);
+        }
+        Ok(out)
+    }
+
+    fn outputs(&mut self) -> Made<Vec<PortLeaf>> {
+        let mut out = Vec::new();
+        for (signal, leaf) in self.leaves(Direction::Output) {
+            let port = self.port(signal, &leaf);
+            let name = format!("{}{}", names::path(&port.port), leaf.suffix);
+            let source = self.declared(signal);
+            let value = self.read(signal, (leaf.low, leaf.width), source)?;
+            let op = self.op(OpSpec::Output { name: &name, value }, source)?;
+            self.mark(op, signal, &leaf)?;
+            out.push(port);
+        }
+        Ok(out)
+    }
+
+    /// The bits of a part of a signal. The survey has refused a part of unknown bits.
+    fn part(&self, part: &Part) -> Run {
+        match &part.bits {
+            PartBits::Range(range) => (range.start, range.end - range.start),
+            PartBits::All | PartBits::Some => (0, self.md[part.signal].width().unwrap_or(0)),
+        }
+    }
+
+    /// A placeholder that drives a run of a signal.
+    fn hold(&mut self, signal: SignalId, (low, count): Run, source: Source) -> Made<ValueId> {
+        let width = width(count);
+        let op = self.op(OpSpec::Undef { width }, source)?;
+        let value = ValueId::new(self.build.ir.op_results(op).start);
+        self.build.placeholders.push(op);
+        self.pieces[signal.index()].push(Piece {
+            low,
+            end: low + count,
+            value: Some(value),
+        });
+        Ok(value)
+    }
+
+    /// The placeholders of the nodes: an assignment is cut where the reads of its signal begin
+    /// and end, from the lowest bit up; a register or a latch is one piece.
+    fn hold_nodes(&mut self, cuts: &[BTreeSet<u64>]) -> Made<Vec<Holes>> {
+        let mut out = Vec::with_capacity(self.md.nodes.len());
+        for node in &self.md.nodes {
+            let mut holes = Vec::new();
+            if matches!(node.kind, NodeKind::Simulation | NodeKind::Opaque(_)) {
+                for part in &node.uses.writes {
+                    let name = &self.md[part.signal].name;
+                    let message = match node.what {
+                        What::Initial => format!("the initial value of `{name}` has no effect"),
+                        _ => format!("what only a simulation runs writes `{name}`"),
+                    };
+                    self.find(Severity::Note, IGNORED, node.source, message);
+                }
+            } else if let [part] = &node.uses.writes[..] {
+                let (low, count) = self.part(part);
+                let mut at = low;
+                let inner = match node.kind {
+                    NodeKind::Assign(_) => Some(&cuts[part.signal.index()]),
+                    _ => None,
+                };
+                let inner = inner
+                    .into_iter()
+                    .flat_map(|cuts| cuts.range(low + 1..low + count));
+                for end in inner.copied().chain([low + count]) {
+                    let hole = self.hold(part.signal, (at, end - at), node.source)?;
+                    holes.push((end - at, hole));
+                    at = end;
+                }
+            }
+            out.push(holes);
+        }
+        Ok(out)
+    }
+
+    /// The placeholders of what the instances drive: per connection, each part of an output, the
+    /// most significant first.
+    fn hold_instances(&mut self) -> Made<Vec<Vec<Holes>>> {
+        let mut out = Vec::with_capacity(self.md.instances.len());
+        for instance in &self.md.instances {
+            let mut connections = Vec::with_capacity(instance.connections.len());
+            for connection in &instance.connections {
+                let mut holes = Vec::new();
+                if let Link::Out(parts) = &connection.link {
+                    for part in parts {
+                        let run = self.part(part);
+                        holes.push((run.1, self.hold(part.signal, run, instance.source)?));
+                    }
+                }
+                connections.push(holes);
+            }
+            out.push(connections);
+        }
+        Ok(out)
+    }
+
+    /// Sorts the pieces of each signal and closes the gaps. A bit with two drivers is refused:
+    /// the Word IR has no resolution of a net.
+    fn close_signals(&mut self) -> Made<()> {
+        let mut unsupported = Vec::new();
+        for (at, signal) in self.md.signals.iter().enumerate() {
+            let mut pieces = std::mem::take(&mut self.pieces[at]);
+            pieces.sort_by_key(|p| p.low);
+            let mut closed = Vec::with_capacity(pieces.len());
+            let mut end = 0;
+            let last = signal.width().unwrap_or(0);
+            let stop = Piece {
+                low: last,
+                end: last,
+                value: None,
+            };
+            for piece in pieces.into_iter().chain([stop]) {
+                if piece.low < end {
+                    let source = self.declared(SignalId::new(at));
+                    unsupported.push(crate::Unsupported {
+                        construct: format!("two drivers of bit {} of `{}`", piece.low, signal.name),
+                        place: self.build.read.place(source.file, source.span),
+                    });
+                }
+                if end < piece.low {
+                    closed.push(Piece {
+                        low: end,
+                        end: piece.low,
+                        value: None,
+                    });
+                }
+                end = end.max(piece.end);
+                if piece.low < piece.end {
+                    closed.push(piece);
+                }
+            }
+            self.pieces[at] = closed;
+        }
+        if unsupported.is_empty() {
+            Ok(())
+        } else {
+            Err(Failure::Unsupported(unsupported))
+        }
+    }
+
+    /// The value of a run of a signal.
+    fn read(&mut self, signal: SignalId, (low, count): Run, source: Source) -> Made<ValueId> {
+        let end = low + count;
+        let first = self.pieces[signal.index()].partition_point(|p| p.end <= low);
+        let mut parts = Vec::new();
+        for at in first..self.pieces[signal.index()].len() {
+            let piece = &self.pieces[signal.index()][at];
+            if piece.low >= end {
+                break;
+            }
+            let (from, to) = (piece.low, piece.end);
+            let value = match piece.value {
+                Some(value) => value,
+                None => self.undriven(signal, at, source)?,
+            };
+            let run = (low.max(from) - from, end.min(to) - low.max(from));
+            parts.push(self.extract(value, run, source)?);
+        }
+        parts.reverse();
+        self.concat(&parts, source)
+    }
+
+    /// The value of a piece that nothing drives: any, and the same for each read.
+    fn undriven(&mut self, signal: SignalId, at: usize, source: Source) -> Made<ValueId> {
+        let piece = &self.pieces[signal.index()][at];
+        let (low, end) = (piece.low, piece.end);
+        let width = width(end - low);
+        let value = self.value(OpSpec::Undef { width }, source)?;
+        self.pieces[signal.index()][at].value = Some(value);
+        let name = &self.md[signal].name;
+        let message = format!("nothing drives the bits {low} to {} of `{name}`", end - 1);
+        self.find(Severity::Warning, UNDRIVEN, source, message);
+        Ok(value)
+    }
+
+    /// Makes every run of a value that a node or a connection needs.
+    fn values(&mut self, nodes: &[Holes]) -> Made<()> {
+        let md = self.md;
+        let mut roots: Vec<(Value, Run)> = Vec::new();
+        let all = |value: Value| (value, (0, md[value].width));
+        for (node, holes) in md.nodes.iter().zip(nodes) {
+            match &node.kind {
+                NodeKind::Assign(value) => {
+                    let mut low = 0;
+                    for (count, _) in holes {
+                        roots.push((*value, (low, *count)));
+                        low += count;
+                    }
+                }
+                NodeKind::Reg {
+                    clock,
+                    enable,
+                    data,
+                    reset,
+                    ..
+                } => {
+                    roots.extend([all(*clock), all(*data)]);
+                    roots.extend(enable.map(all));
+                    // The reset value is made with the register.
+                    roots.extend(reset.map(|r| all(r.signal)));
+                }
+                NodeKind::Latch { enable, data } => roots.extend([all(*enable), all(*data)]),
+                NodeKind::Opaque(_) | NodeKind::Simulation => {}
+            }
+        }
+        for connection in md.instances.iter().flat_map(|i| &i.connections) {
+            if let Link::In(value) = connection.link {
+                roots.push(all(value));
+            }
+        }
+        let needed = Needed::new(md, roots);
+        for at in 0..md.values.len() {
+            let id = Value::new(at);
+            for run in needed.of(at) {
+                let value = if run == (0, md[id].width) {
+                    self.whole(id)?
+                } else {
+                    self.run(id, run)?
+                };
+                self.made.insert((at, run), value);
+            }
+        }
+        Ok(())
+    }
+
+    /// A run that is made already: a value comes after those it is made of.
+    fn get(&self, value: Value, run: Run) -> Made<ValueId> {
+        self.made
+            .get(&(value.index(), run))
+            .copied()
+            .ok_or_else(|| {
+                let name = self.build.ir.module_name(self.m);
+                Failure::Word(Diagnostic::new(
+                    sc_word::codes::WRD0103,
+                    format!("a value of the module `{name}` is read before it is made"),
+                ))
+            })
+    }
+
+    fn all(&self, value: Value) -> Made<ValueId> {
+        self.get(value, (0, self.md[value].width))
+    }
+
+    /// A part of a value.
+    fn run(&mut self, id: Value, run: Run) -> Made<ValueId> {
+        let value = &self.md[id];
+        let source = value.source;
+        if slices::form(&value.op) == Form::Part {
+            let all = self.all(id)?;
+            return self.extract(all, run, source);
+        }
+        let (low, count) = run;
+        match &value.op {
+            Op::Read { signal, low: at } => self.read(*signal, (at + low, count), source),
+            Op::Extract { of, low: at } => self.get(*of, (at + low, count)),
+            _ => self.apart(id, run),
+        }
+    }
+
+    /// A run of an op that keeps the bits apart, or all of it.
+    fn apart(&mut self, id: Value, run: Run) -> Made<ValueId> {
+        let value = &self.md[id];
+        let (source, (low, count)) = (value.source, run);
+        match &value.op {
+            Op::Constant(bits) => {
+                let bit = |at: u32| {
+                    let at = u32::try_from(low + u64::from(at));
+                    at.is_ok_and(|at| bits.bit(at) == Bit::One)
+                };
+                self.constant(width(count), bit, source)
+            }
+            Op::Not(of) => {
+                let of = self.get(*of, run)?;
+                self.nary(OpKind::Not, &[of], source)
+            }
+            Op::Mux {
+                select,
+                then,
+                other,
+            } => {
+                let sel = self.all(*select)?;
+                let (t, f) = (self.get(*then, run)?, self.get(*other, run)?);
+                self.mux([sel, t, f], source)
+            }
+            Op::Concat(parts) => {
+                let mut args = Vec::new();
+                for (part, run) in slices::under(self.md, parts, run) {
+                    args.push(self.get(part, run)?);
+                }
+                args.reverse();
+                self.concat(&args, source)
+            }
+            Op::Binary { op, lhs, rhs } => {
+                let args = [self.get(*lhs, run)?, self.get(*rhs, run)?];
+                self.binary(*op, args, source)
+            }
+            _ => {
+                let width = width(count);
+                self.value(OpSpec::Undef { width }, source)
+            }
+        }
+    }
+
+    fn whole(&mut self, id: Value) -> Made<ValueId> {
+        let value = &self.md[id];
+        let source = value.source;
+        match &value.op {
+            Op::Read { signal, low } => self.read(*signal, (*low, value.width), source),
+            Op::Extract { of, low } => {
+                let of = self.all(*of)?;
+                self.extract(of, (*low, value.width), source)
+            }
+            Op::Concat(parts) => match extension(self.md, parts) {
+                None => self.apart(id, (0, value.width)),
+                Some((kind, above)) => {
+                    let below: Vec<ValueId> = parts[above..]
+                        .iter()
+                        .map(|part| self.all(*part))
+                        .collect::<Made<_>>()?;
+                    let a = self.concat(&below, source)?;
+                    self.extend(kind, a, width(value.width), source)
+                }
+            },
+            Op::Parity(of) => {
+                let of = self.all(*of)?;
+                self.nary(OpKind::XorR, &[of], source)
+            }
+            Op::Binary { op, lhs, rhs } => {
+                let args = [self.all(*lhs)?, self.all(*rhs)?];
+                self.binary(*op, args, source)
+            }
+            Op::Pick { of, at } => {
+                let a = self.all(*of)?;
+                if let Some(row) = row(self.md, *of, *at, value.width) {
+                    let a = self.rows(a, &row, source)?;
+                    let i = self.all(row.index)?;
+                    return self.value(OpSpec::ArrayGet { a, i }, source);
+                }
+                let (start, width) = (self.all(*at)?, width(value.width));
+                self.value(OpSpec::Shiftx { a, start, width }, source)
+            }
+            Op::Put { of, at, with } => {
+                let (a, v) = (self.all(*of)?, self.all(*with)?);
+                if let Some(row) = row(self.md, *of, *at, self.md[*with].width) {
+                    let a = self.rows(a, &row, source)?;
+                    let i = self.all(row.index)?;
+                    let a = self.value(OpSpec::ArrayInject { a, i, v }, source)?;
+                    let to = Ty::Int(width(value.width));
+                    return self.value(OpSpec::Bitcast { a, to }, source);
+                }
+                let at = self.all(*at)?;
+                self.put([a, at, v], source)
+            }
+            _ => self.apart(id, (0, value.width)),
+        }
+    }
+
+    fn binary(&mut self, op: Binary, args: [ValueId; 2], source: Source) -> Made<ValueId> {
+        let pred = match op {
+            Binary::And => return self.nary(OpKind::And, &args, source),
+            Binary::Or => return self.nary(OpKind::Or, &args, source),
+            Binary::Xor => return self.nary(OpKind::Xor, &args, source),
+            Binary::Add => return self.nary(OpKind::Add, &args, source),
+            Binary::Sub => return self.nary(OpKind::Sub, &args, source),
+            Binary::Mul => return self.nary(OpKind::Mul, &args, source),
+            Binary::DivU => return self.nary(OpKind::DivU, &args, source),
+            Binary::DivS => return self.nary(OpKind::DivS, &args, source),
+            Binary::RemU => return self.nary(OpKind::ModU, &args, source),
+            Binary::RemS => return self.nary(OpKind::ModS, &args, source),
+            Binary::Shl => return self.nary(OpKind::Shl, &args, source),
+            Binary::ShrU => return self.nary(OpKind::ShrU, &args, source),
+            Binary::ShrS => return self.nary(OpKind::ShrS, &args, source),
+            Binary::Eq => Pred::Eq,
+            Binary::Ne => Pred::Ne,
+            Binary::LtU => Pred::Ult,
+            Binary::LtS => Pred::Slt,
+            Binary::LeU => Pred::Ule,
+            Binary::LeS => Pred::Sle,
+        };
+        let [a, b] = args;
+        match self.decided(OpKind::Icmp, [u32::from(pred.code()), 0], 1, &args, source)? {
+            Some(value) => Ok(value),
+            None => self.value(OpSpec::Icmp { pred, a, b }, source),
+        }
+    }
+
+    /// A word as an array of rows.
+    fn rows(&mut self, a: ValueId, row: &Row, source: Source) -> Made<ValueId> {
+        let to = Ty::Array {
+            len: row.count,
+            elem: row.width,
+        };
+        self.value(OpSpec::Bitcast { a, to }, source)
+    }
+
+    /// `of` with the bits of `with` in place of its own from the bit `at` up: a mask of the width
+    /// of `with` and `with` itself, shifted by `at`. What falls off the end is dropped.
+    fn put(&mut self, [of, at, with]: [ValueId; 3], source: Source) -> Made<ValueId> {
+        let ir = &self.build.ir;
+        let (count, patch) = (ir.value_width(of), ir.value_width(with));
+        let wide = count.max(patch).max(ir.value_width(at));
+        let at = self.zext(at, wide, source)?;
+        let ones = self.constant(wide, |bit| bit < patch, source)?;
+        let mask = self.nary(OpKind::Shl, &[ones, at], source)?;
+        let with = self.zext(with, wide, source)?;
+        let with = self.nary(OpKind::Shl, &[with, at], source)?;
+        let old = self.zext(of, wide, source)?;
+        let keep = self.nary(OpKind::Not, &[mask], source)?;
+        let old = self.nary(OpKind::And, &[old, keep], source)?;
+        let all = self.nary(OpKind::Or, &[old, with], source)?;
+        self.extract(all, (0, u64::from(count)), source)
+    }
+
+    /// A signal that is active at the level that `edge` leads to, as one that is active high.
+    fn level(&mut self, signal: Value, edge: Edge, source: Source) -> Made<ValueId> {
+        let signal = self.all(signal)?;
+        match edge {
+            Edge::Pos => Ok(signal),
+            Edge::Neg => self.nary(OpKind::Not, &[signal], source),
+        }
+    }
+
+    fn node(&mut self, node: &Node, holes: &Holes) -> Made<()> {
+        let source = node.source;
+        if let NodeKind::Assign(value) = node.kind {
+            let mut low = 0;
+            for (count, hole) in holes {
+                let made = self.get(value, (low, *count))?;
+                self.drivers.insert(*hole, made);
+                low += count;
+            }
+            return Ok(());
+        }
+        let ([(count, hole)], [part]) = (&holes[..], &node.uses.writes[..]) else {
+            return Ok(());
+        };
+        let signal = &self.md[part.signal];
+        let (low, _) = self.part(part);
+        let name = names::of_bits(&signal.name, &signal.ty, low, low + count).unwrap_or_default();
+        let made = match &node.kind {
+            NodeKind::Reg {
+                clock,
+                edge,
+                enable,
+                data,
+                reset,
+            } => {
+                let clk = self.level(*clock, *edge, source)?;
+                let en = enable.map(|e| self.all(e)).transpose()?;
+                let d = self.all(*data)?;
+                let reset = match reset {
+                    None => None,
+                    Some(r) => Some(Reset {
+                        kind: ResetKind::Async,
+                        signal: self.level(r.signal, r.edge, source)?,
+                        value: self.reset_value(r.value, &signal.name)?,
+                    }),
+                };
+                let name = &name;
+                self.value(
+                    OpSpec::Reg {
+                        name,
+                        clk,
+                        d,
+                        en,
+                        reset,
+                    },
+                    source,
+                )?
+            }
+            NodeKind::Latch { enable, data } => {
+                let (en, d) = (self.all(*enable)?, self.all(*data)?);
+                self.value(OpSpec::Latch { name: &name, en, d }, source)?
+            }
+            _ => return Ok(()),
+        };
+        self.drivers.insert(*hole, made);
+        Ok(())
+    }
+
+    /// The reset value of a register, one constant. The survey has refused any other. The Word IR
+    /// has no undefined bit in it: such a bit is reset to 0, with a note.
+    fn reset_value(&mut self, value: Value, name: &str) -> Made<ValueId> {
+        let source = self.md[value].source;
+        let bits = constant(self.md, value).unwrap_or_default();
+        if bits.iter().any(Option::is_none) {
+            let message = format!("undefined bits of the reset value of `{name}` are 0");
+            self.find(Severity::Note, IGNORED, source, message);
+        }
+        let bit = |at: u32| bits.get(at as usize).copied().flatten() == Some(true);
+        self.constant(width(self.md[value].width), bit, source)
+    }
+
+    /// An instance, or each element of an array of them. What an array is given or drives is
+    /// that of its elements side by side, the last one's in the lowest bits.
+    fn instance(&mut self, instance: &Instance, holes: &[Holes]) -> Made<()> {
+        let Of::Module(of) = &instance.of else {
+            return Ok(());
+        };
+        let elements = elements(instance);
+        let mut results = Vec::with_capacity(elements.len());
+        for (place, suffix) in elements.iter().enumerate() {
+            // How many elements have their bits below those of this one.
+            let below = elements.len() - 1 - place;
+            let mut args = Vec::new();
+            for port in 0..self.build.interfaces[of].inputs.len() {
+                args.push(self.argument(instance, *of, port, below, elements.len())?);
+            }
+            let name = format!("{}{suffix}", names::path(&instance.name));
+            let spec = OpSpec::Inst {
+                callee: self.build.interfaces[of].module,
+                name: &name,
+                args: &args,
+            };
+            let op = self.op(spec, instance.source)?;
+            results.push(self.build.ir.op_results(op));
+        }
+        for (connection, holes) in instance.connections.iter().zip(holes) {
+            if holes.is_empty() {
+                continue;
+            }
+            // The leaves of the port, the most significant first, of one element after another.
+            let outputs = &self.build.interfaces[of].outputs;
+            let mut leaves: Vec<(u64, usize)> = outputs
+                .iter()
+                .enumerate()
+                .filter(|(_, leaf)| leaf.port == connection.port)
+                .map(|(at, leaf)| (leaf.low, at))
+                .collect();
+            leaves.sort_unstable();
+            let mut whole = Vec::new();
+            for result in &results {
+                let of_element = leaves
+                    .iter()
+                    .rev()
+                    .filter_map(|(_, at)| result.clone().nth(*at));
+                whole.extend(of_element.map(ValueId::new));
+            }
+            self.connect(connection, &whole, holes, instance.source)?;
+        }
+        Ok(())
+    }
+
+    /// The operand for the input `port` of an element of an instance of `of`.
+    fn argument(
+        &mut self,
+        instance: &Instance,
+        of: astli_ir::ModuleId,
+        port: usize,
+        below: usize,
+        count: usize,
+    ) -> Made<ValueId> {
+        let leaf = &self.build.interfaces[&of].inputs[port];
+        let (low, width) = (leaf.low, leaf.width);
+        let given = instance.connections.iter().find_map(|c| match c.link {
+            Link::In(value) if c.port == leaf.port => Some(value),
+            _ => None,
+        });
+        if let Some(value) = given {
+            let each = self.md[value].width / count as u64;
+            let run = (below as u64 * each + low, u64::from(width));
+            let value = self.all(value)?;
+            return self.extract(value, run, instance.source);
+        }
+        let message = format!(
+            "nothing drives the port `{}` of `{}`",
+            leaf.port, instance.name
+        );
+        self.find(Severity::Warning, UNDRIVEN, instance.source, message);
+        self.value(OpSpec::Undef { width }, instance.source)
+    }
+
+    /// Gives the outputs `whole` of an instance, the most significant first, to the parts that
+    /// they drive.
+    fn connect(
+        &mut self,
+        connection: &Connection,
+        whole: &[ValueId],
+        holes: &Holes,
+        source: Source,
+    ) -> Made<()> {
+        let total: u64 = holes.iter().map(|(count, _)| count).sum();
+        let ir = &self.build.ir;
+        let given: u64 = whole.iter().map(|v| u64::from(ir.value_width(*v))).sum();
+        if total != given {
+            return Err(Failure::Unsupported(vec![crate::Unsupported {
+                construct: format!(
+                    "the port `{}` of {given} bits, which drives {total}",
+                    connection.port
+                ),
+                place: self.build.read.place(source.file, source.span),
+            }]));
+        }
+        let whole = self.concat(whole, source)?;
+        let mut low = total;
+        for (count, hole) in holes {
+            low -= count;
+            let made = self.extract(whole, (low, *count), source)?;
+            self.drivers.insert(*hole, made);
+        }
+        Ok(())
+    }
+
+    /// Hands the value of each placeholder to the build, through the placeholders that drive
+    /// one another.
+    fn settle(&mut self) -> Made<()> {
+        for hole in self.drivers.keys() {
+            let mut value = self.drivers[hole];
+            let mut steps = 0;
+            while let Some(next) = self.drivers.get(&value) {
+                value = *next;
+                steps += 1;
+                if steps > self.drivers.len() {
+                    let name = self.build.ir.module_name(self.m);
+                    return Err(Failure::Word(Diagnostic::new(
+                        sc_word::codes::WRD0104,
+                        format!("a signal of the module `{name}` drives itself"),
+                    )));
+                }
+            }
+            self.build.replaced.insert(*hole, value);
+        }
+        Ok(())
+    }
+}
+
+/// The suffix of the name of each element of an array of instances, the first element first;
+/// one empty suffix for an instance that is no array.
+fn elements(instance: &Instance) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for (left, right) in instance.dims.iter().flatten() {
+        let step = if left <= right { 1 } else { -1 };
+        let count = left.abs_diff(*right);
+        let indexes = std::iter::successors(Some(*left), move |i| i.checked_add(step));
+        let indexes: Vec<i64> = indexes.zip(0..=count).map(|(i, _)| i).collect();
+        out = out
+            .iter()
+            .flat_map(|e| indexes.iter().map(move |i| format!("{e}[{i}]")))
+            .collect();
+    }
+    out
+}
