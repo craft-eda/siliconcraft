@@ -2227,10 +2227,14 @@ mod tests {
         let _ = io::stdout().flush();
     }
 
+    /// The longest time from the mark of a child to its end. The step of a child never ends by
+    /// itself, so any bound tells an exit from a wait for the step; this one holds on a loaded host.
+    const EXIT_LIMIT: Duration = Duration::from_secs(30);
+
     /// Runs the test `name` of this binary as a child with `SC_APP_CHILD` set and returns its
     /// exit code, its standard output and the time from its mark to its end. A child that
-    /// has not ended after 20 s is killed (SIGKILL; the guard catches SIGTERM) and gives no
-    /// code; that is a safety, the tests ask for an end within 2 s of the mark.
+    /// has not ended after 60 s is killed (SIGKILL; the guard catches SIGTERM) and gives no
+    /// code; that is a safety, the tests ask for an end within `EXIT_LIMIT` of the mark.
     fn parent(name: &str) -> (Option<i32>, String, Duration) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("stdout");
@@ -2245,7 +2249,7 @@ mod tests {
             if let Some(status) = child.try_wait().unwrap() {
                 break status.code();
             }
-            if start.elapsed() > Duration::from_secs(20) {
+            if start.elapsed() > Duration::from_secs(60) {
                 child.kill().unwrap();
                 child.wait().unwrap();
                 break None;
@@ -2286,7 +2290,7 @@ mod tests {
         assert_eq!(code, Some(101), "{out}");
         assert_restored(&out);
         // The step never ends, so only an exit without a join ends the child.
-        assert!(took < Duration::from_secs(2), "{took:?}");
+        assert!(took < EXIT_LIMIT, "{took:?}");
     }
 
     #[cfg(unix)]
@@ -2315,7 +2319,7 @@ mod tests {
         let (code, out, took) = parent(NAME);
         assert_eq!(code, Some(143), "{out}");
         assert_restored(&out);
-        assert!(took < Duration::from_secs(2), "{took:?}");
+        assert!(took < EXIT_LIMIT, "{took:?}");
     }
 
     #[cfg(unix)]
@@ -2351,7 +2355,7 @@ mod tests {
         // The exit came once the step ended: the cancel was pending (the mark), and a step that
         // is not released never ends (`a_second_sigterm_while_cancelling_restores_and_exits_143`).
         assert!(out.contains("cancel requested for s1"), "{out}");
-        assert!(took < Duration::from_secs(2), "{took:?}");
+        assert!(took < EXIT_LIMIT, "{took:?}");
     }
 
     #[test]
@@ -2366,7 +2370,7 @@ mod tests {
         let (code, out, took) = parent(NAME);
         assert_eq!(code, Some(130), "{out}");
         assert_restored(&out);
-        assert!(took < Duration::from_secs(2), "{took:?}");
+        assert!(took < EXIT_LIMIT, "{took:?}");
     }
 
     #[cfg(unix)]
@@ -2401,7 +2405,7 @@ mod tests {
         let (code, out, took) = parent(NAME);
         assert_eq!(code, Some(130), "{out}");
         assert_restored(&out);
-        assert!(took < Duration::from_secs(2), "{took:?}");
+        assert!(took < EXIT_LIMIT, "{took:?}");
     }
 
     #[test]
