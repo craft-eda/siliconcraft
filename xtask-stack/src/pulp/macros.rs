@@ -6,7 +6,7 @@
 //! the halo of a macro; per variant one entry per parameter set of a black-box module, with the
 //! parameter values that select it and the view spec of `cargo xtask sram gen` that stands for
 //! it. The tools hold no rule that maps a parameter set to a view. A variant with an entry has views,
-//! so the manifest gives it the `pnr` target (`manifest::applicable`), and `bench corpus pnr`
+//! so its row of the periods file may say `pnr`, and `bench corpus pnr`
 //! generates its views (`views`), builds one library per view and passes the entries to
 //! `elaborate` as `black_boxes`.
 

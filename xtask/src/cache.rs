@@ -54,7 +54,7 @@ const BENCH_PACKAGES: [(&str, &str); 6] = [
 /// gate-level designs (Ibex and `common_cells`), the PULP and rtl-bench suites, whose
 /// elaboration flow Yosys runs, and the driver of mockturtle and the EPFL suite that
 /// `cargo xtask oracle logic` uses.
-const REF_PACKAGES: [(&str, &str); 13] = [
+const REF_PACKAGES: [(&str, &str); 12] = [
     (".#opensta", "opensta"),
     (".#openroad", "openroad"),
     (".#yosys", "yosys"),
@@ -63,7 +63,6 @@ const REF_PACKAGES: [(&str, &str); 13] = [
     (".#sky130-models", "sky130-models"),
     (".#ibex-src", "ibex-src"),
     (".#common-cells-src", "common-cells-src"),
-    (".#pulp-bench", "pulp-bench"),
     (".#rtl-bench", "rtl-bench"),
     (".#equiv-tools", "equiv-tools"),
     (".#mockturtle-driver", "mockturtle-driver"),
@@ -73,15 +72,14 @@ const REF_PACKAGES: [(&str, &str); 13] = [
 /// The packages that only `nix develop .#synth` needs: the pinned workers (slang), the
 /// equivalence tools (the slang driver, certifaiger with `CaDiCaL` and lrat-trim; the manifest
 /// roots their closure) and the RTL corpus (Ibex, the EPFL suite, sv-tests, `common_cells` and
-/// the PULP and rtl-bench suites).
-const SYNTH_PACKAGES: [(&str, &str); 8] = [
+/// the rtl-bench suite).
+const SYNTH_PACKAGES: [(&str, &str); 7] = [
     (".#sc-workers", "sc-workers"),
     (".#equiv-tools", "equiv-tools"),
     (".#ibex-src", "ibex-src"),
     (".#epfl", "epfl"),
     (".#sv-tests", "sv-tests"),
     (".#common-cells-src", "common-cells-src"),
-    (".#pulp-bench", "pulp-bench"),
     (".#rtl-bench", "rtl-bench"),
 ];
 
@@ -180,7 +178,6 @@ mod tests {
                 "epfl",
                 "sv-tests",
                 "common-cells-src",
-                "pulp-bench",
                 "rtl-bench"
             ]
         );
@@ -207,7 +204,6 @@ mod tests {
                 "sky130-models",
                 "ibex-src",
                 "common-cells-src",
-                "pulp-bench",
                 "rtl-bench",
                 "equiv-tools",
                 "mockturtle-driver",

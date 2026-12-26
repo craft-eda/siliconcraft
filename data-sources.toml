@@ -448,14 +448,14 @@ how = "hand-written"
 path = "bench/corpus/cva6-*tc_sram_stubs.sv"
 origin = "copied"
 licence = "SHL-0.51"
-source = "cva6/support/tc_sram_stubs.sv of the PULP benchmark package (nix/pulp-bench.nix), Solderpad Hardware License 0.51, copyright ETH Zurich and University of Bologna (file header)"
+source = "designs/cva6/src/support/tc_sram_stubs.sv of the rtl-bench package (nix/rtl-bench.nix), Solderpad Hardware License 0.51, copyright ETH Zurich and University of Bologna (file header)"
 how = "one change: the 512-bit single-port tc_sram is split in four columns (file header); bench/corpus/rtl-bench-overlay.toml has the hash of the original"
 
 [[data]]
 path = "bench/corpus/c910-tc_sram_stubs.sv"
 origin = "copied"
 licence = "SHL-0.51"
-source = "pulp_c910/support/tc_sram_stubs.sv of the PULP benchmark package (nix/pulp-bench.nix), Solderpad Hardware License 0.51, copyright ETH Zurich and University of Bologna (file header)"
+source = "designs/pulp_c910/src/support/tc_sram_stubs.sv of the rtl-bench package (nix/rtl-bench.nix), Solderpad Hardware License 0.51, copyright ETH Zurich and University of Bologna (file header)"
 how = "one change: the 196-bit single-port tc_sram with 1-bit bytes is split in two columns (file header); bench/corpus/rtl-bench-overlay.toml has the hash of the original"
 
 [[data]]

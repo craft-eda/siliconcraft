@@ -580,6 +580,7 @@ source = "designs/cva6/src/support/tc_sram_stubs.sv"
 sha256 = "4575ea0e349e647e8128ffa021c3c47fa280640fc715fda19e6fba0a5d9ff23a"
 with = "cva6-tc_sram_stubs.sv"
 reason = "the data cache banks of 512 bits as four columns of 256 x 128, and the top `cva6_noprobe` of the place and route flow (no probe or coprocessor ports)"
+pnr_top = "cva6_noprobe"
 
 [[variant]]
 id = "cvfpu.fp32_fma"

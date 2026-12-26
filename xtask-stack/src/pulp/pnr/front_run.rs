@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 
 use super::super::front::{self, FrontPoint};
 use super::super::grade;
-use super::super::manifest::{FrontTarget, Period, Variant, front_targets_complete};
+use super::super::rtl_bench::{FrontTarget, Period, Variant, front_targets_complete};
 use super::{Env, FrontMode, KEPT_FRONT_DEF, KEPT_SDC, Options, Row, Status, read, work_dir};
 use crate::pulp::kit::Kit;
 
@@ -180,7 +180,8 @@ pub(crate) fn front_runs(variants: &[Variant], kit: Kit, o: &Options) -> Result<
     }
     for v in variants {
         front_targets_complete(v, kit, o.flow)?;
-        for FrontTarget { index, period } in crate::pulp::manifest::front_targets(v, kit, o.flow)? {
+        for FrontTarget { index, period } in crate::pulp::rtl_bench::front_targets(v, kit, o.flow)?
+        {
             out.push(FrontRun {
                 variant: v.id.clone(),
                 index: Some(index),
@@ -196,7 +197,7 @@ pub(crate) fn front_runs(variants: &[Variant], kit: Kit, o: &Options) -> Result<
 pub(super) fn at_period(v: &Variant, period: &Period) -> Variant {
     let mut v = v.clone();
     v.sky130_period_ps = Some(period.ps);
-    v.sky130_period_source = Some(period.source.clone());
+    v.period_source = Some(period.source.clone());
     v
 }
 
@@ -1520,8 +1521,8 @@ fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs, head: &str)
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::pulp::manifest::Variant;
     use crate::pulp::pnr::{Flow, Options};
+    use crate::pulp::rtl_bench::Variant;
 
     pub(in crate::pulp::pnr) fn options(front: FrontMode) -> Options {
         Options {
@@ -1559,27 +1560,17 @@ pub(super) mod tests {
     pub(in crate::pulp::pnr) fn variant(id: &str, relaxed: u64, min: Option<u64>) -> Variant {
         Variant {
             id: id.into(),
-            base: None,
-            design: "D".into(),
-            description: "d".into(),
             top: "t".into(),
-            size: "20k".into(),
             cells: 20_000,
-            period: "1.0 ns".into(),
             asap7_period_ps: Some(1000),
             sky130_period_ps: Some(relaxed),
-            sky130_period_source: Some("v0: test".into()),
+            period_source: Some("v0: test".into()),
             sky130_min_ps: min,
             sky130_min_source: min.map(|_| "search".to_owned()),
-            orfs_min_ps: None,
-            orfs_min_source: None,
             pnr_relaxed_ps: Some(relaxed),
             pnr_relaxed_source: Some("pnr relaxed: test".to_owned()),
-            technologies: vec!["asap7".into()],
-            slang_args: vec![],
-            macros: vec![],
-            targets: vec!["pnr".into()],
-            blocks: vec![],
+            pnr: true,
+            ..Variant::default()
         }
     }
 

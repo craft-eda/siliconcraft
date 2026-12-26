@@ -14,7 +14,6 @@ use serde::Deserialize;
 pub(crate) const UTILISATIONS: &str = "bench/corpus/pnr-utilisation.toml";
 
 const UTILISATIONS_TOML: &str = include_str!("../../../bench/corpus/pnr-utilisation.toml");
-const PULP_TOML: &str = include_str!("../../../bench/corpus/pulp.toml");
 const RTL_BENCH_TOML: &str = include_str!("../../../bench/corpus/rtl-bench.toml");
 
 /// One row.
@@ -55,8 +54,7 @@ fn ids_of(text: &str, what: &str) -> Result<Vec<String>> {
 impl Utilisations {
     /// The data of the repository, checked against the variants of the corpus.
     pub(crate) fn builtin() -> Result<Utilisations> {
-        let mut known = ids_of(PULP_TOML, "pulp.toml")?;
-        known.extend(ids_of(RTL_BENCH_TOML, "rtl-bench.toml")?);
+        let known = ids_of(RTL_BENCH_TOML, "rtl-bench.toml")?;
         Utilisations::parse(UTILISATIONS_TOML, &known)
     }
 

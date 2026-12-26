@@ -45,7 +45,7 @@ siliconcraft run route.tcl --run-dir out/route
 | `steps.tcl` | The steps from a netlist to a routed layout, one procedure each |
 | `design.tcl` | The design that `flow.tcl` and the step scripts run |
 | `designs/counter/` | The counter: RTL, constraints (SDC) and power intent (UPF), written for the kit |
-| `designs/ibex/` | The core: the RTL of the PULP benchmark suite, `files.tcl` (its file list in compilation order), `design.tcl` and the constraints `ibex.sdc` |
+| `designs/ibex/` | The core: the RTL of the rtl-bench suite, `files.tcl` (its file list in compilation order), `design.tcl` and the constraints `ibex.sdc` |
 | `sky130hd/` | The sky130 HD library: Liberty files of the corners tt, ss and ff, the technology LEF and the cell LEF files |
 | `LICENSES/` | The licence text of the kit's own files |
 | `SOURCES.toml` | Every file taken from another project, with its source, commit, licence, URL and SHA-256 |
@@ -58,9 +58,9 @@ The corners are tt (typical, 25 C, 1.80 V), ss (slow, 100 C, 1.60 V) and ff (fas
 | Files | Source | Commit | Licence |
 | --- | --- | --- | --- |
 | `sky130hd/` | [fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd](https://github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd) | `9cb2d7cb8ed4619094263614039a61b6b2d22a88` | Apache-2.0 |
-| `designs/ibex/main/`, `designs/ibex/variants/`, `designs/LICENSE*` | [pulp-platform/eda-benchmarks](https://github.com/pulp-platform/eda-benchmarks), release v0.1.0 (variant `ibex.minimal`), from [lowRISC/ibex](https://github.com/lowRISC/ibex) | `03d3d0ee9331ac1c54a535b5f8b86738bcb9eca2` | Apache-2.0 |
+| `designs/ibex/src/`, `designs/ibex/variants/`, `designs/ibex/design.toml`, `designs/ibex/licences/` | [craft-eda/rtl-bench](https://github.com/craft-eda/rtl-bench), release v0.2.0 (variant `ibex.minimal`), from [lowRISC/ibex](https://github.com/lowRISC/ibex) | `3d4449a3bcab5a5df9515513bbdaa9274cacbd81` | Apache-2.0 |
 | everything else | the SiliconCraft repository | | Apache-2.0 |
 
-The files are unmodified. `SOURCES.toml` lists each one with its SHA-256. The licence notice of the
-PULP suite is `designs/LICENSE` and the licence of Ibex is `designs/ibex/main/LICENSE`. The text
+The files are unmodified. `SOURCES.toml` lists each one with its SHA-256. The licence notices of Ibex are in
+`designs/ibex/licences/` and `design.toml` names them. The text
 of Apache-2.0 for the kit's own files is in `LICENSES/Apache-2.0.txt`.

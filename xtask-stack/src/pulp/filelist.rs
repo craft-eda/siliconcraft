@@ -19,21 +19,6 @@ use crate::corpus::Job;
 /// The folder of the copies, relative to the repository root; the root `CORPUS` of `read`.
 pub(crate) const CORPUS_DIR: &str = "bench/corpus";
 
-/// A corpus variant that the package does not have: a variant of the package read with copies of
-/// its own, or with blocks (`[[derived]]` of `bench/corpus/rtl-bench-overlay.toml`).
-#[derive(Debug)]
-pub(crate) struct Derived {
-    /// `design.variant` of the new variant.
-    pub id: String,
-    /// The variant of the package it is made from.
-    pub base: String,
-    /// The description of the manifest.
-    pub description: String,
-    /// Definitions the flow makes blocks (`design.block`) after `elaborate`; the variant then
-    /// runs synthesis only.
-    pub blocks: Vec<String>,
-}
-
 /// One source of a variant read from a copy.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

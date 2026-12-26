@@ -1,7 +1,7 @@
-//! `cargo xtask bench corpus`: the PULP benchmark suite as a corpus.
+//! `cargo xtask bench corpus`: the rtl-bench suite as a corpus.
 //!
-//! The package comes from nix (`SC_PULP_BENCH`, `nix/pulp-bench.nix`) in `nix develop .#synth`
-//! and `.#ref`. `manifest` writes or checks `bench/corpus/pulp.toml` from it; `pnr` takes the
+//! The package comes from nix (`SC_RTL_BENCH`, `nix/rtl-bench.nix`) in `nix develop .#synth`
+//! and `.#ref`. `manifest` writes or checks `bench/corpus/rtl-bench.toml` from it; `pnr` takes the
 //! variants through the flow and writes a result file under `bench/results/corpus/pulp/` with
 //! `--record`, else `target/bench/`. Results are tracking only.
 
@@ -20,7 +20,6 @@ pub(crate) mod host;
 pub(crate) mod identity;
 pub(crate) mod kit;
 pub(crate) mod macros;
-pub(crate) mod manifest;
 pub(crate) mod nightly;
 pub(crate) mod phases;
 pub(crate) mod pnr;
@@ -37,7 +36,6 @@ pub(crate) mod sdc_overlay;
 pub(crate) mod select;
 pub(crate) mod set;
 pub(crate) mod signoff;
-pub(crate) mod slang_args;
 mod spread;
 pub(crate) mod stale;
 pub(crate) mod step_output;
@@ -139,7 +137,7 @@ pub struct PnrMore {
     /// out, builds the trees of the nets that one stage of the largest buffer cannot carry,
     /// repairs the design rules once, writes `trees.v`, rebuffers every net for timing and
     /// places again; a second rebuffer follows the repair). The default is `placed` for our
-    /// flow on the PULP corpus on sky130, else `synthesis`.
+    /// flow on sky130, else `synthesis`.
     #[arg(long, value_enum)]
     buffer_order: Option<pnr::BufferOrder>,
     /// After the result file, write a Markdown summary (counts per status, newly ok, no
@@ -197,9 +195,8 @@ pub struct PnrMore {
 /// The actions of `bench corpus`.
 #[derive(Subcommand)]
 pub enum Action {
-    /// Write the manifests (`bench/corpus/rtl-bench.toml` from `SC_RTL_BENCH`,
-    /// `bench/corpus/pulp.toml` from `SC_PULP_BENCH`) from their packages, or with `--check`
-    /// fail if a file differs from what its package gives.
+    /// Write the manifest (`bench/corpus/rtl-bench.toml` from `SC_RTL_BENCH`) from the package, or
+    /// with `--check` fail if the file differs from what the package gives.
     Manifest {
         #[arg(long)]
         check: bool,
@@ -509,10 +506,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         proctree::ensure_supported()?;
     }
     match action {
-        Action::Manifest { check } => {
-            rtl_bench::run(root, &set::package()?, *check)?;
-            manifest::run(root, &manifest::package()?, *check)
-        }
+        Action::Manifest { check } => rtl_bench::run(root, &set::package()?, *check),
         Action::Pnr {
             variants,
             nightly,
@@ -559,7 +553,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             } = &**arm;
             let mut options = pnr::Options {
                 variants: nightly::pnr_variants(root, variants, *nightly)?,
-                max_cells: manifest::parse_cells(max_size)?,
+                max_cells: rtl_bench::parse_cells(max_size)?,
                 max_size: max_size.clone(),
                 cpu_limit_s: *cpu_limit,
                 mem_cap_mib: mem_cap.map(|g| g * 1024),

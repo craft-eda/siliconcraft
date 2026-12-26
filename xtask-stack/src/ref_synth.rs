@@ -196,7 +196,7 @@ pub struct Design {
     pub root: Option<String>,
     #[serde(default)]
     pub manifest: Option<ManifestRef>,
-    /// A variant of the PULP corpus (`bench/corpus/pulp.toml`, the package `SC_PULP_BENCH`): its
+    /// A variant of the corpus (`bench/corpus/rtl-bench.toml`, the package `SC_RTL_BENCH`): its
     /// file list, include directories, defines and the Slang options of the package and of the
     /// variant are the sources and options of the design. `top` and `target_ps` stay here (a test
     /// checks them against the variant).
@@ -268,7 +268,7 @@ pub fn constr_text(lib: &Library) -> String {
 pub struct Inputs {
     pub sources: Vec<PathBuf>,
     pub options: Vec<String>,
-    /// The headers the sources reach by `include` (only a PULP corpus list has them found).
+    /// The headers the sources reach by `include` (found for a corpus list).
     pub headers: Vec<PathBuf>,
 }
 

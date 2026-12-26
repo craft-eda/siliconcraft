@@ -1,5 +1,5 @@
 # The variants the nightly benchmark takes through the full flow (`bench corpus pnr --nightly`):
-# elaborate to the routed DEF. Each id is a variant of `pulp.toml` with the `pnr` target.
+# elaborate to the routed DEF. Each id is a variant of `rtl-bench.toml` that runs place and route.
 full = [
   "ibex.minimal",
   "cv32e40p.default",

@@ -527,7 +527,7 @@ fn period_variables(sdc: &str) -> Vec<String> {
 /// A file without an integer `set clk_period`, or the errors of [`with_period`] (`-waveform`, a
 /// period that is neither a number nor a variable).
 pub(crate) fn scale_periods(sdc: &str, period_ps: u64) -> Result<String> {
-    let main = super::manifest::sdc_period(sdc)
+    let main = sdc_period(sdc)
         .filter(|p| *p > 0)
         .context("the constraint file has no `set clk_period N` (an integer above 0): the main clock is unknown")?;
     #[allow(
@@ -1230,6 +1230,16 @@ pub(crate) fn sta_warnings(text: &str) -> Vec<String> {
         .filter(|l| l.trim_start().starts_with("Warning"))
         .map(str::to_owned)
         .collect()
+}
+
+/// The value of `set clk_period N` in an SDC, when it is an integer.
+pub(crate) fn sdc_period(sdc: &str) -> Option<u64> {
+    sdc.lines().find_map(|l| {
+        let mut w = l.split_whitespace();
+        (w.next()? == "set" && w.next()? == "clk_period")
+            .then(|| w.next()?.parse().ok())
+            .flatten()
+    })
 }
 
 #[cfg(test)]

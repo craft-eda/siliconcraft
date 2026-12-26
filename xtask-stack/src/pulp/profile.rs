@@ -12,8 +12,8 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use super::manifest::parse_cells;
 use super::proctree::Measured;
+use super::rtl_bench::parse_cells;
 use super::synth::{self, Options, Profile};
 
 /// How many zones are printed in each table.

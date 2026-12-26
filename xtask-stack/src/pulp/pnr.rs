@@ -1,6 +1,6 @@
 //! `bench corpus pnr`: floorplan and placement of the corpus variants, after synthesis.
 //!
-//! Only the variants whose manifest `targets` hold `pnr` run (`manifest::applicable`: an SDC,
+//! Only the variants whose row in `bench/corpus/rtl-bench-periods.toml` says `pnr` run (an SDC,
 //! and no memory macro or views for the memory macros). A variant with memory macros gets the
 //! views of `bench/corpus/pulp-macros.toml` (`macros::MacroData::views`): one library per view
 //! is loaded with the kit library, `elaborate` takes the entries as `black_boxes`, so
@@ -72,18 +72,18 @@ use super::budget::{self, Plan, StageRow};
 
 use super::host::{git, load_average, machine, read, sha256_hex};
 use super::kit::{BufferingKit, CtsKit, Kit, PdnKit, TapKit};
-use super::manifest::Variant;
 use super::phases;
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, utc_stamp, write_new};
 use super::rtl_bench;
+use super::rtl_bench::Variant;
 use super::select::select_in;
 
 use super::step_output::{OPTIMIZE, checkpoint_bytes, step_output_of};
 use super::summary;
 use super::synth::{
     EQUIV_TABLE, EquivEntry, InputEnv, SdcPolicy, StepRow, WALL_FACTOR, equiv_sets, equiv_table,
-    first_error_of, pulp_shaped, resolve_mem_cap, variant_inputs, with_period,
+    first_error_of, resolve_mem_cap, variant_inputs, with_period,
 };
 use super::timing;
 use crate::place_eval::RouteGrid;
@@ -1359,7 +1359,7 @@ pub(crate) fn run_flow(root: &Path, o: &Options) -> Result<PathBuf> {
     }
 }
 
-/// The order of a run: the one given, else `placed` for our flow on the PULP corpus on sky130
+/// The order of a run: the one given, else `placed` for our flow on sky130
 /// (the three-design front measurement of the change that made it the default), else
 /// `synthesis`.
 pub(crate) fn resolve_order(
@@ -2853,8 +2853,8 @@ fn set_args(
     buffering: &BufferingKit,
     table: &BTreeMap<String, EquivEntry>,
 ) -> Result<Vec<String>> {
-    let applied = super::slang_args::translate(&v.slang_args)?;
-    set_args_with(&v.id, &applied.knobs, dont_use, buffering, table)
+    let knobs = rtl_bench::knobs(&v.slang_flags, &v.frontend_flags)?;
+    set_args_with(&v.id, &knobs, dont_use, buffering, table)
 }
 
 /// The command of one step: `siliconcraft run <flow> --from S --to S`, resuming from the run of the step
@@ -3497,7 +3497,7 @@ fn check_equiv_entry(env: &Env, v: &Variant) -> Result<()> {
 ///
 /// `period` is the clock period of the run; the copy of a constraint file written for one kit
 /// takes it when it differs from the one of the file (`Period::in_sdc`).
-fn prepare(env: &Env, v: &Variant, period: Option<&super::manifest::Period>) -> Result<Prepared> {
+fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) -> Result<Prepared> {
     check_equiv_entry(env, v)?;
     let work = work_dir(env, &v.id);
     std::fs::create_dir_all(&work)?;
@@ -4416,7 +4416,7 @@ fn run_dirs(work: &Path, threads: u32, compare: bool) -> Vec<(u32, PathBuf)> {
     reason = "the setup, the two runs, the determinism check and the row in one place"
 )]
 fn run_variant(env: &Env, v: &Variant) -> Row {
-    println!("{}: run ({} cells)", v.id, v.size);
+    println!("{}: run ({} cells)", v.id, v.cells);
     let load_start = load_average();
     let work = work_dir(env, &v.id);
     let period = v.period_ps(env.o.kit, env.o.period_ps);
@@ -4663,14 +4663,26 @@ fn pairs(s: &Sweep) -> Vec<(String, String)> {
 
 /// The variants to run and the ones skipped, with the reason printed: `select` (elaborate.rs)
 /// first (it skips a variant without the `elaborate` target, or above `max_cells`), then the
+/// The variant as the place and route flow runs it: with the top of its source copy when the copy
+/// defines one (`pnr_top` of the `[[source]]` row). The memory-stub copy of cva6.default holds the
+/// wrapper `cva6_noprobe`: `rvfi_probes_o` is verification-only (the RTL says it may be left open)
+/// and the coprocessor interface is unused in the default configuration, so a chip has neither as
+/// pins.
+fn pnr_variant(v: &rtl_bench::Variant) -> rtl_bench::Variant {
+    let mut v = v.clone();
+    v.top = v.pnr_top().to_owned();
+    v
+}
+
 /// Why variant `v` does not run place and route in this sweep, if it does not: `sram` is whether it
-/// has views of the sram generator and `chip` whether it has a chip floorplan for the kit.
+/// has views of the sram generator and `chip` whether it has a chip floorplan for the kit. A
+/// variant that `--variant` names runs, whatever its row and its macros say.
 fn pnr_skip_reason(v: &rtl_bench::Variant, sram: bool, chip: bool, o: &Options) -> Option<String> {
     if !v.blocks.is_empty() {
         Some("blocks: synthesis only".to_owned())
-    } else if !v.pnr {
+    } else if !v.pnr && !o.variants.contains(&v.id) {
         Some("the pnr target does not apply".to_owned())
-    } else if !v.macros.is_empty() && !sram && !chip {
+    } else if !v.macros.is_empty() && !sram && !chip && !o.variants.contains(&v.id) {
         Some(format!(
             "no row for {} in {} for its memory macros",
             o.kit.id(),
@@ -4708,15 +4720,7 @@ fn select_variants(root: &Path, o: &Options) -> Result<(Vec<Variant>, Vec<Skippe
             });
             continue;
         }
-        let mut shaped = pulp_shaped(v);
-        // The memory-stub copy of cva6.default also holds the wrapper `cva6_noprobe`, the top of
-        // this flow: `rvfi_probes_o` is verification-only (the RTL says it may be left open) and
-        // the coprocessor interface is unused in the default configuration, so a chip has
-        // neither as pins.
-        if shaped.id == super::sdc_overlay::NOPROBE_VARIANT {
-            super::sdc_overlay::NOPROBE_TOP.clone_into(&mut shaped.top);
-        }
-        run.push(shaped);
+        run.push(pnr_variant(v));
     }
     let (run, more) = with_period(run, o.kit, o.period_ps);
     skipped.extend(more);
@@ -5900,7 +5904,16 @@ mod tests {
              resets = { rst_ni = \"low\" }\n",
         )
         .unwrap();
-        let sets = set_args(&variant("a.b", 10, "S", &[], &["pnr"]), &[], &kit, &table).unwrap();
+        let sets = set_args(
+            &Variant {
+                id: "a.b".into(),
+                ..Variant::default()
+            },
+            &[],
+            &kit,
+            &table,
+        )
+        .unwrap();
         for want in [
             "equiv.clock=[\"clk_i\",\"posedge\"]",
             "equiv.resets={ \"rst_ni\" = \"low\" }",
@@ -5908,7 +5921,16 @@ mod tests {
             assert!(sets.iter().any(|s| s == want), "{want} in {sets:?}");
         }
         // A variant without an entry gets neither, as in `bench corpus synth`.
-        let other = set_args(&variant("c.d", 10, "S", &[], &["pnr"]), &[], &kit, &table).unwrap();
+        let other = set_args(
+            &Variant {
+                id: "c.d".into(),
+                ..Variant::default()
+            },
+            &[],
+            &kit,
+            &table,
+        )
+        .unwrap();
         assert!(other.iter().all(|s| !s.starts_with("equiv.")), "{other:?}");
         // The pnr netlists keep the self-checks of our own work, which are off in production.
         for sets in [&sets, &other] {
@@ -5933,7 +5955,10 @@ mod tests {
             Some(0.6),
         )
         .unwrap();
-        let v = variant("v", 10, "S", &[], &["pnr"]);
+        let v = Variant {
+            id: "v".into(),
+            ..Variant::default()
+        };
         let sets = set_args(&v, &[], &kit, &BTreeMap::new()).unwrap();
         // The trial placement of the stage `buffer` takes the density of the global placements.
         assert!(
@@ -7969,30 +7994,20 @@ mod tests {
         assert_eq!(step_output(Status::Error, log), None);
     }
 
-    fn variant(id: &str, cells: u64, size: &str, macros: &[&str], targets: &[&str]) -> Variant {
-        Variant {
-            id: id.into(),
-            base: None,
-            design: "D".into(),
-            description: "d".into(),
-            top: "t".into(),
-            size: size.into(),
-            cells,
-            period: "1.0 ns".into(),
-            asap7_period_ps: None,
-            sky130_period_ps: Some(8000),
-            sky130_period_source: Some("v0: test".into()),
-            sky130_min_ps: None,
-            sky130_min_source: None,
-            orfs_min_ps: None,
-            orfs_min_source: None,
-            pnr_relaxed_ps: None,
-            pnr_relaxed_source: None,
-            technologies: vec!["asap7".into()],
-            slang_args: vec![],
-            macros: macros.iter().map(|m| (*m).to_owned()).collect(),
-            targets: targets.iter().map(|t| (*t).to_owned()).collect(),
-            blocks: vec![],
+    #[test]
+    fn the_place_and_route_flow_takes_the_wrapper_top_of_a_source_copy() {
+        let m = rtl_bench::Manifest::parse(
+            &std::fs::read_to_string(crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"))
+                .unwrap(),
+        )
+        .unwrap();
+        let get = |id: &str| m.variant.iter().find(|v| v.id == id).unwrap();
+        // cva6.default: the wrapper without probe and coprocessor ports, never the top of the
+        // package, and the same top where the variant has no wrapper.
+        assert_eq!(get("cva6.default").top, "cva6");
+        assert_eq!(pnr_variant(get("cva6.default")).top, "cva6_noprobe");
+        for id in ["cva6.narrow", "pulp_c910.default", "ibex.minimal"] {
+            assert_eq!(pnr_variant(get(id)).top, get(id).top, "{id}");
         }
     }
 
@@ -8029,6 +8044,11 @@ mod tests {
         );
         assert_eq!(pnr_skip_reason(ot, true, false, &o), None);
         assert_eq!(pnr_skip_reason(ot, false, true, &o), None);
+        // A variant that the sweep names runs, whatever its row says.
+        o.variants = vec!["occamy.q2c2".to_owned(), "opentitan.earlgrey".to_owned()];
+        assert_eq!(pnr_skip_reason(get("occamy.q2c2"), false, true, &o), None);
+        assert_eq!(pnr_skip_reason(ot, false, false, &o), None);
+        o.variants.clear();
         o.record = true;
         assert_eq!(
             pnr_skip_reason(ot, false, true, &o).as_deref(),
@@ -8147,7 +8167,7 @@ mod tests {
     /// The variant `id` of the checked-in manifest in the shape of the sweep, read from the copy
     /// under `root`.
     fn shaped_variant(root: &Path, id: &str) -> Variant {
-        pulp_shaped(&rtl_bench::variant_of(root, id).unwrap())
+        rtl_bench::variant_of(root, id).unwrap()
     }
 
     #[test]
@@ -8165,7 +8185,7 @@ mod tests {
             &manifest,
         )
         .unwrap();
-        let p8 = crate::pulp::manifest::Period {
+        let p8 = crate::pulp::rtl_bench::Period {
             ps: 8000,
             source: "test".to_owned(),
             in_sdc: true,
@@ -8330,7 +8350,7 @@ mod tests {
             &manifest,
         )
         .unwrap();
-        let p8 = crate::pulp::manifest::Period {
+        let p8 = crate::pulp::rtl_bench::Period {
             ps: 8000,
             source: "test".to_owned(),
             in_sdc: true,

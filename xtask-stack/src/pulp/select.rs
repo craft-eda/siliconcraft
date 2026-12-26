@@ -4,85 +4,37 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, bail};
 
-use super::manifest::Variant;
 use super::results::Skipped;
-use super::rtl_bench;
+use super::rtl_bench::Variant;
 
-/// A variant of a corpus as the sweep sees it.
-pub(crate) trait Entry {
-    fn id(&self) -> &str;
-    /// The cell count estimate as written, for the log and the skip reason.
-    fn size(&self) -> String;
-    /// The cell count estimate as a number; 0 when the package has none.
-    fn cells(&self) -> u64;
-    /// Whether the elaborate target applies.
-    fn elaborates(&self) -> bool;
-}
-
-impl Entry for Variant {
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn size(&self) -> String {
-        self.size.clone()
-    }
-    fn cells(&self) -> u64 {
-        self.cells
-    }
-    fn elaborates(&self) -> bool {
-        self.targets.iter().any(|t| t == "elaborate")
-    }
-}
-
-impl Entry for rtl_bench::Variant {
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn size(&self) -> String {
-        if self.cells == 0 {
-            "none".to_owned()
-        } else {
-            self.cells.to_string()
-        }
-    }
-    fn cells(&self) -> u64 {
-        self.cells
-    }
-    fn elaborates(&self) -> bool {
-        true
-    }
-}
-
-/// The variants to run and the ones skipped, with the reason printed.
-pub(crate) fn select_in<'a, V: Entry>(
-    variants: &'a [V],
+/// The variants to run and the ones skipped, with the reason printed: a variant above `max_cells`
+/// is skipped; a variant without a cell estimate is never above it.
+///
+/// # Errors
+/// An id of `ids` is no variant of the manifest.
+pub(crate) fn select_in<'a>(
+    variants: &'a [Variant],
     ids: &[String],
     max_cells: u64,
     max_size: &str,
-) -> Result<(Vec<&'a V>, Vec<Skipped>)> {
-    let known: BTreeSet<&str> = variants.iter().map(Entry::id).collect();
+) -> Result<(Vec<&'a Variant>, Vec<Skipped>)> {
+    let known: BTreeSet<&str> = variants.iter().map(|v| v.id.as_str()).collect();
     if let Some(bad) = ids.iter().find(|i| !known.contains(i.as_str())) {
         bail!("{bad} is not a variant of {}", super::set::MANIFEST);
     }
     let mut run = Vec::new();
     let mut skipped = Vec::new();
     for v in variants {
-        if !ids.is_empty() && !ids.iter().any(|i| i == v.id()) {
+        if !ids.is_empty() && !ids.contains(&v.id) {
             continue;
         }
-        let reason = if !v.elaborates() {
-            Some("the elaborate target does not apply".to_owned())
-        } else if v.cells() > max_cells {
-            Some(format!("{} cells is above --max-size {max_size}", v.size()))
+        if v.cells > max_cells {
+            skipped.push(Skipped {
+                design_id: super::set::design_id(&v.id),
+                reason: format!("{} cells is above --max-size {max_size}", v.cells),
+            });
         } else {
-            None
-        };
-        match reason {
-            Some(reason) => skipped.push(Skipped {
-                design_id: super::set::design_id(v.id()),
-                reason,
-            }),
-            None => run.push(v),
+            run.push(v);
         }
     }
     Ok((run, skipped))
@@ -92,57 +44,32 @@ pub(crate) fn select_in<'a, V: Entry>(
 mod tests {
     use super::*;
 
-    fn variant(id: &str, size: &str, cells: u64, targets: &[&str]) -> Variant {
+    fn variant(id: &str, cells: u64) -> Variant {
         Variant {
             id: id.into(),
-            base: None,
-            design: "D".into(),
-            description: "d".into(),
-            top: "t".into(),
-            size: size.into(),
             cells,
-            period: "1.0 ns".into(),
-            asap7_period_ps: None,
-            sky130_period_ps: None,
-            sky130_period_source: None,
-            sky130_min_ps: None,
-            sky130_min_source: None,
-            orfs_min_ps: None,
-            orfs_min_source: None,
-            pnr_relaxed_ps: None,
-            pnr_relaxed_source: None,
-            technologies: vec![],
-            slang_args: vec![],
-            macros: vec![],
-            targets: targets.iter().map(|t| (*t).to_owned()).collect(),
-            blocks: vec![],
+            ..Variant::default()
         }
     }
 
     #[test]
     fn selection_skips_large_variants_with_a_reason() {
         let all = vec![
-            variant("a.x", "20k", 20_000, &["elaborate"]),
-            variant("b.y", "10M", 10_000_000, &["elaborate"]),
-            variant("c.z", "1M", 1_000_000, &[]),
+            variant("a.x", 20_000),
+            variant("b.y", 10_000_000),
+            variant("c.z", 0),
         ];
         let (run, skipped) = select_in(&all, &[], 5_000_000, "5M").unwrap();
         assert_eq!(
             run.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
-            ["a.x"]
+            ["a.x", "c.z"]
         );
         assert_eq!(
             skipped,
-            [
-                Skipped {
-                    design_id: "pulp/b.y".into(),
-                    reason: "10M cells is above --max-size 5M".into()
-                },
-                Skipped {
-                    design_id: "pulp/c.z".into(),
-                    reason: "the elaborate target does not apply".into()
-                },
-            ]
+            [Skipped {
+                design_id: "pulp/b.y".into(),
+                reason: "10000000 cells is above --max-size 5M".into()
+            }]
         );
         let (run, skipped) = select_in(&all, &["b.y".into()], 100_000_000, "100M").unwrap();
         assert_eq!(run.len(), 1);

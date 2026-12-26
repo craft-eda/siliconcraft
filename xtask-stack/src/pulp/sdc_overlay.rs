@@ -121,8 +121,6 @@ pub(crate) fn package_sdc(file: &Path, id: &str, kit: Kit) -> Result<String> {
     Ok(append(&text, id, kit, &overlays()?))
 }
 
-/// The variant whose flow runs the wrapper top below.
-pub(crate) const NOPROBE_VARIANT: &str = "cva6.default";
 /// The wrapper of `bench/corpus/cva6-tc_sram_stubs.sv`: `cva6` with `rvfi_probes_o` (verification
 /// probes) and `cvxif_req_o` (the coprocessor interface, off in the default configuration) left
 /// open and `cvxif_resp_i` tied to 0.
@@ -257,8 +255,8 @@ mod tests {
     fn every_overlay_variant_is_in_the_committed_manifest() {
         let path = crate::xtask_dir()
             .join("..")
-            .join(crate::pulp::manifest::MANIFEST);
-        let m = crate::pulp::manifest::Manifest::parse(&std::fs::read_to_string(path).unwrap())
+            .join(crate::pulp::set::MANIFEST);
+        let m = crate::pulp::rtl_bench::Manifest::parse(&std::fs::read_to_string(path).unwrap())
             .unwrap();
         let ids: Vec<&str> = m.variant.iter().map(|v| v.id.as_str()).collect();
         check_variants(&overlays().unwrap(), &ids).unwrap();

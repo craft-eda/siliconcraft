@@ -19,7 +19,7 @@
 //! archive with its published SHA-256) and the design (a variant of a benchmark package);
 //! `example-kit/pins.toml` lists the files, written by `cargo xtask example-kit pin` from the
 //! development copies of the sources. A file comes from the first of: the folder that the
-//! environment variable of its source names (`SC_SKY130_HD`, `SC_PULP_BENCH`), the output of
+//! environment variable of its source names (`SC_SKY130_HD`, `SC_RTL_BENCH`), the output of
 //! `nix build .#<attribute>` when `nix` is on the path, or a download with `curl` into
 //! `target/example-kit-cache/` (the release job, which has no Nix): the release archive of the
 //! source, checked and unpacked, or else each file from
@@ -267,8 +267,6 @@ pub struct DesignPin {
 pub enum Package {
     /// The rtl-bench package: `MANIFEST.toml` and `designs/<design>/`.
     RtlBench,
-    /// The PULP benchmark suite: `<design>/variants/<variant>/filelist.f`.
-    PulpBench,
 }
 
 /// `example-kit/pins.toml`.
@@ -787,7 +785,6 @@ impl DesignFiles {
 pub fn design_files(copy: &Path, package: Package, variant: &str) -> Result<DesignFiles> {
     match package {
         Package::RtlBench => rtl_bench_files(copy, variant),
-        Package::PulpBench => pulp_bench_files(copy, variant),
     }
 }
 
@@ -856,65 +853,6 @@ fn rtl_bench_files(copy: &Path, variant: &str) -> Result<DesignFiles> {
     for l in licences {
         out.push(format!("{base}/{l}"), None);
     }
-    Ok(out)
-}
-
-/// `path` joined to `dir` with `.` and `..` taken out, or an error when it leaves the root.
-fn join_lexical(dir: &str, path: &str) -> Result<String> {
-    let mut parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
-    for s in path.split('/') {
-        match s {
-            "" | "." => {}
-            ".." => {
-                parts
-                    .pop()
-                    .with_context(|| format!("{path} leaves the package"))?;
-            }
-            s => parts.push(s),
-        }
-    }
-    Ok(parts.join("/"))
-}
-
-/// The licence notices of the PULP package: what it says about the licences of its designs and
-/// the two licence texts it names.
-const PULP_LICENCES: &[&str] = &["LICENSE", "LICENSE.Apache-2.0", "LICENSE.SHL-0.51"];
-
-/// A variant `<design>.<variant>` of the PULP package: the sources, `+incdir+` folders and
-/// `+define+` macros of `<design>/variants/<variant>/filelist.f`, then the licence notices of
-/// the package and the `LICENSE` of the design's upstream tree (`<design>/main/`).
-fn pulp_bench_files(copy: &Path, variant: &str) -> Result<DesignFiles> {
-    let (design, var) = variant
-        .split_once('.')
-        .with_context(|| format!("{variant} is not <design>.<variant>"))?;
-    let dir = format!("{design}/variants/{var}");
-    let list_path = format!("{dir}/filelist.f");
-    let list = std::fs::read_to_string(copy.join(&list_path))
-        .with_context(|| format!("cannot read {list_path}"))?;
-    let mut out = DesignFiles {
-        files: Vec::new(),
-        include_dirs: Vec::new(),
-        defines: Vec::new(),
-    };
-    for l in list.lines().map(str::trim) {
-        if l.is_empty() || l.starts_with('#') || l.starts_with("//") {
-            continue;
-        }
-        if let Some(i) = l.strip_prefix("+incdir+") {
-            out.include_dirs.push(join_lexical(&dir, i)?);
-        } else if let Some(d) = l.strip_prefix("+define+") {
-            out.defines.push(d.to_owned());
-        } else if l.starts_with('+') || l.starts_with('-') {
-            bail!("{list_path}: option `{l}` in the file list");
-        } else {
-            out.push(join_lexical(&dir, l)?, Some("sources"));
-        }
-    }
-    out.headers(copy)?;
-    for l in PULP_LICENCES {
-        out.push((*l).to_owned(), None);
-    }
-    out.push(format!("{design}/main/LICENSE"), None);
     Ok(out)
 }
 

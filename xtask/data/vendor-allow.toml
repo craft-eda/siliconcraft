@@ -208,11 +208,6 @@ word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 
 [[allow]]
-path = "xtask-stack/src/pulp/slang_args.rs"
-word = "vcs"
-reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
-
-[[allow]]
 path = "xtask-stack/src/slang_settings.rs"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
@@ -324,6 +319,11 @@ reason = "A tool name that an OpenTitan constraint file tests a Tcl variable aga
 
 [[allow]]
 path = "xtask-stack/src/pulp/rtl_bench.rs"
+word = "vcs"
+reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
+
+[[allow]]
+path = "xtask-stack/src/pulp/synth.rs"
 word = "vcs"
 reason = "The compatibility mode `vcs` of the third-party slang driver (`--compat=vcs`), named as slang names it"
 

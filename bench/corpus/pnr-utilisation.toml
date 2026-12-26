@@ -1,7 +1,7 @@
 # The floorplan utilisation of `bench corpus pnr` per variant, where it differs from the harness
 # value of 0.5 (`FLOORPLAN_UTILISATION`, page `benchmarks/corpus-pnr-method`). A variant without a
 # row keeps 0.5. A variant that has memory macros takes its value for the cell part of the die
-# (`xtask-stack/src/pulp/die.rs`). A row names a variant of `pulp.toml` or `rtl-bench.toml`
+# (`xtask-stack/src/pulp/die.rs`). A row names a variant of `rtl-bench.toml`
 # (an unknown name is an error).
 #
 # `utilisation`: in (0, 1).

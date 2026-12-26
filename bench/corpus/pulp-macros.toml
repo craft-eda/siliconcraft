@@ -1,4 +1,4 @@
-# The memory macros of the PULP corpus, written by hand as corpus data (the tools hold no rule
+# The memory macros of the corpus variants with views of the sram generator, written by hand as corpus data (the tools hold no rule
 # that maps a black box to a view; `xtask-stack/src/pulp/macros.rs` reads this file).
 #
 # `[[kit]]`: the view generator profile of a kit (`cargo xtask sram`), the technology LEF it

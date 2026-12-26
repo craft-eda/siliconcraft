@@ -22,11 +22,11 @@ use super::endpoints;
 
 use super::host::{load_average, machine, read};
 use super::kit::{BufferingKit, Kit};
-use super::manifest::Variant;
 use super::phases::{self, PhaseRow};
 use super::proctree::{Killed, Measured};
 use super::results::{Skipped, Status, utc_stamp};
 use super::rtl_bench;
+use super::rtl_bench::Variant;
 use super::select::select_in;
 
 use super::step_output::{checkpoint_bytes, step_output};
@@ -39,7 +39,7 @@ pub(crate) const EQUIV_TABLE: &str = "bench/corpus/pulp-equiv.toml";
 
 /// The steps that make the blocks of a variant (`design.block`, one per entry of
 /// `Variant::blocks`), right after `elaborate`.
-pub(crate) const BLOCK_STEPS: [&str; super::manifest::MAX_BLOCKS] =
+pub(crate) const BLOCK_STEPS: [&str; super::rtl_bench::MAX_BLOCKS] =
     ["block0", "block1", "block2", "block3"];
 
 /// The flow text of the block steps of `v`: one `design.block` per block, in order.
@@ -863,12 +863,17 @@ pub(crate) fn knob_sets(knobs: &[(String, sc_api::knob::KnobValue)]) -> Result<V
 /// Returns the `--set` entry (`NAME=VALUE`) for the PULP frontend compatibility mode.
 #[cfg(test)]
 pub(super) fn pulp_compat_set() -> String {
-    let compat = super::slang_args::translate(&[])
-        .expect("default PULP slang args must translate")
-        .knobs
-        .into_iter()
-        .find(|(name, _)| name == "frontend.compat")
-        .expect("PULP package args must set frontend.compat");
+    let compat = rtl_bench::knobs(
+        &[
+            "--compat=vcs".to_owned(),
+            "--allow-use-before-declare".to_owned(),
+        ],
+        &[],
+    )
+    .expect("default slang args must translate")
+    .into_iter()
+    .find(|(name, _)| name == "frontend.compat")
+    .expect("the package args must set frontend.compat");
     knob_sets(&[compat])
         .expect("compat knob must format")
         .pop()
@@ -923,8 +928,8 @@ fn set_args(
     table: &BTreeMap<String, EquivEntry>,
     buffering: Option<&BufferingKit>,
 ) -> Result<Vec<String>> {
-    let applied = super::slang_args::translate(&v.slang_args)?;
-    set_args_with(&v.id, &applied.knobs, dont_use, equiv, table, buffering)
+    let knobs = rtl_bench::knobs(&v.slang_flags, &v.frontend_flags)?;
+    set_args_with(&v.id, &knobs, dont_use, equiv, table, buffering)
 }
 
 /// The knobs `equiv.clock` and `equiv.resets` of a table entry as `NAME=VALUE` (the form of
@@ -1846,7 +1851,7 @@ fn constraints_of(
     c: &InputEnv,
     v: &Variant,
     rv: &rtl_bench::Variant,
-    period: Option<&super::manifest::Period>,
+    period: Option<&super::rtl_bench::Period>,
     policy: &SdcPolicy,
     place: &dyn Fn(&str) -> Result<PathBuf>,
 ) -> Result<Constraints> {
@@ -1922,7 +1927,7 @@ fn constraints_of(
 pub(crate) fn variant_inputs(
     c: &InputEnv,
     v: &Variant,
-    period: Option<&super::manifest::Period>,
+    period: Option<&super::rtl_bench::Period>,
     policy: &SdcPolicy,
     views_dir: &Path,
     frozen: bool,
@@ -1932,7 +1937,11 @@ pub(crate) fn variant_inputs(
     let data = super::macros::MacroData::builtin()?;
     let sram = data.has_views(&v.id);
     let runner = crate::corpus::Runner::new()?;
-    let (job, macros) = super::rtl_job::rtl_bench_job(c.root, &v.id, true, &runner, c.kit, !sram)?;
+    let (mut job, macros) =
+        super::rtl_job::rtl_bench_job(c.root, &v.id, true, &runner, c.kit, !sram)?;
+    // The top of the run: a wrapper that the place and route flow takes (`pnr_top`) is not the top
+    // of the manifest.
+    job.top = vec![v.top.clone()];
     let cons = constraints_of(c, v, &rv, period, policy, place)?;
     let mut libs = FlowLibs {
         sclibs: c.sclibs.to_vec(),
@@ -2003,42 +2012,6 @@ pub(crate) fn with_period(
     (run, skipped)
 }
 
-/// The variant of the rtl-bench manifest in the shape the sweep reads.
-pub(crate) fn pulp_shaped(v: &rtl_bench::Variant) -> Variant {
-    let mut targets = vec!["elaborate".to_owned(), "synth".to_owned()];
-    if v.pnr {
-        targets.push("pnr".to_owned());
-    }
-    Variant {
-        id: v.id.clone(),
-        base: v.base.clone(),
-        design: v.name.clone(),
-        description: v.description.clone(),
-        top: v.top.clone(),
-        size: if v.cells == 0 {
-            "none".to_owned()
-        } else {
-            v.cells.to_string()
-        },
-        cells: v.cells,
-        period: "TBD".to_owned(),
-        asap7_period_ps: v.asap7_period_ps,
-        sky130_period_ps: v.sky130_period_ps,
-        sky130_period_source: v.sky130_period_ps.and_then(|_| v.period_source.clone()),
-        sky130_min_ps: v.sky130_min_ps,
-        sky130_min_source: v.sky130_min_source.clone(),
-        orfs_min_ps: v.orfs_min_ps,
-        orfs_min_source: v.orfs_min_source.clone(),
-        pnr_relaxed_ps: v.pnr_relaxed_ps,
-        pnr_relaxed_source: v.pnr_relaxed_source.clone(),
-        technologies: Vec::new(),
-        slang_args: Vec::new(),
-        macros: Vec::new(),
-        targets,
-        blocks: v.blocks.clone(),
-    }
-}
-
 /// The folder of the variant with its flow file, and the `--set` arguments.
 ///
 /// `period` is the clock period of the run; the copy of a constraint file written for one kit
@@ -2046,7 +2019,7 @@ pub(crate) fn pulp_shaped(v: &rtl_bench::Variant) -> Variant {
 fn prepare(
     env: &Env,
     v: &Variant,
-    period: Option<&super::manifest::Period>,
+    period: Option<&super::rtl_bench::Period>,
 ) -> Result<(PathBuf, Vec<String>, FlowLibs)> {
     let stage = (env.o.buffering != Buffering::Off).then_some(env.buffering_kit);
     let table = match &env.o.equiv {
@@ -2310,7 +2283,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     println!(
         "{}: run ({} cells, CPU limit {} s, wall limit {} s)",
         v.id,
-        v.size,
+        v.cells,
         env.cpu_limit_s,
         env.cpu_limit_s * WALL_FACTOR
     );
@@ -2474,11 +2447,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         .iter()
         .filter_map(|v| Some((v.id.clone(), v.cpu_limit_for(o.kit.technology())?)))
         .collect();
-    let (variants, more) = with_period(
-        run.into_iter().map(pulp_shaped).collect(),
-        o.kit,
-        o.period_ps,
-    );
+    let (variants, more) = with_period(run.into_iter().cloned().collect(), o.kit, o.period_ps);
     skipped.extend(more);
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
@@ -2834,33 +2803,17 @@ mod tests {
 
     /// The variant `id` of the manifest under `root` in the shape of the sweep.
     fn shaped(root: &Path, id: &str) -> Variant {
-        pulp_shaped(&rtl_bench::variant_of(root, id).unwrap())
+        rtl_bench::variant_of(root, id).unwrap()
     }
 
     fn broken_variant(id: &str) -> Variant {
         Variant {
             id: id.into(),
-            base: None,
-            design: "D".into(),
-            description: "d".into(),
             top: "t".into(),
-            size: "20k".into(),
             cells: 20_000,
-            period: "1.0 ns".into(),
-            asap7_period_ps: None,
             sky130_period_ps: Some(8000),
-            sky130_period_source: Some("v0: test".into()),
-            sky130_min_ps: None,
-            sky130_min_source: None,
-            orfs_min_ps: None,
-            orfs_min_source: None,
-            pnr_relaxed_ps: None,
-            pnr_relaxed_source: None,
-            technologies: vec![],
-            slang_args: vec![],
-            macros: vec![],
-            targets: vec!["elaborate".into()],
-            blocks: vec![],
+            period_source: Some("v0: test".into()),
+            ..Variant::default()
         }
     }
 
@@ -3176,16 +3129,13 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             .iter()
             .find(|v| v.id == "opentitan.earlgrey")
             .unwrap();
-        let p = pulp_shaped(v);
+        let p = v.clone();
         assert_eq!(
             (p.id.as_str(), p.top.as_str()),
             ("opentitan.earlgrey", "chip_earlgrey_asic")
         );
-        assert_eq!(
-            (p.cells, p.sky130_period_ps, p.slang_args.len()),
-            (0, Some(10_000), 0)
-        );
-        assert!(p.targets.iter().any(|t| t == "pnr"));
+        assert_eq!((p.cells, p.sky130_period_ps), (0, Some(10_000)));
+        assert!(p.pnr);
         assert!(
             EMPTY_SDC.starts_with('#'),
             "an empty constraint file has only a comment"
@@ -4206,6 +4156,38 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
+    fn the_job_has_the_top_of_the_variant_it_is_given() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(tops) = with_serial_link(&tmp, Kit::Sky130, |env, v, work| {
+            let mut v = v.clone();
+            "wrapper_top".clone_into(&mut v.top);
+            let sdc = work.join("buffering.sdc");
+            variant_inputs(
+                &env.input_env(),
+                &v,
+                None,
+                &SdcPolicy {
+                    overlay: true,
+                    copy: false,
+                    noprobe: false,
+                },
+                &work.join("views"),
+                false,
+                &|text| {
+                    std::fs::write(&sdc, text)?;
+                    Ok(sdc.clone())
+                },
+            )
+            .unwrap()
+            .job
+            .top
+        }) else {
+            return;
+        };
+        assert_eq!(tops, ["wrapper_top"]);
+    }
+
+    #[test]
     fn a_failed_overlay_is_a_failed_timing_step() {
         let tmp = tempfile::tempdir().unwrap();
         let Some((rows, t)) = with_serial_link(&tmp, Kit::Sky130, |env, _, work| {
@@ -4410,7 +4392,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let m =
             rtl_bench::Manifest::parse(&std::fs::read_to_string(&manifest_dst).unwrap()).unwrap();
         let rv = m.variant.iter().find(|v| v.id == "occamy.q2c2").unwrap();
-        let v = pulp_shaped(rv);
+        let v = rv.clone();
         let logs = root.join("logs");
         let o = Options {
             variants: vec![v.id.clone()],

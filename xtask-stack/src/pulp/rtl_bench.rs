@@ -19,6 +19,8 @@ use sha2::Digest as _;
 
 use super::cpu_limits::{self, CpuLimit, OverlayCpuLimit};
 use super::filelist::{self, FileList};
+use super::kit::Kit;
+use super::pnr::Flow;
 
 /// The periods file, read at build time so that the manifest is a function of the package and of
 /// this file only.
@@ -58,6 +60,11 @@ pub(crate) struct OverlaySource {
     pub sha256: String,
     pub with: String,
     pub reason: String,
+    /// The top module of the place and route flow, when the copy defines a wrapper that the flow
+    /// takes in place of the top of the variant (the ports of the wrapper are the ports of the
+    /// chip).
+    #[serde(default)]
+    pub pnr_top: Option<String>,
 }
 
 /// [`OverlaySource`] as the manifest keeps it, under its variant.
@@ -68,6 +75,8 @@ pub(crate) struct SourceCopy {
     pub sha256: String,
     pub with: String,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pnr_top: Option<String>,
 }
 
 impl From<&OverlaySource> for SourceCopy {
@@ -77,6 +86,7 @@ impl From<&OverlaySource> for SourceCopy {
             sha256: r.sha256.clone(),
             with: r.with.clone(),
             reason: r.reason.clone(),
+            pnr_top: r.pnr_top.clone(),
         }
     }
 }
@@ -196,6 +206,15 @@ impl Replace {
         }
     }
 }
+
+/// The options that `read_slang` of the reference flows gets for every variant: the options
+/// that the `read_slang` of the reference flows gets for every variant.
+const PACKAGE_ARGS: [&str; 4] = [
+    "--compat-mode",
+    "--compat=vcs",
+    "--allow-use-before-declare",
+    "--best-effort-hierarchy",
+];
 
 /// The end of the name of a constraint file that is written for the ASAP7 kit.
 const KIT_SDC_SUFFIX: &str = ".asap7.sdc";
@@ -600,7 +619,7 @@ impl Overlay {
                     d.id
                 );
             }
-            super::manifest::check_blocks(&d.id, &d.blocks)?;
+            check_blocks(&d.id, &d.blocks)?;
             let base = variants
                 .iter()
                 .find(|v| v.id == d.base && v.base.is_none())
@@ -1079,6 +1098,15 @@ impl Variant {
         Some((ps, source))
     }
 
+    /// The top module of the place and route flow: that of a source copy, else the top of the
+    /// variant.
+    pub(crate) fn pnr_top(&self) -> &str {
+        self.source_copies
+            .iter()
+            .find_map(|c| c.pnr_top.as_deref())
+            .unwrap_or(&self.top)
+    }
+
     /// The copies of sources of the overlay as replaced sources of the file list.
     pub(crate) fn source_copy_replaces(&self) -> Vec<filelist::Replace> {
         self.source_copies
@@ -1098,10 +1126,7 @@ impl Variant {
     /// variant and the `slang_flags` that the package options do not give. The translate-off
     /// regions are `read_slang`'s own.
     pub(crate) fn read_slang_args(&self) -> Vec<String> {
-        let mut out: Vec<String> = super::slang_args::PACKAGE_ARGS
-            .iter()
-            .map(|a| (*a).to_owned())
-            .collect();
+        let mut out: Vec<String> = PACKAGE_ARGS.iter().map(|a| (*a).to_owned()).collect();
         for f in self.frontend_flags.iter().chain(&self.slang_flags) {
             if !out.contains(f) && !f.starts_with("--translate-off-format") {
                 out.push(f.clone());
@@ -1386,7 +1411,12 @@ pub(crate) fn variant_of(root: &Path, id: &str) -> Result<Variant> {
 
 /// The manifest of the package at `pkg`.
 pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
-    generate_with(pkg, &Periods::builtin()?, &Overlay::builtin()?)
+    let m = generate_with(pkg, &Periods::builtin()?, &Overlay::builtin()?)?;
+    super::sdc_overlay::check_variants(
+        &super::sdc_overlay::overlays()?,
+        &m.variant.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+    )?;
+    Ok(m)
 }
 
 /// The variant `v` of the package at `pkg` as the manifest keeps it.
@@ -1629,7 +1659,264 @@ impl Variant {
 pub(crate) fn run(root: &Path, pkg: &Path, check: bool) -> Result<()> {
     let text = generate(pkg)?.text()?;
     Manifest::parse(&text)?;
-    super::manifest::write_or_check(root, crate::pulp::set::MANIFEST, &text, check)
+    write_or_check(root, crate::pulp::set::MANIFEST, &text, check)
+}
+
+/// The most blocks of one variant (one step each, `synth::BLOCK_STEPS`).
+pub(crate) const MAX_BLOCKS: usize = 4;
+
+impl Variant {
+    /// The names of the block steps of the flow, one per entry of `blocks`, after `elaborate`.
+    ///
+    /// # Errors
+    /// More than `MAX_BLOCKS` blocks, an empty or doubled name.
+    pub(crate) fn block_steps(&self) -> Result<Vec<&'static str>> {
+        check_blocks(&self.id, &self.blocks)?;
+        Ok(super::synth::BLOCK_STEPS[..self.blocks.len()].to_vec())
+    }
+
+    /// The clock period in ps the flow of `kit` runs at, and where it comes from. `over` is the
+    /// period of `--period-ps` (a measurement, say so where it is used).
+    ///
+    /// ASAP7: `over`, else `asap7_period_ps` (`None` when the package and the periods file have none); multi-Vt ASAP7: `over`, else `asap7_mvt_period_ps` of the periods file, an error without one. sky130: `over`,
+    /// else `sky130_period_ps`; a variant without one is an error, never a default.
+    pub(crate) fn period_ps(&self, kit: Kit, over: Option<u64>) -> Result<Option<Period>> {
+        if over == Some(0) {
+            bail!("--period-ps 0: a clock period is above 0");
+        }
+        if let Some(ps) = over {
+            return Ok(Some(Period {
+                ps,
+                source: format!("--period-ps {ps} (a measurement, not a target)"),
+                in_sdc: true,
+            }));
+        }
+        match kit {
+            Kit::Asap7Mvt => {
+                match self
+                    .asap7_mvt_period_ps
+                    .zip(self.asap7_mvt_period_source.clone())
+                {
+                    Some((ps, source)) => Ok(Some(Period {
+                        ps,
+                        source,
+                        in_sdc: true,
+                    })),
+                    None => bail!(
+                        "{} has no asap7_mvt_period_ps in bench/corpus/rtl-bench-periods.toml; the multi-Vt period is never taken from the RVT constraint file (measure with --period-ps)",
+                        self.id
+                    ),
+                }
+            }
+            Kit::Asap7 => Ok(self.asap7_period_ps.map(|ps| Period {
+                ps,
+                source: match &self.asap7_period_clock {
+                    Some(c) => {
+                        format!("MANIFEST.toml of the package, period_ps.asap7 of clock {c}")
+                    }
+                    None => self.period_source.clone().unwrap_or_default(),
+                },
+                in_sdc: false,
+            })),
+            Kit::Sky130 => match (self.sky130_period_ps, &self.period_source) {
+                (Some(ps), Some(source)) => Ok(Some(Period {
+                    ps,
+                    source: source.clone(),
+                    in_sdc: true,
+                })),
+                _ => bail!(
+                    "{} has no sky130_period_ps in bench/corpus/rtl-bench-periods.toml; the sky130 period is never taken from the ASAP7 file (measure with --period-ps)",
+                    self.id
+                ),
+            },
+        }
+    }
+}
+
+impl Variant {
+    /// The relaxed period of the placed fronts and the start of `--min-search`, with its source.
+    /// Never `sky130_period_ps`, which is the relaxed period of the synthesis benches.
+    ///
+    /// # Errors
+    /// The variant has no `pnr_relaxed_ps`, or another kit than sky130.
+    pub(crate) fn pnr_relaxed(&self, kit: Kit) -> Result<Period> {
+        if kit != Kit::Sky130 {
+            bail!("{}: pnr_relaxed_ps is a sky130 period", self.id);
+        }
+        match (self.pnr_relaxed_ps, &self.pnr_relaxed_source) {
+            (Some(ps), Some(source)) => Ok(Period {
+                ps,
+                source: source.clone(),
+                in_sdc: true,
+            }),
+            _ => bail!(
+                "{} has no pnr_relaxed_ps in bench/corpus/rtl-bench-periods.toml; a placed front or search starts from it",
+                self.id
+            ),
+        }
+    }
+}
+
+/// One target of a front: its index (`front<index>` is its run folder) and its period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FrontTarget {
+    pub index: u8,
+    pub period: Period,
+}
+
+/// The minimum period of `flow` on `v` and its source, if searched.
+fn flow_min(v: &Variant, flow: Flow) -> Option<(u64, &String)> {
+    match flow {
+        Flow::Ours => v.sky130_min_ps.zip(v.sky130_min_source.as_ref()),
+        Flow::Orfs => v.orfs_min_ps.zip(v.orfs_min_source.as_ref()),
+    }
+}
+
+/// The front targets of `v` on `kit` for `flow`, with `r` the placed relaxed period
+/// (`pnr_relaxed_ps`, at or above the minima of both flows) and `m` the minimum period of that
+/// flow (`sky130_min_ps` for ours, `orfs_min_ps` for ORFS; the minimum of one flow never stands
+/// in for the other): `r`, two periods evenly spaced between `m` and `r` (rounded to whole ps
+/// toward `r`), `m` and 0.9 `m` (rounded up).
+///
+/// Index 0 is the relaxed period, 1 and 2 the spaced points, 3 the minimum and 4 0.9 `m`. A
+/// target that repeats an earlier one is skipped; the others keep their index. A flow without a
+/// minimum has the relaxed period only (see [`front_targets_complete`]). Only sky130 has a
+/// stored front; the periods of other kits are refused.
+///
+/// # Errors
+/// No placed relaxed period, a minimum above it, or another kit.
+pub(crate) fn front_targets(v: &Variant, kit: Kit, flow: Flow) -> Result<Vec<FrontTarget>> {
+    if kit != Kit::Sky130 {
+        bail!("{}: the front targets are stored for sky130 only", v.id);
+    }
+    let relaxed = v.pnr_relaxed(kit)?;
+    let r = relaxed.ps;
+    let mut all = vec![FrontTarget {
+        index: 0,
+        period: relaxed.clone(),
+    }];
+    all[0].period.source = format!("relaxed period: {}", relaxed.source);
+    let Some((m, src)) = flow_min(v, flow) else {
+        return Ok(all);
+    };
+    if m > r {
+        bail!(
+            "{}: pnr_relaxed_ps {r} is below the minimum {m} of the flow",
+            v.id
+        );
+    }
+    let mk = |index: u8, ps: u64, what: &str| FrontTarget {
+        index,
+        period: Period {
+            ps,
+            source: format!("{what} of {}: {src}", v.id),
+            in_sdc: true,
+        },
+    };
+    let span = r - m;
+    let third = |k: u64| m + (span * k).div_ceil(3);
+    all.push(mk(
+        1,
+        third(2),
+        "one third from the relaxed to the minimum period",
+    ));
+    all.push(mk(
+        2,
+        third(1),
+        "two thirds from the relaxed to the minimum period",
+    ));
+    all.push(mk(3, m, "minimum period"));
+    all.push(mk(4, (m * 9).div_ceil(10), "0.9 x the minimum period"));
+    let mut seen = std::collections::BTreeSet::new();
+    all.retain(|t| seen.insert(t.period.ps));
+    Ok(all)
+}
+
+/// Fails unless `v` has the minimum period of `flow`.
+///
+/// # Errors
+/// The variant has no `sky130_min_ps` (ours) or `orfs_min_ps` (ORFS).
+pub(crate) fn front_targets_complete(v: &Variant, kit: Kit, flow: Flow) -> Result<()> {
+    front_targets(v, kit, flow)?;
+    if flow_min(v, flow).is_none() {
+        let field = match flow {
+            Flow::Ours => "sky130_min_ps",
+            Flow::Orfs => "orfs_min_ps",
+        };
+        let how = match flow {
+            Flow::Ours => "bench corpus pnr --min-search",
+            Flow::Orfs => "bench corpus pnr --min-search --flow orfs",
+        };
+        bail!(
+            "{} has no {field} in bench/corpus/rtl-bench-periods.toml; run `{how}` first",
+            v.id
+        );
+    }
+    Ok(())
+}
+
+/// A clock period of a run and its source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Period {
+    pub ps: u64,
+    pub source: String,
+    /// The constraint file of the package has another period, so the copy the flow reads must
+    /// be rewritten (`timing::kit_sdc`). False when the file already has this period.
+    pub in_sdc: bool,
+}
+
+/// A cell count as written in the README: `20k`, `1M`.
+pub(crate) fn parse_cells(text: &str) -> Result<u64> {
+    let t = text.trim();
+    let (num, mul) = match t.chars().last() {
+        Some('k') => (&t[..t.len() - 1], 1_000),
+        Some('M') => (&t[..t.len() - 1], 1_000_000),
+        _ => (t, 1),
+    };
+    let n: u64 = num
+        .parse()
+        .with_context(|| format!("cell count {text:?} is not a number with k or M"))?;
+    Ok(n * mul)
+}
+
+/// Checks the `blocks` of variant `id`.
+///
+/// # Errors
+/// More than `MAX_BLOCKS` names, an empty name or a name twice.
+pub(crate) fn check_blocks(id: &str, blocks: &[String]) -> Result<()> {
+    if blocks.len() > MAX_BLOCKS {
+        bail!("{id}: {} blocks, at most {MAX_BLOCKS}", blocks.len());
+    }
+    let mut seen = BTreeSet::new();
+    for b in blocks {
+        if b.trim().is_empty() {
+            bail!("{id}: a block has an empty name");
+        }
+        if !seen.insert(b.as_str()) {
+            bail!("{id}: block {b} is listed twice");
+        }
+    }
+    Ok(())
+}
+
+/// Writes `text` to the manifest `rel` under `root`, or with `check` fails when the file is not
+/// `text`. Shared by the manifests of the corpora.
+pub(crate) fn write_or_check(root: &Path, rel: &str, text: &str, check: bool) -> Result<()> {
+    let path = root.join(rel);
+    if check {
+        let have = super::host::read(&path)?;
+        if have != text {
+            bail!("{rel} differs from the package; run `cargo xtask bench corpus manifest`");
+        }
+        println!("{rel} matches the package");
+    } else {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, text).with_context(|| format!("cannot write {rel}"))?;
+        println!("wrote {rel}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2900,5 +3187,215 @@ reason = "whole file"
             text.contains("create_clock -name virt -period 1.500\n"),
             "{text}"
         );
+    }
+
+    /// A variant with the period of an ASAP7 constraint file.
+    fn pvariant(id: &str) -> Variant {
+        let mut v = variant(id);
+        v.asap7_period_ps = Some(1000);
+        v
+    }
+
+    #[test]
+    fn periods_come_from_the_kit_never_from_the_other_kit() {
+        let mut v = pvariant("a.x");
+        // ASAP7: the package value, already in the file.
+        let p = v.period_ps(Kit::Asap7, None).unwrap().unwrap();
+        assert_eq!((p.ps, p.in_sdc), (1000, false));
+        // sky130 without a value is an error that names the variant and the file.
+        let e = v.period_ps(Kit::Sky130, None).unwrap_err().to_string();
+        assert!(e.starts_with("a.x has no sky130_period_ps"), "{e}");
+        assert!(e.contains("rtl-bench-periods.toml"), "{e}");
+        assert!(v.period_ps(Kit::Sky130, Some(0)).is_err());
+        // The override is a measurement and says so.
+        let p = v.period_ps(Kit::Sky130, Some(9000)).unwrap().unwrap();
+        assert_eq!((p.ps, p.in_sdc), (9000, true));
+        assert!(p.source.contains("measurement"), "{}", p.source);
+        v.sky130_period_ps = Some(8000);
+        v.period_source = Some("v0: test".into());
+        let p = v.period_ps(Kit::Sky130, None).unwrap().unwrap();
+        assert_eq!(
+            (p.ps, p.in_sdc, p.source.as_str()),
+            (8000, true, "v0: test")
+        );
+        // No period in the ASAP7 file: none, not a default.
+        v.asap7_period_ps = None;
+        assert_eq!(v.period_ps(Kit::Asap7, None).unwrap(), None);
+    }
+
+    #[test]
+    fn front_targets_are_relaxed_two_spaced_min_and_one_over_constrained() {
+        let mut v = pvariant("a.x");
+        // The synthesis period is not the start of the placed front.
+        v.sky130_period_ps = Some(8000);
+        v.period_source = Some("v0: synthesis".into());
+        v.pnr_relaxed_ps = Some(13000);
+        v.pnr_relaxed_source = Some("v0: relaxed".into());
+        v.sky130_min_ps = Some(10000);
+        v.sky130_min_source = Some("search of run 1".into());
+        let t = front_targets(&v, Kit::Sky130, Flow::Ours).unwrap();
+        let ps: Vec<u64> = t.iter().map(|t| t.period.ps).collect();
+        assert_eq!(ps, [13000, 12000, 11000, 10000, 9000]);
+        let idx: Vec<u8> = t.iter().map(|t| t.index).collect();
+        assert_eq!(idx, [0, 1, 2, 3, 4]);
+        assert!(
+            t[0].period.source.contains("v0: relaxed"),
+            "{}",
+            t[0].period.source
+        );
+        assert!(
+            t[3].period.source.contains("search of run 1"),
+            "{}",
+            t[3].period.source
+        );
+        assert!(t.iter().all(|t| t.period.in_sdc));
+        front_targets_complete(&v, Kit::Sky130, Flow::Ours).unwrap();
+        // Spaced targets round toward the relaxed end.
+        v.sky130_min_ps = Some(10001);
+        let ps: Vec<u64> = front_targets(&v, Kit::Sky130, Flow::Ours)
+            .unwrap()
+            .iter()
+            .map(|t| t.period.ps)
+            .collect();
+        assert_eq!(ps, [13000, 12001, 11001, 10001, 9001]);
+    }
+
+    #[test]
+    fn front_targets_without_a_min_period_are_incomplete() {
+        let mut v = pvariant("a.x");
+        v.pnr_relaxed_ps = Some(13000);
+        v.pnr_relaxed_source = Some("v0".into());
+        let t = front_targets(&v, Kit::Sky130, Flow::Ours).unwrap();
+        assert_eq!(t.len(), 1);
+        let e = front_targets_complete(&v, Kit::Sky130, Flow::Ours)
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("a.x has no sky130_min_ps"), "{e}");
+        assert!(front_targets(&pvariant("a.x"), Kit::Sky130, Flow::Ours).is_err());
+    }
+
+    #[test]
+    fn a_missing_pnr_relaxed_period_is_an_error_naming_the_field_never_the_synthesis_period() {
+        let mut v = pvariant("a.x");
+        v.sky130_period_ps = Some(13000);
+        v.period_source = Some("v0".into());
+        v.sky130_min_ps = Some(10000);
+        v.sky130_min_source = Some("search".into());
+        for flow in [Flow::Ours, Flow::Orfs] {
+            let e = front_targets(&v, Kit::Sky130, flow)
+                .unwrap_err()
+                .to_string();
+            assert!(e.starts_with("a.x has no pnr_relaxed_ps"), "{e}");
+        }
+        let e = front_targets_complete(&v, Kit::Sky130, Flow::Ours)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("pnr_relaxed_ps"), "{e}");
+        let e = v.pnr_relaxed(Kit::Sky130).unwrap_err().to_string();
+        assert!(e.contains("pnr_relaxed_ps"), "{e}");
+    }
+
+    fn with_mins(relaxed: u64, ours: Option<u64>, orfs: Option<u64>) -> Variant {
+        let mut v = pvariant("a.x");
+        v.sky130_period_ps = Some(relaxed);
+        v.period_source = Some("v0: relaxed".into());
+        v.sky130_min_ps = ours;
+        v.sky130_min_source = ours.map(|_| "our search".into());
+        v.orfs_min_ps = orfs;
+        v.orfs_min_source = orfs.map(|_| "orfs search".into());
+        v.pnr_relaxed_ps = Some(relaxed);
+        v.pnr_relaxed_source = Some("pnr relaxed".into());
+        v
+    }
+
+    fn targets(v: &Variant, flow: Flow) -> Vec<(u8, u64)> {
+        front_targets(v, Kit::Sky130, flow)
+            .unwrap()
+            .iter()
+            .map(|t| (t.index, t.period.ps))
+            .collect()
+    }
+
+    #[test]
+    fn each_flow_uses_its_own_minimum() {
+        let v = with_mins(13000, Some(10000), Some(11000));
+        let ours = targets(&v, Flow::Ours);
+        let orfs = targets(&v, Flow::Orfs);
+        assert_eq!(
+            ours,
+            [(0, 13000), (1, 12000), (2, 11000), (3, 10000), (4, 9000)]
+        );
+        assert_eq!(
+            orfs,
+            [(0, 13000), (1, 12334), (2, 11667), (3, 11000), (4, 9900)]
+        );
+        let t = front_targets(&v, Kit::Sky130, Flow::Orfs).unwrap();
+        assert!(
+            t[3].period.source.contains("orfs search"),
+            "{}",
+            t[3].period.source
+        );
+        // No minimum of its own: an error naming the field, never the other flow's minimum.
+        let e = front_targets_complete(
+            &with_mins(13000, Some(10000), None),
+            Kit::Sky130,
+            Flow::Orfs,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.starts_with("a.x has no orfs_min_ps"), "{e}");
+        let e = front_targets_complete(
+            &with_mins(13000, None, Some(10000)),
+            Kit::Sky130,
+            Flow::Ours,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.starts_with("a.x has no sky130_min_ps"), "{e}");
+    }
+
+    #[test]
+    fn a_target_that_repeats_an_earlier_one_is_skipped_and_the_others_keep_their_index() {
+        // m == r: the minimum repeats the relaxed period.
+        let v = with_mins(5000, Some(5000), None);
+        assert_eq!(targets(&v, Flow::Ours), [(0, 5000), (4, 4500)]);
+        // Downward with a minimum so close that a spaced point meets the relaxed period.
+        let v = with_mins(10002, Some(10000), None);
+        assert_eq!(
+            targets(&v, Flow::Ours),
+            [(0, 10002), (2, 10001), (3, 10000), (4, 9000)]
+        );
+    }
+
+    #[test]
+    fn the_multi_vt_kit_has_a_period_of_its_own_and_never_the_package_one() {
+        // A row of the periods file gives it, with its source; the package period is not used.
+        let m = Manifest::parse(
+            &std::fs::read_to_string(crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"))
+                .unwrap(),
+        )
+        .unwrap();
+        let p = m
+            .variant
+            .iter()
+            .find(|v| v.id == "ibex.minimal")
+            .unwrap()
+            .period_ps(Kit::Asap7Mvt, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.ps, 890);
+        assert!(p.source.contains("asap7-mvt"), "{}", p.source);
+        assert!(p.in_sdc);
+        // A variant with no row is refused, naming the field, and `--period-ps` still overrides.
+        let e = pvariant("a.x")
+            .period_ps(Kit::Asap7Mvt, None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("a.x has no asap7_mvt_period_ps"), "{e}");
+        let o = pvariant("a.x")
+            .period_ps(Kit::Asap7Mvt, Some(700))
+            .unwrap()
+            .unwrap();
+        assert_eq!(o.ps, 700);
     }
 }

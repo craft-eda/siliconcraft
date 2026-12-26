@@ -241,9 +241,9 @@ fn read_record(dir: &Path) -> Result<FloorplanRecord> {
 /// The job of a corpus variant: the netlist and SDC `bench corpus pnr` kept, and the top of
 /// the manifest.
 fn variant_job(root: &Path, id: &str, kit: Kit, run_dir: Option<&Path>) -> Result<Job> {
-    let m = crate::pulp::manifest::Manifest::parse(
-        &std::fs::read_to_string(root.join(crate::pulp::manifest::MANIFEST))
-            .with_context(|| crate::pulp::manifest::MANIFEST.to_owned())?,
+    let m = crate::pulp::rtl_bench::Manifest::parse(
+        &std::fs::read_to_string(root.join(crate::pulp::set::MANIFEST))
+            .with_context(|| crate::pulp::set::MANIFEST.to_owned())?,
     )?;
     let v = m
         .variant
@@ -2558,8 +2558,8 @@ mod tests {
             .strip_prefix(std::env::current_dir().unwrap())
             .unwrap_or(dir);
         assert!(rel.is_relative(), "{}", rel.display());
-        let manifest = std::fs::read_to_string(root.join(crate::pulp::manifest::MANIFEST)).unwrap();
-        let id = crate::pulp::manifest::Manifest::parse(&manifest)
+        let manifest = std::fs::read_to_string(root.join(crate::pulp::set::MANIFEST)).unwrap();
+        let id = crate::pulp::rtl_bench::Manifest::parse(&manifest)
             .unwrap()
             .variant[0]
             .id

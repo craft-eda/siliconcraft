@@ -10,8 +10,8 @@ const COUNTER_TCL: &str = include_str!("../../../example-kit/counter.tcl");
 const NIX_FILES: &[(&str, &str)] = &[
     ("nix/sky130.nix", include_str!("../../../nix/sky130.nix")),
     (
-        "nix/pulp-bench.nix",
-        include_str!("../../../nix/pulp-bench.nix"),
+        "nix/rtl-bench.nix",
+        include_str!("../../../nix/rtl-bench.nix"),
     ),
 ];
 
@@ -348,41 +348,4 @@ fn the_readme_and_the_counter_script_give_the_first_try_of_the_smoke_test() {
     for (f, text) in [("README.md", README), ("counter.tcl", COUNTER_TCL)] {
         assert!(text.contains(&line), "{f} does not give `{line}`");
     }
-}
-
-#[test]
-fn a_pulp_file_list_gives_its_sources_folders_defines_and_licences() {
-    let t = tempfile::tempdir().unwrap();
-    let c = t.path();
-    write_all(
-        c,
-        &[
-            (
-                "core/variants/small/filelist.f",
-                b"+incdir+../../main/rtl\n+define+SYNTHESIS\n../../main/rtl/pkg.sv\ntop.sv\n",
-            ),
-            ("core/main/rtl/pkg.sv", b""),
-            ("core/main/rtl/defs.svh", b""),
-            ("core/variants/small/top.sv", b""),
-        ],
-    );
-    let got = design_files(c, Package::PulpBench, "core.small").unwrap();
-    assert_eq!(got.include_dirs, ["core/main/rtl"]);
-    assert_eq!(got.defines, ["SYNTHESIS"]);
-    let want: Vec<(String, Option<&str>)> = vec![
-        ("core/main/rtl/pkg.sv".into(), Some("sources")),
-        ("core/variants/small/top.sv".into(), Some("sources")),
-        ("core/main/rtl/defs.svh".into(), Some("headers")),
-        ("LICENSE".into(), None),
-        ("LICENSE.Apache-2.0".into(), None),
-        ("LICENSE.SHL-0.51".into(), None),
-        ("core/main/LICENSE".into(), None),
-    ];
-    assert_eq!(got.files, want);
-    // A path that leaves the package is refused.
-    write_all(
-        c,
-        &[("core/variants/bad/filelist.f", b"../../../../x.sv\n")],
-    );
-    assert!(design_files(c, Package::PulpBench, "core.bad").is_err());
 }

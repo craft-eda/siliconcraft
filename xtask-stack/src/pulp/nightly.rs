@@ -6,7 +6,8 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use super::host::read;
-use super::manifest::{MANIFEST, Manifest};
+use super::rtl_bench::Manifest;
+use super::set::MANIFEST;
 
 /// The list file.
 pub(crate) const NIGHTLY: &str = "bench/corpus/nightly.toml";
@@ -19,15 +20,15 @@ struct Nightly {
     full: Vec<String>,
 }
 
-/// The ids of `list` that are variants of `manifest` with the `pnr` target.
+/// The ids of `list` that are variants of `manifest` that run place and route.
 fn checked(list: &str, manifest: &Manifest) -> Result<Vec<String>> {
     let n: Nightly = toml::from_str(list).with_context(|| format!("parsing {NIGHTLY}"))?;
     for id in &n.full {
         let Some(v) = manifest.variant.iter().find(|v| &v.id == id) else {
             bail!("{NIGHTLY}: {id} is not a variant of {MANIFEST}");
         };
-        if !v.targets.iter().any(|t| t == "pnr") {
-            bail!("{NIGHTLY}: {id} has no pnr target in {MANIFEST}");
+        if !v.pnr {
+            bail!("{NIGHTLY}: {id} does not run place and route in {MANIFEST}");
         }
     }
     Ok(n.full)
@@ -95,11 +96,11 @@ mod tests {
             .iter_mut()
             .find(|v| v.id == "ibex.minimal")
             .unwrap();
-        v.targets.retain(|t| t != "pnr");
+        v.pnr = false;
         let e = checked("full = [\"ibex.minimal\"]", &m).unwrap_err();
         assert_eq!(
             e.to_string(),
-            format!("{NIGHTLY}: ibex.minimal has no pnr target in {MANIFEST}")
+            format!("{NIGHTLY}: ibex.minimal does not run place and route in {MANIFEST}")
         );
     }
 

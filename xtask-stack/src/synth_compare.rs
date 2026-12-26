@@ -28,9 +28,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::pulp::host::{git, load_average, machine, read};
 use crate::pulp::kit::Kit;
-use crate::pulp::manifest::{MANIFEST, Manifest, Variant};
 use crate::pulp::pnr;
 use crate::pulp::results::{Machine, utc_stamp, write_new};
+use crate::pulp::rtl_bench::{Manifest, Variant};
+use crate::pulp::set::MANIFEST;
 use crate::pulp::synth::{self, Buffering, EquivRow, Row as OursRow, STEPS};
 use crate::pulp::timing::{self, PathTiming, Reference, SdcUnits};
 use crate::ref_synth::{CONFIG, Config, SCRIPT};
@@ -415,7 +416,7 @@ fn ours_options(
 ) -> Result<synth::Options> {
     Ok(synth::Options {
         variants: vec![id.to_owned()],
-        max_cells: crate::pulp::manifest::parse_cells("5M")?,
+        max_cells: crate::pulp::rtl_bench::parse_cells("5M")?,
         max_size: "5M".to_owned(),
         cpu_limit_s: Some(o.cpu_limit_s),
         to: None,
@@ -1709,9 +1710,7 @@ mod tests {
             &manifest,
         )
         .unwrap();
-        let v = crate::pulp::synth::pulp_shaped(
-            &crate::pulp::rtl_bench::variant_of(tmp, "serial_link.default").unwrap(),
-        );
+        let v = crate::pulp::rtl_bench::variant_of(tmp, "serial_link.default").unwrap();
         Some((pkg, v))
     }
 
@@ -2322,7 +2321,7 @@ SC_PATHS_END\n";
             assert_eq!(d.top, v.top, "{id}");
             assert_eq!(Some(d.target_ps), v.sky130_period_ps, "{id}");
             assert_eq!(d.library, "sky130_hd", "{id}");
-            let macros: Vec<String> = v.macros.clone();
+            let macros: Vec<String> = v.macros.iter().map(|m| m.module.clone()).collect();
             assert_eq!(d.blackbox, macros, "{id}");
         }
     }
@@ -2330,7 +2329,7 @@ SC_PATHS_END\n";
     /// The reference script reads a corpus variant as the package does: the file list, the
     /// options of the package and of the variant.
     #[test]
-    #[ignore = "needs SC_PULP_BENCH (nix develop .#ref), which the default shell of CI does not set"]
+    #[ignore = "needs SC_RTL_BENCH (nix develop .#ref), which the default shell of CI does not set"]
     fn the_reference_reads_a_variant_with_the_options_of_the_package_and_the_variant() {
         let root = crate::xtask_dir().join("..");
         let cfg: Config =

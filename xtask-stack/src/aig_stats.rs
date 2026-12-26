@@ -634,8 +634,8 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
         .unwrap_or_else(|| root.join("target/bench/aig-stats"));
     std::fs::create_dir_all(&out_dir)?;
     let runner = Runner::new(abc)?;
-    let manifest = crate::pulp::manifest::Manifest::parse(&crate::pulp::host::read(
-        &root.join(crate::pulp::manifest::MANIFEST),
+    let manifest = crate::pulp::rtl_bench::Manifest::parse(&crate::pulp::host::read(
+        &root.join(crate::pulp::set::MANIFEST),
     )?)?;
     let sc = crate::ref_designs::sc_binary(root)?;
     let kit = crate::pulp::kit::prepare(root, o.kit, &sc)?;
@@ -646,7 +646,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
             .variant
             .iter()
             .find(|v| &v.id == d)
-            .with_context(|| format!("{}: no variant `{d}`", crate::pulp::manifest::MANIFEST))?
+            .with_context(|| format!("{}: no variant `{d}`", crate::pulp::set::MANIFEST))?
             .top;
         let keep: Vec<&str> = STEPS.iter().map(|s| s.1).collect();
         let logs = crate::footprint::run_flow_to(

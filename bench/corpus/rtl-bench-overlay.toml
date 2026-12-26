@@ -285,7 +285,8 @@ reason = "run 20261217T105639Z at one job: the whole flow with run.self_check co
 # and CPU limits are the rows of its own id; it does not take those of its base.
 # `[[source]]`: a source of a variant (relative to the package root) that the flow reads from a
 # copy under `bench/corpus` instead; `sha256` is the hash of the source the copy was made from,
-# checked at every run, so a new release of the package is seen.
+# checked at every run, so a new release of the package is seen. `pnr_top`: the top of the place and
+# route flow, a wrapper that the copy defines (the other flows keep the top of the variant).
 [[cpu_limit]]
 variant = "occamy.q2c2_blocks"
 kit = "sky130"
@@ -390,6 +391,7 @@ with = "cva6-tc_sram_stubs.sv"
 # associativity times the data width), four times the widest memory of the sky130 view model.
 # The copy makes such a `tc_sram` four columns of 128 bits (`cva6_tc_sram_split512`), with the
 # byte enables of each column's own bytes; every other `tc_sram` is the original leaf.
+pnr_top = "cva6_noprobe"
 reason = "the data cache banks of 512 bits as four columns of 256 x 128, and the top `cva6_noprobe` of the place and route flow (no probe or coprocessor ports)"
 
 [[source]]

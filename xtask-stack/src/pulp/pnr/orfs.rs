@@ -25,9 +25,9 @@ use super::{
     read, select_variants, sha256_hex, source_state, utc_stamp,
 };
 use crate::pulp::kit::{BufferingKit, Kit};
-use crate::pulp::manifest::Period;
 use crate::pulp::results::Skipped;
 use crate::pulp::rtl_bench;
+use crate::pulp::rtl_bench::Period;
 use crate::pulp::synth::StepRow;
 use crate::ref_pnr::{CTS_ODB, CTS_STAGE, FullJob, FullRun, RtlSources};
 
@@ -224,7 +224,7 @@ fn kept_sdc_text(
 /// One run of ORFS for `v` at `period` (none: the period of the constraint file of the
 /// package), judged when the sweep has a judge. The row says why when a stage fails.
 fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str>) -> Row {
-    println!("{}: ORFS run ({} cells)", v.id, v.size);
+    println!("{}: ORFS run ({} cells)", v.id, v.cells);
     let load_start = load_average();
     let work = run_folder(env.logs, &v.id, tag);
     let mut row = Row::blank(&crate::pulp::set::design_id(&v.id), v.cells);
@@ -522,9 +522,7 @@ mod tests {
             &manifest,
         )
         .unwrap();
-        let v = crate::pulp::synth::pulp_shaped(
-            &crate::pulp::rtl_bench::variant_of(tmp.path(), "serial_link.default").unwrap(),
-        );
+        let v = crate::pulp::rtl_bench::variant_of(tmp.path(), "serial_link.default").unwrap();
         let kit = BufferingKit {
             buffers: vec![],
             site: String::new(),
@@ -590,7 +588,7 @@ mod tests {
         let o = super::super::front_run::tests::options(crate::pulp::pnr::FrontMode::Off);
         let mut v = super::super::front_run::tests::variant("a.x", 13000, None);
         v.sky130_period_ps = None;
-        v.sky130_period_source = None;
+        v.period_source = None;
         let e = v.period_ps(o.kit, None).unwrap_err();
         let row = setup_error_row(&v, &e);
         assert_eq!(row.status, Status::Error);

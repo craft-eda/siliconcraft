@@ -1121,7 +1121,7 @@ pub enum Suite {
         #[arg(long, default_value_t = 5)]
         repeat: usize,
     },
-    /// The PULP benchmark suite as a corpus (`bench/corpus/pulp.toml`, `SC_PULP_BENCH`):
+    /// The RTL benchmark corpus (`bench/corpus/rtl-bench.toml`, `SC_RTL_BENCH`):
     /// generate or check the manifest, and run the elaboration targets. Results are tracking
     /// only and go to `target/bench/corpus/pulp/`, or with `--record` to `bench/results/corpus/pulp/`.
     Corpus {
