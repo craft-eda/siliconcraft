@@ -52,6 +52,6 @@ An op whose constant operands decide it is replaced by its value, with the rules
 - a variable of a block that is read before it is written
 - one compilation unit of several files, and VHDL
 
-Initial values and attributes, `keep` included, have no effect; each is a finding.
+The initial value of a variable that nothing writes drives it. The initial value of any other variable and attributes, `keep` included, have no effect; each is a finding.
 
 Design page: [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/).
