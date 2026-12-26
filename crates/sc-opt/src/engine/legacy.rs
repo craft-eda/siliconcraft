@@ -104,7 +104,7 @@ fn ps(v: f64) -> String {
     format!("{}", v + 0.0)
 }
 
-fn exact_max(w: Option<i64>) -> i64 {
+pub(super) fn exact_max(w: Option<i64>) -> i64 {
     w.unwrap_or(i64::MAX)
 }
 

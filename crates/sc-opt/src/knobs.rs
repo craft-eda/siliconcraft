@@ -120,8 +120,8 @@ sc_api::knobs! {
         /// The band of the worst slack, in percent of the shortest clock period, in which a pass
         /// of the setup repair is also kept when it raises the total negative slack: the worst
         /// slack may end at most this far below the highest worst slack of the phase. The best
-        /// state of a phase, which its patience counts, follows the same band, and so does the
-        /// revisit of a stuck worst endpoint. The rule is that of the published batch policy
+        /// state of a phase, which its patience counts, follows the same band, and so do the
+        /// revisit of a stuck worst endpoint and the judge of a stall round (`stall_rounds`). The rule is that of the published batch policy
         /// (`checkpoint_wns_tolerance_period_pct`, 0.02 there); the default is wider, from the
         /// measured drops of the worst slack of the passes the exact rule takes back (design
         /// page of the engine). 0 keeps a pass only at an equal or greater worst slack, and so
@@ -156,9 +156,11 @@ sc_api::knobs! {
         /// How often the setup repair rebuffers where it stalled: when the main phase leaves the
         /// worst endpoint stuck, the phase ends on its best state, the trees of the roots below
         /// slack 0 are rebuilt by the pass `rebuffer` under `stall_area_bound` and the repair
-        /// starts again (`OPT0147`). A round is taken back when it ends with a lower worst slack,
-        /// with a lower total negative slack at the same worst slack, or with more design-rule
-        /// violations (`OPT0242`).
+        /// starts again (`OPT0147`). A round is judged as the best state of a phase is, with the
+        /// band `wns_band_pct`: it is taken back when it ends with a worst slack below the band,
+        /// with a worst slack that is lower inside the band and no higher total negative slack,
+        /// with a lower total at the same worst slack, or with more design-rule violations
+        /// (`OPT0242`).
         /// 0 never rebuffers. A step that places its changed cells
         /// does not rebuffer, since the rebuffer places its buffers off the sites (`OPT0149`).
         stall_rounds: i64 = 2, range(0, 1000), proposed, experimental, semantic;

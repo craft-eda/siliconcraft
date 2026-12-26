@@ -18,7 +18,10 @@ use sc_synth::NetlistSubject;
 use sc_timing::path::TNS_SCALE;
 use sc_timing::{PlacedRegions, Rules, Timing};
 
-use super::legacy::{Changes, DECREASING_MAX, Search, SearchCfg, Stall, StopRule};
+use super::legacy::{
+    Changes, DECREASING_MAX, Search, SearchCfg, Stall, StopRule, band_of, exact_max, improves,
+    shortest_period,
+};
 use super::report::StepReport;
 
 /// What a run of the pass did: its report and the changes it made. Before a run, and for a run
@@ -229,9 +232,9 @@ impl Pass<NetlistSubject> for RepairSetup {
             let mut seen = None;
             let (report, changes) = match (r, open.take()) {
                 (Ok(v), None) => v,
-                (Ok(v), Some(round)) => match round.judge(self.rules, subject, env, &v.0)? {
-                    RoundEnd::Kept(now) => {
-                        seen = Some(now);
+                (Ok(v), Some(round)) => match round.judge(self, subject, env, &v.0)? {
+                    RoundEnd::Kept(next) => {
+                        seen = Some(next);
                         v
                     }
                     // The round is gone: the step goes on from the state before it as it
@@ -309,12 +312,22 @@ struct StallFigures {
 
 impl StallFigures {
     /// Whether a stall round that leaves the state `now` is kept against this state before it:
-    /// the worst slack is not lower, at an equal worst slack the total negative slack is not
-    /// lower, and the design has no more design-rule violations. No worst slack is above every
-    /// slack.
-    fn keeps(&self, now: &StallFigures) -> bool {
-        let key = |j: &StallFigures| (j.wns.unwrap_or(i64::MAX), j.tns);
-        key(now) >= key(self) && now.rules <= self.rules
+    /// the timing is the same or better by the rule of the best state of a phase of the search
+    /// ([`improves`]: a higher worst slack, or a higher total negative slack at an equal worst
+    /// slack or one at most `band` below `top`, the highest worst slack the step had at the
+    /// start or the end of a round), and the design has no more design-rule violations. No
+    /// worst slack is above every slack.
+    fn keeps(&self, now: &StallFigures, top: Option<i64>, band: i64) -> bool {
+        let band = if armed(EngineFault::StallNoBand) {
+            0
+        } else {
+            band
+        };
+        // The total below the margin, the last figure of the best state of a phase, is not
+        // read here: both states carry 0.
+        let state = |j: &StallFigures| (j.wns, j.tns, 0);
+        let timing = state(now) == state(self) || improves(state(now), state(self), top, band);
+        timing && now.rules <= self.rules
     }
 
     /// The figures for a message.
@@ -331,18 +344,44 @@ impl StallFigures {
 
 /// What the judge made of a stall round.
 enum RoundEnd {
-    /// The round is kept, with the figures after it.
-    Kept(StallFigures),
+    /// The round is kept, with the state after it for the judge of the next round.
+    Kept(Judge),
     /// The round is taken back: the outcome of the step before it.
     TakenBack(Box<Outcome>),
+}
+
+/// What the judge of a stall round compares the state after the round with.
+#[derive(Clone, Copy, Debug)]
+struct Judge {
+    /// The figures before the round.
+    before: StallFigures,
+    /// The highest worst slack the step had at the start or the end of a round, which the band
+    /// hangs from: rounds in a row cannot each lose a band.
+    top: Option<i64>,
+    /// The band of the worst slack in fixed point (`opt.repair_timing.wns_band_pct` of the
+    /// shortest clock period, [`band_of`]).
+    band: i64,
+}
+
+impl Judge {
+    /// The judge of the next round after a round that is kept with the figures `now`: the
+    /// state before it is `now`, and the band hangs from the higher of `top` and the worst
+    /// slack of `now`.
+    fn after(self, now: StallFigures) -> Judge {
+        Judge {
+            before: now,
+            top: Some(exact_max(self.top).max(exact_max(now.wns))),
+            band: self.band,
+        }
+    }
 }
 
 /// A stall round that is not judged yet.
 struct StallRound {
     /// The mark of the journal before the rebuffer of the round.
     mark: sc_kernel::Mark,
-    /// The figures before the round.
-    before: StallFigures,
+    /// The state before the round with the band of its judge.
+    judge: Judge,
     /// The outcome of the step before the round.
     acc: Outcome,
     /// The events of the step before the round; those of the round are in `env` until it is
@@ -365,33 +404,33 @@ impl StallRound {
     }
 
     /// Judges the round at the end of its search with the report `report`, by the design
-    /// rules `rules` of the step. A round that is kept keeps its events and its mark is
-    /// released. A round that is not kept is taken back to its mark with what it emitted,
-    /// since its notes and rows describe a design that is no longer there (`OPT0242`). When
-    /// the journal cannot take it back, the design still holds the round, so its events stay.
+    /// rules and the band of the step `step`. A round that is kept keeps its events and its
+    /// mark is released. A round that is not kept is taken back to its mark with what it
+    /// emitted, since its notes and rows describe a design that is no longer there
+    /// (`OPT0242`). When the journal cannot take it back, the design still holds the round, so
+    /// its events stay.
     fn judge(
         self,
-        rules: Rules,
+        step: &RepairSetup,
         subject: &mut NetlistSubject,
         env: &mut Env,
         report: &StepReport,
     ) -> Result<RoundEnd, Diagnostic> {
-        let now = match stall_figures(rules, subject, env, report) {
-            Ok(now) => now,
+        let now = match stall_figures(step, subject, env, report) {
+            Ok((now, _)) => now,
             Err(e) => {
                 self.failed(subject, env);
                 return Err(e);
             }
         };
-        if self.before.keeps(&now) || armed(EngineFault::KeepWorseStall) {
+        let Judge { before, top, band } = self.judge;
+        if before.keeps(&now, top, band) || armed(EngineFault::KeepWorseStall) {
+            let next = self.judge.after(now);
             self.keep(subject, env)?;
-            return Ok(RoundEnd::Kept(now));
+            return Ok(RoundEnd::Kept(next));
         }
         let StallRound {
-            mark,
-            before,
-            acc,
-            outer,
+            mark, acc, outer, ..
         } = self;
         let back = take_back(subject, env, mark);
         let inner = std::mem::replace(&mut env.events, outer);
@@ -403,10 +442,11 @@ impl StallRound {
             STALL_TAKEN_BACK,
             format!(
                 "the rebuffer where the main phase stalled and the repair after it are taken \
-                 back: {} before and {} after; the repair goes on from the state before them \
-                 with no more such rounds",
+                 back: {} before and {} after, with a band of the worst slack of {:.3} ps; the \
+                 repair goes on from the state before them with no more such rounds",
                 before.text(),
-                now.text()
+                now.text(),
+                TNS_SCALE.to_f64(band) + 0.0
             ),
         ));
         Ok(RoundEnd::TakenBack(Box::new(acc)))
@@ -443,33 +483,37 @@ fn take_back(
     sc_kernel::put_back(env, an, r)
 }
 
-/// The figures a stall round is judged by, at the end of the search with the report `report`:
-/// its end figures and the design-rule violations of the design under the rules `rules` of the
-/// step, read by the timer of the search (one pass over the nets of the design per read; a
-/// round reads once at its end and, when no round before it was kept, once at its start; small
-/// beside the search of the round).
+/// The figures a stall round is judged by, at the end of the search with the report `report`,
+/// and the band of the worst slack of the step `step`: the end figures of the search and the
+/// design-rule violations of the design under the rules of the step, read by the timer of the
+/// search (one pass over the nets of the design per read; a round reads once at its end and,
+/// when no round before it was kept, once at its start; small beside the search of the round).
 fn stall_figures(
-    rules: Rules,
+    step: &RepairSetup,
     subject: &mut NetlistSubject,
     env: &mut Env,
     report: &StepReport,
-) -> Result<StallFigures, Diagnostic> {
+) -> Result<(StallFigures, i64), Diagnostic> {
     let mut an = sc_kernel::take(env);
     let r = (|| {
         let (key, _) = crate::restructure::timer_key(env)?;
         let db = subject.db_mut();
         let mut timing = an.lease::<Timing>(db, env, (), key)?;
-        let r = PlacedRegions::new(&mut timing, db, rules, &env.job)
-            .and_then(|(mut view, _)| view.all_rule_violations());
+        let r =
+            PlacedRegions::new(&mut timing, db, step.rules, &env.job).and_then(|(mut view, _)| {
+                let period = shortest_period(view.timer()?);
+                Ok((view.all_rule_violations()?, period))
+            });
         an.give_back(db, timing);
         r
     })();
-    let rules = sc_kernel::put_back(env, an, r)?;
-    Ok(StallFigures {
+    let (rules, period) = sc_kernel::put_back(env, an, r)?;
+    let fig = StallFigures {
         wns: report.end_fig.wns,
         tns: report.end_fig.tns,
         rules,
-    })
+    };
+    Ok((fig, band_of(period, step.wns_band_pct)))
 }
 
 impl RepairSetup {
@@ -515,7 +559,7 @@ impl RepairSetup {
     }
 
     /// Opens a stall round on the step with the outcome `acc` so far and runs its rebuffer:
-    /// the figures before it (`seen` when the judge of the round before just read them), the
+    /// the state before it (`seen` when the judge of the round before just read it), the
     /// mark it is taken back to, and the trees of the roots below slack 0 under the area
     /// bound. The events of the round are held until it is judged; bound: the diagnostics of
     /// one rebuffer and one search. The cells the rebuffer resized and the buffers it inserted
@@ -526,18 +570,24 @@ impl RepairSetup {
         subject: &mut NetlistSubject,
         env: &mut Env,
         acc: &mut Outcome,
-        seen: Option<StallFigures>,
+        seen: Option<Judge>,
     ) -> Result<(StallRound, i64), Diagnostic> {
-        let before = match seen {
-            Some(f) => f,
-            None => stall_figures(self.rules, subject, env, &acc.report)?,
+        let judge = if let Some(j) = seen {
+            j
+        } else {
+            let (before, band) = stall_figures(self, subject, env, &acc.report)?;
+            Judge {
+                before,
+                top: before.wns,
+                band,
+            }
         };
         let mut an = sc_kernel::take(env);
         let mark = an.mark(subject.db_mut(), &mut []);
         env.analyses = an;
         let round = StallRound {
             mark,
-            before,
+            judge,
             acc: acc.clone(),
             outer: std::mem::take(&mut env.events),
         };
@@ -587,7 +637,7 @@ pub(super) fn fixed_sites(um2: f64, site_um2: f64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::StallFigures;
+    use super::{Judge, StallFigures};
 
     fn fig(wns: Option<i64>, tns: i64, rules: u64) -> StallFigures {
         StallFigures { wns, tns, rules }
@@ -596,18 +646,70 @@ mod tests {
     #[test]
     fn a_stall_round_is_kept_by_the_worst_slack_then_the_total_and_never_with_more_violations() {
         let before = fig(Some(-40), -900, 3);
+        let keeps = |now: StallFigures| before.keeps(&now, before.wns, 0);
         // The same state, a higher worst slack whatever the total, a higher total at the same
         // worst slack, fewer violations, and a design with no endpoint below any slack.
-        assert!(before.keeps(&before));
-        assert!(before.keeps(&fig(Some(-39), -5000, 3)));
-        assert!(before.keeps(&fig(Some(-40), -899, 3)));
-        assert!(before.keeps(&fig(Some(-40), -900, 2)));
-        assert!(before.keeps(&fig(None, 0, 3)));
-        // A lower worst slack whatever the total, a lower total at the same worst slack, and
-        // one more violation with better timing.
-        assert!(!before.keeps(&fig(Some(-41), 0, 0)));
-        assert!(!before.keeps(&fig(Some(-40), -901, 3)));
-        assert!(!before.keeps(&fig(Some(-10), -100, 4)));
-        assert!(!fig(None, 0, 0).keeps(&fig(Some(5), 0, 0)));
+        assert!(keeps(before));
+        assert!(keeps(fig(Some(-39), -5000, 3)));
+        assert!(keeps(fig(Some(-40), -899, 3)));
+        assert!(keeps(fig(Some(-40), -900, 2)));
+        assert!(keeps(fig(None, 0, 3)));
+        // With no band: a lower worst slack whatever the total, a lower total at the same
+        // worst slack, and one more violation with better timing.
+        assert!(!keeps(fig(Some(-41), 0, 0)));
+        assert!(!keeps(fig(Some(-40), -901, 3)));
+        assert!(!keeps(fig(Some(-10), -100, 4)));
+        assert!(!fig(None, 0, 0).keeps(&fig(Some(5), 0, 0), None, 0));
+    }
+
+    #[test]
+    fn a_stall_round_that_loses_worst_slack_inside_the_band_is_kept_for_a_higher_total() {
+        let before = fig(Some(-40), -900, 3);
+        let keeps = |now: StallFigures, top: i64| before.keeps(&now, Some(top), 5);
+        // At most the band below the worst slack before, with a higher total.
+        assert!(keeps(fig(Some(-45), -899, 3), -40));
+        assert!(keeps(fig(Some(-41), -100, 3), -40));
+        // Inside the band the total decides: an equal or a lower one keeps no round.
+        assert!(!keeps(fig(Some(-45), -900, 3), -40));
+        assert!(!keeps(fig(Some(-41), -901, 3), -40));
+        // Beyond the band no total keeps the round.
+        assert!(!keeps(fig(Some(-46), 0, 3), -40));
+        // The band hangs from the highest worst slack of the rounds, not from the state before
+        // this round: a round before that lost 3 leaves this one 2.
+        assert!(keeps(fig(Some(-42), -899, 3), -37));
+        assert!(!keeps(fig(Some(-43), -899, 3), -37));
+        // More design-rule violations keep no round, whatever the timing.
+        assert!(!keeps(fig(Some(-41), -100, 4), -40));
+    }
+
+    #[test]
+    fn the_band_of_the_next_round_hangs_from_the_highest_worst_slack_of_the_rounds() {
+        let start = fig(Some(-40), -900, 0);
+        let judge = Judge {
+            before: start,
+            top: start.wns,
+            band: 5,
+        };
+        // A kept round that lost 3 inside the band: the state before the next round is its
+        // end, and the band still hangs from -40, so the next round may lose 2 and not 3.
+        let next = judge.after(fig(Some(-43), -800, 0));
+        assert_eq!(
+            (next.before.wns, next.top, next.band),
+            (Some(-43), Some(-40), 5)
+        );
+        assert!(
+            next.before
+                .keeps(&fig(Some(-45), -700, 0), next.top, next.band)
+        );
+        assert!(
+            !next
+                .before
+                .keeps(&fig(Some(-46), -700, 0), next.top, next.band)
+        );
+        // A kept round that raised the worst slack raises the top with it.
+        let up = judge.after(fig(Some(-30), -800, 0));
+        assert_eq!(up.top, Some(-30));
+        // No worst slack is above every slack.
+        assert_eq!(judge.after(fig(None, 0, 0)).top, Some(i64::MAX));
     }
 }
