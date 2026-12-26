@@ -122,7 +122,6 @@ const EXPECTED: &[(&str, &str)] = &[
         "invalid_node",
         "undeclared-name: `undeclared_name` is not declared",
     ),
-    ("latch_unread", "shape: 16 bits from latch_unread: ft_n[0]"),
     (
         "library_params",
         "unknown-definition: no module, interface or program is called `BUF_X1`",

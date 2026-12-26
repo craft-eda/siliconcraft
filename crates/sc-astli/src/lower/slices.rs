@@ -44,6 +44,29 @@ pub(super) fn form(op: &Op) -> Form {
     }
 }
 
+/// Gives `f` each value that an op is made of.
+pub(super) fn operands(op: &Op, mut f: impl FnMut(ValueId)) {
+    match op {
+        Op::Constant(_) | Op::Undef | Op::Read { .. } => {}
+        Op::Not(of) | Op::Parity(of) | Op::Extract { of, .. } => f(*of),
+        Op::Binary { lhs: a, rhs: b, .. } | Op::Pick { of: a, at: b, .. } => {
+            [*a, *b].into_iter().for_each(f);
+        }
+        Op::Mux {
+            select: a,
+            then: b,
+            other: c,
+        }
+        | Op::Put {
+            of: a,
+            at: b,
+            with: c,
+            ..
+        } => [*a, *b, *c].into_iter().for_each(f),
+        Op::Concat(parts) => parts.iter().copied().for_each(f),
+    }
+}
+
 /// The parts of a concatenation under the run `(low, width)`, the lowest first, each with the
 /// run of the part.
 pub(super) fn under(md: &Module, parts: &[ValueId], (low, width): Run) -> Vec<(ValueId, Run)> {
