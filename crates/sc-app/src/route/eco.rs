@@ -256,33 +256,11 @@ route.eco -label eco
         )
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the inputs, the pass and the report in order"
-    )]
     fn run(&self, ctx: &mut Ctx, p: RouteEcoParams) -> Result<RouteEcoOut, Diagnostic> {
         let knobs = RouteDetailedKnobs::from_values(&ctx.env.knobs)?;
         let snap = ctx.db.snapshot();
         let d = &snap.design;
-        let Some(g) = d.ext::<Groute>(&GROUTE) else {
-            return Err(Diagnostic::new(
-                NO_GUIDES,
-                "the design has no global route, which holds the grid of the wiring; run `route.global` first",
-            ));
-        };
-        let Some(libs) = d.libs.clone() else {
-            return Err(Diagnostic::new(
-                NO_GUIDES,
-                "the design has no library, so no wiring can be read",
-            ));
-        };
-        let wiring = wiring_of(d);
-        if wiring.is_empty() {
-            return Err(Diagnostic::new(
-                ECO_NO_WIRING,
-                "the design has no regular wiring; run `route.detailed` first",
-            ));
-        }
+        let EcoInputs { g, libs, wiring } = eco_inputs(d)?;
         let Prepared {
             input,
             missing,
@@ -292,42 +270,10 @@ route.eco -label eco
             ..
         } = prepare(ctx, d, &libs, g, &|s| s.class != Class::Routed)?;
         ctx.env.job.charge(shapes.len() as u64)?;
-        // The metal of every net of the input; the wiring of other nets is read by nobody.
-        let mut metal: Vec<RoutedNet> = Vec::with_capacity(input.nets.len());
-        let mut bad: Vec<(u32, String)> = Vec::new();
-        for n in &input.nets {
-            match wiring.get(&n.id) {
-                Some(w) => match metal_of(d, &libs, &input, w) {
-                    Ok(m) => metal.push(m),
-                    Err(e) => {
-                        bad.push((n.id, e));
-                        metal.push(RoutedNet::default());
-                    }
-                },
-                None => metal.push(RoutedNet::default()),
-            }
-        }
-        if let Some((row, why)) = bad.first() {
-            return Err(Diagnostic::new(
-                ECO_BAD_WIRING,
-                format!(
-                    "{} nets have wiring the ECO cannot read; first: net {} has {why}",
-                    bad.len(),
-                    net_name(d, *row)
-                ),
-            ));
-        }
+        let metal = metals_of(d, &libs, &input, &wiring)?;
         let store = Store::build(tech, shapes, Scope::Routed)?;
         let effort = effort_of(&ctx.env.knobs)?;
-        let clamp = |v: i64| u32::try_from(v).unwrap_or(u32::MAX);
-        let o = DetailedOptions {
-            outside_guide: clamp(knobs.outside_guide),
-            wrong_way_factor: clamp(knobs.wrong_way_factor),
-            access_points: knobs.access_points,
-            access_cost: clamp(knobs.access_cost),
-            repair_access: knobs.repair_access,
-            iterations: last_row_of(effort, &knobs, &ctx.env.knobs),
-        };
+        let o = detailed_options(&knobs, effort, &ctx.env.knobs);
         let units = sc_route::RowUnits {
             dbu_per_um: libs.dbu_per_micron(),
             layers: g.grid.layers.iter().map(|l| l.name.clone()).collect(),
@@ -341,10 +287,12 @@ route.eco -label eco
             store,
             &metal,
             p.allowed_violations.unwrap_or(0),
-            &o,
-            &ctx.env.job,
-            &ctx.env.live,
-            &units,
+            &sc_route::detailed::RunEnv {
+                options: &o,
+                job: &ctx.env.job,
+                live: &ctx.env.live,
+                rows: &units,
+            },
             &mut |it| {
                 emit_iteration(events, it, &units.layers);
                 wire_by_row.push(it.wire_by.to_vec());
@@ -356,134 +304,33 @@ route.eco -label eco
         }
         let stop = stop_of(&r.result.repair);
         if r.result.repair.stop != RepairStop::Clean {
-            ctx.env.emit(Diagnostic::new(
-                REPAIR_STOP,
-                format!(
-                    "the repair stopped at iteration {} by the rule `{}` at effort `{}` with {} violations",
-                    stop.iteration,
-                    stop.rule,
-                    effort.name(),
-                    stop.violations
-                ),
-            ));
+            ctx.env.emit(stop_note(effort, &stop));
         }
         // What was found.
-        let count = |w: Why| r.report.changed.iter().filter(|c| c.1 == w).count() as u64;
-        let first = |w: Why| {
-            r.report
-                .changed
-                .iter()
-                .find(|c| c.1 == w)
-                .map_or_else(String::new, |c| {
-                    format!(" (first {})", net_name(d, input.nets[c.0 as usize].id))
-                })
-        };
-        let in_input: std::collections::BTreeSet<u32> = input.nets.iter().map(|n| n.id).collect();
-        // A net in the design with pins that have no access is open, not gone: its wiring stays
-        // and `RTE0023` names it.
-        let gone: Vec<u32> = wiring
-            .keys()
-            .copied()
-            .filter(|row| !in_input.contains(row) && !unaccessed.contains(row))
-            .collect();
-        ctx.env.emit(Diagnostic::new(
-            ECO_SUMMARY,
-            format!(
-                "{} nets without wiring{}, {} nets whose pins the wiring does not join{}, {} nets with wiring that joins no pin{}, {} nets with a pin the wiring does not reach{} ({} of them lost all their wiring), {} nets gone{}; {} nets have other wiring now",
-                count(Why::New),
-                first(Why::New),
-                count(Why::OpenPin),
-                first(Why::OpenPin),
-                count(Why::Dangling),
-                first(Why::Dangling),
-                count(Why::NewPin),
-                first(Why::NewPin),
-                r.report.fell_back.len(),
-                gone.len(),
-                gone.first().map_or_else(String::new, |&x| format!(" (first {})", net_name(d, x))),
-                r.report.rerouted.len(),
-            ),
-        ));
+        let gone = gone_nets(&wiring, &input, &unaccessed);
+        ctx.env.emit(summary_note(d, &input, &r, &gone));
         let open_count = (r.result.opens.len() + unaccessed.len()) as u64;
         if open_count > 0 || missing > 0 {
-            let rows = unaccessed
-                .iter()
-                .copied()
-                .chain(r.result.opens.iter().map(|&k| input.nets[k as usize].id));
-            let names: Vec<String> = rows.take(5).map(|row| net_name(d, row)).collect();
-            ctx.env.emit(Diagnostic::new(
-                OPEN_NETS,
-                format!(
-                    "{open_count} nets open, {missing} pins without access; first: {}",
-                    names.join(", ")
-                ),
-            ));
+            ctx.env
+                .emit(open_note(d, &input, &r, &unaccessed, open_count, missing));
         }
-        // The rows of the wiring that go: those of the nets written again and of the nets gone.
-        let mut segs: Vec<u32> = Vec::new();
-        let mut vias: Vec<u32> = Vec::new();
-        let again = r.report.rerouted.iter().map(|&k| input.nets[k as usize].id);
-        for row in again.chain(gone.iter().copied()) {
-            if let Some(w) = wiring.get(&row) {
-                segs.extend(&w.segs);
-                vias.extend(&w.vias);
-            }
-        }
-        let replace = Replace {
-            nets: r.report.rerouted.clone(),
-            segs,
-            vias,
-        };
+        let replace = replace_of(&input, &r, &wiring, &gone);
         let done = commit(ctx, &libs, &input, &r.result, Some(&replace))?;
         let (_, _, _, violations) = check_design(ctx, Scope::Routed)?;
-        let snap = ctx.db.snapshot();
-        let d = &snap.design;
-        if let Some(path) = &p.violations_out {
-            std::fs::write(path, violations_text(d, &libs, &violations))
-                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
-        }
-        let rules = rule_counts(&libs, &tally(&violations)?);
-        if !violations.is_empty() {
-            let counts: Vec<String> = rules
-                .iter()
-                .map(|x| format!("{} {}", x.count, x.rule))
-                .collect();
-            ctx.env.emit(Diagnostic::new(
-                sc_drc::codes::REPORT,
-                format!(
-                    "{} rule violations after ECO routing: {}",
-                    violations.len(),
-                    counts.join(", ")
-                ),
-            ));
-        }
-        let best = r.result.repair.best as usize;
-        let kept = r
-            .result
-            .repair
-            .iterations
-            .get(best)
-            .cloned()
-            .unwrap_or_default();
-        let mut kinds = [0_u64; sc_route::rows::CLASSES];
-        for v in &violations {
-            kinds[sc_route::rows::class_of(v.rule)] += 1;
-        }
-        end.finish(
+        let rules = report_violations(ctx, &libs, p.violations_out.as_deref(), &violations)?;
+        finish_rows(
+            &mut end,
             &units,
-            &sc_route::rows::FinalFigures {
-                kinds,
-                wire_dbu: kept.wire_dbu,
-                vias: kept.vias,
-                wire_by_layer: wire_by_row.get(best).cloned().unwrap_or_default(),
-            },
+            &r.result.repair,
+            &violations,
+            &wire_by_row,
         );
         let out = RouteEcoOut {
             nets: input.nets.len() as u64,
-            new_nets: count(Why::New),
-            open_pin_nets: count(Why::OpenPin),
-            dangling_nets: count(Why::Dangling),
-            new_pin_nets: count(Why::NewPin),
+            new_nets: count_of(&r, Why::New),
+            open_pin_nets: count_of(&r, Why::OpenPin),
+            dangling_nets: count_of(&r, Why::Dangling),
+            new_pin_nets: count_of(&r, Why::NewPin),
             fell_back_nets: r.report.fell_back.len() as u64,
             removed_nets: gone.len() as u64,
             rerouted_nets: r.report.rerouted.len() as u64,
@@ -494,19 +341,281 @@ route.eco -label eco
             rules,
             stop,
         };
-        #[allow(clippy::cast_precision_loss, reason = "counts")]
-        for (n, v) in [
-            ("route.eco.nets", out.nets),
-            ("route.eco.changed_nets", r.report.changed.len() as u64),
-            ("route.eco.removed_nets", out.removed_nets),
-            ("route.eco.rerouted_nets", out.rerouted_nets),
-            ("route.eco.wires", out.wires),
-            ("route.eco.vias", out.vias),
-            ("route.eco.opens", out.opens),
-            ("route.eco.violations", out.violations),
-        ] {
-            ctx.env.events.metric(None, n, v as f64);
-        }
+        record_metrics(&mut ctx.env.events, &out, r.report.changed.len() as u64);
         Ok(out)
     }
+}
+
+/// The metal of every net of `input` from its wiring; the wiring of other nets is read by
+/// nobody.
+fn metals_of(
+    d: &Design,
+    libs: &LibSet,
+    input: &DetailedInput,
+    wiring: &BTreeMap<u32, Wiring>,
+) -> Result<Vec<RoutedNet>, Diagnostic> {
+    let mut metal: Vec<RoutedNet> = Vec::with_capacity(input.nets.len());
+    let mut bad: Vec<(u32, String)> = Vec::new();
+    for n in &input.nets {
+        match wiring.get(&n.id) {
+            Some(w) => match metal_of(d, libs, input, w) {
+                Ok(m) => metal.push(m),
+                Err(e) => {
+                    bad.push((n.id, e));
+                    metal.push(RoutedNet::default());
+                }
+            },
+            None => metal.push(RoutedNet::default()),
+        }
+    }
+    if let Some((row, why)) = bad.first() {
+        return Err(Diagnostic::new(
+            ECO_BAD_WIRING,
+            format!(
+                "{} nets have wiring the ECO cannot read; first: net {} has {why}",
+                bad.len(),
+                net_name(d, *row)
+            ),
+        ));
+    }
+    Ok(metal)
+}
+
+/// The options of the repair from the knobs of `route.detailed` and the effort.
+fn detailed_options(
+    knobs: &RouteDetailedKnobs,
+    effort: sc_route::detailed::Effort,
+    values: &sc_api::knob::KnobValues,
+) -> DetailedOptions {
+    let clamp = |v: i64| u32::try_from(v).unwrap_or(u32::MAX);
+    DetailedOptions {
+        outside_guide: clamp(knobs.outside_guide),
+        wrong_way_factor: clamp(knobs.wrong_way_factor),
+        access_points: knobs.access_points,
+        access_cost: clamp(knobs.access_cost),
+        repair_access: knobs.repair_access,
+        iterations: last_row_of(effort, knobs, values),
+    }
+}
+
+/// The nets of the design with wiring that are no longer in the input. A net in the design with
+/// pins that have no access is open, not gone: its wiring stays and `RTE0023` names it.
+fn gone_nets(
+    wiring: &BTreeMap<u32, Wiring>,
+    input: &DetailedInput,
+    unaccessed: &[u32],
+) -> Vec<u32> {
+    let in_input: std::collections::BTreeSet<u32> = input.nets.iter().map(|n| n.id).collect();
+    wiring
+        .keys()
+        .copied()
+        .filter(|row| !in_input.contains(row) && !unaccessed.contains(row))
+        .collect()
+}
+
+/// The number of nets found changed for the reason `w`.
+fn count_of(r: &sc_route::detailed::eco::EcoResult, w: Why) -> u64 {
+    r.report.changed.iter().filter(|c| c.1 == w).count() as u64
+}
+
+/// The note of what the ECO found and did.
+fn summary_note(
+    d: &Design,
+    input: &DetailedInput,
+    r: &sc_route::detailed::eco::EcoResult,
+    gone: &[u32],
+) -> Diagnostic {
+    let first = |w: Why| {
+        r.report
+            .changed
+            .iter()
+            .find(|c| c.1 == w)
+            .map_or_else(String::new, |c| {
+                format!(" (first {})", net_name(d, input.nets[c.0 as usize].id))
+            })
+    };
+    Diagnostic::new(
+        ECO_SUMMARY,
+        format!(
+            "{} nets without wiring{}, {} nets whose pins the wiring does not join{}, {} nets with wiring that joins no pin{}, {} nets with a pin the wiring does not reach{} ({} of them lost all their wiring), {} nets gone{}; {} nets have other wiring now",
+            count_of(r, Why::New),
+            first(Why::New),
+            count_of(r, Why::OpenPin),
+            first(Why::OpenPin),
+            count_of(r, Why::Dangling),
+            first(Why::Dangling),
+            count_of(r, Why::NewPin),
+            first(Why::NewPin),
+            r.report.fell_back.len(),
+            gone.len(),
+            gone.first()
+                .map_or_else(String::new, |&x| format!(" (first {})", net_name(d, x))),
+            r.report.rerouted.len(),
+        ),
+    )
+}
+
+/// The note of the nets that stay open and the pins without access.
+fn open_note(
+    d: &Design,
+    input: &DetailedInput,
+    r: &sc_route::detailed::eco::EcoResult,
+    unaccessed: &[u32],
+    open_count: u64,
+    missing: u64,
+) -> Diagnostic {
+    let rows = unaccessed
+        .iter()
+        .copied()
+        .chain(r.result.opens.iter().map(|&k| input.nets[k as usize].id));
+    let names: Vec<String> = rows.take(5).map(|row| net_name(d, row)).collect();
+    Diagnostic::new(
+        OPEN_NETS,
+        format!(
+            "{open_count} nets open, {missing} pins without access; first: {}",
+            names.join(", ")
+        ),
+    )
+}
+
+/// The rows of the wiring that go: those of the nets written again and of the nets gone.
+fn replace_of(
+    input: &DetailedInput,
+    r: &sc_route::detailed::eco::EcoResult,
+    wiring: &BTreeMap<u32, Wiring>,
+    gone: &[u32],
+) -> Replace {
+    let mut segs: Vec<u32> = Vec::new();
+    let mut vias: Vec<u32> = Vec::new();
+    let again = r.report.rerouted.iter().map(|&k| input.nets[k as usize].id);
+    for row in again.chain(gone.iter().copied()) {
+        if let Some(w) = wiring.get(&row) {
+            segs.extend(&w.segs);
+            vias.extend(&w.vias);
+        }
+    }
+    Replace {
+        nets: r.report.rerouted.clone(),
+        segs,
+        vias,
+    }
+}
+
+/// The metrics of the step; `changed` is the number of nets found changed.
+#[allow(clippy::cast_precision_loss, reason = "counts")]
+fn record_metrics(ev: &mut sc_api::event::EventBuf, out: &RouteEcoOut, changed: u64) {
+    for (n, v) in [
+        ("route.eco.nets", out.nets),
+        ("route.eco.changed_nets", changed),
+        ("route.eco.removed_nets", out.removed_nets),
+        ("route.eco.rerouted_nets", out.rerouted_nets),
+        ("route.eco.wires", out.wires),
+        ("route.eco.vias", out.vias),
+        ("route.eco.opens", out.opens),
+        ("route.eco.violations", out.violations),
+    ] {
+        ev.metric(None, n, v as f64);
+    }
+}
+
+/// What an ECO reads of the design: the stored global route, the library set and the wiring.
+struct EcoInputs<'a> {
+    g: &'a Groute,
+    libs: std::sync::Arc<LibSet>,
+    wiring: BTreeMap<u32, Wiring>,
+}
+
+/// The inputs of an ECO, or the error that says what the design lacks.
+fn eco_inputs(d: &Design) -> Result<EcoInputs<'_>, Diagnostic> {
+    let Some(g) = d.ext::<Groute>(&GROUTE) else {
+        return Err(Diagnostic::new(
+            NO_GUIDES,
+            "the design has no global route, which holds the grid of the wiring; run `route.global` first",
+        ));
+    };
+    let Some(libs) = d.libs.clone() else {
+        return Err(Diagnostic::new(
+            NO_GUIDES,
+            "the design has no library, so no wiring can be read",
+        ));
+    };
+    let wiring = wiring_of(d);
+    if wiring.is_empty() {
+        return Err(Diagnostic::new(
+            ECO_NO_WIRING,
+            "the design has no regular wiring; run `route.detailed` first",
+        ));
+    }
+    Ok(EcoInputs { g, libs, wiring })
+}
+
+/// The note of a repair that stopped before it was clean.
+fn stop_note(effort: sc_route::detailed::Effort, stop: &StopOut) -> Diagnostic {
+    Diagnostic::new(
+        REPAIR_STOP,
+        format!(
+            "the repair stopped at iteration {} by the rule `{}` at effort `{}` with {} violations",
+            stop.iteration,
+            stop.rule,
+            effort.name(),
+            stop.violations
+        ),
+    )
+}
+
+/// Writes the violations to `path` when a file is asked for, notes their count per rule and
+/// gives the counts.
+fn report_violations(
+    ctx: &mut Ctx,
+    libs: &LibSet,
+    path: Option<&str>,
+    violations: &[sc_drc::Violation],
+) -> Result<Vec<RuleCount>, Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    if let Some(path) = path {
+        std::fs::write(path, violations_text(d, libs, violations))
+            .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
+    }
+    let rules = rule_counts(libs, &tally(violations)?);
+    if !violations.is_empty() {
+        let counts: Vec<String> = rules
+            .iter()
+            .map(|x| format!("{} {}", x.count, x.rule))
+            .collect();
+        ctx.env.emit(Diagnostic::new(
+            sc_drc::codes::REPORT,
+            format!(
+                "{} rule violations after ECO routing: {}",
+                violations.len(),
+                counts.join(", ")
+            ),
+        ));
+    }
+    Ok(rules)
+}
+
+/// Sends the end row of the repair with the figures of the state it kept.
+fn finish_rows(
+    end: &mut sc_route::rows::EndGuard,
+    units: &sc_route::RowUnits,
+    repair: &sc_route::detailed::repair::RepairReport,
+    violations: &[sc_drc::Violation],
+    wire_by_row: &[Vec<u64>],
+) {
+    let best = repair.best as usize;
+    let kept = repair.iterations.get(best).cloned().unwrap_or_default();
+    let mut kinds = [0_u64; sc_route::rows::CLASSES];
+    for v in violations {
+        kinds[sc_route::rows::class_of(v.rule)] += 1;
+    }
+    end.finish(
+        units,
+        &sc_route::rows::FinalFigures {
+            kinds,
+            wire_dbu: kept.wire_dbu,
+            vias: kept.vias,
+            wire_by_layer: wire_by_row.get(best).cloned().unwrap_or_default(),
+        },
+    );
 }

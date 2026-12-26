@@ -177,8 +177,7 @@ impl Source for DesignSource<'_> {
             buf.wires.push(Wire::of_seg(
                 r,
                 layer,
-                *s.a.get(r),
-                *s.b.get(r),
+                (*s.a.get(r), *s.b.get(r)),
                 width,
                 ext,
                 movable,
@@ -306,10 +305,6 @@ route.antenna -require report -label antenna
         )
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the check, the repair, the commit and the report in order"
-    )]
     fn run(&self, ctx: &mut Ctx, p: AntennaRepairParams) -> Result<AntennaRepairOut, Diagnostic> {
         let snap = ctx.db.snapshot();
         let d = &snap.design;
@@ -357,123 +352,18 @@ route.antenna -require report -label antenna
             ctx.env.emit(n);
         }
         let rt = repair_tech(libs, &at, &tech);
-        let mut store: Store = {
-            let _p = ctx.env.live.phase("build");
-            let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
-            let supply = |_: u32, pin: &str| {
-                supplies
-                    .iter()
-                    .find(|s| s.pins.iter().any(|p| p == pin))
-                    .map(|s| s.net.raw())
-            };
-            let (shapes, diags) = sc_drc::extract::shapes_of(d, libs, &supply)?;
-            for x in diags {
-                ctx.env.emit(x);
-            }
-            job.charge(shapes.len() as u64)?;
-            Store::build(tech.clone(), shapes, sc_drc::Scope::Routed)?
-        };
+        let mut store = build_store(ctx, d, libs, &tech, &job)?;
         let src = DesignSource::new(d, libs, &g, &nets)?;
         let outcome = {
             let _p = ctx.env.live.phase("repair");
             repair(&src, &rt, &mut store, &nets, &job)?
         };
         drop(store);
-        // The counts: the check's rows of the nets that were planned are replaced by theirs.
-        let layer_count = libs.layers().len();
-        let mut before = vec![0u64; layer_count];
-        let mut after = vec![0u64; layer_count];
-        for (l, n) in c.counts.iter().enumerate() {
-            before[l] = n.iter().sum();
-            after[l] = before[l];
-        }
-        let mut out = AntennaRepairOut {
-            violations_before: before.iter().sum(),
-            violations_after: 0,
-            nets_with_violations: nets.len() as u64,
-            nets_repaired: 0,
-            hops: 0,
-            vias_added: 0,
-            hop_wire_dbu: 0,
-            rounds: outcome.rounds,
-            layers: Vec::new(),
-            gates_left: BTreeMap::new(),
-        };
-        let mut left_rows: Vec<(String, u16, u8, String, Reason)> = Vec::new();
-        // Every violating row of the check is of a planned net: their rows are replaced by the
-        // rows the plans end with.
-        for row in &c.rows {
-            let n = sc_route::antenna::kinds_of(&rt, row).len() as u64;
-            after[usize::from(row.layer)] -= n;
-        }
-        for r in &outcome.nets {
-            for row in &r.after {
-                let n = sc_route::antenna::kinds_of(&rt, row).len() as u64;
-                after[usize::from(row.layer)] += n;
-            }
-            if !r.hops.is_empty() {
-                out.nets_repaired += 1;
-            }
-            out.hops += r.hops.len() as u64;
-            out.vias_added += r.vias.len() as u64;
-            out.hop_wire_dbu += r.hop_length;
-            for l in &r.left {
-                *out.gates_left
-                    .entry(l.reason.name().to_owned())
-                    .or_insert(0) += 1;
-                let net = sc_io::def::write::net_name(d, NetId::new(l.net))
-                    .unwrap_or_else(|_| format!("net#{}", l.net));
-                left_rows.push((
-                    net,
-                    l.layer,
-                    l.oxide,
-                    antenna::gate_name(d, libs, l.inst, l.pin),
-                    l.reason,
-                ));
-            }
-        }
-        out.violations_after = after.iter().sum();
-        out.layers = (0..layer_count)
-            .filter(|&l| before[l] > 0 || after[l] > 0)
-            .map(|l| LayerRepair {
-                layer: layer_name(libs, u16::try_from(l).unwrap_or(u16::MAX)),
-                before: before[l],
-                after: after[l],
-            })
-            .collect();
-        sc_kernel::sort_by(&mut left_rows, |a, b| {
-            (&a.0, a.1, a.2, &a.3).cmp(&(&b.0, b.1, b.2, &b.3))
-        });
+        let (out, left_rows) = tally(d, libs, &rt, &c, &nets, &outcome);
         if let Some(path) = &p.left_out {
-            let mut text = String::from("net\tlayer\toxide\tgate\treason\n");
-            for (net, layer, oxide, gate, reason) in &left_rows {
-                let _ = writeln!(
-                    text,
-                    "{net}\t{}\t{oxide}\t{gate}\t{}",
-                    layer_name(libs, *layer),
-                    reason.name()
-                );
-            }
-            std::fs::write(path, text)
-                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
+            write_left(path, libs, &left_rows)?;
         }
-        #[allow(clippy::cast_precision_loss, reason = "counts")]
-        {
-            let ev = &mut ctx.env.events;
-            ev.metric(
-                None,
-                "route.antenna.violations_before",
-                out.violations_before as f64,
-            );
-            ev.metric(
-                None,
-                "route.antenna.violations_after",
-                out.violations_after as f64,
-            );
-            ev.metric(None, "route.antenna.hops", out.hops as f64);
-            ev.metric(None, "route.antenna.vias_added", out.vias_added as f64);
-            ev.metric(None, "route.antenna.hop_wire_dbu", out.hop_wire_dbu as f64);
-        }
+        record_metrics(&mut ctx.env.events, &out);
         ctx.env.emit(Diagnostic::new(
             ANTENNA_REPAIRED,
             format!(
@@ -489,26 +379,7 @@ route.antenna -require report -label antenna
             ),
         ));
         if !left_rows.is_empty() {
-            let mut text = String::new();
-            for reason in Reason::ALL {
-                let first = left_rows.iter().find(|r| r.4 == reason);
-                if let Some(f) = first {
-                    let n = out.gates_left.get(reason.name()).copied().unwrap_or(0);
-                    let _ = write!(
-                        text,
-                        "{}{n} {} (first: net {} gate {} on {})",
-                        if text.is_empty() { "" } else { "; " },
-                        reason.name(),
-                        f.0,
-                        f.3,
-                        layer_name(libs, f.1)
-                    );
-                }
-            }
-            let msg = format!(
-                "{} gates keep an antenna violation: {text}",
-                left_rows.len()
-            );
+            let msg = left_message(libs, &out, &left_rows);
             ctx.env.emit(Diagnostic::new(ANTENNA_LEFT, msg.clone()));
             if p.require == RequireParam::Clean {
                 return Err(Diagnostic::new(ANTENNA_REMAINS, msg));
@@ -517,44 +388,211 @@ route.antenna -require report -label antenna
         // The commit, after every check that can fail: one transaction, nets in order; none
         // when there is no hop.
         if out.hops > 0 {
-            let _p = ctx.env.live.phase("commit");
-            let mut t = ctx.db.begin();
-            for r in &outcome.nets {
-                let net = NetId::new(r.net);
-                for &row in &r.removed {
-                    t.delete_seg(SegId::new(row)).map_err(Diagnostic::from)?;
-                }
-                for w in &r.wires {
-                    t.add_seg(Seg {
-                        net,
-                        layer: LayerId::new(u32::from(w.layer)),
-                        a: w.a,
-                        b: w.b,
-                        width: w.width,
-                        ext_a: w.ext_a,
-                        ext_b: w.ext_b,
-                        kind: RouteKind::Regular,
-                        status: RouteStatus::Routed,
-                        shape: RouteShape::None,
-                        form: SegForm::Path,
-                    })
-                    .map_err(Diagnostic::from)?;
-                }
-                for v in &r.vias {
-                    t.add_via(Via {
-                        net,
-                        via: ViaRef::Lib(v.lib),
-                        at: v.at,
-                        orient: Orient::N,
-                        kind: RouteKind::Regular,
-                        status: RouteStatus::Routed,
-                        shape: RouteShape::None,
-                    })
-                    .map_err(Diagnostic::from)?;
-                }
-            }
-            let _ = t.commit("route.antenna");
+            commit_hops(ctx, &outcome)?;
         }
         Ok(out)
     }
+}
+
+/// A gate that keeps its violation: net name, layer, oxide model, gate name and reason.
+type LeftRow = (String, u16, u8, String, Reason);
+
+/// The store of every shape of the design, as `route.detailed` builds it.
+fn build_store(
+    ctx: &mut Ctx,
+    d: &Design,
+    libs: &LibSet,
+    tech: &Tech,
+    job: &sc_kernel::Job,
+) -> Result<Store, Diagnostic> {
+    let _p = ctx.env.live.phase("build");
+    let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
+    let supply = |_: u32, pin: &str| {
+        supplies
+            .iter()
+            .find(|s| s.pins.iter().any(|p| p == pin))
+            .map(|s| s.net.raw())
+    };
+    let (shapes, diags) = sc_drc::extract::shapes_of(d, libs, &supply)?;
+    for x in diags {
+        ctx.env.emit(x);
+    }
+    job.charge(shapes.len() as u64)?;
+    Store::build(tech.clone(), shapes, sc_drc::Scope::Routed)
+}
+
+/// The counts and the gates left. The counts are those of the check, with the rows of the nets
+/// that were planned replaced by the rows the plans end with.
+fn tally(
+    d: &Design,
+    libs: &LibSet,
+    rt: &RepairTech<'_>,
+    c: &antenna::Checked,
+    nets: &[u32],
+    outcome: &sc_route::antenna::Outcome,
+) -> (AntennaRepairOut, Vec<LeftRow>) {
+    let layer_count = libs.layers().len();
+    let mut before = vec![0u64; layer_count];
+    let mut after = vec![0u64; layer_count];
+    for (l, n) in c.counts.iter().enumerate() {
+        before[l] = n.iter().sum();
+        after[l] = before[l];
+    }
+    let mut out = AntennaRepairOut {
+        violations_before: before.iter().sum(),
+        violations_after: 0,
+        nets_with_violations: nets.len() as u64,
+        nets_repaired: 0,
+        hops: 0,
+        vias_added: 0,
+        hop_wire_dbu: 0,
+        rounds: outcome.rounds,
+        layers: Vec::new(),
+        gates_left: BTreeMap::new(),
+    };
+    let mut left_rows: Vec<LeftRow> = Vec::new();
+    // Every violating row of the check is of a planned net: their rows are replaced by the
+    // rows the plans end with.
+    for row in &c.rows {
+        let n = sc_route::antenna::kinds_of(rt, row).len() as u64;
+        after[usize::from(row.layer)] -= n;
+    }
+    for r in &outcome.nets {
+        for row in &r.after {
+            let n = sc_route::antenna::kinds_of(rt, row).len() as u64;
+            after[usize::from(row.layer)] += n;
+        }
+        if !r.hops.is_empty() {
+            out.nets_repaired += 1;
+        }
+        out.hops += r.hops.len() as u64;
+        out.vias_added += r.vias.len() as u64;
+        out.hop_wire_dbu += r.hop_length;
+        for l in &r.left {
+            *out.gates_left
+                .entry(l.reason.name().to_owned())
+                .or_insert(0) += 1;
+            let net = sc_io::def::write::net_name(d, NetId::new(l.net))
+                .unwrap_or_else(|_| format!("net#{}", l.net));
+            left_rows.push((
+                net,
+                l.layer,
+                l.oxide,
+                antenna::gate_name(d, libs, l.inst, l.pin),
+                l.reason,
+            ));
+        }
+    }
+    out.violations_after = after.iter().sum();
+    out.layers = (0..layer_count)
+        .filter(|&l| before[l] > 0 || after[l] > 0)
+        .map(|l| LayerRepair {
+            layer: layer_name(libs, u16::try_from(l).unwrap_or(u16::MAX)),
+            before: before[l],
+            after: after[l],
+        })
+        .collect();
+    sc_kernel::sort_by(&mut left_rows, |a, b| {
+        (&a.0, a.1, a.2, &a.3).cmp(&(&b.0, b.1, b.2, &b.3))
+    });
+    (out, left_rows)
+}
+
+/// Writes the gates left to `path`, one line each.
+fn write_left(path: &str, libs: &LibSet, left_rows: &[LeftRow]) -> Result<(), Diagnostic> {
+    let mut text = String::from("net\tlayer\toxide\tgate\treason\n");
+    for (net, layer, oxide, gate, reason) in left_rows {
+        let _ = writeln!(
+            text,
+            "{net}\t{}\t{oxide}\t{gate}\t{}",
+            layer_name(libs, *layer),
+            reason.name()
+        );
+    }
+    std::fs::write(path, text)
+        .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))
+}
+
+/// The metrics of the step.
+#[allow(clippy::cast_precision_loss, reason = "counts")]
+fn record_metrics(ev: &mut sc_api::event::EventBuf, out: &AntennaRepairOut) {
+    ev.metric(
+        None,
+        "route.antenna.violations_before",
+        out.violations_before as f64,
+    );
+    ev.metric(
+        None,
+        "route.antenna.violations_after",
+        out.violations_after as f64,
+    );
+    ev.metric(None, "route.antenna.hops", out.hops as f64);
+    ev.metric(None, "route.antenna.vias_added", out.vias_added as f64);
+    ev.metric(None, "route.antenna.hop_wire_dbu", out.hop_wire_dbu as f64);
+}
+
+/// The message of the gates that keep a violation: the count per reason with the first of each.
+fn left_message(libs: &LibSet, out: &AntennaRepairOut, left_rows: &[LeftRow]) -> String {
+    let mut text = String::new();
+    for reason in Reason::ALL {
+        let first = left_rows.iter().find(|r| r.4 == reason);
+        if let Some(f) = first {
+            let n = out.gates_left.get(reason.name()).copied().unwrap_or(0);
+            let _ = write!(
+                text,
+                "{}{n} {} (first: net {} gate {} on {})",
+                if text.is_empty() { "" } else { "; " },
+                reason.name(),
+                f.0,
+                f.3,
+                layer_name(libs, f.1)
+            );
+        }
+    }
+    format!(
+        "{} gates keep an antenna violation: {text}",
+        left_rows.len()
+    )
+}
+
+/// The commit: one transaction, nets in order.
+fn commit_hops(ctx: &mut Ctx, outcome: &sc_route::antenna::Outcome) -> Result<(), Diagnostic> {
+    let _p = ctx.env.live.phase("commit");
+    let mut t = ctx.db.begin();
+    for r in &outcome.nets {
+        let net = NetId::new(r.net);
+        for &row in &r.removed {
+            t.delete_seg(SegId::new(row)).map_err(Diagnostic::from)?;
+        }
+        for w in &r.wires {
+            t.add_seg(Seg {
+                net,
+                layer: LayerId::new(u32::from(w.layer)),
+                a: w.a,
+                b: w.b,
+                width: w.width,
+                ext_a: w.ext_a,
+                ext_b: w.ext_b,
+                kind: RouteKind::Regular,
+                status: RouteStatus::Routed,
+                shape: RouteShape::None,
+                form: SegForm::Path,
+            })
+            .map_err(Diagnostic::from)?;
+        }
+        for v in &r.vias {
+            t.add_via(Via {
+                net,
+                via: ViaRef::Lib(v.lib),
+                at: v.at,
+                orient: Orient::N,
+                kind: RouteKind::Regular,
+                status: RouteStatus::Routed,
+                shape: RouteShape::None,
+            })
+            .map_err(Diagnostic::from)?;
+        }
+    }
+    let _ = t.commit("route.antenna");
+    Ok(())
 }

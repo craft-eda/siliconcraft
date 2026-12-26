@@ -8,7 +8,7 @@
 //! one the step started with.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
@@ -24,9 +24,9 @@ use sc_route::codes::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::antenna_repair::{AntennaRepairCmd, AntennaRepairParams};
+use super::antenna_repair::{AntennaRepairCmd, AntennaRepairOut, AntennaRepairParams};
 use super::check::{RequireParam, check_design, layer_name};
-use super::diodes::{DiodesCmd, DiodesParams, FillersParam};
+use super::diodes::{DiodesCmd, DiodesOut, DiodesParams, FillersParam};
 use super::eco::{self, RouteEcoCmd, RouteEcoParams};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
@@ -134,6 +134,31 @@ pub struct RepairAntennasOut {
     pub area_um2_before: f64,
     /// The cell area at the end, in square microns.
     pub area_um2_after: f64,
+}
+
+impl RepairAntennasOut {
+    /// The output of no round: the figures at the start are also the figures at the end.
+    fn at_start(violations: u64, rule_violations: u64, start: &Totals) -> Self {
+        Self {
+            stop: String::from("clean"),
+            rounds: Vec::new(),
+            rounds_kept: 0,
+            violations_before: violations,
+            violations_after: violations,
+            rule_violations_before: rule_violations,
+            rule_violations_after: rule_violations,
+            hops: 0,
+            diodes: 0,
+            wire_dbu_before: start.wire_dbu,
+            wire_dbu_after: start.wire_dbu,
+            vias_before: start.vias,
+            vias_after: start.vias,
+            cells_before: start.cells,
+            cells_after: start.cells,
+            area_um2_before: start.area_um2,
+            area_um2_after: start.area_um2,
+        }
+    }
 }
 
 struct RepairAntennasCmd;
@@ -336,11 +361,8 @@ route.repair_antennas -require report -max_rounds 4 -reach_um 10 -fillers remove
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "the rounds, the checks after each and the report in order"
-)]
-fn rounds(ctx: &mut Ctx, p: &RepairAntennasParams) -> Result<RepairAntennasOut, Diagnostic> {
+/// The refusal of a count of rounds or a reach that no round can run with.
+fn check_params(p: &RepairAntennasParams) -> Result<(), Diagnostic> {
     if p.max_rounds < 1 || !(p.reach_um.is_finite() && p.reach_um >= 0.0) {
         return Err(Diagnostic::new(
             ANTENNA_ROUNDS_PARAM,
@@ -350,51 +372,134 @@ fn rounds(ctx: &mut Ctx, p: &RepairAntennasParams) -> Result<RepairAntennasOut, 
             ),
         ));
     }
-    let (libs, start) = {
-        let snap = ctx.db.snapshot();
-        let d = &snap.design;
-        let Some(libs) = d.libs.clone() else {
-            return Err(Diagnostic::new(
-                sc_drc::codes::NO_LIBRARY,
-                "the design has no library set",
-            ));
-        };
-        let wired = (0..d.segs.len())
-            .any(|r| *d.segs.alive.get(r) && *d.segs.kind.get(r) == RouteKind::Regular);
-        if !wired {
-            return Err(Diagnostic::new(
-                ANTENNA_NO_WIRING,
-                "the design has no regular wiring; run `route.detailed` or read a routed DEF",
-            ));
-        }
-        let t = totals(d, &libs);
-        (libs, t)
+    Ok(())
+}
+
+/// The library set and the figures of the design at the start.
+fn start_of(ctx: &mut Ctx) -> Result<(Arc<LibSet>, Totals), Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let Some(libs) = d.libs.clone() else {
+        return Err(Diagnostic::new(
+            sc_drc::codes::NO_LIBRARY,
+            "the design has no library set",
+        ));
     };
+    let wired = (0..d.segs.len())
+        .any(|r| *d.segs.alive.get(r) && *d.segs.kind.get(r) == RouteKind::Regular);
+    if !wired {
+        return Err(Diagnostic::new(
+            ANTENNA_NO_WIRING,
+            "the design has no regular wiring; run `route.detailed` or read a routed DEF",
+        ));
+    }
+    let t = totals(d, &libs);
+    Ok((libs, t))
+}
+
+/// The ECO runs again on what it left open or violated: the nets it still finds changed are
+/// routed from nothing in a new run, at most `ECO_PASSES` times. Gives the rule violations, the
+/// open nets and the nets routed again of the last run. `rules` is the count of the rule
+/// violations before the change: one definition with the judgement of the round.
+fn eco_passes(ctx: &mut Ctx, rules: u64) -> Result<Option<(u64, u64, u64)>, Diagnostic> {
+    let mut total = 0;
+    let mut last = None;
+    for _ in 0..ECO_PASSES {
+        let e = RouteEcoCmd.run(
+            ctx,
+            RouteEcoParams {
+                violations_out: None,
+                allowed_violations: Some(rules),
+            },
+        )?;
+        total += e.rerouted_nets;
+        let again = e.opens > 0 || e.violations > rules;
+        last = Some((e.violations, e.opens, total));
+        if !again {
+            break;
+        }
+    }
+    Ok(last)
+}
+
+/// What the commands of one round gave: the jumper repair, the diodes and the ECO figures
+/// (rule violations, open nets, nets routed again) when it ran.
+type RoundRan = (AntennaRepairOut, DiodesOut, Option<(u64, u64, u64)>);
+
+/// Runs the three commands of a round in order.
+fn run_round(ctx: &mut Ctx, p: &RepairAntennasParams, rules: u64) -> Result<RoundRan, Diagnostic> {
+    let j = AntennaRepairCmd.run(
+        ctx,
+        AntennaRepairParams {
+            require: RequireParam::Report,
+            left_out: None,
+        },
+    )?;
+    let dd = DiodesCmd.run(
+        ctx,
+        DiodesParams {
+            require: RequireParam::Report,
+            reach_um: p.reach_um,
+            cell: p.cell.clone(),
+            fillers: p.fillers,
+            left_out: None,
+        },
+    )?;
+    let eco = if dd.diodes > 0 || dd.cells_moved > 0 {
+        eco_passes(ctx, rules)?
+    } else {
+        None
+    };
+    Ok((j, dd, eco))
+}
+
+/// The metrics and the closing note of the rounds.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_wrap,
+    reason = "counts and lengths of a message"
+)]
+fn report(ctx: &mut Ctx, libs: &LibSet, out: &RepairAntennasOut) {
+    let ev = &mut ctx.env.events;
+    for (n, v) in [
+        ("violations_before", out.violations_before),
+        ("violations_after", out.violations_after),
+        ("rounds", out.rounds_kept),
+        ("hops", out.hops),
+        ("diodes", out.diodes),
+    ] {
+        ev.metric(None, &format!("route.repair_antennas.{n}"), v as f64);
+    }
+    let dbu = f64::from(libs.dbu_per_micron());
+    ctx.env.emit(Diagnostic::new(
+        ANTENNA_ROUNDS,
+        format!(
+            "stop `{}` after {} rounds kept of {} run; violations {} before, {} after; {} hops, {} diodes; wire {:+.1} um, vias {:+}, cells {:+}, area {:+.2} um2",
+            out.stop,
+            out.rounds_kept,
+            out.rounds.len(),
+            out.violations_before,
+            out.violations_after,
+            out.hops,
+            out.diodes,
+            (out.wire_dbu_after as f64 - out.wire_dbu_before as f64) / dbu,
+            out.vias_after as i64 - out.vias_before as i64,
+            out.cells_after as i64 - out.cells_before as i64,
+            out.area_um2_after - out.area_um2_before,
+        ),
+    ));
+}
+
+fn rounds(ctx: &mut Ctx, p: &RepairAntennasParams) -> Result<RepairAntennasOut, Diagnostic> {
+    check_params(p)?;
+    let (libs, start) = start_of(ctx)?;
     let (mut wire, mut vias) = (start.wire_dbu, start.vias);
     let (mut cells, mut area) = (start.cells, start.area_um2);
     let mut counts = antenna_counts(ctx)?;
     let violations_before: u64 = counts.iter().sum();
     let rules_before = check_design(ctx, Scope::Routed)?.3.len() as u64;
     let mut rules = rules_before;
-    let mut out = RepairAntennasOut {
-        stop: String::from("clean"),
-        rounds: Vec::new(),
-        rounds_kept: 0,
-        violations_before,
-        violations_after: violations_before,
-        rule_violations_before: rules_before,
-        rule_violations_after: rules_before,
-        hops: 0,
-        diodes: 0,
-        wire_dbu_before: wire,
-        wire_dbu_after: wire,
-        vias_before: vias,
-        vias_after: vias,
-        cells_before: cells,
-        cells_after: cells,
-        area_um2_before: area,
-        area_um2_after: area,
-    };
+    let mut out = RepairAntennasOut::at_start(violations_before, rules_before, &start);
     let mut left_over = violations_before;
     for round in 1..=p.max_rounds {
         if left_over == 0 {
@@ -402,52 +507,7 @@ fn rounds(ctx: &mut Ctx, p: &RepairAntennasParams) -> Result<RepairAntennasOut, 
             break;
         }
         let mark = ctx.db.mark();
-        let ran = (|| -> Result<_, Diagnostic> {
-            let j = AntennaRepairCmd.run(
-                ctx,
-                AntennaRepairParams {
-                    require: RequireParam::Report,
-                    left_out: None,
-                },
-            )?;
-            let dd = DiodesCmd.run(
-                ctx,
-                DiodesParams {
-                    require: RequireParam::Report,
-                    reach_um: p.reach_um,
-                    cell: p.cell.clone(),
-                    fillers: p.fillers,
-                    left_out: None,
-                },
-            )?;
-            // The ECO runs again on what it left open or violated: the nets it still finds
-            // changed are routed from nothing in a new run, at most `ECO_PASSES` times.
-            let eco = if dd.diodes > 0 || dd.cells_moved > 0 {
-                let mut total = 0;
-                let mut last = None;
-                for _ in 0..ECO_PASSES {
-                    let e = RouteEcoCmd.run(
-                        ctx,
-                        RouteEcoParams {
-                            violations_out: None,
-                            // The rule violations before the change: one definition with the
-                            // judgement of the round below.
-                            allowed_violations: Some(rules),
-                        },
-                    )?;
-                    total += e.rerouted_nets;
-                    let again = e.opens > 0 || e.violations > rules;
-                    last = Some((e.violations, e.opens, total));
-                    if !again {
-                        break;
-                    }
-                }
-                last
-            } else {
-                None
-            };
-            Ok((j, dd, eco))
-        })();
+        let ran = run_round(ctx, p, rules);
         let (j, dd, eco) = ran?;
         let changed = j.hops > 0 || dd.diodes > 0;
         let (rules_after, opens, rerouted) = match &eco {
@@ -520,42 +580,7 @@ fn rounds(ctx: &mut Ctx, p: &RepairAntennasParams) -> Result<RepairAntennasOut, 
     out.vias_after = vias;
     out.cells_after = cells;
     out.area_um2_after = area;
-    #[allow(clippy::cast_precision_loss, reason = "counts")]
-    {
-        let ev = &mut ctx.env.events;
-        for (n, v) in [
-            ("violations_before", out.violations_before),
-            ("violations_after", out.violations_after),
-            ("rounds", out.rounds_kept),
-            ("hops", out.hops),
-            ("diodes", out.diodes),
-        ] {
-            ev.metric(None, &format!("route.repair_antennas.{n}"), v as f64);
-        }
-    }
-    let dbu = f64::from(libs.dbu_per_micron());
-    #[allow(
-            clippy::cast_precision_loss,
-            clippy::cast_possible_wrap,
-            reason = "counts and lengths of a message"
-        )]
-        ctx.env.emit(Diagnostic::new(
-            ANTENNA_ROUNDS,
-            format!(
-                "stop `{}` after {} rounds kept of {} run; violations {} before, {} after; {} hops, {} diodes; wire {:+.1} um, vias {:+}, cells {:+}, area {:+.2} um2",
-                out.stop,
-                out.rounds_kept,
-                out.rounds.len(),
-                out.violations_before,
-                out.violations_after,
-                out.hops,
-                out.diodes,
-                (out.wire_dbu_after as f64 - out.wire_dbu_before as f64) / dbu,
-                out.vias_after as i64 - out.vias_before as i64,
-                out.cells_after as i64 - out.cells_before as i64,
-                out.area_um2_after - out.area_um2_before,
-            ),
-        ));
+    report(ctx, &libs, &out);
     if out.violations_after > 0 && p.require == RequireParam::Clean {
         return Err(Diagnostic::new(
             ANTENNA_ROUNDS_REMAIN,

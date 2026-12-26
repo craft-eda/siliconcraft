@@ -368,67 +368,13 @@ route.diodes -require report -reach_um 10 -fillers refuse -label diodes
         )
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the check, the plan, the places, the commit and the report in order"
-    )]
     fn run(&self, ctx: &mut Ctx, p: DiodesParams) -> Result<DiodesOut, Diagnostic> {
-        if !(p.reach_um.is_finite() && p.reach_um >= 0.0) {
-            return Err(Diagnostic::new(
-                DIODE_PARAM,
-                format!(
-                    "`reach_um` is {}, it must be a number of at least 0",
-                    p.reach_um
-                ),
-            ));
-        }
         let snap = ctx.db.snapshot();
         let d = &snap.design;
-        let Some(libs) = d.libs.as_deref() else {
-            return Err(Diagnostic::new(
-                sc_drc::codes::NO_LIBRARY,
-                "the design has no library set",
-            ));
-        };
-        let wired = (0..d.segs.len())
-            .any(|r| *d.segs.alive.get(r) && *d.segs.kind.get(r) == RouteKind::Regular);
-        if !wired {
-            return Err(Diagnostic::new(
-                DIODE_NO_WIRING,
-                "the design has no regular wiring; run `route.detailed` or read a routed DEF",
-            ));
-        }
+        let libs = check_inputs(&p, d)?;
         let job = ctx.env.job.clone();
-        let g = {
-            let _p = ctx.env.live.phase("gather");
-            antenna::gather(d, libs, &job)?
-        };
-        let c = {
-            let _p = ctx.env.live.phase("check");
-            antenna::check(&g, false, &job)?
-        };
-        for n in &c.notes {
-            ctx.env.emit(n.clone());
-        }
-        let mut out = DiodesOut {
-            violations_before: c.counts.iter().flatten().sum(),
-            cell: String::new(),
-            fillers_removed: 0,
-            nets_changed: 0,
-            gates_served: 0,
-            diodes: 0,
-            diode_area_um2: 0.0,
-            placed_free: 0,
-            placed_moved: 0,
-            cells_moved: 0,
-            nets_of_moved_cells: 0,
-            distance_um: Spread::default(),
-            density_before: 0.0,
-            density_after: 0.0,
-            gates_left: BTreeMap::new(),
-            nets: Vec::new(),
-            nets_of_moved: Vec::new(),
-        };
+        let (g, c) = gather_check(ctx, d, libs, &job)?;
+        let mut out = DiodesOut::at_start(c.counts.iter().flatten().sum());
         if c.rows.is_empty() {
             return Ok(out);
         }
@@ -445,24 +391,7 @@ route.diodes -require report -reach_um 10 -fillers refuse -label diodes
                 ),
             ));
         }
-        let (at, notes) =
-            AntennaTech::new(libs.layers(), libs.layer_rules(), libs.dbu_per_micron());
-        for n in notes {
-            ctx.env.emit(n);
-        }
-        let plans = {
-            let _p = ctx.env.live.phase("plan");
-            plan(
-                &g,
-                &at,
-                DiodeCell {
-                    diff_um2: diode.diff_um2,
-                },
-                libs.layers().len(),
-                &c.rows,
-                &job,
-            )?
-        };
+        let plans = plan_diodes(ctx, libs, &g, &c, &diode, &job)?;
         let dbu = f64::from(libs.dbu_per_micron());
         let reach = (p.reach_um * dbu).round() as i64;
         let (w, h) = (i64::from(diode.size.x), i64::from(diode.size.y));
@@ -486,105 +415,15 @@ route.diodes -require report -reach_um 10 -fillers refuse -label diodes
             ctx.env.emit(n);
         }
         out.density_before = density(&model);
-        let all: Vec<bool> = model
-            .objs
-            .src
-            .iter()
-            .map(|s| matches!(s, ObjSrc::Inst(_)))
-            .collect();
-        let mut free = FreeSites::new(&model, &all)?;
-        let tree: BTreeSet<InstId> = sc_ctree::tree_cells(d).into_iter().collect();
-        let tree_flags: Vec<bool> = model
-            .objs
-            .src
-            .iter()
-            .map(|s| matches!(s, ObjSrc::Inst(i) if tree.contains(i)))
-            .collect();
-        let mut rows_only = FreeSites::new(&model, &tree_flags)?;
-        let mut left: Vec<(u32, u16, u8, u32, u16, Reason)> = Vec::new();
-        let mut placed: Vec<Placed> = Vec::new();
-        {
+        let (mut free, mut rows_only) = site_maps(d, &model)?;
+        let (placed, left) = {
             let _p = ctx.env.live.phase("place");
-            for np in &plans {
-                for l in &np.left {
-                    left.push((l.net, l.layer, l.oxide, l.inst, l.pin, l.reason));
-                }
-                for dd in &np.diodes {
-                    let want = Point {
-                        x: dd.at.x.saturating_sub(i32::try_from(w / 2).unwrap_or(0)),
-                        y: dd.at.y.saturating_sub(i32::try_from(h / 2).unwrap_or(0)),
-                    };
-                    let dist = |o: Point| {
-                        (i64::from(o.x) + w / 2 - i64::from(dd.at.x)).abs()
-                            + (i64::from(o.y) + h / 2 - i64::from(dd.at.y)).abs()
-                    };
-                    if let Some((o, orient)) = free.nearest(want, w)
-                        && dist(o) <= reach
-                        && free.take(o, w)
-                    {
-                        rows_only.take(o, w);
-                        placed.push(Placed {
-                            d: *dd,
-                            origin: o,
-                            orient,
-                            moved: false,
-                        });
-                        continue;
-                    }
-                    if let Some((o, orient)) = rows_only.nearest(want, w)
-                        && rows_only.take(o, w)
-                    {
-                        placed.push(Placed {
-                            d: *dd,
-                            origin: o,
-                            orient,
-                            moved: true,
-                        });
-                    } else {
-                        left.push((dd.net, dd.layer, dd.oxide, dd.inst, dd.pin, Reason::NoPlace));
-                    }
-                }
-            }
-        }
-        // A gate with several diodes that found no place is one row.
-        left.sort_by_key(|l| (l.0, l.1, l.2, l.3, l.4, l.5));
-        left.dedup();
+            pick_places(&plans, &mut free, &mut rows_only, (w, h), reach)
+        };
         // The rows of a gate whose diode found no place stay as they were.
-        let mut left_rows: Vec<(String, u16, u8, String, Reason)> = Vec::new();
-        for &(net, layer, oxide, inst, pin, reason) in &left {
-            *out.gates_left.entry(reason.name().to_owned()).or_insert(0) += 1;
-            let name = sc_io::def::write::net_name(d, NetId::new(net))
-                .unwrap_or_else(|_| format!("net#{net}"));
-            left_rows.push((
-                name,
-                layer,
-                oxide,
-                antenna::gate_name(d, libs, inst, pin),
-                reason,
-            ));
-        }
-        sc_kernel::sort_by(&mut left_rows, |a, b| {
-            (&a.0, a.1, a.2, &a.3).cmp(&(&b.0, b.1, b.2, &b.3))
-        });
+        let left_rows = left_rows_of(d, libs, &left, &mut out.gates_left);
         if !left_rows.is_empty() {
-            let mut text = String::new();
-            for reason in Reason::ALL {
-                if let Some(f) = left_rows.iter().find(|r| r.4 == reason) {
-                    let n = out.gates_left.get(reason.name()).copied().unwrap_or(0);
-                    let _ = write!(
-                        text,
-                        "{}{n} {} (first: net {} gate {})",
-                        if text.is_empty() { "" } else { "; " },
-                        reason.name(),
-                        f.0,
-                        f.3
-                    );
-                }
-            }
-            let msg = format!(
-                "{} gates keep an antenna violation: {text}",
-                left_rows.len()
-            );
+            let msg = left_message(&out, &left_rows);
             ctx.env.emit(Diagnostic::new(DIODE_LEFT, msg.clone()));
             if p.require == RequireParam::Clean {
                 write_left(p.left_out.as_deref(), libs, &left_rows)?;
@@ -597,148 +436,25 @@ route.diodes -require report -reach_um 10 -fillers refuse -label diodes
             return Ok(out);
         }
         // The commit: instances, connections, places, and the neighbours that move.
-        let prefix = "antenna_diode_";
-        let first_serial = next_serial(d, prefix);
-        let mut insts: Vec<InstId> = Vec::with_capacity(placed.len());
-        for (serial, pl) in (first_serial..).zip(&placed) {
-            let scope = *d.insts.scope.get(pl.d.inst);
-            let parent = *d.insts.parent.get(pl.d.inst);
-            let name = format!("{prefix}{serial}");
-            let inst = t
-                .add_inst(scope, &name, parent, MasterRef::LibCell(diode.cell))
-                .map_err(Diagnostic::from)?;
-            let pin = t.add_pin(inst, &diode.pin).map_err(Diagnostic::from)?;
-            t.connect(pin, Some(NetId::new(pl.d.net)))
-                .map_err(Diagnostic::from)?;
-            t.place(inst, pl.origin, pl.orient, PlaceStatus::Placed)
-                .map_err(Diagnostic::from)?;
-            insts.push(inst);
-        }
-        let mut finals: Vec<(Point, Orient)> =
-            placed.iter().map(|pl| (pl.origin, pl.orient)).collect();
-        let mut moved_insts: Vec<InstId> = Vec::new();
-        let mut density_after = 0.0;
-        if placed.iter().any(|pl| pl.moved) {
-            let _p = ctx.env.live.phase("legalize");
-            let lsnap = Snapshot {
-                design: t.design().clone(),
-                epoch: snap.epoch,
-            };
-            let (m2, notes) = PlaceModel::build(&lsnap, &job)?;
-            for n in notes {
-                ctx.env.emit(n);
-            }
-            let tree: BTreeSet<InstId> = sc_ctree::tree_cells(&lsnap.design).into_iter().collect();
-            let moving: BTreeSet<InstId> = placed
-                .iter()
-                .zip(&insts)
-                .filter(|(pl, _)| pl.moved)
-                .map(|(_, &i)| i)
-                .collect();
-            let new: BTreeSet<InstId> = insts.iter().copied().collect();
-            let flag = |f: &dyn Fn(InstId) -> bool| -> Vec<bool> {
-                m2.objs
-                    .src
-                    .iter()
-                    .map(|s| matches!(s, ObjSrc::Inst(i) if f(*i)))
-                    .collect()
-            };
-            let changed = flag(&|i| moving.contains(&i));
-            let held = flag(&|i| tree.contains(&i) || (new.contains(&i) && !moving.contains(&i)));
-            let (pos, orient, stats) = legalize_weighted(
-                &m2,
-                &m2.objs.at,
-                Scope::Window {
-                    changed: &changed,
-                    held: &held,
-                    window: Window::proposed(m2.dbu_per_um.max(1)),
-                },
-                None,
-                &job,
-            )?;
-            let report = sc_place::check(&m2, &pos, &orient);
-            if !report.is_legal() {
-                return Err(Diagnostic::new(DIODE_NOT_LEGAL, report.summary()));
-            }
-            for n in stats.notes() {
-                ctx.env.emit(n);
-            }
-            for (i, src) in m2.objs.src.iter().enumerate() {
-                let ObjSrc::Inst(inst) = *src else { continue };
-                if !m2.objs.movable[i] {
-                    continue;
-                }
-                let same = pos[i] == m2.objs.at[i] && orient[i] == m2.objs.orient[i];
-                if same {
-                    continue;
-                }
-                t.place(inst, pos[i], orient[i], PlaceStatus::Placed)
-                    .map_err(Diagnostic::from)?;
-                if let Some(k) = insts.iter().position(|&x| x == inst) {
-                    finals[k] = (pos[i], orient[i]);
-                } else {
-                    moved_insts.push(inst);
-                }
-            }
-            density_after = density(&m2);
-        }
-        // The report.
-        let mut nets: BTreeSet<u32> = BTreeSet::new();
-        let mut gates: BTreeSet<(u32, u16)> = BTreeSet::new();
-        let mut dists: Vec<i64> = Vec::with_capacity(placed.len());
-        for (pl, (o, _)) in placed.iter().zip(&finals) {
-            nets.insert(pl.d.net);
-            gates.insert((pl.d.inst, pl.d.pin));
-            dists.push(
-                (i64::from(o.x) + w / 2 - i64::from(pl.d.at.x)).abs()
-                    + (i64::from(o.y) + h / 2 - i64::from(pl.d.at.y)).abs(),
-            );
-            if pl.moved {
-                out.placed_moved += 1;
-            } else {
-                out.placed_free += 1;
-            }
-        }
-        let td = t.design();
-        let mut moved_nets: BTreeSet<u32> = BTreeSet::new();
-        for &i in &moved_insts {
-            for pin in td.pins_of(i) {
-                if let Some(n) = *td.pins.net.get(pin.raw()) {
-                    moved_nets.insert(n.raw());
-                }
-            }
-        }
-        let name_of = |n: u32| {
-            sc_io::def::write::net_name(td, NetId::new(n)).unwrap_or_else(|_| format!("net#{n}"))
+        let insts = add_diode_cells(&mut t, d, &placed, &diode)?;
+        let mut fin = Finals {
+            at: placed.iter().map(|pl| (pl.origin, pl.orient)).collect(),
+            moved: Vec::new(),
         };
-        out.nets = nets.iter().map(|&n| name_of(n)).collect();
-        out.nets.sort_unstable();
-        out.nets_of_moved = moved_nets.iter().map(|&n| name_of(n)).collect();
-        out.nets_of_moved.sort_unstable();
-        out.nets_changed = nets.len() as u64;
-        out.gates_served = gates.len() as u64;
+        let density_after = if placed.iter().any(|pl| pl.moved) {
+            legalize_moved(&mut ctx.env, &mut t, snap.epoch, &placed, &insts, &mut fin)?
+        } else {
+            0.0
+        };
+        let dists = tally_placed(&mut out, t.design(), &placed, &fin, (w, h));
         out.diodes = placed.len() as u64;
         let cell_area = w as f64 * h as f64 / (dbu * dbu);
         out.diode_area_um2 = cell_area * out.diodes as f64;
-        out.cells_moved = moved_insts.len() as u64;
-        out.nets_of_moved_cells = moved_nets.len() as u64;
         out.distance_um = spread(dists, dbu);
         out.density_after = if density_after > 0.0 {
             density_after
         } else {
-            // No window ran: the diodes added their area to the rows of the first model.
-            let rows: f64 = model
-                .rows
-                .rows
-                .iter()
-                .map(|s| f64::from(s.x_hi - s.x_lo) * f64::from(model.rows.height))
-                .sum();
-            let added = w as f64 * h as f64 * out.diodes as f64;
-            if rows > 0.0 {
-                out.density_before + added / rows
-            } else {
-                0.0
-            }
+            added_density(&model, out.density_before, (w, h), out.diodes)
         };
         let staged = stage_left(p.left_out.as_deref(), libs, &left_rows)?;
         {
@@ -750,29 +466,447 @@ route.diodes -require report -reach_um 10 -fillers refuse -label diodes
             std::fs::rename(&part, &path)
                 .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
         }
-        #[allow(clippy::cast_precision_loss, reason = "counts")]
-        {
-            let ev = &mut ctx.env.events;
-            ev.metric(None, "route.diodes.diodes", out.diodes as f64);
-            ev.metric(None, "route.diodes.nets", out.nets_changed as f64);
-            ev.metric(None, "route.diodes.cells_moved", out.cells_moved as f64);
-            ev.metric(None, "route.diodes.distance_max_um", out.distance_um.max);
-        }
-        ctx.env.emit(Diagnostic::new(
-            DIODES_INSERTED,
-            format!(
-                "{} diodes `{}` for {} gates on {} nets ({} on a free site, {} with cells moved; {} cells moved, on {} nets); violations before {}; route the nets of `nets` and `nets_of_moved` with route.eco",
-                out.diodes,
-                out.cell,
-                out.gates_served,
-                out.nets_changed,
-                out.placed_free,
-                out.placed_moved,
-                out.cells_moved,
-                out.nets_of_moved_cells,
-                out.violations_before
-            ),
-        ));
+        record_metrics(&mut ctx.env.events, &out);
+        ctx.env.emit(inserted_note(&out));
         Ok(out)
     }
+}
+
+/// The refusal of a bad reach, a design with no library set or no regular wiring; gives the
+/// library set.
+fn check_inputs<'a>(p: &DiodesParams, d: &'a Design) -> Result<&'a LibSet, Diagnostic> {
+    if !(p.reach_um.is_finite() && p.reach_um >= 0.0) {
+        return Err(Diagnostic::new(
+            DIODE_PARAM,
+            format!(
+                "`reach_um` is {}, it must be a number of at least 0",
+                p.reach_um
+            ),
+        ));
+    }
+    let Some(libs) = d.libs.as_deref() else {
+        return Err(Diagnostic::new(
+            sc_drc::codes::NO_LIBRARY,
+            "the design has no library set",
+        ));
+    };
+    let wired = (0..d.segs.len())
+        .any(|r| *d.segs.alive.get(r) && *d.segs.kind.get(r) == RouteKind::Regular);
+    if !wired {
+        return Err(Diagnostic::new(
+            DIODE_NO_WIRING,
+            "the design has no regular wiring; run `route.detailed` or read a routed DEF",
+        ));
+    }
+    Ok(libs)
+}
+
+/// The free sites of the model: with every cell an obstacle, and with only the cells of the
+/// clock tree of `d` an obstacle.
+fn site_maps(d: &Design, model: &PlaceModel) -> Result<(FreeSites, FreeSites), Diagnostic> {
+    let all: Vec<bool> = model
+        .objs
+        .src
+        .iter()
+        .map(|s| matches!(s, ObjSrc::Inst(_)))
+        .collect();
+    let free = FreeSites::new(model, &all)?;
+    let tree: BTreeSet<InstId> = sc_ctree::tree_cells(d).into_iter().collect();
+    let tree_flags: Vec<bool> = model
+        .objs
+        .src
+        .iter()
+        .map(|s| matches!(s, ObjSrc::Inst(i) if tree.contains(i)))
+        .collect();
+    let rows_only = FreeSites::new(model, &tree_flags)?;
+    Ok((free, rows_only))
+}
+
+/// Gathers the antenna data of the design and checks it, in the phases `gather` and `check`.
+fn gather_check<'a>(
+    ctx: &mut Ctx,
+    d: &'a Design,
+    libs: &'a LibSet,
+    job: &sc_kernel::Job,
+) -> Result<(antenna::Gathered<'a>, antenna::Checked), Diagnostic> {
+    let g = {
+        let _p = ctx.env.live.phase("gather");
+        antenna::gather(d, libs, job)?
+    };
+    let c = {
+        let _p = ctx.env.live.phase("check");
+        antenna::check(&g, false, job)?
+    };
+    for n in &c.notes {
+        ctx.env.emit(n.clone());
+    }
+    Ok((g, c))
+}
+
+/// The diodes of every net with a violation, in the phase `plan`.
+fn plan_diodes(
+    ctx: &mut Ctx,
+    libs: &LibSet,
+    g: &antenna::Gathered<'_>,
+    c: &antenna::Checked,
+    diode: &Chosen,
+    job: &sc_kernel::Job,
+) -> Result<Vec<sc_route::diodes::NetPlan>, Diagnostic> {
+    let (at, notes) = AntennaTech::new(libs.layers(), libs.layer_rules(), libs.dbu_per_micron());
+    for n in notes {
+        ctx.env.emit(n);
+    }
+    let _p = ctx.env.live.phase("plan");
+    plan(
+        g,
+        &at,
+        DiodeCell {
+            diff_um2: diode.diff_um2,
+        },
+        libs.layers().len(),
+        &c.rows,
+        job,
+    )
+}
+
+/// The note of the diodes inserted.
+fn inserted_note(out: &DiodesOut) -> Diagnostic {
+    Diagnostic::new(
+        DIODES_INSERTED,
+        format!(
+            "{} diodes `{}` for {} gates on {} nets ({} on a free site, {} with cells moved; {} cells moved, on {} nets); violations before {}; route the nets of `nets` and `nets_of_moved` with route.eco",
+            out.diodes,
+            out.cell,
+            out.gates_served,
+            out.nets_changed,
+            out.placed_free,
+            out.placed_moved,
+            out.cells_moved,
+            out.nets_of_moved_cells,
+            out.violations_before
+        ),
+    )
+}
+
+impl DiodesOut {
+    /// The output of a run that changes nothing: `violations` before and no diode.
+    fn at_start(violations: u64) -> Self {
+        Self {
+            violations_before: violations,
+            cell: String::new(),
+            fillers_removed: 0,
+            nets_changed: 0,
+            gates_served: 0,
+            diodes: 0,
+            diode_area_um2: 0.0,
+            placed_free: 0,
+            placed_moved: 0,
+            cells_moved: 0,
+            nets_of_moved_cells: 0,
+            distance_um: Spread::default(),
+            density_before: 0.0,
+            density_after: 0.0,
+            gates_left: BTreeMap::new(),
+            nets: Vec::new(),
+            nets_of_moved: Vec::new(),
+        }
+    }
+}
+
+/// A gate that keeps its violation: net, layer, oxide model, instance, pin and reason.
+type LeftGate = (u32, u16, u8, u32, u16, Reason);
+
+/// The final places of the diodes and the cells that moved for them.
+struct Finals {
+    /// The origin and orientation of each diode, in the order of the places.
+    at: Vec<(Point, Orient)>,
+    /// The cells other than the diodes that moved.
+    moved: Vec<InstId>,
+}
+
+/// The places of the diodes, in net order and plan order: serial, sized by the diodes. A diode
+/// takes the free site nearest its gate when that is within `reach`, else the nearest row site
+/// with the cells around it to move; a diode with no site is a gate left. `size` is the width
+/// and height of the diode cell.
+fn pick_places(
+    plans: &[sc_route::diodes::NetPlan],
+    free: &mut FreeSites,
+    rows_only: &mut FreeSites,
+    size: (i64, i64),
+    reach: i64,
+) -> (Vec<Placed>, Vec<LeftGate>) {
+    let (w, h) = size;
+    let mut left: Vec<LeftGate> = Vec::new();
+    let mut placed: Vec<Placed> = Vec::new();
+    for np in plans {
+        for l in &np.left {
+            left.push((l.net, l.layer, l.oxide, l.inst, l.pin, l.reason));
+        }
+        for dd in &np.diodes {
+            let want = Point {
+                x: dd.at.x.saturating_sub(i32::try_from(w / 2).unwrap_or(0)),
+                y: dd.at.y.saturating_sub(i32::try_from(h / 2).unwrap_or(0)),
+            };
+            let dist = |o: Point| {
+                (i64::from(o.x) + w / 2 - i64::from(dd.at.x)).abs()
+                    + (i64::from(o.y) + h / 2 - i64::from(dd.at.y)).abs()
+            };
+            if let Some((o, orient)) = free.nearest(want, w)
+                && dist(o) <= reach
+                && free.take(o, w)
+            {
+                rows_only.take(o, w);
+                placed.push(Placed {
+                    d: *dd,
+                    origin: o,
+                    orient,
+                    moved: false,
+                });
+                continue;
+            }
+            if let Some((o, orient)) = rows_only.nearest(want, w)
+                && rows_only.take(o, w)
+            {
+                placed.push(Placed {
+                    d: *dd,
+                    origin: o,
+                    orient,
+                    moved: true,
+                });
+            } else {
+                left.push((dd.net, dd.layer, dd.oxide, dd.inst, dd.pin, Reason::NoPlace));
+            }
+        }
+    }
+    (placed, left)
+}
+
+/// The rows of the gates left, sorted by net name, layer and gate, and the count per reason
+/// added to `gates_left`. A gate with several diodes that found no place is one row (`left` is
+/// sorted and made unique here).
+fn left_rows_of(
+    d: &Design,
+    libs: &LibSet,
+    left: &[LeftGate],
+    gates_left: &mut BTreeMap<String, u64>,
+) -> Vec<(String, u16, u8, String, Reason)> {
+    let mut left = left.to_vec();
+    left.sort_by_key(|l| (l.0, l.1, l.2, l.3, l.4, l.5));
+    left.dedup();
+    let mut left_rows: Vec<(String, u16, u8, String, Reason)> = Vec::new();
+    for &(net, layer, oxide, inst, pin, reason) in &left {
+        *gates_left.entry(reason.name().to_owned()).or_insert(0) += 1;
+        let name = sc_io::def::write::net_name(d, NetId::new(net))
+            .unwrap_or_else(|_| format!("net#{net}"));
+        left_rows.push((
+            name,
+            layer,
+            oxide,
+            antenna::gate_name(d, libs, inst, pin),
+            reason,
+        ));
+    }
+    sc_kernel::sort_by(&mut left_rows, |a, b| {
+        (&a.0, a.1, a.2, &a.3).cmp(&(&b.0, b.1, b.2, &b.3))
+    });
+    left_rows
+}
+
+/// The message of the gates that keep a violation: the count per reason with the first of each.
+fn left_message(out: &DiodesOut, left_rows: &[(String, u16, u8, String, Reason)]) -> String {
+    let mut text = String::new();
+    for reason in Reason::ALL {
+        if let Some(f) = left_rows.iter().find(|r| r.4 == reason) {
+            let n = out.gates_left.get(reason.name()).copied().unwrap_or(0);
+            let _ = write!(
+                text,
+                "{}{n} {} (first: net {} gate {})",
+                if text.is_empty() { "" } else { "; " },
+                reason.name(),
+                f.0,
+                f.3
+            );
+        }
+    }
+    format!(
+        "{} gates keep an antenna violation: {text}",
+        left_rows.len()
+    )
+}
+
+/// Adds the diode instances at their places, each with its pin connected to the net of its gate.
+fn add_diode_cells(
+    t: &mut sc_db::Txn<'_>,
+    d: &Design,
+    placed: &[Placed],
+    diode: &Chosen,
+) -> Result<Vec<InstId>, Diagnostic> {
+    let prefix = "antenna_diode_";
+    let first_serial = next_serial(d, prefix);
+    let mut insts: Vec<InstId> = Vec::with_capacity(placed.len());
+    for (serial, pl) in (first_serial..).zip(placed) {
+        let scope = *d.insts.scope.get(pl.d.inst);
+        let parent = *d.insts.parent.get(pl.d.inst);
+        let name = format!("{prefix}{serial}");
+        let inst = t
+            .add_inst(scope, &name, parent, MasterRef::LibCell(diode.cell))
+            .map_err(Diagnostic::from)?;
+        let pin = t.add_pin(inst, &diode.pin).map_err(Diagnostic::from)?;
+        t.connect(pin, Some(NetId::new(pl.d.net)))
+            .map_err(Diagnostic::from)?;
+        t.place(inst, pl.origin, pl.orient, PlaceStatus::Placed)
+            .map_err(Diagnostic::from)?;
+        insts.push(inst);
+    }
+    Ok(insts)
+}
+
+/// Legalises the cells around the diodes that found no free site: the window scope, the diodes
+/// that moved the cells free to move and the other diodes and the clock tree held. Places the
+/// cells that moved in `t`, records the final places in `fin` and gives the density after.
+fn legalize_moved(
+    env: &mut sc_kernel::Env,
+    t: &mut sc_db::Txn<'_>,
+    epoch: sc_db::Epoch,
+    placed: &[Placed],
+    insts: &[InstId],
+    fin: &mut Finals,
+) -> Result<f64, Diagnostic> {
+    let job = env.job.clone();
+    let _p = env.live.phase("legalize");
+    let lsnap = Snapshot {
+        design: t.design().clone(),
+        epoch,
+    };
+    let (m2, notes) = PlaceModel::build(&lsnap, &job)?;
+    for n in notes {
+        env.emit(n);
+    }
+    let tree: BTreeSet<InstId> = sc_ctree::tree_cells(&lsnap.design).into_iter().collect();
+    let moving: BTreeSet<InstId> = placed
+        .iter()
+        .zip(insts)
+        .filter(|(pl, _)| pl.moved)
+        .map(|(_, &i)| i)
+        .collect();
+    let new: BTreeSet<InstId> = insts.iter().copied().collect();
+    let flag = |f: &dyn Fn(InstId) -> bool| -> Vec<bool> {
+        m2.objs
+            .src
+            .iter()
+            .map(|s| matches!(s, ObjSrc::Inst(i) if f(*i)))
+            .collect()
+    };
+    let changed = flag(&|i| moving.contains(&i));
+    let held = flag(&|i| tree.contains(&i) || (new.contains(&i) && !moving.contains(&i)));
+    let (pos, orient, stats) = legalize_weighted(
+        &m2,
+        &m2.objs.at,
+        Scope::Window {
+            changed: &changed,
+            held: &held,
+            window: Window::proposed(m2.dbu_per_um.max(1)),
+        },
+        None,
+        &job,
+    )?;
+    let report = sc_place::check(&m2, &pos, &orient);
+    if !report.is_legal() {
+        return Err(Diagnostic::new(DIODE_NOT_LEGAL, report.summary()));
+    }
+    for n in stats.notes() {
+        env.emit(n);
+    }
+    for (i, src) in m2.objs.src.iter().enumerate() {
+        let ObjSrc::Inst(inst) = *src else { continue };
+        if !m2.objs.movable[i] {
+            continue;
+        }
+        let same = pos[i] == m2.objs.at[i] && orient[i] == m2.objs.orient[i];
+        if same {
+            continue;
+        }
+        t.place(inst, pos[i], orient[i], PlaceStatus::Placed)
+            .map_err(Diagnostic::from)?;
+        if let Some(k) = insts.iter().position(|&x| x == inst) {
+            fin.at[k] = (pos[i], orient[i]);
+        } else {
+            fin.moved.push(inst);
+        }
+    }
+    Ok(density(&m2))
+}
+
+/// Sets the nets, the gates served and the counts of the places in `out` and gives the distance
+/// of each diode from its gate. `size` is the width and height of the diode cell, `td` the
+/// design with the diodes.
+fn tally_placed(
+    out: &mut DiodesOut,
+    td: &Design,
+    placed: &[Placed],
+    fin: &Finals,
+    size: (i64, i64),
+) -> Vec<i64> {
+    let (w, h) = size;
+    let mut nets: BTreeSet<u32> = BTreeSet::new();
+    let mut gates: BTreeSet<(u32, u16)> = BTreeSet::new();
+    let mut dists: Vec<i64> = Vec::with_capacity(placed.len());
+    for (pl, (o, _)) in placed.iter().zip(&fin.at) {
+        nets.insert(pl.d.net);
+        gates.insert((pl.d.inst, pl.d.pin));
+        dists.push(
+            (i64::from(o.x) + w / 2 - i64::from(pl.d.at.x)).abs()
+                + (i64::from(o.y) + h / 2 - i64::from(pl.d.at.y)).abs(),
+        );
+        if pl.moved {
+            out.placed_moved += 1;
+        } else {
+            out.placed_free += 1;
+        }
+    }
+    let mut moved_nets: BTreeSet<u32> = BTreeSet::new();
+    for &i in &fin.moved {
+        for pin in td.pins_of(i) {
+            if let Some(n) = *td.pins.net.get(pin.raw()) {
+                moved_nets.insert(n.raw());
+            }
+        }
+    }
+    let name_of = |n: u32| {
+        sc_io::def::write::net_name(td, NetId::new(n)).unwrap_or_else(|_| format!("net#{n}"))
+    };
+    out.nets = nets.iter().map(|&n| name_of(n)).collect();
+    out.nets.sort_unstable();
+    out.nets_of_moved = moved_nets.iter().map(|&n| name_of(n)).collect();
+    out.nets_of_moved.sort_unstable();
+    out.nets_changed = nets.len() as u64;
+    out.gates_served = gates.len() as u64;
+    out.cells_moved = fin.moved.len() as u64;
+    out.nets_of_moved_cells = moved_nets.len() as u64;
+    dists
+}
+
+/// The density after, when no window ran: the diodes added their area to the rows of the first
+/// model, whose density before is `before`.
+fn added_density(model: &PlaceModel, before: f64, size: (i64, i64), diodes: u64) -> f64 {
+    let rows: f64 = model
+        .rows
+        .rows
+        .iter()
+        .map(|s| f64::from(s.x_hi - s.x_lo) * f64::from(model.rows.height))
+        .sum();
+    let added = size.0 as f64 * size.1 as f64 * diodes as f64;
+    if rows > 0.0 {
+        before + added / rows
+    } else {
+        0.0
+    }
+}
+
+/// The metrics of the step.
+fn record_metrics(ev: &mut sc_api::event::EventBuf, out: &DiodesOut) {
+    ev.metric(None, "route.diodes.diodes", out.diodes as f64);
+    ev.metric(None, "route.diodes.nets", out.nets_changed as f64);
+    ev.metric(None, "route.diodes.cells_moved", out.cells_moved as f64);
+    ev.metric(None, "route.diodes.distance_max_um", out.distance_um.max);
 }
