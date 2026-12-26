@@ -179,6 +179,8 @@ rule_tests! {
         => logic::check_select_x_selector_merges_matching_items,
     case_select_default_reachable_only_if_uncovered
         => logic::check_select_default_reachable_only_if_uncovered,
+    case_select_full_labels_leave_the_default_free
+        => logic::check_select_full_labels_leave_the_default_free,
     case_select_unique_priority_forms_merge_alike => logic::check_select_unique_priority_forms,
     case_select_shadowed_label_not_merged => logic::check_select_shadowed_label_not_merged,
     casez_select_first_match_masks_1364_1_b9 => logic::check_select_masked_first_match,

@@ -2698,15 +2698,20 @@ impl Lower<'_, '_> {
             }
         }
         // Items that cover every value of the selector leave no value for the default (12.5): it
-        // is dead, so it is not lowered and a variable it leaves unassigned is no latch.
+        // is dead, so a variable it leaves unassigned is no latch.
         let full = all_const && Self::covers(&labels, sel_w);
         // A checked case without `default` has a violation state for no match, and the
         // statements after it would widen that x; they stay with the caller.
         let checked_open = default_stmt.is_none() && check != Check::None;
-        let default_stmt = default_stmt.filter(|_| !full);
+        let (default_stmt, dead_default) = if full {
+            (None, default_stmt)
+        } else {
+            (default_stmt, None)
+        };
         let may_x = sel_may_x || labels.iter().any(|(l, _)| l.may_x);
         let implicit_arm = default_stmt.is_none() && check == Check::None && !full;
-        let arms_n = bodies.len() + usize::from(default_stmt.is_some() || implicit_arm);
+        let has_default = default_stmt.is_some() || dead_default.is_some();
+        let arms_n = bodies.len() + usize::from(has_default || implicit_arm);
         let carry = !rest.is_empty()
             && !checked_open
             && may_x
@@ -2727,6 +2732,12 @@ impl Lower<'_, '_> {
             Some(d) if carry => Some(self.branch_seq(&Self::with_rest(d, rest))?),
             Some(d) => Some(self.branch(Some(d))?),
             None if carry && implicit_arm => Some(self.branch_seq(rest)?),
+            None => None,
+        };
+        // What a dead default gives, for the operand of the select that no value takes.
+        let dead_branch = match dead_default {
+            Some(d) if carry => Some(self.branch_seq(&Self::with_rest(d, rest))?),
+            Some(d) => Some(self.branch(Some(d))?),
             None => None,
         };
         let form = check.form(SelectForm::Case);
@@ -2766,10 +2777,19 @@ impl Lower<'_, '_> {
             // The default operand, and the state that joins the masks.
             let (default_state, count_default) = match &default_branch {
                 Some(d) => (d.get(&sym).cloned().unwrap_or_else(|| base.clone()), true),
-                None if full => (
-                    item_states.last().cloned().unwrap_or_else(|| base.clone()),
-                    false,
-                ),
+                None if full => {
+                    // No value takes this operand, so what it holds changes neither rail. The text
+                    // says what the design has there, and synthesis reads the same text: with
+                    // another value gold gets a term that the netlist has not. A dead default
+                    // that leaves a bit unassigned says nothing about it and is no latch.
+                    let dead = dead_branch.as_ref().and_then(|b| b.get(&sym));
+                    let whole = |s: &&SymState| {
+                        let bits = s.assigned.iter().zip(&written_any);
+                        bits.into_iter().all(|(a, w)| *a || !*w)
+                    };
+                    let last = || item_states.last().cloned().unwrap_or_else(|| base.clone());
+                    (dead.filter(whole).cloned().unwrap_or_else(last), false)
+                }
                 None => (self.fallthrough(sym, check, &base, &written_any)?, true),
             };
             let viol = if multi_static.is_empty() && multi_dynamic.is_none() {

@@ -121,6 +121,10 @@ fn all_checks() -> Vec<Check> {
             logic::check_select_default_reachable_only_if_uncovered,
         ),
         (
+            "logic::check_select_full_labels_leave_the_default_free",
+            logic::check_select_full_labels_leave_the_default_free,
+        ),
+        (
             "logic::check_select_x_label_matches_either_value",
             logic::check_select_x_label_matches_either_value,
         ),
@@ -882,4 +886,12 @@ fn every_mapping_mutation_has_its_test() {
         );
         assert_eq!(Rules::mutated(*m).mutation(), Some(*m));
     }
+}
+
+/// A default that is merged for every x selector shows in a full case too.
+#[test]
+fn a_default_that_is_always_reachable_is_not_free() {
+    let rules = Rules::mutated(Mutation::CaseOnXDefaultAlwaysReachable);
+    let e = logic::check_select_full_labels_leave_the_default_free(&rules).unwrap_err();
+    assert!(e.contains("with the default"), "{e}");
 }

@@ -1491,6 +1491,63 @@ pub fn check_select_masked_shadow_and_coverage(rules: &Rules) -> Res {
     masked(rules, "casex overlap", 3, &["11?", "?01", "0?0"], 1)
 }
 
+/// Labels that cover every value of the selector: no value of an x selector takes the default either,
+/// so its operand is free. With 0, 1 and x in it the result is that of the items alone for every
+/// selector, with one x bit and with all, and for every value of the items. The RTL mapping puts there
+/// what the text has in a `default` that nothing takes.
+pub fn check_select_full_labels_leave_the_default_free(rules: &Rules) -> Res {
+    let full: [&[&str]; 7] = [
+        // `case`, the last one with a label that an earlier one repeats.
+        &["0", "1"],
+        &["00", "01", "10", "11"],
+        &["00", "01", "01", "10", "11"],
+        // `casez` with labels that do not overlap.
+        &["00", "01", "1?"],
+        // Labels that overlap.
+        &["1?", "?1", "00"],
+        &["?0", "0?", "11"],
+        &["1??", "?1?", "??1", "000"],
+    ];
+    for labels in full {
+        let width = labels[0].len() as u32;
+        for default in ["0", "1", "x"] {
+            let mut opnds = vec![var(width)];
+            let mut wild = Vec::new();
+            for l in labels {
+                let (o, m) = label(l);
+                opnds.extend([o, var(1)]);
+                wild.push(m);
+            }
+            opnds.push(fixed(default));
+            if !wild.iter().flatten().any(|w| *w) {
+                wild.clear();
+            }
+            let n = labels.len();
+            let of_items = |o: &[Vec<Bit4>]| {
+                // What the default holds does not come into it.
+                let result = |d: Bit4| select_ref(&o[0], &items_of(o, n), &wild, &[d]);
+                let (zero, one) = (result(Zero), result(One));
+                assert_eq!(zero, one, "{labels:?} do not cover {:?}", o[0]);
+                zero
+            };
+            run(
+                rules,
+                &Case {
+                    label: &format!("{labels:?} with the default {default}"),
+                    op: Op::Select {
+                        form: SelectForm::Case,
+                        wild: wild.clone(),
+                    },
+                    opnds,
+                    width: 1,
+                    oracle: &of_items,
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Selectors of 16 and 32 bits with constant x bits and constant wildcard labels against the
 /// enumerating oracle (the cube of the x bits has at most 2^5 values).
 pub fn check_select_masked_wide_selector(rules: &Rules) -> Res {

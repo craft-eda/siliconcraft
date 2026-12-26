@@ -163,6 +163,53 @@ fn a_default_that_no_value_of_the_selector_takes_is_no_latch() {
     assert_eq!(out(&m, &ins, "z"), "1001");
 }
 
+/// The operand that no value takes holds what the text has in its dead default, where that assigns all
+/// that the items assign, and else the last item. No value of the selector shows it, an x bit included:
+/// arms that agree give their value, and the x of the dead default of `z` is not in it.
+#[test]
+fn a_dead_default_is_the_operand_that_no_value_takes() {
+    let m = model("comb_case_full_default");
+    let nodes = &m.modules[m.top.index()].nodes;
+    let selects = nodes.iter().filter(|n| matches!(n.op, Op::Select { .. }));
+    // For each select whether the default operand is the last item, and its constant.
+    let mut found: Vec<(bool, Option<String>)> = Vec::new();
+    for n in selects {
+        let [.., last, default] = n.args[..] else {
+            panic!("{n:?}")
+        };
+        let of = nodes.iter().find(|n| n.out == default).map(|n| &n.op);
+        let constant = match of {
+            Some(Op::Const(bits)) => Some(bits.to_string()),
+            _ => None,
+        };
+        found.push((last == default, constant));
+    }
+    found.sort();
+    let is = |last: bool, c: &str| {
+        found
+            .iter()
+            .any(|(l, k)| *l == last && k.as_deref() == Some(c))
+    };
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(
+        is(false, "4'bxxxx"),
+        "`z = 'x` is what the text has: {found:?}"
+    );
+    assert!(is(true, "4'b0111"), "`y`: an empty default: {found:?}");
+    assert!(is(true, "4'b0000"), "`w`: an empty default: {found:?}");
+
+    let z = |t: &str, d: &str| out(&m, &[("t", t), ("d", d)], "z");
+    assert_eq!(z("0x", "01100110"), "0110", "the arms agree");
+    assert_eq!(z("xx", "10011001"), "1001", "all arms agree");
+    assert_eq!(z("xx", "11111111"), "1xx1", "the arms differ in two bits");
+    let w = |s: &str, d: &str| out(&m, &[("u", "0"), ("s", s), ("d", d)], "w");
+    assert_eq!(
+        w("x", "00000000"),
+        "0000",
+        "an empty default and arms that agree"
+    );
+}
+
 #[test]
 fn a_checked_case_on_a_constant_runs_its_one_item() {
     let m = model("comb_case_const_checked");
