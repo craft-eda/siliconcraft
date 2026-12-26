@@ -299,11 +299,7 @@ impl Job {
 /// The error of `f`, or `KRN0004` when `f` panics.
 pub fn guard<T>(f: impl FnOnce() -> Result<T, Diagnostic>) -> Result<T, Diagnostic> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
-        let text = payload
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_owned())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "non-string panic payload".to_owned());
+        let text = sc_core::panic::text(&*payload).unwrap_or("non-string panic payload");
         Err(Diagnostic::new(
             codes::PANICKED,
             format!("command panicked: {text}"),
