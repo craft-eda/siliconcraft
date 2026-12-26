@@ -84,8 +84,17 @@ pub(crate) fn pnr_variants(
         budgets.rank(t)?;
     }
     if !nightly {
+        // No `--variant` is every variant of the manifest.
+        let all: Vec<String>;
+        let named: &[String] = if ids.is_empty() && to.is_some() {
+            let manifest = Manifest::parse(&read(&root.join(MANIFEST))?)?;
+            all = manifest.variant.iter().map(|v| v.id.clone()).collect();
+            &all
+        } else {
+            ids
+        };
         let stages = to
-            .map(|t| ids.iter().map(|i| (i.clone(), t.to_owned())).collect())
+            .map(|t| named.iter().map(|i| (i.clone(), t.to_owned())).collect())
             .unwrap_or_default();
         return Ok((ids.to_vec(), stages));
     }
@@ -232,6 +241,10 @@ mod tests {
         );
         let (_, stages) = pnr_variants(&repo(), &["ibex.full".to_owned()], false, None).unwrap();
         assert!(stages.is_empty());
+        // No `--variant` with `--to` gives every variant of the manifest the stage, and the
+        // variants stay empty (all of them).
+        let (ids, stages) = pnr_variants(&repo(), &[], false, Some("synth")).unwrap();
+        assert!(ids.is_empty() && stages.len() == manifest().variant.len());
         let e = pnr_variants(&repo(), &[], false, Some("tape_out")).unwrap_err();
         assert!(e.to_string().contains("`tape_out` is no stage"), "{e}");
     }
