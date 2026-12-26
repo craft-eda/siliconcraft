@@ -87,8 +87,8 @@ siliconcraft run out/cts/remove.tcl --run-dir out/cts-remove --print-output 2>ou
 Three commands put your own data on the record, by pin name (`instance/pin`, or a port name):
 
 - `cts.group -name N -pins {...}` names a skew group, the sinks that are balanced together, with an optional `-target_skew_ps`. A group of the same name is replaced.
-- `cts.balance_point -pin P -offset_ps X` makes a pin a sink that needs `X` ps of latency on top of the tree, for example a macro with its own clock latency inside.
-- `cts.exclude -pins {...}` lists pins that the tree reaches but does not balance.
+- `cts.balance_point -pin P -offset_ps X` marks a pin as a sink that needs `X` ps of latency on top of the tree, for example a macro with its own clock latency inside.
+- `cts.exclude -pins {...}` lists pins to leave out of balancing.
 
 ```tcl write title="out/cts/user-data.tcl"
 checkpoint.load out/cts-build-placed/checkpoints/placed.sckpt
@@ -110,7 +110,7 @@ siliconcraft run out/cts/user-data.tcl --run-dir out/cts-user-data --print-outpu
 }
 ```
 
-The result counts what the record holds. The data stays on the record when the trees are dropped or removed, and it is part of the hash of every step after it. A name that is no pin of the design is an error and nothing changes. The tree builder of today does not read this data: `cts.build` gives the same tree with and without it.
+The result counts what the record holds. The data stays on the record when the trees are dropped or removed, and it is part of the hash of every step after it. A name that is no pin of the design is an error and nothing changes. The tree builder does not read this data: `cts.build` gives the same tree with and without it, and a note names what it leaves out.
 
 The commands are in the [command reference](/reference/commands/), and [Clock tree synthesis](/design/cts/) explains the record and its hooks. How to read the figures of the trees is on [Checking trees](/guide/clock-tree/checking-trees/#tree-reports).
 </GuideSection>

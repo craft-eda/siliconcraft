@@ -1820,7 +1820,7 @@ impl Command<Ctx> for GroupCmd {
             &[],
         )
         .with_description(concat!(
-            "Sets the skew group `name` to the pins `pins`: the sinks the tree builder balances together, with the skew target `target_skew_ps` when it is given. A group of the same name is replaced. An empty name or no pin is `CTR0304`; a target that is not a finite number of at least 0 is `CTR0302`.",
+            "Sets the skew group `name` to the pins `pins`: the sinks to balance together, with the skew target `target_skew_ps` when it is given. `cts.build` does not use it (note `CTS0033`). A group of the same name is replaced. An empty name or no pin is `CTR0304`; a target that is not a finite number of at least 0 is `CTR0302`.",
             "\n\nThe user data lives in the clock tree record by pin name, so it outlives `cts.adopt`, `cts.remove` and the trees being dropped; every step after it hashes it with the design. A name that is no pin of a cell of the top module and no port of it is `CTR0301`, and nothing changes."
         ))
         .with_examples(const { &[Example::script("Group two registers", flow_then!("group", "cts.group", "-name core -pins {f0/CLK f1/CLK} -target_skew_ps 10.0"))] })
@@ -1867,7 +1867,7 @@ impl Command<Ctx> for BalancePointCmd {
             &[],
         )
         .with_description(concat!(
-            "Makes `pin` a balance point: the tree builder treats it as a sink that needs `offset_ps` of latency on top of the tree. A balance point on the same pin is replaced. An offset that is not a finite number is `CTR0302`.",
+            "Makes `pin` a balance point: a sink that needs `offset_ps` of latency on top of the tree. `cts.build` does not use it (note `CTS0033`). A balance point on the same pin is replaced. An offset that is not a finite number is `CTR0302`.",
             "\n\nThe user data lives in the clock tree record by pin name, so it outlives `cts.adopt`, `cts.remove` and the trees being dropped; every step after it hashes it with the design. A name that is no pin of a cell of the top module and no port of it is `CTR0301`, and nothing changes."
         ))
         .with_examples(const { &[Example::script("A balance point with an offset", flow_then!("balance", "cts.balance_point", "-pin f2/CLK -offset_ps 25.0"))] })
@@ -1910,7 +1910,7 @@ impl Command<Ctx> for ExcludeCmd {
             &[],
         )
         .with_description(concat!(
-            "Adds `pins` to the exceptions: sinks that the tree builder reaches but does not balance. Pins already listed stay listed once.",
+            "Adds `pins` to the exceptions: sinks to leave out of balancing. `cts.build` does not use them (note `CTS0033`) and balances every sink. Pins already listed stay listed once.",
             "\n\nThe user data lives in the clock tree record by pin name, so it outlives `cts.adopt`, `cts.remove` and the trees being dropped; every step after it hashes it with the design. A name that is no pin of a cell of the top module and no port of it is `CTR0301`, and nothing changes."
         ))
         .with_examples(const { &[Example::script("Leave a register out", flow_then!("exclude", "cts.exclude", "-pins f3/CLK"))] })
