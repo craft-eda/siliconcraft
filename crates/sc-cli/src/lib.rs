@@ -243,6 +243,7 @@ fn run_on(
         return code;
     }
     let cmd = args::command(&reg, &build);
+    let line = args.clone();
     let matches = match cmd.try_get_matches_from(args) {
         Ok(m) => m,
         Err(e) => {
@@ -265,6 +266,7 @@ fn run_on(
         path.push(name);
         leaf = sub;
     }
+    let leaf = &args::Leaf::new(leaf, &reg, &build, &line);
     io.color = resolve_color(text(leaf, "color").as_deref(), color_auto);
     let mut notes = Vec::new();
     if !build.known {
@@ -482,7 +484,7 @@ fn run_command(
     reg: Registry,
     build: BuildId,
     workers: Result<Workers, Diagnostic>,
-    m: &ArgMatches,
+    m: &args::Leaf<'_>,
     id: &str,
     notes: Vec<Diagnostic>,
     io: &mut Io,

@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use clap::ArgMatches;
 use sc_api::diag::Diagnostic;
 use sc_app::codes::SERVE_START;
 use sc_cmd_base::BuildId;
@@ -20,7 +19,7 @@ use crate::{Io, required};
 )]
 pub(super) fn serve(
     reg: sc_app::Registry,
-    args: &ArgMatches,
+    args: &crate::args::Leaf<'_>,
     build: &BuildId,
     workers: Result<Workers, Diagnostic>,
     io: &mut Io,
