@@ -285,7 +285,7 @@ fn read_def_orfs_pins_build_and_round_trip() {
     let text = std::fs::read_to_string(&out).unwrap();
     assert!(
         text.contains(
-            " - VDD + NET VDD + DIRECTION INOUT + LAYER met5 ( -243340 -800 ) ( 243340 800 ) + LAYER met5 ( -243340 -28000 ) ( 243340 -26400 ) + LAYER met5 ( -243340 -55200 ) ( 243340 -53600 ) + FIXED ( 248400 467840 ) N ;"
+            " - VDD + NET VDD + DIRECTION INOUT + USE POWER + LAYER met5 ( -243340 -800 ) ( 243340 800 ) + LAYER met5 ( -243340 -28000 ) ( 243340 -26400 ) + LAYER met5 ( -243340 -55200 ) ( 243340 -53600 ) + FIXED ( 248400 467840 ) N ;"
         ),
         "{text}"
     );

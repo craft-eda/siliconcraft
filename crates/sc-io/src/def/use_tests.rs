@@ -222,3 +222,19 @@ fn a_net_made_after_the_read_has_no_use() {
     );
     assert!(net_line(&out, "n_clock").ends_with(" + USE SIGNAL ;"));
 }
+
+#[test]
+fn a_read_without_use_removes_the_record_that_the_design_had() {
+    let old = design(&build(&source())).extensions.get("def_use").cloned();
+    let old = old.expect("a record");
+    let mut db = db_with_libs();
+    let mut txn = db.begin();
+    txn.set_extension(old).unwrap();
+    let src = body(
+        "PINS 1 ;\n - a + NET n DIRECTION INPUT ;\nEND PINS\nNETS 1 ;\n - n ( PIN a ) ;\nEND NETS\n",
+    )
+    .replace("NET n DIRECTION", "NET n + DIRECTION");
+    load(&parse(&src), opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = txn.commit("def");
+    assert!(record(&design(&db)).is_none());
+}

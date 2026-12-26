@@ -30,8 +30,7 @@ mod scan;
 /// The Supported rows (context, name) that [`write()`] emits. A test reads back the
 /// output of a design that uses every feature and checks that the rows the reader meets are
 /// exactly these. The coverage page marks them. The writer leaves out `COVER` (the database
-/// has no cover status), `SPECIAL` and `PORT` (the database has none), the `USE` values (written
-/// from the extension `def_use`; the tests of `use_tests.rs` cover them) and the
+/// has no cover status), `SPECIAL` and `PORT` (the database has none) and the
 /// `FEEDTHRU` direction (stored as `INOUT`). `compNamePattern` is the DEF 5.8 form of a group's
 /// member list and `COMPONENTS` its DEF 6.0 form; a version writes one of them.
 pub const WRITTEN: &[(&str, &str)] = &[
@@ -117,6 +116,8 @@ pub const WRITTEN: &[(&str, &str)] = &[
     ("PINS DIRECTION", "OUTPUT"),
     ("PINS DIRECTION", "INOUT"),
     ("NETS", "PIN"),
+    ("NETS", "USE"),
+    ("PINS", "USE"),
     ("BLOCKAGES", "LAYER"),
     ("BLOCKAGES", "PLACEMENT"),
     ("BLOCKAGES", "SOFT"),
@@ -2610,7 +2611,15 @@ END SCANCHAINS
     fn writer_emits_written_rows() {
         let mut met: BTreeSet<(&str, &str)> = BTreeSet::new();
         for v in [Version::V5_8, Version::V6_0] {
-            let db = build(&rich_for(v));
+            let mut db = build(&rich_for(v));
+            let mut txn = db.begin();
+            let uses = DefUse::new(
+                vec![(NetId::new(0), UseClass::Clock)],
+                vec![(PortId::new(0), UseClass::Signal)],
+            )
+            .unwrap();
+            txn.set_extension(std::sync::Arc::new(uses)).unwrap();
+            let _ = txn.commit("use");
             let text = written_scan(&db, v, Some(&sample_chains()));
             let (res, rows) = read::read_with(text.as_bytes(), "w.def");
             res.unwrap_or_else(|d| panic!("{d:#?}\n{text}"));

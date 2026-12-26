@@ -1497,6 +1497,7 @@ fn section_registry_has_rtl() {
             "activity",
             "bit",
             "ctree",
+            "def_use",
             "equiv_record",
             "groute",
             "hier",
