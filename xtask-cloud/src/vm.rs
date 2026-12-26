@@ -716,7 +716,7 @@ mod tests {
             s.instance_termination_action,
             Some(scheduling::InstanceTerminationAction::Delete)
         );
-        assert_eq!(s.max_run_duration.as_ref().unwrap().seconds, Some(5400));
+        assert_eq!(s.max_run_duration.as_ref().unwrap().seconds, Some(7200));
         assert_eq!(i.labels.get("profile").map(String::as_str), Some("ci"));
         assert_eq!(keys(&i), ["startup-script", "jit-config"]);
         let script = i.metadata.as_ref().unwrap().items[0]

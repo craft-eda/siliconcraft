@@ -88,7 +88,7 @@ pub const PROFILES: [Profile; 2] = [
         },
         boot_disk_gb: 200,
         cache_disk: false,
-        max_run_seconds: 90 * 60,
+        max_run_seconds: 2 * 3600,
         max_vms: 3,
         vm_prefix: "sc-ci-",
         image_family: Some("sc-ci-cache"),
@@ -281,7 +281,7 @@ mod tests {
         assert_eq!(p.machine_type, "n4d-highcpu-32");
         assert_eq!(p.provisioning, Provisioning::Standard);
         assert!(!p.cache_disk);
-        assert_eq!(p.max_run_seconds, 5400);
+        assert_eq!(p.max_run_seconds, 7200);
         assert_eq!(p.max_vms, 3);
         assert_eq!(p.image_family, Some("sc-ci-cache"));
     }
