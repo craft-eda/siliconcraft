@@ -102,7 +102,7 @@ A `--set` on the command line wins over the script, so a run can try another val
 set cell_lefs [glob -types f sky130hd/cells/*.lef]
 ```
 
-A pattern takes `*` (any run of characters) and `?` (one character), and a relative pattern is relative to the folder you run `siliconcraft` in, as the file options of commands are. `-directory` names the folder the patterns are relative to, `-types f` keeps files and `-types d` folders, and `-nocomplain` gives an empty list when nothing matches; without it, no match is an error. A script reads only files under its own folder and the library folders, and the run records each pattern with the files it found in `script.json`.
+A pattern takes `*` (any run of characters) and `?` (one character), and a relative pattern is relative to the folder you run `siliconcraft` in, as the file options of commands are. `-directory` names the folder the patterns are relative to, `-types f` keeps files and `-types d` folders, and `-nocomplain` gives an empty list when nothing matches; without it, no match is an error. A script reads only files under its own folder and the library folders: name each with `siliconcraft run flow.tcl --library-folder DIR`, and the run records each pattern with the files it found in `script.json`.
 </GuideSection>
 
 ## Read the results of a command
