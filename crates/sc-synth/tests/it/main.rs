@@ -5,6 +5,7 @@
 )]
 
 mod aig_estimate;
+mod bdd_fixtures;
 mod budget;
 mod canonicalize;
 mod canonicalize_compare;

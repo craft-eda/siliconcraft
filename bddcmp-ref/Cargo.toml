@@ -1,0 +1,26 @@
+[package]
+name = "bddcmp"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[features]
+default = []
+oxidd = ["dep:oxidd", "dep:oxidd-reorder", "dep:oxidd-core"]
+biodivine = ["dep:biodivine-lib-bdd"]
+cudd = ["dep:cudd-sys"]
+plain = []
+
+[dependencies]
+oxidd = { version = "0.13", optional = true, default-features = false, features = ["manager-index", "bdd", "bcdd", "apply-cache-direct-mapped"] }
+oxidd-reorder = { version = "0.8", optional = true }
+oxidd-core = { version = "0.13", optional = true }
+biodivine-lib-bdd = { version = "0.6.3", optional = true }
+cudd-sys = { version = "=1.1.2-alpha.2", optional = true }
+
+[profile.release]
+opt-level = 3
+debug = false

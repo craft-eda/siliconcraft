@@ -5162,3 +5162,29 @@ year = 2000
 pages = "120-126"
 doi = "10.1109/ICCAD.2000.896461"
 summary = "Reaches rare states of a design by turns of random simulation and short formal searches that start from the states the simulation visited. The search of the equivalence check for a run from reset that shows a difference works this way, with the claims that fail as its targets."
+
+[oxidd-tacas24]
+authors = ["Nils Husung", "Clemens Dubslaff", "Holger Hermanns", "Maximilian A. Köhl"]
+title = "OxiDD: A Safe, Concurrent, Modular, and Performant Decision Diagram Framework in Rust"
+venue = "TACAS 2024, Lecture Notes in Computer Science"
+pages = "255-275"
+year = 2024
+doi = "10.1007/978-3-031-57256-2_13"
+
+[oxidd-repo]
+authors = ["OxiDD contributors"]
+title = "OxiDD: a decision diagram framework in Rust"
+url = "https://github.com/OxiDD/oxidd"
+note = "Crate oxidd 0.13.0 (2026-09-28), oxidd-reorder 0.8.0; read in the crate sources of the registry."
+
+[biodivine-lib-bdd-repo]
+authors = ["Biodivine contributors"]
+title = "biodivine-lib-bdd: a thread-safe implementation of basic binary decision diagrams in Rust"
+url = "https://github.com/sybila/biodivine-lib-bdd"
+note = "Crate biodivine-lib-bdd 0.6.3 (2026-02-14); read in the crate sources of the registry."
+
+[cudd-sys-repo]
+authors = ["cudd-sys contributors"]
+title = "cudd-sys: Rust bindings of the CUDD decision diagram package"
+url = "https://github.com/cuddorg/cudd-sys"
+note = "Crate cudd-sys 1.1.2-alpha.2 (2025-12-04), its build script fetches CUDD 3.0.0 from github.com/cuddorg/cudd; read in the crate sources of the registry."

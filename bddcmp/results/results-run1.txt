@@ -1,0 +1,48 @@
+# set-small load=10.17 10.07 13.40
+oxidd-bcdd next n=68 threads=1 wall_ms=11.1 create+drop=4.5 build=1.1 leq=4.4 exists=0.3 restrict=0.7 sift=0.0 (max over threads) fixtures=68 over=0 peak=30617 retained=9855 max_root=422 root_sifted_sum=0 sift_na=false leq_true=173
+oxidd-bcdd mux n=80 threads=1 wall_ms=1070.1 create+drop=6.2 build=0.6 leq=0.0 exists=0.0 restrict=0.0 sift=1063.3 (max over threads) fixtures=80 over=0 peak=145 retained=3053 max_root=76 root_sifted_sum=1253 sift_na=false leq_true=0
+# set-small load=10.16 10.07 13.39
+oxidd-bcdd next n=68 threads=8 wall_ms=69.0 create+drop=59.3 build=5.8 leq=11.6 exists=0.4 restrict=2.6 sift=0.0 (max over threads) fixtures=68 over=0 peak=30617 retained=9855 max_root=422 root_sifted_sum=0 sift_na=false leq_true=173
+oxidd-bcdd mux n=80 threads=8 wall_ms=1467.4 create+drop=74.2 build=0.6 leq=0.0 exists=0.0 restrict=0.0 sift=1413.0 (max over threads) fixtures=80 over=0 peak=145 retained=3053 max_root=76 root_sifted_sum=1253 sift_na=false leq_true=0
+# set-small load=10.15 10.07 13.37
+oxidd-bdd next n=68 threads=1 wall_ms=12.2 create+drop=5.8 build=1.5 leq=3.8 exists=0.3 restrict=0.7 sift=0.0 (max over threads) fixtures=68 over=0 peak=34644 retained=18376 max_root=578 root_sifted_sum=0 sift_na=false leq_true=173
+oxidd-bdd mux n=80 threads=1 wall_ms=1090.6 create+drop=6.2 build=0.7 leq=0.0 exists=0.0 restrict=0.0 sift=1083.7 (max over threads) fixtures=80 over=0 peak=275 retained=6023 max_root=77 root_sifted_sum=1333 sift_na=false leq_true=0
+# set-small load=10.63 10.18 13.37
+oxidd-bdd next n=68 threads=8 wall_ms=68.4 create+drop=58.3 build=5.4 leq=12.3 exists=1.2 restrict=3.0 sift=0.0 (max over threads) fixtures=68 over=0 peak=34644 retained=18376 max_root=578 root_sifted_sum=0 sift_na=false leq_true=173
+oxidd-bdd mux n=80 threads=8 wall_ms=1301.8 create+drop=18.5 build=0.8 leq=0.0 exists=0.0 restrict=0.0 sift=1288.9 (max over threads) fixtures=80 over=0 peak=275 retained=6023 max_root=77 root_sifted_sum=1333 sift_na=false leq_true=0
+# set-small load=10.58 10.17 13.35
+biodivine-lib-bdd next n=68 threads=1 wall_ms=9.4 create+drop=0.1 build=1.5 leq=2.5 exists=0.1 restrict=5.2 sift=0.0 (max over threads) fixtures=68 over=0 peak=761 retained=25334 max_root=578 root_sifted_sum=0 sift_na=false leq_true=173
+biodivine-lib-bdd mux n=80 threads=1 wall_ms=1.0 create+drop=0.1 build=0.9 leq=0.0 exists=0.0 restrict=0.0 sift=0.0 (max over threads) fixtures=80 over=0 peak=77 retained=16610 max_root=77 root_sifted_sum=0 sift_na=true leq_true=0
+# set-small load=10.58 10.17 13.35
+biodivine-lib-bdd next n=68 threads=8 wall_ms=14.7 create+drop=0.2 build=2.3 leq=3.7 exists=0.2 restrict=8.1 sift=0.0 (max over threads) fixtures=68 over=0 peak=761 retained=25334 max_root=578 root_sifted_sum=0 sift_na=false leq_true=173
+biodivine-lib-bdd mux n=80 threads=8 wall_ms=1.6 create+drop=0.2 build=1.4 leq=0.0 exists=0.0 restrict=0.0 sift=0.0 (max over threads) fixtures=80 over=0 peak=77 retained=16610 max_root=77 root_sifted_sum=0 sift_na=true leq_true=0
+# set-small load=10.58 10.17 13.35
+cudd-sys next n=68 threads=1 wall_ms=2.6 create+drop=1.7 build=0.5 leq=0.2 exists=0.1 restrict=0.2 sift=0.0 (max over threads) fixtures=68 over=0 peak=5110 retained=9923 max_root=422 root_sifted_sum=0 sift_na=false leq_true=173
+cudd-sys mux n=80 threads=1 wall_ms=10.5 create+drop=1.9 build=0.2 leq=0.0 exists=0.0 restrict=0.0 sift=8.4 (max over threads) fixtures=80 over=0 peak=1022 retained=3133 max_root=76 root_sifted_sum=1253 sift_na=false leq_true=0
+# set-small load=10.58 10.17 13.35
+cudd-sys next n=68 threads=8 wall_ms=6.7 create+drop=5.0 build=0.8 leq=0.3 exists=0.2 restrict=0.3 sift=0.0 (max over threads) fixtures=68 over=0 peak=5110 retained=9923 max_root=422 root_sifted_sum=0 sift_na=false leq_true=173
+cudd-sys mux n=80 threads=8 wall_ms=18.6 create+drop=4.5 build=0.3 leq=0.0 exists=0.0 restrict=0.0 sift=13.9 (max over threads) fixtures=80 over=0 peak=1022 retained=3133 max_root=76 root_sifted_sum=1253 sift_na=false leq_true=0
+# set-large load=10.58 10.17 13.35
+oxidd-bcdd next n=68 threads=1 wall_ms=43.2 create+drop=3.9 build=4.8 leq=30.3 exists=1.4 restrict=2.8 sift=0.0 (max over threads) fixtures=68 over=0 peak=61383 retained=78051 max_root=1946 root_sifted_sum=0 sift_na=false leq_true=274
+oxidd-bcdd mux n=80 threads=1 wall_ms=2111.4 create+drop=9.9 build=0.9 leq=0.0 exists=0.0 restrict=0.0 sift=2100.5 (max over threads) fixtures=80 over=0 peak=487 retained=8229 max_root=165 root_sifted_sum=1805 sift_na=false leq_true=0
+# set-large load=14.05 10.95 13.55
+oxidd-bcdd next n=68 threads=8 wall_ms=74.0 create+drop=24.5 build=6.3 leq=39.3 exists=1.8 restrict=3.9 sift=0.0 (max over threads) fixtures=68 over=0 peak=61383 retained=78051 max_root=1946 root_sifted_sum=0 sift_na=false leq_true=274
+oxidd-bcdd mux n=80 threads=8 wall_ms=3034.8 create+drop=89.7 build=1.1 leq=0.0 exists=0.0 restrict=0.0 sift=2984.0 (max over threads) fixtures=80 over=0 peak=487 retained=8229 max_root=165 root_sifted_sum=1805 sift_na=false leq_true=0
+# set-large load=43.41 17.75 15.73
+oxidd-bdd next n=68 threads=1 wall_ms=61.8 create+drop=7.3 build=10.1 leq=38.8 exists=1.6 restrict=3.8 sift=0.0 (max over threads) fixtures=68 over=3 peak=65536 retained=146301 max_root=1947 root_sifted_sum=0 sift_na=false leq_true=274
+oxidd-bdd mux n=80 threads=1 wall_ms=2664.8 create+drop=23.8 build=1.7 leq=0.0 exists=0.0 restrict=0.0 sift=2639.3 (max over threads) fixtures=80 over=0 peak=973 retained=16378 max_root=166 root_sifted_sum=1891 sift_na=false leq_true=0
+# set-large load=47.09 19.88 16.46
+oxidd-bdd next n=68 threads=8 wall_ms=95.7 create+drop=41.4 build=10.7 leq=41.0 exists=1.9 restrict=5.3 sift=0.0 (max over threads) fixtures=68 over=0 peak=58411 retained=146301 max_root=1947 root_sifted_sum=0 sift_na=false leq_true=274
+oxidd-bdd mux n=80 threads=8 wall_ms=3143.1 create+drop=156.3 build=7.1 leq=0.0 exists=0.0 restrict=0.0 sift=3041.6 (max over threads) fixtures=80 over=0 peak=973 retained=16378 max_root=166 root_sifted_sum=1891 sift_na=false leq_true=0
+# set-large load=55.04 23.37 17.68
+biodivine-lib-bdd next n=68 threads=1 wall_ms=154.5 create+drop=0.4 build=7.8 leq=18.6 exists=0.4 restrict=127.3 sift=0.0 (max over threads) fixtures=68 over=0 peak=1959 retained=158570 max_root=1947 root_sifted_sum=0 sift_na=false leq_true=274
+biodivine-lib-bdd mux n=80 threads=1 wall_ms=2.3 create+drop=0.1 build=2.2 leq=0.0 exists=0.0 restrict=0.0 sift=0.0 (max over threads) fixtures=80 over=0 peak=166 retained=43719 max_root=166 root_sifted_sum=0 sift_na=true leq_true=0
+# set-large load=55.04 23.37 17.68
+biodivine-lib-bdd next n=68 threads=8 wall_ms=226.9 create+drop=0.7 build=11.5 leq=28.7 exists=0.6 restrict=185.1 sift=0.0 (max over threads) fixtures=68 over=0 peak=1959 retained=158570 max_root=1947 root_sifted_sum=0 sift_na=false leq_true=274
+biodivine-lib-bdd mux n=80 threads=8 wall_ms=14.8 create+drop=0.3 build=9.1 leq=0.0 exists=0.0 restrict=0.0 sift=0.0 (max over threads) fixtures=80 over=0 peak=166 retained=43719 max_root=166 root_sifted_sum=0 sift_na=true leq_true=0
+# set-large load=57.12 24.33 18.02
+cudd-sys next n=68 threads=1 wall_ms=10.7 create+drop=2.7 build=4.0 leq=2.0 exists=1.0 restrict=0.9 sift=0.0 (max over threads) fixtures=68 over=0 peak=11242 retained=78119 max_root=1946 root_sifted_sum=0 sift_na=false leq_true=274
+cudd-sys mux n=80 threads=1 wall_ms=29.1 create+drop=2.3 build=0.7 leq=0.0 exists=0.0 restrict=0.0 sift=26.1 (max over threads) fixtures=80 over=0 peak=1022 retained=8309 max_root=165 root_sifted_sum=1945 sift_na=false leq_true=0
+# set-large load=57.12 24.33 18.02
+cudd-sys next n=68 threads=8 wall_ms=20.1 create+drop=7.0 build=7.3 leq=2.1 exists=2.3 restrict=5.3 sift=0.0 (max over threads) fixtures=68 over=0 peak=11242 retained=78119 max_root=1946 root_sifted_sum=0 sift_na=false leq_true=274
+cudd-sys mux n=80 threads=8 wall_ms=36.3 create+drop=4.4 build=0.7 leq=0.0 exists=0.0 restrict=0.0 sift=31.2 (max over threads) fixtures=80 over=0 peak=1022 retained=8309 max_root=165 root_sifted_sum=1945 sift_na=false leq_true=0

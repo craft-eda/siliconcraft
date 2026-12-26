@@ -994,3 +994,10 @@ origin = "generated"
 licence = "Apache-2.0"
 source = "the Word IR of the module ibex_alu of lowRISC Ibex (Apache-2.0) at a896ef22, as the frontend lowers it"
 how = "elaborate the module ibex_alu of the pinned Ibex sources (nix/ibex-src.nix) and print the Word IR text of the result"
+
+[[data]]
+path = "bddcmp/fixtures/**"
+origin = "generated"
+licence = "Apache-2.0 AND SHL-0.51"
+source = "windows of the Bit IR of ibex-small (lowRISC Ibex, Apache-2.0, nix/ibex-src.nix) and cva6.default (PULP CVA6, Solderpad Hardware License 0.51, SC_PULP_BENCH); no RTL text is stored, only AIGER gates over free inputs"
+how = "the ignored test `bdd_fixtures` of sc-synth (`crates/sc-synth/tests/it/bdd_fixtures.rs`), from the Word IR text written by io.write_word, as its header says"
