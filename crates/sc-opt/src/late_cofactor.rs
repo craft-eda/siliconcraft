@@ -18,7 +18,7 @@
 //!   only the cut points are read). A node without one is one unit above its latest fanin
 //!   (`sc_logic::cofactor::settle_arrivals`).
 //!
-//! The margin gate ([`margin_gate`]): the pass acts only when the worst slack of the trial
+//! The margin gate (`margin_gate`): the pass acts only when the worst slack of the trial
 //! (`crate::trial_map::worst_and_period`, the reads of the gate of `relax_area`) is below minus
 //! `logic_opt.late_cofactor_margin` of the longest clock period. A smaller miss is the note
 //! `SYN0945` and no change, before the times of the nodes are read. With no clock period there
