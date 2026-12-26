@@ -22,8 +22,8 @@ Layer 2, see `xtask/layers.toml`; same-layer exceptions: `sc-frontend`, for the 
 
 - An error of `astli` is never dropped: a design with one gives `Failure::Sources` with every finding. Text that its grammar does not cover is an error too.
 - Nothing is left out in silence. What has no form goes through `survey`, and one use fails the whole call with all uses. What has no effect is a finding with `IGNORED`.
-- One op of `astli` has one form. The only patterns that are looked for stand for ops that `astli` has no op for: an element of an array (`row`) and an extension (`extension`). Any other choice of form is a pass of `sc-synth`.
-- `row` must not take a place whose product can lose its top bits: it would name another element.
+- One op of `astli` has one form. The only pattern that is looked for stands for an op that `astli` has no op for: an extension (`extension`). Any other choice of form is a pass of `sc-synth`.
+- A place that is not one row is the product of the index and the width of a row (`place`), with all its bits: a product that loses its top bits would name another place.
 - A value is made only for the runs of bits that something needs, and an assignment is cut where the reads of its signal begin and end. Without this, bits of one word that depend on each other close a cycle (`WRD0104`).
 - A constant operand decides an op by `sc_word::fold::decide`, the rules of the lowering of the exchange. Do not add a rule here.
 - The walks keep their own stack: the depth of an expression comes from the input.

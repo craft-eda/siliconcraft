@@ -110,11 +110,11 @@ impl Needed {
                         }
                     }
                     Op::Parity(of) => need(*of, all(*of)),
-                    Op::Pick { of, at } => {
+                    Op::Pick { of, at, .. } => {
                         need(*of, all(*of));
                         need(*at, all(*at));
                     }
-                    Op::Put { of, at, with } => {
+                    Op::Put { of, at, with, .. } => {
                         for v in [of, at, with] {
                             need(*v, all(*v));
                         }

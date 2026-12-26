@@ -145,3 +145,85 @@ endmodule
         assert_eq!(run(&done.ir, done.tops[0], &[("a", a), ("b", 0)]), y);
     }
 }
+
+/// A write to a part of an element reads the row and writes it back with the part in it, also
+/// where the number of bits of a row is no power of two.
+#[test]
+fn a_part_of_an_element_is_written_as_its_row() {
+    let done = one(
+        "module t (input logic [2:0][4:0] a, input logic [1:0] i, input logic [1:0] d,
+          output logic [2:0][4:0] y);
+  always_comb begin
+    y = a;
+    y[i][2:1] = d;
+  end
+endmodule
+",
+    )
+    .unwrap();
+    let text = print(&done.ir);
+    assert!(
+        text.contains("array_inject") && !text.contains("shl"),
+        "{text}"
+    );
+    let a = 0b01101_10010_10000;
+    for (i, d, y) in [
+        (0, 0b11, 0b01101_10010_10110),
+        (1, 0b10, 0b01101_10100_10000),
+        (2, 0b01, 0b01011_10010_10000),
+        (3, 0b11, a),
+    ] {
+        let inputs = [("a", a), ("i", i), ("d", d)];
+        assert_eq!(run(&done.ir, done.tops[0], &inputs), y, "row {i}");
+    }
+}
+
+/// Two elements from a computed one up are no row: the place is the index times the bits of an
+/// element, with all bits of the product.
+#[test]
+fn a_part_of_two_elements_is_shifted() {
+    let read = "y = a[i +: 2]; end";
+    let write = "y = a; y[i +: 2] = d; end";
+    let cases = [
+        (read, [(0, 0o10), (1, 0o21), (2, 0o32)]),
+        (write, [(1, 0o3650), (2, 0o6510), (3, 0o5210)]),
+    ];
+    for (body, values) in cases {
+        let ty = if body == read { "[5:0]" } else { "[3:0][2:0]" };
+        let done = one(&format!(
+            "module t (input logic [3:0][2:0] a, input logic [1:0] i, input logic [5:0] d,
+          output logic {ty} y);
+  always_comb begin
+    {body}
+endmodule
+"
+        ))
+        .unwrap();
+        let text = print(&done.ir);
+        assert!(!text.contains("array_"), "{text}");
+        for (i, y) in values {
+            let inputs = [("a", 0o3210), ("i", i), ("d", 0o65)];
+            assert_eq!(run(&done.ir, done.tops[0], &inputs), y, "{body} {i}");
+        }
+    }
+}
+
+/// The one element of an array is all of the word, so no array has it as a row.
+#[test]
+fn a_part_of_the_only_element_is_shifted() {
+    let done = one(
+        "module t (input logic [0:0][3:0] a, input logic i, input logic [1:0] d,
+          output logic [0:0][3:0] y);
+  always_comb begin
+    y = a;
+    y[i][2:1] = d;
+  end
+endmodule
+",
+    )
+    .unwrap();
+    for (i, y) in [(0, 0b1101), (1, 0b1001)] {
+        let inputs = [("a", 0b1001), ("i", i), ("d", 0b10)];
+        assert_eq!(run(&done.ir, done.tops[0], &inputs), y, "row {i}");
+    }
+}
