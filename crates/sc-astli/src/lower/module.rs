@@ -87,46 +87,22 @@ pub(super) fn constant(md: &Module, value: Value) -> Option<Vec<Option<bool>>> {
     Some(out)
 }
 
-/// A run of bits that is one of the rows that a word is made of.
-struct Row {
-    /// Which row, counted from the lowest bits.
-    index: Value,
+/// A word as an array of rows.
+struct Rows {
     count: u32,
     width: u32,
 }
 
-/// The row that the `count` bits of `of` from the bit `at` up are: `at` is a product with that
-/// number of bits, `astli`'s form of an element of an array. `None` where the word is no whole
-/// number of rows, and where the product could lose its top bits, as it would then name
-/// another row.
-fn row(md: &Module, of: Value, at: Value, count: u64) -> Option<Row> {
-    let Op::Binary {
-        op: Binary::Mul,
-        lhs: index,
-        rhs,
-    } = md[at].op
-    else {
-        return None;
-    };
-    let factor = constant(md, rhs)?;
-    let factor = factor.iter().enumerate().try_fold(0u64, |sum, (at, bit)| {
-        let bit = u64::from((*bit)?);
-        let place = u32::try_from(at).ok()?;
-        (bit == 0 || place < u64::BITS).then(|| sum | bit.checked_shl(place).unwrap_or(0))
-    })?;
+/// The rows of `row` bits that `of` is made of. `None` where it is no whole number of them, or
+/// one alone.
+fn rows(md: &Module, of: Value, row: u64) -> Option<Rows> {
     let all = md[of].width;
-    if factor != count || count == 0 || !all.is_multiple_of(count) || all == count {
+    if row == 0 || !all.is_multiple_of(row) || all == row {
         return None;
     }
-    let greatest = (1u128.checked_shl(significant(md, index)?)? - 1).checked_mul(count.into())?;
-    let limit = 1u128.checked_shl(u32::try_from(md[at].width).ok()?);
-    if limit.is_some_and(|limit| greatest >= limit) {
-        return None;
-    }
-    Some(Row {
-        index,
-        count: u32::try_from(all / count).ok()?,
-        width: u32::try_from(count).ok()?,
+    Some(Rows {
+        count: u32::try_from(all / row).ok()?,
+        width: u32::try_from(row).ok()?,
     })
 }
 
@@ -178,22 +154,6 @@ fn is_top_bit(md: &Module, bit: Value, mut of: Value) -> bool {
             _ => return false,
         }
     }
-}
-
-/// How many bits of a value there are below the zeros that it is extended with.
-fn significant(md: &Module, value: Value) -> Option<u32> {
-    let mut width = md[value].width;
-    if let Op::Concat(parts) = &md[value].op {
-        for part in parts {
-            let is_zero =
-                constant(md, *part).is_some_and(|bits| bits.iter().all(|bit| *bit == Some(false)));
-            if !is_zero {
-                break;
-            }
-            width -= md[*part].width;
-        }
-    }
-    u32::try_from(width).ok()
 }
 
 /// A width of the Word IR. One that does not fit is given to the Word IR, which refuses it.
@@ -755,26 +715,32 @@ impl Body<'_, '_> {
                 let args = [self.all(*lhs)?, self.all(*rhs)?];
                 self.binary(*op, args, source)
             }
-            Op::Pick { of, at } => {
-                let a = self.all(*of)?;
-                if let Some(row) = row(self.md, *of, *at, value.width) {
-                    let a = self.rows(a, &row, source)?;
-                    let i = self.all(row.index)?;
+            Op::Pick { of, at, row } => {
+                let (a, i) = (self.all(*of)?, self.all(*at)?);
+                if let Some(rows) = rows(self.md, *of, *row).filter(|_| value.width == *row) {
+                    let a = self.array(a, &rows, source)?;
                     return self.value(OpSpec::ArrayGet { a, i }, source);
                 }
-                let (start, width) = (self.all(*at)?, width(value.width));
+                let (start, width) = (self.place(i, *row, 0, source)?, width(value.width));
                 self.value(OpSpec::Shiftx { a, start, width }, source)
             }
-            Op::Put { of, at, with } => {
-                let (a, v) = (self.all(*of)?, self.all(*with)?);
-                if let Some(row) = row(self.md, *of, *at, self.md[*with].width) {
-                    let a = self.rows(a, &row, source)?;
-                    let i = self.all(row.index)?;
+            Op::Put {
+                of,
+                at,
+                row,
+                low,
+                with,
+            } => {
+                let (a, i, v) = (self.all(*of)?, self.all(*at)?, self.all(*with)?);
+                let end = low + self.md[*with].width;
+                if let Some(rows) = rows(self.md, *of, *row).filter(|_| end <= *row) {
+                    let a = self.array(a, &rows, source)?;
+                    let v = self.within([a, i, v], (*low, end), *row, source)?;
                     let a = self.value(OpSpec::ArrayInject { a, i, v }, source)?;
                     let to = Ty::Int(width(value.width));
                     return self.value(OpSpec::Bitcast { a, to }, source);
                 }
-                let at = self.all(*at)?;
+                let at = self.place(i, *row, *low, source)?;
                 self.put([a, at, v], source)
             }
             _ => self.apart(id, (0, value.width)),
@@ -810,13 +776,54 @@ impl Body<'_, '_> {
         }
     }
 
-    /// A word as an array of rows.
-    fn rows(&mut self, a: ValueId, row: &Row, source: Source) -> Made<ValueId> {
+    fn array(&mut self, a: ValueId, rows: &Rows, source: Source) -> Made<ValueId> {
         let to = Ty::Array {
-            len: row.count,
-            elem: row.width,
+            len: rows.count,
+            elem: rows.width,
         };
         self.value(OpSpec::Bitcast { a, to }, source)
+    }
+
+    /// The row `i` of the array `a` with `v` as its bits from `low` to `end`: `v` itself where it
+    /// is the whole row.
+    fn within(
+        &mut self,
+        [a, i, v]: [ValueId; 3],
+        (low, end): (u64, u64),
+        row: u64,
+        source: Source,
+    ) -> Made<ValueId> {
+        if (low, end) == (0, row) {
+            return Ok(v);
+        }
+        let old = self.value(OpSpec::ArrayGet { a, i }, source)?;
+        let mut parts = Vec::new();
+        if end < row {
+            parts.push(self.extract(old, (end, row - end), source)?);
+        }
+        parts.push(v);
+        if low > 0 {
+            parts.push(self.extract(old, (0, low), source)?);
+        }
+        self.concat(&parts, source)
+    }
+
+    /// The bit `low` of the row `i`, as wide as it takes to keep the top bits of the product:
+    /// the place is below `2^n * max(row, low)` for an `i` of `n` bits.
+    fn place(&mut self, i: ValueId, row: u64, low: u64, source: Source) -> Made<ValueId> {
+        if (row, low) == (1, 0) {
+            return Ok(i);
+        }
+        let wide = self.build.ir.value_width(i) + row.max(low).ilog2() + 1;
+        let number = |n: u64| move |bit: u32| n.checked_shr(bit).is_some_and(|n| n & 1 == 1);
+        let i = self.zext(i, wide, source)?;
+        let row = self.constant(wide, number(row), source)?;
+        let at = self.nary(OpKind::Mul, &[i, row], source)?;
+        if low == 0 {
+            return Ok(at);
+        }
+        let low = self.constant(wide, number(low), source)?;
+        self.nary(OpKind::Add, &[at, low], source)
     }
 
     /// `of` with the bits of `with` in place of its own from the bit `at` up: a mask of the width

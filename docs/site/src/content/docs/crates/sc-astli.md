@@ -34,8 +34,9 @@ No command uses the crate. SystemVerilog designs are read through `sc-slang` and
 | Register, latch | `reg`, `latch` with the name of its bits; a clock or reset of the other edge is inverted |
 | Asynchronous reset | `reg` with a constant reset value; an undefined bit of it is 0, with a finding |
 | Array of instances | One instance for each element, `name[i]` |
-| Part of a value at a computed place | `array_get` when the place is an index times the width of the part, else `shiftx` |
-| Value with a part replaced | `array_inject` in the same case, else a mask and the part, both shifted |
+| Row of a value at an index | `array_get`; `shiftx` for a part that is not one row |
+| Value with a row or a part of a row replaced | `array_inject`; for a part of a row, of the row that `array_get` reads with the part in it |
+| Value with another part replaced at an index | A mask and the part, both shifted |
 | Concatenation with zeros on top, or with copies of the top bit | `zext`, `sext` |
 | Bits that nothing drives | `undef`, with a finding |
 
