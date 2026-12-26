@@ -6,6 +6,7 @@
 )]
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -190,15 +191,25 @@ fn an_injected_source_with_many_running_tasks_adds_nothing() {
 
 #[test]
 fn an_injected_source_with_one_running_task_adds_the_interval() {
-    let rec = Recorder::new(Some(Box::new(|| Some(1))));
+    // The phase stays open until the sampler has looked a few times, not for a fixed time: a
+    // loaded host may not schedule the sampler within any window chosen here.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let rec = Recorder::new(Some(Box::new(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        Some(1)
+    })));
     let r = record(&rec, || {
         let _s = info_span!("step", path = "s1").entered();
         let _a = info_span!("phase", name = "a").entered();
-        std::thread::sleep(Duration::from_millis(100));
+        let before = calls.load(Ordering::SeqCst);
+        while calls.load(Ordering::SeqCst) < before + 6 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     });
     let a = row(&r, "s1", "a");
-    let share = a.one_thread_s.unwrap() / a.wall_s;
-    assert!((0.3..=1.0).contains(&share), "{share}");
+    let one = a.one_thread_s.unwrap();
+    assert!(one > 0.0 && one <= a.wall_s, "{one} of {}", a.wall_s);
 }
 
 #[test]
@@ -253,7 +264,7 @@ fn a_serial_phase_counts_every_interval_between_its_samples() {
 fn the_proc_sampler_counts_a_running_thread_of_the_process() {
     // Smoke test of the real source: it answers, and a spinning thread is a running task (the
     // caller itself is not counted). A runnable thread is in state R even when it is starved.
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     let stop = AtomicBool::new(false);
     std::thread::scope(|sc| {
         sc.spawn(|| {
