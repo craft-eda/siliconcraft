@@ -560,12 +560,15 @@ impl Pass<'_> {
             };
             let (own_failed, win_failed): (Vec<usize>, Vec<usize>) =
                 failed.iter().partition(|&&i| own.binary_search(&i).is_ok());
+            let mut gave_up = !own_failed.is_empty();
             bad.extend(own_failed);
             if win_failed.is_empty() {
                 break placed;
             }
             // A window cell that fits nowhere: the changed cell nearest to it gives up its
-            // place in this pass, and the tile runs again with more room.
+            // place in this pass, and the tile runs again with more room. It also runs again
+            // when more window cells failed than there are changed cells left: only a run with
+            // no changed cell to take out shows that the window cells were not legal.
             for w in win_failed {
                 let near = own
                     .iter()
@@ -579,6 +582,9 @@ impl Pass<'_> {
                         )
                     });
                 let Some(c) = near else {
+                    if gave_up {
+                        break;
+                    }
                     return Err(Diagnostic::new(
                         NO_SEGMENT,
                         format!(
@@ -589,6 +595,7 @@ impl Pass<'_> {
                     ));
                 };
                 bad.push(c);
+                gave_up = true;
             }
             todo.retain(|i| !bad.contains(i));
         };

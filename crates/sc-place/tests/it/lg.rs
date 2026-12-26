@@ -1061,6 +1061,40 @@ fn window_scope_grows_once_then_falls_back_to_the_nearest_free_site() {
 }
 
 #[test]
+fn window_scope_more_window_cells_without_room_than_changed_cells_runs_again() {
+    // Row 0 is full of four cells of width 4 and the one changed cell d, of width 8, lands on
+    // two of them. With d in the row two window cells have no room. d gives up its place, the
+    // tile runs again without it and the four cells stay; d goes to row 4.
+    let p = parts(
+        &[
+            ("d", 8, 0, 0),
+            ("a", 4, 0, 0),
+            ("b", 4, 4, 0),
+            ("c", 4, 8, 0),
+            ("e", 4, 12, 0),
+        ],
+        &[],
+        &[(0, 16), (4, 16)],
+    );
+    let (m, _) = model(&design(&p));
+    let only = flags(&m, &["d"]);
+    let (pos, orient, stats) = run(
+        &m,
+        Scope::Window {
+            changed: &only,
+            held: &none(&m),
+            window: win(16, 0, 4, 16),
+        },
+    );
+    assert_eq!(stats.fallbacks, 1);
+    assert_eq!(at(&m, &pos, "d").1, 4);
+    for (n, x) in [("a", 0), ("b", 4), ("c", 8), ("e", 12)] {
+        assert_eq!(at(&m, &pos, n), (x, 0), "{n}");
+    }
+    assert_legal(&m, &pos, &orient);
+}
+
+#[test]
 fn window_scope_result_is_legal_and_the_same_at_1_8_and_16_threads() {
     let p = common::synthetic(3000, 5);
     let (m, _) = model(&design(&p));
