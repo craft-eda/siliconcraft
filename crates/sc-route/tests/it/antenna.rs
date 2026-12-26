@@ -710,7 +710,7 @@ fn a_hop_end_that_overlaps_a_cut_of_the_net_in_part_is_not_made() {
                 let (a, b) = (c.1, e.1);
                 let apart =
                     a.hi.x < b.lo.x || b.hi.x < a.lo.x || a.hi.y < b.lo.y || b.hi.y < a.lo.y;
-                assert!(apart || a == b, "{:?} meets {:?}", a, b);
+                assert!(apart || a == b, "{a:?} meets {b:?}");
             }
         }
     }
