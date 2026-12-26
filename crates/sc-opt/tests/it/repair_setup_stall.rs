@@ -13,6 +13,8 @@ use sc_libbuild::netlist_text::NetlistText;
 use sc_opt::engine::RepairSetup;
 use sc_pass::{NoCheck, run_pass};
 
+use crate::netlist_host::print_at;
+
 /// The knobs the pass reads, at their defaults.
 fn knob_defs() -> Vec<KnobDef> {
     let mut k = Vec::new();
@@ -181,4 +183,50 @@ fn the_changes_of_a_step_leave_out_a_stall_round_that_was_taken_back() {
     // The same design from the same start: the report counts the same area, with the area
     // of the search before the round that is gone and nothing of the round.
     assert_eq!(r.area_fp, one.area_fp);
+}
+
+/// The printed result of the case `name` of `tests/passes/repair_setup` at one and at eight
+/// threads: the same text, with the note `note` in it. The `RUN:` line of the case names its
+/// own thread count, which is left out here.
+fn same_at_one_and_eight(name: &str, note: &str) {
+    let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let dir = Path::new(&root).join("tests/passes/repair_setup");
+    let text = std::fs::read_to_string(dir.join(name)).unwrap();
+    let line = text
+        .lines()
+        .find_map(|l| l.strip_prefix("# RUN: "))
+        .unwrap();
+    let (run, _) = line.rsplit_once(" threads=").unwrap();
+    let mut input = text
+        .lines()
+        .filter(|l| !l.starts_with("# "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    input.push('\n');
+    let one = print_at(&format!("{run} threads=1"), &input, name, &dir);
+    let eight = print_at(&format!("{run} threads=8"), &input, name, &dir);
+    assert!(one.contains(note), "{one}");
+    assert_eq!(one, eight);
+}
+
+/// The design-rule repair of a stall round and the second judgement give the same design,
+/// notes and rows at any thread count.
+#[test]
+fn a_stall_round_kept_by_its_design_rule_repair_is_the_same_at_one_and_eight_threads() {
+    same_at_one_and_eight(
+        "a_stall_round_that_breaks_a_design_rule_gets_the_design_rule_repair_and_is_kept.sn",
+        "// diag OPT0255: the rebuffer where the main phase stalled and the repair after it left \
+         the design with 1 design-rule violations, 0 before: the design-rule repair runs",
+    );
+}
+
+/// A round that is taken back after its design-rule repair leaves the same design, notes and
+/// rows at any thread count.
+#[test]
+fn a_stall_round_taken_back_after_its_design_rule_repair_is_the_same_at_one_and_eight_threads() {
+    same_at_one_and_eight(
+        "a_stall_round_whose_design_rule_repair_costs_its_gain_is_taken_back.sn",
+        "3 design-rule violations before and worst slack -662.580 ps, total negative slack \
+         -7775.461 ps, 4 design-rule violations after (worst slack -936.380 ps",
+    );
 }
