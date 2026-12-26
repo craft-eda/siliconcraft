@@ -224,7 +224,9 @@ pub const CODES: &[CodeInfo] = &[
                       failed, a shell \
                       command on the far side exited with a status that is not 0, the engine \
                       printed no pid when it was started, or a script printed output that is not \
-                      its form. The message has the command and the tail of its standard error. \
+                      its form. The message has the command and the tail of its standard error; \
+                      an engine that printed no pid also has the exit status and the output of \
+                      the script that starts it. \
                       A job that was already started goes on. Severity: error.",
     },
     CodeInfo {
