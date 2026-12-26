@@ -26,6 +26,11 @@
 #                                 # both minima
 #   asap7_mvt_period_ps, asap7_mvt_period_source  # the period of the multi-Vt ASAP7 kit
 # A minimum, a best period and a relaxed period each go with their source.
+#   sky130_clock_ps = { clk = 50000, tck = 100000 }   # the period of each clock by name (the
+#                                 # first clock is `sky130_period_ps`), for a variant whose clocks
+#                                 # are not scaled from the first one by published frequencies
+#   sky130_clock_groups = [["clk"], ["tck"]]  # the clocks that are asynchronous to each other:
+#                                 # one `set_clock_groups -asynchronous` with a `-group` for each
 
 [[period]]
 variant = "opentitan.earlgrey"
@@ -38,8 +43,10 @@ source = "upstream MAIN_TCK_TARGET_PERIOD (chip_earlgrey_asic.sdc:40), 100 MHz c
 [[period]]
 variant = "occamy.q2c2_blocks"
 sky130_period_ps = 43000
+sky130_clock_ps = { clk_i = 43000, clk_periph_i = 143333 }
+sky130_clock_groups = [["clk_i"], ["clk_periph_i"]]
 asap7_period_ps = 2000
-source = "occamy designs/occamy/design.toml (rtl-bench 0.2.0): clk_i 1000 MHz and clk_periph_i 300 MHz for GF12LP+, not a period for these PDKs; chosen for these PDKs: the periods of snitch_cluster.occamy (same cluster tile; 43 ns sky130 as the row of snitch_cluster.occamy above, 2 ns ASAP7 from the constraint file of its package), not measured; clk_periph_i keeps the upstream ratio of 1000 to 300"
+source = "occamy designs/occamy/design.toml (rtl-bench 0.2.0): clk_i 1000 MHz and clk_periph_i 300 MHz for GF12LP+, not a period for these PDKs; chosen for these PDKs: the periods of snitch_cluster.occamy (same cluster tile; 43 ns sky130 as the row of snitch_cluster.occamy above, 2 ns ASAP7 from the constraint file of its package), not measured; clk_periph_i keeps the upstream ratio of 1000 to 300; since 2026-12-26 the two clocks are in groups of their own (`set_clock_groups -asynchronous`), so the results and the CPU limit recorded before are for another constraint and not comparable"
 
 [[period]]
 variant = "ara.default"
@@ -235,3 +242,104 @@ variant = "snitch_cluster.default_blocks"
 cells = 2000000
 sky130_period_ps = 47000
 source = "v0, 2026-12-20, main 4fb3dbb19e: derived from snitch_cluster.default (same design, the core complex a block), its period of 47 ns, not measured; not from the package"
+
+[[period]]
+variant = "blackparrot.unicore"
+sky130_period_ps = 50000
+source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "bsg-manycore.pod_1x1_4x2y"
+sky130_period_ps = 50000
+source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "bsg-manycore.pod_1x1"
+sky130_period_ps = 50000
+source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "caliptra.core"
+sky130_period_ps = 50000
+source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "microwatt.core"
+sky130_period_ps = 50000
+source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "neorv32.default"
+sky130_period_ps = 50000
+source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "vortex.default"
+sky130_period_ps = 50000
+source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "wally.rv64gc"
+sky130_period_ps = 50000
+source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "naxriscv.rv64"
+sky130_period_ps = 100000
+source = "chosen and relaxed, not published, 2026-12-26: 100 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "boom.smallv3"
+sky130_period_ps = 100000
+sky130_clock_ps = { uncore_clk = 100000, jtag_tck = 100000, serial_tl_clk = 100000 }
+sky130_clock_groups = [ ["uncore_clk"], ["jtag_tck"], ["serial_tl_clk"] ]
+source = "chosen and relaxed, not published, 2026-12-26: 100 ns on every clock, the three clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "gemmini.rocket16x16"
+sky130_period_ps = 100000
+sky130_clock_ps = { uncore_clk = 100000, jtag_tck = 100000, serial_tl_clk = 100000 }
+sky130_clock_groups = [ ["uncore_clk"], ["jtag_tck"], ["serial_tl_clk"] ]
+source = "chosen and relaxed, not published, 2026-12-26: 100 ns on every clock, the three clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "saturn.rocketv256d128"
+sky130_period_ps = 100000
+sky130_clock_ps = { uncore_clk = 100000, jtag_tck = 100000, serial_tl_clk = 100000 }
+sky130_clock_groups = [ ["uncore_clk"], ["jtag_tck"], ["serial_tl_clk"] ]
+source = "chosen and relaxed, not published, 2026-12-26: 100 ns on every clock, the three clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "xiangshan.minimal"
+sky130_period_ps = 100000
+sky130_clock_ps = { clk = 100000, rtc_clk = 100000, jtag_tck = 100000 }
+sky130_clock_groups = [ ["clk"], ["rtc_clk"], ["jtag_tck"] ]
+source = "chosen and relaxed, not published, 2026-12-26: 100 ns on every clock, the three clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "taxi.eth_phy_10g"
+sky130_period_ps = 50000
+sky130_clock_ps = { tx_clk = 50000, rx_clk = 50000 }
+sky130_clock_groups = [ ["tx_clk"], ["rx_clk"] ]
+source = "chosen and relaxed, not published, 2026-12-26: 50 ns on every clock, the two clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "taxi.kc705_gmii"
+sky130_period_ps = 50000
+sky130_clock_ps = { clk = 50000, clk90 = 50000, sfp_gmii_clk = 50000, phy_sgmii_clk = 50000, phy_rgmii_rx_clk = 50000, phy_gmii_rx_clk = 50000, phy_gmii_tx_clk = 50000 }
+sky130_clock_groups = [ ["clk", "clk90"], ["sfp_gmii_clk"], ["phy_sgmii_clk"], ["phy_rgmii_rx_clk"], ["phy_gmii_rx_clk"], ["phy_gmii_tx_clk"] ]
+source = "chosen and relaxed, not published, 2026-12-26: 50 ns on every clock; clk and clk90 have the same period and one group, with no phase shift because the package states none, each other clock a group of its own; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "occamy.q2c2"
+sky130_period_ps = 43000
+sky130_clock_ps = { clk_i = 43000, clk_periph_i = 143333 }
+sky130_clock_groups = [ ["clk_i"], ["clk_periph_i"] ]
+source = "chosen and relaxed, not published, 2026-12-26: clk_i 43 ns as the row of occamy.q2c2_blocks and clk_periph_i at the upstream ratio of 1000 to 300 (143.333 ns), the two clocks in groups of their own; a search of occamy_top.sv of both configurations finds the four crossings in `axi_cdc` (from_soc, to_soc, periph) and `reg_cdc` (hbm_xbar_cfg) and no other instance with both clocks; the single signals between instances of the two domains (interrupts, debug request) were not traced; no tool measured it, it only gives the flows a clock to synthesise against"
+
+[[period]]
+variant = "occamy.full"
+sky130_period_ps = 43000
+sky130_clock_ps = { clk_i = 43000, clk_periph_i = 143333 }
+sky130_clock_groups = [ ["clk_i"], ["clk_periph_i"] ]
+source = "chosen and relaxed, not published, 2026-12-26: clk_i 43 ns as the row of occamy.q2c2_blocks and clk_periph_i at the upstream ratio of 1000 to 300 (143.333 ns), the two clocks in groups of their own; a search of occamy_top.sv of both configurations finds the four crossings in `axi_cdc` (from_soc, to_soc, periph) and `reg_cdc` (hbm_xbar_cfg) and no other instance with both clocks; the single signals between instances of the two domains (interrupts, debug request) were not traced; no tool measured it, it only gives the flows a clock to synthesise against"

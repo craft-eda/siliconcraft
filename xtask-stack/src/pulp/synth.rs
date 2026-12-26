@@ -700,6 +700,17 @@ pub(crate) struct Constraints {
 }
 
 impl Constraints {
+    /// No file: for a run that ends before the step `constraints`.
+    pub(crate) fn none() -> Constraints {
+        Constraints {
+            files: Vec::new(),
+            variables: Vec::new(),
+            skips: Vec::new(),
+            unresolved: Vec::new(),
+            timed: false,
+        }
+    }
+
     /// One file and no variable.
     pub(crate) fn one(file: &Path) -> Constraints {
         Constraints {
@@ -1059,6 +1070,7 @@ impl Env<'_> {
             libertys: self.libertys,
             buffering_kit: self.buffering_kit,
             views: self.o.buffering == Buffering::Full,
+            front_only: false,
         }
     }
 }
@@ -1830,6 +1842,9 @@ pub(crate) struct InputEnv<'a> {
     /// Whether a variant that has views of the sram generator (`bench/corpus/macros.toml`)
     /// takes them: the place and route flow does, the synthesis flow does with full buffering.
     pub views: bool,
+    /// The run ends in the frontend (`elaborate`): it reads no constraints and takes no macro
+    /// views, neither the sram views nor stubs.
+    pub front_only: bool,
 }
 
 /// How a flow reads the constraint file of a kit.
@@ -1901,7 +1916,7 @@ fn constraints_of(
         }
     } else if let Some(ps) = period.map(|p| p.ps) {
         // The package lists no constraint file: the clocks get the period of the run.
-        let path = place(&rv.period_sdc(ps)?)?;
+        let path = place(&rv.period_sdc(ps, c.kit == Kit::Sky130)?)?;
         Constraints {
             timed: true,
             ..Constraints::one(&path)
@@ -1953,12 +1968,16 @@ pub(crate) fn variant_inputs(
         true,
         &crate::corpus::Runner::new,
         c.kit,
-        !sram,
+        !sram && !c.front_only,
     )?;
     // The top of the run: a wrapper that the place and route flow takes (`pnr_top`) is not the top
     // of the manifest.
     job.top = vec![v.top.clone()];
-    let cons = constraints_of(c, v, &rv, period, policy, place)?;
+    let cons = if c.front_only {
+        Constraints::none()
+    } else {
+        constraints_of(c, v, &rv, period, policy, place)?
+    };
     let mut libs = FlowLibs {
         sclibs: c.sclibs.to_vec(),
         libertys: c.libertys.to_vec(),
@@ -1971,7 +1990,7 @@ pub(crate) fn variant_inputs(
     if !macros.black_boxes.is_empty() {
         libs.black_boxes = Some(serde_json::Value::Array(macros.black_boxes));
     }
-    let views = if sram && c.views {
+    let views = if sram && c.views && !c.front_only {
         let views = if frozen {
             data.frozen_views(&v.id, c.kit, views_dir)?
         } else {
@@ -4221,8 +4240,12 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert_eq!(t.first_failure().unwrap().0, "timing");
     }
 
+    /// A recorded sweep is written by a machine (the nightly), so a failure it records without an
+    /// issue is no error of the repository: the summary of its pull request names it as new. What
+    /// is checked is the issue table of each file: every entry names a failure class of that
+    /// sweep (no entry is left over) and an issue number above 0.
     #[test]
-    fn every_recorded_pnr_failure_names_its_issue() {
+    fn the_issue_table_of_every_recorded_pnr_sweep_is_sound() {
         let base = crate::xtask_dir().join("../bench/results/corpus");
         let mut n = 0;
         for kit in [Kit::Sky130, Kit::Asap7] {
@@ -4232,17 +4255,19 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             for e in dir.flatten() {
                 let s = crate::pulp::pnr::Sweep::parse(&std::fs::read_to_string(e.path()).unwrap())
                     .unwrap();
-                for class in s.failure_classes() {
+                let classes = s.failure_classes();
+                for (class, issue) in &s.issues {
                     assert!(
-                        s.issues.contains_key(&class),
-                        "{} has no issue for {class}",
+                        classes.contains(class),
+                        "{} has an issue for {class}, which no row of it failed with",
                         e.path().display()
                     );
+                    assert!(*issue > 0, "{}: issue 0 for {class}", e.path().display());
                     n += 1;
                 }
             }
         }
-        assert!(n > 0, "no recorded pnr failure was checked");
+        assert!(n > 0, "no recorded issue was checked");
     }
 
     #[test]

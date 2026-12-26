@@ -650,6 +650,8 @@ impl Overlay {
                 .collect();
             // A derived variant without a row of its own takes the periods of its base and says so.
             v.take_row(&PeriodEntry::none());
+            v.sky130_clock_ps.clone_from(&base.sky130_clock_ps);
+            v.sky130_clock_groups.clone_from(&base.sky130_clock_groups);
             if let Some(p) = periods.period.iter().find(|e| e.variant == d.id) {
                 v.sky130_period_ps = p.sky130_period_ps;
                 if p.asap7_period_ps.is_some() {
@@ -723,6 +725,16 @@ pub(crate) struct PeriodEntry {
     pub asap7_mvt_period_ps: Option<u64>,
     #[serde(default)]
     pub asap7_mvt_period_source: Option<String>,
+    /// The period in ps of each clock of the variant on sky130, by clock name, for a variant
+    /// whose clocks are not scaled from the first one by published frequencies. The first clock
+    /// takes `sky130_period_ps`, so its entry is the same value.
+    #[serde(default)]
+    pub sky130_clock_ps: BTreeMap<String, u64>,
+    /// The groups of clocks that are asynchronous to each other on sky130, each a list of clock
+    /// names (the generated constraint file has one `set_clock_groups -asynchronous` with a
+    /// `-group` for each).
+    #[serde(default)]
+    pub sky130_clock_groups: Vec<Vec<String>>,
 }
 
 impl PeriodEntry {
@@ -747,6 +759,8 @@ impl PeriodEntry {
             pnr_relaxed_source: None,
             asap7_mvt_period_ps: None,
             asap7_mvt_period_source: None,
+            sky130_clock_ps: BTreeMap::new(),
+            sky130_clock_groups: Vec::new(),
         }
     }
 }
@@ -1014,6 +1028,12 @@ pub(crate) struct Variant {
     pub asap7_mvt_period_ps: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asap7_mvt_period_source: Option<String>,
+    /// The sky130 period in ps of each clock, by clock name (`sky130_clock_ps` of the row).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sky130_clock_ps: BTreeMap<String, u64>,
+    /// The groups of clocks that are asynchronous to each other on sky130.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sky130_clock_groups: Vec<Vec<String>>,
     /// The sources the flow reads from a copy of the corpus (`[[source]]` of the overlay).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_copies: Vec<SourceCopy>,
@@ -1051,6 +1071,8 @@ impl Variant {
         self.asap7_mvt_period_ps = e.asap7_mvt_period_ps;
         self.asap7_mvt_period_source
             .clone_from(&e.asap7_mvt_period_source);
+        self.sky130_clock_ps.clone_from(&e.sky130_clock_ps);
+        self.sky130_clock_groups.clone_from(&e.sky130_clock_groups);
     }
 
     /// The CPU time limit of the synthesis sweep for `kit` (`sky130` or `asap7`), when the
@@ -1148,24 +1170,31 @@ impl Variant {
     }
 
     /// The constraint file of a variant whose package lists none: one `create_clock` for each
-    /// clock port (times in ns, the unit of an SDC file). The first clock has `period_ps`; each
-    /// further clock keeps the ratio of the frequencies the package states (the period of the
-    /// first times its frequency over the frequency of the clock), rounded to a whole ps.
+    /// clock port (times in ns, the unit of an SDC file). The first clock has `period_ps`. A
+    /// further clock has the period its row gives (`sky130_clock_ps`, on sky130 when `sky130`
+    /// is set), else keeps the ratio of the frequencies the package states (the period of the
+    /// first times its frequency over the frequency of the clock), rounded to a whole ps. On
+    /// sky130 the groups of the row (`sky130_clock_groups`) become one
+    /// `set_clock_groups -asynchronous`.
     ///
     /// # Errors
-    /// The variant has no clock, or a clock after the first has no stated frequency.
-    pub(crate) fn period_sdc(&self, period_ps: u64) -> Result<String> {
+    /// The variant has no clock, or a clock after the first has neither a period in its row nor
+    /// a stated frequency.
+    pub(crate) fn period_sdc(&self, period_ps: u64, sky130: bool) -> Result<String> {
         let main = self
             .clocks
             .first()
             .with_context(|| format!("{} has no clock to give a period", self.id))?;
         let mut text = format!(
-            "# The clocks of {}: {} ps on {}, the others in the ratio of the frequencies the package states.\n",
+            "# The clocks of {}: {} ps on {}, the others as their row or the frequencies the package states.\n",
             self.id, period_ps, main.name
         );
         for (i, c) in self.clocks.iter().enumerate() {
+            let own = sky130.then(|| self.sky130_clock_ps.get(&c.name)).flatten();
             let ps = if i == 0 {
                 period_ps
+            } else if let Some(ps) = own {
+                *ps
             } else {
                 let (Some(m), Some(f)) = (main.reference.first(), c.reference.first()) else {
                     bail!(
@@ -1187,6 +1216,20 @@ impl Variant {
                 ps / 1000,
                 ps % 1000,
             );
+        }
+        if sky130 && !self.sky130_clock_groups.is_empty() {
+            let groups: Vec<String> = self
+                .sky130_clock_groups
+                .iter()
+                .map(|g| {
+                    let clocks: Vec<String> = g
+                        .iter()
+                        .map(|n| format!("[get_clocks {{{n}}}]"))
+                        .collect();
+                    format!("-group [list {}]", clocks.join(" "))
+                })
+                .collect();
+            let _ = writeln!(text, "set_clock_groups -asynchronous {}", groups.join(" "));
         }
         Ok(text)
     }
@@ -1225,6 +1268,30 @@ impl Variant {
     }
 }
 
+/// The clock periods and groups of the row name clocks of the variant, a period is above 0 and
+/// a clock is in one group at most.
+fn check_clock_rows(v: &Variant) -> Result<()> {
+    let known = |n: &str| v.clocks.iter().any(|c| c.name == n);
+    for (n, ps) in &v.sky130_clock_ps {
+        if !known(n) {
+            bail!("variant {}: sky130_clock_ps names no clock `{n}`", v.id);
+        }
+        if *ps == 0 {
+            bail!("variant {}: the period of clock `{n}` is 0", v.id);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for n in v.sky130_clock_groups.iter().flatten() {
+        if !known(n) {
+            bail!("variant {}: sky130_clock_groups names no clock `{n}`", v.id);
+        }
+        if !seen.insert(n.as_str()) {
+            bail!("variant {}: clock `{n}` is in two clock groups", v.id);
+        }
+    }
+    Ok(())
+}
+
 impl Manifest {
     /// Parses a manifest and checks its ids and periods.
     pub(crate) fn parse(text: &str) -> Result<Manifest> {
@@ -1253,6 +1320,7 @@ impl Manifest {
             if v.sky130_period_ps == Some(0) || v.asap7_period_ps == Some(0) {
                 bail!("variant {}: a period is 0", v.id);
             }
+            check_clock_rows(v)?;
             if (!v.sdc_variables.is_empty() || !v.sdc_kit_variables.is_empty()) && v.sdc.is_empty()
             {
                 bail!("variant {}: Tcl variables without constraint files", v.id);
@@ -1945,7 +2013,7 @@ mod tests {
         let (ps, source) = (p.ps, p.source);
         assert_eq!(ps, 43000);
         assert!(source.contains("snitch_cluster.occamy"), "{source}");
-        let sdc = v.period_sdc(ps).unwrap();
+        let sdc = v.period_sdc(ps, false).unwrap();
         println!("{sdc}");
         assert!(sdc.contains("create_clock -name clk_i -period 43.000 [get_ports {clk_i}]"));
         assert!(
@@ -1976,7 +2044,7 @@ mod tests {
             clock("clk_i", Some(1000.0)),
             clock("clk_periph_i", Some(300.0)),
         ];
-        let text = v.period_sdc(43000).unwrap();
+        let text = v.period_sdc(43000, false).unwrap();
         assert!(
             text.contains("create_clock -name clk_i -period 43.000 [get_ports {clk_i_p}]\n"),
             "{text}"
@@ -1988,18 +2056,20 @@ mod tests {
             "{text}"
         );
         v.clocks[1].reference.clear();
-        let e = format!("{:#}", v.period_sdc(43000).unwrap_err());
+        let e = format!("{:#}", v.period_sdc(43000, false).unwrap_err());
         assert!(
             e.contains("a.v: clock clk_periph_i has no frequency in the package"),
             "{e}"
         );
         v.clocks.clear();
-        assert!(v.period_sdc(1).is_err());
+        assert!(v.period_sdc(1, false).is_err());
     }
 
     fn variant(id: &str) -> Variant {
         let (design, _) = id.split_once('.').unwrap();
         Variant {
+            sky130_clock_ps: BTreeMap::new(),
+            sky130_clock_groups: Vec::new(),
             id: id.into(),
             design: design.into(),
             name: "D".into(),
@@ -3145,7 +3215,7 @@ reason = "whole file"
             (7, "stale")
         );
         assert_eq!(v.sdc_defects.len(), 2);
-        let sdc = v.period_sdc(1000).unwrap_err().to_string();
+        let sdc = v.period_sdc(1000, false).unwrap_err().to_string();
         assert!(sdc.contains("no frequency"), "{sdc}");
         // The manifest of the variant survives its text.
         assert_eq!(Manifest::parse(&m.text().unwrap()).unwrap(), m);
@@ -3192,7 +3262,7 @@ reason = "whole file"
             period_ps: BTreeMap::new(),
             reference: Vec::new(),
         }];
-        let text = v.period_sdc(1500).unwrap();
+        let text = v.period_sdc(1500, false).unwrap();
         assert!(
             text.contains("create_clock -name virt -period 1.500\n"),
             "{text}"

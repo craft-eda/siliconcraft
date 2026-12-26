@@ -72,6 +72,8 @@ single_unit = false
 slang_flags = []
 frontend_flags = []
 resets = ["reset_i"]
+sky130_period_ps = 50000
+period_source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [variant.defines]
 BP_CFG_FLOWVAR = "e_bp_unicore_cfg"
@@ -126,6 +128,9 @@ single_unit = false
 slang_flags = ["--timescale=1ns/1ps"]
 frontend_flags = []
 resets = ["reset_io"]
+sky130_period_ps = 100000
+period_source = "chosen and relaxed, not published, 2026-12-26: 100 ns on every clock, the three clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
+sky130_clock_groups = [["uncore_clk"], ["jtag_tck"], ["serial_tl_clk"]]
 
 [variant.defines]
 SYNTHESIS = "1"
@@ -232,6 +237,11 @@ port = "jtag_TCK"
 name = "serial_tl_clk"
 port = "serial_tl_0_clock_in"
 
+[variant.sky130_clock_ps]
+jtag_tck = 100000
+serial_tl_clk = 100000
+uncore_clk = 100000
+
 [[variant]]
 id = "bsg-manycore.pod_1x1_4x2y"
 design = "bsg-manycore"
@@ -246,6 +256,8 @@ single_unit = false
 slang_flags = ["-Wno-index-oob"]
 frontend_flags = []
 resets = []
+sky130_period_ps = 50000
+period_source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [variant.defines]
 SYNTHESIS = "1"
@@ -319,6 +331,8 @@ single_unit = false
 slang_flags = ["-Wno-index-oob"]
 frontend_flags = []
 resets = []
+sky130_period_ps = 50000
+period_source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [variant.defines]
 SYNTHESIS = "1"
@@ -401,6 +415,8 @@ single_unit = true
 slang_flags = ["--allow-toplevel-iface-ports"]
 frontend_flags = []
 resets = ["cptra_rst_b", "cptra_pwrgood"]
+sky130_period_ps = 50000
+period_source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [variant.defines]
 CALIPTRA_INTERNAL_TRNG = ""
@@ -678,6 +694,9 @@ single_unit = false
 slang_flags = ["--timescale=1ns/1ps"]
 frontend_flags = []
 resets = ["reset_io"]
+sky130_period_ps = 100000
+period_source = "chosen and relaxed, not published, 2026-12-26: 100 ns on every clock, the three clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
+sky130_clock_groups = [["uncore_clk"], ["jtag_tck"], ["serial_tl_clk"]]
 
 [variant.defines]
 SYNTHESIS = "1"
@@ -739,6 +758,11 @@ port = "jtag_TCK"
 [[variant.clocks]]
 name = "serial_tl_clk"
 port = "serial_tl_0_clock_in"
+
+[variant.sky130_clock_ps]
+jtag_tck = 100000
+serial_tl_clk = 100000
+uncore_clk = 100000
 
 [[variant]]
 id = "ibex.minimal"
@@ -1056,6 +1080,8 @@ slang_flags = []
 frontend_flags = []
 macros = []
 resets = ["rst"]
+sky130_period_ps = 50000
+period_source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [variant.defines]
 
@@ -1080,6 +1106,8 @@ slang_flags = []
 frontend_flags = []
 macros = []
 resets = ["reset"]
+sky130_period_ps = 100000
+period_source = "chosen and relaxed, not published, 2026-12-26: 100 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [variant.defines]
 
@@ -1105,6 +1133,8 @@ slang_flags = []
 frontend_flags = []
 macros = []
 resets = ["rstn_i"]
+sky130_period_ps = 50000
+period_source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [variant.defines]
 
@@ -1182,6 +1212,9 @@ single_unit = false
 slang_flags = ["--translate-off-format", "pragma,translate_off,translate_on", "--allow-use-before-declare", "-Wno-duplicate-definition"]
 frontend_flags = []
 resets = ["rst_ni", "rst_periph_ni", "jtag_trst_ni"]
+sky130_period_ps = 43000
+period_source = "chosen and relaxed, not published, 2026-12-26: clk_i 43 ns as the row of occamy.q2c2_blocks and clk_periph_i at the upstream ratio of 1000 to 300 (143.333 ns), the two clocks in groups of their own; a search of occamy_top.sv of both configurations finds the four crossings in `axi_cdc` (from_soc, to_soc, periph) and `reg_cdc` (hbm_xbar_cfg) and no other instance with both clocks; the single signals between instances of the two domains (interrupts, debug request) were not traced; no tool measured it, it only gives the flows a clock to synthesise against"
+sky130_clock_groups = [["clk_i"], ["clk_periph_i"]]
 
 [variant.defines]
 SNITCH_ENABLE_PERF = ""
@@ -1218,6 +1251,10 @@ port = "clk_periph_i"
 frequency_mhz = 300.0
 process = "GF12LP+"
 
+[variant.sky130_clock_ps]
+clk_i = 43000
+clk_periph_i = 143333
+
 [[variant]]
 id = "occamy.q2c2"
 design = "occamy"
@@ -1232,6 +1269,9 @@ single_unit = false
 slang_flags = ["--translate-off-format", "pragma,translate_off,translate_on", "--allow-use-before-declare", "-Wno-duplicate-definition"]
 frontend_flags = []
 resets = ["rst_ni", "rst_periph_ni", "jtag_trst_ni"]
+sky130_period_ps = 43000
+period_source = "chosen and relaxed, not published, 2026-12-26: clk_i 43 ns as the row of occamy.q2c2_blocks and clk_periph_i at the upstream ratio of 1000 to 300 (143.333 ns), the two clocks in groups of their own; a search of occamy_top.sv of both configurations finds the four crossings in `axi_cdc` (from_soc, to_soc, periph) and `reg_cdc` (hbm_xbar_cfg) and no other instance with both clocks; the single signals between instances of the two domains (interrupts, debug request) were not traced; no tool measured it, it only gives the flows a clock to synthesise against"
+sky130_clock_groups = [["clk_i"], ["clk_periph_i"]]
 
 [variant.defines]
 SNITCH_ENABLE_PERF = ""
@@ -1276,6 +1316,10 @@ commit = "5fbd6f6b18"
 date = "2026-12-17"
 loadavg = "1.49/4.48"
 reason = "run 20261217T105639Z at one job: the whole flow with run.self_check costs about 19695 CPU s for 7.7 million cells (check 9149, buffer 4156, opt 2485, map 2003), above the default of 2200 s; the audits of these steps on the pulp designs found no step that grows faster than the design"
+
+[variant.sky130_clock_ps]
+clk_i = 43000
+clk_periph_i = 143333
 
 [[variant]]
 id = "opentitan.earlgrey"
@@ -1744,6 +1788,9 @@ single_unit = false
 slang_flags = ["--timescale=1ns/1ps"]
 frontend_flags = []
 resets = ["reset_io"]
+sky130_period_ps = 100000
+period_source = "chosen and relaxed, not published, 2026-12-26: 100 ns on every clock, the three clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
+sky130_clock_groups = [["uncore_clk"], ["jtag_tck"], ["serial_tl_clk"]]
 
 [variant.defines]
 SYNTHESIS = "1"
@@ -1806,6 +1853,11 @@ commit = "6302ad7b1a"
 date = "2026-12-20"
 loadavg = "2.6/3.1"
 reason = "run 20261220T205439Z on a quiet host, one job, 8 threads: the whole flow with run.self_check costs about 3120 CPU s (check 2216, opt 354, buffer 154, map 137), above the default of 2200 s; the check runs on 7.4 of 8 threads and its cost follows the wide vector datapath, not the cell count (covered by the issue of the check run time)"
+
+[variant.sky130_clock_ps]
+jtag_tck = 100000
+serial_tl_clk = 100000
+uncore_clk = 100000
 
 [[variant]]
 id = "serial_link.default"
@@ -2180,6 +2232,9 @@ slang_flags = []
 frontend_flags = []
 macros = []
 resets = ["tx_rst", "rx_rst"]
+sky130_period_ps = 50000
+period_source = "chosen and relaxed, not published, 2026-12-26: 50 ns on every clock, the two clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
+sky130_clock_groups = [["tx_clk"], ["rx_clk"]]
 
 [variant.defines]
 
@@ -2206,6 +2261,10 @@ port = "tx_clk"
 name = "rx_clk"
 port = "rx_clk"
 
+[variant.sky130_clock_ps]
+rx_clk = 50000
+tx_clk = 50000
+
 [[variant]]
 id = "taxi.kc705_gmii"
 design = "taxi"
@@ -2221,6 +2280,9 @@ slang_flags = ["--timescale", "1ns/1ps"]
 frontend_flags = []
 macros = []
 resets = ["rst", "sfp_gmii_rst", "phy_sgmii_rst"]
+sky130_period_ps = 50000
+period_source = "chosen and relaxed, not published, 2026-12-26: 50 ns on every clock; clk and clk90 have the same period and one group, with no phase shift because the package states none, each other clock a group of its own; no tool measured it, it only gives the flows a clock to synthesise against"
+sky130_clock_groups = [["clk", "clk90"], ["sfp_gmii_clk"], ["phy_sgmii_clk"], ["phy_rgmii_rx_clk"], ["phy_gmii_rx_clk"], ["phy_gmii_tx_clk"]]
 
 [variant.defines]
 
@@ -2269,6 +2331,15 @@ date = "2026-12-13"
 loadavg = "8/20"
 reason = "the whole flow with run.self_check costs about 10421 CPU s, above the default of 2200 s: synth.check takes 7179 of it, about 6500 in 38 read-data bits of the FIFO memories, each one large mux equivalence (#1855); the rest grows no faster than the design (audit of 2026-12-13)"
 
+[variant.sky130_clock_ps]
+clk = 50000
+clk90 = 50000
+phy_gmii_rx_clk = 50000
+phy_gmii_tx_clk = 50000
+phy_rgmii_rx_clk = 50000
+phy_sgmii_clk = 50000
+sfp_gmii_clk = 50000
+
 [[variant]]
 id = "vortex.default"
 design = "vortex"
@@ -2283,6 +2354,8 @@ single_unit = false
 slang_flags = []
 frontend_flags = []
 resets = ["reset"]
+sky130_period_ps = 50000
+period_source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [variant.defines]
 ASIC = ""
@@ -2322,6 +2395,8 @@ single_unit = false
 slang_flags = []
 frontend_flags = []
 resets = ["reset"]
+sky130_period_ps = 50000
+period_source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 
 [variant.defines]
 
@@ -2361,6 +2436,9 @@ single_unit = false
 slang_flags = []
 frontend_flags = []
 resets = ["io_reset", "io_systemjtag_reset"]
+sky130_period_ps = 100000
+period_source = "chosen and relaxed, not published, 2026-12-26: 100 ns on every clock, the three clocks in groups of their own; no tool measured it, it only gives the flows a clock to synthesise against"
+sky130_clock_groups = [["clk"], ["rtc_clk"], ["jtag_tck"]]
 
 [variant.defines]
 
@@ -2495,6 +2573,11 @@ date = "2026-12-17"
 loadavg = "1.49/4.48"
 reason = "run 20261217T105639Z at one job: the whole flow with run.self_check costs about 8211 CPU s for 4.5 million cells (buffer 1880, opt 1831, check 1522, map 1204), above the default of 2200 s; the audits of these steps on the pulp designs found no step that grows faster than the design"
 
+[variant.sky130_clock_ps]
+clk = 100000
+jtag_tck = 100000
+rtc_clk = 100000
+
 [[variant]]
 id = "occamy.q2c2_blocks"
 design = "occamy"
@@ -2511,7 +2594,8 @@ frontend_flags = []
 resets = ["rst_ni", "rst_periph_ni", "jtag_trst_ni"]
 sky130_period_ps = 43000
 asap7_period_ps = 2000
-period_source = "occamy designs/occamy/design.toml (rtl-bench 0.2.0): clk_i 1000 MHz and clk_periph_i 300 MHz for GF12LP+, not a period for these PDKs; chosen for these PDKs: the periods of snitch_cluster.occamy (same cluster tile; 43 ns sky130 as the row of snitch_cluster.occamy above, 2 ns ASAP7 from the constraint file of its package), not measured; clk_periph_i keeps the upstream ratio of 1000 to 300"
+period_source = "occamy designs/occamy/design.toml (rtl-bench 0.2.0): clk_i 1000 MHz and clk_periph_i 300 MHz for GF12LP+, not a period for these PDKs; chosen for these PDKs: the periods of snitch_cluster.occamy (same cluster tile; 43 ns sky130 as the row of snitch_cluster.occamy above, 2 ns ASAP7 from the constraint file of its package), not measured; clk_periph_i keeps the upstream ratio of 1000 to 300; since 2026-12-26 the two clocks are in groups of their own (`set_clock_groups -asynchronous`), so the results and the CPU limit recorded before are for another constraint and not comparable"
+sky130_clock_groups = [["clk_i"], ["clk_periph_i"]]
 base = "occamy.q2c2"
 blocks = ["occamy_cluster_wrapper"]
 
@@ -2559,6 +2643,10 @@ date = "2026-12-24"
 loadavg = "7.96/2.64"
 reason = "run 20261224T144803Z at one job: the whole flow with run.self_check, the block kept as one unit and a clock of 43 ns costs about 26446 CPU s for 7.1 million cells, above the default of 2200 s (buffer 18802, check 2991, remap 593); the buffer step repairs timing as well as design rules once the design has a clock"
 
+[variant.sky130_clock_ps]
+clk_i = 43000
+clk_periph_i = 143333
+
 [[variant]]
 id = "occamy.full_blocks"
 design = "occamy"
@@ -2573,6 +2661,9 @@ single_unit = false
 slang_flags = ["--translate-off-format", "pragma,translate_off,translate_on", "--allow-use-before-declare", "-Wno-duplicate-definition"]
 frontend_flags = []
 resets = ["rst_ni", "rst_periph_ni", "jtag_trst_ni"]
+sky130_period_ps = 43000
+period_source = "the period of its base occamy.full"
+sky130_clock_groups = [["clk_i"], ["clk_periph_i"]]
 base = "occamy.full"
 blocks = ["occamy_cluster_wrapper"]
 
@@ -2619,6 +2710,10 @@ commit = "4d48782057"
 date = "2026-12-23"
 loadavg = "1.81/1.38"
 reason = "run 20261223T172604Z at one job: the whole flow with run.self_check and the cluster kept as one unit costs about 17904 CPU s for 37 million cells, above the default of 2200 s (buffer 7933, check 4088, opt 2271, lower 1136); peak 30.3 GB in buffer"
+
+[variant.sky130_clock_ps]
+clk_i = 43000
+clk_periph_i = 143333
 
 [[variant]]
 id = "mempool.minpool_blocks"
