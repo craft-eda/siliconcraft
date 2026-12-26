@@ -9,6 +9,7 @@
 
 mod design;
 mod lower;
+mod skip;
 
 use sc_api::diag::Diagnostic;
 use sc_frontend::rtl::Rtl;
@@ -21,6 +22,15 @@ pub struct Top<'a> {
     pub name: &'a str,
     /// Each parameter that is set, by name, with the text of a literal.
     pub parameters: &'a [(String, String)],
+}
+
+/// What is read of the sources.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// Skip the text between a comment such as `synthesis translate_off` and the one that ends
+    /// it, in the formats [`TRANSLATE_OFF_FORMATS`](sc_frontend::exchange::bundle::TRANSLATE_OFF_FORMATS).
+    /// It is the knob `frontend.translate_off` of the slang path, and each region is a finding.
+    pub translate_off: bool,
 }
 
 /// How much a [`Finding`] matters.
@@ -52,7 +62,7 @@ pub struct Finding {
     pub place: Place,
     /// How much it matters.
     pub severity: Severity,
-    /// The code of `astli`, or one of [`UNDRIVEN`] and [`IGNORED`].
+    /// The code of `astli`, or one of [`UNDRIVEN`], [`IGNORED`] and [`UNCLOSED`].
     pub code: &'static str,
     /// The message.
     pub message: String,
@@ -62,6 +72,8 @@ pub struct Finding {
 pub const UNDRIVEN: &str = "undriven";
 /// The code of a finding: a part of the sources that has no effect on the logic.
 pub const IGNORED: &str = "ignored";
+/// The code of a finding: a comment starts a region to skip and none ends it.
+pub const UNCLOSED: &str = "unclosed-translate-off";
 
 /// A construct that has no form in the Word IR.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,7 +89,8 @@ pub struct Unsupported {
 pub enum Failure {
     /// The request does not fit the sources, for example a top that is not there.
     Request(String),
-    /// The sources have errors: every finding of `astli`, warnings included.
+    /// The sources have errors: every finding of `astli`, warnings included. A region to skip
+    /// that has no end stops before `astli` reads anything, so it comes alone.
     Sources(Vec<Finding>),
     /// The design uses constructs that have no form here: every one, so that nothing is left out
     /// in silence.
@@ -100,7 +113,7 @@ pub struct Elaborated {
     pub findings: Vec<Finding>,
 }
 
-/// Elaborates `rtl` from `tops` and gives the Word IR of what they build.
+/// Elaborates `rtl`, read as `options` say, from `tops` and gives the Word IR of what they build.
 ///
 /// Each source is a compilation unit of its own, as `CompilationUnit::PerFile` says. The result
 /// does not depend on the number of threads.
@@ -108,11 +121,11 @@ pub struct Elaborated {
 /// # Errors
 ///
 /// [`Failure::Request`] when the sources hold VHDL or are one compilation unit of several files,
-/// or when a top or a parameter is not there; [`Failure::Sources`] when `astli` reports an error;
-/// [`Failure::Unsupported`] when a construct has no form in the Word IR; [`Failure::Word`] when
-/// the Word IR refuses an op.
-pub fn elaborate(rtl: &Rtl, tops: &[Top<'_>]) -> Result<Elaborated, Failure> {
-    let read = design::read(rtl)?;
+/// or when a top or a parameter is not there; [`Failure::Sources`] when `astli` reports an error
+/// or a region to skip has no end; [`Failure::Unsupported`] when a construct has no form in the
+/// Word IR; [`Failure::Word`] when the Word IR refuses an op.
+pub fn elaborate(rtl: &Rtl, options: Options, tops: &[Top<'_>]) -> Result<Elaborated, Failure> {
+    let read = design::read(rtl, options)?;
     let built = read.build(tops)?;
     let mut findings = read.check(&built)?;
     let lowered = lower::lower(&read, &built)?;

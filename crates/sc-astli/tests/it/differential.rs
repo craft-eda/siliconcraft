@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use sc_astli::{Failure, Severity, Top, elaborate};
+use sc_astli::{Failure, Options, Severity, Top, elaborate};
 use sc_frontend::exchange::{self, bundle::CompilationUnit};
 use sc_frontend::lower::{LowerOptions, lower};
 use sc_frontend::rtl::{Rtl, RtlInput};
@@ -227,8 +227,12 @@ const EXPECTED: &[(&str, &str)] = &[
         "undeclared-name: `undeclared_0` is not declared",
     ),
     (
-        "translate_off_regions",
-        "not-synthesizable: a call only simulation runs is not synthesizable",
+        "translate_off_modules",
+        "undeclared-name: `b` is not declared",
+    ),
+    (
+        "translate_off_unclosed",
+        "unclosed-translate-off: no comment ends the region that this one starts",
     ),
     (
         "tristate",
@@ -275,6 +279,19 @@ fn files(folder: &Path, extensions: &[&str]) -> Vec<(String, String)> {
     out
 }
 
+/// Whether the case was recorded with the option `name` off.
+fn is_off(case: &str, name: &str) -> bool {
+    let path = tests_of_frontend().join(format!("rtl/{case}.options.json"));
+    let options = std::fs::read_to_string(path);
+    options.is_ok_and(|o| o.contains(&format!("\"{name}\":false")))
+}
+
+fn options(case: &str) -> Options {
+    Options {
+        translate_off: !is_off(case, "translate_off"),
+    }
+}
+
 /// The sources of a case: `<case>.sv`, then each `<case>.*.sv`, and every header.
 fn sources(case: &str) -> Rtl {
     let folder = tests_of_frontend().join("rtl");
@@ -285,9 +302,7 @@ fn sources(case: &str) -> Rtl {
     let mut headers = files(&folder, &["svh"]);
     let inc = files(&folder.join("inc"), &["svh"]).into_iter();
     headers.extend(inc.map(|(name, text)| (format!("inc/{name}"), text)));
-    let options = std::fs::read_to_string(folder.join(format!("{case}.options.json")));
-    let bare = options.is_ok_and(|o| o.contains("\"synthesis_define\":false"));
-    let defines = if bare {
+    let defines = if is_off(case, "synthesis_define") {
         vec![]
     } else {
         vec![("SYNTHESIS".to_owned(), None)]
@@ -331,7 +346,7 @@ fn outcome(case: &str) -> Option<(String, usize)> {
             parameters: &[],
         })
         .collect();
-    let found = match elaborate(&sources(case), &tops) {
+    let found = match elaborate(&sources(case), options(case), &tops) {
         Ok(found) => found,
         Err(Failure::Sources(all)) => {
             let first = all.iter().find(|f| f.severity == Severity::Error).unwrap();

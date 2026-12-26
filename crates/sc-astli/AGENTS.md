@@ -2,15 +2,16 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`; same-layer exceptions: `sc-frontend`, for the bundle of sources (`Rtl`), and `sc-kernel`, for the size of the thread pool. Links the SystemVerilog library `astli` in-process. `elaborate()` reads, checks and elaborates an `Rtl` from its tops and returns the Word IR (`Elaborated`), or the reason that there is none (`Failure`). No command and no other crate uses it; SystemVerilog is read through `sc-slang`.
+Layer 2, see `xtask/layers.toml`; same-layer exceptions: `sc-frontend`, for the bundle of sources (`Rtl`), and `sc-kernel`, for the size of the thread pool. Links the SystemVerilog library `astli` in-process. `elaborate()` reads (with `Options`), checks and elaborates an `Rtl` from its tops and returns the Word IR (`Elaborated`), or the reason that there is none (`Failure`). No command and no other crate uses it; SystemVerilog is read through `sc-slang`.
 
 - `astli` is a git dependency pinned to a rev in the workspace `Cargo.toml`, six crates of one repository at one rev.
-- Has no codes. A finding carries the code of `astli`, or `UNDRIVEN` or `IGNORED`; an unsupported use has its construct in words. A Word IR op that is refused is the diagnostic of `sc-word`.
+- Has no codes. A finding carries the code of `astli`, or `UNDRIVEN`, `IGNORED` or `UNCLOSED`; an unsupported use has its construct in words. A Word IR op that is refused is the diagnostic of `sc-word`.
 - Use only the public API of `astli`. A gap in it is work in `astli`, not a copy of its code here.
 - Test: `./dev cargo nextest run -p sc-astli`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there that is not equal has to be listed in it.
 
 | Module of `src/` | Does |
 | --- | --- |
+| `skip` | the text that `translate_off` comments take out of a source |
 | `design` | sources to the elaborated design of `astli`, its checks, places |
 | `lower` | order of the modules, their names, the placeholders of the design |
 | `lower/survey` | what has no form in the Word IR, found before anything is built |

@@ -1,7 +1,9 @@
 //! The design of `astli`: the sources read, elaborated and checked.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,7 +16,8 @@ use rayon::prelude::*;
 use sc_frontend::exchange::bundle::CompilationUnit;
 use sc_frontend::rtl::{FileKind, Rtl};
 
-use crate::{Failure, Finding, IGNORED, Place, Top};
+use crate::skip::skip;
+use crate::{Failure, Finding, IGNORED, Options, Place, Top, UNCLOSED};
 
 /// The sources by path, for `` `include ``.
 struct Sources<'a>(BTreeMap<PathBuf, &'a str>);
@@ -41,6 +44,8 @@ pub(crate) struct Read {
     parsed: Vec<Vec<Diagnostic>>,
     /// Per file: its attributes, none of which has an effect.
     attributes: Vec<Vec<(Span, String)>>,
+    /// The regions that were skipped, in the order of the sources and then the headers.
+    skipped: Vec<Finding>,
 }
 
 /// What the tops build.
@@ -50,15 +55,16 @@ pub(crate) struct Tops {
 }
 
 /// Reads every source, each as a compilation unit of its own, in parallel.
-pub(crate) fn read(rtl: &Rtl) -> Result<Read, Failure> {
+pub(crate) fn read(rtl: &Rtl, options: Options) -> Result<Read, Failure> {
     if rtl.has_vhdl() {
         return Err(Failure::Request("the sources hold VHDL".to_owned()));
     }
-    let files = rtl.files();
+    let given = rtl.files();
+    let (files, skipped) = without_regions(&given, options)?;
     let sources: Vec<(&str, &str)> = files
         .iter()
         .filter(|(kind, ..)| *kind == FileKind::Source)
-        .map(|(_, path, text)| (*path, *text))
+        .map(|(_, path, text)| (*path, text.as_ref()))
         .collect();
     if rtl.unit() != CompilationUnit::PerFile && sources.len() > 1 {
         return Err(Failure::Request(
@@ -68,7 +74,7 @@ pub(crate) fn read(rtl: &Rtl) -> Result<Read, Failure> {
     let reader = Sources(
         files
             .iter()
-            .map(|(_, path, text)| (PathBuf::from(path), *text))
+            .map(|(_, path, text)| (PathBuf::from(path), text.as_ref()))
             .collect(),
     );
     let mut build = Build::new();
@@ -113,7 +119,59 @@ pub(crate) fn read(rtl: &Rtl) -> Result<Read, Failure> {
         origins,
         parsed,
         attributes: ignored,
+        skipped,
     })
+}
+
+/// A file as (kind, logical path, text).
+type File<'a> = (FileKind, &'a str, Cow<'a, str>);
+
+/// The files with the regions to skip taken out, and a finding for each region.
+///
+/// # Errors
+///
+/// [`Failure::Sources`] with each region that has no end: what it hides is not known.
+fn without_regions<'a>(
+    files: &[(FileKind, &'a str, &'a str)],
+    options: Options,
+) -> Result<(Vec<File<'a>>, Vec<Finding>), Failure> {
+    if !options.translate_off {
+        let same = files
+            .iter()
+            .map(|(kind, path, text)| (*kind, *path, (*text).into()));
+        return Ok((same.collect(), Vec::new()));
+    }
+    let each: Vec<_> = files.par_iter().map(|(.., text)| skip(text)).collect();
+    let mut left = Vec::with_capacity(files.len());
+    let mut findings = Vec::new();
+    let mut unclosed = Vec::new();
+    for ((kind, path, _), skipped) in files.iter().zip(each) {
+        let finding = |at: Range<usize>, severity, code, message: &str| {
+            let byte = |at| u32::try_from(at).unwrap_or(u32::MAX);
+            Finding {
+                place: Place {
+                    path: (*path).to_owned(),
+                    start: byte(at.start),
+                    end: byte(at.end),
+                },
+                severity,
+                code,
+                message: message.to_owned(),
+            }
+        };
+        let regions = skipped.regions.into_iter();
+        let message = "the text up to the comment that ends this region is not read";
+        findings.extend(regions.map(|at| finding(at, crate::Severity::Note, IGNORED, message)));
+        let message = "no comment ends the region that this one starts";
+        let open = skipped.unclosed.into_iter();
+        unclosed.extend(open.map(|at| finding(at, crate::Severity::Error, UNCLOSED, message)));
+        left.push((*kind, *path, skipped.text));
+    }
+    if unclosed.is_empty() {
+        Ok((left, findings))
+    } else {
+        Err(Failure::Sources(unclosed))
+    }
 }
 
 /// The attributes of a file (IEEE 1800-2023, 5.12), which the lowering of `astli` drops.
@@ -157,8 +215,8 @@ impl Read {
         Ok(Tops { built, bodies })
     }
 
-    /// Checks every file and what the tops build. Gives the findings in the order of the files,
-    /// each file's by place.
+    /// Checks every file and what the tops build. Gives the regions that were skipped, then
+    /// the other findings in the order of the files, each file's by place.
     ///
     /// # Errors
     ///
@@ -180,7 +238,7 @@ impl Read {
                 all.push(diagnostic);
             }
         }
-        let mut out = Vec::new();
+        let mut out = self.skipped.clone();
         for (file, all) in files.iter().zip(found) {
             let mut all: Vec<Finding> = all
                 .into_iter()

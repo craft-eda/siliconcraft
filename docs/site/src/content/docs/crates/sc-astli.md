@@ -5,21 +5,21 @@ description: The SystemVerilog library astli, linked in-process.
 
 Layer 2. It depends on `sc-frontend` of the same layer, whose bundle of sources it reads, and on `sc-kernel`.
 
-`sc-astli` links the SystemVerilog library `astli` and gives the Word IR of a design. `elaborate` takes the sources as an `Rtl` and the tops with their parameters, each as the text of a literal. It returns:
+`sc-astli` links the SystemVerilog library `astli` and gives the Word IR of a design. `elaborate` takes the sources as an `Rtl`, the options and the tops with their parameters, each as the text of a literal. The one option is `translate_off`: the text between a comment such as `synthesis translate_off` and the one that ends it is not read, in the six formats of the knob `frontend.translate_off`. `astli` has no such option, so the text is replaced by spaces before `astli` reads it. It returns:
 
 | Part of `Elaborated` | Meaning |
 | --- | --- |
 | `ir` | The Word IR, not verified yet |
 | `tops` | The Word modules of the tops, in the order of the request |
 | `parameter_sets` | Each module that is not the first of its definition, with the name of that definition |
-| `findings` | The warnings of `astli`, and what the lowering says: `undriven` for bits that nothing drives, `ignored` for what has no effect |
+| `findings` | The warnings of `astli`, and what the lowering says: `undriven` for bits that nothing drives, `ignored` for what has no effect, each skipped region included |
 
 It returns a `Failure` when there is no result:
 
 | `Failure` | Meaning |
 | --- | --- |
 | `Request` | A top or a parameter is not there, a source is VHDL, or the sources are one compilation unit of several files. |
-| `Sources` | The sources have errors; every finding of `astli` is in it. |
+| `Sources` | The sources have errors; every finding of `astli` is in it. A region to skip with no end (`unclosed-translate-off`) comes alone, before `astli` reads anything. |
 | `Unsupported` | The design uses constructs that have no form; every use is in it, with its file and byte range. |
 | `Word` | The Word IR refuses an op, for example a word over its size limit. |
 
@@ -51,7 +51,6 @@ An op whose constant operands decide it is replaced by its value, with the rules
 - names that reach into another module, and streaming concatenations as targets
 - a variable of a block that is read before it is written
 - one compilation unit of several files, and VHDL
-- a comment such as `synthesis translate_off`: the text after it is read
 
 Initial values and attributes, `keep` included, have no effect; each is a finding.
 
