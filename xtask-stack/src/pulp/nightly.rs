@@ -2,14 +2,14 @@
 //!
 //! The file has one list of variants for each stage of `bench/corpus/pnr-budgets.toml`: a
 //! variant in the list of `synth` runs to the end of synthesis and no further. A variant is in
-//! one list.
+//! one list. Every stage reads the constraint file, so a variant needs its sky130 period.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-use super::budget::{Budgets, ELABORATE, PLACE};
+use super::budget::{Budgets, PLACEMENT};
 use super::host::read;
 use super::rtl_bench::Manifest;
 use super::set::MANIFEST;
@@ -49,10 +49,10 @@ fn checked(list: &str, manifest: &Manifest, budgets: &Budgets) -> Result<Vec<(St
             let Some(v) = manifest.variant.iter().find(|v| &v.id == id) else {
                 bail!("{NIGHTLY}: {id} is not a variant of {MANIFEST}");
             };
-            if !budgets.before(&st.name, PLACE)? && !v.pnr {
+            if !budgets.before(&st.name, PLACEMENT)? && !v.pnr {
                 bail!("{NIGHTLY}: {id} does not run place and route in {MANIFEST}");
             }
-            if st.name != ELABORATE && v.sky130_period_ps.is_none() {
+            if v.sky130_period_ps.is_none() {
                 bail!(
                     "{NIGHTLY}: {id} has no sky130 period in {MANIFEST}, so it cannot run to `{}`",
                     st.name
@@ -127,11 +127,11 @@ mod tests {
     }
 
     #[test]
-    fn the_committed_list_is_valid_and_runs_the_first_six_designs_to_the_route() {
+    fn the_committed_list_is_valid_and_runs_the_first_six_designs_to_the_routing() {
         let plan = nightly_stages(&repo()).unwrap();
         let route: Vec<&str> = plan
             .iter()
-            .filter(|(_, s)| s == "route")
+            .filter(|(_, s)| s == "routing")
             .map(|(i, _)| i.as_str())
             .collect();
         assert_eq!(
@@ -177,7 +177,7 @@ mod tests {
             .find(|v| v.id == "ibex.minimal")
             .unwrap();
         v.pnr = false;
-        let e = checked("place = [\"ibex.minimal\"]", &m, &budgets()).unwrap_err();
+        let e = checked("placement = [\"ibex.minimal\"]", &m, &budgets()).unwrap_err();
         assert_eq!(
             e.to_string(),
             format!("{NIGHTLY}: ibex.minimal does not run place and route in {MANIFEST}")
@@ -187,28 +187,29 @@ mod tests {
     }
 
     #[test]
-    fn a_variant_without_a_period_runs_the_frontend_only() {
+    fn every_stage_needs_the_sky130_period() {
         let mut m = manifest();
         m.variant
             .iter_mut()
             .find(|v| v.id == "ibex.full")
             .unwrap()
             .sky130_period_ps = None;
-        let e = checked("synth = [\"ibex.full\"]", &m, &budgets()).unwrap_err();
-        assert!(
-            e.to_string()
-                .ends_with("ibex.full has no sky130 period in bench/corpus/rtl-bench.toml, so it cannot run to `synth`"),
-            "{e}"
-        );
-        let ok = checked("elaborate = [\"ibex.full\"]", &m, &budgets()).unwrap();
-        assert_eq!(ok, [("ibex.full".to_owned(), "elaborate".to_owned())]);
+        for stage in ["elaborate", "synth"] {
+            let e = checked(&format!("{stage} = [\"ibex.full\"]"), &m, &budgets()).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!(
+                    "{NIGHTLY}: ibex.full has no sky130 period in {MANIFEST}, so it cannot run to `{stage}`"
+                )
+            );
+        }
     }
 
     #[test]
     fn a_stage_that_does_not_exist_and_a_variant_in_two_lists_are_errors() {
         let e = checked("half = []", &manifest(), &budgets()).unwrap_err();
         assert!(
-            e.to_string().contains("`half` is no stage") && e.to_string().contains("route"),
+            e.to_string().contains("`half` is no stage") && e.to_string().contains("routing"),
             "{e}"
         );
         let e = checked(
@@ -228,7 +229,7 @@ mod tests {
         let e = pnr_variants(&repo(), &["ibex.full".to_owned()], true, None).unwrap_err();
         assert_eq!(e.to_string(), "--nightly does not take --variant");
         let (ids, stages) = pnr_variants(&repo(), &[], true, None).unwrap();
-        assert_eq!(stages["ibex.minimal"], "route");
+        assert_eq!(stages["ibex.minimal"], "routing");
         assert_eq!(stages["ibex.full"], "synth");
         assert_eq!(ids.len(), stages.len());
         let (_, stages) = pnr_variants(&repo(), &[], true, Some("elaborate")).unwrap();

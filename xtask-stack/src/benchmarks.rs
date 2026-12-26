@@ -635,10 +635,14 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
     })
 }
 
-/// The last stage a design was asked to run. A row records no such field yet, so every design was
-/// asked to run the whole flow. This is the one place that reads it.
-fn asked_until(_r: &pnr::Row) -> &'static str {
-    FLOW_STAGES[FLOW_STAGES.len() - 1]
+/// The last stage a design was asked to run: the field `until` of the row, the last stage of the
+/// flow for a row without one (a recorded run before the field). This is the one place that reads
+/// it. A name that is no stage of the pages is a row of another version and counts as the whole flow.
+fn asked_until(r: &pnr::Row) -> &'static str {
+    r.until
+        .as_deref()
+        .and_then(|u| FLOW_STAGES.iter().copied().find(|s| *s == u))
+        .unwrap_or(FLOW_STAGES[FLOW_STAGES.len() - 1])
 }
 
 /// The cost of the steps of each stage of a run: wall and CPU time summed, peak memory the
@@ -1386,6 +1390,19 @@ fn history_of_head(root: &Path) -> Option<Vec<(String, String)>> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn the_stage_a_design_was_asked_to_run_is_the_field_of_the_row() {
+        let mut r = pnr::Row::blank("pulp/a.x", 1);
+        // A row from before the field ran the whole flow.
+        assert_eq!(asked_until(&r), "routing");
+        for stage in FLOW_STAGES {
+            r.until = Some(stage.to_owned());
+            assert_eq!(asked_until(&r), stage);
+        }
+        r.until = Some("tape_out".to_owned());
+        assert_eq!(asked_until(&r), "routing");
+    }
 
     /// The registry of the repository: the recorded files and the rows with steps need it.
     fn repo_registry() -> Registry {

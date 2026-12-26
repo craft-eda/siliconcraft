@@ -24,11 +24,7 @@ const BUDGETS_TOML: &str = include_str!("../../../bench/corpus/pnr-budgets.toml"
 
 /// The first stage of the flow that has a floorplan: the stages before it need no die, no macro
 /// placement and no chip floorplan.
-pub(crate) const PLACE: &str = "place";
-
-/// The stage that ends with the elaboration: it needs no constraints, no clock period and no
-/// views of the memory macros.
-pub(crate) const ELABORATE: &str = "elaborate";
+pub(crate) const PLACEMENT: &str = "placement";
 
 /// One stage: its name and its first step.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -524,9 +520,9 @@ margin = 1.2
     }
 
     #[test]
-    fn ibex_minimal_has_its_own_place_and_route_budgets_and_the_defaults_elsewhere() {
+    fn ibex_minimal_has_its_own_placement_and_routing_budgets_and_the_defaults_elsewhere() {
         let b = Budgets::load().unwrap();
-        let steps = ["load", "constraints", "flatten", "cts_check", "groute"];
+        let steps = ["load", "lower", "floorplan", "cts_check", "groute"];
         let p = b.plan("sky130", "ibex.minimal", &steps).unwrap();
         // The values are the rows of the file, never numbers of this test.
         let own = &b.kit["sky130"].variant["ibex.minimal"];
@@ -538,9 +534,9 @@ margin = 1.2
             [
                 ("elaborate", default["elaborate"].cpu_s(), "default"),
                 ("synth", default["synth"].cpu_s(), "default"),
-                ("place", own["place"].cpu_s(), "variant"),
+                ("placement", own["placement"].cpu_s(), "variant"),
                 ("cts", default["cts"].cpu_s(), "default"),
-                ("route", own["route"].cpu_s(), "variant"),
+                ("routing", own["routing"].cpu_s(), "variant"),
             ]
         );
     }
@@ -549,7 +545,7 @@ margin = 1.2
     fn the_stages_of_the_committed_file_are_in_the_order_of_the_flow_and_have_defaults() {
         let b = Budgets::load().unwrap();
         let names: Vec<&str> = b.stage.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["elaborate", "synth", "place", "cts", "route"]);
+        assert_eq!(names, ["elaborate", "synth", "placement", "cts", "routing"]);
         for n in names {
             assert!(
                 b.kit["sky130"].default.contains_key(n),

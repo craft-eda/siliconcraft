@@ -1224,6 +1224,15 @@ fn flow_steps(env: &Env, macros: MacroFlow, chip: bool) -> Vec<&'static str> {
     all
 }
 
+/// Whether the run of `v` ends before the placement: it has no floorplan then, so no chip flow
+/// and no macro die.
+fn ends_before_placement(env: &Env, v: &Variant) -> Result<bool> {
+    match env.o.stage_of(&v.id) {
+        Some(stage) => env.budgets.before(stage, budget::PLACEMENT),
+        None => Ok(false),
+    }
+}
+
 /// The steps of the flow of `v`: those of [`flow_steps`] up to the last step of the stage it runs
 /// to (`--to`, `bench/corpus/nightly.toml`), and the whole flow without one.
 ///
@@ -1868,7 +1877,7 @@ impl Row {
             design_id: design_id.to_owned(),
             cells_estimate,
             status: Status::Ok,
-            to: None,
+            until: None,
             failed_step: None,
             first_error: None,
             error_code: None,
@@ -2011,11 +2020,11 @@ pub(crate) struct Row {
     /// `ok`, or the status of the first step of the kept run that did not end well, or
     /// `error` at the step `determinism` when the two runs disagree.
     pub status: Status,
-    /// The last stage the run was asked to reach (a stage of `bench/corpus/pnr-budgets.toml`),
-    /// so that `ok` is read as ok up to there: a row that is `ok` with `synth` ran no placement.
-    /// Absent in files from before the field.
+    /// The last stage the run was asked to reach (a stage of `bench/corpus/pnr-budgets.toml`, the
+    /// stages of the benchmark pages), so that `ok` is read as ok up to there: a row that is `ok`
+    /// with `synth` ran no placement. Absent in files from before the field: the whole flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub to: Option<String>,
+    pub until: Option<String>,
     pub failed_step: Option<String>,
     pub first_error: Option<String>,
     pub error_code: Option<String>,
@@ -2187,7 +2196,7 @@ impl Sweep {
     pub(crate) fn notes(&self) -> Vec<String> {
         let mut by_stage: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
         for r in &self.rows {
-            if let Some(to) = &r.to {
+            if let Some(to) = &r.until {
                 let e = by_stage.entry(to).or_default();
                 e.1 += 1;
                 e.0 += u64::from(r.status == Status::Ok);
@@ -3472,15 +3481,6 @@ impl Env<'_> {
             libertys: self.libertys,
             buffering_kit: self.buffering_kit,
             views: true,
-            front_only: false,
-        }
-    }
-
-    /// [`Env::input_env`] for a variant that runs to the stage `elaborate`.
-    fn front_env(&self) -> InputEnv<'_> {
-        InputEnv {
-            front_only: true,
-            ..self.input_env()
         }
     }
 }
@@ -3633,14 +3633,7 @@ fn check_equiv_entry(env: &Env, v: &Variant) -> Result<()> {
 /// takes it when it differs from the one of the file (`Period::in_sdc`).
 fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) -> Result<Prepared> {
     check_equiv_entry(env, v)?;
-    // A run that ends before the placement has no floorplan: no chip flow, no macro die.
-    let before_place = match env.o.stage_of(&v.id) {
-        Some(stage) => env.budgets.before(stage, budget::PLACE)?,
-        None => false,
-    };
-    if env.o.stage_of(&v.id) == Some(budget::ELABORATE) {
-        return prepare_front(env, v);
-    }
+    let before_place = ends_before_placement(env, v)?;
     let work = work_dir(env, &v.id);
     std::fs::create_dir_all(&work)?;
     let chip_data = chip::ChipData::builtin()?;
@@ -3747,49 +3740,6 @@ fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) ->
         utilisation: fp.utilisation,
         arm,
         chip,
-    })
-}
-
-/// Builds the flow file of a variant that runs to the stage `elaborate`: the front steps of the
-/// job and nothing else. It needs no clock period, no constraint file and no views of the memory
-/// macros.
-fn prepare_front(env: &Env, v: &Variant) -> Result<Prepared> {
-    let work = work_dir(env, &v.id);
-    std::fs::create_dir_all(&work)?;
-    let inputs = variant_inputs(
-        &env.front_env(),
-        v,
-        None,
-        &SdcPolicy {
-            overlay: false,
-            copy: true,
-            noprobe: true,
-        },
-        &work.join("views"),
-        false,
-        &|_| bail!("a run to `elaborate` reads no constraint file"),
-    )?;
-    let (dont_use, _) = super::scan::dont_use(env.dont_use, false);
-    let flow_text = flow_text_with(&inputs.job, &inputs.libs.sclibs, "", None)?;
-    let flow = work.join("flow.toml");
-    std::fs::write(&flow, flow_text)?;
-    let sets = set_args_with(
-        &v.id,
-        &inputs.job.knobs,
-        &dont_use,
-        env.buffering_kit,
-        env.equiv,
-    )?;
-    std::fs::write(work.join("sets.txt"), super::synth::sets_text(&sets))?;
-    Ok(Prepared {
-        work,
-        flow,
-        sets,
-        macros: MacroFlow::None,
-        macro_record: None,
-        utilisation: FLOORPLAN_UTILISATION,
-        arm: super::arm_sets::ArmSets::default(),
-        chip: false,
     })
 }
 
@@ -4627,7 +4577,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 design_id: v.id.clone(),
                 cells_estimate: v.cells,
                 status,
-                to: env.o.stage_of(&v.id).map(str::to_owned),
+                until: env.o.stage_of(&v.id).map(str::to_owned),
                 failed_step: Some(step),
                 first_error,
                 error_code,
@@ -4761,7 +4711,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         design_id: v.id.clone(),
         cells_estimate: v.cells,
         status,
-        to,
+        until: to,
         failed_step,
         first_error,
         error_code,
@@ -4925,7 +4875,7 @@ fn select_from(
     for v in all {
         let row = chips.row(&v.id, o.kit).is_some();
         let placed = match o.stage_of(&v.id) {
-            Some(stage) => !budgets.before(stage, budget::PLACE)?,
+            Some(stage) => !budgets.before(stage, budget::PLACEMENT)?,
             None => true,
         };
         if let Some(reason) = pnr_skip_reason(v, views.has_views(&v.id), row, o, placed) {
@@ -4937,13 +4887,7 @@ fn select_from(
         }
         run.push(pnr_variant(v));
     }
-    // A variant that runs to `elaborate` needs no clock period.
-    let (front, run): (Vec<_>, Vec<_>) = run
-        .into_iter()
-        .partition(|v| o.stage_of(&v.id) == Some(budget::ELABORATE));
     let (run, more) = with_period(run, o.kit, o.period_ps);
-    let mut run = run;
-    run.extend(front);
     skipped.extend(more);
     let (mut run, more) = super::select::without_listed_files_options(
         run,
@@ -8627,50 +8571,40 @@ mod tests {
     }
 
     #[test]
-    fn a_run_to_elaborate_needs_no_period_and_the_small_designs_come_first() {
+    fn a_run_to_synth_has_no_floorplan_and_the_small_designs_come_first() {
         let tmp = tempfile::tempdir().unwrap();
         let (pkg, m) = fixture_manifest(tmp.path());
         let mut o = options_for_arm();
-        o.variants = [
-            "opentitan.earlgrey",
-            "serial_link.default",
-            "ibex.minimal",
-            "caliptra.core",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        // `caliptra.core` has no period and no place and route row; its frontend run needs none.
+        o.variants = ["opentitan.earlgrey", "serial_link.default", "ibex.minimal"]
+            .map(str::to_owned)
+            .to_vec();
         // `opentitan.earlgrey` has a chip floorplan that takes no `--record`: a run that ends
         // in synthesis has no floorplan, so it runs.
         o.record = true;
         o.to = [
-            ("caliptra.core", "elaborate"),
             ("opentitan.earlgrey", "synth"),
-            ("serial_link.default", "route"),
+            ("serial_link.default", "routing"),
         ]
         .map(|(i, s)| (i.to_owned(), s.to_owned()))
         .into();
         let (run, skipped) = select_from(&m, &pkg, &o).unwrap();
         assert_eq!(skipped, []);
-        // By the cells of the periods file; a variant of unknown size last.
+        // By the cells of the periods file.
         assert_eq!(
             run.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
-            [
-                "serial_link.default",
-                "ibex.minimal",
-                "opentitan.earlgrey",
-                "caliptra.core"
-            ]
+            ["serial_link.default", "ibex.minimal", "opentitan.earlgrey"]
         );
-        // The same variant to a later stage is the error it was: no period, then the chip rule.
-        o.to.insert("caliptra.core".to_owned(), "synth".to_owned());
+        // A variant of unknown size comes last, and every stage needs the period of the kit.
+        o.variants.push("caliptra.core".to_owned());
+        o.to.insert("caliptra.core".to_owned(), "elaborate".to_owned());
         let e = select_from(&m, &pkg, &o).unwrap_err().to_string();
         assert!(
             e.starts_with("caliptra.core cannot run: ") && e.contains("sky130_period_ps"),
             "{e}"
         );
-        o.to.insert("caliptra.core".to_owned(), "elaborate".to_owned());
-        o.to.insert("opentitan.earlgrey".to_owned(), "place".to_owned());
+        // The same variant to the placement has the chip rule again.
+        o.variants.pop();
+        o.to.insert("opentitan.earlgrey".to_owned(), "placement".to_owned());
         let e = select_from(&m, &pkg, &o).unwrap_err().to_string();
         assert_eq!(
             e,
@@ -8680,8 +8614,7 @@ mod tests {
 
     #[test]
     #[allow(clippy::too_many_lines, reason = "one stub environment and its checks")]
-    fn a_variant_runs_the_flow_up_to_the_last_step_of_its_stage_and_the_frontend_run_needs_no_constraints()
-     {
+    fn a_variant_runs_the_flow_up_to_the_last_step_of_its_stage() {
         let tmp = tempfile::tempdir().unwrap();
         let pkg = crate::pulp::testpkg::write(tmp.path());
         let logs = tmp.path().join("logs");
@@ -8738,10 +8671,10 @@ mod tests {
         let v = shaped_variant(tmp.path(), "serial_link.default");
         let whole = super::flow_steps(&stage!(o), MacroFlow::None, false);
         for (to, last) in [
-            ("elaborate", "elaborate"),
-            ("synth", "verilog"),
+            ("elaborate", "constraints"),
+            ("synth", "flatten"),
             // The stub kit has no clock tree and no routing data: placement runs to the end.
-            ("place", "power"),
+            ("placement", "power"),
         ] {
             o.to.insert(v.id.clone(), to.to_owned());
             let got = flow_steps_of(&stage!(o), &v, MacroFlow::None, false).unwrap();
@@ -8749,35 +8682,14 @@ mod tests {
             assert_eq!(got[..], whole[..got.len()], "{to}");
         }
         // The stage of a flow with no clock tree and no routing data is not there.
-        o.to.insert(v.id.clone(), "route".to_owned());
+        o.to.insert(v.id.clone(), "routing".to_owned());
         let e = flow_steps_of(&stage!(o), &v, MacroFlow::None, false)
             .unwrap_err()
             .to_string();
-        assert_eq!(e, "the flow has no stage `route`: it has no step `groute`");
-        // A run to `elaborate` writes the front steps only and needs no clock period: the
-        // fixture variant `caliptra.core` has none and no constraint file.
-        let c = shaped_variant(tmp.path(), "caliptra.core");
-        o.to.insert(c.id.clone(), "elaborate".to_owned());
-        let env = stage!(o);
-        let p = prepare(&env, &c, None).unwrap();
-        let flow = std::fs::read_to_string(&p.flow).unwrap();
-        for name in ["load", "read", "elaborate"] {
-            assert!(
-                flow.contains(&format!("path = \"{name}\"")),
-                "{name}: {flow}"
-            );
-        }
-        for name in ["constraints", "lower", "map", "floorplan"] {
-            assert!(
-                !flow.contains(&format!("path = \"{name}\"")),
-                "{name}: {flow}"
-            );
-        }
-        assert!(!p.work.join(KEPT_FLOORPLAN).exists());
-        // The same variant to synthesis needs a period and a constraint source, and says so.
-        o.to.insert(c.id.clone(), "synth".to_owned());
-        let e = format!("{:#}", prepare(&stage!(o), &c, None).err().unwrap());
-        assert!(e.contains("no constraint file and no clock period"), "{e}");
+        assert_eq!(
+            e,
+            "the flow has no stage `routing`: it has no step `groute`"
+        );
     }
 
     #[test]
@@ -9194,7 +9106,7 @@ mod tests {
                 design_id: "ibex.minimal".into(),
                 cells_estimate: 20_000,
                 status: Status::Ok,
-                to: None,
+                until: None,
                 failed_step: None,
                 first_error: None,
                 error_code: None,
@@ -9337,7 +9249,7 @@ mod tests {
                 let p = b.plan("sky130", &v.id, &all).unwrap();
                 assert_eq!(
                     p.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
-                    ["elaborate", "synth", "place", "cts", "route"]
+                    ["elaborate", "synth", "placement", "cts", "routing"]
                 );
                 seen += 1;
             }
@@ -9360,9 +9272,9 @@ mod tests {
                 at("lower"),
                 at("verilog")
             ),
-            (0, 1, 1, 1)
+            (0, 0, 1, 1)
         );
-        assert_eq!((at("flatten"), at("global")), (2, 2));
+        assert_eq!((at("flatten"), at("floorplan"), at("global")), (1, 2, 2));
         assert_eq!(stage_of("timing_route"), Some("routing"));
     }
 
@@ -9371,16 +9283,16 @@ mod tests {
         let b = budget::Budgets::load().unwrap();
         let all = steps_with(true, true, MacroFlow::None, true);
         let last = |stage: &str| b.last_step(stage, &all).unwrap();
-        assert_eq!(last("elaborate"), "elaborate");
-        assert_eq!(last("synth"), "verilog");
-        assert_eq!(last("place"), "legalize_new");
+        assert_eq!(last("elaborate"), "constraints");
+        assert_eq!(last("synth"), "flatten");
+        assert_eq!(last("placement"), "legalize_new");
         assert_eq!(last("cts"), "def");
-        assert_eq!(Some(last("route")), all.last().copied());
+        assert_eq!(Some(last("routing")), all.last().copied());
         // The step after the last step of a stage is the first of the next.
         for (stage, next) in [
-            ("elaborate", "constraints"),
-            ("synth", "flatten"),
-            ("place", "cts_check"),
+            ("elaborate", "lower"),
+            ("synth", "floorplan"),
+            ("placement", "cts_check"),
             ("cts", "groute"),
         ] {
             let k = all.iter().position(|s| *s == last(stage)).unwrap();
@@ -9388,31 +9300,45 @@ mod tests {
         }
         // A flow without clock tree and routing steps has the stages it has: placement runs to the end.
         let placed = steps_with(false, false, MacroFlow::None, false);
-        let end = b.last_step("place", &placed).unwrap();
+        let end = b.last_step("placement", &placed).unwrap();
         assert_eq!(Some(end), placed.last().copied());
-        let e = b.last_step("route", &placed).unwrap_err().to_string();
-        assert_eq!(e, "the flow has no stage `route`: it has no step `groute`");
-        assert_eq!(b.last_stage(&placed), Some("place"));
-        assert_eq!(b.last_stage(&all), Some("route"));
+        let e = b.last_step("routing", &placed).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "the flow has no stage `routing`: it has no step `groute`"
+        );
+        assert_eq!(b.last_stage(&placed), Some("placement"));
+        assert_eq!(b.last_stage(&all), Some("routing"));
         let e = b.last_step("tape_out", &all).unwrap_err().to_string();
         assert!(
-            e.contains("the stages are elaborate, synth, place, cts, route"),
+            e.contains("the stages are elaborate, synth, placement, cts, routing"),
             "{e}"
         );
         // The stages come in the order of the flow.
-        assert!(b.before("synth", "place").unwrap() && !b.before("route", "cts").unwrap());
+        assert!(b.before("synth", "placement").unwrap() && !b.before("routing", "cts").unwrap());
     }
 
     #[test]
     fn the_budgets_of_a_run_to_a_stage_are_those_of_the_stages_it_has() {
         let b = budget::Budgets::load().unwrap();
         let all = steps_with(true, true, MacroFlow::None, true);
-        let k = all.iter().position(|s| *s == "verilog").unwrap();
+        let k = all.iter().position(|s| *s == "flatten").unwrap();
         let p = b.plan("sky130", "ibex.minimal", &all[..=k]).unwrap();
         assert_eq!(
             p.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
             ["elaborate", "synth"]
         );
+        // The stages are the stages of the benchmark pages, step by step.
+        let full = steps_with(true, true, MacroFlow::None, true);
+        let plan = b.plan("sky130", "ibex.minimal", &full).unwrap();
+        let of = budget::stage_of(&plan, &full);
+        for (i, step) in full.iter().enumerate() {
+            assert_eq!(
+                Some(plan[of[i]].name.as_str()),
+                stage_of(step),
+                "the stage of `{step}`"
+            );
+        }
         let p = b.plan("sky130", "ibex.minimal", &all[..3]).unwrap();
         assert_eq!(p.len(), 1);
     }
@@ -9422,13 +9348,13 @@ mod tests {
         let mut s = sweep();
         let mut a = empty_row();
         a.design_id = "pulp/a.x".to_owned();
-        a.to = Some("synth".to_owned());
+        a.until = Some("synth".to_owned());
         let mut b = a.clone();
         b.design_id = "pulp/b.y".to_owned();
         b.status = Status::Timeout;
         let mut c = a.clone();
         c.design_id = "pulp/c.z".to_owned();
-        c.to = Some("route".to_owned());
+        c.until = Some("routing".to_owned());
         s.rows = vec![a, b, c];
         // `b` timed out at a step; no issue is known for the class, so the summary names it.
         s.rows[1].failed_step = Some("synth_check".to_owned());
@@ -9436,7 +9362,7 @@ mod tests {
         assert_eq!(
             s.notes(),
             [
-                "Ok up to the stage asked: route 1 of 1, synth 1 of 2",
+                "Ok up to the stage asked: routing 1 of 1, synth 1 of 2",
                 "New failures, no issue yet: 1 (pulp/b.y synth_check/timeout)"
             ]
         );

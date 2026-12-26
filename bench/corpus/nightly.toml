@@ -4,8 +4,8 @@
 # list. A design that cannot start is an error before any run. The designs run from the smallest
 # to the largest by the cell count of `rtl-bench-periods.toml`; those of unknown size run last.
 #
-# `route`: elaboration to the routed DEF.
-route = [
+# `routing`: elaboration to the routed DEF.
+routing = [
   "ibex.minimal",
   "cv32e40p.default",
   "cvfpu.full",
@@ -52,7 +52,7 @@ synth = [
   "wally.rv64gc",
   "xiangshan.minimal",
 ]
-# `elaborate`: the frontend only; it needs no clock period, no memory views and no constraints.
+# `elaborate`: the frontend and the constraint file, no synthesis.
 elaborate = [
   # The memory of the flat synthesis does not fit the machine of the nightly (#1928).
   "occamy.full",

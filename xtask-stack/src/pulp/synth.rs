@@ -700,17 +700,6 @@ pub(crate) struct Constraints {
 }
 
 impl Constraints {
-    /// No file: for a run that ends before the step `constraints`.
-    pub(crate) fn none() -> Constraints {
-        Constraints {
-            files: Vec::new(),
-            variables: Vec::new(),
-            skips: Vec::new(),
-            unresolved: Vec::new(),
-            timed: false,
-        }
-    }
-
     /// One file and no variable.
     pub(crate) fn one(file: &Path) -> Constraints {
         Constraints {
@@ -1070,7 +1059,6 @@ impl Env<'_> {
             libertys: self.libertys,
             buffering_kit: self.buffering_kit,
             views: self.o.buffering == Buffering::Full,
-            front_only: false,
         }
     }
 }
@@ -1842,9 +1830,6 @@ pub(crate) struct InputEnv<'a> {
     /// Whether a variant that has views of the sram generator (`bench/corpus/macros.toml`)
     /// takes them: the place and route flow does, the synthesis flow does with full buffering.
     pub views: bool,
-    /// The run ends in the frontend (`elaborate`): it reads no constraints and takes no macro
-    /// views, neither the sram views nor stubs.
-    pub front_only: bool,
 }
 
 /// How a flow reads the constraint file of a kit.
@@ -1968,16 +1953,12 @@ pub(crate) fn variant_inputs(
         true,
         &crate::corpus::Runner::new,
         c.kit,
-        !sram && !c.front_only,
+        !sram,
     )?;
     // The top of the run: a wrapper that the place and route flow takes (`pnr_top`) is not the top
     // of the manifest.
     job.top = vec![v.top.clone()];
-    let cons = if c.front_only {
-        Constraints::none()
-    } else {
-        constraints_of(c, v, &rv, period, policy, place)?
-    };
+    let cons = constraints_of(c, v, &rv, period, policy, place)?;
     let mut libs = FlowLibs {
         sclibs: c.sclibs.to_vec(),
         libertys: c.libertys.to_vec(),
@@ -1990,7 +1971,7 @@ pub(crate) fn variant_inputs(
     if !macros.black_boxes.is_empty() {
         libs.black_boxes = Some(serde_json::Value::Array(macros.black_boxes));
     }
-    let views = if sram && c.views && !c.front_only {
+    let views = if sram && c.views {
         let views = if frozen {
             data.frozen_views(&v.id, c.kit, views_dir)?
         } else {

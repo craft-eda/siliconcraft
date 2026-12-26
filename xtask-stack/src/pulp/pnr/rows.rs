@@ -193,7 +193,7 @@ mod tests {
 
     fn row(id: &str) -> Row {
         let mut r = Row::blank(id, 1);
-        r.to = Some("synth".to_owned());
+        r.until = Some("synth".to_owned());
         r
     }
 
@@ -208,7 +208,7 @@ mod tests {
             got.iter().map(|r| r.design_id.as_str()).collect::<Vec<_>>(),
             ["pulp/b.y", "pulp/a.x"]
         );
-        assert_eq!(got[0].to.as_deref(), Some("synth"));
+        assert_eq!(got[0].until.as_deref(), Some("synth"));
     }
 
     #[test]
@@ -272,7 +272,7 @@ mod tests {
         );
         assert_eq!(s.missing, ["pulp/b.y"]);
         // The head file never holds rows.
-        assert!(read_head(t.path()).unwrap().unwrap().rows.is_empty());
+        assert_eq!(read_head(t.path()).unwrap().unwrap().rows, []);
         let e = assemble(&t.path().join("none")).unwrap_err().to_string();
         assert!(e.contains("did not start"), "{e}");
     }
@@ -293,7 +293,7 @@ mod tests {
             all.iter().map(|r| r.design_id.as_str()).collect::<Vec<_>>(),
             planned
         );
-        assert!(unfinished(&planned, &all).is_empty());
+        assert_eq!(unfinished(&planned, &all), Vec::<String>::new());
     }
 
     #[test]
