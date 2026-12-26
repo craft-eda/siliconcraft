@@ -994,3 +994,27 @@ origin = "generated"
 licence = "Apache-2.0"
 source = "the Word IR of the module ibex_alu of lowRISC Ibex (Apache-2.0) at a896ef22, as the frontend lowers it"
 how = "elaborate the module ibex_alu of the pinned Ibex sources (nix/ibex-src.nix) and print the Word IR text of the result"
+
+# ---------------------------------------------------------------------------------------------
+# sc-bdd tests: Bit IR windows of two designs as AIGER and the rows of real CUDD on them.
+
+[[data]]
+path = "crates/sc-bdd/tests/data/fixtures/ibex-*.aag"
+origin = "generated"
+licence = "Apache-2.0"
+source = "Bit IR windows (next-state cones and mux cones) of lowRISC Ibex (Apache-2.0, nix/ibex-src.nix), written as AIGER by our fixture generator"
+how = "the ignored test bdd_fixtures of sc-synth on the branch research/bdd-compare (aa3efd1852), on the Word IR of ibex, set-small (40 mux and 28 next windows)"
+
+[[data]]
+path = "crates/sc-bdd/tests/data/fixtures/cva6-*.aag"
+origin = "generated"
+licence = "SHL-0.51"
+source = "Bit IR windows (next-state cones and mux cones) of OpenHW CVA6 (SHL-0.51), written as AIGER by our fixture generator"
+how = "the ignored test bdd_fixtures of sc-synth on the branch research/bdd-compare (aa3efd1852), on the Word IR of cva6, set-small (40 mux and 40 next windows)"
+
+[[data]]
+path = "crates/sc-bdd/tests/data/cudd-rows.txt"
+origin = "generated"
+licence = "Apache-2.0 AND SHL-0.51"
+source = "CUDD 3.0.0 (BSD-3-Clause) through cudd-sys 1.1.2-alpha.2, run on the fixtures next to it"
+how = "the harness bddcmp-ref on the branch research/bdd-compare (aa3efd1852), with the sequences of crates/sc-bdd/tests/it/parity.rs; command in the header line of the file"

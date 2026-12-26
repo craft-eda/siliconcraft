@@ -5136,6 +5136,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-bdd"
+version = "0.0.0"
+
+[[package]]
 name = "sc-bit"
 version = "0.0.0"
 dependencies = [
