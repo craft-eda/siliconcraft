@@ -39,6 +39,7 @@ use sc_core::geom::{Dbu, Point, Rect};
 use sc_drc::antenna::net::{NetInput, Row, check_net};
 use sc_drc::antenna::union::{pairs_between, pairs_within};
 use sc_drc::antenna::{Kind, violations_of};
+use sc_drc::rules::{Axis, SpacingPair};
 use sc_drc::shape::{Class, Owner};
 use sc_drc::{Engine, Shape, Store};
 
@@ -544,13 +545,13 @@ impl Planner<'_, '_> {
     /// spacing of the layer between them, rounded up to the manufacturing grid, then longer.
     fn lens(&self, w: &Wire, hv: &HopVia, f: u16) -> [Dbu; 3] {
         let (e, cross) = Self::pad(hv, f, w.horizontal());
-        let s = self.tech.drc.spacing(
-            usize::from(f),
-            i64::from(cross),
-            i64::from(cross),
-            i64::from(cross),
-            true,
-        );
+        // The gap between the two pads lies along the wire; they overlap across it in full.
+        let across = i64::from(cross);
+        let pads = SpacingPair {
+            run: Some(across),
+            ..SpacingPair::unknown(Axis::along(w.horizontal()), across, across)
+        };
+        let s = self.tech.drc.spacing(usize::from(f), &pads).largest();
         let g = self.tech.drc.grid.max(1);
         let up = |x: i64| -> Dbu {
             Dbu::try_from((x + i64::from(g) - 1) / i64::from(g) * i64::from(g)).unwrap_or(Dbu::MAX)
