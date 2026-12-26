@@ -25,7 +25,7 @@ use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
     LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041, LB0044, LB0045, LB0046, LB0047, LB0048,
     LB0049, LB0051, LB0052, LB0053, LB0080, LB0081, LB0082, LB0086, LB0087, LB0127, LB0128, LB0130,
-    LB0147,
+    LB0147, LB0167, LB0168, LB0169,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -241,6 +241,125 @@ pub(crate) fn wire_loads(
                     .collect(),
             })
             .collect(),
+    }
+}
+
+/// The wire-load models of the Liberty files of a build, joined in file order. `loads` is the
+/// result; the other fields name the file each part comes from, for the messages.
+pub(crate) struct JoinedWireLoads<'a> {
+    pub(crate) loads: WireLoads,
+    models: Vec<&'a str>,
+    selections: Vec<&'a str>,
+    default: &'a str,
+    default_mode: &'a str,
+}
+
+impl<'a> JoinedWireLoads<'a> {
+    /// The wire-load models of the first file.
+    pub(crate) fn new(lib: &Library, file: &'a str, units: LibertyUnits, ctx: &mut Ctx) -> Self {
+        let loads = wire_loads(lib, file, units, ctx);
+        Self {
+            models: vec![file; loads.models.len()],
+            selections: vec![file; loads.selections.len()],
+            default: file,
+            default_mode: file,
+            loads,
+        }
+    }
+
+    /// Adds the wire-load models of a further file. A group whose name an earlier file gives
+    /// with other values is `LB0167`, another default is `LB0168`; the first is kept. The
+    /// resistances are converted to the unit of the first file that gives resistances, and left
+    /// out with `LB0169` when only one of the two units is known.
+    pub(crate) fn add(&mut self, lib: &Library, file: &'a str, units: LibertyUnits, ctx: &mut Ctx) {
+        let mut new = wire_loads(lib, file, units, ctx);
+        let gives = |l: &WireLoads| l.models.iter().any(|m| m.resistance.is_some());
+        let (have, unit) = (self.loads.resistance_unit_ohm, new.resistance_unit_ohm);
+        if !gives(&self.loads) && (gives(&new) || have.is_none()) {
+            self.loads.resistance_unit_ohm = unit;
+        } else if gives(&new) && have != unit {
+            for (m, w) in new.models.iter_mut().zip(&lib.wire_loads) {
+                let Some(r) = m.resistance else { continue };
+                m.resistance = match (have, unit) {
+                    (Some(h), Some(u)) if u > h => Some(r * (u / h)),
+                    (Some(h), Some(u)) => Some(r / (h / u)),
+                    _ => None,
+                };
+                if m.resistance.is_none() {
+                    ctx.emit(
+                        LB0169,
+                        format!(
+                            "{file}: the resistance of wire_load `{}` is left out: `pulling_resistance_unit` is known for only one of this file and the files before it",
+                            m.name
+                        ),
+                        Some(w.span.loc(file)),
+                    );
+                }
+            }
+        }
+        let differs = |kind: &str, name: &str, first: &str, span: Span, ctx: &mut Ctx| {
+            ctx.emit(
+                LB0167,
+                format!("{file}: {kind} `{name}` has other values than in {first}"),
+                Some(span.loc(file)),
+            );
+        };
+        for (m, w) in new.models.into_iter().zip(&lib.wire_loads) {
+            match self.loads.models.iter().position(|o| o.name == m.name) {
+                None => {
+                    self.loads.models.push(m);
+                    self.models.push(file);
+                }
+                Some(i) if self.loads.models[i] == m => {}
+                Some(i) => differs("wire_load", &m.name, self.models[i], w.span, ctx),
+            }
+        }
+        for (s, w) in new.selections.into_iter().zip(&lib.wire_load_selections) {
+            match self.loads.selections.iter().position(|o| o.name == s.name) {
+                None => {
+                    self.loads.selections.push(s);
+                    self.selections.push(file);
+                }
+                Some(i) if self.loads.selections[i] == s => {}
+                Some(i) => differs(
+                    "wire_load_selection",
+                    &s.name,
+                    self.selections[i],
+                    w.span,
+                    ctx,
+                ),
+            }
+        }
+        for (what, kept, from, value, at) in [
+            (
+                "default_wire_load",
+                &mut self.loads.default,
+                &mut self.default,
+                new.default,
+                lib.default_wire_load.as_ref().map(|d| d.span),
+            ),
+            (
+                "default_wire_load_mode",
+                &mut self.loads.default_mode,
+                &mut self.default_mode,
+                new.default_mode,
+                lib.default_wire_load_mode.as_ref().map(|d| d.span),
+            ),
+        ] {
+            let Some(v) = value else { continue };
+            match kept {
+                None => {
+                    *kept = Some(v);
+                    *from = file;
+                }
+                Some(k) if *k == v => {}
+                Some(k) => ctx.emit(
+                    LB0168,
+                    format!("{file}: {what} is `{v}`; `{k}` of {from} is kept"),
+                    at.map(|s| s.loc(file)),
+                ),
+            }
+        }
     }
 }
 

@@ -171,3 +171,134 @@ fn a_file_with_other_thresholds_keeps_them_on_its_pins() {
         assert_eq!(t.output_rise_pct, None);
     }
 }
+
+const WLM: &str =
+    "wire_load (small) { capacitance : 0.1; resistance : 2; slope : 3; fanout_length (1, 4); }";
+
+/// [`build`] with the wire-load text `a` in the first file and `b` in the second. The first
+/// file is in ps and fF, the second in ns and pF.
+fn try_wire_loads(a: &str, b: &str) -> Result<sc_libbuild::Built, Vec<sc_api::diag::Diagnostic>> {
+    let lef = format!("{}{}", lef_macro("a"), lef_macro("b"));
+    let inputs = LibInputs {
+        liberty: file(
+            "a.lib",
+            &lib("a", &format!("{PS} {a}"), T_A, (1.0, 1.0, 1.0)),
+        ),
+        tech_lef: file("t.tlef", TECH),
+        cell_lefs: vec![file("c.lef", &lef)],
+    };
+    let second = lib("b", &format!("{NS} {b}"), T_A, (1e-3, 1e-3, 1e-3));
+    build_multi(
+        &inputs,
+        &[file("b.lib", &second)],
+        &FitKnobs::default(),
+        "test",
+    )
+}
+
+fn messages(d: &[sc_api::diag::Diagnostic], code: &str) -> Vec<String> {
+    d.iter()
+        .filter(|d| d.code().as_str() == code)
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+#[test]
+fn the_wire_load_models_of_every_file_are_in_the_library() {
+    // `small` is the same model in both files: 0.0001 pF is 0.1 fF.
+    let b = try_wire_loads(
+        &format!("{WLM} default_wire_load : \"small\";"),
+        "wire_load (small) { capacitance : 0.0001; resistance : 2; slope : 3; fanout_length (1, 4); }\n\
+         wire_load (big) { capacitance : 0.0002; resistance : 5; }\n\
+         wire_load_selection (s) { wire_load_from_area (0, 10, big); }\n\
+         default_wire_load : \"big\"; default_wire_load_mode : top;",
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+    let w = &b.library.wire_loads;
+    let names: Vec<_> = w.models.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["small", "big"]);
+    assert_eq!(w.models[1].capacitance_ff, Some(0.2));
+    assert_eq!(w.models[1].resistance, Some(5.0));
+    assert_eq!(w.selections[0].ranges[0].model, "big");
+    assert_eq!(w.default.as_deref(), Some("small"));
+    assert_eq!(w.default_mode.as_deref(), Some("top"));
+    assert_eq!(
+        messages(&b.diags, "LB0168"),
+        ["b.lib: default_wire_load is `big`; `small` of a.lib is kept"]
+    );
+}
+
+#[test]
+fn a_first_file_without_wire_loads_takes_those_of_the_second() {
+    let b = try_wire_loads("", &format!("{WLM} default_wire_load : \"small\";"))
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let w = &b.library.wire_loads;
+    assert_eq!(w.default_model().unwrap().name, "small");
+    assert_eq!(w.resistance_unit_ohm, Some(1000.0));
+    assert!(messages(&b.diags, "LB0168").is_empty(), "{:?}", b.diags);
+}
+
+#[test]
+fn a_wire_load_group_with_other_values_in_two_files_is_lb0167() {
+    // The text is the same, but 0.1 pF of the second file is 100 fF.
+    let d = try_wire_loads(WLM, WLM).unwrap_err();
+    assert_eq!(
+        messages(&d, "LB0167"),
+        ["b.lib: wire_load `small` has other values than in a.lib"]
+    );
+    let sel = |m: &str| format!("wire_load_selection (s) {{ wire_load_from_area (0, 10, {m}); }}");
+    let d = try_wire_loads(&sel("x"), &sel("y")).unwrap_err();
+    assert_eq!(
+        messages(&d, "LB0167"),
+        ["b.lib: wire_load_selection `s` has other values than in a.lib"]
+    );
+}
+
+#[test]
+fn the_resistance_of_a_further_file_is_in_the_unit_of_the_first() {
+    let of_units = |unit_a: &str, unit_b: &str| {
+        let lef = format!("{}{}", lef_macro("a"), lef_macro("b"));
+        let kohm = "pulling_resistance_unit : \"1kohm\";";
+        let text = |name: &str, unit: &str| {
+            let units = PS.replace(kohm, unit);
+            let model = format!("{units} wire_load (w{name}) {{ resistance : 2; }}");
+            lib(name, &model, T_A, (1.0, 1.0, 1.0))
+        };
+        let inputs = LibInputs {
+            liberty: file("a.lib", &text("a", unit_a)),
+            tech_lef: file("t.tlef", TECH),
+            cell_lefs: vec![file("c.lef", &lef)],
+        };
+        build_multi(
+            &inputs,
+            &[file("b.lib", &text("b", unit_b))],
+            &FitKnobs::default(),
+            "test",
+        )
+        .unwrap_or_else(|d| panic!("{d:#?}"))
+    };
+    let (one, kilo) = (
+        "pulling_resistance_unit : \"1ohm\";",
+        "pulling_resistance_unit : \"1kohm\";",
+    );
+    for (a, b, unit, want) in [
+        (one, kilo, 1.0, 2000.0),
+        (kilo, one, 1000.0, 0.002),
+        (kilo, kilo, 1000.0, 2.0),
+    ] {
+        let two = of_units(a, b);
+        let w = &two.library.wire_loads;
+        assert_eq!(w.resistance_unit_ohm, Some(unit));
+        assert_eq!(w.models[0].resistance, Some(2.0));
+        assert_eq!(w.models[1].resistance, Some(want));
+        assert!(messages(&two.diags, "LB0169").is_empty(), "{:?}", two.diags);
+    }
+    let two = of_units(kilo, "");
+    assert_eq!(two.library.wire_loads.models[1].resistance, None);
+    assert_eq!(
+        messages(&two.diags, "LB0169"),
+        [
+            "b.lib: the resistance of wire_load `wb` is left out: `pulling_resistance_unit` is known for only one of this file and the files before it"
+        ]
+    );
+}
