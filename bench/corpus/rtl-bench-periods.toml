@@ -32,7 +32,7 @@ variant = "opentitan.earlgrey"
 pnr = true
 sky130_period_ps = 10000
 asap7_period_ps = 10000
-cells = 1160000   # the synthesis of 1.16M cells, bench/corpus/pnr-budgets.toml
+cells = 1160000                                                                                                                              # the synthesis of 1.16M cells, bench/corpus/pnr-budgets.toml
 source = "upstream MAIN_TCK_TARGET_PERIOD (chip_earlgrey_asic.sdc:40), 100 MHz chosen for these PDKs; other clocks keep the upstream ratios"
 
 [[period]]
