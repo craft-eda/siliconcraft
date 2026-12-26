@@ -1,5 +1,6 @@
 # RUN: bit(late_cofactor) knob=logic_opt.late_cofactor_unit_levels:false knob=logic_opt.late_cofactor_min_miss:0 knob=logic_opt.late_cofactor_budget_pct:1000
 # SDC: no_clock.sdc
+# MUTATE: late_cofactor.no_period_note_dropped
 sc.bit 1
 module "top" {
   %1 = input "late" 0

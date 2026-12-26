@@ -503,6 +503,9 @@ pub enum LateCofactorFault {
     /// A module with no root gets the note `SYN0930` of the body too
     /// (`late_cofactor.zero_root_note_kept`).
     ZeroRootNoteKept,
+    /// The pass gives no note when it runs without its margin gate for want of a clock period
+    /// (`late_cofactor.no_period_note_dropped`).
+    NoPeriodNoteDropped,
 }
 
 /// A fault of the area forms where a trial map shows slack (pass `relax_area`).
@@ -1132,6 +1135,7 @@ pub const MUTATION_NAMES: &[&str] = &[
     "late_cofactor.margin_in_ps",
     "late_cofactor.no_root_note_dropped",
     "late_cofactor.zero_root_note_kept",
+    "late_cofactor.no_period_note_dropped",
     "relax_area.no_margin",
     "relax_area.margin_in_ps",
     "relax_area.no_endpoint_check",
@@ -1203,7 +1207,7 @@ mod bit_tests {
             ),
             (
                 Fault::LateCofactor(LateCofactorFault::PolaritySwapped),
-                Fault::LateCofactor(LateCofactorFault::ZeroRootNoteKept),
+                Fault::LateCofactor(LateCofactorFault::NoPeriodNoteDropped),
             ),
             (
                 Fault::Relax(RelaxFault::NoMargin),
@@ -1241,8 +1245,8 @@ impl RemapUnitFault {
 #[cfg(feature = "testing")]
 impl LateCofactorFault {
     /// The number of variants: the last one plus one. A variant added after
-    /// `ZeroRootNoteKept` changes this line.
-    const COUNT: u8 = LateCofactorFault::ZeroRootNoteKept as u8 + 1;
+    /// `NoPeriodNoteDropped` changes this line.
+    const COUNT: u8 = LateCofactorFault::NoPeriodNoteDropped as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

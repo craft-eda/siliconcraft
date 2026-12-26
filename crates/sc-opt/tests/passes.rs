@@ -143,6 +143,7 @@ fn late_fault(name: &str) -> Result<LateCofactorFault, Failure> {
         "late_cofactor.margin_in_ps" => LateCofactorFault::MarginInPs,
         "late_cofactor.no_root_note_dropped" => LateCofactorFault::NoRootNoteDropped,
         "late_cofactor.zero_root_note_kept" => LateCofactorFault::ZeroRootNoteKept,
+        "late_cofactor.no_period_note_dropped" => LateCofactorFault::NoPeriodNoteDropped,
         other => {
             return Err(Failure {
                 code: String::new(),

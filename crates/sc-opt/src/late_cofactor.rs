@@ -107,6 +107,7 @@ struct Faults {
     margin_ignored: bool,
     margin_in_ps: bool,
     no_root_note_dropped: bool,
+    no_period_note_dropped: bool,
 }
 
 impl Faults {
@@ -133,6 +134,7 @@ impl Faults {
             margin_ignored: on(LateCofactorFault::MarginIgnored),
             margin_in_ps: on(LateCofactorFault::MarginInPs),
             no_root_note_dropped: on(LateCofactorFault::NoRootNoteDropped),
+            no_period_note_dropped: on(LateCofactorFault::NoPeriodNoteDropped),
         }
     }
 }
@@ -390,7 +392,7 @@ impl LateCofactor<'_> {
             ));
             return Ok(None);
         }
-        if gate == Margin::NoPeriod {
+        if gate == Margin::NoPeriod && !faults.no_period_note_dropped {
             env.emit(Diagnostic::new(
                 SYN0946,
                 "the pass `late_cofactor` ran without its margin gate: the constraints have no clock with a period to take `logic_opt.late_cofactor_margin` from",
