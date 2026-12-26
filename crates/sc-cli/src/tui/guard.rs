@@ -149,6 +149,28 @@ impl Guard {
         Ok(())
     }
 
+    /// From the second SIGTERM or SIGHUP on, the handler ends the process at once with the code
+    /// `128 + signal`, for a loop that can hang in a read of the terminal and then does not
+    /// look at the flags. Unregistered on drop.
+    ///
+    /// # Errors
+    /// The error of the operating system if a handler cannot be set up.
+    pub fn leave_on_second_signal(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
+            // In this order: the first signal finds the flag clear and sets it.
+            let seen = Arc::new(AtomicBool::new(false));
+            self.ids
+                .push(signal_hook::flag::register_conditional_shutdown(
+                    signal,
+                    128 + signal,
+                    Arc::clone(&seen),
+                )?);
+            self.ids.push(signal_hook::flag::register(signal, seen)?);
+        }
+        Ok(())
+    }
+
     /// True once per SIGINT that arrived since the last call (several in between count as
     /// one).
     #[must_use]
@@ -373,5 +395,31 @@ mod tests {
         let bytes = std::fs::read_to_string(&path).unwrap();
         assert!(bytes.contains("\x1b[r"), "region reset written: {bytes:?}");
         assert!(bytes.contains("\x1b[?25h"), "cursor shown: {bytes:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_signal_ends_a_loop_that_does_not_look_at_the_flags() {
+        use signal_hook::consts::{SIGHUP, SIGTERM};
+        const NAME: &str =
+            "tui::guard::tests::a_second_signal_ends_a_loop_that_does_not_look_at_the_flags";
+        if let Ok(signal) = std::env::var("SC_GUARD_SIGNAL") {
+            let signal: i32 = signal.parse().unwrap();
+            let mut guard = Guard::install(Arc::new(Mutex::new(io::sink()))).unwrap();
+            guard.leave_on_second_signal().unwrap();
+            signal_hook::low_level::raise(signal).unwrap();
+            // The first signal only sets the flag of the loop.
+            assert_eq!(guard.pending_exit(), Some(128 + signal));
+            signal_hook::low_level::raise(signal).unwrap();
+            std::process::exit(0);
+        }
+        for signal in [SIGTERM, SIGHUP] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+                .env("SC_GUARD_SIGNAL", signal.to_string())
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(128 + signal));
+        }
     }
 }
