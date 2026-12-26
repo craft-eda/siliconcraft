@@ -34,6 +34,7 @@ pub fn section_registry() -> SectionRegistry {
         &sc_frontend::rtl::RTL,
         &sc_word::WORD,
         &sc_word::WORD_GOLDEN,
+        &sc_synth::CLOCK_GATING,
         &sc_synth::EQUIV_RECORD,
         &sc_synth::LIT_NETS,
         &sc_synth::SEQ_RELATIONS,
@@ -66,6 +67,7 @@ mod tests {
             [
                 "activity",
                 "bit",
+                "clock_gating",
                 "ctree",
                 "def_use",
                 "equiv_record",

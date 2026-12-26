@@ -27,6 +27,14 @@ pub const SYNTHESIZE_BUFFER_LEFT_OUT: Code = Code::note("APP1468");
 pub const UNIQUIFY_COPIES_MADE: Code = Code::note("APP1473");
 /// The stage `uniquify` kept the blocks that several instances share as units.
 pub const UNIQUIFY_UNITS_KEPT: Code = Code::note("APP1474");
+/// `synth.report_clock_gating` found no top module in the design.
+pub const CLOCK_REPORT_NO_TOP: Code = Code::error("APP1475");
+/// `synth.report_clock_gating` did not trace the flops of a module that several instances share.
+pub const CLOCK_REPORT_SHARED: Code = Code::warning("APP1476");
+/// `synth.report_clock_gating` found no library set in the design.
+pub const CLOCK_REPORT_NO_LIBS: Code = Code::error("APP1477");
+/// `synth.report_clock_gating` could not decide some nets on flop clocks.
+pub const CLOCK_REPORT_UNDECIDED: Code = Code::warning("APP1478");
 /// Tie cells were added to a placed design and are unplaced.
 pub const TIE_UNPLACED: Code = Code::note("APP0904");
 
@@ -86,6 +94,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYNTHESIZE_BUFFER_LEFT_OUT,
         summary: "the pipeline of `synthesize` leaves out the pass `buffer_trial`, so the stage `buffer` did not run",
         explanation: "The stage `buffer` of `synthesize` (with `buffering` `full`) runs the pass `buffer_trial`. The `pipeline` of the step names the netlist passes but not `buffer_trial`, so the stage ran nothing and the output has no `buffer` entry. Name the pass in the pipeline to run it. The design is as it was. Severity: note.",
+    },
+    CodeInfo {
+        code: CLOCK_REPORT_NO_TOP,
+        summary: "the design has no top module, so the clock gating cannot be reported",
+        explanation: "`synth.report_clock_gating` follows the clock of each flop up to a top input and needs the top module of the design. Set the top with `elaborate` or read a netlist that has one. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: CLOCK_REPORT_SHARED,
+        summary: "`synth.report_clock_gating` did not trace the flops of a module that several instances share",
+        explanation: "The clock of a flop in a module with several instances differs by instance, and the trace goes up through one parent only. The flops of such a module are counted in `unanalysed_bits` and are in no gating level. The message gives the number of flop bits. Give each instance its own module (the stage `uniquify`) to count them. Severity: warning.",
+    },
+    CodeInfo {
+        code: CLOCK_REPORT_NO_LIBS,
+        summary: "the design has no library set, so the clock gating cannot be reported",
+        explanation: "`synth.report_clock_gating` reads the clock-gate and flop cells of the library set to follow the clocks. Run `lib.load` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: CLOCK_REPORT_UNDECIDED,
+        summary: "`synth.report_clock_gating` could not decide some nets on flop clocks",
+        explanation: "While it follows a clock, the command asks the solver whether a net is constant, within `sat.inproc_conflicts` conflicts. Some nets were not decided, so a flop behind one may be counted in `not_traced_bits` and not in a gating level. The message gives the number of nets and the output has it as `undecided_nets`. Raise `sat.inproc_conflicts` to decide more of them. Severity: warning.",
     },
     CodeInfo {
         code: TIE_UNPLACED,

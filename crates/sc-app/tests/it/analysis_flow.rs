@@ -314,6 +314,7 @@ fn probes(out: &Path) -> Vec<(&'static str, serde_json::Value)> {
         ),
         ("design.object", json!({"ref": "inst:f0_0"})),
         ("dft.check", json!({})),
+        ("synth.report_clock_gating", json!({})),
         ("floorplan.pin_check", json!({"require": "report"})),
         ("floorplan.write_pin_rules", json!({"out": f("pins.toml")})),
         (

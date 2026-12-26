@@ -207,7 +207,7 @@ pub(crate) const TREES_LOGICAL: &str = "trees_logical";
 /// wires (`timing.wire = none`) and with the Liberty tables (`timing.delay_calc = correlate`,
 /// [`DRC_KNOBS`]); the count on the trial placement is in the output of the stage `buffer`.
 /// `trees_logical` builds the trees of the mode `Logical` with the same timer knobs.
-const BACK_STEPS: [(&str, &str, &[Buffering]); 16] = [
+const BACK_STEPS: [(&str, &str, &[Buffering]); 17] = [
     ("constraints", "io.read_sdc", ALL),
     ("lower", "synthesize:lower", ALL),
     ("sweep", "synthesize:dce", ALL),
@@ -223,6 +223,7 @@ const BACK_STEPS: [(&str, &str, &[Buffering]); 16] = [
     ("buffer", "synthesize:buffer", FULL_ONLY),
     ("drc_after", "timing.drc", FULL_ONLY),
     ("check", "synth.check", ALL),
+    ("clock_report", "synth.report_clock_gating", ALL),
     ("verilog", "io.write_verilog", ALL),
 ];
 
@@ -249,7 +250,7 @@ pub(crate) fn back_steps_scan(mode: Buffering, scan: bool) -> Vec<(&'static str,
 
 /// Every step the flow can have, in order: the full buffering flow. A run takes the steps of
 /// [`steps_of`].
-pub(crate) const STEPS: [&str; 19] = [
+pub(crate) const STEPS: [&str; 20] = [
     "load",
     "read",
     "elaborate",
@@ -268,12 +269,13 @@ pub(crate) const STEPS: [&str; 19] = [
     "buffer",
     "drc_after",
     "check",
+    "clock_report",
     "verilog",
 ];
 
 /// The steps of the flow with buffering off.
 #[cfg(test)]
-const LEGACY_STEPS: [&str; 14] = [
+const LEGACY_STEPS: [&str; 15] = [
     "load",
     "read",
     "elaborate",
@@ -287,6 +289,7 @@ const LEGACY_STEPS: [&str; 14] = [
     "uniquify",
     "ties",
     "check",
+    "clock_report",
     "verilog",
 ];
 

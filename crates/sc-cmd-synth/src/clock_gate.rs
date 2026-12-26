@@ -18,8 +18,8 @@ use sc_pass::run_pass;
 use sc_sat::SatKnobs;
 use sc_synth::codes::{SYN1213, SYN1214, SYN1215};
 use sc_synth::{
-    BitSubject, ClockGateKnobs, ClockGateOpts, ClockGateRefinement, ClockGating, DontUse,
-    GateClass, GateReport, MatchLib, TOPS, Tops, applied_in, tops_in,
+    BitSubject, CLOCK_GATING, ClockGateKnobs, ClockGateOpts, ClockGateRecord, ClockGateRefinement,
+    ClockGating, DontUse, GateClass, GateReport, MatchLib, TOPS, Tops, applied_in, tops_in,
 };
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
@@ -95,35 +95,34 @@ pub(crate) struct GateClasses {
 
 impl GateClasses {
     fn of(r: &GateReport) -> GateClasses {
-        GateClasses {
-            grouped: r.total(GateClass::Grouped),
-            implied: r.total(GateClass::Implied),
-            no_enable: r.total(GateClass::NoEnable),
-            below_width: r.total(GateClass::BelowWidth),
-            implication_undecided: r.total(GateClass::ImplicationUndecided),
-            equal_undecided: r.total(GateClass::EqualUndecided),
-            search_limited: r.total(GateClass::SearchLimited),
-            falling_edge: r.total(GateClass::FallingEdge),
-            clock_not_traced: r.total(GateClass::ClockNotTraced),
-            latch: r.total(GateClass::Latch),
-            no_library_gate: r.total(GateClass::NoLibraryGate),
+        let mut out = GateClasses::default();
+        for c in GateClass::ALL {
+            *out.slot(c) = r.total(c);
+        }
+        out
+    }
+
+    /// The field of class `c`.
+    fn slot(&mut self, c: GateClass) -> &mut u64 {
+        match c {
+            GateClass::Grouped => &mut self.grouped,
+            GateClass::Implied => &mut self.implied,
+            GateClass::NoEnable => &mut self.no_enable,
+            GateClass::BelowWidth => &mut self.below_width,
+            GateClass::ImplicationUndecided => &mut self.implication_undecided,
+            GateClass::EqualUndecided => &mut self.equal_undecided,
+            GateClass::SearchLimited => &mut self.search_limited,
+            GateClass::FallingEdge => &mut self.falling_edge,
+            GateClass::ClockNotTraced => &mut self.clock_not_traced,
+            GateClass::Latch => &mut self.latch,
+            GateClass::NoLibraryGate => &mut self.no_library_gate,
         }
     }
 
+    /// The name and bits of every class, in class order.
     fn rows(&self) -> [(&'static str, u64); 11] {
-        [
-            ("grouped", self.grouped),
-            ("implied", self.implied),
-            ("no_enable", self.no_enable),
-            ("below_width", self.below_width),
-            ("implication_undecided", self.implication_undecided),
-            ("equal_undecided", self.equal_undecided),
-            ("search_limited", self.search_limited),
-            ("falling_edge", self.falling_edge),
-            ("clock_not_traced", self.clock_not_traced),
-            ("latch", self.latch),
-            ("no_library_gate", self.no_library_gate),
-        ]
+        let mut copy = GateClasses { ..*self };
+        GateClass::ALL.map(|c| (c.name(), *copy.slot(c)))
     }
 }
 
@@ -142,6 +141,22 @@ impl ClockGateRun {
             equal_open_gated: 0,
             classes: GateClasses::default(),
         }
+    }
+}
+
+/// Takes the record of an earlier run out of the design, when there is one (no transaction
+/// otherwise, so the epoch stays).
+fn clear_record(ctx: &mut Ctx) {
+    if ctx
+        .db
+        .snapshot()
+        .design
+        .ext::<ClockGateRecord>(&CLOCK_GATING)
+        .is_some()
+    {
+        let mut t = ctx.db.begin();
+        t.remove_extension(&CLOCK_GATING);
+        let _ = t.commit("synth.clock_gating");
     }
 }
 
@@ -207,6 +222,8 @@ impl Command<Ctx> for ClockGateCmd {
                 SYN1215,
                 "synth.clock_gating.enable is off, so the step changed nothing",
             ));
+            // A record of an earlier run would give reasons for a design this run did not touch.
+            clear_record(ctx);
             metrics(ctx, &ClockGateRun::off());
             return Ok(ClockGateRun::off());
         }
@@ -266,10 +283,21 @@ impl Command<Ctx> for ClockGateCmd {
             classes: GateClasses::of(report),
         };
         metrics(ctx, &out);
-        // The Bit IR changes only with a gate or a take; else nothing is committed.
-        if out.gates > 0 || out.rtl_gates_taken > 0 {
+        // The Bit IR changes only with a gate or a take. The record of the classes is set when it
+        // differs from the stored one, so `synth.report_clock_gating` reads the last run and a run
+        // that changes nothing keeps the epoch.
+        let record = ClockGateRecord::of_report(report);
+        let new_record = !design
+            .ext::<ClockGateRecord>(&CLOCK_GATING)
+            .is_some_and(|old| sc_db::Extension::content_eq(old, &record));
+        let new_ir = out.gates > 0 || out.rtl_gates_taken > 0;
+        if new_ir || new_record {
             let mut t = ctx.db.begin();
-            if let Err(e) = t.set_extension(Arc::new(subject.ir)) {
+            if new_ir && let Err(e) = t.set_extension(Arc::new(subject.ir)) {
+                drop(t);
+                return Err(Diagnostic::from(e));
+            }
+            if new_record && let Err(e) = t.set_extension(Arc::new(record)) {
                 drop(t);
                 return Err(Diagnostic::from(e));
             }

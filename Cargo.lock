@@ -5377,6 +5377,7 @@ dependencies = [
  "sc-kernel",
  "sc-libbuild",
  "sc-lit",
+ "sc-netlist-logic",
  "sc-opt",
  "sc-pass",
  "sc-sat",

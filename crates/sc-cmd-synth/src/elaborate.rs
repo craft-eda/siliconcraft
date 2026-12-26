@@ -538,6 +538,7 @@ fn finish(
     // The relations of an earlier run name registers of the old design.
     t.remove_extension(&sc_synth::SEQ_RELATIONS);
     t.remove_extension(&sc_synth::EQUIV_RECORD);
+    t.remove_extension(&sc_synth::CLOCK_GATING);
     t.remove_extension(&sc_word::UNDEF_RECORDS);
     let _ = t.commit("elaborate");
     for d in diags {

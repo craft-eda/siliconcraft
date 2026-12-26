@@ -238,6 +238,7 @@ fn commit(
     // The relations of an earlier lowering name registers of the old Bit IR.
     t.remove_extension(&sc_synth::SEQ_RELATIONS);
     t.remove_extension(&sc_synth::EQUIV_RECORD);
+    t.remove_extension(&sc_synth::CLOCK_GATING);
     // The refinements of the free values that the expansion made, only when there are some: the
     // extension of an earlier lowering of the same Word IR is replaced, not appended to.
     if made.records.is_empty() {

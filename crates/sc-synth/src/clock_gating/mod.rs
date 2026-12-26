@@ -173,6 +173,47 @@ pub enum GateClass {
     NoLibraryGate,
 }
 
+impl GateClass {
+    /// Every class, in the order of the stored record and of the outputs.
+    pub const ALL: [GateClass; 11] = [
+        GateClass::Grouped,
+        GateClass::Implied,
+        GateClass::NoEnable,
+        GateClass::BelowWidth,
+        GateClass::ImplicationUndecided,
+        GateClass::EqualUndecided,
+        GateClass::SearchLimited,
+        GateClass::FallingEdge,
+        GateClass::ClockNotTraced,
+        GateClass::Latch,
+        GateClass::NoLibraryGate,
+    ];
+
+    /// The name of the class in the outputs and metrics.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            GateClass::Grouped => "grouped",
+            GateClass::Implied => "implied",
+            GateClass::NoEnable => "no_enable",
+            GateClass::BelowWidth => "below_width",
+            GateClass::ImplicationUndecided => "implication_undecided",
+            GateClass::EqualUndecided => "equal_undecided",
+            GateClass::SearchLimited => "search_limited",
+            GateClass::FallingEdge => "falling_edge",
+            GateClass::ClockNotTraced => "clock_not_traced",
+            GateClass::Latch => "latch",
+            GateClass::NoLibraryGate => "no_library_gate",
+        }
+    }
+
+    /// Whether a register bit of this class has a clock gate from the stage.
+    #[must_use]
+    pub fn is_gated(self) -> bool {
+        matches!(self, GateClass::Grouped | GateClass::Implied)
+    }
+}
+
 /// The register bits of one class of one module.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClassCount {

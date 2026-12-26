@@ -5,6 +5,7 @@
 
 mod check;
 mod clock_gate;
+mod clock_gate_report;
 pub mod codes;
 mod datapath;
 mod dft;
@@ -73,5 +74,6 @@ pub fn register(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     check::add(reg);
     tie::add(reg);
     synthesize::add(reg);
+    clock_gate_report::add(reg);
     dft::add_all(reg);
 }

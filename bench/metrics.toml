@@ -812,6 +812,118 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "clock_report.flop_bits"
+stage = "synth"
+label = "clock_report: flop bits"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_report.gated_bits"
+stage = "synth"
+label = "clock_report: flop bits behind a clock gate"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_report.gated_share"
+stage = "synth"
+label = "clock_report: share of traced flop bits behind a clock gate"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "clock_report.gates"
+stage = "synth"
+label = "clock_report: clock gates on a flop clock"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_report.max_level"
+stage = "synth"
+label = "clock_report: most clock gates on one flop clock"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_report.levels.*"
+stage = "synth"
+label = "clock_report: flop bits at gating level"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_report.flops_per_gate.min"
+stage = "synth"
+label = "clock_report: flops per clock gate, fewest"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_report.flops_per_gate.median"
+stage = "synth"
+label = "clock_report: flops per clock gate, median"
+unit = ""
+digits = 1
+better = "none"
+
+[[metric]]
+key = "clock_report.flops_per_gate.max"
+stage = "synth"
+label = "clock_report: flops per clock gate, most"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_report.not_traced_bits"
+stage = "synth"
+label = "clock_report: flop bits whose clock does not trace to a top input"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_report.unanalysed_bits"
+stage = "synth"
+label = "clock_report: flop bits in modules that several instances share"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_report.undecided_nets"
+stage = "synth"
+label = "clock_report: clock nets the solver did not decide"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_report.ungated_reasons"
+stage = "synth"
+label = "clock_report: reasons that left register bits without a gate"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_report.ungated_reasons.*.bits"
+stage = "synth"
+label = "clock_report: register bits left without a gate, by reason"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "clock_gate.classes.*"
 stage = "synth"
 label = "clock_gate: register bits by class"

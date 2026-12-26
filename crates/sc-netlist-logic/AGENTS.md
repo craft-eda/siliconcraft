@@ -2,10 +2,10 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`. The logic view of a netlist, shared by the scan rule check and the scan insertion (the netlist view, three-valued constant propagation, the SAT constant check and the backward trace of clocks and controls): `model.rs` (`Model`: modules, nets, instances and the driver of each net, on dense local indices), `value.rs` (`V3`, `eval` of a library function), `propagate.rs` (`Values`, `propagate`: constants spread over the netlist), `cone.rs` (the SAT proof that one net is constant) and `trace.rs` (`Tracer`: a net followed back to a top input through buffers, inverters, clock gates and transparent logic, across module boundaries). `sc-dft` (the scan rule check, insertion, shift proof) reads it.
+Layer 2, see `xtask/layers.toml`. The logic view of a netlist, shared by the scan rule check, the scan insertion and the clock gating report (the netlist view, three-valued constant propagation, the SAT constant check and the backward trace of clocks and controls): `model.rs` (`Model`: modules, nets, instances and the driver of each net, on dense local indices), `value.rs` (`V3`, `eval` of a library function), `propagate.rs` (`Values`, `propagate`: constants spread over the netlist), `cone.rs` (the SAT proof that one net is constant) and `trace.rs` (`Tracer`: a net followed back to a top input through buffers, inverters, clock gates and transparent logic, across module boundaries). `sc-dft` (the scan rule check, insertion, shift proof) and `sc-cmd-synth` (`synth.report_clock_gating`) read it.
 
 - Depends on `sc-api`, `sc-core`, `sc-db`, `sc-kernel` and `sc-sat` only. Never on `sc-dft`, `sc-synth` or a command crate.
-- Test: `./dev cargo nextest run -p sc-netlist-logic -p sc-dft`; the code is covered by the rule check, insertion and shift tests of `sc-dft`.
+- Test: `./dev cargo nextest run -p sc-netlist-logic -p sc-dft`; the code is covered by the rule check, insertion and shift tests of `sc-dft` and by `tests/it/main.rs` (`Kind::Clock` against `Kind::ClockThroughGates` on a gate with a constant 0 enable).
 
 ## Invariants
 

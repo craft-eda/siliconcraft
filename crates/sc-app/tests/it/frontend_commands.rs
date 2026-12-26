@@ -1496,6 +1496,7 @@ fn section_registry_has_rtl() {
         [
             "activity",
             "bit",
+            "clock_gating",
             "ctree",
             "def_use",
             "equiv_record",

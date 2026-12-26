@@ -17,8 +17,12 @@ use crate::value::{V3, eval};
 /// What the trace is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A clock: it follows gates and transparent logic.
+    /// A clock: it follows gates that are open in shift and transparent logic.
     Clock,
+    /// A clock in the working design: it follows every clock gate through its clock pin, whatever
+    /// its enable, and records the gates on the way in [`Tracer::gates`]. Other logic is followed
+    /// as for [`Kind::Clock`].
+    ClockThroughGates,
     /// An asynchronous control: it follows repeaters only.
     Control,
 }
@@ -54,6 +58,9 @@ pub struct Tracer<'a, 'm> {
     tried: Vec<(usize, usize)>,
     /// The nets the solver could not decide, as text.
     pub undecided: Vec<String>,
+    /// The clock gates the last [`Kind::ClockThroughGates`] trace passed, from the flop to the
+    /// port: the module row and the instance of each.
+    pub gates: Vec<(usize, InstId)>,
 }
 
 fn is_transparent(s0: V3, s1: V3) -> Option<bool> {
@@ -73,6 +80,7 @@ impl<'a, 'm> Tracer<'a, 'm> {
             overlay: Vec::new(),
             tried: Vec::new(),
             undecided: Vec::new(),
+            gates: Vec::new(),
         }
     }
 
@@ -203,6 +211,7 @@ impl<'a, 'm> Tracer<'a, 'm> {
     pub fn trace(&mut self, kind: Kind, mut mi: usize, net: NetId) -> Result<Traced, Diagnostic> {
         let m = self.m;
         let d = m.d;
+        self.gates.clear();
         let Some(mut ix) = m.mods[mi].net_ix(net) else {
             return Ok(Traced::Stop("a net that is not in its module".to_owned()));
         };
@@ -292,6 +301,17 @@ impl<'a, 'm> Tracer<'a, 'm> {
                     }
                     match master.seq.as_ref().map(|s| (s.kind, s.clock_gate)) {
                         Some((SeqKind::ClockGate, Some(g))) if g.out == pix => {
+                            if kind == Kind::ClockThroughGates {
+                                let Some(i) = nets.get(usize::from(g.clock)).copied().flatten()
+                                else {
+                                    return Ok(Traced::Stop(format!(
+                                        "{text}, whose clock input is open"
+                                    )));
+                                };
+                                self.gates.push((mi, inst));
+                                ix = i;
+                                continue;
+                            }
                             match self.gate_state(mi, inst, master, &g)? {
                                 GateState::Open | GateState::TiedOff => {
                                     let Some(i) = nets.get(usize::from(g.clock)).copied().flatten()

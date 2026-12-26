@@ -252,6 +252,10 @@ fn a_second_run_adds_no_gate() {
     // The five gated flops have a gate output as their clock and no enable.
     assert_eq!(second["classes"]["no_enable"], 5, "{second}");
     assert!(bit_of(&c).content_eq(&after_first));
+    // The record of the classes is new; a third run with the same classes commits nothing.
+    assert_ne!(c.db.snapshot().epoch, epoch);
+    let epoch = c.db.snapshot().epoch;
+    gate(&reg, &mut c).unwrap();
     assert_eq!(c.db.snapshot().epoch, epoch);
 }
 
@@ -260,7 +264,7 @@ fn a_second_run_adds_no_gate() {
 fn the_step_raises_no_take_note_and_counts_the_refused_latch() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(refused_gate()), true);
-    let before = c.db.snapshot().epoch;
+    let before = bit_of(&c);
     gate(&reg, &mut c).unwrap();
     let diags = emitted(&mut c);
     assert_eq!(codes(&diags, "SYN0419"), Vec::<String>::new());
@@ -268,23 +272,27 @@ fn the_step_raises_no_take_note_and_counts_the_refused_latch() {
         codes(&diags, "SYN1209"),
         ["module top: 1 latch bits are not gated: the pass gates flops only (cg_lat)"]
     );
-    // Nothing was gated or taken, so nothing is committed.
-    assert_eq!(c.db.snapshot().epoch, before);
+    // Nothing was gated or taken, so the Bit IR is as it was.
+    assert!(bit_of(&c).content_eq(&before));
 }
 
-/// With the knob on and nothing gated the design and the epoch stay.
+/// With the knob on and nothing gated the Bit IR stays; a run that records the same classes again
+/// keeps the epoch.
 #[test]
-fn a_run_that_gates_nothing_leaves_the_epoch() {
+fn a_run_that_gates_nothing_leaves_the_bit_ir() {
     let reg = registry();
     let mut c = ctx(&reg, true, Some(design()), true);
     c.env
         .knobs
         .insert("synth.clock_gating.min_width".into(), KnobValue::Int(100));
-    let before = c.db.snapshot().epoch;
+    let before = bit_of(&c);
     let out = gate(&reg, &mut c).unwrap();
     assert_eq!(out["gates"], 0, "{out}");
     assert_eq!(out["classes"]["below_width"], 5, "{out}");
-    assert_eq!(c.db.snapshot().epoch, before);
+    assert!(bit_of(&c).content_eq(&before));
+    let epoch = c.db.snapshot().epoch;
+    gate(&reg, &mut c).unwrap();
+    assert_eq!(c.db.snapshot().epoch, epoch);
 }
 
 /// The map raises the note of the refused gate, and the step before it does not.
@@ -299,6 +307,56 @@ fn a_refused_gate_gives_one_syn0419_over_the_step_and_the_map() {
     let mut c = ctx(&reg, true, Some(refused_gate()), true);
     step(&reg, &mut c, "map").unwrap();
     assert_eq!(codes(&emitted(&mut c), "SYN0419").len(), 1);
+}
+
+fn report(reg: &Registry, c: &mut Ctx) -> Value {
+    call_any(reg, c, "synth.report_clock_gating", json!({})).unwrap()
+}
+
+/// The report after the real stage and the map: the gate and its bits come from the netlist, and
+/// the reasons from the record of the stage, not from a hand-built one.
+#[test]
+fn the_report_after_the_stage_counts_the_gate_and_the_reasons_of_the_stage() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(design()), true);
+    gate(&reg, &mut c).unwrap();
+    step(&reg, &mut c, "map").unwrap();
+    let out = report(&reg, &mut c);
+    assert_eq!(out["flop_bits"], 5, "{out}");
+    assert_eq!(out["gated_bits"], 5, "{out}");
+    assert_eq!(out["gates"], 1, "{out}");
+    assert_eq!(out["levels"], json!({"1": 5}), "{out}");
+    assert_eq!(out["reasons_recorded"], true, "{out}");
+    assert_eq!(out["ungated_reasons"], json!([]), "{out}");
+    // A width the group does not reach: no gate, and the stage says why.
+    let mut c = ctx(&reg, true, Some(design()), true);
+    c.env
+        .knobs
+        .insert("synth.clock_gating.min_width".into(), KnobValue::Int(100));
+    gate(&reg, &mut c).unwrap();
+    step(&reg, &mut c, "map").unwrap();
+    let out = report(&reg, &mut c);
+    assert_eq!(out["gated_bits"], 0, "{out}");
+    assert_eq!(
+        out["ungated_reasons"],
+        json!([{"name": "below_width", "bits": 5}]),
+        "{out}"
+    );
+}
+
+/// A run with the knob off takes the record of the run before it away.
+#[test]
+fn a_run_with_the_knob_off_takes_the_record_away() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(design()), true);
+    gate(&reg, &mut c).unwrap();
+    step(&reg, &mut c, "map").unwrap();
+    assert_eq!(report(&reg, &mut c)["reasons_recorded"], true);
+    c.env
+        .knobs
+        .insert("synth.clock_gating.enable".into(), KnobValue::Bool(false));
+    gate(&reg, &mut c).unwrap();
+    assert_eq!(report(&reg, &mut c)["reasons_recorded"], false);
 }
 
 fn enables(ir: &BitIr, base: &str) -> Vec<bool> {

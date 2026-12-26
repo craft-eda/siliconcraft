@@ -7529,6 +7529,7 @@ mod tests {
                 "buffer",
                 "drc_after",
                 "check",
+                "clock_report",
                 "verilog",
                 "flatten",
                 "floorplan",
@@ -9970,7 +9971,7 @@ mod tests {
     #[test]
     fn the_synthesis_order_is_the_step_list_of_main() {
         // The paths and commands of the synthesis steps of the flow, pinned.
-        let pinned: [(&str, &str); 15] = [
+        let pinned: [(&str, &str); 16] = [
             ("constraints", "io.read_sdc"),
             ("lower", "synthesize:lower"),
             ("sweep", "synthesize:dce"),
@@ -9985,6 +9986,7 @@ mod tests {
             ("buffer", "synthesize:buffer"),
             ("drc_after", "timing.drc"),
             ("check", "synth.check"),
+            ("clock_report", "synth.report_clock_gating"),
             ("verilog", "io.write_verilog"),
         ];
         assert_eq!(synth_steps(BufferOrder::Synthesis, false), pinned);

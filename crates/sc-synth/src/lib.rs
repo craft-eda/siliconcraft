@@ -27,6 +27,7 @@ pub mod aig_estimate;
 pub mod arch;
 pub mod arith;
 pub mod check;
+pub mod clock_gate_record;
 pub mod clock_gating;
 pub mod codes;
 pub mod csa_merge;
@@ -101,6 +102,7 @@ pub use check::{
     Checked, GoldMode, GoldenBit, TreeCounts, check_golden, check_golden_held, check_golden_hooked,
     check_golden_inlined, check_golden_units, check_golden_with, check_opts, golden_bit,
 };
+pub use clock_gate_record::{CLOCK_GATING, ClockGateRecord};
 pub use clock_gating::{
     ClassCount, ClockGateOpts, ClockGateRefinement, ClockGating, EqualOpen, GateClass, GateEn,
     GateOp, GateRecord, GateReport, RelKind, Relation, Why,

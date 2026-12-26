@@ -8,6 +8,7 @@
 #[path = "../../../sc-synth/tests/shared/case_checks.rs"]
 mod case_checks;
 
+mod clock_gate_report;
 mod host_codes;
 mod pass_cases;
 mod uniquify_check;

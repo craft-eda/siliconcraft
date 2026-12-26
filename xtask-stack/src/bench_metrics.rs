@@ -756,6 +756,28 @@ better = "none"
     }
 
     #[test]
+    fn the_clock_gating_report_has_an_entry_for_every_number_of_its_output() {
+        let reg = Registry::load(&crate::workspace_root()).unwrap();
+        let out = outs(json!({"clock_report": {
+            "flop_bits": 16, "gated_bits": 12, "gated_share": 0.75, "gates": 2, "max_level": 2,
+            "levels": {"1": 8, "2": 4},
+            "flops_per_gate": {"min": 4, "median": 6.0, "max": 8},
+            "not_traced_bits": 0, "unanalysed_bits": 0, "undecided_nets": 0,
+            "reasons_recorded": true,
+            "ungated_reasons": [{"name": "no_enable", "bits": 3}]
+        }}));
+        let flat = reg.flatten(&out, &[], 1).unwrap();
+        for k in [
+            "clock_report.gated_share",
+            "clock_report.levels.2",
+            "clock_report.flops_per_gate.median",
+            "clock_report.ungated_reasons.no_enable.bits",
+        ] {
+            assert!(flat.contains_key(k), "{k} not in {flat:?}");
+        }
+    }
+
+    #[test]
     fn the_power_report_is_keyed_by_scenario_and_group_and_says_how_it_is_estimated() {
         let reg = Registry::load(&crate::workspace_root()).unwrap();
         let group = |g: &str, v: f64| {

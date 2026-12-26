@@ -2031,6 +2031,7 @@ mod tests {
         for (name, about) in [
             ("activity", "The activity of the nets read by"),
             ("bit", "The Bit IR"),
+            ("clock_gating", "The register bits of each class"),
             ("ctree", "The clock tree record"),
             ("def_use", "The USE of the nets and the pins"),
             ("equiv_record", "The register facts that synthesis applied"),
@@ -2059,7 +2060,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 20);
+        assert_eq!(page.matches("### Extension `").count(), 21);
     }
 
     #[test]
