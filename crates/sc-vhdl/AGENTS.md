@@ -2,14 +2,27 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`; no same-layer exception. Links the VHDL library `downto` in-process: `elaborate()` gives the sources to a `downto` session, runs its `design` stage for one top entity and returns the names of the top unit and its ports with their modes (`Top`, `Port`), or the reason that there is none (`Failure`). No command and no other crate uses it; VHDL is read through `sc-ghdl`.
+Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the exchange model and its check. Links the VHDL library `downto` in-process and runs its `design` stage for one top entity. `elaborate()` returns the names of the top unit and its ports with their modes (`Top`, `Port`). `exchange()` returns the design as an exchange (`src/adapter/`). Both return the reason that there is no result (`Failure`). No command and no other crate uses it; VHDL is read through `sc-ghdl`.
 
-- Depends on `downto` only, a git dependency pinned to a rev in the workspace `Cargo.toml`. `downto` brings its own STD and IEEE packages as text in the binary (notice in `THIRD-PARTY-NOTICES`).
-- Has no codes. A finding carries the diagnostic of `downto` with its `DT` code.
+- `downto` is a git dependency pinned to a rev in the workspace `Cargo.toml`. It brings its own STD and IEEE packages as text in the binary (notice in `THIRD-PARTY-NOTICES`).
+- Has no codes. A finding carries the diagnostic of `downto` with its `DT` code, and an unsupported use has its construct in words.
 - Use only the public API of `downto`. A gap in it is work in `downto`, not a copy of its code here.
-- Test: `nix develop -c cargo nextest run -p sc-vhdl`.
+- Test: `nix develop -c cargo nextest run -p sc-vhdl`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there has to be listed in it.
+
+| Module of `src/adapter/` | Maps |
+| --- | --- |
+| `structure` | parameters, ports, signals, blocks, instances |
+| `shape` | types and the bits of constants |
+| `expr` | names, constants, aggregates, conversions |
+| `ops` | predefined operators |
+| `packages` | operations of the IEEE packages |
+| `stmt` | concurrent assignments |
+| `scan` | what `downto` leaves out, found in the syntax tree |
 
 ## Invariants
 
-- The id of a source in `downto` is its position in the slice of the caller.
-- An error of `downto` is never dropped: a design with one gives `Failure::Sources` with every finding. Warnings and notes of a good design are in `Top::findings`.
+- The id of a source in `downto` and the file id in the exchange are its position in the slice of the caller.
+- An error of `downto` is never dropped: a design with one gives `Failure::Sources` with every finding. Warnings and notes of a good design are in `Top::findings` or in the diagnostics of the exchange.
+- Nothing is left out in silence. What is not mapped goes through `Adapter::report` or `refuse`, and one use fails the whole call. What has no effect on the logic goes through `Adapter::ignore` with a row of the VHDL construct table.
+- An operator of an IEEE package means what the body of the package computes, widths included. `meaning.rs` checks each one against constants that `downto` evaluates; add a case with each new operator.
+- An expression of the exchange has one parent, so an operand that is used twice is written twice.

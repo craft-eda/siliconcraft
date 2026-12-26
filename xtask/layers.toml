@@ -127,6 +127,7 @@
 "sc-frontend" = ["sc-kernel", "sc-slang", "sc-ghdl", "sc-worker"]
 "sc-slang" = ["sc-worker"]
 "sc-ghdl" = ["sc-worker"]
+"sc-vhdl" = ["sc-frontend"]
 "sc-libbuild" = ["sc-io"]
 "sc-grid" = ["sc-kernel"]
 "sc-sim" = ["sc-kernel"]

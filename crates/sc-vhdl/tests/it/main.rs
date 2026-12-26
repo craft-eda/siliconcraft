@@ -1,3 +1,9 @@
-//! Integration tests of `sc-vhdl`: elaboration through the linked `downto` library.
+//! Integration tests of `sc-vhdl`: elaboration and the exchange through the linked `downto`
+//! library.
 
+mod differential;
 mod elaborate;
+mod exchange;
+mod meaning;
+mod render;
+mod unsupported;

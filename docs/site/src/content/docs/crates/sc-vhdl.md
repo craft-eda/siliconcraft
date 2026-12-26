@@ -3,13 +3,66 @@ title: sc-vhdl
 description: The VHDL library downto, linked in-process.
 ---
 
-Layer 2. It has no same-layer exception.
+Layer 2. It depends on `sc-frontend` of the same layer, whose exchange it writes.
 
-`sc-vhdl` links the VHDL library `downto`. `elaborate` runs its `design` stage on VHDL-2008 sources for one top entity and returns:
+`sc-vhdl` links the VHDL library `downto` and runs its `design` stage on VHDL-2008 sources for one top entity.
 
-- the library, entity and architecture of the top unit, its ports with their modes, and the warnings and notes (`Top`), or
-- the reason that there is no top unit (`Failure`): a request that does not fit the sources, or the diagnostics of the sources.
+- `elaborate` returns the library, entity and architecture of the top unit, its ports with their modes, and the warnings and notes (`Top`).
+- `exchange` returns the whole design as the exchange that [sc-frontend](/crates/sc-frontend/) lowers to Word IR. It has the conventions of the GHDL worker ([sc-ghdl](/crates/sc-ghdl/)): types, names, encodings and the notes on them.
 
-No command uses it. VHDL designs are read through [sc-ghdl](/crates/sc-ghdl/) and [sc-frontend](/crates/sc-frontend/). It depends on no other crate of the workspace and has no codes.
+Both return a `Failure` when there is no result:
+
+| `Failure` | Meaning |
+| --- | --- |
+| `Request` | The top entity or a source does not fit the request. |
+| `Sources` | The sources have errors; every diagnostic of `downto` is in it. |
+| `Unsupported` | The design uses constructs that are not mapped; every use is in it, with its file and byte range. Only `exchange` gives it. |
+| `Adapter` | The exchange breaks a rule of its format, a fault of this crate. Only `exchange` gives it. |
+
+No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-frontend`. It has no codes.
+
+## What `exchange` maps
+
+| VHDL | Exchange |
+| --- | --- |
+| Design entity with its generics | One module, in post-order, with the values of its generics as parameters |
+| Port of mode `in`, `out`, `inout` | `in` wire, `out` variable, `in_out` tri |
+| Port of mode `buffer` | As `out`: the design entity drives it and both sides read it (IEEE 1076-2008, 6.5.2) |
+| `std_ulogic` | One four-state bit: `0` and `L` are 0, `1` and `H` are 1, `Z` is z, the others are x |
+| `bit`, `boolean` | One two-state bit |
+| One-dimensional array of these | One packed vector with the declared range; signed for `signed` |
+| Integer and other enumeration types | The least width that holds the range; an enumeration by position number, with a note |
+| Other arrays, records | Unpacked arrays and structs |
+| Constants | Their values, where they are read |
+| Signals | Variables, with their explicit initial values |
+| Block and generate statements | A prefix `label$` on the names of their signals and instances; a `for` generate statement gives `label_0$`, `label_1$` and so on in the order of its range |
+| Instance of a design entity | Instance of its module |
+| Instance of a component without a design entity | Library cell with the names of the ports of the component |
+| Simple concurrent signal assignment | Continuous assignment |
+| Conditional and selected assignment | Combinational procedure with an `if` chain or a `case` |
+| Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Operators of the exchange |
+
+A `case` without `others` has its last alternative as the default, since the choices cover every value. An alternative that only a metavalue such as `'X'` chooses is left out. An ordinary comparison with a constant that has a metavalue is false, and `/=` is true.
+
+Delays, concurrent assertions, PSL and attributes other than `keep` have no effect on the logic. Each use is a construct record that the lowering reports as ignored.
+
+## What is unsupported
+
+`downto` does not give these parts of a design yet: processes, concurrent procedure calls, user subprograms, attributes, port maps in parts or with a conversion of the port, aggregates of several dimensions. Processes, calls and the attribute `keep` are found in the syntax tree. A directive such as `synthesis translate_off` is refused too, because `downto` reads the text after it.
+
+`exchange` does not map these:
+
+- ports of mode `linkage`, which have no direction in the standard; `inout` ports with an actual of another type; `inout` ports of a block
+- generics of a component without a design entity
+- guarded blocks and signals, postponed assignments, waveforms of several elements or `null`
+- shared variables, files, signals of packages, external names, resolution functions other than that of `std_logic`
+- floating-point, physical, access, file and protected types, null arrays as signals, arrays with an index of type `std_ulogic`
+- slices and rotations that are not static, shifts by a number that can be negative, `mod` with an operand that can be negative, `**`, predefined `sla` and `sra`
+- comparisons with `'L'` and `'H'`, matching with a constant value other than `'0'`, `'1'` and `'-'`
+- concatenation of composite elements, aggregates with slices as elements, aggregate targets of composite elements
+- packages other than those of the table
+- expressions nested deeper than 256 levels and modules with more than 4194304 expressions
+
+The lowering refuses two uses that `exchange` maps: a concurrent assignment to an element at a computed index (`RTL0229`), and `'Z'` in a conditional or selected assignment (`RTL0201`), since a procedure is no tri-state driver.
 
 Design page: [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/).

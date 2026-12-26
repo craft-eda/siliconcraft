@@ -10,3 +10,8 @@ workspace = true
 
 [dependencies]
 downto = { workspace = true }
+sc-frontend = { path = "../sc-frontend" }
+
+[dev-dependencies]
+sc-db = { path = "../sc-db" }
+sc-word = { path = "../sc-word" }
