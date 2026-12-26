@@ -53,6 +53,9 @@ pub enum Why {
     OpenPin,
     /// The net has metal that joins none of its pins.
     Dangling,
+    /// The net gained a pin (or has one that its metal does not reach) and its metal joins the
+    /// others: the metal stays and the clips join the open pin to it.
+    NewPin,
 }
 
 /// What an ECO found and did.
@@ -62,6 +65,9 @@ pub struct EcoReport {
     pub changed: Vec<(u32, Why)>,
     /// The nets whose metal differs from the start, by index into the input, ascending.
     pub rerouted: Vec<u32>,
+    /// The nets of [`Why::NewPin`] whose window failed: they lost all their metal and were routed
+    /// again as nets with no metal, by index into the input, ascending.
+    pub fell_back: Vec<u32>,
 }
 
 /// The result of [`route_eco`].
@@ -85,6 +91,10 @@ pub(super) struct Plan {
     pub terms: Vec<Vec<Terminal>>,
     /// The routes the repair starts from.
     pub routes: Vec<RoutedNet>,
+    /// The nets that keep their metal and join an open pin to it ([`Why::NewPin`]).
+    pub local: Vec<bool>,
+    /// Per net of `local` the indexes of its open pins (empty for the others).
+    pub open: Vec<Vec<u32>>,
 }
 
 /// Nets per task.
@@ -95,12 +105,12 @@ const MARGIN: u16 = 2;
 /// The terminals of net `k` at the points the metal ends its pins at: of each pin the first
 /// point (the preferred one, then the others) whose access via the metal holds, or the preferred
 /// point of a pin on metal. `None` when a pin has no such point.
-fn resolve(
+fn resolve_pins(
     kit: &Kit<'_>,
     input: &DetailedInput,
     k: usize,
     metal: &RoutedNet,
-) -> Option<Vec<Terminal>> {
+) -> Vec<Option<Terminal>> {
     let net = &input.nets[k];
     let mut vias: Vec<(u32, i32, i32)> =
         metal.vias.iter().map(|v| (v.via, v.at.x, v.at.y)).collect();
@@ -136,11 +146,37 @@ fn resolve(
                 .chain(net.alts.get(p).into_iter().flatten())
                 .find(|t| has(t))
                 .copied();
-            // A pin on the metal of a layer of the range that no wire covers is left at its first
-            // point: the metal then does not join it, and the check of the joins says so.
-            found.or_else(|| first.via.is_none().then_some(*first))
+            // A pin that no wire or via pad of the metal covers is open: it has no point.
+            found
         })
         .collect()
+}
+/// `metal` without the access vias that serve no pin of net `k` (the pin they served is gone or
+/// moved) and without the shapes that join none of `terminals`.
+fn pruned(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    k: usize,
+    terminals: &[Terminal],
+    metal: &RoutedNet,
+) -> RoutedNet {
+    let net = &input.nets[k];
+    let mut points: Vec<(u32, i32, i32)> = net
+        .terminals
+        .iter()
+        .chain(net.alts.iter().flatten())
+        .filter_map(|t| t.via.map(|v| (v, t.at.x, t.at.y)))
+        .collect();
+    points.sort_unstable();
+    let mut r = metal.clone();
+    r.vias.retain(|v| {
+        let below = !kit
+            .layers
+            .iter()
+            .any(|l| l.lib == input.vias[v.via as usize].bottom);
+        !below || points.binary_search(&(v.via, v.at.x, v.at.y)).is_ok()
+    });
+    super::prune_unjoined(kit, input, terminals, &r)
 }
 
 /// True when the metal of net `k` holds an access via, a via that starts below the routing
@@ -252,22 +288,29 @@ fn guide_of_metal(
     let t = region_tree(&horizontal, &rects, &pins);
     (t.wires, t.vias)
 }
-
 /// What one net gives the plan.
 struct One {
     why: Option<Why>,
     terms: Vec<Terminal>,
     guide: (Vec<GWire>, Vec<GGuideVia>),
+    /// The metal the net starts from when it keeps any: its metal without the shapes that join
+    /// no pin.
+    keep: Option<RoutedNet>,
+    /// The pins the kept metal does not reach.
+    open: Vec<u32>,
 }
 
 /// The routes the repair starts from: the metal of the nets that stay, without the access vias
 /// of the pins that have one point (the store holds those); a changed net starts with the
-/// preferred via of each pin that has a set of points.
+/// preferred via of each pin that has a set of points, and so does a net that keeps its metal
+/// for each of its open pins.
 fn start_routes(
     input: &DetailedInput,
     metal: &[RoutedNet],
     changed: &[bool],
     terms: &[Vec<Terminal>],
+    kept: &[Option<RoutedNet>],
+    open: &[Vec<u32>],
 ) -> Vec<RoutedNet> {
     let mut routes: Vec<RoutedNet> = Vec::with_capacity(metal.len());
     for (k, m) in metal.iter().enumerate() {
@@ -297,11 +340,82 @@ fn start_routes(
             .filter(|&(p, _)| !has_set(input, k, p))
             .filter_map(|(_, t)| t.via.map(|v| RoutedVia { via: v, at: t.at }))
             .collect();
-        let mut r = m.clone();
+        let mut r = kept[k].as_ref().unwrap_or(m).clone();
         r.vias.retain(|v| !single.contains(v));
+        // The preferred access via of an open pin with a set of points: the clips of its window
+        // route from it, as for a net with no metal.
+        for &p in &open[k] {
+            if has_set(input, k, p as usize)
+                && let Some(v) = net.terminals[p as usize].via
+            {
+                r.vias.push(RoutedVia {
+                    via: v,
+                    at: net.terminals[p as usize].at,
+                });
+            }
+        }
         routes.push(r);
     }
     routes
+}
+
+/// The classes of net `k` from its metal: why it is routed again, the metal it keeps and its
+/// open pins.
+fn judge(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    k: usize,
+    m: &RoutedNet,
+) -> (Option<Why>, Vec<Terminal>, Option<RoutedNet>, Vec<u32>) {
+    let net = &input.nets[k];
+    let real = net.terminals.len() >= 2;
+    let bare = m.wires.is_empty() && m.vias.is_empty();
+    // A net with fewer than two pins has nothing to join: wire left on it joins nothing.
+    let stale = !real && orphan_access(kit, input, k, m);
+    let pins = resolve_pins(kit, input, k, m);
+    let Some(t) = pins.iter().copied().collect::<Option<Vec<Terminal>>>() else {
+        // A pin the metal does not reach. When the metal joins the others and holds some, it
+        // stays and the pin is joined to it; else the net starts again.
+        let known: Vec<Terminal> = pins.iter().flatten().copied().collect();
+        if real && !bare && !known.is_empty() {
+            let p = pruned(kit, input, k, &known, m);
+            if !(p.wires.is_empty() && p.vias.is_empty()) && connected(kit, input, &known, &p) {
+                let open = (0..pins.len() as u32)
+                    .filter(|&q| pins[q as usize].is_none())
+                    .collect();
+                let terms = pins
+                    .iter()
+                    .zip(&net.terminals)
+                    .map(|(f, first)| f.unwrap_or(*first))
+                    .collect();
+                return (Some(Why::NewPin), terms, Some(p), open);
+            }
+        }
+        let why = if !real {
+            stale.then_some(Why::Dangling)
+        } else if bare {
+            Some(Why::New)
+        } else {
+            Some(Why::OpenPin)
+        };
+        return (why, net.terminals.clone(), None, Vec::new());
+    };
+    if !real {
+        return (stale.then_some(Why::Dangling), t, None, Vec::new());
+    }
+    if !connected(kit, input, &t, m) {
+        let why = if bare { Why::New } else { Why::OpenPin };
+        return (Some(why), t, None, Vec::new());
+    }
+    if has_dangling(kit, input, &t, m) || orphan_access(kit, input, k, m) {
+        // The metal that joins the pins stays, the rest goes.
+        let p = pruned(kit, input, k, &t, m);
+        if connected(kit, input, &t, &p) {
+            return (Some(Why::Dangling), t, Some(p), Vec::new());
+        }
+        return (Some(Why::Dangling), t, None, Vec::new());
+    }
+    (None, t, None, Vec::new())
 }
 
 /// Finds the changed nets of `input` from `metal` and makes the start of the repair.
@@ -321,53 +435,22 @@ pub(super) fn plan(
     let parts: Vec<Vec<One>> = phases.map("eco_plan", &chunks, |_, &(s, e)| {
         Ok((s..e)
             .map(|k| {
-                let m = &metal[k];
-                let net = &input.nets[k];
-                let real = net.terminals.len() >= 2;
-                // A net with fewer than two pins has nothing to join: wire left on it joins nothing.
-                let stale = !real && orphan_access(kit, input, k, m);
-                let (why, terms) = match resolve(kit, input, k, m) {
-                    None => (
-                        if real {
-                            Some(Why::OpenPin)
-                        } else {
-                            stale.then_some(Why::Dangling)
-                        },
-                        net.terminals.clone(),
-                    ),
-                    Some(t) => {
-                        let why = if !real {
-                            stale.then_some(Why::Dangling)
-                        } else if !connected(kit, input, &t, m) {
-                            Some(if m.wires.is_empty() && m.vias.is_empty() {
-                                Why::New
-                            } else {
-                                Why::OpenPin
-                            })
-                        } else if has_dangling(kit, input, &t, m) || orphan_access(kit, input, k, m)
-                        {
-                            Some(Why::Dangling)
-                        } else {
-                            None
-                        };
-                        (why, t)
-                    }
-                };
-                // A net with no metal whose pins are all unresolved is new.
-                let why = match why {
-                    Some(Why::OpenPin) if m.wires.is_empty() && m.vias.is_empty() => Some(Why::New),
-                    w => w,
-                };
+                let (why, terms, keep, open) = judge(kit, input, k, &metal[k]);
                 One {
                     why,
                     terms,
-                    guide: guide_of_metal(kit, input, k, m),
+                    guide: guide_of_metal(kit, input, k, &metal[k]),
+                    keep,
+                    open,
                 }
             })
             .collect())
     })?;
     let mut input = input.clone();
     let mut changed = vec![false; n];
+    let mut local = vec![false; n];
+    let mut open: Vec<Vec<u32>> = vec![Vec::new(); n];
+    let mut kept: Vec<Option<RoutedNet>> = vec![None; n];
     let mut why = Vec::new();
     let mut terms: Vec<Vec<Terminal>> = vec![Vec::new(); n];
     let mut k = 0usize;
@@ -377,22 +460,29 @@ pub(super) fn plan(
             input.nets[k].wires = wires;
             input.nets[k].vias = vias;
             if let Some(w) = one.why {
-                changed[k] = true;
                 why.push((k as u32, w));
+                if one.keep.is_none() {
+                    changed[k] = true;
+                }
             }
+            local[k] = !one.open.is_empty();
+            open[k] = one.open;
+            kept[k] = one.keep;
             if one.terms != input.nets[k].terminals && !changed[k] {
                 terms[k] = one.terms;
             }
             k += 1;
         }
     }
-    let routes = start_routes(&input, metal, &changed, &terms);
+    let routes = start_routes(&input, metal, &changed, &terms, &kept, &open);
     Ok(Plan {
         input,
         changed,
         why,
         terms,
         routes,
+        local,
+        open,
     })
 }
 

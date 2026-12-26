@@ -544,7 +544,9 @@ pub(crate) fn route_inner(
             .iter()
             .enumerate()
             .map(|(k, g)| {
-                if p.changed[k] {
+                // A net that keeps its metal also gets its wires: they route it if its window
+                // fails.
+                if p.changed[k] || p.local[k] {
                     g.clone()
                 } else {
                     NetGuide::default()
@@ -593,6 +595,8 @@ pub(crate) fn route_inner(
         resume: resumed,
         eco: plan.as_ref().map(|p| repair::EcoCarry {
             changed: p.changed.clone(),
+            local: p.local.clone(),
+            open: p.open.clone(),
             terms: p.terms.clone(),
         }),
         ..repair::Carry::default()
@@ -651,6 +655,7 @@ pub(crate) fn route_inner(
             Some(eco::EcoReport {
                 changed: p.why.clone(),
                 rerouted: eco::differing(&before, &after),
+                fell_back: report.eco_fell_back.clone(),
             })
         }
         _ => None,
@@ -958,6 +963,49 @@ fn connected(kit: &Kit<'_>, input: &DetailedInput, terminals: &[Terminal], r: &R
     let n = j.parent.len();
     let root = j.find(t0 as u32);
     (t0..n).all(|k| j.find(k as u32) == root)
+}
+
+/// `r` without the wires and vias that no terminal reaches: the metal of `has_dangling`, taken
+/// out. The shapes that stay are those of the parts of `r` that hold a terminal.
+#[allow(clippy::cast_possible_truncation, reason = "shape counts of one net")]
+fn prune_unjoined(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    terminals: &[Terminal],
+    r: &RoutedNet,
+) -> RoutedNet {
+    let mut j = join(kit, input, terminals, r);
+    let (t0, n) = (j.t0, j.parent.len());
+    let mut roots: Vec<u32> = (t0..n).map(|k| j.find(k as u32)).collect();
+    roots.sort_unstable();
+    let reached = |j: &mut Joined, item: u32| roots.binary_search(&j.find(item)).is_ok();
+    let wires = r
+        .wires
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| reached(&mut j, i as u32))
+        .map(|(_, w)| *w)
+        .collect();
+    // The pads of the vias come after the wires, in the order of the vias, one per layer of a
+    // via that has a pad there (`join`).
+    let mut next = r.wires.len() as u32;
+    let mut vias = Vec::new();
+    for v in &r.vias {
+        let via = &input.vias[v.via as usize];
+        let mut first = None;
+        for info in &kit.layers {
+            if (info.lib == via.bottom || info.lib == via.top)
+                && window::via_pad(input, v.via, info.lib, v.at).is_some()
+            {
+                first.get_or_insert(next);
+                next += 1;
+            }
+        }
+        if first.is_none_or(|f| reached(&mut j, f)) {
+            vias.push(*v);
+        }
+    }
+    RoutedNet { wires, vias }
 }
 
 /// True when a shape of `r` is joined to none of the terminals: metal that leads nowhere.

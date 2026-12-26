@@ -219,7 +219,10 @@ fn a_moved_cell_has_its_nets_routed_again() {
     };
     commit(&mut ctx, |t| t.place(inst, at, orient, status).unwrap());
     let out = eco(&mut ctx);
-    assert!(out["open_pin_nets"].as_u64().unwrap() >= 1, "{out}");
+    assert!(
+        out["open_pin_nets"].as_u64().unwrap() + out["new_pin_nets"].as_u64().unwrap() >= 1,
+        "{out}"
+    );
     assert_eq!(out["opens"], 0, "{out}");
     assert!(out["rerouted_nets"].as_u64().unwrap() >= 1, "{out}");
     let _ = net;

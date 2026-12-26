@@ -58,6 +58,11 @@ pub struct RouteEcoOut {
     pub open_pin_nets: u64,
     /// The nets found changed with wiring that joins none of their pins.
     pub dangling_nets: u64,
+    /// The nets with a pin the wiring does not reach whose wiring joins their other pins: the
+    /// wiring stays and the pin is joined to it in a window.
+    pub new_pin_nets: u64,
+    /// The nets of `new_pin_nets` whose window failed and that lost all their wiring.
+    pub fell_back_nets: u64,
     /// The nets that are gone and whose wiring was removed.
     pub removed_nets: u64,
     /// The nets whose wiring differs from the wiring before: the changed nets and the nets the
@@ -378,13 +383,16 @@ route.eco -label eco
         ctx.env.emit(Diagnostic::new(
             ECO_SUMMARY,
             format!(
-                "{} nets without wiring{}, {} nets whose pins the wiring does not join{}, {} nets with wiring that joins no pin{}, {} nets gone{}; {} nets have other wiring now",
+                "{} nets without wiring{}, {} nets whose pins the wiring does not join{}, {} nets with wiring that joins no pin{}, {} nets with a pin the wiring does not reach{} ({} of them lost all their wiring), {} nets gone{}; {} nets have other wiring now",
                 count(Why::New),
                 first(Why::New),
                 count(Why::OpenPin),
                 first(Why::OpenPin),
                 count(Why::Dangling),
                 first(Why::Dangling),
+                count(Why::NewPin),
+                first(Why::NewPin),
+                r.report.fell_back.len(),
                 gone.len(),
                 gone.first().map_or_else(String::new, |&x| format!(" (first {})", net_name(d, x))),
                 r.report.rerouted.len(),
@@ -469,6 +477,8 @@ route.eco -label eco
             new_nets: count(Why::New),
             open_pin_nets: count(Why::OpenPin),
             dangling_nets: count(Why::Dangling),
+            new_pin_nets: count(Why::NewPin),
+            fell_back_nets: r.report.fell_back.len() as u64,
             removed_nets: gone.len() as u64,
             rerouted_nets: r.report.rerouted.len() as u64,
             wires: done.wires,

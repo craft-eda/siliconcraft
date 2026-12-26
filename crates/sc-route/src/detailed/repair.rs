@@ -254,6 +254,9 @@ pub struct RepairReport {
     /// The last row sent and the stop, for the command to end the loop with the figures of
     /// the stored routes ([`crate::rows::RowEnd::finish`]); none when no row was sent.
     pub row_end: Option<RowEnd>,
+    /// An ECO: the nets that kept their metal for a local join and fell back to losing all of it,
+    /// by index into the input, ascending.
+    pub eco_fell_back: Vec<u32>,
 }
 
 /// A net's routed metal with the shape of each piece in the engine: a wire's shape, a via's
@@ -546,6 +549,21 @@ fn plan_of(
     net: u32,
     r: Rect,
 ) -> Option<RipPlan> {
+    plan_of_with(kit, input, pins, g, net, r, &[])
+}
+
+/// [`plan_of`] with the pins `open` (their indexes) among its terminals when they lie in `r`:
+/// pins the metal does not reach, joined to the metal the plan loses. `None` also when no
+/// terminal but the open pins is left.
+fn plan_of_with(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    pins: &Pins<'_>,
+    g: &NetGeom,
+    net: u32,
+    r: Rect,
+    open: &[u32],
+) -> Option<RipPlan> {
     if !meets(g, r) {
         return None;
     }
@@ -646,6 +664,20 @@ fn plan_of(
     for (l, q) in ends {
         if lost(l, q) && !terms.iter().any(|x| x.0 == l && x.1 == q) {
             terms.push((l, q, None));
+        }
+    }
+    if !open.is_empty() {
+        let now = pins.terminals(net);
+        for &k in open {
+            let t = &now[k as usize];
+            if inside(t.at) && !terms.iter().any(|x| x.2 == Some(k)) {
+                terms.push((t.layer, t.at, Some(k)));
+            }
+        }
+        let is_open = |x: &(u8, Point, Option<u32>)| x.2.is_some_and(|k| open.contains(&k));
+        // An open pin here, and something besides the open pins to join it to.
+        if !terms.iter().any(is_open) || terms.iter().all(is_open) {
+            return None;
         }
     }
     p.remove_wires.sort_unstable();
@@ -875,6 +907,23 @@ fn row0_plans(
             p
         })
         .collect()
+}
+
+/// The plan of net `net` that keeps its metal and has the pins `open` in the clip `w`: the metal
+/// it has in the clip is routed again from the pins and the points where it leaves the clip, the
+/// open pins among them; `None` when the clip holds none of its metal or no open pin.
+fn local_plan(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    pins: &Pins<'_>,
+    g: &NetGeom,
+    net: u32,
+    w: &RWin,
+    open: &[u32],
+) -> Option<RipPlan> {
+    let mut p = plan_of_with(kit, input, pins, g, net, w.rect, open)?;
+    p.empty = true;
+    Some(p)
 }
 
 /// The part of the kept metal of a net each terminal touches: a union of the kept wires (centre
@@ -3687,6 +3736,10 @@ fn send_row(
 pub(super) struct EcoCarry {
     /// The nets row 0 routes; the others keep their metal.
     pub changed: Vec<bool>,
+    /// The nets that keep their metal and join an open pin to it in row 0.
+    pub local: Vec<bool>,
+    /// Per net of `local` its open pins.
+    pub open: Vec<Vec<u32>>,
     /// The terminals of the nets whose pins end at other points than the first (empty for the
     /// others).
     pub terms: Vec<Vec<Terminal>>,
@@ -4057,11 +4110,19 @@ impl Repair<'_> {
         // its own (`take_best`) that only the serial end of an iteration writes, so what a
         // stopped iteration left in the store is never read.
         // The changed nets of an ECO that are open: their metal and pins as the store holds them.
+        // They are the nets that lost their metal and those that keep it and have an open pin.
         let changed_nets: Vec<u32> = eco.as_ref().map_or_else(Vec::new, |e| {
             (0..e.changed.len() as u32)
-                .filter(|&k| e.changed[k as usize])
+                .filter(|&k| e.changed[k as usize] || e.local[k as usize])
                 .collect()
         });
+        // The nets rows 0 to 2 route from nothing: the changed nets, and in row 1 the nets that
+        // kept their metal and are still open after their window of row 0.
+        let mut redo: Vec<bool> = eco.as_ref().map_or_else(Vec::new, |e| e.changed.clone());
+        let mut redo_nets: Vec<u32> = (0..redo.len() as u32)
+            .filter(|&k| redo[k as usize])
+            .collect();
+        let mut fell_back: Vec<u32> = Vec::new();
         let open_changed = |store: &[NetGeom], terms: &[Vec<Terminal>]| -> Vec<u32> {
             sc_kernel::map_range(changed_nets.len(), |i| {
                 let k = changed_nets[i] as usize;
@@ -4106,6 +4167,21 @@ impl Repair<'_> {
                 // changed nets lose all their metal and the clips of their guides route them as
                 // in row 0, also when a changed net is open and no violation is left.
                 let eco_incr = eco.is_some() && (k == 1 || k == 2);
+                if k == 2
+                    && let Some(e) = &eco
+                {
+                    // A net that kept its metal and is still open after its windows of rows 0
+                    // and 1 falls back to the way of a net with no metal, from this row on.
+                    for &n in &eco_open {
+                        if e.local[n as usize] && !redo[n as usize] {
+                            redo[n as usize] = true;
+                            fell_back.push(n);
+                        }
+                    }
+                    redo_nets = (0..redo.len() as u32)
+                        .filter(|&q| redo[q as usize])
+                        .collect();
+                }
                 let first_row = k == 0 || eco_incr;
                 if viols.is_empty() && !first_row {
                     report.stop = if eco_open.is_empty() {
@@ -4155,11 +4231,39 @@ impl Repair<'_> {
                     let m = initdr::ClipMap::new(&wins);
                     let mut mem = initdr::members(self.guides, &m, wins.len());
                     if let Some(e) = &eco {
-                        // Only the changed nets are members; a clip with none has nothing to route.
+                        // Only the nets routed from nothing are members; a clip with none has
+                        // nothing to route. In row 0 a net that keeps its metal is a member of
+                        // the clips of its open pins, which join them to its metal.
                         for l in &mut mem {
-                            l.retain(|&n| e.changed[n as usize]);
+                            l.retain(|&n| redo[n as usize]);
                         }
-                        (m, mem, Some(initdr::TaMetal::new(kit, self.ta)))
+                        if k <= 1 {
+                            // The clips of row 1 start at another offset than those of row 0, so
+                            // a pin next to a clip edge gets a window that holds its metal.
+                            for (n, open) in e.open.iter().enumerate() {
+                                if open.is_empty() || eco_open.binary_search(&(n as u32)).is_err() {
+                                    continue;
+                                }
+                                for &p in open {
+                                    let at = terminals_now(&cur_terms, input, n)[p as usize].at;
+                                    let cell = (cell_of(kit.xs, at.x), cell_of(kit.ys, at.y));
+                                    if let Some(i) = m.clip_at(cell.0, cell.1)
+                                        && let Err(q) = mem[i].binary_search(&(n as u32))
+                                    {
+                                        mem[i].insert(q, n as u32);
+                                    }
+                                }
+                            }
+                        }
+                        // The wires of track assignment are the metal of the nets routed from
+                        // nothing in the row.
+                        let wires: Vec<crate::ta::TaWire> = self
+                            .ta
+                            .iter()
+                            .filter(|w| redo[w.net as usize])
+                            .copied()
+                            .collect();
+                        (m, mem, Some(initdr::TaMetal::new(kit, &wires)))
                     } else {
                         (m, mem, Some(initdr::TaMetal::new(kit, self.ta)))
                     }
@@ -4195,7 +4299,7 @@ impl Repair<'_> {
                         };
                         let mut plans: Vec<Vec<RipPlan>> = Vec::new();
                         let mut rects: Vec<Rect> = Vec::new();
-                        for &n in &changed_nets {
+                        for &n in &redo_nets {
                             let g = &store[n as usize];
                             // The pins start at the points the input has them at.
                             cur_terms[n as usize].clear();
@@ -4335,6 +4439,24 @@ impl Repair<'_> {
                             cut_wires(kit, input, engine, &mut store, &nets, &cut);
                         });
                     }
+                    // The nets that keep their metal in row 0 have it cut at the edges of the clips
+                    // too, so that the windows of one colour share no wire.
+                    if first_row && eco.is_some() {
+                        let mut nets: Vec<u32> = mine
+                            .iter()
+                            .flat_map(|&w| row0_members[w as usize].iter().copied())
+                            .filter(|&n| !redo[n as usize])
+                            .collect();
+                        nets.sort_unstable();
+                        nets.dedup();
+                        if !nets.is_empty() {
+                            let cut: Vec<Rect> =
+                                mine.iter().map(|&w| wins[w as usize].rect).collect();
+                            phases.serial("cut", || {
+                                cut_wires(kit, input, engine, &mut store, &nets, &cut);
+                            });
+                        }
+                    }
                     // The plans of the nets with metal in the clips, in parallel.
                     let mut plans: Vec<Vec<RipPlan>> = if first_row {
                         let st: &[NetGeom] = &store;
@@ -4347,6 +4469,22 @@ impl Repair<'_> {
                             Ok(mem[w as usize]
                                 .iter()
                                 .flat_map(|&n| {
+                                    if let Some(e) = &eco
+                                        && !redo[n as usize]
+                                    {
+                                        // A net that keeps its metal: its window in this clip.
+                                        return local_plan(
+                                            kit,
+                                            input,
+                                            &pins,
+                                            &st[n as usize],
+                                            n,
+                                            win,
+                                            &e.open[n as usize],
+                                        )
+                                        .into_iter()
+                                        .collect();
+                                    }
                                     row0_plans(
                                         kit,
                                         input,
@@ -4777,6 +4915,7 @@ impl Repair<'_> {
             report.stop = RepairStop::Open;
         }
         report.best = best.1;
+        report.eco_fell_back = fell_back;
         // The state kept is not that of the last row: one more row of its figures at the
         // iteration of the last row, then the stop.
         // The command sends the stop after it has stored and counted the routes.

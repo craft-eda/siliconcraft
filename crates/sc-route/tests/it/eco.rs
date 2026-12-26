@@ -97,7 +97,7 @@ fn a_net_with_an_added_pin_is_routed_again_and_no_other_net_changes() {
     j.nets[3].terminals.push(term(3500, 3900, 0));
     j.nets[3].wires.push((1, 1, 1, 1));
     let e = eco(&j, vec![pin_shape(3, 3500, 3900)], &r0.routes);
-    assert_eq!(e.report.changed, [(3, Why::OpenPin)]);
+    assert_eq!(e.report.changed, [(3, Why::NewPin)]);
     assert_eq!(e.result.opens, Vec::<u32>::new());
     assert_eq!(e.report.rerouted, [3]);
     for k in (0..12).filter(|&k| k != 3) {
@@ -121,7 +121,7 @@ fn a_net_with_a_moved_pin_is_found_and_joined() {
     j.nets[5].terminals[1] = term(6500, 5900, 0);
     j.nets[5].wires.push((1, 3, 2, 2));
     let e = eco(&j, vec![pin_shape(5, 6500, 5900)], &r0.routes);
-    assert_eq!(e.report.changed, [(5, Why::OpenPin)]);
+    assert_eq!(e.report.changed, [(5, Why::NewPin)]);
     assert_eq!(e.result.opens, Vec::<u32>::new());
     for k in (0..12).filter(|&k| k != 5) {
         assert_eq!(e.result.routes[k], r0.routes[k], "net {k}");
@@ -185,7 +185,7 @@ fn a_changed_net_that_lands_on_the_metal_of_another_rips_that_net_up() {
     j.nets[2].wires.push((1, 1, 1, 2));
     let fixed = vec![pin_shape(2, 3500, 5500)];
     let e = eco(&j, fixed.clone(), &r0.routes);
-    assert_eq!(e.report.changed, [(2, Why::OpenPin)]);
+    assert_eq!(e.report.changed, [(2, Why::NewPin)]);
     assert_eq!(e.result.opens, Vec::<u32>::new());
     assert!(
         e.report.rerouted.contains(&2) && e.report.rerouted.contains(&5),
@@ -236,7 +236,7 @@ fn a_violation_the_input_already_had_is_repaired_with_the_rest() {
     j.nets[3].wires.push((1, 1, 1, 1));
     let fixed = vec![pin_shape(3, 3500, 3900)];
     let e = eco(&j, fixed.clone(), &metal);
-    assert_eq!(e.report.changed, [(3, Why::OpenPin)]);
+    assert_eq!(e.report.changed, [(3, Why::NewPin)]);
     assert!(
         e.report.rerouted.contains(&9) || e.report.rerouted.contains(&10),
         "{:?}",
@@ -281,7 +281,7 @@ fn stepped() -> (DetailedInput, Vec<RoutedNet>, Vec<Shape>) {
 fn a_step_against_the_direction_of_a_layer_in_the_old_metal_guides_a_route_across_a_clip_edge() {
     let (j, metal, fixed) = stepped();
     let e = eco(&j, fixed.clone(), &metal);
-    assert_eq!(e.report.changed, [(12, Why::OpenPin)]);
+    assert_eq!(e.report.changed, [(12, Why::NewPin)]);
     assert_eq!(e.result.opens, Vec::<u32>::new());
     assert_eq!(violations(&j, &e.result, fixed), 0);
 }
@@ -291,13 +291,161 @@ fn rows_1_and_2_route_the_changed_nets_again_while_the_edit_has_violations() {
     let i = rows();
     let r0 = full(&i);
     let mut j = i.clone();
-    // A pin of net 2 on the wire of net 5: row 0 cannot join it without a short.
+    // Net 2 has no metal and a pin on the wire of net 5: row 0 cannot join it without a short.
+    let mut metal = r0.routes.clone();
+    metal[2] = RoutedNet::default();
     j.nets[2].terminals.push(term(3500, 5500, 0));
     j.nets[2].wires.push((1, 1, 1, 2));
     let fixed = vec![pin_shape(2, 3500, 5500)];
-    let e = eco(&j, fixed, &r0.routes);
+    let e = eco(&j, fixed, &metal);
     let it = &e.result.repair.iterations;
     assert!(it[0].violations > 0, "row 0 {:?}", it[0]);
     assert!(it[1].clips_run > 0 && it[1].ripped > 0, "row 1 {:?}", it[1]);
     assert!(it[2].clips_run > 0 && it[2].ripped > 0, "row 2 {:?}", it[2]);
+}
+
+/// A die of 24 GCells with one net of two pins 44000 apart on the first layer, routed.
+fn long_net() -> (DetailedInput, Vec<RoutedNet>) {
+    let mut i = input(
+        24,
+        vec![net(0, vec![term(500, 500, 0), term(44500, 500, 0)])],
+    );
+    i.nets[0].wires.push((0, 0, 0, 22));
+    let r = route(
+        &i,
+        store_of(tech(|_| {}), Vec::new()),
+        &options(),
+        &Job::default(),
+        &Live::none(),
+        &crate::common::units(3),
+    )
+    .unwrap();
+    assert_eq!(r.opens, Vec::<u32>::new());
+    (i, r.routes)
+}
+
+/// True when the wires of `r` on `layer` along `y` cover `x0` to `x1` without a gap.
+fn covers(r: &RoutedNet, layer: u8, y: i32, x0: i32, x1: i32) -> bool {
+    let mut spans: Vec<(i32, i32)> = r
+        .wires
+        .iter()
+        .filter(|w| w.layer == layer && w.a.y == y && w.b.y == y)
+        .map(|w| (w.a.x.min(w.b.x), w.a.x.max(w.b.x)))
+        .collect();
+    spans.sort_unstable();
+    let mut at = x0;
+    for (lo, hi) in spans {
+        if lo <= at {
+            at = at.max(hi);
+        }
+    }
+    at >= x1
+}
+
+#[test]
+fn a_net_with_a_new_pin_keeps_every_old_shape_outside_the_window_and_the_stub_joins() {
+    let (i, metal) = long_net();
+    let mut j = i.clone();
+    j.nets[0].terminals.push(term(22500, 1100, 0));
+    j.nets[0].wires.push((1, 11, 0, 0));
+    let fixed = vec![pin_shape(0, 22500, 1100)];
+    let e = eco(&j, fixed.clone(), &metal);
+    assert_eq!(e.report.changed, [(0, Why::NewPin)]);
+    assert_eq!(e.report.fell_back, Vec::<u32>::new());
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    // The clips are 7 GCells (14000 DBU) wide: the ends of the net are far outside the window.
+    assert!(covers(&e.result.routes[0], 0, 500, 500, 8000));
+    assert!(covers(&e.result.routes[0], 0, 500, 38000, 44500));
+    // The new pin is on the metal of the net.
+    assert!(
+        e.result.routes[0]
+            .wires
+            .iter()
+            .any(|w| w.a.y == 1100 || w.b.y == 1100 || w.a.x == 22500 || w.b.x == 22500),
+        "{:?}",
+        e.result.routes[0]
+    );
+    assert_eq!(violations(&j, &e.result, fixed), 0);
+}
+
+#[test]
+fn two_new_pins_on_one_net_are_both_joined_to_its_metal() {
+    let (i, metal) = long_net();
+    let mut j = i.clone();
+    j.nets[0].terminals.push(term(22500, 1100, 0));
+    j.nets[0].terminals.push(term(30500, 900, 0));
+    j.nets[0].wires.push((1, 11, 0, 0));
+    j.nets[0].wires.push((1, 15, 0, 0));
+    let fixed = vec![pin_shape(0, 22500, 1100), pin_shape(0, 30500, 900)];
+    let e = eco(&j, fixed.clone(), &metal);
+    assert_eq!(e.report.changed, [(0, Why::NewPin)]);
+    assert_eq!(e.report.fell_back, Vec::<u32>::new());
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    assert!(covers(&e.result.routes[0], 0, 500, 500, 8000));
+    assert!(covers(&e.result.routes[0], 0, 500, 38000, 44500));
+    assert_eq!(violations(&j, &e.result, fixed), 0);
+}
+
+#[test]
+fn a_new_pin_just_across_a_clip_edge_from_its_metal_is_joined_in_the_next_row_and_keeps_its_metal()
+{
+    // The wire runs along y = 13900, the clips of row 0 end at y = 14000 and the new pin is above.
+    let mut i = input(
+        24,
+        vec![net(0, vec![term(500, 13900, 0), term(44500, 13900, 0)])],
+    );
+    i.nets[0].wires.push((0, 6, 0, 22));
+    let r = route(
+        &i,
+        store_of(tech(|_| {}), Vec::new()),
+        &options(),
+        &Job::default(),
+        &Live::none(),
+        &crate::common::units(3),
+    )
+    .unwrap();
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let mut j = i.clone();
+    j.nets[0].terminals.push(term(22500, 14500, 0));
+    j.nets[0].wires.push((1, 11, 6, 7));
+    let fixed = vec![pin_shape(0, 22500, 14500)];
+    let e = eco(&j, fixed.clone(), &r.routes);
+    assert_eq!(e.report.changed, [(0, Why::NewPin)]);
+    assert_eq!(e.report.fell_back, Vec::<u32>::new());
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    assert!(covers(&e.result.routes[0], 0, 13900, 500, 8000));
+    assert!(covers(&e.result.routes[0], 0, 13900, 38000, 44500));
+    assert_eq!(violations(&j, &e.result, fixed), 0);
+}
+
+#[test]
+fn a_new_pin_with_no_metal_of_its_net_in_its_window_falls_back_to_a_full_route() {
+    let (i, metal) = long_net();
+    let mut j = i.clone();
+    // Far from the wire: the clips of the pin hold no metal of the net.
+    j.nets[0].terminals.push(term(22500, 40100, 0));
+    j.nets[0].wires.push((1, 11, 0, 20));
+    let fixed = vec![pin_shape(0, 22500, 40100)];
+    let e = eco(&j, fixed.clone(), &metal);
+    assert_eq!(e.report.changed, [(0, Why::NewPin)]);
+    assert_eq!(e.report.fell_back, [0]);
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    assert_eq!(violations(&j, &e.result, fixed), 0);
+}
+
+#[test]
+fn a_net_with_a_new_pin_is_the_same_at_one_and_eight_threads() {
+    let (i, metal) = long_net();
+    let mut j = i.clone();
+    j.nets[0].terminals.push(term(22500, 1100, 0));
+    j.nets[0].wires.push((1, 11, 0, 0));
+    let fixed = vec![pin_shape(0, 22500, 1100)];
+    let at = |threads| {
+        sc_kernel::run_at(threads, || {
+            let e = eco(&j, fixed.clone(), &metal);
+            (e.result.routes, e.report.changed, e.report.fell_back)
+        })
+        .unwrap()
+    };
+    assert_eq!(at(1), at(8));
 }
