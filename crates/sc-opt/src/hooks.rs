@@ -992,6 +992,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "restructure.second_judgement_replaces",
     "restructure.no_sop",
     "restructure.worse_form_wins",
+    "restructure.gates_by_name",
+    "restructure.no_left_out_note",
     "recover.smallest_member",
     "recover.rules_unchecked",
     "recover.slack_unchecked",
