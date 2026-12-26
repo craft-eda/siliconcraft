@@ -27,7 +27,7 @@
   ],
   "rows": [
     {
-      "design_id": "pulp/cvfpu.full",
+      "design_id": "cvfpu.full",
       "top": "cvfpu_full_synth",
       "period_ps": 48000,
       "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 53.294 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 84 ns, a second at the target 48 ns gave the same achieved period; rounded to 2 significant digits; not from the package",

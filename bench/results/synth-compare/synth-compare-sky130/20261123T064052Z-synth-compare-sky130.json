@@ -27,7 +27,7 @@
   ],
   "rows": [
     {
-      "design_id": "pulp/ibex.minimal",
+      "design_id": "ibex.minimal",
       "top": "ibex_minimal_synth",
       "period_ps": 13000,
       "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 14.216 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 22 ns, a second at the target 13 ns gave the same achieved period; rounded to 2 significant digits; not from the package",
@@ -1188,7 +1188,7 @@
       "loadavg_end": "94.84 90.64 105.57"
     },
     {
-      "design_id": "pulp/cv32e40p.default",
+      "design_id": "cv32e40p.default",
       "top": "cv32e40p_core",
       "period_ps": 14000,
       "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 15.674 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 24 ns, a second at the target 14 ns gave the same achieved period; rounded to 2 significant digits; not from the package",
@@ -2318,7 +2318,7 @@
       "loadavg_end": "48.93 85.91 87.44"
     },
     {
-      "design_id": "pulp/serial_link.default",
+      "design_id": "serial_link.default",
       "top": "serial_link_synth",
       "period_ps": 4800,
       "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 5.369 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 8 ns, a second at the target 4.8 ns gave the same achieved period; rounded to 2 significant digits; not from the package",
@@ -3431,7 +3431,7 @@
       "loadavg_end": "76.69 90.44 87.54"
     },
     {
-      "design_id": "pulp/cvfpu.fp32_fma",
+      "design_id": "cvfpu.fp32_fma",
       "top": "cvfpu_fp32_fma_synth",
       "period_ps": 28000,
       "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 30.798 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 48 ns, a second at the target 28 ns gave the same achieved period; rounded to 2 significant digits; not from the package",

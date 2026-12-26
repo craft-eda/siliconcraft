@@ -27,7 +27,7 @@
   ],
   "rows": [
     {
-      "design_id": "pulp/ibex.minimal",
+      "design_id": "ibex.minimal",
       "top": "ibex_minimal_synth",
       "period_ps": 13000,
       "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 14.216 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 22 ns, a second at the target 13 ns gave the same achieved period; rounded to 2 significant digits; not from the package",

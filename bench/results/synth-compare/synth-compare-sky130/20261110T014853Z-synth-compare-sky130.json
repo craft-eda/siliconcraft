@@ -27,7 +27,7 @@
   ],
   "rows": [
     {
-      "design_id": "pulp/ibex.minimal",
+      "design_id": "ibex.minimal",
       "top": "ibex_minimal_synth",
       "period_ps": 13000,
       "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 14.216 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 22 ns, a second at the target 13 ns gave the same achieved period; rounded to 2 significant digits; not from the package",
@@ -60,7 +60,7 @@
       "loadavg_end": "18.69 59.33 97.66"
     },
     {
-      "design_id": "pulp/cv32e40p.default",
+      "design_id": "cv32e40p.default",
       "top": "cv32e40p_core",
       "period_ps": 14000,
       "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 15.674 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 24 ns, a second at the target 14 ns gave the same achieved period; rounded to 2 significant digits; not from the package",
@@ -93,7 +93,7 @@
       "loadavg_end": "24.50 52.59 92.53"
     },
     {
-      "design_id": "pulp/cvfpu.full",
+      "design_id": "cvfpu.full",
       "top": "cvfpu_full_synth",
       "period_ps": 48000,
       "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 53.294 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 84 ns, a second at the target 48 ns gave the same achieved period; rounded to 2 significant digits; not from the package",
@@ -126,7 +126,7 @@
       "loadavg_end": "65.99 75.15 72.84"
     },
     {
-      "design_id": "pulp/ibex.full",
+      "design_id": "ibex.full",
       "top": "ibex_full_synth",
       "period_ps": 20000,
       "period_source": "v0, 2026-11-07, main 361458f47: 0.9 x 22.402 ns, the achieved period (period minus WNS, our correlate timer, no wires, clocks scaled by their ratio to the main clock) of the sky130 synth flow; one run at 38 ns, a second at the target 20 ns gave the same achieved period; rounded to 2 significant digits; not from the package",
@@ -165,7 +165,7 @@
       "loadavg_end": "129.28 124.07 104.47"
     },
     {
-      "design_id": "pulp/snitch_cluster.minimal",
+      "design_id": "snitch_cluster.minimal",
       "top": "snitch_cluster_wrapper",
       "period_ps": 43000,
       "period_source": "v0, 2026-11-08, main 39304e75d: 0.9 x 48.269 ns, the achieved period (period minus WNS, our correlate timer on the placed and clock-tree design with Steiner wires, propagated clocks) of the sky130 pnr flow, from the checkpoint after the drc step; one run at 60 ns (WNS +11.731 ns, a half-cycle path from a memory macro view, whose timing is a model estimate); our flow does not read the period, so the achieved period does not depend on it; ORFS not run (memory macros); rounded to 2 significant digits; not from the package",
