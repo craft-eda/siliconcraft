@@ -8,7 +8,7 @@ use sc_core::id::LibCellId;
 use sc_kernel::{Cx, Env, fail_in};
 use sc_synth::DontUse;
 
-use crate::codes::{STALL_REBUFFER, STALL_TAKEN_BACK, STALL_UNDO_FAILED};
+use crate::codes::{STALL_REBUFFER, STALL_RULES_AGAIN, STALL_TAKEN_BACK, STALL_UNDO_FAILED};
 use crate::engine::read::site_area;
 use crate::hooks::{EngineFault, armed};
 use crate::setup::AREA_UNIT;
@@ -174,13 +174,15 @@ impl RepairSetup {
     ])
     .with_codes(&[
         "OPT0004", "OPT0117", "OPT0119", "OPT0123", "OPT0125", "OPT0126", "OPT0144", "OPT0142",
-        "OPT0143", "OPT0147", "OPT0242", "OPT0243", "OPT0148", "OPT0231", "OPT0149", "OPT0152", "OPT0153", "OPT0001", "OPT0002", "DB0225", "OPT0010",
+        "OPT0143", "OPT0147", "OPT0242", "OPT0243", "OPT0255", "OPT0025", "OPT0026", "OPT0027", "OPT0044", "OPT0128", "OPT0129", "OPT0130", "OPT0135", "OPT0137", "OPT0138", "OPT0139", "OPT0170", "OPT0171", "OPT0172", "OPT0173", "OPT0148", "OPT0231", "OPT0149", "OPT0152", "OPT0153", "OPT0001", "OPT0002", "DB0225", "OPT0010",
         "OPT0011", "OPT0012", "OPT0013", "OPT0021", "OPT0022", "OPT0023", "OPT0028", "OPT0029",
         "OPT0030", "OPT0116", "OPT0094", "OPT0096", "OPT0097", "OPT0098", "OPT0090", "OPT0099",
         "OPT0100", "OPT0104", "OPT0105", "OPT0106", "OPT0107", "OPT0140", "OPT0145", "OPT0146",
         "TIM0108", "TIM0401", "APP1426", "KRN0002", "KRN0003",
     ])
-    .with_phases(&["repair", "read", "plan", "strip", "build", "sync"])
+    .with_phases(&[
+        "repair", "read", "plan", "strip", "build", "sync", "rules", "edit", "update", "clamp", "verify",
+    ])
     .with_facts(
         &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
         &[],
@@ -232,7 +234,7 @@ impl Pass<NetlistSubject> for RepairSetup {
             let mut seen = None;
             let (report, changes) = match (r, open.take()) {
                 (Ok(v), None) => v,
-                (Ok(v), Some(round)) => match round.judge(self, subject, env, &v.0)? {
+                (Ok(mut v), Some(round)) => match round.judge(self, subject, env, &mut v)? {
                     RoundEnd::Kept(next) => {
                         seen = Some(next);
                         v
@@ -318,6 +320,11 @@ impl StallFigures {
     /// start or the end of a round), and the design has no more design-rule violations. No
     /// worst slack is above every slack.
     fn keeps(&self, now: &StallFigures, top: Option<i64>, band: i64) -> bool {
+        self.timing_keeps(now, top, band) && now.rules <= self.rules
+    }
+
+    /// The timing part of [`StallFigures::keeps`].
+    fn timing_keeps(&self, now: &StallFigures, top: Option<i64>, band: i64) -> bool {
         let band = if armed(EngineFault::StallNoBand) {
             0
         } else {
@@ -326,8 +333,7 @@ impl StallFigures {
         // The total below the margin, the last figure of the best state of a phase, is not
         // read here: both states carry 0.
         let state = |j: &StallFigures| (j.wns, j.tns, 0);
-        let timing = state(now) == state(self) || improves(state(now), state(self), top, band);
-        timing && now.rules <= self.rules
+        state(now) == state(self) || improves(state(now), state(self), top, band)
     }
 
     /// The figures for a message.
@@ -403,8 +409,12 @@ impl StallRound {
         drop(self.keep(subject, env));
     }
 
-    /// Judges the round at the end of its search with the report `report`, by the design
-    /// rules and the band of the step `step`. A round that is kept keeps its events and its
+    /// Judges the round at the end of its search with the outcome `v`, by the design rules and
+    /// the band of the step `step`. The search of a round makes cells larger and moves sinks,
+    /// which can put a net over a limit, so a round whose timing is kept and whose only fault
+    /// is more design-rule violations gets the design-rule repair once (`OPT0255`,
+    /// [`repair_rules`]) and is judged again; a round that repair does not mend is taken back
+    /// with the figures of the first judgement. A round that is kept keeps its events and its
     /// mark is released. A round that is not kept is taken back to its mark with what it
     /// emitted, since its notes and rows describe a design that is no longer there
     /// (`OPT0242`). When the journal cannot take it back, the design still holds the round, so
@@ -414,16 +424,32 @@ impl StallRound {
         step: &RepairSetup,
         subject: &mut NetlistSubject,
         env: &mut Env,
-        report: &StepReport,
+        v: &mut (StepReport, Changes),
     ) -> Result<RoundEnd, Diagnostic> {
-        let now = match stall_figures(step, subject, env, report) {
-            Ok((now, _)) => now,
+        let Judge { before, top, band } = self.judge;
+        let first = stall_figures(step, subject, env, &v.0).and_then(|(now, _)| {
+            let for_rules = before.timing_keeps(&now, top, band) && now.rules > before.rules;
+            if !for_rules || armed(EngineFault::StallNoRulesRepair) {
+                return Ok((now, None));
+            }
+            let second = repair_rules(step, subject, env, v, (&before, &now))?;
+            // A repair that does not mend the round, or that costs it the timing the judge
+            // keeps, leaves the first judgement: the message has the figures of the round
+            // and those the repair left.
+            let stays = before.keeps(&second, top, band);
+            if stays || armed(EngineFault::StallSecondJudgementReplaces) {
+                Ok((second, None))
+            } else {
+                Ok((now, Some(second)))
+            }
+        });
+        let (now, repaired) = match first {
+            Ok(r) => r,
             Err(e) => {
                 self.failed(subject, env);
                 return Err(e);
             }
         };
-        let Judge { before, top, band } = self.judge;
         if before.keeps(&now, top, band) || armed(EngineFault::KeepWorseStall) {
             let next = self.judge.after(now);
             self.keep(subject, env)?;
@@ -442,10 +468,14 @@ impl StallRound {
             STALL_TAKEN_BACK,
             format!(
                 "the rebuffer where the main phase stalled and the repair after it are taken \
-                 back: {} before and {} after, with a band of the worst slack of {:.3} ps; the \
-                 repair goes on from the state before them with no more such rounds",
+                 back: {} before and {} after{}, with a band of the worst slack of {:.3} ps; \
+                 the repair goes on from the state before them with no more such rounds",
                 before.text(),
                 now.text(),
+                repaired.map_or_else(String::new, |r| format!(
+                    " ({} after the design-rule repair of the whole design)",
+                    r.text()
+                )),
                 TNS_SCALE.to_f64(band) + 0.0
             ),
         ));
@@ -483,11 +513,65 @@ fn take_back(
     sc_kernel::put_back(env, an, r)
 }
 
+/// The design-rule repair of a stall round whose timing is kept and that has more design-rule
+/// violations than the state before it (`before`, `now`): the pass `repair_design` with its own
+/// knobs, never a second repair. Returns the figures after it, read by the timer of the search,
+/// and joins the repair to the outcome `v` of the search of the round (its end figures, the
+/// area of its rows, the cells it resized and the buffers it inserted), which only a round
+/// that stays reports.
+fn repair_rules(
+    step: &RepairSetup,
+    subject: &mut NetlistSubject,
+    env: &mut Env,
+    v: &mut (StepReport, Changes),
+    (before, now): (&StallFigures, &StallFigures),
+) -> Result<StallFigures, Diagnostic> {
+    env.emit(Diagnostic::new(
+        STALL_RULES_AGAIN,
+        format!(
+            "the rebuffer where the main phase stalled and the repair after it left the design \
+             with {} design-rule violations, {} before: the design-rule repair runs",
+            now.rules, before.rules
+        ),
+    ));
+    let snap = subject.db_mut().snapshot();
+    let area0 = crate::area::design_area(&snap)?;
+    let e0 = snap.epoch;
+    drop(snap);
+    crate::restructure::repair_rules(subject, env, step.label)?;
+    let mut an = sc_kernel::take(env);
+    let r = (|| {
+        let (key, _) = crate::restructure::timer_key(env)?;
+        let db = subject.db_mut();
+        let mut timing = an.lease::<Timing>(db, env, (), key)?;
+        let r =
+            PlacedRegions::new(&mut timing, db, step.rules, &env.job).and_then(|(mut view, _)| {
+                let rules = view.all_rule_violations()?;
+                let guard = view.timer()?.timing_ready(sc_timing::Scenario(0))?;
+                Ok((guard.ready().slack_figures(0.0)?.0, rules))
+            });
+        an.give_back(db, timing);
+        r
+    })();
+    let (fig, rules) = sc_kernel::put_back(env, an, r)?;
+    let db = subject.db_mut();
+    v.1.note_groups(db.history().iter().filter(|g| g.epoch > e0));
+    let area = crate::area::design_area(&db.snapshot())?;
+    v.0.area_fp += fixed_sites(area - area0, step.site_um2);
+    v.0.end_fig = fig;
+    Ok(StallFigures {
+        wns: fig.wns,
+        tns: fig.tns,
+        rules,
+    })
+}
+
 /// The figures a stall round is judged by, at the end of the search with the report `report`,
 /// and the band of the worst slack of the step `step`: the end figures of the search and the
 /// design-rule violations of the design under the rules of the step, read by the timer of the
 /// search (one pass over the nets of the design per read; a round reads once at its end and,
-/// when no round before it was kept, once at its start; small beside the search of the round).
+/// when no round before it was kept, once at its start, and [`repair_rules`] once more after
+/// its repair; small beside the search of the round).
 fn stall_figures(
     step: &RepairSetup,
     subject: &mut NetlistSubject,

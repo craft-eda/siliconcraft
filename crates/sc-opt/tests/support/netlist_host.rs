@@ -189,6 +189,8 @@ fn engine_fault_of(name: &str) -> Option<EngineFault> {
         "engine.no_stall_rebuffer" => EngineFault::NoStallRebuffer,
         "engine.keep_worse_stall" => EngineFault::KeepWorseStall,
         "engine.stall_no_band" => EngineFault::StallNoBand,
+        "engine.stall_no_rules_repair" => EngineFault::StallNoRulesRepair,
+        "engine.stall_second_judgement_replaces" => EngineFault::StallSecondJudgementReplaces,
         "engine.stall_when_placed" => EngineFault::StallWhenPlaced,
         "engine.no_tabu" => EngineFault::NoTabu,
         "engine.no_block_note" => EngineFault::NoBlockNote,

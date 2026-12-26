@@ -160,7 +160,7 @@ sc_api::knobs! {
         /// band `wns_band_pct`: it is taken back when it ends with a worst slack below the band,
         /// with a worst slack that is lower inside the band and no higher total negative slack,
         /// with a lower total at the same worst slack, or with more design-rule violations
-        /// (`OPT0242`).
+        /// that the design-rule repair does not mend (`OPT0255`, `OPT0242`).
         /// 0 never rebuffers. A step that places its changed cells
         /// does not rebuffer, since the rebuffer places its buffers off the sites (`OPT0149`).
         stall_rounds: i64 = 2, range(0, 1000), proposed, experimental, semantic;

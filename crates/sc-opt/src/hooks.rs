@@ -66,6 +66,12 @@ pub enum EngineFault {
     /// The judge of a stall round reads no band of the worst slack: a round that loses any
     /// worst slack is taken back whatever its total (`engine.stall_no_band`).
     StallNoBand,
+    /// A stall round with more design-rule violations is taken back without the design-rule
+    /// repair (`engine.stall_no_rules_repair`).
+    StallNoRulesRepair,
+    /// The judgement after the design-rule repair of a stall round replaces the first one also
+    /// when it does not keep the round (`engine.stall_second_judgement_replaces`).
+    StallSecondJudgementReplaces,
     /// A step that places the cells it changes still ends its main phase where it leaves the
     /// worst endpoint stuck and rebuffers there (`engine.stall_when_placed`).
     StallWhenPlaced,
@@ -960,6 +966,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "engine.no_stall_rebuffer",
     "engine.keep_worse_stall",
     "engine.stall_no_band",
+    "engine.stall_no_rules_repair",
+    "engine.stall_second_judgement_replaces",
     "engine.stall_when_placed",
     "engine.no_tabu",
     "engine.no_block_note",

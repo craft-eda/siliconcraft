@@ -147,6 +147,8 @@ pub const STALL_REBUFFER: Code = Code::note("OPT0147");
 pub const STALL_TAKEN_BACK: Code = Code::note("OPT0242");
 /// The rebuffer where the setup repair stalled could not be taken back.
 pub const STALL_UNDO_FAILED: Code = Code::error("OPT0243");
+/// A stall round of the setup repair with more design-rule violations got the design-rule repair.
+pub const STALL_RULES_AGAIN: Code = Code::note("OPT0255");
 /// The setup repair stalled in a step that places its cells, so it did not rebuffer there.
 pub const STALL_PLACED: Code = Code::note("OPT0149");
 /// The setup repair stalled in a step on a trial placement, so it did not rebuffer there.
@@ -359,12 +361,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: STALL_TAKEN_BACK,
         summary: "rebuffer where the setup repair stalled taken back",
-        explanation: "The setup repair rebuffered where its main phase stalled and started again (`OPT0147`). The placed timer judges the state after that repair against the state before the rebuffer: the round stays when the timing is the same or better by the rule of the best state of a phase (a higher worst slack, or a higher total negative slack while the worst slack is equal or at most `opt.repair_timing.wns_band_pct` percent of the shortest clock period below the highest worst slack the step had at the start or the end of a round) and the design has no more design-rule violations. Otherwise the rebuffer and the repair after it are taken back with their notes and rows. The repair then goes on from the state before them as it does with no rounds of `opt.repair_timing.stall_rounds` left: the stuck endpoint is parked, and the later endpoints and the last gasp run. The message gives the figures of both states and the band in ps. Severity: note.",
+        explanation: "The setup repair rebuffered where its main phase stalled and started again (`OPT0147`). The placed timer judges the state after that repair against the state before the rebuffer: the round stays when the timing is the same or better by the rule of the best state of a phase (a higher worst slack, or a higher total negative slack while the worst slack is equal or at most `opt.repair_timing.wns_band_pct` percent of the shortest clock period below the highest worst slack the step had at the start or the end of a round) and the design has no more design-rule violations, after the design-rule repair of `OPT0255` where the round broke a rule. Otherwise the rebuffer and the repair after it are taken back with their notes and rows. The repair then goes on from the state before them as it does with no rounds of `opt.repair_timing.stall_rounds` left: the stuck endpoint is parked, and the later endpoints and the last gasp run. The message gives the figures of both states, those after the design-rule repair when it ran and did not keep the round, and the band in ps. Severity: note.",
     },
     CodeInfo {
         code: STALL_UNDO_FAILED,
         summary: "rebuffer where the setup repair stalled could not be taken back",
         explanation: "The rebuffer where the setup repair stalled and the repair after it were judged worse than the state before them and the database could not undo their transactions. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
+    },
+    CodeInfo {
+        code: STALL_RULES_AGAIN,
+        summary: "design-rule repair of a rebuffer where the setup repair stalled",
+        explanation: "The setup repair rebuffered where its main phase stalled and started again (`OPT0147`), and the state after that repair has timing the judge of the round keeps and more design-rule violations than the state before the rebuffer: the repair makes cells larger and moves sinks, which can put a net it did not edit over a limit. The design-rule repair runs once on the design and the round is judged again. The repair works on the whole design, so it also mends the violations that were there before the round, and the round is judged with their cost. A round it mends stays; a round it does not mend, or whose timing the judge no longer keeps after it, is taken back with this note and the notes of the repair, and `OPT0242` then gives the figures the repair left. The message gives the design-rule violations after the round and before it. Severity: note.",
     },
     CodeInfo {
         code: STALL_PLACED,
@@ -1136,6 +1143,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 146);
+        assert_eq!(CODES.len(), 147);
     }
 }

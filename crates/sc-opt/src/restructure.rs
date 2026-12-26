@@ -568,7 +568,7 @@ fn repair_and_judge(
                 ),
             ));
             let _phase = env.live.phase("repair");
-            repair_rules(subject, env)
+            repair_rules(subject, env, "opt.restructure")
         })
         .and_then(|()| read_block(subject, env, block));
         match again {
@@ -726,7 +726,7 @@ fn take_back(
 /// each with its own knobs.
 fn repair_block(subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
     let _phase = env.live.phase("repair");
-    repair_rules(subject, env)?;
+    repair_rules(subject, env, "opt.restructure")?;
     let mut repair = crate::engine::RepairSetup::from_knobs(
         &mut Cx {
             db: subject.db_mut(),
@@ -738,10 +738,15 @@ fn repair_block(subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagn
     repair.run(subject, env)
 }
 
-/// The pass `repair_design` on the design of a round, with its own knobs.
-fn repair_rules(subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
+/// The pass `repair_design` on the design of a round, with its own knobs and the label `label`
+/// of its commits: the round of the restructuring, and the stall round of the setup repair.
+pub(crate) fn repair_rules(
+    subject: &mut NetlistSubject,
+    env: &mut Env,
+    label: &'static str,
+) -> Result<(), Diagnostic> {
     let mut rules = crate::RepairDesign::from_knobs(subject.db_mut(), &env.knobs, false)?;
-    rules.label = "opt.restructure";
+    rules.label = label;
     rules.run(subject, env)
 }
 
