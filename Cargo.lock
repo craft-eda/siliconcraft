@@ -5555,6 +5555,7 @@ name = "sc-downto"
 version = "0.0.0"
 dependencies = [
  "downto",
+ "sc-core",
  "sc-db",
  "sc-frontend",
  "sc-word",

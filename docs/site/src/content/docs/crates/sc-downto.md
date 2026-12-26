@@ -18,6 +18,9 @@ Both return a `Failure` when there is no result:
 | `Sources` | The sources have errors; every diagnostic of `downto` is in it. |
 | `Unsupported` | The design uses constructs that are not mapped; every use is in it, with its file and byte range. Only `exchange` gives it. |
 | `Adapter` | The exchange breaks a rule of its format, a fault of this crate. Only `exchange` gives it. |
+| `Internal` | The frontend panicked, a fault of `downto` or of this crate; the text of the panic is in it. Or the system gave no thread to run it on. |
+
+Both run on a thread of their own with a stack of 256 MiB, so they need no deep stack of the caller, and a panic in them does not reach the caller. The panic hook of the process still runs. A source that overflows this stack ends the process: `downto` limits the nesting of expressions and statements, but not the length of a chain of declarations that each use the one before. There is no limit on the work of a call as a whole.
 
 No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-frontend`. It has no codes.
 

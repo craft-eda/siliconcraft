@@ -3,8 +3,10 @@
 //! [`elaborate`] analyses VHDL-2008 sources (IEEE Std 1076-2008), elaborates one top entity
 //! with the `design` stage of `downto` and returns the name and the ports of the top unit.
 //! [`exchange`] gives the whole design as the exchange that `sc-frontend` lowers to Word IR.
+//! Both run on a thread of their own, and a panic there is a [`Failure::Internal`].
 
 mod adapter;
+mod guard;
 
 use downto::SourceId;
 pub use downto::api::{Diagnostic, Severity};
@@ -73,6 +75,9 @@ pub enum Failure {
     Unsupported(Vec<Unsupported>),
     /// A fault of the adapter: its exchange breaks a rule of the format.
     Adapter(String),
+    /// A fault inside the frontend, with the text of its panic, or no thread to run it on. It says
+    /// nothing about the sources.
+    Internal(String),
 }
 
 /// The use of a construct that [`exchange`] does not map.
@@ -91,26 +96,29 @@ pub struct Unsupported {
 /// # Errors
 ///
 /// [`Failure::Request`] when the top entity is not in the sources, [`Failure::Sources`] when
-/// `downto` reports an error or gives no top unit.
+/// `downto` reports an error or gives no top unit, and [`Failure::Internal`] when the frontend
+/// panics.
 pub fn elaborate(sources: &[Source<'_>], library: &str, entity: &str) -> Result<Top, Failure> {
-    let (design, findings) = design(sources, library, entity)?;
-    let Some(top) = design.top else {
-        return Err(Failure::Sources(findings));
-    };
-    let unit = &design.units[top.index()].unit;
-    Ok(Top {
-        library: unit.library.to_string(),
-        entity: unit.entity.to_string(),
-        architecture: unit.architecture.to_string(),
-        ports: unit
-            .ports
-            .iter()
-            .map(|port| Port {
-                name: unit.objects[port.object.index()].name.to_string(),
-                mode: port.mode,
-            })
-            .collect(),
-        findings,
+    guard::run(|| {
+        let (design, findings) = design(sources, library, entity)?;
+        let Some(top) = design.top else {
+            return Err(Failure::Sources(findings));
+        };
+        let unit = &design.units[top.index()].unit;
+        Ok(Top {
+            library: unit.library.to_string(),
+            entity: unit.entity.to_string(),
+            architecture: unit.architecture.to_string(),
+            ports: unit
+                .ports
+                .iter()
+                .map(|port| Port {
+                    name: unit.objects[port.object.index()].name.to_string(),
+                    mode: port.mode,
+                })
+                .collect(),
+            findings,
+        })
     })
 }
 
@@ -123,8 +131,10 @@ pub fn elaborate(sources: &[Source<'_>], library: &str, entity: &str) -> Result<
 /// As for [`elaborate`]; [`Failure::Unsupported`] when the design uses a construct that is not
 /// mapped, and [`Failure::Adapter`] when the exchange breaks a rule of its format.
 pub fn exchange(sources: &[Source<'_>], library: &str, entity: &str) -> Result<Exchange, Failure> {
-    let (design, findings) = design(sources, library, entity)?;
-    adapter::adapt(&design, sources, &findings)
+    guard::run(|| {
+        let (design, findings) = design(sources, library, entity)?;
+        adapter::adapt(&design, sources, &findings)
+    })
 }
 
 /// The design without an error, with its warnings and notes.
