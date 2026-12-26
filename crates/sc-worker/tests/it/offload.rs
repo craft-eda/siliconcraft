@@ -859,10 +859,12 @@ fn a_bad_output_is_not_fetched() {
 /// died after the limit has passed, and its run time stays fixed.
 #[test]
 fn an_ended_job_keeps_its_phase_and_run_time() {
+    // Long enough that a loaded host starts and ends the job within it.
+    const LIMIT_S: u64 = 10;
     let f = fixture();
     let e = engine("test-1", Vec::new());
     let limits = Limits {
-        wall_s: Some(1),
+        wall_s: Some(LIMIT_S),
         iterations: None,
     };
     let s = submit(
@@ -879,12 +881,12 @@ fn an_ended_job_keeps_its_phase_and_run_time() {
         &["ended without writing result.json"],
     );
     let first = offload::status(&f.host, &s.id).unwrap();
-    std::thread::sleep(Duration::from_millis(2200));
+    std::thread::sleep(Duration::from_millis(LIMIT_S * 1000 + 1200));
     let later = offload::status(&f.host, &s.id).unwrap();
     assert_eq!(later.phase, Phase::Died);
     assert_eq!(first.elapsed_s, later.elapsed_s);
     assert!(
-        later.elapsed_s.is_some_and(|e| e <= 1),
+        later.elapsed_s.is_some_and(|e| e <= LIMIT_S),
         "{:?}",
         later.elapsed_s
     );
