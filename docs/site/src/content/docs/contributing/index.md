@@ -198,7 +198,7 @@ Docs describe the current state only. Reference pages are generated from code an
 cargo xtask docs serve
 ```
 
-`cargo xtask docs build` builds the static site into `docs/site/dist`.
+`cargo xtask docs build` builds the static site into `docs/site/dist`. It fails when a file of the site is larger than 24 MiB: the deploy refuses a file above 25 MiB.
 
 ## The workstation in the browser
 

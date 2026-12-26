@@ -63,7 +63,8 @@ pub fn run(root: &Path, action: Action, cli: &Command) -> Result<()> {
                 &["--dir", &site, "build"],
                 NO_TELEMETRY,
                 &Bounds::site_build(),
-            )
+            )?;
+            check_file_sizes(&site_dir(root).join("dist"), MAX_SITE_FILE_BYTES)
         }
         Action::Serve => {
             cmd::run(
@@ -200,6 +201,40 @@ pub fn run_bounded(
         bail!("`{program} {shown}` failed with {status}");
     }
     Ok(())
+}
+
+/// The largest file the built site may hold. The deploy as static assets of Cloudflare Workers
+/// refuses a file above 25 MiB, so the build fails 1 MiB before that.
+const MAX_SITE_FILE_BYTES: u64 = 24 << 20;
+
+/// Fails when a file under `dist` is larger than `limit` bytes, and names each one, sorted by
+/// path.
+fn check_file_sizes(dist: &Path, limit: u64) -> Result<()> {
+    let mut large = Vec::new();
+    let mut dirs = vec![dist.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in
+            std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?
+        {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                dirs.push(entry.path());
+            } else if meta.len() > limit {
+                let path = entry.path();
+                let rel = path.strip_prefix(dist)?;
+                large.push(format!("{}: {} bytes", rel.display(), meta.len()));
+            }
+        }
+    }
+    if large.is_empty() {
+        return Ok(());
+    }
+    large.sort();
+    bail!(
+        "files of the site above {limit} bytes, too large to deploy (split the page or move its data to files that it loads):\n  {}",
+        large.join("\n  ")
+    )
 }
 
 /// Fails when a page under `src/content/docs` is neither listed in the sidebar of
@@ -1740,6 +1775,24 @@ mod tests {
             dirty,
             time: "2026-11-07 09:57".into(),
         }
+    }
+
+    #[test]
+    fn a_file_of_the_site_above_the_limit_fails_the_build() {
+        let dist = tempfile::tempdir().unwrap();
+        let page = dist.path().join("benchmarks/run-time");
+        std::fs::create_dir_all(&page).unwrap();
+        std::fs::write(dist.path().join("index.html"), [b'x'; 8]).unwrap();
+        std::fs::write(page.join("index.html"), [b'x'; 8]).unwrap();
+        check_file_sizes(dist.path(), 8).unwrap();
+        std::fs::write(page.join("index.html"), [b'x'; 9]).unwrap();
+        let e = check_file_sizes(dist.path(), 8).unwrap_err().to_string();
+        assert!(e.contains("above 8 bytes"), "{e}");
+        assert!(
+            e.ends_with("\n  benchmarks/run-time/index.html: 9 bytes"),
+            "{e}"
+        );
+        assert!(check_file_sizes(&dist.path().join("none"), 8).is_err());
     }
 
     #[test]
