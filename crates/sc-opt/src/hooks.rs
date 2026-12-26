@@ -523,8 +523,8 @@ pub enum RestructureFault {
     /// A round with an arrival-driven form that is taken back ends the rounds: it is not run
     /// again without the forms (`restructure.no_fallback`).
     NoFallback,
-    /// A buffer is no gate of a region and an inverter only under the name `g<k>`, as in the
-    /// synthesis remap (`restructure.buffers_no_gates`).
+    /// A buffer is no gate of a region, as in the synthesis remap
+    /// (`restructure.buffers_no_gates`).
     BuffersNoGates,
     /// A round that adds design-rule violations on the nets its covers touched is kept when its
     /// timing is better (`restructure.rules_unchecked`).
@@ -572,6 +572,12 @@ pub enum RestructureFault {
     /// An arrival-driven form of a region is taken when the worst output slack of its cover is
     /// lower than that of the covers before it, not higher (`restructure.worse_form_wins`).
     WorseFormWins,
+    /// A cell is a gate of a region only under the name `g<k>` (a buffer or an inverter under
+    /// any name), as in the synthesis remap (`restructure.gates_by_name`).
+    GatesByName,
+    /// The combinational cells that are in no region on purpose are not counted
+    /// (`restructure.no_left_out_note`).
+    NoLeftOutNote,
 }
 
 /// A fault of the area recovery (pass `recover_area`).
@@ -1146,7 +1152,7 @@ mod bit_tests {
             ),
             (
                 Fault::Restructure(RestructureFault::CorruptSplices),
-                Fault::Restructure(RestructureFault::WorseFormWins),
+                Fault::Restructure(RestructureFault::NoLeftOutNote),
             ),
             (
                 Fault::Recover(RecoverFault::SmallestMember),
@@ -1280,8 +1286,8 @@ impl TrialFault {
 #[cfg(feature = "testing")]
 impl RestructureFault {
     /// The number of variants: the last one plus one. A variant added after
-    /// `WorseFormWins` changes this line.
-    const COUNT: u8 = RestructureFault::WorseFormWins as u8 + 1;
+    /// `NoLeftOutNote` changes this line.
+    const COUNT: u8 = RestructureFault::NoLeftOutNote as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

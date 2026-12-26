@@ -86,8 +86,12 @@
 //! ([`crate::guard::exclude_marked`]), a gate on a constant net of the timer, a gate with a pin
 //! in the clock network, a cell the hold repair inserted, a cell with a fixed place, and what is
 //! no gate for the engine (a sequential cell, a tie cell, a cell the RTL instantiates, a kept
-//! cell, a module instance, a cell that is not named `g<k>` unless it is a buffer or an
-//! inverter). `synth.dont_use` cells are no candidates of a cover. A region with a cell whose
+//! cell, a module instance, a cell whose function a region does not read). A gate is known by
+//! what it is, not by its name (`FixedCells::with_any_name`): a netlist of another writer has
+//! other names than `g<k>`. The combinational cells left out on purpose (kept, instantiated by
+//! the RTL, a function a region does not read, an input that is not connected) are counted
+//! once per run (`OPT0250`). A pad or a macro block is no gate, whatever its function.
+//! `synth.dont_use` cells are no candidates of a cover. A region with a cell whose
 //! logic no usable cell covers (one output of a half adder cell in a library with no XOR cell)
 //! is left as it is (`SYN0437`).
 //!
@@ -98,7 +102,8 @@
 //! netlist.
 //!
 //! Parallel and serial: the slack reads and the covers and region checks of a round run in
-//! parallel (waves of regions, results in region order); the plan, the timer reads of each
+//! parallel (waves of regions, results in region order); the count of `OPT0250` (one pass over
+//! the instances, once per run, as the read of the gate list is), the plan, the timer reads of each
 //! region, the splices, the placement of the new cells and the syncs are serial and as long
 //! as the edit. The guards are one pass over the gates of the design per round and the
 //! design-rule counts of the judge two passes over its nets per round, both
@@ -141,9 +146,10 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::codes::{
-    RESTRUCTURE_AGAIN, RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT, RESTRUCTURE_MET,
-    RESTRUCTURE_NO_GAIN, RESTRUCTURE_NO_GATE, RESTRUCTURE_NO_SLACK, RESTRUCTURE_NO_UNIT,
-    RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES, RESTRUCTURE_RULES_AGAIN, RESTRUCTURE_UNDO_FAILED,
+    RESTRUCTURE_AGAIN, RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT, RESTRUCTURE_LEFT_OUT,
+    RESTRUCTURE_MET, RESTRUCTURE_NO_GAIN, RESTRUCTURE_NO_GATE, RESTRUCTURE_NO_SLACK,
+    RESTRUCTURE_NO_UNIT, RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES, RESTRUCTURE_RULES_AGAIN,
+    RESTRUCTURE_UNDO_FAILED,
 };
 use crate::engine::legacy::{band_of, beyond_band, shortest_period};
 use crate::hooks::{RestructureFault, armed};
@@ -821,7 +827,9 @@ fn covers(
         .map(fixed_names)
         .unwrap_or_default()
         // The buffers and inverters of the critical cones are gates of this pass.
-        .with_repeaters(!armed(RestructureFault::BuffersNoGates));
+        .with_repeaters(!armed(RestructureFault::BuffersNoGates))
+        // A gate is known by what it is: a netlist of another writer has other names.
+        .with_any_name(!armed(RestructureFault::GatesByName));
     let (key, rules) = timer_key(cx.env)?;
     let mut timing = an.lease::<Timing>(cx.db, cx.env, (), key)?;
     let setup = Setup {
@@ -916,6 +924,30 @@ fn decomposition(
     d
 }
 
+/// Says how many combinational cells are in no region on purpose (`OPT0250`), when there are
+/// any. One pass over the instances of the design, once per run of the phase.
+fn left_out_note(
+    env: &mut sc_kernel::Env,
+    d: &sc_db::Design,
+    fixed: &sc_synth::net_region::FixedCells,
+) -> Result<(), Diagnostic> {
+    let left = sc_synth::net_region::left_out(d, fixed)?;
+    if left.total() > 0 {
+        env.emit(Diagnostic::new(
+            RESTRUCTURE_LEFT_OUT,
+            format!(
+                "{} combinational cells are in no region of the restructuring: {} marked keep, {} that the RTL instantiates, {} with a function a region does not read, {} with an input that is not connected",
+                left.total(),
+                left.kept,
+                left.rtl,
+                left.unread,
+                left.open
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Takes out of the gates of `st` what a region never holds, and counts it in `out`: the
 /// marked cells and nets (returned, for their notes), the gates on a constant net of the timer
 /// (an edit there makes the timer build again), and the gates of the clock network, the cells
@@ -1002,6 +1034,9 @@ fn covers_on(
     let sat = SatKnobs::from_values(&cx.env.knobs)?;
     let checks = sc_synth::self_check_on(&cx.env.knobs)?
         .then(|| sc_synth::check_opts(&*cx.env, &check, &sat));
+    if round == 1 && !s.again && !armed(RestructureFault::NoLeftOutNote) {
+        left_out_note(cx.env, &s.snap.design, &s.fixed)?;
+    }
     let mut st = an.lease::<EngineState>(cx.db, cx.env, s.fixed, ())?;
     let blocked = guards(&mut st, &mut view, &s.snap.design, out)?;
     #[cfg(feature = "testing")]

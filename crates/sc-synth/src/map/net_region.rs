@@ -27,7 +27,7 @@ use sc_check::{CheckOpts, CutPoint, OutStatus, check_simulated, comb_cut, pair};
 use sc_core::hier_name;
 use sc_core::id::{InstId, ModuleId, NetId, PinId};
 use sc_core::names::NameLookup;
-use sc_db::library::{Master, PinDirection, PinUse};
+use sc_db::library::{Master, MasterClass, PinDirection, PinUse};
 use sc_db::{Csr, Design, LibSet, MasterRef};
 
 use super::import::{CombFn, comb_fn, is_gate_name, table_lit, tie_outputs};
@@ -39,8 +39,9 @@ use crate::timing::ModuleNets;
 type Res<T> = Result<T, Diagnostic>;
 
 /// A gate of a netlist module that a region may take: a library cell whose leaf name (after
-/// the last '/') is `g<k>`, whose function the import reads from Liberty, that is not a buffer
-/// and not a tie cell, and that the RTL did not instantiate.
+/// the last '/') is `g<k>` (any name with [`FixedCells::with_any_name`]), whose function the
+/// import reads from Liberty, that is not a buffer and not a tie cell, and that the RTL did not
+/// instantiate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GateInst {
     /// The instance.
@@ -63,6 +64,9 @@ pub struct FixedCells {
     /// Whether a buffer or an inverter is a gate whatever it is called (see
     /// [`FixedCells::with_repeaters`]).
     repeaters: bool,
+    /// Whether a combinational cell is a gate whatever it is called (see
+    /// [`FixedCells::with_any_name`]).
+    any_name: bool,
 }
 
 impl FixedCells {
@@ -93,6 +97,29 @@ impl FixedCells {
     #[must_use]
     pub fn repeaters(&self) -> bool {
         self.repeaters
+    }
+
+    /// The same set with a gate known by what it is, not by its name: every combinational
+    /// library cell whose function the import reads is a gate of a region, also one that is
+    /// not named `g<k>` (a netlist of another writer). The keep mark and the cells the RTL
+    /// instantiates still stay, and so does a cell that is no core cell (a pad, a macro block)
+    /// or has a signal input that is not connected. Only the restructuring of a placed netlist asks for it: the
+    /// name `g<k>` says that the mapper of this session made the cell, which a netlist read
+    /// from a file cannot say, and the cells the RTL instantiates are known from the Bit IR
+    /// when there is one. The synthesis remap keeps the name: the import of the function
+    /// check reads a cell of another name as a cell of the RTL.
+    #[must_use]
+    pub fn with_any_name(mut self, on: bool) -> Self {
+        self.any_name = on;
+        self
+    }
+
+    /// The rule of this set with no names: what [`import_region_with`] reads a region by.
+    #[must_use]
+    pub fn rule(&self) -> FixedCells {
+        FixedCells::default()
+            .with_repeaters(self.repeaters)
+            .with_any_name(self.any_name)
     }
 
     /// Whether the instance named `name` (flat name) is an RTL cell.
@@ -129,43 +156,164 @@ fn read_gate(
     fixed: &FixedCells,
     buffers: bool,
     cache: &mut BTreeMap<u32, Result<Arc<CombFn>, String>>,
-) -> Result<Arc<CombFn>, String> {
+) -> Result<Arc<CombFn>, NoGate> {
     if !*d.insts.alive.get(i.raw()) {
-        return Err("it is deleted".to_owned());
+        return Err(NoGate::Other("it is deleted".to_owned()));
     }
     let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
-        return Err("it is a module instance".to_owned());
+        return Err(NoGate::Other("it is a module instance".to_owned()));
     };
     // The mark decides, not the name: a cell the flow keeps (a boundary buffer of a pin that a
     // constraint names, a kept register) is no gate of a region, whatever it is called.
+    let m = libs.master(c);
+    // Logic a region could hold: a core cell (no macro block, pad or physical-only cell) that
+    // is not sequential, no tie cell, and has a signal output.
+    let logic = m.class == MasterClass::Core
+        && m.seq.is_none()
+        && tie_outputs(m).is_none()
+        && m.pins
+            .iter()
+            .any(|p| p.direction == PinDirection::Output && p.use_ == PinUse::Signal);
     if d.insts.keep_of(i) {
-        return Err("it is marked keep".to_owned());
+        return Err(if logic {
+            NoGate::Kept
+        } else {
+            NoGate::Other("it is marked keep".to_owned())
+        });
     }
     let name = d.inst_name(i);
     let leaf = hier_name::split_leaf(&name).1;
-    let m = libs.master(c);
     // With the repeaters as gates the function decides for a buffer or an inverter, not the
     // name: a repair step names its cells its own way.
     let repeater = fixed.repeaters && m.repeater().is_some();
-    if !repeater && !is_gate_name(leaf) {
-        return Err(format!("its name `{name}` is not `g<k>`"));
+    if !repeater && !fixed.any_name && !is_gate_name(leaf) {
+        return Err(NoGate::Other(format!("its name `{name}` is not `g<k>`")));
+    }
+    // By kind, only a core cell is a gate: a pad or a macro block with a function is not.
+    if fixed.any_name && m.class != MasterClass::Core {
+        return Err(NoGate::Other("it is no core cell".to_owned()));
     }
     if fixed.contains(&name) {
-        return Err("the RTL instantiates a cell of this name".to_owned());
+        return Err(if logic {
+            NoGate::Rtl
+        } else {
+            NoGate::Other(NoGate::Rtl.why())
+        });
     }
     if m.seq.is_some() {
-        return Err("it is sequential".to_owned());
+        return Err(NoGate::Other("it is sequential".to_owned()));
     }
     if is_buffer(m) && !buffers && !repeater {
-        return Err("it is a buffer".to_owned());
+        return Err(NoGate::Other("it is a buffer".to_owned()));
     }
     if tie_outputs(m).is_some() {
-        return Err("it is a tie cell".to_owned());
+        return Err(NoGate::Other("it is a tie cell".to_owned()));
     }
     cache
         .entry(c.raw())
         .or_insert_with(|| comb_fn(m).map(Arc::new))
         .clone()
+        .map_err(|why| {
+            if logic {
+                NoGate::Unread(why)
+            } else {
+                NoGate::Other(why)
+            }
+        })
+}
+
+/// Why an instance is no gate of a region. The first three are logic a region could hold and
+/// leaves on purpose ([`left_out`] counts them); `Other` is what is no logic for a region (a
+/// sequential cell, a tie cell, a module instance, a cell with no signal output, a cell that
+/// is no core cell) or is left by the name rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NoGate {
+    /// A combinational cell marked keep.
+    Kept,
+    /// A combinational cell the RTL instantiates.
+    Rtl,
+    /// A combinational cell whose function a region does not read (the reason of `comb_fn`).
+    Unread(String),
+    /// Anything else, with its reason.
+    Other(String),
+}
+
+impl NoGate {
+    fn why(&self) -> String {
+        match self {
+            NoGate::Kept => "it is marked keep".to_owned(),
+            NoGate::Rtl => "the RTL instantiates a cell of this name".to_owned(),
+            NoGate::Unread(why) | NoGate::Other(why) => why.clone(),
+        }
+    }
+}
+
+/// Whether the gate `i` is left out because a signal input of it is not connected: only under
+/// [`FixedCells::with_any_name`], where a netlist of another writer may hold such a cell. Under
+/// the name rule it stays a gate, and a region with it is `SYN0515`.
+fn open_gate(d: &Design, libs: &LibSet, i: InstId, fixed: &FixedCells) -> Res<bool> {
+    if !fixed.any_name {
+        return Ok(false);
+    }
+    let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+        return Ok(false);
+    };
+    let m = libs.master(c);
+    let nets = pin_nets(d, m, i)?;
+    Ok(m.pins.iter().enumerate().any(|(k, p)| {
+        p.direction == PinDirection::Input && p.use_ == PinUse::Signal && nets[k].is_none()
+    }))
+}
+
+/// The combinational cells of a design that are no gates of a region although they are logic:
+/// what a pass that takes its gates by kind ([`FixedCells::with_any_name`]) leaves on purpose.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Cells marked keep.
+    pub kept: u32,
+    /// Cells the RTL instantiates.
+    pub rtl: u32,
+    /// Cells whose function a region does not read: a three-state output, an output that is
+    /// no truth table of 1 to 6 signal inputs, a signal inout pin.
+    pub unread: u32,
+    /// Cells with a signal input that is not connected, under [`FixedCells::with_any_name`]
+    /// (a region with such a gate is `SYN0515`; the cells the mapper makes have none).
+    pub open: u32,
+}
+
+impl LeftOut {
+    /// The sum of the counts.
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        self.kept
+            .saturating_add(self.rtl)
+            .saturating_add(self.unread)
+            .saturating_add(self.open)
+    }
+}
+
+/// Counts the combinational cells of `d` that [`design_gates`] leaves out under `fixed`
+/// although they are logic. One serial pass over the instances, as [`design_gates`] is; a
+/// caller runs it once per command.
+///
+/// # Errors
+/// `SYN0507` without a library set; `SYN0521` for a pin that a master lacks.
+pub fn left_out(d: &Design, fixed: &FixedCells) -> Res<LeftOut> {
+    let libs = libs_of(d)?;
+    let mut cache = BTreeMap::new();
+    let mut out = LeftOut::default();
+    for k in 0..d.insts.len() {
+        let i = InstId::new(k);
+        let slot = match read_gate(d, libs, i, fixed, false, &mut cache) {
+            Err(NoGate::Kept) => &mut out.kept,
+            Err(NoGate::Rtl) => &mut out.rtl,
+            Err(NoGate::Unread(_)) => &mut out.unread,
+            Ok(_) if open_gate(d, libs, i, fixed)? => &mut out.open,
+            Ok(_) | Err(NoGate::Other(_)) => continue,
+        };
+        *slot = slot.saturating_add(1);
+    }
+    Ok(out)
 }
 
 /// The nets of the pins of `i`, by pin index of the master. A pin name the master lacks is
@@ -207,6 +355,9 @@ pub fn design_gates(d: &Design, fixed: &FixedCells) -> Res<Vec<(ModuleId, Vec<Ga
         let MasterRef::LibCell(c) = *d.insts.master.get(k) else {
             continue;
         };
+        if open_gate(d, libs, i, fixed)? {
+            continue;
+        }
         let nets = pin_nets(d, libs.master(c), i)?;
         let outputs = f
             .outs
@@ -225,7 +376,8 @@ pub fn design_gates(d: &Design, fixed: &FixedCells) -> Res<Vec<(ModuleId, Vec<Ga
 
 /// The gate that instance `i` is, as [`design_gates`] reads it: `None` when it is no gate (a
 /// buffer, a tie cell, a sequential cell, a module instance, a cell the RTL instantiates, a name
-/// that is not `g<k>`). Work: the pins of the instance.
+/// that is not `g<k>`; under [`FixedCells::with_any_name`] the name is not asked, and a cell
+/// that is no core cell or has an open signal input is no gate). Work: the pins of the instance.
 ///
 /// # Errors
 /// `SYN0507` without a library set; `SYN0521` for a pin that a master lacks.
@@ -238,6 +390,9 @@ pub fn gate_inst(d: &Design, i: InstId, fixed: &FixedCells) -> Res<Option<GateIn
     let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
         return Ok(None);
     };
+    if open_gate(d, libs, i, fixed)? {
+        return Ok(None);
+    }
     let nets = pin_nets(d, libs.master(c), i)?;
     let outputs = f
         .outs
@@ -764,6 +919,9 @@ struct Want<'a> {
     /// A buffer or an inverter of the region is a gate whatever its name
     /// ([`FixedCells::with_repeaters`]).
     repeaters: bool,
+    /// A combinational cell of the region is a gate whatever its name
+    /// ([`FixedCells::with_any_name`]).
+    any_name: bool,
 }
 
 /// Reads the gates `gates` of `module` into a [`NetRegion`]. A net on a constant net reads
@@ -783,7 +941,7 @@ pub fn import_region(
     module: ModuleId,
     gates: &[InstId],
 ) -> Res<NetRegion> {
-    import_region_with(d, view, module, gates, false)
+    import_region_with(d, view, module, gates, &FixedCells::default())
 }
 
 /// [`import_region`] for the gates of a state whose repeaters are gates
@@ -798,7 +956,7 @@ pub fn import_region_with(
     view: &NetView,
     module: ModuleId,
     gates: &[InstId],
-    repeaters: bool,
+    rule: &FixedCells,
 ) -> Res<NetRegion> {
     import_inner(
         d,
@@ -806,7 +964,8 @@ pub fn import_region_with(
         module,
         gates,
         &Want {
-            repeaters,
+            repeaters: rule.repeaters,
+            any_name: rule.any_name,
             ..Want::default()
         },
     )
@@ -833,6 +992,7 @@ pub fn import_after(
             outputs: Some(&before.output_nets),
             after_splice: true,
             repeaters: false,
+            any_name: false,
         },
     )
     .map_err(|e| {
@@ -871,7 +1031,9 @@ fn import_inner(
     // Every instance is a gate of the module. The names of the RTL cells are the caller's:
     // a region never holds one, and this check is by name and function only.
     let mut cache = BTreeMap::new();
-    let none = FixedCells::default().with_repeaters(want.repeaters);
+    let none = FixedCells::default()
+        .with_repeaters(want.repeaters)
+        .with_any_name(want.any_name);
     let mut gs: Vec<(InstId, Arc<CombFn>, Vec<Option<NetId>>)> = Vec::with_capacity(ids.len());
     for &i in &ids {
         let why = if i.raw() >= d.insts.len() {
@@ -883,7 +1045,7 @@ fn import_inner(
         };
         let f = match why {
             Some(w) => Err(w),
-            None => read_gate(d, libs, i, &none, after, &mut cache),
+            None => read_gate(d, libs, i, &none, after, &mut cache).map_err(|e| e.why()),
         };
         let f = f.map_err(|why| {
             let name = if i.raw() < d.insts.len() {

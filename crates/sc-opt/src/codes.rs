@@ -211,6 +211,8 @@ pub const RESTRUCTURE_KEPT: Code = Code::note("OPT0168");
 /// Regions of a restructure round were covered in their own form: the arrival-driven form has
 /// no cover.
 pub const RESTRUCTURE_FORM_UNCOVERED: Code = Code::note("OPT0169");
+/// Combinational cells are in no region of the restructuring on purpose.
+pub const RESTRUCTURE_LEFT_OUT: Code = Code::note("OPT0250");
 /// The design-rule repair of a restructure round ran again after its setup repair.
 pub const RESTRUCTURE_RULES_AGAIN: Code = Code::note("OPT0230");
 /// The step model has no gate delay to turn arrivals into levels; the timing remap covers no
@@ -755,6 +757,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The phase `restructure` of `optimize` covers a region whose cover misses a required time a second time, in its arrival-driven form (the AND trees built again with the latest input nearest the output), and takes the better cover. For the regions this note counts, the arrival-driven form has logic that no usable cell of the libraries implements, so it has no cover and the region has the cover of the form the netlist has. The result is correct; the regions miss a form that could be faster. Check `synth.dont_use` and the cells of the library. The message gives the round and the count of regions. The note stays when its round is taken back: the next run would cover the same regions the same way. Severity: note.",
     },
     CodeInfo {
+        code: RESTRUCTURE_LEFT_OUT,
+        summary: "combinational cells are in no region of the restructuring",
+        explanation: "The phase `restructure` of `optimize` takes a cell as a gate of a region by what it is: a combinational library cell whose function it reads, whatever the instance is called. The cells this note counts are combinational logic and are in no region on purpose: a cell marked keep, a cell the RTL instantiates (known from the Bit IR of the session; a netlist read from a file has none, so mark such a cell with `set_dont_touch`), a cell whose function a region does not read (a three-state output, an output that is no truth table of 1 to 6 signal inputs, a signal inout pin), and a cell with a signal input that is not connected. They stay as they are and the regions end at their pins. Sequential cells, tie cells, module instances, pads, macro blocks and cells with no signal output are not counted, and marked cells and nets have `OPT0090`. The message gives the four counts. It comes once per run of the phase. Severity: note.",
+    },
+    CodeInfo {
         code: REMAP_NO_UNIT,
         summary: "the timing remap has no gate delay for the arrival-driven forms",
         explanation: "The stage `remap` of `synthesize` covers a region whose cover misses a required time also in its arrival-driven forms (`opt.remap_timing.decompose`), with arrivals counted in gate delays: the delay of the smallest usable 2-input AND cell of any phase (else of the inverter) at the reference load. The step model gives no delay above zero for that cell, so each region is covered in the form its cells have only. Check the timing tables of that cell, or set `opt.remap_timing.decompose = none`. Severity: warning.",
@@ -1129,6 +1136,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 145);
+        assert_eq!(CODES.len(), 146);
     }
 }

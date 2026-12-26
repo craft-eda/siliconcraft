@@ -21,8 +21,8 @@ use sc_sat::Budget;
 use sc_synth::codes::{SYN0428, SYN0429, SYN0431, SYN0432, SYN0433};
 use sc_synth::fs_of_ps;
 use sc_synth::net_region::{
-    FixedCells, NetRegion, NetView, check_region, design_gates, grow, import_after, import_region,
-    region_gates, split_by_cost,
+    FixedCells, LeftOut, NetRegion, NetView, check_region, design_gates, grow, import_after,
+    import_region, import_region_with, left_out, region_gates, split_by_cost,
 };
 use sc_synth::{
     CellLine, CutRank, DontUse, MapOpts, MatchLib, ModuleTimes, RegionCover, RegionRun, Relax,
@@ -265,6 +265,108 @@ fn a_cell_marked_keep_is_no_region_gate_whatever_it_is_called() {
         !gates(&db).contains(&g99.raw()),
         "the keep mark takes it out of the regions"
     );
+}
+
+/// A gate is known by what it is under `FixedCells::with_any_name`: `u_keep` and `g99` are the
+/// same cell on the same nets, one under the name of another writer. By name only `g99` is a
+/// gate; by kind both are, and their regions read the same. A buffer stays a leaf, and the
+/// cells that stay on purpose (the RTL instantiates them, the keep mark) are counted.
+#[test]
+fn with_any_name_a_cell_is_a_gate_by_what_it_is_and_the_cells_left_out_are_counted() {
+    let mut db = flat();
+    let snap = db.snapshot();
+    let g = driver_of_port(&snap.design, "o1");
+    let (buf, other, g99) = add_non_gates(&mut db, g);
+    let by_kind = none().with_any_name(true);
+    let gates = |db: &Db, fixed: &FixedCells| -> BTreeSet<u32> {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        region_gates(d, top(d), fixed)
+            .unwrap()
+            .iter()
+            .map(|x| x.inst.raw())
+            .collect()
+    };
+    let named = gates(&db, &none());
+    assert!(named.contains(&g99.raw()) && !named.contains(&other.raw()));
+    let mut want = named.clone();
+    want.insert(other.raw());
+    assert_eq!(gates(&db, &by_kind), want, "the cell of another name too");
+    assert!(!want.contains(&buf.raw()), "a buffer is still a leaf");
+    {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let view = NetView::new(d);
+        let ours = import_region_with(d, &view, top(d), &[g99], &by_kind.rule()).unwrap();
+        let theirs = import_region_with(d, &view, top(d), &[other], &by_kind.rule()).unwrap();
+        assert_eq!(ours.region.gates.len(), theirs.region.gates.len());
+        assert_eq!(ours.leaf_nets, theirs.leaf_nets, "the same leaves");
+        // The rule by name refuses the same instance, and says that the name is why.
+        let e = import_region_with(d, &view, top(d), &[other], &none().rule())
+            .err()
+            .unwrap();
+        assert_eq!(e.code().as_str(), SYN0428.as_str());
+        assert!(
+            e.message.contains("its name `u_keep` is not `g<k>`"),
+            "{}",
+            e.message
+        );
+        assert_eq!(left_out(d, &by_kind).unwrap(), LeftOut::default());
+    }
+    // A cell the RTL instantiates stays, under any name, and is counted.
+    let mut fixed = FixedCells::default();
+    fixed.insert_exact("u_keep");
+    let fixed = fixed.with_any_name(true);
+    assert_eq!(gates(&db, &fixed), named);
+    let count = |db: &Db, fixed: &FixedCells| {
+        let snap = db.snapshot();
+        left_out(&snap.design, fixed).unwrap()
+    };
+    let rtl_only = LeftOut {
+        rtl: 1,
+        ..LeftOut::default()
+    };
+    assert_eq!(count(&db, &fixed), rtl_only);
+    // The keep mark too.
+    let mut t = db.begin();
+    t.set_inst_keep(g99, true).unwrap();
+    let _ = t.commit("keep");
+    let both = LeftOut {
+        kept: 1,
+        rtl: 1,
+        ..LeftOut::default()
+    };
+    assert_eq!(count(&db, &fixed), both);
+    assert_eq!(both.total(), 2);
+    assert!(!gates(&db, &fixed).contains(&g99.raw()));
+    // A cell of another writer with an input that is not connected is no gate by kind, and is
+    // counted: a region with it could not be read (`SYN0515`).
+    let open = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let (m, a) = (top(d), net_by_name(d, "u_keep_o"));
+        let mut t = db.begin();
+        let o = t.add_net(sc_db::ROOT_SCOPE, "u_open_o", m).unwrap();
+        let i = t
+            .add_inst(
+                sc_db::ROOT_SCOPE,
+                "u_open",
+                m,
+                MasterRef::LibCell(cell("and2_1")),
+            )
+            .unwrap();
+        for (pin, n) in [("A", Some(a)), ("B", None), ("X", Some(o))] {
+            let p = t.add_pin(i, pin).unwrap();
+            if n.is_some() {
+                t.connect(p, n).unwrap();
+            }
+        }
+        let _ = t.commit("open");
+        i
+    };
+    assert!(!gates(&db, &fixed).contains(&open.raw()));
+    let three = LeftOut { open: 1, ..both };
+    assert_eq!(count(&db, &fixed), three);
 }
 
 /// The gates that drive the input nets of `g`, by an independent walk of the pins.

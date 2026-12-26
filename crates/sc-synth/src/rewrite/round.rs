@@ -193,7 +193,7 @@ impl NetTarget<'_, '_> {
         let (env, design) = (self.env, self.w.before);
         let (m, g) = &self.regions[index];
         let import_phase = env.live.phase("import");
-        let region = match import_region_with(design, &self.st.view, *m, g, self.st.repeaters()) {
+        let region = match import_region_with(design, &self.st.view, *m, g, &self.st.rule()) {
             Ok(r) => r,
             // A region of constant gates only (`SYN0432`) or with a cell of mixed constant
             // outputs (`SYN0433`) is left as it is, and says so.

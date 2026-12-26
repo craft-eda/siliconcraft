@@ -1029,7 +1029,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0428,
         summary: "an instance given to a region is not a gate of its module",
-        explanation: "A region of a scoped map is a set of gates of one module: library cells whose instance name is `g<k>` (after the last `/` of a flattened name), whose Liberty function is a truth table of one to six inputs, that are neither a buffer nor a tie cell, and, for the caller that lists them, that are not cells the RTL instantiated. The region holds an instance that is none of these, or one of another module. The message names the instance and the reason. Severity: error.",
+        explanation: "A region of a scoped map is a set of gates of one module: library cells whose instance name is `g<k>` (after the last `/` of a flattened name), whose Liberty function is a truth table of one to six inputs, that are neither a buffer nor a tie cell, and, for the caller that lists them, that are not cells the RTL instantiated. The restructuring of a placed netlist does not ask for the name, and takes buffers and inverters as gates. The region holds an instance that is none of these, or one of another module. The message names the instance and the reason. Severity: error.",
     },
     CodeInfo {
         code: SYN0429,

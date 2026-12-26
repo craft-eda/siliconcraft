@@ -147,11 +147,10 @@ pub struct EngineState {
 }
 
 impl EngineState {
-    /// Whether a buffer or an inverter is a gate of this state whatever its name
-    /// (`FixedCells::with_repeaters`).
+    /// The rule the gates of this state are read by, with no names (`FixedCells::rule`).
     #[must_use]
-    pub fn repeaters(&self) -> bool {
-        self.fixed.repeaters()
+    pub fn rule(&self) -> FixedCells {
+        self.fixed.rule()
     }
 
     /// The state of `d`: one pass over the instances and the pins.

@@ -130,6 +130,8 @@ fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
         "restructure.no_form_note" => RestructureFault::NoFormNote,
         "restructure.no_sop" => RestructureFault::NoSop,
         "restructure.worse_form_wins" => RestructureFault::WorseFormWins,
+        "restructure.gates_by_name" => RestructureFault::GatesByName,
+        "restructure.no_left_out_note" => RestructureFault::NoLeftOutNote,
         "restructure.library_first" => RestructureFault::LibraryFirst,
         "restructure.no_rules_again" => RestructureFault::NoRulesAgain,
         "restructure.second_judgement_replaces" => RestructureFault::SecondJudgementReplaces,
