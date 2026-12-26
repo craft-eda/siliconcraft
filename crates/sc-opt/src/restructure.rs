@@ -1492,17 +1492,22 @@ pub type Anchors = BTreeMap<u32, (i64, i64)>;
 /// Places the cells `created` of the open transaction `t`. A cell that drives a net of
 /// `anchors` takes the place of the cell that drove that net before the round (its middle on
 /// that middle), so a region whose cover has the same cells keeps its wires. Every other cell
-/// is placed with its middle at the centroid
-/// of what it is connected to: the driver of the net of each input pin and the sinks of the
-/// net of each output pin, a cell at its middle and a port at its I/O pin (`ports`), as `nets`
-/// (the net view after the splices) has them. The new cells are taken in creation order twice: the first sweep places a
-/// cell by its neighbours that have a place (the old cells, and the new cells before it), the
-/// second places it again once every new cell of a chain has one. A cell none of whose
-/// neighbours has a place stays unplaced. A cell whose place would reach past the die is moved
-/// inside it. The cells are committed `Placed`, not on a site: the
-/// legalisation of the flow moves them, as it moves the buffers of the other phases.
+/// is placed with its middle at the centroid of what it is connected to: the driver of the net
+/// of each input pin and the sinks of the net of each output pin, a cell at its middle and a
+/// port at its I/O pin (`ports`), as `nets` (the net view after the splices) has them. The new
+/// cells are taken in creation order twice: the first sweep places a cell by its neighbours
+/// that have a place (the old cells, and the new cells before it), the second places it again
+/// once every new cell of a chain has one. A chain of new cells whose creation order runs away
+/// from every placed cell can still have no place after the sweeps (the order of a cover is not
+/// that of its wires): each cell placed so far then offers a place to the new cells next to it
+/// that have none, and a cell placed that way does the same, so a cell has a place when any
+/// chain of new cells joins it to a placed cell. A cell none of whose new neighbours ever has a
+/// place stays unplaced. A cell whose place would reach past the die is moved inside it. The
+/// cells are committed `Placed`, not on a site: the legalisation of the flow moves them, as it
+/// moves the buffers of the other phases.
 ///
-/// Serial; work: the pins on the nets of the new cells, twice.
+/// Serial; work: the pins on the nets of the new cells, twice, and a third time when the sweeps
+/// leave a cell unplaced.
 ///
 /// # Errors
 /// The errors of the database.
@@ -1513,90 +1518,144 @@ pub fn place_created(
     created: &[InstId],
     anchors: &Anchors,
 ) -> Result<(), Diagnostic> {
+    if t.design().libs.is_none() {
+        return Ok(());
+    }
     for _sweep in 0..2 {
         for &i in created {
-            let d = t.design();
-            let Some(libs) = d.libs.as_deref() else {
-                return Ok(());
-            };
-            let MasterRef::LibCell(cell) = *d.insts.master.get(i.raw()) else {
+            place_one(t, nets, ports, i, anchors)?;
+        }
+    }
+    let unplaced = |t: &sc_db::Txn<'_>, i: InstId| {
+        *t.design().insts.status.get(i.raw()) == PlaceStatus::Unplaced
+    };
+    let mut left: std::collections::BTreeSet<u32> = created
+        .iter()
+        .filter(|&&i| unplaced(t, i))
+        .map(|i| i.raw())
+        .collect();
+    if left.is_empty() {
+        return Ok(());
+    }
+    // The placed new cells, in creation order, then each cell this walk places.
+    let mut queue: std::collections::VecDeque<InstId> = created
+        .iter()
+        .copied()
+        .filter(|&i| !unplaced(t, i))
+        .collect();
+    while let Some(c) = queue.pop_front() {
+        let d = t.design();
+        let mut around: Vec<InstId> = Vec::new();
+        for p in d.pins_of(c) {
+            let Some(net) = *d.pins.net.get(p.raw()) else {
                 continue;
             };
-            let master = libs.master(cell);
-            let dir = |d: &sc_db::Design, p: sc_core::id::PinId| pin_direction(d, libs, p);
-            let (mut sx, mut sy, mut n) = (0_i64, 0_i64, 0_i64);
-            let anchor = d.pins_of(i).into_iter().find_map(|p| {
-                let net = (*d.pins.net.get(p.raw()))?;
-                (dir(d, p) == Some(PinDirection::Output))
-                    .then(|| anchors.get(&net.raw()).copied())
-                    .flatten()
-            });
-            if let Some((x, y)) = anchor {
-                (sx, sy, n) = (x, y, 1);
-            }
-            for p in d.pins_of(i) {
-                if anchor.is_some() {
-                    break;
-                }
-                let Some(net) = *d.pins.net.get(p.raw()) else {
-                    continue;
-                };
-                let Some(own) = dir(d, p) else { continue };
-                for &(at, port) in ports.get(&net.raw()).map_or(&[][..], Vec::as_slice) {
-                    // An input port drives the net, an output port reads it.
-                    let wanted = match own {
-                        PinDirection::Output => port != PortDir::Input,
-                        _ => port == PortDir::Input,
-                    };
-                    if wanted {
-                        sx += i64::from(at.x);
-                        sy += i64::from(at.y);
-                        n += 1;
-                    }
-                }
-                for &q in nets.pins_on(net) {
-                    let other = *d.pins.inst.get(q.raw());
-                    if other == i || !d.insts.is_alive(other) {
-                        continue;
-                    }
-                    // An input pin reads the driver of its net; an output pin drives its sinks.
-                    let wanted = match (own, dir(d, q)) {
-                        (PinDirection::Output, Some(o)) => o != PinDirection::Output,
-                        (_, Some(o)) => o == PinDirection::Output,
-                        (_, None) => false,
-                    };
-                    if !wanted {
-                        continue;
-                    }
-                    if let Some((x, y)) = middle(d, libs, other) {
-                        sx += x;
-                        sy += y;
-                        n += 1;
-                    }
+            for &q in nets.pins_on(net) {
+                let other = *d.pins.inst.get(q.raw());
+                if left.contains(&other.raw()) && !around.contains(&other) {
+                    around.push(other);
                 }
             }
-            if n == 0 {
-                continue;
+        }
+        for other in around {
+            if left.contains(&other.raw()) && place_one(t, nets, ports, other, anchors)? {
+                left.remove(&other.raw());
+                queue.push_back(other);
             }
-            let size = master.size;
-            let mut at = Point {
-                x: i32::try_from(sx / n - i64::from(size.x) / 2).unwrap_or(0),
-                y: i32::try_from(sy / n - i64::from(size.y) / 2).unwrap_or(0),
-            };
-            // A centroid or an anchor near the edge of the die would put a part of the cell
-            // outside it: the cell is moved in by the least distance. A cell larger than the
-            // die starts at its lower-left corner.
-            if let Some(die) = d.die
-                && !armed(RestructureFault::NoDieClamp)
-            {
-                at.x = at.x.min(die.hi.x.saturating_sub(size.x)).max(die.lo.x);
-                at.y = at.y.min(die.hi.y.saturating_sub(size.y)).max(die.lo.y);
-            }
-            t.place(i, at, Orient::N, PlaceStatus::Placed)
-                .map_err(Diagnostic::from)?;
         }
     }
     Ok(())
+}
+
+/// Places the new cell `inst` of [`place_created`] by its anchor or at the centroid of its
+/// neighbours that have a place; `false` when it has neither and stays as it is.
+fn place_one(
+    txn: &mut sc_db::Txn<'_>,
+    nets: &NetView,
+    ports: &PortPlaces,
+    inst: InstId,
+    anchors: &Anchors,
+) -> Result<bool, Diagnostic> {
+    let d = txn.design();
+    let Some(libs) = d.libs.as_deref() else {
+        return Ok(false);
+    };
+    let MasterRef::LibCell(cell) = *d.insts.master.get(inst.raw()) else {
+        return Ok(false);
+    };
+    let master = libs.master(cell);
+    let dir = |d: &sc_db::Design, p: sc_core::id::PinId| pin_direction(d, libs, p);
+    let (mut sx, mut sy, mut n) = (0_i64, 0_i64, 0_i64);
+    let anchor = d.pins_of(inst).into_iter().find_map(|p| {
+        let net = (*d.pins.net.get(p.raw()))?;
+        (dir(d, p) == Some(PinDirection::Output))
+            .then(|| anchors.get(&net.raw()).copied())
+            .flatten()
+    });
+    if let Some((x, y)) = anchor {
+        (sx, sy, n) = (x, y, 1);
+    }
+    for p in d.pins_of(inst) {
+        if anchor.is_some() {
+            break;
+        }
+        let Some(net) = *d.pins.net.get(p.raw()) else {
+            continue;
+        };
+        let Some(own) = dir(d, p) else { continue };
+        for &(at, port) in ports.get(&net.raw()).map_or(&[][..], Vec::as_slice) {
+            // An input port drives the net, an output port reads it.
+            let wanted = match own {
+                PinDirection::Output => port != PortDir::Input,
+                _ => port == PortDir::Input,
+            };
+            if wanted {
+                sx += i64::from(at.x);
+                sy += i64::from(at.y);
+                n += 1;
+            }
+        }
+        for &q in nets.pins_on(net) {
+            let other = *d.pins.inst.get(q.raw());
+            if other == inst || !d.insts.is_alive(other) {
+                continue;
+            }
+            // An input pin reads the driver of its net; an output pin drives its sinks.
+            let wanted = match (own, dir(d, q)) {
+                (PinDirection::Output, Some(o)) => o != PinDirection::Output,
+                (_, Some(o)) => o == PinDirection::Output,
+                (_, None) => false,
+            };
+            if !wanted {
+                continue;
+            }
+            if let Some((x, y)) = middle(d, libs, other) {
+                sx += x;
+                sy += y;
+                n += 1;
+            }
+        }
+    }
+    if n == 0 {
+        return Ok(false);
+    }
+    let size = master.size;
+    let mut at = Point {
+        x: i32::try_from(sx / n - i64::from(size.x) / 2).unwrap_or(0),
+        y: i32::try_from(sy / n - i64::from(size.y) / 2).unwrap_or(0),
+    };
+    // A centroid or an anchor near the edge of the die would put a part of the cell
+    // outside it: the cell is moved in by the least distance. A cell larger than the
+    // die starts at its lower-left corner.
+    if let Some(die) = d.die
+        && !armed(RestructureFault::NoDieClamp)
+    {
+        at.x = at.x.min(die.hi.x.saturating_sub(size.x)).max(die.lo.x);
+        at.y = at.y.min(die.hi.y.saturating_sub(size.y)).max(die.lo.y);
+    }
+    txn.place(inst, at, Orient::N, PlaceStatus::Placed)
+        .map_err(Diagnostic::from)?;
+    Ok(true)
 }
 #[cfg(test)]
 mod tests {
