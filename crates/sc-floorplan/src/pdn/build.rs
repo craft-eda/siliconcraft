@@ -24,6 +24,7 @@ use sc_core::id::{LayerId, NetId, SegId, ViaDefId, ViaId};
 use sc_core::names::NameLookup;
 use sc_db::library::{LayerKind, ViaParams, ViaRule};
 use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, SegForm, Snapshot, ViaRef};
+use sc_drc::Tech;
 
 use super::core_ring::{Meets, RingNumbers, pad_paths, ring_paths};
 use super::data::{Axis, Built, LeftOut, PatternKind, PdnData, SegRec, Strategy, ViaArray, ViaRec};
@@ -313,21 +314,39 @@ enum StackVia<'a> {
 const SIGNAL_PIN: NetId = NetId::new(u32::MAX);
 
 /// The spacing a layer asks for between a wire of width `w` and a shape of width `other`, over
-/// the longest parallel run: the largest value of its `SPACING` statements that apply to the
-/// widths, of its tables at the row of the wider wire and the last column, and of its
-/// end-of-line rules (a wire end points at the shape in the worst case); 0 when the rules give
-/// none.
-fn spacing_for(libs: &LibSet, layer: usize, w: Dbu, other: Dbu) -> Dbu {
-    use sc_db::library::{SpacingRule, SpacingTable};
+/// the longest parallel run; 0 when the rules give none. It is the larger of the rule query of
+/// `tech` for the wider of the two widths and of [`unqueried_spacing`].
+fn spacing_for(tech: &Tech, libs: &LibSet, layer: usize, w: Dbu, other: Dbu) -> Dbu {
+    let wide = w.max(other);
+    let queried = tech.spacing(layer, i64::from(wide), i64::from(wide), i64::MAX, true);
+    let queried = Dbu::try_from(queried).unwrap_or(Dbu::MAX);
+    queried.max(unqueried_spacing(libs, layer, wide))
+}
+
+/// The part of [`spacing_for`] that the rule query does not give: the largest value of the
+/// `SPACING` statements that are not plain or plain `RANGE` (end of line among them: a wire end
+/// points at the shape in the worst case), of the `TWOWIDTHS` and `INFLUENCE` tables, and of the
+/// `PARALLELRUNLENGTH` row of a width equal to `wide`, which the grid takes and the query, whose
+/// widths must be exceeded, does not.
+fn unqueried_spacing(libs: &LibSet, layer: usize, wide: Dbu) -> Dbu {
+    use sc_db::library::{RangeThen, SpacingRule, SpacingTable};
     let Some(r) = libs.layer_rules().get(layer) else {
         return 0;
     };
-    let wide = w.max(other);
     let plain = r.spacing.iter().map(|s| match &s.rule {
         SpacingRule::Range { lo, hi, .. } if wide < *lo || wide > *hi => 0,
-        SpacingRule::SameNet { .. } | SpacingRule::NotchLength(_) | SpacingRule::Cut { .. } => 0,
+        SpacingRule::Plain
+        | SpacingRule::Range {
+            then: RangeThen::None,
+            ..
+        }
+        | SpacingRule::SameNet { .. }
+        | SpacingRule::NotchLength(_)
+        | SpacingRule::Cut { .. } => 0,
         _ => s.min,
     });
+    // The query reads the first well formed table of this form.
+    let mut queried = false;
     let tables = r.spacing_tables.iter().map(|t| match t {
         SpacingTable::ParallelRunLength {
             lengths,
@@ -336,6 +355,12 @@ fn spacing_for(libs: &LibSet, layer: usize, w: Dbu, other: Dbu) -> Dbu {
         } => {
             let cols = lengths.len().max(1);
             let row = widths.iter().rposition(|&x| x <= wide).unwrap_or(0);
+            if !queried && t.well_formed() {
+                queried = true;
+                if widths.get(row) != Some(&wide) {
+                    return 0;
+                }
+            }
             spacing
                 .get(row * cols..(row + 1) * cols)
                 .and_then(|r| r.iter().copied().max())
@@ -1192,6 +1217,14 @@ pub fn build_replace(
 ) -> Result<BuildPlan, Diagnostic> {
     let plan_phase = live.phase("plan");
     let (d, libs, top) = super::context(snap)?;
+    // The notes of the technology are about rules the checker does not check; the grid reads
+    // those statements itself (`unqueried_spacing`).
+    let (tech, _) = Tech::new(
+        libs.layers(),
+        libs.layer_rules(),
+        libs.dbu_per_micron(),
+        libs.manufacturing_grid(),
+    );
     let mut data = super::data_of(d)
         .filter(|x| !x.strategies.is_empty())
         .cloned()
@@ -1450,7 +1483,7 @@ pub fn build_replace(
                 // The spacing of the width of the wire and of the blocker.
                 let grown = |r: Rect| {
                     let other = Dbu::try_from(r.width().min(r.height())).unwrap_or(Dbu::MAX);
-                    grow(r, spacing_for(libs, l, w, other))
+                    grow(r, spacing_for(&tech, libs, l, w, other))
                 };
                 base_blockers
                     .get(l)
