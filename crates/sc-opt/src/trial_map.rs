@@ -74,6 +74,42 @@ impl Trial {
     }
 }
 
+/// The worst of two slacks in ps; a missing one is no slack.
+fn worse(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, y) => x.or(y),
+    }
+}
+
+/// The worst slack of the endpoints of the timers of the trial: that of the design, and that of
+/// each unit when the trial is timed as units. `None` with no timed endpoint. The figure is kept
+/// by the timer, so the read costs nothing in the size of the design.
+fn worst_slack(env: &Env, t: &mut Trial) -> Result<Option<f64>, Diagnostic> {
+    let mut worst = t.prov.gain(&t.fork, env)?.figures()?.wns_ps;
+    for u in &mut t.units {
+        env.job.check()?;
+        worst = worse(worst, u.prov.gain(u.copy.db(), env)?.figures()?.wns_ps);
+    }
+    Ok(worst)
+}
+
+/// The two reads of a gate on the slack of a trial (the passes `relax_area` and
+/// `late_cofactor`): the worst slack of its timers in ps ([`worst_slack`]) and the longest
+/// clock period of its constraints in ps (`crate::engine::legacy::longest_period`; `None` with
+/// no clock that has a period).
+pub(crate) fn worst_and_period(
+    env: &Env,
+    t: &mut Trial,
+) -> Result<(Option<f64>, Option<f64>), Diagnostic> {
+    let worst = worst_slack(env, t)?;
+    let period = t
+        .prov
+        .gain(&t.fork, env)
+        .map(|g| crate::engine::legacy::longest_period(g.timer_mut()))?;
+    Ok((worst, period))
+}
+
 /// Maps `bit` with `opts` into a fork of `db` and times the netlist: the estimate.
 pub(crate) fn trial(
     env: &mut Env,
@@ -555,6 +591,15 @@ pub(crate) fn node_times(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The worst of the timers is the least slack, and a timer with no endpoint is no slack.
+    #[test]
+    fn the_worst_slack_skips_a_timer_with_no_endpoint() {
+        assert_eq!(worse(Some(3.0), Some(-2.0)), Some(-2.0));
+        assert_eq!(worse(None, Some(4.0)), Some(4.0));
+        assert_eq!(worse(Some(4.0), None), Some(4.0));
+        assert_eq!(worse(None, None), None);
+    }
 
     fn t(node: u32, arrival: f64, slack: f64) -> NodeTime {
         NodeTime {

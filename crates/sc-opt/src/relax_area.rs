@@ -16,7 +16,7 @@
 //!   is not a number: an endpoint with no slack is not in the figure;
 //! - the decision ([`decide`]): the worst slack must be at least `logic_opt.relax_area_margin`
 //!   of the clock period. The period is the longest period of the clocks of the constraints
-//!   (`crate::engine::legacy::longest_period`): the timer view gives no period for the
+//!   (`crate::trial_map::worst_and_period`, shared with the pass `late_cofactor`): the timer view gives no period for the
 //!   capture clock of one endpoint without a walk of every endpoint, and the gate needs a slack
 //!   of at least the margin times the period, so the longest period asks for the most slack,
 //!   which is the strict choice (the least period would be lenient for an endpoint of a slower
@@ -67,9 +67,8 @@ use sc_synth::{
     ScriptCommand, StepReport, SynthKnobs,
 };
 
-use crate::engine::legacy::longest_period;
 use crate::hooks::{RelaxFault, armed};
-use crate::trial_map::{Trial, map_opts, trial};
+use crate::trial_map::{map_opts, trial, worst_and_period};
 
 /// One entry of the script that runs once more: a command of the default pipeline of the stage
 /// `logic_opt`, built by the caller with the options and the knobs of its first run.
@@ -178,26 +177,6 @@ pub fn decide(worst: Option<f64>, period: Option<f64>, margin: f64) -> Gate {
     } else {
         Gate::Missed
     }
-}
-
-/// The worst of two slacks in ps; a missing one is no slack.
-fn worse(a: Option<f64>, b: Option<f64>) -> Option<f64> {
-    match (a, b) {
-        (Some(x), Some(y)) => Some(x.min(y)),
-        (x, y) => x.or(y),
-    }
-}
-
-/// The worst slack of the endpoints of the timers of the trial: that of the design, and that of
-/// each unit when the trial is timed as units. `None` with no timed endpoint. The figure is kept
-/// by the timer, so the read costs nothing in the size of the design.
-fn worst_slack(env: &Env, t: &mut Trial) -> Result<Option<f64>, Diagnostic> {
-    let mut worst = t.prov.gain(&t.fork, env)?.figures()?.wns_ps;
-    for u in &mut t.units {
-        env.job.check()?;
-        worst = worse(worst, u.prov.gain(u.copy.db(), env)?.figures()?.wns_ps);
-    }
-    Ok(worst)
 }
 
 /// Whether the constraints of `db` hold a clock (`create_clock` with a period or
@@ -398,13 +377,7 @@ impl RelaxArea<'_> {
         };
         let bit = &subject.ir;
         let mut t = trial(env, self.db, an, bit, &self.lib, libs, &map_opts(&map, 0))?;
-        let read = worst_slack(env, &mut t).and_then(|worst| {
-            let period = t
-                .prov
-                .gain(&t.fork, env)
-                .map(|g| longest_period(g.timer_mut()))?;
-            Ok((worst, period))
-        });
+        let read = worst_and_period(env, &mut t);
         t.discard(an);
         read
     }
@@ -578,14 +551,5 @@ mod tests {
         assert_eq!(decide(Some(0.0), p, 0.0), Gate::Met);
         assert_eq!(decide(None, p, 0.05), Gate::NoEndpoint);
         assert_eq!(decide(Some(500.0), None, 0.05), Gate::NoClock);
-    }
-
-    /// The worst of the timers is the least slack, and a timer with no endpoint is no slack.
-    #[test]
-    fn the_worst_slack_skips_a_timer_with_no_endpoint() {
-        assert_eq!(worse(Some(3.0), Some(-2.0)), Some(-2.0));
-        assert_eq!(worse(None, Some(4.0)), Some(4.0));
-        assert_eq!(worse(Some(4.0), None), Some(4.0));
-        assert_eq!(worse(None, None), None);
     }
 }
