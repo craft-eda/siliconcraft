@@ -495,6 +495,60 @@ fn a_failing_check_changes_nothing() {
     assert!(before == after, "the failed build changed the netlist");
 }
 
+/// The build names the skew groups, balance points and exceptions it does not use (`CTS0033`),
+/// keeps them in the record, and says nothing about them when there are none.
+#[test]
+fn the_build_names_the_user_data_it_does_not_use() {
+    let build = step("cts", "cts.build", &serde_json::json!({}));
+    let dir = tempfile::tempdir().unwrap();
+    let (s, ok, sink) = run(&flow_text(dir.path(), CELLS, &build));
+    assert!(ok);
+    assert_eq!(message_of(&sink, "CTS0033"), None);
+    let d = &s.db().snapshot().design;
+    let mut pins: Vec<String> = register_clock_pins(d)
+        .iter()
+        .take(7)
+        .map(|p| format!("{}/CLK", d.inst_name(*d.pins.inst.get(p.raw()))))
+        .collect();
+    pins.sort();
+
+    let dir = tempfile::tempdir().unwrap();
+    let tail = [
+        step(
+            "group",
+            "cts.group",
+            &serde_json::json!({"name": "low", "pins": [pins[0]]}),
+        ),
+        step(
+            "balance",
+            "cts.balance_point",
+            &serde_json::json!({"pin": pins[1], "offset_ps": 20.0}),
+        ),
+        step(
+            "exclude",
+            "cts.exclude",
+            &serde_json::json!({"pins": pins[2..7]}),
+        ),
+        build,
+    ]
+    .concat();
+    let (s, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
+    assert!(ok);
+    assert_eq!(
+        message_of(&sink, "CTS0033").unwrap(),
+        format!(
+            "the build does not use the user data of the clock tree record: skew groups (1: low), balance points (1: {}), exceptions (5: {}, ...)",
+            pins[1],
+            pins[2..6].join(", ")
+        )
+    );
+    let snap = s.db().snapshot();
+    let user = ClockTreeRecord::of(&snap.design).unwrap().user_arc();
+    assert_eq!(user.exclude, pins[2..7]);
+    assert_eq!(user.balance_points.len(), 1);
+    assert_eq!(user.groups.len(), 1);
+}
+
 /// `cts.refine` after the build: the latency the timer gives does not grow, the skew stays
 /// within its bound, every register stays a sink of the record and the placement stays legal.
 #[test]

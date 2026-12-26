@@ -43,6 +43,8 @@ pub const NOTHING_TO_BUILD: Code = Code::note("CTS0018");
 pub const KEPT_INVERTERS: Code = Code::note("CTS0019");
 /// Buffers that the flow marks keep stay on a clock tree as gates of it.
 pub const KEPT_BUFFERS: Code = Code::note("CTS0032");
+/// The build does not use the skew groups, balance points and exceptions of the record.
+pub const USER_DATA_UNUSED: Code = Code::note("CTS0033");
 /// How far the buffers landed from their planned points.
 pub const BUFFER_MOVES: Code = Code::note("CTS0020");
 /// A buffer landed farther from its planned point than the bound.
@@ -216,6 +218,11 @@ pub const CODES: &[CodeInfo] = &[
         code: KEPT_BUFFERS,
         summary: "buffers marked keep on a clock tree stay as gates",
         explanation: "A buffer that the flow marks keep stays on the clock tree: the build cannot take it out and must not size it away. The flow marks a buffer keep where a constraint names a pin of a scope that synthesis dissolved (a boundary buffer). The buffer works as a gate: it ends the tree above and its output starts a tree of its own, which is built first; the latency of that tree plus the delay of the buffer is balanced in the tree above. The cell of the buffer is not changed. The message gives the count and the first outputs. Severity: note.",
+    },
+    CodeInfo {
+        code: USER_DATA_UNUSED,
+        summary: "the build does not use the skew groups, balance points and exceptions",
+        explanation: "The clock tree record holds skew groups (`cts.group`), balance points (`cts.balance_point`) or exceptions (`cts.exclude`). `cts.build` does not read them: the trees are the same with and without them, every sink of a tree is balanced with the others, and no pin gets the latency of its balance point. The data stays in the record. The message names the groups and pins, the first four of each kind. Severity: note.",
     },
     CodeInfo {
         code: INTERNAL,
