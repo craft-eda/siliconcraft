@@ -6,124 +6,10 @@
 //! of element 3 of an unpacked array of vectors, `s.f[2]` for a bit of a struct member. The
 //! form is that of `sc_word::bit_names`.
 
-use std::fmt::Write as _;
-
-use sc_word::MAX_WIDTH;
+use sc_word::{MAX_WIDTH, NameStep, name_of_bits, packed_steps};
 
 use super::name::Layouts;
 use crate::exchange::model::{Exchange, Type};
-
-/// One step of the declared name of a bit.
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum Step {
-    Index(i64),
-    Field(String),
-}
-
-/// A selector of a piece: one index, or a run from the most significant bit down.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum Sel {
-    Index(i64),
-    Range(i64, i64),
-}
-
-/// A part of the name: the steps up to the last field, then selectors.
-#[derive(Clone, Debug)]
-struct Piece {
-    prefix: Vec<Step>,
-    sels: Vec<Sel>,
-}
-
-impl Piece {
-    fn of(steps: Vec<Step>) -> Piece {
-        let split = steps
-            .iter()
-            .rposition(|s| matches!(s, Step::Field(_)))
-            .map_or(0, |i| i + 1);
-        let sels = steps[split..]
-            .iter()
-            .map(|s| match s {
-                Step::Index(i) => Sel::Index(*i),
-                Step::Field(_) => Sel::Index(0),
-            })
-            .collect();
-        let mut prefix = steps;
-        prefix.truncate(split);
-        Piece { prefix, sels }
-    }
-
-    /// Joins the next, less significant, piece when the two differ in one selector that runs
-    /// on by one in its direction.
-    fn joined(&self, next: &Piece) -> Option<Piece> {
-        if self.prefix != next.prefix || self.sels.len() != next.sels.len() {
-            return None;
-        }
-        let differ: Vec<usize> = (0..self.sels.len())
-            .filter(|&i| self.sels[i] != next.sels[i])
-            .collect();
-        let [j] = differ[..] else { return None };
-        let merged = match (self.sels[j], next.sels[j]) {
-            (Sel::Index(x), Sel::Index(y)) if x.abs_diff(y) == 1 => Sel::Range(x, y),
-            (Sel::Range(x, y), Sel::Index(z)) if z == y + (y - x).signum() => Sel::Range(x, z),
-            _ => return None,
-        };
-        let mut out = self.clone();
-        out.sels[j] = merged;
-        Some(out)
-    }
-
-    fn text(&self, base: &str) -> String {
-        let mut out = base.to_owned();
-        for s in &self.prefix {
-            match s {
-                Step::Index(i) => {
-                    let _ = write!(out, "[{i}]");
-                }
-                Step::Field(f) => {
-                    out.push('.');
-                    quote(f, &mut out);
-                }
-            }
-        }
-        for s in &self.sels {
-            match s {
-                Sel::Index(i) => {
-                    let _ = write!(out, "[{i}]");
-                }
-                Sel::Range(a, b) => {
-                    let _ = write!(out, "[{a}:{b}]");
-                }
-            }
-        }
-        out
-    }
-}
-
-/// The declared dimensions of a packed leaf of `width` bits, outermost first, each as the left
-/// and right bound. The declared ones are used when their sizes multiply to the width; else a
-/// leaf of one bit has none and a wider one has `[width-1:0]`. `None` when the width does not
-/// fit a bound, which a checked exchange never has (the widest type has 2^24 bits).
-fn dims(packed: &[[i32; 2]], width: u32) -> Option<Vec<[i32; 2]>> {
-    let size = |d: &[i32; 2]| u64::from(d[0].abs_diff(d[1])) + 1;
-    let product = packed.iter().try_fold(1u64, |p, d| p.checked_mul(size(d)));
-    Some(if !packed.is_empty() && product == Some(u64::from(width)) {
-        packed.to_vec()
-    } else if width > 1 {
-        vec![[i32::try_from(width - 1).ok()?, 0]]
-    } else {
-        Vec::new()
-    })
-}
-
-/// A name with the characters that the syntax of a Word IR name uses quoted by a backslash.
-fn quote(name: &str, out: &mut String) {
-    for c in name.chars() {
-        if matches!(c, '\\' | ',' | '.' | '[' | ']') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-}
 
 impl Layouts {
     /// The Word IR name of the sequential element that holds bits `a..b` of a variable called
@@ -179,67 +65,33 @@ impl Layouts {
         ty: u32,
         order: impl Iterator<Item = u64>,
     ) -> Option<String> {
-        let mut pieces: Vec<Piece> = Vec::new();
-        for p in order {
-            let next = Piece::of(self.steps(ex, ty, p)?);
-            match pieces.last().and_then(|last| last.joined(&next)) {
-                Some(whole) => {
-                    pieces.pop();
-                    pieces.push(whole);
-                }
-                None => pieces.push(next),
-            }
-            // A piece that is now whole may join the one before it: the rows of a matrix.
-            while pieces.len() >= 2 {
-                let (Some(last), Some(prev)) = (
-                    pieces.last().cloned(),
-                    pieces.get(pieces.len() - 2).cloned(),
-                ) else {
-                    break;
-                };
-                let Some(whole) = prev.joined(&last) else {
-                    break;
-                };
-                pieces.pop();
-                pieces.pop();
-                pieces.push(whole);
-            }
-        }
-        // The worker quotes a backslash, a dot and a bracket in the base; a comma separates
-        // the pieces of a name, so it is quoted here.
-        let base = base.replace(',', "\\,");
-        let texts: Vec<String> = pieces.iter().map(|p| p.text(&base)).collect();
-        Some(texts.join(","))
+        // The worker quotes a backslash, a dot and a bracket in the base; `name_of_bits` quotes
+        // the comma.
+        name_of_bits(base, order.map(|p| self.steps(ex, ty, p)))
     }
 
     /// The steps of the declared name of the bit at storage position `p` of a type.
-    fn steps(&self, ex: &Exchange, mut ty: u32, mut p: u64) -> Option<Vec<Step>> {
+    fn steps(&self, ex: &Exchange, mut ty: u32, mut p: u64) -> Option<Vec<NameStep>> {
         let mut out = Vec::new();
         loop {
             match ex.types.get(usize::try_from(ty).ok()?)? {
                 Type::Bits { width, packed, .. } => {
-                    let ds = dims(packed, *width)?;
-                    let mut stride = u64::from(*width);
-                    for d in &ds {
-                        let size = u64::from(d[0].abs_diff(d[1])) + 1;
-                        stride /= size;
-                        let c = i64::try_from(p / stride % size).ok()?;
-                        // The right bound is the index of position 0 of the dimension; the
-                        // indexes run toward the left bound.
-                        let (left, right) = (i64::from(d[0]), i64::from(d[1]));
-                        out.push(Step::Index(if left >= right {
-                            right + c
-                        } else {
-                            right - c
-                        }));
-                    }
+                    let dims: Vec<(i64, i64)> = packed
+                        .iter()
+                        .map(|d| (i64::from(d[0]), i64::from(d[1])))
+                        .collect();
+                    packed_steps(&dims, *width, p, &mut out)?;
                     return Some(out);
                 }
                 Type::Array { elem, left, right } => {
                     let each = self.storage(*elem)?;
                     let k = i64::try_from(p / each).ok()?;
                     let (left, right) = (i64::from(*left), i64::from(*right));
-                    out.push(Step::Index(if right >= left { left + k } else { left - k }));
+                    out.push(NameStep::Index(if right >= left {
+                        left + k
+                    } else {
+                        left - k
+                    }));
                     p %= each;
                     ty = *elem;
                 }
@@ -255,7 +107,7 @@ impl Layouts {
                         at += w;
                     }
                     let (f, start) = found?;
-                    out.push(Step::Field(f.name.clone()));
+                    out.push(NameStep::Field(f.name.clone()));
                     p -= start;
                     ty = f.ty;
                 }
