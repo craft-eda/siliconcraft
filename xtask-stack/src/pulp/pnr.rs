@@ -3635,6 +3635,7 @@ fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) ->
     check_equiv_entry(env, v)?;
     let before_place = ends_before_placement(env, v)?;
     let work = work_dir(env, &v.id);
+    clear_interrupted(&work, env.o.resume)?;
     std::fs::create_dir_all(&work)?;
     let chip_data = chip::ChipData::builtin()?;
     let chip_row = chip_data.row(&v.id, env.o.kit).filter(|_| !before_place);
@@ -4919,6 +4920,15 @@ fn flow_cts_and_wire(
         c
     });
     Ok((cts, wire))
+}
+
+/// Removes the folder of a variant that an earlier run left unfinished: a resumed sweep runs only
+/// variants without a row, and a step refuses a run folder that is not empty.
+fn clear_interrupted(work: &Path, resume: bool) -> Result<()> {
+    if resume && work.exists() {
+        std::fs::remove_dir_all(work).with_context(|| format!("clearing {}", work.display()))?;
+    }
+    Ok(())
 }
 
 /// The run folder of the sweep of a commit, relative to the workspace root: the folder name is
@@ -9311,6 +9321,18 @@ mod tests {
                 .to_string_lossy()
                 .ends_with("-sc-pnr-asap7")
         );
+    }
+
+    #[test]
+    fn a_resumed_sweep_clears_the_folder_of_an_unfinished_variant_only_with_resume() {
+        let t = tempfile::tempdir().unwrap();
+        let work = t.path().join("a.x");
+        clear_interrupted(&work, true).unwrap();
+        std::fs::create_dir_all(work.join("t8/run-flatten")).unwrap();
+        clear_interrupted(&work, false).unwrap();
+        assert!(work.join("t8/run-flatten").exists());
+        clear_interrupted(&work, true).unwrap();
+        assert!(!work.exists() && t.path().exists());
     }
 
     #[test]
