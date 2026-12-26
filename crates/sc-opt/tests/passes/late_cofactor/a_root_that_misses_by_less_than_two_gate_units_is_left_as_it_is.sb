@@ -1,4 +1,4 @@
-# RUN: bit(late_cofactor) knob=logic_opt.late_cofactor_budget_pct:1000
+# RUN: bit(late_cofactor) knob=logic_opt.late_cofactor_budget_pct:1000 knob=logic_opt.late_cofactor_margin:0
 # SDC: near.sdc
 # MUTATE: late_cofactor.miss_ignored
 sc.bit 1

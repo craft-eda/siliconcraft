@@ -484,6 +484,19 @@ pub enum LateCofactorFault {
     /// The arrivals of the trial map are read also when unit levels are asked for
     /// (`late_cofactor.trial_arrivals_kept`).
     TrialArrivalsKept,
+    /// The readers of a select signal are not charged: a root is judged on its unit levels
+    /// alone (`late_cofactor.fanout_free`).
+    FanoutFree,
+    /// Only the select gates of a root count as the readers of its select signal, not those of
+    /// the roots committed before nor the readers the signal had
+    /// (`late_cofactor.fanout_per_root`).
+    FanoutPerRoot,
+    /// The pass acts whatever the worst slack of its trial is against the margin
+    /// (`late_cofactor.margin_ignored`).
+    MarginIgnored,
+    /// The margin is read in ps, not as a share of the clock period
+    /// (`late_cofactor.margin_in_ps`).
+    MarginInPs,
 }
 
 /// A fault of the area forms where a trial map shows slack (pass `relax_area`).
@@ -1107,6 +1120,10 @@ pub const MUTATION_NAMES: &[&str] = &[
     "late_cofactor.met_roots_taken",
     "late_cofactor.miss_ignored",
     "late_cofactor.trial_arrivals_kept",
+    "late_cofactor.fanout_free",
+    "late_cofactor.fanout_per_root",
+    "late_cofactor.margin_ignored",
+    "late_cofactor.margin_in_ps",
     "relax_area.no_margin",
     "relax_area.margin_in_ps",
     "relax_area.no_endpoint_check",
@@ -1178,7 +1195,7 @@ mod bit_tests {
             ),
             (
                 Fault::LateCofactor(LateCofactorFault::PolaritySwapped),
-                Fault::LateCofactor(LateCofactorFault::TrialArrivalsKept),
+                Fault::LateCofactor(LateCofactorFault::MarginInPs),
             ),
             (
                 Fault::Relax(RelaxFault::NoMargin),
@@ -1216,8 +1233,8 @@ impl RemapUnitFault {
 #[cfg(feature = "testing")]
 impl LateCofactorFault {
     /// The number of variants: the last one plus one. A variant added after
-    /// `TrialArrivalsKept` changes this line.
-    const COUNT: u8 = LateCofactorFault::TrialArrivalsKept as u8 + 1;
+    /// `MarginInPs` changes this line.
+    const COUNT: u8 = LateCofactorFault::MarginInPs as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

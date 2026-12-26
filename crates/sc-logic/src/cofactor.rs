@@ -91,6 +91,9 @@ pub struct CofactorStats {
     pub over_window: u32,
     /// The gates of the selects that replaced a root (made, not found).
     pub nodes_added: u32,
+    /// The late signal (a node id) of the select of the last root replaced, none when no root
+    /// was replaced. A caller that counts the readers of a select signal reads it.
+    pub signal: Option<u32>,
 }
 
 /// The switches of the tests, read once.
@@ -471,6 +474,7 @@ fn cofactor_root<S: Storage>(
         Some(b) if b.level < level || !rules.gain => {
             stats.replaced += 1;
             stats.nodes_added += b.added;
+            stats.signal = Some(b.x);
             s.replace(v, b.lit, true);
         }
         _ => stats.no_gain += 1,

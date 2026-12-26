@@ -51,4 +51,4 @@ module "top" {
 # CHECK-NEXT:   output "y" 0 %14
 # CHECK-NEXT:   output "y" 1 ~%22
 # CHECK-NEXT: }
-# CHECK-NEXT: // SYN0930: late_cofactor in module `top`: latest root at 9 to 7 gate units; 2 roots, worst slack -2389940 fs, 3 with a gain, 1 replaced in 2 rounds (gain 242370 fs, 8 gates made), 2 left for the budget, 0 lost at the commit, 0 windows over the bound
+# CHECK-NEXT: // SYN0930: late_cofactor in module `top`: latest root at 9 to 7 gate units; 2 roots, worst slack -2389940 fs, 3 with a gain, 1 replaced in 2 rounds (gain 242370 fs, 8 gates made), 2 left for the budget, 0 lost at the commit, 0 left for the readers of their select signal (at most 3 readers of one), 0 windows over the bound

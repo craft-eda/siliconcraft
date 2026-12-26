@@ -963,10 +963,15 @@ pub struct LateModule {
 }
 
 /// The times of [`ScriptCommand::LateCofactor`]: the gate unit and the times of each module.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LateTimes {
     /// One gate unit in fs.
     pub unit_fs: i64,
+    /// The stage gain of the ideal buffer tree that the readers of a select signal are charged
+    /// for (`timing.gain_target`, above 1); at or below 1 nothing is charged.
+    pub tree_gain: f64,
+    /// The delay of one stage of that tree in fs (`CellLine::stage`).
+    pub stage_fs: i64,
     /// The gates the pass may make in a module, in thousandths of a percent of the AND gates
     /// of the module as the pass opens it.
     pub budget_milli_pct: u64,
@@ -982,6 +987,22 @@ impl LateTimes {
             .binary_search_by_key(&m.raw(), |e| e.0.raw())
             .ok()
             .map(|i| &self.modules[i].1)
+    }
+
+    /// The levels that a select signal with `readers` readers is later for the buffer tree in
+    /// front of them: the stages of the ideal tree of the gain regime
+    /// (`sc_db::library::ideal_tree_stages`, the count the timer and the fanout term of the
+    /// mapper use) for a gain of `readers` (each reader stands for one input pin of the size
+    /// of the pin the signal drives), times the stage delay, in gate units rounded to the
+    /// nearest.
+    #[must_use]
+    pub fn select_charge(&self, readers: u32) -> u32 {
+        if self.tree_gain.is_nan() || self.tree_gain <= 1.0 || self.unit_fs <= 0 {
+            return 0;
+        }
+        let stages = sc_db::library::ideal_tree_stages(f64::from(readers), self.tree_gain);
+        let fs = i64::from(stages).saturating_mul(self.stage_fs.max(0));
+        u32::try_from(fs.saturating_add(self.unit_fs / 2) / self.unit_fs).unwrap_or(u32::MAX)
     }
 }
 
@@ -1035,13 +1056,14 @@ where
             })
         })
         .collect();
-    sc_logic::late_cofactor_in(net, &params, &roots, &fixed, job).map_err(|e| match e {
-        sc_logic::LateError::Job(d) => d,
-        e @ sc_logic::LateError::Trial { .. } => Diagnostic::new(
-            SYN0932,
-            format!("the pass `late_cofactor` in module `{name}`: {e}"),
-        ),
-    })
+    sc_logic::late_cofactor_in(net, &params, &roots, &fixed, &|n| all.select_charge(n), job)
+        .map_err(|e| match e {
+            sc_logic::LateError::Job(d) => d,
+            e @ sc_logic::LateError::Trial { .. } => Diagnostic::new(
+                SYN0932,
+                format!("the pass `late_cofactor` in module `{name}`: {e}"),
+            ),
+        })
 }
 
 /// The note `SYN0930` of the late cofactoring of module `name`.
@@ -1049,7 +1071,7 @@ fn late_note(name: &str, l: &sc_logic::LateStats) -> Diagnostic {
     Diagnostic::new(
         SYN0930,
         format!(
-            "late_cofactor in module `{name}`: latest root at {} to {} gate units; {} roots, worst slack {} fs, {} with a gain, {} replaced in {} rounds (gain {} fs, {} gates made), {} left for the budget, {} lost at the commit, {} windows over the bound",
+            "late_cofactor in module `{name}`: latest root at {} to {} gate units; {} roots, worst slack {} fs, {} with a gain, {} replaced in {} rounds (gain {} fs, {} gates made), {} left for the budget, {} lost at the commit, {} left for the readers of their select signal (at most {} readers of one), {} windows over the bound",
             l.worst_before,
             l.worst_after,
             l.roots,
@@ -1061,6 +1083,8 @@ fn late_note(name: &str, l: &sc_logic::LateStats) -> Diagnostic {
             l.made,
             l.over_budget,
             l.lost,
+            l.charged,
+            l.select_readers,
             l.over_window,
         ),
     )
@@ -1823,4 +1847,41 @@ pub fn run_script(
     let mut out = ScriptReport::default();
     run_script_into(env, subject, commands, faults, &mut out)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LateTimes;
+
+    fn times(tree_gain: f64, stage_fs: i64) -> LateTimes {
+        LateTimes {
+            unit_fs: 10_000,
+            tree_gain,
+            stage_fs,
+            ..LateTimes::default()
+        }
+    }
+
+    /// The charge of a select signal is the stage count of the ideal tree at the stage gain
+    /// (no stage up to the gain, one up to its square, two up to its cube) times the stage
+    /// delay in gate units, rounded to the nearest; a gain of 1 or less charges nothing.
+    #[test]
+    fn the_charge_of_a_select_signal_is_the_stages_of_the_ideal_tree_in_gate_units() {
+        let t = times(4.0, 10_000);
+        let got: Vec<u32> = [1, 4, 5, 16, 17, 64, 65]
+            .iter()
+            .map(|&r| t.select_charge(r))
+            .collect();
+        assert_eq!(got, [0, 0, 1, 1, 2, 2, 3]);
+        // a stage of 1.4 gate units: one stage is 1 unit, two are 3 (2.8 rounded)
+        let slow = times(4.0, 14_000);
+        assert_eq!(slow.select_charge(16), 1);
+        assert_eq!(slow.select_charge(17), 3);
+        // a stage of 0.4 gate units: one stage rounds to nothing, two to one unit
+        let fast = times(4.0, 4_000);
+        assert_eq!(fast.select_charge(16), 0);
+        assert_eq!(fast.select_charge(17), 1);
+        assert_eq!(times(1.0, 10_000).select_charge(1000), 0);
+        assert_eq!(times(f64::NAN, 10_000).select_charge(1000), 0);
+    }
 }

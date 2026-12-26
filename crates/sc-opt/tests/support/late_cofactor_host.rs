@@ -28,7 +28,7 @@ pub(crate) struct Lated {
     pub(crate) after: BitIr,
     /// The database of the run.
     pub(crate) db: Db,
-    /// The notes of the pass (`SYN093x`), as comment lines.
+    /// The notes of the pass (`SYN093x`, `SYN094x`), as comment lines.
     pub(crate) lines: Vec<String>,
 }
 
@@ -158,7 +158,10 @@ pub(crate) fn run_late(
         .iter()
         .map(|(_, _, d)| d)
         .chain(&notes)
-        .filter(|d| d.code().as_str().starts_with("SYN093"))
+        .filter(|d| {
+            let c = d.code().as_str();
+            c.starts_with("SYN093") || c.starts_with("SYN094")
+        })
         .map(line)
         .collect();
     Ok(Lated {

@@ -18,6 +18,17 @@
 //!   only the cut points are read). A node without one is one unit above its latest fanin
 //!   (`sc_logic::cofactor::settle_arrivals`).
 //!
+//! The margin gate ([`margin_gate`]): the pass acts only when the worst slack of the trial
+//! (`crate::trial_map::worst_and_period`, the reads of the gate of `relax_area`) is below minus
+//! `logic_opt.late_cofactor_margin` of the longest clock period. A smaller miss is the note
+//! `SYN0945` and no change, before the times of the nodes are read. With no clock period there
+//! is no share to take: the gate does not apply and the note `SYN0946` says so.
+//!
+//! The readers of a select signal are charged by the body (`sc_logic::late_cofactor`, "Select
+//! fanout"): the pass gives it the stage gain of the step model (`timing.gain_target`) and the
+//! delay of one stage of its buffer tree (`CellLine::stage`), and the charge is
+//! `LateTimes::select_charge`, the stage count of the gain regime.
+//!
 //! The gate unit is the one of the arrival-driven forms of the remap (`sc_synth::Decompose::of`
 //! on the step model: the delay of the smallest usable 2-input AND cell, else the inverter, at
 //! the reference load).
@@ -65,7 +76,7 @@ use sc_bit::BModuleId;
 use sc_db::Db;
 use sc_kernel::{Analyses, Env, fail_in};
 use sc_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta};
-use sc_synth::codes::{SYN0931, SYN0933};
+use sc_synth::codes::{SYN0931, SYN0933, SYN0945, SYN0946};
 use sc_synth::rewrite::{CompactionRefinement, Renumbering};
 use sc_synth::{
     BitSubject, CellLine, Decompose, DontUse, Fs, LateModule, LateParams, LateTimes, LogicCommand,
@@ -74,17 +85,23 @@ use sc_synth::{
 use sc_timing::TimingKnobs;
 
 use crate::hooks::{LateCofactorFault, armed};
-use crate::trial_map::{Trial, map_opts, node_times, trial};
+use crate::trial_map::{Trial, map_opts, node_times, trial, worst_and_period};
 
 /// The faults of the pass, read once on the caller: those of the body as the faults of its
 /// sessions (`StepFaults::session`), and those of the selection (the slack gate, the least miss
 /// and the unit levels).
 #[derive(Clone, Copy, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each rule is its own independent switch of the tests"
+)]
 struct Faults {
     step: StepFaults,
     met_roots: bool,
     miss_ignored: bool,
     trial_arrivals_kept: bool,
+    margin_ignored: bool,
+    margin_in_ps: bool,
 }
 
 impl Faults {
@@ -100,11 +117,15 @@ impl Faults {
         s.late_budget_ignored = on(LateCofactorFault::BudgetIgnored);
         s.late_made_per_trial = on(LateCofactorFault::MadePerTrial);
         s.late_unfixed_at_zero = on(LateCofactorFault::UnfixedAtZero);
+        s.late_fanout_free = on(LateCofactorFault::FanoutFree);
+        s.late_fanout_per_root = on(LateCofactorFault::FanoutPerRoot);
         Faults {
             step,
             met_roots: on(LateCofactorFault::MetRootsTaken),
             miss_ignored: on(LateCofactorFault::MissIgnored),
             trial_arrivals_kept: on(LateCofactorFault::TrialArrivalsKept),
+            margin_ignored: on(LateCofactorFault::MarginIgnored),
+            margin_in_ps: on(LateCofactorFault::MarginInPs),
         }
     }
 }
@@ -178,7 +199,7 @@ impl<'a> LateCofactor<'a> {
     .with_phases(&["late_cofactor_trial", "late_cofactor"])
     .with_codes(&[
         "SYN0207", "SYN0918", "SYN0921", "SYN0923", "SYN0924", "SYN0925", "SYN0927", "SYN0930", "SYN0931",
-        "SYN0932", "SYN0933", "OPT0235", "OPT0236", "OPT0237", "TIM0828",
+        "SYN0932", "SYN0933", "SYN0945", "SYN0946", "OPT0235", "OPT0236", "OPT0237", "TIM0828",
     ])
     .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
     .with_check(CheckKind::Output {
@@ -307,9 +328,36 @@ impl LateCofactor<'_> {
             knobs.late_cofactor_min_miss
         };
         let miss = is_root_below(min_miss, unit);
-        let read = module_times(env, &mut t, bit, unit, miss, faults.met_roots);
+        let read = worst_and_period(env, &mut t).and_then(|(worst, period)| {
+            let gate = margin_gate(
+                worst,
+                period,
+                knobs.late_cofactor_margin,
+                faults.margin_in_ps,
+            );
+            if matches!(gate, Margin::Within { .. }) && !faults.margin_ignored {
+                return Ok((gate, Vec::new()));
+            }
+            module_times(env, &mut t, bit, unit, miss, faults.met_roots).map(|m| (gate, m))
+        });
         t.discard(an);
-        let mut modules = read?;
+        let (gate, mut modules) = read?;
+        if let Margin::Within {
+            worst,
+            need,
+            period,
+        } = gate
+            && !faults.margin_ignored
+        {
+            env.emit(Diagnostic::new(
+                SYN0945,
+                format!(
+                    "the pass `late_cofactor` made no change: the worst slack of the trial map is {worst:.1} ps, not below {need:.1} ps ({:.1} % of the clock period of {period:.1} ps)",
+                    knobs.late_cofactor_margin * 100.0
+                ),
+            ));
+            return Ok(None);
+        }
         if knobs.late_cofactor_unit_levels && !faults.trial_arrivals_kept {
             for (_, m) in &mut modules {
                 m.arrival.clear();
@@ -323,6 +371,12 @@ impl LateCofactor<'_> {
             ));
             return Ok(None);
         }
+        if gate == Margin::NoPeriod {
+            env.emit(Diagnostic::new(
+                SYN0946,
+                "the pass `late_cofactor` ran without its margin gate: the constraints have no clock with a period to take `logic_opt.late_cofactor_margin` from",
+            ));
+        }
         #[allow(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -331,9 +385,46 @@ impl LateCofactor<'_> {
         let budget_milli_pct = (knobs.late_cofactor_budget_pct * 1000.0).round().max(0.0) as u64;
         Ok(Some(LateTimes {
             unit_fs: unit,
+            tree_gain: tk.gain_target,
+            stage_fs: line.stage(),
             budget_milli_pct,
             modules,
         }))
+    }
+}
+
+/// What the margin gate decided.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Margin {
+    /// The worst slack is below minus the margin, or the trial has no negative slack (then the
+    /// root scan finds no root and says so): the pass goes on.
+    Acts,
+    /// A negative slack and no clock period to take the margin from: the gate does not apply.
+    NoPeriod,
+    /// The trial misses by less than the margin: the worst slack, the slack the gate asks for
+    /// and the period, in ps.
+    Within { worst: f64, need: f64, period: f64 },
+}
+
+/// The margin gate. `worst` is the worst slack of the trial in ps (`None` with no timed
+/// endpoint), `period` the longest clock period in ps and `margin` the share of it that the
+/// trial must miss by. `in_ps` (a fault of the tests) reads the margin as ps.
+fn margin_gate(worst: Option<f64>, period: Option<f64>, margin: f64, in_ps: bool) -> Margin {
+    let Some(worst) = worst.filter(|w| *w < 0.0) else {
+        return Margin::Acts;
+    };
+    let Some(period) = period else {
+        return Margin::NoPeriod;
+    };
+    let need = -(if in_ps { margin } else { margin * period });
+    if worst < need || margin <= 0.0 {
+        Margin::Acts
+    } else {
+        Margin::Within {
+            worst,
+            need,
+            period,
+        }
     }
 }
 
@@ -397,5 +488,26 @@ mod tests {
         assert!(-19_999 > is_root_below(2, 10_000));
         assert_eq!(is_root_below(0, 10_000), 0);
         assert_eq!(is_root_below(-3, 10_000), 0);
+    }
+
+    /// The gate: the margin is a share of the period, a miss of exactly the margin is within
+    /// it, a met trial and a margin of 0 go on, and no period is its own outcome.
+    #[test]
+    fn the_margin_gate_reads_the_margin_as_a_share_of_the_period() {
+        let p = Some(1000.0);
+        let within = |worst: f64| Margin::Within {
+            worst,
+            need: -100.0,
+            period: 1000.0,
+        };
+        assert_eq!(margin_gate(Some(-100.1), p, 0.10, false), Margin::Acts);
+        assert_eq!(margin_gate(Some(-100.0), p, 0.10, false), within(-100.0));
+        assert_eq!(margin_gate(Some(-3.0), p, 0.10, false), within(-3.0));
+        assert_eq!(margin_gate(Some(-3.0), p, 0.0, false), Margin::Acts);
+        assert_eq!(margin_gate(Some(5.0), p, 0.10, false), Margin::Acts);
+        assert_eq!(margin_gate(None, p, 0.10, false), Margin::Acts);
+        assert_eq!(margin_gate(Some(-3.0), None, 0.10, false), Margin::NoPeriod);
+        // the fault: 0.10 ps, so a miss of 3 ps is beyond it
+        assert_eq!(margin_gate(Some(-3.0), p, 0.10, true), Margin::Acts);
     }
 }

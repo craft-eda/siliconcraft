@@ -196,6 +196,13 @@ pub struct Faults {
     /// [`crate::late_cofactor::late_cofactor_in`] ranks a root by its arrival gain, not capped
     /// at its negative slack.
     pub late_gain_uncapped: bool,
+    /// [`crate::late_cofactor::late_cofactor_in`] charges a select signal nothing for its
+    /// readers: a root is judged on its unit levels alone.
+    pub late_fanout_free: bool,
+    /// [`crate::late_cofactor::late_cofactor_in`] counts only the select gates of the root as
+    /// the readers of its select signal: not the gates of the roots committed before, nor the
+    /// readers the signal had.
+    pub late_fanout_per_root: bool,
     /// A sweep ([`crate::fraig::fraig_in`]) merges a node with its representative on the strength
     /// of the simulation alone: a pair is taken as proved without a SAT call.
     pub sweep_unproved: bool,

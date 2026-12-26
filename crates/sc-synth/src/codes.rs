@@ -372,6 +372,10 @@ pub const SYN0939: Code = Code::note("SYN0939");
 pub const SYN0940: Code = Code::error("SYN0940");
 /// The pass `relax_area` has no `fx` in its script for the don't-care step.
 pub const SYN0941: Code = Code::note("SYN0941");
+/// The pass `late_cofactor` made no change: the trial map misses by less than the margin.
+pub const SYN0945: Code = Code::note("SYN0945");
+/// The pass `late_cofactor` ran without its margin gate: the constraints have no clock period.
+pub const SYN0946: Code = Code::note("SYN0946");
 
 /// A rebuilt adder region differs from the region it replaces.
 pub const SYN1401: Code = Code::error("SYN1401");
@@ -1434,7 +1438,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0930,
         summary: "what the pass late_cofactor did in a module",
-        explanation: "The pass `late_cofactor` of the stage `logic_opt` (knob `logic_opt.late_cofactor`) maps the Bit IR once in a trial, times it with the step model and takes as roots the nodes that a register, a port or a cell reads whose net misses its required time by at least `logic_opt.late_cofactor_min_miss` gate units. The arrivals are the unit levels of the Bit IR, or with `logic_opt.late_cofactor_unit_levels` off the arrivals of the trial map in gate units. Each root is cofactored on the late signal that gives it the earliest arrival: the root becomes a select on that signal between the two cofactors. The trials are ranked by their gain (the arrival gain, at most the negative slack) per gate made and committed until the budget of gates of the module is used. The message names the module and has the latest arrival of a root before and after in gate units, the roots, the trials with a gain, the worst slack of a root in fs, the roots replaced, the rounds, the gain in fs, the gates made, the roots left for the budget, the roots whose commit did not keep the gain and the windows over the bound. Severity: note.",
+        explanation: "The pass `late_cofactor` of the stage `logic_opt` (knob `logic_opt.late_cofactor`) maps the Bit IR once in a trial, times it with the step model and takes as roots the nodes that a register, a port or a cell reads whose net misses its required time by at least `logic_opt.late_cofactor_min_miss` gate units. The arrivals are the unit levels of the Bit IR, or with `logic_opt.late_cofactor_unit_levels` off the arrivals of the trial map in gate units. Each root is cofactored on the late signal that gives it the earliest arrival: the root becomes a select on that signal between the two cofactors. The trials are ranked by their gain (the arrival gain, at most the negative slack) per gate made and committed until the budget of gates of the module is used. The message names the module and has the latest arrival of a root before and after in gate units, the roots, the trials with a gain, the worst slack of a root in fs, the roots replaced, the rounds, the gain in fs, the gates made, the roots left for the budget, the roots whose commit did not keep the gain, the roots left because the readers of their select signal took the gain below the least gain (counted in each round that tried them, with the most readers of the select signal of a replaced root, counted before the old cone of the root goes) and the windows over the bound. Severity: note.",
     },
     CodeInfo {
         code: SYN0931,
@@ -1485,6 +1489,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0941,
         summary: "the pass relax_area has no fx in its script: the don't-care step has nowhere to run",
         explanation: "The pass `relax_area` runs the entries before it once more with the don't-care step of `fx` on, and none of those entries is `fx`, so the second run has no don't-care step. The adder regions with a constant operand still end and the script still runs. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0945,
+        summary: "the pass late_cofactor made no change: the trial map misses by less than the margin",
+        explanation: "The pass `late_cofactor` of the stage `logic_opt` acts only when the worst slack of its trial map is below minus `logic_opt.late_cofactor_margin` of the longest clock period. A design that misses by less is within reach of the steps after the map, and the selects of the pass would cost area and run time there for no gain. The pass made no gate and left the Bit IR as it was. The message has the worst slack, the slack the gate asks for and the period. Set the knob to 0 to let the pass act on any miss. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0946,
+        summary: "the pass late_cofactor ran without its margin gate: no clock period",
+        explanation: "The margin gate of the pass `late_cofactor` is a share of the longest clock period (`logic_opt.late_cofactor_margin`). The trial map has a negative slack and the constraints have no clock with a period, so there is no period to take the share from: the gate does not apply and the pass acts on every root that misses by the least miss. Severity: note.",
     },
     CodeInfo {
         code: SYN1401,

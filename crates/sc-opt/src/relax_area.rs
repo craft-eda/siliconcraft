@@ -16,7 +16,8 @@
 //!   is not a number: an endpoint with no slack is not in the figure;
 //! - the decision ([`decide`]): the worst slack must be at least `logic_opt.relax_area_margin`
 //!   of the clock period. The period is the longest period of the clocks of the constraints
-//!   (`crate::trial_map::worst_and_period`, shared with the pass `late_cofactor`): the timer view gives no period for the
+//!   (`crate::trial_map::worst_and_period`, shared with the pass `late_cofactor`): the timer
+//!   view gives no period for the
 //!   capture clock of one endpoint without a walk of every endpoint, and the gate needs a slack
 //!   of at least the margin times the period, so the longest period asks for the most slack,
 //!   which is the strict choice (the least period would be lenient for an endpoint of a slower

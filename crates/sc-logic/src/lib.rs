@@ -92,7 +92,9 @@ pub use cofactor::{CANDIDATES, CofactorParams, CofactorStats, cofactor_in};
 pub use expand_xor::expand_xor_in;
 pub use fraig::{FraigParams, fraig_in};
 pub use functional_reduction::{FrParams, FrStats, functional_reduction_in};
-pub use late_cofactor::{LateError, LateParams, LateRoot, LateStats, late_cofactor_in};
+pub use late_cofactor::{
+    LateError, LateParams, LateRoot, LateStats, SelectCharge, late_cofactor_in,
+};
 #[cfg(any(test, feature = "testing"))]
 pub use net::from_aig;
 pub use net::{Gate, Kind, NetError, Prices, isomorphic, reachable_gates, simulate};

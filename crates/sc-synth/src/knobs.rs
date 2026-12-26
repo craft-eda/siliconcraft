@@ -282,6 +282,10 @@ sc_api::knobs! {
         /// slack in the trial map is smaller than this many gate units is no root, so a design
         /// within reach of its period is left as it is.
         late_cofactor_min_miss: i64 = 2, range(0, 1000), proposed, experimental, semantic;
+        /// The share of the longest clock period that the worst slack of the trial map must
+        /// miss by for `late_cofactor` to act (0.10 is 10 % of the period); with a smaller miss
+        /// the pass changes nothing and gives the note `SYN0945`. 0 lets it act on any miss.
+        late_cofactor_margin: f64 = 0.10, range(0.0, 10.0), measured("ibex.minimal and cv32e40p.default on ASAP7 and ibex.minimal on sky130, five perturbed periods at each of seven points, the trial miss of each against the pass on and off, docs/design/frontend-and-synthesis/timing-driven/late-cofactoring, section Evidence, The margin gate"), experimental, semantic;
         /// After the default pipeline of the stage `logic_opt`, apply the area forms where a trial
         /// map shows slack: when the worst slack of the trial is at least
         /// `relax_area_margin` of the longest clock period, the adders and carry chains with an
