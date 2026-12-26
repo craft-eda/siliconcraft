@@ -14,7 +14,8 @@
 //!   them, holds the expected output of that block. `cargo xtask examples --bless` writes it;
 //!   `cargo xtask examples` (run by `cargo xtask ci`) fails with a diff when it differs. An
 //!   `out` block that does not follow a `run` block this way is an error. `--bless` never
-//!   changes `exit=`.
+//!   changes `exit=`. It does not record an example that ends with another exit status than
+//!   expected, or that prints nothing where the page has an output; it reports both as failures.
 //! - ` ```toml write title="out/flow.toml" ` is written to that file before the next `run`
 //!   block. The path must be relative, start with `out/`, have only plain components and pass
 //!   no symbolic link.
@@ -681,7 +682,8 @@ fn page(root: &Path, bin: Option<&Path>, path: &Path, bless: bool) -> Result<(us
                 );
             }
             let actual = normalise(&raw, &rootstr);
-            if code.code() != Some(want) {
+            let ended_as_expected = code.code() == Some(want);
+            if !ended_as_expected {
                 failures.push(format!(
                     "{name}:{at}: exit status is {code}, expected {want}; output:\n{}",
                     shown(&actual)
@@ -700,7 +702,14 @@ fn page(root: &Path, bin: Option<&Path>, path: &Path, bless: bool) -> Result<(us
                     expected.push('\n');
                 }
                 if expected != actual {
-                    if bless {
+                    if bless && !ended_as_expected {
+                        failures.push(format!("{name}:{at}: not recorded, the command failed"));
+                    } else if bless && actual.is_empty() {
+                        failures.push(format!(
+                            "{name}:{at}: not recorded, the output is empty and the page has one; \
+                             empty the `out` block by hand if that is intended"
+                        ));
+                    } else if bless {
                         edits.push((n.start, n.end, actual));
                     } else {
                         failures.push(format!(
@@ -780,6 +789,14 @@ pub fn run(root: &Path, bless: bool, only: Option<&str>) -> Result<()> {
         )?;
         ran += n;
         failures.extend(f);
+    }
+    if !failures.is_empty() && bless {
+        bail!(
+            "{} failure(s), and these examples were not recorded (files of the run: {}):\n\n{}",
+            failures.len(),
+            work.dir().display(),
+            failures.join("\n")
+        );
     }
     if !failures.is_empty() {
         bail!(
@@ -971,7 +988,8 @@ mod tests {
     #[test]
     fn mismatch_fails_with_a_diff_and_bless_fixes_it() {
         let body = format!(
-            "{SETUP}{}{}",
+            "{SETUP}{}{}{}",
+            fence("toml write title=\"out/a.toml\"", "k = 1"),
             fence("sh run", "ls out"),
             fence("text out", "wrong")
         );
@@ -979,14 +997,53 @@ mod tests {
         let (_, failures) = page(dir.path(), None, &p, false).unwrap();
         assert_eq!(failures.len(), 1);
         assert!(failures[0].contains("- wrong"), "{}", failures[0]);
-        // `out/` is empty, so the actual output is empty and bless writes an empty block.
         let (_, failures) = page(dir.path(), None, &p, true).unwrap();
         assert_eq!(failures.len(), 0);
         let text = std::fs::read_to_string(&p).unwrap();
-        assert!(text.contains("```text out\n```"), "{text}");
+        assert!(text.contains("```text out\na.toml\n```"), "{text}");
         assert!(!text.contains("wrong"));
         let (_, failures) = page(dir.path(), None, &p, false).unwrap();
         assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn bless_does_not_record_a_failed_command() {
+        let body = format!(
+            "{SETUP}{}{}{}{}{}",
+            fence("sh run", "ls out/missing"),
+            fence("text out", "good"),
+            fence("toml write title=\"out/new\"", "k = 1"),
+            fence("sh run", "ls out"),
+            fence("text out", "old")
+        );
+        let (dir, p) = fixture(&body);
+        let (n, f) = page(dir.path(), None, &p, true).unwrap();
+        assert_eq!((n, f.len()), (3, 2), "{f:?}");
+        assert!(f[0].contains("exit status is"), "{}", f[0]);
+        assert!(
+            f[1].contains("not recorded, the command failed"),
+            "{}",
+            f[1]
+        );
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("```text out\ngood\n```"), "{text}");
+        // The other example of the page is still recorded.
+        assert!(text.contains("```text out\nnew\n```"), "{text}");
+    }
+
+    #[test]
+    fn bless_does_not_replace_an_output_by_nothing() {
+        let body = format!(
+            "{SETUP}{}{}",
+            fence("sh run", "ls out"),
+            fence("text out", "good")
+        );
+        let (dir, p) = fixture(&body);
+        let (_, f) = page(dir.path(), None, &p, true).unwrap();
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!(f[0].contains("output is empty"), "{}", f[0]);
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("```text out\ngood\n```"), "{text}");
     }
 
     #[test]
