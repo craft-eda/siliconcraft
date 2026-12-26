@@ -25,6 +25,7 @@ use sc_cmd_base::BuildId;
 use sc_cmd_base::parse_set;
 use sc_worker::Workers;
 
+use crate::args::Leaf;
 use crate::plain::PlainOut;
 use crate::view::View;
 use crate::{Host, Io, text};
@@ -222,7 +223,7 @@ fn run_script(
     reg: Registry,
     build: BuildId,
     workers: Result<Workers, Diagnostic>,
-    m: &ArgMatches,
+    m: &Leaf<'_>,
     host: &Host,
     notes: Vec<Diagnostic>,
     file: &str,
@@ -251,7 +252,7 @@ fn run_tcl(
     reg: Registry,
     build: BuildId,
     workers: Result<Workers, Diagnostic>,
-    m: &ArgMatches,
+    m: &Leaf<'_>,
     host: &Host,
     notes: Vec<Diagnostic>,
     file: &str,
@@ -405,12 +406,8 @@ fn cancel_on_signals(
 }
 
 /// The `--set` values of `m`.
-pub(crate) fn sets(m: &ArgMatches) -> Result<Vec<(String, sc_api::knob::KnobValue)>, Diagnostic> {
-    m.get_many::<String>("set")
-        .into_iter()
-        .flatten()
-        .map(|a| parse_set(a))
-        .collect()
+pub(crate) fn sets(m: &Leaf<'_>) -> Result<Vec<(String, sc_api::knob::KnobValue)>, Diagnostic> {
+    m.set.iter().map(|a| parse_set(a)).collect()
 }
 
 /// `siliconcraft run`.
@@ -418,7 +415,7 @@ pub(crate) fn run(
     reg: Registry,
     build: BuildId,
     workers: Result<Workers, Diagnostic>,
-    m: &ArgMatches,
+    m: &Leaf<'_>,
     host: &Host,
     notes: Vec<Diagnostic>,
     io: &mut Io,

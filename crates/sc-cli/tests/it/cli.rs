@@ -693,6 +693,29 @@ fn backend_fallback_warns() {
     assert!(err.contains("warning[KRN0001]"), "{err}");
 }
 
+/// `--set` before a subcommand and after it: all of them count, the later one wins (#1854).
+#[test]
+fn set_of_every_level_counts_and_the_later_one_wins() {
+    let gpu = "kernel.backend.demo=gpu";
+    let cpu = "kernel.backend.demo=cpu";
+    let seed = "run.seed=1";
+    for (args, warns) in [
+        (&["--set", gpu, "t", "backend", "--set", seed][..], true),
+        (&["t", "--set", gpu, "backend", "--set", seed], true),
+        (&["--set", seed, "t", "backend", "--set", gpu], true),
+        (&["--set", cpu, "t", "backend", "--set", gpu], true),
+        (&["--set", gpu, "t", "backend", "--set", cpu], false),
+    ] {
+        let (code, _, err) = go(args);
+        assert_eq!(code, 0, "{args:?}: {err}");
+        assert_eq!(err.contains("warning[KRN0001]"), warns, "{args:?}: {err}");
+    }
+    // A bad value of the outer level is not dropped either.
+    let (code, _, err) = go(&["--set", "no.such=1", "t", "backend", "--set", seed]);
+    assert_eq!(code, 1);
+    assert!(err.contains("no.such"), "{err}");
+}
+
 #[test]
 fn hermetic_backend_fallback_is_error() {
     let (code, _, err) = go(&[

@@ -4,8 +4,9 @@
 //! This module owns process commands and the actual build version.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 
-use clap::{Arg, ArgAction, Command, ValueHint, value_parser};
+use clap::{Arg, ArgAction, ArgMatches, Command, ValueHint, value_parser};
 use sc_api::command_line::{
     CommandDescriptor, STATUS_NOTICE, command_root, registry_branch, registry_leaf,
 };
@@ -131,6 +132,72 @@ fn help_command() -> Command {
                 .num_args(0..)
                 .help("A command, `knob` and a knob name, `pass` and a pass name, or a built-in command such as `run`"),
         )
+}
+
+/// The matches of the subcommand that runs, with the `--set` values of the whole line.
+pub(crate) struct Leaf<'a> {
+    matches: &'a ArgMatches,
+    /// The `--set` values, see [`sets_of_every_level`].
+    pub(crate) set: Vec<String>,
+}
+
+impl<'a> Leaf<'a> {
+    /// `matches` are those of the last subcommand of `line`.
+    #[allow(clippy::expect_used, reason = "both trees accept the same lines")]
+    pub(crate) fn new(
+        matches: &'a ArgMatches,
+        reg: &Registry,
+        build: &BuildId,
+        line: &[OsString],
+    ) -> Self {
+        let set = if matches.contains_id("set") {
+            sets_of_every_level(command(reg, build), line).expect("the line parsed before")
+        } else {
+            Vec::new()
+        };
+        Self { matches, set }
+    }
+}
+
+impl std::ops::Deref for Leaf<'_> {
+    type Target = ArgMatches;
+
+    fn deref(&self) -> &ArgMatches {
+        self.matches
+    }
+}
+
+/// The `--set` values of `args`, in the order of the line: those before a subcommand, then those
+/// after it, so the later one wins. clap keeps the values of one level only for a global
+/// argument, so this reads the line again with one `--set` per level of the tree `cmd`. `None`
+/// if the line does not parse.
+fn sets_of_every_level(cmd: Command, args: &[OsString]) -> Option<Vec<String>> {
+    let set = cmd
+        .get_arguments()
+        .find(|a| a.get_id() == "set")?
+        .clone()
+        .global(false);
+    let matches = set_per_level(cmd.mut_arg("set", |a| a.global(false)), &set)
+        .try_get_matches_from(args)
+        .ok()?;
+    let mut out = Vec::new();
+    let mut level = Some(&matches);
+    while let Some(m) = level {
+        out.extend(m.get_many::<String>("set").into_iter().flatten().cloned());
+        level = m.subcommand().map(|(_, sub)| sub);
+    }
+    Some(out)
+}
+
+/// Gives every subcommand below `cmd` its own `set`.
+fn set_per_level(cmd: Command, set: &Arg) -> Command {
+    let names: Vec<String> = cmd
+        .get_subcommands()
+        .map(|c| c.get_name().to_owned())
+        .collect();
+    names.into_iter().fold(cmd, |cmd, name| {
+        cmd.mut_subcommand(name, |c| set_per_level(c.arg(set.clone()), set))
+    })
 }
 
 /// The `siliconcraft` command tree: the built-ins `run`, `help`, `explain`, `tiles` and (with the `tui`
