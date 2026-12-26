@@ -2779,10 +2779,10 @@ impl Lower<'_, '_> {
                 Some(d) => (d.get(&sym).cloned().unwrap_or_else(|| base.clone()), true),
                 None if full => {
                     // No value takes this operand, so what it holds changes neither rail. The text
-                    // says what the design has there, and synthesis reads the same text: with
-                    // another value gold gets a term that the netlist has not. A dead default
-                    // that leaves a bit unassigned says nothing about it and is no latch.
-                    let dead = dead_branch.as_ref().and_then(|b| b.get(&sym));
+                    // says what the design has there (the dead default, or the value from before the
+                    // case), and synthesis reads the same text: with another value gold gets a term
+                    // that the netlist has not. A bit without a value there is no latch.
+                    let dead = dead_branch.as_ref().map(|b| b.get(&sym).unwrap_or(&base));
                     let whole = |s: &&SymState| {
                         let bits = s.assigned.iter().zip(&written_any);
                         bits.into_iter().all(|(a, w)| *a || !*w)

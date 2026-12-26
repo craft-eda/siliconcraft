@@ -210,6 +210,34 @@ fn a_dead_default_is_the_operand_that_no_value_takes() {
     );
 }
 
+/// The same where the default assigns nothing: the variable has the value from before the case there, and
+/// only without one the last item stands in.
+#[test]
+fn an_empty_dead_default_has_the_value_from_before_the_case() {
+    let m = model("comb_case_dead_default");
+    let nodes = &m.modules[m.top.index()].nodes;
+    let op = |s: SigId| nodes.iter().find(|n| n.out == s).map(|n| &n.op);
+    // For each select its default operand: a constant, or whether it is the last item.
+    let mut found = Vec::new();
+    for n in nodes.iter().filter(|n| matches!(n.op, Op::Select { .. })) {
+        let [.., last, default] = n.args[..] else {
+            panic!("{n:?}")
+        };
+        found.push(match op(default) {
+            Some(Op::Const(bits)) => bits.to_string(),
+            _ if default == last => "last item".to_owned(),
+            other => format!("{other:?}"),
+        });
+    }
+    found.sort();
+    assert_eq!(found, ["4'b0101", "4'b0110", "last item"]);
+    // No value of the selector shows it, an x bit included.
+    for name in ["a", "b", "c"] {
+        let y = |s: &str| out(&m, &[("s", s), ("d", "0011")], name);
+        assert_eq!([y("0"), y("1"), y("x")], ["0011", "1100", "xxxx"], "{name}");
+    }
+}
+
 #[test]
 fn a_checked_case_on_a_constant_runs_its_one_item() {
     let m = model("comb_case_const_checked");
