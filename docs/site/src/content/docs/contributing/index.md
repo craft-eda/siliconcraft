@@ -328,15 +328,15 @@ Without `force`, a run with no changed input reports that and creates no VM.
 `ci.yml` (push to `main`, merge queue, manual) and `nightly.yml` run the gate on standard VMs of the project above. The three jobs `launch`, `ci` and `cleanup` have one task each:
 
 - `launch` (hosted runner, workload identity) asks GitHub for a JIT runner config with the label `gce-ci-<run id>-<attempt>` (the App token of the benchmark workflow), runs `cargo xtask cloud vm create --profile ci` and waits for the runner to register. A stockout or the cap (below) stops the run with a message; a re-run later starts a new VM.
-- `ci` runs on the VM, which takes this one job and shuts down.
-- `cleanup` (hosted runner, `if: always()`) runs `cargo xtask cloud vm delete`. The maximum run duration of the profile (90 minutes) deletes a VM that `cleanup` missed.
+- `ci` runs on the VM, which takes this one job and shuts down. In `nightly.yml` it is the full gate and then the frontend check, on one VM: two of them beside the benchmark VM need 550 GB of disk.
+- `cleanup` (hosted runner, `if: always()`) runs `cargo xtask cloud vm delete`. The maximum run duration of the profile (2 hours) deletes a VM that `cleanup` missed.
 
 The profiles are a table in `xtask-cloud/src/profile.rs` (the command takes `--profile`, default `bench`):
 
 | Profile | Machine | Boot disk | Cache disk | Run limit | VMs at once |
 | --- | --- | --- | --- | --- | --- |
 | `bench` | `n4d-standard-16`, spot | Debian 13 | `sc-bench-cache` | 4 h | 1 |
-| `ci` | `n4d-highcpu-32`, standard | the newest image of the family `sc-ci-cache`, else Debian 13 (a note says so) | none | 90 min | 3 |
+| `ci` | `n4d-highcpu-32`, standard | the newest image of the family `sc-ci-cache`, else Debian 13 (a note says so) | none | 2 h | 3 |
 
 `create` lists the VMs with the label `profile=<name>` and refuses (`created=false`, `cause=cap` in `GITHUB_OUTPUT`) when the profile has its maximum running. A stopped VM does not count. The boot disk of a CI VM is deleted with it: nothing a run writes survives it, except through the image.
 

@@ -1,7 +1,8 @@
 name: nightly
 
-# The full gate and the frontend check, each on its own standard VM of Compute Engine (profile `ci`,
-# see `ci.yml`). After a green full run on main, the VM of that run becomes the new cache image
+# The full gate, then the frontend check, on one standard VM of Compute Engine (profile `ci`, see
+# `ci.yml`): two VMs beside the benchmark VM are over the Hyperdisk quota of the region. After a
+# green full gate on main, the VM of that run becomes the new cache image
 # of the family `sc-ci-cache`: the nightly on main is the only writer of the image.
 
 on:
@@ -27,13 +28,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    strategy:
-      fail-fast: false
-      matrix:
-        job: [full, frontend]
     env:
-      VM_NAME: sc-ci-n${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.job }}
-      RUNNER_LABEL: gce-ci-n-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.job }}
+      VM_NAME: sc-ci-n${{ github.run_id }}-${{ github.run_attempt }}
+      RUNNER_LABEL: gce-ci-n-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,10 +88,14 @@ jobs:
   full-ci:
     needs: launch
     # The whole workspace, the native workstation included.
-    runs-on: gce-ci-n-${{ github.run_id }}-${{ github.run_attempt }}-full
-    timeout-minutes: 85
+    runs-on: gce-ci-n-${{ github.run_id }}-${{ github.run_attempt }}
+    timeout-minutes: 115
     permissions:
       contents: read
+    # The outcome of the full gate alone: a failed frontend check holds back neither the docs nor
+    # the cache image.
+    outputs:
+      full: ${{ steps.full.outcome }}
     env:
       # sccache cannot cache incremental builds.
       CARGO_INCREMENTAL: "0"
@@ -104,7 +105,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: nix develop -c cargo xtask cache --gcroots --synth
-      - run: nix develop -c cargo xtask ci --full --no-test-cache
+      - id: full
+        run: nix develop -c cargo xtask ci --full --no-test-cache
       # Safety net: merges pushed with `[skip ci]` do not run the publish job of ci.yml, and this
       # run builds the docs of the whole workspace.
       - if: github.ref == 'refs/heads/main'
@@ -113,36 +115,29 @@ jobs:
           name: docs-site
           path: docs/site/dist
           retention-days: 1
-
-  frontend-check:
-    needs: launch
-    # The real slang worker: builds it in `.#synth` and compares its output with the fixtures.
-    # The runner needs Landlock (Linux 5.13 or later, with landlock in the active LSM list): the
-    # worker denies itself file access and exits with 4 without it.
-    runs-on: gce-ci-n-${{ github.run_id }}-${{ github.run_attempt }}-frontend
-    timeout-minutes: 85
-    permissions:
-      contents: read
-    env:
-      # sccache cannot cache incremental builds.
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: nix develop .#synth -c cargo xtask frontend check
-      - run: nix develop .#synth -c cargo xtask equiv kinds --check
-      - run: nix develop .#synth -c cargo xtask equiv check
+      # The frontend check, also after a failed gate. The real slang worker: builds it in `.#synth`
+      # and compares its output with the fixtures. The runner needs Landlock (Linux 5.13 or later,
+      # with landlock in the active LSM list): the worker denies itself file access and exits with
+      # 4 without it.
+      - if: ${{ !cancelled() }}
+        run: nix develop .#synth -c cargo xtask frontend check
+      - if: ${{ !cancelled() }}
+        run: nix develop .#synth -c cargo xtask equiv kinds --check
+      - if: ${{ !cancelled() }}
+        run: nix develop .#synth -c cargo xtask equiv check
       # The certificate check with the real certifaiger, CaDiCaL and lrat-trim.
-      - run: nix develop .#synth -c cargo xtask equiv cert-real
-      - run: nix develop .#synth -c cargo xtask frontend corpus
+      - if: ${{ !cancelled() }}
+        run: nix develop .#synth -c cargo xtask equiv cert-real
+      - if: ${{ !cancelled() }}
+        run: nix develop .#synth -c cargo xtask frontend corpus
       # The manifests of both corpora match their packages.
-      - run: nix develop .#synth -c cargo xtask bench corpus manifest --check --all-corpora
+      - if: ${{ !cancelled() }}
+        run: nix develop .#synth -c cargo xtask bench corpus manifest --check --all-corpora
 
   # The write token never reaches a VM: the site is pushed from a hosted runner.
   publish:
     needs: full-ci
-    if: github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && needs.full-ci.outputs.full == 'success' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -168,7 +163,7 @@ jobs:
           commit-message: "docs(site): publish generated documentation"
 
   cleanup:
-    needs: [launch, full-ci, frontend-check]
+    needs: [launch, full-ci]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -176,8 +171,7 @@ jobs:
       contents: read
       id-token: write
     env:
-      FULL_VM: sc-ci-n${{ github.run_id }}-${{ github.run_attempt }}-full
-      FRONTEND_VM: sc-ci-n${{ github.run_id }}-${{ github.run_attempt }}-frontend
+      VM_NAME: sc-ci-n${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -202,16 +196,12 @@ jobs:
       # Only a green full run on main writes the image, from the VM that ran it. The command
       # stops the VM first; the delete below removes it and its disk.
       - name: Build the cache image
-        if: needs.full-ci.result == 'success' && github.ref == 'refs/heads/main'
+        if: needs.full-ci.outputs.full == 'success' && github.ref == 'refs/heads/main'
         run: >
           nix develop -c cargo xtask cloud image create --profile ci
-          --project "$GCP_PROJECT" --zone "$GCP_ZONE" --from "$FULL_VM"
-      - name: Delete the VMs
+          --project "$GCP_PROJECT" --zone "$GCP_ZONE" --from "$VM_NAME"
+      - name: Delete the VM
         if: always()
-        # Both deletes run even when the first fails, so one failure leaves no VM behind.
-        run: |
-          status=0
-          for vm in "$FULL_VM" "$FRONTEND_VM"; do
-            nix develop -c cargo xtask cloud vm delete --project "$GCP_PROJECT" --zone "$GCP_ZONE" --name "$vm" || status=1
-          done
-          exit "$status"
+        run: >
+          nix develop -c cargo xtask cloud vm delete
+          --project "$GCP_PROJECT" --zone "$GCP_ZONE" --name "$VM_NAME"
