@@ -1,7 +1,7 @@
 //! The plan of one net: the gates with a violation, bottom layer first, each fixed by a hop
 //! (or left with a reason).
 //!
-//! The method is the tree cutting of Su and Chang [`su07-obstacles`]: a gate whose partial net
+//! The method is the tree cutting of Su and Chang (`su07-obstacles` in the reference list): a gate whose partial net
 //! is over its limit gets a cut as far from the gate as the limit allows, because the farther
 //! the cut, the more metal lies behind it (and so the more other gates it also relieves). The
 //! paper bounds a length on a tree with one limit per gate; here the limit is a ratio of the

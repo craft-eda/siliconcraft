@@ -7,7 +7,7 @@
 //! `openroad-drt-dr`); the violations that remain are the markers of the later rows. The same
 //! split is made here:
 //!
-//! - [`plan`] finds the changed nets from the metal: a net with a pin that no access via of the
+//! - `plan` finds the changed nets from the metal: a net with a pin that no access via of the
 //!   metal reaches, a net whose pins the metal does not join, a net with metal that joins none of
 //!   its pins, a net with no metal. Their metal is dropped; every other net keeps its metal
 //!   shape by shape, with the pin points it ends at.
