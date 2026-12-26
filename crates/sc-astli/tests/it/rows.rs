@@ -1,0 +1,147 @@
+//! An element of an array picked or written by an index: an op on the array of rows, where the
+//! place is a product that keeps all its bits, and a shift by the place otherwise.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+
+use sc_word::{Bits, Evaluator, OpId, OpKind, StrId, ValueId, WModuleId, WordIr};
+
+use crate::elaborate::{one, print};
+
+/// The output `y` of the top for the inputs, by name.
+fn run(ir: &WordIr, m: WModuleId, inputs: &[(&str, u64)]) -> u64 {
+    let ops = ir.ops_of(m);
+    let name = |op: OpId| ir.str(StrId::new(ir.op_attr(op)[0]));
+    let free: Vec<(ValueId, Bits)> = ops
+        .iter()
+        .filter(|op| ir.op_kind(**op) == OpKind::Input)
+        .map(|op| {
+            let value = ValueId::new(ir.op_results(*op).start);
+            let given = inputs.iter().find(|(n, _)| *n == name(*op)).unwrap().1;
+            let bits = Bits::from_u64(ir.value_width(value), given).unwrap();
+            (value, bits)
+        })
+        .collect();
+    let values = Evaluator::new(ir, m).unwrap().eval(&free).unwrap();
+    let output = ops
+        .iter()
+        .find(|op| ir.op_kind(**op) == OpKind::Output && name(**op) == "y")
+        .unwrap();
+    let value = ir.op_args(*output)[0];
+    let (_, value) = values.iter().find(|(v, _)| *v == value).unwrap();
+    assert!(value.is_known(), "{value:?}");
+    value
+        .bits
+        .words()
+        .iter()
+        .rev()
+        .fold(0, |a, w| a << 32 | u64::from(*w))
+}
+
+#[test]
+fn an_element_is_read_and_written_as_a_row() {
+    let done = one(
+        "module t (input logic [3:0][3:0] a, input logic [1:0] i, j, output logic [3:0][3:0] y);
+  always_comb begin
+    y = a;
+    y[j] = a[i];
+  end
+endmodule
+",
+    )
+    .unwrap();
+    let text = print(&done.ir);
+    assert!(text.contains("array_get"), "{text}");
+    assert!(text.contains("array_inject"), "{text}");
+    assert!(!text.contains("shl") && !text.contains("shiftx"), "{text}");
+    for (i, j, y) in [(0, 3, 0x1321), (3, 0, 0x4324), (2, 1, 0x4331)] {
+        let inputs = [("a", 0x4321), ("i", i), ("j", j)];
+        assert_eq!(run(&done.ir, done.tops[0], &inputs), y, "a[{i}] to {j}");
+    }
+}
+
+/// `i * 2'd2` has two bits, so the place of `i == 2` is 0 and not 4: no row.
+#[test]
+fn a_place_that_loses_its_top_bits_is_no_row() {
+    let done = one(
+        "module t (input logic [7:0] a, input logic [1:0] i, output logic [1:0] y);
+  assign y = a[i * 2'd2 +: 2];
+endmodule
+",
+    )
+    .unwrap();
+    let text = print(&done.ir);
+    assert!(text.contains("shiftx"), "{text}");
+    assert!(!text.contains("array_get"), "{text}");
+    // 0b11_10_01_00: the row 0 for i of 0 and 2, the row 1 for i of 1 and 3.
+    for (i, y) in [(0, 0), (1, 1), (2, 0), (3, 1)] {
+        assert_eq!(
+            run(&done.ir, done.tops[0], &[("a", 0b1110_0100), ("i", i)]),
+            y
+        );
+    }
+}
+
+/// The place is a product, but with another number than the width of the part.
+#[test]
+fn a_part_of_an_element_is_no_row() {
+    let done = one(
+        "module t (input logic [7:0] a, input logic i, output logic [1:0] y);
+  assign y = a[i * 4 +: 2];
+endmodule
+",
+    )
+    .unwrap();
+    for (i, y) in [(0, 0b00), (1, 0b10)] {
+        let inputs = [("a", 0b1110_0100), ("i", i)];
+        assert_eq!(run(&done.ir, done.tops[0], &inputs), y);
+    }
+}
+
+/// A write that is not at a multiple of its width goes through a mask, and what falls off the
+/// end is dropped.
+#[test]
+fn a_part_at_any_place_is_shifted() {
+    let done = one("module t (input logic [7:0] a, input logic [2:0] i, input logic [2:0] d, output logic [7:0] y);
+  always_comb begin
+    y = a;
+    y[i +: 3] = d;
+  end
+endmodule
+")
+    .unwrap();
+    let text = print(&done.ir);
+    assert!(
+        text.contains("shl") && !text.contains("array_inject"),
+        "{text}"
+    );
+    for (i, y) in [(0, 0b1111_1101), (4, 0b1101_1111), (7, 0b1111_1111)] {
+        let inputs = [("a", 0xff), ("i", i), ("d", 0b101)];
+        assert_eq!(run(&done.ir, done.tops[0], &inputs), y, "at {i}");
+    }
+}
+
+/// `astli` writes an extension as a concatenation. A constant 0 of the source above a value is
+/// the same function, so it is one too.
+#[test]
+fn an_extension_is_one_op() {
+    let done = one("module t (input logic signed [3:0] a, input logic [3:0] b,
+          output logic [7:0] y, z, u, output logic [4:0] v, w);
+  assign y = 8'(a);
+  assign u = 8'(signed'(a ^ 4'sd1));
+  assign z = 8'(b);
+  assign v = {b[2], b};
+  assign w = {1'b1, b};
+endmodule
+")
+    .unwrap();
+    let text = print(&done.ir);
+    let count = |op: &str| text.matches(op).count();
+    assert_eq!(
+        (count("= sext"), count("= zext"), count("= concat")),
+        (2, 1, 2),
+        "{text}"
+    );
+    for (a, y) in [(0b0111, 0x07), (0b1000, 0xf8)] {
+        assert_eq!(run(&done.ir, done.tops[0], &[("a", a), ("b", 0)]), y);
+    }
+}
