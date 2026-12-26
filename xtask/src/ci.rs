@@ -108,7 +108,7 @@ fn selection(root: &Path, mode: &Mode) -> Result<Selection> {
         Mode::Light => unreachable!("a light run selects no crate"),
         Mode::Affected { base } => {
             if let Some(b) = affected::resolve_base(base.as_deref()) {
-                let changed = affected::changed_files(&b)?;
+                let changed = affected::changed_files(&b, &ws)?;
                 eprintln!("ci: affected since {b}: {} changed file(s)", changed.len());
                 return Ok(report(affected::select(&ws, &changed)));
             }

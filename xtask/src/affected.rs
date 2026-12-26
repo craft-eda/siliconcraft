@@ -46,6 +46,16 @@ const STACK_PREFIX: &str = "xtask-stack/";
 /// metadata (licence, links, description, publishing): it changes no build.
 pub const CARGO_TOML_METADATA: &str = "Cargo.toml (metadata only)";
 
+/// The name `changed_files` gives a change of the root `Cargo.toml` that touches only package
+/// metadata and the `members` and `default-members` lists of `[workspace]`: a crate that joins or
+/// leaves brings its own manifest.
+pub const CARGO_TOML_MEMBERS: &str = "Cargo.toml (workspace members)";
+
+/// The start of the name `changed_files` gives a change of `Cargo.lock` that only adds or removes
+/// workspace members or changes their dependency lists: the member names follow, separated by
+/// `, `, and the name ends with `)`. `select` takes them as changed crates.
+pub const LOCK_MEMBERS_PREFIX: &str = "Cargo.lock (workspace members: ";
+
 /// The package keys that change no build.
 const METADATA_KEYS: [&str; 11] = [
     "authors",
@@ -62,8 +72,9 @@ const METADATA_KEYS: [&str; 11] = [
 ];
 
 /// Files at the root that only the always-run checks read.
-const TEXT_ONLY: [&str; 18] = [
+const TEXT_ONLY: [&str; 19] = [
     CARGO_TOML_METADATA,
+    CARGO_TOML_MEMBERS,
     "CODE_OF_CONDUCT.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
@@ -203,6 +214,18 @@ fn owner<'a>(ws: &'a Workspace, path: &str) -> Option<&'a Package> {
         .max_by_key(|p| p.dir.len())
 }
 
+/// The file behind a name that `changed_files` gives to a local change of `Cargo.toml` or
+/// `Cargo.lock`: a crate that includes the real file as an external input needs the change.
+fn real_file(f: &str) -> &str {
+    if f == CARGO_TOML_METADATA || f == CARGO_TOML_MEMBERS {
+        "Cargo.toml"
+    } else if f.starts_with(LOCK_MEMBERS_PREFIX) {
+        "Cargo.lock"
+    } else {
+        f
+    }
+}
+
 /// The selection for the changed files (paths relative to the root, with `/`).
 pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
     let mut full = Vec::new();
@@ -213,6 +236,13 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
     let mut stack = false;
     let has = |name: &str| ws.packages.iter().any(|p| p.name == name);
     for f in changed {
+        let real = real_file(f);
+        if let Some(names) = f
+            .strip_prefix(LOCK_MEMBERS_PREFIX)
+            .and_then(|r| r.strip_suffix(')'))
+        {
+            seeds.extend(names.split(", ").filter(|n| has(n)).map(str::to_owned));
+        }
         if FULL_FILES.contains(&f.as_str()) || FULL_PREFIXES.iter().any(|p| f.starts_with(p)) {
             full.push(format!("{f} changes every build"));
             continue;
@@ -225,7 +255,7 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
             seeds.insert(p.name.clone());
             mapped = true;
         }
-        for (_, krate) in ws.external_inputs.iter().filter(|(p, _)| p == f) {
+        for (_, krate) in ws.external_inputs.iter().filter(|(p, _)| p == real) {
             seeds.insert(krate.clone());
             mapped = true;
         }
@@ -254,7 +284,7 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
             seeds.insert("xtask-stack".to_owned());
             mapped = true;
         }
-        if TEXT_ONLY.contains(&f.as_str()) {
+        if TEXT_ONLY.contains(&f.as_str()) || f.starts_with(LOCK_MEMBERS_PREFIX) {
             mapped = true;
         }
         if !mapped {
@@ -463,12 +493,12 @@ fn normalise(path: &Path) -> PathBuf {
 
 /// The files that changed since `base` (a commit, or the merge base of it and HEAD), including
 /// the working tree and untracked files; paths relative to the root. Renames list both names.
-pub fn changed_files(base: &str) -> Result<Vec<String>> {
+pub fn changed_files(base: &str, ws: &Workspace) -> Result<Vec<String>> {
     let mut out = BTreeSet::new();
-    let root_manifest_meta = || -> bool {
-        let old = cmd::output("git", &["show", &format!("{base}:Cargo.toml")]);
-        let new = std::fs::read_to_string("Cargo.toml");
-        matches!((old, new), (Ok(o), Ok(n)) if metadata_only(&o, &n))
+    let root_manifest = || -> Option<&'static str> {
+        let old = cmd::output("git", &["show", &format!("{base}:Cargo.toml")]).ok()?;
+        let new = std::fs::read_to_string("Cargo.toml").ok()?;
+        manifest_change(&old, &new)
     };
     for args in [
         vec!["diff", "--name-only", "--no-renames", base],
@@ -480,36 +510,178 @@ pub fn changed_files(base: &str) -> Result<Vec<String>> {
             }
         }
     }
-    if out.contains("Cargo.toml") && root_manifest_meta() {
+    if out.contains("Cargo.lock") {
+        let old = cmd::output("git", &["show", &format!("{base}:Cargo.lock")]);
+        let new = std::fs::read_to_string("Cargo.lock");
+        if let (Ok(o), Ok(n)) = (old, new)
+            && let Some(members) = lock_members_only(&o, &n, &|name, removed| {
+                if removed {
+                    removed_member(base, name)
+                } else {
+                    ws.packages.iter().any(|p| p.name == name)
+                }
+            })
+        {
+            out.remove("Cargo.lock");
+            out.insert(format!("{LOCK_MEMBERS_PREFIX}{})", members.join(", ")));
+        }
+    }
+    if out.contains("Cargo.toml")
+        && let Some(label) = root_manifest()
+    {
         out.remove("Cargo.toml");
-        out.insert(CARGO_TOML_METADATA.to_owned());
+        out.insert(label.to_owned());
     }
     Ok(out.into_iter().collect())
 }
 
-/// Two versions of a manifest differ only in package metadata ([`METADATA_KEYS`] of `[package]`
-/// and `[workspace.package]`). A text that is not TOML is a build change.
-pub fn metadata_only(old: &str, new: &str) -> bool {
-    fn strip(text: &str) -> Option<toml::Table> {
+/// Whether the package `name`, absent from the current lock, was a workspace member at `base`:
+/// a manifest of that package name that no `exclude` entry of the root manifest covers. A package
+/// that cannot be found is no member.
+fn removed_member(base: &str, name: &str) -> bool {
+    let root = cmd::output("git", &["show", &format!("{base}:Cargo.toml")]).unwrap_or_default();
+    let excluded: Vec<String> = root
+        .parse::<toml::Table>()
+        .ok()
+        .and_then(|t| {
+            let list = t.get("workspace")?.get("exclude")?.as_array()?.clone();
+            Some(
+                list.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    let pattern = format!("^name = \"{name}\"$");
+    let Ok(hits) = cmd::output(
+        "git",
+        &[
+            "grep",
+            "-l",
+            "-E",
+            "-e",
+            &pattern,
+            base,
+            "--",
+            "*Cargo.toml",
+        ],
+    ) else {
+        return false;
+    };
+    hits.lines().any(|line| {
+        let path = line.strip_prefix(&format!("{base}:")).unwrap_or(line);
+        if excluded.iter().any(|e| path.starts_with(&format!("{e}/"))) {
+            return false;
+        }
+        let Ok(text) = cmd::output("git", &["show", &format!("{base}:{path}")]) else {
+            return false;
+        };
+        text.parse::<toml::Table>()
+            .ok()
+            .and_then(|t| t.get("package")?.get("name")?.as_str().map(|n| n == name))
+            .unwrap_or(false)
+    })
+}
+
+/// The workspace members that two versions of `Cargo.lock` differ in, when that is all they differ
+/// in: a package without `source` that `is_member` accepts is added or removed (`removed` is
+/// true when it is only in the old lock), or its `dependencies` list changed. A package without
+/// `source` is not always a member (the excluded `third-party` packages are path packages too).
+/// `None` when any package with a `source` (registry or git) is added, removed or changed, when
+/// a changed package is no member, when two packages share a name and version, when any other
+/// field differs, or when a text cannot be read.
+pub fn lock_members_only(
+    old: &str,
+    new: &str,
+    is_member: &dyn Fn(&str, bool) -> bool,
+) -> Option<Vec<String>> {
+    type Pkgs = BTreeMap<(String, String), toml::Table>;
+    fn read(text: &str) -> Option<(toml::Table, Pkgs)> {
         let mut t: toml::Table = text.parse().ok()?;
-        let tables = [t.get_mut("package")];
-        for table in tables.into_iter().flatten() {
-            if let Some(table) = table.as_table_mut() {
-                for k in METADATA_KEYS {
-                    table.remove(k);
-                }
+        let list = match t.remove("package") {
+            Some(toml::Value::Array(a)) => a,
+            Some(_) => return None,
+            None => Vec::new(),
+        };
+        let mut pkgs = Pkgs::new();
+        for p in list {
+            let toml::Value::Table(p) = p else {
+                return None;
+            };
+            let name = p.get("name")?.as_str()?.to_owned();
+            let version = p.get("version")?.as_str()?.to_owned();
+            // The same name and version twice (registry and path, say) cannot be told apart.
+            if pkgs.insert((name, version), p).is_some() {
+                return None;
             }
         }
-        if let Some(ws) = t.get_mut("workspace").and_then(|w| w.as_table_mut())
-            && let Some(pkg) = ws.get_mut("package").and_then(|p| p.as_table_mut())
-        {
+        Some((t, pkgs))
+    }
+    let (old_top, old) = read(old)?;
+    let (new_top, new) = read(new)?;
+    if old_top != new_top {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    for key in old.keys().chain(new.keys()) {
+        let (a, b) = (old.get(key), new.get(key));
+        if a == b {
+            continue;
+        }
+        if a.into_iter().chain(b).any(|p| p.contains_key("source")) {
+            return None;
+        }
+        if let (Some(a), Some(b)) = (a, b) {
+            let strip = |p: &toml::Table| {
+                let mut p = p.clone();
+                p.remove("dependencies");
+                p
+            };
+            if strip(a) != strip(b) {
+                return None;
+            }
+        }
+        if !is_member(&key.0, b.is_none()) {
+            return None;
+        }
+        names.insert(key.0.clone());
+    }
+    Some(names.into_iter().collect())
+}
+
+/// How two versions of the root manifest differ, when no build changes: only in package metadata
+/// ([`CARGO_TOML_METADATA`]), or also in the `members` and `default-members` lists of
+/// `[workspace]` ([`CARGO_TOML_MEMBERS`]; a crate that joins or leaves brings its own manifest).
+/// `None` for any other difference or a text that is not TOML.
+pub fn manifest_change(old: &str, new: &str) -> Option<&'static str> {
+    if strip_manifest(old, false)? == strip_manifest(new, false)? {
+        Some(CARGO_TOML_METADATA)
+    } else if strip_manifest(old, true)? == strip_manifest(new, true)? {
+        Some(CARGO_TOML_MEMBERS)
+    } else {
+        None
+    }
+}
+
+fn strip_manifest(text: &str, members: bool) -> Option<toml::Table> {
+    let mut t: toml::Table = text.parse().ok()?;
+    if let Some(table) = t.get_mut("package").and_then(|p| p.as_table_mut()) {
+        for k in METADATA_KEYS {
+            table.remove(k);
+        }
+    }
+    if let Some(ws) = t.get_mut("workspace").and_then(|w| w.as_table_mut()) {
+        if let Some(pkg) = ws.get_mut("package").and_then(|p| p.as_table_mut()) {
             for k in METADATA_KEYS {
                 pkg.remove(k);
             }
         }
-        Some(t)
+        if members {
+            ws.remove("members");
+            ws.remove("default-members");
+        }
     }
-    matches!((strip(old), strip(new)), (Some(a), Some(b)) if a == b)
+    Some(t)
 }
 
 /// The commit to diff against: the merge base of `base` (default `origin/main`) and HEAD, or
@@ -616,6 +788,149 @@ mod tests {
             names(&sel(&ws, &["crates/lib/tests/it/a.rs"])),
             ["equiv", "lib"]
         );
+    }
+
+    fn metadata_only(old: &str, new: &str) -> bool {
+        manifest_change(old, new) == Some(CARGO_TOML_METADATA)
+    }
+
+    /// Every package is a member, whether present or removed.
+    fn any(_: &str, _: bool) -> bool {
+        true
+    }
+
+    fn lock(pkgs: &[&str]) -> String {
+        format!("version = 4\n{}", pkgs.join("\n"))
+    }
+
+    const REG: &str = "[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+x\"\nchecksum = \"aa\"\n";
+
+    fn member(name: &str, deps: &[&str]) -> String {
+        let d: Vec<String> = deps.iter().map(|d| format!("\"{d}\"")).collect();
+        format!(
+            "[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\ndependencies = [{}]\n",
+            d.join(", ")
+        )
+    }
+
+    #[test]
+    fn the_pseudo_entries_still_select_the_crates_that_include_the_real_files() {
+        // xtask includes the root manifest (the default-members test) and the lock.
+        let ws = Workspace {
+            packages: vec![
+                pkg("sc-word", "crates/sc-word", &[]),
+                pkg("xtask", "xtask", &[]),
+            ],
+            external_inputs: vec![
+                ("Cargo.toml".to_owned(), "xtask".to_owned()),
+                ("Cargo.lock".to_owned(), "xtask".to_owned()),
+            ],
+        };
+        let lock = format!("{LOCK_MEMBERS_PREFIX}sc-word)");
+        for f in [CARGO_TOML_MEMBERS, CARGO_TOML_METADATA, lock.as_str()] {
+            let s = sel(&ws, &[f]);
+            assert!(!s.is_full(), "{f}");
+            assert!(s.changed.contains("xtask"), "{f}");
+        }
+        let s = sel(&ws, &[CARGO_TOML_MEMBERS, &lock]);
+        assert_eq!(names(&s), ["sc-word", "xtask"]);
+    }
+
+    #[test]
+    fn a_lock_that_adds_a_member_names_it() {
+        let old = lock(&[&member("sc-word", &[])]);
+        let new = lock(&[&member("sc-new", &["sc-word"]), &member("sc-word", &[])]);
+        assert_eq!(
+            lock_members_only(&old, &new, &any),
+            Some(vec!["sc-new".into()])
+        );
+        // The selection takes the name as a changed crate and adds its dependents.
+        let ws = Workspace {
+            packages: vec![
+                pkg("sc-word", "crates/sc-word", &[]),
+                pkg("sc-new", "crates/sc-new", &["sc-word"]),
+                pkg("sc-top", "crates/sc-top", &["sc-new"]),
+            ],
+            external_inputs: Vec::new(),
+        };
+        let s = sel(&ws, &[&format!("{LOCK_MEMBERS_PREFIX}sc-new)")]);
+        assert!(!s.is_full());
+        assert_eq!(names(&s), ["sc-new", "sc-top"]);
+    }
+
+    #[test]
+    fn a_lock_that_changes_a_member_dependency_list_names_the_member() {
+        let old = lock(&[&member("sc-app", &[]), &member("sc-word", &[])]);
+        let new = lock(&[&member("sc-app", &["sc-word"]), &member("sc-word", &[])]);
+        assert_eq!(
+            lock_members_only(&old, &new, &any),
+            Some(vec!["sc-app".into()])
+        );
+        let ws = small();
+        let s = sel(&ws, &[&format!("{LOCK_MEMBERS_PREFIX}sc-app)")]);
+        assert_eq!(names(&s), ["sc-app", "sc-cli", "xtask-stack"]);
+    }
+
+    #[test]
+    fn a_lock_with_a_registry_change_stays_full() {
+        let base = lock(&[&member("sc-word", &[])]);
+        let added = lock(&[&member("sc-word", &["serde"]), REG]);
+        assert_eq!(lock_members_only(&base, &added, &any), None);
+        let v1 = lock(&[&member("sc-word", &["serde"]), REG]);
+        let v2 = v1.replace("1.0.0", "1.0.1");
+        assert_eq!(lock_members_only(&v1, &v2, &any), None);
+        let sum = v1.replace("\"aa\"", "\"bb\"");
+        assert_eq!(lock_members_only(&v1, &sum, &any), None);
+        assert_eq!(lock_members_only(&added, &base, &any), None);
+    }
+
+    #[test]
+    fn a_lock_that_removes_a_member_names_it_and_a_non_member_stays_full() {
+        let old = lock(&[&member("sc-gone", &[]), &member("sc-word", &[])]);
+        let new = lock(&[&member("sc-word", &[])]);
+        let removed_member = |n: &str, removed: bool| n == "sc-gone" && removed;
+        assert_eq!(
+            lock_members_only(&old, &new, &removed_member),
+            Some(vec!["sc-gone".into()])
+        );
+        // An excluded path package has no `source` either: it is no member, so the lock is full.
+        assert_eq!(lock_members_only(&old, &new, &|_, _| false), None);
+        let add = lock(&[&member("rayon-core", &[]), &member("sc-word", &[])]);
+        let only_word = |n: &str, _: bool| n == "sc-word";
+        assert_eq!(lock_members_only(&new, &add, &only_word), None);
+        // A removed package is judged as removed, not as a current member.
+        assert_eq!(lock_members_only(&old, &new, &|_, removed| !removed), None);
+    }
+
+    #[test]
+    fn a_lock_with_a_package_listed_twice_stays_full() {
+        let dup = lock(&[&member("sc-word", &[]), &member("sc-word", &["x"])]);
+        let ok = lock(&[&member("sc-word", &[])]);
+        assert_eq!(lock_members_only(&ok, &dup, &any), None);
+        assert_eq!(lock_members_only(&dup, &ok, &any), None);
+    }
+
+    #[test]
+    fn an_unreadable_lock_stays_full() {
+        let ok = lock(&[&member("sc-word", &[])]);
+        assert_eq!(lock_members_only("not [ toml", &ok, &any), None);
+        assert_eq!(lock_members_only(&ok, "= = =", &any), None);
+        assert_eq!(
+            lock_members_only(&ok, &ok.replace("version = 4", "version = 5"), &any),
+            None
+        );
+        // The bare name stays a full run.
+        assert!(sel(&small(), &["Cargo.lock"]).is_full());
+    }
+
+    #[test]
+    fn a_member_list_change_of_the_root_manifest_is_not_a_build_change() {
+        let old = "[workspace]\nmembers = [\"a\"]\ndefault-members = [\"a\"]\n";
+        let new = "[workspace]\nmembers = [\"a\", \"b\"]\ndefault-members = [\"a\", \"b\"]\n";
+        assert!(!metadata_only(old, new));
+        assert_eq!(manifest_change(old, new), Some(CARGO_TOML_MEMBERS));
+        let dep = "[workspace]\nmembers = [\"a\"]\n[workspace.dependencies]\nx = \"1\"\n";
+        assert!(!metadata_only(old, dep));
     }
 
     #[test]
@@ -743,9 +1058,14 @@ mod tests {
     fn a_cargo_toml_change_of_metadata_only_is_not_a_build_change() {
         let old = "[workspace]\nmembers = [\"a\"]\n\n[workspace.package]\nedition = \"2024\"\nlicense = \"UNLICENSED\"\npublish = false\n";
         let meta = "[workspace]\nmembers = [\"a\"]\n\n[workspace.package]\nedition = \"2024\"\nlicense = \"Apache-2.0\"\nrepository = \"https://x\"\nhomepage = \"https://y\"\npublish = false\n";
-        let build = "[workspace]\nmembers = [\"a\", \"b\"]\n\n[workspace.package]\nedition = \"2024\"\nlicense = \"Apache-2.0\"\npublish = false\n";
+        let members = "[workspace]\nmembers = [\"a\", \"b\"]\n\n[workspace.package]\nedition = \"2024\"\nlicense = \"UNLICENSED\"\npublish = false\n";
+        let build = "[workspace]\nmembers = [\"a\"]\nresolver = \"3\"\n\n[workspace.package]\nedition = \"2024\"\nlicense = \"Apache-2.0\"\npublish = false\n";
         let edition = "[workspace]\nmembers = [\"a\"]\n\n[workspace.package]\nedition = \"2021\"\nlicense = \"UNLICENSED\"\npublish = false\n";
         assert!(metadata_only(old, meta));
+        assert!(!metadata_only(old, members));
+        assert_eq!(manifest_change(old, members), Some(CARGO_TOML_MEMBERS));
+        assert_eq!(manifest_change(old, meta), Some(CARGO_TOML_METADATA));
+        assert_eq!(manifest_change(old, build), None);
         assert!(!metadata_only(old, build));
         assert!(!metadata_only(old, edition));
         assert!(!metadata_only(old, "not toml ["));
