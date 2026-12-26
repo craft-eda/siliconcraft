@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { benchPageOf, benchSectionsPlugin, noteOf } from "../src/plugins/bench-sections.ts";
 import {
   RUNTIME_SECTIONS,
   STAGE_SECTIONS,
@@ -105,4 +106,53 @@ test("withStepEntries puts the steps as h3 entries under the Per step entry and 
   ]);
   assert.deepEqual(withStepEntries(toc, "asap7", []), toc);
   assert.deepEqual(withStepEntries([item("status")], "asap7", ["x"]), [item("status")]);
+});
+
+test("the result pages fold every h2 into a details and leave the method pages open", () => {
+  assert.equal(benchPageOf("/x/src/content/docs/benchmarks/corpus-cts.mdx"), "corpus-cts");
+  assert.equal(benchPageOf("/x/src/content/docs/benchmarks/run-time.mdx"), "run-time");
+  assert.equal(benchPageOf("/x/src/content/docs/benchmarks/corpus-method.md"), null);
+  assert.equal(benchPageOf("/x/src/content/docs/benchmarks/index.mdx"), null);
+  assert.equal(benchPageOf("/x/src/content/docs/guide/a.md"), null);
+  assert.equal(benchPageOf(undefined), null);
+  const plugin = benchSectionsPlugin((page, id) => (id === "status" ? `note of ${page} <b>` : undefined));
+  assert.equal(plugin({ fileURL: new URL("file:///x/src/content/docs/benchmarks/corpus-method.md") }), null);
+  const h = (text: string) => ({ type: "heading", depth: 2, text });
+  const para = { type: "paragraph" };
+  const [status, per, rest] = [h("Status"), h("Per step"), h("Changes and the rest")];
+  const root = { type: "root", children: [para, status, para, per, para, rest, para] };
+  const calls: [string, unknown, unknown][] = [];
+  const ctx = {
+    replaceNode: (n: unknown, r: unknown) => calls.push(["replace", n, r]),
+    insertAfter: (n: unknown, r: unknown) => calls.push(["after", n, r]),
+    textContent: (n: { text: string }) => n.text,
+  };
+  const p = plugin({ fileURL: new URL("file:///x/src/content/docs/benchmarks/corpus-cts.mdx") });
+  p!.after(root, ctx as never);
+  const values = (r: unknown) => (r as { type: string; value?: string }[]).map((x) => (x.type === "html" ? x.value : "<heading>"));
+  // The first section opens before its heading; the note is escaped and in the summary.
+  assert.deepEqual(values(calls[0]![2]), [
+    '<details class="bench-section"><summary>',
+    "<heading>",
+    '<span class="bench-section-note">note of corpus-cts &lt;b&gt;</span></summary>',
+  ]);
+  // The next sections close the one before and have no note.
+  assert.deepEqual(values(calls[1]![2]), ["</details>", '<details class="bench-section"><summary>', "<heading>", "</summary>"]);
+  assert.equal(values(calls[2]![2])[0], "</details>");
+  // The last section ends with the page, and the intro before the first h2 stays outside.
+  assert.deepEqual(calls[3], ["after", para, { type: "html", value: "</details>" }]);
+  assert.equal(calls.length, 4);
+  // A page with no h2 is left as it is.
+  const none: unknown[] = [];
+  p!.after({ type: "root", children: [para] }, { ...ctx, insertAfter: (...a: unknown[]) => none.push(a) } as never);
+  assert.deepEqual(none, []);
+});
+
+test("the Status summary names the stage page and the others have none", () => {
+  const seen: string[] = [];
+  const note = (s: { id: string }) => (seen.push(s.id), "3 ok");
+  assert.equal(noteOf("corpus-synth", "status", note), "3 ok");
+  assert.deepEqual(seen, ["synth"]);
+  assert.equal(noteOf("corpus-synth", "per-step", note), undefined);
+  assert.equal(noteOf("run-time", "status", note), undefined);
 });

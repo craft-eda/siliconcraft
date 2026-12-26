@@ -565,3 +565,40 @@
   color: var(--sl-color-gray-3);
   font-size: var(--sl-text-sm);
 }
+
+/* The collapsed sections of the result pages: the look of a Starlight `details` (its chevron and
+   side line), with the h2 inside the summary and a line of text beside it where the page has one
+   (`src/plugins/bench-sections.ts`). */
+.bench-section {
+  margin-top: 1.5rem;
+}
+.bench-section > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  padding-block: 0.25rem;
+}
+.bench-section > summary:focus-visible {
+  outline: 2px solid var(--sl-color-accent);
+  outline-offset: 2px;
+}
+.bench-section > summary .sl-heading-wrapper {
+  margin: 0;
+}
+.bench-section > summary h2 {
+  margin: 0;
+}
+.bench-section-note {
+  font-size: var(--sl-text-sm);
+  font-weight: 400;
+  color: var(--sl-color-gray-2);
+}
+/* A closed `details` does not print its content: in print every section shows. The script
+   `public/bench-sections.js` opens them too, for a browser without `::details-content`. */
+@media print {
+  .bench-section::details-content {
+    content-visibility: visible;
+    display: block;
+  }
+}

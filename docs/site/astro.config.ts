@@ -7,6 +7,7 @@ import starlightLinksValidator from "starlight-links-validator";
 import { fileURLToPath } from "node:url";
 import { citations } from "./src/plugins/citations.ts";
 import { codeLinks } from "./src/plugins/codes.ts";
+import { benchSections } from "./src/plugins/bench-sections.ts";
 import { guidePills } from "./src/plugins/guide-pills.ts";
 import { math } from "./src/plugins/math.ts";
 import { guideSidebar } from "./src/lib/guide-tree.ts";
@@ -35,6 +36,7 @@ export default defineConfig({
     codeLinks({ file: fileURLToPath(new URL("./generated/codes.json", import.meta.url)) }),
     math(),
     guidePills(),
+    benchSections(),
     starlight({
       title: "SiliconCraft",
       logo: { src: "../../assets/app-icon/siliconcraft.svg", replacesTitle: false },
@@ -54,6 +56,7 @@ export default defineConfig({
       head: [
         { tag: "script", attrs: { src: "/coverage-filter.js", defer: true } },
         { tag: "script", attrs: { src: "/mermaid-zoom.js", defer: true } },
+        { tag: "script", attrs: { src: "/bench-sections.js", defer: true } },
       ],
       sidebar: [
         { label: "Overview", items: [{ autogenerate: { directory: "overview" } }] },
