@@ -933,3 +933,122 @@ fn a_metavalue_beside_a_driven_bit_is_compared_as_the_value_it_is() {
     e("unsigned(a & '-') = 3", a, Out::Condition);
     e("unsigned(a & '-') /= 3", a, Out::Condition);
 }
+
+/// The conditions that `call` of `value`, which has the bit `b` in it, equals its result for
+/// `b = '1'`, and that it equals that result with `'0'` and `'1'` for the weak values.
+fn compared(ty: &str, value: &str, call: &dyn Fn(&str) -> String) -> [(String, Out, u32); 2] {
+    let of = |value: &str| {
+        let e = format!("({})", call(&format!("{ty}'({value})")));
+        if ty == "std_ulogic_vector" {
+            e
+        } else {
+            format!("std_ulogic_vector{e}")
+        }
+    };
+    let (e, one) = (of(value), of(&value.replace('b', "'1'")));
+    [one.clone(), format!("to_x01({one})")].map(|c| (format!("{e} = {c}"), Out::Condition, 1))
+}
+
+fn check_compared(results: Vec<(String, Out, u32)>) {
+    Case {
+        package: Package::Std,
+        results,
+        a: Logic,
+        b: Logic,
+        range: None,
+        values: [vec![0], Logic.all()],
+    }
+    .run();
+}
+
+/// The shifts, the rotations and `resize` copy the elements, so an `'H'` stays an `'H'` and does
+/// not equal `'1'`.
+#[test]
+fn a_moved_weak_value_or_metavalue_is_compared_as_the_value_it_is() {
+    let operators = ["sll", "srl", "rol", "ror"];
+    let mut calls: Vec<(&str, String)> = Vec::new();
+    for n in [-4, -2, -1, 0, 1, 2, 3, 5] {
+        for name in operators {
+            calls.push(("std_ulogic_vector", format!("\"{name}\"(@, {n})")));
+        }
+        for ty in ["unsigned", "signed"] {
+            for name in operators.into_iter().chain(["sla", "sra"]) {
+                calls.push((ty, format!("\"{name}\"(@, {n})")));
+            }
+            if n >= 0 {
+                for name in ["shift_left", "shift_right", "rotate_left", "rotate_right"] {
+                    calls.push((ty, format!("{name}(@, {n})")));
+                }
+                calls.push((ty, format!("resize(@, {})", n + 1)));
+                calls.push((ty, format!("resize(shift_left(@, 1), {})", n + 1)));
+            }
+        }
+    }
+    for value in ["b & \"HH\"", "'L' & b & 'H'", "\"HL\" & b", "\"-X\" & b"] {
+        let results = calls
+            .iter()
+            .flat_map(|(ty, call)| compared(ty, value, &|a| call.replace('@', a)));
+        check_compared(results.collect());
+    }
+}
+
+/// Every other operation reads a weak value as `'0'` or `'1'` and gives no weak value.
+#[test]
+fn the_result_for_a_weak_value_has_no_weak_value() {
+    let logical = [
+        "not @",
+        "@ and \"110\"",
+        "@ or \"010\"",
+        "@ xor \"011\"",
+        "@ nand \"110\"",
+        "@ nor \"010\"",
+        "@ xnor \"011\"",
+        "@ and '1'",
+        "'0' or @",
+    ];
+    let unsigned = [
+        "@ + 1",
+        "@ - \"001\"",
+        "@ * \"11\"",
+        "@ / 2",
+        "7 / (@ or \"001\")",
+        "@ rem 3",
+        "@ mod 3",
+    ];
+    let signed = [
+        "@ + 1",
+        "@ - \"001\"",
+        "@ * \"11\"",
+        "@ / 2",
+        "@ rem 3",
+        "-@",
+        "abs @",
+    ];
+    for value in ["b & \"HH\"", "'L' & b & 'H'", "\"HL\" & b"] {
+        let mut results = Vec::new();
+        for (ty, own) in [
+            ("std_ulogic_vector", &[][..]),
+            ("unsigned", &unsigned[..]),
+            ("signed", &signed[..]),
+        ] {
+            for call in logical.iter().chain(own) {
+                results.extend(compared(ty, value, &|a| call.replace('@', a)));
+            }
+            for op in ["and", "or", "xor", "nand", "nor", "xnor"] {
+                let e = format!("({op} {ty}'({value})) = '1'");
+                results.push((e, Out::Condition, 1));
+            }
+        }
+        results.push((
+            format!("to_integer(unsigned'({value})) = 7"),
+            Out::Condition,
+            1,
+        ));
+        results.push((
+            format!("to_integer(signed'({value})) = -1"),
+            Out::Condition,
+            1,
+        ));
+        check_compared(results);
+    }
+}

@@ -111,7 +111,8 @@ impl Adapter<'_> {
         let mut val = self.operation(call, e)?;
         let meta = std::mem::replace(&mut self.meta_operand, outer);
         // The result can have a metavalue where an operand has one. An operation that decides it
-        // sets the elements itself.
+        // sets the elements itself. So does one that copies elements, since only such a result
+        // can have a weak value: the bodies of all others read it as '0' or '1'.
         if val.logic.is_none() && meta && val.shape.flags().1 {
             val.logic = Some(vec![MAYBE; val.elements().len()]);
         }
@@ -864,6 +865,7 @@ impl Adapter<'_> {
             };
             return self.rotate(val, dim, shift == Shift::RotateLeft, n.unsigned_abs(), span);
         }
+        let logic = moved(&val, shift, count);
         let signed = shift == Shift::RightSigned;
         let flags = (signed || val.shape.flags().0, val.shape.flags().1);
         let a = self.fit(&val, dim.len, flags, span)?;
@@ -892,6 +894,7 @@ impl Adapter<'_> {
         };
         let loose = val.loose;
         Ok(Val {
+            logic,
             loose,
             ..self.packed_value(e, ty, val.shape)
         })
@@ -904,12 +907,18 @@ impl Adapter<'_> {
         if left == 0 {
             return Ok(val);
         }
+        let logic = val.odd().then(|| {
+            let mut logic = val.elements();
+            logic.rotate_left(left as usize);
+            logic
+        });
         let first = self.once(val, span)?;
         let second = self.again(&first);
         let low = self.low_bits(&first, 0, dim.len - left, span)?;
         let high = self.low_bits(&second, dim.len - left, left, span)?;
         let loose = first.loose;
         Ok(Val {
+            logic,
             loose,
             ..self.joined(vec![low, high], dim.len, first.shape, span)
         })
@@ -1048,6 +1057,28 @@ pub(super) fn resized(shape: &Shape, width: u32, signed: bool) -> Shape {
         },
         Shape::Array { .. } | Shape::Record { .. } => shape.clone(),
     }
+}
+
+/// [`Val::logic`] of `val` after a shift by `count` places, which copies the elements; none when
+/// none of them is odd.
+fn moved(val: &Val, shift: Shift, count: &Val) -> Option<Vec<u8>> {
+    if !val.odd() {
+        return None;
+    }
+    let old = val.elements();
+    let Node::Integer(n, _) = count.node else {
+        return Some(vec![MAYBE; old.len()]);
+    };
+    let n = usize::try_from(n.unsigned_abs()).map_or(old.len(), |n| n.min(old.len()));
+    let fill = match shift {
+        Shift::RightSigned => old.first().copied().unwrap_or(LOGIC_ZERO),
+        _ => LOGIC_ZERO,
+    };
+    let fill = vec![fill; n];
+    Some(match shift {
+        Shift::Left | Shift::LeftSigned => [&old[n..], &fill].concat(),
+        _ => [&fill, &old[..old.len() - n]].concat(),
+    })
 }
 
 /// How each element of `a` compares with that of `b` at its place.

@@ -42,7 +42,8 @@ No command uses the crate. VHDL designs are read through `sc-ghdl` and `sc-front
 | Conditional and selected assignment | Combinational procedure with an `if` chain or a `case` |
 | Predefined operators, `std_logic_1164`, `numeric_std`, `numeric_bit` | Operators of the exchange |
 
-A `case` without `others` has its last alternative as the default, since the choices cover every value. An alternative that only a metavalue such as `'X'` chooses is left out. 
+A `case` without `others` has its last alternative as the default, since the choices cover every value. An alternative that only a metavalue such as `'X'` chooses is left out.
+
 An operator of an IEEE package gives what the body of the package computes, with the same length and index range. An operand that an operator reads more than once is put on a net `$op0`, `$op1` and so on, unless it is a name or a part of one.
 
 The bits of the exchange have no `'-'`, `'L'` or `'H'`, so `exchange` follows the constant elements of each expression:
@@ -50,7 +51,8 @@ The bits of the exchange have no `'-'`, `'L'` or `'H'`, so `exchange` follows th
 - The predefined `=` and `/=` compare the values of the type, so `'-'` equals only `'-'`. The relations of the numeric packages are false with a metavalue in an operand, and `/=` is true.
 - In `?=`, `?/=` and `std_match` a `'-'` matches any value, on either side.
 - A comparison that depends on an element that is not known to be a metavalue is refused.
-- A signal or port carries only 0, 1, x and z. A `'-'` that is assigned to a signal is an x for each reader of the signal.
+- Shifts, rotations by a static number, `resize` and concatenations keep the elements, so an `'H'` stays an `'H'`. After a shift by a number that is not static every element is unknown when the operand has a metavalue or a weak value.
+- A signal or port carries only 0, 1, x and z. A `'-'` that is assigned to a signal is an x for each reader of the signal, and an `'H'` is a 1.
 
 Delays, concurrent assertions, PSL and attributes other than `keep` have no effect on the logic. Each use is a construct record that the lowering reports as ignored.
 

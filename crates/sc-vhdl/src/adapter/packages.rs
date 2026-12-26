@@ -4,9 +4,9 @@
 use downto::design::{self, DeclarationId, ExprId, Segment, SpanId, TypeKind, UnaryOp};
 use sc_frontend::exchange::model::{BinOp, UnaryOp as XUnary};
 
-use super::expr::{MAYBE, Node, Val};
+use super::expr::{MAX_WIDTH, MAYBE, Node, Val};
 use super::ops::{Logic, Relation, Shift, resized};
-use super::shape::{Class, Dim, Shape};
+use super::shape::{Class, Dim, LOGIC_ZERO, Shape};
 use super::{Adapter, R, Stop};
 
 /// The operators that divide.
@@ -511,6 +511,9 @@ impl Adapter<'_> {
         };
         match width {
             Some(0) => self.refuse(span, "resize to a null array"),
+            Some(width) if width > MAX_WIDTH => {
+                self.refuse(span, format!("value wider than {MAX_WIDTH} bits"))
+            }
             Some(width) => Ok(width),
             None => self.refuse(span, "resize to a length that is not static"),
         }
@@ -525,9 +528,21 @@ impl Adapter<'_> {
             return self.refuse(span, "resize of a null array");
         };
         let shape = resized(&val.shape, width, signed);
+        // The elements are copied, so a weak value stays one.
+        let logic = val.odd().then(|| {
+            let old = val.elements();
+            let sign = if signed { old[0] } else { LOGIC_ZERO };
+            let (new, kept) = (width as usize, width.min(len) as usize);
+            let mut logic = vec![sign; new - kept];
+            logic.extend(&old[old.len() - kept..]);
+            if signed {
+                logic[0] = sign;
+            }
+            logic
+        });
         if !signed || width >= len {
             let node = self.fit(&val, width, shape.flags(), span)?;
-            return Ok(self.exact(node, width, &val, shape));
+            return Ok(self.exact(node, width, &val, shape).with_logic(logic));
         }
         let val = self.once(val, span)?;
         let sign = self.low_bits(&val, len - 1, 1, span)?;
@@ -536,7 +551,7 @@ impl Adapter<'_> {
             let again = self.again(&val);
             items.push(self.low_bits(&again, 0, width - 1, span)?);
         }
-        Ok(self.joined(items, width, shape, span))
+        Ok(self.joined(items, width, shape, span).with_logic(logic))
     }
 }
 

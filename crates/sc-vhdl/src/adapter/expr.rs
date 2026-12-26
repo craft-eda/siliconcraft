@@ -86,7 +86,8 @@ impl Val {
         self.logic.iter().flatten().any(|&p| odd(p))
     }
 
-    /// Whether an element is or can be a value that is neither 0 nor 1.
+    /// Whether an element is or can be a metavalue. A weak value is none: an operation that
+    /// computes reads it as 0 or 1. Ask [`Val::odd`] about a result that copies elements.
     pub(super) fn has_meta(&self) -> bool {
         let meta = |p: u8| odd(p) && !LOGIC_WEAK.contains(&p);
         self.logic.iter().flatten().any(|&p| meta(p))

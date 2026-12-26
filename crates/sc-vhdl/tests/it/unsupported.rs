@@ -346,6 +346,15 @@ fn a_vector_that_is_too_wide_is_refused_where_it_is() {
     );
 }
 
+#[test]
+fn a_resize_to_a_length_that_is_too_wide_is_refused_before_it_is_made() {
+    let e = "resize(unsigned'(c & \"HH\"), 2147483647)";
+    statement(
+        &format!("k <= to_integer({e});"),
+        &[("value wider than 16777216 bits", e)],
+    );
+}
+
 /// The exchange has no place for a value that is `'-'`, `'L'` or driven, depending on another.
 #[test]
 fn a_comparison_with_a_value_that_can_be_a_metavalue_is_refused() {
@@ -354,6 +363,18 @@ fn a_comparison_with_a_value_that_can_be_a_metavalue_is_refused() {
     for (condition, want) in [
         ("a = (a and \"1-11\")", unsure),
         ("unsigned(a) = unsigned(not (b(2 downto 0) & '-'))", unsure),
+        (
+            "std_ulogic_vector(shift_left(unsigned'(c & \"HHH\"), n)) = a",
+            unsure,
+        ),
+        (
+            "a = std_ulogic_vector(shift_right(signed'(c & \"LLL\"), n))",
+            unsure,
+        ),
+        (
+            "a = \"sll\"(std_ulogic_vector'(c & \"HHH\"), 1)",
+            "comparison with the weak values 'L' and 'H'",
+        ),
         ("std_match(a, a or \"1-11\")", other),
         ("std_match(a, b(2 downto 0) & 'X')", other),
         (
