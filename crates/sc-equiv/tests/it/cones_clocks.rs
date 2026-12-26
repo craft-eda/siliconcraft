@@ -29,7 +29,12 @@ use sc_equiv::model::miter::{Miter, MiterSpec};
 use sc_equiv::model::rules::Rules;
 use sc_equiv::model::seq::{ClockPort, ClockSpec};
 
-use crate::cones_random::{Case, Count, R, Starts, draw_clocks, one, pattern, sweep, word};
+use sc_equiv::cones::Fault;
+use sc_equiv::cones::testing::check_models;
+
+use crate::cones_random::{
+    B, Case, Count, MUX, R, Starts, draw_clocks, model, one, pattern, sweep, word,
+};
 
 /// The clock ports of the modules.
 pub const PORTS: [&str; 2] = ["clk", "ck2"];
@@ -563,4 +568,51 @@ fn the_step_has_the_edges_in_the_next_values_only() {
         }
     }
     assert!(several > 10);
+}
+
+/// Two registers on two clocks that load `s ? x : a`, and an implementation with a free value in place of
+/// the x. The value for the x is a signal of the implementation, and the next value of the register there
+/// reads the edge of its clock, which the checker allows no value to read.
+#[test]
+fn a_value_of_an_undefined_bit_reads_no_edge() {
+    let side = |gold: bool| {
+        let mut b = B::new("top");
+        let clocks = PORTS.map(|p| b.input(p, 1));
+        let [rst, a, s] = ["rst", "a", "s"].map(|n| b.input(n, 1));
+        let zero = b.bit(Bit4::Zero);
+        for (k, clk) in clocks.into_iter().enumerate() {
+            let any = if gold {
+                b.bit(Bit4::X)
+            } else {
+                b.node(Op::Free, &[], 1)
+            };
+            let load = b.node(MUX, &[s, any, a], 1);
+            let next = b.node(MUX, &[rst, zero, load], 1);
+            let q = b.sig(1);
+            b.reg(&format!("q{k}"), clk, next, q);
+            b.output(&format!("y{k}"), q);
+        }
+        model(vec![b.0])
+    };
+    let spec = MiterSpec {
+        clock: both_ports(),
+        resets: vec![("rst".to_owned(), Level::High)],
+        reset_steps: 1,
+        start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
+    };
+    let faults = [Fault::OpenForFree];
+    let f = check_models(
+        &side(true),
+        &side(false),
+        &spec,
+        &Rules::exact(),
+        1,
+        &faults,
+    )
+    .unwrap();
+    assert_eq!(f.proved, [true, true], "{}", f.table);
+    let stats = f.files.check(&f.files.certificate, &f.proved);
+    assert!(stats.unwrap().chosen > 0);
 }

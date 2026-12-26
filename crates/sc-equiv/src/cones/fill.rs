@@ -391,6 +391,14 @@ struct Choice<'a> {
     nets: Arc<Nets>,
 }
 
+/// The inputs of the step that no value of an undefined bit may read, as the checker demands: the outputs
+/// of the cells that are not modelled and the edges of the clocks.
+fn not_read(step: &Step) -> impl Iterator<Item = u32> + '_ {
+    let outputs = step.boxes.iter().flat_map(|b| &b.outputs);
+    let edges = step.ticks.iter().map(|t| &t.input);
+    outputs.chain(edges).map(|l| l.var())
+}
+
 /// The gates that are counted in one task.
 const CHUNK: usize = 1 << 14;
 
@@ -447,14 +455,12 @@ impl Choice<'_> {
             return Ok(out);
         }
         // What a value may not read.
-        let mut cells = vec![false; own.len()];
-        for l in step.boxes.iter().flat_map(|b| &b.outputs) {
-            cells[l.var() as usize] = true;
-        }
+        let mut barred = vec![false; own.len()];
+        not_read(step).for_each(|v| barred[v as usize] = true);
         let reads =
             |of: &[bool]| view::run(step, &out.first, &mut view::Any, &mut |_, v| of[v as usize]);
-        let (cells, free) = (reads(&cells), reads(&own));
-        let may = (1..free.len()).filter(|v| free[*v] && !cells[*v]);
+        let (barred, free) = (reads(&barred), reads(&own));
+        let may = (1..free.len()).filter(|v| free[*v] && !barred[*v]);
         let may: Vec<u32> = may.map(number).collect();
         let all = |one: bool| {
             let form = if one { Form::One } else { Form::Zero };
@@ -492,7 +498,7 @@ impl Choice<'_> {
         let mut named: BTreeMap<u32, Lit> = BTreeMap::new();
         for (gold, imp) in registers.chain(compares).chain(ports) {
             let v = imp.var() as usize;
-            if !gold.is_const() && (imp.is_const() || out.first[v] && !cells[v]) {
+            if !gold.is_const() && (imp.is_const() || out.first[v] && !barred[v]) {
                 let same = if gold.is_negated() { !imp } else { imp };
                 named.entry(gold.var()).or_insert(same);
             }
@@ -996,9 +1002,8 @@ impl Choices {
             number((at >> 32) as usize % n)
         };
         let banned: BTreeSet<u32> = { step.undefined.iter() }
-            .chain(step.boxes.iter().flat_map(|b| &b.outputs))
-            .chain(step.ticks.iter().map(|t| &t.input))
             .map(|l| l.var())
+            .chain(not_read(step))
             .collect();
         let inputs = step.aig.inputs().map(|i| i.1);
         self.leaves = { step.imp.iter().map(|l| l.var()).chain(inputs) }
@@ -1055,9 +1060,7 @@ pub(super) fn choices(
     }
     let forms = choose(step, &|v| map.stands_for(v), seed)?;
     let mut banned = vec![false; step.aig.num_vars() as usize + 1];
-    for l in step.boxes.iter().flat_map(|b| &b.outputs) {
-        banned[l.var() as usize] = true;
-    }
+    not_read(step).for_each(|v| banned[v as usize] = true);
     for g in &step.gold {
         let v = g.latch.var();
         banned[v as usize] = map.stands_for(v).is_none();
