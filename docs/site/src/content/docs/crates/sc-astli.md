@@ -32,6 +32,7 @@ No command uses the crate. SystemVerilog designs are read through `sc-slang` and
 | Module with its parameter values | One module, callees first. The first of a definition has its name, the others get a suffix |
 | Port | One port for each element of an unpacked array and each member of an unpacked struct, named as by [sc-frontend](/crates/sc-frontend/) |
 | Register, latch | `reg`, `latch` with the name of its bits; a clock or reset of the other edge is inverted |
+| Latch that nothing reads, such as a variable that a process reads only after it writes it | Nothing |
 | Asynchronous reset | `reg` with a constant reset value; an undefined bit of it is 0, with a finding |
 | Array of instances | One instance for each element, `name[i]` |
 | Row of a value at an index | `array_get`; `shiftx` for a part that is not one row |

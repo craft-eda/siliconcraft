@@ -182,8 +182,7 @@ pub(super) fn build(build: &mut Build<'_>, md: &Module, name: &str) -> Made<Inte
         drivers: BTreeMap::new(),
     };
     let inputs = body.inputs()?;
-    let cuts = cuts(md);
-    let nodes = body.hold_nodes(&cuts)?;
+    let nodes = body.hold_nodes(&cuts(md), &read_latches(md))?;
     let instances = body.hold_instances()?;
     body.close_signals()?;
     body.values(&nodes)?;
@@ -211,6 +210,78 @@ fn cuts(md: &Module) -> Vec<BTreeSet<u64>> {
         }
     }
     cuts
+}
+
+/// Per node, whether it is a latch whose bits something reads. A variable that a combinational
+/// process reads only after it writes it holds a value that nothing sees, so it is no latch: the
+/// same reading as that of the lowering of the exchange. Each value is visited once.
+fn read_latches(md: &Module) -> Vec<bool> {
+    let mut latches: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut todo = Vec::new();
+    for (at, node) in md.nodes.iter().enumerate() {
+        match &node.kind {
+            NodeKind::Assign(value) => todo.push(*value),
+            NodeKind::Reg {
+                clock,
+                enable,
+                data,
+                reset,
+                ..
+            } => {
+                todo.extend([*clock, *data]);
+                todo.extend(*enable);
+                todo.extend(reset.map(|r| r.signal));
+            }
+            NodeKind::Latch { .. } => {
+                for part in &node.uses.writes {
+                    latches.entry(part.signal.index()).or_default().push(at);
+                }
+            }
+            NodeKind::Opaque(_) | NodeKind::Simulation => {}
+        }
+    }
+    let mut read = vec![false; md.nodes.len()];
+    if latches.is_empty() {
+        return read;
+    }
+    let connections = md.instances.iter().flat_map(|i| &i.connections);
+    todo.extend(connections.filter_map(|c| match c.link {
+        Link::In(value) => Some(value),
+        _ => None,
+    }));
+    let mut seen = vec![false; md.values.len()];
+    // The bits that are read and not followed yet. A port that is no input is read from outside.
+    let outside = md.ports.iter().filter(|p| p.direction != Direction::Input);
+    let mut runs: Vec<(usize, Run)> = outside
+        .map(|p| (p.signal.index(), (0, md[p.signal].width().unwrap_or(0))))
+        .collect();
+    loop {
+        while let Some((signal, (low, width))) = runs.pop() {
+            for &at in latches.get(&signal).into_iter().flatten() {
+                let node = &md.nodes[at];
+                let overlaps = node.uses.writes.iter().any(|part| match &part.bits {
+                    PartBits::Range(bits) => bits.start < low + width && low < bits.end,
+                    PartBits::All | PartBits::Some => true,
+                });
+                if let NodeKind::Latch { enable, data } = node.kind
+                    && overlaps
+                    && !std::mem::replace(&mut read[at], true)
+                {
+                    todo.extend([enable, data]);
+                }
+            }
+        }
+        let Some(value) = todo.pop() else {
+            return read;
+        };
+        if std::mem::replace(&mut seen[value.index()], true) {
+            continue;
+        }
+        match &md[value].op {
+            Op::Read { signal, low } => runs.push((signal.index(), (*low, md[value].width))),
+            op => slices::operands(op, |of| todo.push(of)),
+        }
+    }
 }
 
 impl Body<'_, '_> {
@@ -425,10 +496,14 @@ impl Body<'_, '_> {
 
     /// The placeholders of the nodes: an assignment is cut where the reads of its signal begin
     /// and end, from the lowest bit up; a register or a latch is one piece.
-    fn hold_nodes(&mut self, cuts: &[BTreeSet<u64>]) -> Made<Vec<Holes>> {
+    fn hold_nodes(&mut self, cuts: &[BTreeSet<u64>], read_latches: &[bool]) -> Made<Vec<Holes>> {
         let mut out = Vec::with_capacity(self.md.nodes.len());
-        for node in &self.md.nodes {
+        for (node, is_read) in self.md.nodes.iter().zip(read_latches) {
             let mut holes = Vec::new();
+            if matches!(node.kind, NodeKind::Latch { .. }) && !is_read {
+                out.push(holes);
+                continue;
+            }
             if matches!(node.kind, NodeKind::Simulation | NodeKind::Opaque(_)) {
                 for part in &node.uses.writes {
                     let name = &self.md[part.signal].name;
@@ -585,8 +660,11 @@ impl Body<'_, '_> {
                     // The reset value is made with the register.
                     roots.extend(reset.map(|r| all(r.signal)));
                 }
-                NodeKind::Latch { enable, data } => roots.extend([all(*enable), all(*data)]),
-                NodeKind::Opaque(_) | NodeKind::Simulation => {}
+                // One that nothing reads has no placeholder.
+                NodeKind::Latch { enable, data } if !holes.is_empty() => {
+                    roots.extend([all(*enable), all(*data)]);
+                }
+                NodeKind::Latch { .. } | NodeKind::Opaque(_) | NodeKind::Simulation => {}
             }
         }
         for connection in md.instances.iter().flat_map(|i| &i.connections) {
