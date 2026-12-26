@@ -41,6 +41,8 @@ pub(crate) mod stale;
 pub(crate) mod step_output;
 pub(crate) mod summary;
 pub(crate) mod synth;
+#[cfg(test)]
+pub(crate) mod testpkg;
 pub(crate) mod timing;
 pub(crate) mod utilisation;
 
@@ -311,8 +313,8 @@ pub enum Action {
         /// placement) against its RTL with `equiv.netlist`, as the steps `equiv_record` and
         /// `equiv` after `verilog`, with the clock and resets of `bench/corpus/pulp-equiv.toml`
         /// (a variant without an entry fails at `setup`). The verdict, statistics and report of
-        /// each check stay in `equiv/` of its log folder, also when the check fails. The PULP
-        /// corpus and the flow of ours only; not with the front modes.
+        /// each check stay in `equiv/` of its log folder, also when the check fails. The flow
+        /// of ours only; not with the front modes.
         #[arg(long, conflicts_with_all = ["front", "front_at", "min_search", "front_summary"])]
         equiv: bool,
         #[command(flatten)]
@@ -491,11 +493,6 @@ fn parse_timing_steps(list: &str, record: bool) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// The package directory.
-pub(crate) fn package() -> Result<PathBuf> {
-    crate::pulp::set::package()
-}
-
 /// Runs an action.
 #[allow(
     clippy::too_many_lines,
@@ -603,6 +600,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 macro_placer: macro_placer.clone(),
                 timing_steps: parse_timing_steps(timing_steps, *record)?,
                 buffer_order: pnr::resolve_order(*buffer_order, *flow, *kit, *front_summary),
+                buffer_order_given: buffer_order.is_some(),
                 rtl_trace: rtl_trace.then(Vec::new),
                 equiv: equiv.then_some(pnr::Equiv {
                     time_s: *equiv_time,
@@ -696,6 +694,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 macro_placer: None,
                 timing_steps: pnr::TIMING_STEPS.map(str::to_owned).to_vec(),
                 buffer_order: pnr::BufferOrder::Synthesis,
+                buffer_order_given: false,
                 rtl_trace: None,
                 equiv: None,
                 summary: None,

@@ -271,13 +271,8 @@ pub fn run(t: &super::Tools, names: &[String]) -> Result<()> {
     let sim = root.join(SIM);
 
     // The RTL of the variant, as the flow reads it.
-    let pkg = crate::pulp::package()?;
-    let dir = pkg.join("ibex/variants/minimal");
-    let list = crate::pulp::filelist::parse(
-        &std::fs::read_to_string(dir.join("filelist.f"))
-            .with_context(|| format!("cannot read {}/filelist.f", dir.display()))?,
-        &dir,
-    )?;
+    let pkg = crate::pulp::set::package()?;
+    let list = crate::pulp::rtl_bench::variant_of(root, DESIGN)?.file_list(&pkg)?;
 
     let versions = format!(
         "{}\n{}\n",

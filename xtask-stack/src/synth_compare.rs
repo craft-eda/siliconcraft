@@ -1641,7 +1641,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         kit_sclibs: kit.sclibs.clone(),
         buffering: kit.buffering,
         orfs: orfs.clone(),
-        pkg: crate::pulp::package()?,
+        pkg: crate::pulp::set::package()?,
     };
     let loadavg_start = load_average();
     let mut rows = Vec::new();
@@ -1699,27 +1699,18 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// `serial_link.default` of the checked-in manifest in the shape of the sweep, with the
-    /// manifest copied under `tmp`; `None` (skip the test) without the package of the corpus.
-    fn serial_link_package(tmp: &Path) -> Option<(PathBuf, Variant)> {
-        let pkg = std::env::var_os("SC_RTL_BENCH").map(PathBuf::from)?;
-        let manifest = tmp.join("bench/corpus/rtl-bench.toml");
-        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-        std::fs::copy(
-            crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"),
-            &manifest,
-        )
-        .unwrap();
+    /// `serial_link.default` of the fake package of the tests (`pulp::testpkg`) in the shape of
+    /// the sweep, with its manifest written under `tmp`.
+    fn serial_link_package(tmp: &Path) -> (PathBuf, Variant) {
+        let pkg = crate::pulp::testpkg::write(tmp);
         let v = crate::pulp::rtl_bench::variant_of(tmp, "serial_link.default").unwrap();
-        Some((pkg, v))
+        (pkg, v)
     }
 
     #[test]
     fn the_orfs_reference_constraint_text_has_the_overlay() {
         let tmp = tempfile::tempdir().unwrap();
-        let Some((pkg, v)) = serial_link_package(tmp.path()) else {
-            return;
-        };
+        let (pkg, v) = serial_link_package(tmp.path());
         let kit = crate::pulp::kit::BufferingKit {
             buffers: vec![],
             site: String::new(),
@@ -1743,9 +1734,7 @@ mod tests {
     #[test]
     fn the_judge_constraint_text_has_the_overlay() {
         let tmp = tempfile::tempdir().unwrap();
-        let Some((pkg, v)) = serial_link_package(tmp.path()) else {
-            return;
-        };
+        let (pkg, v) = serial_link_package(tmp.path());
         let text = judge_sdc_text(tmp.path(), &pkg, &v, "sky130_fd_sc_hd__buf_2", 10.0).unwrap();
         assert!(
             text.contains("create_generated_clock -name clk_slow"),

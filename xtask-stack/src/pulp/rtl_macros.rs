@@ -165,7 +165,7 @@ impl RtlMacroData {
     )]
     pub(crate) fn views(
         &self,
-        runner: &Runner,
+        runner: &dyn Fn() -> Result<Runner>,
         v: &rtl_bench::Variant,
         job: &Job,
         kit: Kit,
@@ -203,7 +203,7 @@ impl RtlMacroData {
         let tlef = kit_dir.join(&k.tech_lef);
         let tech = Tech::from_lef(&tlef, &profile)?;
         let rc = kit_tech_rc(kit)?;
-        let ex = exchange_of(runner, job)?;
+        let ex = exchange_of(&runner()?, job)?;
         std::fs::create_dir_all(dir)?;
         for row in rows
             .module

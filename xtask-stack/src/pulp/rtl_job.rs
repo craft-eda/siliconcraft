@@ -21,13 +21,13 @@ use crate::corpus::{Job, Macros, Runner};
 /// views.
 pub(crate) fn rtl_bench_job(
     root: &Path,
+    pkg: &Path,
     id: &str,
     with_slang_args: bool,
-    runner: &Runner,
+    runner: &dyn Fn() -> Result<Runner>,
     kit: Kit,
     stubs: bool,
 ) -> Result<(Job, Macros)> {
-    let pkg = crate::pulp::set::package()?;
     let manifest = crate::pulp::set::MANIFEST;
     let m = rtl_bench::Manifest::parse(&read(&root.join(manifest))?)?;
     let v = m
@@ -35,7 +35,7 @@ pub(crate) fn rtl_bench_job(
         .iter()
         .find(|v| v.id == id)
         .with_context(|| format!("{id} is not in {manifest}"))?;
-    let mut list = v.file_list(&pkg)?;
+    let mut list = v.file_list(pkg)?;
     let replaced = v.replacements_for(kit.technology());
     let corpus = root.join(filelist::CORPUS_DIR);
     let sources: Vec<filelist::Replace> = replaced
@@ -43,15 +43,8 @@ pub(crate) fn rtl_bench_job(
         .map(|r| r.source_of(&v.id))
         .chain(v.source_copy_replaces())
         .collect();
-    filelist::replace_sources_of(
-        rtl_bench::OVERLAY,
-        &mut list,
-        &sources,
-        &pkg,
-        &corpus,
-        &v.id,
-    )?;
-    let mut job = filelist::job_of("RTL_BENCH", &pkg, &list, &v.top)?;
+    filelist::replace_sources_of(rtl_bench::OVERLAY, &mut list, &sources, pkg, &corpus, &v.id)?;
+    let mut job = filelist::job_of("RTL_BENCH", pkg, &list, &v.top)?;
     if !sources.is_empty() {
         job.roots.push(format!("CORPUS={}", corpus.display()));
     }
@@ -70,13 +63,12 @@ pub(crate) fn rtl_bench_job(
         ));
     }
     let data = rtl_macros::RtlMacroData::builtin()?;
-    data.check_against(&m)?;
     let dir = root
         .join(crate::pulp::set::logs_dir())
         .join("views")
         .join(id);
     for r in &replaced {
-        r.check_also(&v.id, &pkg)?;
+        r.check_also(&v.id, pkg)?;
     }
     let skip: Vec<&str> = replaced.iter().map(|r| r.module.as_str()).collect();
     let mut views = data.views(runner, v, &job, Kit::Sky130, &dir, &skip)?;

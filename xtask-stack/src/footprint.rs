@@ -89,6 +89,7 @@ pub(crate) fn run_flow_to(root: &Path, f: &FlowRun, design: &str) -> Result<Path
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: crate::pulp::pnr::BufferOrder::Synthesis,
+            buffer_order_given: false,
             rtl_trace: None,
             summary: None,
         },

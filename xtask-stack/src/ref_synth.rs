@@ -386,7 +386,7 @@ pub fn inputs(
 /// and `-I` and `-D` of the list.
 fn pulp_inputs(root: &Path, id: &str) -> Result<Inputs> {
     use crate::pulp::{filelist, rtl_bench};
-    let pkg = crate::pulp::package()?;
+    let pkg = crate::pulp::set::package()?;
     let v = rtl_bench::variant_of(root, id)?;
     let mut list = v.file_list(&pkg)?;
     filelist::replace_sources_of(

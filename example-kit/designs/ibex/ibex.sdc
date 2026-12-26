@@ -1,5 +1,5 @@
-# The constraints of ibex.minimal on sky130 HD: the constraints of the PULP suite
-# (ibex/variants/minimal/asap7/default.sdc) in ns, with the clock period of 13 ns of the sky130
+# The constraints of ibex.minimal on sky130 HD: the constraints of the rtl-bench suite
+# (designs/ibex/constraints/minimal.asap7.sdc) in ns, with the clock period of 13 ns of the sky130
 # runs of the suite in the SiliconCraft benchmarks, and the input and output delays at a tenth of
 # the period, as in the suite. Written for the example kit.
 create_clock -name clk -period 13 [get_ports clk_i]

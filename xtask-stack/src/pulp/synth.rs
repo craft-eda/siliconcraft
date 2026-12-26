@@ -1020,6 +1020,8 @@ fn measure(
 #[derive(Clone, Copy)]
 struct Env<'a> {
     root: &'a Path,
+    /// The rtl-bench package (`SC_RTL_BENCH`).
+    pkg: &'a Path,
     exe: &'a Path,
     sc: &'a Path,
     /// The compiled libraries of the kit, in load order.
@@ -1050,6 +1052,7 @@ impl Env<'_> {
     fn input_env(&self) -> InputEnv<'_> {
         InputEnv {
             root: self.root,
+            pkg: self.pkg,
             kit: self.o.kit,
             sc: self.sc,
             sclibs: self.sclibs,
@@ -1815,6 +1818,8 @@ pub(crate) fn last_wins(sets: Vec<String>) -> Vec<String> {
 /// What a sweep gives the function that makes the inputs of a variant ([`variant_inputs`]).
 pub(crate) struct InputEnv<'a> {
     pub root: &'a Path,
+    /// The rtl-bench package (`SC_RTL_BENCH`).
+    pub pkg: &'a Path,
     pub kit: Kit,
     pub sc: &'a Path,
     /// The compiled libraries of the kit, in load order.
@@ -1855,10 +1860,10 @@ fn constraints_of(
     policy: &SdcPolicy,
     place: &dyn Fn(&str) -> Result<PathBuf>,
 ) -> Result<Constraints> {
-    let pkg = super::set::package()?;
+    let pkg = c.pkg;
     // The period the copy of a kit file takes, when it differs from the file's own.
     let sdc_ps = period.filter(|p| p.in_sdc).map(|p| p.ps);
-    Ok(if let Some(file) = rv.kit_sdc(&pkg) {
+    Ok(if let Some(file) = rv.kit_sdc(pkg) {
         // The design-rule steps build the timer, which refuses the driving cell of a kit that
         // does not have it (`TIM0205`). A kit with a reference cell reads the constraint file
         // with the driving cell and the load of that cell and the other values in the units of
@@ -1884,7 +1889,7 @@ fn constraints_of(
         }
     } else if !rv.sdc.is_empty() {
         Constraints {
-            files: rv.sdc_files(&pkg),
+            files: rv.sdc_files(pkg),
             variables: rv.sdc_variables_for(c.kit.technology()),
             skips: rv
                 .sdc_skips
@@ -1902,7 +1907,11 @@ fn constraints_of(
             ..Constraints::one(&path)
         }
     } else {
-        Constraints::one(&place(EMPTY_SDC)?)
+        bail!(
+            "{} has no constraint file and no clock period for {}: the flow has no clock to read",
+            v.id,
+            c.kit.id()
+        )
     })
 }
 
@@ -1915,7 +1924,7 @@ fn constraints_of(
 /// written for one kit (`*.asap7.sdc`): that one is read through [`timing::kit_sdc`] at the period
 /// of the kit (`period_ps`, the table period for sky130, or `--period-ps`) with the lines of the
 /// overlay of the corpus; a variant with no file gets one `create_clock` per clock at its period;
-/// one with neither gets an empty file. `place` writes the text of a file the flow reads as a
+/// one with neither is an error. `place` writes the text of a file the flow reads as a
 /// copy and gives its path.
 ///
 /// The macros are the views of the sram generator when the variant has rows in
@@ -1936,9 +1945,16 @@ pub(crate) fn variant_inputs(
     let rv = rtl_bench::variant_of(c.root, &v.id)?;
     let data = super::macros::MacroData::builtin()?;
     let sram = data.has_views(&v.id);
-    let runner = crate::corpus::Runner::new()?;
-    let (mut job, macros) =
-        super::rtl_job::rtl_bench_job(c.root, &v.id, true, &runner, c.kit, !sram)?;
+    // The slang worker is started only for a variant with stub macros, whose ports it reports.
+    let (mut job, macros) = super::rtl_job::rtl_bench_job(
+        c.root,
+        c.pkg,
+        &v.id,
+        true,
+        &crate::corpus::Runner::new,
+        c.kit,
+        !sram,
+    )?;
     // The top of the run: a wrapper that the place and route flow takes (`pnr_top`) is not the top
     // of the manifest.
     job.top = vec![v.top.clone()];
@@ -1979,10 +1995,6 @@ pub(crate) fn variant_inputs(
         views,
     })
 }
-
-/// The constraint file of a variant that the package lists no constraint file for and that has no
-/// period.
-const EMPTY_SDC: &str = "# no constraints: the corpus has no clock period for this variant yet\n";
 
 /// The variants of `all` that have a clock period for `kit` (or one of `--period-ps`), and the
 /// others skipped with the reason: a flow never takes a period the corpus does not give.
@@ -2227,21 +2239,15 @@ fn clean(work: &Path) {
 /// Whether the constraint file of the variant is written for one kit (`*.asap7.sdc`), so that
 /// the flow reads it through `timing::kit_sdc` and times the netlist at the period of the kit.
 fn kit_sdc_variant(env: &Env, v: &Variant) -> bool {
-    let Ok(pkg) = super::set::package() else {
-        return false;
-    };
-    rtl_bench::variant_of(env.root, &v.id).is_ok_and(|rv| rv.kit_sdc(&pkg).is_some())
+    rtl_bench::variant_of(env.root, &v.id).is_ok_and(|rv| rv.kit_sdc(env.pkg).is_some())
 }
 
 /// The constraint files of the variant that the package lists for no kit, as it lists them (and
 /// that the flow reads as they are); none for a variant whose file is written for one kit or
 /// that has no file.
 fn package_constraints(env: &Env, id: &str) -> Vec<String> {
-    let Ok(pkg) = super::set::package() else {
-        return Vec::new();
-    };
     match rtl_bench::variant_of(env.root, id) {
-        Ok(rv) if rv.kit_sdc(&pkg).is_none() => rv.sdc.clone(),
+        Ok(rv) if rv.kit_sdc(env.pkg).is_none() => rv.sdc.clone(),
         _ => Vec::new(),
     }
 }
@@ -2255,7 +2261,7 @@ fn stop_step(o: &Options) -> Option<String> {
 /// (`pulp-sdc.toml`) the copy of the package file with the overlay in `work`.
 fn variant_sdc(env: &Env, v: &Variant, work: &Path) -> Result<PathBuf> {
     let file = rtl_bench::variant_of(env.root, &v.id)?
-        .kit_sdc(&super::set::package()?)
+        .kit_sdc(env.pkg)
         .with_context(|| format!("{} has no constraint file written for one kit", v.id))?;
     if !super::sdc_overlay::has(&v.id, env.o.kit)? {
         return Ok(file);
@@ -2400,16 +2406,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         timing,
         buffering: stage,
         clock_period_ps: period.as_ref().map(|p| p.ps),
-        period_source: match period {
-            Some(p) => Some(p.source),
-            None if !constraint_files.is_empty() => {
-                Some("the clocks of the constraint files of the package".to_owned())
-            }
-            None if !kit_sdc_variant(env, v) => {
-                Some("none: the flow read an empty constraint file".to_owned())
-            }
-            None => None,
-        },
+        period_source: period.map(|p| p.source),
         constraint_files,
         cpu_limit_s: Some(env.cpu_limit_s),
     }
@@ -2436,11 +2433,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         );
     }
     let pkg = crate::pulp::set::package()?;
-    let manifest = crate::pulp::set::MANIFEST;
-    let rtl = rtl_bench::Manifest::parse(&read(&root.join(manifest))?)?;
-    if rtl_bench::generate(&pkg)? != rtl {
-        bail!("{manifest} differs from the package; run `cargo xtask bench corpus manifest`");
-    }
+    let rtl = rtl_bench::checked_manifest(root, &pkg)?;
     let (run, mut skipped) = select_in(&rtl.variant, &o.variants, o.max_cells, &o.max_size)?;
     // The `[[cpu_limit]]` row of each selected variant for the kit.
     let data_limits: BTreeMap<String, u64> = run
@@ -2449,6 +2442,17 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         .collect();
     let (variants, more) = with_period(run.into_iter().cloned().collect(), o.kit, o.period_ps);
     skipped.extend(more);
+    let (variants, more) = super::select::without_listed_files_options(
+        variants,
+        &pkg,
+        &super::select::ListedFiles {
+            period_ps: o.period_ps.is_some(),
+            scan: super::scan::on(&o.extra_sets),
+            ..super::select::ListedFiles::default()
+        },
+    );
+    skipped.extend(more);
+    super::select::refuse_named(&o.variants, &skipped)?;
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
     }
@@ -2478,6 +2482,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         cpu_limit_s,
         mem_cap_mib,
         root,
+        pkg: &pkg,
         exe: &exe,
         sc: &sc,
         sclibs: &kit.sclibs,
@@ -2544,9 +2549,11 @@ mod tests {
         };
         let areas = BTreeMap::new();
         let data = BTreeMap::from([("big.v".to_owned(), 6000)]);
+        let pkg = tmp.path().join("pkg");
         let env = Env {
             cpu_limit_s: 1,
             data_limits: &data,
+            pkg: &pkg,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -2784,23 +2791,6 @@ mod tests {
         }
     }
 
-    /// A folder with the checked-in manifest, as the flow reads it from its root, or `None` (the
-    /// test is skipped) without the package of the corpus.
-    fn corpus_root(tmp: &tempfile::TempDir) -> Option<()> {
-        if std::env::var_os("SC_RTL_BENCH").is_none() {
-            eprintln!("skipped: SC_RTL_BENCH is not set (nix develop .#synth)");
-            return None;
-        }
-        let manifest = tmp.path().join("bench/corpus/rtl-bench.toml");
-        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-        std::fs::copy(
-            crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"),
-            manifest,
-        )
-        .unwrap();
-        Some(())
-    }
-
     /// The variant `id` of the manifest under `root` in the shape of the sweep.
     fn shaped(root: &Path, id: &str) -> Variant {
         rtl_bench::variant_of(root, id).unwrap()
@@ -2824,9 +2814,7 @@ mod tests {
     )]
     fn a_harness_error_is_a_failed_row_and_the_other_rows_survive() {
         let tmp = tempfile::tempdir().unwrap();
-        if corpus_root(&tmp).is_none() {
-            return;
-        }
+        let pkg = crate::pulp::testpkg::write(tmp.path());
         // x.nomanifest: not in the manifest. ibex.minimal: everything, but the tools do not
         // exist.
         let logs = tmp.path().join("logs");
@@ -2850,6 +2838,7 @@ mod tests {
         let env = Env {
             cpu_limit_s: 10,
             data_limits: &NO_LIMITS,
+            pkg: &pkg,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -2909,9 +2898,7 @@ mod tests {
     #[test]
     fn a_sky130_variant_without_a_period_is_a_failed_setup_with_the_reason() {
         let tmp = tempfile::tempdir().unwrap();
-        if corpus_root(&tmp).is_none() {
-            return;
-        }
+        let pkg = crate::pulp::testpkg::write(tmp.path());
         let mk = |period_ps| Options {
             variants: vec![],
             max_cells: 0,
@@ -2943,6 +2930,7 @@ mod tests {
         let mke = |o| Env {
             cpu_limit_s: 10,
             data_limits: &NO_LIMITS,
+            pkg: &pkg,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -2976,9 +2964,7 @@ mod tests {
     fn a_failed_timing_step_does_not_fail_the_row() {
         use std::os::unix::fs::PermissionsExt as _;
         let tmp = tempfile::tempdir().unwrap();
-        if corpus_root(&tmp).is_none() {
-            return;
-        }
+        let pkg = crate::pulp::testpkg::write(tmp.path());
         // A stand-in for `bench corpus measure`: every step ends well and the flow writes a
         // netlist, but the first timing step is killed at the memory cap after an error.
         let exe = tmp.path().join("measure.sh");
@@ -3016,6 +3002,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let env = Env {
             cpu_limit_s: 1000,
             data_limits: &NO_LIMITS,
+            pkg: &pkg,
             root: tmp.path(),
             exe: &exe,
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -3134,12 +3121,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             (p.id.as_str(), p.top.as_str()),
             ("opentitan.earlgrey", "chip_earlgrey_asic")
         );
-        assert_eq!((p.cells, p.sky130_period_ps), (0, Some(10_000)));
+        assert_eq!((p.cells, p.sky130_period_ps), (1_160_000, Some(10_000)));
         assert!(p.pnr);
-        assert!(
-            EMPTY_SDC.starts_with('#'),
-            "an empty constraint file has only a comment"
-        );
     }
 
     #[test]
@@ -3951,9 +3934,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     #[test]
     fn a_failed_timer_is_a_failed_step_and_without_opensta_its_columns_are_absent() {
         let tmp = tempfile::tempdir().unwrap();
-        if corpus_root(&tmp).is_none() {
-            return;
-        }
+        let pkg = crate::pulp::testpkg::write(tmp.path());
         let v = shaped(tmp.path(), "ibex.minimal");
         let work = tmp.path().join("w");
         std::fs::create_dir_all(work.join("out")).unwrap();
@@ -3977,6 +3958,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let env = Env {
             cpu_limit_s: 10,
             data_limits: &NO_LIMITS,
+            pkg: &pkg,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -4031,14 +4013,23 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     /// Runs `f` on `serial_link.default` of the checked-in manifest (its constraint file has no
-    /// clock `clk_slow`) and the environment of a flow on `kit`, in `tmp`; `None` without the
-    /// package of the corpus.
+    /// clock `clk_slow`) and the environment of a flow on `kit`, in `tmp`.
     fn with_serial_link<R>(
         tmp: &tempfile::TempDir,
         kit: Kit,
         f: impl FnOnce(&Env, &Variant, &Path) -> R,
-    ) -> Option<R> {
-        corpus_root(tmp)?;
+    ) -> R {
+        with_serial_link_in(tmp, kit, Buffering::Off, f)
+    }
+
+    /// [`with_serial_link`] with the buffering mode of the sweep `buffering`.
+    fn with_serial_link_in<R>(
+        tmp: &tempfile::TempDir,
+        kit: Kit,
+        buffering: Buffering,
+        f: impl FnOnce(&Env, &Variant, &Path) -> R,
+    ) -> R {
+        let pkg = crate::pulp::testpkg::write(tmp.path());
         let tmp = tmp.path();
         let work = tmp.join("w");
         std::fs::create_dir_all(work.join("out")).unwrap();
@@ -4051,7 +4042,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             profile: None,
             equiv: None,
             kit,
-            buffering: Buffering::Off,
+            buffering,
             threads: 8,
             extra_sets: Vec::new(),
             period_ps: None,
@@ -4062,6 +4053,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let env = Env {
             cpu_limit_s: 10,
             data_limits: &NO_LIMITS,
+            pkg: &pkg,
             root: tmp,
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -4083,7 +4075,29 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             mem_cap_mib: 1024,
             opensta: None,
         };
-        Some(f(&env, &shaped(tmp, "serial_link.default"), &work))
+        f(&env, &shaped(tmp, "serial_link.default"), &work)
+    }
+
+    #[test]
+    fn buffering_full_takes_the_views_of_a_variant_with_memories() {
+        // The variants with views of the sram generator, and the ones with stub macros.
+        let data = crate::pulp::macros::MacroData::builtin().unwrap();
+        assert!(data.has_views("cva6.default"));
+        assert!(data.has_views("snitch_cluster.minimal"));
+        assert!(!data.has_views("cvfpu.full"));
+        // The sweep takes the views in full buffering only; the other modes keep the flow of
+        // their baselines.
+        for (buffering, takes) in [
+            (Buffering::Full, true),
+            (Buffering::Off, false),
+            (Buffering::Logical, false),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let got = with_serial_link_in(&tmp, Kit::Sky130, buffering, |env, _, _| {
+                env.input_env().views
+            });
+            assert_eq!(got, takes, "{buffering:?}");
+        }
     }
 
     fn assert_clk_slow(text: &str, kit: Kit) {
@@ -4105,7 +4119,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     fn the_flow_constraint_copy_of_the_synthesis_has_the_overlay_of_its_kit() {
         for kit in [Kit::Sky130, Kit::Asap7] {
             let tmp = tempfile::tempdir().unwrap();
-            let Some(text) = with_serial_link(&tmp, kit, |env, v, work| {
+            let text = with_serial_link(&tmp, kit, |env, v, work| {
                 let sdc = work.join("buffering.sdc");
                 let inputs = variant_inputs(
                     &env.input_env(),
@@ -4125,9 +4139,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 )
                 .unwrap();
                 std::fs::read_to_string(&inputs.cons.files[0]).unwrap()
-            }) else {
-                return;
-            };
+            });
             assert_clk_slow(&text, kit);
         }
     }
@@ -4136,7 +4148,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     fn the_timing_steps_read_the_overlay_of_their_kit() {
         for kit in [Kit::Sky130, Kit::Asap7] {
             let tmp = tempfile::tempdir().unwrap();
-            let Some((text, design)) = with_serial_link(&tmp, kit, |env, v, work| {
+            let (text, design) = with_serial_link(&tmp, kit, |env, v, work| {
                 let libs = FlowLibs {
                     sclibs: vec![PathBuf::from("/nonexistent/lib.sclib")],
                     libertys: vec![PathBuf::from("/nonexistent/lib.lib")],
@@ -4147,9 +4159,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                     std::fs::read_to_string(work.join("timing.sdc")).unwrap(),
                     std::fs::read_to_string(work.join("timing-design.sdc")).unwrap(),
                 )
-            }) else {
-                return;
-            };
+            });
             assert_clk_slow(&text, kit);
             assert_clk_slow(&design, kit);
         }
@@ -4158,7 +4168,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     #[test]
     fn the_job_has_the_top_of_the_variant_it_is_given() {
         let tmp = tempfile::tempdir().unwrap();
-        let Some(tops) = with_serial_link(&tmp, Kit::Sky130, |env, v, work| {
+        let tops = with_serial_link(&tmp, Kit::Sky130, |env, v, work| {
             let mut v = v.clone();
             "wrapper_top".clone_into(&mut v.top);
             let sdc = work.join("buffering.sdc");
@@ -4181,16 +4191,14 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             .unwrap()
             .job
             .top
-        }) else {
-            return;
-        };
+        });
         assert_eq!(tops, ["wrapper_top"]);
     }
 
     #[test]
     fn a_failed_overlay_is_a_failed_timing_step() {
         let tmp = tempfile::tempdir().unwrap();
-        let Some((rows, t)) = with_serial_link(&tmp, Kit::Sky130, |env, _, work| {
+        let (rows, t) = with_serial_link(&tmp, Kit::Sky130, |env, _, work| {
             // A variant that is not in the manifest has no constraint file: the read fails like
             // any other.
             let libs = FlowLibs {
@@ -4206,9 +4214,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 (0.0, 0.0),
                 None,
             )
-        }) else {
-            return;
-        };
+        });
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].step, "timing");
         assert_eq!(rows[0].status, Status::Error);
@@ -4411,9 +4417,11 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             keep_netlist: false,
         };
         let areas = BTreeMap::new();
+        let pkg = PathBuf::from(std::env::var_os("SC_RTL_BENCH").unwrap());
         let env = Env {
             cpu_limit_s: 10,
             data_limits: &NO_LIMITS,
+            pkg: &pkg,
             root,
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -4496,8 +4504,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let tmp = tempfile::tempdir().unwrap();
         let pulp_sets = with_serial_link(&tmp, Kit::Sky130, |env, v, _| {
             prepare(env, v, None).unwrap().1
-        })
-        .unwrap();
+        });
         let compat_set = pulp_compat_set();
         assert!(
             pulp_sets.contains(&compat_set),

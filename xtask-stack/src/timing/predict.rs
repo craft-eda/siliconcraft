@@ -1334,6 +1334,7 @@ fn start_run(root: &Path, design: &str, ps: u64, threads: usize) -> Result<PathB
                 .map(|s| (*s).to_owned())
                 .collect(),
             buffer_order: crate::pulp::pnr::resolve_order(None, Flow::Ours, kit, false),
+            buffer_order_given: false,
             rtl_trace: None,
             summary: None,
         },

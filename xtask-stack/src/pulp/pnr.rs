@@ -1492,6 +1492,10 @@ pub(crate) const EQUIV_AFTER: &str = "verilog";
 
 /// The options of a sweep.
 #[derive(Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch per option of the command line"
+)]
 pub(crate) struct Options {
     /// The corpus of the variants.
     pub variants: Vec<String>,
@@ -1553,6 +1557,8 @@ pub(crate) struct Options {
     pub timing_steps: Vec<String>,
     /// Where the buffer trees are built (`--buffer-order`).
     pub buffer_order: BufferOrder,
+    /// `--buffer-order` was given (else `buffer_order` is the default of the run).
+    pub buffer_order_given: bool,
     /// The replay of the RTL trace on our netlist (`--rtl-trace`): the point of the flow where it
     /// runs. None: no replay.
     pub rtl_trace: Option<Vec<crate::timing::RtlTrace>>,
@@ -3298,6 +3304,8 @@ fn failed_step(step: &str, status: Status, why: String) -> (StepRow, Failure) {
 struct Env<'a> {
     /// What the judge of a front run needs; none: the run is not a front run.
     front: Option<&'a FrontCtx>,
+    /// The rtl-bench package (`SC_RTL_BENCH`).
+    pkg: &'a Path,
     /// A folder below the variant's folder for this run (`front<index>`); none: the variant's
     /// folder itself.
     tag: Option<&'a str>,
@@ -3341,6 +3349,7 @@ impl Env<'_> {
     fn input_env(&self) -> InputEnv<'_> {
         InputEnv {
             root: self.root,
+            pkg: self.pkg,
             kit: self.o.kit,
             sc: self.sc,
             sclibs: self.sclibs,
@@ -4661,8 +4670,6 @@ fn pairs(s: &Sweep) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The variants to run and the ones skipped, with the reason printed: `select` (elaborate.rs)
-/// first (it skips a variant without the `elaborate` target, or above `max_cells`), then the
 /// The variant as the place and route flow runs it: with the top of its source copy when the copy
 /// defines one (`pnr_top` of the `[[source]]` row). The memory-stub copy of cva6.default holds the
 /// wrapper `cva6_noprobe`: `rvfi_probes_o` is verification-only (the RTL says it may be left open)
@@ -4676,13 +4683,14 @@ fn pnr_variant(v: &rtl_bench::Variant) -> rtl_bench::Variant {
 
 /// Why variant `v` does not run place and route in this sweep, if it does not: `sram` is whether it
 /// has views of the sram generator and `chip` whether it has a chip floorplan for the kit. A
-/// variant that `--variant` names runs, whatever its row and its macros say.
+/// variant that `--variant` names runs, whatever its row says (`pnr`), but not without a model for
+/// its macros.
 fn pnr_skip_reason(v: &rtl_bench::Variant, sram: bool, chip: bool, o: &Options) -> Option<String> {
     if !v.blocks.is_empty() {
         Some("blocks: synthesis only".to_owned())
     } else if !v.pnr && !o.variants.contains(&v.id) {
         Some("the pnr target does not apply".to_owned())
-    } else if !v.macros.is_empty() && !sram && !chip && !o.variants.contains(&v.id) {
+    } else if !v.macros.is_empty() && !sram && !chip {
         Some(format!(
             "no row for {} in {} for its memory macros",
             o.kit.id(),
@@ -4700,13 +4708,22 @@ fn pnr_skip_reason(v: &rtl_bench::Variant, sram: bool, chip: bool, o: &Options) 
 /// period for the kit. A variant with memory macros that has no views of the sram generator needs
 /// the chip floorplan of its row in `bench/corpus/rtl-bench-floorplan.toml`; a chip floorplan
 /// takes neither `--record` nor `pnr-determinism`.
-fn select_variants(root: &Path, o: &Options) -> Result<(Vec<Variant>, Vec<Skipped>)> {
-    let pkg = crate::pulp::set::package()?;
-    let manifest = super::set::MANIFEST;
-    let rtl = rtl_bench::Manifest::parse(&read(&root.join(manifest))?)?;
-    if rtl_bench::generate(&pkg)? != rtl {
-        bail!("{manifest} differs from the package; run `cargo xtask bench corpus manifest`");
-    }
+///
+/// A variant that `--variant` or the nightly list names and that cannot run is an error, not a
+/// skip.
+///
+/// # Errors
+/// The manifest differs from the package, or a named variant cannot run.
+fn select_variants(root: &Path, pkg: &Path, o: &Options) -> Result<(Vec<Variant>, Vec<Skipped>)> {
+    select_from(&rtl_bench::checked_manifest(root, pkg)?, pkg, o)
+}
+
+/// [`select_variants`] on a manifest that is already read and checked.
+fn select_from(
+    rtl: &rtl_bench::Manifest,
+    pkg: &Path,
+    o: &Options,
+) -> Result<(Vec<Variant>, Vec<Skipped>)> {
     let (all, mut skipped) = select_in(&rtl.variant, &o.variants, o.max_cells, &o.max_size)?;
     let chips = chip::ChipData::builtin()?;
     let views = super::macros::MacroData::builtin()?;
@@ -4724,6 +4741,18 @@ fn select_variants(root: &Path, o: &Options) -> Result<(Vec<Variant>, Vec<Skippe
     }
     let (run, more) = with_period(run, o.kit, o.period_ps);
     skipped.extend(more);
+    let (run, more) = super::select::without_listed_files_options(
+        run,
+        pkg,
+        &super::select::ListedFiles {
+            period_ps: o.period_ps.is_some(),
+            front: o.front.measures(),
+            scan: super::scan::on(&o.extra_sets),
+            placed_order: o.buffer_order_given && o.buffer_order == BufferOrder::Placed,
+        },
+    );
+    skipped.extend(more);
+    super::select::refuse_named(&o.variants, &skipped)?;
     Ok((run, skipped))
 }
 
@@ -4788,7 +4817,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         bail!("--macro-def and --macro-placer are two sources of macro positions; give one");
     }
     let budgets = budget::Budgets::load()?;
-    let (variants, skipped) = select_variants(root, o)?;
+    let pkg = crate::pulp::set::package()?;
+    let (variants, skipped) = select_variants(root, &pkg, o)?;
     check_arm_folders(o, &variants)?;
     // The compiled library of the kit is one file of the checkout, built again by every run with
     // the binary of the run, so two arms of one checkout, whose binaries may differ, must not run
@@ -4847,7 +4877,6 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let areas = liberty_files_cells(&kit.libertys)?;
     let dont_use = kit.dont_use.clone();
     let synth_dont_use = kit.synth_dont_use.clone();
-    let pkg = crate::pulp::set::package()?;
     let version = read(&pkg.join("VERSION"))?.trim().to_owned();
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -4876,6 +4905,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     }
     let env = Env {
         tag: None,
+        pkg: &pkg,
         front: front_ctx.as_ref(),
         mem_cap_mib,
         equiv: &equiv,
@@ -5231,6 +5261,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Synthesis,
+            buffer_order_given: false,
             rtl_trace: None,
             summary: None,
         }
@@ -6778,6 +6809,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Synthesis,
+            buffer_order_given: false,
             rtl_trace: None,
             summary: None,
         };
@@ -8044,10 +8076,15 @@ mod tests {
         );
         assert_eq!(pnr_skip_reason(ot, true, false, &o), None);
         assert_eq!(pnr_skip_reason(ot, false, true, &o), None);
-        // A variant that the sweep names runs, whatever its row says.
+        // A variant that the sweep names runs whatever its `pnr` flag says, but a memory macro
+        // without views or a chip floorplan stays a reason.
         o.variants = vec!["occamy.q2c2".to_owned(), "opentitan.earlgrey".to_owned()];
         assert_eq!(pnr_skip_reason(get("occamy.q2c2"), false, true, &o), None);
-        assert_eq!(pnr_skip_reason(ot, false, false, &o), None);
+        assert!(
+            pnr_skip_reason(ot, false, false, &o)
+                .unwrap()
+                .starts_with("no row for sky130")
+        );
         o.variants.clear();
         o.record = true;
         assert_eq!(
@@ -8085,6 +8122,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Synthesis,
+            buffer_order_given: false,
             rtl_trace: None,
             summary: None,
         };
@@ -8151,6 +8189,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Synthesis,
+            buffer_order_given: false,
             rtl_trace: None,
             summary: None,
         };
@@ -8170,21 +8209,112 @@ mod tests {
         rtl_bench::variant_of(root, id).unwrap()
     }
 
+    /// The manifest of the fake package of the tests, written under `root`.
+    fn fixture_manifest(root: &Path) -> (PathBuf, rtl_bench::Manifest) {
+        let pkg = crate::pulp::testpkg::write(root);
+        let text = std::fs::read_to_string(root.join("bench/corpus/rtl-bench.toml")).unwrap();
+        (pkg, rtl_bench::Manifest::parse(&text).unwrap())
+    }
+
+    #[test]
+    fn a_named_variant_that_cannot_run_is_an_error_and_an_unnamed_sweep_skips_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pkg, m) = fixture_manifest(tmp.path());
+        let mut o = options_for_arm();
+        // The unnamed sweep: the variant without a place and route row is skipped with a reason.
+        let (run, skipped) = select_from(&m, &pkg, &o).unwrap();
+        let ids: Vec<&str> = run.iter().map(|v| v.id.as_str()).collect();
+        assert!(!ids.contains(&"caliptra.core"), "{ids:?}");
+        assert!(ids.contains(&"ibex.minimal"), "{ids:?}");
+        assert!(
+            skipped.iter().any(|s| s.design_id == "pulp/caliptra.core"),
+            "{skipped:?}"
+        );
+        // Named: it passes the `pnr` flag, and then fails for the missing period, before any run.
+        o.variants = vec!["caliptra.core".to_owned()];
+        let e = select_from(&m, &pkg, &o).unwrap_err().to_string();
+        assert!(e.starts_with("caliptra.core cannot run: "), "{e}");
+        assert!(e.contains("sky130_period_ps"), "{e}");
+        // A named variant that can run is selected.
+        o.variants = vec!["ibex.minimal".to_owned()];
+        let (run, skipped) = select_from(&m, &pkg, &o).unwrap();
+        assert_eq!((run.len(), skipped.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_variant_that_reads_its_constraint_files_as_they_are_refuses_the_options_it_cannot_take() {
+        type Set = fn(&mut Options);
+        let tmp = tempfile::tempdir().unwrap();
+        let (pkg, m) = fixture_manifest(tmp.path());
+        let earl = "opentitan.earlgrey";
+        let options: [(&str, Set); 4] = [
+            ("--period-ps", |o| o.period_ps = Some(9000)),
+            ("--front", |o| o.front = FrontMode::Front),
+            ("corpus.scan", |o| {
+                o.extra_sets = vec!["corpus.scan=true".to_owned()];
+            }),
+            ("--buffer-order placed", |o| {
+                o.buffer_order = BufferOrder::Placed;
+                o.buffer_order_given = true;
+            }),
+        ];
+        for (name, set) in options {
+            // Named: an error that names the variant and the option.
+            let mut o = options_for_arm();
+            set(&mut o);
+            o.variants = vec![earl.to_owned()];
+            let e = select_from(&m, &pkg, &o).unwrap_err().to_string();
+            assert!(e.contains(&format!("{earl} cannot run")), "{name}: {e}");
+            assert!(
+                e.contains("reads its constraint files as they are"),
+                "{name}: {e}"
+            );
+            assert!(e.contains(name), "{name}: {e}");
+            // Unnamed: skipped with the same reason, and the variants with a period go on.
+            let mut o = options_for_arm();
+            set(&mut o);
+            let (run, skipped) = select_from(&m, &pkg, &o).unwrap();
+            assert!(run.iter().all(|v| v.id != earl), "{name}");
+            assert!(
+                skipped
+                    .iter()
+                    .any(|s| s.design_id == "pulp/opentitan.earlgrey" && s.reason.contains(name)),
+                "{name}: {skipped:?}"
+            );
+            assert!(run.iter().any(|v| v.id == "ibex.minimal"), "{name}");
+        }
+        // Without the options it runs.
+        let (run, _) = select_from(&m, &pkg, &options_for_arm()).unwrap();
+        assert!(run.iter().any(|v| v.id == earl));
+    }
+
+    #[test]
+    fn the_size_filter_skips_a_variant_above_the_limit_and_a_named_one_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pkg, m) = fixture_manifest(tmp.path());
+        let mut o = options_for_arm();
+        o.max_cells = 100_000;
+        o.max_size = "100k".to_owned();
+        let (run, skipped) = select_from(&m, &pkg, &o).unwrap();
+        let ids: Vec<&str> = run.iter().map(|v| v.id.as_str()).collect();
+        // earlgrey has 1.16M cells in the periods file: above the limit.
+        assert!(!ids.contains(&"opentitan.earlgrey"), "{ids:?}");
+        let why = skipped
+            .iter()
+            .find(|s| s.design_id == "pulp/opentitan.earlgrey")
+            .unwrap();
+        assert_eq!(why.reason, "1160000 cells is above --max-size 100k");
+        // Named, it runs whatever its size.
+        o.variants = vec!["opentitan.earlgrey".to_owned()];
+        let (run, _) = select_from(&m, &pkg, &o).unwrap();
+        assert_eq!(run.len(), 1);
+    }
+
     #[test]
     #[allow(clippy::too_many_lines, reason = "one flow file and its checks")]
     fn the_flow_sdc_of_a_sky130_variant_has_its_period_and_the_ratios_of_its_clocks() {
-        if std::env::var_os("SC_RTL_BENCH").is_none() {
-            eprintln!("skipped: SC_RTL_BENCH is not set (nix develop .#synth)");
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
-        let manifest = tmp.path().join("bench/corpus/rtl-bench.toml");
-        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-        std::fs::copy(
-            crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"),
-            &manifest,
-        )
-        .unwrap();
+        let pkg = crate::pulp::testpkg::write(tmp.path());
         let p8 = crate::pulp::rtl_bench::Period {
             ps: 8000,
             source: "test".to_owned(),
@@ -8236,12 +8366,14 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Synthesis,
+            buffer_order_given: false,
             rtl_trace: None,
             summary: None,
         };
         let env = Env {
             tag: None,
             front: None,
+            pkg: &pkg,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -8274,6 +8406,7 @@ mod tests {
         // `placed` and every step of the flow list is a step of the file.
         let placed = Options {
             buffer_order: BufferOrder::Placed,
+            buffer_order_given: false,
             rtl_trace: None,
             ..o.clone()
         };
@@ -8338,18 +8471,8 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines, reason = "one flow file and its checks")]
     fn the_front_runs_of_the_pnr_flow_read_the_overlay_and_the_full_flow_does_not() {
-        if std::env::var_os("SC_RTL_BENCH").is_none() {
-            eprintln!("skipped: SC_RTL_BENCH is not set (nix develop .#synth)");
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
-        let manifest = tmp.path().join("bench/corpus/rtl-bench.toml");
-        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-        std::fs::copy(
-            crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"),
-            &manifest,
-        )
-        .unwrap();
+        let pkg = crate::pulp::testpkg::write(tmp.path());
         let p8 = crate::pulp::rtl_bench::Period {
             ps: 8000,
             source: "test".to_owned(),
@@ -8401,12 +8524,14 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Synthesis,
+            buffer_order_given: false,
             summary: None,
             rtl_trace: None,
         };
         let env = Env {
             tag: None,
             front: None,
+            pkg: &pkg,
             root: tmp.path(),
             exe: Path::new("/nonexistent/xtask"),
             sc: Path::new("/nonexistent/siliconcraft"),
@@ -9155,6 +9280,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Synthesis,
+            buffer_order_given: false,
             rtl_trace: None,
             summary: None,
         };
@@ -9683,6 +9809,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: BufferOrder::Placed,
+            buffer_order_given: false,
             rtl_trace: None,
             summary: None,
         };
@@ -9887,6 +10014,7 @@ mod tests {
             macro_placer: None,
             timing_steps: TIMING_STEPS.map(str::to_owned).to_vec(),
             buffer_order: BufferOrder::Synthesis,
+            buffer_order_given: false,
             rtl_trace: Some(Vec::new()),
             summary: None,
         }
@@ -9984,6 +10112,7 @@ mod tests {
             macro_placer: None,
             timing_steps: Vec::new(),
             buffer_order: order,
+            buffer_order_given: false,
             rtl_trace: None,
             summary: None,
         };

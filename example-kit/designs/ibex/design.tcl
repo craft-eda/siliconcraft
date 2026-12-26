@@ -1,5 +1,5 @@
 # The design of flow.tcl and the step scripts: the minimal configuration of the Ibex RISC-V core
-# (about 11 000 cells), from the PULP benchmark suite. files.tcl holds its file list.
+# (about 11 000 cells), from the rtl-bench suite. files.tcl holds its file list.
 source files.tcl
 
 # The name of the written netlist and layout, and the standard cell utilisation of the core.

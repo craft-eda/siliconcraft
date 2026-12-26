@@ -97,6 +97,36 @@ fn step_row(s: &crate::ref_pnr::StageRun) -> StepRow {
     }
 }
 
+/// The variants of `all` that ORFS runs, and the others skipped with the reason: a chip floorplan
+/// has no ORFS flow, and a variant that is its own sources (a `[[derived]]` row with copies of
+/// sources, as `cva6.narrow`) would run the sources of its base under its name, because the job
+/// reads the sources of the package.
+fn orfs_variants(all: Vec<Variant>, kit: Kit) -> Result<(Vec<Variant>, Vec<Skipped>)> {
+    let chips = super::chip::ChipData::builtin()?;
+    let mut run = Vec::new();
+    let mut skipped = Vec::new();
+    for v in all {
+        let reason = if chips.row(&v.id, kit).is_some() {
+            Some("a chip floorplan has no ORFS flow".to_owned())
+        } else if v.base.is_some() && !v.source_copies.is_empty() {
+            Some(format!(
+                "its design is made of source copies of its base {}, which the ORFS job does not read",
+                v.base.as_deref().unwrap_or_default()
+            ))
+        } else {
+            None
+        };
+        match reason {
+            Some(reason) => skipped.push(Skipped {
+                design_id: crate::pulp::set::design_id(&v.id),
+                reason,
+            }),
+            None => run.push(v),
+        }
+    }
+    Ok((run, skipped))
+}
+
 /// The job of ORFS for variant `v`: its RTL and the constraint file `sdc`, stopped at the stage
 /// `4_1_cts`.
 fn job_of(env: &OrfsEnv, v: &Variant, sdc: &Path) -> Result<FullJob> {
@@ -174,7 +204,9 @@ fn job_for(
             Kit::Sky130 => crate::ref_pnr::Kit::Sky130,
             Kit::Asap7 | Kit::Asap7Mvt => crate::ref_pnr::Kit::Asap7,
         },
-        top: v.top.clone(),
+        // The top of the package: the wrapper top of a source copy (`pnr_top`) exists in the copy
+        // only, and the job reads the sources of the package.
+        top: rv.top.clone(),
         rtl: RtlSources {
             files: list.sources.clone(),
             include_dirs: list.include_dirs.clone(),
@@ -412,7 +444,10 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         bail!("--record does not take --cpu-limit or --period-ps");
     }
     let pkg = crate::pulp::set::package()?;
-    let (variants, skipped): (Vec<Variant>, Vec<Skipped>) = select_variants(root, o)?;
+    let (variants, mut skipped): (Vec<Variant>, Vec<Skipped>) = select_variants(root, &pkg, o)?;
+    let (variants, more) = orfs_variants(variants, o.kit)?;
+    skipped.extend(more);
+    crate::pulp::select::refuse_named(&o.variants, &skipped)?;
     let out_dir = crate::pulp::results::output_dir_of(root, o.dry, o.record)?;
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
@@ -510,18 +545,8 @@ mod tests {
 
     #[test]
     fn the_orfs_constraint_text_has_the_overlay_of_its_kit() {
-        let Some(pkg) = std::env::var_os("SC_RTL_BENCH").map(PathBuf::from) else {
-            eprintln!("skipped: SC_RTL_BENCH is not set (nix develop .#synth)");
-            return;
-        };
         let tmp = tempfile::tempdir().unwrap();
-        let manifest = tmp.path().join("bench/corpus/rtl-bench.toml");
-        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-        std::fs::copy(
-            crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"),
-            &manifest,
-        )
-        .unwrap();
+        let pkg = crate::pulp::testpkg::write(tmp.path());
         let v = crate::pulp::rtl_bench::variant_of(tmp.path(), "serial_link.default").unwrap();
         let kit = BufferingKit {
             buffers: vec![],
@@ -546,6 +571,44 @@ mod tests {
         // A plain run (no front mode) reads the package file as it is, as our full flow does.
         let text = kept_sdc_text(tmp.path(), &pkg, &v, Kit::Sky130, &kit, None, false).unwrap();
         assert!(!text.contains("clk_slow"), "{text}");
+    }
+
+    #[test]
+    fn orfs_does_not_run_a_chip_floorplan_or_a_design_made_of_source_copies() {
+        let m = crate::pulp::rtl_bench::Manifest::parse(
+            &std::fs::read_to_string(crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"))
+                .unwrap(),
+        )
+        .unwrap();
+        let ids = [
+            "cva6.default",
+            "cva6.narrow",
+            "opentitan.earlgrey",
+            "ibex.minimal",
+        ];
+        let all: Vec<Variant> = m
+            .variant
+            .iter()
+            .filter(|v| ids.contains(&v.id.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(all.len(), 4);
+        let (run, skipped) = orfs_variants(all, Kit::Sky130).unwrap();
+        let run: Vec<&str> = run.iter().map(|v| v.id.as_str()).collect();
+        // `cva6.default` keeps the top of its manifest with the sources of the package.
+        assert_eq!(run, ["cva6.default", "ibex.minimal"]);
+        let why = |id: &str| {
+            skipped
+                .iter()
+                .find(|s| s.design_id == format!("pulp/{id}"))
+                .map(|s| s.reason.as_str())
+                .unwrap()
+        };
+        assert_eq!(
+            why("opentitan.earlgrey"),
+            "a chip floorplan has no ORFS flow"
+        );
+        assert!(why("cva6.narrow").contains("source copies of its base cva6.default"));
     }
 
     fn job(kit: crate::ref_pnr::Kit, stop: Option<&'static str>) -> FullJob {

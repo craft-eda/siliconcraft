@@ -847,7 +847,7 @@ pub enum Suite {
         /// against the propagated one.
         #[arg(long)]
         simulate: bool,
-        /// Run the RTL of `ibex.minimal` (the files of its `filelist.f`) with a small program in
+        /// Run the RTL of `ibex.minimal` (the files of its file list) with a small program in
         /// Verilator and write an FST trace (needs `nix develop .#ref`): the testbench and the
         /// self-checking programs are in `bench/reference/ibex-sim`, the trace of each program
         /// in `out/timing/ibex.minimal/rtl-trace/<program>/trace.fst`. A program that does not

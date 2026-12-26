@@ -207,8 +207,7 @@ impl Replace {
     }
 }
 
-/// The options that `read_slang` of the reference flows gets for every variant: the options
-/// that the `read_slang` of the reference flows gets for every variant.
+/// The options that `read_slang` of the reference flows gets for every variant.
 const PACKAGE_ARGS: [&str; 4] = [
     "--compat-mode",
     "--compat=vcs",
@@ -1083,21 +1082,6 @@ impl Variant {
             .collect()
     }
 
-    /// The clock period in ps of `kit` (`sky130` or `asap7`) and its source (the periods file's
-    /// or the package's), when the variant has one.
-    #[cfg(test)]
-    pub(crate) fn period_for(&self, kit: &str) -> Option<(u64, String)> {
-        if kit == "sky130" {
-            return Some((self.sky130_period_ps?, self.period_source.clone()?));
-        }
-        let ps = self.asap7_period_ps?;
-        let source = match &self.asap7_period_clock {
-            Some(c) => format!("MANIFEST.toml of the package, period_ps.asap7 of clock {c}"),
-            None => self.period_source.clone()?,
-        };
-        Some((ps, source))
-    }
-
     /// The top module of the place and route flow: that of a source copy, else the top of the
     /// variant.
     pub(crate) fn pnr_top(&self) -> &str {
@@ -1122,7 +1106,7 @@ impl Variant {
     }
 
     /// The options of `read_slang` of the Yosys flows of the reference tools: the options of the
-    /// package for every variant (`slang_args::PACKAGE_ARGS`), the `frontend_flags` of the
+    /// package for every variant (`PACKAGE_ARGS`), the `frontend_flags` of the
     /// variant and the `slang_flags` that the package options do not give. The translate-off
     /// regions are `read_slang`'s own.
     pub(crate) fn read_slang_args(&self) -> Vec<String> {
@@ -1409,6 +1393,19 @@ pub(crate) fn variant_of(root: &Path, id: &str) -> Result<Variant> {
         .with_context(|| format!("{id} is not in {manifest}"))
 }
 
+/// The checked-in manifest under `root`, after a check that it is what the package at `pkg` gives.
+///
+/// # Errors
+/// The manifest cannot be read or differs from the package.
+pub(crate) fn checked_manifest(root: &Path, pkg: &Path) -> Result<Manifest> {
+    let manifest = super::set::MANIFEST;
+    let m = Manifest::parse(&super::host::read(&root.join(manifest))?)?;
+    if generate(pkg)? != m {
+        bail!("{manifest} differs from the package; run `cargo xtask bench corpus manifest`");
+    }
+    Ok(m)
+}
+
 /// The manifest of the package at `pkg`.
 pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
     let m = generate_with(pkg, &Periods::builtin()?, &Overlay::builtin()?)?;
@@ -1416,6 +1413,7 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
         &super::sdc_overlay::overlays()?,
         &m.variant.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
     )?;
+    super::rtl_macros::RtlMacroData::builtin()?.check_against(&m)?;
     Ok(m)
 }
 
@@ -1518,7 +1516,7 @@ fn variant_of_package(v: PackageVariant, periods: &Periods) -> Result<Variant> {
 }
 
 /// The manifest of the package at `pkg` with the given periods and overlay.
-fn generate_with(pkg: &Path, periods: &Periods, overlay: &Overlay) -> Result<Manifest> {
+pub(crate) fn generate_with(pkg: &Path, periods: &Periods, overlay: &Overlay) -> Result<Manifest> {
     let text = super::host::read(&pkg.join("MANIFEST.toml"))?;
     let pm: PackageManifest = toml::from_str(&text).context("parsing MANIFEST.toml")?;
     let mut variants = pm
@@ -1924,6 +1922,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cells_parse_with_k_and_m() {
+        assert_eq!(parse_cells("20k").unwrap(), 20_000);
+        assert_eq!(parse_cells("1M").unwrap(), 1_000_000);
+        assert_eq!(parse_cells("100M").unwrap(), 100_000_000);
+        assert!(parse_cells("1G").is_err());
+        assert!(parse_cells("").is_err());
+    }
+
+    #[test]
     fn the_occamy_blocks_variant_gets_two_clocks_from_its_own_row() {
         let path = crate::xtask_dir()
             .join("..")
@@ -1934,7 +1941,8 @@ mod tests {
             .iter()
             .find(|v| v.id == "occamy.q2c2_blocks")
             .unwrap();
-        let (ps, source) = v.period_for("sky130").unwrap();
+        let p = v.period_ps(Kit::Sky130, None).unwrap().unwrap();
+        let (ps, source) = (p.ps, p.source);
         assert_eq!(ps, 43000);
         assert!(source.contains("snitch_cluster.occamy"), "{source}");
         let sdc = v.period_sdc(ps).unwrap();
@@ -1946,7 +1954,7 @@ mod tests {
             ),
             "{sdc}"
         );
-        assert_eq!(v.period_for("asap7").unwrap().0, 2000);
+        assert_eq!(v.period_ps(Kit::Asap7, None).unwrap().unwrap().ps, 2000);
     }
 
     #[test]
@@ -3120,10 +3128,12 @@ reason = "whole file"
         assert_eq!(v.clocks[1].port, None);
         assert_eq!(v.clocks[0].reference[0].frequency_mhz, 920.0);
         assert_eq!(scaled_ps(43000, 1000.0, 300.0), 143_333);
-        let (ps, source) = v.period_for("asap7").unwrap();
+        let p = v.period_ps(Kit::Asap7, None).unwrap().unwrap();
+        let (ps, source) = (p.ps, p.source);
         assert_eq!(ps, 1000);
         assert!(source.contains("period_ps.asap7 of clock clk"), "{source}");
-        assert!(v.period_for("sky130").is_none());
+        let e = v.period_ps(Kit::Sky130, None).unwrap_err();
+        assert!(e.to_string().contains("no sky130_period_ps"), "{e}");
         // A variable with a value is set for every kit; one without is the kit's.
         assert_eq!(v.sdc_variables.len(), 1);
         assert_eq!(v.sdc_variables[0].source.as_deref(), Some("c.sdc:1"));
