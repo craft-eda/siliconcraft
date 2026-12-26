@@ -287,7 +287,9 @@ mod tests {
         let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let path = std::path::Path::new(&dir).join("../.github/workflows/bench-nightly.yml");
         let text = std::fs::read_to_string(&path).unwrap();
-        let at = text.find(marker).unwrap_or_else(|| panic!("no `{marker}` in the workflow"));
+        let at = text
+            .find(marker)
+            .unwrap_or_else(|| panic!("no `{marker}` in the workflow"));
         let rest = &text[at..];
         let line = rest
             .lines()
@@ -310,7 +312,10 @@ mod tests {
         // request) still run: the VM boots and the runner starts before the job, and the build
         // before the sweep takes time.
         let sweep = timeout_after("name: Place and route");
-        assert!(sweep <= vm - 120 && sweep >= vm - 240, "{sweep} against {vm}");
+        assert!(
+            sweep <= vm - 120 && sweep >= vm - 240,
+            "{sweep} against {vm}"
+        );
     }
 
     #[test]

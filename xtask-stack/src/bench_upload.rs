@@ -624,7 +624,10 @@ mod tests {
             ["--include", "sweep-head.json", "--include", "rows.jsonl"]
         );
         let down = rows_args(&rows_options(Way::Down));
-        assert_eq!((down[1].as_str(), down[2].as_str()), (up[2].as_str(), "/run/x"));
+        assert_eq!(
+            (down[1].as_str(), down[2].as_str()),
+            (up[2].as_str(), "/run/x")
+        );
     }
 
     fn tree(root: &Path) {

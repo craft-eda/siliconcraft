@@ -4994,7 +4994,10 @@ pub(crate) fn assemble(
         .join(&sweep.target_id)
         .join(format!("{}.json", sweep.id));
     if file.exists() {
-        println!("{} exists: the sweep ended, nothing to assemble", file.display());
+        println!(
+            "{} exists: the sweep ended, nothing to assemble",
+            file.display()
+        );
         return Ok(());
     }
     println!(
@@ -8377,7 +8380,10 @@ mod tests {
         let mut o = options_for_arm();
         o.kit = Kit::Sky130;
         // A variant of the place and route set runs.
-        assert_eq!(pnr_skip_reason(get("ibex.minimal"), false, false, &o, true), None);
+        assert_eq!(
+            pnr_skip_reason(get("ibex.minimal"), false, false, &o, true),
+            None
+        );
         // Blocks are synthesis only, whatever else the row says.
         assert_eq!(
             pnr_skip_reason(get("occamy.q2c2_blocks"), false, true, &o, true).as_deref(),
@@ -8402,7 +8408,10 @@ mod tests {
         // A variant that the sweep names runs whatever its `pnr` flag says, but a memory macro
         // without views or a chip floorplan stays a reason.
         o.variants = vec!["occamy.q2c2".to_owned(), "opentitan.earlgrey".to_owned()];
-        assert_eq!(pnr_skip_reason(get("occamy.q2c2"), false, true, &o, true), None);
+        assert_eq!(
+            pnr_skip_reason(get("occamy.q2c2"), false, true, &o, true),
+            None
+        );
         assert!(
             pnr_skip_reason(ot, false, false, &o, true)
                 .unwrap()
@@ -8622,9 +8631,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (pkg, m) = fixture_manifest(tmp.path());
         let mut o = options_for_arm();
-        o.variants = ["opentitan.earlgrey", "serial_link.default", "ibex.minimal", "caliptra.core"]
-            .map(str::to_owned)
-            .to_vec();
+        o.variants = [
+            "opentitan.earlgrey",
+            "serial_link.default",
+            "ibex.minimal",
+            "caliptra.core",
+        ]
+        .map(str::to_owned)
+        .to_vec();
         // `caliptra.core` has no period and no place and route row; its frontend run needs none.
         // `opentitan.earlgrey` has a chip floorplan that takes no `--record`: a run that ends
         // in synthesis has no floorplan, so it runs.
@@ -8651,7 +8665,10 @@ mod tests {
         // The same variant to a later stage is the error it was: no period, then the chip rule.
         o.to.insert("caliptra.core".to_owned(), "synth".to_owned());
         let e = select_from(&m, &pkg, &o).unwrap_err().to_string();
-        assert!(e.starts_with("caliptra.core cannot run: ") && e.contains("sky130_period_ps"), "{e}");
+        assert!(
+            e.starts_with("caliptra.core cannot run: ") && e.contains("sky130_period_ps"),
+            "{e}"
+        );
         o.to.insert("caliptra.core".to_owned(), "elaborate".to_owned());
         o.to.insert("opentitan.earlgrey".to_owned(), "place".to_owned());
         let e = select_from(&m, &pkg, &o).unwrap_err().to_string();
@@ -8691,30 +8708,30 @@ mod tests {
         macro_rules! stage {
             ($o:expr) => {
                 Env {
-            tag: None,
-            front: None,
-            pkg: &pkg,
-            root: tmp.path(),
-            exe: Path::new("/nonexistent/xtask"),
-            sc: Path::new("/nonexistent/siliconcraft"),
-            sclibs: &[],
-            libertys: &[],
-            logs: &logs,
-            dont_use: &[],
-            synth_dont_use: &[],
-            buffering_kit: &kit,
-            place_density: 0.6,
-            tracks: &[],
-            tap: &tap,
-            cts: None,
-            route: None,
-            pdn: None,
-            areas: &areas,
-            o: &$o,
-            budgets: &budgets,
-            mem_cap_mib: 1024,
-            timer_knobs: "",
-            equiv: &BTreeMap::new(),
+                    tag: None,
+                    front: None,
+                    pkg: &pkg,
+                    root: tmp.path(),
+                    exe: Path::new("/nonexistent/xtask"),
+                    sc: Path::new("/nonexistent/siliconcraft"),
+                    sclibs: &[],
+                    libertys: &[],
+                    logs: &logs,
+                    dont_use: &[],
+                    synth_dont_use: &[],
+                    buffering_kit: &kit,
+                    place_density: 0.6,
+                    tracks: &[],
+                    tap: &tap,
+                    cts: None,
+                    route: None,
+                    pdn: None,
+                    areas: &areas,
+                    o: &$o,
+                    budgets: &budgets,
+                    mem_cap_mib: 1024,
+                    timer_knobs: "",
+                    equiv: &BTreeMap::new(),
                 }
             };
         }
@@ -8745,10 +8762,16 @@ mod tests {
         let p = prepare(&env, &c, None).unwrap();
         let flow = std::fs::read_to_string(&p.flow).unwrap();
         for name in ["load", "read", "elaborate"] {
-            assert!(flow.contains(&format!("path = \"{name}\"")), "{name}: {flow}");
+            assert!(
+                flow.contains(&format!("path = \"{name}\"")),
+                "{name}: {flow}"
+            );
         }
         for name in ["constraints", "lower", "map", "floorplan"] {
-            assert!(!flow.contains(&format!("path = \"{name}\"")), "{name}: {flow}");
+            assert!(
+                !flow.contains(&format!("path = \"{name}\"")),
+                "{name}: {flow}"
+            );
         }
         assert!(!p.work.join(KEPT_FLOORPLAN).exists());
         // The same variant to synthesis needs a period and a constraint source, and says so.
@@ -9331,7 +9354,12 @@ mod tests {
         assert_eq!((at("droute"), at("timing_route")), (4, 4));
         // The frontend, the synthesis and the placement are stages of their own.
         assert_eq!(
-            (at("elaborate"), at("constraints"), at("lower"), at("verilog")),
+            (
+                at("elaborate"),
+                at("constraints"),
+                at("lower"),
+                at("verilog")
+            ),
             (0, 1, 1, 1)
         );
         assert_eq!((at("flatten"), at("global")), (2, 2));
@@ -9367,7 +9395,10 @@ mod tests {
         assert_eq!(b.last_stage(&placed), Some("place"));
         assert_eq!(b.last_stage(&all), Some("route"));
         let e = b.last_step("tape_out", &all).unwrap_err().to_string();
-        assert!(e.contains("the stages are elaborate, synth, place, cts, route"), "{e}");
+        assert!(
+            e.contains("the stages are elaborate, synth, place, cts, route"),
+            "{e}"
+        );
         // The stages come in the order of the flow.
         assert!(b.before("synth", "place").unwrap() && !b.before("route", "cts").unwrap());
     }

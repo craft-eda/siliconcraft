@@ -125,7 +125,11 @@ pub(crate) fn check_resume(
         bail!(
             "--resume: the rows in the run folder are of commit {}{}, this is {}{}",
             head.siliconcraft_commit,
-            if head.siliconcraft_dirty { " (dirty)" } else { "" },
+            if head.siliconcraft_dirty {
+                " (dirty)"
+            } else {
+                ""
+            },
             commit,
             if dirty { " (dirty)" } else { "" },
         );
@@ -239,7 +243,11 @@ mod tests {
         let e = check_resume(&head, "abc", true, "sc-pnr-sky130", 8).unwrap_err();
         assert!(e.to_string().contains("this is abc (dirty)"), "{e}");
         let e = check_resume(&head, "abc", false, "sc-pnr-sky130", 4).unwrap_err();
-        assert!(e.to_string().contains("at 8 threads, this is sc-pnr-sky130 at 4"), "{e}");
+        assert!(
+            e.to_string()
+                .contains("at 8 threads, this is sc-pnr-sky130 at 4"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -247,14 +255,19 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let mut head = crate::pulp::pnr::tests::sweep();
         head.rows.clear();
-        head.missing = ["pulp/a.x", "pulp/b.y", "pulp/c.z"].map(str::to_owned).to_vec();
+        head.missing = ["pulp/a.x", "pulp/b.y", "pulp/c.z"]
+            .map(str::to_owned)
+            .to_vec();
         write_head(t.path(), &head).unwrap();
         // Finished out of the plan order, as with two jobs at once.
         append_row(t.path(), &row("pulp/c.z")).unwrap();
         append_row(t.path(), &row("pulp/a.x")).unwrap();
         let s = assemble(t.path()).unwrap();
         assert_eq!(
-            s.rows.iter().map(|r| r.design_id.as_str()).collect::<Vec<_>>(),
+            s.rows
+                .iter()
+                .map(|r| r.design_id.as_str())
+                .collect::<Vec<_>>(),
             ["pulp/a.x", "pulp/c.z"]
         );
         assert_eq!(s.missing, ["pulp/b.y"]);
@@ -286,7 +299,11 @@ mod tests {
     #[test]
     fn the_hook_runs_in_the_folder_with_the_run_folder_in_its_environment_and_may_fail() {
         let t = tempfile::tempdir().unwrap();
-        after_row("echo \"$SC_ROWS_DIR\" >> hook.txt", t.path(), Path::new("/run/x"));
+        after_row(
+            "echo \"$SC_ROWS_DIR\" >> hook.txt",
+            t.path(),
+            Path::new("/run/x"),
+        );
         after_row("exit 3", t.path(), Path::new("/run/x"));
         after_row("no-such-program-here", t.path(), Path::new("/run/x"));
         assert_eq!(

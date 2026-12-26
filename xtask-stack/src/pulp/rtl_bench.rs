@@ -1222,10 +1222,8 @@ impl Variant {
                 .sky130_clock_groups
                 .iter()
                 .map(|g| {
-                    let clocks: Vec<String> = g
-                        .iter()
-                        .map(|n| format!("[get_clocks {{{n}}}]"))
-                        .collect();
+                    let clocks: Vec<String> =
+                        g.iter().map(|n| format!("[get_clocks {{{n}}}]")).collect();
                     format!("-group [list {}]", clocks.join(" "))
                 })
                 .collect();

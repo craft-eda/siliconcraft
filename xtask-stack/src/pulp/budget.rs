@@ -173,13 +173,16 @@ impl Budgets {
     /// # Errors
     /// No stage of this name; the message lists the names.
     pub(crate) fn rank(&self, name: &str) -> Result<usize> {
-        self.stage.iter().position(|s| s.name == name).ok_or_else(|| {
-            let names: Vec<&str> = self.stage.iter().map(|s| s.name.as_str()).collect();
-            anyhow::anyhow!(
-                "`{name}` is no stage of {BUDGETS}; the stages are {}",
-                names.join(", ")
-            )
-        })
+        self.stage
+            .iter()
+            .position(|s| s.name == name)
+            .ok_or_else(|| {
+                let names: Vec<&str> = self.stage.iter().map(|s| s.name.as_str()).collect();
+                anyhow::anyhow!(
+                    "`{name}` is no stage of {BUDGETS}; the stages are {}",
+                    names.join(", ")
+                )
+            })
     }
 
     /// Whether the stage `a` comes before the stage `b` (both are stages of the file).
@@ -548,7 +551,10 @@ margin = 1.2
         let names: Vec<&str> = b.stage.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["elaborate", "synth", "place", "cts", "route"]);
         for n in names {
-            assert!(b.kit["sky130"].default.contains_key(n), "no default for {n}");
+            assert!(
+                b.kit["sky130"].default.contains_key(n),
+                "no default for {n}"
+            );
         }
     }
 }

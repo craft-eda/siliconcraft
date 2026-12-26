@@ -41,7 +41,10 @@ fn checked(list: &str, manifest: &Manifest, budgets: &Budgets) -> Result<Vec<(St
     for st in budgets.stage.iter().rev() {
         for id in lists.get(&st.name).into_iter().flatten() {
             if let Some((_, other)) = out.iter().find(|(i, _)| i == id) {
-                bail!("{NIGHTLY}: {id} is in the lists of `{other}` and `{}`", st.name);
+                bail!(
+                    "{NIGHTLY}: {id} is in the lists of `{other}` and `{}`",
+                    st.name
+                );
             }
             let Some(v) = manifest.variant.iter().find(|v| &v.id == id) else {
                 bail!("{NIGHTLY}: {id} is not a variant of {MANIFEST}");
@@ -140,8 +143,7 @@ mod tests {
             let listed = plan.iter().any(|(i, _)| *i == v.id);
             let repeats = !v.blocks.is_empty() || v.id == "cva6.narrow";
             assert_eq!(
-                listed,
-                !repeats,
+                listed, !repeats,
                 "{}: a variant is in the list unless it repeats its base",
                 v.id
             );
@@ -206,7 +208,10 @@ mod tests {
             &budgets(),
         )
         .unwrap_err();
-        assert!(e.to_string().contains("ibex.full is in the lists of"), "{e}");
+        assert!(
+            e.to_string().contains("ibex.full is in the lists of"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -221,7 +226,10 @@ mod tests {
         assert!(stages.values().all(|s| s == "elaborate"));
         let (ids, stages) =
             pnr_variants(&repo(), &["ibex.full".to_owned()], false, Some("synth")).unwrap();
-        assert_eq!((ids, stages["ibex.full"].as_str()), (vec!["ibex.full".to_owned()], "synth"));
+        assert_eq!(
+            (ids, stages["ibex.full"].as_str()),
+            (vec!["ibex.full".to_owned()], "synth")
+        );
         let (_, stages) = pnr_variants(&repo(), &["ibex.full".to_owned()], false, None).unwrap();
         assert!(stages.is_empty());
         let e = pnr_variants(&repo(), &[], false, Some("tape_out")).unwrap_err();
