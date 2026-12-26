@@ -19,10 +19,14 @@
 //!
 //! [`bit_count`] checks a name and counts its bits without building them, [`bit_names`] lists
 //! them, [`element_name`] names a run of them, and [`overlap`] finds two names of one module
-//! that share a bit.
+//! that share a bit. [`name_of_bits`] builds a name from the declared name of each bit.
+
+mod build;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+
+pub use build::{NameStep, name_of_bits, packed_steps, quote_name};
 
 /// A selector of a piece.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
