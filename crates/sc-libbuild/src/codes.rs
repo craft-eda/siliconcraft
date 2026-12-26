@@ -515,6 +515,12 @@ pub const LB0165: Code = Code::error("LB0165");
 /// A pin or obstruction shape names a mask (`RECT MASK`, `POLYGON MASK`); the shape is
 /// stored without it.
 pub const LB0166: Code = Code::note("LB0166");
+/// A `wire_load` or `wire_load_selection` group has other values in another Liberty file.
+pub const LB0167: Code = Code::error("LB0167");
+/// A later Liberty file gives another `default_wire_load` or `default_wire_load_mode`.
+pub const LB0168: Code = Code::note("LB0168");
+/// The resistance of a wire-load model of a further Liberty file has no comparable unit.
+pub const LB0169: Code = Code::warning("LB0169");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1745,6 +1751,21 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0166,
         summary: "mask of a pin or obstruction shape is not stored",
         explanation: "A `RECT` or `POLYGON` of a macro pin port or obstruction names a multi-patterning mask (`MASK maskNum`, LEF/DEF 6.0 p49). The library stores the layer and the geometry of the shape and not its mask, so the mask number is dropped and the shape keeps its place. One note for pin shapes and one for obstruction shapes in each build, with the count. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0167,
+        summary: "wire-load group has other values in another file",
+        explanation: "Two Liberty files of one build (`lib.build` with `extra_liberty`) give a `wire_load` or `wire_load_selection` group of one name with other values, after each file is converted with its own units (Liberty Reference Manual R-2020.09, pp94 to 97). A group is found by its name, so only one can be in the library, and the build does not choose. The message names both files and the group. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0168,
+        summary: "other default wire-load model or mode in a later file",
+        explanation: "A further Liberty file of a build (`lib.build` with `extra_liberty`) gives a `default_wire_load` or `default_wire_load_mode` other than that of the first file that gives one. The compiled library has one default and keeps the first; the models of both files are in it. The message names the attribute, both values and both files. Severity: note.",
+    },
+    CodeInfo {
+        code: LB0169,
+        summary: "wire-load resistance of a further file without a comparable unit",
+        explanation: "A further Liberty file of a build (`lib.build` with `extra_liberty`) has a `wire_load` group with a `resistance`, and `pulling_resistance_unit` is known for this file or for the files before it, but not for both. The library has one unit for the resistances of its models, so this one cannot be converted. The model is kept without its resistance. The message names the file and the model. Severity: warning.",
     },
 ];
 

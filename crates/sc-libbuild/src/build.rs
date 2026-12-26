@@ -217,7 +217,8 @@ pub fn build_with(
 /// is read on its own and its cells are applied to the masters with its own units and
 /// thresholds (the units convert its numbers to ps, fF and nW; its cells keep its library
 /// thresholds as pin overrides when they differ from those of the first file), and a cell in
-/// two files is `LB0005`. The library name is the names of the files joined by `+`.
+/// two files is `LB0005`. The wire-load models of the files are joined in file order. The
+/// library name is the names of the files joined by `+`.
 /// With `more` empty it is [`build_with`], with the same input hash and the same library.
 ///
 /// # Errors
@@ -471,6 +472,12 @@ fn note_cell_lef_vias(lefs: &[(&str, &sc_lef::Lef)], ctx: &mut Ctx) {
     }
 }
 
+/// The `library` names of the files joined by `+`.
+fn joined_name(libs: &[(&str, &sc_liberty::Library)]) -> String {
+    let names: Vec<_> = libs.iter().map(|(_, l)| l.name.as_str()).collect();
+    names.join("+")
+}
+
 /// Runs the import steps on read files. `None` when a step cannot continue.
 fn import(
     libs: &[(&str, &sc_liberty::Library)],
@@ -498,7 +505,7 @@ fn import(
     let u = units::from_liberty(liberty, lib_path, ctx)?;
     let thresholds = units::thresholds(liberty, lib_path, ctx)?;
     let design_rules = electrical::design_rules(liberty, lib_path, u, &thresholds, ctx);
-    let wire_loads = electrical::wire_loads(liberty, lib_path, u, ctx);
+    let mut wire_loads = electrical::JoinedWireLoads::new(liberty, lib_path, u, ctx);
     let mut nom_voltage_v: Option<f64> = None;
     for (i, &(path, lib)) in libs.iter().enumerate() {
         let (lu, lt) = if i == 0 {
@@ -531,6 +538,7 @@ fn import(
         );
         crate::lowpower::apply(lib, path, &mut masters, ctx);
         if i > 0 {
+            wire_loads.add(lib, path, lu, ctx);
             let file_rules = electrical::design_rules(lib, path, lu, &lt, ctx);
             if electrical::file_defaults(lib, &file_rules, &design_rules, &mut masters) {
                 ctx.emit(
@@ -551,18 +559,14 @@ fn import(
     let (operating_conditions, default_operating_conditions) = crate::lowpower::library(&libs, ctx);
     let mut library = Library {
         route,
-        name: libs
-            .iter()
-            .map(|(_, l)| l.name.as_str())
-            .collect::<Vec<_>>()
-            .join("+"),
+        name: joined_name(&libs),
         dbu_per_micron: dbu.get(),
         manufacturing_grid: grid,
         delay: DelayKind::Liberty,
         ref_slew: None,
         thresholds,
         design_rules,
-        wire_loads,
+        wire_loads: wire_loads.loads,
         nom_voltage_v,
         operating_conditions,
         default_operating_conditions,
