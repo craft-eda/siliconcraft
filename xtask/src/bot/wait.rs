@@ -26,20 +26,44 @@ fn polls(minutes: u64) -> u64 {
     (minutes * 60).div_ceil(POLL_SECONDS)
 }
 
+/// Asks up to `polls` times whether the runner is online, with `pause` before every question but
+/// the first. A question that fails counts as "not online yet": one failed request must not end
+/// the wait. The error of the last question is returned when no question gave "online".
+fn wait(
+    polls: u64,
+    mut pause: impl FnMut(),
+    mut ask: impl FnMut() -> Result<bool>,
+) -> Result<bool> {
+    let mut last = Ok(false);
+    for i in 0..polls {
+        if i > 0 {
+            pause();
+        }
+        last = ask();
+        match &last {
+            Ok(true) => return last,
+            Ok(false) => {}
+            Err(e) => eprintln!("wait-runner: {e:#}"),
+        }
+    }
+    last
+}
+
 /// Polls until the runner is online. The loop is bounded by count, not by the clock.
 pub fn run(name: &str, timeout_min: u64) -> Result<()> {
     let repo = crate::runner::repo()?;
     let path = format!("repos/{repo}/actions/runners?per_page=100");
-    for i in 0..polls(timeout_min) {
-        if i > 0 {
-            std::thread::sleep(Duration::from_secs(POLL_SECONDS));
-        }
-        if runner_online(&cmd::output("gh", &["api", &path])?, name)? {
-            println!("runner {name} is online");
-            return Ok(());
-        }
+    let online = wait(
+        polls(timeout_min),
+        || std::thread::sleep(Duration::from_secs(POLL_SECONDS)),
+        || runner_online(&cmd::output("gh", &["api", &path])?, name),
+    )
+    .with_context(|| format!("runner {name} did not come online in {timeout_min} minutes"))?;
+    if !online {
+        bail!("runner {name} did not come online in {timeout_min} minutes");
     }
-    bail!("runner {name} did not come online in {timeout_min} minutes")
+    println!("runner {name} is online");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -65,5 +89,29 @@ mod tests {
     fn the_poll_count_fills_the_timeout() {
         assert_eq!(polls(20), 80);
         assert_eq!(polls(1), 4);
+    }
+
+    #[test]
+    fn a_failed_question_does_not_end_the_wait() {
+        let mut answers = [Err(anyhow::anyhow!("HTTP 502")), Ok(false), Ok(true)].into_iter();
+        let mut pauses = 0;
+        assert!(wait(4, || pauses += 1, || answers.next().unwrap()).unwrap());
+        assert_eq!(pauses, 2);
+    }
+
+    #[test]
+    fn the_wait_ends_with_the_last_answer() {
+        assert!(!wait(3, || {}, || Ok(false)).unwrap());
+        let mut asked = 0;
+        let e = wait(
+            3,
+            || {},
+            || {
+                asked += 1;
+                Err(anyhow::anyhow!("HTTP 401"))
+            },
+        );
+        assert_eq!(e.unwrap_err().to_string(), "HTTP 401");
+        assert_eq!(asked, 3);
     }
 }
