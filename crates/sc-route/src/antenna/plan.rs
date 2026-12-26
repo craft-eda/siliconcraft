@@ -104,7 +104,21 @@ struct Cut {
     new_wires: Vec<Wire>,
     hop: Wire,
     vias: [NewVia; 2],
+    /// Per via whether the net has this via already (the same cut at the same place): the hop
+    /// ends on it and adds none.
+    reuse: [bool; 2],
     rec: HopRecord,
+}
+
+/// How a via that a hop would add lies against a via the net has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Meet {
+    /// No cut of the net is at it.
+    Free,
+    /// The net has a via with the same cut there.
+    Same,
+    /// A cut of the net overlaps or touches its cut in part: the two cuts would merge.
+    Clash,
 }
 
 impl Cut {
@@ -120,7 +134,7 @@ impl Cut {
     fn added(&self) -> Vec<(u16, Rect)> {
         let mut v: Vec<(u16, Rect)> = self.new_wires.iter().map(|w| (w.layer, w.rect)).collect();
         v.push((self.hop.layer, self.hop.rect));
-        for x in &self.vias {
+        for (x, _) in self.vias.iter().zip(self.reuse).filter(|(_, reuse)| !reuse) {
             v.extend(x.shapes.iter().copied());
         }
         v
@@ -585,17 +599,72 @@ impl Planner<'_, '_> {
             shapes: hv.shapes.iter().map(|&(l, r)| (l, moved(r, at))).collect(),
         };
         let vias = [via(w.at(u0)), via(w.at(u1))];
+        let mut reuse = [false; 2];
+        for (k, v) in vias.iter().enumerate() {
+            match self.meet(st, v) {
+                Meet::Free => {}
+                Meet::Same => reuse[k] = true,
+                Meet::Clash => return None,
+            }
+        }
         Some(Cut {
             wire: wi,
             new_wires,
             hop,
             vias,
+            reuse,
             rec: HopRecord {
                 layer: w.layer,
                 top: hv.top,
                 at: [w.at(u0), w.at(u1)],
             },
         })
+    }
+
+    /// The cut shapes of a via, by library layer.
+    fn cuts_of(&self, shapes: &[(u16, Rect)]) -> Vec<(u16, Rect)> {
+        let a = self.tech.antenna;
+        shapes
+            .iter()
+            .filter(|(l, _)| a.pos(*l).is_some_and(|p| a.stack[p].cut))
+            .copied()
+            .collect()
+    }
+
+    /// How the cuts of `v` lie against the cuts of the vias the net has (its own and those the
+    /// hops of the plan made): the same cut is the same via, a cut that touches another only in
+    /// part is a merged cut and no place for a via.
+    fn meet(&self, st: &State, v: &NewVia) -> Meet {
+        let mut mine = self.cuts_of(&v.shapes);
+        mine.sort_unstable_by_key(|s| (s.0, s.1.lo.x, s.1.lo.y, s.1.hi.x, s.1.hi.y));
+        let theirs = self
+            .buf
+            .vias
+            .iter()
+            .map(|e| e.shapes.as_slice())
+            .chain(st.new_vias.iter().map(|e| e.shapes.as_slice()));
+        let mut same = false;
+        for e in theirs {
+            let mut other = self.cuts_of(e);
+            other.sort_unstable_by_key(|s| (s.0, s.1.lo.x, s.1.lo.y, s.1.hi.x, s.1.hi.y));
+            if !mine.is_empty() && mine == other {
+                same = true;
+                continue;
+            }
+            let hit = mine.iter().any(|m| {
+                other.iter().any(|o| {
+                    m.0 == o.0
+                        && m.1.lo.x <= o.1.hi.x
+                        && o.1.lo.x <= m.1.hi.x
+                        && m.1.lo.y <= o.1.hi.y
+                        && o.1.lo.y <= m.1.hi.y
+                })
+            });
+            if hit {
+                return Meet::Clash;
+            }
+        }
+        if same { Meet::Same } else { Meet::Free }
     }
 
     /// What a cut does to the row `target` and to the rest of the net.
@@ -769,9 +838,11 @@ impl Planner<'_, '_> {
         st.wires[cut.wire].alive = false;
         st.wires.extend(cut.new_wires);
         st.wires.push(cut.hop);
-        let [a, b] = cut.vias;
-        st.new_vias.push(a);
-        st.new_vias.push(b);
+        for (via, reuse) in cut.vias.into_iter().zip(cut.reuse) {
+            if !reuse {
+                st.new_vias.push(via);
+            }
+        }
         st.hops.push(cut.rec);
     }
 

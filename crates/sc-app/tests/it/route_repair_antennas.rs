@@ -8,6 +8,7 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use sc_api::knob::Knobs as _;
+use sc_db::RouteKind;
 use serde_json::{Value, json};
 
 use super::route_diodes::{Kit, ROUTED, loaded, long};
@@ -71,6 +72,29 @@ fn antenna_violations(ctx: &mut sc_kernel::Ctx) -> u64 {
     out["violations"].as_u64().unwrap()
 }
 
+/// The via records of a net that another record of the same net repeats exactly (the same via
+/// at the same point): the reference flow counts them as shorts of the cut.
+fn equal_via_records(ctx: &sc_kernel::Ctx) -> usize {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut equal = 0;
+    for r in 0..d.vias.len() {
+        if *d.vias.alive.get(r) && *d.vias.kind.get(r) == RouteKind::Regular {
+            let key = format!(
+                "{} {:?} {:?}",
+                d.vias.net.get(r).raw(),
+                d.vias.via.get(r),
+                d.vias.at.get(r)
+            );
+            if !seen.insert(key) {
+                equal += 1;
+            }
+        }
+    }
+    equal
+}
+
 #[test]
 fn a_design_without_a_violation_is_left_as_it_is() {
     let dir = tempfile::tempdir().unwrap();
@@ -106,6 +130,7 @@ fn a_long_wire_is_repaired_with_no_rule_violation_and_no_open_net() {
         "{out}"
     );
     assert_eq!(antenna_violations(&mut ctx), 0);
+    assert_eq!(equal_via_records(&ctx), 0);
 }
 
 #[test]

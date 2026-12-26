@@ -665,3 +665,55 @@ fn a_gate_in_the_middle_of_a_wire_gets_the_heaviest_branch_cut_and_then_the_far_
         ]
     );
 }
+
+/// The cut shapes (layer 3) of a via record.
+fn cut_of(shapes: &[(u16, Rect)]) -> Vec<(u16, Rect)> {
+    shapes.iter().filter(|s| s.0 == 3).copied().collect()
+}
+
+/// `column` with a via to `m3` at `(50, y)`.
+fn column_with_via_at(id: u32, y: i32) -> HandNet {
+    let mut n = column(id, 10_000);
+    n.vias.push(via2_at(pt(50, y)));
+    n
+}
+
+#[test]
+fn a_hop_end_on_a_via_the_net_has_uses_it_and_adds_none() {
+    // The hop of this net ends at (50, 4030), where the net has a via to `m3`.
+    let t = tt(partial_m2_m3);
+    let out = run(&t, vec![column_with_via_at(5, 4030)], &[]);
+    let r = &out.nets[0];
+    assert!(r.left.is_empty() && r.after.is_empty(), "{:?}", r.left);
+    assert_eq!(r.hops.len(), 1);
+    assert_eq!(r.hops[0].at, [pt(50, 3830), pt(50, 4030)]);
+    // One via is added, at the other end: no second record of the via the net has.
+    assert_eq!(r.vias.len(), 1);
+    assert_eq!(r.vias[0].at, pt(50, 3830));
+}
+
+#[test]
+fn a_hop_end_that_overlaps_a_cut_of_the_net_in_part_is_not_made() {
+    let t = tt(partial_m2_m3);
+    // A via of the net at (50, 4100) with a cut of 100: it overlaps the cut at (50, 4070) of the
+    // best hop in part, and no hop end may merge with it.
+    let mut n = column(5, 10_000);
+    let big = |l: u16, d: i32| (l, rect(50 - d, 4100 - d, 50 + d, 4100 + d));
+    n.vias.push(vec![big(2, 50), big(3, 50), big(4, 50)]);
+    let existing = cut_of(&n.vias[1]);
+    let out = run(&t, vec![n], &[]);
+    let r = &out.nets[0];
+    assert!(!r.hops.is_empty(), "{:?}", r.left);
+    for v in &r.vias {
+        for c in cut_of(&v.shapes) {
+            for e in &existing {
+                let (a, b) = (c.1, e.1);
+                let apart =
+                    a.hi.x < b.lo.x || b.hi.x < a.lo.x || a.hi.y < b.lo.y || b.hi.y < a.lo.y;
+                assert!(apart || a == b, "{:?} meets {:?}", a, b);
+            }
+        }
+    }
+    // The far end of the best position would sit on the part-overlapping cut: it moved.
+    assert_ne!(r.hops[0].at[1], pt(50, 4070));
+}
