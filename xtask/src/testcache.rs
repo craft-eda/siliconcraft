@@ -95,6 +95,7 @@ pub fn env_fingerprint(vars: impl Iterator<Item = (String, String)>) -> String {
             (k.starts_with("SC_") && !k.starts_with("SC_GIT_"))
                 || k.starts_with("PROPTEST_")
                 || k.starts_with("NEXTEST_")
+                || k == "RAYON_NUM_THREADS"
                 || k == "PATH"
         })
         .map(|(k, val)| format!("{k}={val}"))

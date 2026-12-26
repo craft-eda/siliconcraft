@@ -6,14 +6,36 @@ use sc_api::diag::Diagnostic;
 
 use crate::codes;
 
-/// Builds a pool of `threads` workers. 0 means the available parallelism; when the
-/// system cannot report it, this is an error and not a guess.
+/// The variable that sets the size of a pool of 0 threads, the one `rayon` reads for its own pool.
+const THREADS_VAR: &str = "RAYON_NUM_THREADS";
+
+/// The size that `RAYON_NUM_THREADS` asks for; `None` when it is unset or 0.
+fn asked(value: Option<&str>) -> Result<Option<usize>, Diagnostic> {
+    let Some(v) = value else { return Ok(None) };
+    match v.parse() {
+        Ok(0) => Ok(None),
+        Ok(n) => Ok(Some(n)),
+        Err(_) => Err(Diagnostic::new(
+            codes::POOL,
+            format!("`{THREADS_VAR}` is `{v}`, not a thread count"),
+        )),
+    }
+}
+
+/// Builds a pool of `threads` workers. 0 means the value of `RAYON_NUM_THREADS`, or without it
+/// the available parallelism; when the system cannot report that, this is an error and not a
+/// guess.
 ///
 /// # Errors
 ///
-/// `KRN0005` when the pool cannot be created or the available parallelism is unknown.
+/// `KRN0005` when the pool cannot be created, the variable is no number or the available
+/// parallelism is unknown.
 pub fn pool(threads: usize) -> Result<rayon::ThreadPool, Diagnostic> {
-    let n = if threads == 0 {
+    let n = if threads > 0 {
+        threads
+    } else if let Some(n) = asked(std::env::var(THREADS_VAR).ok().as_deref())? {
+        n
+    } else {
         #[allow(
             clippy::disallowed_methods,
             reason = "pool sizing is the one place that may query the core count"
@@ -26,8 +48,6 @@ pub fn pool(threads: usize) -> Result<rayon::ThreadPool, Diagnostic> {
                 )
             })?
             .get()
-    } else {
-        threads
     };
     rayon::ThreadPoolBuilder::new()
         .num_threads(n)
@@ -210,6 +230,16 @@ mod tests {
     fn pool_has_threads() {
         assert_eq!(pool(3).unwrap().current_num_threads(), 3);
         assert!(pool(0).unwrap().current_num_threads() >= 1);
+    }
+
+    #[test]
+    fn the_variable_sets_the_size_and_a_bad_value_is_an_error() {
+        assert_eq!(asked(None).unwrap(), None);
+        assert_eq!(asked(Some("0")).unwrap(), None);
+        assert_eq!(asked(Some("4")).unwrap(), Some(4));
+        let d = asked(Some("four")).unwrap_err();
+        assert_eq!(d.code(), codes::POOL);
+        assert!(d.message.contains("RAYON_NUM_THREADS") && d.message.contains("four"));
     }
 
     #[test]

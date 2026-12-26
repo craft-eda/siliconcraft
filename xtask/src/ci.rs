@@ -460,9 +460,14 @@ fn view_bench() -> Result<()> {
 /// is set, and the different profile hash made the test run rebuild every workspace crate that
 /// the steps without it (`nextest list`, clippy, a build by hand) had built;
 /// `CARGO_INCREMENTAL=1` would keep it on, but sccache refuses to compile when it is set.
+///
+/// nextest runs one test per core at once, each in its own process, so a pool of all cores in
+/// each test gives a run the square of the core count in threads. `TEST_THREADS` bounds it; tests
+/// that compare thread counts name theirs.
 fn test_env(icd: Option<&str>) -> Vec<(&str, &str)> {
     let mut env = vec![
         ("PROPTEST_RNG_SEED", PROPTEST_SEED),
+        ("RAYON_NUM_THREADS", TEST_THREADS),
         ("SC_REQUIRE_ADAPTER", "1"),
     ];
     if let Some(p) = icd {
@@ -470,6 +475,9 @@ fn test_env(icd: Option<&str>) -> Vec<(&str, &str)> {
     }
     env
 }
+
+/// The threads of a pool in a test that names no count.
+const TEST_THREADS: &str = "4";
 
 /// The nextest profile of the test steps: the full run (nightly) uses `nightly`, which also runs
 /// the slow tests that the default profile leaves out (`.config/nextest.toml`); an affected run
@@ -793,6 +801,7 @@ mod tests {
     fn the_test_run_sets_neither_ci_nor_incremental() {
         let env = test_env(None);
         assert!(env.contains(&("SC_REQUIRE_ADAPTER", "1")));
+        assert!(env.contains(&("RAYON_NUM_THREADS", TEST_THREADS)));
         for key in ["CI", "CARGO_INCREMENTAL"] {
             assert!(!env.iter().any(|(k, _)| *k == key), "{key}");
         }

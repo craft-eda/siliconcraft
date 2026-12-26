@@ -310,9 +310,8 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::disallowed_methods, reason = "the expected core count")]
-    fn jobs_default_is_the_available_parallelism() {
-        let want = std::thread::available_parallelism().unwrap().get();
+    fn jobs_default_is_the_size_of_the_default_pool() {
+        let want = sc_kernel::run_at(0, sc_kernel::threads).unwrap();
         let s = settings(&with_clock(&["none"])).unwrap();
         assert_eq!(s.budget.jobs.get(), want);
         let mut v = with_clock(&["none"]);

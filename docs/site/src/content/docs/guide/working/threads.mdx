@@ -20,7 +20,7 @@ siliconcraft run counter.tcl --set run.threads=4 --run-dir out/threads4
 
 This command is not run when the docs are built.
 
-`0`, the default, uses all cores. The knob belongs to the whole run, so a script cannot set it with `knob set` or `-knobs`; it is only taken from `--set`.
+`0`, the default, uses all cores, or the number in the environment variable `RAYON_NUM_THREADS` when it is set. The knob belongs to the whole run, so a script cannot set it with `knob set` or `-knobs`; it is only taken from `--set`.
 
 The thread count changes the run time and nothing else. The design, the checkpoints, `events.jsonl`, `metrics.parquet` and `config.lock` are the same at any thread count, and so is the order of the diagnostics. So a run on a laptop with 4 threads and a run on a server with 64 give the same layout, and you can compare their numbers directly. The thread count is written to `config.local` of the run directory, next to `config.lock`, and is in no step hash: a checkpoint saved at one count loads in a run with another.
 
