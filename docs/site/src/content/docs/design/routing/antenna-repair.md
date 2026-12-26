@@ -168,4 +168,20 @@ On `cvfpu.full` (sky130, 157850 nets with two terminals or more, the second save
 
 Wire grows by 9638.6 um of 8.70 m (0.11 percent) and the vias by 11777 of 1.32 million (0.9 percent). The 10 rule violations left are shorts. The reference tool agrees with the result: its antenna checker finds no violation (7120186 entries matched, none on one side only; 1554 ratios differ beyond the printed digit, by 1.7 percent at most), its rule checker confirms the same 10 shorts and no other violation, and the independent connectivity check finds 0 of 157850 nets open. The whole script (load, checks, repair, DEF) takes 19366 s CPU on 12 threads and 14.8 GiB at its peak.
 
+On `ibex.full` (sky130, 207612 nets with two terminals or more, routed with no rule violation and no open net) the step runs with `fillers = refuse` and stops with `clean` after five rounds, which is all that `max_rounds` 5 allows:
+
+| Round | Violations before | after the hops | after the diodes and the ECO | Hops | Diodes | Nets with a diode |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 5051 | 1684 | 144 | 3041 | 7837 | 1242 |
+| 2 | 144 | 82 | 36 | 61 | 1108 | 81 |
+| 3 | 36 | 13 | 4 | 23 | 52 | 12 |
+| 4 | 4 | 3 | 1 | 1 | 3 | 3 |
+| 5 | 1 | 1 | 0 | 0 | 1 | 1 |
+
+The result has no rule violation and no open net. Wire grows by 41874.9 um of 13.31 m (0.31 percent), the vias by 24934 of 1.90 million (1.3 percent) and the cell area by 22524.1 square microns. The reference tool agrees: its antenna checker finds no violation (10571374 entries matched, 18 on its side only, all on `mcon` at 9 clock gate pins with a ratio near 0.05 against a limit of 3; 1791 ratios and limits differ beyond the printed digit, by 1.7 percent at most for ratios of 100 or more), and its rule checker confirms no violation. The whole script takes 19916 s CPU on 12 threads and 5.9 GiB at its peak.
+
+The repair of `ibex.full` costs timing. With the redundant wire of closed loops cut in both layouts (327 nets before, 342 after, at most 3.4 um per net), setup WNS between registers goes from -449.9 to -739.1 ps and setup TNS from -307.2 to -343.1 ns (1090 to 1241 violating endpoints); setup WNS of the design, on a path to an output, goes from -4049.2 to -4055.9 ps and hold WNS from -3497.5 to -3502.6 ps. The cost is the load of the diodes: a wire of 1000 um on met4 that ends at one small gate has a side area ratio near 12700, and the diode term of the sky130 rule then asks for about 59 `diode_2` cells. Of the 14 nets on reported paths with the most load added (63 to 149 fF each), 13 have 43 to 61 diodes; the other has 6 and was routed again.
+
+The cut matters for the measurement. The timer takes a net whose extracted network has a loop with the wire estimate, which is far off on a long net: without the cut the same two layouts read -3171.9 and -7956.6 ps between registers.
+
 The consumers of the repaired design: `route.extract` extracts the new vias and wires (264322 to 265035 nodes); `io.write_verilog` writes the 20 diodes, each with its `DIODE` pin on the net of the gate; `equiv.netlist` of the RTL against the post-route netlist proves 394 of 394 output bits once the physical-only cells (taps, fillers) and the diodes are taken out of the text, and refuses a netlist with the diodes (`EQV0325`: an instance of the netlist with no instance of that name in the RTL). The equivalence check pairs library cell instances by name and has no rule for a cell with no output pin.
