@@ -18,8 +18,8 @@
 //! it saw while the clock was low, which is the enable of the step). The enable of a net is the
 //! and of the enables on the way from the root. The gated clock falls with the clock when the
 //! enable was 1 at the rising edge before. A step has the enable of now, and between the two edges
-//! an input or a register on another clock or edge can change it. So with several clocks a register on the
-//! falling edge of a gated clock is refused (`EQV0364`).
+//! an input or another register can change it. So a register on the falling edge of a gated clock is refused
+//! (`EQV0364`), also in a run with one clock.
 //!
 //! Cost: linear in the flattened design, plus one pass per level of gates that clock gates.
 
@@ -441,13 +441,11 @@ fn port_behind<'a>(
     None
 }
 
-/// Traces the clock nets from `roots` and reports every violation of the clock rules. With `several`
-/// a register can be on any of the clocks and edges, else the run has one root with one edge.
+/// Traces the clock nets from `roots` and reports every violation of the clock rules.
 pub(crate) fn trace(
     flat: &mut Flat,
     model: &Model,
     roots: &[Root],
-    several: bool,
     rules: &Rules,
 ) -> Result<Gates, Vec<Diagnostic>> {
     let reads = build_reads(flat);
@@ -598,7 +596,7 @@ pub(crate) fn trace(
                                 flip(r.edge)
                             ),
                         ));
-                    } else if several && gated && r.edge == Edge::Neg {
+                    } else if gated && r.edge == Edge::Neg {
                         diags.push(Diagnostic::new(
                             EQV0364,
                             format!(

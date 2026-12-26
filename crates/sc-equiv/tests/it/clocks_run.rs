@@ -437,3 +437,67 @@ fn the_list_of_the_clocks_is_complete() {
         "{text}"
     );
 }
+
+const FALL: Gold = Gold {
+    name: "net_clk_fall",
+    clocks: &["clk_i"],
+    resets: &["rst_ni"],
+};
+
+/// The job of a run with one clock and its edge.
+fn one_clock(d: &Path, gold: &Gold, edge: Edge, text: &str) -> NetlistJob {
+    let mut j = job(d, gold, text);
+    j.clock = ClockSpec::One {
+        port: gold.clocks[0].to_owned(),
+        edge,
+    };
+    j
+}
+
+const FALL_NET: &str = "module net_clk_fall (clk_i, rst_ni, en_i, d_i, q_o);
+  input clk_i, rst_ni, en_i, d_i;
+  output q_o;
+  wire g;
+  sky130_fd_sc_hd__dlclkp_1 icg (.CLK(clk_i), .GATE(en_i), .GCLK(g));
+  sky130_fd_sc_hd__dfrtn_1 r_q_reg (.CLK_N(g), .D(d_i), .RESET_B(rst_ni), .Q(q_o));
+endmodule
+";
+
+/// The gated clock falls when the enable was 1 at the rising edge, and the register reads it at the falling
+/// one.
+#[test]
+fn a_register_on_the_falling_edge_of_a_gated_clock_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let j = one_clock(d.path(), &FALL, Edge::Neg, FALL_NET);
+    let r = run_netlist(&j, &no_runner(), &FakeMeter::open());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Refused,
+        "{:?}",
+        r.diagnostics
+    );
+    let why = message(&r, "EQV0364");
+    assert!(
+        why.contains("r_q") && why.contains("falling edge of a gated clock"),
+        "{why}"
+    );
+    // The enable in front of the data is right.
+    let right = "module net_clk_fall (clk_i, rst_ni, en_i, d_i, q_o);
+  input clk_i, rst_ni, en_i, d_i;
+  output q_o;
+  wire n;
+  sky130_fd_sc_hd__mux2_1 g0 (.A0(q_o), .A1(d_i), .S(en_i), .X(n));
+  sky130_fd_sc_hd__dfrtn_1 r_q_reg (.CLK_N(clk_i), .D(n), .RESET_B(rst_ni), .Q(q_o));
+endmodule
+";
+    let d = tempfile::tempdir().unwrap();
+    let j = one_clock(d.path(), &FALL, Edge::Neg, right);
+    let r = run_netlist(&j, &checker(), &FakeMeter::open());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    assert!(accepted(d.path()));
+}

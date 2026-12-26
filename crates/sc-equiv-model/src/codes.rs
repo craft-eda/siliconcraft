@@ -147,7 +147,7 @@ pub const EQV0359: Code = Code::error("EQV0359");
 pub const EQV0360: Code = Code::error("EQV0360");
 /// A clock pin of a paired library cell instance is on two clock ports in the two designs.
 pub const EQV0365: Code = Code::error("EQV0365");
-/// With several clocks, a register is on the falling edge of a gated clock.
+/// A register is on the falling edge of a gated clock.
 pub const EQV0364: Code = Code::error("EQV0364");
 
 /// Two occurrences of one netlist content have Gold modules of different content.
@@ -759,12 +759,11 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: EQV0364,
-        summary: "register on the falling edge of a gated clock with several clocks",
-        explanation: "The run has a list of clocks, and a register is clocked on the falling edge \
+        summary: "register on the falling edge of a gated clock",
+        explanation: "A register is clocked on the falling edge \
                       of a clock behind a clock gate. That edge comes when the enable of the gate \
                       was 1 at the rising edge before it. The check reads the enable of the step \
-                      itself, which an input or a register on another clock or edge can have \
-                      changed since. The \
+                      itself, which an input or a register can have changed since. The \
                       message names the register. Gate the clock of such a register with a \
                       gate of its own on the other edge, or use an enable. Severity: error.",
     },

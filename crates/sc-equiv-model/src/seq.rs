@@ -945,7 +945,7 @@ pub fn clock_nets_with(
                 return Err(diags);
             }
             let several = matches!(clock, ClockSpec::Several(_));
-            let gates = clock_gate::trace(&mut flat, m, &roots, several, rules)?;
+            let gates = clock_gate::trace(&mut flat, m, &roots, rules)?;
             Ok(ClockNets {
                 spec: clock.clone(),
                 flat,
