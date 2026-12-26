@@ -1,6 +1,6 @@
 //! The top unit and its ports, and the two kinds of failure.
 
-use sc_vhdl::{Failure, Mode, Severity, Source, elaborate};
+use sc_downto::{Failure, Mode, Severity, Source, elaborate};
 
 const COUNTER: &str = "\
 library ieee;

@@ -1,10 +1,10 @@
 //! The parts of a module: ports, signals, types, blocks, instances and assignments, as the
 //! text of [`crate::render`].
 
+use sc_downto::{Source, exchange};
 use sc_frontend::exchange::Exchange;
 use sc_frontend::exchange::model::{DiagSeverity, Expr};
 use sc_frontend::lower::{LowerOptions, lower};
-use sc_vhdl::{Source, exchange};
 use sc_word::VerifyOptions;
 
 use crate::render::render;

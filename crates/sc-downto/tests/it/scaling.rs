@@ -1,8 +1,8 @@
 //! The work grows with the size of the design, and not with its square or with the power of the
 //! nesting.
 
+use sc_downto::{Source, elaborate, exchange};
 use sc_frontend::exchange::Exchange;
-use sc_vhdl::{Source, elaborate, exchange};
 use std::fmt::Write as _;
 use std::time::Instant;
 

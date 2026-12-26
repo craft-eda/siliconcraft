@@ -1,11 +1,11 @@
 ---
-title: sc-vhdl
+title: sc-downto
 description: The VHDL library downto, linked in-process.
 ---
 
 Layer 2. It depends on `sc-frontend` of the same layer, whose exchange it writes.
 
-`sc-vhdl` links the VHDL library `downto` and runs its `design` stage on VHDL-2008 sources for one top entity.
+`sc-downto` links the VHDL library `downto` and runs its `design` stage on VHDL-2008 sources for one top entity.
 
 - `elaborate` returns the library, entity and architecture of the top unit, its ports with their modes, and the warnings and notes (`Top`).
 - `exchange` returns the whole design as the exchange that [sc-frontend](/crates/sc-frontend/) lowers to Word IR. It has the conventions of the GHDL worker ([sc-ghdl](/crates/sc-ghdl/)): types, names, encodings and the notes on them.

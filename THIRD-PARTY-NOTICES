@@ -67,7 +67,7 @@ IEEE 1076 VHDL packages (https://opensource.ieee.org/vasg/Packages), tag 1076-20
 16a012320947d378611cc7457f64ed76cb52bac4, licensed under the Apache License, Version 2.0.
 Copyright 2019 IEEE P1076 WG Authors. The crate downto-stdlib of
 https://github.com/craft-eda/downto carries them unmodified, and they are built as text into a
-binary that links crates/sc-vhdl. The file math_real-body.vhdl carries this notice for its LOG
+binary that links crates/sc-downto. The file math_real-body.vhdl carries this notice for its LOG
 function:
 
     Copyright (c) 1992 Regents of the University of California.

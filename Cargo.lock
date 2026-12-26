@@ -5547,6 +5547,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-downto"
+version = "0.0.0"
+dependencies = [
+ "downto",
+ "sc-db",
+ "sc-frontend",
+ "sc-word",
+]
+
+[[package]]
 name = "sc-drc"
 version = "0.0.0"
 dependencies = [
@@ -6384,16 +6394,6 @@ dependencies = [
  "sc-api",
  "sc-format",
  "sc-testdata",
-]
-
-[[package]]
-name = "sc-vhdl"
-version = "0.0.0"
-dependencies = [
- "downto",
- "sc-db",
- "sc-frontend",
- "sc-word",
 ]
 
 [[package]]

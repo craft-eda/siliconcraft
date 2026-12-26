@@ -1,6 +1,6 @@
 //! What has no place in the exchange is refused by name at its place, never left out.
 
-use sc_vhdl::{Failure, Source, exchange};
+use sc_downto::{Failure, Source, exchange};
 
 const HEAD: &str = "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n";
 

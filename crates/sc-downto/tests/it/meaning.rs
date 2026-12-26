@@ -6,8 +6,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use sc_downto::{Source, exchange};
 use sc_frontend::lower::{LowerOptions, lower};
-use sc_vhdl::{Source, exchange};
 use sc_word::{Bits, OpKind, StrId, ValueId, WordIr, eval_comb};
 use std::fmt::Write as _;
 

@@ -1,4 +1,4 @@
-//! Integration tests of `sc-vhdl`: elaboration and the exchange through the linked `downto`
+//! Integration tests of `sc-downto`: elaboration and the exchange through the linked `downto`
 //! library.
 
 mod differential;

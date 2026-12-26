@@ -1,4 +1,4 @@
-# sc-vhdl
+# sc-downto
 
 ## Purpose
 
@@ -7,7 +7,7 @@ Layer 2, see `xtask/layers.toml`; same-layer exception: `sc-frontend`, for the e
 - `downto` is a git dependency pinned to a rev in the workspace `Cargo.toml`. It brings its own STD and IEEE packages as text in the binary (notice in `THIRD-PARTY-NOTICES`).
 - Has no codes. A finding carries the diagnostic of `downto` with its `DT` code, and an unsupported use has its construct in words.
 - Use only the public API of `downto`. A gap in it is work in `downto`, not a copy of its code here.
-- Test: `nix develop -c cargo nextest run -p sc-vhdl`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there has to be listed in it.
+- Test: `nix develop -c cargo nextest run -p sc-downto`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there has to be listed in it.
 
 | Module of `src/adapter/` | Maps |
 | --- | --- |

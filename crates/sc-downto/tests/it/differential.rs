@@ -7,10 +7,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use sc_downto::{Failure, Source, exchange as adapt};
 use sc_frontend::exchange::model::{ConstructUse, Expr, Module, SlangDiag, Span, VarKind};
 use sc_frontend::exchange::{self, Exchange};
 use sc_frontend::lower::{LowerOptions, lower};
-use sc_vhdl::{Failure, Source, exchange as adapt};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
