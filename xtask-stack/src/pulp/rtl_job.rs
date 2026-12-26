@@ -50,7 +50,7 @@ pub(crate) fn rtl_bench_job(
     }
     set_options(&mut job, v, with_slang_args)?;
     log_sources(id, &job);
-    // A variant whose memory macros have views of the sram generator (`pulp-macros.toml`) takes
+    // A variant whose memory macros have views of the sram generator (`macros.toml`) takes
     // those from the caller; it has no stub rows.
     if !stubs {
         return Ok((
@@ -64,7 +64,7 @@ pub(crate) fn rtl_bench_job(
     }
     let data = rtl_macros::RtlMacroData::builtin()?;
     let dir = root
-        .join(crate::pulp::set::logs_dir())
+        .join(crate::pulp::set::LOGS_DIR)
         .join("views")
         .join(id);
     for r in &replaced {

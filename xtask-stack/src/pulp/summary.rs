@@ -140,7 +140,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let d = root
-            .join(crate::pulp::set::results_dir())
+            .join(crate::pulp::set::RESULTS_DIR)
             .join("sc-pnr-sky130");
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("20260101T000000Z-sc-pnr-sky130.json"), "old").unwrap();

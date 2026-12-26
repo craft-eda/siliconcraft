@@ -241,12 +241,12 @@ mod tests {
     #[test]
     fn only_untracked_results_are_allowed() {
         assert_eq!(
-            new_result_files("?? bench/results/corpus/pulp/a/x.json\n").unwrap(),
-            ["bench/results/corpus/pulp/a/x.json"]
+            new_result_files("?? bench/results/corpus/a/x.json\n").unwrap(),
+            ["bench/results/corpus/a/x.json"]
         );
         assert_eq!(new_result_files("").unwrap(), Vec::<String>::new());
         for bad in [
-            " M bench/results/corpus/pulp/a/x.json",
+            " M bench/results/corpus/a/x.json",
             "?? docs/x.md",
             " M Cargo.toml",
             "A  bench/results/x.json",

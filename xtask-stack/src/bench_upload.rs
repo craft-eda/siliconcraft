@@ -1,8 +1,8 @@
 //! `cargo xtask bench upload`: copy the run folders of the sweeps to S3 (Garage on the NAS).
 //!
-//! The folders below `out/corpus/<corpus>/<sweep>/` (all sweeps, the named ones, or the ones of a
+//! The folders below `out/corpus/<sweep>/` (all sweeps, the named ones, or the ones of a
 //! `--target`) (logs, `*.output.json`, `phases.json`,
-//! netlists, DEFs, checkpoints) go to `s3://siliconcraft/ci/nightly/<stamp>/<corpus>/<sweep>/...`,
+//! netlists, DEFs, checkpoints) go to `s3://siliconcraft/ci/nightly/<stamp>/<sweep>/...`,
 //! with an `index.tsv` of path, bytes, SHA-256 and original bytes next to them. A `.log` or
 //! `.json` file is compressed with zstd first (streamed into a temporary folder; memory does not
 //! grow with the file) and uploaded as `<name>.zst`; every other file as it is. The copy is done
@@ -44,8 +44,8 @@ const ZSTD_LEVEL: i32 = 3;
 
 #[derive(Args)]
 pub struct Options {
-    /// A sweep id (`<UTC stamp>-<target>`, the folder name below `out/corpus/<corpus>/`);
-    /// repeatable. Default: every sweep folder below `out/corpus/*/`.
+    /// A sweep id (`<UTC stamp>-<target>`, the folder name below `out/corpus/`);
+    /// repeatable. Default: every sweep folder below `out/corpus/`.
     #[arg(long = "sweep", value_name = "ID")]
     pub sweep: Vec<String>,
     /// Only the sweeps of this target; repeatable. The target is the part of the sweep id after
@@ -73,7 +73,6 @@ pub struct Options {
 /// One sweep folder.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Sweep {
-    pub corpus: String,
     pub id: String,
     pub dir: PathBuf,
 }
@@ -140,26 +139,20 @@ fn children(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
 }
 
 /// The sweep folders to upload: those named by `ids` (or all of them) whose target is one of
-/// `targets` (or any), sorted by corpus and id.
+/// `targets` (or any), sorted by id.
 ///
 /// # Errors
 /// A named sweep that has no folder, or no sweep folder that is selected.
 pub fn sweeps(root: &Path, ids: &[String], targets: &[String]) -> Result<Vec<Sweep>> {
     let mut all = Vec::new();
-    for (corpus, cdir) in children(&root.join("out/corpus"))? {
-        for (id, dir) in children(&cdir)? {
-            if is_sweep_id(&id) && dir.is_dir() {
-                all.push(Sweep {
-                    corpus: corpus.clone(),
-                    id,
-                    dir,
-                });
-            }
+    for (id, dir) in children(&root.join("out/corpus"))? {
+        if is_sweep_id(&id) && dir.is_dir() {
+            all.push(Sweep { id, dir });
         }
     }
     for id in ids {
         if !all.iter().any(|s| &s.id == id) {
-            bail!("no sweep folder {id} below out/corpus/*/");
+            bail!("no sweep folder {id} below out/corpus/");
         }
     }
     if !ids.is_empty() {
@@ -170,10 +163,10 @@ pub fn sweeps(root: &Path, ids: &[String], targets: &[String]) -> Result<Vec<Swe
     }
     if all.is_empty() {
         if targets.is_empty() {
-            bail!("no sweep folder below out/corpus/*/");
+            bail!("no sweep folder below out/corpus/");
         }
         bail!(
-            "no sweep folder of the target {} below out/corpus/*/",
+            "no sweep folder of the target {} below out/corpus/",
             targets.join(", ")
         );
     }
@@ -231,7 +224,7 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<Entry>) -> Result<()> {
 pub fn entries(sweeps: &[Sweep]) -> Result<Vec<Entry>> {
     let mut out = Vec::new();
     for s in sweeps {
-        walk(&s.dir, &format!("{}/{}", s.corpus, s.id), &mut out)?;
+        walk(&s.dir, &s.id.clone(), &mut out)?;
     }
     Ok(out)
 }
@@ -440,7 +433,7 @@ fn credential(name: &str) -> Result<String> {
 /// The plain files of a sweep, as the list `rclone --files-from` reads: paths relative to the
 /// sweep folder, one per line. `None` when the sweep has none.
 fn plain_list(s: &Sweep, uploads: &[Upload]) -> Option<String> {
-    let head = format!("{}/{}/", s.corpus, s.id);
+    let head = format!("{}/", s.id);
     let list: String = uploads
         .iter()
         .filter(|u| !u.compressed)
@@ -478,9 +471,9 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     let secret_key = credential("NAS_S3_SECRET_ACCESS_KEY")?;
     let proxy = o.proxy.as_deref();
     for s in &sweeps {
-        let dest = format!("{}{}/{}", prefix(&stamp), s.corpus, s.id);
+        let dest = format!("{}{}", prefix(&stamp), s.id);
         if let Some(list) = plain_list(s, &uploads) {
-            let list_file = tmp.path().join(format!("{}-{}.files", s.corpus, s.id));
+            let list_file = tmp.path().join(format!("{}.files", s.id));
             std::fs::write(&list_file, list).context("cannot write a file list")?;
             let src = s.dir.to_str().context("a sweep path that is not UTF-8")?;
             let list_path = list_file
@@ -493,7 +486,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
                 proxy,
             )?;
         }
-        let staged = stage_dir.join(&s.corpus).join(&s.id);
+        let staged = stage_dir.join(&s.id);
         if staged.is_dir() {
             let src = staged
                 .to_str()
@@ -532,25 +525,25 @@ mod tests {
     fn tree(root: &Path) {
         let files = [
             (
-                "out/corpus/pulp/20261114T070000Z-sky130/spi_host.default/step1.log",
+                "out/corpus/20261114T070000Z-sky130/spi_host.default/step1.log",
                 "aaa",
             ),
             (
-                "out/corpus/pulp/20261114T070000Z-sky130/spi_host.default/out/phases.json",
+                "out/corpus/20261114T070000Z-sky130/spi_host.default/out/phases.json",
                 "{}",
             ),
             (
-                "out/corpus/pulp/20261114T070000Z-sky130/spi_host.default/placed.def",
+                "out/corpus/20261114T070000Z-sky130/spi_host.default/placed.def",
                 "DESIGN x ;\n",
             ),
             (
-                "out/corpus/pulp/20261114T070000Z-sky130/rows.jsonl",
+                "out/corpus/20261114T070000Z-sky130/rows.jsonl",
                 "row\n",
             ),
-            ("out/corpus/pulp/20261113T070000Z-sky130/old.log", "o"),
-            ("out/corpus/pulp/notes.txt", "not a sweep"),
+            ("out/corpus/20261113T070000Z-sky130/old.log", "o"),
+            ("out/corpus/notes.txt", "not a sweep"),
             (
-                "out/corpus/rtl-bench/20261114T070500Z-elaborate/a.json",
+                "out/corpus/20261114T070500Z-elaborate/a.json",
                 "12345",
             ),
         ];
@@ -562,7 +555,7 @@ mod tests {
     }
 
     fn names(s: &[Sweep]) -> Vec<String> {
-        s.iter().map(|s| format!("{}/{}", s.corpus, s.id)).collect()
+        s.iter().map(|s| s.id.clone()).collect()
     }
 
     /// The uploads of the sweep `id` of `tree`, staged in `stage_dir`.
@@ -579,9 +572,9 @@ mod tests {
         assert_eq!(
             names(&s),
             [
-                "pulp/20261113T070000Z-sky130",
-                "pulp/20261114T070000Z-sky130",
-                "rtl-bench/20261114T070500Z-elaborate"
+                "20261113T070000Z-sky130",
+                "20261114T070000Z-sky130",
+                "20261114T070500Z-elaborate"
             ]
         );
         assert_eq!(default_stamp(&s).unwrap(), "20261113T070000Z");
@@ -592,20 +585,20 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         tree(d.path());
         let s = sweeps(d.path(), &["20261114T070500Z-elaborate".to_owned()], &[]).unwrap();
-        assert_eq!(names(&s), ["rtl-bench/20261114T070500Z-elaborate"]);
+        assert_eq!(names(&s), ["20261114T070500Z-elaborate"]);
         let e = sweeps(d.path(), &["20261114T999999Z-x".to_owned()], &[]).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "no sweep folder 20261114T999999Z-x below out/corpus/*/"
+            "no sweep folder 20261114T999999Z-x below out/corpus/"
         );
         let none = sweeps(&d.path().join("nothing"), &[], &[]).unwrap_err();
-        assert_eq!(none.to_string(), "no sweep folder below out/corpus/*/");
+        assert_eq!(none.to_string(), "no sweep folder below out/corpus/");
     }
 
-    /// The sweep folders `ids` below `out/corpus/pulp/`, empty.
+    /// The sweep folders `ids` below `out/corpus/`, empty.
     fn sweep_folders(root: &Path, ids: &[&str]) {
         for id in ids {
-            std::fs::create_dir_all(root.join("out/corpus/pulp").join(id)).unwrap();
+            std::fs::create_dir_all(root.join("out/corpus").join(id)).unwrap();
         }
     }
 
@@ -632,16 +625,16 @@ mod tests {
         assert_eq!(
             sel(&[], &["sc-pnr"]).unwrap(),
             [
-                "pulp/20261114T070000Z-sc-pnr-sky130",
-                "pulp/20261114T071000Z-sc-pnr-asap7",
-                "pulp/20261114T074000Z-sc-pnr",
+                "20261114T070000Z-sc-pnr-sky130",
+                "20261114T071000Z-sc-pnr-asap7",
+                "20261114T074000Z-sc-pnr",
             ]
             .map(str::to_owned)
         );
         // A whole target with its kit, and two targets.
         assert_eq!(
             sel(&[], &["sc-synth-sky130"]).unwrap(),
-            ["pulp/20261114T073000Z-sc-synth-sky130"]
+            ["20261114T073000Z-sc-synth-sky130"]
         );
         assert_eq!(sel(&[], &["sc-pnr2", "sc-synth"]).unwrap().len(), 2);
         // Without a filter every sweep, with `--sweep` both must hold.
@@ -650,16 +643,16 @@ mod tests {
             sel(&["20261114T073000Z-sc-synth-sky130"], &["sc-pnr"])
                 .unwrap_err()
                 .to_string(),
-            "no sweep folder of the target sc-pnr below out/corpus/*/"
+            "no sweep folder of the target sc-pnr below out/corpus/"
         );
         assert_eq!(
             sel(&["20261114T071000Z-sc-pnr-asap7"], &["sc-pnr"]).unwrap(),
-            ["pulp/20261114T071000Z-sc-pnr-asap7"]
+            ["20261114T071000Z-sc-pnr-asap7"]
         );
         // A target that no sweep has is an error that names it.
         assert_eq!(
             sel(&[], &["sc-cts"]).unwrap_err().to_string(),
-            "no sweep folder of the target sc-cts below out/corpus/*/"
+            "no sweep folder of the target sc-cts below out/corpus/"
         );
     }
 
@@ -673,7 +666,7 @@ mod tests {
             .iter()
             .map(|u| (key("20261114T070000Z", u), u.original_bytes, u.compressed))
             .collect();
-        let p = "ci/nightly/20261114T070000Z/pulp/20261114T070000Z-sky130";
+        let p = "ci/nightly/20261114T070000Z/20261114T070000Z-sky130";
         assert_eq!(
             got,
             [
@@ -693,13 +686,13 @@ mod tests {
             .collect();
         let f = d
             .path()
-            .join("out/corpus/pulp/20261114T070000Z-sky130/v/big.log");
+            .join("out/corpus/20261114T070000Z-sky130/v/big.log");
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(&f, &big).unwrap();
         let t = tempfile::tempdir().unwrap();
         let u = staged(d.path(), t.path(), "20261114T070000Z-sky130");
         assert_eq!(u.len(), 1);
-        assert_eq!(u[0].path, "pulp/20261114T070000Z-sky130/v/big.log.zst");
+        assert_eq!(u[0].path, "20261114T070000Z-sky130/v/big.log.zst");
         assert_eq!(u[0].original_bytes, big.len() as u64);
         let packed = std::fs::read(&u[0].abs).unwrap();
         assert_eq!(u[0].bytes, packed.len() as u64);
@@ -710,8 +703,8 @@ mod tests {
     #[test]
     fn index_lines_have_the_uploaded_and_the_original_bytes() {
         assert_eq!(
-            index_line("pulp/s/a.log.zst", 9, "ab12", 30),
-            "pulp/s/a.log.zst\t9\tab12\t30\n"
+            index_line("s/a.log.zst", 9, "ab12", 30),
+            "s/a.log.zst\t9\tab12\t30\n"
         );
         let d = tempfile::tempdir().unwrap();
         tree(d.path());
@@ -724,7 +717,7 @@ mod tests {
                 let _ = write!(s, "{b:02x}");
                 s
             });
-        let p = "pulp/20261114T070000Z-sky130";
+        let p = "20261114T070000Z-sky130";
         let text = index_text(&u).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 4);
@@ -753,7 +746,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let u = staged(d.path(), t.path(), "20261114T070000Z-sky130");
         let (phases, step) = (u[1].bytes, u[3].bytes);
-        let base = "ci/nightly/20261114T070000Z/pulp/20261114T070000Z-sky130";
+        let base = "ci/nightly/20261114T070000Z/20261114T070000Z-sky130";
         let total = 4 + phases + 11 + step;
         assert_eq!(
             dry_run_text("20261114T070000Z", &u),
@@ -795,13 +788,13 @@ mod tests {
 
     #[test]
     fn rclone_gets_the_endpoint_and_the_bounds() {
-        let a = rclone_args("/x/out", "ci/nightly/S/pulp/sw", "http://nas:3900", None);
+        let a = rclone_args("/x/out", "ci/nightly/S/sw", "http://nas:3900", None);
         assert_eq!(
             a,
             [
                 "copy",
                 "/x/out",
-                ":s3,provider=Other,endpoint='http://nas:3900',region=garage,force_path_style=true,no_check_bucket=true:siliconcraft/ci/nightly/S/pulp/sw",
+                ":s3,provider=Other,endpoint='http://nas:3900',region=garage,force_path_style=true,no_check_bucket=true:siliconcraft/ci/nightly/S/sw",
                 "--transfers",
                 "4",
                 "--s3-chunk-size",

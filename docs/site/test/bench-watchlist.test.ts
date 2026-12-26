@@ -6,7 +6,7 @@ import { deltaText, previousPoint, sparkline, tone, watchRows } from "../src/lib
 const run = (hash: string, marks: string[] = []) => ({ hash, day: "2026-11-15", text: hash, marks });
 const data: TrendData = {
   runs: [run("a"), run("b"), run("c", ["dirty"]), run("d")],
-  designs: ["pulp/x", "pulp/y", "pulp/z", "pulp/w"],
+  designs: ["x", "y", "z", "w"],
   metrics: [{ key: "m", label: "M", unit: "" }],
   values: {
     m: [
@@ -25,10 +25,10 @@ test("watchRows compares the latest value with the previous clean one and sorts 
   assert.deepEqual(
     rows.map((r) => [r.design, r.latest?.i, r.latest?.v, r.previous?.i, r.change, r.pct]),
     [
-      ["pulp/x", 3, 110, 1, 10, 10],
-      ["pulp/y", 3, 50, 1, 0, 0],
-      ["pulp/z", 3, 7, undefined, undefined, undefined],
-      ["pulp/w", 1, 20, 0, 10, 100],
+      ["x", 3, 110, 1, 10, 10],
+      ["y", 3, 50, 1, 0, 0],
+      ["z", 3, 7, undefined, undefined, undefined],
+      ["w", 1, 20, 0, 10, 100],
     ],
   );
   assert.equal(rows[3]?.stale, true, "w has no value in the latest run: last");

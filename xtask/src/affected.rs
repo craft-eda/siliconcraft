@@ -1155,7 +1155,7 @@ mod tests {
         let ws = small();
         let s = sel(
             &ws,
-            &["bench/results/corpus/pulp/sc-synth-sky130/20261102T162711Z-sc-synth-sky130.json"],
+            &["bench/results/corpus/sc-synth-sky130/20261102T162711Z-sc-synth-sky130.json"],
         );
         assert!(s.docs && !s.guide && !s.help && !s.is_full());
         // Other files of `bench/` do not.

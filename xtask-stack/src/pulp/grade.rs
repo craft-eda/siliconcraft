@@ -5,10 +5,10 @@
 //! period, our flow only). Its numbers:
 //!
 //! - the hypervolume of the points against a reference point that is fixed per design in
-//!   `bench/corpus/pulp-grade.toml`, so the scores of different commits are comparable;
+//!   `bench/corpus/grade.toml`, so the scores of different commits are comparable;
 //! - the smallest target the flow met, the smallest achieved period, and the number of target
 //!   pairs in which the flow is not monotone;
-//! - the stored form, `bench/results/corpus/pulp/grade-<kit>/<stamp>-<design>.json`.
+//! - the stored form, `bench/results/corpus/grade-<kit>/<stamp>-<design>.json`.
 //!
 //! The comparison of two grades of one design (control against change) lists the points of the
 //! front the change gained and the points of the control front it lost (information), and gives
@@ -26,11 +26,11 @@ use serde::{Deserialize, Serialize};
 use super::front::{self, FrontPoint};
 
 /// The stored grades live in a folder of this prefix (plus the kit) below
-/// `bench/results/corpus/pulp`.
+/// `bench/results/corpus`.
 pub(crate) const STORE_PREFIX: &str = "grade-";
 
 /// The fixed reference points, relative to the workspace root.
-pub(crate) const REFERENCES: &str = "bench/corpus/pulp-grade.toml";
+pub(crate) const REFERENCES: &str = "bench/corpus/grade.toml";
 
 // ---------------------------------------------------------------------------------------
 // The fixed reference point
@@ -284,8 +284,8 @@ pub(crate) fn inversions(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
     out
 }
 
-/// Checks a stored grade file (`corpus/pulp/grade-<kit>/<stamp>-<design>.json`, the part of the
-/// path inside `corpus/pulp`): it parses, its name is its stamp and design, its kit is the
+/// Checks a stored grade file (`corpus/grade-<kit>/<stamp>-<design>.json`, the part of the
+/// path inside `corpus`): it parses, its name is its stamp and design, its kit is the
 /// folder's, and its numbers are those of its points and reference.
 ///
 /// # Errors

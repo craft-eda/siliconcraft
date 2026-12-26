@@ -1,7 +1,7 @@
 //! The memory macros of the corpus: the black boxes of a variant and the views that stand for
 //! them.
 //!
-//! `bench/corpus/pulp-macros.toml` is corpus data, written by us as users of the tools: per
+//! `bench/corpus/macros.toml` is corpus data, written by us as users of the tools: per
 //! kit the profile of the SRAM view generator, the technology LEF it reads, the supply pins and
 //! the halo of a macro; per variant one entry per parameter set of a black-box module, with the
 //! parameter values that select it and the view spec of `cargo xtask sram gen` that stands for
@@ -23,11 +23,11 @@ use crate::sram::{MacroSpec, Profile, Tech, first_repeat, generate};
 const KNOB_STEPS: [&str; 2] = ["global_first", "global"];
 
 /// The file of the macro data, relative to the repository root.
-pub(crate) const MACROS: &str = "bench/corpus/pulp-macros.toml";
+pub(crate) const MACROS: &str = "bench/corpus/macros.toml";
 
 /// The macro data, read at build time so that the manifest is a function of the package and of
 /// this file only.
-const MACROS_TOML: &str = include_str!("../../../bench/corpus/pulp-macros.toml");
+const MACROS_TOML: &str = include_str!("../../../bench/corpus/macros.toml");
 
 /// The macro data file.
 #[derive(Debug, Deserialize)]

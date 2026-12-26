@@ -11,7 +11,7 @@
 //! unmodified.
 //!
 //! The DEF of the stage is kept at `<run folder>/4_1_cts.def` (the run folder is
-//! `out/corpus/pulp/<sweep>/<variant>`, with `front<index>` or `search<target>` below it for a
+//! `out/corpus/<sweep>/<variant>`, with `front<index>` or `search<target>` below it for a
 //! front or a search run), for both kits.
 
 use std::collections::BTreeMap;
@@ -118,7 +118,7 @@ fn orfs_variants(all: Vec<Variant>, kit: Kit) -> Result<(Vec<Variant>, Vec<Skipp
         };
         match reason {
             Some(reason) => skipped.push(Skipped {
-                design_id: crate::pulp::set::design_id(&v.id),
+                design_id: v.id.clone(),
                 reason,
             }),
             None => run.push(v),
@@ -259,7 +259,7 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
     println!("{}: ORFS run ({} cells)", v.id, v.cells);
     let load_start = load_average();
     let work = run_folder(env.logs, &v.id, tag);
-    let mut row = Row::blank(&crate::pulp::set::design_id(&v.id), v.cells);
+    let mut row = Row::blank(&v.id, v.cells);
     row.clock_period_ps = period.map(|p| p.ps);
     row.period_source = period.map(|p| p.source.clone());
     row.loadavg_start = load_start;
@@ -361,7 +361,7 @@ fn run_one(env: &OrfsEnv, v: &Variant, period: Option<&Period>, tag: Option<&str
 
 /// The row of a variant whose period cannot be found: it did not run, and says why.
 fn setup_error_row(v: &Variant, e: &anyhow::Error) -> Row {
-    let mut row = Row::blank(&crate::pulp::set::design_id(&v.id), v.cells);
+    let mut row = Row::blank(&v.id, v.cells);
     row.status = Status::Error;
     row.failed_step = Some("setup".to_owned());
     row.first_error = Some(format!("{e:#}"));
@@ -467,7 +467,7 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         .map_or(0, |d| d.as_secs());
     let target_id = super::target_for(Flow::Orfs, o.kit, o.front);
     let sweep_id = format!("{}-{target_id}", utc_stamp(secs));
-    let logs = root.join(crate::pulp::set::logs_dir()).join(&sweep_id);
+    let logs = root.join(crate::pulp::set::LOGS_DIR).join(&sweep_id);
     std::fs::create_dir_all(&logs)?;
     let env = OrfsEnv {
         root,
@@ -664,7 +664,7 @@ mod tests {
             "{:?}",
             row.first_error
         );
-        assert_eq!(row.design_id, "pulp/a.x");
+        assert_eq!(row.design_id, "a.x");
     }
 
     #[test]
@@ -697,7 +697,7 @@ mod tests {
             );
         }
         // The DEF is in the run folder of the variant, below `front<index>` for a front run.
-        let logs = Path::new("/r/out/corpus/pulp/20261117T000000Z-orfs-pnr-sky130");
+        let logs = Path::new("/r/out/corpus/20261117T000000Z-orfs-pnr-sky130");
         assert_eq!(
             stage_def_path(&run_folder(logs, "ibex.minimal", None)),
             logs.join("ibex.minimal/4_1_cts.def")

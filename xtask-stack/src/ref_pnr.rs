@@ -197,7 +197,7 @@ const PINNED_FLOORPLAN: Floorplan = Floorplan {
 };
 
 /// The newest variant folder of a `bench corpus pnr` sweep for `target` (`sc-pnr-<kit>`) under
-/// `pulp_out` (`out/corpus/pulp`) that kept a netlist. Sweep folders start with a UTC stamp, so
+/// `pulp_out` (`out/corpus`) that kept a netlist. Sweep folders start with a UTC stamp, so
 /// the name order is the time order.
 fn latest_variant_dir(pulp_out: &Path, target: &str, variant: &str) -> Result<PathBuf> {
     let suffix = format!("-{target}");
@@ -254,7 +254,7 @@ fn variant_job(root: &Path, id: &str, kit: Kit, run_dir: Option<&Path>) -> Resul
     let dir = match run_dir {
         Some(d) => d.to_path_buf(),
         None => latest_variant_dir(
-            &root.join("out/corpus/pulp"),
+            &root.join("out/corpus"),
             &format!("sc-pnr-{kit_name}"),
             id,
         )?,

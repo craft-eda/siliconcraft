@@ -71,7 +71,7 @@ const run = (id: string, host_id: string, phases: StepPhase[], marks: string[] =
   cores: 8,
   marks,
   flow_changes: [],
-  rows: [{ design_id: "pulp/d", status: "ok", wall_s: 1, max_rss_mib: 1, marks: [], phases, threads: 4 } satisfies Row],
+  rows: [{ design_id: "d", status: "ok", wall_s: 1, max_rss_mib: 1, marks: [], phases, threads: 4 } satisfies Row],
 });
 const target = (runs: Run[]): Target => ({ kind: "pnr", host_id: "h", runs, changed: { items: [] } });
 const short = (c: string) => c.slice(0, 2);
@@ -84,8 +84,8 @@ test("runtimeTable has a column per run of the host with phases and a ratio agai
     run("r4", "h", [phase("opt", "optimise", 3), phase("opt", "new", 1)]),
     run("r5", "h", [phase("opt", "optimise", 3)]),
   ]);
-  assert.deepEqual(designsWithPhases(t), ["pulp/d"]);
-  const table = runtimeTable(t, "pulp/d", short);
+  assert.deepEqual(designsWithPhases(t), ["d"]);
+  const table = runtimeTable(t, "d", short);
   assert.deepEqual(table.runs.map((r) => r.hash), ["r1", "r3", "r4", "r5"]);
   assert.deepEqual(table.keys.map((k) => k.path), ["optimise", "new", "verify"]);
   const optimise = table.cells[0] ?? [];
@@ -108,7 +108,7 @@ test("latestPhases takes the latest column in flow order", () => {
       phase("lower", "lower", 0.05),
     ]),
   ]);
-  const latest: LatestPhase[] = latestPhases(runtimeTable(t, "pulp/d", short));
+  const latest: LatestPhase[] = latestPhases(runtimeTable(t, "d", short));
   assert.deepEqual(latest.map((p) => `${p.step}/${p.path}`), ["buffer/trial", "buffer/trial/global", "buffer/build", "lower/lower"]);
   assert.deepEqual(latest.map((p) => p.wall), [2.4, 2.3, 0.5, 0.05]);
 });
@@ -119,7 +119,7 @@ test("stepRows sums the top-level parts of each step per run, with a ratio again
     run("r2", "h", [phase("def", "def", 0.4), phase("buffer", "build", 1), phase("buffer", "(other)", 1)]),
     run("r3", "h", [phase("buffer", "build", 3), phase("buffer", "(other)", 1)]),
   ]);
-  const table = runtimeTable(t, "pulp/d", short);
+  const table = runtimeTable(t, "d", short);
   const rows = stepRows(table);
   assert.deepEqual(rows.map((r) => [r.step, r.keys]), [
     ["def", [0]],
@@ -140,7 +140,7 @@ test("stepRows sums the top-level parts of each step per run, with a ratio again
 test("a step row has no efficiency when one of its parts is a measurement gap", () => {
   const gap = { ...phase("buffer", "(other)", 1), measurement_gap: true };
   const t = target([run("r1", "h", [phase("buffer", "build", 1), gap])]);
-  const cell = stepRows(runtimeTable(t, "pulp/d", short))[0]?.cells[0];
+  const cell = stepRows(runtimeTable(t, "d", short))[0]?.cells[0];
   assert.equal(cell?.gap, true);
   assert.equal(cell?.efficiency, undefined);
 });
@@ -207,9 +207,9 @@ test("splitPhases does not draw a measurement gap and counts it; the axis stays 
 test("a gap row of the data reaches the cell without an efficiency", () => {
   const gap: StepPhase = { step: "opt", path: "(other)", calls: 1, wall_s: 0.98, cpu_s: 58.9, measurement_gap: true };
   const t = target([
-    { ...run("r1", "h", []), rows: [{ design_id: "pulp/d", status: "ok", wall_s: 1, max_rss_mib: 1, marks: [], phases: [gap], threads: 8 } satisfies Row] },
+    { ...run("r1", "h", []), rows: [{ design_id: "d", status: "ok", wall_s: 1, max_rss_mib: 1, marks: [], phases: [gap], threads: 8 } satisfies Row] },
   ]);
-  const cell = runtimeTable(t, "pulp/d", short).cells[0]?.[0];
+  const cell = runtimeTable(t, "d", short).cells[0]?.[0];
   assert.equal(cell?.gap, true);
   assert.equal(cell?.efficiency, undefined);
 });

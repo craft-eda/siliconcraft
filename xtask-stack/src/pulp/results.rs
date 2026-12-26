@@ -25,16 +25,16 @@ pub(crate) const DIRTY_ARGS: [&str; 5] = [
 
 /// The directory that the result file of a run goes to: `bench/results/` with
 /// `--record` (after the check of `benchmarks::require_recordable`), else
-/// `target/bench/corpus/pulp/`. A dry run writes nothing (`None`).
+/// `target/bench/corpus/`. A dry run writes nothing (`None`).
 pub(crate) fn output_dir_of(root: &Path, dry: bool, record: bool) -> Result<Option<PathBuf>> {
     if dry {
         return Ok(None);
     }
     if record {
         crate::benchmarks::require_recordable(root)?;
-        return Ok(Some(root.join(super::set::results_dir())));
+        return Ok(Some(root.join(super::set::RESULTS_DIR)));
     }
-    Ok(Some(root.join(super::set::scratch_dir())))
+    Ok(Some(root.join(super::set::SCRATCH_DIR)))
 }
 
 /// The outcome of one variant.

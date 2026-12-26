@@ -403,7 +403,7 @@ pub(crate) fn render_regions(
 
 /// The output of the stage `datapath` of the run in `dir` (`<sweep>/<variant>/front-at-<ps>`): the
 /// `outputs.datapath` of the row of the sweep file that `bench corpus pnr` wrote
-/// (`target/bench/corpus/pulp/<target>/<sweep>.json`, the same stamp and target as the sweep
+/// (`target/bench/corpus/<target>/<sweep>.json`, the same stamp and target as the sweep
 /// folder), else a `datapath.output.json` in the run folder.
 fn find_datapath(root: &Path, dir: &Path) -> Option<String> {
     if let Ok(t) = std::fs::read_to_string(dir.join("datapath.output.json")) {
@@ -419,7 +419,7 @@ fn find_datapath(root: &Path, dir: &Path) -> Option<String> {
         .parse()
         .ok()?;
     let file = root
-        .join("target/bench/corpus/pulp")
+        .join("target/bench/corpus")
         .join(target)
         .join(format!("{sweep}.json"));
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
@@ -625,17 +625,17 @@ mod tests {
         let sweep = "20260101T000000Z-sc-frontat-sky130";
         let run = root
             .path()
-            .join("out/corpus/pulp")
+            .join("out/corpus")
             .join(sweep)
             .join("v.1/front-at-8000");
         std::fs::create_dir_all(&run).unwrap();
         let dir = root
             .path()
-            .join("target/bench/corpus/pulp/sc-frontat-sky130");
+            .join("target/bench/corpus/sc-frontat-sky130");
         std::fs::create_dir_all(&dir).unwrap();
         let row = |ps: u32, marker: &str| {
             format!(
-                r#"{{"design_id":"pulp/v.1","clock_period_ps":{ps},"outputs":{{"datapath":{{"report":[],"m":"{marker}"}}}}}}"#
+                r#"{{"design_id":"v.1","clock_period_ps":{ps},"outputs":{{"datapath":{{"report":[],"m":"{marker}"}}}}}}"#
             )
         };
         std::fs::write(

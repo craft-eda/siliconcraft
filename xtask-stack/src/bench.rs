@@ -253,7 +253,7 @@ pub enum Suite {
         /// constants of that command. Use `--kit` for the kit that run used.
         #[arg(long, value_name = "ID", conflicts_with_all = ["netlist", "sdc", "top"])]
         variant: Option<String>,
-        /// The variant folder of that run (`out/corpus/pulp/<sweep>/<variant>`); the newest run
+        /// The variant folder of that run (`out/corpus/<sweep>/<variant>`); the newest run
         /// of the kit when omitted.
         #[arg(long, value_name = "DIR", requires = "variant")]
         run_dir: Option<PathBuf>,
@@ -904,7 +904,7 @@ pub enum Suite {
         /// reason of the stage `datapath` (the row of the sweep file). No judge is run.
         #[arg(long, requires = "placed")]
         regions: bool,
-        /// With `--predict`: the folder of an earlier `--front-at` sweep (`out/corpus/pulp/
+        /// With `--predict`: the folder of an earlier `--front-at` sweep (`out/corpus/
         /// <stamp>-sc-frontat-sky130`) whose runs kept `uniquify` and `remap`.
         #[arg(long, requires = "predict", value_name = "DIR")]
         sweep: Option<PathBuf>,
@@ -950,7 +950,7 @@ pub enum Suite {
         /// Leave out the reference column with the repair rounds.
         #[arg(long)]
         no_repair: bool,
-        /// A folder of an earlier `bench corpus pnr` run (`out/corpus/pulp/<sweep>`) that
+        /// A folder of an earlier `bench corpus pnr` run (`out/corpus/<sweep>`) that
         /// holds the kept checkpoints; the flow is not run.
         #[arg(long, value_name = "DIR")]
         sweep: Option<PathBuf>,
@@ -976,7 +976,7 @@ pub enum Suite {
         /// A knob for the flow (`NAME=VALUE`); repeatable.
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
-        /// A folder of an earlier `bench corpus pnr` run (`out/corpus/pulp/<sweep>`) that
+        /// A folder of an earlier `bench corpus pnr` run (`out/corpus/<sweep>`) that
         /// holds the kept checkpoints; the flow is not run.
         #[arg(long, value_name = "DIR")]
         sweep: Option<PathBuf>,
@@ -1123,7 +1123,7 @@ pub enum Suite {
     },
     /// The RTL benchmark corpus (`bench/corpus/rtl-bench.toml`, `SC_RTL_BENCH`):
     /// generate or check the manifest, and run the elaboration targets. Results are tracking
-    /// only and go to `target/bench/corpus/pulp/`, or with `--record` to `bench/results/corpus/pulp/`.
+    /// only and go to `target/bench/corpus/`, or with `--record` to `bench/results/corpus/`.
     Corpus {
         #[command(subcommand)]
         action: crate::pulp::Action,

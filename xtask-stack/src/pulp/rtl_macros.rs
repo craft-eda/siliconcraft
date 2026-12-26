@@ -2,7 +2,7 @@
 //! views that stand for them.
 //!
 //! `bench/corpus/rtl-bench-macros.toml` is corpus data, written by hand, like
-//! `pulp-macros.toml`, whose kit tables it shares (`macros::KitMacros`, `macros::check_kits`).
+//! `macros.toml`, whose kit tables it shares (`macros::KitMacros`, `macros::check_kits`).
 //! Per variant it has one row for each macro module of the manifest (`macros`, the package and
 //! the overlay) with the stub spec of the module (`sram::StubSpec`): the size, the clock and the
 //! timing values, each with a reason. The parameter sets and the ports of a module are not in the
@@ -119,7 +119,7 @@ impl RtlMacroData {
         let views = super::macros::MacroData::builtin()?;
         for x in &m.variant {
             // The macros of a variant with views of the sram generator are rows of
-            // `pulp-macros.toml`.
+            // `macros.toml`.
             if views.has_views(&x.id) {
                 continue;
             }

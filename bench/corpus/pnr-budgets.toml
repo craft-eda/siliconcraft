@@ -94,7 +94,7 @@ margin = 1.25
 note = "same as cva6.default, not measured separately; owner approved a total above 2,200 s, 2026-11-08"
 
 # ibex.minimal (the nightly full flow): guessed budgets of 900, 600 and 1200 s. The commit, date and
-# load are those of the recorded run bench/results/corpus/pulp/sc-pnr-sky130/20261107T010736Z-sc-pnr-sky130.json
+# load are those of the recorded run bench/results/corpus/sc-pnr-sky130/20261107T010736Z-sc-pnr-sky130.json
 # (58.1 s CPU in total, before the timing, clock refine and route steps), not of a measurement of
 # the whole flow.
 

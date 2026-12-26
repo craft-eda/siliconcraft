@@ -1890,7 +1890,7 @@ mod tests {
     fn row() -> Row {
         let (ours, reference) = (side(90.0, 8.0, 100, 10.0), side(100.0, 10.0, 200, 5.0));
         Row {
-            design_id: "pulp/x.y".into(),
+            design_id: "x.y".into(),
             top: "x".into(),
             period_ps: 13000,
             period_source: "s".into(),
@@ -2255,7 +2255,7 @@ SC_PATHS_END\n";
         assert!(t.contains("x.y"), "{t}");
         assert!(t.contains("0.900"), "{t}");
         assert!(t.contains("not checked"), "{t}");
-        assert!(t.contains("FAILED pulp/x.y reference: timing: boom"), "{t}");
+        assert!(t.contains("FAILED x.y reference: timing: boom"), "{t}");
     }
 
     #[test]
@@ -2422,7 +2422,7 @@ SC_PATHS_END\n";
         let t = table(&[r]);
         assert!(t.contains("x.y: period sweep"), "{t}");
         assert!(
-            t.contains("FAILED pulp/x.y (target 6500 ps) ours: equiv"),
+            t.contains("FAILED x.y (target 6500 ps) ours: equiv"),
             "{t}"
         );
     }

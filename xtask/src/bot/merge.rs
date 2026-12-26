@@ -123,8 +123,8 @@ mod tests {
             head_ref: "bench/nightly-20261110-024700".into(),
             author: BOT_LOGIN.into(),
             files: vec![
-                "bench/results/corpus/pulp/sc-elaborate/a.json".into(),
-                "bench/results/corpus/pulp/sc-synth-sky130/b.json".into(),
+                "bench/results/corpus/sc-elaborate/a.json".into(),
+                "bench/results/corpus/sc-synth-sky130/b.json".into(),
             ],
             ci_success: true,
         }

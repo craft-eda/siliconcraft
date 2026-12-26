@@ -2,7 +2,7 @@
 //!
 //! The package comes from nix (`SC_RTL_BENCH`, `nix/rtl-bench.nix`) in `nix develop .#synth`
 //! and `.#ref`. `manifest` writes or checks `bench/corpus/rtl-bench.toml` from it; `pnr` takes the
-//! variants through the flow and writes a result file under `bench/results/corpus/pulp/` with
+//! variants through the flow and writes a result file under `bench/results/corpus/` with
 //! `--record`, else `target/bench/`. Results are tracking only.
 
 pub(crate) mod arm_sets;
@@ -119,7 +119,7 @@ pub struct PnrMore {
     /// experiments: `--record` is refused.
     #[arg(long, value_name = "FILE")]
     macro_def: Option<std::path::PathBuf>,
-    /// The macro placer instead of the one of `bench/corpus/pulp-macros.toml`:
+    /// The macro placer instead of the one of `bench/corpus/macros.toml`:
     /// `floorplan.place_macros` with this `placer` places and fixes the memory macros right
     /// after the floorplan with the halo and channel of the kit, the halos follow, and the
     /// cells are placed around them; `mixed` selects the mixed-size global placement. For
@@ -231,7 +231,7 @@ pub enum Action {
     /// "legal"`), and writes a result file (tracking only). The flow runs once, at
     /// `--threads N`; the row holds cells, HPWL, overflow, wall time, CPU time and peak memory,
     /// and the checkpoint of the last step, the post-synthesis Verilog and its SDC stay
-    /// (`netlist.v` and `flow.sdc` in the variant folder of `out/corpus/pulp/<sweep>/`) for the
+    /// (`netlist.v` and `flow.sdc` in the variant folder of `out/corpus/<sweep>/`) for the
     /// user interface and `bench ref-pnr --variant`. Needs `nix develop .#synth`.
     Pnr {
         /// A variant (`design.variant`); repeatable. All of the manifest when none is given.
@@ -287,7 +287,7 @@ pub enum Action {
         /// Print per design the points of both flows from their newest `--front` sweeps, the
         /// hypervolume ratio, the area at the ORFS period, the period at the ORFS area and the
         /// minimum periods of both flows; with `--record` store each front below
-        /// `bench/results/corpus/pulp/front-<kit>/`. Runs no flow.
+        /// `bench/results/corpus/front-<kit>/`. Runs no flow.
         #[arg(long)]
         front_summary: bool,
         /// With `--front-summary` and a control: for each target point of the change, the first
@@ -311,7 +311,7 @@ pub enum Action {
         rtl_trace: bool,
         /// Check the post-synthesis netlist (`out/netlist.v` of the step `verilog`, before any
         /// placement) against its RTL with `equiv.netlist`, as the steps `equiv_record` and
-        /// `equiv` after `verilog`, with the clock and resets of `bench/corpus/pulp-equiv.toml`
+        /// `equiv` after `verilog`, with the clock and resets of `bench/corpus/equiv.toml`
         /// (a variant without an entry fails at `setup`). The verdict, statistics and report of
         /// each check stay in `equiv/` of its log folder, also when the check fails. The flow
         /// of ours only; not with the front modes.

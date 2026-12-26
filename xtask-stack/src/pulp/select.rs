@@ -44,7 +44,7 @@ pub(crate) fn select_in<'a>(
         };
         match reason {
             Some(reason) => skipped.push(Skipped {
-                design_id: super::set::design_id(&v.id),
+                design_id: v.id.clone(),
                 reason,
             }),
             None => run.push(v),
@@ -61,8 +61,7 @@ pub(crate) fn select_in<'a>(
 /// The first named variant that cannot run, with its reason.
 pub(crate) fn refuse_named(names: &[String], skipped: &[Skipped]) -> Result<()> {
     for n in names {
-        let id = super::set::design_id(n);
-        if let Some(s) = skipped.iter().find(|s| s.design_id == id) {
+        if let Some(s) = skipped.iter().find(|s| &s.design_id == n) {
             bail!("{n} cannot run: {}", s.reason);
         }
     }
@@ -106,7 +105,7 @@ pub(crate) fn without_listed_files_options(
         .find_map(|(on, name)| (on && listed).then_some(name));
         match option {
             Some(name) => skipped.push(Skipped {
-                design_id: super::set::design_id(&v.id),
+                design_id: v.id.clone(),
                 reason: format!(
                     "{} reads its constraint files as they are ({}), so {name} does not apply",
                     v.id,
@@ -134,7 +133,7 @@ mod tests {
     #[test]
     fn only_a_named_variant_that_was_skipped_is_an_error() {
         let skipped = [Skipped {
-            design_id: "pulp/a.x".into(),
+            design_id: "a.x".into(),
             reason: "no model for its macros".into(),
         }];
         refuse_named(&[], &skipped).unwrap();
@@ -159,11 +158,11 @@ mod tests {
             skipped,
             [
                 Skipped {
-                    design_id: "pulp/b.y".into(),
+                    design_id: "b.y".into(),
                     reason: "10000000 cells is above --max-size 5M".into()
                 },
                 Skipped {
-                    design_id: "pulp/c.z".into(),
+                    design_id: "c.z".into(),
                     reason: "its size is unknown (no `cells` in \
                         bench/corpus/rtl-bench-periods.toml) and --max-size 5M is set"
                         .into()

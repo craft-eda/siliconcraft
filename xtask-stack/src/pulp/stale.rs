@@ -90,7 +90,7 @@ pub(crate) fn newest_path(
     target: &str,
     except: Option<&str>,
 ) -> Result<Option<PathBuf>> {
-    let dir = root.join(super::set::results_dir()).join(target);
+    let dir = root.join(super::set::RESULTS_DIR).join(target);
     let entries = match std::fs::read_dir(&dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -289,7 +289,7 @@ mod tests {
         let base = commit_file(&root, "README", "x\n");
         if result {
             let d = root
-                .join(crate::pulp::set::results_dir())
+                .join(crate::pulp::set::RESULTS_DIR)
                 .join("sc-pnr-sky130");
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(
@@ -356,7 +356,7 @@ mod tests {
         let absent = "0123456789abcdef0123456789abcdef01234567";
         let file = r
             .root
-            .join(crate::pulp::set::results_dir())
+            .join(crate::pulp::set::RESULTS_DIR)
             .join("sc-pnr-sky130/20261102T000000Z-sc-pnr-sky130.json");
         std::fs::write(&file, pnr_text("20261102T000000Z", absent, false)).unwrap();
         assert_eq!(reason(&r, false), Some(Reason::NotOnMain));
@@ -373,7 +373,7 @@ mod tests {
         let r = repo(false, true);
         let d = r
             .root
-            .join(crate::pulp::set::results_dir())
+            .join(crate::pulp::set::RESULTS_DIR)
             .join("sc-pnr-sky130");
         // An older stamped file that is dirty, a newer one that is clean, and junk.
         std::fs::write(
@@ -398,7 +398,7 @@ mod tests {
         let r = repo(false, true);
         let d = r
             .root
-            .join(crate::pulp::set::results_dir())
+            .join(crate::pulp::set::RESULTS_DIR)
             .join("sc-pnr-sky130");
         std::fs::write(d.join("20271231T000000Z-sc-pnr-sky130.json"), "{}").unwrap();
         let e = stale(&r.root, "main", false).unwrap_err();

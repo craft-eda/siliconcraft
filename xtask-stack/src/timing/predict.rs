@@ -41,7 +41,7 @@ pub(crate) const SCHEMA_VERSION: u32 = 1;
 const WORK_DIR: &str = "out/timing/predict";
 
 /// The designs and the target of the reference run: the first target of each grade sweep
-/// (`bench/corpus/pulp-grade.toml` lists the sweeps), tighter than the achieved period so the
+/// (`bench/corpus/grade.toml` lists the sweeps), tighter than the achieved period so the
 /// repair runs to its end on the critical paths.
 pub(crate) const DESIGNS: [(&str, u64); 3] = [
     ("ibex.minimal", 8000),
@@ -179,7 +179,7 @@ fn reference_candidate() -> Candidate {
 pub(crate) struct Mode {
     /// Write the record.
     pub record: bool,
-    /// A folder of an earlier `--front-at` sweep (`out/corpus/pulp/<stamp>-sc-frontat-sky130`)
+    /// A folder of an earlier `--front-at` sweep (`out/corpus/<stamp>-sc-frontat-sky130`)
     /// instead of the runs the bench starts.
     pub sweep: Option<PathBuf>,
     /// The design to run, empty for all.

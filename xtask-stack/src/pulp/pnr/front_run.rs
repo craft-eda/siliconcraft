@@ -836,8 +836,8 @@ struct Points {
 /// of the recorded results and of the scratch folder counts, by its stamp.
 fn newest_points(root: &std::path::Path, target: &str) -> Result<Points> {
     let dirs = [
-        root.join(crate::pulp::set::results_dir()),
-        root.join(crate::pulp::set::scratch_dir()),
+        root.join(crate::pulp::set::RESULTS_DIR),
+        root.join(crate::pulp::set::SCRATCH_DIR),
     ];
     let file = newest_across(&dirs, target).with_context(|| {
         format!("no result file of {target}: run `bench corpus pnr --front` first")
@@ -900,7 +900,7 @@ fn newest_stored(dir: &std::path::Path, design: &str) -> Option<front::StoredFro
 /// `--front-summary`: per design, the points of both flows from their newest sweeps, the
 /// hypervolume ratio, the area at the ORFS period, the period at the ORFS area and the minimum
 /// periods of both flows from the stored searches. With `--record` each front is stored as
-/// `bench/results/corpus/pulp/front-<kit>/<stamp>-<design>.json`.
+/// `bench/results/corpus/front-<kit>/<stamp>-<design>.json`.
 ///
 /// # Errors
 /// A design with a missing point on either side, or no sweep of a flow.
@@ -967,7 +967,7 @@ pub(crate) fn summary(root: &std::path::Path, o: &Options, args: &GradeArgs) -> 
                     )
                 );
                 let dir = root
-                    .join(crate::pulp::set::results_dir())
+                    .join(crate::pulp::set::RESULTS_DIR)
                     .join(format!("{}{kit}", front::STORE_PREFIX));
                 // The newest stored front of the design is the control of the landing rule.
                 if let Some(control) = newest_stored(&dir, design) {
@@ -1146,7 +1146,7 @@ fn design_points(
 /// The grades of our flow from its `--front-at` sweeps of the commit under test `head`: per
 /// design the points of the listed targets from the newest sweep of `head` that has the design.
 /// Sweeps of other commits are never read as the change. A design whose target list has no fixed
-/// reference point in `bench/corpus/pulp-grade.toml` is refused, with the entry to add. Gives the
+/// reference point in `bench/corpus/grade.toml` is refused, with the entry to add. Gives the
 /// grades and whether any sweep they come from ran on a dirty tree.
 ///
 /// # Errors
@@ -1161,8 +1161,8 @@ fn grades_from_sweep(
 ) -> Result<(Vec<grade::FrontGrade>, bool)> {
     let target = super::target_for(super::Flow::Ours, o.kit, FrontMode::FrontAt);
     let dirs = [
-        root.join(crate::pulp::set::results_dir()),
-        root.join(crate::pulp::set::scratch_dir()),
+        root.join(crate::pulp::set::RESULTS_DIR),
+        root.join(crate::pulp::set::SCRATCH_DIR),
     ];
     let files = files_newest_first(&dirs, target);
     if files.is_empty() {
@@ -1256,7 +1256,7 @@ fn grades_from_sweep(
 /// the front of our flow per design (hypervolume against the fixed reference point, best met and
 /// best achieved period, non-monotone counts) and, against a control, the points that moved
 /// outward and inward and the verdict. The grades are stored in the scratch folder, or with
-/// `--record` in `bench/results/corpus/pulp/grade-<kit>/` (a clean tree and a clean sweep).
+/// `--record` in `bench/results/corpus/grade-<kit>/` (a clean tree and a clean sweep).
 ///
 /// # Errors
 /// See [`grades_from_sweep`]; a control that does not compare with the change.
@@ -1309,8 +1309,8 @@ fn sweep_of_commit(
 ) -> Option<super::Sweep> {
     let target = super::target_for(super::Flow::Ours, o.kit, FrontMode::FrontAt);
     let dirs = [
-        root.join(crate::pulp::set::results_dir()),
-        root.join(crate::pulp::set::scratch_dir()),
+        root.join(crate::pulp::set::RESULTS_DIR),
+        root.join(crate::pulp::set::SCRATCH_DIR),
     ];
     files_newest_first(&dirs, target)
         .iter()
@@ -1419,8 +1419,8 @@ fn grade_text(root: &std::path::Path, o: &Options, args: &GradeArgs, head: &str)
             .join(format!("{}{kit}", grade::STORE_PREFIX))
     };
     let (results, scratch) = (
-        store(crate::pulp::set::results_dir()),
-        store(crate::pulp::set::scratch_dir()),
+        store(crate::pulp::set::RESULTS_DIR),
+        store(crate::pulp::set::SCRATCH_DIR),
     );
     let both = [results.clone(), scratch.clone()];
     let secs = std::time::SystemTime::now()
@@ -1747,7 +1747,7 @@ pub(super) mod tests {
     #[test]
     fn the_all_out_report_names_the_margin() {
         let mut r = crate::pulp::pnr::tests::empty_row();
-        r.design_id = "pulp/a.x".into();
+        r.design_id = "a.x".into();
         r.setup_margin_ps = Some(300);
         r.outputs.insert(
             "front".into(),
@@ -1789,7 +1789,7 @@ pub(super) mod tests {
     #[test]
     fn the_front_at_report_has_a_line_per_run() {
         let mut met = crate::pulp::pnr::tests::empty_row();
-        met.design_id = "pulp/a.x".into();
+        met.design_id = "a.x".into();
         met.outputs.insert(
             "front".into(),
             serde_json::json!({"period_ps": 5927, "area_um2": 100.5, "achieved_ps": 5900.0}),
@@ -2014,7 +2014,7 @@ pub(super) mod tests {
         s.target_id = "sc-front-sky130".into();
         s.id = "20261117T000000Z-sc-front-sky130".into();
         s.rows = rows;
-        let dir = root.join("target/bench/corpus/pulp/sc-front-sky130");
+        let dir = root.join("target/bench/corpus/sc-front-sky130");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{}.json", s.id)), s.text().unwrap()).unwrap();
     }
@@ -2294,7 +2294,7 @@ pub(super) mod tests {
         s.id = format!("{stamp}-sc-frontat-sky130");
         s.siliconcraft_commit = commit.into();
         s.rows = rows;
-        let dir = root.join("target/bench/corpus/pulp/sc-frontat-sky130");
+        let dir = root.join("target/bench/corpus/sc-frontat-sky130");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{}.json", s.id)), s.text().unwrap()).unwrap();
     }
@@ -2524,7 +2524,7 @@ pub(super) mod tests {
         // Nothing was graded or stored.
         assert!(
             !tmp.path()
-                .join("target/bench/corpus/pulp/grade-sky130")
+                .join("target/bench/corpus/grade-sky130")
                 .exists()
         );
     }
@@ -2565,7 +2565,7 @@ pub(super) mod tests {
         assert!(e.contains("commit ghi"), "{e}");
         assert!(
             !tmp.path()
-                .join("target/bench/corpus/pulp/grade-sky130")
+                .join("target/bench/corpus/grade-sky130")
                 .exists()
         );
         // Without a design named it is the same.
@@ -2618,7 +2618,7 @@ pub(super) mod tests {
         grade_text(tmp.path(), &o, &GradeArgs::default(), "abc").unwrap();
         // The stamp of a grade is the second it was made in.
         std::thread::sleep(std::time::Duration::from_millis(1100));
-        let dir = tmp.path().join("target/bench/corpus/pulp/grade-sky130");
+        let dir = tmp.path().join("target/bench/corpus/grade-sky130");
         let file = std::fs::read_dir(&dir)
             .unwrap()
             .next()
@@ -2667,7 +2667,7 @@ pub(super) mod tests {
             vec![at_row(600, 640.0, 380.0), at_row(800, 790.0, 290.0)],
         );
         grade_text(tmp.path(), &o, &GradeArgs::default(), "abc").unwrap();
-        let dir = tmp.path().join("target/bench/corpus/pulp/grade-sky130");
+        let dir = tmp.path().join("target/bench/corpus/grade-sky130");
         let mut files: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().path())

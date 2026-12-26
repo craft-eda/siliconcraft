@@ -2,7 +2,7 @@
 //!
 //! Only the variants whose row in `bench/corpus/rtl-bench-periods.toml` says `pnr` run (an SDC,
 //! and no memory macro or views for the memory macros). A variant with memory macros gets the
-//! views of `bench/corpus/pulp-macros.toml` (`macros::MacroData::views`): one library per view
+//! views of `bench/corpus/macros.toml` (`macros::MacroData::views`): one library per view
 //! is loaded with the kit library, `elaborate` takes the entries as `black_boxes`, so
 //! each black box is an instance of its view, `floorplan.init` takes the macros as movable
 //! blocks, and `floorplan.place_macros` with the placer of the macro data places and fixes them
@@ -26,7 +26,7 @@
 //! the netlist cell count, the final HPWL and the failed step. A difference fails the variant
 //! with a `determinism` step. It writes no result file and is meant for small variants.
 //!
-//! `bench/results/corpus/pulp/<target>/` keeps tracking-only JSON like `synth` and `elaborate`.
+//! `bench/results/corpus/<target>/` keeps tracking-only JSON like `synth` and `elaborate`.
 //! Unlike `synth`, which deletes every checkpoint of a variant because they are large, `pnr`
 //! keeps one: the run directory of the last step that finished (`place_check`, or an earlier
 //! step if the flow failed sooner), from the last run, and the run directory of a step that a
@@ -42,7 +42,7 @@
 //! kept run's copy is made: `<variant folder>/netlist.v` (`KEPT_NETLIST`, the Verilog the
 //! placement steps read) beside
 //! `<variant folder>/flow.sdc` (`KEPT_SDC`, the SDC the flow read), where the variant folder
-//! is `out/corpus/pulp/<sweep>/<variant>/`. `bench ref-pnr --variant` reads both.
+//! is `out/corpus/<sweep>/<variant>/`. `bench ref-pnr --variant` reads both.
 //!
 //! `xtask-stack/src/pulp/synth.rs` runs the same synthesis steps and owns the shared
 //! `knob_sets` conversion; the synthesis step list, the knob derivation (`set_args_with`),
@@ -834,7 +834,7 @@ const AUTO_MACRO_STEPS: [(&str, &str); 2] = [
 
 /// The automatic macro placer of a run: none with a placed DEF (`--macro-def`) or with
 /// `--macro-placer mixed` (the mixed-size global placement), the name of `--macro-placer`, else
-/// the placer of the corpus macro data (`bench/corpus/pulp-macros.toml`).
+/// the placer of the corpus macro data (`bench/corpus/macros.toml`).
 fn macro_placer(o: &Options, data: &str) -> Option<String> {
     if o.macro_def.is_some() {
         return None;
@@ -2284,7 +2284,7 @@ pub(crate) struct FloorplanRecord {
     /// the file.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scan: bool,
-    /// The ports that the table of the variant names (`bench/corpus/pulp-scan.toml`).
+    /// The ports that the table of the variant names (`bench/corpus/scan.toml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan_ports: Option<super::scan::ScanPorts>,
     /// The extraction rules of the kit for `route.extract`; none: the routed design is timed on
@@ -2318,7 +2318,7 @@ pub(crate) struct HandRecord {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MacroRecord {
-    /// The halo of the kit around each macro, in microns (`bench/corpus/pulp-macros.toml`).
+    /// The halo of the kit around each macro, in microns (`bench/corpus/macros.toml`).
     pub halo_um: f64,
     /// The generated LEF files.
     pub lefs: Vec<PathBuf>,
@@ -3543,7 +3543,7 @@ fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) ->
     // (`TIM0205`); the mapper ignores it. The flow reads the copy of the constraint file with the
     // reference driving cell and load and the units of the kit.
     //
-    // The overlay of the corpus (`pulp-sdc.toml`) is read by the front runs only: with it the
+    // The overlay of the corpus (`sdc.toml`) is read by the front runs only: with it the
     // clock tree step of the full flow fails on the design that has one (#1444), so the full
     // flow reads the package file as it is until that is fixed.
     let inputs = variant_inputs(
@@ -4463,7 +4463,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
             let (step, status, first_error, error_code) = fail;
             return Row {
-                design_id: crate::pulp::set::design_id(&v.id),
+                design_id: v.id.clone(),
                 cells_estimate: v.cells,
                 status,
                 failed_step: Some(step),
@@ -4590,7 +4590,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             (None, None) => (Status::Ok, None, None, None),
         };
     Row {
-        design_id: crate::pulp::set::design_id(&v.id),
+        design_id: v.id.clone(),
         cells_estimate: v.cells,
         status,
         failed_step,
@@ -4748,7 +4748,7 @@ fn select_from(
         let row = chips.row(&v.id, o.kit).is_some();
         if let Some(reason) = pnr_skip_reason(v, views.has_views(&v.id), row, o) {
             skipped.push(Skipped {
-                design_id: super::set::design_id(&v.id),
+                design_id: v.id.clone(),
                 reason,
             });
             continue;
@@ -4906,7 +4906,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let logs = o
         .logs
         .clone()
-        .unwrap_or_else(|| root.join(crate::pulp::set::logs_dir()).join(&sweep_id));
+        .unwrap_or_else(|| root.join(crate::pulp::set::LOGS_DIR).join(&sweep_id));
     std::fs::create_dir_all(&logs)?;
     let exe = std::env::current_exe().context("the xtask binary")?;
     let machine = machine();
@@ -5244,7 +5244,7 @@ mod tests {
         o.flow = Flow::Orfs;
         let e = check_equiv(&o).unwrap_err().to_string();
         assert!(
-            e.contains("flow of our tool") && e.contains("pulp-equiv.toml"),
+            e.contains("flow of our tool") && e.contains("equiv.toml"),
             "{e}"
         );
     }
@@ -8243,7 +8243,7 @@ mod tests {
         assert!(!ids.contains(&"caliptra.core"), "{ids:?}");
         assert!(ids.contains(&"ibex.minimal"), "{ids:?}");
         assert!(
-            skipped.iter().any(|s| s.design_id == "pulp/caliptra.core"),
+            skipped.iter().any(|s| s.design_id == "caliptra.core"),
             "{skipped:?}"
         );
         // Named: it passes the `pnr` flag, and then fails for the missing period, before any run.
@@ -8294,7 +8294,7 @@ mod tests {
             assert!(
                 skipped
                     .iter()
-                    .any(|s| s.design_id == "pulp/opentitan.earlgrey" && s.reason.contains(name)),
+                    .any(|s| s.design_id == "opentitan.earlgrey" && s.reason.contains(name)),
                 "{name}: {skipped:?}"
             );
             assert!(run.iter().any(|v| v.id == "ibex.minimal"), "{name}");
@@ -8317,7 +8317,7 @@ mod tests {
         assert!(!ids.contains(&"opentitan.earlgrey"), "{ids:?}");
         let why = skipped
             .iter()
-            .find(|s| s.design_id == "pulp/opentitan.earlgrey")
+            .find(|s| s.design_id == "opentitan.earlgrey")
             .unwrap();
         assert_eq!(why.reason, "1160000 cells is above --max-size 100k");
         // Named, it runs whatever its size.
@@ -8709,7 +8709,7 @@ mod tests {
                 kernel: "6.12".into(),
             },
             rows: vec![Row {
-                design_id: "pulp/ibex.minimal".into(),
+                design_id: "ibex.minimal".into(),
                 cells_estimate: 20_000,
                 status: Status::Ok,
                 failed_step: None,
@@ -8769,10 +8769,10 @@ mod tests {
                 kept_step: Some("place_check".into()),
                 loadavg_start: "1.00 2.00 3.00".into(),
                 loadavg_end: "1.10 2.00 3.00".into(),
-                log_dir: "out/corpus/pulp/x/pulp/ibex.minimal".into(),
+                log_dir: "out/corpus/x/ibex.minimal".into(),
             }],
             skipped: vec![Skipped {
-                design_id: "pulp/redmule.default".into(),
+                design_id: "redmule.default".into(),
                 reason: "100M cells is above --max-size 5M".into(),
             }],
             issues: BTreeMap::new(),
@@ -8822,8 +8822,8 @@ mod tests {
         assert_eq!(
             s.stage_table(),
             "variant\tstage\tfirst_step\tsteps\tcpu_s\tbudget_cpu_s\tshare\twall_s\n\
-             pulp/ibex.minimal\tsynth_place\tload\t31\t812.4\t1000\t0.81\t300.0\n\
-             pulp/ibex.minimal\tcts\tcts_check\t10\t90.0\t300\t0.30\t20.5\n"
+             ibex.minimal\tsynth_place\tload\t31\t812.4\t1000\t0.81\t300.0\n\
+             ibex.minimal\tcts\tcts_check\t10\t90.0\t300\t0.30\t20.5\n"
         );
         assert!(summary.contains(&s.stage_table()), "{summary}");
         let mut none = sweep();
@@ -9003,10 +9003,10 @@ mod tests {
     fn the_summary_lists_cells_hpwl_and_overflow() {
         let s = sweep().summary();
         assert!(
-            s.contains("pulp/ibex.minimal\tok\t-\t18000\t123456\t123789\t0.090\t124000\t138.0\t143\t10.0\t32.0\t510\tsynth_place 812/1000, cts 90/300\t-\t-\t-\n"),
+            s.contains("ibex.minimal\tok\t-\t18000\t123456\t123789\t0.090\t124000\t138.0\t143\t10.0\t32.0\t510\tsynth_place 812/1000, cts 90/300\t-\t-\t-\n"),
             "{s}"
         );
-        assert!(s.contains("pulp/redmule.default\tskipped\t"), "{s}");
+        assert!(s.contains("redmule.default\tskipped\t"), "{s}");
         assert!(s.contains("status: ok 1\n"), "{s}");
     }
 

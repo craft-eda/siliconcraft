@@ -35,7 +35,7 @@ use crate::synth_area::{LibCells, Totals, design_totals, flow_text_with, liberty
 
 /// The clock and the resets of the netlist check of each variant, by hand from the top module
 /// and the constraint file of the variant.
-pub(crate) const EQUIV_TABLE: &str = "bench/corpus/pulp-equiv.toml";
+pub(crate) const EQUIV_TABLE: &str = "bench/corpus/equiv.toml";
 
 /// The steps that make the blocks of a variant (`design.block`, one per entry of
 /// `Variant::blocks`), right after `elaborate`.
@@ -1827,14 +1827,14 @@ pub(crate) struct InputEnv<'a> {
     /// The Liberty files of those libraries.
     pub libertys: &'a [PathBuf],
     pub buffering_kit: &'a BufferingKit,
-    /// Whether a variant that has views of the sram generator (`bench/corpus/pulp-macros.toml`)
+    /// Whether a variant that has views of the sram generator (`bench/corpus/macros.toml`)
     /// takes them: the place and route flow does, the synthesis flow does with full buffering.
     pub views: bool,
 }
 
 /// How a flow reads the constraint file of a kit.
 pub(crate) struct SdcPolicy {
-    /// The lines of `bench/corpus/pulp-sdc.toml` are appended to the package file.
+    /// The lines of `bench/corpus/sdc.toml` are appended to the package file.
     pub overlay: bool,
     /// The flow reads a copy of the file even when no rule changes its text.
     pub copy: bool,
@@ -1928,7 +1928,7 @@ fn constraints_of(
 /// copy and gives its path.
 ///
 /// The macros are the views of the sram generator when the variant has rows in
-/// `bench/corpus/pulp-macros.toml` (`frozen`: those that an earlier run wrote to `views_dir`),
+/// `bench/corpus/macros.toml` (`frozen`: those that an earlier run wrote to `views_dir`),
 /// else the stub views of `bench/corpus/rtl-bench-macros.toml`.
 ///
 /// # Errors
@@ -2009,14 +2009,14 @@ pub(crate) fn with_period(
         match v.period_ps(kit, over) {
             Ok(Some(_)) => run.push(v),
             Ok(None) => skipped.push(Skipped {
-                design_id: super::set::design_id(&v.id),
+                design_id: v.id.clone(),
                 reason: format!(
                     "no clock period for {} in bench/corpus/rtl-bench.toml or the package (measure with --period-ps)",
                     kit.id()
                 ),
             }),
             Err(e) => skipped.push(Skipped {
-                design_id: super::set::design_id(&v.id),
+                design_id: v.id.clone(),
                 reason: format!("{e:#}"),
             }),
         }
@@ -2258,7 +2258,7 @@ fn stop_step(o: &Options) -> Option<String> {
 }
 
 /// The constraint file of the variant in the package; with an overlay of the corpus
-/// (`pulp-sdc.toml`) the copy of the package file with the overlay in `work`.
+/// (`sdc.toml`) the copy of the package file with the overlay in `work`.
 fn variant_sdc(env: &Env, v: &Variant, work: &Path) -> Result<PathBuf> {
     let file = rtl_bench::variant_of(env.root, &v.id)?
         .kit_sdc(env.pkg)
@@ -2378,7 +2378,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         None => (Status::Ok, None, None, None),
     };
     Row {
-        design_id: crate::pulp::set::design_id(&v.id),
+        design_id: v.id.clone(),
         cells_estimate: v.cells,
         status,
         failed_step,
@@ -2465,7 +2465,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let sweep_id = format!("{}-{}", utc_stamp(secs), o.target());
-    let logs = root.join(crate::pulp::set::logs_dir()).join(&sweep_id);
+    let logs = root.join(crate::pulp::set::LOGS_DIR).join(&sweep_id);
     std::fs::create_dir_all(&logs)?;
     let opensta = opensta_binary()?;
     let exe = std::env::current_exe().context("the xtask binary")?;
@@ -2663,7 +2663,7 @@ mod tests {
             sampled_peak_mib: 120,
             loadavg_start: "1.00 2.00 3.00".into(),
             loadavg_end: "1.10 2.00 3.00".into(),
-            log_dir: "out/corpus/pulp/x/a.x".into(),
+            log_dir: "out/corpus/x/a.x".into(),
             equiv: None,
             timing: None,
             buffering: None,
@@ -2873,8 +2873,8 @@ mod tests {
         assert_eq!(
             got,
             [
-                ("pulp/x.nomanifest", Some("setup")),
-                ("pulp/ibex.minimal", Some("load")),
+                ("x.nomanifest", Some("setup")),
+                ("ibex.minimal", Some("load")),
             ]
         );
         assert!(rows.iter().all(|r| r.status == Status::Error));
@@ -4223,7 +4223,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
 
     #[test]
     fn every_recorded_pnr_failure_names_its_issue() {
-        let base = crate::xtask_dir().join("../bench/results/corpus/pulp");
+        let base = crate::xtask_dir().join("../bench/results/corpus");
         let mut n = 0;
         for kit in [Kit::Sky130, Kit::Asap7] {
             let Ok(dir) = std::fs::read_dir(base.join(crate::pulp::pnr::target(kit))) else {

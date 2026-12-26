@@ -301,10 +301,10 @@ mod tests {
     #[test]
     fn the_report_gives_range_percent_and_sd_per_design_and_figure() {
         let rows = vec![
-            row("pulp/a", -100.0, 1000.0),
-            row("pulp/a", -300.0, 1100.0),
-            row("pulp/b", -50.0, 10.0),
-            json!({"design_id": "pulp/a", "status": "failed"}),
+            row("a", -100.0, 1000.0),
+            row("a", -300.0, 1100.0),
+            row("b", -50.0, 10.0),
+            json!({"design_id": "a", "status": "failed"}),
         ];
         let t = report(&rows);
         // Two runs of `a`: values -100 and -300, range 200, mean -200 (100 %), sd 141.4.
@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn a_folder_a_rows_file_and_a_result_file_are_read() {
         let dir = tempfile::tempdir().unwrap();
-        let r = row("pulp/a", -1.0, 5.0);
+        let r = row("a", -1.0, 5.0);
         std::fs::write(dir.path().join("rows.jsonl"), format!("{r}\n\n{r}\n")).unwrap();
         assert_eq!(read_rows(dir.path()).unwrap().len(), 2);
         assert_eq!(read_rows(&dir.path().join("rows.jsonl")).unwrap().len(), 2);

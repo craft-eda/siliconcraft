@@ -1,7 +1,7 @@
 # The macros of the rtl-bench corpus, by hand (`xtask-stack/src/pulp/rtl_macros.rs` reads this
 # file; the tools hold no rule that maps a module to a view).
 #
-# `[[kit]]` is the kit table of `pulp-macros.toml` (same reader). `[[variant]]` has one
+# `[[kit]]` is the kit table of `macros.toml` (same reader). `[[variant]]` has one
 # `[[variant.module]]` for each macro module of the variant in `rtl-bench.toml` (the package
 # `macros` and the overlay rows; a test fails on a module without a row). The parameter sets
 # and the ports of a module are not here: `rtl_bench_job` takes them from the

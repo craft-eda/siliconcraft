@@ -53,7 +53,7 @@ pub(crate) const TIMING_SHIFT: &str = "timing_shift";
 const SHIFT_MODE: &str = "shift";
 
 /// The table of the scan enable ports of the variants.
-pub(crate) const TABLE: &str = "bench/corpus/pulp-scan.toml";
+pub(crate) const TABLE: &str = "bench/corpus/scan.toml";
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]

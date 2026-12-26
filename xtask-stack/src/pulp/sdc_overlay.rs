@@ -1,5 +1,5 @@
 //! The constraint lines the corpus appends to the constraint file of a variant
-//! (`bench/corpus/pulp-sdc.toml`).
+//! (`bench/corpus/sdc.toml`).
 //!
 //! The package file stays as it is. [`package_sdc`] reads it and appends the overlay of the
 //! variant, so every consumer of the rendered file (synthesis, placement, ORFS, the judge) sees
@@ -14,7 +14,7 @@ use serde::Deserialize;
 use super::kit::Kit;
 
 /// The overlays, read at build time.
-const SDC_TOML: &str = include_str!("../../../bench/corpus/pulp-sdc.toml");
+const SDC_TOML: &str = include_str!("../../../bench/corpus/sdc.toml");
 
 /// The file of the overlays.
 #[derive(Debug, Deserialize)]
@@ -47,29 +47,29 @@ pub(crate) fn overlays() -> Result<Vec<Overlay>> {
 }
 
 fn parse(text: &str) -> Result<Vec<Overlay>> {
-    let f: SdcFile = toml::from_str(text).context("bad bench/corpus/pulp-sdc.toml")?;
+    let f: SdcFile = toml::from_str(text).context("bad bench/corpus/sdc.toml")?;
     for (i, o) in f.overlay.iter().enumerate() {
         if o.sdc.trim().is_empty() || o.reason.trim().is_empty() {
             bail!(
-                "pulp-sdc.toml: {}: the lines and the reason are not empty",
+                "sdc.toml: {}: the lines and the reason are not empty",
                 o.variant
             );
         }
         if o.kits.is_empty() {
-            bail!("pulp-sdc.toml: {} names no kit", o.variant);
+            bail!("sdc.toml: {} names no kit", o.variant);
         }
         if let Some(k) = o.kits.iter().find(|k| {
             ![Kit::Sky130, Kit::Asap7]
                 .iter()
                 .any(|x| x.id() == k.as_str())
         }) {
-            bail!("pulp-sdc.toml: {}: {k} is not a kit", o.variant);
+            bail!("sdc.toml: {}: {k} is not a kit", o.variant);
         }
         if f.overlay[..i]
             .iter()
             .any(|p| p.variant == o.variant && p.kits.iter().any(|k| o.kits.contains(k)))
         {
-            bail!("pulp-sdc.toml: {} has two entries for a kit", o.variant);
+            bail!("sdc.toml: {} has two entries for a kit", o.variant);
         }
     }
     Ok(f.overlay)
@@ -83,7 +83,7 @@ pub(crate) fn check_variants(overlays: &[Overlay], ids: &[&str]) -> Result<()> {
     for o in overlays {
         if !ids.contains(&o.variant.as_str()) {
             bail!(
-                "pulp-sdc.toml: {} is not a variant of the corpus",
+                "sdc.toml: {} is not a variant of the corpus",
                 o.variant
             );
         }
@@ -104,7 +104,7 @@ pub(crate) fn append(text: &str, id: &str, kit: Kit, overlays: &[Overlay]) -> St
     if !out.ends_with('\n') {
         out.push('\n');
     }
-    out.push_str("\n# overlay of the corpus (bench/corpus/pulp-sdc.toml): ");
+    out.push_str("\n# overlay of the corpus (bench/corpus/sdc.toml): ");
     out.push_str(&o.reason.split_whitespace().collect::<Vec<_>>().join(" "));
     out.push('\n');
     out.push_str(o.sdc.trim_start_matches('\n'));

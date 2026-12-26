@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::synth_area::LibCells;
 
-/// The stored fronts live in a folder of this prefix (plus the kit) below `bench/results/corpus/pulp`.
+/// The stored fronts live in a folder of this prefix (plus the kit) below `bench/results/corpus`.
 pub(crate) const STORE_PREFIX: &str = "front-";
 
 /// The reference point factor of the hypervolume: 1.1 times the largest target of both flows and
@@ -507,7 +507,7 @@ pub(crate) fn check_generated(log: &str, expected: &[String]) -> Result<()> {
         match n {
             Some(Ok(1)) => {}
             Some(Ok(n)) => bail!(
-                "the generated clock {name} is defined on {n} pins, not 1: its pin pattern in the constraint file (bench/corpus/pulp-sdc.toml) does not match one pin of this netlist"
+                "the generated clock {name} is defined on {n} pins, not 1: its pin pattern in the constraint file (bench/corpus/sdc.toml) does not match one pin of this netlist"
             ),
             _ => bail!("the judge did not report the pins of the generated clock {name}"),
         }
@@ -914,7 +914,7 @@ fn set_period_pair(
 // The stored front
 
 /// One stored front of a design: the points of both flows, the reference point and the
-/// hypervolumes. Written below `bench/results/corpus/pulp/front-<kit>/`.
+/// hypervolumes. Written below `bench/results/corpus/front-<kit>/`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StoredFront {
@@ -1057,8 +1057,8 @@ impl StoredFront {
     }
 }
 
-/// Checks a stored front file (`corpus/pulp/front-<kit>/<stamp>-<design>.json`, the part of the
-/// path inside `corpus/pulp`): it parses, its name is its stamp and design, and its kit is the
+/// Checks a stored front file (`corpus/front-<kit>/<stamp>-<design>.json`, the part of the
+/// path inside `corpus`): it parses, its name is its stamp and design, and its kit is the
 /// folder's.
 ///
 /// # Errors

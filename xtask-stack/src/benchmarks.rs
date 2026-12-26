@@ -897,11 +897,11 @@ fn read_dir(dir: &Path) -> Result<Vec<(PathBuf, String)>> {
 // ---------------------------------------------------------------------------------------
 // Building
 
-/// Checks a result file that no page draws: a stored front or grade below `corpus/pulp`, or a
+/// Checks a result file that no page draws: a stored front or grade below `corpus`, or a
 /// record of `bench synth-compare`. False for any other file.
 fn check_stored(rel: &Path, text: &str) -> Result<bool> {
     let context = || format!("{RESULTS_ROOT}/{}", rel.display());
-    if let Ok(inside) = rel.strip_prefix("corpus/pulp") {
+    if let Ok(inside) = rel.strip_prefix("corpus") {
         let folder = inside.iter().next().and_then(|c| c.to_str()).unwrap_or("");
         if folder.starts_with(crate::pulp::front::STORE_PREFIX) {
             crate::pulp::front::validate(inside, text).with_context(context)?;
@@ -1725,7 +1725,7 @@ stages = ["routing"]
         };
         add_flow_changes(&mut out, changes, &first);
         let v = serde_json::to_value(&out).unwrap();
-        let runs = v["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"]["runs"]
+        let runs = v["suites"]["corpus"]["targets"]["sc-pnr-sky130"]["runs"]
             .as_array()
             .unwrap();
         assert_eq!(runs[0]["flow_changes"], json!([0]));
@@ -1746,12 +1746,12 @@ stages = ["routing"]
     }
 
     fn path(target: &str, stamp: &str) -> PathBuf {
-        PathBuf::from(format!("corpus/pulp/{target}/{stamp}-{target}.json"))
+        PathBuf::from(format!("corpus/{target}/{stamp}-{target}.json"))
     }
 
-    /// A place-and-route file of one run: the row `pulp/a` with `cells` cells.
+    /// A place-and-route file of one run: the row `a` with `cells` cells.
     fn pnr_at(stamp: &str, commit: &str, dirty: bool, cells: u64) -> (PathBuf, String) {
-        let mut row = pnr_row_json("pulp/a", None);
+        let mut row = pnr_row_json("a", None);
         row["cells"] = json!(cells);
         (
             path("sc-pnr-sky130", stamp),
@@ -1781,7 +1781,7 @@ stages = ["routing"]
         let second = second.replace("\"host_id\": \"hostA\"", "\"host_id\": \"other\"");
         assert!(second.contains("\"other\""), "the machine id is replaced");
         let out = render(&[(p1, first), (p2, second)]);
-        let t = &out["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"];
+        let t = &out["suites"]["corpus"]["targets"]["sc-pnr-sky130"];
         let key = crate::pulp::results::Machine {
             host_id: "x".into(),
             cpu_model: "cpu hostA".into(),
@@ -1804,7 +1804,7 @@ stages = ["routing"]
             pnr_at("20261101T000000Z", "main2", false, 100),
         ];
         let v = render(&files);
-        let t = &v["suites"]["corpus/pulp"]["targets"];
+        let t = &v["suites"]["corpus"]["targets"];
         let runs = t["sc-pnr-sky130"]["runs"].as_array().unwrap();
         let ids: Vec<&str> = runs.iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(
@@ -1887,13 +1887,13 @@ stages = ["routing"]
             pnr_file(
                 "20261106T000000Z",
                 &[
-                    pnr_row_json("pulp/ibex.minimal", None),
-                    pnr_row_json("pulp/serial_link.default", Some(("cts", "clock inverted"))),
+                    pnr_row_json("ibex.minimal", None),
+                    pnr_row_json("serial_link.default", Some(("cts", "clock inverted"))),
                 ],
             ),
         );
         let v = render(&[f]);
-        let t = &v["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"];
+        let t = &v["suites"]["corpus"]["targets"]["sc-pnr-sky130"];
         assert_eq!(t["kind"], "pnr");
         let rows = &t["runs"][0]["rows"];
         let r = &rows[0];
@@ -1946,7 +1946,7 @@ stages = ["routing"]
     #[test]
     fn only_a_place_and_route_target_is_a_corpus_result() {
         let p = path("sc-pnr-sky130", "20261106T000000Z");
-        let text = pnr_file("20261106T000000Z", &[pnr_row_json("pulp/a", None)]);
+        let text = pnr_file("20261106T000000Z", &[pnr_row_json("a", None)]);
         assert_eq!(parse_file(&p, &text).unwrap().kind, "pnr");
         let other = path("sc-synth-sky130", "20261106T000000Z");
         let text = text.replace("sc-pnr-sky130", "sc-synth-sky130");
@@ -1965,7 +1965,7 @@ stages = ["routing"]
 
     #[test]
     fn a_proved_row_is_not_marked_and_an_unproved_one_is() {
-        let rows: Vec<Value> = [("pulp/a", "equivalent"), ("pulp/b", "different")]
+        let rows: Vec<Value> = [("a", "equivalent"), ("b", "different")]
             .iter()
             .map(|(id, status)| {
                 let mut row = pnr_row_json(id, None);
@@ -1978,7 +1978,7 @@ stages = ["routing"]
             pnr_file("20261102T000000Z", &rows),
         );
         let v = render(&[f]);
-        let rows = &v["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"]["runs"][0]["rows"];
+        let rows = &v["suites"]["corpus"]["targets"]["sc-pnr-sky130"]["runs"][0]["rows"];
         assert_eq!(rows[0]["marks"], json!([]));
         assert_eq!(rows[0]["equiv"], "equivalent");
         assert_eq!(rows[1]["marks"], json!([MARK_NOT_PROVED]));
@@ -2005,7 +2005,7 @@ stages = ["routing"]
         let v = serde_json::to_value(&out).unwrap();
         assert_eq!(v["git"]["available"], false);
         assert_eq!(v["git"]["note"], "git is not available");
-        let r = &v["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"]["runs"][0];
+        let r = &v["suites"]["corpus"]["targets"]["sc-pnr-sky130"]["runs"][0];
         assert!(r.get("on_main").is_none());
         assert_eq!(r["marks"], json!([]));
     }
@@ -2021,7 +2021,7 @@ stages = ["routing"]
         let msg = format!("{e:#}");
         assert!(
             msg.contains(
-                "bench/results/corpus/pulp/sc-pnr-sky130/20261102T000000Z-sc-pnr-sky130.json"
+                "bench/results/corpus/sc-pnr-sky130/20261102T000000Z-sc-pnr-sky130.json"
             ),
             "{msg}"
         );
@@ -2691,7 +2691,7 @@ ignore = true
                 "max_rss_mib": 5, "sampled_peak_mib": 6, "exit_code": 0, "signal": null,
                 "first_error": null})
         };
-        let mut row = pnr_row_json("pulp/ibex.minimal", None);
+        let mut row = pnr_row_json("ibex.minimal", None);
         row["outputs"] = json!({"droute": {"violations": 20949, "rules": [{"count": 1}]}});
         row["runs"] = json!([
             {"threads": 1, "steps": [step(40.0, 40.0)], "wall_s": 40.0, "cpu_s": 40.0,
@@ -2712,7 +2712,7 @@ ignore = true
         );
         let out = super::build(std::slice::from_ref(&file), &main_commits, None, &reg).unwrap();
         let v = serde_json::to_value(&out).unwrap();
-        let r = &v["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"]["runs"][0]["rows"][0];
+        let r = &v["suites"]["corpus"]["targets"]["sc-pnr-sky130"]["runs"][0]["rows"][0];
         assert_eq!(
             r["metrics"],
             json!({"droute.violations": 20949.0, "cost.droute.wall_s": 10.0,
@@ -2753,8 +2753,8 @@ ignore = true
         );
         assert_eq!(
             e,
-            "bench/results/corpus/pulp/sc-pnr-sky130/20261106T000000Z-sc-pnr-sky130.json: \
-             the row pulp/ibex.minimal: the output leaf droute.colours of step droute \
+            "bench/results/corpus/sc-pnr-sky130/20261106T000000Z-sc-pnr-sky130.json: \
+             the row ibex.minimal: the output leaf droute.colours of step droute \
              has no entry in bench/metrics.toml"
         );
     }
@@ -2762,7 +2762,7 @@ ignore = true
     #[test]
     fn old_pnr_files_draw_without_new_columns() {
         let root = crate::workspace_root();
-        let rel = "corpus/pulp/sc-pnr-sky130/20261107T010736Z-sc-pnr-sky130.json";
+        let rel = "corpus/sc-pnr-sky130/20261107T010736Z-sc-pnr-sky130.json";
         let text = std::fs::read_to_string(root.join(RESULTS_ROOT).join(rel)).unwrap();
         let reg = Registry::load(&root).unwrap();
         let p = super::parse_file(Path::new(rel), &text, &reg).unwrap();
@@ -2827,13 +2827,13 @@ ignore = true
         ];
         vec![
             // A complete run.
-            staged_row("pulp/complete", &all, None),
+            staged_row("complete", &all, None),
             // Failed in the map: nothing after it ran.
-            staged_row("pulp/map_failed", &all[..6], Some("map")),
+            staged_row("map_failed", &all[..6], Some("map")),
             // Failed in the detailed route: elaboration and synthesis are good.
-            staged_row("pulp/route_failed", &all, Some("droute")),
+            staged_row("route_failed", &all, Some("droute")),
             // An old run: no steps recorded, so no cost to sum.
-            staged_row("pulp/old", &[], None),
+            staged_row("old", &[], None),
         ]
     }
 
@@ -2844,7 +2844,7 @@ ignore = true
             pnr_file("20261106T000000Z", &staged_rows()),
         );
         let out = render(&[file]);
-        let rows = &out["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"]["runs"][0]["rows"];
+        let rows = &out["suites"]["corpus"]["targets"]["sc-pnr-sky130"]["runs"][0]["rows"];
         let at = |id: &str| {
             rows.as_array()
                 .unwrap()
@@ -2852,7 +2852,7 @@ ignore = true
                 .find(|row| row["design_id"] == id)
                 .unwrap()
         };
-        let complete = at("pulp/complete");
+        let complete = at("complete");
         // `load` to `constraints` are elaboration, `lower` to `flatten` synthesis.
         assert_eq!(complete["stage_elaborate_wall_s"], 6.5);
         assert_eq!(complete["stage_elaborate_cpu_s"], 7.5);
@@ -2871,12 +2871,12 @@ ignore = true
         assert_eq!(complete["until"], "routing");
         assert!(complete.get("failed_stage").is_none());
         // Failed in the map: the failure is in the synthesis stage, later stages have no cost.
-        let map_failed = at("pulp/map_failed");
+        let map_failed = at("map_failed");
         assert_eq!(map_failed["failed_stage"], "synth");
         assert_eq!(map_failed["stage_synth_wall_s"], 9.0);
         assert!(map_failed.get("stage_placement_wall_s").is_none());
         // Failed in the detailed route: elaboration and synthesis are as in the complete run.
-        let route_failed = at("pulp/route_failed");
+        let route_failed = at("route_failed");
         assert_eq!(route_failed["failed_stage"], "routing");
         assert_eq!(
             route_failed["stage_synth_wall_s"],
@@ -2887,7 +2887,7 @@ ignore = true
             complete["stage_elaborate_wall_s"]
         );
         // An old run without steps has a gap, never a zero.
-        let old = at("pulp/old");
+        let old = at("old");
         for stage in ["elaborate", "synth", "placement", "cts", "routing"] {
             assert!(
                 old.get(format!("stage_{stage}_wall_s")).is_none(),
@@ -2904,7 +2904,7 @@ ignore = true
             pnr_file("20261106T000000Z", &staged_rows()),
         );
         let v = render(&[f]);
-        let rows = v["suites"]["corpus/pulp"]["targets"]["sc-pnr-sky130"]["runs"][0]["rows"]
+        let rows = v["suites"]["corpus"]["targets"]["sc-pnr-sky130"]["runs"][0]["rows"]
             .as_array()
             .unwrap()
             .clone();

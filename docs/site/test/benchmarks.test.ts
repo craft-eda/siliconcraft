@@ -258,35 +258,35 @@ test("every chart and column metric of a stage states the direction of an improv
 test("the targets of one name in several corpora are one target: runs of one commit, host and state are one run", () => {
   const at = (id: string, commit: string, date: string, rows: Row[], dirty = false): Run => ({ ...run(id, "h", rows), commit, date, dirty });
   const pulp = target("h", [
-    at("p1", "c1", "2026-11-14T07:25:00Z", [row("pulp/a", {})]),
-    at("p2", "c2", "2026-11-15T07:27:00Z", [row("pulp/a", {}), row("pulp/b", {})]),
+    at("p1", "c1", "2026-11-14T07:25:00Z", [row("a", {})]),
+    at("p2", "c2", "2026-11-15T07:27:00Z", [row("a", {}), row("b", {})]),
   ]);
-  pulp.changed = { from: "p1", to: "p2", items: [{ design_id: "pulp/b", kind: "newly_ok" }] };
+  pulp.changed = { from: "p1", to: "p2", items: [{ design_id: "b", kind: "newly_ok" }] };
   const rtl = target("h", [
     at("r1", "c1", "2026-11-14T07:30:00Z", [row("rtl-bench/x", {})]),
     at("r2", "c2", "2026-11-15T07:34:00Z", [row("rtl-bench/x", {})], true),
     at("r3", "c3", "2026-11-16T07:34:00Z", [row("rtl-bench/x", {})]),
   ]);
   const found = kitTargets("sc-pnr", {
-    "corpus/pulp": { targets: { "sc-pnr": pulp } },
+    "corpus": { targets: { "sc-pnr": pulp } },
     "corpus/rtl-bench": { targets: { "sc-pnr": rtl } },
   });
   assert.equal(found.length, 1);
   const t = found[0]!.target;
-  assert.equal(found[0]!.suite, "corpus/pulp, corpus/rtl-bench");
+  assert.equal(found[0]!.suite, "corpus, corpus/rtl-bench");
   assert.deepEqual(
     t.runs.map((r) => [r.ids ?? [r.id], r.commit, r.dirty, r.date, r.rows.map((x) => x.design_id)]),
     [
-      [["p1", "r1"], "c1", false, "2026-11-14T07:30:00Z", ["pulp/a", "rtl-bench/x"]],
-      [["p2"], "c2", false, "2026-11-15T07:27:00Z", ["pulp/a", "pulp/b"]],
+      [["p1", "r1"], "c1", false, "2026-11-14T07:30:00Z", ["a", "rtl-bench/x"]],
+      [["p2"], "c2", false, "2026-11-15T07:27:00Z", ["a", "b"]],
       [["r2"], "c2", true, "2026-11-15T07:34:00Z", ["rtl-bench/x"]],
       [["r3"], "c3", false, "2026-11-16T07:34:00Z", ["rtl-bench/x"]],
     ],
   );
   assert.equal(t.host_id, "h");
-  assert.deepEqual(t.changed.items.map((c) => c.design_id), ["pulp/b"]);
+  assert.deepEqual(t.changed.items.map((c) => c.design_id), ["b"]);
   assert.equal(t.changed.from, "p1");
-  const single = kitTargets("sc-pnr", { "corpus/pulp": { targets: { "sc-pnr": pulp } } });
+  const single = kitTargets("sc-pnr", { "corpus": { targets: { "sc-pnr": pulp } } });
   assert.equal(single[0]!.target, pulp, "one corpus: the target as it is");
 });
 
@@ -354,7 +354,7 @@ test("the count line says passed, and failed, failed earlier and not run only wh
 test("the kit with the newest run is the first tab, whatever its name", () => {
   const at = (date: string): Run => ({ ...run("r" + date, "h", [row("d", {})]), date });
   const found = kitTargets("sc-pnr", {
-    "corpus/pulp": {
+    "corpus": {
       targets: {
         "sc-pnr-asap7": target("h", [at("2026-11-07T00:00:00Z")]),
         "sc-pnr-sky130": target("h", [at("2026-12-26T00:00:00Z")]),
