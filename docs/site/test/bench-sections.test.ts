@@ -5,6 +5,7 @@ import {
   RUNTIME_SECTIONS,
   STAGE_SECTIONS,
   type TocItem,
+  stageSections,
   slug,
   stepId,
   withStepEntries,
@@ -38,11 +39,19 @@ test("the ids of the sections are the slugs of their titles, readable and stable
 });
 
 test("every stage page has the stage sections as headings, each with its component", () => {
-  const stages = { "corpus-placement": "placement", "corpus-cts": "cts", "corpus-routing": "routing" };
+  const stages = {
+    "corpus-elaborate": "elaborate",
+    "corpus-synth": "synth",
+    "corpus-placement": "placement",
+    "corpus-cts": "cts",
+    "corpus-routing": "routing",
+  };
   for (const [name, stage] of Object.entries(stages)) {
     const mdx = page(name);
     const o = outline(mdx);
-    const want = STAGE_SECTIONS;
+    // Elaboration and synthesis print no slack, so they have no Timing section.
+    const want = stageSections(stage);
+    assert.equal(want.some((s) => s.id === "timing"), !["elaborate", "synth"].includes(stage), name);
     assert.deepEqual(o.map((h) => h.text), want.map((s) => s.title), name);
     assert.deepEqual(o.map((h) => h.level), want.map((s) => s.level ?? 2), name);
     assert.deepEqual(o.map((h) => h.sections), want.map((s) => (s.headingOnly ? [] : [s.id])), name);
@@ -58,7 +67,7 @@ test("the run-time page has the sections as h2, each with its component", () => 
 
 test("the overview page has a heading for each stage", () => {
   const o = outline(page("index"));
-  assert.deepEqual(o.map((h) => h.text), ["Placement", "Clock tree", "Routing"]);
+  assert.deepEqual(o.map((h) => h.text), ["Elaboration", "Synthesis", "Placement", "Clock tree", "Routing"]);
 });
 
 test("every section is drawn for every kit, in tabs that share their selection", () => {

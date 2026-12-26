@@ -19,6 +19,11 @@ import {
   stageFlowChanges,
   kitTargets,
   splitMetrics,
+  countsText,
+  stageCounts,
+  stageRows,
+  stageState,
+  reachedStage,
   type Metric,
   trendData,
 } from "../src/lib/benchmarks.ts";
@@ -52,9 +57,9 @@ const target = (host_id: string, runs: Run[]): Target => ({
 
 test("a metric with one run is bars and one with two runs is a trend", () => {
   const stage = getStage("placement");
-  const one = splitCharts(stage, target("h", [run("a", "h", [row("d", { hpwl_dbu: 5, cells: 3 })])]));
+  const one = splitCharts(stage, target("h", [run("a", "h", [row("d", { hpwl_dbu: 5 })])]));
   assert.deepEqual(one.trends.map((m) => m.key), []);
-  assert.deepEqual(one.bars.map((m) => m.key), ["hpwl_dbu", "cells"]);
+  assert.deepEqual(one.bars.map((m) => m.key), ["hpwl_dbu"]);
   const two = splitCharts(
     stage,
     target("h", [run("a", "h", [row("d", { hpwl_dbu: 5 })]), run("b", "h", [row("d", { hpwl_dbu: 6 })])]),
@@ -288,4 +293,78 @@ test("the targets of one name in several corpora are one target: runs of one com
 test("the key metrics of a stage leave run time and memory to the run-time page", () => {
   const timed = STAGES.flatMap((s) => s.charts.filter((m) => m.hostBound).map((m) => `${s.id}: ${m.key}`));
   assert.deepEqual(timed, []);
+});
+
+test("a design that failed later is ok on the earlier pages and absent on the later ones", () => {
+  const late = row("late", { status: "timeout", failed_step: "droute", failed_stage: "routing" });
+  const early = row("early", { status: "error", failed_step: "map", failed_stage: "synth" });
+  const unknown = row("unknown", { status: "error", failed_step: "mystery" });
+  const good = row("good", {});
+  const states = (r: Row) => STAGES.map((s) => stageState(s.id, r));
+  assert.deepEqual(states(good), ["ok", "ok", "ok", "ok", "ok"]);
+  assert.deepEqual(states(late), ["ok", "ok", "ok", "ok", "failed"]);
+  assert.deepEqual(states(early), ["ok", "failed", "not_reached", "not_reached", "not_reached"]);
+  // A step the flow does not know is a failure of the first stage.
+  assert.deepEqual(states(unknown), ["failed", "not_reached", "not_reached", "not_reached", "not_reached"]);
+  const all = [late, early, unknown, good];
+  assert.deepEqual(stageRows("synth", all).map((r) => r.design_id), ["late", "early", "good"]);
+  assert.deepEqual(stageRows("placement", all).map((r) => r.design_id), ["late", "good"]);
+  // The page of the stage counts the failure there, not the failure after it.
+  assert.equal(reachedStage(getStage("synth"), late), true);
+  assert.equal(reachedStage(getStage("synth"), early), false);
+});
+
+test("a stage after the one a design was asked to run is not run: neither ok, failed nor a gap", () => {
+  const stopped = row("stopped", { until: "synth", metrics: { "map.cells": 7 } });
+  assert.deepEqual(STAGES.map((s) => stageState(s.id, stopped)), ["ok", "ok", "not_run", "not_run", "not_run"]);
+  const full = row("full", { hpwl_dbu: 5 });
+  assert.deepEqual(stageRows("placement", [stopped, full]).map((r) => r.design_id), ["full"]);
+  // The row of a design that did not run the stage is no bar and no gap.
+  const chart = barChart(target("h", [run("a", "h", [stopped, full])]), getStage("placement").charts[0]!, "placement");
+  assert.deepEqual(chart.rows, [{ name: "full", value: 5 }]);
+  // A row without the field was asked to run everything.
+  assert.equal(stageState("routing", row("old", {})), "ok");
+});
+
+test("a design that failed in a stage shows the failure there and a gap, not a zero, where an old run lacks a value", () => {
+  const failed = row("f", { status: "error", failed_step: "map", failed_stage: "synth" });
+  const old = row("old", {});
+  const cells = getStage("synth").charts[0]!;
+  const chart = barChart(target("h", [run("a", "h", [failed, old, row("new", { metrics: { [cells.key]: 3 } })])]), cells, "synth");
+  assert.deepEqual(chart.rows, [{ name: "f", failed: "error at map" }, { name: "new", value: 3 }, { name: "old" }]);
+});
+
+test("the stages of the pages are the stages of the flow, in flow order", () => {
+  assert.deepEqual(STAGES.map((s) => s.id), ["elaborate", "synth", "placement", "cts", "routing"]);
+  assert.deepEqual(STAGES.map((s) => s.title), ["Elaboration", "Synthesis", "Placement", "Clock tree", "Routing"]);
+});
+
+test("the count line says passed, and failed, failed earlier and not run only where not 0", () => {
+  const rows = [
+    row("a", {}),
+    row("b", {}),
+    row("c", { status: "error", failed_step: "map", failed_stage: "synth" }),
+    row("d", { until: "synth" }),
+  ];
+  assert.equal(countsText(stageCounts("synth", rows)), "3 of 4 designs passed, 1 failed");
+  assert.equal(countsText(stageCounts("placement", rows)), "2 of 3 designs passed, 1 failed earlier, 1 not run");
+  assert.equal(countsText(stageCounts("elaborate", [row("a", {})])), "1 of 1 designs passed");
+});
+
+test("the kit with the newest run is the first tab, whatever its name", () => {
+  const at = (date: string): Run => ({ ...run("r" + date, "h", [row("d", {})]), date });
+  const found = kitTargets("sc-pnr", {
+    "corpus/pulp": {
+      targets: {
+        "sc-pnr-asap7": target("h", [at("2026-11-07T00:00:00Z")]),
+        "sc-pnr-sky130": target("h", [at("2026-12-26T00:00:00Z")]),
+      },
+    },
+  });
+  assert.deepEqual(found.map((e) => e.kit), ["sky130", "asap7"]);
+});
+
+test("every column has a short heading, so a table header is at most two lines", () => {
+  const long = STAGES.flatMap((s) => s.columns.filter((m) => m.short === undefined || m.short.length > 16).map((m) => `${s.id}: ${m.key}`));
+  assert.deepEqual(long, []);
 });

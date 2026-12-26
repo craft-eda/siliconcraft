@@ -1,0 +1,28 @@
+---
+title: Synthesis
+description: Synthesis results of the PULP benchmark corpus per kit and run.
+sidebar:
+  order: 2
+---
+
+import BenchStage from "../../../components/BenchStage.astro";
+
+The corpus synthesised per kit, per design and run, from `lower` to `flatten`, the last step before the floorplan. The design is mapped to the cells of the kit and written as a netlist. There is no timing here: the first timing is after placement. [Method](/benchmarks/corpus-method/#synthesis).
+
+## Status
+
+<BenchStage stage="synth" section="status" />
+
+## Quality of results
+
+### Key metrics
+
+<BenchStage stage="synth" section="key-metrics" />
+
+## Per step
+
+<BenchStage stage="synth" section="per-step" />
+
+## Changes and the rest
+
+<BenchStage stage="synth" section="changes-and-the-rest" />

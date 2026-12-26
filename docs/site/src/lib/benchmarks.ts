@@ -20,10 +20,18 @@ export interface StepPhase {
   measurement_gap?: boolean;
 }
 
+/** The stages of the flow, in flow order: the pages of `STAGES`. */
+export const STAGE_IDS = ["elaborate", "synth", "placement", "cts", "routing"] as const;
+export type StageId = (typeof STAGE_IDS)[number];
+
 export interface Row {
   design_id: string;
   status: string;
   failed_step?: string;
+  /** The stage of `failed_step`; absent for a step the flow does not know (read as the first stage). */
+  failed_stage?: StageId;
+  /** The last stage the design was asked to run; a stage after it was not run. */
+  until?: StageId;
   error_code?: string;
   cells?: number;
   // The placement and clock tree columns of a pnr row.
@@ -120,7 +128,7 @@ export interface Target {
 export interface RegistryEntry {
   key: string;
   /** The page it is drawn on; absent for a key of no stage. */
-  stage?: "placement" | "cts" | "routing";
+  stage?: StageId;
   label: string;
   unit: string;
   digits: number;
@@ -180,6 +188,8 @@ export interface Metric {
   /** A column of the row (`MetricKey`), or a key of the registry (`Row.metrics`). */
   key: string;
   label: string;
+  /** The heading of a column of a table (at most two lines; the label is its tooltip). */
+  short?: string;
   unit: string;
   /** Digits in a table cell. */
   digits: number;
@@ -224,29 +234,51 @@ export const stepOf = (key: string): string => {
 // `better`: the direction of an improvement, drawn by the watchlist. `none` for a size of the
 // design or an input of the run, where a change is neither good nor bad.
 const M = {
-  cells: { key: "cells", label: "Cells", unit: "", digits: 0, better: "lower" },
-  period: { key: "clock_period_ns", label: "Clock period of the run", unit: "ns", digits: 3, better: "none" },
-  hpwl: { key: "hpwl_dbu", label: "HPWL after detailed placement", unit: "dbu", digits: 0, better: "lower" },
-  hpwlCts: { key: "hpwl_after_cts_dbu", label: "HPWL after the clock tree", unit: "dbu", digits: 0, better: "lower" },
-  skew: { key: "cts_skew_ps", label: "Clock skew", unit: "ps", digits: 1, better: "lower" },
-  latencyMin: { key: "cts_latency_min_ps", label: "Clock latency, min", unit: "ps", digits: 1, better: "none" },
-  latencyMax: { key: "cts_latency_max_ps", label: "Clock latency, max", unit: "ps", digits: 1, better: "lower" },
-  clockBuffers: { key: "cts_buffers", label: "Clock buffers", unit: "", digits: 0, better: "lower" },
-  clockArea: { key: "cts_buffer_area_um2", label: "Clock buffer area", unit: "um^2", digits: 1, better: "lower" },
-  clockWire: { key: "cts_wire_dbu", label: "Clock wire", unit: "dbu", digits: 0, better: "lower" },
-  routeOverflow: { key: "route_overflow_um", label: "Route overflow", unit: "um", digits: 1, better: "lower" },
-  routeOverflowCells: { key: "route_overflow_gcell_layers", label: "Route overflow", unit: "GCell-layers", digits: 0, better: "lower" },
-  routePeak: { key: "route_peak_utilisation", label: "Route peak utilisation", unit: "", digits: 2, better: "lower" },
-  routeGrid: { key: "route_grid_wirelength_um", label: "Route wire, GCell centres", unit: "um", digits: 0, better: "lower" },
-  routeRun: { key: "route_run_wirelength_um", label: "Route wire, reported form", unit: "um", digits: 0, better: "lower" },
-  routeVias: { key: "route_vias", label: "Route vias", unit: "", digits: 0, better: "lower" },
-  routeIterations: { key: "route_iterations", label: "Route iterations", unit: "", digits: 0, better: "none" },
-  routeWall: { key: "route_wall_s", label: "Route time", unit: "s", digits: 1, hostBound: true, better: "lower" },
-  routeRss: { key: "route_max_rss_mib", label: "Route peak memory", unit: "MiB", digits: 0, hostBound: true, better: "lower" },
-  flowWall: { key: "wall_s", label: "Flow wall time", unit: "s", digits: 1, hostBound: true, better: "lower" },
-  flowCpu: { key: "cpu_s", label: "Flow CPU time", unit: "s", digits: 1, hostBound: true, better: "lower" },
-  flowRss: { key: "max_rss_mib", label: "Flow peak memory", unit: "MiB", digits: 0, hostBound: true, better: "lower" },
+  sources: { key: "read.sources", short: "Sources", label: "Source files", unit: "", digits: 0, better: "none" },
+  sourceBytes: { key: "read.bytes", short: "Bytes", label: "Source bytes", unit: "B", digits: 0, better: "none" },
+  modules: { key: "elaborate.modules", short: "Modules", label: "Modules", unit: "", digits: 0, better: "none" },
+  ops: { key: "elaborate.ops", short: "Operations", label: "Operations", unit: "", digits: 0, better: "none" },
+  instances: { key: "elaborate.instances", short: "Instances", label: "Instances", unit: "", digits: 0, better: "none" },
+  mapCells: { key: "map.cells", short: "Cells", label: "Cells after the map", unit: "", digits: 0, better: "none" },
+  mapArea: { key: "map.area_um2", short: "Area", label: "Area after the map, each module once", unit: "um^2", digits: 1, better: "lower" },
+  mapSeqArea: { key: "map.seq_area_um2", short: "Sequential area", label: "Sequential area after the map", unit: "um^2", digits: 1, better: "lower" },
+  mapFlops: { key: "map.flops", short: "Flops", label: "Flops after the map", unit: "", digits: 0, better: "none" },
+  mapGates: { key: "map.clock_gates", short: "Clock gates", label: "Clock gates after the map", unit: "", digits: 0, better: "none" },
+  mapDepth: { key: "map.aig_levels", short: "Logic depth", label: "Logic depth at the map input (AIG levels)", unit: "", digits: 0, better: "lower" },
+  optNodesBefore: { key: "opt.aig_ands_before", short: "Nodes before", label: "AIG nodes before optimisation", unit: "", digits: 0, better: "none" },
+  optNodesAfter: { key: "opt.aig_ands_after", short: "Nodes after", label: "AIG nodes after optimisation", unit: "", digits: 0, better: "none" },
+  optAreaBefore: { key: "opt.area_before_um2", short: "Area before", label: "Area before optimisation", unit: "um^2", digits: 1, better: "lower" },
+  optAreaAfter: { key: "opt.area_after_um2", short: "Area after", label: "Area after optimisation", unit: "um^2", digits: 1, better: "lower" },
+  period: { key: "clock_period_ns", short: "Period", label: "Clock period of the run", unit: "ns", digits: 3, better: "none" },
+  hpwl: { key: "hpwl_dbu", short: "HPWL", label: "HPWL after detailed placement", unit: "dbu", digits: 0, better: "lower" },
+  hpwlCts: { key: "hpwl_after_cts_dbu", short: "HPWL", label: "HPWL after the clock tree", unit: "dbu", digits: 0, better: "lower" },
+  skew: { key: "cts_skew_ps", short: "Skew", label: "Clock skew", unit: "ps", digits: 1, better: "lower" },
+  latencyMin: { key: "cts_latency_min_ps", short: "Latency min", label: "Clock latency, min", unit: "ps", digits: 1, better: "none" },
+  latencyMax: { key: "cts_latency_max_ps", short: "Latency max", label: "Clock latency, max", unit: "ps", digits: 1, better: "lower" },
+  clockBuffers: { key: "cts_buffers", short: "Buffers", label: "Clock buffers", unit: "", digits: 0, better: "lower" },
+  clockArea: { key: "cts_buffer_area_um2", short: "Buffer area", label: "Clock buffer area", unit: "um^2", digits: 1, better: "lower" },
+  clockWire: { key: "cts_wire_dbu", short: "Clock wire", label: "Clock wire", unit: "dbu", digits: 0, better: "lower" },
+  routeOverflow: { key: "route_overflow_um", short: "Overflow", label: "Route overflow", unit: "um", digits: 1, better: "lower" },
+  routeOverflowCells: { key: "route_overflow_gcell_layers", short: "Overflow", label: "Route overflow", unit: "GCell-layers", digits: 0, better: "lower" },
+  routePeak: { key: "route_peak_utilisation", short: "Peak use", label: "Route peak utilisation", unit: "", digits: 2, better: "lower" },
+  routeGrid: { key: "route_grid_wirelength_um", short: "Wire, GCell", label: "Route wire, GCell centres", unit: "um", digits: 0, better: "lower" },
+  routeRun: { key: "route_run_wirelength_um", short: "Wire", label: "Route wire, reported form", unit: "um", digits: 0, better: "lower" },
+  routeVias: { key: "route_vias", short: "Vias", label: "Route vias", unit: "", digits: 0, better: "lower" },
+  routeIterations: { key: "route_iterations", short: "Iterations", label: "Route iterations", unit: "", digits: 0, better: "none" },
+  routeWall: { key: "route_wall_s", short: "Route wall", label: "Route time", unit: "s", digits: 1, hostBound: true, better: "lower" },
+  routeRss: { key: "route_max_rss_mib", short: "Route memory", label: "Route peak memory", unit: "MiB", digits: 0, hostBound: true, better: "lower" },
 } satisfies Record<string, Metric>;
+
+/** The time and memory of the steps of one stage of a run (`stage_<stage>_wall_s`, ... of the
+ *  generator): the steps of a stage are counted on its page only, so the stages add up to the
+ *  flow. */
+const stageCost = (id: StageId) =>
+  ({
+    wall: { key: `stage_${id}_wall_s`, short: "Wall", label: "Wall time of the stage", unit: "s", digits: 1, hostBound: true, better: "lower" },
+    cpu: { key: `stage_${id}_cpu_s`, short: "CPU", label: "CPU time of the stage", unit: "s", digits: 1, hostBound: true, better: "lower" },
+    rss: { key: `stage_${id}_max_rss_mib`, short: "Memory", label: "Peak memory of the stage", unit: "MiB", digits: 0, hostBound: true, better: "lower" },
+  }) satisfies Record<string, Metric>;
+const COST = Object.fromEntries(STAGE_IDS.map((id) => [id, stageCost(id)])) as Record<StageId, ReturnType<typeof stageCost>>;
 
 // ---------------------------------------------------------------------------------------
 // Flow stages and kits
@@ -258,7 +290,7 @@ export interface OverviewMetric {
 }
 
 export interface Stage {
-  id: "placement" | "cts" | "routing";
+  id: StageId;
   title: string;
   href: string;
   /** The targets of the stage: this name, or this name and a kit after a dash. */
@@ -277,14 +309,32 @@ const max = (metric: Metric): OverviewMetric => ({ metric, agg: "max" });
 
 export const STAGES: Stage[] = [
   {
+    id: "elaborate",
+    title: "Elaboration",
+    href: "/benchmarks/corpus-elaborate/",
+    target: "sc-pnr",
+    charts: [M.sources, M.modules, M.ops, M.instances],
+    columns: [M.sources, M.modules, M.ops, COST.elaborate.wall, COST.elaborate.cpu, COST.elaborate.rss],
+    overview: [sum(M.ops), sum(COST.elaborate.wall), max(COST.elaborate.rss)],
+  },
+  {
+    id: "synth",
+    title: "Synthesis",
+    href: "/benchmarks/corpus-synth/",
+    target: "sc-pnr",
+    charts: [M.mapCells, M.mapArea, M.mapSeqArea, M.mapFlops, M.mapGates, M.mapDepth, M.optNodesBefore, M.optNodesAfter, M.optAreaBefore, M.optAreaAfter],
+    columns: [M.mapCells, M.mapArea, M.mapSeqArea, M.mapFlops, M.mapGates, M.mapDepth, COST.synth.wall, COST.synth.cpu, COST.synth.rss],
+    overview: [sum(M.mapArea), sum(COST.synth.wall), max(COST.synth.rss)],
+  },
+  {
     id: "placement",
     title: "Placement",
     href: "/benchmarks/corpus-placement/",
     target: "sc-pnr",
-    charts: [M.hpwl, M.cells],
-    columns: [M.cells, M.period, M.hpwl, M.flowWall, M.flowCpu, M.flowRss],
+    charts: [M.hpwl],
+    columns: [M.period, M.hpwl, COST.placement.wall, COST.placement.cpu, COST.placement.rss],
     reached: "hpwl_dbu",
-    overview: [sum(M.hpwl), sum(M.flowWall), max(M.flowRss)],
+    overview: [sum(M.hpwl), sum(COST.placement.wall), max(COST.placement.rss)],
   },
   {
     id: "cts",
@@ -292,7 +342,7 @@ export const STAGES: Stage[] = [
     href: "/benchmarks/corpus-cts/",
     target: "sc-pnr",
     charts: [M.hpwlCts, M.skew, M.latencyMax, M.clockBuffers, M.clockArea, M.clockWire],
-    columns: [M.hpwlCts, M.skew, M.latencyMin, M.latencyMax, M.clockBuffers, M.clockArea, M.clockWire],
+    columns: [M.hpwlCts, M.skew, M.latencyMin, M.latencyMax, M.clockBuffers, M.clockArea, M.clockWire, COST.cts.wall, COST.cts.rss],
     reached: "hpwl_after_cts_dbu",
     overview: [sum(M.hpwlCts), max(M.skew), sum(M.clockBuffers)],
   },
@@ -302,7 +352,7 @@ export const STAGES: Stage[] = [
     href: "/benchmarks/corpus-routing/",
     target: "sc-pnr",
     charts: [M.routeOverflow, M.routePeak, M.routeRun, M.routeVias],
-    columns: [M.routeOverflow, M.routeOverflowCells, M.routePeak, M.routeGrid, M.routeRun, M.routeVias, M.routeIterations, M.routeWall, M.routeRss],
+    columns: [M.routeOverflow, M.routeOverflowCells, M.routePeak, M.routeGrid, M.routeRun, M.routeVias, M.routeIterations, M.routeWall, M.routeRss, COST.routing.wall, COST.routing.rss],
     reached: "route_run_wirelength_um",
     overview: [sum(M.routeRun), sum(M.routeOverflow), sum(M.routeWall), max(M.routeRss)],
   },
@@ -316,7 +366,7 @@ export const getStage = (id: Stage["id"]): Stage => {
 
 const KIT_LABELS: Record<string, string> = { asap7: "ASAP7", sky130: "sky130" };
 
-/** The first tab: the more modern node. */
+/** The first tab of kits with the same newest run: the more modern node. */
 const FIRST_KIT = "asap7";
 
 export interface StageTarget {
@@ -328,8 +378,8 @@ export interface StageTarget {
   target: Target;
 }
 
-/** The targets named `prefix`, or `prefix` and a kit after a dash, in tab order: ASAP7 first, the
- *  others by name. A kit in the data appears here without a new page. */
+/** The targets named `prefix`, or `prefix` and a kit after a dash, in tab order: the kit with the
+ *  newest run first, then ASAP7 and the others by name. A kit in the data appears here without a new page. */
 export function kitTargets(prefix: string, suites: Benchmarks["suites"] = loadBenchmarks().suites): StageTarget[] {
   const found: StageTarget[] = [];
   for (const [suite, s] of Object.entries(suites)) {
@@ -352,8 +402,10 @@ export function kitTargets(prefix: string, suites: Benchmarks["suites"] = loadBe
       same.target = mergeTargets(same.target, e.target);
     }
   }
+  // The kit with the newest run is the first tab; equal dates keep the ASAP7 first, then the names.
+  const newest = (e: StageTarget) => e.target.runs.map((r) => r.date).sort().at(-1) ?? "";
   const rank = (kit: string) => (kit === FIRST_KIT ? "" : kit);
-  return merged.sort((a, b) => rank(a.kit).localeCompare(rank(b.kit)));
+  return merged.sort((a, b) => newest(b).localeCompare(newest(a)) || rank(a.kit).localeCompare(rank(b.kit)));
 }
 
 /** Two targets of one name from two corpora as one: the runs of one commit, host and state (dirty,
@@ -411,9 +463,60 @@ export function checkTargetsHaveStage(): void {
 /** The runs that compare for a metric, oldest first. */
 export const metricRuns = (t: Target, m: Metric): Run[] => (m.hostBound ? hostRuns(t) : t.runs);
 
-/** Whether the design got through the stage in the run. */
+/** What a stage page says of a design in a run: `ok` (the stage ran through), `failed` (it failed in
+ *  this stage), `not_reached` (it failed in an earlier stage) or `not_run` (it was not asked to
+ *  run this stage). A failure in a later stage leaves this stage `ok`. */
+export type StageState = "ok" | "failed" | "not_reached" | "not_run";
+
+/** The last stage a design was asked to run: the field of the row, `routing` for a row without
+ *  one (every recorded run). The one place that reads it. */
+const untilOf = (r: Row): StageId => r.until ?? "routing";
+
+const stageIndex = (id: StageId): number => STAGE_IDS.indexOf(id);
+
+export function stageState(id: StageId, r: Row): StageState {
+  if (stageIndex(id) > stageIndex(untilOf(r))) return "not_run";
+  if (r.status === "ok") return "ok";
+  const at = stageIndex(r.failed_stage ?? STAGE_IDS[0]);
+  return at < stageIndex(id) ? "not_reached" : at === stageIndex(id) ? "failed" : "ok";
+}
+
+/** The designs of a run by what a stage page says of them. */
+export interface StageCounts {
+  passed: number;
+  failed: number;
+  failedEarlier: number;
+  notRun: number;
+}
+
+export function stageCounts(id: StageId, rows: Row[]): StageCounts {
+  const n = (s: StageState) => rows.filter((r) => stageState(id, r) === s).length;
+  return { passed: n("ok"), failed: n("failed"), failedEarlier: n("not_reached"), notRun: n("not_run") };
+}
+
+/** `6 of 6 designs passed`, then `1 failed`, `2 failed earlier` and `3 not run` where the count is
+ *  not 0. The designs not run are not in the total. */
+export function countsText(c: StageCounts): string {
+  const total = c.passed + c.failed + c.failedEarlier;
+  const more = [
+    c.failed > 0 ? `${c.failed} failed` : "",
+    c.failedEarlier > 0 ? `${c.failedEarlier} failed earlier` : "",
+    c.notRun > 0 ? `${c.notRun} not run` : "",
+  ].filter((t) => t !== "");
+  return [`${c.passed} of ${total} designs passed`, ...more].join(", ");
+}
+
+/** The rows a stage page lists: the designs asked to run the stage that got to it. */
+export const stageRows = (id: StageId, rows: Row[]): Row[] =>
+  rows.filter((r) => {
+    const s = stageState(id, r);
+    return s === "ok" || s === "failed";
+  });
+
+/** Whether the design got through the stage in the run, with the value that marks the stage when
+ *  the stage has one (a run of an old flow may lack it). */
 export const reachedStage = (stage: Stage, r: Row): boolean =>
-  stage.reached ? r[stage.reached] !== undefined : r.status === "ok";
+  stageState(stage.id, r) === "ok" && (stage.reached ? r[stage.reached] !== undefined : true);
 
 const statusText = (r: Row): string =>
   r.failed_step ? `${r.status} at ${r.failed_step}` : r.status;
@@ -507,16 +610,19 @@ export function changeText(c: Change, registry: RegistryEntry[] = []): string {
 }
 
 /** One metric of the latest run that has it, per design. */
-export function barChart(t: Target, m: Metric): BarChart {
+export function barChart(t: Target, m: Metric, stage?: StageId): BarChart {
   const run = metricRuns(t, m).findLast((r) => r.rows.some((row) => rowValue(row, m.key) !== undefined)) ?? latestRun(t);
-  const rows = [...run.rows].sort((a, b) => a.design_id.localeCompare(b.design_id));
+  // On a stage page a design that was not asked to run the stage, or failed before it, is no bar.
+  const listed = stage === undefined ? run.rows : stageRows(stage, run.rows);
+  const rows = [...listed].sort((a, b) => a.design_id.localeCompare(b.design_id));
   return {
     label: m.label,
     unit: m.unit,
     rows: rows.map((r) => {
       const value = rowValue(r, m.key);
       if (value !== undefined) return { name: r.design_id, value };
-      return r.status === "ok" ? { name: r.design_id } : { name: r.design_id, failed: failureText(r) };
+      const failed = stage === undefined ? r.status !== "ok" : stageState(stage, r) === "failed";
+      return failed ? { name: r.design_id, failed: failureText(r) } : { name: r.design_id };
     }),
   };
 }

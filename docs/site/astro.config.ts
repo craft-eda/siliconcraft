@@ -16,6 +16,7 @@ export default defineConfig({
   redirects: {
     "/": "/overview/",
     "/guide/querying-the-design/": "/guide/working/querying-the-design/",
+    "/benchmarks/corpus-synth-asap7/": "/benchmarks/corpus-synth/",
     "/benchmarks/corpus-pnr/": "/benchmarks/corpus-placement/",
     "/benchmarks/corpus-pnr-asap7/": "/benchmarks/corpus-placement/",
   },
@@ -62,6 +63,8 @@ export default defineConfig({
           label: "Benchmarks",
           items: [
             "benchmarks",
+            "benchmarks/corpus-elaborate",
+            "benchmarks/corpus-synth",
             "benchmarks/corpus-placement",
             "benchmarks/corpus-cts",
             "benchmarks/corpus-routing",

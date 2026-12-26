@@ -6,12 +6,12 @@
 import BenchKitTabs from "./BenchKitTabs.astro";
 import BenchTarget from "./BenchTarget.astro";
 import { type Stage, getStage, stageTargets } from "../lib/benchmarks.ts";
-import { STAGE_SECTIONS } from "../lib/bench-sections.ts";
+import { stageSections } from "../lib/bench-sections.ts";
 
 type Props = { stage: Stage["id"]; section: string };
 const { section } = Astro.props;
 const stage = getStage(Astro.props.stage);
-const known = STAGE_SECTIONS.filter((s) => !s.headingOnly).map((s) => s.id);
+const known = stageSections(stage.id).filter((s) => !s.headingOnly).map((s) => s.id);
 if (!known.includes(section)) throw new Error(`unknown section "${section}"; known: ${known.join(", ")}`);
 const entries = stageTargets(stage);
 ---

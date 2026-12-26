@@ -31,6 +31,14 @@ export const STAGE_SECTIONS: Section[] = [
   section("Changes and the rest"),
 ];
 
+/** The stages whose steps print no setup or hold slack: their pages have no Timing section. */
+const NO_TIMING = ["elaborate", "synth"];
+
+/** The sections of the page of one stage: `STAGE_SECTIONS`, without Timing where the stage has no
+ *  slack. */
+export const stageSections = (stage: string): Section[] =>
+  STAGE_SECTIONS.filter((s) => s.id !== "timing" || !NO_TIMING.includes(stage));
+
 /** The target of the run-time page. */
 export const RUNTIME_TARGET = "sc-pnr";
 export const RUNTIME_SECTIONS: Section[] = ["Heatmap", "Wall time against efficiency", "Table"].map(section);

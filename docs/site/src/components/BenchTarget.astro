@@ -25,6 +25,10 @@ import {
   splitMetrics,
   stageFlowChanges,
   stageGroups,
+  countsText,
+  stageCounts,
+  stageRows,
+  stageState,
   stageTiming,
   stampText,
   trendData,
@@ -39,7 +43,10 @@ interface Props {
 const { stage, entry, section } = Astro.props;
 const t = entry.target;
 const latest = latestRun(t);
-const rows = [...latest.rows].sort((a, b) => a.design_id.localeCompare(b.design_id));
+// The designs asked to run the stage that got to it; the others are one folded line.
+const rows = stageRows(stage.id, latest.rows).sort((a, b) => a.design_id.localeCompare(b.design_id));
+const notRun = latest.rows.filter((r) => stageState(stage.id, r) === "not_run").map((r) => r.design_id).sort();
+const notReached = latest.rows.filter((r) => stageState(stage.id, r) === "not_reached").map((r) => r.design_id).sort();
 const hasEquiv = rows.some((r) => r.equiv !== undefined);
 const byId = new Map<string, Run>(t.runs.flatMap((r) => (r.ids ?? [r.id]).map((id): [string, Run] => [id, r])));
 const runText = (id?: string): string => {
@@ -56,15 +63,16 @@ const stageChanges = stageFlowChanges(stage, t, flowChanges);
 const { trends, bars } = splitCharts(stage, t);
 const timing = splitMetrics(t, stageTiming(all, stage.id));
 const groups = stageGroups(t, registryMetrics(all, stage.id));
-const reached = rows.filter((r) => reachedStage(stage, r)).length;
-const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})` : label);
+const columnHead = (m: { short?: string; label: string; unit: string }) => (m.unit ? `${m.short ?? m.label} (${m.unit.replace("um^2", "um²").replace("GCell-layers", "layers")})` : (m.short ?? m.label));
+// A column with no value in the rows shown is left out.
+const columns = stage.columns.filter((c) => rows.some((r) => rowValue(r, c.key) !== undefined));
 ---
 
 <section class="bench-target">
   {section === "status" ? (<>
   {loadBenchmarks().git.available ? null : <p class="bench-bad">origin/main was not available when the data was generated: runs are not checked against main.</p>}
   <p class="bench-meta">
-    <strong>{reached} of {rows.length}</strong> designs reached this stage. Latest run <code>{shortHash(latest.commit)}</code>, {stampText(latest.date)}, load {latest.load === undefined ? "not recorded" : num(latest.load, 2)} on {latest.cores} cores{isMarked(latest) ? `, ${latest.marks.join(", ").replaceAll("_", " ")}` : ""}.
+    {countsText(stageCounts(stage.id, latest.rows))}. Latest run <code>{shortHash(latest.commit)}</code>, {stampText(latest.date)}, load {latest.load === undefined ? "not recorded" : num(latest.load, 2)} on {latest.cores} cores{isMarked(latest) ? `, ${latest.marks.join(", ").replaceAll("_", " ")}` : ""}.
   </p>
   <div class="bench-scroll">
     <table class="bench-table">
@@ -72,7 +80,7 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
         <tr>
           <th scope="col">Design</th>
           <th scope="col">Status</th>
-          {stage.columns.map((c) => <th scope="col" class="num">{columnHead(c.label, c.unit)}</th>)}
+          {columns.map((c) => <th scope="col" class="num" title={c.label}>{columnHead(c)}</th>)}
           {hasEquiv ? <th scope="col">Equivalence</th> : null}
         </tr>
       </thead>
@@ -81,9 +89,9 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
           <tr class={r.status === "ok" ? undefined : "bench-fail"}>
             <th scope="row"><code>{r.design_id}</code></th>
             <td>
-              {r.status === "ok" ? "ok" : failureText(r)}
+              {stageState(stage.id, r) === "ok" ? "ok" : failureText(r)}
             </td>
-            {stage.columns.map((c) => <td class="num">{num(rowValue(r, c.key), c.digits)}</td>)}
+            {columns.map((c) => <td class="num">{num(rowValue(r, c.key), c.digits)}</td>)}
             {hasEquiv ? (
               <td>
                 {r.marks.includes("not_proved_equivalent") ? (
@@ -98,6 +106,13 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
       </tbody>
     </table>
   </div>
+  {notReached.length + notRun.length > 0 ? (
+    <details class="bench-more">
+      <summary>Not on this page: {notReached.length > 0 ? `${notReached.length} failed before this stage` : ""}{notReached.length > 0 && notRun.length > 0 ? ", " : ""}{notRun.length > 0 ? `${notRun.length} not asked to run it` : ""}</summary>
+      {notReached.length > 0 ? <p>Failed in an earlier stage: {notReached.join(", ")}.</p> : null}
+      {notRun.length > 0 ? <p>Not asked to run this stage: {notRun.join(", ")}.</p> : null}
+    </details>
+  ) : null}
   </>) : null}
 
   {
@@ -107,7 +122,7 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
         {timing.trends.length > 0 ? <BenchWatchlist data={trendData(t, timing.trends)} /> : null}
         {timing.bars.length > 0 ? (
           <div class="bench-bar-grid">
-            {timing.bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
+            {timing.bars.map((m) => <BenchBars chart={barChart(t, m, stage.id)} />)}
           </div>
         ) : null}
       </>) : <p>No design of this target has a timing value at this stage yet.</p>
@@ -119,7 +134,7 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
         {trends.length > 0 ? <BenchWatchlist data={trendData(t, trends)} /> : null}
         {bars.length > 0 ? (
           <div class="bench-bar-grid">
-            {bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
+            {bars.map((m) => <BenchBars chart={barChart(t, m, stage.id)} />)}
           </div>
         ) : null}
       </>) : <p>No design of this target has a value for the key metrics at this stage yet.</p>
@@ -140,7 +155,7 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
             ) : null}
             {g.bars.length > 0 ? (
               <div class="bench-bar-grid">
-                {g.bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
+                {g.bars.map((m) => <BenchBars chart={barChart(t, m, stage.id)} />)}
               </div>
             ) : null}
           </details>
@@ -195,7 +210,7 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
         <ul>
           {others.map((r) => (
             <li>
-              <code>{shortHash(r.commit)}</code>, {stampText(r.date)}, host <code>{r.host_id}</code>, {r.rows.filter((x) => reachedStage(stage, x)).length} of {r.rows.length} designs
+              <code>{shortHash(r.commit)}</code>, {stampText(r.date)}, host <code>{r.host_id}</code>, {r.rows.filter((x) => reachedStage(stage, x)).length} of {stageRows(stage.id, r.rows).length} designs
             </li>
           ))}
         </ul>
