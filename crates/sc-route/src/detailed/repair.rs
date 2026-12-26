@@ -4244,12 +4244,17 @@ impl Repair<'_> {
                                 if open.is_empty() || eco_open.binary_search(&(n as u32)).is_err() {
                                     continue;
                                 }
+                                // A net gets one window per colour: the clips of a colour run in
+                                // parallel and each would count on the metal the other one rips.
+                                let mut colours: Vec<u32> = Vec::new();
                                 for &p in open {
                                     let at = terminals_now(&cur_terms, input, n)[p as usize].at;
                                     let cell = (cell_of(kit.xs, at.x), cell_of(kit.ys, at.y));
                                     if let Some(i) = m.clip_at(cell.0, cell.1)
+                                        && !colours.contains(&wins[i].colour)
                                         && let Err(q) = mem[i].binary_search(&(n as u32))
                                     {
+                                        colours.push(wins[i].colour);
                                         mem[i].insert(q, n as u32);
                                     }
                                 }
@@ -4915,7 +4920,8 @@ impl Repair<'_> {
             report.stop = RepairStop::Open;
         }
         report.best = best.1;
-        report.eco_fell_back = fell_back;
+        // The nets that fell back in a row after the state kept were not routed again in it.
+        report.eco_fell_back = if best.1 >= 2 { fell_back } else { Vec::new() };
         // The state kept is not that of the last row: one more row of its figures at the
         // iteration of the last row, then the stop.
         // The command sends the stop after it has stored and counted the routes.
