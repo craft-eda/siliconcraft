@@ -375,6 +375,7 @@ const DROUTE_PHASES: &[&str] = &[
     "rip",
     "edit",
     "repair",
+    "loops",
     "best",
     "claim",
     "cut",

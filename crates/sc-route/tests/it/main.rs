@@ -22,6 +22,7 @@ mod eco;
 mod edges;
 mod estimator;
 mod instantgr;
+mod loops;
 mod maze;
 mod nthu;
 mod nthu_assign;

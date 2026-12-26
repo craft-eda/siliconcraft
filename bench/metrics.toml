@@ -11702,6 +11702,15 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "droute.loops"
+stage = "routing"
+label = "droute: nets with a loop"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
 key = "droute.pins_without_access"
 stage = "routing"
 label = "droute: pins without access"

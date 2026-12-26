@@ -31,6 +31,7 @@ pub(crate) mod flows;
 pub(crate) mod graph;
 pub(crate) mod incr;
 pub(crate) mod initdr;
+pub(crate) mod loops;
 pub(crate) mod pins;
 pub(crate) mod prep;
 pub mod repair;
@@ -233,6 +234,10 @@ pub struct DetailedResult {
     /// The track assignment that ran before the repair: the wires row 0 starts from and the
     /// counts.
     pub ta: crate::ta::TaResult,
+    /// The nets whose routes hold a loop (more than one way between two points), by index into
+    /// the input, ascending. The check of the repair leaves a loop it cannot judge, and the
+    /// last iteration takes back a removal that would make it worse.
+    pub loops_left: Vec<u32>,
 }
 
 fn bbox(pieces: impl Iterator<Item = Rect>) -> Option<Rect> {
@@ -637,7 +642,7 @@ fn result_of(
     tidy: Vec<Vec<(RoutedNet, bool)>>,
     report: repair::RepairReport,
     mut notes: Vec<Diagnostic>,
-    ta: crate::ta::TaResult,
+    (ta, loops_left): (crate::ta::TaResult, Vec<u32>),
 ) -> DetailedResult {
     let mut routes = Vec::with_capacity(tidy.iter().map(Vec::len).sum());
     let mut opens = Vec::new();
@@ -662,7 +667,31 @@ fn result_of(
         repair: report,
         notes,
         ta,
+        loops_left,
     }
+}
+
+/// The nets of the routes kept that still hold a loop, in net order.
+fn nets_with_loops(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    phases: &Phased<'_>,
+    chunks: &[&[u32]],
+    tidy: &[Vec<(RoutedNet, bool)>],
+    terms: &[Vec<Terminal>],
+) -> Result<Vec<u32>, Diagnostic> {
+    let nets = phases.map("loops", chunks, |i, c| {
+        // No cancel check: a cancelled run still reports the state it keeps, as `tidy_all`.
+        Ok(c.iter()
+            .enumerate()
+            .filter(|&(k, &n)| {
+                let t = repair::terminals_now(terms, input, n as usize);
+                loops::cycles(kit, input, t, &tidy[i][k].0) > 0
+            })
+            .map(|(_, &n)| n)
+            .collect::<Vec<u32>>())
+    })?;
+    Ok(nets.into_iter().flatten().collect())
 }
 
 /// [`route_rows`], or with `eco` the ECO of [`eco::route_eco`].
@@ -767,6 +796,7 @@ pub(crate) fn route_inner(
     let net_ids: Vec<u32> = (0..input.nets.len() as u32).collect();
     let chunks: Vec<&[u32]> = net_ids.chunks(1 << 12).collect();
     let tidy = tidy_all(&kit, input, &phases, &chunks, &routes, &final_terms)?;
+    let loops_left = nets_with_loops(&kit, input, &phases, &chunks, &tidy, &final_terms)?;
     let eco_report = match (&plan, eco) {
         (Some(p), Some(e)) => Some(eco::EcoReport {
             changed: p.why.clone(),
@@ -776,7 +806,57 @@ pub(crate) fn route_inner(
         _ => None,
     };
     drop(routes);
-    Ok((result_of(tidy, report, notes, ta), eco_report))
+    Ok((result_of(tidy, report, notes, (ta, loops_left)), eco_report))
+}
+
+/// The independent cycles of the metal `route` of net `net` of `input`: the wires and vias that
+/// join two points are edges, and a cycle is an edge that joins two points that are joined
+/// already. Zero for a net without a loop; a pass of `route.detailed` or `route.eco` leaves none.
+///
+/// # Errors
+/// `RTE0020` or `RTE0021` for a library without what the search needs.
+pub fn independent_cycles(
+    input: &DetailedInput,
+    tech: &Tech,
+    options: &DetailedOptions,
+    net: usize,
+    route: &RoutedNet,
+) -> Result<u32, Diagnostic> {
+    let pairs = choose_vias(input, tech)?;
+    let kit = kit_of(input, pairs, tech, options, &mut Vec::new())?;
+    Ok(loops::cycles(
+        &kit,
+        input,
+        &input.nets[net].terminals,
+        route,
+    ))
+}
+
+/// `route`, the metal of net `net`, without the wires and vias that only close a loop between
+/// its pins (the check of the repair, `loops.rs`); `route` itself when it has no loop or the
+/// check cannot judge it.
+///
+/// # Errors
+/// As [`independent_cycles`].
+pub fn without_loops(
+    input: &DetailedInput,
+    tech: &Tech,
+    options: &DetailedOptions,
+    net: usize,
+    route: &RoutedNet,
+) -> Result<RoutedNet, Diagnostic> {
+    let pairs = choose_vias(input, tech)?;
+    let kit = kit_of(input, pairs, tech, options, &mut Vec::new())?;
+    let t = &input.nets[net].terminals;
+    Ok(match loops::look(&kit, input, t, route) {
+        loops::Look::Cut(c) => {
+            let mut r = c.route;
+            // The access vias are the pins' own.
+            r.vias.retain(|v| route.vias.binary_search(v).is_ok());
+            r
+        }
+        _ => route.clone(),
+    })
 }
 
 /// A shape of a via as the store holds it: layer, owner, rectangle.

@@ -330,7 +330,7 @@ route.repair_antennas -require report -max_rounds 4 -reach_um 10 -fillers remove
             "RTE0074", "RTE0075", "RTE0076", "RTE0077", "RTE0056", "RTE0058", "RTE0059",
             "RTE0055", "RTE0057", "RTE0060", "RTE0061", "RTE0062", "RTE0063", "RTE0064",
             "RTE0065", "RTE0066", "RTE0067", "RTE0068", "RTE0069", "RTE0070", "RTE0071",
-            "RTE0072", "RTE0073", "RTE0023", "RTE0041", "IO0002", "KRN0002", "KRN0003",
+            "RTE0072", "RTE0073", "RTE0023", "RTE0041", "RTE0078", "IO0002", "KRN0002", "KRN0003",
         ])
         .with_summary(&[
             "route.repair_antennas.violations_before",

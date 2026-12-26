@@ -123,7 +123,7 @@ pub(crate) fn store_of(t: Tech, fixed: Vec<Shape>) -> Store {
 }
 
 fn pass(i: &DetailedInput, e: &Store, o: &DetailedOptions) -> DetailedResult {
-    route(
+    let r = route(
         i,
         e.clone(),
         o,
@@ -131,7 +131,9 @@ fn pass(i: &DetailedInput, e: &Store, o: &DetailedOptions) -> DetailedResult {
         &Live::none(),
         &crate::common::units(3),
     )
-    .unwrap()
+    .unwrap();
+    crate::loops::assert_loop_free(i, e.tech(), &r);
+    r
 }
 
 /// The shapes of a result.

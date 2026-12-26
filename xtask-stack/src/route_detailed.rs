@@ -286,7 +286,8 @@ fn step_wall_ms(path: &Path) -> f64 {
 /// CPU time over wall time times threads, and the share of the wall time with one thread busy.
 /// The whole-run efficiency is the other column; the phases are the ones the repair opens.
 fn repair_phases(run: &Path, threads: u32) -> (f64, f64) {
-    const REPAIR: [&str; 9] = [
+    const REPAIR: [&str; 10] = [
+        "loops",
         "rip",
         "edit",
         "repair",

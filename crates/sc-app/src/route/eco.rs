@@ -81,6 +81,8 @@ pub struct RouteEcoOut {
     pub opens: u64,
     /// The violations of `sc-drc` over the regular wiring after the pass.
     pub violations: u64,
+    /// The nets whose routes hold a loop (`RTE0078`).
+    pub loops: u64,
     /// The rule kinds with violations, in code order.
     pub rules: Vec<RuleCount>,
     /// The rule that stopped the repair.
@@ -106,6 +108,7 @@ pub(super) const OPTIONAL_PHASES: &[&str] = &[
     "best",
     "eco_plan",
     "eco_reset",
+    "loops",
 ];
 
 /// The wiring rows of one net, by table row.
@@ -235,7 +238,7 @@ route.eco -label eco
         )]})
         .with_see_also(&["route.detailed", "route.check", "route.global"])
         .with_diagnostics(&[
-            "RTE0023", "RTE0041", "RTE0060", "RTE0061", "RTE0062", "RTE0012", "RTE0013",
+            "RTE0023", "RTE0041", "RTE0078", "RTE0060", "RTE0061", "RTE0062", "RTE0012", "RTE0013",
             "RTE0014", "RTE0020", "RTE0021", "RTE0022", "RTE0024", "IO0002", "KRN0002", "KRN0003",
             "DRC0090",
         ])
@@ -314,6 +317,13 @@ route.eco -label eco
             ctx.env
                 .emit(open_note(d, &input, &r, &unaccessed, open_count, missing));
         }
+        if let Some(n) = super::detailed::loops_note(
+            |row| super::detailed::net_row_name(d, row),
+            &input,
+            &r.result.loops_left,
+        ) {
+            ctx.env.emit(n);
+        }
         let replace = replace_of(&input, &r, &wiring, &gone);
         let done = commit(ctx, &libs, &input, &r.result, Some(&replace))?;
         let (_, _, _, violations) = check_design(ctx, Scope::Routed)?;
@@ -338,6 +348,7 @@ route.eco -label eco
             vias: done.vias,
             opens: open_count,
             violations: violations.len() as u64,
+            loops: r.result.loops_left.len() as u64,
             rules,
             stop,
         };
@@ -513,6 +524,7 @@ fn record_metrics(ev: &mut sc_api::event::EventBuf, out: &RouteEcoOut, changed: 
         ("route.eco.vias", out.vias),
         ("route.eco.opens", out.opens),
         ("route.eco.violations", out.violations),
+        ("route.eco.loops", out.loops),
     ] {
         ev.metric(None, n, v as f64);
     }

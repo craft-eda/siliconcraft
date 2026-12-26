@@ -172,6 +172,11 @@ pub struct RepairIter {
     pub vias: u64,
     /// The pins the repair moved to another access point.
     pub moved: u64,
+    /// The nets that lost metal that only closed a loop in the iteration.
+    pub loops_cut: u64,
+    /// The nets with a loop the iteration left: the check cannot judge them, or the removal
+    /// made the last iteration worse.
+    pub loops_kept: u64,
 }
 
 /// One finished iteration, handed to the caller of the repair when the iteration ends (the report
@@ -4267,6 +4272,7 @@ impl Repair<'_> {
                     ..RepairIter::default()
                 };
                 job.charge(wins.len() as u64)?;
+                let mark = changed.len();
                 let mut dirty: Vec<Rect> = Vec::new();
                 let mut of_colour: Vec<Vec<u32>> = vec![Vec::new(); colours as usize];
                 for (w, win) in wins.iter().enumerate() {
@@ -4750,26 +4756,39 @@ impl Repair<'_> {
                         }
                     }
                     // The regions whose shapes changed, checked again.
-                    let reach = halo + 2;
-                    let again: Vec<u32> = tile_index.touched(&tiles, &dirty, reach);
-                    dirty.clear();
-                    let fresh = {
-                        let e: &Store = engine;
-                        phases.map("check", &again, |_, &t| {
-                            job.check()?;
-                            Ok(e.check_window(tiles[t as usize])?.violations)
-                        })?
-                    };
-                    // Only the lists of the regions checked again change: the violation list takes
-                    // their old lists out and their new lists in.
-                    cur.replace(
-                        again.iter().flat_map(|&t| by_tile[t as usize].iter()),
-                        fresh.iter().flatten(),
-                    );
-                    for (t, v) in again.into_iter().zip(fresh) {
-                        by_tile[t as usize] = v;
-                    }
+                    recheck(
+                        (phases, job),
+                        engine,
+                        (&tiles, &tile_index, halo + 2),
+                        &mut dirty,
+                        (&mut by_tile, &mut cur),
+                    )?;
                 }
+                // The nets this iteration modified lose their loops, as the reference removes
+                // them after each iteration; the rows after it repair what it leaves.
+                let touched: Vec<u32> = {
+                    let mut t = changed[mark..].to_vec();
+                    t.sort_unstable();
+                    t.dedup();
+                    t
+                };
+                let cut = cut_loops(
+                    &LoopEnv {
+                        kit,
+                        input,
+                        phases,
+                        job,
+                        tiles: (&tiles, &tile_index, halo + 2),
+                        last: k == last,
+                    },
+                    engine,
+                    (&mut store, &cur_terms),
+                    (&mut wire_dbu, &mut n_vias),
+                    &touched,
+                    (&mut by_tile, &mut cur),
+                )?;
+                stat.loops_cut = cut.0;
+                stat.loops_kept = cut.1;
                 changed.sort_unstable();
                 changed.dedup();
                 wire_dbu.flush(&store);
@@ -4788,6 +4807,8 @@ impl Repair<'_> {
                 it.refused = stat.refused;
                 it.most_tries = stat.most_tries;
                 it.moved = stat.moved;
+                it.loops_cut = stat.loops_cut;
+                it.loops_kept = stat.loops_kept;
                 let total = it.violations;
                 // An ECO ranks a state by its open changed nets first: the state kept joins every
                 // pin it can, whatever its violations.
@@ -4921,6 +4942,213 @@ impl Repair<'_> {
         let (rss, hwm) = super::counters::resident_kib();
         report.rss.push(("repair_end", rss, hwm));
         Ok((best_routes, best_terms, report))
+    }
+}
+
+/// The check of the regions of `dirty` and the violations they hold now: the regions whose
+/// shapes changed (grown by `reach`) are checked again and the violation list takes their old
+/// lists out and their new lists in.
+fn recheck(
+    (phases, job): (&Phased<'_>, &Job),
+    engine: &Store,
+    (tiles, tile_index, reach): (&[Rect], &TileIndex, i32),
+    dirty: &mut Vec<Rect>,
+    (by_tile, cur): (&mut [Vec<Violation>], &mut Violations),
+) -> Result<(), Diagnostic> {
+    let again: Vec<u32> = tile_index.touched(tiles, dirty, reach);
+    dirty.clear();
+    let fresh = phases.map("check", &again, |_, &t| {
+        job.check()?;
+        Ok(engine.check_window(tiles[t as usize])?.violations)
+    })?;
+    cur.replace(
+        again.iter().flat_map(|&t| by_tile[t as usize].iter()),
+        fresh.iter().flatten(),
+    );
+    for (t, v) in again.into_iter().zip(fresh) {
+        by_tile[t as usize] = v;
+    }
+    Ok(())
+}
+
+/// What the removal of loops reads.
+struct LoopEnv<'a> {
+    kit: &'a Kit<'a>,
+    input: &'a DetailedInput,
+    phases: &'a Phased<'a>,
+    job: &'a Job,
+    tiles: (&'a [Rect], &'a TileIndex, i32),
+    /// The last iteration: nothing may be left worse than it was.
+    last: bool,
+}
+
+/// Takes the metal that only closes a loop out of the nets `nets` (sorted; the nets the
+/// iteration modified), as the connectivity check of the reference does after each iteration
+/// (`loops.rs`). The nets are looked at in parallel in chunks of 64 (each one's graph is its
+/// own, so memory is threads times the largest net), the edits are one serial edit of the
+/// engine in net order, and the regions they touch are checked again. In the last iteration a
+/// removal that leaves more violations than there were is taken back whole, so the repair never
+/// ends worse than it was. Returns the nets that lost metal and the nets whose loop stays.
+fn cut_loops(
+    e: &LoopEnv<'_>,
+    engine: &mut Store,
+    (store, terms): (&mut [NetGeom], &[Vec<Terminal>]),
+    (wire_dbu, n_vias): (&mut WireBy, &mut ViaBy),
+    nets: &[u32],
+    (by_tile, cur): (&mut [Vec<Violation>], &mut Violations),
+) -> Result<(u64, u64), Diagnostic> {
+    use super::loops::{Look, look};
+    let chunks: Vec<&[u32]> = nets.chunks(64).collect();
+    let looks: Vec<Vec<(u32, Look)>> = {
+        let held: &[NetGeom] = store;
+        e.phases.map("loops", &chunks, |_, c| {
+            e.job.check()?;
+            Ok(c.iter()
+                .map(|&n| {
+                    let t = terminals_now(terms, e.input, n as usize);
+                    (n, look(e.kit, e.input, t, &route_of(&held[n as usize])))
+                })
+                .collect())
+        })?
+    };
+    let mut kept = 0u64;
+    // Per net the route it had and the one it has now.
+    let mut edits: Vec<(u32, RoutedNet, RoutedNet)> = Vec::new();
+    for (n, l) in looks.into_iter().flatten() {
+        match l {
+            Look::Clean => {}
+            Look::Skipped => kept += 1,
+            Look::Cut(c) => {
+                let old = route_of(&store[n as usize]);
+                // The access vias the store does not hold stay in the fixed shapes.
+                let vias = c
+                    .route
+                    .vias
+                    .iter()
+                    .filter(|v| old.vias.binary_search(v).is_ok())
+                    .copied()
+                    .collect();
+                if c.cycles.1 > 0 {
+                    kept += 1;
+                }
+                let new = RoutedNet {
+                    wires: c.route.wires,
+                    vias,
+                };
+                edits.push((n, old, new));
+            }
+        }
+    }
+    if edits.is_empty() {
+        return Ok((0, kept));
+    }
+    let before: u64 = cur.per_rule.iter().sum();
+    let mut dirty: Vec<Rect> = Vec::new();
+    let now: Vec<(u32, &RoutedNet)> = edits.iter().map(|x| (x.0, &x.2)).collect();
+    replace_metal(
+        e.kit,
+        e.input,
+        engine,
+        (store, (wire_dbu, n_vias)),
+        &now,
+        &mut dirty,
+    );
+    recheck(
+        (e.phases, e.job),
+        engine,
+        e.tiles,
+        &mut dirty,
+        (by_tile, cur),
+    )?;
+    if e.last && cur.per_rule.iter().sum::<u64>() > before {
+        let back: Vec<(u32, &RoutedNet)> = edits.iter().map(|x| (x.0, &x.1)).collect();
+        replace_metal(
+            e.kit,
+            e.input,
+            engine,
+            (store, (wire_dbu, n_vias)),
+            &back,
+            &mut dirty,
+        );
+        recheck(
+            (e.phases, e.job),
+            engine,
+            e.tiles,
+            &mut dirty,
+            (by_tile, cur),
+        )?;
+        return Ok((0, kept + edits.len() as u64));
+    }
+    Ok((edits.len() as u64, kept))
+}
+
+/// Gives each net of `nets` the metal of its route: the wires of the net are all replaced, the
+/// vias that are not in the route go and those of the route that the net does not hold come.
+fn replace_metal(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    engine: &mut Store,
+    (store, (wire_dbu, n_vias)): (&mut [NetGeom], (&mut WireBy, &mut ViaBy)),
+    nets: &[(u32, &RoutedNet)],
+    dirty: &mut Vec<Rect>,
+) {
+    let mut remove: Vec<u32> = Vec::new();
+    let mut add: Vec<Shape> = Vec::new();
+    // Per net the wires and the vias that come.
+    let mut coming: Vec<(u32, Vec<RoutedWire>, Vec<RoutedVia>)> = Vec::new();
+    for &(n, route) in nets {
+        let g = &mut store[n as usize];
+        let id = input.nets[n as usize].id;
+        remove.extend(g.wires.iter().map(|w| w.1));
+        g.wires.clear();
+        wire_dbu.touch(n);
+        let going: Vec<u32> = g
+            .vias
+            .iter()
+            .filter(|v| route.vias.binary_search(&v.0).is_err())
+            .map(|v| v.1)
+            .collect();
+        take_ids(&mut g.vias, &going, |v| {
+            n_vias.sub(&v.0);
+            let k = input.vias[v.0.via as usize].pieces.len() as u32;
+            remove.extend(v.1..v.1 + k);
+        });
+        let new_vias: Vec<RoutedVia> = route
+            .vias
+            .iter()
+            .filter(|v| !g.vias.iter().any(|x| x.0 == **v))
+            .copied()
+            .collect();
+        for w in &route.wires {
+            add.push(wire_shape(kit, w, id));
+        }
+        for v in &new_vias {
+            via_shapes(input, v, id, &mut add);
+        }
+        coming.push((n, route.wires.clone(), new_vias));
+    }
+    remove.sort_unstable();
+    let (ids, d) = engine.edit_rects(&remove, &add);
+    dirty.extend(d);
+    let mut it = ids.into_iter();
+    for (n, wires, vias) in coming {
+        let g = &mut store[n as usize];
+        for w in wires {
+            if let Some(s) = it.next() {
+                g.wires.push((w, s));
+            }
+        }
+        for v in vias {
+            let k = input.vias[v.via as usize].pieces.len();
+            let first = it.next();
+            for _ in 1..k {
+                it.next();
+            }
+            if let Some(s) = first {
+                n_vias.add(&v);
+                g.vias.push((v, s));
+            }
+        }
     }
 }
 

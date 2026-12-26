@@ -352,6 +352,7 @@ const DETAILED_PHASES: &[&str] = &[
     "rebuild",
     "compact",
     "best",
+    "loops",
 ];
 
 /// Runs the pass and ends the loop as the command does: the figures of the routes (counted by

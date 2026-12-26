@@ -208,4 +208,16 @@ fn a_cancel_after_row_0_stores_and_reports_the_state_of_a_run_that_ends_at_row_0
         metrics.iter().any(|m| m.name == "route.detailed.violations"
             && Some(m.value) == out["violations"].as_f64())
     );
+    // The loops: the count of the routes kept, and the figures of each iteration.
+    assert_eq!(out["loops"].as_u64(), Some(0));
+    for name in [
+        "route.detailed.loops",
+        "route.detailed.repair.loops_cut",
+        "route.detailed.repair.loops_kept",
+    ] {
+        assert!(
+            metrics.iter().any(|m| m.name == name && m.value == 0.0),
+            "{name}"
+        );
+    }
 }

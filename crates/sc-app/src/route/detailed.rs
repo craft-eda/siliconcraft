@@ -22,7 +22,7 @@ use sc_drc::{Class, Owner, Scope, Shape, Store, Tech};
 use sc_format::IO0002;
 use sc_kernel::Ctx;
 use sc_route::access::{AccessOptions, AccessResult, NO_VIA, Selection, analyse};
-use sc_route::codes::{NO_GUIDES, NO_TRACKS, OPEN_NETS, WIRED_ALREADY};
+use sc_route::codes::{LOOPS_LEFT, NO_GUIDES, NO_TRACKS, OPEN_NETS, WIRED_ALREADY};
 use sc_route::codes::{REPAIR_CANCELLED, REPAIR_STOP, SAVED_ROWS};
 use sc_route::detailed::repair::{IterDone, RepairReport, RepairStop};
 use sc_route::detailed::strategy::RipUp;
@@ -183,6 +183,36 @@ pub struct DetailedLayerOut {
     pub vias: u64,
 }
 
+/// The warning for the nets that keep a loop: the count and the first three names, `name` giving
+/// the name of the net of a row of the design.
+pub(super) fn loops_note(
+    name: impl Fn(u32) -> String,
+    input: &DetailedInput,
+    left: &[u32],
+) -> Option<Diagnostic> {
+    if left.is_empty() {
+        return None;
+    }
+    let first: Vec<String> = left
+        .iter()
+        .take(3)
+        .map(|&k| name(input.nets[k as usize].id))
+        .collect();
+    Some(Diagnostic::new(
+        LOOPS_LEFT,
+        format!(
+            "{} nets keep a loop in their wiring; first: {}",
+            left.len(),
+            first.join(", ")
+        ),
+    ))
+}
+
+/// The name of net row `row` of `d`.
+pub(super) fn net_row_name(d: &Design, row: u32) -> String {
+    sc_io::def::write::net_name(d, NetId::new(row)).unwrap_or_else(|_| format!("net#{row}"))
+}
+
 /// The output of `route.detailed`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RouteDetailedOut {
@@ -202,6 +232,8 @@ pub struct RouteDetailedOut {
     pub access_conflicts: u64,
     /// The violations of `sc-drc` over regular wiring.
     pub violations: u64,
+    /// The nets whose routes hold a loop (`RTE0078`).
+    pub loops: u64,
     /// The violations the repair counted after each pass, by the number of the pass as a
     /// string: pass 1 is the first routing pass, the others are the repair iterations. Without
     /// the repair (`route.detailed.iterations` 0) there is pass 1 only, with the final count.
@@ -581,6 +613,8 @@ pub(super) fn emit_iteration(
         ("route.detailed.repair.wall_ns", d.wall_ns),
         ("route.detailed.repair.wire_dbu", it.wire_dbu),
         ("route.detailed.repair.vias", it.vias),
+        ("route.detailed.repair.loops_cut", it.loops_cut),
+        ("route.detailed.repair.loops_kept", it.loops_kept),
     ] {
         ev.metric(tag, n, v as f64);
     }
@@ -982,6 +1016,7 @@ const OPTIONAL_PHASES: &[&str] = &[
     "rebuild",
     "compact",
     "best",
+    "loops",
 ];
 
 impl Command<Ctx> for RouteDetailedCmd {
@@ -1016,7 +1051,7 @@ route.detailed -label detailed
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
             "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
-            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "RTE0051", "PLC0001", "IO0002", "KRN0002", "KRN0003",
+            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0041", "RTE0042", "RTE0043", "RTE0044", "RTE0051", "RTE0078", "PLC0001", "IO0002", "KRN0002", "KRN0003",
             "DRC0020", "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105", "DRC0106",
         ])
         .with_summary(&[
@@ -1188,6 +1223,9 @@ route.detailed -label detailed
                 ),
             ));
         }
+        if let Some(n) = loops_note(|row| net_row_name(d, row), &input, &r.loops_left) {
+            ctx.env.emit(n);
+        }
         let Committed {
             wires: n_wires,
             vias: n_vias,
@@ -1271,6 +1309,7 @@ route.detailed -label detailed
                 ("route.detailed.pins_without_access", missing),
                 ("route.detailed.access_conflicts", access_conflicts),
                 ("route.detailed.violations", violations.len() as u64),
+                ("route.detailed.loops", r.loops_left.len() as u64),
                 ("route.detailed.ta.iroutes", r.ta.report.iroutes),
                 ("route.detailed.ta.assigned_0", r.ta.report.assigned[0]),
                 ("route.detailed.ta.assigned_1", r.ta.report.assigned[1]),
@@ -1322,6 +1361,7 @@ route.detailed -label detailed
             pins_without_access: missing,
             access_conflicts,
             violations: violations.len() as u64,
+            loops: r.loops_left.len() as u64,
             violations_per_pass,
             per_layer,
             rules,
@@ -1434,7 +1474,8 @@ mod effort_tests {
 mod pass_tests {
     use sc_route::detailed::repair::RepairIter;
 
-    use super::per_pass;
+    use super::{loops_note, per_pass};
+    use sc_route::detailed::DetailedInput;
 
     fn it(iteration: u32, violations: u64) -> RepairIter {
         RepairIter {
@@ -1464,6 +1505,24 @@ mod pass_tests {
         assert_eq!(
             per_pass(&[], 7).into_iter().collect::<Vec<_>>(),
             [("1".to_owned(), 7)]
+        );
+    }
+
+    #[test]
+    fn nets_that_keep_a_loop_are_counted_and_the_first_three_named_in_one_warning() {
+        let mut input = DetailedInput::default();
+        for id in [7, 8, 9, 10, 11] {
+            input.nets.push(sc_route::detailed::DetailedNet {
+                id,
+                ..sc_route::detailed::DetailedNet::default()
+            });
+        }
+        assert!(loops_note(|r| format!("n{r}"), &input, &[]).is_none());
+        let n = loops_note(|r| format!("n{r}"), &input, &[1, 2, 4, 0]).unwrap();
+        assert_eq!(n.code().as_str(), "RTE0078");
+        assert_eq!(
+            n.message,
+            "4 nets keep a loop in their wiring; first: n8, n9, n11"
         );
     }
 }

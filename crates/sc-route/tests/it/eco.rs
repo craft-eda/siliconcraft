@@ -14,7 +14,8 @@ use sc_kernel::Job;
 use sc_route::detailed::eco::{EcoResult, Why, route_eco};
 use sc_route::detailed::repair::RepairStop;
 use sc_route::detailed::{
-    DetailedInput, DetailedOptions, DetailedResult, RoutedNet, RoutedWire, route,
+    DetailedInput, DetailedOptions, DetailedResult, RoutedNet, RoutedVia, RoutedWire,
+    independent_cycles, route, without_loops,
 };
 
 use crate::detailed::{cheap, input, net, rules_with, store_of, tech, term};
@@ -483,4 +484,211 @@ fn the_eco_ends_when_no_changed_net_is_open_and_the_violations_are_no_more_than_
     assert_eq!(some.result.repair.stop, RepairStop::Settled);
     assert_eq!(some.result.repair.iterations.len(), 1);
     assert_eq!(some.result.opens, Vec::<u32>::new());
+}
+
+/// Four long nets, from x = 500 to x = 58500 on a die of 30 `GCell`s, so a clip holds a part of
+/// a net only.
+fn wide() -> DetailedInput {
+    let nets = (0..4)
+        .map(|k| {
+            let y = 500 + 1000 * k;
+            let mut n = net(k as u32, vec![term(500, y, 0), term(58500, y, 0)]);
+            n.wires.push((0, (y / 2000) as u16, 0, 29));
+            n
+        })
+        .collect();
+    input(30, nets)
+}
+
+#[test]
+fn a_net_that_keeps_its_metal_leaves_the_eco_without_the_loop_it_had() {
+    let i = wide();
+    let r0 = full(&i);
+    assert_eq!(r0.opens, Vec::<u32>::new());
+    let mut j = i.clone();
+    j.nets[1].terminals.push(term(3500, 1900, 0));
+    j.nets[1].wires.push((1, 1, 0, 0));
+    // The old metal of net 1 holds a loop far from the new pin: a detour round the wire.
+    let mut metal = r0.routes.clone();
+    for (a, b) in [
+        ((50500, 1500), (50500, 1700)),
+        ((50500, 1700), (52500, 1700)),
+        ((52500, 1500), (52500, 1700)),
+    ] {
+        metal[1].wires.push(RoutedWire {
+            layer: 0,
+            a: Point { x: a.0, y: a.1 },
+            b: Point { x: b.0, y: b.1 },
+        });
+    }
+    metal[1].wires.sort_unstable();
+    let t = tech(|_| {});
+    assert_eq!(
+        independent_cycles(&j, &t, &options(), 1, &metal[1]).unwrap(),
+        1
+    );
+    let e = eco(&j, vec![pin_shape(1, 3500, 1900)], &metal);
+    assert_eq!(e.report.changed, [(1, Why::NewPin)]);
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    for (k, r) in e.result.routes.iter().enumerate() {
+        assert_eq!(
+            independent_cycles(&j, &t, &options(), k, r).unwrap(),
+            0,
+            "net {k}"
+        );
+    }
+    let far = |r: &RoutedNet| r.wires.iter().any(|w| w.a.x >= 50500 && w.a.y != 1500);
+    assert!(!far(&e.result.routes[1]), "the loop is gone");
+}
+
+/// The ECO of `i` with `o` and the technology `t`.
+fn eco_in(
+    i: &DetailedInput,
+    t: sc_drc::Tech,
+    fixed: Vec<Shape>,
+    metal: &[RoutedNet],
+    o: &DetailedOptions,
+) -> EcoResult {
+    route_eco(
+        i,
+        store_of(t, fixed),
+        metal,
+        0,
+        &sc_route::detailed::RunEnv {
+            options: o,
+            job: &Job::default(),
+            live: &Live::none(),
+            rows: &crate::common::units(3),
+        },
+        &mut |_| {},
+    )
+    .unwrap()
+}
+
+fn wire(layer: u8, a: (i32, i32), b: (i32, i32)) -> RoutedWire {
+    RoutedWire {
+        layer,
+        a: Point { x: a.0, y: a.1 },
+        b: Point { x: b.0, y: b.1 },
+    }
+}
+
+#[test]
+fn a_net_the_check_cannot_judge_keeps_its_metal_and_is_counted_as_holding_a_loop() {
+    let i = wide();
+    let r0 = full(&i);
+    let mut j = i.clone();
+    j.nets[1].terminals.push(term(3500, 1900, 0));
+    j.nets[1].wires.push((1, 1, 0, 0));
+    // A pin on a stub that lies 20 DBU above the wire, over a detour of the wire: the stub joins
+    // the net by its shape only, so the graph of points cannot join that pin, and the loop of the
+    // detour stays.
+    j.nets[1].terminals.push(term(51400, 1520, 0));
+    let mut metal = r0.routes.clone();
+    let far = [
+        wire(0, (50500, 1500), (50500, 1700)),
+        wire(0, (50500, 1700), (52500, 1700)),
+        wire(0, (52500, 1500), (52500, 1700)),
+        wire(0, (51000, 1520), (51400, 1520)),
+    ];
+    metal[1].wires.extend(far);
+    metal[1].wires.sort_unstable();
+    let t = tech(|_| {});
+    assert_eq!(
+        independent_cycles(&j, &t, &options(), 1, &metal[1]).unwrap(),
+        1
+    );
+    let e = eco(&j, vec![pin_shape(1, 3500, 1900)], &metal);
+    assert_eq!(e.report.changed, [(1, Why::NewPin)]);
+    assert_eq!(e.result.loops_left, [1]);
+    let kept: u64 = e
+        .result
+        .repair
+        .iterations
+        .iter()
+        .map(|i| i.loops_kept)
+        .sum();
+    assert!(kept >= 1, "the net is counted by the repair");
+    for w in far {
+        assert!(e.result.routes[1].wires.contains(&w), "{w:?} is kept");
+    }
+}
+
+#[test]
+fn a_removal_that_leaves_more_violations_in_the_last_iteration_is_taken_back() {
+    let i = wide();
+    let r0 = full(&i);
+    let mut j = i.clone();
+    j.nets[1].terminals.push(term(3500, 1900, 0));
+    j.nets[1].wires.push((1, 1, 0, 0));
+    // A pin in the middle of the short side of a ring on the second layer, which hangs on the
+    // wire by two vias. The ring is a loop; without it the half of the short side that the pin
+    // needs is under the minimum area of the layer, which the ring met.
+    j.nets[1].terminals.push(term(50600, 1500, 1));
+    let via = |x| RoutedVia {
+        via: 0,
+        at: Point { x, y: 1500 },
+    };
+    let mut metal = r0.routes.clone();
+    metal[1].wires.extend([
+        wire(1, (50500, 1500), (50600, 1500)),
+        wire(1, (50600, 1500), (50700, 1500)),
+        wire(1, (50500, 1500), (50500, 3500)),
+        wire(1, (50500, 3500), (50700, 3500)),
+        wire(1, (50700, 1500), (50700, 3500)),
+    ]);
+    metal[1].vias.extend([via(50500), via(50700)]);
+    metal[1].wires.sort_unstable();
+    metal[1].vias.sort_unstable();
+    let area = |rules: &mut [sc_db::library::LayerRules]| rules[2].area_um2 = Some(0.15);
+    let t = tech(area);
+    let last = DetailedOptions {
+        iterations: 0,
+        ..options()
+    };
+    let pin = vec![pin_shape(1, 3500, 1900)];
+    let e = eco_in(&j, tech(area), pin.clone(), &metal, &last);
+    let r = &e.result;
+    assert_eq!(r.loops_left, [1], "{:?}", r.routes[1]);
+    // The ring is in the routes, and the violations the repair counted are those of the routes.
+    let ring = |r: &RoutedNet| {
+        r.wires
+            .iter()
+            .filter(|w| w.layer == 1 && w.a.x >= 50500)
+            .count()
+    };
+    assert_eq!(ring(&r.routes[1]), 5);
+    let kept = rules_with(&t, &j, r, pin.clone()).len();
+    assert_eq!(
+        r.repair.iterations.last().unwrap().violations as usize,
+        kept
+    );
+    // The totals of the iteration are those of the routes with the ring.
+    let totals = |r: &DetailedResult| {
+        let wire: i64 = r
+            .routes
+            .iter()
+            .flat_map(|n| &n.wires)
+            .map(|w| i64::from((w.a.x - w.b.x).abs() + (w.a.y - w.b.y).abs()))
+            .sum();
+        let vias: usize = r.routes.iter().map(|n| n.vias.len()).sum();
+        (wire as u64, vias as u64)
+    };
+    let last_it = r.repair.iterations.last().unwrap();
+    assert_eq!(totals(r), (last_it.wire_dbu, last_it.vias));
+    // The same routes without the loop have more.
+    let mut cut = r.clone();
+    cut.routes[1] = without_loops(&j, &t, &options(), 1, &r.routes[1]).unwrap();
+    assert_eq!(
+        independent_cycles(&j, &t, &options(), 1, &cut.routes[1]).unwrap(),
+        0
+    );
+    assert!(totals(&cut).0 < totals(r).0 && totals(&cut).1 < totals(r).1);
+    let worse = rules_with(&t, &j, &cut, pin).len();
+    assert!(worse > kept, "{worse} against {kept}");
+    assert_eq!(
+        r.repair.iterations.last().unwrap().loops_kept,
+        1,
+        "the net is counted"
+    );
 }

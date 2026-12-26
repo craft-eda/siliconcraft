@@ -127,6 +127,8 @@ pub const ANTENNA_ROUND_BACK: Code = Code::warning("RTE0075");
 pub const ANTENNA_ROUNDS_REMAIN: Code = Code::error("RTE0076");
 /// A bad parameter of `route.repair_antennas`.
 pub const ANTENNA_ROUNDS_PARAM: Code = Code::error("RTE0077");
+/// Nets of the detailed route or the ECO still hold a loop.
+pub const LOOPS_LEFT: Code = Code::warning("RTE0078");
 /// `route.eco` on a design with no regular wiring.
 pub const ECO_NO_WIRING: Code = Code::error("RTE0060");
 /// `route.eco` on wiring it cannot read as the metal of a net.
@@ -342,6 +344,11 @@ pub const CODES: &[CodeInfo] = &[
         code: CLIP_TOO_LARGE,
         summary: "clip with too many search states",
         explanation: "A clip of the repair (row 0 included) needs more search states than one clip may hold (2^30), so it was not routed and the old metal of its nets stays: the nets of a clip in row 0 stay open (`RTE0023`). The nodes of a clip grow with its tracks and with the access points of its pins (`route.pin_access.candidates`). The message gives the count of such clips. Lower `route.pin_access.candidates`. Severity: warning.",
+    },
+    CodeInfo {
+        code: LOOPS_LEFT,
+        summary: "nets keep a loop in their wiring",
+        explanation: "After `route.detailed` or `route.eco`, the routes kept hold nets with a loop: two points joined by more than one way. The repair takes out the metal that only closes a loop, after each iteration. A net stays as it is when the check cannot judge it (its pins are not joined in the graph of its wires and vias, or taking the metal away would open the net by its shapes), and in the last iteration a removal that would leave more violations than before is taken back. The wiring is as valid as the rule check says; the loops are extra metal and extra capacitance. The message gives the count and the first three nets. Severity: warning.",
     },
     CodeInfo {
         code: REPAIR_STOP,
