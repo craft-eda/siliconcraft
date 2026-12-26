@@ -667,6 +667,8 @@ pub struct StepFaults {
     pub host: BitFaults,
     /// The driver host applies a wave in the order its decisions finish.
     pub completion_order: bool,
+    /// The body of `late_cofactor` gives its note `SYN0930` also for a module with no root.
+    pub late_zero_root_note: bool,
 }
 
 /// The faults of a run with the faults `session` of the session and no other.
@@ -1701,7 +1703,11 @@ impl Pass<BitSubject> for LogicCommand {
                     r.sweep_propagations += w.propagations;
                 }
                 if let Some(l) = ran.late {
-                    r.notes.push(late_note(&name, &l));
+                    // A module none of whose late nodes is a root gets no note: nothing was
+                    // tried there (the pass in `sc-opt` says so once, `SYN0942`).
+                    if l.roots > 0 || self.faults.late_zero_root_note {
+                        r.notes.push(late_note(&name, &l));
+                    }
                     r.late = r.late.plus(&l);
                 }
                 if let Some(a) = ran.area {

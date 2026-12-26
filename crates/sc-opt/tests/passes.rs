@@ -141,6 +141,8 @@ fn late_fault(name: &str) -> Result<LateCofactorFault, Failure> {
         "late_cofactor.fanout_per_root" => LateCofactorFault::FanoutPerRoot,
         "late_cofactor.margin_ignored" => LateCofactorFault::MarginIgnored,
         "late_cofactor.margin_in_ps" => LateCofactorFault::MarginInPs,
+        "late_cofactor.no_root_note_dropped" => LateCofactorFault::NoRootNoteDropped,
+        "late_cofactor.zero_root_note_kept" => LateCofactorFault::ZeroRootNoteKept,
         other => {
             return Err(Failure {
                 code: String::new(),

@@ -372,6 +372,8 @@ pub const SYN0939: Code = Code::note("SYN0939");
 pub const SYN0940: Code = Code::error("SYN0940");
 /// The pass `relax_area` has no `fx` in its script for the don't-care step.
 pub const SYN0941: Code = Code::note("SYN0941");
+/// The pass `late_cofactor` made no change: no node that misses is a gate it may rebuild.
+pub const SYN0942: Code = Code::note("SYN0942");
 /// The pass `late_cofactor` made no change: the trial map misses by less than the margin.
 pub const SYN0945: Code = Code::note("SYN0945");
 /// The pass `late_cofactor` ran without its margin gate: the constraints have no clock period.
@@ -1438,7 +1440,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0930,
         summary: "what the pass late_cofactor did in a module",
-        explanation: "The pass `late_cofactor` of the stage `logic_opt` (knob `logic_opt.late_cofactor`) maps the Bit IR once in a trial, times it with the step model and takes as roots the nodes that a register, a port or a cell reads whose net misses its required time by at least `logic_opt.late_cofactor_min_miss` gate units. The arrivals are the unit levels of the Bit IR, or with `logic_opt.late_cofactor_unit_levels` off the arrivals of the trial map in gate units. Each root is cofactored on the late signal that gives it the earliest arrival: the root becomes a select on that signal between the two cofactors. The trials are ranked by their gain (the arrival gain, at most the negative slack) per gate made and committed until the budget of gates of the module is used. The message names the module and has the latest arrival of a root before and after in gate units, the roots, the trials with a gain, the worst slack of a root in fs, the roots replaced, the rounds, the gain in fs, the gates made, the roots left for the budget, the roots whose commit did not keep the gain, the roots left because the readers of their select signal took the gain below the least gain (counted in each round that tried them, with the most readers of the select signal of a replaced root, counted before the old cone of the root goes) and the windows over the bound. Severity: note.",
+        explanation: "The pass `late_cofactor` of the stage `logic_opt` (knob `logic_opt.late_cofactor`) maps the Bit IR once in a trial, times it with the step model and takes as roots the AND gates that a register, a port or a cell reads, that the passes of the stage may change and whose net misses its required time by at least `logic_opt.late_cofactor_min_miss` gate units; a module with no root gets no such note. The arrivals are the unit levels of the Bit IR, or with `logic_opt.late_cofactor_unit_levels` off the arrivals of the trial map in gate units. Each root is cofactored on the late signal that gives it the earliest arrival: the root becomes a select on that signal between the two cofactors. The trials are ranked by their gain (the arrival gain, at most the negative slack) per gate made and committed until the budget of gates of the module is used. The message names the module and has the latest arrival of a root before and after in gate units, the roots, the trials with a gain, the worst slack of a root in fs, the roots replaced, the rounds, the gain in fs, the gates made, the roots left for the budget, the roots whose commit did not keep the gain, the roots left because the readers of their select signal took the gain below the least gain (counted in each round that tried them, with the most readers of the select signal of a replaced root, counted before the old cone of the root goes) and the windows over the bound. Severity: note.",
     },
     CodeInfo {
         code: SYN0931,
@@ -1489,6 +1491,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0941,
         summary: "the pass relax_area has no fx in its script: the don't-care step has nowhere to run",
         explanation: "The pass `relax_area` runs the entries before it once more with the don't-care step of `fx` on, and none of those entries is `fx`, so the second run has no don't-care step. The adder regions with a constant operand still end and the script still runs. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0942,
+        summary: "the pass late_cofactor made no change: no node that misses is a gate it may rebuild",
+        explanation: "The pass `late_cofactor` of the stage `logic_opt` found nodes whose net misses its required time in the trial map by at least `logic_opt.late_cofactor_min_miss` gate units, and none of them is a root it may cofactor. A root is an AND gate that a register, a port or a cell reads and that the passes of the stage may change: a gate of an arithmetic region or of an array region, a multiplexer shape that `logic_opt.keep_mux` keeps, an XOR gate and a cut point (an input, a register or a cell output) stay as they are. The pass made no gate and left the logic as it was. The message has the number of nodes that miss. Severity: note.",
     },
     CodeInfo {
         code: SYN0945,

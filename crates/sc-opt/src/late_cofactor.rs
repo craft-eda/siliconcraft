@@ -4,10 +4,11 @@
 //! The pass maps the Bit IR once into a fork of the database it borrows and times it with the
 //! step model of the flow (`crate::trial_map::trial`, shared with the pass `datapath`). From
 //! that trial each module gets:
-//! - the roots: the nodes that an output slot reads (a register data pin, a port, a cell or
-//!   instance pin) whose net misses its required time by at least
+//! - the late nodes: the nodes whose net misses its required time by at least
 //!   `logic_opt.late_cofactor_min_miss` gate units (`is_root_below`). A node with no net, a
-//!   slack of `+inf` (no required time) or a smaller miss is no root;
+//!   slack of `+inf` (no required time) or a smaller miss is none. A root is a late node that
+//!   an output slot reads (a register data pin, a port, a cell or instance pin) and that is an
+//!   AND gate the session may rebuild; the body picks the roots in the session of the module;
 //! - the arrivals. By default (`logic_opt.late_cofactor_unit_levels`) they are the unit levels of
 //!   the Bit IR: every cut point at 0, a gate one unit above its latest fanin, and the arrivals of
 //!   the trial are dropped. With the knob off, a node whose literal (or its complement) has a net
@@ -33,11 +34,14 @@
 //! on the step model: the delay of the smallest usable 2-input AND cell, else the inverter, at
 //! the reference load).
 //!
-//! With no root in any module the pass opens no session, changes nothing and gives the note
-//! `SYN0931` (with a root in one module the body opens every module, as the commands of the
-//! script do, and edits only those with a root); with no gate
-//! unit it gives `SYN0933`. Else it runs the body [`ScriptCommand::LateCofactor`] of
-//! `sc-synth` (one session per module, the commit and compaction of the commands of the script)
+//! With no node that misses in any module the pass opens no session, changes nothing and gives
+//! the note `SYN0931` (with one in some module the body opens every module, as the commands of
+//! the script do, and edits only those with a root); with no gate unit it gives `SYN0933`.
+//! Whether a node that misses is a root (an output slot reads it and it is an AND gate that is
+//! not frozen) is known only in the session of its module: when no module has a root, the body
+//! tries nothing, gives no `SYN0930` and the pass gives the note `SYN0942`. Else it runs the
+//! body [`ScriptCommand::LateCofactor`] of `sc-synth` (one session per module, the commit and
+//! compaction of the commands of the script)
 //! with those times: the trials, the rank by gain per gate (the gain is the arrival gain capped
 //! at the negative slack), the budget and the rounds are in `sc_logic::late_cofactor`. A later
 //! round reads the arrivals that the replacements left by unit delay over the changed cones; no
@@ -76,7 +80,7 @@ use sc_bit::BModuleId;
 use sc_db::Db;
 use sc_kernel::{Analyses, Env, fail_in};
 use sc_pass::{Check, CheckKind, IrKind, Mismatch, OutputBy, Pass, PassMeta};
-use sc_synth::codes::{SYN0931, SYN0933, SYN0945, SYN0946};
+use sc_synth::codes::{SYN0931, SYN0933, SYN0942, SYN0945, SYN0946};
 use sc_synth::rewrite::{CompactionRefinement, Renumbering};
 use sc_synth::{
     BitSubject, CellLine, Decompose, DontUse, Fs, LateModule, LateParams, LateTimes, LogicCommand,
@@ -102,6 +106,7 @@ struct Faults {
     trial_arrivals_kept: bool,
     margin_ignored: bool,
     margin_in_ps: bool,
+    no_root_note_dropped: bool,
 }
 
 impl Faults {
@@ -119,6 +124,7 @@ impl Faults {
         s.late_unfixed_at_zero = on(LateCofactorFault::UnfixedAtZero);
         s.late_fanout_free = on(LateCofactorFault::FanoutFree);
         s.late_fanout_per_root = on(LateCofactorFault::FanoutPerRoot);
+        step.late_zero_root_note = on(LateCofactorFault::ZeroRootNoteKept);
         Faults {
             step,
             met_roots: on(LateCofactorFault::MetRootsTaken),
@@ -126,6 +132,7 @@ impl Faults {
             trial_arrivals_kept: on(LateCofactorFault::TrialArrivalsKept),
             margin_ignored: on(LateCofactorFault::MarginIgnored),
             margin_in_ps: on(LateCofactorFault::MarginInPs),
+            no_root_note_dropped: on(LateCofactorFault::NoRootNoteDropped),
         }
     }
 }
@@ -199,7 +206,7 @@ impl<'a> LateCofactor<'a> {
     .with_phases(&["late_cofactor_trial", "late_cofactor"])
     .with_codes(&[
         "SYN0207", "SYN0918", "SYN0921", "SYN0923", "SYN0924", "SYN0925", "SYN0927", "SYN0930", "SYN0931",
-        "SYN0932", "SYN0933", "SYN0945", "SYN0946", "OPT0235", "OPT0236", "OPT0237", "TIM0828",
+        "SYN0932", "SYN0933", "SYN0942", "SYN0945", "SYN0946", "OPT0235", "OPT0236", "OPT0237", "TIM0828",
     ])
     .with_facts(&[Fact::Bit], &[], &[Fact::Netlist])
     .with_check(CheckKind::Output {
@@ -275,9 +282,21 @@ impl Pass<BitSubject> for LateCofactor<'_> {
             unit_fs: times.unit_fs,
         });
         self.inner.faults = faults.step;
+        let late: usize = times.modules.iter().map(|(_, m)| m.slack_fs.len()).sum();
         self.inner.late_times = Some(Arc::new(times));
         let maps = self.inner.run(subject, env)?;
         self.report = std::mem::take(&mut self.inner.report);
+        // Which late node is a root is known only in the session of its module (an output slot
+        // reads it and it is a gate the session may rebuild), so the sessions were opened; with
+        // no root in any of them the body tried nothing and gave no note.
+        if self.report.late.roots == 0 && !faults.no_root_note_dropped {
+            env.emit(Diagnostic::new(
+                SYN0942,
+                format!(
+                    "the pass `late_cofactor` made no change: {late} nodes miss their required time in the trial map by at least `logic_opt.late_cofactor_min_miss` gate units and none is a gate the pass may rebuild that a register, a port or a cell reads"
+                ),
+            ));
+        }
         self.ran = true;
         Ok(Some(maps))
     }
@@ -285,7 +304,7 @@ impl Pass<BitSubject> for LateCofactor<'_> {
 
 impl LateCofactor<'_> {
     /// The times of every module from one trial map: `None` (with its note) when the step model
-    /// has no gate unit or no module has a root.
+    /// has no gate unit or no module has a late node.
     fn times(
         &self,
         subject: &BitSubject,
@@ -363,8 +382,8 @@ impl LateCofactor<'_> {
                 m.arrival.clear();
             }
         }
-        let roots: usize = modules.iter().map(|(_, m)| m.slack_fs.len()).sum();
-        if roots == 0 {
+        let late: usize = modules.iter().map(|(_, m)| m.slack_fs.len()).sum();
+        if late == 0 {
             env.emit(Diagnostic::new(
                 SYN0931,
                 "the pass `late_cofactor` made no change: no node that a register, a port or a cell reads misses its required time in the trial map by at least `logic_opt.late_cofactor_min_miss` gate units",
@@ -434,9 +453,9 @@ fn is_root_below(min_miss: i64, unit: Fs) -> Fs {
     min_miss.max(0).saturating_mul(unit.max(0)).saturating_neg()
 }
 
-/// The roots and arrivals of each module of `bit` from the node times of the trial
-/// ([`node_times`]), ascending by module; a module with no root is left out. An arrival is kept
-/// only where the net still carries the signal of its node (`NodeTime::arrival_trusted`).
+/// The late nodes and arrivals of each module of `bit` from the node times of the trial
+/// ([`node_times`]), ascending by module; a module with no late node is left out. An arrival is
+/// kept only where the net still carries the signal of its node (`NodeTime::arrival_trusted`).
 fn module_times(
     env: &Env,
     t: &mut Trial,
