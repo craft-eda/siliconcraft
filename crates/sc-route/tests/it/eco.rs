@@ -12,6 +12,7 @@ use sc_drc::shape::rect;
 use sc_drc::{Class, Owner, Shape};
 use sc_kernel::Job;
 use sc_route::detailed::eco::{EcoResult, Why, route_eco};
+use sc_route::detailed::repair::RepairStop;
 use sc_route::detailed::{
     DetailedInput, DetailedOptions, DetailedResult, RoutedNet, RoutedWire, route,
 };
@@ -48,10 +49,20 @@ fn full(i: &DetailedInput) -> DetailedResult {
 }
 
 fn eco(i: &DetailedInput, fixed: Vec<Shape>, metal: &[RoutedNet]) -> EcoResult {
+    eco_allowing(i, fixed, metal, 0)
+}
+
+fn eco_allowing(
+    i: &DetailedInput,
+    fixed: Vec<Shape>,
+    metal: &[RoutedNet],
+    allowed: u64,
+) -> EcoResult {
     route_eco(
         i,
         store_of(tech(|_| {}), fixed),
         metal,
+        allowed,
         &options(),
         &Job::default(),
         &Live::none(),
@@ -448,4 +459,26 @@ fn a_net_with_a_new_pin_is_the_same_at_one_and_eight_threads() {
         .unwrap()
     };
     assert_eq!(at(1), at(8));
+}
+
+#[test]
+fn the_eco_ends_when_no_changed_net_is_open_and_the_violations_are_no_more_than_allowed() {
+    let i = rows();
+    let r0 = full(&i);
+    let mut j = i.clone();
+    // Net 2 has no metal and a pin on the wire of net 5: row 0 leaves violations.
+    let mut metal = r0.routes.clone();
+    metal[2] = RoutedNet::default();
+    j.nets[2].terminals.push(term(3500, 5500, 0));
+    j.nets[2].wires.push((1, 1, 1, 2));
+    let fixed = vec![pin_shape(2, 3500, 5500)];
+    let all = eco(&j, fixed.clone(), &metal);
+    assert_eq!(all.result.repair.stop, RepairStop::Clean);
+    assert!(all.result.repair.iterations.len() > 1);
+    let first = all.result.repair.iterations[0].violations;
+    assert!(first > 0);
+    let some = eco_allowing(&j, fixed, &metal, first as u64);
+    assert_eq!(some.result.repair.stop, RepairStop::Settled);
+    assert_eq!(some.result.repair.iterations.len(), 1);
+    assert_eq!(some.result.opens, Vec::<u32>::new());
 }

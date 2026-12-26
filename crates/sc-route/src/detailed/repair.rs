@@ -208,6 +208,9 @@ pub enum RepairStop {
     /// The job was cancelled after the first iteration ended: the iteration it stopped is
     /// dropped and the best state of the iterations that ended is kept.
     Cancelled,
+    /// An ECO has no changed net open and no more violations than the design had before the
+    /// change (`route_eco`, `allowed`), and some are left.
+    Settled,
     /// An ECO has no violation of its own left, but a changed net is still open and no row
     /// is left that routes it again.
     Open,
@@ -219,6 +222,7 @@ impl RepairStop {
     pub fn name(self) -> &'static str {
         match self {
             Self::Clean => "clean",
+            Self::Settled => "settled",
             Self::Iterations => "iterations",
             Self::Cancelled => "cancelled",
             Self::Open => "open",
@@ -3736,6 +3740,9 @@ fn send_row(
 pub(super) struct EcoCarry {
     /// The nets row 0 routes; the others keep their metal.
     pub changed: Vec<bool>,
+    /// The violations the design had before the change: the repair ends when no changed net is
+    /// open and no more are left.
+    pub allowed: u64,
     /// The nets that keep their metal and join an open pin to it in row 0.
     pub local: Vec<bool>,
     /// Per net of `local` its open pins.
@@ -4123,6 +4130,7 @@ impl Repair<'_> {
             .filter(|&k| redo[k as usize])
             .collect();
         let mut fell_back: Vec<u32> = Vec::new();
+        let allowed: u64 = eco.as_ref().map_or(0, |e| e.allowed);
         let open_changed = |store: &[NetGeom], terms: &[Vec<Terminal>]| -> Vec<u32> {
             sc_kernel::map_range(changed_nets.len(), |i| {
                 let k = changed_nets[i] as usize;
@@ -4895,8 +4903,14 @@ impl Repair<'_> {
                     };
                     save(&carried)?;
                 }
-                if eco_open.is_empty() && total == 0 {
-                    report.stop = RepairStop::Clean;
+                // An ECO ends when no changed net is open and the violations are no more than
+                // the design had before the change; without an allowance, when none is left.
+                if eco_open.is_empty() && total <= allowed {
+                    report.stop = if total == 0 {
+                        RepairStop::Clean
+                    } else {
+                        RepairStop::Settled
+                    };
                     break;
                 }
             }

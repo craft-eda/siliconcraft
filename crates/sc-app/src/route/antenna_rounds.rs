@@ -430,6 +430,9 @@ fn rounds(ctx: &mut Ctx, p: &RepairAntennasParams) -> Result<RepairAntennasOut, 
                         ctx,
                         RouteEcoParams {
                             violations_out: None,
+                            // The rule violations before the change: one definition with the
+                            // judgement of the round below.
+                            allowed_violations: Some(rules),
                         },
                     )?;
                     total += e.rerouted_nets;

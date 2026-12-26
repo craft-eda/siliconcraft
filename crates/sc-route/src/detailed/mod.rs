@@ -595,6 +595,7 @@ pub(crate) fn route_inner(
         resume: resumed,
         eco: plan.as_ref().map(|p| repair::EcoCarry {
             changed: p.changed.clone(),
+            allowed: eco.map_or(0, |e| e.allowed),
             local: p.local.clone(),
             open: p.open.clone(),
             terms: p.terms.clone(),

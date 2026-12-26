@@ -42,6 +42,9 @@ use sc_kernel::Job;
 pub struct Start<'a> {
     /// The routed metal of each net of the input, in order: what the design holds.
     pub metal: &'a [RoutedNet],
+    /// The violations the design had before the change: the repair ends when no changed net
+    /// is open and no more are left (0: when none is left).
+    pub allowed: u64,
 }
 
 /// Why a net is routed again.
@@ -542,7 +545,9 @@ pub(super) fn differing(before: &[RoutedNet], after: &[RoutedNet]) -> Vec<u32> {
 
 /// Routes again the nets of `input` that `metal` does not serve, and repairs the violations of
 /// the result, as [`super::route_rows`] does for a full route. `store` holds the fixed shapes and
-/// the access vias of every pin, as for a full route, and no routed metal.
+/// the access vias of every pin, as for a full route, and no routed metal. The repair ends when no
+/// changed net is open and the violations are no more than `allowed`, the count the design had
+/// before the change (0 repairs every violation).
 ///
 /// # Errors
 /// As [`super::route`]; `RTE0043` when `metal` has not one entry per net of `input`.
@@ -554,6 +559,7 @@ pub fn route_eco(
     input: &DetailedInput,
     store: Store,
     metal: &[RoutedNet],
+    allowed: u64,
     options: &DetailedOptions,
     job: &Job,
     live: &Live,
@@ -579,7 +585,7 @@ pub fn route_eco(
         rows,
         on_iter,
         &mut super::saved::RowIo::default(),
-        Some(&Start { metal }),
+        Some(&Start { metal, allowed }),
     )?;
     Ok(EcoResult {
         result,
