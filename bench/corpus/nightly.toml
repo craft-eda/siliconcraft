@@ -1,10 +1,59 @@
-# The variants the nightly benchmark takes through the full flow (`bench corpus pnr --nightly`):
-# elaborate to the routed DEF. Each id is a variant of `rtl-bench.toml` that runs place and route.
-full = [
+# The variants of the nightly benchmark (`bench corpus pnr --nightly`) and the last stage each
+# one runs: one list for each stage of `pnr-budgets.toml`. A design runs from the RTL to the end of
+# its stage and no further; its row says up to which stage it was asked to run. A variant is in one
+# list. A design that cannot start is an error before any run. The designs run from the smallest
+# to the largest by the cell count of `rtl-bench-periods.toml`; those of unknown size run last.
+#
+# `route`: elaboration to the routed DEF.
+route = [
   "ibex.minimal",
   "cv32e40p.default",
   "cvfpu.full",
   "cvfpu.fp32_fma",
   "serial_link.default",
   "spi_host.default",
+]
+# `synth`: elaboration and synthesis, the netlist after `synth.check`. The variants with a sky130
+# period that do not run place and route, but not the `*_blocks` variants and `cva6.narrow`, which
+# repeat their base (the blocks variants run in `bench corpus synth` only).
+synth = [
+  "ara.default",
+  "blackparrot.unicore",
+  "boom.smallv3",
+  "bsg-manycore.pod_1x1",
+  "bsg-manycore.pod_1x1_4x2y",
+  "caliptra.core",
+  "cheshire.default",
+  "cva6.default",
+  "gemmini.rocket16x16",
+  "ibex.full",
+  "ita.default",
+  "mempool.mempool",
+  "mempool.minpool",
+  "mempool.terapool",
+  "microwatt.core",
+  "naxriscv.rv64",
+  "neorv32.default",
+  "nvdla.top",
+  "occamy.q2c2",
+  "opentitan.earlgrey",
+  "opope.default",
+  "pulp_c910.default",
+  "redmule.default",
+  "saturn.rocketv256d128",
+  "snitch_cluster.default",
+  "snitch_cluster.default_latch",
+  "snitch_cluster.minimal",
+  "snitch_cluster.occamy",
+  "spatz.default",
+  "taxi.eth_phy_10g",
+  "taxi.kc705_gmii",
+  "vortex.default",
+  "wally.rv64gc",
+  "xiangshan.minimal",
+]
+# `elaborate`: the frontend only; it needs no clock period, no memory views and no constraints.
+elaborate = [
+  # The memory of the flat synthesis does not fit the machine of the nightly (#1928).
+  "occamy.full",
 ]

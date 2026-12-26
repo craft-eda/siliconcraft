@@ -203,6 +203,23 @@ pub enum Action {
         #[arg(long)]
         check: bool,
     },
+    /// Writes the result file of a place-and-route sweep that was stopped before its end (the
+    /// machine was lost, the emergency stop) from the `sweep-head.json` and `rows.jsonl` of its
+    /// run folder: the rows that exist, and the designs that have none in `missing`. Does nothing
+    /// when the sweep has its result file already. The nightly fetches the two files from the
+    /// bucket first (`bench rows fetch`).
+    PnrAssemble {
+        /// The run folder of the sweep.
+        #[arg(long, value_name = "DIR")]
+        run_dir: PathBuf,
+        /// Write the result file to `bench/results/` (needs a clean tree and a HEAD reachable
+        /// from `origin/main`), else to `target/bench/`.
+        #[arg(long)]
+        record: bool,
+        /// Write the Markdown summary (the file `bot results-pr` takes) to this file.
+        #[arg(long, value_name = "FILE")]
+        summary: Option<PathBuf>,
+    },
     /// Prints, per design, the spread of the figures of runs that differ in one setting (for
     /// example `--set run.seed=1..4`): the wirelength after each placement step, the setup
     /// slack of our timer after legalisation, detailed placement and `repair_legal`, and the
@@ -241,6 +258,22 @@ pub enum Action {
         /// `--variant`; the two do not combine.
         #[arg(long)]
         nightly: bool,
+        /// The last stage of the run (`elaborate`, `synth`, `place`, `cts` or `route`: the stages
+        /// of `bench/corpus/pnr-budgets.toml`): the flow ends with the last step of the stage and
+        /// the row says so. With `--nightly` it replaces the stage of each variant in
+        /// `bench/corpus/nightly.toml`. Default: the stage of the list for `--nightly`, else the
+        /// whole flow.
+        #[arg(long, value_name = "STAGE", conflicts_with_all = ["front", "min_search", "front_summary", "front_at"])]
+        to: Option<String>,
+        /// A shell command that runs in the repository after each finished design is written to
+        /// `rows.jsonl` of the run folder (`SC_ROWS_DIR` names the folder); the nightly sends the
+        /// rows out of the machine with it. A failing command is a note.
+        #[arg(long, value_name = "COMMAND")]
+        after_row: Option<String>,
+        /// Take the rows of `rows.jsonl` that an earlier run of the same commit wrote to
+        /// `--run-dir` and run only the designs that have none.
+        #[arg(long, requires = "run_dir")]
+        resume: bool,
         /// How many variants run at the same time.
         #[arg(long, value_name = "N", default_value_t = 1)]
         jobs: usize,
@@ -504,9 +537,17 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
     }
     match action {
         Action::Manifest { check } => rtl_bench::run(root, &set::package()?, *check),
+        Action::PnrAssemble {
+            run_dir,
+            record,
+            summary,
+        } => pnr::assemble(root, run_dir, *record, summary.as_deref()),
         Action::Pnr {
             variants,
             nightly,
+            to,
+            after_row,
+            resume,
             jobs,
             dry,
             record,
@@ -548,8 +589,13 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 freeze_search,
                 search_from,
             } = &**arm;
+            let (variant_ids, stages) =
+                nightly::pnr_variants(root, variants, *nightly, to.as_deref())?;
             let mut options = pnr::Options {
-                variants: nightly::pnr_variants(root, variants, *nightly)?,
+                variants: variant_ids,
+                to: stages,
+                after_row: after_row.clone(),
+                resume: *resume,
                 max_cells: rtl_bench::parse_cells(max_size)?,
                 max_size: max_size.clone(),
                 cpu_limit_s: *cpu_limit,
@@ -682,6 +728,9 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 compare: true,
                 extra_sets: set.clone(),
                 stop_after: None,
+                to: std::collections::BTreeMap::new(),
+                after_row: None,
+                resume: false,
                 front: pnr::FrontMode::Off,
                 front_at: Vec::new(),
                 arm: crate::pulp::pnr::Arm::default(),

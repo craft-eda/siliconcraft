@@ -226,6 +226,11 @@ pub enum Suite {
     /// `rclone` (`nix develop .#nightly`) and `NAS_S3_ACCESS_KEY_ID` and
     /// `NAS_S3_SECRET_ACCESS_KEY`; `--dry-run` needs neither.
     Upload(crate::bench_upload::Options),
+    /// Copy the head and the rows (`sweep-head.json`, `rows.jsonl`) of the run folder of a
+    /// running nightly sweep to the bucket (`up`, after each design) or from it (`down`, before the
+    /// sweep, so a new machine takes the rows of a lost one) under `ci/nightly/rows/<sha>/`. Needs
+    /// `rclone` (`nix develop .#nightly`) and the credentials of `upload`.
+    Rows(crate::bench_upload::RowsOptions),
     /// Writes a SPEF of a hand-built RC network with `sc_spef`, has `OpenSTA` read it and
     /// requires every capacitance, resistor and connection to come back equal. Needs
     /// `SC_OPENSTA` (run inside `nix develop .#ref`).
@@ -1606,6 +1611,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         Suite::Sec { .. } => return sec(root, suite),
         Suite::SynthArea { designs } => return crate::synth_area::run(root, designs),
         Suite::Upload(o) => return crate::bench_upload::run(root, o),
+        Suite::Rows(o) => return crate::bench_upload::rows(o),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
         Suite::PlaceEval {
             defs,

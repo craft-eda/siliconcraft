@@ -1,12 +1,21 @@
 # The CPU budget of each stage of `bench corpus pnr` (page `benchmarks/corpus-pnr-method`).
-# A stage runs from its `first` step to the step before the next stage's first step. A budget is
+# A stage runs from its `first` step to the step before the next stage's first step; the stages
+# are in the order of the flow and are also the stops of `--to` and of `nightly.toml`. A budget is
 # `measured_cpu_s` times `margin`, rounded up; its source is the run it was measured on
 # (`bench corpus pnr --kit sky130 --jobs 1`, 28 threads; `loadavg` is the 1-minute load at the
 # start and end of that run).
 
 [[stage]]
-name = "synth_place"
+name = "elaborate"
 first = "load"
+
+[[stage]]
+name = "synth"
+first = "constraints"
+
+[[stage]]
+name = "place"
+first = "flatten"
 
 [[stage]]
 name = "cts"
@@ -16,23 +25,45 @@ first = "cts_check"
 name = "route"
 first = "groute"
 
-# The defaults: the most costly of ibex.full, cvfpu.full and opope.default per stage, with the
-# timing repair steps (`timing_gp` and `timing_legal` in synth_place, `io_latency`, `timing_cts`
-# and `timing_hold` in cts).
-# Measured CPU in s per stage (synth_place, cts, route): ibex.full 1868.6, 716.4, 1477.6;
-# cvfpu.full 1160.5, 223.0, 1331.0; opope.default 1157.7, 403.9, 1337.5 (the cts figures of
-# these two were measured without cts_refine and are below ibex.full's). The cts stage of the
+# The defaults. `elaborate` and `synth`: the most costly of the six designs of the nightly route
+# list in the recorded runs of the last two weeks (`bench/results/corpus/pulp/sc-pnr-sky130/`,
+# the CPU time of the steps of the stage, the largest of the six runs: cvfpu.full). `place` is the
+# row of the stage before the split (synthesis and placement together, ibex.full), so it is an
+# upper bound of placement alone; replace it with a measured row. The timing repair steps
+# (`timing_gp` and `timing_legal` in place, `io_latency`, `timing_cts` and `timing_hold` in cts)
+# are in their stages.
+# Measured CPU in s per stage (the stage before the split, cts, route): ibex.full 1868.6, 716.4,
+# 1477.6; cvfpu.full 1160.5, 223.0, 1331.0; opope.default 1157.7, 403.9, 1337.5 (the cts figures
+# of these two were measured without cts_refine and are below ibex.full's). The cts stage of the
 # flow with `io_latency` and `timing_hold`: ibex.full 700.7, cva6.default 432.0, cvfpu.full 313.8
 # (below the default, so no variant needs its own).
 
-[kit.sky130.default.synth_place]
+[kit.sky130.default.elaborate]
+commit = "8a4d1689b"
+date = "2026-12-05"
+loadavg = "3.73/3.36"
+design = "cvfpu.full"
+measured_cpu_s = 5.7
+margin = 1.25
+note = "the steps load, read and elaborate of the recorded run 20261205T083703Z, the largest of the six runs of the nightly list since 2026-11-23"
+
+[kit.sky130.default.synth]
+commit = "3005b96c5"
+date = "2026-12-01"
+loadavg = "5.27/3.23"
+design = "cvfpu.full"
+measured_cpu_s = 571.8
+margin = 1.25
+note = "the steps constraints to verilog of the recorded run 20261201T082932Z (check 291 s of it), the largest of the six runs of the nightly list since 2026-11-23"
+
+[kit.sky130.default.place]
 commit = "3b5e30d28"
 date = "2026-11-09"
 loadavg = "22.50/57.02"
 design = "ibex.full"
 measured_cpu_s = 1868.6
 margin = 1.25
-note = "owner approved a total above 2,200 s, 2026-11-08; includes the timing repair steps"
+note = "the row of the stage before the split into synth and place (synthesis, floorplan and placement), so an upper bound of place; owner approved a total above 2,200 s, 2026-11-08; includes the timing repair steps"
 
 [kit.sky130.default.cts]
 commit = "c58172759"
@@ -54,7 +85,7 @@ note = "owner approved a total above 2,200 s, 2026-11-08"
 
 # cva6.default: its clock tree stage (220.0 s measured) is within the default.
 
-[kit.sky130.variant."cva6.default".synth_place]
+[kit.sky130.variant."cva6.default".place]
 commit = "bf066deeb"
 date = "2026-11-09"
 loadavg = "25.37/14.64"
@@ -75,7 +106,7 @@ note = "owner approved a total above 2,200 s, 2026-11-08"
 # cva6.narrow: the same design as cva6.default with its memories as 132 columns of 256x16; not
 # measured separately, so it takes the cva6.default measurements.
 
-[kit.sky130.variant."cva6.narrow".synth_place]
+[kit.sky130.variant."cva6.narrow".place]
 commit = "bf066deeb"
 date = "2026-11-09"
 loadavg = "25.37/14.64"
@@ -93,28 +124,16 @@ measured_cpu_s = 5016.1
 margin = 1.25
 note = "same as cva6.default, not measured separately; owner approved a total above 2,200 s, 2026-11-08"
 
-# ibex.minimal (the nightly full flow): guessed budgets of 900, 600 and 1200 s. The commit, date and
-# load are those of the recorded run bench/results/corpus/sc-pnr-sky130/20261107T010736Z-sc-pnr-sky130.json
-# (58.1 s CPU in total, before the timing, clock refine and route steps), not of a measurement of
-# the whole flow.
+# ibex.minimal: its place row is the recorded run; cts is within the default.
 
-[kit.sky130.variant."ibex.minimal".synth_place]
-commit = "461833009"
-date = "2026-11-07"
-loadavg = "1.02/1.59"
+[kit.sky130.variant."ibex.minimal".place]
+commit = "3005b96c5"
+date = "2026-12-01"
+loadavg = "3.23/5.10"
 design = "ibex.minimal"
-measured_cpu_s = 720.0
+measured_cpu_s = 67.3
 margin = 1.25
-note = "guess, 3 to 10 times the CPU of the 2026-11-07 run; replace with a measured row"
-
-[kit.sky130.variant."ibex.minimal".cts]
-commit = "461833009"
-date = "2026-11-07"
-loadavg = "1.02/1.59"
-design = "ibex.minimal"
-measured_cpu_s = 480.0
-margin = 1.25
-note = "guess, 3 to 10 times the CPU of the 2026-11-07 run; replace with a measured row"
+note = "the steps flatten to legalize_new of the recorded run 20261201T082932Z, the largest of the six runs since 2026-11-23"
 
 [kit.sky130.variant."ibex.minimal".route]
 commit = "220447a9c"
@@ -127,7 +146,7 @@ note = "the detailed-route repair at its defaults (64 rows), 0 violations at the
 
 # The chip floorplan is one stage: the synthesis steps and the floorplan
 # steps of the variant (`pnr/chip.rs`) up to the DEF.
-[kit.sky130.variant."opentitan.earlgrey".synth_place]
+[kit.sky130.variant."opentitan.earlgrey".place]
 commit = "04504d937"
 date = "2026-11-16"
 loadavg = "27.47/38.39"
@@ -156,7 +175,7 @@ measured_cpu_s = 33109.0
 margin = 1.25
 note = "owner approved setting it to the last passing run, 2026-12-01; the detailed-route repair at its defaults (61 of 65 rows), 0 violations at the end; groute, droute and timing_route 33109 s CPU and 5581 s wall at 8 threads, droute about 32200 s of it; the router code is unchanged up to 0b24d28d4"
 
-[kit.sky130.variant."ibex.full".synth_place]
+[kit.sky130.variant."ibex.full".place]
 commit = "634bc0e18a3b"
 date = "2026-12-07"
 loadavg = "20/250"
@@ -165,7 +184,7 @@ measured_cpu_s = 2945.0
 margin = 1.25
 note = "the search-arm freeze of two targets (RTL through trees_verilog) at 4 threads, 2945 s user CPU for the command, taken as the bound of one run; the default budget of the stage stopped it twice; the base arm of the same two rows 2280 s"
 
-[kit.sky130.variant."opope.default".synth_place]
+[kit.sky130.variant."opope.default".place]
 commit = "634bc0e18a3b"
 date = "2026-12-07"
 loadavg = "20/250"
@@ -174,7 +193,7 @@ measured_cpu_s = 2750.0
 margin = 1.25
 note = "the search arm from the frozen checkpoint (rebuffer_coarse through repair_legal) at 4 threads, 5500 s CPU for two rows, 2750 s a row; the default budget of the stage stopped it; the freeze of two targets 2543 s"
 
-[kit.sky130.variant."cvfpu.full".synth_place]
+[kit.sky130.variant."cvfpu.full".place]
 commit = "ebbfac586"
 date = "2026-12-01"
 loadavg = "22/45"
@@ -200,7 +219,7 @@ note = "the last passing run at floorplan utilisation 0.35, as for ibex.full (ow
 # placement and the timing repair still to run) when the scaled budget of 5994 s stopped it.
 # Replace all three with measured rows.
 
-[kit.sky130.variant."pulp_c910.default".synth_place]
+[kit.sky130.variant."pulp_c910.default".place]
 commit = "36b81e926"
 date = "2026-12-15"
 loadavg = "55/n.a."

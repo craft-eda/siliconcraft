@@ -64,6 +64,7 @@ use serde::{Deserialize, Serialize};
 mod chip;
 mod front_run;
 mod orfs;
+mod rows;
 pub(crate) use orfs::{rtl_files, synth_job};
 
 use front_run::FrontCtx;
@@ -1223,6 +1224,27 @@ fn flow_steps(env: &Env, macros: MacroFlow, chip: bool) -> Vec<&'static str> {
     all
 }
 
+/// The steps of the flow of `v`: those of [`flow_steps`] up to the last step of the stage it runs
+/// to (`--to`, `bench/corpus/nightly.toml`), and the whole flow without one.
+///
+/// # Errors
+/// The stage is none of the stages of the budget file, or the flow has no step of it.
+fn flow_steps_of(
+    env: &Env,
+    v: &Variant,
+    macros: MacroFlow,
+    chip: bool,
+) -> Result<Vec<&'static str>> {
+    let mut all = flow_steps(env, macros, chip);
+    if let Some(stage) = env.o.stage_of(&v.id) {
+        let last = env.budgets.last_step(stage, &all)?;
+        if let Some(k) = all.iter().position(|s| *s == last) {
+            all.truncate(k + 1);
+        }
+    }
+    Ok(all)
+}
+
 /// Refuses `--equiv` where the flow has no post-synthesis netlist to check: the front runs, the
 /// chip floorplan of the rtl-bench corpus and the flow of the reference.
 ///
@@ -1535,6 +1557,16 @@ pub(crate) struct Options {
     /// Stop after this step (`bench buffered-model` takes its checkpoints this way); the row
     /// then describes a partial flow. None: the whole flow.
     pub stop_after: Option<String>,
+    /// The last stage of a variant (a stage of `bench/corpus/pnr-budgets.toml`), by variant id:
+    /// the run ends with the last step of the stage and the row says so. A variant without an
+    /// entry runs the whole flow.
+    pub to: BTreeMap<String, String>,
+    /// A shell command that runs after each row is written to `rows.jsonl` of the run folder
+    /// (`--after-row`): it takes the rows out of the machine. Its failure is a note.
+    pub after_row: Option<String>,
+    /// Take the rows of `rows.jsonl` of the run folder that an earlier run of the same commit
+    /// wrote and run only the variants without a row (`--resume`).
+    pub resume: bool,
     /// Whether the runs stop at the measuring point of the front (`--front`, `--min-search`).
     pub front: FrontMode,
     /// The target periods in ps of `--front-at` (the mode `FrontAt`); empty otherwise.
@@ -1580,6 +1612,13 @@ pub(crate) struct Options {
     pub rtl_trace: Option<Vec<crate::timing::RtlTrace>>,
     /// Write a Markdown summary against the previous run to this file.
     pub summary: Option<PathBuf>,
+}
+
+impl Options {
+    /// The stage a variant runs to; none: the whole flow.
+    pub(crate) fn stage_of(&self, id: &str) -> Option<&str> {
+        self.to.get(id).map(String::as_str)
+    }
 }
 
 /// The steps of [`TIMING_STEPS`] named in `chosen`, in flow order.
@@ -1829,6 +1868,7 @@ impl Row {
             design_id: design_id.to_owned(),
             cells_estimate,
             status: Status::Ok,
+            to: None,
             failed_step: None,
             first_error: None,
             error_code: None,
@@ -1971,6 +2011,11 @@ pub(crate) struct Row {
     /// `ok`, or the status of the first step of the kept run that did not end well, or
     /// `error` at the step `determinism` when the two runs disagree.
     pub status: Status,
+    /// The last stage the run was asked to reach (a stage of `bench/corpus/pnr-budgets.toml`),
+    /// so that `ok` is read as ok up to there: a row that is `ok` with `synth` ran no placement.
+    /// Absent in files from before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
     pub failed_step: Option<String>,
     pub first_error: Option<String>,
     pub error_code: Option<String>,
@@ -2068,6 +2113,10 @@ pub(crate) struct Sweep {
     pub machine: Machine,
     pub rows: Vec<Row>,
     pub skipped: Vec<Skipped>,
+    /// The designs the sweep was asked to run and that have no row because it was stopped (the
+    /// machine was lost, the emergency stop). Empty when the sweep ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
     /// The issue of each failure class (`failure_classes`). The harness fills it from the newest
     /// earlier file of the target for the classes that file names (`carry_issues`); a new class
     /// is written by hand after the sweep.
@@ -2130,6 +2179,56 @@ impl Sweep {
             |t| Ok(Sweep::parse(t)?.issues),
         );
         super::results::print_issues(&classes, &self.issues);
+    }
+
+    /// The lines the summary of the pull request adds: how many designs were asked to run up to
+    /// each stage and how many of them are `ok`, and the designs that were not run because the
+    /// sweep was stopped.
+    pub(crate) fn notes(&self) -> Vec<String> {
+        let mut by_stage: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+        for r in &self.rows {
+            if let Some(to) = &r.to {
+                let e = by_stage.entry(to).or_default();
+                e.1 += 1;
+                e.0 += u64::from(r.status == Status::Ok);
+            }
+        }
+        let mut out = Vec::new();
+        if !by_stage.is_empty() {
+            let parts: Vec<String> = by_stage
+                .iter()
+                .map(|(s, (ok, all))| format!("{s} {ok} of {all}"))
+                .collect();
+            out.push(format!("Ok up to the stage asked: {}", parts.join(", ")));
+        }
+        // A failure with no issue yet is no error of the repository: the pull request names it.
+        let new: Vec<String> = self
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let step = r.failed_step.as_ref()?;
+                let class = format!(
+                    "{step}/{}",
+                    r.error_code.as_deref().unwrap_or(r.status.as_str())
+                );
+                (!self.issues.contains_key(&class)).then(|| format!("{} {class}", r.design_id))
+            })
+            .collect();
+        if !new.is_empty() {
+            out.push(format!(
+                "New failures, no issue yet: {} ({})",
+                new.len(),
+                new.join(", ")
+            ));
+        }
+        if !self.missing.is_empty() {
+            out.push(format!(
+                "Not run, the job was stopped: {} designs ({})",
+                self.missing.len(),
+                self.missing.join(", ")
+            ));
+        }
+        out
     }
 
     /// One line per stage of each row with stages: its steps, CPU time, budget, share of the
@@ -2911,6 +3010,7 @@ fn step_argv(sc: &Path, flow: &Path, steps: &[&str], i: usize, sets: &[String]) 
 fn check_arm_folders(o: &Options, variants: &[Variant]) -> Result<()> {
     if let Some(l) = &o.logs
         && l.join("rows.jsonl").exists()
+        && !o.resume
     {
         bail!(
             "{} already holds rows.jsonl: give an empty --run-dir, rows of two sweeps never mix",
@@ -3372,6 +3472,15 @@ impl Env<'_> {
             libertys: self.libertys,
             buffering_kit: self.buffering_kit,
             views: true,
+            front_only: false,
+        }
+    }
+
+    /// [`Env::input_env`] for a variant that runs to the stage `elaborate`.
+    fn front_env(&self) -> InputEnv<'_> {
+        InputEnv {
+            front_only: true,
+            ..self.input_env()
         }
     }
 }
@@ -3524,10 +3633,18 @@ fn check_equiv_entry(env: &Env, v: &Variant) -> Result<()> {
 /// takes it when it differs from the one of the file (`Period::in_sdc`).
 fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) -> Result<Prepared> {
     check_equiv_entry(env, v)?;
+    // A run that ends before the placement has no floorplan: no chip flow, no macro die.
+    let before_place = match env.o.stage_of(&v.id) {
+        Some(stage) => env.budgets.before(stage, budget::PLACE)?,
+        None => false,
+    };
+    if env.o.stage_of(&v.id) == Some(budget::ELABORATE) {
+        return prepare_front(env, v);
+    }
     let work = work_dir(env, &v.id);
     std::fs::create_dir_all(&work)?;
     let chip_data = chip::ChipData::builtin()?;
-    let chip_row = chip_data.row(&v.id, env.o.kit);
+    let chip_row = chip_data.row(&v.id, env.o.kit).filter(|_| !before_place);
     if chip_row.is_some() && env.o.equiv.is_some() {
         bail!(
             "the chip floorplan of {} has no netlist check (--equiv)",
@@ -3572,7 +3689,7 @@ fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) ->
         if let Some(m) = chip::macro_record(env.o.kit, row, v, &inputs.libs, env.sclibs.len())? {
             fp.macros = Some(m);
         }
-    } else if let Some(views) = &inputs.views {
+    } else if let Some(views) = inputs.views.as_ref().filter(|_| !before_place) {
         let data = super::macros::MacroData::builtin()?;
         for s in &views.summaries {
             println!("{}: {s}", v.id);
@@ -3630,6 +3747,49 @@ fn prepare(env: &Env, v: &Variant, period: Option<&super::rtl_bench::Period>) ->
         utilisation: fp.utilisation,
         arm,
         chip,
+    })
+}
+
+/// Builds the flow file of a variant that runs to the stage `elaborate`: the front steps of the
+/// job and nothing else. It needs no clock period, no constraint file and no views of the memory
+/// macros.
+fn prepare_front(env: &Env, v: &Variant) -> Result<Prepared> {
+    let work = work_dir(env, &v.id);
+    std::fs::create_dir_all(&work)?;
+    let inputs = variant_inputs(
+        &env.front_env(),
+        v,
+        None,
+        &SdcPolicy {
+            overlay: false,
+            copy: true,
+            noprobe: true,
+        },
+        &work.join("views"),
+        false,
+        &|_| bail!("a run to `elaborate` reads no constraint file"),
+    )?;
+    let (dont_use, _) = super::scan::dont_use(env.dont_use, false);
+    let flow_text = flow_text_with(&inputs.job, &inputs.libs.sclibs, "", None)?;
+    let flow = work.join("flow.toml");
+    std::fs::write(&flow, flow_text)?;
+    let sets = set_args_with(
+        &v.id,
+        &inputs.job.knobs,
+        &dont_use,
+        env.buffering_kit,
+        env.equiv,
+    )?;
+    std::fs::write(work.join("sets.txt"), super::synth::sets_text(&sets))?;
+    Ok(Prepared {
+        work,
+        flow,
+        sets,
+        macros: MacroFlow::None,
+        macro_record: None,
+        utilisation: FLOORPLAN_UTILISATION,
+        arm: super::arm_sets::ArmSets::default(),
+        chip: false,
     })
 }
 
@@ -3821,7 +3981,8 @@ fn run_thread(
     let mut sets = p.sets.clone();
     sets.extend(["--set".to_owned(), format!("run.threads={threads}")]);
     sets.extend(run_set_args(env.o, v.sky130_period_ps, &p.arm.moved));
-    let all = flow_steps(env, p.macros, p.chip);
+    let all = flow_steps_of(env, v, p.macros, p.chip)
+        .unwrap_or_else(|_| flow_steps(env, p.macros, p.chip));
     let cap_kib = env.mem_cap_mib * 1024;
     let stage_of = budget::stage_of(plan, &all);
     let mut rows: Vec<StepRow> = Vec::new();
@@ -4451,7 +4612,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     };
     let period = period.ok().flatten();
     let prepared = prepared.and_then(|p| {
-        let all = flow_steps(env, p.macros, p.chip);
+        let all = flow_steps_of(env, v, p.macros, p.chip)?;
         let plan = match env.o.cpu_limit_s {
             Some(c) => budget::whole(all[0], c),
             None => env.budgets.plan(kit_name(env.o.kit), &v.id, &all)?,
@@ -4466,6 +4627,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 design_id: v.id.clone(),
                 cells_estimate: v.cells,
                 status,
+                to: env.o.stage_of(&v.id).map(str::to_owned),
                 failed_step: Some(step),
                 first_error,
                 error_code,
@@ -4506,7 +4668,13 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         Ok(p) => p,
     };
     let (prepared, plan) = prepared;
-    let all = flow_steps(env, prepared.macros, prepared.chip);
+    let all = flow_steps_of(env, v, prepared.macros, prepared.chip)
+        .unwrap_or_else(|_| flow_steps(env, prepared.macros, prepared.chip));
+    let to = env
+        .o
+        .stage_of(&v.id)
+        .or_else(|| env.budgets.last_stage(&all))
+        .map(str::to_owned);
     let dirs = run_dirs(&prepared.work, env.o.threads, env.o.compare);
     let two_runs = dirs.len() > 1;
     let outcomes: Vec<ThreadOutcome> = dirs
@@ -4593,6 +4761,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         design_id: v.id.clone(),
         cells_estimate: v.cells,
         status,
+        to,
         failed_step,
         first_error,
         error_code,
@@ -4698,21 +4867,29 @@ fn pnr_variant(v: &rtl_bench::Variant) -> rtl_bench::Variant {
 }
 
 /// Why variant `v` does not run place and route in this sweep, if it does not: `sram` is whether it
-/// has views of the sram generator and `chip` whether it has a chip floorplan for the kit. A
+/// has views of the sram generator and `chip` whether it has a chip floorplan for the kit; `placed`
+/// is whether it runs to the placement or further (a variant that stops before has no floorplan,
+/// so its macros and its chip floorplan do not matter). A
 /// variant that `--variant` names runs, whatever its row says (`pnr`), but not without a model for
 /// its macros.
-fn pnr_skip_reason(v: &rtl_bench::Variant, sram: bool, chip: bool, o: &Options) -> Option<String> {
+fn pnr_skip_reason(
+    v: &rtl_bench::Variant,
+    sram: bool,
+    chip: bool,
+    o: &Options,
+    placed: bool,
+) -> Option<String> {
     if !v.blocks.is_empty() {
         Some("blocks: synthesis only".to_owned())
     } else if !v.pnr && !o.variants.contains(&v.id) {
         Some("the pnr target does not apply".to_owned())
-    } else if !v.macros.is_empty() && !sram && !chip {
+    } else if placed && !v.macros.is_empty() && !sram && !chip {
         Some(format!(
             "no row for {} in {} for its memory macros",
             o.kit.id(),
             chip::FLOORPLAN
         ))
-    } else if chip && (o.record || o.compare) {
+    } else if placed && chip && (o.record || o.compare) {
         Some("the chip floorplan takes neither --record nor pnr-determinism".to_owned())
     } else {
         None
@@ -4743,10 +4920,15 @@ fn select_from(
     let (all, mut skipped) = select_in(&rtl.variant, &o.variants, o.max_cells, &o.max_size)?;
     let chips = chip::ChipData::builtin()?;
     let views = super::macros::MacroData::builtin()?;
+    let budgets = budget::Budgets::load()?;
     let mut run = Vec::new();
     for v in all {
         let row = chips.row(&v.id, o.kit).is_some();
-        if let Some(reason) = pnr_skip_reason(v, views.has_views(&v.id), row, o) {
+        let placed = match o.stage_of(&v.id) {
+            Some(stage) => !budgets.before(stage, budget::PLACE)?,
+            None => true,
+        };
+        if let Some(reason) = pnr_skip_reason(v, views.has_views(&v.id), row, o, placed) {
             skipped.push(Skipped {
                 design_id: v.id.clone(),
                 reason,
@@ -4755,9 +4937,15 @@ fn select_from(
         }
         run.push(pnr_variant(v));
     }
+    // A variant that runs to `elaborate` needs no clock period.
+    let (front, run): (Vec<_>, Vec<_>) = run
+        .into_iter()
+        .partition(|v| o.stage_of(&v.id) == Some(budget::ELABORATE));
     let (run, more) = with_period(run, o.kit, o.period_ps);
+    let mut run = run;
+    run.extend(front);
     skipped.extend(more);
-    let (run, more) = super::select::without_listed_files_options(
+    let (mut run, more) = super::select::without_listed_files_options(
         run,
         pkg,
         &super::select::ListedFiles {
@@ -4769,6 +4957,8 @@ fn select_from(
     );
     skipped.extend(more);
     super::select::refuse_named(&o.variants, &skipped)?;
+    // The small designs first, the ones of unknown size last: a stopped job has the most rows.
+    run.sort_by_key(|v| (v.cells == 0, v.cells));
     Ok((run, skipped))
 }
 
@@ -4785,6 +4975,52 @@ fn flow_cts_and_wire(
         c
     });
     Ok((cts, wire))
+}
+
+/// Writes the result file of a sweep that was stopped from the head and the rows of its run
+/// folder (`bench corpus pnr-assemble`), and its summary. A sweep that has its result file does
+/// nothing.
+pub(crate) fn assemble(
+    root: &Path,
+    dir: &Path,
+    record: bool,
+    summary_out: Option<&Path>,
+) -> Result<()> {
+    let mut sweep = rows::assemble(dir)?;
+    let Some(out_dir) = super::results::output_dir_of(root, false, record)? else {
+        bail!("no folder for the result file");
+    };
+    let file = out_dir
+        .join(&sweep.target_id)
+        .join(format!("{}.json", sweep.id));
+    if file.exists() {
+        println!("{} exists: the sweep ended, nothing to assemble", file.display());
+        return Ok(());
+    }
+    println!(
+        "{}: {} rows, {} designs not run",
+        sweep.id,
+        sweep.rows.len(),
+        sweep.missing.len()
+    );
+    sweep.carry_issues(&out_dir);
+    let path = sweep.write(&out_dir)?;
+    println!(
+        "wrote {}",
+        path.strip_prefix(root).unwrap_or(&path).display()
+    );
+    if let Some(out) = summary_out {
+        summary::write(
+            root,
+            out,
+            &sweep.target_id,
+            &path,
+            &pairs(&sweep),
+            &sweep.notes(),
+            |t| Ok(pairs(&Sweep::parse(t)?)),
+        )?;
+    }
+    Ok(())
 }
 
 /// Runs the sweep and returns the folder of its logs.
@@ -4902,12 +5138,41 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     } else {
         target_for(o.flow, o.kit, o.front)
     };
-    let sweep_id = format!("{}-{target_id}", utc_stamp(secs));
+    let mut sweep_id = format!("{}-{target_id}", utc_stamp(secs));
+    if o.resume && o.logs.is_none() {
+        bail!("--resume needs --run-dir: the folder of the rows of the earlier run");
+    }
+    if o.resume && o.front != FrontMode::Off {
+        bail!("--resume takes the plain flow only, not the front modes");
+    }
     let logs = o
         .logs
         .clone()
         .unwrap_or_else(|| root.join(crate::pulp::set::LOGS_DIR).join(&sweep_id));
     std::fs::create_dir_all(&logs)?;
+    // The rows of an earlier run of this commit in this folder: they stay, and only the designs
+    // without a row run.
+    let resumed_head = if o.resume {
+        rows::read_head(&logs)?
+    } else {
+        None
+    };
+    if o.resume && resumed_head.is_none() && logs.join(rows::ROWS).exists() {
+        bail!(
+            "--resume: {} has {} but no {}",
+            logs.display(),
+            rows::ROWS,
+            rows::HEAD
+        );
+    }
+    let resumed = match &resumed_head {
+        Some(h) => {
+            rows::check_resume(h, &commit, dirty, target_id, o.threads)?;
+            sweep_id.clone_from(&h.id);
+            rows::read_rows(&logs)?
+        }
+        None => Vec::new(),
+    };
     let exe = std::env::current_exe().context("the xtask binary")?;
     let machine = machine();
     let mem_cap_mib = resolve_mem_cap(machine.mem_total_mib, o.jobs, o.mem_cap_mib)?;
@@ -4945,29 +5210,14 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         o,
         budgets: &budgets,
     };
-    let partial = logs.join("rows.jsonl");
     let items = front_run::items(&variants, o)?;
-    let done = run_parallel(
-        items.len(),
-        o.jobs,
-        |i| front_run::run_item(&env, &items[i]),
-        |d| {
-            use std::io::Write as _;
-            for row in &d.rows {
-                if let (Ok(line), Ok(mut f)) = (
-                    serde_json::to_string(row),
-                    std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&partial),
-                ) {
-                    let _ = writeln!(f, "{line}");
-                }
-            }
-        },
-    );
-    let (rows, searches) = front_run::split(done);
-    let source_commit = commit.clone();
+    let planned: Vec<String> = items
+        .iter()
+        .filter_map(|i| match i {
+            front_run::Item::Plain(v) => Some(super::set::design_id(&v.id)),
+            _ => None,
+        })
+        .collect();
     let mut sweep = Sweep {
         schema_version: SCHEMA_VERSION,
         id: sweep_id,
@@ -4980,16 +5230,61 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         flake_lock_sha256: sha256_hex(&std::fs::read(root.join("flake.lock")).unwrap_or_default()),
         tool_version: format!("workers {workers}"),
         library: kit.library.clone(),
-        dont_use,
+        dont_use: dont_use.clone(),
         cpu_limit_s: o.cpu_limit_s,
         wall_limit_s: o.cpu_limit_s.map(|c| c * WALL_FACTOR),
         mem_cap_mib,
         threads: o.threads,
         machine,
-        rows,
+        rows: Vec::new(),
         skipped,
+        missing: planned.clone(),
         issues: BTreeMap::new(),
     };
+    if resumed_head.is_none() {
+        rows::write_head(&logs, &sweep)?;
+    }
+    let unfinished = rows::unfinished(&planned, &resumed);
+    let todo: Vec<usize> = (0..items.len())
+        .filter(|&i| match &items[i] {
+            front_run::Item::Plain(v) => unfinished.contains(&super::set::design_id(&v.id)),
+            _ => true,
+        })
+        .collect();
+    if !resumed.is_empty() {
+        println!(
+            "resume: {} rows of an earlier run are kept, {} designs run",
+            resumed.len(),
+            todo.len()
+        );
+    }
+    // One row at a time goes to the file and to the hook, so two jobs never mix their lines.
+    let sink = std::sync::Mutex::new(());
+    let done = run_parallel(
+        todo.len(),
+        o.jobs,
+        |k| front_run::run_item(&env, &items[todo[k]]),
+        |d| {
+            let _g = sink.lock();
+            for row in &d.rows {
+                if let Err(e) = rows::append_row(&logs, row) {
+                    println!("note: the row of {} is not written: {e:#}", row.design_id);
+                }
+                if let Some(cmd) = &o.after_row {
+                    rows::after_row(cmd, root, &logs);
+                }
+            }
+        },
+    );
+    let (new_rows, searches) = front_run::split(done);
+    let rows = if resumed.is_empty() {
+        new_rows
+    } else {
+        rows::in_plan_order(resumed.into_iter().chain(new_rows).collect(), &planned)
+    };
+    sweep.missing = rows::unfinished(&planned, &rows);
+    sweep.rows = rows;
+    let source_commit = sweep.siliconcraft_commit.clone();
     print!("\n{}", sweep.summary());
     // An explicit folder of logs belongs to one run (the identity check), so the result file goes
     // into it and runs at the same time never meet in the shared scratch folder.
@@ -5002,9 +5297,15 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             path.strip_prefix(root).unwrap_or(&path).display()
         );
         if let Some(out) = &o.summary {
-            summary::write(root, out, &sweep.target_id, &path, &pairs(&sweep), |t| {
-                Ok(pairs(&Sweep::parse(t)?))
-            })?;
+            summary::write(
+                root,
+                out,
+                &sweep.target_id,
+                &path,
+                &pairs(&sweep),
+                &sweep.notes(),
+                |t| Ok(pairs(&Sweep::parse(t)?)),
+            )?;
         }
     }
     if o.front == FrontMode::FrontAt {
@@ -5264,6 +5565,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            to: BTreeMap::new(),
+            after_row: None,
+            resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
             arm: Arm::default(),
@@ -6812,6 +7116,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            to: BTreeMap::new(),
+            after_row: None,
+            resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
             arm: Arm::default(),
@@ -8070,41 +8377,41 @@ mod tests {
         let mut o = options_for_arm();
         o.kit = Kit::Sky130;
         // A variant of the place and route set runs.
-        assert_eq!(pnr_skip_reason(get("ibex.minimal"), false, false, &o), None);
+        assert_eq!(pnr_skip_reason(get("ibex.minimal"), false, false, &o, true), None);
         // Blocks are synthesis only, whatever else the row says.
         assert_eq!(
-            pnr_skip_reason(get("occamy.q2c2_blocks"), false, true, &o).as_deref(),
+            pnr_skip_reason(get("occamy.q2c2_blocks"), false, true, &o, true).as_deref(),
             Some("blocks: synthesis only")
         );
         // A variant that is not in the set.
         assert_eq!(
-            pnr_skip_reason(get("occamy.q2c2"), false, true, &o).as_deref(),
+            pnr_skip_reason(get("occamy.q2c2"), false, true, &o, true).as_deref(),
             Some("the pnr target does not apply")
         );
         // Memory macros need views of the sram generator or a chip floorplan.
         let ot = get("opentitan.earlgrey");
         assert!(ot.pnr && !ot.macros.is_empty());
         assert_eq!(
-            pnr_skip_reason(ot, false, false, &o).as_deref(),
+            pnr_skip_reason(ot, false, false, &o, true).as_deref(),
             Some(
                 "no row for sky130 in bench/corpus/rtl-bench-floorplan.toml for its memory macros"
             )
         );
-        assert_eq!(pnr_skip_reason(ot, true, false, &o), None);
-        assert_eq!(pnr_skip_reason(ot, false, true, &o), None);
+        assert_eq!(pnr_skip_reason(ot, true, false, &o, true), None);
+        assert_eq!(pnr_skip_reason(ot, false, true, &o, true), None);
         // A variant that the sweep names runs whatever its `pnr` flag says, but a memory macro
         // without views or a chip floorplan stays a reason.
         o.variants = vec!["occamy.q2c2".to_owned(), "opentitan.earlgrey".to_owned()];
-        assert_eq!(pnr_skip_reason(get("occamy.q2c2"), false, true, &o), None);
+        assert_eq!(pnr_skip_reason(get("occamy.q2c2"), false, true, &o, true), None);
         assert!(
-            pnr_skip_reason(ot, false, false, &o)
+            pnr_skip_reason(ot, false, false, &o, true)
                 .unwrap()
                 .starts_with("no row for sky130")
         );
         o.variants.clear();
         o.record = true;
         assert_eq!(
-            pnr_skip_reason(ot, false, true, &o).as_deref(),
+            pnr_skip_reason(ot, false, true, &o, true).as_deref(),
             Some("the chip floorplan takes neither --record nor pnr-determinism")
         );
     }
@@ -8125,6 +8432,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            to: BTreeMap::new(),
+            after_row: None,
+            resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
             arm: Arm::default(),
@@ -8192,6 +8502,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            to: BTreeMap::new(),
+            after_row: None,
+            resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
             arm: Arm::default(),
@@ -8305,6 +8618,146 @@ mod tests {
     }
 
     #[test]
+    fn a_run_to_elaborate_needs_no_period_and_the_small_designs_come_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pkg, m) = fixture_manifest(tmp.path());
+        let mut o = options_for_arm();
+        o.variants = ["opentitan.earlgrey", "serial_link.default", "ibex.minimal", "caliptra.core"]
+            .map(str::to_owned)
+            .to_vec();
+        // `caliptra.core` has no period and no place and route row; its frontend run needs none.
+        // `opentitan.earlgrey` has a chip floorplan that takes no `--record`: a run that ends
+        // in synthesis has no floorplan, so it runs.
+        o.record = true;
+        o.to = [
+            ("caliptra.core", "elaborate"),
+            ("opentitan.earlgrey", "synth"),
+            ("serial_link.default", "route"),
+        ]
+        .map(|(i, s)| (i.to_owned(), s.to_owned()))
+        .into();
+        let (run, skipped) = select_from(&m, &pkg, &o).unwrap();
+        assert_eq!(skipped, []);
+        // By the cells of the periods file; a variant of unknown size last.
+        assert_eq!(
+            run.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            [
+                "serial_link.default",
+                "ibex.minimal",
+                "opentitan.earlgrey",
+                "caliptra.core"
+            ]
+        );
+        // The same variant to a later stage is the error it was: no period, then the chip rule.
+        o.to.insert("caliptra.core".to_owned(), "synth".to_owned());
+        let e = select_from(&m, &pkg, &o).unwrap_err().to_string();
+        assert!(e.starts_with("caliptra.core cannot run: ") && e.contains("sky130_period_ps"), "{e}");
+        o.to.insert("caliptra.core".to_owned(), "elaborate".to_owned());
+        o.to.insert("opentitan.earlgrey".to_owned(), "place".to_owned());
+        let e = select_from(&m, &pkg, &o).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "opentitan.earlgrey cannot run: the chip floorplan takes neither --record nor pnr-determinism"
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one stub environment and its checks")]
+    fn a_variant_runs_the_flow_up_to_the_last_step_of_its_stage_and_the_frontend_run_needs_no_constraints()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = crate::pulp::testpkg::write(tmp.path());
+        let logs = tmp.path().join("logs");
+        let kit = BufferingKit {
+            buffers: vec![],
+            site: String::new(),
+            io_layers: crate::pulp::kit::IoLayers::default(),
+            wire: crate::place_eval::WireRc::default(),
+            tap: None,
+            reference: None,
+            place_density: 0.6,
+        };
+        let tap = TapKit {
+            master: "t".into(),
+            distance_um: 1.0,
+            endcap_master: None,
+            fill_masters: Vec::new(),
+            decap_masters: Vec::new(),
+            gds: None,
+        };
+        let areas = BTreeMap::new();
+        let mut o = options_for_arm();
+        let budgets = budget::Budgets::load().unwrap();
+        macro_rules! stage {
+            ($o:expr) => {
+                Env {
+            tag: None,
+            front: None,
+            pkg: &pkg,
+            root: tmp.path(),
+            exe: Path::new("/nonexistent/xtask"),
+            sc: Path::new("/nonexistent/siliconcraft"),
+            sclibs: &[],
+            libertys: &[],
+            logs: &logs,
+            dont_use: &[],
+            synth_dont_use: &[],
+            buffering_kit: &kit,
+            place_density: 0.6,
+            tracks: &[],
+            tap: &tap,
+            cts: None,
+            route: None,
+            pdn: None,
+            areas: &areas,
+            o: &$o,
+            budgets: &budgets,
+            mem_cap_mib: 1024,
+            timer_knobs: "",
+            equiv: &BTreeMap::new(),
+                }
+            };
+        }
+        let v = shaped_variant(tmp.path(), "serial_link.default");
+        let whole = super::flow_steps(&stage!(o), MacroFlow::None, false);
+        for (to, last) in [
+            ("elaborate", "elaborate"),
+            ("synth", "verilog"),
+            // The stub kit has no clock tree and no routing data: placement runs to the end.
+            ("place", "power"),
+        ] {
+            o.to.insert(v.id.clone(), to.to_owned());
+            let got = flow_steps_of(&stage!(o), &v, MacroFlow::None, false).unwrap();
+            assert_eq!(got.last().copied(), Some(last), "{to}");
+            assert_eq!(got[..], whole[..got.len()], "{to}");
+        }
+        // The stage of a flow with no clock tree and no routing data is not there.
+        o.to.insert(v.id.clone(), "route".to_owned());
+        let e = flow_steps_of(&stage!(o), &v, MacroFlow::None, false)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, "the flow has no stage `route`: it has no step `groute`");
+        // A run to `elaborate` writes the front steps only and needs no clock period: the
+        // fixture variant `caliptra.core` has none and no constraint file.
+        let c = shaped_variant(tmp.path(), "caliptra.core");
+        o.to.insert(c.id.clone(), "elaborate".to_owned());
+        let env = stage!(o);
+        let p = prepare(&env, &c, None).unwrap();
+        let flow = std::fs::read_to_string(&p.flow).unwrap();
+        for name in ["load", "read", "elaborate"] {
+            assert!(flow.contains(&format!("path = \"{name}\"")), "{name}: {flow}");
+        }
+        for name in ["constraints", "lower", "map", "floorplan"] {
+            assert!(!flow.contains(&format!("path = \"{name}\"")), "{name}: {flow}");
+        }
+        assert!(!p.work.join(KEPT_FLOORPLAN).exists());
+        // The same variant to synthesis needs a period and a constraint source, and says so.
+        o.to.insert(c.id.clone(), "synth".to_owned());
+        let e = format!("{:#}", prepare(&stage!(o), &c, None).err().unwrap());
+        assert!(e.contains("no constraint file and no clock period"), "{e}");
+    }
+
+    #[test]
     fn the_size_filter_skips_a_variant_above_the_limit_and_a_named_one_runs() {
         let tmp = tempfile::tempdir().unwrap();
         let (pkg, m) = fixture_manifest(tmp.path());
@@ -8369,6 +8822,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            to: BTreeMap::new(),
+            after_row: None,
+            resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
             arm: Arm::default(),
@@ -8527,6 +8983,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            to: BTreeMap::new(),
+            after_row: None,
+            resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
             arm: Arm::default(),
@@ -8712,6 +9171,7 @@ mod tests {
                 design_id: "ibex.minimal".into(),
                 cells_estimate: 20_000,
                 status: Status::Ok,
+                to: None,
                 failed_step: None,
                 first_error: None,
                 error_code: None,
@@ -8771,6 +9231,7 @@ mod tests {
                 loadavg_end: "1.10 2.00 3.00".into(),
                 log_dir: "out/corpus/x/ibex.minimal".into(),
             }],
+            missing: Vec::new(),
             skipped: vec![Skipped {
                 design_id: "redmule.default".into(),
                 reason: "100M cells is above --max-size 5M".into(),
@@ -8853,7 +9314,7 @@ mod tests {
                 let p = b.plan("sky130", &v.id, &all).unwrap();
                 assert_eq!(
                     p.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
-                    ["synth_place", "cts", "route"]
+                    ["elaborate", "synth", "place", "cts", "route"]
                 );
                 seen += 1;
             }
@@ -8865,10 +9326,101 @@ mod tests {
         let p = b.plan("sky130", "ibex.full", &all).unwrap();
         let of = budget::stage_of(&p, &all);
         let at = |n: &str| of[all.iter().position(|s| *s == n).unwrap()];
-        assert_eq!((at("legalize_new"), at("cts_check")), (0, 1));
-        assert_eq!((at("def"), at("groute"), at("routed_def")), (1, 2, 2));
-        assert_eq!((at("droute"), at("timing_route")), (2, 2));
+        assert_eq!((at("legalize_new"), at("cts_check")), (2, 3));
+        assert_eq!((at("def"), at("groute"), at("routed_def")), (3, 4, 4));
+        assert_eq!((at("droute"), at("timing_route")), (4, 4));
+        // The frontend, the synthesis and the placement are stages of their own.
+        assert_eq!(
+            (at("elaborate"), at("constraints"), at("lower"), at("verilog")),
+            (0, 1, 1, 1)
+        );
+        assert_eq!((at("flatten"), at("global")), (2, 2));
         assert_eq!(stage_of("timing_route"), Some("routing"));
+    }
+
+    #[test]
+    fn a_run_to_a_stage_ends_with_its_last_step() {
+        let b = budget::Budgets::load().unwrap();
+        let all = steps_with(true, true, MacroFlow::None, true);
+        let last = |stage: &str| b.last_step(stage, &all).unwrap();
+        assert_eq!(last("elaborate"), "elaborate");
+        assert_eq!(last("synth"), "verilog");
+        assert_eq!(last("place"), "legalize_new");
+        assert_eq!(last("cts"), "def");
+        assert_eq!(Some(last("route")), all.last().copied());
+        // The step after the last step of a stage is the first of the next.
+        for (stage, next) in [
+            ("elaborate", "constraints"),
+            ("synth", "flatten"),
+            ("place", "cts_check"),
+            ("cts", "groute"),
+        ] {
+            let k = all.iter().position(|s| *s == last(stage)).unwrap();
+            assert_eq!(all[k + 1], next, "{stage}");
+        }
+        // A flow without clock tree and routing steps has the stages it has: placement runs to the end.
+        let placed = steps_with(false, false, MacroFlow::None, false);
+        let end = b.last_step("place", &placed).unwrap();
+        assert_eq!(Some(end), placed.last().copied());
+        let e = b.last_step("route", &placed).unwrap_err().to_string();
+        assert_eq!(e, "the flow has no stage `route`: it has no step `groute`");
+        assert_eq!(b.last_stage(&placed), Some("place"));
+        assert_eq!(b.last_stage(&all), Some("route"));
+        let e = b.last_step("tape_out", &all).unwrap_err().to_string();
+        assert!(e.contains("the stages are elaborate, synth, place, cts, route"), "{e}");
+        // The stages come in the order of the flow.
+        assert!(b.before("synth", "place").unwrap() && !b.before("route", "cts").unwrap());
+    }
+
+    #[test]
+    fn the_budgets_of_a_run_to_a_stage_are_those_of_the_stages_it_has() {
+        let b = budget::Budgets::load().unwrap();
+        let all = steps_with(true, true, MacroFlow::None, true);
+        let k = all.iter().position(|s| *s == "verilog").unwrap();
+        let p = b.plan("sky130", "ibex.minimal", &all[..=k]).unwrap();
+        assert_eq!(
+            p.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["elaborate", "synth"]
+        );
+        let p = b.plan("sky130", "ibex.minimal", &all[..3]).unwrap();
+        assert_eq!(p.len(), 1);
+    }
+
+    #[test]
+    fn the_notes_of_the_summary_count_the_designs_by_the_stage_asked_and_the_missing_ones() {
+        let mut s = sweep();
+        let mut a = empty_row();
+        a.design_id = "pulp/a.x".to_owned();
+        a.to = Some("synth".to_owned());
+        let mut b = a.clone();
+        b.design_id = "pulp/b.y".to_owned();
+        b.status = Status::Timeout;
+        let mut c = a.clone();
+        c.design_id = "pulp/c.z".to_owned();
+        c.to = Some("route".to_owned());
+        s.rows = vec![a, b, c];
+        // `b` timed out at a step; no issue is known for the class, so the summary names it.
+        s.rows[1].failed_step = Some("synth_check".to_owned());
+        s.issues.clear();
+        assert_eq!(
+            s.notes(),
+            [
+                "Ok up to the stage asked: route 1 of 1, synth 1 of 2",
+                "New failures, no issue yet: 1 (pulp/b.y synth_check/timeout)"
+            ]
+        );
+        s.issues.insert("synth_check/timeout".to_owned(), 7);
+        assert_eq!(s.notes().len(), 1);
+        s.missing = vec!["pulp/d.w".to_owned(), "pulp/e.v".to_owned()];
+        assert_eq!(
+            s.notes()[1],
+            "Not run, the job was stopped: 2 designs (pulp/d.w, pulp/e.v)"
+        );
+        // A sweep that ended has no line about missing designs.
+        s.missing.clear();
+        assert_eq!(s.notes().len(), 1);
+        let text = s.text().unwrap();
+        assert!(!text.contains("\"missing\""), "{text}");
     }
 
     #[test]
@@ -9283,6 +9835,9 @@ mod tests {
             compare: true,
             extra_sets: Vec::new(),
             stop_after: None,
+            to: BTreeMap::new(),
+            after_row: None,
+            resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
             arm: Arm::default(),
@@ -9809,6 +10364,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            to: BTreeMap::new(),
+            after_row: None,
+            resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
             arm: Arm::default(),
@@ -10014,6 +10572,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            to: BTreeMap::new(),
+            after_row: None,
+            resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
             arm: Arm::default(),
@@ -10112,6 +10673,9 @@ mod tests {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
+            to: BTreeMap::new(),
+            after_row: None,
+            resume: false,
             front: FrontMode::Off,
             front_at: Vec::new(),
             arm: Arm::default(),

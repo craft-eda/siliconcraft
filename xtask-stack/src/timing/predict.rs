@@ -1305,6 +1305,9 @@ fn start_run(root: &Path, design: &str, ps: u64, threads: usize) -> Result<PathB
     crate::pulp::pnr::run(
         root,
         &Options {
+            to: std::collections::BTreeMap::new(),
+            after_row: None,
+            resume: false,
             variants: vec![design.to_owned()],
             max_cells: u64::MAX,
             max_size: "no limit".to_owned(),

@@ -502,6 +502,7 @@ pub(super) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     );
     let (rows, searches) = front_run::split(done);
     let mut sweep = Sweep {
+        missing: Vec::new(),
         schema_version: super::SCHEMA_VERSION,
         id: sweep_id,
         target_id: target_id.to_owned(),

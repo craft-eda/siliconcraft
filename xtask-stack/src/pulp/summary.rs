@@ -26,6 +26,7 @@ pub(crate) fn markdown(
     file: &str,
     prev: Option<&[(String, String)]>,
     new: &[(String, String)],
+    notes: &[String],
 ) -> String {
     let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
     for (_, status) in new {
@@ -66,6 +67,9 @@ pub(crate) fn markdown(
             s.pop();
         }
     }
+    for n in notes {
+        let _ = write!(s, "\n{n}\n");
+    }
     s
 }
 
@@ -76,6 +80,7 @@ pub(crate) fn write(
     target_id: &str,
     written: &Path,
     new: &[(String, String)],
+    notes: &[String],
     read: Reader,
 ) -> Result<()> {
     let name = written
@@ -90,7 +95,7 @@ pub(crate) fn write(
         }
         None => None,
     };
-    let text = markdown(target_id, &name, prev.as_deref(), new);
+    let text = markdown(target_id, &name, prev.as_deref(), new, notes);
     std::fs::write(out, text).with_context(|| format!("cannot write {}", out.display()))?;
     println!("wrote {}", out.display());
     Ok(())
@@ -111,7 +116,7 @@ mod tests {
         let prev = p(&[("a", "ok"), ("b", "ok"), ("c", "timeout")]);
         let new = p(&[("a", "ok"), ("b", "error"), ("c", "ok")]);
         assert_eq!(
-            markdown("sc-pnr-sky130", "f.json", Some(&prev), &new),
+            markdown("sc-pnr-sky130", "f.json", Some(&prev), &new, &[]),
             "### sc-pnr-sky130\n\nResult file: `f.json`\n\n| error | ok |\n| --- | --- |\n| 1 | 2 |\n\nNewly ok: c\nNo longer ok: b\n"
         );
     }
@@ -120,7 +125,7 @@ mod tests {
     fn summary_first_run() {
         let new = p(&[("a", "ok"), ("b", "timeout")]);
         assert_eq!(
-            markdown("t", "f.json", None, &new),
+            markdown("t", "f.json", None, &new, &[]),
             "### t\n\nResult file: `f.json`\n\n| ok | timeout |\n| --- | --- |\n| 1 | 1 |\n"
         );
     }
@@ -130,7 +135,7 @@ mod tests {
         let prev = p(&[("a", "ok")]);
         let new = p(&[("a", "ok"), ("z", "ok")]);
         assert_eq!(
-            markdown("t", "f", Some(&prev), &new),
+            markdown("t", "f", Some(&prev), &new, &[]),
             "### t\n\nResult file: `f`\n\n| ok |\n| --- |\n| 2 |\n"
         );
     }
@@ -158,6 +163,7 @@ mod tests {
             "sc-pnr-sky130",
             &written,
             &p(&[("a", "ok")]),
+            &[],
             read,
         )
         .unwrap();

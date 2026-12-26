@@ -446,6 +446,83 @@ fn plain_list(s: &Sweep, uploads: &[Upload]) -> Option<String> {
     (!list.is_empty()).then_some(list)
 }
 
+/// The key prefix of the rows of the nightly sweep of commit `sha`.
+fn rows_prefix(sha: &str) -> String {
+    format!("{ROOT_PREFIX}rows/{sha}")
+}
+
+/// The files of a running sweep that the bucket keeps: its head and its rows
+/// (`pulp::pnr::rows`).
+const ROW_FILES: [&str; 2] = ["sweep-head.json", "rows.jsonl"];
+
+/// The direction of `bench rows`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Way {
+    /// Copy the head and the rows of the run folder to the bucket.
+    Up,
+    /// Copy them from the bucket to the run folder; nothing in the bucket is no error.
+    Down,
+}
+
+#[derive(Args)]
+pub struct RowsOptions {
+    #[arg(value_enum)]
+    pub way: Way,
+    /// The commit the sweep runs on: the rows of the sweep are under its name.
+    #[arg(long)]
+    pub sha: String,
+    /// The run folder of the sweep.
+    #[arg(long, value_name = "DIR")]
+    pub dir: PathBuf,
+    /// The S3 endpoint.
+    #[arg(long, default_value = ENDPOINT)]
+    pub endpoint: String,
+    /// An HTTP proxy for rclone only.
+    #[arg(long, value_name = "URL")]
+    pub proxy: Option<String>,
+}
+
+/// The arguments of the copy of `bench rows`: the two files of the run folder, without the rest
+/// of it, to or from the key prefix of the commit.
+#[must_use]
+pub fn rows_args(o: &RowsOptions) -> Vec<String> {
+    let local = o.dir.to_string_lossy().into_owned();
+    let remote = format!("{}/{}", remote(&o.endpoint), rows_prefix(&o.sha));
+    let (src, dst) = match o.way {
+        Way::Up => (local, remote),
+        Way::Down => (remote, local),
+    };
+    let mut args = vec!["copy".to_owned(), src, dst];
+    for f in ROW_FILES {
+        args.push("--include".to_owned());
+        args.push(f.to_owned());
+    }
+    args
+}
+
+/// Copies the head and the rows of a sweep to or from the bucket (`bench rows`). The nightly
+/// runs it after each design, so a lost machine has handed over what it finished, and before the
+/// sweep, so a new machine takes the rows of the lost one.
+///
+/// # Errors
+/// A missing credential or a failed copy.
+pub fn rows(o: &RowsOptions) -> Result<()> {
+    let key_id = credential("NAS_S3_ACCESS_KEY_ID")?;
+    let secret_key = credential("NAS_S3_SECRET_ACCESS_KEY")?;
+    if o.way == Way::Down {
+        std::fs::create_dir_all(&o.dir).context("cannot make the run folder")?;
+    }
+    match rclone(&rows_args(o), &key_id, &secret_key, o.proxy.as_deref()) {
+        // `rclone copy` of a prefix with no object is "directory not found" (exit code 3): the
+        // first attempt of a sweep has nothing to take.
+        Err(e) if o.way == Way::Down && format!("{e}").contains("exit status: 3") => {
+            println!("no rows in the bucket for {}", o.sha);
+            Ok(())
+        }
+        r => r,
+    }
+}
+
 /// Runs the command.
 ///
 /// # Errors
@@ -521,6 +598,34 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rows_options(way: Way) -> RowsOptions {
+        RowsOptions {
+            way,
+            sha: "abc123".to_owned(),
+            dir: PathBuf::from("/run/x"),
+            endpoint: "http://nas:3900".to_owned(),
+            proxy: None,
+        }
+    }
+
+    #[test]
+    fn the_rows_go_to_the_prefix_of_the_commit_and_only_the_two_files_move() {
+        let up = rows_args(&rows_options(Way::Up));
+        assert_eq!(up[0], "copy");
+        assert_eq!(up[1], "/run/x");
+        assert!(
+            up[2].ends_with(":siliconcraft/ci/nightly/rows/abc123"),
+            "{}",
+            up[2]
+        );
+        assert_eq!(
+            up[3..],
+            ["--include", "sweep-head.json", "--include", "rows.jsonl"]
+        );
+        let down = rows_args(&rows_options(Way::Down));
+        assert_eq!((down[1].as_str(), down[2].as_str()), (up[2].as_str(), "/run/x"));
+    }
 
     fn tree(root: &Path) {
         let files = [

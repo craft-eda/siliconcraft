@@ -6,6 +6,10 @@
 //! variant takes the budget of its own entry (`[kit.<kit>.variant."<id>".<stage>]`) or else the
 //! default of the kit (`[kit.<kit>.default.<stage>]`); a stage that the flow runs and that has
 //! neither is an error naming both levers. No budget is ever made up by the harness.
+//!
+//! The stages are also the stops of a run (`--to <stage>`, `bench/corpus/nightly.toml`): a run
+//! to a stage ends with the last step of the stage, the step before the first step of the next
+//! one. The stages are listed in the order of the flow.
 
 use std::collections::BTreeMap;
 
@@ -17,6 +21,14 @@ pub(crate) const BUDGETS: &str = "bench/corpus/pnr-budgets.toml";
 
 /// The text of [`BUDGETS`], compiled in.
 const BUDGETS_TOML: &str = include_str!("../../../bench/corpus/pnr-budgets.toml");
+
+/// The first stage of the flow that has a floorplan: the stages before it need no die, no macro
+/// placement and no chip floorplan.
+pub(crate) const PLACE: &str = "place";
+
+/// The stage that ends with the elaboration: it needs no constraints, no clock period and no
+/// views of the memory macros.
+pub(crate) const ELABORATE: &str = "elaborate";
 
 /// One stage: its name and its first step.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -154,6 +166,53 @@ impl Budgets {
             }
         }
         Ok(b)
+    }
+
+    /// The position of the stage `name` in the flow.
+    ///
+    /// # Errors
+    /// No stage of this name; the message lists the names.
+    pub(crate) fn rank(&self, name: &str) -> Result<usize> {
+        self.stage.iter().position(|s| s.name == name).ok_or_else(|| {
+            let names: Vec<&str> = self.stage.iter().map(|s| s.name.as_str()).collect();
+            anyhow::anyhow!(
+                "`{name}` is no stage of {BUDGETS}; the stages are {}",
+                names.join(", ")
+            )
+        })
+    }
+
+    /// Whether the stage `a` comes before the stage `b` (both are stages of the file).
+    pub(crate) fn before(&self, a: &str, b: &str) -> Result<bool> {
+        Ok(self.rank(a)? < self.rank(b)?)
+    }
+
+    /// The last step of the stage `name` in a flow of `steps`: the step before the first step of
+    /// the next stage that the flow has, or the last step of the flow.
+    ///
+    /// # Errors
+    /// No such stage, or the flow does not have its first step.
+    pub(crate) fn last_step<'a>(&self, name: &str, steps: &[&'a str]) -> Result<&'a str> {
+        let at = self.rank(name)?;
+        let first = &self.stage[at].first;
+        let Some(start) = steps.iter().position(|s| s == first) else {
+            bail!("the flow has no stage `{name}`: it has no step `{first}`");
+        };
+        let end = self.stage[at + 1..]
+            .iter()
+            .filter_map(|s| steps.iter().position(|t| *t == s.first))
+            .find(|k| *k > start)
+            .unwrap_or(steps.len());
+        Ok(steps[end - 1])
+    }
+
+    /// The last stage that a flow of `steps` has (the stage of its last step), if it has one.
+    pub(crate) fn last_stage(&self, steps: &[&str]) -> Option<&str> {
+        self.stage
+            .iter()
+            .rev()
+            .find(|s| steps.contains(&s.first.as_str()))
+            .map(|s| s.name.as_str())
     }
 
     /// The stages of a flow of `steps` for `variant` on `kit`, in order, with their budgets:
@@ -462,20 +521,34 @@ margin = 1.2
     }
 
     #[test]
-    fn ibex_minimal_has_its_own_budgets() {
+    fn ibex_minimal_has_its_own_place_and_route_budgets_and_the_defaults_elsewhere() {
         let b = Budgets::load().unwrap();
-        let p = b
-            .plan("sky130", "ibex.minimal", &["load", "cts_check", "groute"])
-            .unwrap();
+        let steps = ["load", "constraints", "flatten", "cts_check", "groute"];
+        let p = b.plan("sky130", "ibex.minimal", &steps).unwrap();
         // The values are the rows of the file, never numbers of this test.
-        let rows = &b.kit["sky130"].variant["ibex.minimal"];
+        let own = &b.kit["sky130"].variant["ibex.minimal"];
+        let default = &b.kit["sky130"].default;
         assert_eq!(
             p.iter()
                 .map(|p| (p.name.as_str(), p.cpu_s, p.from))
                 .collect::<Vec<_>>(),
-            ["synth_place", "cts", "route"]
-                .map(|s| (s, rows[s].cpu_s(), "variant"))
-                .to_vec()
+            [
+                ("elaborate", default["elaborate"].cpu_s(), "default"),
+                ("synth", default["synth"].cpu_s(), "default"),
+                ("place", own["place"].cpu_s(), "variant"),
+                ("cts", default["cts"].cpu_s(), "default"),
+                ("route", own["route"].cpu_s(), "variant"),
+            ]
         );
+    }
+
+    #[test]
+    fn the_stages_of_the_committed_file_are_in_the_order_of_the_flow_and_have_defaults() {
+        let b = Budgets::load().unwrap();
+        let names: Vec<&str> = b.stage.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["elaborate", "synth", "place", "cts", "route"]);
+        for n in names {
+            assert!(b.kit["sky130"].default.contains_key(n), "no default for {n}");
+        }
     }
 }

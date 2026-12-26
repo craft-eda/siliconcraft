@@ -248,6 +248,7 @@ mod tests {
     /// The text of a pnr result for `commit`.
     fn pnr_text(stamp: &str, commit: &str, dirty: bool) -> String {
         pnr::Sweep {
+            missing: Vec::new(),
             schema_version: pnr::SCHEMA_VERSION,
             id: format!("{stamp}-sc-pnr-sky130"),
             target_id: pnr::target(Kit::Sky130).into(),
