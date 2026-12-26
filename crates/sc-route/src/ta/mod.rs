@@ -57,14 +57,14 @@ mod tests;
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_drc::Store;
-use sc_drc::rules::CutRule;
+use sc_drc::rules::{Axis, CutRule, SpacingPair};
 use sc_kernel::{Job, try_map};
 
 use self::assign::Worker;
 use self::cost::{Bx, Fixed, Kind};
 use self::iroute::Guides;
 use crate::codes::NO_TRACK_IN_GCELL;
-use crate::detailed::graph::Kit;
+use crate::detailed::graph::{Beside, Kit, table_gaps};
 use crate::detailed::prep::{NetGuide, guide_of};
 use crate::detailed::{DetailedInput, DetailedOptions, choose_vias, kit_of};
 
@@ -298,6 +298,33 @@ impl<'a> Shared<'a> {
             .classic_spacing(lib, i64::from(w1), i64::from(w2), i64::from(prl), true) as i32
     }
 
+    /// The gaps across and along the tracks of layer `l` that its `LEF58_SPACINGTABLE` tables
+    /// ask for between a shape `b` in the frame of the layer, of length `length` along the
+    /// tracks when known, and another of width `width` with the extent `other_across` across
+    /// them; `None` when the layer has no table.
+    pub fn table_gaps(
+        &self,
+        l: usize,
+        b: Bx,
+        length: Option<i32>,
+        width: i32,
+        other_across: i32,
+    ) -> Option<[i32; 2]> {
+        let h = self.horizontal[l];
+        let (low, high) = b.across(h);
+        let (left, right) = b.along(h);
+        let pair = Beside {
+            width: [i64::from(b.min_dxdy()), i64::from(width)],
+            across: [Some(i64::from(high - low)), Some(i64::from(other_across))],
+            along: [length.map(i64::from), None],
+            run: [
+                Some(i64::from(right - left)),
+                Some(i64::from((high - low).min(other_across))),
+            ],
+        };
+        table_gaps(self.kit.tech, usize::from(self.kit.layers[l].lib), h, &pair)
+    }
+
     fn has_min_spacing(&self, l: usize) -> bool {
         let lib = usize::from(self.kit.layers[l].lib);
         self.kit
@@ -321,6 +348,11 @@ impl<'a> Shared<'a> {
         if self.has_min_spacing(l) {
             bloat = self.spacing(l, obj_width, width, prl);
         }
+        // A fixed shape is bloated by one distance in both directions.
+        let length = if h { b.dx() } else { b.dy() };
+        if let Some([across, along]) = self.table_gaps(l, b, Some(length), width, width) {
+            bloat = bloat.max(across).max(along);
+        }
         bloat + width / 2
     }
 
@@ -328,6 +360,15 @@ impl<'a> Shared<'a> {
     pub fn obs_via_bloat(&self, l: usize, pad: Bx, b: Bx) -> i32 {
         let via_w = pad.min_dxdy();
         let mut bloat = self.spacing(l, b.min_dxdy(), via_w, via_w);
+        let h = self.horizontal[l];
+        let (length, pad_across) = if h {
+            (b.dx(), pad.dy())
+        } else {
+            (b.dy(), pad.dx())
+        };
+        if let Some([across, along]) = self.table_gaps(l, b, Some(length), via_w, pad_across) {
+            bloat = bloat.max(across).max(along);
+        }
         let (eol_w, eol_s) = self.dr_eol[l];
         if via_w < eol_w {
             bloat = bloat.max(eol_s);
@@ -417,12 +458,22 @@ impl<'a> Shared<'a> {
         let mut out = Vec::new();
         let dw = kit.layers[l].width;
         let con = |layer: usize, w: i32, prl: i32| -> Option<i32> {
-            let t = kit.tech.layers.get(usize::from(kit.layers[layer].lib))?;
-            if let Some(tab) = &t.prl {
+            let lib = usize::from(kit.layers[layer].lib);
+            let t = kit.tech.layers.get(lib)?;
+            let classic = if let Some(tab) = &t.prl {
                 Some(tab.find(i64::from(w), i64::from(prl)))
             } else {
                 t.plain
-            }
+            };
+            // The vias join wires, so neither span lengths nor the run length are known.
+            let axis = if dir_x { Axis::X } else { Axis::Y };
+            let q = SpacingPair::unknown(axis, i64::from(w), i64::from(w));
+            let table = kit
+                .tech
+                .table_spacing(lib, &q)
+                .map(|r| r.largest() as i32)
+                .filter(|&s| s > 0);
+            classic.max(table)
         };
         let fat = if dir_x {
             here.dy() > dw

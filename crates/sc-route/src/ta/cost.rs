@@ -409,6 +409,14 @@ pub(super) enum Slot {
     Cut(usize),
 }
 
+/// The largest gap along a track that the table gaps `[across, along]` keep free on a track
+/// `d` across from a shape; `None` when the track is clear of it.
+fn table_reach(table: Option<[i32; 2]>, d: i32) -> Option<i32> {
+    let [across, along] = table?;
+    let near = (across > 0 || along > 0) && (d < across || (d == 0 && along > 0));
+    near.then(|| (along - 1).max(0))
+}
+
 impl Worker<'_> {
     /// The layer whose tracks the costs of cut `p` are on, and whether the cut is above it.
     pub fn follow(&self, p: usize) -> (usize, bool) {
@@ -501,19 +509,24 @@ impl Worker<'_> {
         let bloat_sq = i64::from(bloat) * i64::from(bloat);
         let (low, high) = b.across(h);
         let (left, right) = b.along(h);
-        let (i1, i2) = self.track_span(l, low - bloat - hw2 + 1, high + bloat + hw2 - 1);
+        let table = self.sh.table_gaps(l, b, None, width2, width2);
+        let span = bloat.max(table.map_or(0, |t| t[0]));
+        let (i1, i2) = self.track_span(l, low - span - hw2 + 1, high + span + hw2 - 1);
         let mut i = i1;
         while i <= i2 {
             let tl = self.stores[l].as_ref().map_or(0, |s| s.tracks[i as usize]);
             let dy = (low.max(tl - hw2) - high.min(tl + hw2)).max(0);
             i += 1;
-            if dy >= bloat {
+            let classic = (dy < bloat).then(|| {
+                let mut x = ((bloat_sq - i64::from(dy) * i64::from(dy)) as f64).sqrt() as i32;
+                if i64::from(x) * i64::from(x) + i64::from(dy) * i64::from(dy) == bloat_sq {
+                    x = (x - 1).max(0);
+                }
+                x
+            });
+            let Some(max_x) = classic.max(table_reach(table, dy)) else {
                 continue;
-            }
-            let mut max_x = ((bloat_sq - i64::from(dy) * i64::from(dy)) as f64).sqrt() as i32;
-            if i64::from(max_x) * i64::from(max_x) + i64::from(dy) * i64::from(dy) == bloat_sq {
-                max_x = (max_x - 1).max(0);
-            }
+            };
             self.put(
                 Slot::Planar(l),
                 (i - 1) as usize,
@@ -570,7 +583,9 @@ impl Worker<'_> {
         );
         let (blo, bhi) = b.across(h);
         let (vlo, vhi) = vb.across(h);
-        let (i1, i2) = self.track_span(follow, blo - bloat - vhi + 1, bhi + bloat - vlo - 1);
+        let table = self.sh.table_gaps(l, b, None, width2, vhi - vlo);
+        let span = bloat.max(table.map_or(0, |t| t[0]));
+        let (i1, i2) = self.track_span(follow, blo - span - vhi + 1, bhi + span - vlo - 1);
         let mut i = i1;
         while i <= i2 {
             let tl = self.stores[follow]
@@ -609,14 +624,17 @@ impl Worker<'_> {
             };
             let req = self.sh.spacing(l, width1, width2, prl);
             let d = if h { dy } else { dx };
-            if d >= req {
+            let classic = (d < req).then(|| {
+                let req_sq = i64::from(req) * i64::from(req);
+                let mut x = ((req_sq - i64::from(d) * i64::from(d)) as f64).sqrt() as i32;
+                if i64::from(x) * i64::from(x) + i64::from(d) * i64::from(d) == req_sq {
+                    x = (x - 1).max(0);
+                }
+                x
+            });
+            let Some(max_x) = classic.max(table_reach(table, d)) else {
                 continue;
-            }
-            let req_sq = i64::from(req) * i64::from(req);
-            let mut max_x = ((req_sq - i64::from(d) * i64::from(d)) as f64).sqrt() as i32;
-            if i64::from(max_x) * i64::from(max_x) + i64::from(d) * i64::from(d) == req_sq {
-                max_x = (max_x - 1).max(0);
-            }
+            };
             let (al, ar) = b.along(h);
             let (vl, vr) = vb.along(h);
             self.put(

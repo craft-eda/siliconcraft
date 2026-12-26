@@ -17,6 +17,11 @@ pub(crate) fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
 
 /// `li` (0, vertical, below the range), `mcon` (1), `m1` (2, horizontal), `v1` (3), `m2` (4).
 pub(crate) fn tech() -> Tech {
+    tech_with(|_| {})
+}
+
+/// [`tech`] with what `f` sets in the rules.
+fn tech_with(f: impl FnOnce(&mut [LayerRules])) -> Tech {
     let l = |name: &str, kind, direction| Layer {
         name: name.to_owned(),
         kind,
@@ -43,6 +48,7 @@ pub(crate) fn tech() -> Tech {
             rule: SpacingRule::Plain,
         });
     }
+    f(&mut rules);
     Tech::new(&layers, &rules, 1000, 1).0
 }
 
@@ -423,4 +429,46 @@ fn the_marks_of_the_pin_lookup_equal_a_scan_over_every_pin_node() {
     let want: Vec<_> = want.iter().map(|m| (m.short, m.space)).collect();
     assert!(want.iter().any(|m| m.1 != EMPTY));
     assert_eq!(got, want);
+}
+
+#[test]
+fn a_spacing_table_marks_a_pin_node_on_the_axis_it_is_for() {
+    use sc_db::library::{RoutingSpacingTable, RoutingTableKind, SpanLengthRow, SpanLengthTable};
+    // 300 across the wires of `li` and `m1` (below and above the cut), 100 along them.
+    let table = RoutingSpacingTable {
+        wrong_direction: false,
+        same_mask: false,
+        except_eol: None,
+        kind: RoutingTableKind::DirectionalSpanLength(SpanLengthTable {
+            exact_span_lengths: Vec::new(),
+            prl: vec![0],
+            rows: vec![SpanLengthRow {
+                span_length: 0,
+                allowance: None,
+                exact_self: None,
+                eol: None,
+                spacing: vec![300],
+            }],
+        }),
+    };
+    let t = tech_with(|r| {
+        for l in [0, 2] {
+            r[l].routing_spacing_tables = vec![table.clone()];
+        }
+    });
+    let i = input();
+    let kit = kit(&t, &i);
+    // The pads are 450..550 about the point. `li` is vertical, so across it is x; across `m1`
+    // is y.
+    for (lib, across, along) in [
+        (0, rect(849, 450, 949, 550), rect(450, 849, 550, 949)),
+        (2, rect(450, 849, 550, 949), rect(849, 450, 949, 550)),
+    ] {
+        let mut g = graph(&kit);
+        let k = g.add_pin(&kit, &i, 1, &term(500, 500)).unwrap() as usize;
+        g.mark_pins(&kit, lib, along, 7, false);
+        assert_eq!(g.marks.pin[k].space, EMPTY, "lib {lib}");
+        g.mark_pins(&kit, lib, across, 7, false);
+        assert_eq!(g.marks.pin[k].space, 7, "lib {lib}");
+    }
 }

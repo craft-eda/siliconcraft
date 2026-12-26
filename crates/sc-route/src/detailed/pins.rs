@@ -25,7 +25,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_core::geom::{Point, Rect};
 
-use super::graph::{EMPTY, Kit, PIN_SHORT, PIN_SPACE, WindowGraph, is_block, is_fixed, slot};
+use super::graph::{
+    EMPTY, Kit, PIN_SHORT, PIN_SPACE, WindowGraph, is_block, is_fixed, pad_gaps, slot,
+};
 use super::window::via_pad;
 use super::{DetailedInput, Terminal};
 
@@ -272,7 +274,7 @@ impl WindowGraph {
         let bound = if cut {
             kit.tech.cut_reach(usize::from(lib))
         } else {
-            kit.tech.max_spacing(usize::from(lib))
+            kit.tech.reach(usize::from(lib))
         };
         let across = self.pins.pad_reach.saturating_add(bound.max(0));
         let (x_lo, x_hi) = (rect.lo.x - reach, rect.hi.x + reach);
@@ -303,19 +305,17 @@ impl WindowGraph {
                 {
                     continue;
                 }
-                let (pw, rw) = (
-                    pad.rect.width().min(pad.rect.height()),
-                    rect.width().min(rect.height()),
-                );
-                let s = if cut {
-                    bound
+                let (sx, sy) = if cut {
+                    (bound, bound)
                 } else {
-                    kit.tech.classic_spacing(usize::from(lib), pw, rw, 0, true) as i32
+                    let l = usize::from(lib);
+                    let horizontal = kit.tech.layers[l].horizontal;
+                    pad_gaps(kit.tech, l, horizontal, pad.rect, rect)
                 };
-                let near = rect.lo.x - s < p.hi.x
-                    && p.lo.x < rect.hi.x + s
-                    && rect.lo.y - s < p.hi.y
-                    && p.lo.y < rect.hi.y + s;
+                let near = rect.lo.x - sx < p.hi.x
+                    && p.lo.x < rect.hi.x + sx
+                    && rect.lo.y - sy < p.hi.y
+                    && p.lo.y < rect.hi.y + sy;
                 if !near {
                     continue;
                 }

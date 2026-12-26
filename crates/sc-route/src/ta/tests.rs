@@ -10,6 +10,7 @@ use sc_drc::shape::rect;
 use sc_drc::{Class, Owner, Scope, Shape, Store, Tech};
 
 use super::assign::Worker;
+use super::cost::{Bx, Kind};
 use super::iroute::{IVia, Iroute, make_iroutes};
 use super::{NONE, Shared, State, strips_of};
 use crate::access::{AccessVia, Piece};
@@ -134,8 +135,19 @@ fn with_shared<R>(
     clock: &[bool],
     f: impl FnOnce(&Shared<'_>, &mut State) -> R,
 ) -> R {
+    with_shared_of(tech(), nets, shapes, clock, f)
+}
+
+/// [`with_shared`] on the technology `t`.
+fn with_shared_of<R>(
+    t: Tech,
+    nets: Vec<DetailedNet>,
+    shapes: Vec<Shape>,
+    clock: &[bool],
+    f: impl FnOnce(&Shared<'_>, &mut State) -> R,
+) -> R {
     let input = input(4, nets);
-    let store = Store::build(tech(), shapes, Scope::Routed).unwrap();
+    let store = Store::build(t, shapes, Scope::Routed).unwrap();
     let pairs = choose_vias(&input, store.tech()).unwrap();
     let kit = kit_of(&input, pairs, store.tech(), &options(), &mut Vec::new()).unwrap();
     let ng: Vec<NetGuide> = input.nets.iter().map(|n| guide_of(&kit, n)).collect();
@@ -500,4 +512,52 @@ fn the_strips_split_each_direction_into_fifty_cells_over_the_layers_of_that_dire
             [(0, 100_000), (100_000, 200_000), (200_000, 240_000)]
         );
     }
+}
+
+#[test]
+fn a_spacing_table_keeps_wires_and_fixed_shapes_further_across_the_tracks() {
+    use sc_db::library::{RoutingSpacingTable, RoutingTableKind, SpanLengthRow, SpanLengthTable};
+    let mut rules = vec![LayerRules::default(); 5];
+    // Across the tracks of `m1`: 350 between two wires, so two tracks (a gap of 300) are too few.
+    rules[0].routing_spacing_tables = vec![RoutingSpacingTable {
+        wrong_direction: false,
+        same_mask: false,
+        except_eol: None,
+        kind: RoutingTableKind::DirectionalSpanLength(SpanLengthTable {
+            exact_span_lengths: Vec::new(),
+            prl: vec![0],
+            rows: vec![SpanLengthRow {
+                span_length: 0,
+                allowance: None,
+                exact_self: None,
+                eol: None,
+                spacing: vec![350],
+            }],
+        }),
+    }];
+    let t = Tech::new(&lib_layers(), &rules, 1000, 1).0;
+    with_shared_of(t, pair(), Vec::new(), &[], |sh, _| {
+        let strips = strips_of(sh, true);
+        let a = ir(0, 0, 0, (1000, 3000), 0);
+        let b = ir(1, 1, 0, (1000, 3000), 0);
+        let mut w = Worker::build(sh, &strips[0], 0, vec![a, b]);
+        placed(&mut w, 0, 1100);
+        assert!(w.get_cost(1, 700).1 > 0);
+        assert_eq!(w.get_cost(1, 500), (0, 0));
+        // A supply rail 100 wide keeps the wire of default width the same way.
+        let rail = Bx {
+            x0: 0,
+            y0: 0,
+            x1: 8000,
+            y1: 100,
+        };
+        assert_eq!(sh.bloat_of(0, Kind::Supply, rail, true), 400);
+        let pad = Bx {
+            x0: -50,
+            y0: -50,
+            x1: 50,
+            y1: 50,
+        };
+        assert_eq!(sh.obs_via_bloat(0, pad, rail), 400);
+    });
 }

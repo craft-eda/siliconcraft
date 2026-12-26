@@ -30,6 +30,7 @@
 
 use sc_core::geom::{Point, Rect};
 use sc_drc::Tech;
+use sc_drc::rules::{Axis, Required, SpacingPair};
 
 /// The most nodes of a window: node indexes of a search stay below 2^31, and the arrays
 /// of a window stay small enough to allocate per thread.
@@ -949,8 +950,18 @@ impl WindowGraph {
         let lib = usize::from(info.lib);
         let w = i64::from(info.width);
         let hw = info.width / 2;
-        let side = kit.tech.classic_spacing(lib, w, rmin, r_along, true) as i32;
-        let end = kit.tech.classic_spacing(lib, w, rmin, 0, true) as i32;
+        let mut side = kit.tech.classic_spacing(lib, w, rmin, r_along, true) as i32;
+        let mut end = kit.tech.classic_spacing(lib, w, rmin, 0, true) as i32;
+        // A wire of the grid beside `rect` and in front of it; neither has a known length.
+        let wire = Beside {
+            width: [w, rmin],
+            across: [Some(w), Some(r_across)],
+            along: [None, None],
+            run: [Some(r_along), Some(w.min(r_across))],
+        };
+        if let Some([a, b]) = table_gaps(kit.tech, lib, info.horizontal, &wire) {
+            (side, end) = (side.max(a), end.max(b));
+        }
         // Wire steps.
         {
             let g = &self.grids[l];
@@ -1080,16 +1091,29 @@ impl WindowGraph {
         };
         let rmin = rect.width().min(rect.height());
         let w = i64::from(info.width);
-        let reach = kit.tech.max_spacing(lib);
+        let reach = kit.tech.reach(lib);
         let mut sites: Vec<(usize, usize, usize)> = Vec::new();
         self.ww_sites_near(kit, l, (al, ah, bl, bh), reach, |i, k, s| {
             sites.push((i, k, s));
         });
         let end = kit.tech.classic_spacing(lib, w, rmin, 0, true) as i32;
+        let r_across = i64::from(ah - al);
         for (i, k, site) in sites {
             let c = self.grids[l].ww[k] as usize;
             let (a0, a1, b0, b1) = self.ww_box(kit, l, i, c);
-            let side = kit.tech.classic_spacing(lib, w, rmin, i64::from(a1 - a0), true) as i32;
+            let run = i64::from(a1 - a0);
+            let mut side = kit.tech.classic_spacing(lib, w, rmin, run, true) as i32;
+            let mut end = end;
+            // The step can go on over more lines: its length across them is not known.
+            let step = Beside {
+                width: [w, rmin],
+                across: [None, Some(r_across)],
+                along: [Some(w), None],
+                run: [Some(w), Some(r_across)],
+            };
+            if let Some([across, along]) = table_gaps(kit.tech, lib, horizontal, &step) {
+                (end, side) = (end.max(across), side.max(along));
+            }
             let (gap_a, gap_b) = ((al - a1).max(a0 - ah), (bl - b1).max(b0 - bh));
             if gap_a < end && gap_b < side {
                 self.marks.put(slot(ww_kind(l, WW_SPACE), site), owner);
@@ -1155,6 +1179,84 @@ impl WindowGraph {
     }
 }
 
+/// Two shapes of one routing layer as the router knows them before it places them: each by its
+/// width and its extents across and along the wires of the layer, `None` when not known.
+pub(crate) struct Beside {
+    pub width: [i64; 2],
+    pub across: [Option<i64>; 2],
+    pub along: [Option<i64>; 2],
+    /// The longest run length the pair can have: at a gap across the wires, and at a gap
+    /// along them.
+    pub run: [Option<i64>; 2],
+}
+
+/// The gaps the `LEF58_SPACINGTABLE` tables of library layer `lib` ask the router to keep free
+/// between the two shapes of `b`: across the wires (horizontal or not) and along them, for a
+/// rectangle of free space. `None` when the layer has no table. A gap is at least what the two
+/// ask of shapes apart along both axes, and the window of a negative run length.
+pub(crate) fn table_gaps(
+    tech: &Tech,
+    lib: usize,
+    horizontal: bool,
+    b: &Beside,
+) -> Option<[i32; 2]> {
+    let along = Axis::along(horizontal);
+    let at = |axis: Axis, run: Option<i64>| {
+        let span = if axis == along { b.along } else { b.across };
+        let q = SpacingPair {
+            span,
+            run,
+            ..SpacingPair::unknown(axis, b.width[0], b.width[1])
+        };
+        tech.table_spacing(lib, &q).map(Required::largest)
+    };
+    let across_gap = at(along.other(), b.run[0])?;
+    let along_gap = at(along, b.run[1])?;
+    // Shapes apart along both axes have a run length below 0.
+    let corner = at(along.other(), Some(0))?.max(at(along, Some(0))?);
+    let window = if corner > 0 {
+        i64::from(tech.maxxy_reach(lib))
+    } else {
+        0
+    };
+    let gap = |g: i64| i32::try_from(g.max(corner).max(window)).unwrap_or(i32::MAX);
+    Some([gap(across_gap), gap(along_gap)])
+}
+
+/// The gaps along x and along y that a via pad `pad` on library layer `lib` keeps free to the
+/// metal `rect`. The pad may be joined to a wire of the layer, so its length along the wires
+/// is not known.
+pub(crate) fn pad_gaps(
+    tech: &Tech,
+    lib: usize,
+    horizontal: bool,
+    pad: Rect,
+    rect: Rect,
+) -> (i32, i32) {
+    let pw = pad.width().min(pad.height());
+    let rw = rect.width().min(rect.height());
+    let s = tech.classic_spacing(lib, pw, rw, 0, true) as i32;
+    let extents = |r: Rect| {
+        if horizontal {
+            (r.height(), r.width())
+        } else {
+            (r.width(), r.height())
+        }
+    };
+    let ((pad_across, _), (across, along)) = (extents(pad), extents(rect));
+    let pair = Beside {
+        width: [pw, rw],
+        across: [Some(pad_across), Some(across)],
+        along: [None, None],
+        run: [Some(along), Some(pad_across.min(across))],
+    };
+    let [mut a, mut b] = [s, s];
+    if let Some([x, y]) = table_gaps(tech, lib, horizontal, &pair) {
+        (a, b) = (a.max(x), b.max(y));
+    }
+    if horizontal { (b, a) } else { (a, b) }
+}
+
 /// Marks the via sites whose pad `pad` (about the site) comes too close to `rect` on the layer
 /// of `g`. With `below`, a site is the node on that lower layer at the same point.
 #[allow(
@@ -1172,11 +1274,9 @@ fn mark_sites(
     owner: u32,
     below: Option<&Grid>,
 ) {
-    let pw = pad.width().min(pad.height());
-    let rw = rect.width().min(rect.height());
-    let s = tech.classic_spacing(lib, pw, rw, 0, true) as i32;
-    let (x0, x1) = (rect.lo.x - s - pad.hi.x, rect.hi.x + s - pad.lo.x);
-    let (y0, y1) = (rect.lo.y - s - pad.hi.y, rect.hi.y + s - pad.lo.y);
+    let (sx, sy) = pad_gaps(tech, lib, horizontal, pad, rect);
+    let (x0, x1) = (rect.lo.x - sx - pad.hi.x, rect.hi.x + sx - pad.lo.x);
+    let (y0, y1) = (rect.lo.y - sy - pad.hi.y, rect.hi.y + sy - pad.lo.y);
     let (a0, a1, b0, b1) = if horizontal {
         (y0, y1, x0, x1)
     } else {
@@ -1322,7 +1422,18 @@ mod tests {
         forced: &[i32],
         f: impl FnOnce(&Kit<'_>, WindowGraph) -> T,
     ) -> T {
+        with_wrong_way_rules(|_| {}, points, forced, f)
+    }
+
+    /// [`with_wrong_way_forced`] with what `set` sets in the rules.
+    fn with_wrong_way_rules<T>(
+        set: impl FnOnce(&mut [LayerRules]),
+        points: &[(i32, i32)],
+        forced: &[i32],
+        f: impl FnOnce(&Kit<'_>, WindowGraph) -> T,
+    ) -> T {
         let (layers, mut rules) = tech_layers();
+        set(&mut rules);
         for r in [0, 2] {
             rules[r].spacing.push(Spacing {
                 min: 100,
@@ -1428,6 +1539,47 @@ mod tests {
         // on layer 0).
         g.forbid_vias_at(&kit, 1, Point { x: 350, y: 550 });
         assert!(!g.via_ok(n as usize) && !g.via_ok(up as usize));
+    }
+
+    #[test]
+    fn a_spacing_table_marks_a_wrong_way_step_on_the_axis_it_is_for() {
+        use sc_db::library::{
+            RoutingSpacingTable, RoutingTableKind, SpanLengthRow, SpanLengthTable,
+        };
+        // The step from y = 500 to 700 at x = 700 is the metal 650..750 by 450..750; plain
+        // spacing is 100. `m1` is horizontal: the table is for gaps along y, or with
+        // `WRONGDIRECTION` along x.
+        let marked = |wrong_direction, r: Rect| {
+            let table = RoutingSpacingTable {
+                wrong_direction,
+                same_mask: false,
+                except_eol: None,
+                kind: RoutingTableKind::DirectionalSpanLength(SpanLengthTable {
+                    exact_span_lengths: Vec::new(),
+                    prl: vec![0],
+                    rows: vec![SpanLengthRow {
+                        span_length: 0,
+                        allowance: None,
+                        exact_self: None,
+                        eol: None,
+                        spacing: vec![300],
+                    }],
+                }),
+            };
+            let set = |rules: &mut [LayerRules]| rules[0].routing_spacing_tables = vec![table];
+            with_wrong_way_rules(set, &[], &[], |kit, mut g| {
+                g.mark_metal(kit, 0, r, 5);
+                ww_mark(&g, |m| &m.space, 500, 700) == 5
+            })
+        };
+        let above = |gap| rect(650, 750 + gap, 750, 900 + gap);
+        let beside = |gap| rect(750 + gap, 560, 900 + gap, 640);
+        assert!(marked(false, above(299)));
+        assert!(!marked(false, above(300)));
+        assert!(!marked(false, beside(100)));
+        assert!(marked(true, beside(299)));
+        assert!(!marked(true, beside(300)));
+        assert!(!marked(true, above(100)));
     }
 
     /// The mark of the wrong-way step of `m1` at `x` from track `y` to the next kept track.

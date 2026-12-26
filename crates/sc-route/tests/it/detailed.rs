@@ -2667,3 +2667,62 @@ fn a_cancel_before_the_first_iteration_ended_keeps_nothing_and_is_the_cancel() {
     assert_eq!(d.code().as_str(), "KRN0003");
     assert_eq!(d.message, "job cancelled");
 }
+
+/// Invented `LEF58_SPACINGTABLE` tables on every routing layer: a parallel run of more than 600
+/// needs 150, so two long wires cannot lie on neighbouring tracks (100 apart), and two wires on
+/// one track need 150 between their ends.
+fn spacing_tables() -> Tech {
+    use sc_db::library::{RoutingSpacingTable, RoutingTableKind, SpanLengthRow, SpanLengthTable};
+    let table = |wrong_direction, kind| RoutingSpacingTable {
+        wrong_direction,
+        same_mask: false,
+        except_eol: None,
+        kind,
+    };
+    let beside = table(
+        false,
+        RoutingTableKind::ParallelRunLength {
+            lengths: vec![0, 600],
+            widths: vec![0],
+            spacing: vec![100, 150],
+            except_within: vec![None],
+        },
+    );
+    let ends = table(
+        true,
+        RoutingTableKind::DirectionalSpanLength(SpanLengthTable {
+            exact_span_lengths: Vec::new(),
+            prl: vec![0],
+            rows: vec![SpanLengthRow {
+                span_length: 0,
+                allowance: None,
+                exact_self: None,
+                eol: None,
+                spacing: vec![150],
+            }],
+        }),
+    );
+    tech(|r| {
+        for l in [0, 2, 4] {
+            r[l].routing_spacing_tables = vec![beside.clone(), ends.clone()];
+        }
+    })
+}
+
+#[test]
+fn routing_keeps_the_spacing_tables() {
+    let (mut i, _) = scatter();
+    i.nets.truncate(60);
+    let t = spacing_tables();
+    let spacing = |routed: &Tech| {
+        let r = pass(&i, &store_of(routed.clone(), Vec::new()), &cheap(30));
+        assert_eq!(r.opens, Vec::<u32>::new());
+        rules_of(&t, &i, &r)
+            .into_iter()
+            .filter(|v| v.0 == Rule::MetalSpacing)
+            .count()
+    };
+    assert_eq!(spacing(&t), 0);
+    // A router that does not read the tables leaves violations of them.
+    assert!(spacing(&tech(|_| {})) > 0);
+}
