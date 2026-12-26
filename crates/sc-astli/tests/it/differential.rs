@@ -17,7 +17,6 @@ use crate::sim::compare;
 /// The cases that are not equal, with what is found instead. A case that the lowering of the
 /// exchange refuses is not in it: there is nothing to compare with.
 const EXPECTED: &[(&str, &str)] = &[
-    ("arrays", "looser: 8 bits from arrays: port init_sel [0]"),
     (
         "case_xz_selector",
         "unsupported-construct: astli does not lower a `z` to hardware",
@@ -35,18 +34,6 @@ const EXPECTED: &[(&str, &str)] = &[
         "looser: 32 bits from cond_unknown_reach: port y_eq [0]",
     ),
     ("cycle_array_inject_local", "verifier: WRD0104"),
-    (
-        "ff_reset_net_op",
-        "unsupported-construct: astli does not lower an asynchronous reset to a value that is no constant to hardware",
-    ),
-    (
-        "ff_reset_unique_equal",
-        "unsupported-construct: astli does not lower an asynchronous reset to a value that is no constant to hardware",
-    ),
-    (
-        "ff_reset_var_const",
-        "unsupported-construct: astli does not lower an asynchronous reset to a value that is no constant to hardware",
-    ),
     (
         "hier_ref_block",
         "unsupported-construct: astli does not lower what astli gives no type to hardware",
@@ -131,10 +118,6 @@ const EXPECTED: &[(&str, &str)] = &[
         "unsupported-construct: astli does not lower a loop that no constant ends within 65,536 turns to hardware",
     ),
     (
-        "ops_arith",
-        "unsupported-construct: astli does not lower this expression to hardware",
-    ),
-    (
         "opt_enum_conv",
         "incompatible-type: a `logic [1:0]` does not convert to `e_t`",
     ),
@@ -159,20 +142,12 @@ const EXPECTED: &[(&str, &str)] = &[
         "unknown-definition: no module, interface or program is called `UNKNOWN_CELL`",
     ),
     (
-        "pow_loop",
-        "unsupported-construct: astli does not lower this expression to hardware",
-    ),
-    (
         "recursive_instance",
         "endless-instance: `u` is built more than 128 levels down, so the tree may never end",
     ),
     (
         "redefinition",
         "declared-twice: `v` is declared twice in one scope",
-    ),
-    (
-        "sign_ext_power",
-        "unsupported-construct: astli does not lower this expression to hardware",
     ),
     (
         "static_generate",
@@ -246,10 +221,7 @@ const EXPECTED: &[(&str, &str)] = &[
         "two_state_concat",
         "unsupported-construct: astli does not lower a `z` to hardware",
     ),
-    (
-        "two_state_x",
-        "unsupported-construct: astli does not lower a subroutine of a class or of another module to hardware",
-    ),
+    ("two_state_x", "looser: 7 bits from two_state_x: next qn"),
 ];
 
 fn tests_of_frontend() -> PathBuf {
