@@ -1,0 +1,4 @@
+subject = "feat(opt): a repair round of the placed restructuring builds the buffer trees of the failing roots again"
+date = "2026-12-27"
+text = "A repair round of the phase restructure of optimize first builds the buffer trees of the nets below slack 0 again, with no area bound (opt.restructure.repair_rebuffer, on by default), and the design-rule repair and the setup repair of the round follow; the round is kept or taken back with its trees. The numbers after the step timing_gp change in a run that misses its timing: on ibex.minimal (ASAP7 at 700 and 1000 ps) and cv32e40p.default (ASAP7 at 1000 ps) the worst slack after timing_legal is higher by 12.4 to 57.1 ps in all fifteen runs of five periods, the cell area grows by 0.3 to 1.5 % and the flow takes 23 to 31 % longer in the median pair. A run that meets its timing on the global placement is the same, as ibex.minimal on ASAP7 at 1600 ps and on sky130 at 8000 ps."
+stages = ["placement", "cts", "routing"]
