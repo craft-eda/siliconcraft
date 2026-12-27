@@ -78,8 +78,9 @@
 //!   behind a buffer, go behind one new buffer at the driver, sized for the target slew of the
 //!   buffer list, and the sinks of the band stay on the driver. The estimate reads the stage of
 //!   the driver with the buffer in place of those sinks. A split has no cone; it is picked by
-//!   its estimate and kept or taken back with its part, and a part with a split is held to the
-//!   design-rule count of the design. Not in a step that places its cells (`OPT0273`).
+//!   its estimate and kept or taken back with its part; the design rules of such a part are
+//!   compared by key on the nets around its cells, the nets it splits and the new nets. Not
+//!   in a step that places its cells (`OPT0273`); a library with no buffer for it is `OPT0279`.
 //!
 //! Parallel: the paths of step 1, the cells of step 2 and the offers of step 3 are one unit
 //! each (`map_range`, `try_map`: one small task per unit, so the threads steal and no thread
@@ -118,9 +119,10 @@ use serde::Serialize;
 
 use crate::buffering::place_changed::{emit_moves, place_cells};
 use crate::codes::{
-    BAND_NO_SLEW_BOUND, BAND_NO_WIDTH, BAND_SIZING_PASS, BAND_SIZING_SUMMARY, BAND_SPLIT_PLACED,
-    SIZING_PASS, SIZING_PLACE_FAILED, SIZING_PLACE_UNDO_FAILED, SIZING_PLACED_WORSE,
-    SIZING_SUMMARY, SIZING_UNDO_FAILED,
+    BAND_NO_SLEW_BOUND, BAND_NO_SPLIT_BUFFER, BAND_NO_WIDTH, BAND_PLACE_FAILED,
+    BAND_PLACE_UNDO_FAILED, BAND_PLACED_WORSE, BAND_SIZING_PASS, BAND_SIZING_SUMMARY,
+    BAND_SPLIT_PLACED, BAND_UNDO_FAILED, SIZING_PASS, SIZING_PLACE_FAILED,
+    SIZING_PLACE_UNDO_FAILED, SIZING_PLACED_WORSE, SIZING_SUMMARY, SIZING_UNDO_FAILED,
 };
 use crate::engine::legacy::{pruned_buffers, shortest_period};
 use crate::engine::moves::{TARGET_LOAD_FACTOR, room_ok};
@@ -290,8 +292,8 @@ impl SizeBand {
     ])
     .with_codes(&[
         "OPT0001", "OPT0002", "OPT0004", "OPT0020", "OPT0025", "OPT0026", "OPT0027", "OPT0044",
-        "OPT0056", "OPT0249", "OPT0252", "OPT0253", "OPT0254", "OPT0270", "OPT0271", "OPT0272",
-        "OPT0273", "OPT0274", "DB0225", "TIM0108", "TIM0401", "APP1426", "KRN0002", "KRN0003",
+        "OPT0056", "OPT0270", "OPT0271", "OPT0272", "OPT0273", "OPT0274", "OPT0275", "OPT0276",
+        "OPT0277", "OPT0278", "OPT0279", "DB0225", "TIM0108", "TIM0401", "APP1426", "KRN0002", "KRN0003",
     ])
     .with_phases(&[
         "size_band",
@@ -353,6 +355,8 @@ struct Band {
     /// The least rise of the worst slack of a pass that lets the passes go on, in percent of
     /// the shortest clock period; 0 for none.
     min_gain_pct: f64,
+    /// The knob asks for splits and the step places its cells, so no net is split (`OPT0273`).
+    placed_split: bool,
 }
 
 impl Mode {
@@ -689,12 +693,6 @@ fn body(
         faults: crate::recover::Faults::default(),
         timing: &mut timing,
     };
-    if band && legalize && sk.band_isolate > 0 {
-        cx.env.emit(Diagnostic::new(
-            BAND_SPLIT_PLACED,
-            "the band sizing splits no net in a step that places its cells (`legalize_changed`): a new buffer is put where its plan says, not on a site, so only cells are resized",
-        ));
-    }
     let mode = if band {
         Mode::Band(Band {
             pct: sk.band_pct,
@@ -709,6 +707,7 @@ fn body(
                 usize::try_from(sk.band_isolate).unwrap_or(0)
             },
             min_gain_pct: sk.band_min_gain_pct,
+            placed_split: legalize && sk.band_isolate > 0,
         })
     } else {
         Mode::Total
@@ -855,6 +854,12 @@ fn band_start(
     libs: &LibSet,
     st: &mut St,
 ) -> Result<Start, Diagnostic> {
+    if st.mode.band().is_some_and(|b| b.placed_split) {
+        cx.env.emit(Diagnostic::new(
+            BAND_SPLIT_PLACED,
+            "the band sizing splits no net in a step that places its cells (`legalize_changed`): a new buffer is put where its plan says, not on a site, so only cells are resized",
+        ));
+    }
     let band_ps = band_width(cx, run, st.mode.band().map(|b| b.pct))?;
     st.min_gain_ps = band_width(cx, run, st.mode.band().map(|b| b.min_gain_pct))?.unwrap_or(0.0);
     if band_ps.is_some_and(|w| w <= 0.0) {
@@ -1000,7 +1005,7 @@ fn width_of(period: Option<f64>, pct: f64) -> f64 {
 /// setup search reads it (`findBufferTargetSlews`: the pruned buffer list, each buffer at
 /// [`TARGET_LOAD_FACTOR`] times its input capacitance), the larger edge; `None` when the run
 /// holds no slew: another mode, the knob off, or a library that gives no buffer a slew (the
-/// note `OPT0275`). The buffers are that pruned list, the one list every step that inserts a
+/// note `OPT0272`). The buffers are that pruned list, the one list every step that inserts a
 /// buffer chooses from; empty when the run splits no net.
 fn slew_bound(
     cx: &mut Cx<'_>,
@@ -1039,7 +1044,19 @@ fn slew_bound(
     };
     let area = |c: LibCellId| libs.master(c).area_um2.unwrap_or(f64::INFINITY);
     pruned.sort_by(|&a, &b| area(a).total_cmp(&area(b)).then(a.cmp(&b)));
-    let bufs = if isolate { pruned } else { Vec::new() };
+    let bufs = if !isolate {
+        Vec::new()
+    } else if pruned.is_empty() || bound <= 0.0 {
+        // A split sizes its buffer to the target slew: with no buffer or no such slew there
+        // is none to choose, so no net is split, and the note says so.
+        cx.env.emit(Diagnostic::new(
+            BAND_NO_SPLIT_BUFFER,
+            "the band sizing splits no net: the library gives the passes no buffer with a target slew to put in front of the sinks above the band",
+        ));
+        Vec::new()
+    } else {
+        pruned
+    };
     if !slew {
         return Ok((None, bound, bufs));
     }
@@ -2146,8 +2163,12 @@ impl SplitCx<'_, '_> {
                 .tr
                 .slack(VertexId(sv), El::Late)
                 .is_none_or(|s| s[0].min(s[1]) >= top);
+            // A pin on the net and in its module: the plan of the split (`split_pins`) moves
+            // no other pin.
+            let inst = *d.pins.inst.get(q.raw());
             let free = *d.pins.net.get(q.raw()) == Some(net)
-                && !self.marks.inst(*d.pins.inst.get(q.raw()))
+                && *d.insts.parent.get(inst.raw()) == *d.nets.parent.get(net.raw())
+                && !self.marks.inst(inst)
                 && !tm.clock_net().is_member(VertexId(sv));
             if free && (self.all || (above && !on_path)) {
                 moved.push(j);
@@ -2462,25 +2483,18 @@ fn try_part(
     let steps: Vec<Step> = part.iter().flat_map(|p| p.steps.iter().copied()).collect();
     let insts: Vec<InstId> = steps.iter().map(|s| s.inst).collect();
     let around = cx.env.live.phase("around");
-    let nets = {
+    let mut nets = {
         let (view, _) = run.timing.placed(cx.db, &at, run.rules, &cx.env.job)?;
         nets_around(view.timer(), &snap, libs, &insts)
     };
-    let rules_before = run.rules_on(cx, &nets)?;
-    // The splits of the part. A split adds a buffer and a net, so the graph of the timer is
-    // numbered again and the key of a violation does not hold across the commit: a part with
-    // a split is held to the number of design-rule violations of the design.
-    let plans: Vec<crate::BufferPlan> = part
-        .iter()
-        .filter_map(|p| p.split.as_ref())
-        .filter_map(|i| split_pins(&snap.design, i.net, &i.pins, i.buffer, i.at))
-        .collect();
+    // The splits of the part. Every split has a plan: `SplitCx::movable` takes only pins on
+    // the net and in its module. A split adds a buffer and a net; the key of a violation is
+    // its pin, so the rules are compared by key across the commit: before on the nets around
+    // the resized cells and the nets that are split, after on those and the new nets of the
+    // pins that moved.
+    let (plans, moved) = split_plans(&snap, part, &mut nets);
     let splits = plans.len() as u64;
-    let all_before = if splits > 0 {
-        Some(all_rules(cx, run)?)
-    } else {
-        None
-    };
+    let rules_before = run.rules_on(cx, &nets)?;
     drop(around);
     let mark = an.mark(cx.db, &mut []);
     {
@@ -2502,16 +2516,18 @@ fn try_part(
     }
     let now = {
         let _p = cx.env.live.phase("sync");
+        if !moved.is_empty() {
+            let after = cx.db.snapshot();
+            let new = moved
+                .iter()
+                .filter_map(|q| *after.design.pins.net.get(q.raw()));
+            add_nets(&mut nets, new);
+        }
         run.judge(cx, &nets)?
     };
     st.row.syncs += 1;
     let harmed = hold_harm(&st.hold0, &now.hold, run.ripple_ps).endpoints;
-    let new_rules = match all_before {
-        Some(before) => {
-            usize::try_from(all_rules(cx, run)?.saturating_sub(before)).unwrap_or(usize::MAX)
-        }
-        None => now.rules.difference(&rules_before).count(),
-    };
+    let new_rules = now.rules.difference(&rules_before).count();
     let excess = slew_excess(cx, run, st)?;
     if st.faults.keep_worse || keeps(&now, &st.base, (excess, st.excess), new_rules, harmed) {
         an.release(cx.db, mark, &mut [])?;
@@ -2528,7 +2544,10 @@ fn try_part(
         let _p = cx.env.live.phase("undo");
         an.back_to(cx.db, mark, &mut []).map_err(|e| {
             Diagnostic::new(
-                SIZING_UNDO_FAILED,
+                match st.mode {
+                    Mode::Total => SIZING_UNDO_FAILED,
+                    Mode::Band(_) => BAND_UNDO_FAILED,
+                },
                 format!(
                     "a part of a pass of the {} could not be taken back: {}",
                     label(st.mode),
@@ -2574,6 +2593,34 @@ fn keeps_figures(
         && worst_holds
         && new_rules == 0
         && harmed == 0
+}
+
+/// The plans of the splits of `part` and the pins they move; the nets that are split join
+/// `nets`, the nets whose design rules the part is judged on.
+fn split_plans(
+    snap: &Snapshot,
+    part: &[Offer],
+    nets: &mut Vec<NetId>,
+) -> (Vec<crate::BufferPlan>, Vec<PinId>) {
+    let isolates: Vec<&Isolate> = part.iter().filter_map(|p| p.split.as_ref()).collect();
+    let plans: Vec<crate::BufferPlan> = isolates
+        .iter()
+        .filter_map(|i| split_pins(&snap.design, i.net, &i.pins, i.buffer, i.at))
+        .collect();
+    debug_assert_eq!(plans.len(), isolates.len(), "a split with no plan");
+    add_nets(nets, isolates.iter().map(|i| i.net));
+    let moved = isolates
+        .iter()
+        .flat_map(|i| i.pins.iter().copied())
+        .collect();
+    (plans, moved)
+}
+
+/// Adds `new` to the sorted set of nets `nets`.
+fn add_nets(nets: &mut Vec<NetId>, new: impl Iterator<Item = NetId>) {
+    nets.extend(new);
+    nets.sort_unstable();
+    nets.dedup();
 }
 
 /// The keep rule of the band sizing after the placement of its cells, on the figures below the
@@ -2625,7 +2672,14 @@ fn place_kept(
     let before = st.base.f;
     // A placement that fails (no free site for a larger cell) is a result that is not kept,
     // not a failure of the command; a cancelled or over-budget job still ends the pass.
-    let why = match place_cells(cx, &st.changed, false, "size_setup legalize_changed") {
+    let band = matches!(st.mode, Mode::Band(_));
+    let name = label(st.mode);
+    let commit = if band {
+        "size_band legalize_changed"
+    } else {
+        "size_setup legalize_changed"
+    };
+    let why = match place_cells(cx, &st.changed, false, commit) {
         Ok(pl) => {
             let now = run.judge(cx, &nets)?;
             let harmed = hold_harm(&st.hold0, &now.hold, run.ripple_ps).endpoints;
@@ -2644,9 +2698,13 @@ fn place_kept(
                 return Ok(Some((pl.cells.len() as u64, pl.neighbours.len() as u64)));
             }
             Diagnostic::new(
-                SIZING_PLACED_WORSE,
+                if band {
+                    BAND_PLACED_WORSE
+                } else {
+                    SIZING_PLACED_WORSE
+                },
                 format!(
-                    "the setup sizing was taken back: with its {} resized cells placed on free sites the worst setup slack is {} ps and the total negative slack {:.3} ps ({} ps and {:.3} ps before the placement, {} ps and {:.3} ps before the sizing), {new_rules} design-rule violations around the cells are new, the design has {more_rules} more and {harmed} hold endpoints are harmed",
+                    "the {name} was taken back: with its {} resized cells placed on free sites the worst setup slack is {} ps and the total negative slack {:.3} ps ({} ps and {:.3} ps before the placement, {} ps and {:.3} ps before the sizing), {new_rules} design-rule violations around the cells are new, the design has {more_rules} more and {harmed} hold endpoints are harmed",
                     pl.cells.len(),
                     show_ps(now.f.wns_ps),
                     now.f.tns_ps,
@@ -2659,9 +2717,13 @@ fn place_kept(
         }
         Err(e) if crate::pass_placer::is_job_error(&e) => return Err(e),
         Err(e) => Diagnostic::new(
-            SIZING_PLACE_FAILED,
+            if band {
+                BAND_PLACE_FAILED
+            } else {
+                SIZING_PLACE_FAILED
+            },
             format!(
-                "the setup sizing was taken back: its {} resized cells could not be placed: {}",
+                "the {name} was taken back: its {} resized cells could not be placed: {}",
                 st.changed.len(),
                 e.message
             ),
@@ -2669,9 +2731,13 @@ fn place_kept(
     };
     an.back_to(cx.db, all, &mut []).map_err(|e| {
         Diagnostic::new(
-            SIZING_PLACE_UNDO_FAILED,
+            if band {
+                BAND_PLACE_UNDO_FAILED
+            } else {
+                SIZING_PLACE_UNDO_FAILED
+            },
             format!(
-                "the setup sizing could not be taken back after its placement: {}",
+                "the {name} could not be taken back after its placement: {}",
                 e.message
             ),
         )
