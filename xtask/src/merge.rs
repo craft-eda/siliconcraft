@@ -3,12 +3,16 @@
 //! The work happens in a dedicated worktree (git config `sc.mergeWorktree`, default
 //! `<main checkout>/.claude/worktrees/merge`), so its `target/` stays warm between merges. The
 //! branches are cherry-picked on `origin/main` one after the other; a branch that conflicts is
-//! dropped from the batch. `cargo xtask ci` (affected mode) runs once over the stack. On a failure
+//! dropped from the batch. `cargo xtask ci --quick` (the cheap checks, clippy of the
+//! workspace, the tests of the changed crates) runs once over the stack. On a failure
 //! the batch is halved until the failing branches are found (the test-result cache makes the
 //! reruns cheap); they are dropped and the rest lands. If `origin/main` did not move, the head
 //! commit gets `[skip ci]` (the tree is the tested tree; left out when the batch changes docs
 //! inputs, so the GitHub run publishes the docs site) and is pushed; otherwise the stack is
-//! rebuilt on the new `origin/main` and tested again, a bounded number of times.
+//! rebuilt on the new `origin/main`. When every branch still picks cleanly, the stack gets only
+//! `cargo xtask ci --recheck` (clippy of the workspace and the cheap checks, no tests) and is
+//! pushed; a branch that conflicts is dropped, and a failing recheck sends the batch through the
+//! quick gate again. This is bounded by a number of rebuilds.
 //!
 //! One merge runs at a time per user and host. The run takes two exclusive `File::lock`s on a
 //! file `sc-merge.lock`, always in this order: in the common git directory (every worktree of the
@@ -32,11 +36,23 @@ use crate::affected;
 use crate::local_ci;
 use crate::targetsize::{self, GIB};
 
+/// The reason of a drop when the gate fails on `origin/main` without any branch.
+const RED_MAIN: &str = "origin/main itself fails the gate";
+
 /// How often the stack is rebuilt because `origin/main` moved before the push.
 const MAX_RETRIES: usize = 3;
 
-/// The CI step: runs in the given worktree, returns whether the checks passed.
-pub type Ci<'a> = &'a mut dyn FnMut(&Path) -> Result<bool>;
+/// Which checks the CI step runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate {
+    /// `cargo xtask ci --quick`: the gate of a batch.
+    Quick,
+    /// `cargo xtask ci --recheck`: after a clean rebase onto a moved `origin/main`.
+    Recheck,
+}
+
+/// The CI step: runs the gate in the given worktree, returns whether the checks passed.
+pub type Ci<'a> = &'a mut dyn FnMut(&Path, Gate) -> Result<bool>;
 
 /// The docs-input check: given the stack's worktree and the files it changes against
 /// `origin/main`, returns whether they are inputs of the docs build.
@@ -356,10 +372,35 @@ impl Merger<'_> {
         Ok(kept)
     }
 
+    /// When no branch of a batch of two or more passed and each was dropped by the gate alone,
+    /// runs the gate once on bare `base`; if that fails too, the reason of those drops is that
+    /// `origin/main` itself fails, not the branches. `first` is the index in `dropped` of the
+    /// first drop of this batch.
+    fn confirm_red_main(&mut self, base: &str, batch: usize, first: usize) -> Result<()> {
+        let all_gate = self.dropped.len() - first == batch
+            && self.dropped[first..]
+                .iter()
+                .all(|(_, why)| why == "ci failed");
+        if batch < 2 || !all_gate {
+            return Ok(());
+        }
+        self.reset_to(base)?;
+        if !self.run_ci()? {
+            for d in &mut self.dropped[first..] {
+                RED_MAIN.clone_into(&mut d.1);
+            }
+        }
+        Ok(())
+    }
+
     fn run_ci(&mut self) -> Result<bool> {
+        self.run_gate(Gate::Quick)
+    }
+
+    fn run_gate(&mut self, gate: Gate) -> Result<bool> {
         self.ci_runs += 1;
         let dir = self.wt.dir.clone();
-        (self.ci)(&dir)
+        (self.ci)(&dir, gate)
     }
 
     /// The branches of `batch` that pass on top of `prefix` (already known good). Tests the
@@ -480,6 +521,7 @@ fn merge_locked(repo: &Git, opts: &Options, ci: Ci<'_>, docs: DocsInputs<'_>) ->
         wt.out(&["fetch", "-q", "origin"])?;
         let base = wt.rev("origin/main")?;
         m.tested_tree = None;
+        let dropped_before = m.dropped.len();
         let mut batch = Vec::new();
         for name in std::mem::take(&mut live) {
             match m.branch(&base, &name)? {
@@ -494,7 +536,18 @@ fn merge_locked(repo: &Git, opts: &Options, ci: Ci<'_>, docs: DocsInputs<'_>) ->
             }
         }
         let kept = m.stack_dropping(&base, batch)?;
-        good = m.resolve(&base, &[], &kept)?;
+        let dropped_after_stack = m.dropped.len();
+        let kept_len = kept.len();
+        // After a move of `origin/main` that every branch survives, the tests of the batch
+        // stand: only the check and the cheap checks run on the new tree.
+        let clean_rebase = attempt > 0 && m.dropped.len() == dropped_before && !kept.is_empty();
+        good = if clean_rebase && m.run_gate(Gate::Recheck)? {
+            m.tested_tree = Some(wt.rev("HEAD^{tree}")?);
+            kept
+        } else {
+            m.resolve(&base, &[], &kept)?
+        };
+        m.confirm_red_main(&base, kept_len, dropped_after_stack)?;
         live = good.iter().map(|b| b.name.clone()).collect();
         if good.is_empty() {
             break;
@@ -673,26 +726,31 @@ fn main_checkout(from: &Path) -> Result<PathBuf> {
         .context("no worktree listed")
 }
 
-/// The command of the CI step: `cargo xtask ci --base origin/main` in the dev shell of the merge
+/// The command of the CI step: `cargo xtask ci --quick --base origin/main` (`--recheck` for
+/// [`Gate::Recheck`]) in the dev shell of the merge
 /// worktree (`<worktree>/dev`), so that the merged tree is tested as it will be used: its
 /// flake, not that of the checkout that started the merge, gives the tools and the environment
 /// (a change of the flake is tested by the merge that lands it).
-fn ci_command(dir: &Path) -> (String, Vec<String>) {
-    let args = ["cargo", "xtask", "ci", "--base", "origin/main"];
+fn ci_command(dir: &Path, gate: Gate) -> (String, Vec<String>) {
+    let mut args = vec!["cargo", "xtask", "ci"];
+    match gate {
+        Gate::Quick => args.extend(["--quick", "--base", "origin/main"]),
+        Gate::Recheck => args.push("--recheck"),
+    }
     (
         dir.join("dev").display().to_string(),
         args.iter().map(|s| (*s).to_owned()).collect(),
     )
 }
 
-/// The real CI step: `cargo xtask ci --base origin/main` in the dev shell of the merge worktree.
-fn real_ci(dir: &Path) -> Result<bool> {
+/// The real CI step: the gate in the dev shell of the merge worktree.
+fn real_ci(dir: &Path, gate: Gate) -> Result<bool> {
     // A stale `target/doc` once made rustdoc grow past 11 GB and get killed.
     let doc = dir.join("target").join("doc");
     if doc.is_dir() {
         std::fs::remove_dir_all(&doc).context("cannot remove target/doc")?;
     }
-    let (program, args) = ci_command(dir);
+    let (program, args) = ci_command(dir, gate);
     let s = Command::new(&program)
         .args(&args)
         .current_dir(dir)
@@ -809,9 +867,12 @@ mod tests {
     /// started the merge.
     #[test]
     fn the_merge_ci_runs_in_the_dev_shell_of_the_merged_tree() {
-        let (program, args) = super::ci_command(Path::new("/w/merge"));
+        let (program, args) = super::ci_command(Path::new("/w/merge"), Gate::Quick);
         assert_eq!(program, "/w/merge/dev");
-        assert_eq!(args, ["cargo", "xtask", "ci", "--base", "origin/main"]);
+        assert_eq!(
+            args,
+            ["cargo", "xtask", "ci", "--quick", "--base", "origin/main"]
+        );
     }
 
     use super::*;
@@ -908,7 +969,7 @@ mod tests {
         f.branch("three", "c.txt", "3\n");
         let r = merge(
             &f.opts(&["one", "two", "three"], false),
-            &mut |_| Ok(true),
+            &mut |_, _| Ok(true),
             &mut |_, _| Ok(false),
         )
         .unwrap();
@@ -938,7 +999,7 @@ mod tests {
         f.branch("two", "b.txt", "2\n");
         let r = merge(
             &f.opts(&["one", "clash", "two"], false),
-            &mut |_| Ok(true),
+            &mut |_, _| Ok(true),
             &mut |_, _| Ok(false),
         )
         .unwrap();
@@ -961,7 +1022,7 @@ mod tests {
         f.branch("bad", "b.txt", "BAD\n");
         f.branch("two", "c.txt", "2\n");
         let mut ci =
-            |dir: &Path| Ok(std::fs::read_to_string(dir.join("b.txt")).unwrap() != "BAD\n");
+            |dir: &Path, _| Ok(std::fs::read_to_string(dir.join("b.txt")).unwrap() != "BAD\n");
         let r = merge(
             &f.opts(&["one", "bad", "two"], false),
             &mut ci,
@@ -1004,7 +1065,7 @@ mod tests {
         f.branch("page", "docs/page.md", "text\n");
         let r = merge(
             &f.opts(&["page"], false),
-            &mut |_| Ok(false),
+            &mut |_, _| Ok(false),
             &mut |_, files| Ok(files.iter().any(|p| p.starts_with("docs/"))),
         )
         .unwrap();
@@ -1028,7 +1089,7 @@ mod tests {
         };
         let r = merge(
             &f.opts(&["one", "page"], false),
-            &mut |_| Ok(true),
+            &mut |_, _| Ok(true),
             &mut docs,
         )
         .unwrap();
@@ -1050,23 +1111,50 @@ mod tests {
         assert_eq!(r.pushed.as_deref(), Some(head.as_str()));
     }
 
-    #[test]
-    fn moved_origin_triggers_a_rebase_and_another_ci_run() {
-        let f = fixture();
-        f.branch("one", "a.txt", "1\n");
+    /// A merge whose `origin/main` moves while gates run: the n-th gate pushes a change of
+    /// `moves[n]` from a second clone (none once the list is used up). The recheck passes when
+    /// `recheck_passes`; the docs check answers `docs`. Returns the report and the gates that ran.
+    fn merge_with_moves(
+        f: &Fixture,
+        branches: &[&str],
+        moves: &[&str],
+        recheck_passes: bool,
+        docs: bool,
+    ) -> (Result<Report>, Vec<Gate>) {
         let other = f.root.join("other");
         git(&f.root, &["clone", "-q", "remote.git", "other"]);
         identity(&other);
-        let moved = Cell::new(false);
-        let mut ci = |_: &Path| {
-            if !moved.replace(true) {
-                std::fs::write(other.join("c.txt"), "moved\n").unwrap();
+        let gates = std::cell::RefCell::new(Vec::new());
+        let mut ci = |_: &Path, gate: Gate| {
+            let n = gates.borrow().len();
+            gates.borrow_mut().push(gate);
+            if let Some(file) = moves.get(n) {
+                std::fs::write(other.join(file), format!("moved {n}\n")).unwrap();
                 git(&other, &["commit", "-q", "-am", "chore: someone else"]);
                 git(&other, &["push", "-q", "origin", "main"]);
             }
-            Ok(true)
+            Ok(gate == Gate::Quick || recheck_passes)
         };
-        let r = merge(&f.opts(&["one"], false), &mut ci, &mut |_, _| Ok(false)).unwrap();
+        let r = merge(&f.opts(branches, false), &mut ci, &mut |_, _| Ok(docs));
+        (r, gates.into_inner())
+    }
+
+    fn merge_with_move(
+        f: &Fixture,
+        branches: &[&str],
+        file: &str,
+        recheck_passes: bool,
+    ) -> (Result<Report>, Vec<Gate>) {
+        merge_with_moves(f, branches, &[file], recheck_passes, false)
+    }
+
+    #[test]
+    fn a_clean_rebase_onto_a_moved_main_runs_the_recheck_only() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        let (r, gates) = merge_with_move(&f, &["one"], "c.txt", true);
+        let r = r.unwrap();
+        assert_eq!(gates, [Gate::Quick, Gate::Recheck]);
         assert_eq!(r.ci_runs, 2);
         assert_eq!(r.landed, ["one"]);
         let log = f.remote_log();
@@ -1074,6 +1162,127 @@ mod tests {
             log.starts_with("feat: one [skip ci]\nchore: someone else\nbase"),
             "{log}"
         );
+    }
+
+    #[test]
+    fn a_conflicting_rebase_drops_the_branch_and_pushes_nothing() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        let (r, gates) = merge_with_move(&f, &["one"], "a.txt", true);
+        let r = r.unwrap();
+        assert_eq!(
+            gates,
+            [Gate::Quick],
+            "no gate runs for a branch that conflicts"
+        );
+        assert!(r.landed.is_empty() && r.pushed.is_none());
+        assert_eq!(r.dropped.len(), 1);
+        assert!(
+            r.dropped[0].1.starts_with("conflict at "),
+            "{:?}",
+            r.dropped
+        );
+        assert!(f.remote_log().starts_with("chore: someone else\nbase"));
+    }
+
+    #[test]
+    fn a_failing_recheck_sends_the_batch_through_the_quick_gate_again() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        let (r, gates) = merge_with_move(&f, &["one"], "c.txt", false);
+        let r = r.unwrap();
+        assert_eq!(gates, [Gate::Quick, Gate::Recheck, Gate::Quick]);
+        assert_eq!(r.landed, ["one"]);
+        assert!(r.pushed.is_some());
+    }
+
+    #[test]
+    fn a_conflicting_branch_leaves_the_rest_to_the_quick_gate() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        f.branch("two", "b.txt", "2\n");
+        let (r, gates) = merge_with_move(&f, &["one", "two"], "b.txt", true);
+        let r = r.unwrap();
+        assert_eq!(gates, [Gate::Quick, Gate::Quick], "no recheck with a drop");
+        assert_eq!(r.landed, ["one"]);
+        assert_eq!(r.dropped.len(), 1);
+        assert_eq!(r.dropped[0].0, "two");
+        assert!(
+            r.dropped[0].1.starts_with("conflict at "),
+            "{:?}",
+            r.dropped
+        );
+    }
+
+    #[test]
+    fn a_second_move_during_the_recheck_rechecks_again_and_pushes_the_trailer() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        let (r, gates) = merge_with_moves(&f, &["one"], &["c.txt", "shared.txt"], true, true);
+        let r = r.unwrap();
+        assert_eq!(gates, [Gate::Quick, Gate::Recheck, Gate::Recheck]);
+        assert_eq!(r.landed, ["one"]);
+        assert!(!r.skip_ci);
+        let tree = git(&f.remote, &["rev-parse", "main^{tree}"]);
+        let body = git(&f.remote, &["log", "-1", "--format=%B", "main"]);
+        assert_eq!(
+            body.trim_end(),
+            format!("feat: one\n\nLocal-CI: {}", tree.trim())
+        );
+        assert!(local_ci::run(&f.remote, "main").is_ok());
+        let log = f.remote_log();
+        assert!(
+            log.starts_with("feat: one\nchore: someone else\nchore: someone else\nbase"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_red_main_is_reported_and_not_blamed_on_the_branches() {
+        let f = fixture();
+        f.branch("one", "a.txt", "1\n");
+        f.branch("two", "b.txt", "2\n");
+        let runs = Cell::new(0);
+        let mut ci = |_: &Path, _| {
+            runs.set(runs.get() + 1);
+            Ok(false)
+        };
+        let r = merge(&f.opts(&["one", "two"], false), &mut ci, &mut |_, _| {
+            Ok(false)
+        })
+        .unwrap();
+        assert!(r.landed.is_empty() && r.pushed.is_none());
+        let why: Vec<&str> = r.dropped.iter().map(|(_, w)| w.as_str()).collect();
+        assert_eq!(why, [RED_MAIN, RED_MAIN]);
+        assert_eq!(
+            runs.get(),
+            4,
+            "the stack, each branch, then bare origin/main"
+        );
+    }
+
+    #[test]
+    fn bad_branches_on_a_green_main_keep_their_own_reason() {
+        let f = fixture();
+        f.branch("one", "a.txt", "BAD\n");
+        f.branch("two", "b.txt", "BAD\n");
+        let mut ci = |dir: &Path, _| {
+            Ok(!["a.txt", "b.txt"]
+                .iter()
+                .any(|n| std::fs::read_to_string(dir.join(n)).unwrap() == "BAD\n"))
+        };
+        let r = merge(&f.opts(&["one", "two"], false), &mut ci, &mut |_, _| {
+            Ok(false)
+        })
+        .unwrap();
+        let why: Vec<&str> = r.dropped.iter().map(|(_, w)| w.as_str()).collect();
+        assert_eq!(why, ["ci failed", "ci failed"]);
+    }
+
+    #[test]
+    fn the_recheck_command_runs_no_tests() {
+        let (_, args) = ci_command(Path::new("/w"), Gate::Recheck);
+        assert_eq!(args, ["cargo", "xtask", "ci", "--recheck"]);
     }
 
     #[test]
@@ -1087,9 +1296,11 @@ mod tests {
             &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
         );
         git(&f.work, &["checkout", "-q", "main"]);
-        let r = merge(&f.opts(&["one"], false), &mut |_| Ok(true), &mut |_, _| {
-            Ok(false)
-        })
+        let r = merge(
+            &f.opts(&["one"], false),
+            &mut |_, _| Ok(true),
+            &mut |_, _| Ok(false),
+        )
         .unwrap();
         assert_eq!(r.landed.len(), 0);
         assert_eq!(
@@ -1110,9 +1321,11 @@ mod tests {
             &f.work,
             &["config", "sc.mergeWorktree", f.work.to_str().unwrap()],
         );
-        let e = merge(&f.opts(&["one"], false), &mut |_| Ok(true), &mut |_, _| {
-            Ok(false)
-        })
+        let e = merge(
+            &f.opts(&["one"], false),
+            &mut |_, _| Ok(true),
+            &mut |_, _| Ok(false),
+        )
         .unwrap_err();
         assert!(e.to_string().contains("main checkout"), "{e}");
         assert_eq!(git(&f.work, &["branch", "--show-current"]), "main");
@@ -1123,9 +1336,11 @@ mod tests {
         let f = fixture();
         f.branch("one", "a.txt", "1\n");
         let before = git(&f.remote, &["rev-parse", "main"]);
-        let r = merge(&f.opts(&["one"], true), &mut |_| Ok(true), &mut |_, _| {
-            Ok(false)
-        })
+        let r = merge(
+            &f.opts(&["one"], true),
+            &mut |_, _| Ok(true),
+            &mut |_, _| Ok(false),
+        )
         .unwrap();
         assert_eq!(r.landed, ["one"]);
         assert!(r.pushed.is_none());
@@ -1138,9 +1353,11 @@ mod tests {
         f.branch("one", "a.txt", "1\n");
         std::fs::write(f.work.join("b.txt"), "local edit\n").unwrap();
         let before = git(&f.work, &["rev-parse", "HEAD"]);
-        merge(&f.opts(&["one"], false), &mut |_| Ok(true), &mut |_, _| {
-            Ok(false)
-        })
+        merge(
+            &f.opts(&["one"], false),
+            &mut |_, _| Ok(true),
+            &mut |_, _| Ok(false),
+        )
         .unwrap();
         assert_eq!(git(&f.work, &["rev-parse", "HEAD"]), before);
     }
@@ -1151,7 +1368,7 @@ mod tests {
         git(&f.work, &["branch", "same", "main"]);
         let r = merge(
             &f.opts(&["nope", "same"], false),
-            &mut |_| Ok(true),
+            &mut |_, _| Ok(true),
             &mut |_, _| Ok(false),
         )
         .unwrap();
@@ -1215,7 +1432,7 @@ mod tests {
         let held = acquire(&git_dir, &branches(&["x", "y"]), true, &mut |_| {}).unwrap();
         let mut o = f.opts(&["one"], false);
         o.wait = false;
-        let e = merge(&o, &mut |_| panic!("ci must not run"), &mut |_, _| {
+        let e = merge(&o, &mut |_, _| panic!("ci must not run"), &mut |_, _| {
             Ok(false)
         })
         .unwrap_err();
@@ -1230,7 +1447,7 @@ mod tests {
         assert!(!f.root.join("mwt").exists());
         drop(held);
         // Once free, the same call lands the branch.
-        let r = merge(&o, &mut |_| Ok(true), &mut |_, _| Ok(false)).unwrap();
+        let r = merge(&o, &mut |_, _| Ok(true), &mut |_, _| Ok(false)).unwrap();
         assert_eq!(r.landed, ["one"]);
     }
 
@@ -1242,13 +1459,13 @@ mod tests {
         let other = acquire(&f.root, &branches(&["theirs"]), true, &mut |_| {}).unwrap();
         let mut o = f.opts(&["one"], false);
         o.wait = false;
-        let e = merge(&o, &mut |_| panic!("ci must not run"), &mut |_, _| {
+        let e = merge(&o, &mut |_, _| panic!("ci must not run"), &mut |_, _| {
             Ok(false)
         })
         .unwrap_err();
         assert!(e.to_string().contains("already running: theirs"), "{e}");
         drop(other);
-        let r = merge(&o, &mut |_| Ok(true), &mut |_, _| Ok(false)).unwrap();
+        let r = merge(&o, &mut |_, _| Ok(true), &mut |_, _| Ok(false)).unwrap();
         assert_eq!(r.landed, ["one"]);
     }
 

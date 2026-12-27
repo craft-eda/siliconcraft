@@ -1,6 +1,7 @@
 //! The CI entry point. The workflow runs only `cargo xtask ci`, so a local run
 //! checks exactly what CI checks. The default is `--affected` (see `affected.rs`); `--full`
-//! runs the whole workspace.
+//! runs the whole workspace; `--quick` is the merge gate (the cheap checks, clippy of
+//! the whole workspace, the tests of the changed crates only).
 //!
 //! Property tests run with the fixed seed `PROPTEST_RNG_SEED=20261025`, so a CI
 //! failure repeats locally. To try another seed, run
@@ -32,6 +33,13 @@ pub enum Mode {
     /// Only the steps that build no workspace crate (`Step::light`): the pull request check on a
     /// hosted runner.
     Light,
+    /// The merge gate: the light steps, clippy of the whole workspace and the tests
+    /// of the changed crates only (no dependents). A workspace-wide change (`Cargo.lock`, the
+    /// toolchain, ...) does not widen the tests; the nightly full run is the net.
+    Quick { base: Option<String> },
+    /// The light steps and clippy of the whole workspace, no tests: what the merge runs after a
+    /// clean rebase onto a moved `origin/main`.
+    Recheck,
 }
 
 /// Which crates the cargo steps cover.
@@ -105,7 +113,25 @@ fn selection(root: &Path, mode: &Mode) -> Result<Selection> {
     let ws = affected::load(root)?;
     let why = match mode {
         Mode::Full => return Ok(report(affected::full_selection(&ws, vec!["--full".into()]))),
-        Mode::Light => unreachable!("a light run selects no crate"),
+        Mode::Light | Mode::Recheck => unreachable!("this run selects no crate"),
+        Mode::Quick { base } => {
+            let Some(b) = affected::resolve_base(base.as_deref()) else {
+                anyhow::bail!(
+                    "no base commit for {} (fetch the full history or pass --base)",
+                    base.as_deref().unwrap_or("origin/main")
+                );
+            };
+            let changed = affected::changed_files(&b, &ws)?;
+            eprintln!("ci: quick since {b}: {} changed file(s)", changed.len());
+            let sel = affected::quick_select(&ws, &changed);
+            let list: Vec<&str> = sel.tested.iter().map(String::as_str).collect();
+            eprintln!(
+                "ci: quick: clippy of the whole workspace, testing {} changed crate(s): {}",
+                list.len(),
+                list.join(" ")
+            );
+            return Ok(sel);
+        }
         Mode::Affected { base } => {
             if let Some(b) = affected::resolve_base(base.as_deref()) {
                 let changed = affected::changed_files(&b, &ws)?;
@@ -230,22 +256,50 @@ fn light_steps() -> Vec<Step> {
     Step::ALL.into_iter().filter(|s| s.light()).collect()
 }
 
+/// The steps of a mode, in order. The quick gate leaves out what the nightly run covers; the
+/// recheck is the quick gate without the tests, so a rechecked tree never fails the next gate on
+/// a lint.
+fn steps_for(mode: &Mode) -> Vec<Step> {
+    let all = Step::ALL.into_iter();
+    match mode {
+        Mode::Light => light_steps(),
+        Mode::Recheck => all.filter(|s| s.light() || *s == Step::Clippy).collect(),
+        Mode::Quick { .. } => all
+            .filter(|s| s.light() || matches!(s, Step::Clippy | Step::Tests))
+            .collect(),
+        Mode::Full | Mode::Affected { .. } => all.collect(),
+    }
+}
+
 fn run_steps(mode: &Mode, test_cache: bool) -> Result<()> {
     let root = workspace_root();
     std::env::set_current_dir(&root)?;
     crate::claim::claim_own(&root)?;
     let light = matches!(mode, Mode::Light);
-    let sel = if light {
-        eprintln!("ci: light run, the steps that build no workspace crate");
-        Selection::default()
-    } else {
-        selection(&root, mode)?
+    let sel = match mode {
+        Mode::Light => {
+            eprintln!("ci: light run, the steps that build no workspace crate");
+            Selection::default()
+        }
+        Mode::Recheck => {
+            eprintln!("ci: recheck, clippy of the whole workspace and the light steps");
+            Selection::default()
+        }
+        _ => selection(&root, mode)?,
     };
-    let scope = Scope::of(&sel);
+    let scope = if matches!(mode, Mode::Quick { .. } | Mode::Recheck) {
+        Scope::Workspace
+    } else {
+        Scope::of(&sel)
+    };
     let listed: Vec<String> = sel.crates.iter().cloned().collect();
     citimes::set_selection(
         if light {
             "light"
+        } else if matches!(mode, Mode::Quick { .. }) {
+            "quick"
+        } else if matches!(mode, Mode::Recheck) {
+            "recheck"
         } else if sel.is_full() {
             "full"
         } else {
@@ -253,15 +307,14 @@ fn run_steps(mode: &Mode, test_cache: bool) -> Result<()> {
         },
         &listed,
     );
-    let steps = if light {
-        light_steps()
-    } else {
-        Step::ALL.to_vec()
-    };
-    for step in steps {
+    for step in steps_for(mode) {
         run_step(step, &root, mode, &sel, &scope, test_cache)?;
     }
-    if light { Ok(()) } else { cache::stats() }
+    if light || matches!(mode, Mode::Recheck) {
+        Ok(())
+    } else {
+        cache::stats()
+    }
 }
 
 fn run_step(
@@ -669,6 +722,20 @@ mod tests {
                 Taplo, Rustfmt, Machete, Deny, Layers, Ratchet, Lints, RepoText
             ]
         );
+        assert_eq!(
+            steps_for(&Mode::Recheck),
+            [
+                Taplo, Rustfmt, Clippy, Machete, Deny, Layers, Ratchet, Lints, RepoText
+            ]
+        );
+        let quick = steps_for(&Mode::Quick { base: None });
+        assert_eq!(
+            quick,
+            [
+                Taplo, Rustfmt, Clippy, Machete, Tests, Deny, Layers, Ratchet, Lints, RepoText
+            ]
+        );
+        assert_eq!(steps_for(&Mode::Full), Step::ALL);
         for s in light_steps() {
             assert!(
                 Step::ALL.contains(&s),

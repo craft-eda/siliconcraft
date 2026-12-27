@@ -113,13 +113,24 @@ pub enum Command {
     #[command(disable_help_flag = true)]
     Brand(Forward),
     /// Run the CI checks: format, lint, test, licences, layering, docs build. By default only
-    /// the crates a change touches and their dependents (`--affected`).
+    /// the crates a change touches and their dependents (`--affected`); `--quick` is the merge
+    /// gate (changed crates only).
     Ci {
         /// Select by the changed files (the default).
-        #[arg(long, conflicts_with_all = ["full", "light"])]
+        #[arg(long, conflicts_with_all = ["full", "light", "quick", "recheck"])]
         affected: bool,
+        /// The merge gate: the light steps, clippy of the whole workspace, and the
+        /// tests of the changed crates only (no dependents). A workspace-wide change
+        /// (`Cargo.lock`, the toolchain, ...) does not widen the tests either: the nightly
+        /// `--full` run is the net.
+        #[arg(long, conflicts_with_all = ["full", "light", "recheck"])]
+        quick: bool,
+        /// The light steps and clippy of the whole workspace, no tests: what `merge` runs after
+        /// a clean rebase onto a moved `origin/main`.
+        #[arg(long, conflicts_with_all = ["full", "light", "base"])]
+        recheck: bool,
         /// Run every check on the whole workspace, the native workstation included.
-        #[arg(long, conflicts_with = "light")]
+        #[arg(long, conflicts_with_all = ["light", "quick", "recheck"])]
         full: bool,
         /// Run only the steps that build no workspace crate (formatting, dependency policy,
         /// layers, ratchets, lint table, repository text checks): the pull request check.
@@ -409,6 +420,22 @@ fn release_worker(action: ReleaseWorker) -> Result<()> {
     }
 }
 
+/// The mode of `ci` from its flags (the options exclude each other).
+fn ci_mode(flags: [bool; 4], base: Option<String>) -> ci::Mode {
+    let [light, recheck, quick, full] = flags;
+    if light {
+        ci::Mode::Light
+    } else if recheck {
+        ci::Mode::Recheck
+    } else if quick {
+        ci::Mode::Quick { base }
+    } else if full {
+        ci::Mode::Full
+    } else {
+        ci::Mode::Affected { base }
+    }
+}
+
 fn run_command(cli: Cli) -> Result<()> {
     check_workspace()?;
     if matches!(cli.command, Command::Ci { .. }) {
@@ -419,17 +446,13 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::Ci {
             full,
             light,
+            quick,
+            recheck,
             base,
             no_test_cache,
             ..
         } => ci::run(
-            &if light {
-                ci::Mode::Light
-            } else if full {
-                ci::Mode::Full
-            } else {
-                ci::Mode::Affected { base }
-            },
+            &ci_mode([light, recheck, quick, full], base),
             !no_test_cache,
         ),
         Command::CiTimes { last, file } => citimes::read(file.as_deref(), last),

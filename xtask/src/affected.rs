@@ -324,6 +324,25 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
     }
 }
 
+/// The selection of the quick gate: only the crates that own a changed file are tested (`tested`
+/// is `changed`; no dependents). A file that would make the run full (`Cargo.lock`, the toolchain,
+/// a path of no crate) widens nothing: the gate checks and lints the whole workspace anyway and
+/// the nightly full run is the net for it. The guide, help and docs flags stay off, the gate
+/// does not run those steps.
+pub fn quick_select(ws: &Workspace, changed: &[String]) -> Selection {
+    let own: Vec<String> = changed
+        .iter()
+        .filter(|f| !select(ws, std::slice::from_ref(*f)).is_full())
+        .cloned()
+        .collect();
+    let mut sel = select(ws, &own);
+    sel.tested.clone_from(&sel.changed);
+    sel.docs = false;
+    sel.guide = false;
+    sel.help = false;
+    sel
+}
+
 /// The selection of the full run.
 pub fn full_selection(ws: &Workspace, why: Vec<String>) -> Selection {
     let all: BTreeSet<String> = ws.packages.iter().map(|p| p.name.clone()).collect();
@@ -960,6 +979,28 @@ mod tests {
             ],
             external_inputs: Vec::new(),
         }
+    }
+
+    /// The quick gate tests the crates that own a changed file and no dependents, also when the
+    /// change is workspace-wide or a tooling file.
+    #[test]
+    fn the_quick_selection_tests_the_changed_crates_only() {
+        let ws = chain();
+        let q = quick_select(&ws, &["crates/a/src/lib.rs".into()]);
+        assert_eq!(set(&q.tested), ["a"]);
+        assert_eq!(set(&q.changed), ["a"]);
+        assert!(!q.is_full() && !q.docs && !q.guide && !q.help);
+        // The affected selection still tests the direct dependent.
+        assert_eq!(
+            set(&select(&ws, &["crates/a/src/lib.rs".into()]).tested),
+            ["a", "b"]
+        );
+        // A workspace-wide file widens nothing; the changed crate is still tested.
+        let w = quick_select(&ws, &["Cargo.lock".into(), "crates/b/src/lib.rs".into()]);
+        assert!(!w.is_full());
+        assert_eq!(set(&w.tested), ["b"]);
+        let only = quick_select(&ws, &["flake.nix".into()]);
+        assert!(!only.is_full() && only.tested.is_empty());
     }
 
     #[test]
