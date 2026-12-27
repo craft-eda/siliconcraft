@@ -5594,6 +5594,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_gp.restructure.kept_repair_rounds"
+stage = "placement"
+label = "timing_gp: restructure kept repair rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "timing_gp.restructure.regions"
 stage = "placement"
 label = "timing_gp: restructure regions"
@@ -11865,6 +11873,10 @@ ignore = true
 
 [[metric]]
 key = "*.rounds"
+ignore = true
+
+[[metric]]
+key = "*.repair_rounds"
 ignore = true
 
 [[metric]]
