@@ -200,7 +200,7 @@ impl Command<Ctx> for ClockGateCmd {
         ])
         .with_undoable(true)
         .with_cancellable(true)
-        .with_phases(&["keys", "group", "share", "apply", "self_check"])
+        .with_phases(&["keys", "hold", "group", "share", "apply", "rewrite", "self_check"])
         .with_optional_phases(&["take"])
         .with_summary(&["synth.clock_gating.gates", "synth.clock_gating.gated_bits"])
         .with_frame(

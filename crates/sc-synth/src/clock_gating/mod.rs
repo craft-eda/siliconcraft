@@ -839,6 +839,7 @@ impl ClockGating<'_> {
         "group",
         "share",
         "apply",
+        "rewrite",
         "self_check",
     ])
     .with_facts(&[Fact::Bit, Fact::Library], &[], &[Fact::Netlist])
