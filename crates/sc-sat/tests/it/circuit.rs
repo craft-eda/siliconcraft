@@ -6,7 +6,6 @@
     clippy::unwrap_used,
     clippy::cast_possible_truncation,
     clippy::many_single_char_names,
-    clippy::too_many_lines,
     reason = "test data is tiny; operands read best as a, b, c"
 )]
 
@@ -171,43 +170,47 @@ fn property(seed: u64, n: usize, steps: usize) {
                 g.push(&mut c, &ls, (s, sum), &format!("{what} sum"));
                 g.push(&mut c, &ls, (k, carry), &format!("{what} carry"));
             }
-            9 => {
-                let w = 1 + g.rng.below(3) as usize;
-                let a: Vec<Item> = (0..w).map(|_| g.pick()).collect();
-                let b: Vec<Item> = (0..w).map(|_| g.pick()).collect();
-                let cin = g.pick();
-                let la: Vec<Lit> = a.iter().map(|x| x.0).collect();
-                let lb: Vec<Lit> = b.iter().map(|x| x.0).collect();
-                let out = c.add(&la, &lb, cin.0);
-                for (i, &o) in out.iter().enumerate() {
-                    let t: Vec<bool> = (0..rows)
-                        .map(|r| {
-                            let val = |v: &[Item]| {
-                                (0..w).fold(0u32, |s, j| s | u32::from(v[j].1[r]) << j)
-                            };
-                            let sum = val(&a) + val(&b) + u32::from(cin.1[r]);
-                            sum >> i & 1 == 1
-                        })
-                        .collect();
-                    verify(&mut c, &ls, o, |r| t[r], &format!("{what} add bit {i}"));
-                }
-            }
-            _ => {
-                let k = g.rng.below(5) as usize;
-                let xs: Vec<Item> = (0..k).map(|_| g.pick()).collect();
-                let bits = g.rng.next_u64();
-                let lits: Vec<Lit> = xs.iter().map(|x| x.0).collect();
-                let t = (0..rows)
-                    .map(|a| {
-                        let row = (0..k).fold(0, |s, j| s | usize::from(xs[j].1[a]) << j);
-                        bits >> row & 1 == 1
-                    })
-                    .collect();
-                let l = c.table(&lits, bits).unwrap();
-                g.push(&mut c, &ls, (l, t), &format!("{what} table {k}"));
-            }
+            9 => add_step(&mut g, &mut c, &ls, rows, &what),
+            _ => table_step(&mut g, &mut c, &ls, rows, &what),
         }
     }
+}
+
+/// One `add` of random width against the sum of the bit vectors.
+fn add_step(g: &mut Gen, c: &mut Circuit<BatSolver>, ls: &[Lit], rows: usize, what: &str) {
+    let w = 1 + g.rng.below(3) as usize;
+    let a: Vec<Item> = (0..w).map(|_| g.pick()).collect();
+    let b: Vec<Item> = (0..w).map(|_| g.pick()).collect();
+    let cin = g.pick();
+    let la: Vec<Lit> = a.iter().map(|x| x.0).collect();
+    let lb: Vec<Lit> = b.iter().map(|x| x.0).collect();
+    let out = c.add(&la, &lb, cin.0);
+    for (i, &o) in out.iter().enumerate() {
+        let t: Vec<bool> = (0..rows)
+            .map(|r| {
+                let val = |v: &[Item]| (0..w).fold(0u32, |s, j| s | u32::from(v[j].1[r]) << j);
+                let sum = val(&a) + val(&b) + u32::from(cin.1[r]);
+                sum >> i & 1 == 1
+            })
+            .collect();
+        verify(c, ls, o, |r| t[r], &format!("{what} add bit {i}"));
+    }
+}
+
+/// One random truth table against its rows.
+fn table_step(g: &mut Gen, c: &mut Circuit<BatSolver>, ls: &[Lit], rows: usize, what: &str) {
+    let k = g.rng.below(5) as usize;
+    let xs: Vec<Item> = (0..k).map(|_| g.pick()).collect();
+    let bits = g.rng.next_u64();
+    let lits: Vec<Lit> = xs.iter().map(|x| x.0).collect();
+    let t = (0..rows)
+        .map(|a| {
+            let row = (0..k).fold(0, |s, j| s | usize::from(xs[j].1[a]) << j);
+            bits >> row & 1 == 1
+        })
+        .collect();
+    let l = c.table(&lits, bits).unwrap();
+    g.push(c, ls, (l, t), &format!("{what} table {k}"));
 }
 
 #[test]
