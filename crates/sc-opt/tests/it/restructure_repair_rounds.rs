@@ -245,6 +245,59 @@ fn the_row_of_a_repair_round_has_the_trees_it_built_again() {
     assert!(with_trees > out.end.wns_ps.unwrap() + 50.0);
 }
 
+/// A kept block is one group of the journal, whatever its repairs committed: the journal
+/// keeps the design before and after each group, so the commits of a kept block, which is
+/// never taken back in part, are joined when it is judged. The repair round of this case
+/// commits the strip of the old tree, the new tree and the edits of its repair; it is kept as
+/// one group with the label of a block, and the round that is taken back leaves none.
+#[test]
+fn a_kept_block_is_one_group_of_the_journal() {
+    let input = case_input("a_repair_round_builds_the_buffer_trees_of_the_failing_roots_again.sn");
+    let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let dir = Path::new(&root).join("tests/passes/restructure_timing");
+    let mut text = NetlistText::read(&input, "case.sn", &dir).unwrap();
+    let rc = text.wire_rc();
+    let pipeline =
+        "netlist(restructure_timing{wire=\"steiner\",delay_calc=\"correlate\",repair_rounds=2})";
+    let start = text.db_mut().snapshot().epoch;
+    let (_, outs) = sc_opt::host::run_netlist_out(text.db_mut(), pipeline, rc).unwrap();
+    let out = &outs[0];
+    assert_eq!(out.kept_repair_rounds, 1);
+    let t = out.repair_rounds[0].trees.unwrap();
+    assert_eq!((t.buffers_out, t.buffers_in), (3, 1));
+    let groups: Vec<_> = text
+        .db_mut()
+        .history()
+        .iter()
+        .filter(|g| g.epoch > start)
+        .collect();
+    let kept = usize::try_from(out.kept_rounds + out.kept_repair_rounds).unwrap();
+    assert_eq!(
+        groups.len(),
+        kept,
+        "{:?}",
+        groups
+            .iter()
+            .map(|g| (&g.label, g.ops.len()))
+            .collect::<Vec<_>>()
+    );
+    // The group of the repair round is a joined one, and it has the operations of the strip
+    // and of the new tree.
+    let last = groups.last().unwrap();
+    assert_eq!(last.label, sc_opt::restructure::BLOCK_LABEL);
+    assert!(
+        last.ops
+            .iter()
+            .any(|o| matches!(o, sc_db::Op::DeleteInst { .. }))
+            && last
+                .ops
+                .iter()
+                .any(|o| matches!(o, sc_db::Op::AddInst { .. })),
+        "{:?}",
+        last.ops
+    );
+}
+
 /// A repair round builds the trees again by default (page "Restructuring on the placed
 /// netlist").
 #[test]

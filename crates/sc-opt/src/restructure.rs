@@ -127,10 +127,19 @@
 //! structure of `repair_setup`. Peak memory is the wave size times the largest region
 //! (`opt.restructure.region_cost`), plus the gate list and net view of `EngineState`, the pin
 //! tables of the timer view, the diagnostics of the repairs of one round (held until the
-//! round is judged) and the journal of the database. A flow run keeps every commit of the
-//! session for undo, whatever marks are open, so the journal grows with the edits of each
-//! round and is bounded by `opt.restructure.rounds` times the edits of one round (its covers
-//! and its repairs) plus `opt.restructure.repair_rounds` times the edits of one repair. The output is the same at any thread count: every
+//! round is judged) and the journal of the database. A group of the journal keeps the design
+//! before and after its commit, which share every chunk of a column the commit did not write
+//! (`sc_db::Column`, 65 536 rows a chunk): a commit costs a copy of each chunk it writes, not
+//! its edits, and the setup repair commits once for each move. So the journal of a block that
+//! is open is its commits times the chunks one writes (measured on the design page), the
+//! working set of its repair, and it is needed until the block is judged, because a block
+//! that is not kept is taken back through it. A block that is kept is never taken back in
+//! part, so its commits are joined into one group when it is judged (`keep_block`,
+//! `Db::release_mark_joined`): that group keeps the two ends of the block, at most two copies
+//! of each chunk the block wrote, and the operations, which are as long as the edits. The
+//! bound of the phase is the journal of one open block plus, for each kept block (at most
+//! `opt.restructure.rounds` plus `opt.restructure.repair_rounds`), one copy of the chunks it
+//! wrote, at most the tables of the netlist. The output is the same at any thread count: every
 //! parallel step writes one slot per input, in input order.
 
 use std::collections::BTreeMap;
@@ -551,7 +560,7 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
             break;
         }
         let mut an = sc_kernel::take(env);
-        let r = an.release(subject.db_mut(), mark, &mut []);
+        let r = keep_block(&mut an, subject.db_mut(), mark);
         sc_kernel::put_back(env, an, r)?;
         env.emit(Diagnostic::new(
             RESTRUCTURE_KEPT,
@@ -583,6 +592,23 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
     Ok(out)
 }
 
+/// The label of the group of the journal that the commits of a kept block are joined into.
+pub const BLOCK_LABEL: &str = "opt.restructure.block";
+
+/// Ends the mark of a block that is kept and joins its commits into one group of the journal
+/// ([`BLOCK_LABEL`]). A kept block is never taken back in part: only the pass as a whole, on a
+/// failure, or the command goes back over it. Each group keeps the design before and after
+/// it, so the commits of a block, one for each move of its setup repair, keep one copy of each
+/// chunk they write per commit; the joined group keeps the two ends.
+fn keep_block(
+    an: &mut Analyses,
+    db: &mut sc_db::Db,
+    mark: sc_kernel::Mark,
+) -> Result<(), Diagnostic> {
+    an.release_joined(db, mark, &mut [], BLOCK_LABEL)
+        .map(|_| ())
+}
+
 /// What a round is, for the notes of its repair and its take-back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -606,7 +632,8 @@ enum Kind {
 /// Serial and inherently ordered (each round starts from the design the last one left); the
 /// cost of a round is its repair, which has the parallel structure of `repair_setup`, and the
 /// two reads of the judge (one pass over the nets of the design each). Peak memory is that of
-/// the repair plus its diagnostics, held until the round is judged.
+/// the repair plus its diagnostics and its commits in the journal, held until the round is
+/// judged; a kept round leaves one group in the journal (`keep_block`, the module doc).
 fn repair_rounds(
     subject: &mut NetlistSubject,
     env: &mut Env,
@@ -676,7 +703,7 @@ fn repair_rounds(
         }
         env.events.append(std::mem::take(&mut j.repairs));
         let mut an = sc_kernel::take(env);
-        let r = an.release(subject.db_mut(), mark, &mut []);
+        let r = keep_block(&mut an, subject.db_mut(), mark);
         sc_kernel::put_back(env, an, r)?;
         env.emit(Diagnostic::new(
             REPAIR_ROUND_KEPT,
