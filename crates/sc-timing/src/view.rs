@@ -491,9 +491,14 @@ pub struct PlacedView {
     built: u64,
     /// Whether the last call timed the committed placement of the database.
     committed: bool,
-    /// Whether the next call serves the notes of the timer again: the value was given back by a
-    /// holder, so the next holder has not seen them.
+    /// Whether the next call serves the notes of the timer again: the value crossed the end of
+    /// a step, and the next step has not seen them.
     notes_due: bool,
+    /// Whether a holder gave the value back since the last call: the next call reads the notes
+    /// of the values again and serves them when they differ from `served`.
+    values_due: bool,
+    /// The notes of the values of the timer as they were last served.
+    served: Vec<Diagnostic>,
 }
 
 impl State {
@@ -619,16 +624,24 @@ impl sc_kernel::Analysis for Timing {
         Ok(Refresh::Synced)
     }
 
-    /// The next holder gets the notes of the timer again with its first call.
+    /// A holder gave the value back: the next holder reads the notes of the values again and
+    /// gets them when they are not the ones last served, so a wire fallback or a count that an
+    /// edit of this holder caused is raised in the step, and an unchanged note is not repeated.
     fn settle(&mut self, _: Epoch) {
         if let State::Placed(p) = &mut self.state {
-            p.notes_due = true;
+            p.values_due = true;
         }
     }
 
+    /// A placed value that is kept for the next step serves the notes of its timer again with
+    /// the first call of that step, so the notes of a step do not depend on whether its timer
+    /// was built or kept. Inside a step the build notes are raised once: a second holder of the
+    /// same step (the next pass of the command) gets only the notes of the values that changed.
     fn cross_step(&mut self) {
-        if let State::Gain(g) = &mut self.state {
-            g.crossed = true;
+        match &mut self.state {
+            State::Gain(g) => g.crossed = true,
+            State::Placed(p) => p.notes_due = true,
+            State::Empty => {}
         }
     }
 
@@ -754,7 +767,8 @@ impl PlacedView {
         committed: bool,
     ) -> Result<(PlacedView, Vec<Diagnostic>), Diagnostic> {
         let mut para = Estimator::bounded(key.bound);
-        let (timer, notes) = PlacedView::timer_for(db, at, &mut para, key, rules, job)?;
+        let (mut timer, notes) = PlacedView::timer_for(db, at, &mut para, key, rules, job)?;
+        let served = timer.notes()?.to_vec();
         let view = PlacedView {
             timer,
             para,
@@ -762,6 +776,8 @@ impl PlacedView {
             built: 1,
             committed,
             notes_due: false,
+            values_due: false,
+            served,
         };
         Ok((view, notes))
     }
@@ -797,8 +813,9 @@ impl PlacedView {
     }
 
     /// The next call on a value that holds a timer: a timer of its own on the per-call path, a
-    /// sync otherwise. Returns the notes of the build, or of the timer again when a holder gave
-    /// the value back; none otherwise.
+    /// sync otherwise. Returns the notes of the build, or of the timer again at the first call of
+    /// a step that got the value from the step before, or the notes of the values at the first
+    /// call of a holder when the edits since the last holder changed them; none otherwise.
     fn refresh(
         &mut self,
         db: &Db,
@@ -818,10 +835,22 @@ impl PlacedView {
         self.timer.set_fanout_fallback(rules.fanout_fallback);
         self.timer.set_limit_margin(rules.margin);
         self.timer.sync(db, at, &mut self.para, job)?;
-        if std::mem::take(&mut self.notes_due) {
-            return timer_notes(&mut self.timer);
+        let step = std::mem::take(&mut self.notes_due);
+        if !step && !std::mem::take(&mut self.values_due) {
+            return Ok(Vec::new());
         }
-        Ok(Vec::new())
+        self.values_due = false;
+        let values = self.timer.notes()?.to_vec();
+        let changed = values != self.served;
+        if changed {
+            self.served.clone_from(&values);
+        }
+        if step {
+            let mut notes = self.timer.build_notes().to_vec();
+            notes.extend(values);
+            return Ok(notes);
+        }
+        Ok(if changed { values } else { Vec::new() })
     }
 
     fn now(&self) -> (IncrStats, ParaStats) {

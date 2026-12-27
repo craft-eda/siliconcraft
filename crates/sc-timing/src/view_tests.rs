@@ -945,6 +945,58 @@ mod placed_reads {
         );
     }
 
+    /// The codes of the notes that the first `placed` call of a holder gets.
+    fn notes_of_a_holder(an: &mut Analyses, env: &mut Env, db: &Db) -> Vec<String> {
+        let key = TimingKey {
+            tk: crate::timer::tests::knobs(),
+            wk: WireKnobs::default(),
+            bound: 11,
+            per_call: false,
+            self_check: false,
+            unit: None,
+        };
+        let rules = Rules {
+            fanout_fallback: None,
+            margin: LimitMargin::of_percent(0.0, 0.0),
+        };
+        let mut l = an.lease::<Timing>(db, env, (), key).unwrap();
+        let snap = db.snapshot();
+        let at = DesignPlacement::of(db.id(), &snap);
+        let (_, notes) = l.placed(db, &at, rules, &env.job).unwrap();
+        let codes = notes.iter().map(|n| n.code().as_str().to_owned()).collect();
+        an.give_back(db, l);
+        codes
+    }
+
+    /// The notes of the placed timer are raised once per step: by the holder that builds it,
+    /// or by the first holder of a step that got the timer from the step before. A second
+    /// holder of the same step (the next pass of one command) gets none, so a command with
+    /// several passes does not repeat them (the notes of the values come again only when an
+    /// edit changed them). Mutation: set `notes_due` when a lease comes back
+    /// (`Analysis::settle`) and the second holder of each step gets the notes again.
+    #[test]
+    fn the_notes_of_a_kept_timer_are_raised_once_per_step() {
+        let (db, _) = chain();
+        let (mut an, mut env) = (Analyses::new(), Env::default());
+        let built = notes_of_a_holder(&mut an, &mut env, &db);
+        assert!(!built.is_empty(), "the build of the chain raises notes");
+        let second = notes_of_a_holder(&mut an, &mut env, &db);
+        assert_eq!(second, Vec::<String>::new(), "second holder of the step");
+        an.end_of_step(&db, &|n| n == "timing");
+        an.begin_step(&db);
+        let next = notes_of_a_holder(&mut an, &mut env, &db);
+        assert_eq!(next, built, "first holder of the next step");
+        let again = notes_of_a_holder(&mut an, &mut env, &db);
+        assert_eq!(
+            again,
+            Vec::<String>::new(),
+            "second holder of the next step"
+        );
+        let stats = an.stats();
+        let timing = stats.iter().find(|(n, _)| *n == "timing").unwrap().1;
+        assert_eq!(timing.builds, 1, "the timer is built once: {timing:?}");
+    }
+
     /// `run.self_check` reaches the timer through the key of the analysis: with it on, the end of
     /// the step checks the resolutions that edits kept against one global resolution and fails
     /// on a difference (`TIM0609`); with it off, the same kept resolution is not checked. (A
