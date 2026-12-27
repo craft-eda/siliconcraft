@@ -72,8 +72,8 @@
 //! The phase does nothing on a design that meets its timing (`OPT0161`), and stops when a
 //! round reaches it.
 //!
-//! 8. after the rounds, at most `opt.restructure.repair_rounds` repair rounds (0, the default,
-//!    runs none): the design-rule repair and the setup repair run again on the design as it
+//! 8. after the rounds, at most `opt.restructure.repair_rounds` repair rounds (3 by
+//!    default, 0 runs none): the design-rule repair and the setup repair run again on the design as it
 //!    is, with no cover before them. A call of the setup repair ends on the state of its
 //!    search, so a new call can gain where the last one stopped. A repair round is a block
 //!    with the judge of step 6 and its own notes: kept (`OPT0256`) or taken back, which ends

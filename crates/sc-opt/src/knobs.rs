@@ -254,7 +254,7 @@ sc_api::knobs! {
         /// search, so a new call can gain where the last one stopped. 0 runs none. No repair
         /// round runs on a design that meets its timing. Each kept round costs about one run of
         /// the phase `setup` and some cell area; the default bounds that cost (design page).
-        repair_rounds: i64 = 3, range(0, 64), literature("lourenco03 (iterated local search: the local search started again from its last result)"), experimental, semantic;
+        repair_rounds: i64 = 3, range(0, 64), measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130: the median achieved period is lower at the three missed points and no run keeps more than two rounds, see the design page of the placed restructuring"), experimental, semantic;
     }
 }
 

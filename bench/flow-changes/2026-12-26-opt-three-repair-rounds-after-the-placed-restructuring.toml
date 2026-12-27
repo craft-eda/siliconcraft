@@ -1,4 +1,4 @@
 subject = "fix(opt): review of the repair rounds, and three of them by default"
 date = "2026-12-26"
-text = "The phase restructure of optimize runs up to three repair rounds after its rounds (opt.restructure.repair_rounds = 3; it was 0): the design-rule repair and the setup repair run again on the design, and a round is kept when the worst slack rises. The numbers after the step timing_gp change in every run that misses its timing."
+text = "The phase restructure of optimize runs up to three repair rounds after its rounds (opt.restructure.repair_rounds = 3; it was 0): the design-rule repair and the setup repair run again on the design, and a round is kept when the worst slack rises. The numbers after the step timing_gp change in a run that misses its timing and keeps a repair round: on ibex.minimal (ASAP7 at 700 and 1000 ps) and cv32e40p.default (ASAP7 at 1000 ps) the worst slack after timing_legal moves by -4.0 to +7.6 ps and the cell area by up to 0.4 %, and the flow takes 2 to 12 % longer. A run that meets its timing on the global placement is the same, as ibex.minimal on ASAP7 at 1600 ps and on sky130 at 8000 ps."
 stages = ["placement", "cts", "routing"]
