@@ -52,6 +52,7 @@ mod repair_design_threads;
 mod repair_setup_stall;
 mod repair_setup_stop;
 mod restructure_place;
+mod restructure_repair_rounds;
 mod restructure_threads;
 mod segment;
 mod setup;

@@ -92,7 +92,7 @@ sdc create_clock -name clk -period 0.2
 /// the die per chain and a load of its own at each output, where each call of the setup repair
 /// (one pass) sizes up one more gate: no cover changes it, and a repair round that follows the
 /// rounds gains.
-fn chains_sn(chains: usize) -> String {
+pub(crate) fn chains_sn(chains: usize) -> String {
     const GATES: usize = 5;
     const STEP: i32 = 150_000;
     let mut s = String::from(
@@ -192,7 +192,8 @@ fn many_regions_are_restructured_the_same_at_one_and_eight_threads() {
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let dir = Path::new(&root).join("tests/passes/restructure_timing");
     let input = cones_sn(24);
-    let run = "netlist(restructure_timing{wire=\"steiner\",delay_calc=\"correlate\"})";
+    let run =
+        "netlist(restructure_timing{wire=\"steiner\",delay_calc=\"correlate\",repair_rounds=0})";
     let one = print_at(&format!("{run} threads=1"), &input, "cones.sn", &dir);
     let eight = print_at(&format!("{run} threads=8"), &input, "cones.sn", &dir);
     // The first round is kept (`OPT0168`) and every cone has new cells, so the runs have

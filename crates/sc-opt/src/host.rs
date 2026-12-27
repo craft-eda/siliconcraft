@@ -23,7 +23,7 @@ use crate::engine::RepairSetup;
 use crate::hold::{HoldParams, RepairHold};
 use crate::recover::RecoverArea;
 use crate::remap::RemapTiming;
-use crate::restructure::RestructureTiming;
+use crate::restructure::{RestructureOut, RestructureTiming};
 
 /// The passes of this crate that run on a netlist text.
 pub const NETLIST_PASSES: &[PassMeta] = &[
@@ -203,6 +203,19 @@ pub fn run_netlist(
     pipeline: &str,
     wire_rc: Option<(f64, f64)>,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
+    run_netlist_out(db, pipeline, wire_rc).map(|(diags, _)| diags)
+}
+
+/// [`run_netlist`] and the output of each call of `restructure_timing`, in order (for the tests
+/// that read its figures).
+///
+/// # Errors
+/// As [`run_netlist`].
+pub fn run_netlist_out(
+    db: &mut Db,
+    pipeline: &str,
+    wire_rc: Option<(f64, f64)>,
+) -> Result<(Vec<Diagnostic>, Vec<RestructureOut>), Diagnostic> {
     let parsed = parse_netlist_pipeline(pipeline)?;
     let defs = knob_defs();
     let mut env = sc_synth::host::host_env("pass.netlist");
@@ -218,20 +231,22 @@ pub fn run_netlist(
         }
     };
     let calls = calls_of(&parsed, pipeline, &defs)?;
+    let mut outs = Vec::new();
     with_subject(db, |subject| {
         for call in &calls {
             reset(&mut env);
-            run_call(call, subject, &mut env)?;
+            run_call(call, subject, &mut env, &mut outs)?;
         }
         Ok::<(), Diagnostic>(())
     })?;
-    Ok(env
+    let diags = env
         .events
         .take_sorted()
         .0
         .into_iter()
         .map(|(_, _, d)| d)
-        .collect())
+        .collect();
+    Ok((diags, outs))
 }
 
 /// The pipeline text read and checked: one segment on the netlist with at least one pass.
@@ -277,6 +292,7 @@ fn run_call(
     call: &Call,
     subject: &mut sc_synth::NetlistSubject,
     env: &mut sc_kernel::Env,
+    outs: &mut Vec<RestructureOut>,
 ) -> Result<(), Diagnostic> {
     match call {
         Call::RepairDesign(legalize, knobs) => {
@@ -360,7 +376,9 @@ fn run_call(
             for (k, v) in knobs {
                 env.knobs.insert(k.clone(), v.clone());
             }
-            run_pass(env, &mut RestructureTiming::default(), subject, &NoCheck)?;
+            let mut pass = RestructureTiming::default();
+            run_pass(env, &mut pass, subject, &NoCheck)?;
+            outs.extend(pass.out);
         }
         Call::RecoverArea(knobs) => {
             for (k, v) in knobs {
