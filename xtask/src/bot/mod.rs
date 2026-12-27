@@ -75,6 +75,10 @@ pub enum Action {
         /// Pass `force` on to the next attempt.
         #[arg(long)]
         force: bool,
+        /// The commit that the failed attempt measured; the next attempt measures the same one, so
+        /// it finds the rows of the finished designs. The head of `main` when not given.
+        #[arg(long)]
+        commit: Option<String>,
         /// The URL of the failed run.
         #[arg(long)]
         run_url: String,
@@ -115,8 +119,9 @@ pub fn run(action: &Action) -> Result<()> {
             attempt,
             cause,
             force,
+            commit,
             run_url,
-        } => retry::run(*attempt, *cause, *force, run_url),
+        } => retry::run(*attempt, *cause, *force, commit.as_deref(), run_url),
         Action::WaitRunner { name, timeout_min } => wait::run(name, *timeout_min),
     }
 }

@@ -247,7 +247,7 @@ pub enum Action {
         /// Treat every target as stale.
         #[arg(long)]
         force: bool,
-        /// The branch the results are compared with.
+        /// The branch or commit the results are compared with; its commit is the `sha` of the output.
         #[arg(long, value_name = "REF", default_value = "origin/main")]
         main: String,
     },

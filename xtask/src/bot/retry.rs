@@ -65,26 +65,42 @@ fn set_output(started: bool) {
     }
 }
 
+/// The arguments of `gh` that start attempt `attempt`. The workflow file is the one of `main`; the
+/// commit to measure is `commit`, because the rows of the finished designs are stored under it.
+fn dispatch_args(
+    attempt: u32,
+    provisioning: &str,
+    force: bool,
+    commit: Option<&str>,
+) -> Vec<String> {
+    let mut args: Vec<String> = ["workflow", "run", "bench-nightly.yml", "--ref", "main"]
+        .map(str::to_owned)
+        .to_vec();
+    let mut input = |name: &str, value: &str| {
+        args.extend(["-f".to_owned(), format!("{name}={value}")]);
+    };
+    input("attempt", &attempt.to_string());
+    input("provisioning", provisioning);
+    input("force", &force.to_string());
+    if let Some(commit) = commit {
+        input("commit", commit);
+    }
+    args
+}
+
 /// Runs the retry step.
-pub fn run(attempt: u32, cause: Cause, force: bool, run_url: &str) -> Result<()> {
+pub fn run(
+    attempt: u32,
+    cause: Cause,
+    force: bool,
+    commit: Option<&str>,
+    run_url: &str,
+) -> Result<()> {
     set_output(next(attempt, cause).is_some());
     if let Some((attempt, provisioning)) = next(attempt, cause) {
-        return cmd::run(
-            "gh",
-            &[
-                "workflow",
-                "run",
-                "bench-nightly.yml",
-                "--ref",
-                "main",
-                "-f",
-                &format!("attempt={attempt}"),
-                "-f",
-                &format!("provisioning={provisioning}"),
-                "-f",
-                &format!("force={force}"),
-            ],
-        );
+        let args = dispatch_args(attempt, provisioning, force, commit);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        return cmd::run("gh", &args);
     }
     if cause == Cause::Other {
         eprintln!("not retried: the red run is the signal");
@@ -124,6 +140,20 @@ mod tests {
         for attempt in 1..=4 {
             assert_eq!(next(attempt, Cause::Other), None);
         }
+    }
+
+    #[test]
+    fn the_next_attempt_measures_the_commit_of_the_first() {
+        let args = dispatch_args(2, "spot", false, Some("abc123")).join(" ");
+        assert_eq!(
+            args,
+            "workflow run bench-nightly.yml --ref main -f attempt=2 -f provisioning=spot -f force=false -f commit=abc123"
+        );
+        assert!(
+            !dispatch_args(2, "spot", false, None)
+                .join(" ")
+                .contains("commit")
+        );
     }
 
     #[test]

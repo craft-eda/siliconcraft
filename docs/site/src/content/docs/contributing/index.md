@@ -320,6 +320,7 @@ In the Actions tab, run `bench-nightly` with `workflow_dispatch`. The inputs:
 - `force`: run every target, whether or not its inputs changed. The first run, which fills the cache disk, uses it.
 - `provisioning`: `spot` (default) or `standard`.
 - `attempt`: the attempt number, `1` by default. The retry step sets it.
+- `commit`: the commit to measure, the head of `main` by default. The retry step sets it to the commit of the first attempt.
 
 Without `force`, a run with no changed input reports that and creates no VM.
 

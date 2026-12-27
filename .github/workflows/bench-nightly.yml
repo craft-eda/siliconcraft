@@ -31,6 +31,10 @@ on:
         description: Attempt number (set by the retry step)
         type: string
         default: "1"
+      commit:
+        description: Commit to measure, the head of main when empty (set by the retry step)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -44,6 +48,8 @@ env:
   ATTEMPT: ${{ inputs.attempt || '1' }}
   PROVISIONING: ${{ inputs.provisioning || 'spot' }}
   FORCE: ${{ inputs.force && 'true' || '' }}
+  # The next attempt measures the commit of the first: the finished rows are stored under it.
+  COMMIT: ${{ inputs.commit }}
   # A manual re-run of failed jobs keeps the run id and the attempt input, so the run attempt
   # makes the JIT runner name and the instance name new.
   VM_NAME: sc-bench-${{ github.run_id }}-${{ inputs.attempt || '1' }}-${{ github.run_attempt }}
@@ -88,7 +94,7 @@ jobs:
           key: xtask-stack-hosted-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'xtask/**', 'xtask-stack/**') }}
           restore-keys: xtask-stack-hosted-${{ runner.os }}-
       - id: stale
-        run: nix develop -c cargo xtask bench corpus stale ${FORCE:+--force}
+        run: nix develop -c cargo xtask bench corpus stale ${FORCE:+--force} ${COMMIT:+--main "$COMMIT"}
       - id: app
         if: steps.stale.outputs.pnr == 'true'
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -346,9 +352,10 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           # `other` when the lookup failed and wrote nothing.
           CAUSE: ${{ steps.cause.outputs.cause || 'other' }}
+          SHA: ${{ needs.plan.outputs.sha }}
         run: >
           nix develop .#hosted -c cargo xtask bot retry --attempt "$ATTEMPT" --cause "$CAUSE"
-          ${FORCE:+--force}
+          ${FORCE:+--force} ${SHA:+--commit "$SHA"}
           --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
       # A run that lost its VM and has no next attempt (or whose job ended without the steps that
       # record the rows) still has the rows of the designs that finished in the bucket: make the

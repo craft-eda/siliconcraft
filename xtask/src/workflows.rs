@@ -144,6 +144,24 @@ mod tests {
         }
     }
 
+    /// The rows of the finished designs are stored under the commit, so an attempt on another commit
+    /// measures all of them again.
+    #[test]
+    fn the_next_attempt_of_the_benchmark_gets_the_commit() {
+        let path = crate::workspace_root().join(".github/workflows/bench-nightly.yml");
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("\n  COMMIT: ${{ inputs.commit }}\n"));
+        assert!(
+            job(&text, "plan")
+                .contains("corpus stale ${FORCE:+--force} ${COMMIT:+--main \"$COMMIT\"}\n")
+        );
+        let cleanup = job(&text, "cleanup");
+        let retry = &cleanup[cleanup.find("name: Next attempt").unwrap()..];
+        let retry = &retry[..retry.find("--run-url").unwrap()];
+        assert!(retry.contains("SHA: ${{ needs.plan.outputs.sha }}\n"));
+        assert!(retry.contains("${SHA:+--commit \"$SHA\"}"));
+    }
+
     /// The default dev shell downloads the kits and the test inputs. A download that fails must not
     /// keep a VM from being made or deleted.
     #[test]
