@@ -86,14 +86,12 @@ pub fn element(inst: &str) -> Option<String> {
 #[must_use]
 pub fn is_instance(name: &str) -> bool {
     let name = name.strip_prefix('\\').unwrap_or(name);
-    let (stem, rest) = name.split_once('[').map_or((name, ""), |(a, b)| (a, b));
-    let indices_only = rest.is_empty()
-        || format!("[{rest}").split_inclusive(']').all(|s| {
-            s.starts_with('[')
-                && s.ends_with(']')
-                && s[1..s.len() - 1].bytes().all(|b| b.is_ascii_digit())
-                && s.len() > 2
-        });
+    let (stem, selectors) = name.split_at(name.find('[').unwrap_or(name.len()));
+    let indices_only = selectors.split_inclusive(']').all(|s| {
+        s.strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
+    });
     stem.ends_with("_reg") && stem.len() > 4 && indices_only
 }
 
@@ -272,6 +270,8 @@ mod tests {
             "q_reg_x",
             "q_reg[a]",
             "q_reg[]",
+            "q_reg[",
+            "q_reg[1",
             "q_reg[1]x",
             "reg",
             "q_reg_",
