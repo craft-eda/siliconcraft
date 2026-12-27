@@ -1,4 +1,4 @@
-# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",wns_band_pct=1})
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",repair_rounds=0,wns_band_pct=1})
 # MUTATE: restructure.no_fallback
 sc.netlist 1
 liberty ../../../../sc-cmd-timing/tests/libs/timing.lib

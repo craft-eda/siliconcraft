@@ -1,4 +1,4 @@
-# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",halo=3})
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",repair_rounds=0,halo=3})
 # MUTATE: restructure.keep_without_gain
 # MUTATE: restructure.keep_undone_notes
 sc.netlist 1

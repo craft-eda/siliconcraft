@@ -101,3 +101,4 @@ endmodule
 # CHECK: // diag OPT0256: repair round 2 after the restructuring ran the design-rule repair and the setup repair again: worst slack -380.741 -> -338.504 ps, total negative slack -380.741 -> -338.504 ps, area 23.773 -> 28.778 um2; the round is kept
 # CHECK: // diag OPT0256: repair round 3 after the restructuring ran the design-rule repair and the setup repair again: worst slack -338.504 -> -300.467 ps, total negative slack -338.504 -> -300.467 ps, area 28.778 -> 31.280 um2; the round is kept
 # CHECK: // diag OPT0257: repair round 4 after the restructuring ran the design-rule repair and the setup repair again: worst slack -300.467 -> -300.467 ps, total negative slack -300.467 -> -300.467 ps, area 31.280 -> 31.280 um2; not better: the round is taken back and the repair rounds end
+# CHECK-NOT: repair round 5

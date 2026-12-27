@@ -1,4 +1,4 @@
-# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",wns_band_pct=60})
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",repair_rounds=0,wns_band_pct=60})
 # MUTATE: restructure.no_least_gain
 sc.netlist 1
 liberty ../../libs/sky130.lib
