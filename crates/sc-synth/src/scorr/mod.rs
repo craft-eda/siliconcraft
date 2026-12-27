@@ -55,7 +55,6 @@
 pub(crate) mod base;
 pub(crate) mod check;
 mod induct;
-mod model;
 mod refine;
 mod sim;
 
@@ -69,9 +68,9 @@ use sc_kernel::{Env, Job, try_map, try_map_costed};
 
 use self::base::{GoldBase, Status, Want};
 use self::induct::{Rel, Verified};
-use self::model::Model;
 use crate::codes::{SYN1101, SYN1102, SYN1103, SYN1120, SYN1121};
 use crate::dce::BitSubject;
+use crate::seq_model::model::Model;
 use crate::stored::{RelationKind, RelationRow};
 use sc_api::fact::Fact;
 use sc_pass::{Check, CheckKind, InPassRule, IrKind, Mismatch, Pass, PassMeta};

@@ -555,7 +555,7 @@ impl SatSolver for Recorder {
     }
 }
 
-/// The and, xor and mux rules of the scorr encoder (`SatCkt`, `sc-synth` `scorr/model.rs`),
+/// The and, xor and mux rules of the scorr encoder (`SatCkt`, `sc-synth` `seq_model/model.rs`),
 /// copied as they are, over a recorder.
 struct RefCkt {
     s: Recorder,

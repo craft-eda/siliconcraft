@@ -49,10 +49,10 @@ use sc_api::diag::Diagnostic;
 use sc_logic::window::Marks;
 use sc_sim::{Seq, Values, mix};
 
-use super::induct::{Refiner, Rel, Witness, roots_of};
-use super::model::{Kind, Model};
-use super::sim::{CUT_KEY, Scope, seq_in};
+use super::induct::{Refiner, Rel, Witness};
 use crate::codes::{SYN1123, SYN1124, SYN1125};
+use crate::seq_model::model::{Kind, Model, roots_of};
+use crate::seq_model::{CUT_KEY, Scope, seq_in};
 
 /// A class of the outer loop: registers in ascending order. A constant class is asserted equal to
 /// their reference values; any other class is asserted equal to its first member.

@@ -38,9 +38,9 @@ use sc_logic::window::Marks;
 use sc_sat::{BatSolver, Budget, Circuit, Lit as SLit, SatResult, SatSolver};
 
 use super::check::Placement;
-use super::induct::{Rel, roots_of, tasks};
-use super::model::{FrameEnc, Kind, Ll, Model, encode_next};
+use super::induct::{Rel, tasks};
 use crate::codes::SYN1119;
+use crate::seq_model::model::{FrameEnc, Kind, Ll, Model, encode_next, roots_of};
 
 /// The base of one module: the steps and the input nodes (local numbers) that are constants in
 /// the reset phase.
@@ -169,7 +169,7 @@ impl BaseSim {
             }
             None => vals.try_reserve_exact(usize::MAX).map_err(alloc_err)?,
         }
-        let seq = super::sim::seq_of(m, &ctx.forced, true);
+        let seq = crate::seq_model::seq_of(m, &ctx.forced, true);
         let seeds: Vec<u64> = (0..words)
             .map(|w| {
                 sc_sim::mix(
@@ -1134,7 +1134,7 @@ mod tests {
 
     use super::{BaseCtx, BaseSim, FlopNames, GoldBase, failing_with};
     use crate::scorr::induct::Rel;
-    use crate::scorr::model::Model;
+    use crate::seq_model::model::Model;
 
     #[test]
     fn base_sim_matches_sat_and_zero_steps_fails_fast() {

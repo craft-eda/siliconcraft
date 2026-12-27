@@ -71,12 +71,12 @@ use sc_kernel::{Job, try_map_costed};
 
 use super::base::{GoldBase, Miss, Status, Want};
 use super::induct::{self, Rel, Why};
-use super::model::Model;
 use crate::codes::{
     SYN1104, SYN1106, SYN1107, SYN1108, SYN1109, SYN1110, SYN1111, SYN1112, SYN1113, SYN1114,
     SYN1115, SYN1122,
 };
 use crate::seq_constprop::HoldInputs;
+use crate::seq_model::model::Model;
 use crate::stored::{RelationKind, RelationRow};
 
 /// The paths of the occurrences of each module in the flat body, by module

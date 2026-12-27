@@ -13,23 +13,23 @@ use sc_sat::{Circuit, Lit as SLit};
 
 /// A literal by local number: `node << 1 | complemented`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(super) struct Ll(pub u32);
+pub(crate) struct Ll(pub u32);
 
 impl Ll {
-    pub(super) fn new(node: usize, neg: bool) -> Ll {
+    pub(crate) fn new(node: usize, neg: bool) -> Ll {
         Ll((u32::try_from(node).unwrap_or(u32::MAX >> 1) << 1) | u32::from(neg))
     }
-    pub(super) fn node(self) -> usize {
+    pub(crate) fn node(self) -> usize {
         (self.0 >> 1) as usize
     }
-    pub(super) fn neg(self) -> bool {
+    pub(crate) fn neg(self) -> bool {
         self.0 & 1 == 1
     }
 }
 
 /// What a local node is.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     /// The constant 0.
     Const,
     /// A source whose value is free in every step.
@@ -43,11 +43,11 @@ pub(super) enum Kind {
 }
 
 /// A control of a flop: its literal (active when it is 1) and whether it sets.
-pub(super) type Ctrl = Option<(Ll, bool)>;
+pub(crate) type Ctrl = Option<(Ll, bool)>;
 
 /// A flop.
 #[derive(Clone, Debug)]
-pub(super) struct Reg {
+pub(crate) struct Reg {
     /// The local number of the output node.
     pub node: usize,
     /// The node.
@@ -75,14 +75,14 @@ pub(super) struct Reg {
 
 impl Reg {
     /// The value the flop is started at: its set or reset value, else 0.
-    pub(super) fn start(&self) -> bool {
+    pub(crate) fn start(&self) -> bool {
         self.asynch.or(self.sync).is_some_and(|c| c.1)
     }
 }
 
 /// One module.
 #[derive(Debug)]
-pub(super) struct Model {
+pub(crate) struct Model {
     /// The node IDs by local number.
     pub ids: Vec<NodeId>,
     /// The kind of each local node.
@@ -120,7 +120,7 @@ impl Model {
     /// literal outside it (the verifier refuses both before a pass runs, so this is a guard). A
     /// loop through the asynchronous control of a flop is not refused (the verifier does not):
     /// the flop is cut (`Reg::cut`) and the module is modelled.
-    pub(super) fn new(ir: &BitIr, m: BModuleId) -> Option<Model> {
+    pub(crate) fn new(ir: &BitIr, m: BModuleId) -> Option<Model> {
         let ix = LocalIndex::new(ir, m);
         let n = ix.len();
         let mut ids = Vec::with_capacity(n);
@@ -188,7 +188,7 @@ impl Model {
     /// Whether node `k` is an item of the evaluation order: a gate, or a flop with an
     /// asynchronous control (its visible output `q` depends on that control in the same step,
     /// as in the sign-off model, `sc_equiv_model::seq::lower_async`).
-    pub(super) fn is_item(&self, k: usize) -> bool {
+    pub(crate) fn is_item(&self, k: usize) -> bool {
         match self.kind[k] {
             Kind::And | Kind::Xor => true,
             Kind::Reg => {
@@ -201,7 +201,7 @@ impl Model {
 
     /// The nodes that item `k` reads in the same step: the fanins of a gate, or the control of
     /// the asynchronous reset or set of a flop (twice).
-    pub(super) fn item_reads(&self, k: usize) -> [usize; 2] {
+    pub(crate) fn item_reads(&self, k: usize) -> [usize; 2] {
         if self.kind[k] == Kind::Reg {
             let c = self.regs[self.reg_of[k] as usize]
                 .asynch
@@ -263,13 +263,13 @@ impl Model {
     /// asynchronous control literal (one event for both; the set or reset values are checked by
     /// the induction, which also lets a set and a reset flop be opposite). The key is part of
     /// the first class of the simulation.
-    pub(super) fn merge_key(&self, r: usize) -> (u32, u32, bool) {
+    pub(crate) fn merge_key(&self, r: usize) -> (u32, u32, bool) {
         let g = &self.regs[r];
         (g.clk, g.async_key.0, false)
     }
 
     /// Returns the register table index of `id` when `id` is a flop in this model.
-    pub(super) fn reg_index(&self, id: NodeId) -> Option<u32> {
+    pub(crate) fn reg_index(&self, id: NodeId) -> Option<u32> {
         self.ids
             .binary_search(&id)
             .ok()
@@ -278,9 +278,19 @@ impl Model {
     }
 }
 
-/// Frame storage interface shared by [`base`](super::base) unrolling and
-/// [`induct`](super::induct) SAT encoding.
-pub(super) trait FrameEnc {
+/// The roots of the next-state function of register `r`.
+pub(crate) fn roots_of(m: &Model, r: usize) -> impl Iterator<Item = usize> + '_ {
+    let g = &m.regs[r];
+    std::iter::once(g.d)
+        .chain(g.en)
+        .chain(g.sync.map(|x| x.0))
+        .chain(g.asynch.map(|x| x.0))
+        .map(Ll::node)
+}
+
+/// Frame storage interface shared by [`base`](crate::scorr::base) unrolling and
+/// [`induct`](crate::scorr::induct) SAT encoding.
+pub(crate) trait FrameEnc {
     fn model(&self) -> &Model;
     fn ckt(&mut self) -> &mut Circuit;
     fn seen_mut(&mut self) -> &mut Marks;
@@ -291,7 +301,7 @@ pub(super) trait FrameEnc {
 }
 
 /// Encodes the gate and async-item cones below `root` into `enc` in topological order.
-pub(super) fn encode_cone<E: FrameEnc>(enc: &mut E, root: Ll) {
+pub(crate) fn encode_cone<E: FrameEnc>(enc: &mut E, root: Ll) {
     enc.seen_mut().next();
     let mut stack = vec![root.node()];
     let mut gates = Vec::new();
@@ -342,7 +352,7 @@ pub(super) fn encode_cone<E: FrameEnc>(enc: &mut E, root: Ll) {
 
 /// Encodes the next-state literal of register `r` with control-priority short-circuiting so
 /// overridden enable or data cones are skipped when an active control forces a constant.
-pub(super) fn encode_next<E: FrameEnc>(enc: &mut E, r: usize) -> SLit {
+pub(crate) fn encode_next<E: FrameEnc>(enc: &mut E, r: usize) -> SLit {
     let g = enc.model().regs[r].clone();
     let tru = enc.ckt().tru();
     let asynch = if let Some((c, sets)) = g.asynch {

@@ -57,7 +57,7 @@ use sc_kernel::{Job, try_map_costed};
 use sc_logic::window::Marks;
 use sc_sat::{BatSolver, Budget, Circuit, Ladder, Lit as SLit, SatResult, SatSolver};
 
-use super::model::{FrameEnc, Kind, Ll, Model, encode_next};
+use crate::seq_model::model::{FrameEnc, Kind, Ll, Model, encode_next, roots_of};
 
 /// The cost of the cones in one task, in gates counted once per task. Our own value.
 pub(super) const TASK_COST: u64 = 40_000;
@@ -71,7 +71,7 @@ pub(super) const MAX_ROUNDS: u32 = 64;
 /// of the registers that the hypothesis leaves free.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Witness {
-    /// `(key, value)` of the free sources and cut registers (the keys of `sim::seq_of`).
+    /// `(key, value)` of the free sources and cut registers (the keys of `seq_model::seq_of`).
     pub free: Vec<(u64, bool)>,
     /// `(register, value)` of the registers with a free stored value.
     pub regs: Vec<(u32, bool)>,
@@ -188,16 +188,6 @@ struct TaskOut {
     witnesses: Vec<Witness>,
 }
 
-/// The roots of the next-state function of register `r`.
-pub(super) fn roots_of(m: &Model, r: usize) -> impl Iterator<Item = usize> + '_ {
-    let g = &m.regs[r];
-    std::iter::once(g.d)
-        .chain(g.en)
-        .chain(g.sync.map(|x| x.0))
-        .chain(g.asynch.map(|x| x.0))
-        .map(super::model::Ll::node)
-}
-
 /// The items below the roots of `r` (and of `rep`) that the task stamped `id` has not seen yet,
 /// counted once and stamped, plus one for the obligation. An item is a gate, or a flop with an
 /// asynchronous control (its output is a multiplexer over its control, so the cone of the
@@ -307,7 +297,8 @@ impl<'a> Enc<'a> {
             Kind::Const => !self.ckt.tru(),
             Kind::Reg if self.m.regs[self.m.reg_of[k] as usize].cut => {
                 let v = self.ckt.fresh();
-                self.free_lits.push((k as u64 | super::sim::CUT_KEY, v));
+                self.free_lits
+                    .push((k as u64 | crate::seq_model::CUT_KEY, v));
                 v
             }
             Kind::Reg => self.stored(k),
@@ -832,7 +823,7 @@ mod tests {
     use sc_sat::Budget;
 
     use super::{MAX_ROUNDS, Rel, TASK_COST, Why, fixed_point, ladder, tasks};
-    use crate::scorr::model::Model;
+    use crate::seq_model::model::Model;
 
     /// A flop with an asynchronous control that is a chain of `depth` gates, read by `readers`
     /// plain flops: the control is part of the cone of every reader, so the cost of the task

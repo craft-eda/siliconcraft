@@ -85,6 +85,7 @@ pub mod rewrite;
 pub mod row_check;
 pub mod scan_pass;
 pub mod scorr;
+mod seq_model;
 pub mod specialise;
 pub mod sroa;
 pub mod stored;
