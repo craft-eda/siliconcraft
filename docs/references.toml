@@ -3874,7 +3874,7 @@ url = "http://fmv.jku.at/papers/BrummayerBiere-MEMICS06.pdf"
 authors = ["Alan Mishchenko", "et al."]
 title = "ABC: A System for Sequential Synthesis and Verification"
 url = "https://github.com/berkeley-abc/abc"
-note = "Ported files named in the code: src/aig/gia/giaHash.c, src/aig/aig/aigOper.c, src/base/abc/abcAig.c, src/base/abci/abcStrash.c at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc (read); reference rows recorded with commit bd23a971519f70b1a8dbb8d0a2c0574eeb69af69 of berkeley-abc/abc. Used by the structural hashing: Aig_And and Aig_ObjIsExorType (aigOper.c), Abc_AigAnd, Abc_AigReplace and Abc_AigDeleteNode (abcAig.c), Gia_ManHashAnd and Gia_ManHashXorReal (giaHash.c), Abc_NtkStrash (abcStrash.c)."
+note = "Ported files named in the code: src/aig/gia/giaHash.c, src/aig/aig/aigOper.c, src/base/abc/abcAig.c, src/base/abci/abcStrash.c at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc (read); reference rows recorded with commit bd23a971519f70b1a8dbb8d0a2c0574eeb69af69 of berkeley-abc/abc. Clock gating hold search: src/opt/cgt/ (cgt.h, cgtInt.h, cgtCore.c, cgtAig.c, cgtMan.c, cgtSat.c, cgtDecide.c) at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc (read). Used by the structural hashing: Aig_And and Aig_ObjIsExorType (aigOper.c), Abc_AigAnd, Abc_AigReplace and Abc_AigDeleteNode (abcAig.c), Gia_ManHashAnd and Gia_ManHashXorReal (giaHash.c), Abc_NtkStrash (abcStrash.c)."
 
 [mockturtle-repo]
 authors = [
