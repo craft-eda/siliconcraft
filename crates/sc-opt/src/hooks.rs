@@ -700,6 +700,47 @@ pub enum RecoverFault {
     RulesByCount,
 }
 
+/// A fault of the setup sizing (pass `size_setup`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeFault {
+    /// An offer with no estimated gain is ranked too (`size.no_gain_filter`).
+    NoGainFilter,
+    /// The offers are ranked by their gain, not by their gain per added area
+    /// (`size.rank_by_gain`).
+    RankByGain,
+    /// An offer the cone of the timer finds no better is picked (`size.cone_unchecked`).
+    ConeUnchecked,
+    /// Two resizes with pins on one net are picked together (`size.shared_net`).
+    SharedNet,
+    /// A part of a pass that the timer judges worse is kept (`size.keep_worse`).
+    KeepWorse,
+    /// A part that is worse is not tried again in halves (`size.no_retry`).
+    NoRetry,
+    /// The passes do not stop at `opt.sizing.max_passes` (`size.no_pass_limit`).
+    NoPassLimit,
+    /// A cell with a fixed place gets offers (`size.fixed_goes`).
+    FixedGoes,
+    /// A cell `set_dont_touch` marks gets offers (`size.marked_goes`).
+    MarkedGoes,
+    /// An offer a design rule refuses is ranked (`size.rules_unchecked`).
+    RulesUnchecked,
+    /// A cell with a pin on the clock network gets offers (`size.clock_goes`).
+    ClockGoes,
+    /// A load of a net of a worst path that is on no worst path is offered the larger cell too
+    /// (`size.load_goes_up`).
+    LoadGoesUp,
+    /// A pass picks every offer with an estimated gain, not a share of them (`size.no_quota`).
+    NoQuota,
+    /// An offer whose cone ends an endpoint below the worst slack is picked
+    /// (`size.cone_no_worst`).
+    ConeNoWorst,
+    /// A resize that lost alone is offered again in the later passes (`size.no_tabu`).
+    NoTabu,
+    /// With `legalize`, the resizes stay when the placement of their cells lost the gain
+    /// (`size.keep_misplaced`).
+    KeepMisplaced,
+}
+
 /// A fault of the edit or of the engine, whichever pass it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -730,6 +771,8 @@ pub enum Fault {
     /// A fault of the pass `relax_area`.
     Relax(RelaxFault),
     Recover(RecoverFault),
+    /// A fault of the pass `size_setup`.
+    Size(SizeFault),
     /// A fault of the units of the stage `remap`.
     RemapUnit(RemapUnitFault),
     /// A fault of the pass `late_cofactor`.
@@ -808,6 +851,11 @@ impl From<RestructureFault> for Fault {
         Fault::Restructure(f)
     }
 }
+impl From<SizeFault> for Fault {
+    fn from(f: SizeFault) -> Fault {
+        Fault::Size(f)
+    }
+}
 impl From<RecoverFault> for Fault {
     fn from(f: RecoverFault) -> Fault {
         Fault::Recover(f)
@@ -828,7 +876,7 @@ mod bits {
     use super::{
         DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, LateCofactorFault,
         LogicalFault, PhaseFault, RebufferFault, RecoverFault, RelaxFault, RemapUnitFault,
-        RemoveFault, RestructureFault, TreesFault, TrialFault,
+        RemoveFault, RestructureFault, SizeFault, TreesFault, TrialFault,
     };
 
     pub(super) const EDIT: u8 = 0;
@@ -850,7 +898,8 @@ mod bits {
     pub(super) const REMAP_UNIT: u8 = RECOVER + RecoverFault::COUNT;
     pub(super) const LATE_COFACTOR: u8 = REMAP_UNIT + RemapUnitFault::COUNT;
     pub(super) const RELAX: u8 = LATE_COFACTOR + LateCofactorFault::COUNT;
-    pub(super) const END: u8 = RELAX + RelaxFault::COUNT;
+    pub(super) const SIZE: u8 = RELAX + RelaxFault::COUNT;
+    pub(super) const END: u8 = SIZE + SizeFault::COUNT;
 
     // `END` is a `u8`, so a table past 255 bits fails to evaluate; the armed set has 256.
     const _: () = assert!(END as usize <= super::SET_BITS, "the faults need more bits");
@@ -877,6 +926,7 @@ impl Fault {
             Fault::RemapUnit(f) => bits::REMAP_UNIT + f as u8,
             Fault::LateCofactor(f) => bits::LATE_COFACTOR + f as u8,
             Fault::Relax(f) => bits::RELAX + f as u8,
+            Fault::Size(f) => bits::SIZE + f as u8,
         };
         ((b / 128) as usize, 1_u128 << (b % 128))
     }
@@ -1092,6 +1142,22 @@ pub const MUTATION_NAMES: &[&str] = &[
     "recover.one_size",
     "recover.hold_floor_moves",
     "recover.rules_by_count",
+    "size.no_gain_filter",
+    "size.rank_by_gain",
+    "size.cone_unchecked",
+    "size.shared_net",
+    "size.keep_worse",
+    "size.no_retry",
+    "size.no_pass_limit",
+    "size.fixed_goes",
+    "size.marked_goes",
+    "size.rules_unchecked",
+    "size.clock_goes",
+    "size.load_goes_up",
+    "size.no_quota",
+    "size.cone_no_worst",
+    "size.no_tabu",
+    "size.keep_misplaced",
     "trees.threshold_exclusive",
     "trees.corner_placed",
     "remove.fixed_goes",
@@ -1263,6 +1329,10 @@ mod bit_tests {
                 Fault::Relax(RelaxFault::NoMargin),
                 Fault::Relax(RelaxFault::RegionsAnySlack),
             ),
+            (
+                Fault::Size(SizeFault::NoGainFilter),
+                Fault::Size(SizeFault::KeepMisplaced),
+            ),
         ];
         for w in groups.windows(2) {
             assert!(
@@ -1381,6 +1451,13 @@ impl RestructureFault {
     /// The number of variants: the last one plus one. A variant added after
     /// `NoLeftOutNote` changes this line.
     const COUNT: u8 = RestructureFault::NoLeftOutNote as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl SizeFault {
+    /// The number of variants: the last one plus one. A variant added after
+    /// `KeepMisplaced` changes this line.
+    const COUNT: u8 = SizeFault::KeepMisplaced as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

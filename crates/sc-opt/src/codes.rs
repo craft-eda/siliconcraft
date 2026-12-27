@@ -327,6 +327,18 @@ pub const RECOVERY_PART_UNDONE: Code = Code::note("OPT0176");
 pub const RECOVERY_UNDO_FAILED: Code = Code::error("OPT0177");
 /// The area recovery found no timed setup endpoint.
 pub const RECOVERY_UNTIMED: Code = Code::note("OPT0178");
+/// One pass of the setup sizing.
+pub const SIZING_PASS: Code = Code::note("OPT0247");
+/// The summary of the setup sizing.
+pub const SIZING_SUMMARY: Code = Code::note("OPT0248");
+/// The setup sizing could not take a part of a pass back.
+pub const SIZING_UNDO_FAILED: Code = Code::error("OPT0249");
+/// The setup sizing was taken back because the placement of its cells lost the gain.
+pub const SIZING_PLACED_WORSE: Code = Code::note("OPT0252");
+/// The setup sizing could not be taken back after the placement of its cells.
+pub const SIZING_PLACE_UNDO_FAILED: Code = Code::error("OPT0253");
+/// The setup sizing was taken back because its cells could not be placed.
+pub const SIZING_PLACE_FAILED: Code = Code::note("OPT0254");
 /// `optimize` was given no phase.
 pub const PHASES_EMPTY: Code = Code::error("OPT0132");
 /// `optimize` was given the parameter of a phase that does not run.
@@ -1106,6 +1118,36 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The pass `recover_area` could not take back a part of a pass that the timer judged worse. The pass fails and the command takes back its earlier commits. The message gives the error of the database. Severity: error.",
     },
     CodeInfo {
+        code: SIZING_PASS,
+        summary: "setup sizing pass",
+        explanation: "One pass of the pass `size_setup`, which the phase `setup` of `optimize` runs after its search at the stage `placed`: the endpoints below the setup margin, the resizes offered to the cells on their worst paths and to the loads of the nets of those paths, the offers a design rule refused, the offers with an estimated gain, the cones the timer was asked for, the resizes picked, how many the timer kept and in how many parts, the parts taken back, the timer syncs, the area added and the worst and the total negative setup slack before and after. Nothing needs to be done. Severity: note.",
+    },
+    CodeInfo {
+        code: SIZING_SUMMARY,
+        summary: "setup sizing summary",
+        explanation: "The summary of the pass `size_setup`: the passes, the resizes kept, the area added, the worst and the total negative setup slack before and after, and why the passes ended (a pass kept no resize, a pass found no resize, no endpoint is below the margin, `opt.sizing.max_passes` passes ran, or every resize was taken back after the placement of the resized cells). Nothing needs to be done. Severity: note.",
+    },
+    CodeInfo {
+        code: SIZING_UNDO_FAILED,
+        summary: "setup sizing could not take a part back",
+        explanation: "The pass `size_setup` could not take back a part of a pass that the timer judged worse. The pass fails and the command takes back its earlier commits. The message gives the error of the database. Severity: error.",
+    },
+    CodeInfo {
+        code: SIZING_PLACED_WORSE,
+        summary: "setup sizing taken back after its placement",
+        explanation: "With `legalize_changed`, the pass `size_setup` places the cells it resized on free sites after its passes (the cells around them may move to make room) and reads the timer again. This note says the placed result did not keep the gain against the state before the sizing (the total negative slack is not higher, the worst slack is lower, a design-rule violation around the cells is new, the design has more design-rule violations or a hold endpoint is harmed), so every resize and the placement were taken back and the design is as it was before the sizing. The message gives the figures after the placement, before it and before the sizing. Nothing needs to be done. Severity: note.",
+    },
+    CodeInfo {
+        code: SIZING_PLACE_FAILED,
+        summary: "setup sizing taken back, its cells could not be placed",
+        explanation: "With `legalize_changed`, the pass `size_setup` places the cells it resized on free sites after its passes. This note says that placement failed (for example a larger cell found no free site), so every resize was taken back and the design is as it was before the sizing. The message gives the number of cells and the error of the placement. Nothing needs to be done. Severity: note.",
+    },
+    CodeInfo {
+        code: SIZING_PLACE_UNDO_FAILED,
+        summary: "setup sizing could not be taken back after its placement",
+        explanation: "With `legalize_changed`, the pass `size_setup` could not take back its resizes and the placement of their cells after the placed result did not keep the gain. The pass fails and the command takes back its earlier commits. The message gives the error of the database. Severity: error.",
+    },
+    CodeInfo {
         code: RECOVERY_UNTIMED,
         summary: "area recovery found no timed endpoint",
         explanation: "The pass `recover_area` takes cells down in size under the required times of the setup endpoints. The design has no timed setup endpoint (no clock, or no constrained path), so there is no required time to recover under, and the pass changed nothing. Constrain the design first. Severity: note.",
@@ -1192,6 +1234,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 154);
+        assert_eq!(CODES.len(), 160);
     }
 }

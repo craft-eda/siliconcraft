@@ -82,6 +82,7 @@ pub const PASS_NAMES: &[&str] = &[
     "rebuffer",
     "repair_hold",
     "recover_area",
+    "size_setup",
 ];
 
 /// British spellings that no pass name, knob or identifier may contain.

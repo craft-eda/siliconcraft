@@ -47,6 +47,7 @@ pub mod rewrite;
 pub mod run;
 pub mod segment;
 pub mod setup;
+pub mod size;
 pub mod swap;
 pub mod tree;
 pub mod trial;
@@ -62,7 +63,7 @@ pub use guard::{Blocked, Fix, Guard, Object};
 pub use hier_state::{Commit, HierState};
 pub use knobs::{
     OptBufferKnobs, OptKnobs, OptRebufferKnobs, OptRecoveryKnobs, OptRemapTimingKnobs,
-    OptRepairDesignKnobs, OptRepairTimingKnobs, OptRestructureKnobs,
+    OptRepairDesignKnobs, OptRepairTimingKnobs, OptRestructureKnobs, OptSizingKnobs,
 };
 pub use names::Names;
 pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch, ResizePlan};

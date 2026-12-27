@@ -167,7 +167,7 @@ impl<'a> DrcBasis<'a> {
 
 /// Shared driver resolution from a `DrcReady` view: the port or library cell, output pin and
 /// limits of net `f`.
-pub(in crate::engine) fn driver_of(
+pub(crate) fn driver_of(
     drc: &DrcReady<'_>,
     fallback: Option<f64>,
     f: u32,

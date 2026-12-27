@@ -56,5 +56,6 @@ mod restructure_repair_rounds;
 mod restructure_threads;
 mod segment;
 mod setup;
+mod size_threads;
 mod tree;
 mod verify;

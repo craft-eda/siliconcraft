@@ -22,8 +22,8 @@ use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
     DrvFault, EditFault, EngineFault, Fault, HoldFault, LogicalFault, RebufferFault, RecoverFault,
-    RemapFault, RemapUnitFault, RemoveFault, RestructureFault, TreesFault, TrialFault, arm,
-    arm_remap,
+    RemapFault, RemapUnitFault, RemoveFault, RestructureFault, SizeFault, TreesFault, TrialFault,
+    arm, arm_remap,
 };
 use sc_pass::{NoCheck, run_pass};
 
@@ -172,6 +172,35 @@ fn recover_fault_of(name: &str) -> Option<RecoverFault> {
     })
 }
 
+fn size_fault_of(name: &str) -> Option<SizeFault> {
+    Some(match name {
+        "size.no_gain_filter" => SizeFault::NoGainFilter,
+        "size.rank_by_gain" => SizeFault::RankByGain,
+        "size.cone_unchecked" => SizeFault::ConeUnchecked,
+        "size.shared_net" => SizeFault::SharedNet,
+        "size.keep_worse" => SizeFault::KeepWorse,
+        "size.no_retry" => SizeFault::NoRetry,
+        "size.no_pass_limit" => SizeFault::NoPassLimit,
+        "size.fixed_goes" => SizeFault::FixedGoes,
+        "size.marked_goes" => SizeFault::MarkedGoes,
+        "size.rules_unchecked" => SizeFault::RulesUnchecked,
+        "size.clock_goes" => SizeFault::ClockGoes,
+        "size.load_goes_up" => SizeFault::LoadGoesUp,
+        "size.no_quota" => SizeFault::NoQuota,
+        "size.cone_no_worst" => SizeFault::ConeNoWorst,
+        "size.no_tabu" => SizeFault::NoTabu,
+        "size.keep_misplaced" => SizeFault::KeepMisplaced,
+        _ => return None,
+    })
+}
+
+/// A fault of the two sizing passes on the placed timer, `recover_area` and `size_setup`.
+fn sizing_fault_of(name: &str) -> Option<Fault> {
+    recover_fault_of(name)
+        .map(Fault::from)
+        .or_else(|| size_fault_of(name).map(Fault::from))
+}
+
 fn engine_fault_of(name: &str) -> Option<EngineFault> {
     Some(match name {
         "engine.wns_only" => EngineFault::WnsOnly,
@@ -216,8 +245,8 @@ fn fault_of(name: &str) -> Result<Fault, Failure> {
     if let Some(f) = restructure_fault_of(name) {
         return Ok(f.into());
     }
-    if let Some(f) = recover_fault_of(name) {
-        return Ok(f.into());
+    if let Some(f) = sizing_fault_of(name) {
+        return Ok(f);
     }
     Ok(match name {
         "repair_design.skip_last_move" => EditFault::SkipLastMove.into(),

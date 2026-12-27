@@ -135,6 +135,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "recover_area",
     },
     FaultEnum {
+        name: "SizeFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "size",
+        prefix: "",
+        pass: "size_setup",
+    },
+    FaultEnum {
         name: "TreesFault",
         file: "crates/sc-opt/src/hooks.rs",
         group: "trees",

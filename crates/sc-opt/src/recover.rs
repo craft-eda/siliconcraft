@@ -387,6 +387,25 @@ fn next_smaller_with(
     )
 }
 
+/// The step up of `cell`: the member of its size family with the least area strictly above
+/// its own, under the rules of [`next_smaller`] (its own Vt class, and a repeater in its
+/// footprint). `None` for a cell at the largest area of its family.
+#[must_use]
+pub fn next_larger(libs: &LibSet, sizes: &Sizes, vt: &VtMap, cell: LibCellId) -> Option<LibCellId> {
+    let m = libs.master(cell);
+    let own = Member {
+        cell,
+        class: vt.class(cell),
+        family: m.liberty_footprint.as_deref(),
+    };
+    let larger = sizes.larger(cell).map(|c| Member {
+        cell: c,
+        class: vt.class(c),
+        family: libs.master(c).liberty_footprint.as_deref(),
+    });
+    step_of(&own, crate::edit::buffer_pins(m).is_some(), larger, false)
+}
+
 /// A member of a size family as [`step_of`] reads it.
 #[derive(Clone, Copy, Debug)]
 struct Member<'a> {

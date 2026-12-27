@@ -24,6 +24,7 @@ use crate::hold::{HoldParams, RepairHold};
 use crate::recover::RecoverArea;
 use crate::remap::RemapTiming;
 use crate::restructure::{RestructureOut, RestructureTiming};
+use crate::size::SizeSetup;
 
 /// The passes of this crate that run on a netlist text.
 pub const NETLIST_PASSES: &[PassMeta] = &[
@@ -38,6 +39,7 @@ pub const NETLIST_PASSES: &[PassMeta] = &[
     Rebuffer::META,
     RepairHold::META,
     RecoverArea::META,
+    SizeSetup::META,
 ];
 
 /// The options of `repair_design` and the knobs they set: `legalize` (a boolean, the pass places
@@ -123,6 +125,21 @@ const REMAP_OPTIONS: &[(&str, &str)] = &[
     ("critical_percent", "map.critical_percent"),
 ];
 
+/// The options of `size_setup` and the knobs they set: `max_passes` (`opt.sizing.max_passes`),
+/// `setup_margin` and `ripple_ps` (`opt.repair_timing.*`), `max_fanout` (`opt.max_fanout`),
+/// `slew_margin` and `cap_margin` (`opt.buffer.*`), `wire` and `delay_calc` (`timing.wire`,
+/// `timing.delay_calc`).
+const SIZE_OPTIONS: &[(&str, &str)] = &[
+    ("max_passes", "opt.sizing.max_passes"),
+    ("setup_margin", "opt.repair_timing.setup_margin"),
+    ("ripple_ps", "opt.repair_timing.ripple_ps"),
+    ("max_fanout", "opt.max_fanout"),
+    ("slew_margin", "opt.buffer.slew_margin"),
+    ("cap_margin", "opt.buffer.cap_margin"),
+    ("wire", "timing.wire"),
+    ("delay_calc", "timing.delay_calc"),
+];
+
 /// The options of `recover_area` and the knobs they set: `max_passes`
 /// (`opt.recovery.max_passes`), `setup_margin` and `ripple_ps` (`opt.repair_timing.*`), `max_fanout`
 /// (`opt.max_fanout`), `slew_margin` and `cap_margin` (`opt.buffer.*`), `wire` and `delay_calc`
@@ -183,6 +200,7 @@ fn knob_defs() -> Vec<KnobDef> {
     k.extend(crate::OptRepairTimingKnobs::defs());
     k.extend(crate::OptRestructureKnobs::defs());
     k.extend(crate::OptRecoveryKnobs::defs());
+    k.extend(crate::OptSizingKnobs::defs());
     k.extend(sc_synth::MapKnobs::defs());
     k.extend(sc_synth::SynthKnobs::defs());
     k.extend(sc_timing::TimingKnobs::defs());
@@ -296,7 +314,7 @@ fn parse_netlist_pipeline(pipeline: &str) -> Result<Pipeline, Diagnostic> {
         return Err(Diagnostic::new(
             SYN1503,
             format!(
-                "pipeline `{pipeline}` names no pass; the passes are repair_design, repair_setup, restructure_timing, repair_hold, recover_area, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer"
+                "pipeline `{pipeline}` names no pass; the passes are repair_design, repair_setup, restructure_timing, repair_hold, recover_area, size_setup, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer"
             ),
         ));
     }
@@ -402,6 +420,12 @@ fn run_call(
             }
             run_pass(env, &mut RecoverArea::default(), subject, &NoCheck)?;
         }
+        Call::SizeSetup(legalize, knobs) => {
+            for (k, v) in knobs {
+                env.knobs.insert(k.clone(), v.clone());
+            }
+            run_pass(env, &mut SizeSetup::placing(*legalize), subject, &NoCheck)?;
+        }
     }
     Ok(())
 }
@@ -418,6 +442,8 @@ enum Call {
     RestructureTiming(Vec<(String, KnobValue)>),
     /// `recover_area`: the knobs of its options.
     RecoverArea(Vec<(String, KnobValue)>),
+    /// `size_setup`: the knobs of its options.
+    SizeSetup(bool, Vec<(String, KnobValue)>),
     /// `logical_trees`: the rule that chooses the nets (none given: the default of the pass) and the knobs of its options.
     LogicalTrees(Option<Select>, Vec<(String, KnobValue)>),
     /// `buffer_trial`: the knobs of its options.
@@ -555,6 +581,13 @@ fn remove_buffers_call(p: &sc_pass::PassSpec) -> Result<Call, Diagnostic> {
     Ok(Call::RemoveBuffers(scope))
 }
 
+/// The call of `size_setup` with its options read: `legalize` (the pass places the cells it
+/// resized after its passes) and the knobs of its other options.
+fn size_call(p: &sc_pass::PassSpec, defs: &[KnobDef]) -> Result<Call, Diagnostic> {
+    let (legalize, knobs) = read_options(p, "size_setup", SIZE_OPTIONS, defs)?;
+    Ok(Call::SizeSetup(legalize, knobs))
+}
+
 /// The calls of the passes of `parsed`, with their options read.
 fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<Call>, Diagnostic> {
     let mut calls = Vec::new();
@@ -617,6 +650,7 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                 }
                 calls.push(Call::RecoverArea(knobs));
             }
+            Item::Pass(p) if p.name == SizeSetup::META.name => calls.push(size_call(p, defs)?),
             Item::Pass(p) if p.name == RemapTiming::META.name => {
                 let (legalize, knobs) = read_options(p, "remap_timing", REMAP_OPTIONS, defs)?;
                 if legalize {
@@ -634,7 +668,7 @@ fn calls_of(parsed: &Pipeline, pipeline: &str, defs: &[KnobDef]) -> Result<Vec<C
                 return Err(Diagnostic::new(
                     SYN1503,
                     format!(
-                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, repair_setup, restructure_timing, repair_hold, recover_area, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer",
+                        "pipeline `{pipeline}`, column {}: `{}` is no pass that runs here; the passes are repair_design, repair_setup, restructure_timing, repair_hold, recover_area, size_setup, remap_timing, logical_trees, buffer_trial, buffer_trees, remove_buffers and rebuffer",
                         p.column, p.name
                     ),
                 ));
