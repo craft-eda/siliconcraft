@@ -93,8 +93,7 @@ use sc_equiv_word::model::rules::Rules;
 use sc_equiv_word::model::seq::ClockSpec;
 use sc_kernel::{Env, Job, try_map_costed};
 use sc_pass::{Check, Mismatch};
-use sc_sat::gates::add_and;
-use sc_sat::{BatSolver, Budget, Lit, SatKnobs, SatResult, SatSolver, Var};
+use sc_sat::{BatSolver, Budget, Circuit, Lit, SatKnobs, SatResult, SatSolver, Var};
 use sc_word::{
     Bits, Evaluator, OpId, OpKind, OpSpec, StrId, Ty, ValueId, WModuleId, WordIr, refines,
 };
@@ -2165,9 +2164,9 @@ pub(crate) fn solve_groups(
             .iter()
             .flat_map(|g| g.bads.iter().chain(g.assume).copied()),
     );
-    let mut s = BatSolver::new();
-    let truth = Lit::pos(s.new_var());
-    s.add_clause(&[truth]);
+    let mut c = Circuit::new(BatSolver::new());
+    c.hash = hash;
+    let truth = c.tru();
     // The literal of the gate at the position `k` of the cone, found by position.
     let mut lits: Vec<Lit> = Vec::with_capacity(cone.len());
     let lit_of = |lits: &[Lit], l: ALit| -> Lit {
@@ -2184,43 +2183,18 @@ pub(crate) fn solve_groups(
         if l.is_negated() { !base } else { base }
     };
     // The graph of the model holds every gate that was asked for (no hashing, no folding), so the
-    // two sides of a miter hold two copies of every shared tree. The clauses hash the gates: a
+    // two sides of a miter hold two copies of every shared tree. The circuit hashes the gates: a
     // gate on the same two literals is one variable, so equal trees over equal inputs are one
     // and the solver proves only what differs.
-    let mut gates: BTreeMap<(Lit, Lit), Lit> = BTreeMap::new();
     for v in &cone {
-        let Some(ANode::And(a, b)) = aig.node(*v) else {
-            lits.push(Lit::pos(s.new_var()));
-            continue;
-        };
-        let (la, lb) = (lit_of(&lits, a), lit_of(&lits, b));
-        let (lo, hi) = if la <= lb { (la, lb) } else { (lb, la) };
-        let folded = if !hash {
-            None
-        } else if lo == hi {
-            Some(lo)
-        } else if lo == !hi || lo == !truth || hi == !truth {
-            Some(!truth)
-        } else if lo == truth {
-            Some(hi)
-        } else if hi == truth {
-            Some(lo)
+        let x = if let Some(ANode::And(a, b)) = aig.node(*v) {
+            let (la, lb) = (lit_of(&lits, a), lit_of(&lits, b));
+            c.and(la, lb)
         } else {
-            gates.get(&(lo, hi)).copied()
-        };
-        let x = if let Some(x) = folded {
-            x
-        } else {
-            let x = Lit::pos(s.new_var());
-            add_and(&mut s, x, la, lb);
-            if hash {
-                gates.insert((lo, hi), x);
-            }
-            x
+            c.fresh()
         };
         lits.push(x);
     }
-    drop(gates);
     // The search of a bit decides only on the variables of its own cone (the cones of a query,
     // Mishchenko et al., ICCAD 2006): the rest of the clauses constrain it and are propagated,
     // and without the restriction the calls of the later bits get harder with every proof.
@@ -2248,8 +2222,8 @@ pub(crate) fn solve_groups(
                     .filter_map(|v| cone.binary_search(v).ok())
                     .map(|k| lits[k].var()),
             );
-            s.restrict_decisions(&vars);
-            match s.solve(&assumptions, budget, job)? {
+            c.solver_mut().restrict_decisions(&vars);
+            match c.solver_mut().solve(&assumptions, budget, job)? {
                 SatResult::Unsat(_) => {}
                 SatResult::Exhausted => answer = Answer::Open,
                 SatResult::Sat(model) => {
