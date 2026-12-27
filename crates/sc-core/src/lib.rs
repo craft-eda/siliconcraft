@@ -19,6 +19,7 @@ pub mod hier_name;
 pub mod id;
 pub mod names;
 pub mod panic;
+pub mod rc;
 pub mod reg_name;
 pub mod rng;
 pub mod scc;

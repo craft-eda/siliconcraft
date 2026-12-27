@@ -37,7 +37,7 @@ pub struct Pin {
     pub port_load_ff: f64,
 }
 
-/// The RC tree of a net: node 0 is the driver.
+/// The RC tree of a net: node 0 is the driver, and a node comes after its parent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wire {
     /// The parent of each node, 0 for the root.
@@ -66,36 +66,13 @@ impl Wire {
     /// `sink_caps[k]` of pin capacitance at the node of sink `k`.
     #[must_use]
     pub fn elmore(&self, sink_caps: &[f64]) -> (f64, Vec<f64>) {
-        let n = self.parent.len();
         let mut cap = self.c.clone();
         for (k, &c) in sink_caps.iter().enumerate() {
             cap[self.node[k + 1] as usize] += c;
         }
-        let mut kids: Vec<Vec<u32>> = vec![Vec::new(); n];
-        for i in 1..n {
-            kids[self.parent[i] as usize].push(i as u32);
-        }
-        let mut order = Vec::with_capacity(n);
-        let mut stack = vec![0_u32];
-        while let Some(v) = stack.pop() {
-            order.push(v as usize);
-            stack.extend(kids[v as usize].iter().rev());
-        }
-        let mut sub = cap;
-        for &v in order.iter().rev() {
-            if v != 0 {
-                let p = self.parent[v] as usize;
-                sub[p] += sub[v];
-            }
-        }
-        let mut delay = vec![0.0; n];
-        for &v in &order {
-            if v != 0 {
-                delay[v] = delay[self.parent[v] as usize] + self.r[v] * sub[v];
-            }
-        }
+        let (down, delay) = sc_core::rc::elmore(&self.parent, &self.r, &cap);
         (
-            sub[0],
+            down[0],
             (0..sink_caps.len())
                 .map(|k| delay[self.node[k + 1] as usize])
                 .collect(),

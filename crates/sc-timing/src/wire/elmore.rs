@@ -186,18 +186,7 @@ fn lengths_um(a: Point, b: Point, dbu_per_um: f64) -> (f64, f64) {
 /// The Elmore delay in ps of every node of `t` (kOhm times fF is ps).
 #[must_use]
 pub fn elmore(t: &RcTree) -> Vec<f64> {
-    let n = t.len();
-    // Downstream capacitance: children come after their parent, so a reverse sweep adds each
-    // finished node into its parent.
-    let mut down = t.c.clone();
-    for i in (1..n).rev() {
-        down[t.parent[i] as usize] += down[i];
-    }
-    let mut d = vec![0.0; n];
-    for i in 1..n {
-        d[i] = d[t.parent[i] as usize] + t.r[i] * down[i];
-    }
-    d
+    sc_core::rc::elmore(&t.parent, &t.r, &t.c).1
 }
 
 #[cfg(test)]

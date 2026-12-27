@@ -302,7 +302,8 @@ impl<'a> Grid<'a> {
         }
     }
 
-    /// Bilinear interpolation at `(s, load)`, clipped to the axes.
+    /// Bilinear interpolation at `(s, load)`, clipped to the axes: the fit samples only the
+    /// region the tables cover and counts the clipped points (not the timer's lookup).
     fn lookup(&self, s: f64, load: f64) -> Point {
         let (s, s_clip) = self.slews.map_or((s, false), |a| clip(a, s));
         let (load, l_clip) = clip(self.loads, load);

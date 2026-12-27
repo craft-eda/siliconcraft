@@ -1,12 +1,5 @@
-//! Table lookup: bilinear inside, linear extrapolation outside.
-//!
-//! The Liberty User Guide Vol. 1 R-2020.09 (p244) says, about the tables of the transition
-//! degradation, that any linear function "can be represented with four table points" because
-//! the interpolation and extrapolation mechanism is linear. This module applies that linear
-//! rule to every table: inside an axis the value is interpolated linearly between the two
-//! neighbouring points, outside it the line through the two edge points continues, and the
-//! result is never clipped to the table. Two axes apply this one axis after the other, which is
-//! bilinear interpolation inside the grid. The two-axis form is our reading of the passage.
+//! The lookup of a packed table: the rule (bilinear inside, linear extrapolation outside) is
+//! in `sc_db::library::table`.
 
 use sc_db::library::TableVar;
 
@@ -32,35 +25,7 @@ pub fn lookup(t: &TableRef, data: &[f64], x1: f64, x2: f64) -> f64 {
     let n1 = a1.len();
     let n2 = a2.len().max(1);
     let vals = &data[t.v as usize..t.v as usize + n1.max(1) * n2];
-    grid(a1, a2, vals, x1, x2)
-}
-
-/// The value of a table of the compiled library at the argument of each axis variable, by the
-/// rule of [`lookup`]. `value` must return NaN for a variable it does not expect.
-#[must_use]
-pub fn lookup_table(t: &sc_db::library::Table, value: impl Fn(TableVar) -> f64) -> f64 {
-    let x1 = t.var_1.map_or(0.0, &value);
-    let x2 = t.var_2.map_or(0.0, &value);
-    grid(&t.index_1, &t.index_2, &t.values, x1, x2)
-}
-
-/// The interpolation of [`lookup`] on the axes `a1` and `a2` and the row-major values.
-fn grid(a1: &[f64], a2: &[f64], vals: &[f64], x1: f64, x2: f64) -> f64 {
-    let n1 = a1.len();
-    let n2 = a2.len().max(1);
-    if n1 == 0 {
-        // A constant table.
-        return vals[0];
-    }
-    let (r0, r1, w1) = segment(a1, x1);
-    let (c0, c1, w2) = segment(a2, x2);
-    let at = |r: usize, c: usize| vals[r * n2 + c];
-    let lo = lerp(at(r0, c0), at(r0, c1), w2);
-    if r0 == r1 {
-        return lo;
-    }
-    let hi = lerp(at(r1, c0), at(r1, c1), w2);
-    lerp(lo, hi, w1)
+    sc_db::library::lookup_grid(a1, a2, vals, x1, x2)
 }
 
 /// The value of `t` where `value` gives the argument of each axis variable.
@@ -150,35 +115,6 @@ pub fn check(lib: &PackedLib, a: &ArcRec, data_slew: f64, clk_slew: f64, data: R
         TableVar::ConstrainedSlewPs => data_slew,
         TableVar::InputSlewPs | TableVar::LoadFf => f64::NAN,
     }))
-}
-
-/// The two points of `axis` that carry `x` and the weight of the second one. A one-point axis
-/// gives the point twice with weight 0. An empty axis (the unused second axis of a one-axis
-/// table) behaves like a one-point axis.
-fn segment(axis: &[f64], x: f64) -> (usize, usize, f64) {
-    let n = axis.len();
-    if n < 2 {
-        return (0, 0, 0.0);
-    }
-    let above = axis.partition_point(|a| *a <= x);
-    let i = above.saturating_sub(1).min(n - 2);
-    (i, i + 1, (x - axis[i]) / (axis[i + 1] - axis[i]))
-}
-
-/// `a * (1 - w) + b * w`, except that it returns `a` for `w = 0` and `b` for `w = 1`
-/// exactly, so a grid point gives its stored value bit for bit.
-#[allow(
-    clippy::float_cmp,
-    reason = "the exact weights 0 and 1 return a grid value bit for bit"
-)]
-fn lerp(a: f64, b: f64, w: f64) -> f64 {
-    if w == 0.0 {
-        a
-    } else if w == 1.0 {
-        b
-    } else {
-        a * (1.0 - w) + b * w
-    }
 }
 
 #[cfg(test)]

@@ -104,7 +104,6 @@ use sc_db::library::{
 };
 use sc_db::{LibSet, PinRole, Snapshot};
 use sc_kernel::{Job, try_map};
-use sc_timing::delay::nldm::lookup_table;
 use sc_timing::types::VertexId;
 use sc_timing::{El, Rf, Scenario, Timer};
 
@@ -842,7 +841,7 @@ fn energy(
             Rf::Fall => &arc.fall,
         };
         if let Some(t) = table {
-            sum += lookup_table(t, |v| match v {
+            sum += t.at(|v| match v {
                 sc_db::library::TableVar::InputSlewPs => s,
                 sc_db::library::TableVar::LoadFf => load,
                 _ => f64::NAN,
@@ -1403,7 +1402,7 @@ fn edge_energy_from(
         Rf::Fall => &arc.fall,
     };
     table.as_ref().map_or(0.0, |t| {
-        lookup_table(t, |v| match v {
+        t.at(|v| match v {
             TableVar::InputSlewPs => slew,
             TableVar::LoadFf => load,
             _ => f64::NAN,

@@ -6,6 +6,7 @@ pub mod io;
 pub mod model;
 pub mod route;
 pub mod rules;
+pub mod table;
 
 pub use format::{
     FORMAT_VERSION, HEADER_FIELDS, LibraryError, MAGIC, Meta, decode, encode, input_hash,
@@ -43,3 +44,4 @@ pub use rules::{
     RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
     SpanRowEol, WidthTable,
 };
+pub use table::lookup_grid;

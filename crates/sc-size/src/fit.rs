@@ -231,7 +231,8 @@ impl Grid {
         lo
     }
 
-    /// The bilinear interpolation at `(s, c)`, both clamped to the grid.
+    /// The bilinear interpolation at `(s, c)`, both clamped to the grid: a sampler of the fit
+    /// range, which never reads outside the fitted region (not the timer's lookup).
     #[must_use]
     pub fn at(&self, s: f64, c: f64) -> f64 {
         let cell = |a: &[f64], p: f64| -> (usize, f64) {

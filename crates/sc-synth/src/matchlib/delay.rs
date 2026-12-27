@@ -8,12 +8,13 @@
 //! Harris, *Logical Effort*, 1999). A delay is the largest of the rising and falling output of
 //! every arc of the cell (the fitted line when the arc has one, else the table at that load);
 //! a setup time is the largest rise or fall constraint of the setup arcs of the pin, read from
-//! the table at the reference slew on both axes. Between the points of a table the value is
-//! interpolated, outside them it is the value at the edge. A library with one delay for every
+//! the table at the reference slew on both axes. The value of a table comes from `Table::at`:
+//! interpolated between the points, and the line of the two edge points continued outside them,
+//! as in the timer. A library with one delay for every
 //! arc (`DelayKind::Unit`) gives that delay and no setup time.
 
 use sc_db::library::{
-    ArcKind, DelayKind, Library, Master, PinDirection, PinUse, Table, TableVar, TimingArc,
+    ArcKind, DelayKind, Library, Master, PinDirection, PinUse, TableVar, TimingArc,
 };
 
 /// The gain of the operating point.
@@ -26,42 +27,6 @@ pub struct DelayEstimate {
     pub level_ps: f64,
     /// A 2:1 multiplexer: the cheapest usable cell of its class, else two levels.
     pub mux_ps: f64,
-}
-
-/// The value of `t` at the point that `value` gives for each axis, interpolated inside the
-/// axes and held at the edge outside them.
-fn table_at(t: &Table, value: impl Fn(TableVar) -> f64) -> f64 {
-    let Some(v1) = t.var_1 else {
-        return t.values.first().copied().unwrap_or(0.0);
-    };
-    let seg = |axis: &[f64], x: f64| -> (usize, usize, f64) {
-        if axis.len() < 2 {
-            return (0, 0, 0.0);
-        }
-        let x = x.max(axis[0]).min(axis[axis.len() - 1]);
-        let i = axis
-            .windows(2)
-            .position(|w| x <= w[1])
-            .unwrap_or(axis.len() - 2);
-        let span = axis[i + 1] - axis[i];
-        let w = if span > 0.0 {
-            (x - axis[i]) / span
-        } else {
-            0.0
-        };
-        (i, i + 1, w)
-    };
-    let (r0, r1, w1) = seg(&t.index_1, value(v1));
-    let n2 = t.index_2.len().max(1);
-    let (c0, c1, w2) = match t.var_2 {
-        Some(v2) => seg(&t.index_2, value(v2)),
-        None => (0, 0, 0.0),
-    };
-    let at = |r: usize, c: usize| t.values.get(r * n2 + c).copied().unwrap_or(0.0);
-    let lerp = |a: f64, b: f64, w: f64| a + (b - a) * w;
-    let lo = lerp(at(r0, c0), at(r0, c1), w2);
-    let hi = lerp(at(r1, c0), at(r1, c1), w2);
-    lerp(lo, hi, w1)
 }
 
 fn ref_slew(lib: &Library) -> f64 {
@@ -86,7 +51,7 @@ fn arc_delay(lib: &Library, m: &Master, arc: &TimingArc, gain: f64) -> f64 {
     [&arc.tables.cell_rise, &arc.tables.cell_fall]
         .into_iter()
         .flatten()
-        .map(|t| table_at(t, value))
+        .map(|t| t.at(value))
         .fold(0.0, f64::max)
 }
 
@@ -205,7 +170,7 @@ pub fn arc_delay_at_load_ps(
             .into_iter()
             .flatten()
             .map(|t| {
-                table_at(t, |v| match v {
+                t.at(|v| match v {
                     TableVar::LoadFf => load_ff,
                     _ => slew,
                 })
@@ -240,41 +205,6 @@ pub fn setup_ps(lib: &Library, m: &Master, pin: u16) -> f64 {
         .filter(|a| a.to == pin && matches!(a.kind, ArcKind::SetupRising | ArcKind::SetupFalling))
         .flat_map(|a| [&a.tables.rise_constraint, &a.tables.fall_constraint])
         .flatten()
-        .map(|t| table_at(t, |_| slew))
+        .map(|t| t.at(|_| slew))
         .fold(0.0, f64::max)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_table_is_interpolated_inside_and_held_outside() {
-        let t = Table {
-            var_1: Some(TableVar::InputSlewPs),
-            index_1: vec![10.0, 20.0],
-            var_2: Some(TableVar::LoadFf),
-            index_2: vec![1.0, 3.0],
-            values: vec![100.0, 200.0, 300.0, 400.0],
-        };
-        let at = |s: f64, l: f64| {
-            table_at(&t, |v| match v {
-                TableVar::LoadFf => l,
-                _ => s,
-            })
-        };
-        assert!((at(10.0, 1.0) - 100.0).abs() < 1e-9);
-        assert!((at(20.0, 3.0) - 400.0).abs() < 1e-9);
-        assert!((at(15.0, 2.0) - 250.0).abs() < 1e-9);
-        assert!((at(5.0, 0.0) - 100.0).abs() < 1e-9);
-        assert!((at(99.0, 9.0) - 400.0).abs() < 1e-9);
-        let c = Table {
-            var_1: None,
-            index_1: vec![],
-            var_2: None,
-            index_2: vec![],
-            values: vec![7.0],
-        };
-        assert!((table_at(&c, |_| 1.0) - 7.0).abs() < 1e-9);
-    }
 }

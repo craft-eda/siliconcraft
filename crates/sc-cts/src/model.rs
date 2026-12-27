@@ -33,7 +33,9 @@ pub struct WireRc {
 }
 
 impl WireRc {
-    /// The Elmore delay in ps of a wire of `len` database units into `load_ff`.
+    /// The Elmore delay in ps of a wire of `len` database units into `load_ff`. This is a lumped
+    /// closed-form model of one uniform wire, not the tree Elmore of `sc_core::rc::elmore`: the
+    /// clock tree builder prices a segment by its length and has no RC tree to sweep.
     #[must_use]
     pub fn elmore(&self, len: i64, load_ff: f64) -> f64 {
         #[allow(
@@ -219,6 +221,9 @@ fn segment(axis: &[f64], x: f64) -> (usize, f64) {
 impl StageTable {
     /// The value of `v` (`delay` or `slew`) at `in_slew` and `load`: linear on each axis inside
     /// and beyond its ends, the slew axis after the load axis.
+    ///
+    /// A table of the characterised stage, not of a Liberty file, and sc-cts has no `sc-db`
+    /// edge for the shared lookup; this one is kept for that reason.
     fn read(&self, v: &[f64], in_slew: f64, load: f64) -> f64 {
         let (j, u) = segment(&self.slews, in_slew);
         let (k, t) = segment(&self.loads, load);
