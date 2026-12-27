@@ -550,8 +550,17 @@ impl Graph {
         n: usize,
         spec: impl Fn(usize) -> Spec + Sync,
     ) -> Result<(Graph, Vec<u32>), BuildError> {
+        Graph::levelled_specs(&map_range(n, &spec))
+    }
+
+    /// [`Graph::levelled`] for a caller that holds the specs already: they are read in place,
+    /// not copied, so the peak has one copy of the specs less.
+    ///
+    /// # Errors
+    /// As [`Graph::levelled`].
+    pub fn levelled_specs(specs: &[Spec]) -> Result<(Graph, Vec<u32>), BuildError> {
+        let n = specs.len();
         let n32 = u32::try_from(n).map_err(|_| BuildError::TooManyNodes)?;
-        let specs: Vec<Spec> = map_range(n, &spec);
         let fanins = |s: &Spec| -> ([Edge; MAX_TABLE_INPUTS], usize) {
             let z = Edge::new(Id::of_slot(0), false);
             let mut f = [z; MAX_TABLE_INPUTS];

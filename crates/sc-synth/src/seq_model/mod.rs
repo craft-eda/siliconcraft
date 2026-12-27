@@ -18,7 +18,7 @@
 )]
 
 use sc_logic::window::Marks;
-use sc_sim::{Edge, Init, Input, Role, SeqBuilder};
+use sc_sim::{Edge, Id, Init, Input, Role, Seq, Spec};
 
 pub(crate) mod model;
 
@@ -31,14 +31,43 @@ fn negated(e: Edge) -> Edge {
     Edge::new(e.id(), !e.inv())
 }
 
-fn force_ctrl(b: &mut SeqBuilder, ctrl: Edge, sets: bool, cur: Edge) -> Edge {
+/// The nodes of a kernel model in creation order: the inputs, the registers and the zero node
+/// first, then the gates, each after its fanins. `Seq::levelled` sorts them by level and fills
+/// the graph in parallel.
+struct Nodes {
+    specs: Vec<Spec>,
+}
+
+impl Nodes {
+    fn push(&mut self, s: Spec) -> Edge {
+        self.specs.push(s);
+        Edge::new(Id::of_slot(self.specs.len() - 1), false)
+    }
+
+    fn and(&mut self, a: Edge, b: Edge) -> Edge {
+        self.push(Spec::And(a, b))
+    }
+
+    fn xor(&mut self, a: Edge, b: Edge) -> Edge {
+        self.push(Spec::Xor(a, b))
+    }
+
+    fn mux(&mut self, s: Edge, a: Edge, b: Edge) -> Edge {
+        self.push(Spec::Mux(s, a, b))
+    }
+}
+
+/// The edge of row `i`: an input, a register or the zero node.
+fn row(i: usize) -> Edge {
+    Edge::new(Id::of_slot(i), false)
+}
+
+fn force_ctrl(b: &mut Nodes, ctrl: Edge, sets: bool, cur: Edge) -> Edge {
     if sets {
-        let t = b
-            .and(negated(ctrl), negated(cur))
-            .unwrap_or_else(|e| panic!("{e}"));
+        let t = b.and(negated(ctrl), negated(cur));
         negated(t)
     } else {
-        b.and(negated(ctrl), cur).unwrap_or_else(|e| panic!("{e}"))
+        b.and(negated(ctrl), cur)
     }
 }
 
@@ -146,7 +175,7 @@ impl Scope {
 
 /// The kernel model of `m`: the free sources are inputs keyed by their local number, the flops
 /// are registers started at `Init::Free` when `free_init` or at their set or reset value, else 0.
-pub(crate) fn seq_of(m: &Model, forced: &[(u32, bool)], free_init: bool) -> sc_sim::Seq {
+pub(crate) fn seq_of(m: &Model, forced: &[(u32, bool)], free_init: bool) -> Seq {
     seq_in(m, &Scope::all(m), forced, free_init)
 }
 
@@ -175,28 +204,19 @@ fn sources(m: &Model, scope: &Scope) -> (Vec<usize>, Vec<usize>) {
 }
 
 /// The kernel model of `scope`; the flops start at 0 or their set or reset value.
-pub(crate) fn seq_in(
-    m: &Model,
-    scope: &Scope,
-    forced: &[(u32, bool)],
-    free_init: bool,
-) -> sc_sim::Seq {
+pub(crate) fn seq_in(m: &Model, scope: &Scope, forced: &[(u32, bool)], free_init: bool) -> Seq {
     seq_edges(m, scope, forced, free_init).0
 }
 
-/// [`seq_in`] and the kernel edge of every node of the scope, so a caller reads the row of an
-/// interior node (through `Graph::slot` of the edge, in the values of a run). The edges are
-/// indexed by [`Scope::at`] of the node: its local number for a whole module, else its place
-/// among the nodes of the scope; a node a partial scope does not hold has no entry. The edge of
-/// a flop with an asynchronous control is the output that its readers see, `mux(control, value,
-/// stored)`, not the register row (`Seq::reg_slot`); a constant node has the zero edge.
-pub(crate) fn seq_edges(
+/// The inputs (free sources, then cut registers) and the registers of the kernel model of
+/// `scope`, in the order of their rows.
+fn declare(
     m: &Model,
     scope: &Scope,
+    (free, cut): (&[usize], &[usize]),
     forced: &[(u32, bool)],
     free_init: bool,
-) -> (sc_sim::Seq, Vec<Edge>) {
-    let (free, cut) = sources(m, scope);
+) -> (Vec<Input>, Vec<(u64, Init)>) {
     let inputs: Vec<Input> = free
         .iter()
         .map(|&k| (k as u64, true))
@@ -226,23 +246,44 @@ pub(crate) fn seq_edges(
             )
         })
         .collect();
+    (inputs, regs)
+}
+
+/// [`seq_in`] and the kernel edge of every node of the scope, so a caller reads the row of an
+/// interior node (through `Graph::slot` of the edge, in the values of a run). The edges are
+/// indexed by [`Scope::at`] of the node: its local number for a whole module, else its place
+/// among the nodes of the scope; a node a partial scope does not hold has no entry. The edge of
+/// a flop with an asynchronous control is the output that its readers see, `mux(control, value,
+/// stored)`, not the register row (`Seq::reg_slot`); a constant node has the zero edge.
+pub(crate) fn seq_edges(
+    m: &Model,
+    scope: &Scope,
+    forced: &[(u32, bool)],
+    free_init: bool,
+) -> (Seq, Vec<Edge>) {
+    let (free, cut) = sources(m, scope);
+    let (inputs, regs) = declare(m, scope, (&free, &cut), forced, free_init);
     let len = scope.nodes.as_ref().map_or(m.kind.len(), Vec::len);
-    let mut b = SeqBuilder::new(inputs, regs, len + 1).unwrap_or_else(|e| panic!("{e}"));
-    let zero = b.zero();
+    let rows = inputs.len() + regs.len();
+    let mut b = Nodes {
+        specs: Vec::with_capacity(rows + 1 + len + 3 * regs.len()),
+    };
+    b.specs.resize(rows, Spec::Input);
+    let zero = b.push(Spec::Zero);
     let mut edge: Vec<Edge> = vec![zero; len];
     for (i, &k) in free.iter().enumerate() {
         if let Some(a) = scope.at(k) {
-            edge[a] = b.input(i);
+            edge[a] = row(i);
         }
     }
     for (i, &r) in scope.regs.iter().enumerate() {
         if let Some(a) = scope.at(m.regs[r as usize].node) {
-            edge[a] = b.reg(i);
+            edge[a] = row(free.len() + cut.len() + i);
         }
     }
     for (i, &k) in cut.iter().enumerate() {
         if let Some(a) = scope.at(k) {
-            edge[a] = b.input(free.len() + i);
+            edge[a] = row(free.len() + i);
         }
     }
     // A node that the scope does not hold is a constant (zero, complemented by the literal).
@@ -268,8 +309,7 @@ pub(crate) fn seq_edges(
             b.and(x, y)
         } else {
             b.xor(x, y)
-        }
-        .unwrap_or_else(|e| panic!("{e}"));
+        };
     }
     // The next state of a flop: asynchronous control, then synchronous control, then enable,
     // over the data.
@@ -279,15 +319,13 @@ pub(crate) fn seq_edges(
         .enumerate()
         .map(|(i, &r)| {
             let reg = &m.regs[r as usize];
+            let q = row(free.len() + cut.len() + i);
             if !scope.nexts[i] {
-                return b.reg(i);
+                return q;
             }
             let mut next = lit(&edge, reg.d);
             if let Some(e) = reg.en {
-                let q = b.reg(i);
-                next = b
-                    .mux(lit(&edge, e), next, q)
-                    .unwrap_or_else(|e| panic!("{e}"));
+                next = b.mux(lit(&edge, e), next, q);
             }
             for (a, sets) in [reg.sync, reg.asynch].into_iter().flatten() {
                 next = force_ctrl(&mut b, lit(&edge, a), sets, next);
@@ -295,13 +333,26 @@ pub(crate) fn seq_edges(
             next
         })
         .collect();
-    (b.finish(&next), edge)
+    // The graph is sorted by level and filled in parallel; the one serial part is the pass
+    // inside `Seq::levelled` that gives each node its level and slot (a few operations per
+    // node, inherently ordered), and the pass above that creates the nodes in order. Peak: the
+    // specs (40 bytes per node, read by the kernel in place, not copied) and 12 bytes per node of levels
+    // and slots on top of the graph (24 bytes per node).
+    let specs = b.specs;
+    let (seq, slot) = Seq::levelled(&specs, inputs, &regs, &next).unwrap_or_else(|e| panic!("{e}"));
+    drop(specs);
+    // The ids of a levelled graph are its slots: `Graph::slot` of the edge gives the row.
+    let edge = edge
+        .into_iter()
+        .map(|e| Edge::new(Id::of_slot(slot[e.id().index()] as usize), e.inv()))
+        .collect();
+    (seq, edge)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests")]
 mod tests {
-    use sc_bit::{BModuleId, BitIr, DffSpec, Lit};
+    use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
     use sc_sim::Values;
 
     use super::*;
@@ -347,6 +398,62 @@ mod tests {
         for scope in [Scope::all(&model), Scope::of(&model, &[0])] {
             assert_eq!(value_of(&model, &scope, g), 0b1000, "g = a & b");
             assert_eq!(value_of(&model, &scope, h), 0b0010, "h = g ^ b");
+        }
+    }
+
+    /// Five levels, a flop with an enable and a synchronous reset, a flop with an asynchronous
+    /// reset whose visible output feeds a gate, and a flop on that gate: the state after four
+    /// steps is the one of a scalar run of the same formulas, in a whole and a partial scope.
+    #[test]
+    fn a_model_of_several_levels_steps_like_the_scalar_formulas() {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let [a, b, c, r] = ["a", "b", "c", "r"].map(|n| ir.add_input(m, n, 0).unwrap());
+        let g1 = ir.and(m, a, b, None).unwrap();
+        let g2 = ir.xor(m, g1, c, None).unwrap();
+        let g3 = ir.and(m, g2, a, None).unwrap();
+        let g4 = ir.xor(m, g3, g1, None).unwrap();
+        let spec = |d, en, async_ctrl, sync_ctrl| DffSpec {
+            clk: a,
+            d,
+            en,
+            async_ctrl,
+            sync_ctrl,
+        };
+        ir.dff(
+            m,
+            spec(g4, Some(c), None, Some((r, SetReset::Reset))),
+            "q1",
+            None,
+        )
+        .unwrap();
+        let (_, q2) = ir
+            .dff(
+                m,
+                spec(g3, None, Some((r, SetReset::Reset)), None),
+                "q2",
+                None,
+            )
+            .unwrap();
+        let g5 = ir.and(m, q2, a, None).unwrap();
+        ir.dff(m, spec(g5, None, None, None), "q3", None).unwrap();
+        let model = Model::new(&ir, m).unwrap();
+        for scope in [Scope::all(&model), Scope::of(&model, &[0, 1, 2])] {
+            let (seq, _) = seq_edges(&model, &scope, &[], false);
+            assert!(seq.graph().len() > 12, "several levels");
+            let mut values = Values::new(seq.graph(), 1).unwrap();
+            let mut state = vec![0u64; seq.regs().len()];
+            let mut want = [0u64; 3];
+            for step in 0..4u64 {
+                let w = |k: u64| sc_sim::mix(step << 8 | k);
+                let (wa, wb, wc, wr) = (w(0), w(1), w(2), w(3));
+                seq.step(&mut values, &mut state, |i, row| row[0] = w(i as u64));
+                let (g1, g3) = (wa & wb, ((wa & wb) ^ wc) & wa);
+                let g4 = g3 ^ g1;
+                let v2 = !wr & want[1];
+                want = [!wr & ((wc & g4) | (!wc & want[0])), !wr & g3, v2 & wa];
+                assert_eq!(state, want, "step {step}");
+            }
         }
     }
 }

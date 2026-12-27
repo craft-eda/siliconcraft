@@ -8,6 +8,7 @@
 
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SetReset};
 use sc_check::LocalIndex;
+use sc_kernel::map_range;
 use sc_logic::window::Marks;
 use sc_sat::{Circuit, Lit as SLit};
 
@@ -80,6 +81,13 @@ impl Reg {
     }
 }
 
+/// What one node of the IR is, before the numbering of the flops.
+enum Item {
+    Plain(Kind),
+    Gate(Kind, [Ll; 2]),
+    Dff(Box<Reg>),
+}
+
 /// One module.
 #[derive(Debug)]
 pub(crate) struct Model {
@@ -120,56 +128,37 @@ impl Model {
     /// literal outside it (the verifier refuses both before a pass runs, so this is a guard). A
     /// loop through the asynchronous control of a flop is not refused (the verifier does not):
     /// the flop is cut (`Reg::cut`) and the module is modelled.
+    ///
+    /// Serial parts: `LocalIndex::new` (the numbering of the live nodes), the pass that numbers
+    /// the flops and moves the items into the tables (a few moves per node), and the ordering of
+    /// the items (`topo`, a depth-first walk, inherently ordered). Each is one pass over the
+    /// module with a few operations per node; the reads of the IR for kinds, fanins and flop
+    /// fields are parallel. They grow with the module, so for a flat design
+    /// they are the cost of one pass over the design, once per module that is modelled.
     pub(crate) fn new(ir: &BitIr, m: BModuleId) -> Option<Model> {
         let ix = LocalIndex::new(ir, m);
         let n = ix.len();
+        // What each node is, read in parallel (the reads of the IR are independent); the
+        // flops are numbered in node order by the pass below.
+        let items = map_range(n, |k| Model::item(ir, &ix, k));
         let mut ids = Vec::with_capacity(n);
         let mut kind = Vec::with_capacity(n);
         let mut fan = vec![[Ll(0); 2]; n];
         let mut reg_of = vec![u32::MAX; n];
         let mut regs = Vec::new();
-        for k in 0..n {
-            let id = ix.node(k);
-            ids.push(id);
-            if k == 0 {
-                kind.push(Kind::Const);
-                continue;
-            }
-            match ir.node_kind(id) {
-                NodeKind::Const0 => kind.push(Kind::Const),
-                NodeKind::And | NodeKind::Xor => {
-                    let [a, b] = ir.fanins(id);
-                    fan[k] = [lit(&ix, a)?, lit(&ix, b)?];
-                    kind.push(if ir.node_kind(id) == NodeKind::And {
-                        Kind::And
-                    } else {
-                        Kind::Xor
-                    });
+        for (k, item) in items.into_iter().enumerate() {
+            ids.push(ix.node(k));
+            match item? {
+                Item::Plain(kd) => kind.push(kd),
+                Item::Gate(kd, f) => {
+                    fan[k] = f;
+                    kind.push(kd);
                 }
-                NodeKind::Dff => {
-                    let info = ir.seq_info(ir.seq_of(id)?);
-                    let clk = info.clk?;
-                    let asynch = control(&ix, info.async_ctrl)?;
+                Item::Dff(reg) => {
                     reg_of[k] = u32::try_from(regs.len()).ok()?;
-                    regs.push(Reg {
-                        node: k,
-                        id,
-                        d: lit(&ix, info.data)?,
-                        en: match info.en {
-                            None => None,
-                            Some(e) => Some(lit(&ix, e)?),
-                        },
-                        sync: control(&ix, info.sync_ctrl)?,
-                        asynch,
-                        clk: clk.raw(),
-                        async_key: info
-                            .async_ctrl
-                            .map_or((u32::MAX, false), |(l, sr)| (l.raw(), sr == SetReset::Set)),
-                        cut: false,
-                    });
+                    regs.push(*reg);
                     kind.push(Kind::Reg);
                 }
-                _ => kind.push(Kind::Free),
             }
         }
         let mut model = Model {
@@ -183,6 +172,47 @@ impl Model {
         };
         model.topo()?;
         Some(model)
+    }
+
+    /// What local node `k` is, read from the IR; `None` for a literal outside the module.
+    fn item(ir: &BitIr, ix: &LocalIndex, k: usize) -> Option<Item> {
+        let id = ix.node(k);
+        if k == 0 {
+            return Some(Item::Plain(Kind::Const));
+        }
+        Some(match ir.node_kind(id) {
+            NodeKind::Const0 => Item::Plain(Kind::Const),
+            NodeKind::And | NodeKind::Xor => {
+                let [a, b] = ir.fanins(id);
+                let kd = if ir.node_kind(id) == NodeKind::And {
+                    Kind::And
+                } else {
+                    Kind::Xor
+                };
+                Item::Gate(kd, [lit(ix, a)?, lit(ix, b)?])
+            }
+            NodeKind::Dff => {
+                let info = ir.seq_info(ir.seq_of(id)?);
+                let clk = info.clk?;
+                Item::Dff(Box::new(Reg {
+                    node: k,
+                    id,
+                    d: lit(ix, info.data)?,
+                    en: match info.en {
+                        None => None,
+                        Some(e) => Some(lit(ix, e)?),
+                    },
+                    sync: control(ix, info.sync_ctrl)?,
+                    asynch: control(ix, info.async_ctrl)?,
+                    clk: clk.raw(),
+                    async_key: info
+                        .async_ctrl
+                        .map_or((u32::MAX, false), |(l, sr)| (l.raw(), sr == SetReset::Set)),
+                    cut: false,
+                }))
+            }
+            _ => Item::Plain(Kind::Free),
+        })
     }
 
     /// Whether node `k` is an item of the evaluation order: a gate, or a flop with an

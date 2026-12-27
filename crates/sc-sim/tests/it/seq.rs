@@ -294,3 +294,86 @@ fn the_batch_follows_the_budget() {
     assert_eq!(words_for(1 << 30, 100, 1 << 20), 1);
     assert_eq!(words_for(10, 0, 1 << 20), 1);
 }
+
+/// The model of `m` again, on `Seq::levelled` from its scalar description.
+fn levelled_of(m: &Model) -> (Seq, Vec<u32>) {
+    let (ni, nr) = (m.ni, m.nr);
+    let zero = ni + nr;
+    let edge = |o: usize| {
+        let at = if o >> 1 < zero { o >> 1 } else { (o >> 1) + 1 };
+        Edge::new(sc_sim::Id::of_slot(at), o & 1 == 1)
+    };
+    let spec = |i: usize| match i.cmp(&zero) {
+        std::cmp::Ordering::Less => sc_sim::Spec::Input,
+        std::cmp::Ordering::Equal => sc_sim::Spec::Zero,
+        std::cmp::Ordering::Greater => {
+            let (op, a, b, c) = m.gates[i - zero - 1];
+            match op {
+                0 => sc_sim::Spec::And(edge(a), edge(b)),
+                1 => sc_sim::Spec::Xor(edge(a), edge(b)),
+                _ => sc_sim::Spec::Mux(edge(a), edge(b), edge(c)),
+            }
+        }
+    };
+    let inputs = m.seq.inputs().to_vec();
+    let regs: Vec<(u64, Init)> = m.seq.regs().iter().map(|r| (r.key, r.init)).collect();
+    let next: Vec<Edge> = m.next.iter().map(|&o| edge(o)).collect();
+    let specs: Vec<sc_sim::Spec> = (0..zero + 1 + m.gates.len()).map(spec).collect();
+    Seq::levelled(&specs, inputs, &regs, &next).unwrap()
+}
+
+#[test]
+fn a_levelled_model_has_the_rows_of_the_built_model() {
+    // Several levels, 20000 gates: more than one chunk of the placed fill.
+    for (seed, ni, nr, ng) in [(1u64, 4, 3, 40), (2, 8, 12, 300), (3, 16, 40, 20_000)] {
+        let m = model(seed, ni, nr, ng);
+        let (lv, slot) = levelled_of(&m);
+        assert_eq!(lv.graph().len(), m.seq.graph().len());
+        assert_eq!(lv.regs().len(), nr);
+        let words = 2;
+        let run_values = |s: &Seq| {
+            let mut values = sc_sim::Values::new(s.graph(), words).unwrap();
+            let mut state = vec![0u64; nr * words];
+            s.init_state(&mut state, |r, w| mix(7 ^ (r * 31 + w) as u64));
+            for step in 0..4u64 {
+                s.step(&mut values, &mut state, |i, row| {
+                    for (w, x) in row.iter_mut().enumerate() {
+                        *x = mix(step << 20 ^ (i * 17 + w) as u64);
+                    }
+                });
+            }
+            (values, state)
+        };
+        let (a, sa) = run_values(&m.seq);
+        let (b, sb) = run_values(&lv);
+        assert_eq!(sa, sb, "state after 4 steps, seed {seed}");
+        for n in 0..zero_plus(&m) {
+            let sa = m.seq.graph().slot(sc_sim::Id::of_slot(n));
+            let sb = slot[n] as usize;
+            assert_eq!(sb, sa, "same slot of node {n}, seed {seed}");
+            assert_eq!(a.row(sa), b.row(sb), "node {n}, seed {seed}");
+        }
+    }
+}
+
+fn zero_plus(m: &Model) -> usize {
+    m.ni + m.nr + 1 + m.gates.len()
+}
+
+#[test]
+fn a_levelled_model_refuses_nodes_that_do_not_start_with_the_inputs() {
+    // Node 1 is declared an input but is a gate on level 1: its slot is behind the zero row.
+    let z = Edge::new(sc_sim::Id::of_slot(0), false);
+    let spec = |i: usize| match i {
+        0 => sc_sim::Spec::Input,
+        1 => sc_sim::Spec::And(z, z),
+        _ => sc_sim::Spec::Zero,
+    };
+    let input = Input {
+        key: 0,
+        role: Role::Free,
+    };
+    let specs: Vec<sc_sim::Spec> = (0..3).map(spec).collect();
+    let r = Seq::levelled(&specs, vec![input, input], &[], &[]);
+    assert!(matches!(r, Err(sc_sim::BuildError::NotBefore(0))), "{r:?}");
+}

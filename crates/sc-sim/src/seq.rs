@@ -117,6 +117,46 @@ impl Seq {
         Ok(Seq::from_graph(graph, inputs, regs, next))
     }
 
+    /// A model on the nodes `specs`, given in an order where every fanin comes first: the `inputs.len()`
+    /// inputs, then the `regs.len()` registers (both `Spec::Input`), then the zero node and the
+    /// gates, as [`SeqBuilder`] takes them. `specs[i]` is node `i` with its fanins as edges to
+    /// node numbers (`Edge::new(Id::of_slot(i), inv)`), `next[r]` the next-state edge of register
+    /// `r` in node numbers. The nodes are sorted by level and made in parallel
+    /// ([`Graph::levelled_specs`], which takes the specs, so none are copied); the graph is the one [`SeqBuilder`] makes from the same nodes.
+    /// Returns the model and the slot of every node: row `slot[i]` holds node `i`.
+    ///
+    /// Serial part, once per model: the pass of [`Graph::levelled`] that gives each node its
+    /// level and slot. Memory: the graph, the specs the caller gives (40 bytes per node, borrowed), and 12 bytes per node
+    /// (levels, slots, nodes by slot) while the graph is made.
+    ///
+    /// # Errors
+    /// Those of [`Graph::levelled_specs`]; [`BuildError::NotBefore`] when the first nodes are not the
+    /// inputs and registers.
+    ///
+    /// # Panics
+    /// When `next` has not one edge per register.
+    pub fn levelled(
+        specs: &[Spec],
+        inputs: Vec<Input>,
+        regs: &[(u64, Init)],
+        next: &[Edge],
+    ) -> Result<(Seq, Vec<u32>), BuildError> {
+        assert_eq!(regs.len(), next.len(), "one next-state edge per register");
+        let (graph, slot) = Graph::levelled_specs(specs)?;
+        let rows = inputs.len() + regs.len();
+        if slot.len() < rows
+            || slot[..rows]
+                .iter()
+                .enumerate()
+                .any(|(i, &s)| s as usize != i)
+        {
+            return Err(BuildError::NotBefore(0));
+        }
+        let at = |e: &Edge| Edge::new(Id::of_slot(slot[e.id().index()] as usize), e.inv());
+        let next: Vec<Edge> = next.iter().map(at).collect();
+        Ok((Seq::from_graph(graph, inputs, regs, &next), slot))
+    }
+
     /// The graph; the row of input `i` is slot `i`, the row of register `r` slot
     /// `inputs().len() + r`.
     #[must_use]
