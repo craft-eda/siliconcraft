@@ -196,7 +196,7 @@ The don't-care step costs 2.1 and 1.9 s of CPU on the two small designs and 38.4
 
 ## Area forms under slack
 
-**Decision.** The pass `relax_area` is the last entry of the pipeline of the stage `logic_opt` (knob `logic_opt.relax_area`, on). It maps the Bit IR once in a trial, reads the worst slack and applies two area forms only when the design has room for them: it ends the adder and carry regions that have an operand which is all constant (the pass `dissolve_adders`), and it runs the script once more with the don't-care step of `fx` on (section "Area cover and extraction of common divisors") [@mishchenko11b]. The adders of two variable operands stay regions. The first round of the pipeline is as it was before the pass.
+**Decision.** The pass `relax_area` is the last entry of the pipeline of the stage `logic_opt` (knob `logic_opt.relax_area`, on). It maps the Bit IR once in a trial, reads the worst slack and applies two area forms only when the design has room for them: it ends the adder and carry regions that have an operand which is all constant (the pass `dissolve_adders`), and it runs the script once more with the don't-care step of `fx` on (section "Area cover and extraction of common divisors") [@mishchenko11b]. The adders of two variable operands stay regions. The first round of the pipeline is as it was before the pass. A design whose worst slack is below the margin, but at least `logic_opt.relax_area_regions_margin` (0.02) of the period, still has the adder form applied to the regions that have the margin at their own results (knob `logic_opt.relax_area_regions`, on): those regions end and the script runs once more, with the don't-care step as the first round had it.
 
 ```mermaid
 flowchart TD
@@ -205,7 +205,11 @@ flowchart TD
   pre -->|"yes"| trial["Trial map: area cover, timing remap, step model without wires"]
   trial --> gate{"Worst slack at least margin times the longest period?"}
   gate -->|"no endpoint"| n1["Note SYN0937, Bit IR unchanged"]
-  gate -->|"no"| n2["Note SYN0934, Bit IR unchanged"]
+  gate -->|"no"| reach{"Worst slack at least the regions margin, and a region has the margin at its results?"}
+  reach -->|"no"| n2["Note SYN0934, Bit IR unchanged"]
+  reach -->|"yes"| own["dissolve_adders on those regions"]
+  own --> again2["expand_xor, then the script once more, fx_dc as it was"]
+  again2 --> n4["Note SYN0947"]
   gate -->|"yes"| dis["dissolve_adders"]
   dis --> again["expand_xor, then the script once more with fx_dc on"]
   again --> n3["Note SYN0935"]
@@ -213,7 +217,8 @@ flowchart TD
 
 - **What the gate reads.** The worst slack of the endpoints of a trial map: the area cover, then the timing remap of the flow, timed with the step model without wires and the constraints of the design. A design that the stage times as units has the worst slack over the timer of the design and the timer of each unit. The trial is made in a fork of the database and dropped before the script runs.
 - **The rule.** The pass applies the forms when the worst slack is at least `logic_opt.relax_area_margin` (0.10) times the longest period of the clocks of the constraints. The longest period asks for the most slack, so it is the strict choice for a design with several clocks.
-- **When it refuses.** The Bit IR is bit for bit the one the pass found, and a note says why: the worst slack is below the margin (`SYN0934`, with the slack, the slack asked for and the period), the trial has no timed endpoint (`SYN0937`). When it applies, `SYN0935` gives the slack, the period, the regions ended and the AND rows before and after.
+- **Regions with slack of their own.** The gate is one number for the whole design, and a design can have no room on its worst path while an adder far from it has most of the period: a counter whose incrementer feeds only its own register is the usual case. When the worst slack is below the margin, the same trial gives the least slack at the result nets (the sum bits and the carry-out) of each region that `dissolve_adders` may end; every path through a region leaves it at a result, so this is the slack of the region with the logic around it as it is. A region with at least the margin there ends, the others stay regions, and the script runs once more (`SYN0947`, with the regions ended and the regions of the rule). The don't-care step of `fx` is not turned on: it works on the whole body, and the body has no slack to give. The regions are read only in a design whose worst slack is at least `logic_opt.relax_area_regions_margin` times the period. The second run of the script works on the whole body, so a design with less slack pays for it at the end of the flow, and in a design that misses by much it rewrites the selects that `late_cofactor` made (see the evidence below). When the design has the margin, every region has it too, so the rule changes nothing there.
+- **When it refuses.** The Bit IR is bit for bit the one the pass found, and a note says why: the worst slack is below the margin and no region ended by its own slack (`SYN0934`, with the slack, the slack asked for and the period), the trial has no timed endpoint (`SYN0937`). When it applies, `SYN0935` gives the slack, the period, the regions ended and the AND rows before and after.
 - **Checks before the trial.** A design with no clock has no period to take the margin from (`SYN0938`), and a design with no region to end and no `fx` with the don't-care step off has nothing to apply (`SYN0939`); both make no trial. A script with no `fx` still ends the regions and runs, with the note `SYN0941`.
 - **Position.** The second run numbers its commands on after the first, which is unique only when no entry follows the pass, so `relax_area` must be the last entry. A pipeline that names it elsewhere is an error (`SYN0940`). The pass `late_cofactor`, when its knob is on, is the entry before it: it acts on the roots with a negative slack, and the gate of `relax_area` passes only on a met design, so on a design that misses, `relax_area` refuses (`SYN0934`) and the result is that of `late_cofactor` alone. The second run does not include `late_cofactor`, so it makes no second trial map.
 - **Check.** The pass is checked by simulation with `run.self_check` like the passes of the script, and `synth.check` proves the netlist.
@@ -246,6 +251,42 @@ flowchart TD
 
 At ASAP7 2000 the area is -1.16 % [-1.29..-0.91] with the forms on and the least end slack is 0.1 ps (off: 2.6 ps). At ASAP7 1600 (trial slack -4.18 to 1.60 %) margin 0 passes in 3 of 5 periods with an area of -0.38 % [-1.12..0.00], and from 0.02 in 0 of 5. At sky130 13000 (16.35 to 18.01 %) margins 0 to 0.15 pass in 5 of 5 with -1.65 %, and 0.25 in 0 of 5. A margin inside the range of the trial slack makes the result flip between periods that differ by half a percent, and below that range the forms run where the placed flow ends with no room. 0.10 is the least tested margin outside the range of the trial slack of every point (the nearest points are 8.28 % below and 17.13 % above), so no point flips.
 
+**Regions with slack of their own: the form.** Which form of an incrementer with slack is smaller was measured on `ibex.minimal` at a relaxed period (both met), one run for each form because the flow gives the same result for the same input. The figure is the combinational area at the stage `map` (the area of the map without the sequential cells), against every adder as a Brent-Kung region.
+
+| Form of the adders with a constant operand | ASAP7 2000 | sky130 20000 |
+|---|---|---|
+| Every adder a Brent-Kung region | 846.1 um2 | 49552.5 um2 |
+| The two 64-bit counter incrementers as ripple regions (`datapath.force`) | -0.32 % | +0.20 % |
+| The 17 regions ended after the choice of the stage `datapath`, no script (an experiment) | -0.19 % | -0.15 % |
+| The regions ended and the script run once more (this pass) | -1.57 % (16 regions by their own slack) | -3.21 % (17 regions by the design slack, with the don't-care step) |
+
+The area is neither in the architecture of the adder nor in the region boundary that the cover holds: a ripple incrementer as a region and a region that only ends both stay within 0.3 % of the Brent-Kung regions. It is in the script running on the gates of the ended region together with the logic that reads the sum. So the form of this pass is to end the region and run the script, and the rule only has to say which regions.
+
+**Regions with slack of their own: evidence.** The flow `synthesize`, trial placement, `optimize -stage placed` and legalisation, 8 threads, five perturbed periods for each point (the target, 0.5 % above and below, 1 % above and below), `logic_opt.relax_area_regions` off and on back to back. `synth.check` proves every output of every run: 0 unproved, 0 different. Areas are in um2.
+
+| Point | Trial worst slack, % of period, median [range] | Regions ended | End area, off | End area, on | On against off, median [range] | End worst slack off, ps (median, min) | On |
+|---|---|---|---|---|---|---|---|
+| `ibex.minimal` ASAP7 2000 | 4.99 [3.32..6.12] | 16 of 17, in 5 of 5 | 1679.4 | 1661.5 | -1.04 % [-1.10..-0.85] | 21.3, 19.0 | 3.7, 0.1 |
+
+- The one region of the 17 that stays has less than the margin at its results. The two 64-bit counters are among the 16; with the rule off the stage `datapath` ranks each with a slack of 1466 ps of 2000.
+- Every period meets its timing with the rule on and off. As for the design gate, the design ends with less slack with the rule: the later flow closes timing to zero on the smaller netlist.
+- Where the design has the margin the rule is not reached: the netlist of synthesis is the same with the rule on and off on `cv32e40p.default` on ASAP7 at 2000 ps and on `ibex.minimal` on sky130 at 13000 and 20000 ps (one run each).
+- Below the share of `logic_opt.relax_area_regions_margin` the regions are not read: the netlist of synthesis is the same with the rule on and off on `ibex.minimal` on ASAP7 at 1600, 1000 and 700 ps and on `cv32e40p.default` on ASAP7 at 1000 ps (one run each).
+
+**The least slack of the design.** The rule at any design slack (`logic_opt.relax_area_regions_margin` at -10) against the rule off, same flow:
+
+| Point | Pairs | Trial worst slack, % of period [range] | End area, any slack against off, median [range] | End worst slack off, ps, median [range] | Any slack | Pairs with less slack |
+|---|---|---|---|---|---|---|
+| `ibex.minimal` ASAP7 1600 | 5 | [-1.25..0.13] | -0.17 % [-0.50..+0.44] | 0.1 [0.0..1.7] | 0.4 [0.0..0.9] | 2 of 5 (+0.1, +0.9, -0.1, +0.4, -1.6 ps) |
+| `ibex.minimal` ASAP7 1000 | 5 | [-64.6..-54.6] | -5.18 % [-8.25..-0.26] | -143.7 [-201.6..-130.2] | -169.4 [-203.6..-145.5] | 4 of 5 (+32.2, -22.6, -59.6, -45.1, -10.4 ps) |
+| `cv32e40p.default` ASAP7 1000 | 5 | [-41.3..-38.0] | -3.90 % [-8.36..-0.60] | -82.5 [-143.5..-76.8] | -130.0 [-146.8..-89.5] | 5 of 5 (-3.3, -28.0, -52.7, -10.8, -10.0 ps) |
+
+- On a design at its limit (ASAP7 1600, trial slack around 0) the rule gains 0.17 % in the median and loses area at one period: the placed flow spends the area again.
+- On the designs that miss, the area falls by 4 to 5 % in the median and the end worst slack is lower with the rule in 9 of the 10 pairs; the median of the five runs is 26 ps lower on `ibex.minimal` and 48 ps lower on `cv32e40p.default`, both inside the range of the runs without the rule. There `late_cofactor` acted before `relax_area`, and the second run of the script rewrites its selects: on `ibex.minimal` at 1000 ps the Bit IR has 16396 AND rows after `late_cofactor` and 15146 after the second run. The pass `late_cofactor` is on for the worst slack of these designs, so the rule is not applied to them.
+- The trial slack of the two met points lies in [-1.25..0.13] and [3.32..6.12] % of the period. The share 0.02 is between the two ranges, so no period of a measured point flips.
+
+**Cost of the regions.** On `ibex.minimal` on ASAP7 at 2000 ps the stage `logic_opt` takes 5.2 s without the rule and 7.7 s with it (median of five, 8 threads), which is the second run of the script; the wall time of the flow (49 and 48 s), its CPU time (128 s both) and the peak RSS (605 and 603 MiB) do not change beyond the noise of the shared hosts. The read of the regions is 17 calls of the timer of the trial.
+
 **Cost.** The stage `logic_opt` takes 2 to 4 times its time, also when the gate refuses, because the trial (a map, the timing remap and a timer of the whole design) runs before the decision. No bound on the slack that never refuses a design the trial accepts is known without the trial. The wall time of the stage, off and on, in seconds (median):
 
 | Point | Off | On | Flow wall time | Flow CPU time |
@@ -261,10 +302,11 @@ At ASAP7 2000 the area is -1.16 % [-1.29..-0.91] with the forms on and the least
 
 The peak RSS is equal within 1 to 6 %. The hosts were shared (load average 4 to 39), so the times are noisy; the area and the slack do not depend on the load.
 
-**Parallel and serial parts.** The trial map, the timer build and the commands of the script run in parallel as in the stage `map` and the stage `logic_opt`. Serial and small next to them: the read of the slack (one call for each timer, the figure is kept by the timer), the checks before the trial (one scan of the region roles and of the constraint commands), the two AND counts (one scan of the rows) and `dissolve_adders` (one scan of the region roles and one pass over the tags of the rows, linear in the regions and rows, once). The result is the same at any thread count. Peak memory is that of the larger of the trial and the script, not their sum: the trial holds one netlist in a fork and its timer, and both are dropped before the script runs.
+**Parallel and serial parts.** The trial map, the timer build and the commands of the script run in parallel as in the stage `map` and the stage `logic_opt`. Serial and small next to them: the read of the slack (one call for each timer, the figure is kept by the timer), the read of the slack of the regions when the design is below the margin (one call for each region of the rule, sized by its results), the checks before the trial (one scan of the region roles and of the constraint commands), the two AND counts (one scan of the rows) and `dissolve_adders` (one scan of the region roles and one pass over the tags of the rows, linear in the regions and rows, once). The result is the same at any thread count. Peak memory is that of the larger of the trial and the script, not their sum: the trial holds one netlist in a fork and its timer, and both are dropped before the script runs.
 
 **What would change this.**
 
+1. The regions with slack of their own are read only above a share of the period because the second run of the script works on the whole body. A script that is held to the cones with slack (the slack classes of [Logic and datapath by slack](/design/frontend-and-synthesis/timing-driven/logic-and-datapath/)) would let those regions end in a design at its limit too; a measurement of it at the points of the second table below decides whether the share goes.
 1. The pass leaves a met design with little end slack, so its result depends on how well the placed timer matches sign-off. A measurement in which a design that meets its period at sign-off without the pass misses it with the pass, by more than the error of the placed timer, turns the pass off by default or raises the margin.
 2. A design whose trial slack lies within a point of the margin makes the result flip between near periods. None of the points above does.
 3. A bound that refuses before the trial removes its cost at the designs that miss.

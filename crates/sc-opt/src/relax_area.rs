@@ -22,6 +22,17 @@
 //!   of at least the margin times the period, so the longest period asks for the most slack,
 //!   which is the strict choice (the least period would be lenient for an endpoint of a slower
 //!   clock). A design with no timed endpoint or with no clock gets a note and no change;
+//! - the regions with slack of their own, only when the design slack is below the margin and
+//!   `logic_opt.relax_area_regions` is on (`RelaxArea::own_slack`): the same trial gives the
+//!   least slack at the result nets of each adder region that [`DissolveAdders`] may end, and a
+//!   region with at least the margin there ends although the design as a whole has no room
+//!   ([`Gate::Regions`], note `SYN0947`). A counter far from the critical path is the case: its
+//!   incrementer has most of the period as slack while the worst path of the design has none.
+//!   The regions are read only in a design whose worst slack is at least
+//!   `logic_opt.relax_area_regions_margin` of the period (`has_room`); one with less is left as
+//!   the first run and the pass `late_cofactor` made it. The script then runs once more with
+//!   the don't-care step of `fx` as the first run had it, because that step works on the whole
+//!   body;
 //! - the area forms, only when the gate passes: [`DissolveAdders`] ends the adder and carry
 //!   regions with an operand that is all constant, then the commands that the caller gave as the
 //!   script run once more, in their order, with the don't-care step of `fx` on (a script with
@@ -61,7 +72,7 @@ use sc_db::Db;
 use sc_db::constraints::Cmd;
 use sc_kernel::{Analyses, Env};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta, run_pass_at};
-use sc_synth::codes::{SYN0207, SYN0934, SYN0935, SYN0937, SYN0938, SYN0939, SYN0941};
+use sc_synth::codes::{SYN0207, SYN0934, SYN0935, SYN0937, SYN0938, SYN0939, SYN0941, SYN0947};
 use sc_synth::rewrite::RewriteRefinement;
 use sc_synth::{
     BitSubject, DissolveAdders, ExpandXor, LogicCommand, LogicOptKnobs, MapKnobs, MatchLib,
@@ -69,7 +80,7 @@ use sc_synth::{
 };
 
 use crate::hooks::{RelaxFault, armed};
-use crate::trial_map::{map_opts, trial, worst_and_period};
+use crate::trial_map::{Trial, least_slack, map_opts, trial, worst_and_period};
 
 /// One entry of the script that runs once more: a command of the default pipeline of the stage
 /// `logic_opt`, built by the caller with the options and the knobs of its first run.
@@ -135,8 +146,12 @@ impl Step {
 pub enum Gate {
     /// The worst slack of the trial is at least the margin: the area forms run.
     Met,
-    /// The worst slack is below the margin.
+    /// The worst slack is below the margin and no region has the margin of its own.
     Missed,
+    /// The worst slack is below the margin and at least one adder region of the rule has the
+    /// margin at its own results: those regions end and the script runs once more, the
+    /// don't-care step of `fx` as the first run had it.
+    Regions,
     /// The timer of the trial has no timed endpoint.
     NoEndpoint,
     /// No clock in the constraints to take the margin from.
@@ -180,6 +195,17 @@ pub fn decide(worst: Option<f64>, period: Option<f64>, margin: f64) -> Gate {
     }
 }
 
+/// Whether a design whose worst slack is below the margin of the area forms still has the room
+/// for the adder form on single regions: its worst slack is at least `least` ps
+/// (`logic_opt.relax_area_regions_margin` of the period). Only such a design has its adder
+/// regions read for slack of their own. The second run of the script works on the whole body,
+/// so a design at or below its period pays for it in worst slack, and in a design that misses
+/// by much it rewrites the selects the pass `late_cofactor` made. The fault `RegionsAnySlack`
+/// (test only) passes any worst slack.
+fn has_room(worst: Option<f64>, least: f64) -> bool {
+    armed(RelaxFault::RegionsAnySlack) || worst.is_some_and(|w| w >= least)
+}
+
 /// Whether the constraints of `db` hold a clock (`create_clock` with a period or
 /// `create_generated_clock`), in any mode: the check before the trial map. A clock with a period
 /// that does not hold is found by the timer (`period` of the report is then `None`).
@@ -190,6 +216,21 @@ fn has_clock(db: &Db) -> bool {
         Cmd::CreateGeneratedClock { .. } => true,
         _ => false,
     })
+}
+
+/// What the pass reads from its trial map.
+#[derive(Clone, Debug, Default)]
+struct TrialRead {
+    /// The worst slack of the endpoints in ps, `None` with no timed endpoint.
+    worst: Option<f64>,
+    /// The longest clock period in ps, `None` with no clock that has one.
+    period: Option<f64>,
+    /// The adder regions of the rule with the margin at their own results, ascending; empty when
+    /// the design has the margin, when it has no period and with `logic_opt.relax_area_regions`
+    /// off.
+    own: Vec<DpRegionId>,
+    /// The adder regions of the rule, when `own` was read.
+    regions_read: u64,
 }
 
 /// What the last run of the pass did.
@@ -203,6 +244,13 @@ pub struct RelaxReport {
     pub need_ps: Option<f64>,
     /// The decision; `None` before the first run.
     pub gate: Option<Gate>,
+    /// The adder regions of the rule and how many of them have the margin at their own results,
+    /// read only when the worst slack of the design is below the margin (both 0 otherwise).
+    pub regions_read: u64,
+    /// See `regions_read`.
+    pub regions_own_slack: u64,
+    /// Whether the second run turned the don't-care step of an `fx` on.
+    pub dc_turned_on: bool,
     /// The regions that [`DissolveAdders`] ended, ascending.
     pub ended: Vec<DpRegionId>,
     /// The regions that the commands of the script lost, ascending: the caller ends them too.
@@ -262,14 +310,15 @@ impl<'a> RelaxArea<'a> {
     .with_phases(&["relax_area_trial", "relax_area"])
     .with_codes(&[
         "SYN0207", "SYN0918", "SYN0921", "SYN0923", "SYN0924", "SYN0934", "SYN0935", "SYN0937",
-        "SYN0938", "SYN0939", "SYN0941", "OPT0235", "OPT0236", "OPT0237", "TIM0001", "TIM0828",
-        "APP1439",
+        "SYN0938", "SYN0939", "SYN0941", "SYN0947", "OPT0235", "OPT0236", "OPT0237", "TIM0001",
+        "TIM0824", "TIM0828", "APP1439",
     ])
     .with_metrics(&[
         "least_slack_ps",
         "margin_ps",
         "gate_passed",
         "regions_ended",
+        "regions_own_slack",
         "ands_before",
         "ands_after",
     ])
@@ -301,16 +350,46 @@ impl Pass<BitSubject> for RelaxArea<'_> {
         let mut an = sc_kernel::take(env);
         let r = {
             let _phase = env.live.phase("relax_area_trial");
-            self.trial_times(subject, env, &mut an)
+            self.trial_times(subject, env, &mut an, &knobs)
         };
-        let (worst, period) = sc_kernel::put_back(env, an, r)?;
-        let gate = decide(worst, period, margin);
+        let read = sc_kernel::put_back(env, an, r)?;
+        let (worst, period) = (read.worst, read.period);
+        let own = read.own;
+        let gate = match decide(worst, period, margin) {
+            Gate::Missed if !own.is_empty() => Gate::Regions,
+            g => g,
+        };
         let r = &mut self.report;
         r.worst_slack_ps = worst;
         r.period_ps = period;
         r.need_ps = period.map(|p| margin * p);
         r.gate = Some(gate);
+        r.regions_read = read.regions_read;
+        r.regions_own_slack = own.len() as u64;
         self.note_gate(env, margin);
+        if gate == Gate::Regions {
+            let _phase = env.live.phase("relax_area");
+            self.report.ands_before = and_rows(&subject.ir);
+            self.area_forms(subject, env, &knobs, Some(own))?;
+            self.report.ands_after = and_rows(&subject.ir);
+            self.metrics(env);
+            let r = &self.report;
+            env.emit(Diagnostic::new(
+                SYN0947,
+                format!(
+                    "the pass `relax_area` ended {} of {} adder regions by the slack at their own results: the worst slack of the trial map is {:.1} ps, below {:.1} ps ({:.1} % of the clock period of {:.1} ps), and these regions have at least that; {} AND rows before and {} after",
+                    r.ended.len(),
+                    r.regions_read,
+                    r.worst_slack_ps.unwrap_or(f64::NAN),
+                    r.need_ps.unwrap_or(f64::NAN),
+                    margin * 100.0,
+                    r.period_ps.unwrap_or(f64::NAN),
+                    r.ands_before,
+                    r.ands_after
+                ),
+            ));
+            return Ok(());
+        }
         if gate != Gate::Met {
             self.metrics(env);
             return Ok(());
@@ -323,7 +402,7 @@ impl Pass<BitSubject> for RelaxArea<'_> {
             ));
         }
         self.report.ands_before = and_rows(&subject.ir);
-        self.area_forms(subject, env, &knobs)?;
+        self.area_forms(subject, env, &knobs, None)?;
         self.report.ands_after = and_rows(&subject.ir);
         self.metrics(env);
         env.emit(Diagnostic::new(
@@ -359,14 +438,17 @@ impl RelaxArea<'_> {
         None
     }
 
-    /// The worst slack of the endpoints and the longest clock period, from one trial map. The
-    /// trial is dropped before this returns.
+    /// The worst slack of the endpoints and the longest clock period, from one trial map, and,
+    /// when that slack is below `margin` of the period, the adder regions of the rule that have
+    /// the margin at their own results ([`RelaxArea::own_slack`]). The trial is dropped before
+    /// this returns.
     fn trial_times(
         &self,
         subject: &BitSubject,
         env: &mut Env,
         an: &mut Analyses,
-    ) -> Result<(Option<f64>, Option<f64>), Diagnostic> {
+        knobs: &LogicOptKnobs,
+    ) -> Result<TrialRead, Diagnostic> {
         env.job.check()?;
         let map = MapKnobs::from_values(&env.knobs)?;
         SynthKnobs::from_values(&env.knobs)?;
@@ -378,9 +460,72 @@ impl RelaxArea<'_> {
         };
         let bit = &subject.ir;
         let mut t = trial(env, self.db, an, bit, &self.lib, libs, &map_opts(&map, 0))?;
-        let read = worst_and_period(env, &mut t);
+        let read = worst_and_period(env, &mut t).and_then(|(worst, period)| {
+            let mut read = TrialRead {
+                worst,
+                period,
+                ..TrialRead::default()
+            };
+            if let Some(p) = period
+                && knobs.relax_area_regions
+                && decide(worst, period, knobs.relax_area_margin) == Gate::Missed
+            {
+                let need = knobs.relax_area_margin * p;
+                if has_room(worst, knobs.relax_area_regions_margin * p) {
+                    (read.own, read.regions_read) = Self::own_slack(subject, env, &mut t, need)?;
+                }
+            }
+            Ok(read)
+        });
         t.discard(an);
         read
+    }
+
+    /// The adder regions of the rule of [`DissolveAdders`] whose least slack at their result
+    /// nets (the sum bits and the carry-out) in the trial `t` is at least `need` ps, ascending,
+    /// and the number of regions of the rule. A region whose results have no constraint has
+    /// room; a slack that is no number does not count. Every path through a region leaves it at
+    /// a result, so the least slack there is the slack of the region as the logic around it is.
+    ///
+    /// The faults (test only): `NoOwnSlack` names no region, `AnyRegion` names every region of
+    /// the rule whatever its slack.
+    ///
+    /// One serial read of the timer for each region of the rule, sized by its results: an
+    /// edit-sized part next to the trial map.
+    fn own_slack(
+        subject: &BitSubject,
+        env: &Env,
+        t: &mut Trial,
+        need: f64,
+    ) -> Result<(Vec<DpRegionId>, u64), Diagnostic> {
+        let rule = DissolveAdders::default().regions(subject);
+        let n = rule.len() as u64;
+        if armed(RelaxFault::NoOwnSlack) {
+            return Ok((Vec::new(), n));
+        }
+        if armed(RelaxFault::AnyRegion) {
+            return Ok((rule, n));
+        }
+        let mut own = Vec::new();
+        for (m, r, ports) in subject.ir.arith_regions() {
+            if rule.binary_search(&r).is_err() {
+                continue;
+            }
+            env.job.check()?;
+            let mut results: Vec<sc_bit::Lit> = ports
+                .iter()
+                .filter(|p| p.0.is_output() && p.1.node() != sc_bit::Lit::FALSE.node())
+                .map(|p| p.1)
+                .collect();
+            results.sort_unstable_by_key(|l| l.raw());
+            results.dedup();
+            if least_slack(env, t, m, &results)? >= need {
+                own.push(r);
+            }
+        }
+        own.sort_unstable();
+        own.dedup();
+        Ok((own, n))
     }
 
     /// The note of a gate that did not pass.
@@ -432,10 +577,11 @@ impl RelaxArea<'_> {
             "gate_passed",
             f64::from(u8::from(r.gate == Some(Gate::Met))),
         ));
-        if r.gate == Some(Gate::Met) {
+        if matches!(r.gate, Some(Gate::Met | Gate::Regions)) {
             #[allow(clippy::cast_precision_loss, reason = "counts far below 2^53")]
             {
                 rows.push(("regions_ended", r.ended.len() as f64));
+                rows.push(("regions_own_slack", r.regions_own_slack as f64));
                 rows.push(("ands_before", r.ands_before as f64));
                 rows.push(("ands_after", r.ands_after as f64));
             }
@@ -446,14 +592,22 @@ impl RelaxArea<'_> {
         }
     }
 
-    /// The area forms: the regions end, then the script runs once more.
+    /// The area forms: the regions end, then the script runs once more. With `only` (the gate
+    /// [`Gate::Regions`]) only those regions end and the don't-care step of `fx` stays as the
+    /// first run had it: the step works on the whole body, which has no slack to give. The fault
+    /// `DcWithRegions` (test only) turns it on all the same.
     fn area_forms(
         &mut self,
         subject: &mut BitSubject,
         env: &mut Env,
         knobs: &LogicOptKnobs,
+        only: Option<Vec<DpRegionId>>,
     ) -> Result<(), Diagnostic> {
-        let mut dissolve = DissolveAdders::default();
+        let dc_on = only.is_none() || armed(RelaxFault::DcWithRegions);
+        let mut dissolve = DissolveAdders {
+            only,
+            ..DissolveAdders::default()
+        };
         if !armed(RelaxFault::KeepAdders) {
             run_pass_at(env, 0, &mut dissolve, subject, &RewriteRefinement)?;
         }
@@ -482,7 +636,8 @@ impl RelaxArea<'_> {
                 }
                 Step::Command(cmd) => {
                     let first = cmd.occurrence;
-                    if !armed(RelaxFault::NoDc)
+                    if dc_on
+                        && !armed(RelaxFault::NoDc)
                         && let ScriptCommand::Fx {
                             rounds,
                             dc_conflicts: None,
@@ -492,6 +647,7 @@ impl RelaxArea<'_> {
                             rounds,
                             dc_conflicts: Some(u64::try_from(knobs.fx_dc_conflicts).unwrap_or(0)),
                         };
+                        self.report.dc_turned_on = true;
                     }
                     cmd.occurrence = first + again;
                     let check = cmd.check();
@@ -543,6 +699,19 @@ mod tests {
 
     /// The gate: the margin is a share of the period, no endpoint and no clock are their own
     /// outcomes, and the margin itself passes.
+    /// A design has room for the adder form on single regions when its worst slack is at least
+    /// the least slack asked for; the value itself passes, and a design with no timed endpoint
+    /// has no slack to compare.
+    #[test]
+    fn a_design_has_room_from_the_least_slack_on() {
+        assert!(has_room(Some(60.0), 50.0));
+        assert!(has_room(Some(50.0), 50.0));
+        assert!(!has_room(Some(49.9), 50.0));
+        assert!(!has_room(Some(-500.0), 50.0));
+        assert!(has_room(Some(-10.0), -20.0));
+        assert!(!has_room(None, 50.0));
+    }
+
     #[test]
     fn the_gate_reads_the_margin_as_a_share_of_the_period() {
         let p = Some(1000.0);

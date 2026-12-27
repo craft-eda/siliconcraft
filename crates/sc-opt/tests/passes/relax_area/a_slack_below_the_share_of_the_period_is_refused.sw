@@ -1,4 +1,4 @@
-# RUN: word(lower),bit(expand_xor,balance,rewrite,refactor,resub,dc2,fx,relax_area) knob=logic_opt.relax_area_margin:0.05
+# RUN: word(lower),bit(expand_xor,balance,rewrite,refactor,resub,dc2,fx,relax_area) knob=logic_opt.relax_area_margin:0.05 knob=logic_opt.relax_area_regions:false
 # SDC: mid.sdc
 # MUTATE: relax_area.margin_in_ps
 # MUTATE: relax_area.no_margin

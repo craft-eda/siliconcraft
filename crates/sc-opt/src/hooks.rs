@@ -532,6 +532,18 @@ pub enum RelaxFault {
     NoExpandXor,
     /// A script with no `fx` gets no note (`relax_area.no_fx_note`).
     NoFxNote,
+    /// No region ends by the slack at its own results when the design misses the margin
+    /// (`relax_area.no_own_slack`).
+    NoOwnSlack,
+    /// Every region of the rule ends when the design misses the margin, whatever the slack at
+    /// its results (`relax_area.any_region`).
+    AnyRegion,
+    /// The don't-care step of `fx` is turned on also when only regions with their own slack end
+    /// (`relax_area.dc_with_regions`).
+    DcWithRegions,
+    /// The regions with slack of their own end also in a design whose worst slack is below
+    /// `logic_opt.relax_area_regions_margin` of the period (`relax_area.regions_any_slack`).
+    RegionsAnySlack,
 }
 
 /// A fault of the restructuring on the placed timer (pass `restructure_timing`).
@@ -1170,6 +1182,10 @@ pub const MUTATION_NAMES: &[&str] = &[
     "relax_area.no_dc",
     "relax_area.no_expand_xor",
     "relax_area.no_fx_note",
+    "relax_area.no_own_slack",
+    "relax_area.any_region",
+    "relax_area.dc_with_regions",
+    "relax_area.regions_any_slack",
 ];
 
 #[cfg(all(test, feature = "testing"))]
@@ -1235,7 +1251,7 @@ mod bit_tests {
             ),
             (
                 Fault::Relax(RelaxFault::NoMargin),
-                Fault::Relax(RelaxFault::NoFxNote),
+                Fault::Relax(RelaxFault::RegionsAnySlack),
             ),
         ];
         for w in groups.windows(2) {
@@ -1254,9 +1270,9 @@ mod bit_tests {
 
 #[cfg(feature = "testing")]
 impl RelaxFault {
-    /// The number of variants: the last one plus one. A variant added after `NoFxNote`
+    /// The number of variants: the last one plus one. A variant added after `RegionsAnySlack`
     /// changes this line.
-    const COUNT: u8 = RelaxFault::NoFxNote as u8 + 1;
+    const COUNT: u8 = RelaxFault::RegionsAnySlack as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

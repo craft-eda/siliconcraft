@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::BitIr;
+use sc_core::names::NameLookup as _;
 use sc_db::{Db, LibSet};
 use sc_pass::{IrKind, Item, PassSpec, Pipeline, run_pass_at};
 use sc_synth::codes::{SYN1501, SYN1503, SYN1504, SYN1507};
@@ -122,6 +123,34 @@ fn steps_of(env: &sc_kernel::Env, names: &[&str]) -> Result<Vec<Step>, Diagnosti
     Ok(out)
 }
 
+/// The lines of the report of the pass: the gate with its counts, then the regions with slack
+/// of their own, the names of the regions that ended and whether the don't-care step was turned
+/// on.
+fn report_lines(r: &sc_opt::relax_area::RelaxReport, design: &sc_db::Design) -> [String; 2] {
+    let ended: Vec<String> = r
+        .ended
+        .iter()
+        .map(|&x| design.name(*design.dp_regions.name.get(x.raw())).to_owned())
+        .collect();
+    [
+        format!(
+            "gate {:?}, {} regions ended, {} steps, AND rows {} -> {}",
+            r.gate.unwrap_or(sc_opt::relax_area::Gate::NoEndpoint),
+            r.ended.len(),
+            r.steps.len(),
+            r.ands_before,
+            r.ands_after
+        ),
+        format!(
+            "regions with their own slack: {} of {}, ended: [{}], don't-care step turned on: {}",
+            r.regions_own_slack,
+            r.regions_read,
+            ended.join(", "),
+            r.dc_turned_on
+        ),
+    ]
+}
+
 /// Runs the first run of the script and then `relax_area` on the Word IR `word`, with the
 /// constraints `sdc` (the text and its name) and the library set `libs`.
 ///
@@ -198,6 +227,7 @@ pub(crate) fn run_relax(
                     | "SYN0938"
                     | "SYN0939"
                     | "SYN0941"
+                    | "SYN0947"
                     | "OPT0235"
                     | "OPT0236"
                     | "OPT0237"
@@ -205,15 +235,7 @@ pub(crate) fn run_relax(
         })
         .map(|(_, _, d)| format!("{}: {}", d.code().as_str(), d.message.replace('\n', " ")))
         .collect();
-    let r = &pass.report;
-    lines.push(format!(
-        "gate {:?}, {} regions ended, {} steps, AND rows {} -> {}",
-        r.gate.unwrap_or(sc_opt::relax_area::Gate::NoEndpoint),
-        r.ended.len(),
-        r.steps.len(),
-        r.ands_before,
-        r.ands_after
-    ));
+    lines.extend(report_lines(&pass.report, &snap.design));
     let unchanged = sc_bit::text::print(&subject.ir, &snap.design) == first_run;
     lines.push(format!("unchanged by the pass: {unchanged}"));
     Ok(Relaxed {

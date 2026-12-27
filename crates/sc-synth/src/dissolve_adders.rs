@@ -1,6 +1,8 @@
 //! `dissolve_adders`: the adders and carry chains with a constant operand end as regions, so the
 //! passes of the logic script optimise their gates with the logic around them. The pass
-//! `relax_area` of `sc-opt` runs it when a trial map shows slack.
+//! `relax_area` of `sc-opt` runs it when a trial map shows slack: on every region of the rule
+//! when the design has the slack, on the regions it names ([`DissolveAdders::only`]) when only
+//! they have it.
 //!
 //! Two things keep an arithmetic region as the lowering built it: every command of the script
 //! freezes the gates of a region with roles (class `SWEEP` of `sc_logic::frozen`,
@@ -96,6 +98,10 @@ pub struct DissolveAdders {
     pub report: DissolveReport,
     /// A test-only fault.
     pub fault: Option<DissolveFault>,
+    /// The regions the pass may end, ascending; `None` for every region of the rule. The pass
+    /// `relax_area` names the regions that have slack of their own when the design as a whole
+    /// has not.
+    pub only: Option<Vec<DpRegionId>>,
 }
 
 impl DissolveAdders {
@@ -144,6 +150,11 @@ impl DissolveAdders {
             .filter(|&(_, r, _)| in_table(r) && kind_ends(r))
             .filter(|&(_, _, ports)| any_operand || constant_operand(ports, !no_clause))
             .map(|(_, r, _)| r)
+            .filter(|r| {
+                self.only
+                    .as_ref()
+                    .is_none_or(|only| only.binary_search(r).is_ok())
+            })
             .collect();
         out.sort_unstable();
         out.dedup();

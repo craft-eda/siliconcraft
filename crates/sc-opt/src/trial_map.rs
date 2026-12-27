@@ -457,6 +457,53 @@ pub(crate) fn slack_in(
         .collect())
 }
 
+/// The least slack in ps of the nets of `lits` (each read at the literal or at its complement,
+/// whichever has a net) of module `m` in the trial: `+inf` when none of them has a net or a
+/// constraint. A module that a unit holds is read in that unit, else in the top; with copies,
+/// the least over the module and its copies. One serial call for each module read, sized by
+/// `lits`.
+///
+/// # Errors
+/// The errors of the timer.
+pub(crate) fn least_slack(
+    env: &Env,
+    t: &mut Trial,
+    m: BModuleId,
+    lits: &[Lit],
+) -> Result<f64, Diagnostic> {
+    let Some(e) = t.nets.module(m) else {
+        return Ok(f64::INFINITY);
+    };
+    let least = |slack: Vec<f64>| {
+        slack
+            .into_iter()
+            .filter(|v| !v.is_nan())
+            .fold(f64::INFINITY, f64::min)
+    };
+    let with: Vec<Lit> = lits.iter().map(|&l| with_net(e, l)).collect();
+    if !t.units.is_empty() {
+        let held = t
+            .units
+            .iter_mut()
+            .find(|u| u.copy.members().binary_search(&e.module).is_ok());
+        return Ok(least(match held {
+            Some(u) => slack_in(u.prov.gain(u.copy.db(), env)?, e, &with, &env.job)?,
+            None => slack_in(t.prov.gain(&t.fork, env)?, e, &with, &env.job)?,
+        }));
+    }
+    let mut worst = least(slack_in(t.prov.gain(&t.fork, env)?, e, &with, &env.job)?);
+    for c in t.copies.iter().filter(|c| c.bit == m) {
+        let with: Vec<Lit> = lits.iter().map(|&l| with_net(c, l)).collect();
+        worst = worst.min(least(slack_in(
+            t.prov.gain(&t.fork, env)?,
+            c,
+            &with,
+            &env.job,
+        )?));
+    }
+    Ok(worst)
+}
+
 /// The time of one node of a Bit IR module in a trial.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct NodeTime {

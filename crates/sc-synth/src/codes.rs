@@ -378,6 +378,8 @@ pub const SYN0942: Code = Code::note("SYN0942");
 pub const SYN0945: Code = Code::note("SYN0945");
 /// The pass `late_cofactor` ran without its margin gate: the constraints have no clock period.
 pub const SYN0946: Code = Code::note("SYN0946");
+/// The pass `relax_area` ended adder regions by the slack at their own results.
+pub const SYN0947: Code = Code::note("SYN0947");
 
 /// A rebuilt adder region differs from the region it replaces.
 pub const SYN1401: Code = Code::error("SYN1401");
@@ -1460,7 +1462,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0934,
         summary: "the pass relax_area made no change: the worst slack of the trial map is below the margin",
-        explanation: "The pass `relax_area` maps the Bit IR once in a trial and applies the area forms only when the worst slack of the trial is at least `logic_opt.relax_area_margin` of the clock period (the longest period of the clocks of the constraints). The trial has a smaller worst slack, so the Bit IR is as the default pipeline left it. The message gives the worst slack, the slack it asked for and the period. Severity: note.",
+        explanation: "The pass `relax_area` maps the Bit IR once in a trial and applies the area forms only when the worst slack of the trial is at least `logic_opt.relax_area_margin` of the clock period (the longest period of the clocks of the constraints). The trial has a smaller worst slack and no adder region ended by the slack at its own results (`SYN0947`), so the Bit IR is as the default pipeline left it. The message gives the worst slack, the slack it asked for and the period. Severity: note.",
     },
     CodeInfo {
         code: SYN0935,
@@ -1506,6 +1508,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0946,
         summary: "the pass late_cofactor ran without its margin gate: no clock period",
         explanation: "The margin gate of the pass `late_cofactor` is a share of the longest clock period (`logic_opt.late_cofactor_margin`). The trial map has a negative slack and the constraints have no clock with a period, so there is no period to take the share from: the gate does not apply and the pass acts on every root that misses by the least miss. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0947,
+        summary: "the pass relax_area ended adder regions by the slack at their own results",
+        explanation: "The worst slack of the trial map of the pass `relax_area` is below `logic_opt.relax_area_margin` of the longest clock period, so the design as a whole has no room for the area forms. The worst slack is at least `logic_opt.relax_area_regions_margin` of that period, and some adder or carry regions with an operand that is all constant have the margin at their own results (their sum bits and carry-out) in the same trial. With `logic_opt.relax_area_regions` on, those regions end and the script runs once more; the regions without the margin stay regions, and the don't-care step of `fx` stays as the first run had it, because it works on the whole body. The message has the regions ended and the regions of the rule, the worst slack, the slack asked for, the period and the AND rows before and after. Severity: note.",
     },
     CodeInfo {
         code: SYN1401,

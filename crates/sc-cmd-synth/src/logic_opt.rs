@@ -281,7 +281,7 @@ impl Command<Ctx> for LogicOptCmd {
             "SYN0001", "SYN0002", "SYN0005", "SYN0006", "SYN0206", "SYN0207", "SYN0301", "SYN0303",
             "SYN0918", "SYN0921", "SYN0923", "SYN0924", "SYN0925", "SYN0926", "SYN0927", "SYN0930",
             "SYN0931", "SYN0932", "SYN0933", "SYN0934", "SYN0935", "SYN0937", "SYN0938", "SYN0939",
-            "SYN0940", "SYN0941", "SYN0942", "SYN0945", "SYN0946", "OPT0235", "OPT0236", "OPT0237", "TIM0001", "TIM0828", "APP1439",
+            "SYN0940", "SYN0941", "SYN0942", "SYN0945", "SYN0946", "SYN0947", "OPT0235", "OPT0236", "OPT0237", "TIM0001", "TIM0828", "APP1439",
             "TIM0824",
         ])
         .with_undoable(true)

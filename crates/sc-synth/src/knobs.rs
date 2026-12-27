@@ -295,6 +295,17 @@ sc_api::knobs! {
         /// The share of the longest clock period that the worst slack of the trial map of
         /// `relax_area` must reach for the area forms to apply (0.10 is 10 % of the period).
         relax_area_margin: f64 = 0.10, range(0.0, 10.0), measured("ibex.minimal on ASAP7 and on sky130, margins 0 to 0.25 at five perturbed periods of each point, the gate against the trial slack, docs/design/frontend-and-synthesis/logic-optimisation, section Area forms under slack"), experimental, semantic;
+        /// Whether `relax_area`, when the worst slack of its trial map is below
+        /// `relax_area_margin` and at least `relax_area_regions_margin` of the period, still ends
+        /// the adders and carry chains with a constant operand that have `relax_area_margin` at
+        /// their own results, and runs the script once more for them (the don't-care step of
+        /// `fx` stays as it was). Off: a design below the margin is left as the script made it.
+        relax_area_regions: bool = true, any, measured("ibex.minimal on ASAP7 at 2000 and 1600 ps, five perturbed periods each, the rule on against off through placement and legalisation, docs/design/frontend-and-synthesis/logic-optimisation, section Area forms under slack"), experimental, semantic;
+        /// The share of the longest clock period that the worst slack of the trial map of
+        /// `relax_area` must reach for the adder regions to be read for slack of their own
+        /// (`relax_area_regions`). Negative lets a design that misses by less than that share
+        /// in.
+        relax_area_regions_margin: f64 = 0.02, range(-10.0, 10.0), measured("ibex.minimal on ASAP7, the trial slack of five perturbed periods at 1600 ps and at 2000 ps and the rule at any slack against off at 700, 1000 and 1600 ps and on cv32e40p.default at 1000 ps, docs/design/frontend-and-synthesis/logic-optimisation, section Area forms under slack"), experimental, semantic;
     }
 }
 

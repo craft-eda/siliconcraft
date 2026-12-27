@@ -143,6 +143,11 @@ fn knob_defaults() {
     assert_eq!(knob("logic_opt.keep_mux"), KnobValue::Bool(false));
     assert_eq!(knob("logic_opt.relax_area"), KnobValue::Bool(true));
     assert_eq!(knob("logic_opt.relax_area_margin"), KnobValue::Float(0.10));
+    assert_eq!(knob("logic_opt.relax_area_regions"), KnobValue::Bool(true));
+    assert_eq!(
+        knob("logic_opt.relax_area_regions_margin"),
+        KnobValue::Float(0.02)
+    );
     assert_eq!(knob("sat.inproc_conflicts"), KnobValue::Int(1000));
 }
 

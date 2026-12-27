@@ -68,6 +68,10 @@ fn fault_of(name: Option<&str>) -> Result<Option<Fault>, Failure> {
         Some("relax_area.no_dc") => RelaxFault::NoDc.into(),
         Some("relax_area.no_expand_xor") => RelaxFault::NoExpandXor.into(),
         Some("relax_area.no_fx_note") => RelaxFault::NoFxNote.into(),
+        Some("relax_area.no_own_slack") => RelaxFault::NoOwnSlack.into(),
+        Some("relax_area.any_region") => RelaxFault::AnyRegion.into(),
+        Some("relax_area.dc_with_regions") => RelaxFault::DcWithRegions.into(),
+        Some("relax_area.regions_any_slack") => RelaxFault::RegionsAnySlack.into(),
         Some(other) => {
             return Err(Failure {
                 code: String::new(),
