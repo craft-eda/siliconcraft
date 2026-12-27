@@ -400,27 +400,20 @@ fn pin_vars(f: &Function) -> impl Iterator<Item = u16> + '_ {
 
 /// How the function `f` of the pins of `m` is computed.
 fn calc_of(m: &sc_db::library::Master, f: &Function) -> Option<Calc> {
-    if let Function::TruthTable { vars, bits } = f {
-        let plain: Option<Vec<Var>> = vars
-            .iter()
-            .map(|v| match *v {
-                FnVar::Pin(p) => Some(Var::Pin(p)),
-                FnVar::State(0) => Some(Var::State),
-                FnVar::State(_) => None,
-            })
-            .collect();
-        if let (Some(vs), true) = (plain, vars.len() <= sc_sim::MAX_TABLE_INPUTS) {
-            let rows = 1_u32 << vs.len();
-            let tt = if rows >= 64 {
-                *bits
-            } else {
-                bits & ((1_u64 << rows) - 1)
-            };
-            return Some(match vs.as_slice() {
-                [v] if tt == 0b10 => Calc::Alias(*v),
-                _ => Calc::Table(tt, vs),
-            });
-        }
+    let vars = f.vars();
+    let plain: Option<Vec<Var>> = vars
+        .iter()
+        .map(|v| match *v {
+            FnVar::Pin(p) => Some(Var::Pin(p)),
+            FnVar::State(0) => Some(Var::State),
+            FnVar::State(_) => None,
+        })
+        .collect();
+    if let (Some(vs), Some(tt)) = (plain, f.truth_table()) {
+        return Some(match vs.as_slice() {
+            [v] if tt == 0b10 => Calc::Alias(*v),
+            _ => Calc::Table(tt, vs),
+        });
     }
     function_dag(m, f).map(Calc::Ops)
 }

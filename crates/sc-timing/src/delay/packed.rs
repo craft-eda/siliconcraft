@@ -494,7 +494,7 @@ fn is_tie(pin: &sc_db::library::MasterPin) -> bool {
 /// The function of an output pin as a truth table over pins of its cell, when it has no state
 /// variable, no three-state condition and at most 6 variables.
 fn pin_func(pin: &sc_db::library::MasterPin) -> Option<PinFunc> {
-    use sc_db::library::{FnVar, Function, PinDirection};
+    use sc_db::library::{FnVar, PinDirection};
     if pin.direction != PinDirection::Output || pin.three_state.is_some() {
         return None;
     }
@@ -511,41 +511,13 @@ fn pin_func(pin: &sc_db::library::MasterPin) -> Option<PinFunc> {
         }
         Some((out, u8::try_from(vars.len()).ok()?))
     };
-    match pin.function.as_ref()? {
-        Function::TruthTable { vars, bits } => {
-            let (vars, n) = pins_of(vars)?;
-            let mask = if n == 6 {
-                u64::MAX
-            } else {
-                (1u64 << (1u32 << n)) - 1
-            };
-            Some(PinFunc {
-                n,
-                vars,
-                bits: bits & mask,
-            })
-        }
-        Function::Aig(a) => {
-            let (vars, n) = pins_of(&a.vars)?;
-            let mut bits = 0u64;
-            for r in 0..(1u32 << n) {
-                let mut node = vec![false; 1 + a.vars.len() + a.ands.len()];
-                for i in 0..usize::from(n) {
-                    node[1 + i] = r >> i & 1 == 1;
-                }
-                let lit = |node: &[bool], l: u32| -> Option<bool> {
-                    Some(*node.get((l >> 1) as usize)? ^ (l & 1 == 1))
-                };
-                for (k, [x, y]) in a.ands.iter().enumerate() {
-                    node[1 + a.vars.len() + k] = lit(&node, *x)? && lit(&node, *y)?;
-                }
-                if lit(&node, a.output)? {
-                    bits |= 1 << r;
-                }
-            }
-            Some(PinFunc { n, vars, bits })
-        }
-    }
+    let f = pin.function.as_ref()?;
+    let (vars, n) = pins_of(f.vars())?;
+    Some(PinFunc {
+        n,
+        vars,
+        bits: f.truth_table()?,
+    })
 }
 
 impl PackedLib {

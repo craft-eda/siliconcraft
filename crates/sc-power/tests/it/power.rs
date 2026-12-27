@@ -1329,3 +1329,41 @@ fn a_plain_gate_on_the_clock_with_its_output_left_out_is_combinational() {
         s
     });
 }
+
+/// The truth table of every output function of the sky130 library gives, with 0 and 1 as the
+/// input probabilities of a row, the `Function::eval` of that row.
+#[test]
+fn every_probability_table_is_the_eval_of_the_library_function() {
+    use sc_db::library::{FnVar, PinDirection};
+    let set = crate::common::sky130();
+    let mut tables = 0;
+    for i in 0..set.cell_count() {
+        let master = set.master(sc_core::id::LibCellId::new(i));
+        for f in master
+            .pins
+            .iter()
+            .filter(|p| p.direction == PinDirection::Output)
+            .filter_map(|p| p.function.as_ref())
+        {
+            let t = sc_power::Table::of(f).unwrap();
+            tables += 1;
+            for row in 0..(1usize << f.vars().len()) {
+                let p: Vec<f64> = (0..f.vars().len())
+                    .map(|k| f64::from(u8::from((row >> k) & 1 == 1)))
+                    .collect();
+                let want = f.eval(&|v: FnVar| {
+                    f.vars()
+                        .iter()
+                        .position(|x| *x == v)
+                        .is_some_and(|k| (row >> k) & 1 == 1)
+                });
+                assert!(
+                    (t.prob(&p) - f64::from(u8::from(want))).abs() < 1e-12,
+                    "{} row {row}",
+                    master.name
+                );
+            }
+        }
+    }
+    assert!(tables > 300);
+}

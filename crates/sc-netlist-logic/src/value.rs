@@ -86,21 +86,17 @@ pub fn eval(f: &Function, pin: &dyn Fn(u16) -> V3) -> V3 {
 }
 
 fn eval_aig(a: &Aig, pin: &dyn Fn(u16) -> V3) -> V3 {
-    let mut node: Vec<V3> = Vec::with_capacity(1 + a.vars.len() + a.ands.len());
-    node.push(V3::Zero);
-    for v in &a.vars {
-        node.push(match v {
-            FnVar::Pin(p) => pin(*p),
-            FnVar::State(_) => V3::X,
-        });
-    }
-    let lit = |node: &[V3], l: u32| -> V3 {
-        let v = node.get((l >> 1) as usize).copied().unwrap_or(V3::X);
-        if l & 1 == 1 { v.not() } else { v }
-    };
-    for [x, y] in &a.ands {
-        let v = lit(&node, *x).and(lit(&node, *y));
-        node.push(v);
-    }
-    lit(&node, a.output)
+    a.fold(
+        &mut (),
+        V3::Zero,
+        |(), _, v| {
+            Some(match v {
+                FnVar::Pin(p) => pin(p),
+                FnVar::State(_) => V3::X,
+            })
+        },
+        |(), x, y| x.and(*y),
+        |(), x| x.not(),
+    )
+    .unwrap_or(V3::X)
 }

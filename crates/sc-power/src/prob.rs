@@ -17,16 +17,6 @@ use sc_db::library::{FnVar, Function};
 /// The most variables of a function the method evaluates (a truth table of `2^12` bits).
 pub const MAX_VARS: usize = 12;
 
-/// Truth table words of the first six variables: bit `i` of `MASKS[k]` is bit `k` of `i`.
-const MASKS: [u64; 6] = [
-    0xAAAA_AAAA_AAAA_AAAA,
-    0xCCCC_CCCC_CCCC_CCCC,
-    0xF0F0_F0F0_F0F0_F0F0,
-    0xFF00_FF00_FF00_FF00,
-    0xFFFF_0000_FFFF_0000,
-    0xFFFF_FFFF_0000_0000,
-];
-
 /// A logic function as a truth table over its variables. Variable `i` is bit `i` of the row
 /// index; bit `r` of the table is the output in row `r`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,35 +27,22 @@ pub struct Table {
 
 impl Table {
     /// The truth table of `f`, `None` when `f` has more than [`MAX_VARS`] variables (the caller
-    /// raises `PWR0003`, which names the cell).
+    /// raises `PWR0003`, which names the cell). The library load refuses a graph with a bad
+    /// literal, so `None` never means that.
     #[must_use]
     pub fn of(f: &Function) -> Option<Table> {
-        match f {
-            Function::TruthTable { vars, bits } => {
-                if vars.len() > MAX_VARS {
-                    return None;
-                }
-                let rows = 1_usize << vars.len();
-                let mask = if rows >= 64 {
-                    u64::MAX
-                } else {
-                    (1_u64 << rows) - 1
-                };
-                Some(Table {
-                    vars: vars.clone(),
-                    words: vec![bits & mask],
-                })
-            }
-            Function::Aig(a) => {
-                if a.vars.len() > MAX_VARS {
-                    return None;
-                }
-                Some(Table {
-                    vars: a.vars.clone(),
-                    words: aig_words(a),
-                })
-            }
+        if f.vars().len() > MAX_VARS {
+            return None;
         }
+        let words = f.table_words(f.vars());
+        debug_assert!(
+            words.is_some(),
+            "a function of at most {MAX_VARS} variables has a table (bad literals are refused on load)"
+        );
+        Some(Table {
+            vars: f.vars().to_vec(),
+            words: words?,
+        })
     }
 
     /// A table from its variables and rows (`2^n` bits in words of 64, row `r` is bit `r % 64`
@@ -249,44 +226,6 @@ impl Table {
             s
         })
     }
-}
-
-/// The truth table words of an and-inverter graph of at most [`MAX_VARS`] variables.
-fn aig_words(a: &sc_db::library::Aig) -> Vec<u64> {
-    let n = a.vars.len();
-    let nw = (1_usize << n).div_ceil(64);
-    let mut nodes: Vec<Vec<u64>> = Vec::with_capacity(1 + n + a.ands.len());
-    nodes.push(vec![0; nw]);
-    for k in 0..n {
-        nodes.push(
-            (0..nw)
-                .map(|w| {
-                    if let Some(mask) = MASKS.get(k) {
-                        *mask
-                    } else if (w >> (k - 6)) & 1 == 1 {
-                        u64::MAX
-                    } else {
-                        0
-                    }
-                })
-                .collect(),
-        );
-    }
-    let lit = |nodes: &[Vec<u64>], l: u32, w: usize| -> u64 {
-        let v = nodes[(l >> 1) as usize][w];
-        if l & 1 == 1 { !v } else { v }
-    };
-    for and in &a.ands {
-        let v: Vec<u64> = (0..nw)
-            .map(|w| lit(&nodes, and[0], w) & lit(&nodes, and[1], w))
-            .collect();
-        nodes.push(v);
-    }
-    let mut out: Vec<u64> = (0..nw).map(|w| lit(&nodes, a.output, w)).collect();
-    if n < 6 {
-        out[0] &= (1_u64 << (1_usize << n)) - 1;
-    }
-    out
 }
 
 /// Runs `f` on a zeroed weight buffer for `n` variables: the stack for up to 6, else the heap.

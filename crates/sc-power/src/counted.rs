@@ -476,22 +476,13 @@ impl Reading<'_> {
                 };
                 Some(expand(b, tt, &refs?))
             }
-            Function::Aig(a) => {
-                let mut nodes: Vec<Ref> = Vec::with_capacity(1 + a.vars.len() + a.ands.len());
-                nodes.push(Ref::FALSE);
-                for &v in &a.vars {
-                    nodes.push(self.var(b, v, depth)?);
-                }
-                let lit = |nodes: &[Ref], l: u32| -> Option<Ref> {
-                    let r = *nodes.get((l >> 1) as usize)?;
-                    Some(if l & 1 == 1 { r.not() } else { r })
-                };
-                for &[x, y] in &a.ands {
-                    let (x, y) = (lit(&nodes, x)?, lit(&nodes, y)?);
-                    nodes.push(b.and(x, y));
-                }
-                lit(&nodes, a.output)
-            }
+            Function::Aig(a) => a.fold(
+                b,
+                Ref::FALSE,
+                |b, _, v| self.var(b, v, depth),
+                |b, x, y| b.and(*x, *y),
+                |_, x| x.not(),
+            ),
         }
     }
 }

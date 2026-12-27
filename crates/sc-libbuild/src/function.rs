@@ -12,19 +12,6 @@ use sc_liberty::expr::Expr;
 /// The most variables a truth table holds.
 pub(crate) const TT_MAX_VARS: usize = 6;
 
-/// The most variables [`simulate`] accepts.
-pub(crate) const SIM_MAX_VARS: usize = 16;
-
-/// Truth table words of the first six variables: bit `i` of `MASKS[k]` is bit `k` of `i`.
-const MASKS: [u64; 6] = [
-    0xAAAA_AAAA_AAAA_AAAA,
-    0xCCCC_CCCC_CCCC_CCCC,
-    0xF0F0_F0F0_F0F0_F0F0,
-    0xFF00_FF00_FF00_FF00,
-    0xFFFF_0000_FFFF_0000,
-    0xFFFF_FFFF_0000_0000,
-];
-
 fn var_key(v: FnVar) -> (u8, u16) {
     match v {
         FnVar::Pin(p) => (0, p),
@@ -126,12 +113,14 @@ pub(crate) fn lower(expr: &Expr, vars: &dyn Fn(&str) -> Option<FnVar>) -> Result
             output,
         }));
     }
-    let pos: Vec<usize> = (0..used.len()).collect();
-    let words = sim_aig(used.len(), &graph.ands, output, &pos, used.len()).ok_or_else(broken)?;
-    Ok(Function::TruthTable {
-        vars: used,
-        bits: words.first().copied().ok_or_else(broken)?,
+    let bits = Function::Aig(Aig {
+        vars: used.clone(),
+        ands: graph.ands,
+        output,
     })
+    .truth_table()
+    .ok_or_else(broken)?;
+    Ok(Function::TruthTable { vars: used, bits })
 }
 
 /// Builds the graph of `expr` in post-order with an explicit stack; returns the output literal.
@@ -191,61 +180,6 @@ fn build(
     out.pop().ok_or_else(broken)
 }
 
-/// The value of variable position `pos` in word `w` of a truth table.
-fn pattern(pos: usize, w: usize) -> u64 {
-    if let Some(m) = MASKS.get(pos) {
-        *m
-    } else if (w >> (pos - 6)) & 1 == 1 {
-        u64::MAX
-    } else {
-        0
-    }
-}
-
-/// Simulates a graph over `n_total` variables. Variable `k` of the graph is position
-/// `var_pos[k]` of the caller's order. Rows beyond `2^n_total` are zero.
-fn sim_aig(
-    nvars: usize,
-    ands: &[[u32; 2]],
-    output: u32,
-    var_pos: &[usize],
-    n_total: usize,
-) -> Option<Vec<u64>> {
-    let words = if n_total > 6 {
-        1usize << (n_total - 6)
-    } else {
-        1
-    };
-    let nodes = 1 + nvars + ands.len();
-    let mut val = vec![0u64; nodes.checked_mul(words)?];
-    for (k, &pos) in var_pos.iter().take(nvars).enumerate() {
-        for w in 0..words {
-            *val.get_mut((k + 1) * words + w)? = pattern(pos, w);
-        }
-    }
-    let lit = |val: &[u64], l: u32, w: usize| -> Option<u64> {
-        let v = *val.get((l >> 1) as usize * words + w)?;
-        Some(if l & 1 == 1 { !v } else { v })
-    };
-    for (i, [a, b]) in ands.iter().enumerate() {
-        let node = 1 + nvars + i;
-        for w in 0..words {
-            let x = lit(&val, *a, w)? & lit(&val, *b, w)?;
-            *val.get_mut(node * words + w)? = x;
-        }
-    }
-    let mut res = (0..words)
-        .map(|w| lit(&val, output, w))
-        .collect::<Option<Vec<u64>>>()?;
-    if n_total < 6 {
-        let mask = (1u64 << (1u32 << n_total)) - 1;
-        for w in &mut res {
-            *w &= mask;
-        }
-    }
-    Some(res)
-}
-
 /// How a function moves when one of its variables rises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unate {
@@ -265,7 +199,7 @@ pub(crate) fn unateness(f: &Function, var: FnVar) -> Option<Unate> {
         Function::Aig(a) => a.vars.clone(),
     };
     let k = vars.iter().position(|v| *v == var)?;
-    let words = simulate(f, &vars)?;
+    let words = f.table_words(&vars)?;
     let bit = |row: usize| -> Option<bool> { Some((words.get(row / 64)? >> (row % 64)) & 1 == 1) };
     let (mut rises, mut falls) = (false, false);
     for row in 0..(1usize << vars.len()) {
@@ -280,37 +214,6 @@ pub(crate) fn unateness(f: &Function, var: FnVar) -> Option<Unate> {
         (false, true) => Some(Unate::Negative),
         (true, true) => Some(Unate::Non),
         (false, false) => None,
-    }
-}
-
-/// The truth table of `f` over the variable order `vars`: row `i` has variable `k` equal to
-/// bit `k` of `i`, and bit `i % 64` of word `i / 64` is the output. `None` for more than 16
-/// variables, or when `f` uses a variable that is not in `vars`.
-pub(crate) fn simulate(f: &Function, vars: &[FnVar]) -> Option<Vec<u64>> {
-    if vars.len() > SIM_MAX_VARS {
-        return None;
-    }
-    let position = |v: &FnVar| vars.iter().position(|x| x == v);
-    match f {
-        Function::TruthTable { vars: fv, bits } => {
-            let pos: Vec<usize> = fv.iter().map(position).collect::<Option<_>>()?;
-            let rows = 1usize << vars.len();
-            let mut res = vec![0u64; rows.div_ceil(64)];
-            for r in 0..rows {
-                let idx = pos
-                    .iter()
-                    .enumerate()
-                    .fold(0usize, |acc, (j, &p)| acc | (((r >> p) & 1) << j));
-                if idx < 64 && (bits >> idx) & 1 == 1 {
-                    *res.get_mut(r / 64)? |= 1u64 << (r % 64);
-                }
-            }
-            Some(res)
-        }
-        Function::Aig(a) => {
-            let pos: Vec<usize> = a.vars.iter().map(position).collect::<Option<_>>()?;
-            sim_aig(a.vars.len(), &a.ands, a.output, &pos, vars.len())
-        }
     }
 }
 
@@ -429,7 +332,7 @@ mod tests {
             assert!(pair.iter().all(|lit| ((*lit >> 1) as usize) < node));
         }
         let order: Vec<FnVar> = (0..8).map(FnVar::Pin).collect();
-        let words = simulate(&f, &order).unwrap();
+        let words = f.table_words(&order).unwrap();
         assert_eq!(words.len(), 4);
         for row in 0..256usize {
             let env = |name: &str| {
@@ -460,12 +363,12 @@ mod tests {
     fn simulate_reorders_and_rejects() {
         let f = lower(&expr("A & !B"), &resolver(&["A", "B"])).unwrap();
         // Swapped order: variable 0 is B, variable 1 is A. Output is 1 for A=1, B=0: row 0b10.
-        let w = simulate(&f, &[FnVar::Pin(1), FnVar::Pin(0)]).unwrap();
+        let w = f.table_words(&[FnVar::Pin(1), FnVar::Pin(0)]).unwrap();
         assert_eq!(w, [0b0100]);
         // A variable that is missing from the order.
-        assert_eq!(simulate(&f, &[FnVar::Pin(0)]), None);
+        assert_eq!(f.table_words(&[FnVar::Pin(0)]), None);
         let many: Vec<FnVar> = (0..17).map(FnVar::Pin).collect();
-        assert_eq!(simulate(&f, &many), None);
+        assert_eq!(f.table_words(&many), None);
     }
 
     #[test]

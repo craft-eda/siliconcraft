@@ -4,12 +4,12 @@ use std::collections::HashMap;
 
 use sc_core::id::{FamilyId, FootprintId, LibCellId};
 use sc_db::library::{
-    ClockGate, Family, FnVar, Footprint, Function, Master, MasterPin, PinDirection, PinUse, SeqKind,
+    ClockGate, Family, FnVar, Footprint, Function, MAX_TABLE_VARS, Master, MasterPin, PinDirection,
+    PinUse, SeqKind,
 };
 
 use crate::codes::LB0028;
 use crate::ctx::Ctx;
-use crate::function::{SIM_MAX_VARS, simulate};
 
 /// One simulated function: its truth table words, or `None` when the pin has no function.
 type Table = Option<Vec<u64>>;
@@ -116,10 +116,10 @@ fn family_key(m: &Master) -> Result<Option<FamilyKey>, NoFamily> {
     }
     vars.push(FnVar::State(0));
     vars.push(FnVar::State(1));
-    if vars.len() > SIM_MAX_VARS {
+    if vars.len() > MAX_TABLE_VARS {
         return Err(NoFamily::TooWide);
     }
-    let table = |f: &Function| simulate(f, &vars).ok_or(NoFamily::OutsideVariable);
+    let table = |f: &Function| f.table_words(&vars).ok_or(NoFamily::OutsideVariable);
     let mut outputs = Vec::new();
     for p in &m.pins {
         if is_signal(p) && matches!(p.direction, PinDirection::Output | PinDirection::Inout) {

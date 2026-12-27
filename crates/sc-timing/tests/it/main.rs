@@ -23,6 +23,7 @@ mod inputs;
 mod io_latency;
 mod layer_rc;
 mod output_arcs;
+mod pin_func;
 mod report_golden;
 mod sky130;
 mod source_trait;

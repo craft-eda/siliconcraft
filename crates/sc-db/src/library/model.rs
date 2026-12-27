@@ -927,6 +927,67 @@ pub struct Aig {
     pub output: u32,
 }
 
+impl Aig {
+    /// Folds the graph into one value of type `T`: `leaf(cx, k, v)` for variable `k` (named
+    /// `v`), `and` and `not` for the nodes, `zero` for node 0. `cx` is the state the three
+    /// closures share. A literal reads its node, negated by `not` when odd. `None` when
+    /// `leaf` gives `None` or a literal (an input or the output) names a node that does not
+    /// exist yet: the policy of `check_aig`, which refuses such a graph on load.
+    pub fn fold<C, T: Clone>(
+        &self,
+        cx: &mut C,
+        zero: T,
+        leaf: impl Fn(&mut C, usize, FnVar) -> Option<T>,
+        and: impl Fn(&mut C, &T, &T) -> T,
+        not: impl Fn(&mut C, &T) -> T,
+    ) -> Option<T> {
+        let mut node: Vec<T> = Vec::with_capacity(1 + self.vars.len() + self.ands.len());
+        node.push(zero);
+        for (k, v) in self.vars.iter().enumerate() {
+            node.push(leaf(cx, k, *v)?);
+        }
+        let lit = |cx: &mut C, node: &[T], l: u32| -> Option<T> {
+            let v = node.get((l >> 1) as usize)?;
+            Some(if l & 1 == 1 { not(cx, v) } else { v.clone() })
+        };
+        for [x, y] in &self.ands {
+            let (x, y) = (lit(cx, &node, *x)?, lit(cx, &node, *y)?);
+            let v = and(cx, &x, &y);
+            node.push(v);
+        }
+        lit(cx, &node, self.output)
+    }
+}
+
+/// The table `bits` over `n` variables with variable `at` fixed at `value`: a table over the
+/// other `n - 1` variables, in the same order. The table has at most six variables, so
+/// `1 <= n <= 6` and `at < n`.
+#[must_use]
+pub fn cofactor_bits(bits: u64, n: usize, at: usize, value: bool) -> u64 {
+    debug_assert!((1..=6).contains(&n) && at < n, "n = {n}, at = {at}");
+    let mut out = 0u64;
+    for row in 0..(1usize << (n - 1)) {
+        let low = row & ((1 << at) - 1);
+        let high = (row >> at) << (at + 1);
+        let source = high | (usize::from(value) << at) | low;
+        out |= ((bits >> source) & 1) << row;
+    }
+    out
+}
+
+/// The most variables of a truth table that [`Function::table_words`] builds.
+pub const MAX_TABLE_VARS: usize = 16;
+
+/// Truth table words of the first six variables: bit `i` of `VAR_WORDS[k]` is bit `k` of `i`.
+const VAR_WORDS: [u64; 6] = [
+    0xAAAA_AAAA_AAAA_AAAA,
+    0xCCCC_CCCC_CCCC_CCCC,
+    0xF0F0_F0F0_F0F0_F0F0,
+    0xFF00_FF00_FF00_FF00,
+    0xFFFF_0000_FFFF_0000,
+    0xFFFF_FFFF_0000_0000,
+];
+
 impl Function {
     /// The variables of the function: of the table, or of the graph in node order.
     #[must_use]
@@ -942,29 +1003,98 @@ impl Function {
     /// have read 0.
     #[must_use]
     pub fn eval(&self, var: &dyn Fn(FnVar) -> bool) -> bool {
+        self.eval_partial(&|v| Some(var(v))).unwrap_or(false)
+    }
+
+    /// The value of the function when `env` gives the value of each variable, or `None` when
+    /// `env` has none for a variable the function names, or a graph literal names a node the
+    /// graph does not have. A table row beyond the 64 bits of `bits` reads 0.
+    #[must_use]
+    pub fn eval_partial(&self, env: &dyn Fn(FnVar) -> Option<bool>) -> Option<bool> {
         match self {
             Function::TruthTable { vars, bits } => {
-                let row = vars
-                    .iter()
-                    .enumerate()
-                    .fold(0u32, |r, (i, v)| r | u32::from(var(*v)) << i.min(31));
-                bits.checked_shr(row).is_some_and(|b| b & 1 == 1)
+                let mut row = 0u32;
+                for (i, v) in vars.iter().enumerate() {
+                    row |= u32::from(env(*v)?) << i.min(31);
+                }
+                Some(bits.checked_shr(row).is_some_and(|b| b & 1 == 1))
+            }
+            Function::Aig(a) => a.fold(
+                &mut (),
+                false,
+                |(), _, v| env(v),
+                |(), x, y| *x && *y,
+                |(), x| !*x,
+            ),
+        }
+    }
+
+    /// The truth table over the variables of the function (variable `i` is bit `i` of the row,
+    /// the output of row `r` is bit `r`), `None` for more than 6 variables or a bad graph
+    /// literal. The bits beyond the rows are 0.
+    #[must_use]
+    pub fn truth_table(&self) -> Option<u64> {
+        if self.vars().len() > 6 {
+            return None;
+        }
+        self.table_words(self.vars())?.first().copied()
+    }
+
+    /// The truth table over the variable order `order`: row `r` has `order[k]` equal to bit `k`
+    /// of `r`, and the output of row `r` is bit `r % 64` of word `r / 64`. The rows beyond
+    /// `2^order.len()` are 0. `None` for more than [`MAX_TABLE_VARS`] variables in `order`, a
+    /// variable of the function that is not in `order`, or a bad graph literal.
+    #[must_use]
+    pub fn table_words(&self, order: &[FnVar]) -> Option<Vec<u64>> {
+        if order.len() > MAX_TABLE_VARS {
+            return None;
+        }
+        let n = order.len();
+        let rows = 1usize << n;
+        let position = |v: &FnVar| order.iter().position(|x| x == v);
+        let mut words = match self {
+            Function::TruthTable { vars, bits } => {
+                let pos: Vec<usize> = vars.iter().map(position).collect::<Option<_>>()?;
+                let mut res = vec![0u64; rows.div_ceil(64)];
+                for r in 0..rows {
+                    let idx = pos
+                        .iter()
+                        .enumerate()
+                        .fold(0usize, |acc, (j, &p)| acc | (((r >> p) & 1) << j));
+                    if idx < 64 && (bits >> idx) & 1 == 1 {
+                        res[r / 64] |= 1u64 << (r % 64);
+                    }
+                }
+                res
             }
             Function::Aig(a) => {
-                let mut node: Vec<bool> = Vec::with_capacity(1 + a.vars.len() + a.ands.len());
-                node.push(false);
-                node.extend(a.vars.iter().map(|v| var(*v)));
-                let lit = |node: &[bool], l: u32| {
-                    node.get((l >> 1) as usize)
-                        .is_some_and(|&n| n != (l & 1 == 1))
+                let nw = rows.div_ceil(64);
+                let pos: Vec<usize> = a.vars.iter().map(position).collect::<Option<_>>()?;
+                let var = |k: usize| -> Vec<u64> {
+                    (0..nw)
+                        .map(|w| match VAR_WORDS.get(pos[k]) {
+                            Some(m) => *m,
+                            None if (w >> (pos[k] - 6)) & 1 == 1 => u64::MAX,
+                            None => 0,
+                        })
+                        .collect()
                 };
-                for [x, y] in &a.ands {
-                    let v = lit(&node, *x) && lit(&node, *y);
-                    node.push(v);
-                }
-                lit(&node, a.output)
+                let zip = |x: &[u64], y: &[u64], f: fn(u64, u64) -> u64| -> Vec<u64> {
+                    x.iter().zip(y).map(|(a, b)| f(*a, *b)).collect()
+                };
+                a.fold(
+                    &mut (),
+                    vec![0; nw],
+                    |(), k, _| Some(var(k)),
+                    |(), x, y| zip(x, y, |p, q| p & q),
+                    |(), x| x.iter().map(|w| !w).collect(),
+                )?
             }
+        };
+        if n < 6 {
+            words[0] &= (1u64 << rows) - 1;
         }
+        Some(words)
     }
 
     /// Whether an output function shows the state of its cell: `Some(false)` for the first

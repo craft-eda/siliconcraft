@@ -5,6 +5,7 @@ mod bookshelf_load;
 mod bookshelf_write;
 mod bus_order;
 mod ccs;
+mod function_eval;
 mod gzip_inputs;
 mod io_cells;
 mod lowpower;

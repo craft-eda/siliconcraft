@@ -260,36 +260,6 @@ impl Ex {
     }
 }
 
-/// The value of `f` when `env` gives the value of each variable, or `None` when `env` has none
-/// for a variable that `f` names.
-fn eval_function(f: &Function, env: &dyn Fn(FnVar) -> Option<bool>) -> Option<bool> {
-    match f {
-        Function::TruthTable { vars, bits } => {
-            let mut row = 0u64;
-            for (i, &v) in vars.iter().enumerate() {
-                if env(v)? {
-                    row |= 1 << i;
-                }
-            }
-            Some((bits >> row) & 1 == 1)
-        }
-        Function::Aig(a) => {
-            let mut val: Vec<bool> = vec![false];
-            for &v in &a.vars {
-                val.push(env(v)?);
-            }
-            let lit = |val: &[bool], l: u32| -> Option<bool> {
-                Some(*val.get((l >> 1) as usize)? ^ (l & 1 == 1))
-            };
-            for &[x, y] in &a.ands {
-                let v = lit(&val, x)? & lit(&val, y)?;
-                val.push(v);
-            }
-            lit(&val, a.output)
-        }
-    }
-}
-
 /// Whether `f` names the state variable `k`.
 fn reads_state(f: &Function, k: u8) -> bool {
     match f {
@@ -846,7 +816,7 @@ fn check_group(cx: &Cx<'_>, s: &Sequential, g: &ClockGate) -> Res<bool> {
         };
         let want_enable = clk != rising;
         let want_data = en || (before && te);
-        match (eval_function(enable, &env), eval_function(data, &env)) {
+        match (enable.eval_partial(&env), data.eval_partial(&env)) {
             (Some(e), _) if e != want_enable => {
                 return bad(&format!(
                     "the enable of the group is not high exactly while the clock is {}",

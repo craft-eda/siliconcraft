@@ -19,11 +19,11 @@ use std::collections::HashMap;
 
 use sc_api::diag::Diagnostic;
 use sc_db::library::{Aig, FnVar, Function, Master, PinDirection, ScanRoles, ScanSource, SeqKind};
-use sc_db::library::{MasterPin, Sequential};
+use sc_db::library::{MAX_TABLE_VARS, MasterPin, Sequential, cofactor_bits};
 use sc_liberty::{Cell, SignalType};
 
 use crate::codes::{LB0022, LB0131};
-use crate::function::{SIM_MAX_VARS, TT_MAX_VARS, simulate};
+use crate::function::TT_MAX_VARS;
 
 /// The scan roles of the flop `seq` of `master`, whose Liberty cell is `cell`.
 ///
@@ -432,10 +432,10 @@ impl Table {
     /// `None` for more than 16 variables.
     fn of(f: &Function) -> Option<Self> {
         let vars = vars_of(f);
-        if vars.len() > SIM_MAX_VARS {
+        if vars.len() > MAX_TABLE_VARS {
             return None;
         }
-        let words = simulate(f, &vars)?;
+        let words = f.table_words(&vars)?;
         Some(Table { vars, words })
     }
 
@@ -506,7 +506,7 @@ fn same_function(a: &Function, b: &Function) -> bool {
             vars.push(v);
         }
     }
-    match (simulate(a, &vars), simulate(b, &vars)) {
+    match (a.table_words(&vars), b.table_words(&vars)) {
         (Some(x), Some(y)) => x == y,
         _ => false,
     }
@@ -529,15 +529,7 @@ fn cofactor(func: &Function, var: FnVar, value: bool) -> Function {
             };
             let mut rest = vars.clone();
             rest.remove(at);
-            let mut out = 0u64;
-            for row in 0..(1usize << rest.len()) {
-                let low = row & ((1 << at) - 1);
-                let high = (row >> at) << (at + 1);
-                let source = high | (usize::from(value) << at) | low;
-                if (bits >> source) & 1 == 1 {
-                    out |= 1 << row;
-                }
-            }
+            let out = cofactor_bits(*bits, vars.len(), at, value);
             Function::TruthTable {
                 vars: rest,
                 bits: out,
@@ -550,34 +542,39 @@ fn cofactor(func: &Function, var: FnVar, value: bool) -> Function {
             let mut vars = graph.vars.clone();
             vars.remove(at);
             let nv = vars.len();
-            // The new literal of each old node (positive phase).
-            let mut map: Vec<u32> = Vec::with_capacity(1 + graph.vars.len() + graph.ands.len());
-            map.push(0);
-            let mut next_var = 0u32;
-            for old in 0..graph.vars.len() {
-                if old == at {
-                    map.push(u32::from(value));
-                } else {
-                    next_var += 1;
-                    map.push(2 * next_var);
-                }
-            }
-            let lit = |map: &[u32], literal: u32| map[(literal >> 1) as usize] ^ (literal & 1);
+            // The new literal of each node (positive phase). A literal pair that folds is
+            // not a node; the others are numbered after the variables.
             let mut ands: Vec<[u32; 2]> = Vec::new();
-            for [left, right] in &graph.ands {
-                let (lx, ly) = (lit(&map, *left), lit(&map, *right));
-                let (lo, hi) = if lx <= ly { (lx, ly) } else { (ly, lx) };
-                let new = if lo == 0 || lo == hi ^ 1 {
-                    0
-                } else if lo == 1 || lo == hi {
-                    hi
-                } else {
-                    ands.push([lo, hi]);
-                    u32::try_from(nv + ands.len()).map_or(u32::MAX, |n| n.saturating_mul(2))
-                };
-                map.push(new);
-            }
-            let output = lit(&map, graph.output);
+            let output = graph.fold(
+                &mut ands,
+                0u32,
+                |_, k, _| {
+                    let k = u32::try_from(k).ok()?;
+                    Some(match k.cmp(&u32::try_from(at).ok()?) {
+                        std::cmp::Ordering::Less => 2 * (k + 1),
+                        std::cmp::Ordering::Equal => u32::from(value),
+                        std::cmp::Ordering::Greater => 2 * k,
+                    })
+                },
+                |ands, x, y| {
+                    let (lo, hi) = if x <= y { (*x, *y) } else { (*y, *x) };
+                    if lo == 0 || lo == hi ^ 1 {
+                        0
+                    } else if lo == 1 || lo == hi {
+                        hi
+                    } else {
+                        ands.push([lo, hi]);
+                        u32::try_from(nv + ands.len()).map_or(u32::MAX, |n| n.saturating_mul(2))
+                    }
+                },
+                |_, x| x ^ 1,
+            );
+            let Some(output) = output else {
+                // `lower` never builds a graph with a bad literal and the library load refuses
+                // one; the caller has no way to report it, so keep the function unchanged.
+                debug_assert!(false, "a graph with a bad literal reached the cofactor");
+                return func.clone();
+            };
             Function::Aig(Aig { vars, ands, output })
         }
     }
@@ -586,7 +583,7 @@ fn cofactor(func: &Function, var: FnVar, value: bool) -> Function {
 /// `f` over only the variables it reads. A graph with more than six variables is kept.
 fn drop_unread(f: Function) -> Function {
     let vars = vars_of(&f);
-    let Some(words) = simulate(&f, &vars) else {
+    let Some(words) = f.table_words(&vars) else {
         return f;
     };
     let bit = |row: usize| (words[row / 64] >> (row % 64)) & 1 == 1;

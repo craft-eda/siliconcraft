@@ -355,8 +355,8 @@ fn overlap(
                 }
             }
             let (Some(a), Some(b)) = (
-                function::simulate(&states[i].when, &vars),
-                function::simulate(&states[j].when, &vars),
+                states[i].when.table_words(&vars),
+                states[j].when.table_words(&vars),
             ) else {
                 continue;
             };

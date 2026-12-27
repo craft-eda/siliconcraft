@@ -310,17 +310,14 @@ fn fold_gate(g: &Gate, lib: &MatchLib) -> Fold {
     }
     // The function over the variables that are left, in variable order.
     let left: Vec<usize> = (0..k).filter(|&v| fixed[v].is_none()).collect();
-    let mut tt = 0u64;
-    for r in 0..(1usize << left.len()) {
-        let mut row = 0usize;
-        for (v, f) in fixed.iter().enumerate() {
-            let bit = f.unwrap_or_else(|| {
-                let at = left.iter().position(|&x| x == v).unwrap_or(0);
-                r >> at & 1 == 1
-            });
-            row |= usize::from(bit) << v;
+    // Fix from the last variable down, so the earlier positions keep their place.
+    let mut tt = bits;
+    let mut n_left = k;
+    for v in (0..k).rev() {
+        if let Some(value) = fixed[v] {
+            tt = sc_db::library::cofactor_bits(tt, n_left, v, value);
+            n_left -= 1;
         }
-        tt |= (bits >> row & 1) << r;
     }
     // Drop the variables the function does not depend on.
     let mut vars = left;
