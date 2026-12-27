@@ -527,6 +527,14 @@ pub const SYN1215: Code = Code::note("SYN1215");
 pub const SYN1216: Code = Code::error("SYN1216");
 /// Register bits left ungated because the search for an implied enable ended at its limit.
 pub const SYN1217: Code = Code::note("SYN1217");
+/// Register bits that the search for a hold condition skipped: the window is over a cap.
+pub const SYN1218: Code = Code::note("SYN1218");
+/// Register bits with no hold condition found, and a query that ended undecided at its cap.
+pub const SYN1219: Code = Code::note("SYN1219");
+/// Register bits with no hold condition found, and no query undecided.
+pub const SYN1220: Code = Code::note("SYN1220");
+/// Nodes of a hold search that stay because a reader lies outside the gated bits.
+pub const SYN1221: Code = Code::note("SYN1221");
 /// Flops left as plain flops because a pattern of `dft.exclude` matches their name.
 pub const SYN1301: Code = Code::note("SYN1301");
 /// Flops left as plain flops because no scan cell has their function and `dft.no_scan_twin` is
@@ -1853,6 +1861,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1217,
         summary: "register bits stay ungated: the search for an implied enable ended at its limit",
         explanation: "Per module, the register bits of groups below `synth.clock_gating.min_width` that the stage `clock_gating` left ungated because it did not look at every gated group of their clock. The search for an enable that the group implies tries the parts of its own enable first, then scans the gated groups ordered by the ones in their signature, for at most 16 entries for each of `synth.clock_gating.max_candidates`; a group whose enable the simulation never makes true has no signature to search by. The search ended without a candidate that was proved. The message names the module, the bits, the limit and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1218,
+        summary: "register bits are skipped by the hold search: candidates over the cap",
+        explanation: "Per module, the register bits with no enable that the search for a hold condition of the stage `clock_gating` (`synth.clock_gating.hold`) did not try because the cone of their data holds more candidate nodes than `synth.clock_gating.hold_candidates`. The bits stay with no enable. The message names the module, the bits, the cap and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1219,
+        summary: "register bits have no hold condition, and a query was not decided",
+        explanation: "Per module, the register bits with no enable that the search for a hold condition of the stage `clock_gating` (`synth.clock_gating.hold`) found no condition for, where at least one query ended undecided within `synth.clock_gating.hold_conflicts` conflicts. A larger cap might find a condition. The bits stay with no enable. The message names the module, the bits, the conflict cap and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1220,
+        summary: "register bits have no hold condition",
+        explanation: "Per module, the register bits with no enable that the search for a hold condition of the stage `clock_gating` (`synth.clock_gating.hold`) found no condition for, and no query ended undecided: every candidate was refuted or filtered. The bits stay with no enable. The message names the module, the bits and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1221,
+        summary: "nodes of the hold search stay because a reader is outside the gated bits",
+        explanation: "Per module, the nodes of a hold condition that the data rewrite of the stage `clock_gating` did not replace by their constant because a flop, a port or an instance pin outside the gated bits reads them. The count does not change the class of a bit. The message names the module and the number of nodes. Severity: note.",
     },
     CodeInfo {
         code: SYN1216,

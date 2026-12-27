@@ -27,7 +27,7 @@ pub static CLOCK_GATING: ExtensionDef = ExtensionDef {
         SectionDoc {
             name: "clock_gating.class",
             kind: ElemKind::U8,
-            doc: "The class of each row, from 0 to 10 in the order of the class list of the stage `clock_gating`.",
+            doc: "The class of each row, from 0 to 13 in the order of the class list of the stage `clock_gating`.",
         },
         SectionDoc {
             name: "clock_gating.strings.bytes",

@@ -38,6 +38,10 @@ fn share(
             implication,
             prove: reproof(conflicts),
             max_candidates,
+            hold: false,
+            hold_levels: 25,
+            hold_candidates: 1000,
+            hold_conflicts: 10,
             reproof: reproof(1000),
         },
     );

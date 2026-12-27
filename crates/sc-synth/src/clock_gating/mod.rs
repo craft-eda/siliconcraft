@@ -60,7 +60,7 @@ mod share;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Code, Diagnostic};
 use sc_api::live::Live;
 use sc_bit::{BModuleId, NodeId, NodeKind, SeqId};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
@@ -75,7 +75,7 @@ pub use record::{GateEn, GateOp, GateRecord, RelKind, Relation, Why};
 
 use crate::codes::{
     SYN1201, SYN1202, SYN1203, SYN1204, SYN1205, SYN1206, SYN1207, SYN1208, SYN1209, SYN1210,
-    SYN1217,
+    SYN1217, SYN1218, SYN1219, SYN1220,
 };
 use crate::dce::BitSubject;
 use crate::map::gates::take_clock_gates_with;
@@ -105,6 +105,15 @@ pub struct ClockGateOpts {
     pub prove: CheckOpts,
     /// The most gated groups a small group asks about (`synth.clock_gating.max_candidates`).
     pub max_candidates: u32,
+    /// Whether the pass searches for the enable of a flop that has none, from its hold
+    /// condition (`synth.clock_gating.hold`).
+    pub hold: bool,
+    /// The most levels of a candidate of the hold search (`synth.clock_gating.hold_levels`).
+    pub hold_levels: u32,
+    /// The most candidates for one bit (`synth.clock_gating.hold_candidates`).
+    pub hold_candidates: u32,
+    /// The conflicts of one query of the hold search (`synth.clock_gating.hold_conflicts`).
+    pub hold_conflicts: u32,
     /// The settings of the re-proof of the self-check (its conflict budget).
     pub reproof: CheckOpts,
 }
@@ -140,6 +149,10 @@ impl ClockGateOpts {
             implication: clock_gate.implication,
             prove,
             max_candidates: u32::try_from(clock_gate.max_candidates).unwrap_or(u32::MAX),
+            hold: clock_gate.hold,
+            hold_levels: u32::try_from(clock_gate.hold_levels).unwrap_or(u32::MAX),
+            hold_candidates: u32::try_from(clock_gate.hold_candidates).unwrap_or(u32::MAX),
+            hold_conflicts: u32::try_from(clock_gate.hold_conflicts).unwrap_or(u32::MAX),
             reproof,
         }
     }
@@ -171,11 +184,17 @@ pub enum GateClass {
     Latch,
     /// The libraries have no usable clock-gate cell.
     NoLibraryGate,
+    /// Skipped by the hold search: the window of the bit is over a cap.
+    HoldSkipped,
+    /// The hold search found no condition, and a query ended undecided at its cap.
+    HoldUndecided,
+    /// The hold search found no condition, and no query was undecided.
+    NoHold,
 }
 
 impl GateClass {
     /// Every class, in the order of the stored record and of the outputs.
-    pub const ALL: [GateClass; 11] = [
+    pub const ALL: [GateClass; 14] = [
         GateClass::Grouped,
         GateClass::Implied,
         GateClass::NoEnable,
@@ -187,6 +206,9 @@ impl GateClass {
         GateClass::ClockNotTraced,
         GateClass::Latch,
         GateClass::NoLibraryGate,
+        GateClass::HoldSkipped,
+        GateClass::HoldUndecided,
+        GateClass::NoHold,
     ];
 
     /// The name of the class in the outputs and metrics.
@@ -204,6 +226,9 @@ impl GateClass {
             GateClass::ClockNotTraced => "clock_not_traced",
             GateClass::Latch => "latch",
             GateClass::NoLibraryGate => "no_library_gate",
+            GateClass::HoldSkipped => "hold_skipped",
+            GateClass::HoldUndecided => "hold_undecided",
+            GateClass::NoHold => "no_hold",
         }
     }
 
@@ -342,10 +367,45 @@ impl Counts {
     }
 }
 
+/// A test-only fault of the pass, by rule. The pass runs without one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ClockGateFault {
+    /// A group is gated only when it has more bits than `min_width`, not at least that many.
+    WidthExclusive,
+    /// A group that joins the gate of an implied enable drops its own enable, so it loads in
+    /// every cycle the gate clocks it.
+    ImpliedDropsEnable,
+}
+
+impl ClockGateFault {
+    /// Every fault, in a fixed order.
+    pub const ALL: [ClockGateFault; 2] = [
+        ClockGateFault::WidthExclusive,
+        ClockGateFault::ImpliedDropsEnable,
+    ];
+
+    /// The name of the fault as the `MUTATE:` line of a case writes it after `clock_gating.`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            ClockGateFault::WidthExclusive => "width_exclusive",
+            ClockGateFault::ImpliedDropsEnable => "implied_drops_enable",
+        }
+    }
+
+    /// The fault called `name`.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<ClockGateFault> {
+        ClockGateFault::ALL.into_iter().find(|f| f.name() == name)
+    }
+}
+
 /// The clock gate pass.
 pub struct ClockGating<'a> {
     lib: &'a MatchLib,
     opts: ClockGateOpts,
+    /// A fault for the tests of the pass; `None` in every run of the flow.
+    pub fault: Option<ClockGateFault>,
     /// The record of the last run, for a caller that reads what it did (the check gets its own
     /// copy of the pointer from the run).
     last: Arc<GateRecord>,
@@ -362,6 +422,7 @@ impl<'a> ClockGating<'a> {
         ClockGating {
             lib,
             opts,
+            fault: None,
             last: Arc::default(),
             report: GateReport::default(),
             gates_by_module: Vec::new(),
@@ -488,6 +549,12 @@ impl<'a> ClockGating<'a> {
                 SYN1209,
                 format!("{n} latch bits are not gated: the pass gates flops only ({names})"),
             ),
+            GateClass::HoldSkipped | GateClass::HoldUndecided | GateClass::NoHold => hold_text(
+                class,
+                n,
+                &names,
+                (self.opts.hold_candidates, self.opts.hold_conflicts),
+            ),
             // The run-wide note of `NoLibraryGate` is `SYN1210`; the note of an equality that
             // the budget did not decide is `SYN1206` (`equal_open_note`), which also counts the
             // bits of such groups that have a gate.
@@ -559,10 +626,15 @@ impl ClockGating<'_> {
             "synth.clock_gating.implication_conflicts",
         ),
         ("max_candidates", "synth.clock_gating.max_candidates"),
+        ("hold", "synth.clock_gating.hold"),
+        ("hold_levels", "synth.clock_gating.hold_levels"),
+        ("hold_candidates", "synth.clock_gating.hold_candidates"),
+        ("hold_conflicts", "synth.clock_gating.hold_conflicts"),
     ])
     .with_codes(&[
         "SYN1201", "SYN1202", "SYN1203", "SYN1204", "SYN1205", "SYN1206", "SYN1207", "SYN1208",
-        "SYN1209", "SYN1210", "SYN1211", "SYN1212", "SYN1216", "SYN1217",
+        "SYN1209", "SYN1210", "SYN1211", "SYN1212", "SYN1216", "SYN1217", "SYN1218", "SYN1219",
+        "SYN1220", "SYN1221",
     ])
     .with_phases(&["take", "keys", "group", "share", "apply", "self_check"])
     .with_facts(&[Fact::Bit, Fact::Library], &[], &[Fact::Netlist])
@@ -797,7 +869,9 @@ impl ClockGating<'_> {
             &keyed,
             &groups,
             &ShareOpts {
-                min_width: self.opts.min_width as usize,
+                // The fault `WidthExclusive` asks one bit more than the least width.
+                min_width: self.opts.min_width as usize
+                    + usize::from(self.fault == Some(ClockGateFault::WidthExclusive)),
                 implication: self.opts.implication,
                 max_candidates: self.opts.max_candidates as usize,
                 prove: self.opts.prove,
@@ -821,6 +895,7 @@ impl ClockGating<'_> {
 
         // The join: gates are numbered in module order, one step per gated group.
         let _apply = live.phase("apply");
+        let fault = self.fault;
         let mut gates: BTreeMap<u32, u32> = BTreeMap::new();
         let mut ors = 0u32;
         let mut gate_count = 0u32;
@@ -871,7 +946,11 @@ impl ClockGating<'_> {
                 moves(member, false, Why::Equal(rel));
             }
             for &(small, rel) in plan.joined.get(&gi).into_iter().flatten() {
-                moves(small, true, Why::Implied(rel));
+                moves(
+                    small,
+                    fault != Some(ClockGateFault::ImpliedDropsEnable),
+                    Why::Implied(rel),
+                );
             }
             gate_count += 1;
         }
@@ -884,10 +963,73 @@ impl ClockGating<'_> {
     }
 }
 
+/// The code and the text of the note of a class of the hold search, for `n` bits with the first
+/// `names`.
+fn hold_text(class: GateClass, n: u64, names: &str, caps: (u32, u32)) -> (Code, String) {
+    match class {
+        GateClass::HoldSkipped => (
+            SYN1218,
+            format!(
+                "{n} register bits are skipped by the hold search: the cone of their data has more than {} candidates ({names})",
+                caps.0
+            ),
+        ),
+        GateClass::HoldUndecided => (
+            SYN1219,
+            format!(
+                "{n} register bits have no hold condition, and a query was not decided within {} conflicts ({names})",
+                caps.1
+            ),
+        ),
+        GateClass::NoHold => (
+            SYN1220,
+            format!("{n} register bits have no hold condition ({names})"),
+        ),
+        other => unreachable!("{} is no class of the hold search", other.name()),
+    }
+}
+
 /// The chunks of `CHUNK` groups of `0..n`.
 fn chunk_ranges(n: usize) -> Vec<(usize, usize)> {
     (0..n)
         .step_by(CHUNK)
         .map(|lo| (lo, (lo + CHUNK).min(n)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_notes_of_the_hold_classes_name_their_code_and_cap() {
+        let (c, t) = hold_text(GateClass::HoldSkipped, 3, "a, b", (1000, 10));
+        assert_eq!(c, SYN1218);
+        assert_eq!(
+            t,
+            "3 register bits are skipped by the hold search: the cone of their data has more than 1000 candidates (a, b)"
+        );
+        let (c, t) = hold_text(GateClass::HoldUndecided, 2, "q", (1000, 10));
+        assert_eq!(c, SYN1219);
+        assert_eq!(
+            t,
+            "2 register bits have no hold condition, and a query was not decided within 10 conflicts (q)"
+        );
+        let (c, t) = hold_text(GateClass::NoHold, 1, "r", (1000, 10));
+        assert_eq!(c, SYN1220);
+        assert_eq!(t, "1 register bits have no hold condition (r)");
+    }
+
+    #[test]
+    fn the_hold_classes_are_ungated_and_named() {
+        for (c, name) in [
+            (GateClass::HoldSkipped, "hold_skipped"),
+            (GateClass::HoldUndecided, "hold_undecided"),
+            (GateClass::NoHold, "no_hold"),
+        ] {
+            assert!(!c.is_gated());
+            assert_eq!(c.name(), name);
+            assert!(GateClass::ALL.contains(&c));
+        }
+    }
 }

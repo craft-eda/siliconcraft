@@ -68,6 +68,10 @@ pub(crate) fn opts(min_width: u32) -> ClockGateOpts {
         implication: false,
         prove: reproof(1000),
         max_candidates: 8,
+        hold: false,
+        hold_levels: 25,
+        hold_candidates: 1000,
+        hold_conflicts: 10,
         reproof: reproof(1000),
     }
 }

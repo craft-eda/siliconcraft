@@ -1,4 +1,5 @@
 # RUN: bit(clock_gating{min_width=3, implication=true})
+# MUTATE: clock_gating.implied_drops_enable
 sc.bit 1
 module "top" {
   %1 = input "clk" 0

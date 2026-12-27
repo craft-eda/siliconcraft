@@ -50,9 +50,8 @@ enum Gap {
 const GAPS: &[Gap] = &[
     Gap::NoCases("scorr"),
     Gap::NoCases("seq_constprop"),
-    // Bit IR passes (slice 3): clock_gating, scorr, seq_constprop.
+    // Bit IR passes (slice 3): scorr, seq_constprop.
     // Netlist passes (slice 4): scan, techmap, and the two hooks of the lowering.
-    Gap::NoHooks("clock_gating"),
     Gap::NoHooks("scan"),
     Gap::NoHooks("scorr"),
     Gap::NoHooks("seq_constprop"),
@@ -232,6 +231,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         group: "legalize_dff",
         prefix: "",
         pass: "legalize_dff",
+    },
+    FaultEnum {
+        name: "ClockGateFault",
+        file: "crates/sc-synth/src/clock_gating/mod.rs",
+        group: "clock_gating",
+        prefix: "",
+        pass: "clock_gating",
     },
     FaultEnum {
         name: "TieFault",

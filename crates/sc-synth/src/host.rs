@@ -34,8 +34,8 @@
 //!   takes `facts`; `lower` takes none (every register control stays on its flop, whatever the library; `legalize_dff` chooses);
 //!   `legalize_dff` takes `carriers` (which controls a usable flop carries), `gating` and
 //!   `holds` (the rule `holds` for groups of at least that many flops);
-//!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts` and
-//!   `max_candidates` (the knobs `synth.clock_gating.*`); `rewrite` and `refactor` take `zeros`, `resub` takes `k` and `n`, `fraig` takes `conflicts`; `balance`, `dc2` and `dissolve_adders` take none. Another option, or a value of another type, is `SYN1504`.
+//!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts`,
+//!   `max_candidates`, `hold`, `hold_levels`, `hold_candidates` and `hold_conflicts` (the knobs `synth.clock_gating.*`); `rewrite` and `refactor` take `zeros`, `resub` takes `k` and `n`, `fraig` takes `conflicts`; `balance`, `dc2` and `dissolve_adders` take none. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
 //!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `expand_xor.<fault>`, `dissolve_adders.<fault>`, `balance.<fault>`, `rewrite.<fault>`, `refactor.<fault>`, `resub.<fault>`, `fraig.<fault>`, `dc2.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `dce.read_at_one_instance`, `dce.register_filter`, `insert_ties.wrong_value`,
 //!   `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held` and `ff_extract.onehot_join_cond`). The pass tests run a case against a mutation and must see
@@ -60,7 +60,7 @@ use sc_word::{
     WordIr,
 };
 
-use crate::clock_gating::{ClockGateOpts, ClockGateRefinement, ClockGating};
+use crate::clock_gating::{ClockGateFault, ClockGateOpts, ClockGateRefinement, ClockGating};
 use crate::codes::{
     SYN0110, SYN1214, SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506, SYN1507, SYN1508,
     SYN1510, SYN1511,
@@ -151,6 +151,8 @@ pub enum Mutation {
     MemoryMap(MemoryMapFault),
     /// A fault of `legalize_dff`.
     LegalizeDff(DffFault),
+    /// A fault of `clock_gating`.
+    ClockGating(ClockGateFault),
     /// A fault of the inline.
     Pins(PinFault),
     /// A fault of `port_constants`.
@@ -274,6 +276,7 @@ impl Mutation {
             "memory_share" => MemoryShareFault::parse(rest).map(Mutation::MemoryShare),
             "memory_map" => MemoryMapFault::parse(rest).map(Mutation::MemoryMap),
             "legalize_dff" => DffFault::parse(rest).map(Mutation::LegalizeDff),
+            "clock_gating" => ClockGateFault::parse(rest).map(Mutation::ClockGating),
             "inline" => PinFault::parse(rest).map(Mutation::Pins),
             "port_constants" => FactFault::parse(rest).map(Mutation::PortFacts),
             "uniquify" => UniquifyFault::parse(rest).map(Mutation::Uniquify),
@@ -288,7 +291,7 @@ impl Mutation {
             Diagnostic::new(
                 SYN1506,
                 format!(
-                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `dce.read_at_one_instance`, `dce.register_filter`, `dce.crosses_block`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `csa_merge.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `legalize_dff.<fault>`, `inline.<fault>`, `port_constants.<fault>`, `uniquify.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held`, `ff_extract.onehot_join_cond`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
+                    "`{name}` is no mutation: use `fold.<fault>`, `width_reduce.<rule>`, `facts.<rule>`, `dce.read_register`, `dce.ignore_keep`, `dce.read_at_one_instance`, `dce.register_filter`, `dce.crosses_block`, `gvn.<fault>`, `strash.<fault>`, `resource_share.<fault>`, `expand_array_get.<fault>`, `csa_merge.<fault>`, `sroa.<fault>`, `memory_map.<fault>`, `legalize_dff.<fault>`, `clock_gating.<fault>`, `inline.<fault>`, `port_constants.<fault>`, `uniquify.<fault>`, `insert_ties.wrong_value`, `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held`, `ff_extract.onehot_join_cond`, `lower.bitcast_swaps_low_bits`, `lower.bitcast_closes_open_bits`, `lower.freeze_keeps_open_bits`, `lower.macc_sign_dropped`, `lower.macc_baugh_wooley_sign_positive`, `lower.macc_sub_pow_noop`, `lower.macc_shift_ignored`, `lower.macc_constant_dropped` or `lower.macc_csd_sign_flipped`"
                 ),
             )
         })
@@ -353,6 +356,7 @@ impl Mutation {
             Mutation::MemoryShare(f) => format!("memory_share.{}", f.name()),
             Mutation::MemoryMap(f) => format!("memory_map.{}", f.name()),
             Mutation::LegalizeDff(f) => format!("legalize_dff.{}", f.name()),
+            Mutation::ClockGating(f) => format!("clock_gating.{}", f.name()),
             Mutation::Pins(f) => format!("inline.{}", f.name()),
             Mutation::PortFacts(f) => format!("port_constants.{}", f.name()),
             Mutation::Uniquify(f) => format!("uniquify.{}", f.name()),
@@ -402,6 +406,11 @@ impl Mutation {
         );
         v.extend(MemoryMapFault::ALL.iter().map(|f| Mutation::MemoryMap(*f)));
         v.extend(DffFault::ALL.iter().map(|f| Mutation::LegalizeDff(*f)));
+        v.extend(
+            ClockGateFault::ALL
+                .iter()
+                .map(|f| Mutation::ClockGating(*f)),
+        );
         v.extend(PinFault::ALL.iter().map(|f| Mutation::Pins(*f)));
         v.extend(FactFault::ALL.iter().map(|f| Mutation::PortFacts(*f)));
         v.extend(UniquifyFault::ALL.iter().map(|f| Mutation::Uniquify(*f)));
@@ -1216,11 +1225,15 @@ fn clock_gating_option(
         "implication" => ("synth.clock_gating.implication", false),
         "implication_conflicts" => ("synth.clock_gating.implication_conflicts", true),
         "max_candidates" => ("synth.clock_gating.max_candidates", true),
+        "hold" => ("synth.clock_gating.hold", false),
+        "hold_levels" => ("synth.clock_gating.hold_levels", true),
+        "hold_candidates" => ("synth.clock_gating.hold_candidates", true),
+        "hold_conflicts" => ("synth.clock_gating.hold_conflicts", true),
         _ => {
             return Err(err(
                 SYN1504,
                 format!(
-                    "column {}: `clock_gating` has no option `{key}`; the options are min_width, implication, implication_conflicts and max_candidates",
+                    "column {}: `clock_gating` has no option `{key}`; the options are min_width, implication, implication_conflicts, max_candidates, hold, hold_levels, hold_candidates and hold_conflicts",
                     spec.column
                 ),
             ));
@@ -1244,6 +1257,7 @@ fn clock_gating_option(
 fn clock_gating_pass(
     subject: &mut BitSubject,
     spec: &PassSpec,
+    mutation: Option<Mutation>,
     env: &mut Env,
     libs: Option<&Arc<LibSet>>,
 ) -> Result<(), Diagnostic> {
@@ -1258,7 +1272,11 @@ fn clock_gating_pass(
         let (knob, value) = clock_gating_option(spec, k, v)?;
         set.push((knob.to_owned(), value));
     }
-    with_knobs(env, &set, |env| clock_gating_run(subject, env, libs))
+    let fault = match mutation {
+        Some(Mutation::ClockGating(f)) => Some(f),
+        _ => None,
+    };
+    with_knobs(env, &set, |env| clock_gating_run(subject, env, libs, fault))
 }
 
 /// Runs the pass `clock_gating` on `subject` with the knobs `synth.clock_gating.*` of `env`.
@@ -1266,6 +1284,7 @@ fn clock_gating_run(
     subject: &mut BitSubject,
     env: &mut Env,
     libs: &Arc<LibSet>,
+    fault: Option<ClockGateFault>,
 ) -> Result<(), Diagnostic> {
     let opts = ClockGateOpts::from_knobs(
         &ClockGateKnobs::from_values(&env.knobs)?,
@@ -1279,6 +1298,7 @@ fn clock_gating_run(
         .map_err(|d| fail_in(env, d, "reading the usable library"))?;
     let refinement = ClockGateRefinement::new(opts.reproof);
     let mut pass = ClockGating::new(&lib, opts);
+    pass.fault = fault;
     run_pass(env, &mut pass, subject, &refinement).map(|_| ())
 }
 
@@ -1663,7 +1683,7 @@ fn bit_segment(
         } else if s.name == PORT_CONSTANTS {
             port_constants_pass(subject, s, mutation, env, libs)?;
         } else if s.name == ClockGating::META.name {
-            clock_gating_pass(subject, s, env, libs)?;
+            clock_gating_pass(subject, s, mutation, env, libs)?;
         } else if s.name == LegalizeDff::META.name {
             legalize_dff_pass(subject, s, mutation, env, libs)?;
         } else if LogicCommand::METAS.iter().any(|m| m.name == s.name) {

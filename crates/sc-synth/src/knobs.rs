@@ -423,6 +423,20 @@ sc_api::knobs! {
         /// pass `legalize_dff`, for groups of at least `min_width` flops that get one new enable,
         /// so each such group can get its own clock gate.
         data_holds: bool = true, any, measured("ibex.minimal and cv32e40p.default on asap7 and sky130 through the placed flow, docs/design/frontend-and-synthesis/bit-lowering"), experimental, semantic;
+        /// Search for an enable of a flop that has none, from the condition under which the flop
+        /// keeps its value (the method of the clock gating of ABC, `cgt`). Found enables join
+        /// the keys of the groups, so the width, the sharing and the classes count them. Off, the
+        /// pass does not search. The search is not written yet: the knob changes nothing.
+        hold: bool = false, any, proposed, experimental, semantic;
+        /// The most logic levels from the inputs of a node of the data cone of a flop that the
+        /// search takes as a candidate hold condition (`nLevelMax` of `cgt`).
+        hold_levels: i64 = 25, range(1, 1_000_000), proposed, experimental, semantic;
+        /// The most candidate nodes the search tries for one flop bit; a bit over it is skipped
+        /// and counted (`nCandMax` of `cgt`, which does not enforce it).
+        hold_candidates: i64 = 1000, range(1, 1_000_000), proposed, experimental, semantic;
+        /// The SAT conflicts the search spends on one candidate (`nConfMax` of `cgt`). A
+        /// candidate that is not decided is dropped and counted.
+        hold_conflicts: i64 = 10, range(1, 1_000_000_000), proposed, experimental, semantic;
     }
 }
 

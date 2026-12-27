@@ -391,6 +391,50 @@ fn the_report_counts_gated_bits_levels_and_reasons() {
 }
 
 #[test]
+fn the_hold_classes_are_in_the_record_and_the_report() {
+    let count = |bits| ClassCount {
+        bits,
+        first: Vec::new(),
+    };
+    let report = GateReport {
+        classes: vec![(
+            "top".to_owned(),
+            BTreeMap::from([
+                (GateClass::Grouped, count(12)),
+                (GateClass::HoldSkipped, count(1)),
+                (GateClass::HoldUndecided, count(2)),
+                (GateClass::NoHold, count(3)),
+            ]),
+        )],
+        ..GateReport::default()
+    };
+    let rec = ClockGateRecord::of_report(&report);
+    assert_eq!(rec.total(GateClass::HoldSkipped), 1);
+    assert_eq!(rec.total(GateClass::HoldUndecided), 2);
+    assert_eq!(rec.total(GateClass::NoHold), 3);
+    assert_eq!(
+        rec.rows(),
+        vec![
+            ("top".to_owned(), GateClass::Grouped, 12),
+            ("top".to_owned(), GateClass::HoldSkipped, 1),
+            ("top".to_owned(), GateClass::HoldUndecided, 2),
+            ("top".to_owned(), GateClass::NoHold, 3),
+        ]
+    );
+    let (_, out) = run(design(), Some(rec));
+    let out = out.unwrap();
+    assert_eq!(
+        out["ungated_reasons"],
+        json!([
+            {"name": "hold_skipped", "bits": 1},
+            {"name": "hold_undecided", "bits": 2},
+            {"name": "no_hold", "bits": 3}
+        ]),
+        "{out}"
+    );
+}
+
+#[test]
 fn without_the_record_the_reasons_are_left_out_and_said_so() {
     let (_, out) = run(design(), None);
     let out = out.unwrap();
