@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver};
+use sc_sat::{BatSolver, Budget, Circuit, Lit, SatResult, SatSolver};
 use sc_word::{OpKind, Pred, ValueId, WordIr};
 
 use super::cond::{Arena, Cond, CondId};
@@ -32,8 +32,7 @@ pub(super) enum Excl {
 pub(super) struct Prover<'a> {
     ir: &'a WordIr,
     g: &'a ModGraph,
-    s: BatSolver,
-    t: Lit,
+    c: Circuit,
     memo: BTreeMap<ValueId, Vec<Lit>>,
     conds: BTreeMap<CondId, Lit>,
     var_cap: u32,
@@ -51,14 +50,10 @@ impl<'a> Prover<'a> {
         conflicts: u64,
         job: Job,
     ) -> Prover<'a> {
-        let mut s = BatSolver::new();
-        let t = Lit::pos(s.new_var());
-        s.add_clause(&[t]);
         Prover {
             ir,
             g,
-            s,
-            t,
+            c: Circuit::new(BatSolver::new()),
             memo: BTreeMap::new(),
             conds: BTreeMap::new(),
             var_cap,
@@ -78,85 +73,15 @@ impl<'a> Prover<'a> {
         let la = self.cond(arena, a);
         let lb = self.cond(arena, b);
         self.calls += 1;
-        let r = self
-            .s
-            .solve(&[la, lb], Budget::conflicts(self.conflicts), &self.job)?;
+        let r =
+            self.c
+                .solver_mut()
+                .solve(&[la, lb], Budget::conflicts(self.conflicts), &self.job)?;
         Ok(match r {
             SatResult::Unsat(_) => Excl::Yes,
             SatResult::Sat(_) => Excl::No,
             SatResult::Exhausted => Excl::Open,
         })
-    }
-
-    fn fresh(&mut self) -> Lit {
-        Lit::pos(self.s.new_var())
-    }
-
-    fn and2(&mut self, a: Lit, b: Lit) -> Lit {
-        if a == !self.t || b == !self.t {
-            return !self.t;
-        }
-        if a == self.t || a == b {
-            return b;
-        }
-        if b == self.t {
-            return a;
-        }
-        if a == !b {
-            return !self.t;
-        }
-        let o = self.fresh();
-        self.s.add_clause(&[!o, a]);
-        self.s.add_clause(&[!o, b]);
-        self.s.add_clause(&[o, !a, !b]);
-        o
-    }
-
-    fn or2(&mut self, a: Lit, b: Lit) -> Lit {
-        !self.and2(!a, !b)
-    }
-
-    fn xor2(&mut self, a: Lit, b: Lit) -> Lit {
-        if a == !self.t {
-            return b;
-        }
-        if b == !self.t {
-            return a;
-        }
-        if a == self.t {
-            return !b;
-        }
-        if b == self.t {
-            return !a;
-        }
-        if a == b {
-            return !self.t;
-        }
-        if a == !b {
-            return self.t;
-        }
-        let o = self.fresh();
-        self.s.add_clause(&[!o, a, b]);
-        self.s.add_clause(&[!o, !a, !b]);
-        self.s.add_clause(&[o, !a, b]);
-        self.s.add_clause(&[o, a, !b]);
-        o
-    }
-
-    /// `s ? a : b`.
-    fn mux(&mut self, s: Lit, a: Lit, b: Lit) -> Lit {
-        if a == b || s == self.t {
-            return a;
-        }
-        if s == !self.t {
-            return b;
-        }
-        let o = self.fresh();
-        self.s.add_clause(&[!s, !a, o]);
-        self.s.add_clause(&[!s, a, !o]);
-        self.s.add_clause(&[s, !b, o]);
-        self.s.add_clause(&[s, b, !o]);
-        o
     }
 
     /// The literal of a condition, found without recursion: the arena makes a node after its
@@ -183,25 +108,25 @@ impl<'a> Prover<'a> {
                 continue;
             }
             let l = match arena.get(x) {
-                Cond::True => self.t,
-                Cond::False => !self.t,
+                Cond::True => self.c.tru(),
+                Cond::False => self.c.fals(),
                 Cond::Atom(v, bit) => {
                     let lits = self.value(v);
                     // The verifier gives a one-hot select as many bits as it has arms
                     // (`WRD0101`), and the other selects are one bit.
                     lits.get(bit as usize).copied().unwrap_or_else(|| {
                         debug_assert!(false, "an atom bit past the width of its value");
-                        !self.t
+                        self.c.fals()
                     })
                 }
                 Cond::Not(y) => !self.conds[&y],
                 Cond::And(y, z) => {
                     let (a, b) = (self.conds[&y], self.conds[&z]);
-                    self.and2(a, b)
+                    self.c.and(a, b)
                 }
                 Cond::Or(y, z) => {
                     let (a, b) = (self.conds[&y], self.conds[&z]);
-                    self.or2(a, b)
+                    self.c.or(a, b)
                 }
             };
             self.conds.insert(x, l);
@@ -212,7 +137,7 @@ impl<'a> Prover<'a> {
 
     fn free(&mut self, v: ValueId) -> Vec<Lit> {
         let w = self.ir.value_width(v);
-        (0..w).map(|_| self.fresh()).collect()
+        (0..w).map(|_| self.c.fresh()).collect()
     }
 
     /// The literals of a value, least significant bit first.
@@ -233,7 +158,7 @@ impl<'a> Prover<'a> {
             let kind = self.g.kinds[n as usize];
             let args = self.g.args[n as usize].clone();
             let encodable = is_encoded(kind) && !self.g.cyclic[n as usize];
-            if !encodable || self.s.num_vars() >= self.var_cap {
+            if !encodable || self.c.solver_mut().num_vars() >= self.var_cap {
                 let l = self.free(x);
                 self.memo.insert(x, l);
                 stack.pop();
@@ -260,14 +185,15 @@ impl<'a> Prover<'a> {
         let ops: Vec<Vec<Lit>> = args.iter().map(|a| self.memo[a].clone()).collect();
         let w = self.ir.value_width(v) as usize;
         let op = self.g.ops[n as usize];
-        let ff = !self.t;
+        let ff = self.c.fals();
+        let tru = self.c.tru();
         match kind {
             OpKind::Const => {
                 let bits = self.ir.const_bits(op);
                 (0..w)
                     .map(|i| {
                         if bits.bit(u32::try_from(i).unwrap_or(0)) {
-                            self.t
+                            tru
                         } else {
                             ff
                         }
@@ -280,9 +206,9 @@ impl<'a> Prover<'a> {
                     let mut acc = ops[0][i];
                     for o in &ops[1..] {
                         acc = match kind {
-                            OpKind::And => self.and2(acc, o[i]),
-                            OpKind::Or => self.or2(acc, o[i]),
-                            _ => self.xor2(acc, o[i]),
+                            OpKind::And => self.c.and(acc, o[i]),
+                            OpKind::Or => self.c.or(acc, o[i]),
+                            _ => self.c.xor(acc, o[i]),
                         };
                     }
                     acc
@@ -292,9 +218,9 @@ impl<'a> Prover<'a> {
                 let mut acc = ops[0][0];
                 for l in &ops[0][1..] {
                     acc = match kind {
-                        OpKind::AndR => self.and2(acc, *l),
-                        OpKind::OrR => self.or2(acc, *l),
-                        _ => self.xor2(acc, *l),
+                        OpKind::AndR => self.c.and(acc, *l),
+                        OpKind::OrR => self.c.or(acc, *l),
+                        _ => self.c.xor(acc, *l),
                     };
                 }
                 vec![acc]
@@ -330,7 +256,7 @@ impl<'a> Prover<'a> {
                 out
             }
             OpKind::Mux => (0..w)
-                .map(|i| self.mux(ops[0][0], ops[1][i], ops[2][i]))
+                .map(|i| self.c.mux(ops[0][0], ops[1][i], ops[2][i]))
                 .collect(),
             OpKind::Icmp => {
                 let pred = self.ir.icmp_pred(op).unwrap_or(Pred::Eq);
@@ -339,51 +265,38 @@ impl<'a> Prover<'a> {
             OpKind::Add => {
                 let mut acc = ops[0].clone();
                 for o in &ops[1..] {
-                    acc = self.adder(&acc, o, ff);
+                    acc = self.c.add(&acc, o, ff);
                 }
                 acc
             }
             OpKind::Sub => {
                 let nb: Vec<Lit> = ops[1].iter().map(|l| !*l).collect();
-                self.adder(&ops[0], &nb, self.t)
+                self.c.add(&ops[0], &nb, tru)
             }
             OpKind::Neg => {
                 let na: Vec<Lit> = ops[0].iter().map(|l| !*l).collect();
                 let zero = vec![ff; w];
-                self.adder(&na, &zero, self.t)
+                self.c.add(&na, &zero, tru)
             }
             _ => self.free(v),
         }
     }
 
-    fn adder(&mut self, a: &[Lit], b: &[Lit], cin: Lit) -> Vec<Lit> {
-        let mut carry = cin;
-        let mut out = Vec::with_capacity(a.len());
-        for (x, y) in a.iter().zip(b) {
-            let p = self.xor2(*x, *y);
-            out.push(self.xor2(p, carry));
-            let g = self.and2(*x, *y);
-            let pc = self.and2(p, carry);
-            carry = self.or2(g, pc);
-        }
-        out
-    }
-
     /// `a < b` unsigned, from the least significant bit up.
     fn ult(&mut self, a: &[Lit], b: &[Lit]) -> Lit {
-        let mut lt = !self.t;
+        let mut lt = self.c.fals();
         for (x, y) in a.iter().zip(b) {
-            let d = self.xor2(*x, *y);
-            lt = self.mux(d, *y, lt);
+            let d = self.c.xor(*x, *y);
+            lt = self.c.mux(d, *y, lt);
         }
         lt
     }
 
     fn eq(&mut self, a: &[Lit], b: &[Lit]) -> Lit {
-        let mut acc = self.t;
+        let mut acc = self.c.tru();
         for (x, y) in a.iter().zip(b) {
-            let d = self.xor2(*x, *y);
-            acc = self.and2(acc, !d);
+            let d = self.c.xor(*x, *y);
+            acc = self.c.and(acc, !d);
         }
         acc
     }
