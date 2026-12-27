@@ -1899,6 +1899,15 @@ fn table_kind(name: &str) -> Option<TableKind> {
     })
 }
 
+/// Records in `c` an ignored group `name` that says the cell has a state.
+fn record_state(c: &mut Cell, name: &str) {
+    match name {
+        "statetable" => c.has_statetable = true,
+        "ff_bank" | "latch_bank" | "memory" => c.has_state_group = true,
+        _ => {}
+    }
+}
+
 /// Opens a supported group inside `context`.
 #[allow(clippy::too_many_lines, reason = "one arm per group the reader builds")]
 fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame> {
@@ -2496,6 +2505,7 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             pg_pins: Vec::new(),
             seq: None,
             has_statetable: false,
+            has_state_group: false,
             test_cell: None,
             input_voltage_range: None,
             output_voltage_range: None,
@@ -2774,8 +2784,8 @@ impl Reader {
             Some(Support::Ignored | Support::Warned) => {
                 let note = constructs::find(ctx, &name).map_or("", |c| c.note);
                 self.tally.ignored(LIB0005, ctx, &name, at, note);
-                if let (Some(Frame::Cell(c)), "statetable") = (self.stack.last_mut(), &*name) {
-                    c.has_statetable = true;
+                if let Some(Frame::Cell(c)) = self.stack.last_mut() {
+                    record_state(c, &name);
                 }
                 self.skip = 1;
             }
@@ -3953,7 +3963,21 @@ library (tiny) {
     fn ignored_group_is_skipped_and_statetable_recorded() {
         let src = "library (l) { delay_model : table_lookup; default_foo : 1; cell (c) { statetable (\"a\", \"b\") { table : \"x\"; } pg_setting_definition (x) { } } }";
         let (lib, d) = read(src.as_bytes(), "t.lib").unwrap();
-        assert!(lib.cells[0].has_statetable);
+        assert!(lib.cells[0].has_statetable && !lib.cells[0].has_state_group);
+        for group in [
+            "ff_bank (IQ, IQN, 2)",
+            "latch_bank (IQ, IQN, 2)",
+            "memory ()",
+        ] {
+            let src = format!(
+                "library (l) {{ delay_model : table_lookup; cell (c) {{ {group} {{ }} }} }}"
+            );
+            let (lib, _) = read(src.as_bytes(), "t.lib").unwrap();
+            assert!(
+                lib.cells[0].has_state_group && !lib.cells[0].has_statetable,
+                "{group}"
+            );
+        }
         assert!(d.iter().all(|d| d.code() == LIB0005), "{d:?}");
         assert_eq!(d.len(), 3);
     }

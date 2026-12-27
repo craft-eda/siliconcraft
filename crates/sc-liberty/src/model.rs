@@ -535,6 +535,8 @@ pub struct Cell {
     pub seq: Option<Seq>,
     /// The cell has a `statetable` group (ignored, but recorded).
     pub has_statetable: bool,
+    /// The cell has an `ff_bank`, `latch_bank` or `memory` group (ignored, but recorded).
+    pub has_state_group: bool,
     /// The `test_cell` group: the cell as it works in test mode, with the roles of its test
     /// pins (Reference Manual R-2020.09, p218 to p222).
     pub test_cell: Option<TestCell>,
