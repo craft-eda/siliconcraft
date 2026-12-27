@@ -902,7 +902,8 @@ fn write_spef_matches_timer_trees() {
     assert_eq!(net("b[1]").conns, ["u4:X", "u5:A"]);
     assert_eq!(net("s\\[0\\]").conns, ["u5:X", "u6:A"]);
 
-    // `y` by hand: the driver u2/X and the port y, joined by one edge of Manhattan length.
+    // `y` by hand: the driver u2/X and the port y, joined by one edge of Manhattan length, with
+    // the via stack up from the driver pin and the one down to the port.
     let unit = |dir: &str, what: &str| out[dir][what].as_f64().unwrap();
     let (hr, hc) = (
         unit("horizontal", "r_kohm_per_um"),
@@ -919,8 +920,24 @@ fn write_spef_matches_timer_trees() {
     let dy = f64::from((d.y - q.y).abs()) / p.dbu_per_um;
     assert!(dx + dy > 0.0);
     let y = net("y");
-    assert_eq!(y.res.len(), 1, "{y:?}");
-    assert_eq!((y.res[0].0.as_str(), y.res[0].1.as_str()), ("u2:X", "y"));
+    assert_eq!(y.res.len(), 3, "{y:?}");
+    let ends: Vec<(&str, &str)> = y.res.iter().map(|r| (r.0.as_str(), r.1.as_str())).collect();
+    assert_eq!(ends, [("u2:X", "y:1"), ("y:1", "y:2"), ("y:2", "y")]);
+    // The stack at the driver goes to the layer of the first segment (the horizontal one when
+    // the edge has a horizontal part), the stack at the port comes from the layer of the last.
+    let via = p.unit.via;
+    assert!(
+        via.pin[0] > 0.0 && via.pin[1] > via.pin[0] && via.bend > 0.0,
+        "{via:?}"
+    );
+    let first = usize::from(dx <= 0.0);
+    let (last, bend) = if dx > 0.0 && dy > 0.0 {
+        (1, via.bend)
+    } else {
+        (first, 0.0)
+    };
+    assert_eq!(y.res[0].2.to_bits(), via.pin[first].to_bits(), "{y:?}");
+    assert_eq!(y.res[2].2.to_bits(), via.pin[last].to_bits(), "{y:?}");
     // The wire of the net is its Steiner length (one edge here) times the detour factor of the
     // kit for a net of one sink, which is not 1.
     let library = "sky130_fd_sc_hd__tt_025C_1v80";
@@ -930,7 +947,7 @@ fn write_spef_matches_timer_trees() {
         .factor(1);
     assert!((detour - 1.0).abs() > 1e-3, "{detour}");
     assert!(
-        (y.res[0].2 - detour * (hr * dx + vr * dy)).abs() < 1e-12,
+        (y.res[1].2 - detour * (hr * dx + vr * dy) - bend).abs() < 1e-12,
         "{y:?}"
     );
     // The capacitance is the one of the table of the kit at the detoured length of the net,
@@ -940,8 +957,14 @@ fn write_spef_matches_timer_trees() {
         .expect("the sky130 table");
     let _ = (hc, vc);
     let wire_c = table.rate(detour * (dx + dy)) * detour * (dx + dy);
-    for (_, c) in &y.caps {
-        assert!((c - wire_c / 2.0).abs() < 1e-12, "{y:?}");
+    // Each end of the wire holds half of it; the two pins hold none.
+    for (name, c) in &y.caps {
+        let want = if name.contains(':') && name != "u2:X" {
+            wire_c / 2.0
+        } else {
+            0.0
+        };
+        assert!((c - want).abs() < 1e-12, "{y:?}");
     }
     // Without pin capacitances the total is the wire capacitance.
     assert!((y.total - wire_c).abs() < 1e-12, "{y:?}");
@@ -961,9 +984,9 @@ fn write_spef_matches_timer_trees() {
     );
 }
 
-/// The sink stubs of `wire.signal_r_sink_kohm` and `wire.signal_c_sink_ff` reach the net of the
-/// timer and the written file: a net of 24 sinks gets 24 stubs, so its load grows by 24 times
-/// the stub capacitance and its resistors by 24 stubs, and every node keeps its own name.
+/// The sink stubs of `wire.signal_c_sink_ff` reach the net of the timer and the written file: a
+/// net of 24 sinks gets 24 stubs, so its load grows by 24 times the stub capacitance, its
+/// resistance stays, and every node keeps its own name.
 #[test]
 fn the_sink_stubs_raise_the_load_of_a_high_fanout_net_by_one_stub_per_sink() {
     const SINKS: usize = 24;
@@ -995,11 +1018,7 @@ fn the_sink_stubs_raise_the_load_of_a_high_fanout_net_by_one_stub_per_sink() {
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = spef_session_of(&reg, dir.path(), &v, true);
     let plain = write(&reg, &mut ctx, &dir.path().join("plain.spef"));
-    let (r_sink, c_sink) = (0.05, 0.5);
-    ctx.env.knobs.insert(
-        "wire.signal_r_sink_kohm".to_owned(),
-        KnobValue::Float(r_sink),
-    );
+    let c_sink = 0.5;
     ctx.env
         .knobs
         .insert("wire.signal_c_sink_ff".to_owned(), KnobValue::Float(c_sink));
@@ -1014,11 +1033,9 @@ fn the_sink_stubs_raise_the_load_of_a_high_fanout_net_by_one_stub_per_sink() {
         b.total,
         a.total
     );
-    assert_eq!(b.caps.len(), a.caps.len() + SINKS);
-    assert_eq!(b.res.len(), a.res.len() + SINKS);
     let r_sum = |x: &ReadNet| x.res.iter().map(|r| r.2).sum::<f64>();
-    assert!((r_sum(b) - r_sum(a) - n * r_sink).abs() < 1e-9);
-    // Every capacitor is on a node of its own, and each sink pin ends a stub of the stub RC.
+    assert!((r_sum(b) - r_sum(a)).abs() < 1e-9);
+    // Every capacitor is on a node of its own, and each sink pin ends one stub.
     let mut names: Vec<&str> = b.caps.iter().map(|c| c.0.as_str()).collect();
     names.sort_unstable();
     names.dedup();
@@ -1027,7 +1044,6 @@ fn the_sink_stubs_raise_the_load_of_a_high_fanout_net_by_one_stub_per_sink() {
         let pin = format!("g{k}:A");
         let into: Vec<_> = b.res.iter().filter(|r| r.1 == pin).collect();
         assert_eq!(into.len(), 1, "{pin}: {:?}", b.res);
-        assert_eq!(into[0].2.to_bits(), r_sink.to_bits(), "{pin}");
     }
     // The driver has no stub: the load of a one-sink net grows by one stub.
     let (a, b) = (net(&plain, "o[0]"), net(&stub, "o[0]"));

@@ -12,7 +12,7 @@ use super::kinds::Bound;
 /// Resize up.
 pub const UP: Bound = Bound {
     p95: 84.0,
-    worst: 285.0,
+    worst: 306.0,
     flips: 360,
 };
 
@@ -34,7 +34,7 @@ pub fn flop(wire: &str) -> Bound {
         "steiner" => Bound {
             p95: 9.0,
             worst: 68.0,
-            flips: 4,
+            flips: 5,
         },
         _ => panic!("no flop bound for the wire model `{wire}`"),
     }
@@ -43,7 +43,7 @@ pub fn flop(wire: &str) -> Bound {
 /// The split of a load.
 pub const SPLIT: Bound = Bound {
     p95: 38.0,
-    worst: 191.0,
+    worst: 195.0,
     flips: 2,
 };
 
@@ -56,15 +56,15 @@ pub const SWAP: Bound = Bound {
 
 /// An upsize whose side input is on a net that other sinks share.
 pub const SIDE_LOAD: Bound = Bound {
-    p95: 125.0,
-    worst: 193.0,
+    p95: 126.0,
+    worst: 195.0,
     flips: 25,
 };
 
 /// A resize of a driver whose net has two other sinks or more.
 pub const OTHER_SINKS: Bound = Bound {
     p95: 112.0,
-    worst: 284.0,
+    worst: 306.0,
     flips: 160,
 };
 

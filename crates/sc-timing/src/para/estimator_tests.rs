@@ -61,7 +61,8 @@ fn ctx() -> WireCtx {
     let u = UnitRc {
         h: (0.001, 0.2),
         v: (0.001, 0.2),
-        sink: (0.0, 0.0),
+        via: crate::wire::unit_rc::NO_VIA,
+        sink_c: 0.0,
     };
     WireCtx {
         unit: u,
@@ -70,7 +71,6 @@ fn ctx() -> WireCtx {
         knobs: SteinerKnobs::new(0, 0.3),
         c_table: None,
         detour: None,
-        r_table: None,
         notes: Vec::new(),
         density: None,
     }
@@ -466,7 +466,8 @@ fn the_strip_bound_takes_the_larger_unit_rc() {
     let u = UnitRc {
         h: (0.001, 0.2),
         v: (0.004, 0.1),
-        sink: (0.0, 0.0),
+        via: crate::wire::unit_rc::NO_VIA,
+        sink_c: 0.0,
     };
     let c = WireCtx {
         unit: u,

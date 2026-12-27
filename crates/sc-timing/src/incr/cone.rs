@@ -943,8 +943,9 @@ impl Timer {
             return Err(bad(format!(
                 "net `{net_name}` is on the clock network and its unit RC (`wire.clock_layer_range` \
                  or the `wire.clock_` RC knobs) is not that of the signal nets, or the signal nets \
-                 read a table by net length (`wire.signal_c_table`, `wire.signal_r_by_length`), \
-                 take a detour factor (`wire.signal_detour_by_sinks`) or have a sink stub (`wire.signal_r_sink_kohm`, `wire.signal_c_sink_ff`)"
+                 read a table by net length (`wire.signal_c_table`), take a detour factor \
+                 (`wire.signal_detour_by_sinks`), have via stacks (the resistance per segment, no \
+                 `wire.signal_r_kohm_per_um`) or have a sink stub (`wire.signal_c_sink_ff`)"
             )));
         }
         if g.nets.tie[ni] {

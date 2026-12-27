@@ -95,14 +95,9 @@ pub const WAVE_SLEW_EXTRAPOLATION: Code = Code::note("TIM0441");
 /// The kit of the library has no table of the wire capacitance by net length: signal wires take
 /// the mean of the routing layers.
 pub const WIRE_C_NO_TABLE: Code = Code::note("TIM0442");
-/// A resistance of signal nets is given both per um and by length.
-pub const WIRE_R_TWICE: Code = Code::error("TIM0444");
-/// A row of the resistance of signal nets by length is malformed.
-pub const WIRE_BY_LENGTH_ROW: Code = Code::error("TIM0445");
-/// A resistance of signal nets by length is set and the capacitance is not.
-pub const WIRE_R_TABLE_HALF: Code = Code::error("TIM0446");
-/// A resistance of signal nets by length and an explicit capacitance are set with a layer range.
-pub const WIRE_R_TABLE_AND_RANGE: Code = Code::error("TIM0447");
+// `TIM0444` to `TIM0447` (the resistance of signal nets by length: given twice, a malformed row,
+// without a capacitance, with a layer range) are retired and never reused: the knob is gone,
+// the resistance of signal wires comes per segment from the layers of the library.
 /// `timing.pd_degree` or `timing.pd_alpha` is set and the estimate is the minimum-length tree,
 /// which does not read it.
 pub const PD_UNREAD: Code = Code::note("TIM0448");
@@ -122,6 +117,12 @@ pub const WIRE_TILE: Code = Code::error("TIM0454");
 /// Nets have a stored RC network with a loop of resistors, timed with its moments on the whole
 /// network.
 pub const STORED_RC_LOOP: Code = Code::note("TIM0455");
+/// Cut layers of the via stacks of the signal wires have no resistance and count 0.
+pub const VIA_NO_R: Code = Code::warning("TIM0456");
+/// The routing layer of a direction of the signal wires has no resistance.
+pub const SEGMENT_LAYER_NO_R: Code = Code::error("TIM0457");
+/// The routing layers in use give the signal wires no layer of a direction.
+pub const SEGMENT_NO_LAYER: Code = Code::error("TIM0458");
 
 /// The design has no top module.
 pub const NO_TOP: Code = Code::error("TIM0102");
@@ -1265,27 +1266,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WIRE_C_NO_TABLE,
         summary: "no table of the wire capacitance by net length for this kit, signal wires take the layer mean",
-        explanation: "The capacitance per um of a signal wire of a placed net is read from a table by the Steiner length of the net, one table per kit (the library whose name starts with the name of the table). This library has none, and `wire.signal_c_ff_per_um` is not set, so the signal wires take the mean capacitance of the routing layers in use (`wire.signal_layer_range`), a flat value that does not depend on the length. The message names the library and the value. Set `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` to choose the value, or `wire.signal_c_table = none` to take the layer mean on purpose. A table of the kit is made by `cargo xtask wire-fit`. It is given once at the build of a timer with Steiner wires. Severity: note.",
-    },
-    CodeInfo {
-        code: WIRE_R_TWICE,
-        summary: "resistance of signal wires given both per um and by length",
-        explanation: "The resistance of signal wires is given by `wire.signal_r_kohm_per_um` (one rate) and by `wire.signal_r_by_length` (a rate by Steiner length). Only one of them may be set, so the estimate does not pick one of two values the user gave. The message names both knobs. Unset one of them (-1 for the rate, an empty list for the table). Severity: error.",
-    },
-    CodeInfo {
-        code: WIRE_BY_LENGTH_ROW,
-        summary: "row of the signal wire resistance by length malformed",
-        explanation: "Each row of `wire.signal_r_by_length` is `LENGTH:RATE`: the Steiner length in um, above 0, and the resistance in kOhm per um, at least 0, both finite numbers, with the lengths increasing from row to row. A row breaks that. The message names the row and what is wrong with it. Severity: error.",
-    },
-    CodeInfo {
-        code: WIRE_R_TABLE_HALF,
-        summary: "resistance of signal wires by length without a capacitance",
-        explanation: "`wire.signal_r_by_length` gives the resistance of signal wires, and the capacitance is neither set (`wire.signal_c_ff_per_um`) nor given by a table of the kit (`wire.signal_c_table`), so the estimate would mix the resistance of the user with the layer mean of the capacitance. The message names both knobs. Set `wire.signal_c_ff_per_um`, or use a kit with a table of the capacitance. Severity: error.",
-    },
-    CodeInfo {
-        code: WIRE_R_TABLE_AND_RANGE,
-        summary: "resistance of signal wires by length and an explicit capacitance with a layer range",
-        explanation: "`wire.signal_r_by_length` and `wire.signal_c_ff_per_um` give the wire of signal nets, and `wire.signal_layer_range` chooses the layers of a layer mean as well. The estimate takes one of them, so the user sets one: the knobs of the values or the range. The message names the knobs. Severity: error.",
+        explanation: "The capacitance per um of a signal wire of a placed net is read from a table by the Steiner length of the net, one table per kit (the library whose name starts with the name of the table). This library has none, and `wire.signal_c_ff_per_um` is not set, so the signal wires take the mean capacitance of the routing layers in use (`wire.signal_layer_range`), a flat value that does not depend on the length. The message names the library and the value. Set `wire.signal_c_ff_per_um` to choose the value, or `wire.signal_c_table = none` to take the layer mean on purpose. A table of the kit is made by `cargo xtask wire-fit`. It is given once at the build of a timer with Steiner wires. Severity: note.",
     },
     CodeInfo {
         code: PD_UNREAD,
@@ -1368,9 +1349,24 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The first name of a layer range knob (`wire.signal_layer_range`, `wire.clock_layer_range`) is the lowest routing layer in use and the second the highest. The first is above the second in the layer order of the technology. The message names the knob and both layers. Swap them. Severity: error.",
     },
     CodeInfo {
+        code: VIA_NO_R,
+        summary: "cut layer of a via stack of the signal wires without resistance",
+        explanation: "The resistance of a signal wire is computed per segment: the resistance per micron of one routing layer per direction, and the via stack between two layers where a path changes layer or reaches a pin. A stack is one cut of every cut layer between its two routing layers, and a cut layer of a stack has no resistance in the library. Such a layer counts 0 kOhm, so the wires carry less resistance than the technology has. The message names the pin layer, the layer of each direction and the cut layers without a value. Give the values with the `lib.build` parameter `via_rc`, or set `wire.signal_r_kohm_per_um` to give the wires one rate per micron with no via. It is given once at the build of a timer with Steiner wires. Severity: warning.",
+    },
+    CodeInfo {
+        code: SEGMENT_LAYER_NO_R,
+        summary: "routing layer of a direction of the signal wires without resistance",
+        explanation: "The resistance of a signal wire is computed per segment, on one routing layer per direction: the lowest horizontal and the lowest vertical routing layer of `wire.signal_layer_range`, or, with no range, above the lowest routing layer, which holds the pins. One of the two layers has no resistance per micron in the library. The message names the layer. Give the value with the `lib.build` parameter `layer_rc`, set the range so that it starts above the layer, or set `wire.signal_r_kohm_per_um` to give the wires one rate per micron with no via. Severity: error.",
+    },
+    CodeInfo {
+        code: SEGMENT_NO_LAYER,
+        summary: "no routing layer of a direction for the signal wires",
+        explanation: "The resistance of a signal wire is computed per segment, on one routing layer per direction: the lowest horizontal and the lowest vertical routing layer of `wire.signal_layer_range`, or, with no range, above the lowest routing layer, which holds the pins. Those layers have no horizontal or no vertical layer. The message names the direction and says whether a range is set. Set a range that holds a layer of each direction, or set `wire.signal_r_kohm_per_um` to give the wires one rate per micron with no via. Severity: error.",
+    },
+    CodeInfo {
         code: WIRE_RC_HALF,
         summary: "wire RC with only one of resistance and capacitance",
-        explanation: "One of `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` (or of the `wire.clock_` pair) is set and the other is not, so the estimate has no complete unit RC. The message names the knob that is missing. Set both, or neither (-1 is unset); the one exception is a signal resistance alone when the kit has a table of the wire capacitance by net length (`wire.signal_c_table`), which then gives the capacitance. Severity: error.",
+        explanation: "One of `wire.clock_r_kohm_per_um` and `wire.clock_c_ff_per_um` is set and the other is not, so the clock estimate has no complete unit RC. The two signal knobs are independent: each replaces its own source. The message names the knob that is missing. Set both, or neither (-1 is unset). Severity: error.",
     },
     CodeInfo {
         code: WIRE_RC_RANGE,
@@ -2482,8 +2478,8 @@ mod tests {
                 "TIM0420", "TIM0421", "TIM0422", "TIM0423", "TIM0424", "TIM0425", "TIM0426",
                 "TIM0427", "TIM0428", "TIM0429", "TIM0430", "TIM0431", "TIM0432", "TIM0434",
                 "TIM0435", "TIM0436", "TIM0437", "TIM0438", "TIM0439", "TIM0440", "TIM0441",
-                "TIM0442", "TIM0443", "TIM0444", "TIM0445", "TIM0446", "TIM0447", "TIM0448",
-                "TIM0449", "TIM0450", "TIM0451", "TIM0452", "TIM0453", "TIM0454", "TIM0455",
+                "TIM0442", "TIM0443", "TIM0448",
+                "TIM0449", "TIM0450", "TIM0451", "TIM0452", "TIM0453", "TIM0454", "TIM0455", "TIM0456", "TIM0457", "TIM0458",
                 "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
                 "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515",
                 "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",

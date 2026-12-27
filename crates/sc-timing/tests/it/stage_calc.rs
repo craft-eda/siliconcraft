@@ -262,14 +262,14 @@ fn ctx(clock_unit: Result<UnitRc, Diagnostic>) -> WireCtx {
         unit: UnitRc {
             h: SIGNAL,
             v: SIGNAL,
-            sink: (0.0, 0.0),
+            via: sc_timing::wire::unit_rc::NO_VIA,
+            sink_c: 0.0,
         },
         clock_unit,
         dbu_per_um: f64::from(with_rc().dbu_per_micron()),
         knobs: sc_timing::wire::steiner_knobs(&knobs("correlate")),
         c_table: None,
         detour: Some(kit_detour()),
-        r_table: None,
         notes: Vec::new(),
         density: None,
     }
@@ -281,7 +281,8 @@ fn a_stage_calc_without_a_design_gives_the_bits_of_the_timer() {
     let ctx = ctx(Ok(UnitRc {
         h: CLOCK,
         v: CLOCK,
-        sink: (0.0, 0.0),
+        via: sc_timing::wire::unit_rc::NO_VIA,
+        sink_c: 0.0,
     }));
     let t = timer("correlate");
     for wire in [StageWire::Lumped, StageWire::Signal, StageWire::Clock] {
@@ -446,7 +447,8 @@ fn the_ranking_rule_is_the_closed_form_and_leaves_the_other_stages_alone() {
     let wctx = ctx(Ok(UnitRc {
         h: CLOCK,
         v: CLOCK,
-        sink: (0.0, 0.0),
+        via: sc_timing::wire::unit_rc::NO_VIA,
+        sink_c: 0.0,
     }));
     let origin = Point { x: 0, y: 0 };
     let cell = buffers(&ceff)[0];
@@ -499,7 +501,8 @@ fn a_stage_on_a_shared_wire_is_the_fresh_stage_and_ranks_an_offset_pin_close_to_
     let wctx = ctx(Ok(UnitRc {
         h: CLOCK,
         v: CLOCK,
-        sink: (0.0, 0.0),
+        via: sc_timing::wire::unit_rc::NO_VIA,
+        sink_c: 0.0,
     }));
     let closed =
         StageCalc::new(&lib, Some(&wctx), StageWire::Signal, DelayMode::Correlate).unwrap();
@@ -573,7 +576,8 @@ fn the_series_wire_of_an_offset_pin_reads_the_density_over_its_place() {
     let flat = ctx(Ok(UnitRc {
         h: CLOCK,
         v: CLOCK,
-        sink: (0.0, 0.0),
+        via: sc_timing::wire::unit_rc::NO_VIA,
+        sink_c: 0.0,
     }));
     let mut dense = flat.clone();
     // One net over the whole place of the stage: the density there is above 0.
@@ -703,7 +707,8 @@ fn the_planned_wire_is_the_wire_the_stage_is_timed_with() {
         ..ctx(Ok(UnitRc {
             h: CLOCK,
             v: CLOCK,
-            sink: (0.0, 0.0),
+            via: sc_timing::wire::unit_rc::NO_VIA,
+            sink_c: 0.0,
         }))
     };
     let calc = StageCalc::new(&lib, Some(&wctx), StageWire::Signal, DelayMode::Correlate).unwrap();

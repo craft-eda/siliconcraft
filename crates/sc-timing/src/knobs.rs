@@ -172,27 +172,31 @@ sc_api::knobs! {
         /// The routing layers of signal nets, none or two names (a list, because a knob cannot
         /// hold free text): the lowest and the highest routing layer in use, by their names in
         /// the technology file, both included, the way a physical flow names the routing
-        /// layers of signal nets. None uses every routing layer. The unit resistance and
-        /// capacitance are the mean over the layers in use. Proposed; the correlation against
-        /// the reference timer cannot tell which layers the routes use, see the design
-        /// page.
+        /// layers of signal nets. The resistance of a signal wire is computed per segment on
+        /// the lowest horizontal and the lowest vertical layer in use, with the via stacks
+        /// between them and down to the pin layer; none takes the routing layers above the
+        /// lowest one, which holds the pins. The capacitance is the mean over the layers in
+        /// use; none is the table of the kit by net length, or, for a kit with none, the mean
+        /// over every routing layer. Proposed; the measurements are on the design page
+        /// "Extraction".
         signal_layer_range: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// The same for the nets of the clock network that have a wire model (the analogue of
-        /// the clock routing layers of a physical flow); none takes the signal estimate
-        /// (`wire.signal_layer_range` or the explicit signal RC). A clock network net that
-        /// carries no data is ideal and has no wire. Proposed.
+        /// the clock routing layers of a physical flow): the unit resistance and capacitance
+        /// are the mean over the layers in use. None takes the rates per um of the signal
+        /// estimate, with no via stack. A clock network net that carries no data is ideal and
+        /// has no wire. Proposed.
         clock_layer_range: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
-        /// Resistance of signal nets in kOhm per um, instead of the layer average (the
-        /// analogue of the signal wire RC of a physical flow). -1 is unset. Both this and
-        /// `wire.signal_c_ff_per_um` are set or neither, and a value excludes
-        /// `wire.signal_layer_range`; the exception is the resistance alone on a kit whose table of
-        /// the capacitance by net length applies (`wire.signal_c_table`), where the table gives
-        /// the capacitance. The values are rates per um of the detoured length: a signal net
-        /// carries them times the detour factor of its sink count
-        /// (`wire.signal_detour_by_sinks`, the kit's factors when the knob gives none; the row
-        /// `1:1` makes them rates per um of Steiner length). Proposed.
+        /// Resistance of signal nets in kOhm per um, in place of the resistance per segment
+        /// of the layers (the analogue of the signal wire RC of a physical flow): one rate for
+        /// both directions and no via stack. -1 is unset. It and `wire.signal_c_ff_per_um` are
+        /// independent; both set exclude `wire.signal_layer_range` (`TIM0418`). The value is a
+        /// rate per um of the detoured length: a signal net carries it times the detour factor
+        /// of its sink count (`wire.signal_detour_by_sinks`, the kit's factors when the knob
+        /// gives none; the row `1:1` makes it a rate per um of Steiner length). Proposed.
         signal_r_kohm_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
-        /// Capacitance of signal nets in fF per um; see `wire.signal_r_kohm_per_um`.
+        /// Capacitance of signal nets in fF per um, in place of the table of the kit and of
+        /// the layer mean; -1 is unset. A rate per um of the detoured length, as
+        /// `wire.signal_r_kohm_per_um`. Proposed.
         signal_c_ff_per_um: f64 = -1.0, range(-1.0, 1.0e9), proposed, experimental, semantic;
         /// The capacitance per um of signal nets by their Steiner length from the table of the
         /// kit: `auto` reads the table of the library when it has one (a note, `TIM0442`, when
@@ -202,27 +206,13 @@ sc_api::knobs! {
         /// explicit value or the layer mean of the range, never the table). Clock nets never
         /// read it. Proposed.
         signal_c_table: String = "auto", one_of("auto", "none"), proposed, experimental, semantic;
-        /// The resistance in kOhm of the stub of each sink pin of a signal net: a wire from the
-        /// place of the pin in the Steiner tree to the pin (the pin access: vias and the short
-        /// wire to the pin shape), added to the wire of the tree whatever its length. The
-        /// default 0 is no stub. The value of a kit comes from a fit of an estimate or an
-        /// extraction per net (`cargo xtask wire-rc-fit`). Clock nets have no stub. Proposed.
-        signal_r_sink_kohm: f64 = 0.0, range(0.0, 1.0e9), proposed, experimental, semantic;
-        /// The capacitance in fF of the stub of each sink pin of a signal net; see
-        /// `wire.signal_r_sink_kohm`. It is wire capacitance, not pin capacitance. The default 0
-        /// is no stub. Proposed.
+        /// The capacitance in fF of the stub of each sink pin of a signal net: wire
+        /// capacitance between the place of the pin in the Steiner tree and the pin (the pin
+        /// access), added to the wire of the tree whatever its length. It is wire capacitance,
+        /// not pin capacitance. The default 0 is no stub. The value of a kit comes from a fit
+        /// of an estimate or an extraction per net (`cargo xtask wire-rc-fit`). Clock nets have
+        /// no stub. Proposed.
         signal_c_sink_ff: f64 = 0.0, range(0.0, 1.0e9), proposed, experimental, semantic;
-        /// The resistance per um of signal nets by their Steiner length, in place of
-        /// `wire.signal_r_kohm_per_um`: rows `LENGTH:RATE` (Steiner length in um, kOhm per um),
-        /// lengths positive and increasing, such as `["2:0.2", "20:0.1"]` (a list, because a
-        /// knob cannot hold free text). The rate is linear in the logarithm of the length
-        /// between two rows and that of the first or the last row beyond them, as the table of
-        /// the capacitance (`wire.signal_c_table`). None is no table. A net without a length
-        /// (the clock estimate when it has no knobs of its own) takes the rate of the last row.
-        /// It cannot be given with `wire.signal_r_kohm_per_um` (`TIM0444`) and, like it, needs a
-        /// capacitance of the user or of the kit table (`TIM0446`) and excludes
-        /// `wire.signal_layer_range` with an explicit capacitance (`TIM0447`). Proposed.
-        signal_r_by_length: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// The detour factor of signal nets by their number of sinks: rows `SINKS:FACTOR` (the
         /// lowest sink count of a class, starting at 1 and increasing, and the routed length
         /// over the Steiner length of the routed nets of that class), such as

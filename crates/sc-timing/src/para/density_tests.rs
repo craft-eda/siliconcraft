@@ -56,17 +56,18 @@ fn ctx(term: bool) -> WireCtx {
         unit: UnitRc {
             h: (0.001, SIGNAL_C),
             v: (0.002, SIGNAL_C),
-            sink: (0.0, 0.0),
+            via: crate::wire::unit_rc::NO_VIA,
+            sink_c: 0.0,
         },
         clock_unit: Ok(UnitRc {
             h: (0.001, CLOCK_C),
             v: (0.001, CLOCK_C),
-            sink: (0.0, 0.0),
+            via: crate::wire::unit_rc::NO_VIA,
+            sink_c: 0.0,
         }),
         dbu_per_um: 1000.0,
         knobs: SteinerKnobs::new(0, 0.3),
         c_table: None,
-        r_table: None,
         detour: None,
         notes: Vec::new(),
         density: term.then(|| DensityTerm {
@@ -105,24 +106,27 @@ fn signal_unit_adds_the_rise_to_the_rate_before_the_detour_factor() {
     let u = UnitRc {
         h: (0.1, 0.5),
         v: (0.2, 0.7),
-        sink: (0.01, 0.02),
+        via: crate::wire::unit_rc::Vias {
+            pin: [0.01, 0.03],
+            bend: 0.04,
+        },
+        sink_c: 0.02,
     };
-    let flat = signal_unit(&u, None, None, None, 10.0, 1, 0.0);
+    let flat = signal_unit(&u, None, None, 10.0, 1, 0.0);
     assert_eq!(flat, u);
-    let up = signal_unit(&u, None, None, None, 10.0, 1, 0.25);
-    assert_eq!(
-        (up.h, up.v, up.sink),
-        ((0.1, 0.75), (0.2, 0.95), (0.01, 0.02))
-    );
+    let up = signal_unit(&u, None, None, 10.0, 1, 0.25);
+    assert_eq!((up.h, up.v), ((0.1, 0.75), (0.2, 0.95)));
+    assert_eq!((up.via, up.sink_c), (u.via, 0.02));
     // With the detour factor the rate per um of Steiner length is (c + rise) times the factor,
-    // and the resistance is the factor times its rate as before; the stub does not scale.
+    // and the resistance is the factor times its rate as before; the via stacks and the stub
+    // do not scale.
     let d = Detour::by_sinks("k", &["1:1.5".to_owned()])
         .unwrap()
         .unwrap();
-    let up = signal_unit(&u, None, None, Some(&d), 10.0, 1, 0.25);
+    let up = signal_unit(&u, None, Some(&d), 10.0, 1, 0.25);
     assert_eq!(up.h, (0.1 * 1.5, 0.75 * 1.5));
     assert_eq!(up.v, (0.2 * 1.5, 0.95 * 1.5));
-    assert_eq!(up.sink, (0.01, 0.02));
+    assert_eq!((up.via, up.sink_c), (u.via, 0.02));
 }
 
 #[test]

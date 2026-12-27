@@ -610,13 +610,14 @@ fn the_slew_at_the_sink_of_a_long_net_degrades_with_the_wire() {
             prev = sink;
         }
     }
-    // On a short net the Ceff sink slew is the driver slew to five hundredths of a ps (the table
-    // of the kit gives a 100 um net 0.2 fF per um): the Elmore delay is small against it.
+    // On a short net the Ceff sink slew is the driver slew to a tenth of a ps (the table of the
+    // kit gives a 100 um net 0.2 fF per um, and the path has the via stacks at both pins): the
+    // Elmore delay is small against it.
     let (drv, sink) = run(100.0, "steiner");
     for rf in Rf::ALL {
         let i = rf.idx();
         assert!(
-            sink[i] >= drv[i] && sink[i] - drv[i] < 0.05,
+            sink[i] >= drv[i] && sink[i] - drv[i] < 0.1,
             "ceff, 100 um: {sink:?} {drv:?}"
         );
     }

@@ -54,7 +54,8 @@ fn far(tk: &TimingKnobs) -> (f64, f64, f64) {
     let unit = UnitRc {
         h: (R, C),
         v: (R, C),
-        sink: (0.0, 0.0),
+        via: sc_timing::wire::unit_rc::NO_VIA,
+        sink_c: 0.0,
     };
     let mut caps = vec![PIN; pins.len()];
     caps[0] = 0.0;

@@ -1270,6 +1270,13 @@ fn split_placed_n(
             .to_vec(),
         ),
     );
+    // One flat resistance for the wires (the mean of the vertical layers of the kit), at which
+    // a split is the move that wins on this net and its buffer stays after the placement.
+    knob(
+        &mut c,
+        "wire.signal_r_kohm_per_um",
+        KnobValue::Float(0.0254),
+    );
     let before = live_insts(&c);
     let (out, text, diags, _) = said(&reg, &mut c, threads, json!({"legalize_changed": true}));
     let after = live_insts(&c);

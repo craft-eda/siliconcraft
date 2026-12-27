@@ -3,35 +3,203 @@
 //! One average per direction over the routing layers in use, as the timing engine design
 //! says (section 5). The layers in use are a range of the routing layers named by its lowest
 //! and its highest layer, or every routing layer. The mean is the arithmetic mean of the
-//! per-layer values of each direction; vias are ignored. The layer values come from the
-//! technology file, in kOhm and fF per micron.
+//! per-layer values of each direction. The layer values come from the technology file, in kOhm
+//! and fF per micron.
+//!
+//! The resistance of signal wires per segment ([`segment_r`]) is not a mean: each direction
+//! takes the resistance per micron of one routing layer, and a path pays the via stack between
+//! two layers where it changes layer or lands on a pin ([`Vias`]).
 
 use sc_api::diag::Diagnostic;
 use sc_db::library::{Direction, Layer, LayerKind};
 
 use crate::codes::{
     LAYER_NO_RC, LAYER_RANGE_COUNT, LAYER_RANGE_ORDER, LAYER_RANGE_UNKNOWN, NO_DIRECTION_LAYER,
-    WIRE_RC_AND_RANGE, WIRE_RC_HALF, WIRE_RC_RANGE,
+    SEGMENT_LAYER_NO_R, SEGMENT_NO_LAYER, VIA_NO_R, WIRE_RC_AND_RANGE, WIRE_RC_HALF, WIRE_RC_RANGE,
 };
 
-/// The unit resistance (kOhm per um) and capacitance (fF per um) of each direction, and the
-/// stub of each sink pin.
+/// The unit resistance (kOhm per um) and capacitance (fF per um) of each direction, the via
+/// stacks of a path and the stub capacitance of each sink pin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnitRc {
     /// Horizontal: kOhm per um, fF per um.
     pub h: (f64, f64),
     /// Vertical: kOhm per um, fF per um.
     pub v: (f64, f64),
-    /// The stub of each sink pin, in kOhm and fF: a wire from the place of the pin in the tree
-    /// to the pin, with this resistance and capacitance (the pin access: vias and the short
-    /// wire to the pin shape), whatever the length of the net. `(0, 0)` is no stub. Set for
-    /// signal nets by `wire.signal_r_sink_kohm` and `wire.signal_c_sink_ff`; the clock estimate
-    /// has none.
-    pub sink: (f64, f64),
+    /// The via stacks of the resistance per segment ([`segment_r`]); [`NO_VIA`] for a rate per
+    /// um alone (an explicit resistance, the clock estimate).
+    pub via: Vias,
+    /// The capacitance in fF of the stub of each sink pin: wire capacitance between the place
+    /// of the pin in the tree and the pin (the pin access), whatever the length of the net. 0
+    /// is no stub. Set for signal nets by `wire.signal_c_sink_ff`; the clock estimate has none.
+    pub sink_c: f64,
 }
 
-/// No stub at the sink pins.
-pub const NO_SINK: (f64, f64) = (0.0, 0.0);
+/// The resistance in kOhm of the via stacks a signal wire passes: between the layer of the pins
+/// and the layer of each direction, and between the layers of the two directions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vias {
+    /// From the pin layer to the layer of the horizontal wires (`[0]`) and to that of the
+    /// vertical wires (`[1]`): paid once where a wire leaves the driver pin and once where it
+    /// lands on a sink pin.
+    pub pin: [f64; 2],
+    /// Between the layers of the two directions: paid at each bend of a path and where a branch
+    /// leaves a wire of the other direction.
+    pub bend: f64,
+}
+
+/// No via: the wire is a rate per um alone.
+pub const NO_VIA: Vias = Vias {
+    pin: [0.0, 0.0],
+    bend: 0.0,
+};
+
+impl Vias {
+    /// Whether no stack has a resistance, bit for bit [`NO_VIA`] up to the sign of a zero.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        self.pin[0] == 0.0 && self.pin[1] == 0.0 && self.bend == 0.0
+    }
+}
+
+/// The resistance of signal wires per segment, from the layers of the technology: the rate per
+/// um of the layer of each direction and the via stacks between the layers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SegmentR {
+    /// The resistance in kOhm per um of the horizontal layer.
+    pub h: f64,
+    /// The resistance in kOhm per um of the vertical layer.
+    pub v: f64,
+    /// The via stacks.
+    pub via: Vias,
+}
+
+/// The resistance per segment of the signal wires of a library with the layers `layers` (every
+/// layer of the technology, from the lowest).
+///
+/// The layer assignment is one layer per direction: the lowest horizontal and the lowest
+/// vertical routing layer in use. In use are the layers of `range` (lowest and highest routing
+/// layer, both included), or, for `None`, every routing layer above the lowest one, which holds
+/// the pins (the rule of the routing estimate, which takes every pin on the lowest routing
+/// layer). A via stack is the sum of the resistance of one cut of every cut layer between its
+/// two routing layers. A cut layer of a stack that has no resistance in the library counts 0
+/// and is named in the warning `TIM0456`, the second value. `knob` names the range in the
+/// messages.
+///
+/// # Errors
+/// `TIM0416` and `TIM0417` for the range; `TIM0458` when the layers in use lack a direction;
+/// `TIM0457` when the layer of a direction has no resistance.
+pub fn segment_r(
+    layers: &[Layer],
+    range: Option<(&str, &str)>,
+    knob: &str,
+) -> Result<(SegmentR, Option<Diagnostic>), Diagnostic> {
+    // The positions of the routing layers in `layers`, from the lowest.
+    let routing: Vec<usize> = (0..layers.len())
+        .filter(|&i| layers[i].kind == LayerKind::Routing)
+        .collect();
+    let in_use: &[usize] = match range {
+        Some(_) => {
+            let named = routing_layers(layers, range, knob)?;
+            let first = named.first().map_or(0, |l| position(layers, l));
+            let last = named.last().map_or(0, |l| position(layers, l));
+            let a = routing.partition_point(|&i| i < first);
+            let b = routing.partition_point(|&i| i <= last);
+            &routing[a..b]
+        }
+        None => routing.get(1..).unwrap_or(&[]),
+    };
+    let of = |want: Direction, name: &str| {
+        in_use
+            .iter()
+            .copied()
+            .find(|&i| layers[i].direction == Some(want))
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    SEGMENT_NO_LAYER,
+                    format!(
+                        "the routing layers of the signal wires have no {name} layer{}",
+                        if range.is_none() {
+                            " above the lowest routing layer, which holds the pins \
+                             (`wire.signal_layer_range` is not set)"
+                        } else {
+                            " in `wire.signal_layer_range`"
+                        }
+                    ),
+                )
+            })
+    };
+    let (h, v) = (
+        of(Direction::Horizontal, "horizontal")?,
+        of(Direction::Vertical, "vertical")?,
+    );
+    let rate = |i: usize| {
+        layers[i].r_kohm_per_um.ok_or_else(|| {
+            Diagnostic::new(
+                SEGMENT_LAYER_NO_R,
+                format!(
+                    "routing layer `{}`, the lowest {} layer of the signal wires, has no \
+                     resistance per micron",
+                    layers[i].name,
+                    if i == h { "horizontal" } else { "vertical" }
+                ),
+            )
+        })
+    };
+    // The stack between two positions: one cut of every cut layer between them. A cut layer
+    // without a resistance counts 0 and is named in the warning.
+    let mut missing: Vec<&str> = Vec::new();
+    let mut stack = |a: usize, b: usize| -> f64 {
+        let (lo, hi) = (a.min(b), a.max(b));
+        let mut sum = 0.0;
+        for l in &layers[lo..hi] {
+            if l.kind != LayerKind::Cut {
+                continue;
+            }
+            match l.via_r_kohm {
+                Some(r) => sum += r,
+                None if missing.contains(&l.name.as_str()) => {}
+                None => missing.push(&l.name),
+            }
+        }
+        sum
+    };
+    let pin = routing.first().copied().unwrap_or(h.min(v));
+    let via = Vias {
+        pin: [stack(pin, h), stack(pin, v)],
+        bend: stack(h, v),
+    };
+    let warning = (!missing.is_empty()).then(|| {
+        Diagnostic::new(
+            VIA_NO_R,
+            format!(
+                "the via stacks of the signal wires, from the pin layer `{}` to `{}` \
+                 (horizontal) and `{}` (vertical), pass cut layers with no resistance in the \
+                 library, which count 0 kOhm: {}",
+                layers[pin].name,
+                layers[h].name,
+                layers[v].name,
+                missing.join(", ")
+            ),
+        )
+    });
+    Ok((
+        SegmentR {
+            h: rate(h)?,
+            v: rate(v)?,
+            via,
+        },
+        warning,
+    ))
+}
+
+/// The position of `layer`, an element of `layers`, in it.
+fn position(layers: &[Layer], layer: &Layer) -> usize {
+    layers
+        .iter()
+        .position(|l| std::ptr::eq(l, layer))
+        .unwrap_or(0)
+}
 
 /// The value of a layer range knob (`knob` is its name): no name is every routing layer, two
 /// names are the lowest and the highest routing layer in use, in this order. `None` for no
@@ -108,39 +276,47 @@ pub fn routing_layers<'a>(
 
 impl UnitRc {
     /// This unit RC for a data net of Steiner length `length_um`: with a table `c`, the
-    /// capacitance of the table at that length in both directions; with a table `r`, the
-    /// resistance of that table the same way; the rest, and the sink stub, unchanged. Without
-    /// tables, the unit itself. The one place that applies a table to a unit.
+    /// capacitance of the table at that length in both directions; the rest unchanged. Without
+    /// a table, the unit itself. The one place that applies a table to a unit.
     #[must_use]
-    pub fn with_table(
-        &self,
-        c: Option<&super::c_table::CTable>,
-        r: Option<&super::c_table::CTable>,
-        length_um: f64,
-    ) -> UnitRc {
+    pub fn with_table(&self, c: Option<&super::c_table::CTable>, length_um: f64) -> UnitRc {
         let mut u = *self;
         if let Some(t) = c {
             let v = t.rate(length_um);
             (u.h.1, u.v.1) = (v, v);
-        }
-        if let Some(t) = r {
-            let v = t.rate(length_um);
-            (u.h.0, u.v.0) = (v, v);
         }
         u
     }
 
     /// This unit RC with the resistance and the capacitance per um of both directions times
     /// `factor`: the wire of a net whose length is `factor` times its Steiner length, per um
-    /// of the Steiner length. The sink stub does not grow with the length and is unchanged.
-    /// The factor 1 gives the unit bit for bit.
+    /// of the Steiner length. The via stacks and the sink stub do not grow with the length and
+    /// are unchanged. The factor 1 gives the unit bit for bit.
     #[must_use]
     pub fn detoured(&self, factor: f64) -> UnitRc {
         UnitRc {
             h: (self.h.0 * factor, self.h.1 * factor),
             v: (self.v.0 * factor, self.v.1 * factor),
-            sink: self.sink,
+            via: self.via,
+            sink_c: self.sink_c,
         }
+    }
+
+    /// The value of one explicit wire knob `wire.<kind>_<what>`: `None` for -1, which is
+    /// unset.
+    ///
+    /// # Errors
+    /// `TIM0414` for a negative value that is not -1.
+    pub fn explicit_value(kind: &str, what: &str, v: f64) -> Result<Option<f64>, Diagnostic> {
+        if v < 0.0 && v.to_bits() != (-1.0_f64).to_bits() {
+            return Err(Diagnostic::new(
+                WIRE_RC_RANGE,
+                format!(
+                    "`wire.{kind}_{what}` is {v}; -1 is unset and any other value must be at least 0"
+                ),
+            ));
+        }
+        Ok((v >= 0.0).then_some(v))
     }
 
     /// The explicit RC of one kind of net (`kind` is `signal` or `clock`): `r` kOhm per um and
@@ -158,14 +334,7 @@ impl UnitRc {
         range_set: bool,
     ) -> Result<Option<UnitRc>, Diagnostic> {
         for (what, v) in [("r_kohm_per_um", r), ("c_ff_per_um", c)] {
-            if v < 0.0 && v.to_bits() != (-1.0_f64).to_bits() {
-                return Err(Diagnostic::new(
-                    WIRE_RC_RANGE,
-                    format!(
-                        "`wire.{kind}_{what}` is {v}; -1 is unset and any other value must be at least 0"
-                    ),
-                ));
-            }
+            UnitRc::explicit_value(kind, what, v)?;
         }
         match (r >= 0.0, c >= 0.0) {
             (false, false) => Ok(None),
@@ -191,7 +360,8 @@ impl UnitRc {
             (true, true) => Ok(Some(UnitRc {
                 h: (r, c),
                 v: (r, c),
-                sink: NO_SINK,
+                via: NO_VIA,
+                sink_c: 0.0,
             })),
         }
     }
@@ -245,7 +415,8 @@ impl UnitRc {
         Ok(UnitRc {
             h: mean(0, "horizontal")?,
             v: mean(1, "vertical")?,
-            sink: NO_SINK,
+            via: NO_VIA,
+            sink_c: 0.0,
         })
     }
 }
@@ -444,6 +615,115 @@ mod tests {
         assert_eq!(*e.code(), WIRE_RC_RANGE);
         assert!(
             e.message.contains("`wire.clock_c_ff_per_um`"),
+            "{}",
+            e.message
+        );
+    }
+
+    /// A stack of four routing layers with a cut layer between each two: V, H, V, H from the
+    /// lowest, the cuts 0.009, 0.0045 and 0.003 kOhm.
+    fn cut_stack() -> Vec<Layer> {
+        use Direction::{Horizontal as H, Vertical as V};
+        let cut = |name: &str, r: f64| Layer {
+            via_r_kohm: Some(r),
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            ..layer(name, LayerKind::Cut, None, 0.0, 0.0)
+        };
+        vec![
+            layer("l0", LayerKind::Routing, Some(V), 0.1, 0.2),
+            cut("c0", 0.009),
+            layer("l1", LayerKind::Routing, Some(H), 0.3, 0.4),
+            cut("c1", 0.0045),
+            layer("l2", LayerKind::Routing, Some(V), 0.5, 0.6),
+            cut("c2", 0.003),
+            layer("l3", LayerKind::Routing, Some(H), 0.7, 0.8),
+        ]
+    }
+
+    #[test]
+    fn the_segments_take_the_lowest_layer_of_each_direction_above_the_pins() {
+        let (s, warning) = segment_r(&cut_stack(), None, KNOB).unwrap();
+        assert_eq!(warning, None);
+        // l1 and l2; the pins are on l0.
+        assert_eq!((s.h, s.v), (0.3, 0.5));
+        assert_eq!(s.via.pin, [0.009, 0.009 + 0.0045]);
+        assert_eq!(s.via.bend, 0.0045);
+    }
+
+    #[test]
+    fn a_range_chooses_the_layers_of_the_segments() {
+        // With the pin layer in the range, a vertical wire is on it and needs no stack.
+        let (s, _) = segment_r(&cut_stack(), Some(("l0", "l2")), KNOB).unwrap();
+        assert_eq!((s.h, s.v), (0.3, 0.1));
+        assert_eq!((s.via.pin, s.via.bend), ([0.009, 0.0], 0.009));
+        // The upper pair: the stacks go through every cut layer below.
+        let (s, _) = segment_r(&cut_stack(), Some(("l2", "l3")), KNOB).unwrap();
+        assert_eq!((s.h, s.v), (0.7, 0.5));
+        assert_eq!(s.via.pin, [0.009 + 0.0045 + 0.003, 0.009 + 0.0045]);
+        assert_eq!(s.via.bend, 0.003);
+        // The names are checked as for the mean.
+        let e = segment_r(&cut_stack(), Some(("l2", "l9")), KNOB).unwrap_err();
+        assert_eq!(*e.code(), LAYER_RANGE_UNKNOWN);
+    }
+
+    #[test]
+    fn a_cut_layer_without_resistance_counts_zero_with_the_warning_tim0456() {
+        let mut s = cut_stack();
+        s[3].via_r_kohm = None;
+        let (r, warning) = segment_r(&s, None, KNOB).unwrap();
+        // The stack to l2 and the bend pass c1: they count the rest.
+        assert_eq!((r.via.pin, r.via.bend), ([0.009, 0.009], 0.0));
+        let w = warning.unwrap();
+        assert_eq!(*w.code(), VIA_NO_R);
+        assert_eq!(w.severity(), sc_api::diag::Severity::Warning);
+        assert_eq!(
+            w.message,
+            "the via stacks of the signal wires, from the pin layer `l0` to `l1` (horizontal) \
+             and `l2` (vertical), pass cut layers with no resistance in the library, which \
+             count 0 kOhm: c1"
+        );
+        // A cut layer above the layers of the segments is not read.
+        let mut s = cut_stack();
+        s[5].via_r_kohm = None;
+        assert_eq!(segment_r(&s, None, KNOB).unwrap().1, None);
+    }
+
+    #[test]
+    fn a_segment_layer_without_resistance_is_tim0457() {
+        let mut s = cut_stack();
+        s[4].r_kohm_per_um = None;
+        let e = segment_r(&s, None, KNOB).unwrap_err();
+        assert_eq!(*e.code(), SEGMENT_LAYER_NO_R);
+        assert_eq!(
+            e.message,
+            "routing layer `l2`, the lowest vertical layer of the signal wires, has no \
+             resistance per micron"
+        );
+        // The other layers need none: the pin layer and the upper layer are not read.
+        let mut s = cut_stack();
+        s[0].r_kohm_per_um = None;
+        s[6].r_kohm_per_um = None;
+        s[2].c_ff_per_um = None;
+        assert!(segment_r(&s, None, KNOB).is_ok());
+    }
+
+    #[test]
+    fn no_layer_of_a_direction_is_tim0458() {
+        // Above the pin layer only a horizontal layer.
+        let s = &cut_stack()[..3];
+        let e = segment_r(s, None, KNOB).unwrap_err();
+        assert_eq!(*e.code(), SEGMENT_NO_LAYER);
+        assert_eq!(
+            e.message,
+            "the routing layers of the signal wires have no vertical layer above the lowest \
+             routing layer, which holds the pins (`wire.signal_layer_range` is not set)"
+        );
+        let e = segment_r(&cut_stack(), Some(("l1", "l1")), KNOB).unwrap_err();
+        assert_eq!(*e.code(), SEGMENT_NO_LAYER);
+        assert!(
+            e.message
+                .ends_with("have no vertical layer in `wire.signal_layer_range`"),
             "{}",
             e.message
         );

@@ -535,7 +535,9 @@ pub(crate) fn libs_with_estimated(names: &[&str]) -> LibSet {
         c_ff_per_um: Some(c),
         via_r_kohm: None,
     };
+    // `m0` holds the pins; the wires are on `m1` and `m2`. No cut layer: no via stack.
     l.layers = vec![
+        routing("m0", Direction::Vertical, 0.02, 0.2),
         routing("m1", Direction::Horizontal, 0.01, 0.1),
         routing("m2", Direction::Vertical, 0.02, 0.2),
     ];

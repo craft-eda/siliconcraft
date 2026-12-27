@@ -165,7 +165,10 @@ fn a_kit_without_detour_factors_gets_the_note_and_the_knob_gives_them() {
     let env = ctx.env(lut);
     assert_eq!(env.unit_at(false, 10.0, 16, None).unwrap(), ctx.unit);
     let u = env.unit_at(false, 10.0, 20, None).unwrap();
-    assert_eq!((u.h, u.sink), ((0.001 * 1.1, 0.2 * 1.1), ctx.unit.sink));
+    assert_eq!(
+        (u.h, u.via, u.sink_c),
+        ((0.001 * 1.1, 0.2 * 1.1), ctx.unit.via, ctx.unit.sink_c)
+    );
     // A clock net never takes the factor.
     assert_eq!(
         env.unit_at(true, 10.0, 20, None).unwrap(),

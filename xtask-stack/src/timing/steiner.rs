@@ -454,7 +454,8 @@ mod tests {
         UnitRc {
             h: (0.002, 0.1),
             v: (0.004, 0.3),
-            sink: (0.0, 0.0),
+            via: sc_timing::wire::unit_rc::NO_VIA,
+            sink_c: 0.0,
         }
     }
 

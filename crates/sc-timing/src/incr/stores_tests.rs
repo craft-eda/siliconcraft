@@ -556,7 +556,8 @@ fn estimator_entries_are_compared_by_bits() {
     let u = UnitRc {
         h: (0.001, 0.2),
         v: (0.001, 0.2),
-        sink: (0.0, 0.0),
+        via: crate::wire::unit_rc::NO_VIA,
+        sink_c: 0.0,
     };
     let ctx = WireCtx {
         unit: u,
@@ -565,7 +566,6 @@ fn estimator_entries_are_compared_by_bits() {
         knobs: sc_steiner::SteinerKnobs::new(0, 0.3),
         c_table: None,
         detour: None,
-        r_table: None,
         notes: Vec::new(),
         density: None,
     };

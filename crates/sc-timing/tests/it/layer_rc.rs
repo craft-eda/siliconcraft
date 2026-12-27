@@ -40,6 +40,11 @@ const RC: [(f64, f64); 9] = [
     (8.89556E-03, 9.28446E-02),
 ];
 
+/// The resistance in kOhm of one cut of V1 to V9, `set_layer_rc -via` of the same file.
+const VIA: [f64; 9] = [
+    1.72E-02, 1.72E-02, 1.72E-02, 1.18E-02, 1.18E-02, 8.20E-03, 8.20E-03, 6.30E-03, 6.30E-03,
+];
+
 fn file(name: &str) -> SourceFile {
     let path = sc_testdata::asap7().join(name);
     SourceFile {
@@ -59,10 +64,14 @@ fn tech_rc() -> TechRc {
                 capacitance_ff_per_um: c,
             })
             .collect(),
-        vias: vec![ViaRc {
-            layer: "V1".into(),
-            resistance_kohm: 1.72E-02,
-        }],
+        vias: VIA
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| ViaRc {
+                layer: format!("V{}", i + 1),
+                resistance_kohm: r,
+            })
+            .collect(),
     }
 }
 
@@ -274,10 +283,20 @@ fn steiner_timing_runs_on_asap7_with_the_parameter_and_gives_the_values() {
         .net_parasitics(&sc_db::DesignPlacement::new(&snap))
         .unwrap()
         .unwrap();
-    assert_eq!(p.unit.h, mean(4, true));
-    assert_eq!(p.unit.v, mean(4, false));
-    // Without a clock estimate the clock nets use the signal values.
-    assert_eq!(p.clock_unit, Some(p.unit));
+    // The capacitance is the mean of the range. The resistance is that of the lowest layer of
+    // each direction in the range, M2 and M1; M1 holds the pins, so a vertical wire needs no
+    // stack and a horizontal one and a bend pass V1.
+    assert_eq!(p.unit.h, (RC[1].0, mean(4, true).1));
+    assert_eq!(p.unit.v, (RC[0].0, mean(4, false).1));
+    assert_eq!((p.unit.via.pin, p.unit.via.bend), ([VIA[0], 0.0], VIA[0]));
+    // Without a clock estimate the clock nets use the rates of the signal wires, with no via.
+    assert_eq!(
+        p.clock_unit,
+        Some(sc_timing::wire::unit_rc::UnitRc {
+            via: sc_timing::wire::unit_rc::NO_VIA,
+            ..p.unit
+        })
+    );
     assert_ne!(p.nets.len(), 0);
 }
 
@@ -289,10 +308,24 @@ fn without_the_parameter_the_lef_gives_tim0403() {
 }
 
 #[test]
-fn a_layer_with_neither_source_stays_tim0403() {
-    // No `wire.signal_layer_range` takes every routing layer, `Pad` too, which the parameter
-    // does not name.
-    let e = timer(with_rc(), &[], &[]).err().unwrap();
+fn without_a_range_the_segments_are_on_the_lowest_layers_above_the_pins() {
+    // No `wire.signal_layer_range`: the resistance is that of M2 and M3, the lowest layers above
+    // M1, with the stacks through V1 and V2, and the capacitance is the table of the kit. The
+    // layer `Pad`, which the parameter does not name, is not read.
+    let (t, snap) = timer(with_rc(), &[], &[]).unwrap();
+    let p = t
+        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+        .unwrap()
+        .unwrap();
+    assert_eq!((p.unit.h.0, p.unit.v.0), (RC[1].0, RC[2].0));
+    assert_eq!(p.unit.via.pin, [VIA[0], VIA[0] + VIA[1]]);
+    assert_eq!(p.unit.via.bend, VIA[1]);
+    // The capacitance alone from the layers, with no table, still needs every routing layer.
+    let w = WireKnobs {
+        signal_c_table: "none".to_owned(),
+        ..WireKnobs::default()
+    };
+    let e = timer_with(with_rc(), true, &w).err().unwrap();
     assert_eq!(e.code().as_str(), "TIM0403");
     assert!(e.message.contains("`Pad`"), "{}", e.message);
 }
@@ -309,9 +342,9 @@ fn the_range_of_the_rc_rows_leaves_pad_out() {
         .net_parasitics(&sc_db::DesignPlacement::new(&snap))
         .unwrap()
         .unwrap();
-    assert_eq!(p.unit.h, mean(9, true));
-    assert_eq!(p.unit.v, mean(9, false));
-    // A range can leave out the lowest layers: M3 to M9.
+    assert_eq!(p.unit.h, (RC[1].0, mean(9, true).1));
+    assert_eq!(p.unit.v, (RC[0].0, mean(9, false).1));
+    // A range can leave out the lowest layers: M3 to M9. The segments are on M4 and M3.
     let (t, snap) = timer(with_rc(), &["M3", "M9"], &[]).unwrap();
     let p = t
         .net_parasitics(&sc_db::DesignPlacement::new(&snap))
@@ -331,8 +364,10 @@ fn the_range_of_the_rc_rows_leaves_pad_out() {
             v.iter().map(|x| x.1).sum::<f64>() / k,
         )
     };
-    assert_eq!(p.unit.h, of(true));
-    assert_eq!(p.unit.v, of(false));
+    assert_eq!(p.unit.h, (RC[3].0, of(true).1));
+    assert_eq!(p.unit.v, (RC[2].0, of(false).1));
+    assert_eq!(p.unit.via.pin, [VIA[0] + VIA[1] + VIA[2], VIA[0] + VIA[1]]);
+    assert_eq!(p.unit.via.bend, VIA[2]);
 }
 
 #[test]
@@ -544,21 +579,14 @@ fn a_value_and_a_layer_range_for_one_kind_is_tim0418() {
 }
 
 #[test]
-fn only_one_of_resistance_and_capacitance_is_tim0413() {
-    // Without the table of the kit, which would give the capacitance.
+fn only_one_of_the_clock_resistance_and_capacitance_is_tim0413() {
+    // The signal knobs are independent: the resistance alone leaves the capacitance to its
+    // source, here the table of the kit.
     let w = WireKnobs {
         signal_r_kohm_per_um: SIGNAL.0,
-        signal_c_table: "none".to_owned(),
         ..WireKnobs::default()
     };
-    let e = timer_with(with_rc(), true, &w).err().unwrap();
-    assert_eq!(e.code().as_str(), "TIM0413");
-    assert!(
-        e.message
-            .contains("`wire.signal_r_kohm_per_um` is set and `wire.signal_c_ff_per_um` is not"),
-        "{}",
-        e.message
-    );
+    timer_with(with_rc(), true, &w).unwrap();
     let w = WireKnobs {
         clock_c_ff_per_um: CLOCK.1,
         ..WireKnobs::default()
@@ -614,26 +642,25 @@ fn a_buffer_on_a_clock_net_with_another_unit_rc_is_tim0606() {
     };
     // The same RC for both kinds, and no detour factor on the signal nets: the move is
     // evaluated.
-    let same = WireKnobs {
-        signal_layer_range: range(&["M1", "M3"]),
-        signal_detour_by_sinks: vec!["1:1".to_owned()],
+    let rate = WireKnobs {
+        signal_r_kohm_per_um: SIGNAL.0,
+        signal_c_ff_per_um: SIGNAL.1,
         ..WireKnobs::default()
+    };
+    let same = WireKnobs {
+        signal_detour_by_sinks: vec!["1:1".to_owned()],
+        ..rate.clone()
     };
     run(&same).unwrap();
     // Another clock RC: the cone would time the new nets with the signal RC.
     let split = WireKnobs {
-        signal_layer_range: range(&["M1", "M3"]),
-        signal_detour_by_sinks: vec!["1:1".to_owned()],
         clock_layer_range: range(&["M1", "M8"]),
-        ..WireKnobs::default()
+        ..same.clone()
     };
     let e = run(&split).err().unwrap();
     assert_eq!(e.code().as_str(), "TIM0606");
     // The detour factors of the kit on the signal nets: the clock net has none.
-    let detoured = WireKnobs {
-        signal_layer_range: range(&["M1", "M3"]),
-        ..WireKnobs::default()
-    };
+    let detoured = rate;
     let d = run(&detoured).err().unwrap();
     assert_eq!(d.code().as_str(), "TIM0606");
     assert!(
@@ -646,6 +673,15 @@ fn a_buffer_on_a_clock_net_with_another_unit_rc_is_tim0606() {
         "{}",
         e.message
     );
+    // The via stacks of the resistance per segment are on the signal nets only.
+    let stacks = WireKnobs {
+        signal_layer_range: range(&["M1", "M3"]),
+        signal_detour_by_sinks: vec!["1:1".to_owned()],
+        ..WireKnobs::default()
+    };
+    let s = run(&stacks).err().unwrap();
+    assert_eq!(s.code().as_str(), "TIM0606");
+    assert!(s.message.contains("have via stacks"), "{}", s.message);
     // An explicit clock RC that differs from the signal one too.
     let e = run(&explicit()).err().unwrap();
     assert_eq!(e.code().as_str(), "TIM0606");

@@ -336,11 +336,14 @@ pub enum Command {
     /// that run in CI when none is named; Ibex needs `nix develop .#synth`.
     #[command(disable_help_flag = true)]
     ViewBench(Forward),
-    /// Fit the wire knobs of signal nets (rate and sink stub of the capacitance, rate or rate by
-    /// length and sink stub of the resistance) per net to a reference SPEF, and judge the fit on
-    /// results not used for it.
+    /// Fit the capacitance knobs of signal nets (rate and sink stub) per net to a reference
+    /// SPEF, and judge the fit on results not used for it.
     #[command(disable_help_flag = true)]
     WireRcFit(Forward),
+    /// Compare two SPEF files of one placed design per sink: the resistance of the path from
+    /// the driver and the Elmore delay, the estimate over the reference, by sink count.
+    #[command(disable_help_flag = true)]
+    WireSinks(Forward),
     /// Write the table of the nets of a routed and extracted design that `wire-fit` reads (sinks,
     /// Steiner length, routed length, extracted capacitance), from its checkpoint or from its
     /// SPEF and DEF files.
@@ -522,6 +525,7 @@ fn run_command(cli: Cli) -> Result<()> {
         Command::Bench(f) => stack::forward("bench", &f.args),
         Command::SatBudget(f) => stack::forward("sat-budget", &f.args),
         Command::WireRcFit(f) => stack::forward("wire-rc-fit", &f.args),
+        Command::WireSinks(f) => stack::forward("wire-sinks", &f.args),
         Command::WireNets(f) => stack::forward("wire-nets", &f.args),
         Command::Sram(f) => stack::forward("sram", &f.args),
         Command::ViewBench(f) => stack::forward("view-bench", &f.args),
@@ -629,7 +633,7 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(line).is_ok(), "{line:?}");
         }
-        assert_eq!(forwarded().len(), 16, "{:?}", forwarded());
+        assert_eq!(forwarded().len(), 17, "{:?}", forwarded());
     }
 
     #[test]

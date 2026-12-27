@@ -30,7 +30,7 @@ use crate::wire::detour::Detour;
 use crate::wire::elmore::{RcTree, elmore};
 use crate::wire::loops::{Factor, LoopError};
 use crate::wire::pi::{Pi, pi_model, pi_of_moments};
-use crate::wire::unit_rc::{NO_SINK, UnitRc};
+use crate::wire::unit_rc::{NO_VIA, UnitRc, segment_r};
 use crate::wire::{Fallback, NetPin, located_pins};
 
 pub use buftable::{BufMark, BufPiece, BufRef, BufRow, BufTable, BufWireKind, NO_ROW};
@@ -89,14 +89,12 @@ pub struct WireCtx {
     /// The table of the capacitance per um of signal nets by Steiner length, when the kit has
     /// one and no explicit value or layer range replaces it.
     pub c_table: Option<std::sync::Arc<CTable>>,
-    /// The table of the resistance per um of signal nets by Steiner length
-    /// (`wire.signal_r_by_length`), if given.
-    pub r_table: Option<std::sync::Arc<CTable>>,
     /// The detour factors of signal nets by sink count: the knob's, else the kit's, else none
     /// (the factor 1, with the note `TIM0449`).
     pub detour: Option<std::sync::Arc<Detour>>,
     /// The notes of the wire knobs, given by the timer at its build: a kit with no table
-    /// (`TIM0442`), no detour factors (`TIM0449`).
+    /// (`TIM0442`), no detour factors (`TIM0449`), and the warning of cut layers with no
+    /// resistance in the via stacks (`TIM0456`).
     pub notes: Vec<Diagnostic>,
     /// The density term of the capacitance of signal wires (`wire.signal_c_slope_ff`): the
     /// slope and the map of the timer, `None` without a slope. Set when the timer has built the
@@ -114,7 +112,6 @@ impl WireCtx {
             dbu_per_um: self.dbu_per_um,
             knobs: self.knobs,
             c_table: self.c_table.as_deref(),
-            r_table: self.r_table.as_deref(),
             detour: self.detour.as_deref(),
             density: self.density.as_ref(),
             lut,
@@ -142,7 +139,6 @@ impl WireCtx {
             signal_unit(
                 u,
                 self.c_table.as_deref(),
-                self.r_table.as_deref(),
                 self.detour.as_deref(),
                 length_um,
                 sinks,
@@ -152,12 +148,11 @@ impl WireCtx {
     }
 
     /// Whether a signal net can have another unit RC than a net of the clock network that
-    /// takes the signal estimate: a table by length, a detour factor other than 1 or a sink stub,
-    /// or another clock unit.
+    /// takes the signal estimate: a table by length, a detour factor other than 1, via stacks
+    /// or a sink stub, or another clock unit.
     #[must_use]
     pub fn signal_differs_from_clock(&self) -> bool {
         self.c_table.is_some()
-            || self.r_table.is_some()
             || self.detour.as_ref().is_some_and(|d| {
                 d.rows
                     .iter()
@@ -181,8 +176,6 @@ pub struct ParaEnv<'a> {
     pub knobs: SteinerKnobs,
     /// The table of the signal capacitance by Steiner length, if any.
     pub c_table: Option<&'a CTable>,
-    /// The table of the signal resistance by Steiner length, if any.
-    pub r_table: Option<&'a CTable>,
     /// The detour factors of signal nets by sink count, if any.
     pub detour: Option<&'a Detour>,
     /// The density term of the signal capacitance, if any.
@@ -227,7 +220,6 @@ impl ParaEnv<'_> {
         Ok(signal_unit(
             unit,
             self.c_table,
-            self.r_table,
             self.detour,
             length_um,
             sinks,
@@ -272,18 +264,17 @@ fn extra_c(term: Option<&DensityTerm>, over: Option<Rect>) -> f64 {
 
 /// The unit RC of a signal net of Steiner length `length_um` and `sinks` sinks, per um of that
 /// Steiner length. The length the net is expected to have when routed is the Steiner length
-/// times the detour factor of its sink count (`detour`, none is the factor 1); the tables `c`
-/// and `r` are read at that length, and the rates are multiplied by the factor, so the net
-/// carries the resistance and the capacitance of the detoured length. The sink stub is
+/// times the detour factor of its sink count (`detour`, none is the factor 1); the table `c`
+/// is read at that length, and the rates are multiplied by the factor, so the net carries the
+/// resistance and the capacitance of the detoured length. The via stacks and the sink stub are
 /// unchanged. The capacitance per um of the detoured length takes the rise `extra_c` of the
 /// wire density (`slope * rho`, [`density`]) after the table, so a net carries
 /// `(c + slope * rho) * L * factor`; 0 adds nothing, bit for bit. The one place that applies the
-/// detour factor, the tables by length and the density term.
+/// detour factor, the table by length and the density term.
 #[must_use]
 pub fn signal_unit(
     unit: &UnitRc,
     c: Option<&CTable>,
-    r: Option<&CTable>,
     detour: Option<&Detour>,
     length_um: f64,
     sinks: usize,
@@ -297,22 +288,30 @@ pub fn signal_unit(
         u
     };
     match detour {
-        None => with_density(unit.with_table(c, r, length_um)),
+        None => with_density(unit.with_table(c, length_um)),
         Some(d) => {
             let factor = d.factor(sinks);
-            with_density(unit.with_table(c, r, length_um * factor)).detoured(factor)
+            with_density(unit.with_table(c, length_um * factor)).detoured(factor)
         }
     }
 }
 
 /// What the wire models of a timer with the knobs `knobs` and `wire` are built with: the signal
-/// estimate (an explicit RC, or the mean over `wire.signal_layer_range`), the clock estimate and
-/// the tree parameters. The characterisation of the buffered-net model reads the same function,
-/// whatever `timing.wire` says.
+/// estimate, the clock estimate and the tree parameters. The characterisation of the
+/// buffered-net model reads the same function, whatever `timing.wire` says.
+///
+/// The resistance and the capacitance of signal wires have their own sources. The resistance is
+/// `wire.signal_r_kohm_per_um` (a rate per um with no via), else the resistance per segment of
+/// the layers of the library ([`segment_r`]: the lowest horizontal and vertical layer of
+/// `wire.signal_layer_range`, or above the pin layer, and the via stacks between them). The
+/// capacitance is `wire.signal_c_ff_per_um`, else the mean of the layers of
+/// `wire.signal_layer_range`, else the table of the kit by net length, else the mean of every
+/// routing layer.
 ///
 /// # Errors
-/// `TIM0413` to `TIM0418` for the wire knobs; `TIM0403` or `TIM0408` for a signal estimate whose
-/// layers give no unit RC; an invariant error for a library set with no library.
+/// `TIM0414` to `TIM0418` for the wire knobs; `TIM0413` for half a clock pair; `TIM0403` or
+/// `TIM0408` for a capacitance, and `TIM0457` or `TIM0458` for a resistance, that the layers do
+/// not give; an invariant error for a library set with no library.
 pub fn wire_ctx(
     libs: &sc_db::LibSet,
     knobs: &crate::knobs::TimingKnobs,
@@ -329,40 +328,24 @@ pub fn wire_ctx(
         .ok_or_else(|| Diagnostic::new(crate::codes::INVARIANT, "the library set has no library"))?
         .library
         .clone();
-    // The signal estimate: an explicit RC, or the mean over `wire.signal_layer_range`.
     let signal_range = layer_range(SIGNAL_RANGE, &wire.signal_layer_range)?;
     let clock_range = layer_range(CLOCK_RANGE, &wire.clock_layer_range)?;
-    let unset = (-1.0_f64).to_bits();
-    let (r_table, r_knob) = signal_r(wire)?;
-    let r_flat = wire.signal_r_kohm_per_um.to_bits() != unset;
-    // A pair rule error with the table as the resistance that is set has a code of its own
-    // (`TIM0446`, `TIM0447`) and names the table.
-    let name_table = |e: Diagnostic| {
-        if r_table.is_none() {
-            return e;
-        }
-        let code = if *e.code() == crate::codes::WIRE_RC_HALF {
-            crate::codes::WIRE_R_TABLE_HALF
-        } else if *e.code() == crate::codes::WIRE_RC_AND_RANGE {
-            crate::codes::WIRE_R_TABLE_AND_RANGE
-        } else {
-            return e;
-        };
-        Diagnostic::new(
-            code,
-            e.message
-                .replace("`wire.signal_r_kohm_per_um`", &format!("`{R_BY_LENGTH}`")),
-        )
-    };
+    let r_given = UnitRc::explicit_value("signal", "r_kohm_per_um", wire.signal_r_kohm_per_um)?;
+    let c_given = UnitRc::explicit_value("signal", "c_ff_per_um", wire.signal_c_ff_per_um)?;
+    if r_given.is_some() && c_given.is_some() && signal_range.is_some() {
+        // Both values are the user's, so the range would choose nothing.
+        UnitRc::explicit(
+            "signal",
+            wire.signal_r_kohm_per_um,
+            wire.signal_c_ff_per_um,
+            true,
+        )?;
+    }
     // The table of the kit is the default of the capacitance of signal wires. It applies when no
-    // explicit capacitance is given (-1; another negative value is `TIM0414` below), no layer
-    // range chooses the layers of the mean and `wire.signal_c_table` is not `none`: an explicit
-    // capacitance or a layer range takes its place for every length (the precedence the knob
-    // reference states). An explicit or table resistance alone is then allowed: the resistance
-    // is the user's, the capacitance the table's. Without a table the pair rule holds
-    // (`TIM0413`).
-    let c_unset = wire.signal_c_ff_per_um.to_bits() == unset;
-    let kit_table = if c_unset && wire.signal_c_table != "none" {
+    // explicit capacitance is given, no layer range chooses the layers of the mean and
+    // `wire.signal_c_table` is not `none`: an explicit capacitance or a layer range takes its
+    // place for every length (the precedence the knob reference states).
+    let kit_table = if c_given.is_none() && wire.signal_c_table != "none" {
         CTable::for_library(&first.name)?
     } else {
         None
@@ -370,21 +353,6 @@ pub fn wire_ctx(
     let c_table = kit_table.filter(|_| signal_range.is_none());
     let mut notes = Vec::new();
     let detour = signal_detour(wire, &first.name, &mut notes)?;
-    let r_given = r_flat || r_table.is_some();
-    let r_only = c_table.is_some() && r_given;
-    let signal = if r_only {
-        // Only the resistance is explicit; the capacitance 0 stands in until the layer mean
-        // below gives the value the unit keeps for the nets that have no length (clock nets).
-        UnitRc::explicit("signal", r_knob, 0.0, false).map_err(name_table)?
-    } else {
-        UnitRc::explicit(
-            "signal",
-            r_knob,
-            wire.signal_c_ff_per_um,
-            signal_range.is_some(),
-        )
-        .map_err(name_table)?
-    };
     let clock = UnitRc::explicit(
         "clock",
         wire.clock_r_kohm_per_um,
@@ -396,37 +364,45 @@ pub fn wire_ctx(
     let clock_in_use = clock_range
         .map(|r| routing_layers(&first.layers, Some(r), CLOCK_RANGE))
         .transpose()?;
-    let mut unit = match signal {
-        Some(u) if r_only => {
-            // A wire without a length (a planning rate, the clock estimate without knobs of
-            // its own) takes the layer mean. A kit whose layers give none (a routing layer
-            // without RC) takes the last row of the table instead and says so.
-            let (h, v) = lengthless_c(&signal_layers, c_table, &first.name, &mut notes);
-            UnitRc {
-                h: (u.h.0, h),
-                v: (u.v.0, v),
-                sink: NO_SINK,
-            }
+    // The capacitance per um of each direction.
+    let (ch, cv) = match c_given {
+        Some(c) => (c, c),
+        // A wire without a length (a planning rate, the clock estimate without knobs of its
+        // own) takes the layer mean. A kit whose layers give none (a routing layer without RC)
+        // takes the last row of the table instead and says so.
+        None if c_table.is_some() => lengthless_c(&signal_layers, c_table, &first.name, &mut notes),
+        None => {
+            let mean = UnitRc::from_layers(&signal_layers)?;
+            (mean.h.1, mean.v.1)
         }
-        Some(u) => u,
-        None => UnitRc::from_layers(&signal_layers)?,
     };
-    // A net without a length takes the rate of the last row of the resistance table.
-    if let Some(last) = r_table.as_ref().and_then(|t| t.rows.last()) {
-        (unit.h.0, unit.v.0) = (last.rate, last.rate);
-    }
+    // The resistance: the rate of the user, or the segments of the layers.
+    let (rh, rv, via) = if let Some(r) = r_given {
+        (r, r, NO_VIA)
+    } else {
+        let (s, warning) = segment_r(&first.layers, signal_range, SIGNAL_RANGE)?;
+        notes.extend(warning);
+        (s.h, s.v, s.via)
+    };
+    let mut unit = UnitRc {
+        h: (rh, ch),
+        v: (rv, cv),
+        via: NO_VIA,
+        sink_c: 0.0,
+    };
     // The clock mean is made lazily: a layer without RC is an error only when a net of
     // the clock network has a wire model. Without a range or an explicit RC it is the
-    // signal estimate, without the sink stub.
+    // signal estimate, without the via stacks and the sink stub.
     let clock_unit = match (clock, clock_in_use) {
         (Some(u), _) => Ok(u),
         (None, None) => Ok(unit),
         (None, Some(l)) => UnitRc::from_layers(&l),
     };
-    unit.sink = (wire.signal_r_sink_kohm, wire.signal_c_sink_ff);
+    unit.via = via;
+    unit.sink_c = wire.signal_c_sink_ff;
     // A kit with no table says it takes the layer mean, unless the capacitance is the user's
     // choice (explicit, or `wire.signal_c_table = none`).
-    if c_unset && wire.signal_c_table != "none" && kit_table.is_none() {
+    if c_given.is_none() && wire.signal_c_table != "none" && kit_table.is_none() {
         notes.push(no_table(&first.name, &unit));
     }
     slope_note(wire, &first.name, &mut notes)?;
@@ -437,7 +413,6 @@ pub fn wire_ctx(
         dbu_per_um: f64::from(first.dbu_per_micron),
         knobs: crate::wire::steiner_knobs(knobs),
         c_table: c_table.map(|t| std::sync::Arc::new(t.clone())),
-        r_table: r_table.map(std::sync::Arc::new),
         detour: detour.map(std::sync::Arc::new),
         notes,
         density: None,
@@ -584,34 +559,6 @@ fn no_detour(library: &str) -> Diagnostic {
              gives none; signal wires take the factor 1, the length of the minimum Steiner tree"
         ),
     )
-}
-
-/// The knob of the resistance of signal wires by Steiner length.
-const R_BY_LENGTH: &str = "wire.signal_r_by_length";
-
-/// The resistance of signal wires: one rate (`wire.signal_r_kohm_per_um`) or a rate by Steiner
-/// length (`wire.signal_r_by_length`), never both. The table, if any, and the resistance the pair
-/// rules of [`UnitRc::explicit`] read: the knob, or 0 standing in for a table, which counts as a
-/// set resistance.
-///
-/// # Errors
-/// `TIM0444` when both are set; `TIM0445` for a bad row.
-fn signal_r(wire: &crate::knobs::WireKnobs) -> Result<(Option<CTable>, f64), Diagnostic> {
-    let r_table = CTable::by_length(R_BY_LENGTH, &wire.signal_r_by_length)?;
-    if r_table.is_none() {
-        return Ok((None, wire.signal_r_kohm_per_um));
-    }
-    if wire.signal_r_kohm_per_um.to_bits() != (-1.0_f64).to_bits() {
-        return Err(Diagnostic::new(
-            crate::codes::WIRE_R_TWICE,
-            format!(
-                "`wire.signal_r_kohm_per_um` is {} and `{R_BY_LENGTH}` has {} rows; set one of them",
-                wire.signal_r_kohm_per_um,
-                wire.signal_r_by_length.len()
-            ),
-        ));
-    }
-    Ok((r_table, 0.0))
 }
 
 /// The note (`TIM0442`) of a library with no kit table, whose signal wires take the layer mean
@@ -925,12 +872,14 @@ pub fn bounded_wire(
     // Every part of the strip tree takes the larger unit RC of the two directions: only the
     // whole length is a bound of the minimum tree's, not its split between the directions.
     let (r, c) = (unit.h.0.max(unit.v.0), unit.h.1.max(unit.v.1));
-    // The sink stubs: each sink adds its stub capacitance, and the path to a sink its stub
-    // resistance.
+    // The sink stubs: each sink adds its stub capacitance. The via stacks of the longest path:
+    // up from the driver pin, a bend from the trunk onto a line and one onto the stub, and
+    // down to the sink pin, each stack the larger of the two directions.
     #[allow(clippy::cast_precision_loss, reason = "a count of sinks")]
     let sinks = spec.pins.len().saturating_sub(1) as f64;
-    let c_wire = c * strips.length() + unit.sink.1 * sinks;
-    let r_path = r * (strips.path_along + strips.path_across) + unit.sink.0;
+    let c_wire = c * strips.length() + unit.sink_c * sinks;
+    let r_via = 2.0 * unit.via.pin[0].max(unit.via.pin[1]) + 2.0 * unit.via.bend;
+    let r_path = r * (strips.path_along + strips.path_across) + r_via;
     let mut pi = [Pi::lumped(0.0); 2];
     let mut el = [Vec::new(), Vec::new()];
     for rf in Rf::ALL {
@@ -1111,7 +1060,8 @@ mod tree_reach_tests {
         let unit = UnitRc {
             h: (0.1, 0.2),
             v: (0.1, 0.2),
-            sink: (0.0, 0.0),
+            via: NO_VIA,
+            sink_c: 0.0,
         };
         let clock = Ok(unit);
         #[allow(clippy::unwrap_used, reason = "test code")]
@@ -1123,7 +1073,6 @@ mod tree_reach_tests {
             knobs: SteinerKnobs::new(11, 0.45),
             c_table: None,
             detour: None,
-            r_table: None,
             density: None,
             lut,
         };

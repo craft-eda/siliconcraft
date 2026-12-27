@@ -18,16 +18,12 @@
 //! The rows are data (`data/wire_c_<kit>.json`, written by `cargo xtask wire-fit`, with the
 //! runs each row was fitted on). The design page "Extraction" gives the decision and when to
 //! refit. The table is for the data nets only; the estimate of the clock nets never reads it.
-//!
-//! The same table form, with a resistance per um as its rate, is the resistance of signal wires
-//! by Steiner length that a user gives in `wire.signal_r_by_length` ([`CTable::by_length`]): a
-//! kit's values stay in the flow of the site, not in the crate.
 
 use sc_api::diag::Diagnostic;
 use serde_json::Value;
 
 use super::detour::Detour;
-use crate::codes::{INVARIANT, WIRE_BY_LENGTH_ROW};
+use crate::codes::INVARIANT;
 
 /// The tables stored with the crate, one per kit.
 const TABLES: [&str; 2] = [
@@ -41,17 +37,14 @@ pub struct Row {
     /// The length-weighted mean Steiner length in um of the nets of the bin.
     pub anchor_um: f64,
     /// The rate per um of Steiner length at the anchor: the capacitance in fF (the extracted
-    /// capacitance pooled over the nets of the bin, key `c_ff_per_um` of the file) or, for a
-    /// table of the resistance, kOhm.
+    /// capacitance pooled over the nets of the bin, key `c_ff_per_um` of the file).
     pub rate: f64,
 }
 
-/// A table of a rate per um by Steiner length: of the capacitance of one kit, or of the
-/// resistance given by a knob.
+/// A table of a rate per um by Steiner length: the capacitance of one kit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CTable {
-    /// The kit: a library whose name starts with this text uses the table. For a table of a
-    /// knob, the name of the knob.
+    /// The kit: a library whose name starts with this text uses the table.
     pub library: String,
     /// The rows by increasing anchor.
     pub rows: Vec<Row>,
@@ -90,47 +83,6 @@ impl CTable {
         let (a, b) = (rows[hi - 1], rows[hi]);
         let t = (length_um / a.anchor_um).ln() / (b.anchor_um / a.anchor_um).ln();
         (hi - 1, hi, t)
-    }
-
-    /// The table of a list knob `knob` of rows `LENGTH:RATE` (Steiner length in um, rate per
-    /// um), `None` for no row.
-    ///
-    /// # Errors
-    /// `TIM0445` naming the first row that is not two finite numbers split by `:`, or has a
-    /// length that is not above 0 and above the length of the row before it, or a negative rate.
-    pub fn by_length(knob: &str, rows: &[String]) -> Result<Option<CTable>, Diagnostic> {
-        if rows.is_empty() {
-            return Ok(None);
-        }
-        let mut out: Vec<Row> = Vec::with_capacity(rows.len());
-        for (i, text) in rows.iter().enumerate() {
-            let bad = |why: &str| {
-                Diagnostic::new(
-                    WIRE_BY_LENGTH_ROW,
-                    format!("`{knob}` row {i} `{text}`: {why}"),
-                )
-            };
-            let (l, r) = text
-                .split_once(':')
-                .ok_or_else(|| bad("expected LENGTH:RATE"))?;
-            let num = |v: &str| v.trim().parse::<f64>().ok().filter(|x| x.is_finite());
-            let (Some(anchor_um), Some(rate)) = (num(l), num(r)) else {
-                return Err(bad("the length and the rate must be finite numbers"));
-            };
-            if anchor_um <= 0.0 || out.last().is_some_and(|p| p.anchor_um >= anchor_um) {
-                return Err(bad(
-                    "the lengths must be above 0 and increase from row to row",
-                ));
-            }
-            if rate < 0.0 {
-                return Err(bad("the rate must be at least 0"));
-            }
-            out.push(Row { anchor_um, rate });
-        }
-        Ok(Some(CTable {
-            library: knob.to_owned(),
-            rows: out,
-        }))
     }
 
     /// The table of the kit of a library named `library`, if one is stored.
@@ -348,52 +300,6 @@ mod tests {
             );
         }
         assert!(CTable::detour_for_library("another_kit").unwrap().is_none());
-    }
-
-    #[test]
-    fn a_knob_table_reads_its_rows_and_rates_like_the_kit_table() {
-        let rows: Vec<String> = ["4:0.10", " 16 : 0.20", "256:0.30"]
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect();
-        let t = CTable::by_length("wire.signal_r_by_length", &rows)
-            .unwrap()
-            .unwrap();
-        assert_eq!(t.rows, table().rows);
-        assert_eq!(t.library, "wire.signal_r_by_length");
-        assert!((t.rate(8.0) - 0.15).abs() < 1e-12, "{}", t.rate(8.0));
-        assert!(CTable::by_length("k", &[]).unwrap().is_none());
-    }
-
-    #[test]
-    fn a_malformed_knob_row_is_tim0445_naming_the_row() {
-        for (rows, want) in [
-            (vec!["4"], "row 0 `4`: expected LENGTH:RATE"),
-            (
-                vec!["4:x"],
-                "row 0 `4:x`: the length and the rate must be finite",
-            ),
-            (vec!["4:inf"], "must be finite"),
-            (vec!["0:0.1"], "row 0 `0:0.1`: the lengths must be above 0"),
-            (
-                vec!["4:0.1", "4:0.2"],
-                "row 1 `4:0.2`: the lengths must be above 0 and increase",
-            ),
-            (
-                vec!["4:-0.1"],
-                "row 0 `4:-0.1`: the rate must be at least 0",
-            ),
-        ] {
-            let rows: Vec<String> = rows.iter().map(|s| (*s).to_owned()).collect();
-            let e = CTable::by_length("wire.signal_r_by_length", &rows).unwrap_err();
-            assert_eq!(*e.code(), WIRE_BY_LENGTH_ROW);
-            assert!(
-                e.message.starts_with("`wire.signal_r_by_length` "),
-                "{}",
-                e.message
-            );
-            assert!(e.message.contains(want), "{}", e.message);
-        }
     }
 
     #[test]

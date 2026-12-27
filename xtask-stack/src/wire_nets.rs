@@ -39,15 +39,13 @@ use crate::wire_rc_fit::key;
 
 /// The knobs of the lengths: every wire has 1 fF and 1 kOhm per um, no table by length, no sink
 /// stub and the detour factor 1, so the capacitance of a net in fF is its Steiner length in um.
-pub const LENGTH_KNOBS: [&str; 9] = [
+pub const LENGTH_KNOBS: [&str; 7] = [
     "wire.signal_c_ff_per_um=1.0",
     "wire.signal_r_kohm_per_um=1.0",
     "wire.clock_c_ff_per_um=1.0",
     "wire.clock_r_kohm_per_um=1.0",
     "wire.signal_c_table=\"none\"",
     "wire.signal_detour_by_sinks=[\"1:1\"]",
-    "wire.signal_r_by_length=[]",
-    "wire.signal_r_sink_kohm=0.0",
     "wire.signal_c_sink_ff=0.0",
 ];
 
