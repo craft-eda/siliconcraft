@@ -25,6 +25,7 @@
     reason = "the notation of the graph: layers, lines, coordinates, states; indexes below 2^31 inside one window; costs below 2^63"
 )]
 
+use sc_core::dsu::Dsu;
 use sc_core::geom::{Point, Rect};
 use sc_drc::{Class, Engine, Owner};
 
@@ -1710,14 +1711,7 @@ pub(super) fn fix_min_area(
         }
         // Touching rectangles form a polygon.
         let n = rects.len();
-        let mut parent: Vec<usize> = (0..n).collect();
-        fn find(p: &mut [usize], mut a: usize) -> usize {
-            while p[a] != a {
-                p[a] = p[p[a]];
-                a = p[a];
-            }
-            a
-        }
+        let mut parent: Dsu<usize> = Dsu::new(n);
         let mut order: Vec<usize> = (0..n).collect();
         order.sort_unstable_by_key(|&i| (rects[i].0.lo.x, i));
         for (s, &i) in order.iter().enumerate() {
@@ -1726,14 +1720,11 @@ pub(super) fn fix_min_area(
                     break;
                 }
                 if touches(rects[i].0, rects[j].0) {
-                    let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                    if a != b {
-                        parent[a.max(b)] = a.min(b);
-                    }
+                    parent.union(i, j);
                 }
             }
         }
-        let roots: Vec<usize> = (0..n).map(|i| find(&mut parent, i)).collect();
+        let roots: Vec<usize> = (0..n).map(|i| parent.find(i)).collect();
         let mut seen: Vec<usize> = roots.clone();
         seen.sort_unstable();
         seen.dedup();

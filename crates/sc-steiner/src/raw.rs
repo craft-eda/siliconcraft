@@ -5,6 +5,7 @@
 //! both sub-nets until they are joined. Builders return a [`Raw`]; [`Raw::coalesce`] and
 //! [`Raw::prune`] bring it to the form that `root` numbers.
 
+use sc_core::dsu::Dsu;
 use std::collections::BTreeMap;
 
 /// The `id` of a Steiner point.
@@ -159,8 +160,8 @@ impl Raw {
         edges.dedup();
         // Kruskal: the shortest edges first.
         edges.sort_by_key(|&(a, b)| (dist(nodes[ix(a)], nodes[ix(b)]), a, b));
-        let mut dsu = Dsu::new(nodes.len());
-        edges.retain(|&(a, b)| dsu.union(ix(a), ix(b)));
+        let mut dsu: Dsu = Dsu::new(nodes.len());
+        edges.retain(|&(a, b)| dsu.union(a, b));
         edges.sort_unstable();
         self.nodes = nodes;
         self.edges = edges;
@@ -222,35 +223,6 @@ impl Raw {
         edges.sort_unstable();
         self.nodes = nodes;
         self.edges = edges;
-    }
-}
-
-/// Union-find with path halving, for Kruskal.
-pub(super) struct Dsu(Vec<u32>);
-
-impl Dsu {
-    pub(super) fn new(n: usize) -> Self {
-        Self((0..n).map(id32).collect())
-    }
-
-    fn find(&mut self, mut x: usize) -> usize {
-        while ix(self.0[x]) != x {
-            let p = ix(self.0[x]);
-            self.0[x] = self.0[p];
-            x = ix(self.0[x]);
-        }
-        x
-    }
-
-    /// Joins the sets of `a` and `b`; false if they already are one set.
-    pub(super) fn union(&mut self, a: usize, b: usize) -> bool {
-        let (ra, rb) = (self.find(a), self.find(b));
-        if ra == rb {
-            return false;
-        }
-        let (lo, hi) = (ra.min(rb), ra.max(rb));
-        self.0[hi] = id32(lo);
-        true
     }
 }
 

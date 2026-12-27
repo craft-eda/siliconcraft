@@ -24,6 +24,7 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_check::{CheckOpts, CutPoint, OutStatus, check_simulated, comb_cut, pair};
+use sc_core::dsu::Dsu;
 use sc_core::hier_name;
 use sc_core::id::{InstId, ModuleId, NetId, PinId};
 use sc_core::names::NameLookup;
@@ -585,14 +586,6 @@ pub fn grow_with(
     )
 }
 
-fn find(p: &mut [usize], mut x: usize) -> usize {
-    while p[x] != x {
-        p[x] = p[p[x]];
-        x = p[x];
-    }
-    x
-}
-
 /// The connected components of `members` (indices of `gates`, ascending) by gate to gate nets,
 /// as instance lists, ordered by the smallest instance ID.
 fn components(
@@ -604,7 +597,7 @@ fn components(
     siblings: bool,
 ) -> Vec<Vec<InstId>> {
     let pos: BTreeMap<usize, usize> = members.iter().enumerate().map(|(p, &k)| (k, p)).collect();
-    let mut parent: Vec<usize> = (0..members.len()).collect();
+    let mut parent: Dsu<usize> = Dsu::new(members.len());
     // The first member that reads a pair of nets, for `siblings`.
     let mut pair_of: BTreeMap<(u32, u32), usize> = BTreeMap::new();
     for (p, &k) in members.iter().enumerate() {
@@ -618,26 +611,20 @@ fn components(
             for (i, &x) in ins.iter().enumerate() {
                 for &y in &ins[i + 1..] {
                     let q = *pair_of.entry((x, y)).or_insert(p);
-                    let (a, b) = (find(&mut parent, p), find(&mut parent, q));
-                    if a != b {
-                        parent[a.max(b)] = a.min(b);
-                    }
+                    parent.union(p, q);
                 }
             }
         }
         for n in input_nets(d, libs, gates[k].inst) {
             if let Some(q) = driver.get(&n.raw()).and_then(|j| pos.get(j)) {
-                let (a, b) = (find(&mut parent, p), find(&mut parent, *q));
-                if a != b {
-                    // The smaller position stays the root, so the order is the input order.
-                    parent[a.max(b)] = a.min(b);
-                }
+                // The smaller position stays the root, so the order is the input order.
+                parent.union(p, *q);
             }
         }
     }
     let mut by_root: BTreeMap<usize, Vec<InstId>> = BTreeMap::new();
     for (p, &k) in members.iter().enumerate() {
-        let r = find(&mut parent, p);
+        let r = parent.find(p);
         by_root.entry(r).or_default().push(gates[k].inst);
     }
     // Members ascend, so each list ascends and the smallest position of a root is its own.

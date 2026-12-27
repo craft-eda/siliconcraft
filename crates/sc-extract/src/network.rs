@@ -26,12 +26,13 @@
 //! The working set is the shapes, pins and vias of the one net: `O(n)` for `n` shapes, built
 //! and dropped per net.
 
+use sc_core::dsu::Dsu;
 use sc_core::geom::{Dbu, Point, Rect, place_rect, turn_rect};
 use sc_core::id::{LayerId, PinId, SegId, ViaId};
 use sc_db::library::PinUse;
 use sc_db::route_tables::{SegForm, ViaRef};
 use sc_db::{Design, MasterRef, RcNode};
-use sc_drc::antenna::union::{find, pairs_between, pairs_within, union};
+use sc_drc::antenna::union::{pairs_between, pairs_within};
 use sc_drc::extract::{ViaShapes, seg_rect_at};
 
 use crate::{Issue, IssueKind, Tech};
@@ -614,9 +615,7 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
 
     // The pieces of the net: shapes that touch on a layer are joined, the pads of a via and the
     // ends of a connection are joined.
-    let mut parent: Vec<u32> = (0..wires.len())
-        .map(|i| u32::try_from(i).unwrap_or(0))
-        .collect();
+    let mut parent: Dsu = Dsu::new(wires.len());
     let mut order: Vec<usize> = (0..wires.len()).collect();
     order.sort_by_key(|&i| (wires[i].layer.raw(), i));
     let rects: Vec<Rect> = order.iter().map(|&i| wires[i].rect).collect();
@@ -644,11 +643,11 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
     // Vias and connections join first, so that a touching pair is a link only where the rest
     // of the wiring does not join the two already (a resistor loop is not a tree).
     for k in 0..via_uses.len() {
-        union(&mut parent, id(n_wires + 2 * k), id(n_wires + 2 * k + 1));
+        parent.union(id(n_wires + 2 * k), id(n_wires + 2 * k + 1));
     }
     for k in 0..links.len() {
         let base = n_wires + 2 * via_uses.len() + 2 * k;
-        union(&mut parent, id(base), id(base + 1));
+        parent.union(id(base), id(base + 1));
     }
     // First the pairs that share a node (no resistor needed), then the pairs that do not, in
     // order: a pair is a link only where nothing joined the two before.
@@ -659,16 +658,16 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
         keys.push(at_layer(layer, pa));
         keys.push(at_layer(layer, pb));
         if pa == pb {
-            union(&mut parent, id(wa), id(wb));
+            parent.union(id(wa), id(wb));
         } else {
             apart.push((wa, wb, pa, pb));
         }
     }
     for (wa, wb, pa, pb) in apart {
         let layer = wires[wa].layer;
-        let (ra, rb) = (find(&mut parent, id(wa)), find(&mut parent, id(wb)));
+        let (ra, rb) = (parent.find(id(wa)), parent.find(id(wb)));
         if ra != rb {
-            union(&mut parent, ra, rb);
+            parent.union(ra, rb);
             overlap_links.push((at_layer(layer, pa), at_layer(layer, pb)));
         }
     }
@@ -766,12 +765,9 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
             }
         }
         for other in &c[1..] {
-            let (ra, rb) = (
-                find(&mut parent, id(first.2)),
-                find(&mut parent, id(other.2)),
-            );
+            let (ra, rb) = (parent.find(id(first.2)), parent.find(id(other.2)));
             if ra != rb {
-                union(&mut parent, ra, rb);
+                parent.union(ra, rb);
                 keys.push(key_of(other));
                 overlap_links.push((key, key_of(other)));
             }
@@ -910,7 +906,7 @@ pub(crate) fn build(input: &NetShapes<'_>, issues: &mut Vec<Issue>) -> Option<Gr
     }
 
     // One piece or more: the roots of the union-find over the shapes.
-    let mut roots: Vec<u32> = (0..wires.len()).map(|i| find(&mut parent, id(i))).collect();
+    let mut roots: Vec<u32> = (0..wires.len()).map(|i| parent.find(id(i))).collect();
     roots.sort_unstable();
     roots.dedup();
     if roots.len() > 1 {

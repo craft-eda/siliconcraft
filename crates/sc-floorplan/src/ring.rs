@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
+use sc_core::dsu::Dsu;
 use sc_core::geom::{Orient, Rect, sideways};
 use sc_core::id::{InstId, LibCellId, ModuleId};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
@@ -384,22 +385,11 @@ pub fn pairs(boxes: &[Box4]) -> Vec<(usize, usize, i64, i64)> {
 /// when a chain of boxes that touch along an edge joins them.
 #[must_use]
 pub fn runs(boxes: &[Box4]) -> Vec<usize> {
-    let mut parent: Vec<usize> = (0..boxes.len()).collect();
+    let mut parent: Dsu<usize> = Dsu::new(boxes.len());
     for (i, j, _, _) in pairs(boxes) {
-        let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
-        let (lo, hi) = (ri.min(rj), ri.max(rj));
-        parent[hi] = lo;
+        parent.union(i, j);
     }
-    (0..boxes.len()).map(|i| root(&mut parent, i)).collect()
-}
-
-/// The root of `i` in a union-find forest, with path halving.
-fn root(p: &mut [usize], mut i: usize) -> usize {
-    while p[i] != i {
-        p[i] = p[p[i]];
-        i = p[i];
-    }
-    i
+    (0..boxes.len()).map(|i| parent.find(i)).collect()
 }
 
 /// The errors a collected ring that cannot be finished gives, first one: a rule or pad that is

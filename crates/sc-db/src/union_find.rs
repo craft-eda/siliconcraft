@@ -40,3 +40,35 @@ pub fn union(p: &[AtomicU32], a: u32, b: u32) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{find, union};
+    use rayon::prelude::*;
+    use std::sync::atomic::AtomicU32;
+
+    fn parents(n: u32) -> Vec<AtomicU32> {
+        (0..n).map(AtomicU32::new).collect()
+    }
+
+    #[test]
+    fn a_union_links_to_the_lowest_node_whatever_the_order() {
+        let p = parents(6);
+        union(&p, 4, 5);
+        union(&p, 2, 5);
+        union(&p, 3, 3);
+        union(&p, 0, 2);
+        assert_eq!([5, 4, 3, 1].map(|i| find(&p, i)), [0, 0, 3, 1]);
+    }
+
+    #[test]
+    fn parallel_unions_end_in_one_piece_with_the_lowest_root() {
+        let n = 10_000;
+        let p = parents(n);
+        (1..n)
+            .into_par_iter()
+            .rev()
+            .for_each(|i| union(&p, i - 1, i));
+        assert!((0..n).all(|i| find(&p, i) == 0));
+    }
+}

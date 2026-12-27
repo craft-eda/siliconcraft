@@ -20,11 +20,12 @@
 //! Memory per net: its elements, pins and pieces times the layers it uses, so a task holds at
 //! most the largest net of its range.
 
+use sc_core::dsu::Dsu;
 use sc_core::geom::Rect;
 use sc_db::library::PinAntenna;
 
 use super::tech::{AntennaTech, ModelRule, at_or_below, on_layer, ratio_on_layer};
-use super::union::{find, measure, pairs_between, pairs_within, union};
+use super::union::{measure, pairs_between, pairs_within};
 
 /// A cell pin of a net.
 #[derive(Clone, Copy, Debug)]
@@ -296,7 +297,7 @@ pub fn check_net(t: &AntennaTech, inp: &NetInput, out: &mut Vec<Row>) -> NetStat
     }
     els.sort_by_key(|e| e.pos);
     let n = els.len();
-    let mut parent: Vec<u32> = (0..(n + np) as u32).collect();
+    let mut parent: Dsu = Dsu::new(n + np);
     let npos = t.stack.len();
     let mut start = vec![0usize; npos + 1];
     for e in &els {
@@ -320,29 +321,29 @@ pub fn check_net(t: &AntennaTech, inp: &NetInput, out: &mut Vec<Row>) -> NetStat
         }
         let lib = usize::from(t.stack[pos].lib);
         pairs_within(&rects[a..b], |i, j| {
-            union(&mut parent, (a + i) as u32, (a + j) as u32);
+            parent.union((a + i) as u32, (a + j) as u32);
         });
         if pos > 0 && t.stack[pos - 1].cut != t.stack[pos].cut {
             let (c, d) = (start[pos - 1], start[pos]);
             pairs_between(&rects[c..d], &rects[a..b], |i, j| {
-                union(&mut parent, (c + i) as u32, (a + j) as u32);
+                parent.union((c + i) as u32, (a + j) as u32);
             });
         }
         for (i, e) in els[a..b].iter().enumerate() {
             if e.pin != NONE {
                 active[e.pin as usize] = true;
-                union(&mut parent, (a + i) as u32, n as u32 + e.pin);
+                parent.union((a + i) as u32, n as u32 + e.pin);
             }
         }
         // The pieces: the elements of this layer by root, against the pins by root.
         roots.clear();
         for i in a..b {
-            roots.push((find(&mut parent, i as u32), i as u32));
+            roots.push((parent.find(i as u32), i as u32));
         }
         roots.sort_unstable();
         pin_roots.clear();
         for (k, _) in active.iter().enumerate().filter(|a| *a.1) {
-            pin_roots.push((find(&mut parent, (n + k) as u32), k as u32));
+            pin_roots.push((parent.find((n + k) as u32), k as u32));
         }
         pin_roots.sort_unstable();
         let mut r = 0;

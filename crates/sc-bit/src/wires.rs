@@ -128,6 +128,7 @@ pub(crate) fn member_row(m: WireMember) -> (u8, u32, u32) {
 
 use std::collections::BTreeMap;
 
+use sc_core::dsu::Dsu;
 use sc_core::id::LibCellId;
 
 use crate::ids::{BModuleId, BStrId};
@@ -246,7 +247,7 @@ impl BitIr {
 struct FlatNodes {
     index: BTreeMap<String, usize>,
     names: Vec<(String, bool)>,
-    parent: Vec<usize>,
+    parent: Dsu<usize>,
 }
 
 impl FlatNodes {
@@ -257,32 +258,21 @@ impl FlatNodes {
         let i = self.names.len();
         self.index.insert(name.to_owned(), i);
         self.names.push((name.to_owned(), leaf));
-        self.parent.push(i);
-    }
-
-    fn find(&mut self, mut i: usize) -> usize {
-        while self.parent[i] != i {
-            self.parent[i] = self.parent[self.parent[i]];
-            i = self.parent[i];
-        }
-        i
+        self.parent.push();
     }
 
     fn union(&mut self, a: &str, b: &str) {
         let (Some(a), Some(b)) = (self.index.get(a).copied(), self.index.get(b).copied()) else {
             return;
         };
-        let (ra, rb) = (self.find(a), self.find(b));
-        if ra != rb {
-            self.parent[rb] = ra;
-        }
+        self.parent.union_keep(a, b);
     }
 
     fn groups(&mut self) -> Vec<Vec<String>> {
         let mut by_root: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         for i in 0..self.names.len() {
             if self.names[i].1 {
-                let r = self.find(i);
+                let r = self.parent.find(i);
                 by_root.entry(r).or_default().push(self.names[i].0.clone());
             }
         }

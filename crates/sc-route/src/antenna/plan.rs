@@ -35,6 +35,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::Arc;
 
+use sc_core::dsu::Dsu;
 use sc_core::geom::{Dbu, Point, Rect};
 use sc_drc::antenna::net::{NetInput, Row, check_net};
 use sc_drc::antenna::union::{pairs_between, pairs_within};
@@ -717,14 +718,14 @@ impl Planner<'_, '_> {
     /// metal above and below it, the shapes of one pin).
     fn components(&self, st: &State) -> usize {
         let g = self.graph(st);
-        let mut parent: Vec<u32> = (0..g.nodes.len() as u32).collect();
+        let mut parent: Dsu = Dsu::new(g.nodes.len());
         for (i, row) in g.adj.iter().enumerate() {
             for &j in row {
-                sc_drc::antenna::union::union(&mut parent, i as u32, j);
+                parent.union(i as u32, j);
             }
         }
         (0..parent.len() as u32)
-            .filter(|&i| sc_drc::antenna::union::find(&mut parent, i) == i)
+            .filter(|&i| parent.find(i) == i)
             .count()
     }
 

@@ -47,6 +47,7 @@ pub mod plane;
 
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
+use sc_core::dsu::Dsu;
 use sc_grid::capacity::TRACK_FRAC_BITS;
 use sc_kernel::{Job, try_map};
 
@@ -172,22 +173,13 @@ fn net_of(cells: &[(GIdx, GIdx)], edges: &[[u32; 2]], pins: usize, nx: usize) ->
     }
     // Merging nodes of one `GCell` can close a cycle; a segment that joins two nodes already
     // joined is left out, so the segments form a tree on the nodes.
-    let mut root: Vec<usize> = (0..nodes.len()).collect();
-    let find = |root: &mut Vec<usize>, mut x: usize| {
-        while root[x] != x {
-            root[x] = root[root[x]];
-            x = root[x];
-        }
-        x
-    };
+    let mut root: Dsu<usize> = Dsu::new(nodes.len());
     let mut tps: Vec<Tp> = Vec::new();
     for &[a, b] in edges {
         let (a, b) = (of[a as usize], of[b as usize]);
-        let (ra, rb) = (find(&mut root, a), find(&mut root, b));
-        if ra == rb {
+        if !root.union(a, b) {
             continue;
         }
-        root[ra] = rb;
         tps.push(Tp {
             a,
             b,

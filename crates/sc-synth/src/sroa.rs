@@ -58,6 +58,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
+use sc_core::dsu::Dsu;
 use sc_core::id::DpRegionId;
 use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
@@ -335,7 +336,7 @@ fn splits(ir: &WordIr, op: OpId) -> bool {
 #[derive(Default)]
 struct Webs {
     at: BTreeMap<u32, usize>,
-    parent: Vec<usize>,
+    dsu: Dsu<usize>,
 }
 
 impl Webs {
@@ -343,27 +344,9 @@ impl Webs {
         if let Some(i) = self.at.get(&v.raw()) {
             return *i;
         }
-        let i = self.parent.len();
-        self.parent.push(i);
+        let i = self.dsu.push();
         self.at.insert(v.raw(), i);
         i
-    }
-
-    fn find(&mut self, mut i: usize) -> usize {
-        while self.parent[i] != i {
-            self.parent[i] = self.parent[self.parent[i]];
-            i = self.parent[i];
-        }
-        i
-    }
-
-    fn union(&mut self, a: usize, b: usize) {
-        let (ra, rb) = (self.find(a), self.find(b));
-        if ra != rb {
-            // The lower index stays the root, so the order of the webs is the module's.
-            let (lo, hi) = (ra.min(rb), ra.max(rb));
-            self.parent[hi] = lo;
-        }
     }
 }
 
@@ -391,14 +374,14 @@ pub fn scan_module(ir: &WordIr, m: WModuleId) -> Vec<WebSeed> {
         let first = webs.id(arrays[0]);
         for a in &arrays[1..] {
             let j = webs.id(*a);
-            webs.union(first, j);
+            webs.dsu.union(first, j);
         }
         touched.push((*op, arrays));
     }
     let mut by_root: BTreeMap<usize, (Vec<OpId>, bool, u64)> = BTreeMap::new();
     for (op, arrays) in &touched {
         let i = webs.id(arrays[0]);
-        let root = webs.find(i);
+        let root = webs.dsu.find(i);
         let e = by_root.entry(root).or_insert((Vec::new(), false, 0));
         e.0.push(*op);
         e.1 |= splits(ir, *op);

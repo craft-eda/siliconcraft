@@ -35,6 +35,7 @@
 
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
+use sc_core::dsu::Dsu;
 use sc_core::geom::{Point, Rect};
 
 use super::graph::Kit;
@@ -360,14 +361,6 @@ fn corners(kit: &Kit<'_>, w: &TaWire) -> (Point, Point) {
     }
 }
 
-fn find(p: &mut [u32], mut a: u32) -> u32 {
-    while p[a as usize] != a {
-        p[a as usize] = p[p[a as usize] as usize];
-        a = p[a as usize];
-    }
-    a
-}
-
 /// The sub-nets of a net in the clip `win`: one per connected part of its guide cells in the
 /// clip that has two terminals or more.
 pub(super) fn sub_nets(kit: &Kit<'_>, n: &NetIn<'_>, win: &RWin) -> Vec<SubNet> {
@@ -386,7 +379,7 @@ pub(super) fn sub_nets(kit: &Kit<'_>, n: &NetIn<'_>, win: &RWin) -> Vec<SubNet> 
         return Vec::new();
     }
     let index = |c: (u8, u16, u16)| cells.binary_search(&c).ok();
-    let mut parent: Vec<u32> = (0..cells.len() as u32).collect();
+    let mut parent: Dsu = Dsu::new(cells.len());
     // Guide rectangles that meet in the plane, on any layer, along an edge or at a corner, are one
     // part.
     let mut flat: Vec<((u16, u16), u32)> = cells
@@ -405,16 +398,11 @@ pub(super) fn sub_nets(kit: &Kit<'_>, n: &NetIn<'_>, win: &RWin) -> Vec<SubNet> 
             let s0 = flat.partition_point(|e| e.0 < key);
             let s1 = flat.partition_point(|e| e.0 <= key);
             for &(_, j) in &flat[s0..s1] {
-                let (a, b) = (find(&mut parent, i as u32), find(&mut parent, j));
-                if a != b {
-                    parent[a.max(b) as usize] = a.min(b);
-                }
+                parent.union(i as u32, j);
             }
         }
     }
-    let roots: Vec<u32> = (0..cells.len() as u32)
-        .map(|c| find(&mut parent, c))
-        .collect();
+    let roots: Vec<u32> = (0..cells.len() as u32).map(|c| parent.find(c)).collect();
     let mut order: Vec<u32> = roots.clone();
     order.sort_unstable();
     order.dedup();

@@ -7,6 +7,7 @@
 //! by the core gets its next route, until a model is found or no assumption is left.
 
 use sc_api::diag::Diagnostic;
+use sc_core::dsu::Dsu;
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver, Var};
 
@@ -34,15 +35,6 @@ pub struct Selected {
     pub solved_components: u32,
     /// The solver calls.
     pub calls: u64,
-}
-
-fn root(p: &mut [u32], mut i: u32) -> u32 {
-    while p[i as usize] != i {
-        let g = p[p[i as usize] as usize];
-        p[i as usize] = g;
-        i = g;
-    }
-    i
 }
 
 /// Solves `s`. The result is the same on every run: the solver is deterministic and components
@@ -75,17 +67,14 @@ pub fn select(s: &Problem, job: &Job) -> Result<Selected, Diagnostic> {
         }
     }
     // Components over the pins joined by a conflict; a pin's routes share its component.
-    let mut parent: Vec<u32> = (0..u32::try_from(npins).unwrap_or(none)).collect();
+    let mut parent: Dsu = Dsu::new(npins);
     let mut dirty = vec![false; npins];
     for &(a, b) in &s.edges {
         let (pa, pb) = (pin_of[a as usize], pin_of[b as usize]);
         if pa == none || pb == none {
             continue;
         }
-        let (x, y) = (root(&mut parent, pa), root(&mut parent, pb));
-        if x != y {
-            parent[x.max(y) as usize] = x.min(y);
-        }
+        parent.union(pa, pb);
     }
     for &(a, b) in &s.edges {
         if pin_of[a as usize] != none
@@ -93,7 +82,7 @@ pub fn select(s: &Problem, job: &Job) -> Result<Selected, Diagnostic> {
             && pos_of[a as usize] == 0
             && pos_of[b as usize] == 0
         {
-            let r = root(&mut parent, pin_of[a as usize]);
+            let r = parent.find(pin_of[a as usize]);
             dirty[r as usize] = true;
         }
     }
@@ -102,7 +91,7 @@ pub fn select(s: &Problem, job: &Job) -> Result<Selected, Diagnostic> {
     }
     let mut comp_pins: Vec<(u32, u32)> = Vec::new();
     for pin in 0..u32::try_from(npins).unwrap_or(none) {
-        let r = root(&mut parent, pin);
+        let r = parent.find(pin);
         if dirty[r as usize] {
             comp_pins.push((r, pin));
         }
@@ -113,7 +102,7 @@ pub fn select(s: &Problem, job: &Job) -> Result<Selected, Diagnostic> {
         if pa == none || pb == none {
             continue;
         }
-        let r = root(&mut parent, pa);
+        let r = parent.find(pa);
         if dirty[r as usize] {
             comp_edges.push((r, a, b));
         }

@@ -40,6 +40,7 @@ use sc_check::{
     CHK0001, CHK0002, CHK0101, CheckOpts, CheckReport, Cut, CutPoint, Hint, HintCounts, PairIndex,
     Pairs, SeqPin, check_comb_outputs, comb_cut,
 };
+use sc_core::dsu::Dsu;
 use sc_core::hier_name;
 use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId};
 use sc_core::names::NameLookup;
@@ -2949,14 +2950,7 @@ fn join_equal_outputs(
             .filter(|d| d.len() == drivers.len());
         // Ports in one class: equal driver in the Word IR or in the netlist module (closed
         // under both).
-        let mut class: Vec<usize> = (0..drivers.len()).collect();
-        let find = |class: &mut Vec<usize>, mut k: usize| {
-            while class[k] != k {
-                class[k] = class[class[k]];
-                k = class[k];
-            }
-            k
-        };
+        let mut class: Dsu<usize> = Dsu::new(drivers.len());
         let callee_name = gold.module_name(callee).to_owned();
         for ds in std::iter::once(&drivers).chain(net_drivers.as_ref()) {
             let mut first: BTreeMap<u32, usize> = BTreeMap::new();
@@ -2970,9 +2964,8 @@ fn join_equal_outputs(
                 }
                 match first.get(d) {
                     Some(&f) => {
-                        let (a, b) = (find(&mut class, f), find(&mut class, k));
                         // The lowest port stays the root.
-                        class[a.max(b)] = a.min(b);
+                        class.union(f, k);
                     }
                     None => {
                         first.insert(*d, k);
@@ -2981,7 +2974,7 @@ fn join_equal_outputs(
             }
         }
         for k in 0..drivers.len() {
-            let f = find(&mut class, k);
+            let f = class.find(k);
             if f != k {
                 joins_g.push((g[k].1, g[f].1));
                 joins_i.push((i[k].1, i[f].1));

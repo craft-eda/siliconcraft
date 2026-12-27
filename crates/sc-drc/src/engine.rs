@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sc_api::diag::Diagnostic;
+use sc_core::dsu::Dsu;
 use sc_core::geom::{Point, Rect};
 use sc_kernel::{for_chunks_mut, for_ranges_mut, map_range, sort_by_key, try_map};
 
@@ -144,16 +145,6 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The union-find root of `i`.
-fn root(p: &mut [u32], mut i: u32) -> u32 {
-    while p[i as usize] != i {
-        let g = p[p[i as usize] as usize];
-        p[i as usize] = g;
-        i = g;
-    }
-    i
-}
-
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -176,19 +167,13 @@ pub(crate) fn components(shapes: &[Shape], run: &[u32], cut: bool) -> Vec<Vec<u3
         return out;
     }
     let n = run.len();
-    let mut parent: Vec<u32> = (0..n as u32).collect();
-    let join = |parent: &mut Vec<u32>, a: u32, b: u32| {
-        let (x, y) = (root(parent, a), root(parent, b));
-        if x != y {
-            parent[x.max(y) as usize] = x.min(y);
-        }
-    };
+    let mut parent: Dsu = Dsu::new(n);
     let rect_of = |k: u32| shapes[run[k as usize] as usize].rect;
     if n <= 32 {
         for a in 0..n as u32 {
             for b in a + 1..n as u32 {
                 if meets(rect_of(a), rect_of(b)) {
-                    join(&mut parent, a, b);
+                    parent.union(a, b);
                 }
             }
         }
@@ -229,7 +214,7 @@ pub(crate) fn components(shapes: &[Shape], run: &[u32], cut: bool) -> Vec<Vec<u3
             for i in a..b {
                 for j in i + 1..b {
                     if meets(rect_of(keys[i].1), rect_of(keys[j].1)) {
-                        join(&mut parent, keys[i].1, keys[j].1);
+                        parent.union(keys[i].1, keys[j].1);
                     }
                 }
             }
@@ -239,7 +224,7 @@ pub(crate) fn components(shapes: &[Shape], run: &[u32], cut: bool) -> Vec<Vec<u3
     let mut groups: Vec<(u32, Vec<u32>)> = Vec::new();
     let mut slot: Vec<u32> = vec![u32::MAX; n];
     for k in 0..n as u32 {
-        let r = root(&mut parent, k);
+        let r = parent.find(k);
         if slot[r as usize] == u32::MAX {
             slot[r as usize] = groups.len() as u32;
             groups.push((k, Vec::new()));

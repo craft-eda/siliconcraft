@@ -9,6 +9,7 @@
 //! Memory is one node per op and one edge per operand, so the graph of a module is the size of
 //! the module and nothing in it depends on the design.
 
+use sc_core::dsu::Dsu;
 use sc_word::{OpId, OpKind, ValueId, ValueRank, WModuleId, WordIr};
 
 /// One module as a dense graph.
@@ -131,7 +132,7 @@ impl ModGraph {
 /// would close a loop. Only roots are looked at; the members of a root are the original nodes
 /// that were merged into it.
 pub(super) struct Contract {
-    parent: Vec<u32>,
+    parent: Dsu,
     members: Vec<Vec<u32>>,
     /// Edges that the sharing adds: from the producer of an operand or of a select to the
     /// shared operator.
@@ -145,9 +146,7 @@ pub(super) struct Contract {
 impl Contract {
     pub(super) fn new(n: usize) -> Contract {
         Contract {
-            parent: (0..n)
-                .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
-                .collect(),
+            parent: Dsu::new(n),
             members: vec![Vec::new(); n],
             extra: vec![Vec::new(); n],
             stamp: vec![0; n],
@@ -156,13 +155,8 @@ impl Contract {
         }
     }
 
-    pub(super) fn find(&mut self, mut x: u32) -> u32 {
-        while self.parent[x as usize] != x {
-            let up = self.parent[self.parent[x as usize] as usize];
-            self.parent[x as usize] = up;
-            x = up;
-        }
-        x
+    pub(super) fn find(&mut self, x: u32) -> u32 {
+        self.parent.find(x)
     }
 
     /// Merges `nodes` into one root and returns it. The root is the lowest node.
@@ -174,7 +168,7 @@ impl Contract {
         for r in &roots[1..] {
             let mine = std::mem::take(&mut self.members[*r as usize]);
             let extra = std::mem::take(&mut self.extra[*r as usize]);
-            self.parent[*r as usize] = root;
+            self.parent.union(root, *r);
             self.members[root as usize].push(*r);
             self.members[root as usize].extend(mine);
             self.extra[root as usize].extend(extra);

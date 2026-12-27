@@ -101,6 +101,7 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_api::progress::route_detailed_iter;
+use sc_core::dsu::Dsu;
 use sc_core::geom::{Point, Rect};
 use sc_db::library::LayerKind;
 
@@ -749,31 +750,18 @@ fn split_plan(kit: &Kit<'_>, input: &DetailedInput, p: &RipPlan) -> Vec<RipPlan>
         items.push(seg(b, v.at, v.at));
         items.push(seg(b + 1, v.at, v.at));
     }
-    let mut parent: Vec<usize> = (0..items.len()).collect();
-    fn find(p: &mut [usize], mut a: usize) -> usize {
-        while p[a] != a {
-            p[a] = p[p[a]];
-            a = p[a];
-        }
-        a
-    }
-    let join = |parent: &mut Vec<usize>, a: usize, b: usize| {
-        let (a, b) = (find(parent, a), find(parent, b));
-        if a != b {
-            parent[a.max(b)] = a.min(b);
-        }
-    };
+    let mut parent: Dsu<usize> = Dsu::new(items.len());
     for k in 0..p.via_parts.len() {
-        join(&mut parent, nw + 2 * k, nw + 2 * k + 1);
+        parent.union(nw + 2 * k, nw + 2 * k + 1);
     }
     for a in 0..items.len() {
         for b in a + 1..items.len() {
             if items[a].0 == items[b].0 && touches(items[a].1, items[b].1) {
-                join(&mut parent, a, b);
+                parent.union(a, b);
             }
         }
     }
-    let comp: Vec<usize> = (0..items.len()).map(|k| find(&mut parent, k)).collect();
+    let comp: Vec<usize> = (0..items.len()).map(|k| parent.find(k)).collect();
     let mut roots: Vec<usize> = comp.clone();
     roots.sort_unstable();
     roots.dedup();
@@ -995,22 +983,9 @@ fn parts_and_metal(
     for &(l, at, _) in terms {
         items.push(seg(l, at, at));
     }
-    let mut parent: Vec<u32> = (0..items.len() as u32).collect();
-    fn find(p: &mut [u32], mut a: u32) -> u32 {
-        while p[a as usize] != a {
-            p[a as usize] = p[p[a as usize] as usize];
-            a = p[a as usize];
-        }
-        a
-    }
-    let union = |p: &mut [u32], a: u32, b: u32| {
-        let (a, b) = (find(p, a), find(p, b));
-        if a != b {
-            p[a.max(b) as usize] = a.min(b);
-        }
-    };
+    let mut parent: Dsu = Dsu::new(items.len());
     for (a, b) in joins {
-        union(&mut parent, a, b);
+        parent.union(a, b);
     }
     // Items that touch share a point, so they share the cell of the point: a grid of about as
     // many cells as items, each item listed in the cells of its extent (a line: one row of
@@ -1054,17 +1029,15 @@ fn parts_and_metal(
                     break;
                 }
                 if touches(ri, rj) {
-                    union(&mut parent, i, b.4);
+                    parent.union(i, b.4);
                 }
             }
         }
         s = e;
     }
-    let mut metal: Vec<u32> = (0..t0).map(|k| find(&mut parent, k as u32)).collect();
+    let mut metal: Vec<u32> = (0..t0).map(|k| parent.find(k as u32)).collect();
     metal.sort_unstable();
-    let roots: Vec<u32> = (t0..items.len())
-        .map(|k| find(&mut parent, k as u32))
-        .collect();
+    let roots: Vec<u32> = (t0..items.len()).map(|k| parent.find(k as u32)).collect();
     let kept = roots
         .iter()
         .map(|r| metal.binary_search(r).is_ok())

@@ -7,6 +7,9 @@
 
 pub mod copy_name;
 pub mod digest;
+pub mod dsu;
+#[cfg(test)]
+mod dsu_tests;
 pub mod fit_name;
 #[cfg(feature = "fuzzy")]
 pub mod fuzzy;

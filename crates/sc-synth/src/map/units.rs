@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeKind};
 use sc_check::{CheckReport, LocalIndex, OutStatus, Pair};
+use sc_core::dsu::Dsu;
 use sc_kernel::{Job, try_map};
 
 /// The default target of a unit, in gates of the cones of both sides.
@@ -62,15 +63,6 @@ impl Plan {
     }
 }
 
-fn find(parent: &mut [u32], mut x: u32) -> u32 {
-    while parent[x as usize] != x {
-        let p = parent[parent[x as usize] as usize];
-        parent[x as usize] = p;
-        x = p;
-    }
-    x
-}
-
 fn is_gate(ir: &BitIr, n: sc_bit::NodeId) -> bool {
     matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor)
 }
@@ -81,7 +73,7 @@ fn claim(
     ir: &BitIr,
     ix: &LocalIndex,
     owner: &mut [u32],
-    parent: &mut [u32],
+    parent: &mut Dsu,
     o: u32,
     root: Lit,
 ) -> u64 {
@@ -99,11 +91,8 @@ fn claim(
             stack.push(a.node());
             stack.push(b.node());
         } else if owner[k] != o {
-            let (x, y) = (find(parent, o), find(parent, owner[k]));
-            if x != y {
-                // The smaller output index stays the root, so groups are found in order.
-                parent[x.max(y) as usize] = x.min(y);
-            }
+            // The smaller output index stays the root, so groups are found in order.
+            parent.union(o, owner[k]);
         }
     }
     cost
@@ -253,7 +242,7 @@ pub fn plan(
     let (mut mg, mut mi) = (Marks::new(gx.len()), Marks::new(ix.len()));
     let mut owner_g = vec![u32::MAX; gx.len()];
     let mut owner_i = vec![u32::MAX; ix.len()];
-    let mut parent: Vec<u32> = (0..u32::try_from(n).unwrap_or(u32::MAX)).collect();
+    let mut parent: Dsu = Dsu::new(n);
     let mut cost = vec![0u64; n];
     for (o, p) in outputs.iter().enumerate() {
         let o32 = u32::try_from(o).unwrap_or(u32::MAX);
@@ -274,7 +263,7 @@ pub fn plan(
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut slot = vec![usize::MAX; n];
     for o in 0..n {
-        let r = find(&mut parent, u32::try_from(o).unwrap_or(0)) as usize;
+        let r = parent.find(u32::try_from(o).unwrap_or(0)) as usize;
         if slot[r] == usize::MAX {
             slot[r] = groups.len();
             groups.push(Vec::new());

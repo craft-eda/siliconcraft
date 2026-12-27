@@ -26,6 +26,7 @@
 use crate::grid::{GIdx, RouteGrid};
 use crate::maze::GVia;
 use crate::pattern::{GridRun, merge_runs};
+use sc_core::dsu::Dsu;
 
 /// What stays of a stored route when its overflowed connections are ripped up.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -77,15 +78,6 @@ struct Edge {
     a: u32,
     b: u32,
     over: bool,
-}
-
-fn find(parent: &mut [u32], mut v: u32) -> u32 {
-    while parent[v as usize] != v {
-        let p = parent[v as usize];
-        parent[v as usize] = parent[p as usize];
-        v = parent[v as usize];
-    }
-    v
 }
 
 /// The parts of the route `runs`, `vias` of a net with pins in the `GCell`s `pins` (pin 0
@@ -274,27 +266,24 @@ pub fn split(
     }
     // The parts: kept edges join their ends and nothing else does. A part with no wire (the
     // stack of vias of a pin alone) or with no pin goes; the pin then is searched for.
-    let mut parent: Vec<u32> = (0..u32::try_from(nn).unwrap_or(0)).collect();
+    let mut parent: Dsu = Dsu::new(nn);
     for (i, e) in edges.iter().enumerate() {
         if keep[i] {
-            let (ra, rb) = (find(&mut parent, e.a), find(&mut parent, e.b));
-            if ra != rb {
-                parent[ra.max(rb) as usize] = ra.min(rb);
-            }
+            parent.union(e.a, e.b);
         }
     }
     let mut has_wire = vec![false; nn];
     let mut has_pin = vec![false; nn];
     for (i, e) in edges.iter().enumerate() {
         if keep[i] {
-            let r = find(&mut parent, e.a) as usize;
+            let r = parent.find(e.a) as usize;
             has_wire[r] |= i < n_wire;
             has_pin[r] |= node_pin[e.a as usize].is_some() || node_pin[e.b as usize].is_some();
         }
     }
     for (i, e) in edges.iter().enumerate() {
         if keep[i] {
-            let r = find(&mut parent, e.a) as usize;
+            let r = parent.find(e.a) as usize;
             keep[i] = has_wire[r] && has_pin[r];
         }
     }
@@ -345,7 +334,7 @@ pub fn split(
     for (v, &on) in live.iter().enumerate() {
         if on {
             let v = u32::try_from(v).unwrap_or(0);
-            member.push((find(&mut parent, v), v));
+            member.push((parent.find(v), v));
         }
     }
     let mut first: Vec<(u32, u32)> = Vec::new();

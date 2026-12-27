@@ -109,6 +109,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use sc_api::diag::Diagnostic;
+use sc_core::dsu::Dsu;
 use sc_core::hier_name::{self, HierPath, SegError};
 use sc_core::id::{DpRegionId, LibCellId};
 use sc_db::{Column, LibSet};
@@ -389,15 +390,6 @@ impl ModLayout {
 /// The key of a node of the wire union: the kind (0 port bit, 1 cell pin, 2 driver, 3 load) and
 /// two numbers.
 type WireKey = (u8, u32, u32);
-
-/// The root of the set of `i` in the union `parent`.
-fn find(parent: &mut [usize], mut i: usize) -> usize {
-    while parent[i] != i {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-    i
-}
 
 /// A member of a wire of a module, by place in its layout, so that the members of each
 /// occurrence are found without a search.
@@ -1967,7 +1959,7 @@ impl<'a> FlatPlan<'a> {
             return Ok(());
         }
         let mut index: BTreeMap<WireKey, usize> = BTreeMap::new();
-        let mut parent: Vec<usize> = Vec::new();
+        let mut parent: Dsu<usize> = Dsu::new(0);
         let mut leaf: Vec<Option<WireMember>> = Vec::new();
         for o in 0..self.occs.len() as u32 {
             let l = self.layout_of(o);
@@ -2043,9 +2035,8 @@ impl<'a> FlatPlan<'a> {
                         }
                     };
                     let i = *index.entry(key).or_insert_with(|| {
-                        parent.push(parent.len());
                         leaf.push(None);
-                        parent.len() - 1
+                        parent.push()
                     });
                     if member.is_some() {
                         leaf[i] = member;
@@ -2053,10 +2044,7 @@ impl<'a> FlatPlan<'a> {
                     match first {
                         None => first = Some(i),
                         Some(f) => {
-                            let (rf, ri) = (find(&mut parent, f), find(&mut parent, i));
-                            if rf != ri {
-                                parent[ri] = rf;
-                            }
+                            parent.union_keep(f, i);
                         }
                     }
                 }
@@ -2067,7 +2055,7 @@ impl<'a> FlatPlan<'a> {
         let mut order_of_sets: Vec<usize> = Vec::new();
         for &i in index.values() {
             let Some(member) = leaf[i] else { continue };
-            let r = find(&mut parent, i);
+            let r = parent.find(i);
             sets.entry(r)
                 .or_insert_with(|| {
                     order_of_sets.push(r);

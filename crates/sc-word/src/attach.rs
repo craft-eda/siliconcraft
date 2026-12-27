@@ -13,6 +13,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use sc_core::dsu::Dsu;
+
 use sc_api::diag::Diagnostic;
 use sc_db::Column;
 use sc_db::occurrence::{HierSource, occurrences};
@@ -546,7 +548,7 @@ impl WordIr {
 struct FlatNodes {
     index: BTreeMap<String, usize>,
     names: Vec<(String, bool, bool)>,
-    parent: Vec<usize>,
+    parent: Dsu<usize>,
 }
 
 impl FlatNodes {
@@ -557,15 +559,7 @@ impl FlatNodes {
         let i = self.names.len();
         self.index.insert(name.to_owned(), i);
         self.names.push((name.to_owned(), leaf, drive));
-        self.parent.push(i);
-        i
-    }
-
-    fn find(&mut self, mut i: usize) -> usize {
-        while self.parent[i] != i {
-            self.parent[i] = self.parent[self.parent[i]];
-            i = self.parent[i];
-        }
+        self.parent.push();
         i
     }
 
@@ -573,10 +567,7 @@ impl FlatNodes {
         let (Some(a), Some(b)) = (self.index.get(a).copied(), self.index.get(b).copied()) else {
             return;
         };
-        let (ra, rb) = (self.find(a), self.find(b));
-        if ra != rb {
-            self.parent[rb] = ra;
-        }
+        self.parent.union_keep(a, b);
     }
 
     /// The leaves of each set, sorted; a set with no leaf is dropped.
@@ -584,7 +575,7 @@ impl FlatNodes {
         let mut by_root: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         for i in 0..self.names.len() {
             if self.names[i].1 {
-                let r = self.find(i);
+                let r = self.parent.find(i);
                 by_root.entry(r).or_default().push(self.names[i].0.clone());
             }
         }
@@ -601,7 +592,7 @@ impl FlatNodes {
         let mut by_root: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         for i in 0..self.names.len() {
             if self.names[i].2 {
-                let r = self.find(i);
+                let r = self.parent.find(i);
                 by_root.entry(r).or_default().push(self.names[i].0.clone());
             }
         }

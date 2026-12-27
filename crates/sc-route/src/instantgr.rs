@@ -20,6 +20,7 @@
 //! tree node of more than 8 neighbours keeps its route of the first stage.
 
 use sc_api::diag::Diagnostic;
+use sc_core::dsu::Dsu;
 use sc_gpu::{
     DetourNets, GpuError, PatternGrid, PatternNets, PatternRoutes, ROUTE_PER_PIN, Session,
 };
@@ -72,14 +73,6 @@ pub(crate) struct CellTree {
     pub(crate) hpwl: i32,
 }
 
-fn find(par: &mut [u32], mut x: u32) -> u32 {
-    while par[x as usize] != x {
-        par[x as usize] = par[par[x as usize] as usize];
-        x = par[x as usize];
-    }
-    x
-}
-
 fn int(v: usize) -> i32 {
     i32::try_from(v).unwrap_or(i32::MAX)
 }
@@ -121,14 +114,12 @@ pub(crate) fn cell_tree(
         }
     }
     list.sort_unstable();
-    let mut par: Vec<u32> = (0..u32::try_from(pos.len()).unwrap_or(0)).collect();
+    let mut par: Dsu = Dsu::new(pos.len());
     let mut adj = vec![Vec::new(); pos.len()];
     for &(_, u, v) in &list {
-        let (pu, pv) = (find(&mut par, u), find(&mut par, v));
-        if pu != pv {
+        if par.union(u, v) {
             adj[u as usize].push(v);
             adj[v as usize].push(u);
-            par[pu as usize] = pv;
         }
     }
     Some(CellTree {

@@ -41,6 +41,7 @@ pub(crate) mod window;
 use crate::rows::RowUnits;
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
+use sc_core::dsu::Dsu;
 use sc_core::geom::{Point, Rect};
 use sc_drc::Tech;
 use sc_drc::rules::Side;
@@ -951,19 +952,8 @@ fn split_at_junctions(kit: &Kit<'_>, input: &DetailedInput, r: &mut RoutedNet) {
 /// The union of the shapes of one net: per layer the rectangles that touch are one, a via joins
 /// its two pads. The items are the shapes of the route first, then the terminals from `t0` on.
 struct Joined {
-    parent: Vec<u32>,
+    parent: Dsu,
     t0: usize,
-}
-
-impl Joined {
-    fn find(&mut self, mut a: u32) -> u32 {
-        let p = &mut self.parent;
-        while p[a as usize] != a {
-            p[a as usize] = p[p[a as usize] as usize];
-            a = p[a as usize];
-        }
-        a
-    }
 }
 
 /// The shapes of `r` joined; reads the routes only, none of the search.
@@ -1010,17 +1000,11 @@ fn join(kit: &Kit<'_>, input: &DetailedInput, terminals: &[Terminal], r: &Routed
         items.push((t.layer, Rect { lo: t.at, hi: t.at }));
     }
     let mut j = Joined {
-        parent: (0..items.len() as u32).collect(),
+        parent: Dsu::new(items.len()),
         t0,
     };
-    let union = |j: &mut Joined, a: u32, b: u32| {
-        let (a, b) = (j.find(a), j.find(b));
-        if a != b {
-            j.parent[a.max(b) as usize] = a.min(b);
-        }
-    };
     for (a, b) in joins {
-        union(&mut j, a, b);
+        j.parent.union(a, b);
     }
     let mut order: Vec<u32> = (0..items.len() as u32).collect();
     order.sort_unstable_by_key(|&i| (items[i as usize].0, items[i as usize].1.lo.x, i));
@@ -1032,7 +1016,7 @@ fn join(kit: &Kit<'_>, input: &DetailedInput, terminals: &[Terminal], r: &Routed
                 break;
             }
             if rj.lo.y <= ri.hi.y && ri.lo.y <= rj.hi.y {
-                union(&mut j, i, j2);
+                j.parent.union(i, j2);
             }
         }
     }
@@ -1048,8 +1032,8 @@ fn connected(kit: &Kit<'_>, input: &DetailedInput, terminals: &[Terminal], r: &R
     let mut j = join(kit, input, terminals, r);
     let t0 = j.t0;
     let n = j.parent.len();
-    let root = j.find(t0 as u32);
-    (t0..n).all(|k| j.find(k as u32) == root)
+    let root = j.parent.find(t0 as u32);
+    (t0..n).all(|k| j.parent.find(k as u32) == root)
 }
 
 /// `r` without the wires and vias that no terminal reaches: the metal of `has_dangling`, taken
@@ -1063,9 +1047,9 @@ fn prune_unjoined(
 ) -> RoutedNet {
     let mut j = join(kit, input, terminals, r);
     let (t0, n) = (j.t0, j.parent.len());
-    let mut roots: Vec<u32> = (t0..n).map(|k| j.find(k as u32)).collect();
+    let mut roots: Vec<u32> = (t0..n).map(|k| j.parent.find(k as u32)).collect();
     roots.sort_unstable();
-    let reached = |j: &mut Joined, item: u32| roots.binary_search(&j.find(item)).is_ok();
+    let reached = |j: &mut Joined, item: u32| roots.binary_search(&j.parent.find(item)).is_ok();
     let wires = r
         .wires
         .iter()
@@ -1108,10 +1092,10 @@ fn has_dangling(
     }
     let mut j = join(kit, input, terminals, r);
     let (t0, n) = (j.t0, j.parent.len());
-    let mut roots: Vec<u32> = (t0..n).map(|k| j.find(k as u32)).collect();
+    let mut roots: Vec<u32> = (t0..n).map(|k| j.parent.find(k as u32)).collect();
     roots.sort_unstable();
     (0..t0).any(|k| {
-        let root = j.find(k as u32);
+        let root = j.parent.find(k as u32);
         roots.binary_search(&root).is_err()
     })
 }

@@ -30,13 +30,15 @@
 //! rectangles that meet: no rule other than the short rule runs.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
+use sc_core::dsu::Dsu;
 use sc_core::geom::{Point, Rect, turn_rect};
 use sc_core::id::{NetId, SegId, ViaId};
 use sc_db::library::{LayerKind, MasterClass, PinUse};
+use sc_db::union_find::{find, union};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus, RouteKind, Snapshot, ViaRef};
 
 use super::build::via_layers;
@@ -47,15 +49,6 @@ use crate::codes;
 
 /// A core ring: its net and its region (`None` is the core).
 type RingKey = (u32, Option<(i32, i32, i32, i32)>);
-
-/// The root of `x` in a parent list, shortening the path.
-fn find(p: &mut [usize], mut x: usize) -> usize {
-    while p[x] != x {
-        p[x] = p[p[x]];
-        x = p[x];
-    }
-    x
-}
 
 /// The instances of one task of the pin check.
 const PIN_CHUNK: usize = 4096;
@@ -307,54 +300,6 @@ impl CheckReport {
                 ),
             )
         })
-    }
-}
-
-/// A union-find on atomics: a link goes from the larger root to the smaller, so the root of a
-/// piece is its lowest node, whatever the order of the unions.
-struct Uf(Vec<AtomicU32>);
-
-impl Uf {
-    fn new(n: usize) -> Uf {
-        Uf((0..n)
-            .map(|i| AtomicU32::new(u32::try_from(i).unwrap_or(u32::MAX)))
-            .collect())
-    }
-
-    fn find(&self, a: usize) -> usize {
-        let mut x = u32::try_from(a).unwrap_or(u32::MAX);
-        loop {
-            let parent = self.0[x as usize].load(Ordering::Acquire);
-            if parent == x {
-                return x as usize;
-            }
-            let grand = self.0[parent as usize].load(Ordering::Acquire);
-            // Halving: a lost race leaves a parent that is still an ancestor.
-            let _ = self.0[x as usize].compare_exchange(
-                parent,
-                grand,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-            x = grand;
-        }
-    }
-
-    fn union(&self, a: usize, b: usize) {
-        let (mut a, mut b) = (self.find(a), self.find(b));
-        while a != b {
-            let (lo, hi) = (a.min(b), a.max(b));
-            let root = u32::try_from(lo).unwrap_or(u32::MAX);
-            let me = u32::try_from(hi).unwrap_or(u32::MAX);
-            if self.0[hi]
-                .compare_exchange(me, root, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return;
-            }
-            a = self.find(lo);
-            b = self.find(hi);
-        }
     }
 }
 
@@ -715,14 +660,15 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
     // 3. The pieces: wires are nodes 0..n, vias n..n+m. Wires join where they touch on one
     // layer, a via joins what touches its metal on each of its layers.
     let n = shapes.len();
-    let uf = Uf::new(n + vias.len());
+    let id = |i: usize| u32::try_from(i).unwrap_or(u32::MAX);
+    let uf: Vec<AtomicU32> = (0..n + vias.len()).map(|i| AtomicU32::new(id(i))).collect();
     shapes
         .par_iter()
         .enumerate()
         .for_each(|(k, &(_, net, layer, r))| {
             if let Some(ix) = index.get(&(net.raw(), layer)) {
                 for j in ix.query(&r, touch) {
-                    uf.union(k, j);
+                    union(&uf, id(k), id(j));
                 }
             }
         });
@@ -750,14 +696,14 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
                 let mut found = false;
                 if let Some(ix) = index.get(&(v.net.raw(), layer)) {
                     for j in ix.query(&metal, touch) {
-                        uf.union(node, j);
+                        union(&uf, id(node), id(j));
                         found = true;
                     }
                 }
                 if let Some(b) = bins.get(&(v.net.raw(), layer)) {
                     b.for_touching(&metal, |other| {
                         if other != vk {
-                            uf.union(node, n + other);
+                            union(&uf, id(node), id(n + other));
                             found = true;
                         }
                     });
@@ -769,12 +715,15 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
             open
         })
         .collect();
-    let roots: Vec<usize> = (0..n).into_par_iter().map(|k| uf.find(k)).collect();
+    let roots: Vec<usize> = (0..n)
+        .into_par_iter()
+        .map(|k| find(&uf, id(k)) as usize)
+        .collect();
     // The pieces that hold a wire: a via in any other piece is tied to no wire, however many
     // vias it touches. A root is the lowest node of its piece, so a wire of a piece is its root.
     let via_roots: Vec<usize> = (0..vias.len())
         .into_par_iter()
-        .map(|vk| uf.find(n + vk))
+        .map(|vk| find(&uf, id(n + vk)) as usize)
         .collect();
     for (vk, (v, open)) in vias.iter().zip(dangling).enumerate() {
         if !v.special {
@@ -1112,7 +1061,7 @@ fn core_ring_checks(
         // Local pieces: bands on one layer that touch, bands on two layers that overlap where
         // a via of the net joins each pair of layers between them.
         let n = ks.len();
-        let mut parent: Vec<usize> = (0..n).collect();
+        let mut parent: Dsu<usize> = Dsu::new(n);
         let mut loose: Option<Point> = None;
         for a in 0..n {
             for b in a + 1..n {
@@ -1146,14 +1095,11 @@ fn core_ring_checks(
                     false
                 };
                 if join {
-                    let (x, y) = (find(&mut parent, a), find(&mut parent, b));
-                    if x != y {
-                        parent[x.max(y)] = x.min(y);
-                    }
+                    parent.union(a, b);
                 }
             }
         }
-        let mut pieces: Vec<usize> = (0..n).map(|k| find(&mut parent, k)).collect();
+        let mut pieces: Vec<usize> = (0..n).map(|k| parent.find(k)).collect();
         pieces.sort_unstable();
         pieces.dedup();
         if pieces.len() > 1 {
@@ -1192,29 +1138,5 @@ mod tests {
         assert!(!any_in(&pts, &r(5, 30, 29, 40)));
         assert!(any_in(&pts, &r(-5, -5, 40, -5)));
         assert!(!any_in(&[], &r(0, 0, 1, 1)));
-    }
-
-    #[test]
-    fn a_union_links_to_the_lowest_node_whatever_the_order() {
-        let uf = Uf::new(6);
-        uf.union(4, 5);
-        uf.union(2, 5);
-        uf.union(3, 3);
-        uf.union(0, 2);
-        assert_eq!(uf.find(5), 0);
-        assert_eq!(uf.find(4), 0);
-        assert_eq!(uf.find(3), 3);
-        assert_eq!(uf.find(1), 1);
-    }
-
-    #[test]
-    fn parallel_unions_end_in_one_piece_with_the_lowest_root() {
-        let n = 10_000;
-        let uf = Uf::new(n);
-        (1..n)
-            .into_par_iter()
-            .rev()
-            .for_each(|i| uf.union(i - 1, i));
-        assert!((0..n).all(|i| uf.find(i) == 0));
     }
 }

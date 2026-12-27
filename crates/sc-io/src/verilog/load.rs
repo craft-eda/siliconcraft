@@ -25,6 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
+use sc_core::dsu::Dsu;
 use sc_core::id::{LibCellId, ModuleId, NetId, PortId};
 use sc_db::{BusKind, LibSet, MasterRef, PortDir, Txn};
 
@@ -191,7 +192,7 @@ struct ModPlan<'a> {
     /// The vector wires that get a bus row, in declaration order.
     wire_buses: Vec<(&'a str, i32, i32, u32)>,
     supply: Vec<(u32, u32, bool, Span)>,
-    parent: Vec<u32>,
+    parent: Dsu,
     lead: Vec<u32>,
     constant: Vec<Option<bool>>,
     n_port_bits: u32,
@@ -429,7 +430,7 @@ impl<'a> ModPlan<'a> {
             bit_idx: vec![],
             wire_buses: vec![],
             supply: vec![],
-            parent: vec![],
+            parent: Dsu::default(),
             lead: vec![],
             constant: vec![],
             n_port_bits: 0,
@@ -669,15 +670,6 @@ impl<'a> ModPlan<'a> {
         }
     }
 
-    fn find(&mut self, mut x: u32) -> u32 {
-        while self.parent[x as usize] != x {
-            let up = self.parent[self.parent[x as usize] as usize];
-            self.parent[x as usize] = up;
-            x = up;
-        }
-        x
-    }
-
     fn conflict(&self, bit: u32, span: Span) -> Diagnostic {
         error(
             VLG0119,
@@ -692,7 +684,7 @@ impl<'a> ModPlan<'a> {
 
     /// Joins the nets of two bits. The first keeps its name unless a port outranks it.
     fn join(&mut self, a: u32, b: u32, span: Span) -> Result<(), Diagnostic> {
-        let (ra, rb) = (self.find(a), self.find(b));
+        let (ra, rb) = (self.parent.find(a), self.parent.find(b));
         if ra == rb {
             return Ok(());
         }
@@ -707,7 +699,7 @@ impl<'a> ModPlan<'a> {
             (false, true) => lb,
             _ => la,
         };
-        self.parent[rb as usize] = ra;
+        self.parent.union_keep(ra, rb);
         self.lead[ra as usize] = lead;
         self.constant[ra as usize] = ca.or(cb);
         self.joined.add(1, span);
@@ -715,7 +707,7 @@ impl<'a> ModPlan<'a> {
     }
 
     fn tie(&mut self, bit: u32, value: bool, span: Span) -> Result<(), Diagnostic> {
-        let r = self.find(bit) as usize;
+        let r = self.parent.find(bit) as usize;
         match self.constant[r] {
             Some(v) if v != value => Err(self.conflict(bit, span)),
             _ => {
@@ -786,7 +778,7 @@ impl<'a> ModPlan<'a> {
         self.implicit_nets(bud, errs)?;
         let n = self.bit_name.len();
         let count = u32::try_from(n).unwrap_or(u32::MAX);
-        self.parent = (0..count).collect();
+        self.parent = Dsu::new(n);
         self.lead = (0..count).collect();
         self.constant = vec![None; n];
         for (first, width, v, span) in std::mem::take(&mut self.supply) {
@@ -1358,7 +1350,7 @@ impl ModPlan<'_> {
         let net = match atom {
             Atom::Const(None) => return Ok(()),
             Atom::Bit(b) => {
-                let r = self.find(b) as usize;
+                let r = self.parent.find(b) as usize;
                 rows.net_of[r]
             }
             Atom::Const(Some(v)) => {
@@ -1410,7 +1402,7 @@ impl ModPlan<'_> {
             consts: [None, None],
         };
         for i in 0..n {
-            let r = self.find(u32::try_from(i).unwrap_or(0)) as usize;
+            let r = self.parent.find(u32::try_from(i).unwrap_or(0)) as usize;
             if self.lead[r] as usize != i {
                 continue;
             }
@@ -1425,7 +1417,7 @@ impl ModPlan<'_> {
         for (name, msb, lsb, first) in std::mem::take(&mut self.wire_buses) {
             let width = range_width(Some((msb, lsb)));
             let whole = (first..first + width).all(|b| {
-                let r = self.find(b) as usize;
+                let r = self.parent.find(b) as usize;
                 self.lead[r] == b
             });
             if whole {
@@ -1433,7 +1425,7 @@ impl ModPlan<'_> {
             }
         }
         for (port, bit) in port_rows {
-            let r = self.find(bit) as usize;
+            let r = self.parent.find(bit) as usize;
             txn.connect_port(port, rows.net_of[r])?;
         }
         let mut atoms = Vec::new();
