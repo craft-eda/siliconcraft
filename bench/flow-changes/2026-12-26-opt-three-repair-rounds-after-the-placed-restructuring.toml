@@ -1,5 +1,4 @@
 subject = "fix(opt): review of the repair rounds, and three of them by default"
-commit = "451d31e2d48db00aa0d472933e822c9ebcbef899"
 date = "2026-12-26"
 text = "The phase restructure of optimize runs up to three repair rounds after its rounds (opt.restructure.repair_rounds = 3; it was 0): the design-rule repair and the setup repair run again on the design, and a round is kept when the worst slack rises. The numbers after the step timing_gp change in every run that misses its timing."
 stages = ["placement", "cts", "routing"]
