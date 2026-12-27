@@ -277,6 +277,7 @@ mod tests {
             wave_why: [None, None],
             from_cap_ff: 1.0,
             family_cap_ff: 1.0,
+            clock_pass: None,
             unit_ps: None,
         });
         lib
