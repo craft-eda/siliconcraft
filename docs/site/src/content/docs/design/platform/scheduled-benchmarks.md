@@ -96,12 +96,12 @@ The VM joins the tailnet as an ephemeral node `bench-vm-<run id>` with the tag `
 
 ### Merge rule
 
-The workflow `bench-merge` runs after a successful `ci` on a branch `bench/nightly-*`. `bot merge-check` passes only when all of these hold:
+The workflow `bench-merge` runs after a successful `pr` run on a branch `bench/nightly-*`. `bot merge-check` passes only when all of these hold:
 
 - the head branch matches `bench/nightly-<YYYYMMDD>-<HHMMSS>`;
 - the author is `siliconcraft-bot[bot]`;
-- every changed path is under `bench/results/`;
-- the head commit has a successful `ci` check run.
+- it changes at least one file, and every changed path is under `bench/results/`;
+- the head commit has a successful `light` check run.
 
 Then the workflow squash-merges and deletes the branch. A design that fails is a row whose failure class (`<step>/<code or status>`) must have an issue in the file's `issues` map; the harness writes the map empty, so a sweep with a new failure class fails `ci` (`the_recorded_sweeps_parse_and_name_their_failure_classes`). `bench-merge` then does not run and the pull request stays open until someone adds the issue to the file or closes it. Otherwise it comments the first failing rule and leaves the pull request open. `bot results-pr` starts the branch at the current `main` of the remote and adds only the new result files, which record the measured commit themselves. GitHub compares the workflow files of a new branch with the default branch, so a branch on the measured commit would look like a change of the workflows once `main` changed one, and the App, which has no `workflows` permission, may not push it. A `main` that moves after the push does not block the merge, because the pull request only adds files. Merging is a workflow because `main` has no branch protection or rulesets, so there are no required checks for native auto-merge to wait on. The pull request is opened with an App token, because one opened with `GITHUB_TOKEN` does not trigger `ci`.
 

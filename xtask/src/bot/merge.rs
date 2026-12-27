@@ -31,6 +31,9 @@ pub fn check(f: &PrFacts) -> Result<(), String> {
     if f.author != BOT_LOGIN {
         return Err(format!("author {} is not {BOT_LOGIN}", f.author));
     }
+    if f.files.is_empty() {
+        return Err("the pull request changes no file".to_owned());
+    }
     if let Some(p) = f.files.iter().find(|p| !p.starts_with(RESULTS_PREFIX)) {
         return Err(format!("{p} is outside {RESULTS_PREFIX}"));
     }
@@ -92,7 +95,7 @@ fn facts(n: u64) -> Result<PrFacts> {
         "gh",
         &[
             "api",
-            &format!("repos/{repo}/commits/{oid}/check-runs?per_page=100"),
+            &format!("repos/{repo}/commits/{oid}/check-runs?check_name={CI_CHECK}&per_page=100"),
         ],
     )?;
     Ok(PrFacts {
@@ -176,10 +179,13 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_pull_request_of_the_bot_passes_the_path_rule() {
+    fn a_pull_request_without_files_fails() {
         let mut f = good();
         f.files.clear();
-        assert_eq!(check(&f), Ok(()));
+        assert_eq!(
+            check(&f),
+            Err("the pull request changes no file".to_owned())
+        );
     }
 
     #[test]
