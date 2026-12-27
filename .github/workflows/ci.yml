@@ -75,7 +75,7 @@ jobs:
           service_account: sc-ci-launcher@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
       - id: create
         run: >
-          nix develop -c cargo xtask cloud vm create --profile ci
+          nix develop .#hosted -c cargo xtask cloud vm create --profile ci
           --project "$GCP_PROJECT" --zone "$GCP_ZONE"
           --name "$VM_NAME" --label "$RUNNER_LABEL"
           --jit-config-file "$RUNNER_TEMP/jit-config"
@@ -92,7 +92,7 @@ jobs:
       - name: Wait for the runner
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: nix develop -c cargo xtask bot wait-runner --name "$VM_NAME" --timeout-min 15
+        run: nix develop .#hosted -c cargo xtask bot wait-runner --name "$VM_NAME" --timeout-min 15
 
   ci:
     needs: launch
@@ -205,5 +205,5 @@ jobs:
       # The disk goes with the VM. The maximum run duration of the profile is the backstop.
       - name: Delete the VM
         run: >
-          nix develop -c cargo xtask cloud vm delete
+          nix develop .#hosted -c cargo xtask cloud vm delete
           --project "$GCP_PROJECT" --zone "$GCP_ZONE" --name "$VM_NAME"

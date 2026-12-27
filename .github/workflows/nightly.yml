@@ -70,7 +70,7 @@ jobs:
           service_account: sc-ci-launcher@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
       - id: create
         run: >
-          nix develop -c cargo xtask cloud vm create --profile ci
+          nix develop .#hosted -c cargo xtask cloud vm create --profile ci
           --project "$GCP_PROJECT" --zone "$GCP_ZONE"
           --name "$VM_NAME" --label "$RUNNER_LABEL"
           --jit-config-file "$RUNNER_TEMP/jit-config"
@@ -85,7 +85,7 @@ jobs:
       - name: Wait for the runner
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: nix develop -c cargo xtask bot wait-runner --name "$VM_NAME" --timeout-min 15
+        run: nix develop .#hosted -c cargo xtask bot wait-runner --name "$VM_NAME" --timeout-min 15
 
   full-ci:
     needs: launch
@@ -203,10 +203,10 @@ jobs:
       - name: Build the cache image
         if: needs.full-ci.outputs.full == 'success' && github.ref == 'refs/heads/main'
         run: >
-          nix develop -c cargo xtask cloud image create --profile ci
+          nix develop .#hosted -c cargo xtask cloud image create --profile ci
           --project "$GCP_PROJECT" --zone "$GCP_ZONE" --from "$VM_NAME"
       - name: Delete the VM
         if: always()
         run: >
-          nix develop -c cargo xtask cloud vm delete
+          nix develop .#hosted -c cargo xtask cloud vm delete
           --project "$GCP_PROJECT" --zone "$GCP_ZONE" --name "$VM_NAME"

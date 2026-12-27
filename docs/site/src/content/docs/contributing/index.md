@@ -331,6 +331,8 @@ Without `force`, a run with no changed input reports that and creates no VM.
 - `ci` runs on the VM, which takes this one job and shuts down. In `nightly.yml` it is the full gate and then the frontend check, on one VM: two of them beside the benchmark VM need 550 GB of disk.
 - `cleanup` (hosted runner, `if: always()`) runs `cargo xtask cloud vm delete` for the VM that `launch` made, also when only this job runs again. The maximum run duration of the profile (2 hours) deletes a VM that `cleanup` missed.
 
+The steps of `launch` and `cleanup` run in the dev shell `hosted` of the flake: the Rust toolchain, `gh` and `git`, with no kit and no test input. A download of test data that fails then neither stops a run before its VM exists nor leaves a VM running.
+
 The profiles are a table in `xtask-cloud/src/profile.rs` (the command takes `--profile`, default `bench`):
 
 | Profile | Machine | Boot disk | Cache disk | Run limit | VMs at once |

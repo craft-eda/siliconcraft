@@ -49,7 +49,7 @@ With `GITHUB_OUTPUT` set it writes `run`, one `<subcommand>=true|false` per targ
 
 ### Runners
 
-`plan`, `cleanup` and the job of `bench-merge` run on GitHub-hosted runners; `bench` runs on the VM. `plan` keeps the build of the xtask stack in the Actions cache, written only by scheduled and manual runs on `main`. Every step takes its tools, `gh` included, from `nix develop`.
+`plan`, `cleanup` and the job of `bench-merge` run on GitHub-hosted runners; `bench` runs on the VM. `plan` keeps the build of the xtask stack in the Actions cache, written only by scheduled and manual runs on `main`. Every step takes its tools, `gh` included, from `nix develop`. The steps of `cleanup` that look up or delete the VM and start the next attempt use the small shell `.#hosted`, which has no kit and no test input.
 
 ### Start time
 

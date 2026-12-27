@@ -143,4 +143,29 @@ mod tests {
             assert!(cleanup.contains("cloud vm delete"), "{file}");
         }
     }
+
+    /// The default dev shell downloads the kits and the test inputs. A download that fails must not
+    /// keep a VM from being made or deleted.
+    #[test]
+    fn the_vm_steps_of_cleanup_and_launch_use_the_shell_without_kits() {
+        for (file, name) in [
+            ("ci.yml", "launch"),
+            ("ci.yml", "cleanup"),
+            ("nightly.yml", "launch"),
+            ("nightly.yml", "cleanup"),
+            ("bench-nightly.yml", "cleanup"),
+        ] {
+            let path = crate::workspace_root().join(".github/workflows").join(file);
+            let text = std::fs::read_to_string(path).unwrap();
+            let job = job(&text, name);
+            let vm = job.matches("cargo xtask cloud").count();
+            assert!(vm > 0, "{file}: `{name}` has no VM step");
+            assert_eq!(
+                job.matches("nix develop .#hosted -c cargo xtask cloud")
+                    .count(),
+                vm,
+                "{file}: a VM step of `{name}` does not use the shell `hosted`"
+            );
+        }
+    }
 }

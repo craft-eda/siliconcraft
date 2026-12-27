@@ -315,7 +315,7 @@ jobs:
             cause=other
           else
             # A failed lookup is `other` (not retried); it must not abort the step.
-            answer=$(nix develop -c cargo xtask cloud vm preempted \
+            answer=$(nix develop .#hosted -c cargo xtask cloud vm preempted \
               --project "$GCP_PROJECT" --zone "$GCP_ZONE" \
               --name "$VM_NAME" | tail -n 1) || answer=
             if [ "$answer" = preempted ]; then
@@ -328,7 +328,7 @@ jobs:
       - name: Delete the VM
         if: always()
         run: >
-          nix develop -c cargo xtask cloud vm delete
+          nix develop .#hosted -c cargo xtask cloud vm delete
           --project "$GCP_PROJECT" --zone "$GCP_ZONE" --name "$VM_NAME"
       # `always()`: a failed step before must not skip the retry.
       - id: app
@@ -347,7 +347,7 @@ jobs:
           # `other` when the lookup failed and wrote nothing.
           CAUSE: ${{ steps.cause.outputs.cause || 'other' }}
         run: >
-          nix develop -c cargo xtask bot retry --attempt "$ATTEMPT" --cause "$CAUSE"
+          nix develop .#hosted -c cargo xtask bot retry --attempt "$ATTEMPT" --cause "$CAUSE"
           ${FORCE:+--force}
           --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
       # A run that lost its VM and has no next attempt (or whose job ended without the steps that

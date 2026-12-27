@@ -240,6 +240,14 @@
           # `VK_ICD_FILENAMES`, so the workstation run from this shell keeps the real GPU.
           SC_LVP_ICD = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
         });
+        # The jobs on GitHub-hosted runners that only run `cargo xtask cloud` and `cargo xtask bot`
+        # (they make, await and delete the VM of a run). It has no kit and no test input, so a
+        # download that fails cannot keep a VM from being made or deleted.
+        hosted = pkgs.mkShell {
+          packages = with pkgs; [ rustc cargo mold gh git pkg-config ];
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
+        };
         # The default shell plus the ISPD 2005 and ISPD 2026 benchmarks (large downloads) and the contest
         # scripts with the `perl` that runs them.
         bench = default.overrideAttrs (old: {
