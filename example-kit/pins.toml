@@ -250,7 +250,7 @@ file = [
   { source = "rtl-bench", path = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_usb_diff_rx.sv", sha256 = "10b5a865b7f073ac828ebff639838d1a0d3486d4dbc874a4e9aba83ba830126a", list = "headers" },
   { source = "rtl-bench", path = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_xnor2.sv", sha256 = "ebdd3179c32a81303227775e3e6ef0afdf8959efebf7a6892d122d4bc6a776c7", list = "headers" },
   { source = "rtl-bench", path = "designs/ibex/src/main/vendor/lowrisc_ip/ip/prim_generic/rtl/prim_xor2.sv", sha256 = "0151c9a85fdf79122a235bd5091a3034f96ad8efbe46d0880599ed02ecf4a66f", list = "headers" },
-  { source = "rtl-bench", path = "designs/ibex/design.toml", sha256 = "db6f67c1b5ab596307c961dcad19313cf616f6caf3c396a51afe72153b380e1b" },
+  { source = "rtl-bench", path = "designs/ibex/design.toml", sha256 = "c0711f3fa0e0dffb00724d2d039105cf5d8f227537b9843efbba6120a45555be" },
   { source = "rtl-bench", path = "designs/ibex/src/main/LICENSE", sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30" },
   { source = "rtl-bench", path = "designs/ibex/src/main/NOTICE", sha256 = "c1e9a919a0c950b77997dfff1878c76c6cbcc26a60e826c532f9e9513a0c5e4d" },
   { source = "rtl-bench", path = "designs/ibex/licences/Apache-2.0.txt", sha256 = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4" },

@@ -17,7 +17,7 @@ The user guide runs on one set of files, the example kit, which a user downloads
 
 ## The design of the kit
 
-The design is the minimal configuration of the Ibex RISC-V core (lowRISC, Apache-2.0) as the rtl-bench suite packages it (`ibex.minimal` of release v0.2.0), about 11 000 cells on sky130 HD. The constraints are those of the suite in ns, at the 13 ns period of the sky130 runs of the suite in the SiliconCraft benchmarks.
+The design is the minimal configuration of the Ibex RISC-V core (lowRISC, Apache-2.0) as the rtl-bench suite packages it (`ibex.minimal` of release v0.2.1), about 11 000 cells on sky130 HD. The constraints are those of the suite in ns, at the 13 ns period of the sky130 runs of the suite in the SiliconCraft benchmarks.
 
 A design of the rtl-bench suite would also bring a simulation view with workloads, but none of the candidates goes through the flow in a time a reader waits for. Each candidate ran with the kit's own script (synthesis with `buffering = logical`, then the steps of `steps.tcl`) on 2026-12-08 on a 28-thread host shared with other work (load average 25 to 130), 6 to 8 threads per run, the release build of that day:
 

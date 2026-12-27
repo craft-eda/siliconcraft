@@ -16,19 +16,19 @@ nix_pin = "9cb2d7cb8ed4619094263614039a61b6b2d22a88"
 layout = "flat-cells"
 kit_prefix = "sky130hd/"
 
-# The rtl-bench suite, release v0.2.0 (the commit of its tag): the designs with their file lists,
+# The rtl-bench suite, release v0.2.1 (the commit of its tag): the designs with their file lists,
 # as the release archive holds them. The digest of the archive is the one of the downloaded file.
 [source.rtl-bench]
 repository = "craft-eda/rtl-bench"
-commit = "3d4449a3bcab5a5df9515513bbdaa9274cacbd81"
+commit = "efb1d83de3819f4a2602cc517a02ca9b1743d5dc"
 licence = "Apache-2.0"
 env = "SC_RTL_BENCH"
 nix = "rtl-bench"
 nix_file = "nix/rtl-bench.nix"
-nix_pin = "0.2.0"
+nix_pin = "0.2.1"
 layout = "tree"
 kit_prefix = ""
-archive = { url = "https://github.com/craft-eda/rtl-bench/releases/download/v0.2.0/rtl-bench-v0.2.0.tar.gz", sha256 = "5f9149d445d25e3eb8b6a0e59e1cdc298223903159b634ff0847f3b2b427a788" }
+archive = { url = "https://github.com/craft-eda/rtl-bench/releases/download/v0.2.1/rtl-bench-v0.2.1.tar.gz", sha256 = "54a11ee74d2d9f1da6c999197d26ca0f6edba8eca9a36032cbdb66728de0433b" }
 
 # The design of the kit: the minimal configuration of the Ibex RISC-V core (lowRISC), as the
 # rtl-bench suite packages it. The lowRISC sources and the wrapper of the suite are Apache-2.0.

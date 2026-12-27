@@ -270,6 +270,7 @@ source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no 
 
 [[period]]
 variant = "neorv32.default"
+cells = 250000                                                                                                                                           # the synthesis of 249,540 cells at sky130, rtl-bench 0.2.1
 sky130_period_ps = 50000
 source = "chosen and relaxed, not published, 2026-12-26: 50 ns on the clock; no tool measured it, it only gives the flows a clock to synthesise against"
 

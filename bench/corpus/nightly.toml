@@ -31,6 +31,7 @@ synth = [
   "mempool.minpool",
   "microwatt.core",
   "naxriscv.rv64",
+  "neorv32.default",
   "nvdla.top",
   "occamy.q2c2",
   "opentitan.earlgrey",
@@ -57,7 +58,4 @@ elaborate = [
   "mempool.mempool",
   "mempool.terapool",
   "snitch_cluster.occamy",
-  # Its default generics enable no memory, bus or peripheral, so no output depends on the
-  # processor and synthesis correctly leaves 2 cells.
-  "neorv32.default",
 ]
