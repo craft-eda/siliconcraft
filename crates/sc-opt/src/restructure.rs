@@ -124,7 +124,7 @@
 //! round is judged) and the journal of the database. A flow run keeps every commit of the
 //! session for undo, whatever marks are open, so the journal grows with the edits of each
 //! round and is bounded by `opt.restructure.rounds` times the edits of one round (its covers
-//! and its repairs). The output is the same at any thread count: every
+//! and its repairs) plus `opt.restructure.repair_rounds` times the edits of one repair. The output is the same at any thread count: every
 //! parallel step writes one slot per input, in input order.
 
 use std::collections::BTreeMap;
@@ -157,7 +157,7 @@ use serde::Serialize;
 
 use crate::codes::{
     REPAIR_ROUND_KEPT, REPAIR_ROUND_LIMIT, REPAIR_ROUND_NO_GAIN, REPAIR_ROUND_RULES,
-    REPAIR_ROUND_RULES_AGAIN, RESTRUCTURE_AGAIN, RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT,
+    REPAIR_ROUND_RULES_AGAIN, REPAIR_ROUND_UNDO_FAILED, RESTRUCTURE_AGAIN, RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT,
     RESTRUCTURE_LEFT_OUT, RESTRUCTURE_MET, RESTRUCTURE_NO_GAIN, RESTRUCTURE_NO_GATE,
     RESTRUCTURE_NO_SLACK, RESTRUCTURE_NO_UNIT, RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES,
     RESTRUCTURE_RULES_AGAIN, RESTRUCTURE_UNDO_FAILED,
@@ -245,7 +245,8 @@ pub struct RestructureOut {
     /// The repair rounds kept.
     pub kept_repair_rounds: u64,
     /// How the repair rounds stopped: `off` (none allowed), `none` (the rounds ended on a
-    /// design with no slack to gain), `met`, `no_gain`, `rules` or `limit`.
+    /// design with no slack to gain), `met`, `no_slack` (the placed timer has no worst slack
+    /// at the start of a round), `no_gain`, `rules` or `limit`.
     pub repair_stop: String,
 }
 
@@ -294,7 +295,7 @@ impl RestructureTiming {
     .with_codes(&[
         "OPT0160", "OPT0161", "OPT0162", "OPT0163", "OPT0164", "OPT0165", "OPT0166", "OPT0167",
         "OPT0168", "OPT0169", "OPT0230", "OPT0234", "OPT0256", "OPT0257", "OPT0258", "OPT0259",
-        "OPT0260", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
+        "OPT0260", "OPT0261", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
         "SYN0437",
     ])
     .with_phases(&["restructure"])
@@ -584,7 +585,7 @@ fn repair_rounds(
     let limit = if armed(RestructureFault::NoRepairRounds) {
         0
     } else {
-        u32::try_from(rk.repair_rounds).unwrap_or(0)
+        u32::try_from(rk.repair_rounds).unwrap_or(u32::MAX)
     };
     let when_met = armed(RestructureFault::RepairRoundsWhenMet);
     if limit == 0 {
@@ -609,11 +610,11 @@ fn repair_rounds(
             when_met,
         );
         let block = match r {
-            Ok(Some(b)) => b,
-            Ok(None) => {
+            Ok(Ok(b)) => b,
+            Ok(Err(why)) => {
                 let r = an.release(subject.db_mut(), mark, &mut []);
                 sc_kernel::put_back(env, an, r)?;
-                stop = "met";
+                stop = why;
                 break;
             }
             Err(e) => return sc_kernel::put_back(env, an, Err(e)),
@@ -678,14 +679,14 @@ fn repair_rounds(
 }
 
 /// The block of a repair round before its repair: the figures of the placed timer, the band
-/// of the judge, the cell area and the design-rule violations of the design. None when the
-/// design has no worst slack or meets its timing (with `when_met`, the fault hook, a met
-/// design gets a block all the same).
+/// of the judge, the cell area and the design-rule violations of the design. No block and the
+/// stop of the repair rounds when the design has no worst slack (`no_slack`) or meets its
+/// timing (`met`; with `when_met`, the fault hook, a met design gets a block all the same).
 fn repair_round_start(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
     when_met: bool,
-) -> Result<Option<Block>, Diagnostic> {
+) -> Result<Result<Block, &'static str>, Diagnostic> {
     let wns_band_pct = OptRepairTimingKnobs::from_values(&cx.env.knobs)?.wns_band_pct;
     let (key, rules) = timer_key(cx.env)?;
     let mut timing = an.lease::<Timing>(cx.db, cx.env, (), key)?;
@@ -698,13 +699,13 @@ fn repair_round_start(
     an.give_back(cx.db, timing);
     let (f0, period, all_rules_before) = r?;
     match f0.wns_fixed {
-        None => return Ok(None),
-        Some(w) if w >= 0 && !when_met => return Ok(None),
+        None => return Ok(Err("no_slack")),
+        Some(w) if w >= 0 && !when_met => return Ok(Err("met")),
         Some(_) => {}
     }
     let area0 = crate::area::design_area(&cx.db.snapshot())?;
     let covered = figures(&f0, area0);
-    Ok(Some(Block {
+    Ok(Ok(Block {
         before: f0,
         judge_band: band_of(period, wns_band_pct),
         area_before: area0,
@@ -904,7 +905,10 @@ fn take_back(
         .map(|_| ())
         .map_err(|u| {
             Diagnostic::new(
-                RESTRUCTURE_UNDO_FAILED,
+                match kind {
+                    Kind::Covers => RESTRUCTURE_UNDO_FAILED,
+                    Kind::Repair => REPAIR_ROUND_UNDO_FAILED,
+                },
                 format!(
                     "{} {round} of the restructuring could not be taken back: {}",
                     match kind {

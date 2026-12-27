@@ -163,10 +163,10 @@ flowchart TD
   judge -->|yes| keep["Keep"]
   keep --> done{"Meets, or the limit reached?"}
   done -->|no| mark
-  done -->|yes| end["End"]
+  done -->|yes| fin["End"]
 ```
 
-**Where it does not run.** No repair round runs when the rounds ended on a design that meets its timing or has no worst slack, and none starts once the worst slack is at or above zero. The repair rounds end on `met`, `no_gain`, `rules` or `limit` (`repair_stop` of the output; `off` when the option is 0 and `none` when the rounds ended on a design with no slack to gain).
+**Where it does not run.** No repair round runs when the rounds ended on a design that meets its timing or has no worst slack, and none starts once the worst slack is at or above zero. The repair rounds end on `met`, `no_gain`, `rules` or `limit` (`repair_stop` of the output; `off` when the option is 0, `none` when the rounds ended on a design with no slack to gain and `no_slack` when the placed timer has no worst slack at the start of a round).
 
 **Parallel and serial.** The rounds are serial and inherently ordered: each starts from the design the last one left. The cost of a round is its repair, which has the parallel structure of the setup repair, plus two reads of the judge, each one pass over the nets of the design. A round costs about one run of the phase `setup`. Peak memory is that of the repair and its notes, held until the round is judged.
 

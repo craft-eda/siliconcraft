@@ -227,6 +227,8 @@ pub const REPAIR_ROUND_RULES: Code = Code::note("OPT0258");
 pub const REPAIR_ROUND_RULES_AGAIN: Code = Code::note("OPT0259");
 /// The repair rounds stopped at their limit while still improving.
 pub const REPAIR_ROUND_LIMIT: Code = Code::note("OPT0260");
+/// A repair round after the restructuring could not be taken back.
+pub const REPAIR_ROUND_UNDO_FAILED: Code = Code::error("OPT0261");
 /// The step model has no gate delay to turn arrivals into levels; the timing remap covers no
 /// region in an arrival-driven form.
 pub const REMAP_NO_UNIT: Code = Code::warning("OPT0232");
@@ -789,6 +791,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The repair rounds of the phase `restructure` of `optimize` ran `opt.restructure.repair_rounds` rounds and the last one was kept, so another round might have gained too. The message gives the limit and the worst slack at the end. Raise the knob to let them go on; each round costs about one run of the phase `setup`. Severity: note.",
     },
     CodeInfo {
+        code: REPAIR_ROUND_UNDO_FAILED,
+        summary: "a repair round after the restructuring could not be taken back",
+        explanation: "A repair round of the phase `restructure` of `optimize` (`opt.restructure.repair_rounds`) was not judged better and the database could not undo its transactions. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
+    },
+    CodeInfo {
         code: RESTRUCTURE_KEPT,
         summary: "a restructure round was kept",
         explanation: "A round of the phase `restructure` of `optimize` covered the regions around the gates within the band of the worst setup slack again, placed the new cells and ran the design-rule repair and the setup repair on the result, and the placed timer judged the design better than before the round: the worst setup slack rose by more than `opt.repair_timing.wns_band_pct` percent of the shortest clock period, or the design meets its timing. The round stays. The message gives the regions and cells of the round, the worst slack before the round, after the covers and after the repair, the total negative slack and the area before and after. Severity: note.",
@@ -1178,6 +1185,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 152);
+        assert_eq!(CODES.len(), 153);
     }
 }

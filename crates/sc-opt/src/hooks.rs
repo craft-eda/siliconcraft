@@ -600,9 +600,8 @@ pub enum RestructureFault {
     /// No repair round follows the rounds, whatever `opt.restructure.repair_rounds` says
     /// (`restructure.no_repair_rounds`).
     NoRepairRounds,
-    /// The repair rounds also run on a design the rounds left with no slack to gain, and a
-    /// repair round starts on a design that meets its timing
-    /// (`restructure.repair_rounds_when_met`).
+    /// The repair rounds also run after rounds that ended on a design that meets its timing,
+    /// and a repair round starts on such a design (`restructure.repair_rounds_when_met`).
     RepairRoundsWhenMet,
     /// The repair rounds go on past `opt.restructure.repair_rounds` while they are kept
     /// (`restructure.no_repair_round_limit`).

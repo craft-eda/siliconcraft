@@ -252,8 +252,9 @@ sc_api::knobs! {
         /// as it judges a round (`OPT0256`); the first one that is not ends them (`OPT0257`, or
         /// `OPT0258` for the design rules). A call of the setup repair ends on the state of its
         /// search, so a new call can gain where the last one stopped. 0 runs none. No repair
-        /// round runs on a design that meets its timing.
-        repair_rounds: i64 = 0, range(0, 64), proposed, experimental, semantic;
+        /// round runs on a design that meets its timing. Each kept round costs about one run of
+        /// the phase `setup` and some cell area; the default bounds that cost (design page).
+        repair_rounds: i64 = 3, range(0, 64), literature("lourenco03 (iterated local search: the local search started again from its last result)"), experimental, semantic;
     }
 }
 
