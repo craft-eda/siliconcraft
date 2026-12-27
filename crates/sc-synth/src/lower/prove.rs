@@ -48,7 +48,7 @@ use sc_api::diag::Diagnostic;
 use sc_bit::{BitIr, Lit, NodeKind};
 use sc_kernel::Job;
 use sc_prove::linear::{Coef as Co, Form};
-use sc_sat::{BatSolver, Budget, SatResult, SatSolver};
+use sc_sat::{BatSolver, Budget, Circuit, SatResult, SatSolver};
 use sc_word::{OpId, OpKind, ValueId, WordIr};
 
 use super::mul::Matrix;
@@ -380,101 +380,87 @@ fn rewrite(t: &TreeLog) -> Form<u32> {
 
 // ---- the final adder -------------------------------------------------------------------------
 
-/// The literal of `l` in the solver, with the clauses of its cone; the nodes of `free` are
-/// variables.
+/// The literal of `l` in the circuit, built iteratively over the cone of its node; the nodes of
+/// `free` are variables. `map` holds the literal of the positive node of every node built.
 fn lit_of(
     bit: &BitIr,
-    s: &mut BatSolver,
-    var: &mut HashMap<u32, sc_sat::Var>,
+    c: &mut Circuit,
+    map: &mut HashMap<u32, sc_sat::Lit>,
     free: &HashSet<u32>,
     l: Lit,
 ) -> Result<sc_sat::Lit, String> {
-    let n = l.node();
-    let v = if let Some(v) = var.get(&n.raw()) {
-        *v
-    } else {
-        let v = s.new_var();
-        var.insert(n.raw(), v);
+    let mut stack = vec![l.node()];
+    while let Some(&n) = stack.last() {
+        if map.contains_key(&n.raw()) {
+            stack.pop();
+            continue;
+        }
         if n.raw() == 0 {
-            s.add_clause(&[sc_sat::Lit::neg(v)]);
-        } else if !free.contains(&n.raw()) {
+            map.insert(0, c.fals());
+        } else if free.contains(&n.raw()) {
+            let v = c.fresh();
+            map.insert(n.raw(), v);
+        } else {
             match bit.node_kind(n) {
                 kind @ (NodeKind::And | NodeKind::Xor) => {
-                    let [x, y] = bit.fanins(n);
-                    let x = lit_of(bit, s, var, free, x)?;
-                    let y = lit_of(bit, s, var, free, y)?;
-                    let z = sc_sat::Lit::pos(v);
-                    let nz = sc_sat::Lit::neg(v);
-                    if kind == NodeKind::And {
-                        s.add_clause(&[nz, x]);
-                        s.add_clause(&[nz, y]);
-                        s.add_clause(&[z, !x, !y]);
-                    } else {
-                        s.add_clause(&[nz, x, y]);
-                        s.add_clause(&[nz, !x, !y]);
-                        s.add_clause(&[z, !x, y]);
-                        s.add_clause(&[z, x, !y]);
+                    let fanins = bit.fanins(n);
+                    let mut ready = true;
+                    for f in fanins {
+                        if !map.contains_key(&f.node().raw()) {
+                            stack.push(f.node());
+                            ready = false;
+                        }
                     }
+                    if !ready {
+                        continue;
+                    }
+                    let [x, y] = fanins.map(|f| {
+                        let v = map[&f.node().raw()];
+                        if f.is_compl() { !v } else { v }
+                    });
+                    let z = if kind == NodeKind::And {
+                        c.and(x, y)
+                    } else {
+                        c.xor(x, y)
+                    };
+                    map.insert(n.raw(), z);
                 }
                 k => return Err(format!("the sum reaches a {k:?} outside the two rows")),
             }
         }
-        v
-    };
-    Ok(if l.is_compl() {
-        sc_sat::Lit::neg(v)
-    } else {
-        sc_sat::Lit::pos(v)
-    })
-}
-
-fn xor_gate(s: &mut BatSolver, x: sc_sat::Lit, y: sc_sat::Lit) -> sc_sat::Lit {
-    let z = sc_sat::Lit::pos(s.new_var());
-    s.add_clause(&[!z, x, y]);
-    s.add_clause(&[!z, !x, !y]);
-    s.add_clause(&[z, !x, y]);
-    s.add_clause(&[z, x, !y]);
-    z
+        stack.pop();
+    }
+    let v = map[&l.node().raw()];
+    Ok(if l.is_compl() { !v } else { v })
 }
 
 /// `sum == a + b` modulo `2^w`, by SAT against a ripple adder. The cone of `sum` stops at the
 /// nodes of `a` and `b`, which are free variables.
 fn check_adder(bit: &BitIr, t: &TreeLog, budget: TreeProof, job: &Job) -> Verdict {
-    let mut s = BatSolver::new();
-    let mut var: HashMap<u32, sc_sat::Var> = HashMap::new();
+    let mut c = Circuit::new(BatSolver::new());
+    let mut map: HashMap<u32, sc_sat::Lit> = HashMap::new();
     let free: HashSet<u32> = t.a.iter().chain(&t.b).map(|l| l.node().raw()).collect();
-    let mut diffs = Vec::new();
-    let mut carry: Option<sc_sat::Lit> = None;
+    let mut sums = Vec::with_capacity(t.width);
+    let mut ripple = Vec::with_capacity(t.width);
+    let mut carry = c.fals();
     for i in 0..t.width {
-        let mut get = |l: Lit| lit_of(bit, &mut s, &mut var, &free, l);
+        let mut get = |l: Lit| lit_of(bit, &mut c, &mut map, &free, l);
         let (a, b, su) = match (get(t.a[i]), get(t.b[i]), get(t.sum[i])) {
             (Ok(a), Ok(b), Ok(su)) => (a, b, su),
             (Err(m), _, _) | (_, Err(m), _) | (_, _, Err(m)) => return Verdict::Unproved(m),
         };
-        let p = xor_gate(&mut s, a, b);
-        let r = match carry {
-            Some(c) => xor_gate(&mut s, p, c),
-            None => p,
+        let (r, cout) = if i + 1 < t.width {
+            c.full_add(a, b, carry)
+        } else {
+            let p = c.xor(a, b);
+            (c.xor(p, carry), carry)
         };
-        if i + 1 < t.width {
-            let n = sc_sat::Lit::pos(s.new_var());
-            if let Some(c) = carry {
-                s.add_clause(&[!a, !b, n]);
-                s.add_clause(&[!a, !c, n]);
-                s.add_clause(&[!b, !c, n]);
-                s.add_clause(&[a, b, !n]);
-                s.add_clause(&[a, c, !n]);
-                s.add_clause(&[b, c, !n]);
-            } else {
-                s.add_clause(&[!n, a]);
-                s.add_clause(&[!n, b]);
-                s.add_clause(&[n, !a, !b]);
-            }
-            carry = Some(n);
-        }
-        diffs.push(xor_gate(&mut s, su, r));
+        carry = cout;
+        sums.push(su);
+        ripple.push(r);
     }
-    s.add_clause(&diffs);
+    c.any_differs(&sums, &ripple);
+    let s = c.solver_mut();
     let mut ladder = sc_sat::Ladder::new(budget.conflicts, budget.escalation);
     let mut call = budget.conflicts;
     let mut spent = 0;
