@@ -16,8 +16,8 @@ use sc_api::diag::{Code, Diagnostic};
 use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::{
-    ArcKind, DelayKind, DriverWaves, FittedDelay, Library, Line, Master, Nldm, PinThresholds,
-    Sense, SeqKind, Table, TableVar, Thresholds, TimingArc, WaveAbsent,
+    ArcKind, ClockPass, DelayKind, DriverWaves, FittedDelay, Library, Line, Master, Nldm,
+    PinThresholds, Sense, SeqKind, Table, TableVar, Thresholds, TimingArc, WaveAbsent,
 };
 use sc_kernel::Job;
 
@@ -248,6 +248,8 @@ pub struct ArcRec {
     /// Gain mode takes the stages of an ideal buffer tree from the load over this one: a net
     /// that sizing alone can still bring to the target gain is no tree.
     pub family_cap_ff: f64,
+    /// `Master::clock_pass` of the pins, once per arc.
+    pub clock_pass: Option<ClockPass>,
     /// The fixed delay of a [`DelayKind::Unit`] library. Such an arc has slew 0 in both modes.
     pub unit_ps: Option<f64>,
 }
@@ -838,6 +840,7 @@ impl PackedLib {
             wave_why: [arc.tables.rise_wave_why, arc.tables.fall_wave_why],
             from_cap_ff,
             family_cap_ff: from_cap_ff,
+            clock_pass: m.clock_pass(arc.from, arc.to),
             unit_ps: match delay {
                 DelayKind::Unit { delay_ps } => Some(*delay_ps),
                 DelayKind::Liberty => None,

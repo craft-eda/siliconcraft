@@ -5,7 +5,7 @@
 use sc_core::geom::{Point, centre2, oriented2};
 use sc_core::id::{InstId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
-use sc_db::library::{Master, PinDirection, Repeater, SeqKind};
+use sc_db::library::{ClockPass, Master, PinDirection, Repeater};
 use sc_db::{Design, LibSet, MasterRef};
 
 use crate::record::{Obj, Role};
@@ -245,30 +245,28 @@ impl<'a> View<'a> {
         if m.pins[ix].direction != PinDirection::Input {
             return Load::Sink;
         }
-        if let Some(r) = m.repeater()
-            && usize::from(r.input) == ix
-        {
-            return Load::Repeater(r.kind, self.pin_of(inst, m, usize::from(r.output)));
-        }
-        match &m.seq {
-            Some(s) if s.kind == SeqKind::ClockGate => match s.clock_gate {
-                Some(g) if usize::from(g.clock) == ix => {
-                    Load::Gate(self.pin_of(inst, m, usize::from(g.out)))
-                }
-                _ => Load::Sink,
-            },
-            Some(_) => Load::Sink,
-            None => {
-                // A combinational cell with one output: the clock passes it.
-                let mut outs =
-                    m.pins.iter().enumerate().filter(|(_, p)| {
-                        p.direction == PinDirection::Output && p.function.is_some()
-                    });
-                match (outs.next(), outs.next()) {
-                    (Some((o, _)), None) => Load::Gate(self.pin_of(inst, m, o)),
-                    _ => Load::Sink,
-                }
+        let from = u16::try_from(ix).unwrap_or(u16::MAX);
+        let (mut logic, mut with_fn) = (None, 0);
+        for (o, p) in m.pins.iter().enumerate() {
+            if p.direction != PinDirection::Output {
+                continue;
             }
+            match m.clock_pass(from, u16::try_from(o).unwrap_or(u16::MAX)) {
+                Some(ClockPass::Passes) => {
+                    return Load::Repeater(Repeater::Buffer, self.pin_of(inst, m, o));
+                }
+                Some(ClockPass::Inverts) => {
+                    return Load::Repeater(Repeater::Inverter, self.pin_of(inst, m, o));
+                }
+                Some(ClockPass::GateInput) => return Load::Gate(self.pin_of(inst, m, o)),
+                None if p.function.is_some() => (with_fn, logic) = (with_fn + 1, Some(o)),
+                None => {}
+            }
+        }
+        // A combinational cell with one output: the clock passes it.
+        match logic {
+            Some(o) if with_fn == 1 && m.seq.is_none() => Load::Gate(self.pin_of(inst, m, o)),
+            _ => Load::Sink,
         }
     }
 

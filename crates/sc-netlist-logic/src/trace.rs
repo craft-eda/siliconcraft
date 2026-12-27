@@ -7,7 +7,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, NetId, PortId};
-use sc_db::library::{ClockGate, GateTest, Master, MasterClass, Repeater, SeqKind};
+use sc_db::library::{ClockGate, ClockPass, GateTest, Master, MasterClass};
 
 use crate::cone::{Proved, is_comb_driven, prove_const};
 use crate::model::{Drv, Model};
@@ -286,21 +286,22 @@ impl<'a, 'm> Tracer<'a, 'm> {
                     };
                     let text = self.driver_text(mi, inst, master, pix);
                     let nets = self.nets_of(mi, inst, master);
-                    if let Some(r) = master.repeater()
-                        && r.output == pix
-                    {
-                        let Some(i) = nets.get(usize::from(r.input)).copied().flatten() else {
+                    let source = (0..u16::try_from(master.pins.len()).unwrap_or(0))
+                        .find_map(|f| master.clock_pass(f, pix).map(|p| (f, p)));
+                    if let Some((input, pass @ (ClockPass::Passes | ClockPass::Inverts))) = source {
+                        let Some(i) = nets.get(usize::from(input)).copied().flatten() else {
                             return Ok(Traced::Stop(format!("{text}, whose input is open")));
                         };
-                        inverted ^= r.kind == Repeater::Inverter;
+                        inverted ^= pass == ClockPass::Inverts;
                         ix = i;
                         continue;
                     }
                     if kind == Kind::Control {
                         return Ok(Traced::Stop(text));
                     }
-                    match master.seq.as_ref().map(|s| (s.kind, s.clock_gate)) {
-                        Some((SeqKind::ClockGate, Some(g))) if g.out == pix => {
+                    let gate = master.seq.as_ref().and_then(|s| s.clock_gate);
+                    match (source, gate) {
+                        (Some((_, ClockPass::GateInput)), Some(g)) => {
                             if kind == Kind::ClockThroughGates {
                                 let Some(i) = nets.get(usize::from(g.clock)).copied().flatten()
                                 else {
@@ -334,7 +335,7 @@ impl<'a, 'm> Tracer<'a, 'm> {
                                 }
                             }
                         }
-                        None if master.class == MasterClass::Core => {
+                        _ if master.seq.is_none() && master.class == MasterClass::Core => {
                             match self.through_logic(mi, inst, master, pix, &nets)? {
                                 Ok((i, inv)) => {
                                     inverted ^= inv;

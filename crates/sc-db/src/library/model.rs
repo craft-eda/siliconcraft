@@ -1523,6 +1523,18 @@ pub enum Repeater {
     Inverter,
 }
 
+/// How a clock passes a cell from an input pin to an output pin whatever the other inputs are:
+/// [`Master::clock_pass`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ClockPass {
+    /// A buffer.
+    Passes,
+    /// An inverter.
+    Inverts,
+    /// The clock pin of a clock gate to its gated clock pin.
+    GateInput,
+}
+
 /// A repeater cell and its two pins, as indices into [`Master::pins`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RepeaterPins {
@@ -1610,6 +1622,23 @@ impl Master {
                 input: a,
                 output: y,
             })
+    }
+
+    /// How a clock passes from input pin `from` to output pin `to` (indices into `pins`) whatever
+    /// the other inputs are: a repeater or a clock gate. `None` for any other pair.
+    #[must_use]
+    pub fn clock_pass(&self, from: u16, to: u16) -> Option<ClockPass> {
+        if let Some(r) = self.repeater()
+            && (r.input, r.output) == (from, to)
+        {
+            return Some(match r.kind {
+                Repeater::Buffer => ClockPass::Passes,
+                Repeater::Inverter => ClockPass::Inverts,
+            });
+        }
+        let s = self.seq.as_ref().filter(|s| s.kind == SeqKind::ClockGate)?;
+        let g = s.clock_gate?;
+        ((g.clock, g.out) == (from, to)).then_some(ClockPass::GateInput)
     }
 
     /// Where pin `pin` (its index in [`Master::pins`]) is when the cell sits at `at`, the

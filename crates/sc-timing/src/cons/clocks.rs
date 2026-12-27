@@ -296,14 +296,15 @@ pub(super) fn lib_kind(g: &Graph, lib: &PackedLib, m: u32) -> Option<(LibArcKind
     }
 }
 
-/// Whether the combinational arc `a` is that of a buffer or an inverter (the only
-/// combinational arc of its cell) or the clock to gated clock arc of a clock gate.
+/// Whether the combinational arc `a` is a repeater or a clock gate (`Master::clock_pass`) or the
+/// only combinational arc of its cell (a latch from D to Q, a three-state buffer): no gate.
 fn transparent(lib: &PackedLib, a: u32) -> bool {
     let cell = lib.cell_of_arc(a);
-    cell.clock_gate
+    let one = |r: &&crate::delay::ArcRec| r.kind == LibArcKind::Combinational;
+    lib.arcs[a as usize].clock_pass.is_some()
         || lib.arcs[cell.arcs.start as usize..cell.arcs.end as usize]
             .iter()
-            .filter(|r| r.kind == LibArcKind::Combinational)
+            .filter(one)
             .count()
             == 1
 }
