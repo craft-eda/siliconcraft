@@ -14,6 +14,7 @@
 )]
 
 pub mod cone;
+pub mod function;
 pub mod model;
 pub mod propagate;
 pub mod trace;

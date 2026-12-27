@@ -49,15 +49,16 @@ use std::collections::HashMap;
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, PinId, PortId};
 use sc_core::names::NameLookup;
-use sc_db::library::{Aig, FnVar, Function, Master, MasterClass, SeqKind};
+use sc_db::library::{FnVar, Function, Master, MasterClass, SeqKind};
 use sc_db::{Design, LibSet};
 use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver};
+use sc_sat::{BatSolver, Budget, Circuit, Lit, SatResult, SatSolver};
 use serde_json::json;
 
 use crate::codes::{NO_LIBRARY, NO_TOP, SHIFT_CELL_REFUTED, SHIFT_LINK_REFUTED, SHIFT_UNDECIDED};
 use crate::record::{GONE, ScanEnd, ScanRecord};
 use crate::rules::TestConstants;
+use sc_netlist_logic::function::{self, Read};
 use sc_netlist_logic::model::{Drv, Model};
 use sc_netlist_logic::propagate::{Values, propagate};
 
@@ -324,8 +325,7 @@ fn full_name(m: &Model<'_>, inst: InstId) -> String {
 struct Prover<'a, 'm> {
     m: &'a Model<'m>,
     vals: &'a Values,
-    s: BatSolver,
-    t: Lit,
+    c: Circuit,
     /// The literal of a net, by (module row, local net index): the dense index of the cone.
     memo: HashMap<(usize, usize), Lit>,
     /// The state variable of a sequential cell.
@@ -337,23 +337,15 @@ struct Prover<'a, 'm> {
 
 impl<'a, 'm> Prover<'a, 'm> {
     fn new(m: &'a Model<'m>, vals: &'a Values) -> Self {
-        let mut s = BatSolver::new();
-        let t = Lit::pos(s.new_var());
-        s.add_clause(&[t]);
         Prover {
             m,
             vals,
-            s,
-            t,
+            c: Circuit::new(BatSolver::new()),
             memo: HashMap::new(),
             states: HashMap::new(),
             cells: 0,
             cut: None,
         }
-    }
-
-    fn fresh(&mut self) -> Lit {
-        Lit::pos(self.s.new_var())
     }
 
     fn stop(&mut self, why: &str) {
@@ -362,165 +354,40 @@ impl<'a, 'm> Prover<'a, 'm> {
         }
     }
 
-    fn and(&mut self, a: Lit, b: Lit) -> Lit {
-        let o = self.fresh();
-        self.s.add_clause(&[!o, a]);
-        self.s.add_clause(&[!o, b]);
-        self.s.add_clause(&[o, !a, !b]);
-        o
-    }
-
-    fn xor(&mut self, a: Lit, b: Lit) -> Lit {
-        let o = self.fresh();
-        self.s.add_clause(&[!o, a, b]);
-        self.s.add_clause(&[!o, !a, !b]);
-        self.s.add_clause(&[o, !a, b]);
-        self.s.add_clause(&[o, a, !b]);
-        o
-    }
-
     fn state(&mut self, inst: InstId) -> Lit {
         if let Some(&l) = self.states.get(&inst.raw()) {
             return l;
         }
-        let l = self.fresh();
+        let l = self.c.fresh();
         self.states.insert(inst.raw(), l);
         l
     }
 
-    /// The literal of the function `f` over the literals `input` gives its variables, or `None`
-    /// for a function with more than 6 table variables.
+    /// The literal of the function `f` over the literals `input` gives its variables, where
+    /// `known` gives the value of a variable that the shift constants fix. A table is cut down
+    /// by those values first, and `input` is asked only for the variables the rest of it
+    /// reads: the data input of a multiplexer whose select the constants fix is not encoded,
+    /// so its cone is not part of the link. `None` for a table with more than 6 variables.
     fn function(
-        &mut self,
-        f: &Function,
-        input: &mut impl FnMut(&mut Self, &FnVar) -> Lit,
-    ) -> Option<Lit> {
-        self.function_with(f, &|_| None, input)
-    }
-
-    /// [`Self::function`], where `known` gives the value of a variable that the shift constants
-    /// fix. A table is cut down by those values first, and `input` is asked only for the
-    /// variables the rest of it reads: the data input of a multiplexer whose select the
-    /// constants fix is not encoded, so its cone is not part of the link.
-    fn function_with(
         &mut self,
         f: &Function,
         known: &dyn Fn(&FnVar) -> Option<bool>,
         input: &mut impl FnMut(&mut Self, &FnVar) -> Lit,
     ) -> Option<Lit> {
-        match f {
-            Function::TruthTable { vars, bits } if vars.len() <= 6 => {
-                let kn: Vec<Option<bool>> = vars.iter().map(known).collect();
-                let read = read_vars(&kn, *bits);
-                let ins: Vec<Lit> = vars
-                    .iter()
-                    .enumerate()
-                    .map(|(j, v)| match kn[j] {
-                        Some(true) => self.t,
-                        Some(false) => !self.t,
-                        // Not read under the constants: any value gives the same output.
-                        None if !read[j] => self.t,
-                        None => input(self, v),
-                    })
-                    .collect();
-                if let Some(l) = self.reduce(&ins, *bits) {
-                    return Some(l);
-                }
-                let o = self.fresh();
-                for row in 0..(1usize << ins.len()) {
-                    let mut clause: Vec<Lit> = ins
-                        .iter()
-                        .enumerate()
-                        .map(|(j, &l)| if row >> j & 1 == 1 { !l } else { l })
-                        .collect();
-                    clause.push(if bits >> row & 1 == 1 { o } else { !o });
-                    self.s.add_clause(&clause);
-                }
-                Some(o)
-            }
-            Function::TruthTable { .. } => None,
-            Function::Aig(a) => Some(self.aig(a, input)),
-        }
-    }
-
-    /// The table over `ins` with the constant inputs and the repeated literals folded in: the
-    /// constant, or one of the literals or its complement, when the table is one of them. This
-    /// keeps a link that the constants resolve free of clauses.
-    fn reduce(&self, ins: &[Lit], bits: u64) -> Option<Lit> {
-        let mut vars: Vec<Lit> = Vec::new();
-        let mut at: Vec<Result<bool, usize>> = Vec::new();
-        for &l in ins {
-            if l == self.t {
-                at.push(Ok(true));
-            } else if l == !self.t {
-                at.push(Ok(false));
-            } else {
-                let j = vars.iter().position(|&v| v == l).unwrap_or_else(|| {
-                    vars.push(l);
-                    vars.len() - 1
-                });
-                at.push(Err(j));
-            }
-        }
-        let rows = 1usize << vars.len();
-        let table: Vec<bool> = (0..rows)
-            .map(|a| {
-                let mut row = 0usize;
-                for (i, x) in at.iter().enumerate() {
-                    let v = match x {
-                        Ok(b) => *b,
-                        Err(j) => a >> j & 1 == 1,
-                    };
-                    row |= usize::from(v) << i;
-                }
-                bits >> row & 1 == 1
+        let rs = function::reads(f, known).ok()?;
+        let ins: Vec<Lit> = rs
+            .iter()
+            .map(|r| match r {
+                Read::Const(b) => self.c.konst(*b),
+                Read::Var(v) => input(self, v),
             })
             .collect();
-        if table.iter().all(|&b| b) {
-            return Some(self.t);
-        }
-        if table.iter().all(|&b| !b) {
-            return Some(!self.t);
-        }
-        (0..vars.len()).find_map(|j| {
-            if (0..rows).all(|a| table[a] == (a >> j & 1 == 1)) {
-                Some(vars[j])
-            } else if (0..rows).all(|a| table[a] != (a >> j & 1 == 1)) {
-                Some(!vars[j])
-            } else {
-                None
-            }
-        })
-    }
-
-    fn aig(&mut self, a: &Aig, input: &mut impl FnMut(&mut Self, &FnVar) -> Lit) -> Lit {
-        let mut node: Vec<Lit> = Vec::with_capacity(1 + a.vars.len() + a.ands.len());
-        node.push(!self.t);
-        for v in &a.vars {
-            let l = input(self, v);
-            node.push(l);
-        }
-        let mut bad = false;
-        let lit = |node: &[Lit], l: u32, fallback: Lit, bad: &mut bool| -> Lit {
-            let n = node.get((l >> 1) as usize).copied().unwrap_or_else(|| {
-                *bad = true;
-                fallback
-            });
-            if l & 1 == 1 { !n } else { n }
-        };
-        for [x, y] in &a.ands {
-            let (lx, ly) = (
-                lit(&node, *x, self.t, &mut bad),
-                lit(&node, *y, self.t, &mut bad),
-            );
-            let o = self.and(lx, ly);
-            node.push(o);
-        }
-        let out = lit(&node, a.output, self.t, &mut bad);
-        if bad {
-            self.stop("a cell function names a node it does not have");
-        }
-        out
+        Some(
+            function::function(&mut self.c, f, &ins).unwrap_or_else(|_| {
+                self.stop("a cell function names a node it does not have");
+                self.c.fresh()
+            }),
+        )
     }
 
     /// The literal of the net at local index `ix` of module row `mi`.
@@ -529,8 +396,8 @@ impl<'a, 'm> Prover<'a, 'm> {
             return l;
         }
         let l = match self.vals.get(mi, ix).known() {
-            Some(true) => self.t,
-            Some(false) => !self.t,
+            Some(true) => self.c.tru(),
+            Some(false) => self.c.fals(),
             None => self.driven(mi, ix, depth),
         };
         self.memo.insert((mi, ix), l);
@@ -540,17 +407,17 @@ impl<'a, 'm> Prover<'a, 'm> {
     fn driven(&mut self, mi: usize, ix: usize, depth: u32) -> Lit {
         if depth >= MAX_DEPTH {
             self.stop("the cone is deeper than the limit");
-            return self.fresh();
+            return self.c.fresh();
         }
         let m = self.m;
         let md = &m.mods[mi];
         match md.driver[ix] {
             Drv::Port(p) => match md.parent {
-                None => self.fresh(),
+                None => self.c.fresh(),
                 Some((pm, inst)) => {
                     if md.instances > 1 {
                         self.stop("a module with several instances");
-                        return self.fresh();
+                        return self.c.fresh();
                     }
                     let key = (
                         m.d.ports.name.get(p.raw()).raw(),
@@ -562,17 +429,17 @@ impl<'a, 'm> Prover<'a, 'm> {
                         .and_then(|n| m.mods[pm].net_ix(n));
                     match up {
                         Some(u) => self.net(pm, u, depth + 1),
-                        None => self.fresh(),
+                        None => self.c.fresh(),
                     }
                 }
             },
             Drv::Child { pin, inst } => {
                 let Some(c) = m.child_of(inst) else {
-                    return self.fresh();
+                    return self.c.fresh();
                 };
                 if m.mods[c].instances > 1 {
                     self.stop("a module with several instances");
-                    return self.fresh();
+                    return self.c.fresh();
                 }
                 let down = m.mods[c]
                     .port_by_key(m.pin_key(pin))
@@ -580,11 +447,11 @@ impl<'a, 'm> Prover<'a, 'm> {
                     .and_then(|n| m.mods[c].net_ix(n));
                 match down {
                     Some(d) => self.net(c, d, depth + 1),
-                    None => self.fresh(),
+                    None => self.c.fresh(),
                 }
             }
             Drv::Cell { inst, ix: pix, .. } => self.cell_out(mi, inst, usize::from(pix), depth),
-            Drv::None | Drv::Multi => self.fresh(),
+            Drv::None | Drv::Multi => self.c.fresh(),
         }
     }
 
@@ -602,44 +469,44 @@ impl<'a, 'm> Prover<'a, 'm> {
 
     fn cell_out(&mut self, mi: usize, inst: InstId, pix: usize, depth: u32) -> Lit {
         let Some(master) = self.m.master(inst) else {
-            return self.fresh();
+            return self.c.fresh();
         };
         let mp = &master.pins[pix];
         let (Some(f), None) = (&mp.function, &mp.three_state) else {
-            return self.fresh();
+            return self.c.fresh();
         };
         if master.seq.is_some() {
             let s = self.state(inst);
             return self
-                .function(f, &mut |enc, v| match v {
+                .function(f, &|_| None, &mut |enc, v| match v {
                     FnVar::State(0) => s,
                     FnVar::State(_) => !s,
-                    FnVar::Pin(_) => enc.fresh(),
+                    FnVar::Pin(_) => enc.c.fresh(),
                 })
-                .unwrap_or_else(|| self.fresh());
+                .unwrap_or_else(|| self.c.fresh());
         }
         if master.class != MasterClass::Core {
-            return self.fresh();
+            return self.c.fresh();
         }
         if self.cells >= MAX_CELLS {
             self.stop("the cone has more cells than the limit");
-            return self.fresh();
+            return self.c.fresh();
         }
         self.cells += 1;
         let nets = self.pin_nets(mi, inst, master);
         let known = known_pins(self.vals, mi, &nets);
-        let o = self.function_with(f, &known, &mut |enc, v| match v {
+        let o = self.function(f, &known, &mut |enc, v| match v {
             FnVar::Pin(p) => match nets.get(usize::from(*p)).copied().flatten() {
                 Some(n) => enc.net(mi, n, depth + 1),
-                None => enc.fresh(),
+                None => enc.c.fresh(),
             },
-            FnVar::State(_) => enc.fresh(),
+            FnVar::State(_) => enc.c.fresh(),
         });
         if let Some(o) = o {
             o
         } else {
             self.stop("a cell function with more than 6 variables");
-            self.fresh()
+            self.c.fresh()
         }
     }
 
@@ -695,10 +562,10 @@ impl<'a, 'm> Prover<'a, 'm> {
         let nets = self.pin_nets(mi, inst, master);
         let s = self.state(inst);
         let known = known_pins(self.vals, mi, &nets);
-        self.function_with(f, &known, &mut |enc, v| match v {
+        self.function(f, &known, &mut |enc, v| match v {
             FnVar::Pin(p) => match nets.get(usize::from(*p)).copied().flatten() {
                 Some(n) => enc.net(mi, n, 0),
-                None => enc.fresh(),
+                None => enc.c.fresh(),
             },
             FnVar::State(0) => s,
             FnVar::State(_) => !s,
@@ -726,10 +593,10 @@ impl<'a, 'm> Prover<'a, 'm> {
         };
         if let Some(f) = &master.pins[ix].function {
             return self
-                .function(f, &mut |enc, v| match v {
+                .function(f, &|_| None, &mut |enc, v| match v {
                     FnVar::State(0) => ns,
                     FnVar::State(_) => !ns,
-                    FnVar::Pin(_) => enc.fresh(),
+                    FnVar::Pin(_) => enc.c.fresh(),
                 })
                 .ok_or_else(|| "the scan out function has more than 6 variables".to_owned());
         }
@@ -748,14 +615,14 @@ impl<'a, 'm> Prover<'a, 'm> {
         }
         let job = Job::new(None);
         let budget = Budget::conflicts(conflicts);
-        let x = self.xor(a, b);
-        let can = self.s.solve(&[x], budget, &job)?;
+        let x = self.c.xor(a, b);
+        let can = self.c.solver_mut().solve(&[x], budget, &job)?;
         Ok(match can {
             SatResult::Unsat(_) => Diff::Same { solved: true },
             SatResult::Exhausted => Diff::Open,
             SatResult::Sat(_) => {
                 // Whether the two are complements: the link inverts.
-                let ia = self.s.solve(&[!x], budget, &job)?;
+                let ia = self.c.solver_mut().solve(&[!x], budget, &job)?;
                 Diff::Differs {
                     inverted: matches!(ia, SatResult::Unsat(_)),
                 }
@@ -785,25 +652,6 @@ fn known_pins<'v>(
             .and_then(|n| vals.get(mi, n).known()),
         FnVar::State(_) => None,
     }
-}
-
-/// Which variables of a table over `kn.len()` variables its output reads when the variables
-/// with a value in `kn` have that value: flipping the variable changes the output in some row.
-fn read_vars(kn: &[Option<bool>], bits: u64) -> Vec<bool> {
-    let mut read = vec![false; kn.len()];
-    let fits = |row: usize| {
-        kn.iter()
-            .enumerate()
-            .all(|(j, k)| k.is_none_or(|b| (row >> j & 1 == 1) == b))
-    };
-    for row in (0..(1usize << kn.len())).filter(|&r| fits(r)) {
-        for (j, r) in read.iter_mut().enumerate() {
-            if kn[j].is_none() && (bits >> row & 1) != (bits >> (row ^ (1 << j)) & 1) {
-                *r = true;
-            }
-        }
-    }
-    read
 }
 
 /// Proves the link `u`.
