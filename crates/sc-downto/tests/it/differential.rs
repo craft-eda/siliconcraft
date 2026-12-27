@@ -7,7 +7,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use sc_downto::{Failure, Source, exchange as adapt};
+use sc_downto::{Failure, Options, Source, exchange as adapt};
 use sc_frontend::exchange::model::{ConstructUse, Expr, Module, SlangDiag, Span, VarKind};
 use sc_frontend::exchange::{self, Exchange};
 use sc_frontend::lower::{LowerOptions, lower};
@@ -64,7 +64,7 @@ fn run(name: &str, text: &str) -> Result<Exchange, Failure> {
         path: &path,
         text,
     };
-    adapt(&[source], "work", name)
+    adapt(&[source], "work", name, Options::default())
 }
 
 /// The Word IR, or the message of the lowering that has none: a cell of no library.

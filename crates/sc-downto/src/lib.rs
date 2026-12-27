@@ -7,6 +7,7 @@
 
 mod adapter;
 mod guard;
+mod regions;
 
 use downto::SourceId;
 pub use downto::api::{Diagnostic, Severity};
@@ -14,6 +15,7 @@ use downto::api::{ElabRequest, FIRST_BUNDLED_FILE, Session};
 use downto::design::Design;
 pub use downto::design::Mode;
 use sc_frontend::exchange::Exchange;
+pub use sc_frontend::ghdl::VhdlStd;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -26,6 +28,32 @@ pub struct Source<'a> {
     pub path: &'a str,
     /// The text.
     pub text: &'a str,
+}
+
+/// How the sources are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// The VHDL language standard. `downto` reads only [`VhdlStd::Vhdl2008`], the default; another
+    /// one is a [`Failure::Request`].
+    pub std: VhdlStd,
+    /// Accept the forms outside the text of the standard that `downto` lists as its deviations,
+    /// some with a warning. On by default; off is the strict mode of `downto`, where each is an
+    /// error.
+    pub relaxed: bool,
+    /// Skip the text between a `--` comment such as `synthesis translate_off` and its
+    /// `translate_on`. Every place in the sources stays as it is. Off by default. When it is on, a
+    /// directive without its other half is a [`Failure::Unsupported`].
+    pub translate_off: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            std: VhdlStd::Vhdl2008,
+            relaxed: true,
+            translate_off: false,
+        }
+    }
 }
 
 /// A diagnostic of `downto` with the path of its file. A source id in it is the position of
@@ -71,7 +99,8 @@ pub enum Failure {
     /// The sources have errors: every diagnostic, warnings and notes included.
     Sources(Vec<Finding>),
     /// The sources use constructs that have no place in the exchange yet: every use, so that
-    /// nothing is left out in silence. Only [`exchange`] gives it.
+    /// nothing is left out in silence. [`elaborate`] gives it only for a port of mode `linkage` of
+    /// the top unit and for a directive of [`Options::translate_off`] without its other half.
     Unsupported(Vec<Unsupported>),
     /// A fault of the adapter: its exchange breaks a rule of the format.
     Adapter(String),
@@ -80,7 +109,7 @@ pub enum Failure {
     Internal(String),
 }
 
-/// The use of a construct that [`exchange`] does not map.
+/// The use of a construct that is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsupported {
     /// The construct in words, with the reason where `downto` gives one.
@@ -91,20 +120,46 @@ pub struct Unsupported {
     pub range: Range<usize>,
 }
 
+/// The refusal of a port that has no direction (IEEE 1076-2008 6.5.2).
+const LINKAGE: &str = "port of mode linkage";
+
 /// Elaborates the entity `entity` of `library` from `sources`.
 ///
 /// # Errors
 ///
-/// [`Failure::Request`] when the top entity is not in the sources, [`Failure::Sources`] when
-/// `downto` reports an error or gives no top unit, and [`Failure::Internal`] when the frontend
-/// panics.
-pub fn elaborate(sources: &[Source<'_>], library: &str, entity: &str) -> Result<Top, Failure> {
-    guard::run(|| {
-        let (design, findings) = design(sources, library, entity)?;
+/// [`Failure::Request`] when the top entity is not in the sources or `downto` does not read the
+/// standard of the options, [`Failure::Sources`] when `downto` reports an error or gives no top
+/// unit, [`Failure::Unsupported`] when the top unit has a port of mode `linkage` or a directive has
+/// no other half, and [`Failure::Internal`] when the frontend panics.
+pub fn elaborate(
+    sources: &[Source<'_>],
+    library: &str,
+    entity: &str,
+    options: Options,
+) -> Result<Top, Failure> {
+    read(sources, options, |sources| {
+        let (design, findings) = design(sources, library, entity, options.relaxed)?;
         let Some(top) = design.top else {
             return Err(Failure::Sources(findings));
         };
-        let unit = &design.units[top.index()].unit;
+        let du = &design.units[top.index()];
+        let unit = &du.unit;
+        let linkage: Vec<Unsupported> = unit
+            .ports
+            .iter()
+            .filter(|port| port.mode == Mode::Linkage)
+            .map(|port| {
+                let at = du.span(unit.objects[port.object.index()].span);
+                Unsupported {
+                    construct: LINKAGE.to_owned(),
+                    path: design.files[at.file as usize].path.clone(),
+                    range: at.start..at.end,
+                }
+            })
+            .collect();
+        if !linkage.is_empty() {
+            return Err(Failure::Unsupported(linkage));
+        }
         Ok(Top {
             library: unit.library.to_string(),
             entity: unit.entity.to_string(),
@@ -130,10 +185,56 @@ pub fn elaborate(sources: &[Source<'_>], library: &str, entity: &str) -> Result<
 ///
 /// As for [`elaborate`]; [`Failure::Unsupported`] when the design uses a construct that is not
 /// mapped, and [`Failure::Adapter`] when the exchange breaks a rule of its format.
-pub fn exchange(sources: &[Source<'_>], library: &str, entity: &str) -> Result<Exchange, Failure> {
-    guard::run(|| {
-        let (design, findings) = design(sources, library, entity)?;
+pub fn exchange(
+    sources: &[Source<'_>],
+    library: &str,
+    entity: &str,
+    options: Options,
+) -> Result<Exchange, Failure> {
+    read(sources, options, |sources| {
+        let (design, findings) = design(sources, library, entity, options.relaxed)?;
         adapter::adapt(&design, sources, &findings)
+    })
+}
+
+/// Runs `work` in [`guard::run`] on the sources as `options` says to read them.
+fn read<T: Send>(
+    sources: &[Source<'_>],
+    options: Options,
+    work: impl FnOnce(&[Source<'_>]) -> Result<T, Failure> + Send,
+) -> Result<T, Failure> {
+    let year = match options.std {
+        VhdlStd::Vhdl2008 => None,
+        VhdlStd::Vhdl1993 => Some(1993),
+        VhdlStd::Vhdl2019 => Some(2019),
+    };
+    if let Some(year) = year {
+        return Err(Failure::Request(format!(
+            "the VHDL frontend does not read IEEE Std 1076-{year}, only IEEE Std 1076-2008 \
+             (`vhdl-2008`)"
+        )));
+    }
+    if !options.translate_off {
+        return guard::run(|| work(sources));
+    }
+    guard::run(|| {
+        let mut texts = Vec::with_capacity(sources.len());
+        let mut unbalanced = Vec::new();
+        for source in sources {
+            match regions::skip(source) {
+                Ok(text) => texts.push(text),
+                Err(errors) => unbalanced.extend(errors),
+            }
+        }
+        if !unbalanced.is_empty() {
+            return Err(Failure::Unsupported(unbalanced));
+        }
+        let read: Vec<Source<'_>> = sources
+            .iter()
+            .zip(&texts)
+            .map(|(source, text)| Source { text, ..*source })
+            .collect();
+        work(&read)
     })
 }
 
@@ -142,8 +243,10 @@ fn design(
     sources: &[Source<'_>],
     library: &str,
     entity: &str,
+    relaxed: bool,
 ) -> Result<(Design, Vec<Finding>), Failure> {
     let mut session = Session::default();
+    session.set_strict(!relaxed);
     for (i, source) in sources.iter().enumerate() {
         let id = u32::try_from(i)
             .ok()

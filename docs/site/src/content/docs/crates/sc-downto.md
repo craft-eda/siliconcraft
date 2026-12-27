@@ -10,13 +10,28 @@ Layer 2. It depends on `sc-frontend` of the same layer, whose exchange it writes
 - `elaborate` returns the library, entity and architecture of the top unit, its ports with their modes, and the warnings and notes (`Top`).
 - `exchange` returns the whole design as the exchange that [sc-frontend](/crates/sc-frontend/) lowers to Word IR. It has the conventions of the GHDL worker ([sc-ghdl](/crates/sc-ghdl/)): types, names, encodings and the notes on them.
 
+Both take `Options`:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `std` | `Vhdl2008` | The language standard, the `VhdlStd` of [sc-ghdl](/crates/sc-ghdl/). `downto` reads only VHDL-2008, so `Vhdl1993` and `Vhdl2019` give a `Request` failure that names it. |
+| `relaxed` | on | Accept the forms outside the text of the standard that `downto` lists as its deviations (`DT0900` and up), some with a warning. When it is off, which is the strict mode of `downto`, each is an error. |
+| `translate_off` | off | Skip the regions between two comment directives. |
+
+A region is the text from `-- synthesis translate_off` to `-- synthesis translate_on`. The first word is `synthesis`, `synopsys` or `pragma`, and the second is `translate_off` or `synthesis_off`, in any case; the directive that ends a region has the same first word, and `_on`. With `translate_off` on:
+
+- The region has spaces in the place of its text, so every line, column and byte offset stays as it is.
+- Any other directive in a region is skipped text: a second start does not nest.
+- A start without its end, or an end without a start, is refused as `Unsupported` at the directive.
+- The words in a string literal or inside a longer comment are no directive. A block comment such as `/* pragma translate_off */` starts no region, and `exchange` refuses it.
+
 Both return a `Failure` when there is no result:
 
 | `Failure` | Meaning |
 | --- | --- |
-| `Request` | The top entity or a source does not fit the request. |
+| `Request` | The top entity or a source does not fit the request, or the language standard is not VHDL-2008. |
 | `Sources` | The sources have errors; every diagnostic of `downto` is in it. |
-| `Unsupported` | The design uses constructs that are not mapped; every use is in it, with its file and byte range. Only `exchange` gives it. |
+| `Unsupported` | The design uses constructs that are not mapped; every use is in it, with its file and byte range. `elaborate` gives it only for a port of mode `linkage` of the top unit and for a directive without its other half. |
 | `Adapter` | The exchange breaks a rule of its format, a fault of this crate. Only `exchange` gives it. |
 | `Internal` | The frontend panicked, a fault of `downto` or of this crate; the text of the panic is in it. Or the system gave no thread to run it on. |
 
@@ -61,11 +76,11 @@ Delays, concurrent assertions, PSL and attributes other than `keep` have no effe
 
 ## What is unsupported
 
-`downto` does not give these parts of a design yet: processes, concurrent procedure calls, user subprograms, attributes, port maps in parts or with a conversion of the port, aggregates of several dimensions. Processes, calls and the attribute `keep` are found in the syntax tree. A directive such as `synthesis translate_off` in a comment is refused too, because `downto` reads the text after it.
+`downto` does not give these parts of a design yet: processes, concurrent procedure calls, user subprograms, attributes, port maps in parts or with a conversion of the port, aggregates of several dimensions. Processes, calls and the attribute `keep` are found in the syntax tree. A directive such as `synthesis translate_off` in a comment is refused too when the option `translate_off` is off, because `downto` reads the text after it.
 
 `exchange` does not map these:
 
-- ports of mode `linkage`, which have no direction in the standard; `inout` ports with an actual of another type; `inout` ports of a block
+- ports of mode `linkage`, which have no direction in the standard, each refused at its declaration, also in a component or a block; `inout` ports with an actual of another type; `inout` ports of a block
 - generics of a component without a design entity, and such a component with the name of a design entity of the design
 - guarded blocks and signals, postponed assignments, waveforms of several elements or `null`
 - shared variables, files, signals of packages, external names, resolution functions other than that of `std_logic`

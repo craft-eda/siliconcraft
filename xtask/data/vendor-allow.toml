@@ -48,9 +48,14 @@ word = "synopsys"
 reason = "The knob `frontend.translate_off_format` lists the pragma keyword `synopsys`"
 
 [[allow]]
-path = "crates/sc-downto/src/adapter/scan.rs"
+path = "crates/sc-downto/src/regions.rs"
 word = "synopsys"
-reason = "The scan for the pragma `-- synopsys translate_off` that users write, which is refused"
+reason = "The table of the pragmas that users write, such as `-- synopsys translate_off`, whose regions are skipped or refused"
+
+[[allow]]
+path = "docs/site/src/content/docs/crates/sc-downto.md"
+word = "synopsys"
+reason = "Names the pragma keyword `synopsys` of the directives whose regions are skipped"
 
 [[allow]]
 path = "docs/site/src/content/docs/design/equivalence-check/slang-settings.md"

@@ -6,7 +6,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use sc_downto::{Source, exchange};
+use sc_downto::{Options, Source, exchange};
 use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{Bits, OpKind, StrId, ValueId, WordIr, eval_comb};
 use std::fmt::Write as _;
@@ -157,7 +157,8 @@ fn lowered(text: &str) -> WordIr {
         path: "top.vhd",
         text,
     };
-    let ex = exchange(&[source], "work", "top").unwrap_or_else(|e| panic!("{text}\n{e:#?}"));
+    let ex = exchange(&[source], "work", "top", Options::default())
+        .unwrap_or_else(|e| panic!("{text}\n{e:#?}"));
     lower(&ex, &LowerOptions::defaults(), None)
         .unwrap_or_else(|e| panic!("{text}\n{e:#?}"))
         .ir

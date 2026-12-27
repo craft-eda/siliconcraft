@@ -1,7 +1,7 @@
 //! The work grows with the size of the design, and not with its square or with the power of the
 //! nesting.
 
-use sc_downto::{Source, elaborate, exchange};
+use sc_downto::{Options, Source, elaborate, exchange};
 use sc_frontend::exchange::Exchange;
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -14,7 +14,7 @@ fn run(text: &str) -> Exchange {
         path: "top.vhd",
         text,
     };
-    exchange(&[source], "work", "top").unwrap_or_else(|e| panic!("{e:#?}"))
+    exchange(&[source], "work", "top", Options::default()).unwrap_or_else(|e| panic!("{e:#?}"))
 }
 
 /// The number of expressions grows by the same at each level. Work that doubles at each level
@@ -88,7 +88,7 @@ fn the_time_for_many_design_units_of_one_file_is_near_that_of_downto() {
         text: &text,
     };
     let start = Instant::now();
-    assert!(elaborate(&[source], "work", "top").is_ok());
+    assert!(elaborate(&[source], "work", "top", Options::default()).is_ok());
     let of_downto = start.elapsed();
     let start = Instant::now();
     assert_eq!(run(&text).modules.len(), count + 1);
