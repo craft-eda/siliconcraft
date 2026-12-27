@@ -74,9 +74,9 @@ Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.pa
 - `sc-bit`: no path at all.
 - `sc-sim`: `Counter`, `Edge`, `Flow`, `Id`, `Init`, `Input`, `Role`, `Schedule`, `Seq`, `Spec`, `Stimulus`, `Tick`, `Values`, `mix`, `run`, `words_for`.
 - `sc-db`: no path at all.
-- `sc-prove`: `Adder`, `Budget`, `Cause`, `Cone`, `ConeError`, `Goal`, `Linear`, `Lit`, `MEMBER_TRIES`, `Output`, `Proof`, `ProveError`, `ProveOpts`, `Rule`, `SharedOpts`, `Task`, `Verdict`, `prove_shared`. Only `sc-equiv` may use it: the crates that give the designs their meaning do not depend on a proof engine.
+- `sc-prove`: `Adder`, `Budget`, `Cause`, `Cone`, `ConeError`, `Goal`, `Linear`, `Lit`, `MEMBER_TRIES`, `Output`, `Proof`, `ProveError`, `ProveOpts`, `Rule`, `SharedOpts`, `Task`, `Verdict`, `prove_shared`, `prove_shared_so_far`. Only `sc-equiv` may use it: the crates that give the designs their meaning do not depend on a proof engine.
 - `sc-sat`: `BatSolver`, `Budget`, `Lit`, `Model`, `SatKnobs`, `SatResult`, `SatSolver`, `SatStats`, `Var`, `batsat_backend`, `knobs`, `solver`, `types`.
-- `sc-kernel`: `Job`, `Progress`, `Rng`, `TaskKey`, `for_chunks_mut`, `guard`, `job`, `rng`, `run_at`, `try_map`, `try_map_costed`.
+- `sc-kernel`: `Job`, `Progress`, `Rng`, `TaskKey`, `for_chunks_mut`, `guard`, `job`, `map_range`, `rng`, `run_at`, `try_map`, `try_map_costed`.
 - `sc-format`: `Span`, `Spanned`, `span`.
 - `sc-liberty`: `Bus`, `BusKind`, `BusType`, `Cell`, `FolderIncludes`, `Includes`, `Library`, `OpenedFile`, `PgPin`, `Pin`, `PinThresholds`, `Seq`, `SeqKind`, `Table`, `TableKind`, `Template`, `Thresholds`, `Timing`, `expr`, `model`, `read`, `read_with`.
 - `sc-verilog`: `Assign`, `Bit`, `Conns`, `Decl`, `DeclKind`, `Expr`, `Instance`, `Module`, `Netlist`, `Sel`, `model`, `read`.
@@ -90,7 +90,7 @@ Why:
 - `sc-sim`: the search runs its sequential simulation of the AIG on the kernel: the registers, the counter-based stimulus, the runs and the rows of values; the semantics of the model (resets, free values, x rails) stay with the search.
 - `sc-db`: no equivalence crate reads the database: it gets the Liberty parse model from sc-liberty, the Verilog one from sc-verilog and the Word IR text from sc-word.
 - `sc-sat`: the search uses the solver interface, its types and the BatSat backend; the benchmark sets and the code table are not part of it.
-- `sc-kernel`: the checker uses the job runner, the random streams and the ordered parallel map, the chunked parallel writes of the simulation sinks (`for_chunks_mut`), and runs a test at a chosen thread count; the context (it holds the database), the other data-parallel helpers, the commit rounds and the backends belong to the placers.
+- `sc-kernel`: the checker uses the job runner, the random streams and the ordered parallel maps (`map_range` in the search for chosen values, which the checker does not trust), the chunked parallel writes of the simulation sinks (`for_chunks_mut`), and runs a test at a chosen thread count; the context (it holds the database), the other data-parallel helpers, the commit rounds and the backends belong to the placers.
 - `sc-format`: the checker uses the span of a parse model value, to read a Liberty expression in place.
 - `sc-liberty`: the checker uses the Liberty reader and its parse model only.
 - `sc-verilog`: the checker uses the Verilog reader and its parse model only; the loader that joins nets and ties constants is in sc-io, which the group never uses, and the checker maps the parse model itself.
