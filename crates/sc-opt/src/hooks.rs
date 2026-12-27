@@ -615,6 +615,14 @@ pub enum RestructureFault {
     /// The repair rounds also run after rounds that ended on a design that meets its timing,
     /// and a repair round starts on such a design (`restructure.repair_rounds_when_met`).
     RepairRoundsWhenMet,
+    /// The rounds of covers read the margin `opt.repair_timing.setup_margin` as 0: a design at
+    /// or above zero is met for their start, their judge, their stop and their seeds
+    /// (`restructure.rounds_met_at_zero`).
+    RoundsMetAtZero,
+    /// The repair rounds read the margin `opt.repair_timing.setup_margin` as 0: a design at or
+    /// above zero is met for their start, their judge and their stop
+    /// (`restructure.repair_rounds_met_at_zero`).
+    RepairRoundsMetAtZero,
     /// The repair rounds go on past `opt.restructure.repair_rounds` while they are kept
     /// (`restructure.no_repair_round_limit`).
     NoRepairRoundLimit,
@@ -1056,6 +1064,8 @@ pub const MUTATION_NAMES: &[&str] = &[
     "restructure.second_judgement_replaces",
     "restructure.no_repair_rounds",
     "restructure.repair_rounds_when_met",
+    "restructure.rounds_met_at_zero",
+    "restructure.repair_rounds_met_at_zero",
     "restructure.no_repair_round_limit",
     "restructure.repair_round_keeps_trees",
     "restructure.rebuffer_all_roots",

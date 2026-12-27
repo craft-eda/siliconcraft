@@ -86,7 +86,8 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
 /// (`opt.rebuffer.area_bound`, which the rebuffer of a repair round does not read) and the options of
 /// the setup repair that end one call of it early (`max_passes`, `stuck_passes`, `patience`,
 /// `stall_rounds`, `crit_window_pct`: `opt.repair_timing.*`), so that a later call of it still
-/// gains.
+/// gains, and `setup_margin` (`opt.repair_timing.setup_margin`, in ps: the slack the phase and
+/// its repairs work to).
 const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
     ("rounds", "opt.restructure.rounds"),
     ("band_pct", "opt.restructure.band_pct"),
@@ -106,6 +107,7 @@ const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
     ("patience", "opt.repair_timing.patience"),
     ("stall_rounds", "opt.repair_timing.stall_rounds"),
     ("crit_window_pct", "opt.repair_timing.crit_window_pct"),
+    ("setup_margin", "opt.repair_timing.setup_margin"),
 ];
 
 /// The options of `remap_timing` and the knobs they set: `decompose`

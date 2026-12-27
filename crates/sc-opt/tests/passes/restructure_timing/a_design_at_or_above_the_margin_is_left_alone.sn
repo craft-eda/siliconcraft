@@ -1,0 +1,39 @@
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",repair_rounds=2,repair_rebuffer=false,setup_margin=100})
+# MUTATE: restructure.start_when_met
+sc.netlist 1
+liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
+tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../../../sc-cmd-timing/tests/libs/sky130_fd_sc_hd__and2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+wire_rc 0.02 0.05
+sdc create_clock -name clk -period 5
+sdc set_input_delay 0 -clock clk [get_ports {a b c}]
+sdc set_input_transition 0.02 [get_ports {a b c}]
+sdc set_output_delay 0 -clock clk [get_ports y]
+die 0 0 600000 100000
+pin a 0 50000
+pin b 560000 20000
+pin c 580000 80000
+pin y 600000 50000
+place d0 5000 50000
+place g0 570000 30000
+place g1 590000 50000
+module top (a, b, c, y);
+  input a, b, c;
+  output y;
+  wire n1, w;
+  sky130_fd_sc_hd__buf_1 d0 (.A(a), .X(w));
+  sky130_fd_sc_hd__and2_1 g0 (.A(w), .B(b), .X(n1));
+  sky130_fd_sc_hd__and2_1 g1 (.A(n1), .B(c), .X(y));
+endmodule
+# CHECK: // diag OPT0161: the worst setup slack on the placed timer is 4324.258 ps, at or above `opt.repair_timing.setup_margin` = 100 ps: nothing is restructured
+# CHECK-NOT: OPT0160
+# CHECK-NOT: OPT0168
+# CHECK-NOT: OPT0256
+# CHECK-NOT: OPT0257

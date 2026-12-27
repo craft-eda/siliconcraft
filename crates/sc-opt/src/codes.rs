@@ -745,7 +745,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RESTRUCTURE_MET,
         summary: "the worst slack is met at the start of the restructuring",
-        explanation: "The worst setup slack of the design on the placed timer is zero or more before any round of the phase `restructure` of `optimize`. No gate is below zero, so nothing is restructured and the design is as it was. Severity: note.",
+        explanation: "The worst setup slack of the design on the placed timer is at or above the margin `opt.repair_timing.setup_margin` (0 by default) before any round of the phase `restructure` of `optimize`. No gate is below the margin, so nothing is restructured and the design is as it was. The message gives the worst slack, and the margin when it is above 0. Severity: note.",
     },
     CodeInfo {
         code: RESTRUCTURE_ROUND_LIMIT,

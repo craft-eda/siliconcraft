@@ -24,7 +24,8 @@
 //! slower nearly every time, also where its structure is the better one. So a round is a
 //! block, the setup repair sizes it, and the judge comes after the repair:
 //!
-//! 1. the seeds are the gates whose slack on the placed timer is below zero and within the band
+//! 1. the seeds are the gates whose slack on the placed timer is below the margin
+//!    (`opt.repair_timing.setup_margin`, 0 by default) and within the band
 //!    of the worst setup slack (`opt.restructure.band_pct` percent of the shortest clock
 //!    period), so a wall of endpoints near the worst is worked as one set;
 //! 2. the regions grow from the seeds by `map.scope_halo` levels of fan-in gates and are cut by
@@ -70,7 +71,11 @@
 //!    most once per round number, and it is not counted against `opt.restructure.rounds`.
 //!
 //! The phase does nothing on a design that meets its timing (`OPT0161`), and stops when a
-//! round reaches it.
+//! round reaches it. A design meets its timing when its worst slack is at or above the margin
+//! `opt.repair_timing.setup_margin` (`goal`): the setup repair of a round works every
+//! endpoint to the margin, so the start, the judge and the stop of the rounds and of the
+//! repair rounds, the seeds and the slack an output above the band is asked for read the same
+//! margin. At the default margin of 0 that is a worst slack of zero or more.
 //!
 //! 8. after the rounds, at most `opt.restructure.repair_rounds` repair rounds (3 by
 //!    default, 0 runs none): the design-rule repair and the setup repair run again on the design as it
@@ -86,7 +91,9 @@
 //!    the repair rounds (`OPT0257`, or `OPT0258` for the design rules after one more
 //!    design-rule repair, `OPT0259`). `OPT0260` says the limit ended rounds that still
 //!    gained. No repair round runs when the rounds ended on a design that meets its timing
-//!    or has no worst slack, and none starts once the worst slack is at or above zero.
+//!    or has no worst slack, and none starts once the worst slack is at or above the margin.
+//!    The trees built again are those of the roots below slack 0, whatever the margin: the
+//!    pass `rebuffer` reads a failing root as one below zero.
 //!
 //! The cover model is the gain line of the synthesis remap (`sc_synth::CellLine`) at
 //! `timing.gain_target`, without the fanout term: the delay of a cell is that of its family
@@ -166,6 +173,7 @@ use sc_synth::rewrite::{
 use sc_synth::{
     CellLine, CutRank, Decompose, DontUse, MapKnobs, MatchLib, NoWire, RegionRun, Relax,
 };
+use sc_timing::path::TNS_SCALE;
 use sc_timing::{Figures, HfnKnobs, PlacedRegions, RegionTimer as _, Rules, Timing, TimingKey};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -397,13 +405,13 @@ fn figures(f: &Figures, area_um2: f64) -> RestructureFigures {
 }
 
 /// Whether a round with the worst slack `now` is a gain against `before`: the design meets its
-/// timing, or the worst slack rose by more than `band` (`opt.repair_timing.wns_band_pct` of the
+/// timing (a worst slack at or above `goal`, the margin), or the worst slack rose by more than `band` (`opt.repair_timing.wns_band_pct` of the
 /// shortest clock period: inside it the setup repair reads two worst slacks as the same, so a
 /// smaller rise is no gain a round is kept for). The total negative slack keeps no round: a
 /// round costs area and is run for the period. A round after which the timer has no worst slack
 /// is no gain: a round starts from a worst slack below zero, and none after it is not a met
 /// design.
-fn gains(now: &Figures, before: &Figures, band: i64) -> bool {
+fn gains(now: &Figures, before: &Figures, band: i64, goal: i64) -> bool {
     let band = if armed(RestructureFault::NoLeastGain) {
         0
     } else {
@@ -413,19 +421,52 @@ fn gains(now: &Figures, before: &Figures, band: i64) -> bool {
         // No worst slack after the repair is not a design that meets: the round started from a
         // worst slack below zero, and nothing shows that it rose.
         None => false,
-        Some(w) => w >= 0 || beyond_band(now.wns_fixed, before.wns_fixed, band),
+        Some(w) => w >= goal || beyond_band(now.wns_fixed, before.wns_fixed, band),
     }
 }
 
+/// How much later the required time of every root of a region is made for a cover
+/// (`PlacedRegions::hold_required`), in ps: the distance of the top of the band of the worst
+/// slack `wns_ps` below zero, so a root above the band is asked for the slack of the band only.
+/// With a margin `goal_ps` the top of the band may be above zero, up to the margin: the times
+/// are then made earlier by it, so a root in the band still misses its time and gets the
+/// fastest cover, and no root is asked for more than the margin.
+fn held_ps(wns_ps: f64, band_ps: f64, goal_ps: f64) -> f64 {
+    -(wns_ps + band_ps).min(goal_ps)
+}
+
+/// What a note says of a margin above 0; nothing at no margin.
+fn margin_text(goal_ps: f64) -> String {
+    if goal_ps > 0.0 {
+        format!(", at or above `opt.repair_timing.setup_margin` = {goal_ps} ps")
+    } else {
+        String::new()
+    }
+}
+
+/// The slack the phase works to, as the setup repair of its rounds does: the margin
+/// `opt.repair_timing.setup_margin`, in ps and in the fixed point of the timer. A worst slack
+/// at or above it is a design that meets its timing, for the start, the judge and the stop of
+/// a round and for the seeds. The margin is a knob of the session, so it is the same for every
+/// round of a run. A margin the fixed point cannot hold is no margin.
+fn goal(env: &Env, at_zero: RestructureFault) -> Result<(f64, i64), Diagnostic> {
+    if armed(at_zero) {
+        return Ok((0.0, 0));
+    }
+    let ps = OptRepairTimingKnobs::from_values(&env.knobs)?.setup_margin;
+    Ok(TNS_SCALE.to_fixed(ps).map_or((0.0, 0), |f| (ps, f)))
+}
+
 /// The slack in ps below which a gate is a seed: within `band_ps` of the worst slack `wns_ps`
-/// and below zero. The selector takes the slacks strictly below its threshold at a resolution
-/// of 1 fs, so the threshold is 1 fs above the band; a met gate is never a seed.
-fn seed_threshold(wns_ps: f64, band_ps: f64) -> f64 {
+/// and below the margin `goal_ps` (0 at no margin). The selector takes the slacks strictly
+/// below its threshold at a resolution of 1 fs, so the threshold is 1 fs above the band; a
+/// gate at or above the margin is never a seed.
+fn seed_threshold(wns_ps: f64, band_ps: f64, goal_ps: f64) -> f64 {
     let t = wns_ps + band_ps + 0.001;
     if armed(RestructureFault::StartWhenMet) {
         t
     } else {
-        t.min(0.0)
+        t.min(goal_ps)
     }
 }
 
@@ -454,6 +495,8 @@ struct Block {
     /// The band of the judge in fixed point (`opt.repair_timing.wns_band_pct` of the shortest
     /// clock period).
     judge_band: i64,
+    /// The slack the phase works to in fixed point ([`goal`]).
+    goal: i64,
     /// The cell area before the round in um^2.
     area_before: f64,
     /// The figures after the covers.
@@ -571,7 +614,7 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
         out.replaced += u64::from(block.replaced);
         out.created += u64::from(block.created);
         out.end = after;
-        if j.f.wns_fixed.is_some_and(|w| w >= 0) {
+        if j.f.wns_fixed.is_some_and(|w| w >= block.goal) {
             stop = "met";
             break;
         }
@@ -711,7 +754,7 @@ fn repair_rounds(
         ));
         out.kept_repair_rounds += 1;
         out.end = after;
-        if j.f.wns_fixed.is_some_and(|w| w >= 0) {
+        if j.f.wns_fixed.is_some_and(|w| w >= block.goal) {
             stop = "met";
             break;
         }
@@ -751,13 +794,14 @@ fn repair_round_text(round: u32, block: &Block, j: &Judgement) -> String {
 /// The block of a repair round before its repair: the figures of the placed timer, the band
 /// of the judge, the cell area and the design-rule violations of the design. No block and the
 /// stop of the repair rounds when the design has no worst slack (`no_slack`) or meets its
-/// timing (`met`; with `when_met`, the fault hook, a met design gets a block all the same).
+/// timing (`met`: a worst slack at or above the margin; with `when_met`, the fault hook, a met design gets a block all the same).
 fn repair_round_start(
     cx: &mut Cx<'_>,
     an: &mut Analyses,
     when_met: bool,
 ) -> Result<Result<Block, &'static str>, Diagnostic> {
     let wns_band_pct = OptRepairTimingKnobs::from_values(&cx.env.knobs)?.wns_band_pct;
+    let (_, goal) = goal(cx.env, RestructureFault::RepairRoundsMetAtZero)?;
     let (key, rules) = timer_key(cx.env)?;
     let mut timing = an.lease::<Timing>(cx.db, cx.env, (), key)?;
     let r: Result<_, Diagnostic> = (|| {
@@ -770,7 +814,7 @@ fn repair_round_start(
     let (f0, period, all_rules_before) = r?;
     match f0.wns_fixed {
         None => return Ok(Err("no_slack")),
-        Some(w) if w >= 0 && !when_met => return Ok(Err("met")),
+        Some(w) if w >= goal && !when_met => return Ok(Err("met")),
         Some(_) => {}
     }
     let area0 = crate::area::design_area(&cx.db.snapshot())?;
@@ -778,6 +822,7 @@ fn repair_round_start(
     Ok(Ok(Block {
         before: f0,
         judge_band: band_of(period, wns_band_pct),
+        goal,
         area_before: area0,
         covered,
         rule_nets: Vec::new(),
@@ -945,7 +990,7 @@ fn rebuild_trees(
 /// design-rule violations on the nets the covers touched and of the design) and the cell area.
 fn verdict(block: &Block, read: ((Figures, u64, u64), f64)) -> Judgement {
     let ((f, rules_after, all_rules_after), area) = read;
-    let timing = gains(&f, &block.before, block.judge_band);
+    let timing = gains(&f, &block.before, block.judge_band, block.goal);
     let for_rules = timing
         && worse_rules(block, rules_after, all_rules_after)
         && !armed(RestructureFault::RulesUnchecked);
@@ -1166,6 +1211,8 @@ struct Setup<'a> {
     map: MapKnobs,
     /// `opt.repair_timing.wns_band_pct`.
     wns_band_pct: f64,
+    /// The slack the phase works to, in ps and in fixed point ([`goal`]).
+    goal: (f64, i64),
     /// `timing.gain_target`.
     gain_target: f64,
     /// The rules of the timer of the phase.
@@ -1214,6 +1261,7 @@ fn covers(
         // A gate is known by what it is: a netlist of another writer has other names.
         .with_any_name(!armed(RestructureFault::GatesByName));
     let (key, rules) = timer_key(cx.env)?;
+    let goal = goal(cx.env, RestructureFault::RoundsMetAtZero)?;
     let mut timing = an.lease::<Timing>(cx.db, cx.env, (), key)?;
     let setup = Setup {
         snap: &snap0,
@@ -1223,6 +1271,7 @@ fn covers(
         rk,
         map,
         wns_band_pct: tk.wns_band_pct,
+        goal,
         gain_target,
         rules,
         again,
@@ -1266,12 +1315,13 @@ fn round_start(
             ));
             return Ok(Err(Covered::Stop("no_slack")));
         }
-        Some(w) if w >= 0 && !armed(RestructureFault::StartWhenMet) => {
+        Some(w) if w >= s.goal.1 && !armed(RestructureFault::StartWhenMet) => {
             env.emit(Diagnostic::new(
                 RESTRUCTURE_MET,
                 format!(
-                    "the worst setup slack on the placed timer is {} ps: nothing is restructured",
-                    show_ps(f0.wns_ps)
+                    "the worst setup slack on the placed timer is {} ps{}: nothing is restructured",
+                    show_ps(f0.wns_ps),
+                    margin_text(s.goal.0)
                 ),
             ));
             return Ok(Err(Covered::Stop("met")));
@@ -1361,12 +1411,12 @@ fn guards(
     Ok(blocked)
 }
 
-/// The selector of the seeds: the gates whose slack is below zero and within `band_ps` of the
-/// worst slack `wns_ps`.
-fn selector(wns_ps: f64, band_ps: f64) -> Selector {
+/// The selector of the seeds: the gates whose slack is below the margin `goal_ps` and within
+/// `band_ps` of the worst slack `wns_ps`.
+fn selector(wns_ps: f64, band_ps: f64, goal_ps: f64) -> Selector {
     Selector {
         mode: "slack".to_owned(),
-        slack_ps: seed_threshold(wns_ps, band_ps),
+        slack_ps: seed_threshold(wns_ps, band_ps, goal_ps),
         percent: 0.0,
         range: 0.0,
         range_given: false,
@@ -1427,13 +1477,14 @@ fn covers_on(
         armed(RestructureFault::CorruptSplices).then(sc_synth::rewrite::Hooks::corrupt_splices);
     let ports = port_places(&s.snap.design);
     let (wns_ps, band_ps) = (from.f0.wns_ps.unwrap_or(0.0), out.band_ps);
-    // An output of a region above the band is asked for the slack of the band only.
+    // An output of a region above the band is asked for the slack of the band only, and none
+    // for more than the margin.
     if !armed(RestructureFault::NoHold) {
-        view.hold_required(-(wns_ps + band_ps).min(0.0));
+        view.hold_required(held_ps(wns_ps, band_ps, s.goal.0));
     }
     // A region with a cell whose logic no usable cell covers stays as it is: the netlist is
     // legal with it.
-    let critical = RemapGenerator::critical(run, selector(wns_ps, band_ps), halo)
+    let critical = RemapGenerator::critical(run, selector(wns_ps, band_ps, s.goal.0), halo)
         .decomposing(decompose)
         .leaving_uncovered(!armed(RestructureFault::UncoveredFails));
     #[cfg(feature = "testing")]
@@ -1486,7 +1537,8 @@ fn covers_on(
             ),
         ));
     }
-    Ok(block_of(cx.env, out, round, &from, s.wns_band_pct, read))
+    let judge = (s.wns_band_pct, s.goal.1);
+    Ok(block_of(cx.env, out, round, &from, judge, read))
 }
 
 /// What the hooks of the driver round read: what it did, or why it made no edit, and the
@@ -1509,7 +1561,7 @@ fn block_of(
     out: &mut RestructureOut,
     round: u32,
     from: &Start,
-    wns_band_pct: f64,
+    (wns_band_pct, goal): (f64, i64),
     read: Driven,
 ) -> Covered {
     let (f0, area0) = (from.f0, from.area0);
@@ -1536,6 +1588,7 @@ fn block_of(
     Covered::Block(Block {
         before: f0,
         judge_band: band_of(from.period, wns_band_pct),
+        goal,
         area_before: area0,
         covered: figures(&done.f, area0 + done.area_delta),
         rule_nets: read.rule_nets,
@@ -2045,12 +2098,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_seeds_are_within_the_band_of_the_worst_slack_and_below_zero() {
+    fn the_seeds_are_within_the_band_of_the_worst_slack_and_below_the_margin() {
         // 1 fs above the band, so a gate at the band is a seed.
-        assert!((seed_threshold(-100.0, 20.0) - -79.999).abs() < 1e-9);
+        assert!((seed_threshold(-100.0, 20.0, 0.0) - -79.999).abs() < 1e-9);
         // A band that reaches past zero ends at zero: a met gate is no seed.
-        assert!(seed_threshold(-10.0, 20.0).abs() < 1e-12);
-        assert!(seed_threshold(5.0, 0.0).abs() < 1e-12);
+        assert!(seed_threshold(-10.0, 20.0, 0.0).abs() < 1e-12);
+        assert!(seed_threshold(5.0, 0.0, 0.0).abs() < 1e-12);
+        // With a margin the band ends at the margin: a gate between zero and it is a seed.
+        assert!((seed_threshold(-10.0, 20.0, 30.0) - 10.001).abs() < 1e-9);
+        assert!((seed_threshold(25.0, 20.0, 30.0) - 30.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_required_times_are_held_at_the_top_of_the_band_or_at_the_margin() {
+        // Below zero: later by the distance of the top of the band.
+        assert!((held_ps(-100.0, 20.0, 0.0) - 80.0).abs() < 1e-12);
+        assert!((held_ps(-100.0, 20.0, 50.0) - 80.0).abs() < 1e-12);
+        // A band that reaches past zero ends at zero with no margin.
+        assert!(held_ps(-10.0, 20.0, 0.0).abs() < 1e-12);
+        // With a margin the top of the band may be above zero: the times are earlier by it.
+        assert!((held_ps(-10.0, 20.0, 50.0) - -10.0).abs() < 1e-12);
+        // And never by more than the margin.
+        assert!((held_ps(40.0, 20.0, 50.0) - -50.0).abs() < 1e-12);
     }
 
     #[test]
@@ -2064,20 +2133,24 @@ mod tests {
             violators: 1,
         };
         let base = f(-100, -500);
-        assert!(gains(&f(-90, -500), &base, 0));
-        assert!(gains(&f(-94, -500), &base, 5));
+        assert!(gains(&f(-90, -500), &base, 0, 0));
+        assert!(gains(&f(-94, -500), &base, 5, 0));
         // A rise inside the band is no gain, whatever the total does.
-        assert!(!gains(&f(-95, -100), &base, 5));
-        assert!(!gains(&f(-100, -400), &base, 0));
-        assert!(!gains(&f(-101, -400), &base, 5));
+        assert!(!gains(&f(-95, -100), &base, 5, 0));
+        assert!(!gains(&f(-100, -400), &base, 0, 0));
+        assert!(!gains(&f(-101, -400), &base, 5, 0));
         // A design that meets is kept.
-        assert!(gains(&f(0, 0), &f(-3, -3), 5));
+        assert!(gains(&f(0, 0), &f(-3, -3), 5, 0));
+        // With a margin a design is met at the margin, not at zero.
+        assert!(!gains(&f(0, 0), &f(-3, -3), 5, 4));
+        assert!(!gains(&f(3, 0), &f(-1, -1), 5, 4));
+        assert!(gains(&f(4, 0), &f(-1, -1), 5, 4));
         // No worst slack after the repair is not a design that meets.
         let none = Figures {
             wns_fixed: None,
             ..f(0, 0)
         };
-        assert!(!gains(&none, &base, 5));
-        assert!(!gains(&none, &base, 0));
+        assert!(!gains(&none, &base, 5, 0));
+        assert!(!gains(&none, &base, 0, 0));
     }
 }

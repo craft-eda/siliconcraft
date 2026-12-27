@@ -105,8 +105,10 @@ sc_api::knobs! {
         /// no slack is below zero the stop rule judges progress by the sum of the slacks below
         /// it. It acts from the first
         /// pass, but an endpoint is only worked past zero when the repair brings it there, so a
-        /// run whose endpoints all stay below zero gives the result of no margin. 0 is no
-        /// margin, the default of the setup margin of the published command.
+        /// run whose endpoints all stay below zero gives the result of no margin. The phase
+        /// `restructure` reads the same margin: a design meets its timing there when its worst
+        /// slack is at or above it, so its rounds and repair rounds go on from zero to the
+        /// margin. 0 is no margin, the default of the setup margin of the published command.
         setup_margin: f64 = 0.0, range(0.0, 1.0e12), literature("openroad repair_setup -setup_margin default"), experimental, semantic;
         /// The passes a phase of the setup repair may make without improving its best state
         /// (the worst slack, then the total negative slack, then the total below the margin)

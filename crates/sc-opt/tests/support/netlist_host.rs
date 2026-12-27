@@ -137,6 +137,8 @@ fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
         "restructure.second_judgement_replaces" => RestructureFault::SecondJudgementReplaces,
         "restructure.no_repair_rounds" => RestructureFault::NoRepairRounds,
         "restructure.repair_rounds_when_met" => RestructureFault::RepairRoundsWhenMet,
+        "restructure.rounds_met_at_zero" => RestructureFault::RoundsMetAtZero,
+        "restructure.repair_rounds_met_at_zero" => RestructureFault::RepairRoundsMetAtZero,
         "restructure.no_repair_round_limit" => RestructureFault::NoRepairRoundLimit,
         "restructure.repair_round_keeps_trees" => RestructureFault::RepairRoundKeepsTrees,
         "restructure.rebuffer_all_roots" => RestructureFault::RebufferAllRoots,
