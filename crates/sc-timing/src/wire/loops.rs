@@ -23,6 +23,8 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
+use sc_core::dsu::Dsu;
+
 /// Why a network has no moments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoopError {
@@ -62,22 +64,6 @@ pub struct Factor {
 
 const GROUND: u32 = u32::MAX;
 
-fn find(p: &mut [u32], mut x: u32) -> u32 {
-    while p[x as usize] != x {
-        let up = p[p[x as usize] as usize];
-        p[x as usize] = up;
-        x = up;
-    }
-    x
-}
-
-fn join(p: &mut [u32], a: u32, b: u32) {
-    let (ra, rb) = (find(p, a), find(p, b));
-    if ra != rb {
-        p[ra.max(rb) as usize] = ra.min(rb);
-    }
-}
-
 fn index(n: usize) -> Result<u32, LoopError> {
     u32::try_from(n).map_err(|_| LoopError::Numeric)
 }
@@ -86,29 +72,29 @@ fn index(n: usize) -> Result<u32, LoopError> {
 /// nodes that resistors of 0 join are one group.
 fn groups(nn: u32, res: &[(u32, u32, f64)], root: u32) -> Result<(Vec<u32>, usize), LoopError> {
     // Every node must be reached from the driver.
-    let mut reach: Vec<u32> = (0..nn).collect();
+    let mut reach = Dsu::<u32>::new(nn as usize);
     for &(a, b, _) in res {
-        join(&mut reach, a, b);
+        reach.union(a, b);
     }
-    let r0 = find(&mut reach, root);
+    let r0 = reach.find(root);
     for i in 0..nn {
-        if find(&mut reach, i) != r0 {
+        if reach.find(i) != r0 {
             return Err(LoopError::Disconnected);
         }
     }
     // Join the nodes of a resistor of 0.
-    let mut joined: Vec<u32> = (0..nn).collect();
+    let mut joined = Dsu::<u32>::new(nn as usize);
     for &(a, b, r) in res {
         if r == 0.0 {
-            join(&mut joined, a, b);
+            joined.union(a, b);
         }
     }
-    let ground = find(&mut joined, root);
+    let ground = joined.find(root);
     let mut dense = vec![GROUND; nn as usize];
     let mut count = 0_u32;
     let mut group = vec![GROUND; nn as usize];
     for i in 0..nn {
-        let r = find(&mut joined, i);
+        let r = joined.find(i);
         if r == ground {
             continue;
         }
