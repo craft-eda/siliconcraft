@@ -4,19 +4,20 @@
 //! One uniform bin grid per layer over the area of the layout. The built items are a counting
 //! sort into a compressed layout: one `u64` offset per bin (the bins of all layers in one
 //! numbering, row by row) and one `u32` item number per bin an item touches, ascending within a
-//! bin. A query reads one contiguous run of entries per bin row. Memory grows with the items and
-//! the bins they touch, not with the area, at 4 bytes per entry. The build counts the entries per
-//! bin (atomic adds), scans the counts, places every item at a cursor of its bins (atomic
-//! decrements) and sorts each bin, in parallel tasks over items and over bins; the layout is the
-//! same at any thread count. Items added after the build (edits) sit in one flat list of
-//! links with the head of the list of every bin (one `u32` per bin, made on the first added
-//! item), so a query reads the added items of its bins only and an edit costs its own items,
+//! bin. A query reads one contiguous run of entries per bin row. The index holds 4 bytes per
+//! entry and 8 bytes per bin, empty bins included; the bins of a layer follow its item count, not
+//! the area. The build counts the entries per bin (atomic adds), scans the counts, places every
+//! item at a cursor of its bins (atomic decrements) and sorts each bin, in parallel tasks over
+//! items and over bins; its arrays take at most 8 bytes per entry and 16 bytes per bin at once,
+//! and the layout is the same at any thread count. Items added after the build (edits) sit in one
+//! flat list of links with the head of the list of every bin (one `u32` per bin, made on the first
+//! added item), so a query reads the added items of its bins only and an edit costs its own items,
 //! never the design; [`crate::Engine::compact`] folds them in. A query pushes the numbers of the
 //! items that meet it, repeats included, into a scratch list, sorts and dedups that list and
 //! visits the items. The list is bounded by the entries of the bins one query touches, never by
-//! the design. The scratch is owned by the caller ([`Scratch`], [`Index::visit_with`]) or kept
-//! per thread ([`Index::visit`]); the index itself allocates nothing per query once the
-//! scratch has grown.
+//! the design. The scratch is owned by the caller ([`Scratch`], [`Index::visit_with`]) or kept per
+//! thread ([`Index::visit`]); the index itself allocates nothing per query once the scratch has
+//! grown.
 //!
 //! The bin side of a layer is a speed choice with no effect on a result: about eight items of
 //! the layer per bin, and at least the rule distance of the layer. A common side would put the
@@ -518,7 +519,7 @@ impl Index {
 }
 
 /// The inclusive prefix sums of `counts` (the end of every bin), in parallel: block sums, a scan
-/// of the block sums (one per `GRAIN` bins) and the blocks filled.
+/// of the block sums (one per `BLOCK` bins) and the blocks filled.
 fn ends_of(counts: &[AtomicU32]) -> Vec<u64> {
     const BLOCK: usize = 1 << 16;
     let sums = map_range(counts.len().div_ceil(BLOCK), |k| {

@@ -1,5 +1,6 @@
 ---
 title: View server
+description: Serves the tile pyramid of a checkpoint or a live session and runs its commands over HTTP.
 ---
 
 ## Decision
@@ -63,7 +64,7 @@ Cost of a request. A request costs what it returns plus the timer's own walk: th
 
 **Stale views.** A command that changes the netlist but leaves the content id equal publishes no new view, so the net index and every query route stay on the snapshot of the current view.
 
-**Threading.** One task per connection on a small multi-thread runtime. Tiles and metadata are a slice of the memory map and are answered inline. A query runs on the bounded blocking pool against the snapshot; it holds no catalog and cannot change the design; a command that reads the timer holds the lease of the timer for its run (one at a time, a second request is refused as busy, never queued), and a panic during that run makes the state `failed` with `APP1414` until a `rerun`. A client that reads nothing stalls only its own connection (the next request of a connection is read after the previous reply is written), and the connection limit bounds what stalled clients can hold. The output of a route depends only on the checkpoint, never on the thread counts. The serial parts are the load of the checkpoint and the pyramid build, which has its own parallel plan on the [pyramid page](/design/tools-and-ui/view-tiles/).
+**Threading.** One task per connection on a small multi-thread runtime. Tiles are copied from the memory map of the pyramid into the reply, and tiles and metadata are answered inline. A query runs on the bounded blocking pool against the snapshot; it holds no catalog and cannot change the design; a command that reads the timer holds the lease of the timer for its run (one at a time, a second request is refused as busy, never queued), and a panic during that run makes the state `failed` with `APP1414` until a `rerun`. A client that reads nothing stalls only its own connection (the next request of a connection is read after the previous reply is written), and the connection limit bounds what stalled clients can hold. The output of a route depends only on the checkpoint, never on the thread counts. The serial parts are the load of the checkpoint and the pyramid build, which has its own parallel plan on the [pyramid page](/design/tools-and-ui/view-tiles/).
 
 **Discovery.** `DIR/session.json` is `{"schema": 1, "socket": "session.sock", "content_id", "pid"}`; `DIR/session.sock` is the socket and `DIR/session.lock` is held by the server for its lifetime. The rules are these, and each failure has its own code:
 

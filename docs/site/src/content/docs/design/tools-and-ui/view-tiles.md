@@ -1,5 +1,6 @@
 ---
 title: Tile pyramid
+description: The file of tiles that every viewer draws a placed and routed design from.
 ---
 
 ## Decision
