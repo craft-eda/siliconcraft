@@ -80,7 +80,7 @@ use super::rtl_bench;
 use super::rtl_bench::Variant;
 use super::select::select_in;
 
-use super::step_output::{OPTIMIZE, checkpoint_bytes, step_output_of};
+use super::step_output::{OPTIMIZE, checkpoint_bytes, step_output_of, stopped_route};
 use super::summary;
 use super::synth::{
     EQUIV_TABLE, EquivEntry, InputEnv, SdcPolicy, StepRow, WALL_FACTOR, equiv_sets, equiv_table,
@@ -2059,7 +2059,8 @@ pub(crate) struct Row {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antenna: Option<AntennaRow>,
     /// The `--print-output` JSON of every step that finished and printed one, by step (arrays
-    /// above 64 entries become their length; `step_output`).
+    /// above 64 entries become their length; `step_output`). A `droute` that did not finish has
+    /// only its `violations_per_pass`, for the passes that ended.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, serde_json::Value>,
     /// One entry per run: 1 thread, and `--threads N` when `N` is more than 1.
@@ -4055,7 +4056,10 @@ fn run_thread(
         if status == Status::Ok && over.is_some() {
             status = Status::Timeout;
         }
-        let output = step_output_of(status, &log, command_of_step(step));
+        let mut output = step_output_of(status, &log, command_of_step(step));
+        if output.is_none() && *step == "droute" {
+            output = stopped_route(&run_dir.join(format!("run-{step}")));
+        }
         // The constraints of an rtl-bench variant are read and resolved by the synthesis steps:
         // the diagnostics of the timer on them are a result of the variant.
         let mut flat_err = None;

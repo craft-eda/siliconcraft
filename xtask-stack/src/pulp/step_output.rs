@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use sc_api::progress::route_detailed_iter;
 use serde_json::Value;
 
 use super::results::Status;
@@ -211,6 +212,38 @@ fn shorten(v: Value) -> Value {
     }
 }
 
+/// What a detailed route that printed no output (a limit stopped it, or it failed) leaves in its
+/// run folder: the violations after each finished pass, from the rows of `stream.jsonl`, under
+/// the key and with the pass numbers (the first is 1) of the output of `route.detailed`. `None`
+/// when no pass finished.
+pub(crate) fn stopped_route(run_dir: &Path) -> Option<Value> {
+    violations_per_pass(&std::fs::read_to_string(run_dir.join("stream.jsonl")).ok()?)
+}
+
+fn violations_per_pass(stream: &str) -> Option<Value> {
+    let kind = route_detailed_iter();
+    let field = kind.fields.iter().position(|f| f.name == "violations")?;
+    let mut passes = serde_json::Map::new();
+    // The last line of a stopped run may be cut off.
+    for v in stream
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    {
+        if v["kind"] != "row" || v["row_kind"] != kind.name {
+            continue;
+        }
+        if let (Some(iter), Some(n)) = (v["iter"].as_u64(), v["values"][field].as_f64()) {
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a row carries the count as a float"
+            )]
+            passes.insert((iter + 1).to_string(), Value::from(n as u64));
+        }
+    }
+    (!passes.is_empty()).then(|| serde_json::json!({ "violations_per_pass": passes }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,5 +412,29 @@ mod tests {
         assert_eq!(v["end"]["violating"], 30);
         assert_eq!(v["start"]["setup_wns_ps"], -300.0);
         assert_eq!(v["rounds"][0]["hold_endpoints"], 7);
+    }
+
+    /// Rows of the `droute` step of a sky130 `ibex.full` run (the values are cut to the two first
+    /// passes), with a row of another loop and a last line that the stop cut off.
+    const STREAM: &str = r#"{"t_ms":1,"kind":"step_begin","step":"droute","command":"route.detailed"}
+{"t_ms":319202,"kind":"row","step":"droute","row_kind":"route.detailed.iter","iter":0,"limit":64,"values":[657863.0,365050.0,298800.0,65775.0,467.0,8.0,0.0,0.0,17041129.705,2901509.0],"depth":0}
+{"t_ms":319202,"kind":"detail","step":"droute","row_kind":"route.detailed.iter","iter":0,"labels":["met1","met2"],"values":[4752559.44,5664568.1]}
+{"t_ms":319300,"kind":"row","step":"droute","row_kind":"route.global.iter","iter":1,"limit":64,"values":[1.0,2.0],"depth":0}
+{"t_ms":926997,"kind":"row","step":"droute","row_kind":"route.detailed.iter","iter":1,"limit":64,"values":[669622.0,306079.0,251052.0,54710.0,317.0,0.0,0.0,0.0,16814320.885,2836423.0],"depth":0}
+{"t_ms":930000,"kind":"row","step":"droute","row_kind":"route.detailed.iter","iter":2,"li"#;
+
+    #[test]
+    fn a_stopped_route_keeps_the_violations_of_its_finished_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(stopped_route(dir.path()), None);
+        let file = dir.path().join("stream.jsonl");
+        std::fs::write(&file, STREAM).unwrap();
+        assert_eq!(
+            stopped_route(dir.path()),
+            Some(serde_json::json!({"violations_per_pass": {"1": 365_050, "2": 306_079}}))
+        );
+        // Stopped before its first pass ended.
+        std::fs::write(&file, STREAM.lines().next().unwrap()).unwrap();
+        assert_eq!(stopped_route(dir.path()), None);
     }
 }
