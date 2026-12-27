@@ -111,16 +111,55 @@ impl PassPlaced {
     }
 }
 
+/// The notes of the placer that an earlier pass of the same command has raised. They are
+/// raised once per command, so the placer of a pass that runs again leaves them out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlacerNotes {
+    /// The notes of the build of the placement model.
+    pub model: bool,
+    /// The note of a placement that is not legal at the start (`OPT0119`).
+    pub start: bool,
+}
+
+/// What a pass asks the placer for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacerScope {
+    /// The command the value serves.
+    pub label: &'static str,
+    /// What an earlier pass of the same command has raised.
+    pub noted: PlacerNotes,
+}
+
 impl PassPlacer {
-    /// The model of the committed design and the check of its legality, once per command.
+    /// The model of the committed design and the check of its legality, with the note
+    /// `OPT0119` when the design is not legal.
     ///
     /// # Errors
     /// The errors of the model build and `PLC` for a shared module.
     pub fn new(db: &Db, env: &mut Env) -> Result<Self, Diagnostic> {
+        Self::with_notes(db, env, PlacerNotes::default())
+    }
+
+    /// What the command has raised once this placer is built, for the pass that runs after
+    /// it: the notes of the model, and the note of the start when the design was not legal.
+    #[must_use]
+    pub fn notes_after(&self, before: PlacerNotes) -> PlacerNotes {
+        PlacerNotes {
+            model: true,
+            start: before.start || !self.window,
+        }
+    }
+
+    /// [`PassPlacer::new`] without the notes in `raised`, which an earlier pass of the command
+    /// raised: the notes of the model build, and `OPT0119`. A design that is not legal is
+    /// placed in the same way with or without its note.
+    fn with_notes(db: &Db, env: &mut Env, raised: PlacerNotes) -> Result<Self, Diagnostic> {
         let snap = db.snapshot();
         let (model, notes) = PlaceModel::build(&snap, &env.job)?;
-        for n in notes {
-            env.emit(n);
+        if !raised.model {
+            for n in notes {
+                env.emit(n);
+            }
         }
         let tree = sc_ctree::tree_cells(&snap.design);
         let held: Vec<bool> = model
@@ -131,7 +170,7 @@ impl PassPlacer {
             .collect();
         let report = check(&model, &model.objs.at, &model.objs.orient);
         let window = report.is_legal();
-        if !window {
+        if !window && !raised.start {
             env.emit(Diagnostic::new(
                 PASS_START_ILLEGAL,
                 format!(
@@ -494,12 +533,11 @@ impl Rollback for PassPlacer {
 impl Analysis for PassPlacer {
     const NAME: &'static str = "pass_placer";
     const CROSSES_STEPS: bool = false;
-    /// The command the value serves.
-    type Scope = &'static str;
+    type Scope = PlacerScope;
     type Knobs = ();
 
-    fn build(db: &Db, env: &mut Env, _: &&'static str, (): &()) -> Result<Self, Diagnostic> {
-        PassPlacer::new(db, env)
+    fn build(db: &Db, env: &mut Env, scope: &PlacerScope, (): &()) -> Result<Self, Diagnostic> {
+        PassPlacer::with_notes(db, env, scope.noted)
     }
 
     fn epoch(&self) -> Epoch {

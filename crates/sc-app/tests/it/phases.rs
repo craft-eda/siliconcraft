@@ -624,9 +624,16 @@ fn place_route_cts_and_pdn_steps_record_their_phases() {
     let at = |p: &str| timing.iter().find(|(q, _)| q == p).map(|r| r.1);
     assert_eq!(at("setup"), Some(1), "{timing:?}");
     // The search runs once, and once more after each stall step (at most
-    // `opt.repair_timing.stall_rounds`, 2), whose rebuffer opens its own phases.
+    // `opt.repair_timing.stall_rounds`, 2), whose rebuffer opens its own phases. The setup
+    // sizing (`opt.sizing.enabled`, on by default) runs once after the search, with its own
+    // phases, and the search runs once more when the sizing kept a resize: at most 6 searches.
+    assert_eq!(at("setup/size_setup"), Some(1), "{timing:?}");
+    for p in ["size_read", "size_cones"] {
+        let path = format!("setup/size_setup/{p}");
+        assert!(at(&path).is_some(), "{path}: {timing:?}");
+    }
     let repairs = at("setup/repair").unwrap();
-    assert!((1..=3).contains(&repairs), "{timing:?}");
+    assert!((1..=6).contains(&repairs), "{timing:?}");
     assert_eq!(at("setup/strip").is_some(), repairs > 1, "{timing:?}");
     let syncs = at("setup/repair/sync").unwrap();
     assert!(syncs >= 1, "{timing:?}");

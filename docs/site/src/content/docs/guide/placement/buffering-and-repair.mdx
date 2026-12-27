@@ -344,19 +344,11 @@ note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff`
 note[TIM0436]: 27 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 note[APP1316]: before: WNS -695 ps, TNS -7435 ps, 17 failing
-✓ setup  optimize   WNS −0.695 → −0.025 ns   TNS −7.43 → −0.08 ns   violators 17 → 6   area +19.52 %   304 iterations · stopped: no move is left in the total phase
+✓ setup  optimize   WNS −0.001 → 0.001 ns   TNS 0.00 → 0.00 ns   violators 1 → 0   area +0.03 %   1 iteration · stopped: every endpoint meets the setup margin
     iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
-       0          0   −0.695    −7.43          17      7 391
-      33          1   −0.411    −4.05          16      7 699
-      67          1   −0.209    −1.87          13      7 945
-     101          1   −0.145    −1.24          11      8 085   upsize 1
-     134          1   −0.098    −0.71          10      8 273
-     168          1   −0.068    −0.43          10      8 421   upsize 1
-     202          0   −0.116    −0.70           9      8 637   upsize 1
-     235          0   −0.117    −0.72          11      8 773
-     270          1   −0.061    −0.29          10      8 737   downsize 1
-     304          0   −0.025    −0.08           6      8 833   upsize 1
-    10 of 305 rows; all of them are in the run record
+       0          0   −0.001     0.00           1      8 826
+       1          1    0.001     0.00           0      8 828   upsize 1
+    1 more loop in the run record
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0605]: 1 changed cells needed a window of twice the width
@@ -366,10 +358,15 @@ note[OPT0126]: 1 endpoints have no move at any driver of their worst path, the f
 note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
 note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
 note[OPT0044]: 184 of 222 cells the repair inserted or resized moved to the nearest free sites: median 2.0 um, largest 53.5 um (`g978`)
+note[OPT0247]: pass 1 of the setup sizing: 6 endpoints below the margin, 101 resizes offered, 0 refused by a design rule, 0 with no estimate, 26 with an estimated gain, 18 cones, 13 picked (0 left out next to a pick), 13 kept in 1 parts, 0 parts taken back, 1 timer syncs, -3.754 um2 added; worst setup slack -15.608 ps after -25.450 ps, total negative slack -21.460 ps after -81.124 ps
+note[OPT0247]: pass 2 of the setup sizing: 3 endpoints below the margin, 83 resizes offered, 0 refused by a design rule, 0 with no estimate, 23 with an estimated gain, 15 cones, 11 picked (8 left out next to a pick), 11 kept in 1 parts, 0 parts taken back, 1 timer syncs, -3.754 um2 added; worst setup slack 0.631 ps after -15.608 ps, total negative slack 0.000 ps after -21.460 ps
+note[OPT0044]: 5 of 23 cells the repair inserted or resized moved to the nearest free sites: median 0.0 um, largest 1.4 um (`g1086`)
+note[OPT0248]: the setup sizing kept 24 resizes in 2 passes and added -7.507 um2: worst setup slack -0.643 ps after -25.450 ps, total negative slack -0.643 ps after -81.124 ps; it ended with no endpoint below the margin
+note[OPT0044]: none of 1 cells the repair inserted or resized had to move
 note: 14 more PLC0605 in the run record
 note: 2 more PLC0608 in the run record
 ✓ wns.after
-note[APP1316]: after: WNS -25 ps, TNS -81 ps, 6 failing
+note[APP1316]: after: WNS 1 ps, TNS 0 ps, 0 failing
 27 repeated diagnostics not shown; all are in the run record
 ```
 
@@ -409,19 +406,11 @@ siliconcraft run out/mac/rounds.tcl --run-dir out/mac/rounds 2>&1
 ```
 
 ```text out
-✓ setup  optimize   WNS −0.695 → −0.025 ns   TNS −7.43 → −0.08 ns   violators 17 → 6   area +19.52 %   304 iterations · stopped: no move is left in the total phase
+✓ setup  optimize   WNS −0.001 → 0.001 ns   TNS 0.00 → 0.00 ns   violators 1 → 0   area +0.03 %   1 iteration · stopped: every endpoint meets the setup margin
     iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
-       0          0   −0.695    −7.43          17      7 391
-      33          1   −0.411    −4.05          16      7 699
-      67          1   −0.209    −1.87          13      7 945
-     101          1   −0.145    −1.24          11      8 085   upsize 1
-     134          1   −0.098    −0.71          10      8 273
-     168          1   −0.068    −0.43          10      8 421   upsize 1
-     202          0   −0.116    −0.70           9      8 637   upsize 1
-     235          0   −0.117    −0.72          11      8 773
-     270          1   −0.061    −0.29          10      8 737   downsize 1
-     304          0   −0.025    −0.08           6      8 833   upsize 1
-    10 of 305 rows; all of them are in the run record
+       0          0   −0.001     0.00           1      8 826
+       1          1    0.001     0.00           0      8 828   upsize 1
+    1 more loop in the run record
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
@@ -445,17 +434,15 @@ note[OPT0126]: 1 endpoints have no move at any driver of their worst path, the f
 note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
 note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
 note[OPT0044]: 184 of 222 cells the repair inserted or resized moved to the nearest free sites: median 2.0 um, largest 53.5 um (`g978`)
+note[OPT0247]: pass 1 of the setup sizing: 6 endpoints below the margin, 101 resizes offered, 0 refused by a design rule, 0 with no estimate, 26 with an estimated gain, 18 cones, 13 picked (0 left out next to a pick), 13 kept in 1 parts, 0 parts taken back, 1 timer syncs, -3.754 um2 added; worst setup slack -15.608 ps after -25.450 ps, total negative slack -21.460 ps after -81.124 ps
+note[OPT0247]: pass 2 of the setup sizing: 3 endpoints below the margin, 83 resizes offered, 0 refused by a design rule, 0 with no estimate, 23 with an estimated gain, 15 cones, 11 picked (8 left out next to a pick), 11 kept in 1 parts, 0 parts taken back, 1 timer syncs, -3.754 um2 added; worst setup slack 0.631 ps after -15.608 ps, total negative slack 0.000 ps after -21.460 ps
+note[OPT0044]: 5 of 23 cells the repair inserted or resized moved to the nearest free sites: median 0.0 um, largest 1.4 um (`g1086`)
+note[OPT0248]: the setup sizing kept 24 resizes in 2 passes and added -7.507 um2: worst setup slack -0.643 ps after -25.450 ps, total negative slack -0.643 ps after -81.124 ps; it ended with no endpoint below the margin
+note[OPT0044]: none of 1 cells the repair inserted or resized had to move
 note: 3 more TIM0304 in the run record
 note: 14 more PLC0605 in the run record
 note: 2 more PLC0608 in the run record
-note[APP1316]: round 1: size_up, better, WNS -695 -> -674 ps
-note[APP1316]: round 2: size_up, better, WNS -674 -> -627 ps
-note[APP1316]: round 3: size_up, better, WNS -627 -> -607 ps
-note[APP1316]: round 4: size_up, better, WNS -607 -> -606 ps
-note[APP1316]: round 5: size_up, better, WNS -606 -> -603 ps
-note[APP1316]: round 6: size_up, better, WNS -603 -> -601 ps
-note[APP1316]: round 7: size_up, better, WNS -601 -> -584 ps
-note[APP1316]: round 8: size_up, better, WNS -584 -> -581 ps
+note[APP1316]: round 1: size_up, better, WNS -1 -> 1 ps
 ```
 
 All eight rounds are kept and make the slack better, from -695 ps to -581 ps. All eight are sizes: a driver on the worst path gets the next stronger cell.
@@ -786,19 +773,20 @@ note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff`
 ✓ legalize  place.lg.disp.max 7 137.07  place.hpwl.dbu 17 473 705
 ✓ detailed  place.dp.gain.dbu 366 495  place.hpwl.dbu 17 107 210
 note[TIM0437]: 1 nets have a driver waveform read above the last load point of the library and continued linearly; first: sc_hfn1
-✓ setup  optimize   WNS −0.881 → −0.242 ns   TNS −12.52 → −2.89 ns   violators 20 → 16   area +14.76 %   372 iterations · stopped: no move is left in the total phase
+✓ setup  optimize   WNS −0.220 → −0.176 ns   TNS −2.07 → −1.74 ns   violators 15 → 15   area +0.83 %   239 iterations · stopped: no move is left in the total phase
     iter   accepted   WNS ns   TNS ns   violators   area µm²   moves
-       0          0   −0.881   −12.52          20      8 233
-      41          1   −0.466    −6.27          19      8 675
-      82          0   −0.401    −4.68          19      8 855   upsize 1
-     124          1   −0.324    −4.34          19      9 072
-     165          0   −0.435    −5.38          19      9 231
-     206          0   −0.317    −4.39          19      9 444
-     248          0   −0.330    −3.75          19      9 274
-     289          0   −0.364    −4.09          17      9 388
-     330          0   −0.305    −3.95          18      9 607
-     372          0   −0.242    −2.89          16      9 448
-    10 of 373 rows; all of them are in the run record
+       0          0   −0.220    −2.07          15      9 449
+      26          0   −0.196    −1.89          15      9 549   upsize 1
+      53          0   −0.219    −2.38          15      9 638   upsize 1
+      79          0   −0.188    −1.85          15      9 557
+     106          0   −0.262    −2.75          17      9 671   upsize 1
+     132          0   −0.211    −2.09          15      9 577   upsize 1
+     159          0   −0.313    −3.40          17      9 691   upsize 1
+     185          0   −0.224    −2.15          15      9 579
+     212          0   −0.315    −3.42          17      9 692
+     239          0   −0.176    −1.74          15      9 528   upsize 1
+    10 of 240 rows; all of them are in the run record
+    1 more loop in the run record
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0605]: 1 changed cells needed a window of twice the width
 note[PLC0608]: 1 changed cells were still over the limit or without room on the grown window and went to the nearest free site
@@ -811,9 +799,22 @@ note[OPT0148]: the main phase went back to a worst endpoint it had left stuck 1 
 note[OPT0153]: the main phase left 15 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -241.65788745880127 ps at the end of the phase
 note[OPT0153]: the last gasp left 11 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -241.65693950653076 ps at the end of the phase
 note[OPT0044]: 160 of 194 cells the repair inserted or resized moved to the nearest free sites: median 1.8 um, largest 24.2 um (`g1436`)
-note: 3 more PLC0605 in the run record
-note[APP1316]: sized up 117, loads split 0, pins swapped 29
-note[APP1316]: rounds kept 157, undone 16, stop: no_gain
+note[OPT0247]: pass 1 of the setup sizing: 16 endpoints below the margin, 207 resizes offered, 0 refused by a design rule, 0 with no estimate, 43 with an estimated gain, 33 cones, 21 picked (10 left out next to a pick), 21 kept in 1 parts, 0 parts taken back, 1 timer syncs, 5.005 um2 added; worst setup slack -236.990 ps after -241.657 ps, total negative slack -2400.438 ps after -2893.336 ps
+note[OPT0247]: pass 2 of the setup sizing: 15 endpoints below the margin, 205 resizes offered, 0 refused by a design rule, 0 with no estimate, 32 with an estimated gain, 25 cones, 15 picked (7 left out next to a pick), 15 kept in 1 parts, 0 parts taken back, 1 timer syncs, -11.261 um2 added; worst setup slack -224.988 ps after -236.990 ps, total negative slack -2234.104 ps after -2400.438 ps
+note[OPT0247]: pass 3 of the setup sizing: 15 endpoints below the margin, 178 resizes offered, 0 refused by a design rule, 0 with no estimate, 21 with an estimated gain, 19 cones, 6 picked (2 left out next to a pick), 6 kept in 1 parts, 0 parts taken back, 1 timer syncs, -2.502 um2 added; worst setup slack -224.988 ps after -224.988 ps, total negative slack -2205.629 ps after -2234.104 ps
+note[OPT0044]: 11 of 57 cells the repair inserted or resized moved to the nearest free sites: median 0.0 um, largest 2.3 um (`g1140`)
+note[OPT0248]: the setup sizing kept 59 resizes in 6 passes and added 1.251 um2: worst setup slack -219.697 ps after -241.657 ps, total negative slack -2072.769 ps after -2893.336 ps; it ended at the pass limit
+note[OPT0149]: the main phase left the worst endpoint stuck at pass 56, but this step places the cells it changes, so it does not rebuffer there: the rebuffer places its buffers off the sites
+note[OPT0143]: the main phase ends on its best state of pass 230 of 232: 2 kept passes taken back; best: worst slack -176.43532752990723 ps, total negative slack -1745.5803527832031 ps, total below the margin 0 ps; last: worst slack -176.43532752990723 ps, total negative slack -1761.6895513534546 ps, total below the margin 0 ps
+note[OPT0125]: 4 endpoints were left after 51 passes that did not improve, the first is endpoint 1
+note[OPT0153]: the main phase left 11 endpoints below the margin as they are: their slack is more than the window of 40.000 ps above the worst slack, -176.43532752990723 ps at the end of the phase
+note[OPT0044]: 11 of 18 cells the repair inserted or resized moved to the nearest free sites: median 1.3 um, largest 2.7 um (`g1508`)
+note: 5 more PLC0605 in the run record
+note: 2 more PLC0608 in the run record
+note: 1 more OPT0153 in the run record
+note: 3 more OPT0247 in the run record
+note[APP1316]: sized up 12, loads split 0, pins swapped 7
+note[APP1316]: rounds kept 10, undone 14, stop: no_gain
 38 repeated diagnostics not shown; all are in the run record
 ```
 

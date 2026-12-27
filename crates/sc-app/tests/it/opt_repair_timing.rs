@@ -105,6 +105,20 @@ fn start_u(
     legal: bool,
     util: f64,
 ) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let (reg, mut c) = start_default(dir, v, s, legal, util);
+    // The cases are about the search alone: the setup sizing that follows it by default is off.
+    knob(&mut c, "opt.sizing.enabled", KnobValue::Bool(false));
+    (reg, c)
+}
+
+/// `start_u` with every knob of `optimize` at its default, the setup sizing included.
+fn start_default(
+    dir: &Path,
+    v: &str,
+    s: &str,
+    legal: bool,
+    util: f64,
+) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
     let reg = registry();
     let mut c = ctx(&reg, None, true);
     knob(&mut c, "timing.wire", KnobValue::Str("steiner".into()));
@@ -582,6 +596,39 @@ fn clock_stages_are_never_resized() {
     // `x` takes the clock as data and is on a violating path.
     assert_eq!(cell(&c, "x"), NAND);
     assert!(out["left_out"]["clock"].as_u64().unwrap() >= 1, "{out}");
+}
+
+/// The phase `setup` at the stage `placed` runs the setup sizing after its search by default
+/// (`opt.sizing.enabled`): the output has `sizing` and the summary `OPT0248` is raised. With
+/// the knob off the output has no `sizing` and no note of the sizing is raised.
+#[test]
+fn the_setup_sizing_runs_by_default_and_not_with_its_knob_off() {
+    let sized = |on: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let (v, s) = (stuck(120, 0), sdc(0.5, ""));
+        let (reg, mut c) = if on {
+            start_default(dir.path(), &v, &s, true, 0.5)
+        } else {
+            start_v(dir.path(), &v, &s, true)
+        };
+        let out = sc_kernel::run_at(1, || {
+            call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
+        })
+        .unwrap()
+        .unwrap();
+        (out["phases"][0].clone(), codes(&mut c))
+    };
+    let (out, cs) = sized(true);
+    assert!(out["sizing"].is_object(), "{out}");
+    assert!(cs.contains(&"OPT0248".to_owned()), "{cs:?}");
+    let (out, cs) = sized(false);
+    assert!(out["setup"].is_object(), "{out}");
+    assert!(out["sizing"].is_null(), "{out}");
+    assert!(out["setup_before_sizing"].is_null(), "{out}");
+    assert!(
+        !cs.iter().any(|c| c == "OPT0247" || c == "OPT0248"),
+        "{cs:?}"
+    );
 }
 
 /// The same design at 1, 8 and 16 threads: output and netlist are equal.
@@ -1577,6 +1624,85 @@ fn a_design_not_legal_at_the_start_moves_no_other_cell() {
     assert_eq!(out["legalized"]["neighbours_moved"], 0, "{out}");
 }
 
+/// The phase `setup` with the setup sizing runs its search twice when the sizing kept a resize.
+/// On a design that is not legal at the start the note `OPT0119` is still raised once per
+/// command: the second search places its cells on free sites as the first did and leaves the
+/// note to the first. The timer notes are raised once per command too: the second search takes
+/// the guard of its buffer removal from the first and builds no timer for it, and the sizing
+/// and the second search take the placed timer of the first search and add no copy. So the
+/// command raises the same timer notes with the sizing as without it. Mutations: hand the
+/// second search a new `SearchAgain` in `search_and_size` (`sc-cmd-timing` `optimize.rs`)
+/// and `OPT0119` and the notes of the guard timer are raised twice; set `notes_due` when a
+/// lease comes back (`sc-timing` `view.rs`) and the notes of the placed timer are raised
+/// three times.
+#[test]
+fn a_second_search_after_the_sizing_repeats_no_note_of_the_start() {
+    let said = |sizing: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let (v, s) = (chains(6), sdc(0.4, ""));
+        let (reg, mut c) = if sizing {
+            start_default(dir.path(), &v, &s, false, 0.5)
+        } else {
+            start_u(dir.path(), &v, &s, false, 0.5)
+        };
+        knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.4));
+        knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.4));
+        let params = json!({"phases": ["setup"], "legalize_changed": true});
+        let out = sc_kernel::run_at(1, || call(&reg, &mut c, "optimize", params))
+            .unwrap()
+            .unwrap();
+        let diags: Vec<String> = emitted(&mut c)
+            .iter()
+            .map(|d| format!("{} {}", d.code().as_str(), d.message))
+            .collect();
+        (out["phases"][0].clone(), diags)
+    };
+    let of = |diags: &[String], prefix: &str| -> Vec<String> {
+        let mut v: Vec<String> = diags
+            .iter()
+            .filter(|d| d.starts_with(prefix))
+            .cloned()
+            .collect();
+        v.sort();
+        v
+    };
+    let (phase, diags) = said(true);
+    assert!(phase["sizing"]["kept"].as_u64().unwrap() >= 1, "{phase}");
+    assert!(phase["setup_before_sizing"].is_object(), "{phase}");
+    let start = of(&diags, "OPT0119");
+    assert_eq!(start.len(), 1, "{diags:?}");
+    assert!(
+        start[0].contains("the design is not legal at the start"),
+        "{start:?}"
+    );
+    let (alone, diags_alone) = said(false);
+    assert!(alone["sizing"].is_null(), "{alone}");
+    assert_eq!(of(&diags_alone, "OPT0119"), start, "{diags_alone:?}");
+    // The codes in the order raised (the messages name the folder of the run).
+    let codes =
+        |diags: &[String]| -> Vec<String> { diags.iter().map(|d| d[..7].to_owned()).collect() };
+    // The notes of a timer build (the notes of the values may come again after an edit).
+    let built = [
+        "TIM0207", "TIM0209", "TIM0210", "TIM0215", "TIM0304", "TIM0425", "TIM0509",
+    ];
+    let timer = |diags: &[String]| -> Vec<String> {
+        let mut v: Vec<String> = codes(diags)
+            .into_iter()
+            .filter(|c| built.contains(&c.as_str()))
+            .collect();
+        v.sort();
+        v
+    };
+    assert!(!timer(&diags_alone).is_empty(), "{diags_alone:?}");
+    assert_eq!(
+        timer(&diags),
+        timer(&diags_alone),
+        "with the sizing {:?}, without {:?}",
+        codes(&diags),
+        codes(&diags_alone)
+    );
+}
+
 /// A launch flop `fa` drives pin A of the weak `x` (`nand2_1`, on the critical path to `n`
 /// flops) and `side` drives pin B: a `buf_1` `u` (a cell) or the input port `b`.
 fn side_design(n: usize, port: bool) -> String {
@@ -1638,6 +1764,49 @@ fn a_resize_does_not_overload_the_net_of_its_side_input() {
         let (held, out, _) = side_run(port, Some(0.003));
         assert_eq!(held, NAND, "port {port}: {out}");
         assert_eq!(out["upsized"], 0, "port {port}: {out}");
+    }
+}
+
+/// The setup sizing holds the same limit. With the sizing on (the default) the NAND of
+/// `side_design` keeps its cell under the 3 fF limit of its side net, whether a cell or an
+/// input port drives the net, and the sizing counts the larger NAND as refused by a design
+/// rule. Mutation: leave the nets in front out of the rules of the sizing (`front_holds` in
+/// `sc-opt` `size.rs`) and the NAND grows, since a net over its limit before and after is no
+/// new violation for the keep rule.
+#[test]
+fn the_setup_sizing_does_not_overload_the_net_in_front_of_an_input() {
+    for port in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let limit = if port {
+            "[get_ports b]"
+        } else {
+            "[get_pins u/X]"
+        };
+        let extra = format!(
+            "set_input_delay 0.1 -clock clk [get_ports b]\nset_max_capacitance 0.003 {limit}\n"
+        );
+        let (reg, mut c) = start_default(
+            dir.path(),
+            &side_design(8, port),
+            &sdc(0.3, &extra),
+            true,
+            0.5,
+        );
+        let out = sc_kernel::run_at(1, || {
+            call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
+        })
+        .unwrap()
+        .unwrap();
+        let sizing = &out["phases"][0]["sizing"];
+        assert!(sizing.is_object(), "port {port}: {out}");
+        assert_eq!(cell(&c, "x"), NAND, "port {port}: {out}");
+        let refused: u64 = sizing["passes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["rules"].as_u64().unwrap())
+            .sum();
+        assert!(refused > 0, "port {port}: {sizing}");
     }
 }
 

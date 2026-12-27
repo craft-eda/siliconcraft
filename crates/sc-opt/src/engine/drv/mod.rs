@@ -77,7 +77,7 @@ use crate::hier_state::HierState;
 use crate::hooks::{DrvFault, armed};
 use crate::knobs::{OptBufferKnobs, OptKnobs, OptRepairDesignKnobs};
 use crate::names::Names;
-use crate::pass_placer::{Moved, PassPlacer};
+use crate::pass_placer::{Moved, PassPlacer, PlacerNotes, PlacerScope};
 use crate::segment::HierDelta;
 use clamp::{ClampState, CommitDelta};
 use net::{Cx, DrvFaults, Facts, Params, Planned, Rung};
@@ -534,7 +534,11 @@ impl<'a> Drv<'a> {
         let mut hier = an.lease::<HierState>(db, env, (), false)?;
         hier.cut = pass.cut;
         let placer = if pass.legalize {
-            Some(an.lease::<PassPlacer>(db, env, pass.label, ())?)
+            let scope = PlacerScope {
+                label: pass.label,
+                noted: PlacerNotes::default(),
+            };
+            Some(an.lease::<PassPlacer>(db, env, scope, ())?)
         } else {
             None
         };

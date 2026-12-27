@@ -505,7 +505,10 @@ fn a_query_step_between_two_repair_steps_changes_nothing_after_it() {
         "{second}"
     );
     assert_eq!(ps.metric("setup", "analysis.timing.builds"), Some(0.0));
-    assert_eq!(ps.metric("setup", "analysis.timing.reused"), Some(1.0));
+    // The step never builds the timer and takes the one that was handed over three times: the
+    // search, the setup sizing after it (`opt.sizing.enabled`, on by default) and the search
+    // that runs once more because the sizing kept a resize.
+    assert_eq!(ps.metric("setup", "analysis.timing.reused"), Some(3.0));
     let want = design(&plain, "setup");
     let want_metrics = ps.metrics(&["setup"]);
     assert_ne!(want_metrics.len(), 0);

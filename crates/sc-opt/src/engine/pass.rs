@@ -11,6 +11,7 @@ use sc_synth::DontUse;
 use crate::codes::{STALL_REBUFFER, STALL_RULES_AGAIN, STALL_TAKEN_BACK, STALL_UNDO_FAILED};
 use crate::engine::read::site_area;
 use crate::hooks::{EngineFault, armed};
+use crate::pass_placer::PlacerNotes;
 use crate::setup::AREA_UNIT;
 use crate::{OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, usable_buffers};
 use sc_pass::{CheckKind, IrKind, Pass, PassMeta};
@@ -68,6 +69,10 @@ pub struct RepairSetup {
     pub stall_area_bound: f64,
     /// The label of the commits and the prefix of the metrics.
     pub label: &'static str,
+    /// The notes of the placer that an earlier step of the same command raised (once per
+    /// command): set by a command that runs the pass a second time, from `StepReport::placer`
+    /// of the first run.
+    pub noted: PlacerNotes,
     /// The trial placement the pass reads in place of the committed one, and puts its new cells
     /// on (`legalize` off). The pass gives it back with those cells.
     pub overlay: Option<sc_db::PlacementOverlay>,
@@ -91,6 +96,27 @@ impl RepairSetup {
         cx: &mut Cx<'_>,
         legalize: bool,
         label: &'static str,
+    ) -> Result<Self, Diagnostic> {
+        Self::with_guard(cx, legalize, label, None)
+    }
+
+    /// [`RepairSetup::from_knobs`] for a command that runs the pass a second time: `guard` is
+    /// the guard of the first run (`remove_guard`), so no second timer is built for it and its
+    /// notes are raised once. Only for a command that added or removed no cell and changed no
+    /// constraint between the two runs (the setup sizing resizes cells): the clock network and
+    /// the objects the constraints name are then the same. The guard knows the buffers that
+    /// were there before the first run: a buffer the first run inserted (its search, the rebuffer
+    /// of a stall round or the design-rule repair of one) has no entry and is
+    /// read as that run read it, also where a pattern of the constraints would name it.
+    /// `None` builds the guard.
+    ///
+    /// # Errors
+    /// Those of [`RepairSetup::from_knobs`].
+    pub fn with_guard(
+        cx: &mut Cx<'_>,
+        legalize: bool,
+        label: &'static str,
+        guard: Option<crate::remove::Guard>,
     ) -> Result<Self, Diagnostic> {
         let ok = OptKnobs::from_values(&cx.env.knobs)?;
         let bk = OptBufferKnobs::from_values(&cx.env.knobs)?;
@@ -118,11 +144,15 @@ impl RepairSetup {
         });
         #[allow(clippy::cast_possible_truncation, reason = "a margin in fs")]
         let margin_fs = (rk.setup_margin * 1000.0).round() as i64;
-        let all = crate::remove::candidates_of(
-            &snap,
-            crate::remove::Scope::All(&crate::remove::Guard::default()),
-        )?;
-        let remove_guard = crate::remove_guard::guard(cx, &snap, libs, &all)?;
+        let remove_guard = if let Some(g) = guard {
+            g
+        } else {
+            let all = crate::remove::candidates_of(
+                &snap,
+                crate::remove::Scope::All(&crate::remove::Guard::default()),
+            )?;
+            crate::remove_guard::guard(cx, &snap, libs, &all)?
+        };
         Ok(RepairSetup {
             remove_guard,
             sizes: Sizes::new(libs, |n| dont_use.matches(n)),
@@ -148,6 +178,7 @@ impl RepairSetup {
             stall_rounds: u32::try_from(rk.stall_rounds).unwrap_or(0),
             stall_area_bound: rk.stall_area_bound,
             label,
+            noted: PlacerNotes::default(),
             overlay: None,
             out: Outcome::default(),
         })
@@ -622,6 +653,7 @@ impl RepairSetup {
             legalize,
             check,
             label: self.label,
+            noted: self.noted,
             stop: self.stop,
             wns_band_pct: self.wns_band_pct,
             stuck_passes: self.stuck_passes,

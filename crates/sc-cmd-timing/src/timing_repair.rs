@@ -24,7 +24,7 @@ use sc_opt::engine::{Outcome, RepairSetup, Stop as EngineStop, Verdict, fig_of};
 use sc_opt::hold::{Fp, LeftOut, Round, RoundOut, Rows, Stop};
 
 pub(crate) use sc_opt::hold::RepairTimingOut;
-use sc_opt::pass_placer::Moved;
+use sc_opt::pass_placer::{Moved, PlacerNotes};
 use sc_pass::{NoCheck, run_pass};
 use sc_timing::SlackFigures;
 
@@ -56,22 +56,45 @@ fn fp_of(f: SlackFigures) -> Fp {
     }
 }
 
+/// What the phase `setup` carries from its first search to the one it runs after the setup
+/// sizing, so that the second search builds and says nothing a second time. The sizing only
+/// resizes cells, so both hold for the second search as they did for the first.
+#[derive(Default)]
+pub(crate) struct SearchAgain {
+    /// The notes of the placer that the command has raised (those of the model build, and
+    /// `OPT0119` for a placement that is not legal at the start; each once per command): a
+    /// search leaves out what it finds here and adds what its own placer raised.
+    noted: PlacerNotes,
+    /// The guard of the buffer removal of the first search (the clock network and the objects
+    /// the constraints name, read from a timer built for it): the second search takes it and
+    /// builds no timer for its own.
+    guard: Option<sc_opt::remove::Guard>,
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "the options, the pass, the report and the output in order"
 )]
 /// The phase `setup` of `optimize`: the placed WNS phase of the engine (`sc_opt::engine`), on
 /// the committed placement. The step is the pass `repair_setup` on the netlist of the command.
+///
+/// `again` is what a command that runs the search a second time carries from the first run to
+/// the second ([`SearchAgain`]).
 pub(crate) fn setup(
     ctx: &mut Ctx,
     p: &RepairTimingParams,
     label: &'static str,
+    again: &mut SearchAgain,
 ) -> Result<RepairTimingOut, Diagnostic> {
-    let mut pass = RepairSetup::from_knobs(&mut ctx.cx(), p.legalize_changed, label)?;
+    let mut pass =
+        RepairSetup::with_guard(&mut ctx.cx(), p.legalize_changed, label, again.guard.take())?;
+    pass.noted = again.noted;
     let site = pass.site_um2;
     let env = &mut ctx.env;
     sc_synth::with_subject(&mut ctx.db, |s| run_pass(env, &mut pass, s, &NoCheck))?;
     let Outcome { report, changes } = std::mem::take(&mut pass.out);
+    again.noted = report.placer;
+    again.guard = Some(std::mem::take(&mut pass.remove_guard));
     let (start, end) = (fp_of(report.start_fig), fp_of(report.end_fig));
     let count = |v: Verdict| report.rows.iter().filter(|r| r.verdict == v).count() as u64;
     let kept = |name: &str| {

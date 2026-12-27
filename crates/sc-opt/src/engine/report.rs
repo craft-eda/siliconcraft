@@ -2,6 +2,8 @@
 
 use sc_timing::SlackFigures;
 
+use crate::pass_placer::PlacerNotes;
+
 /// Why a phase stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -125,6 +127,9 @@ pub struct StepReport {
     /// The pass of the main phase at which it left the worst endpoint stuck and ended for a
     /// rebuffer where it stalled, with the endpoints below 0 then; none when it ran to its end.
     pub stalled: Option<(u64, u64)>,
+    /// The notes of the placer that the command has raised after the step (`legalize` on): the
+    /// ones raised before it, and those of the placer it built.
+    pub placer: PlacerNotes,
 }
 
 impl Default for StepReport {
@@ -150,6 +155,7 @@ impl Default for StepReport {
             left: LeftOut::default(),
             start_bins: [0.0; 5],
             stalled: None,
+            placer: PlacerNotes::default(),
         }
     }
 }
@@ -161,6 +167,8 @@ impl StepReport {
     /// name; the start is this one's, the end, the stop and the stall that of `next`.
     #[must_use]
     pub fn then(mut self, next: StepReport, offset_fp: i64) -> StepReport {
+        self.placer.model |= next.placer.model;
+        self.placer.start |= next.placer.start;
         let base = self.rows.iter().map(|r| r.endpoint).max().unwrap_or(0);
         self.rows.extend(next.rows.into_iter().map(|mut r| {
             r.endpoint += base;

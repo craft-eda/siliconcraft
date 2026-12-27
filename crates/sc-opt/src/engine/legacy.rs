@@ -70,7 +70,7 @@ use crate::codes::{
 use crate::hier_state::HierState;
 use crate::hooks::{EngineFault, armed};
 use crate::names::Names;
-use crate::pass_placer::{Moved, PassPlacer};
+use crate::pass_placer::{Moved, PassPlacer, PlacerNotes, PlacerScope};
 use crate::plan::ResizePlan;
 use crate::segment::HierDelta;
 use crate::setup::Class;
@@ -295,6 +295,10 @@ pub struct SearchCfg<'a> {
     pub check: bool,
     /// The label of the commits and the prefix of the metrics of the step.
     pub label: &'static str,
+    /// The notes of the placer that an earlier step of the same command raised (the notes of
+    /// the model build and `OPT0119`, once per command): the placer of this step leaves them
+    /// out.
+    pub noted: PlacerNotes,
     /// When a phase stops.
     pub stop: StopRule,
     /// The band of the worst slack in which a pass is judged by the total negative slack, in
@@ -324,6 +328,14 @@ impl SearchCfg<'_> {
     #[allow(clippy::cast_precision_loss, reason = "a margin in fs, far below 2^52")]
     fn margin_ps(&self) -> f64 {
         self.margin_fs as f64 / 1000.0
+    }
+
+    /// What the step asks the placer for: its command, and the notes an earlier step raised.
+    fn placer_scope(&self) -> PlacerScope {
+        PlacerScope {
+            label: self.label,
+            noted: self.noted,
+        }
     }
 }
 
@@ -684,7 +696,7 @@ impl<'a> Search<'a> {
         let mut timing = an.lease::<Timing>(db, env, (), key)?;
         let hier = an.lease::<HierState>(db, env, (), false)?;
         let placer = if cfg.legalize {
-            Some(an.lease::<PassPlacer>(db, env, cfg.label, ())?)
+            Some(an.lease::<PassPlacer>(db, env, cfg.placer_scope(), ())?)
         } else {
             None
         };
@@ -2243,6 +2255,10 @@ impl<'a> Search<'a> {
             left: self.left,
             start_bins: self.start_bins,
             stalled: self.stalled,
+            placer: self
+                .placer
+                .as_ref()
+                .map_or(self.cfg.noted, |p| p.notes_after(self.cfg.noted)),
         };
         let Search {
             an,
