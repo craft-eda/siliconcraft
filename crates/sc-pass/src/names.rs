@@ -83,6 +83,7 @@ pub const PASS_NAMES: &[&str] = &[
     "repair_hold",
     "recover_area",
     "size_setup",
+    "size_band",
 ];
 
 /// British spellings that no pass name, knob or identifier may contain.

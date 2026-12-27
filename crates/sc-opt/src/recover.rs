@@ -406,6 +406,47 @@ pub fn next_larger(libs: &LibSet, sizes: &Sizes, vt: &VtMap, cell: LibCellId) ->
     step_of(&own, crate::edit::buffer_pins(m).is_some(), larger, false)
 }
 
+/// The steps up of `cell` a sizing may choose among: the cells of
+/// [`crate::engine::moves::swappable`] (its size family within the area and leakage limits of
+/// the size-up of the setup search) with an area strictly above its own, under the rules of
+/// [`next_smaller`] (its own Vt class, and a repeater in its footprint), the nearest in size
+/// first. The first one is [`next_larger`] when the limits leave it in.
+#[must_use]
+pub fn larger_members(libs: &LibSet, sizes: &Sizes, vt: &VtMap, cell: LibCellId) -> Vec<LibCellId> {
+    let m = libs.master(cell);
+    let own = Member {
+        cell,
+        class: vt.class(cell),
+        family: m.liberty_footprint.as_deref(),
+    };
+    let repeater = crate::edit::buffer_pins(m).is_some();
+    let area = |c: LibCellId| libs.master(c).area_um2.filter(|a| a.is_finite());
+    let Some(a0) = area(cell) else {
+        return Vec::new();
+    };
+    crate::engine::moves::swappable(libs, sizes, cell)
+        .into_iter()
+        .filter(|&c| area(c).is_some_and(|a| a > a0))
+        .filter(|&c| {
+            fits(
+                &own,
+                repeater,
+                &Member {
+                    cell: c,
+                    class: vt.class(c),
+                    family: libs.master(c).liberty_footprint.as_deref(),
+                },
+            )
+        })
+        .collect()
+}
+
+/// Whether the member `c` of the size family of `own` may stand for it in a sizing step: its
+/// Vt class, and for a repeater with a footprint its footprint too.
+fn fits(own: &Member<'_>, repeater: bool, c: &Member<'_>) -> bool {
+    c.class == own.class && (!repeater || own.family.is_none() || c.family == own.family)
+}
+
 /// A member of a size family as [`step_of`] reads it.
 #[derive(Clone, Copy, Debug)]
 struct Member<'a> {
@@ -425,9 +466,7 @@ fn step_of<'a>(
     smaller: impl Iterator<Item = Member<'a>>,
     smallest: bool,
 ) -> Option<LibCellId> {
-    let mut fits = smaller.filter(|c| {
-        c.class == own.class && (!repeater || own.family.is_none() || c.family == own.family)
-    });
+    let mut fits = smaller.filter(|c| fits(own, repeater, c));
     if smallest {
         return fits.last().map(|c| c.cell);
     }
@@ -681,6 +720,12 @@ pub(crate) struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Sets the margin the figures of [`Run::judge`] are read below.
+    pub(crate) fn set_margin(&mut self, margin_ps: f64) {
+        self.margin_ps = margin_ps;
+        self.margin_fixed = TNS_SCALE.to_fixed(margin_ps).unwrap_or(0);
+    }
+
     /// The timer at the latest snapshot of `cx`, read for `nets`.
     pub(crate) fn judge(&mut self, cx: &mut Cx<'_>, nets: &[NetId]) -> Result<Judged, Diagnostic> {
         let snap = cx.db.snapshot();
@@ -1645,24 +1690,52 @@ pub(crate) fn commit_resizes(
     hs: Option<&mut HierState>,
     snap: &Snapshot,
     libs: &LibSet,
-    mut resizes: Vec<ResizePlan>,
+    resizes: Vec<ResizePlan>,
+    check: bool,
+    label: &'static str,
+) -> Result<(), Diagnostic> {
+    commit_edits(cx, hs, snap, libs, (Vec::new(), resizes), check, label)
+}
+
+/// [`commit_resizes`] with buffer plans in the same transaction: the plans in net order, each
+/// new buffer marked as inserted by a repair step and committed `Placed` at the place of its
+/// plan (not on a site), then the resizes. The band sizing splits nets with it.
+pub(crate) fn commit_edits(
+    cx: &mut Cx<'_>,
+    hs: Option<&mut HierState>,
+    snap: &Snapshot,
+    libs: &LibSet,
+    (mut plans, mut resizes): (Vec<crate::BufferPlan>, Vec<ResizePlan>),
     check: bool,
     label: &'static str,
 ) -> Result<(), Diagnostic> {
     let design = &snap.design;
+    plans.sort_by_key(|p| p.net);
     resizes.sort_by_key(|r| r.inst);
-    // A resize adds no instance and no net: no name is read, so nothing is scanned.
-    let mut names = Names::none();
+    // A resize adds no instance and no net: no name is read, so nothing is scanned for it.
+    let mut names = if plans.is_empty() {
+        Names::none()
+    } else {
+        let modules: Vec<sc_core::id::ModuleId> =
+            plans.iter().flat_map(|p| p.nets.iter().copied()).collect();
+        Names::scan(design, &modules)
+    };
     let mut txn = cx.db.begin();
     let r = crate::apply(
         &mut txn,
         libs,
         &mut names,
-        &[],
+        &plans,
         &resizes,
         InstOrigin::Repair,
         &sc_db::dont_touch::DontTouch::none(),
-    );
+    )
+    .and_then(|made| {
+        for &(inst, at) in &made.buffers {
+            txn.place(inst, at, sc_core::geom::Orient::N, PlaceStatus::Placed)?;
+        }
+        Ok(())
+    });
     if let Err(e) = r {
         drop(txn);
         return Err(e);

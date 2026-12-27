@@ -1,6 +1,6 @@
-//! The output of `size_setup` is the same at any thread count: a design of many drivers, each
-//! with its own load and its own required time, is sized at one and at eight threads and prints
-//! the same netlist and notes.
+//! The output of `size_setup` and of `size_band` is the same at any thread count: a design of
+//! many drivers, each with its own load and its own required time, is sized at one and at eight
+//! threads and prints the same netlist and notes.
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 use std::fmt::Write as _;
@@ -94,5 +94,90 @@ fn many_cells_are_sized_the_same_at_one_and_eight_threads() {
     assert!(!one.contains("the setup sizing kept 0 resizes"), "{one}");
     assert!(one.contains("sky130_fd_sc_hd__buf_1 d0 ("), "{one}");
     assert!(!one.contains("sky130_fd_sc_hd__buf_1 d2 ("), "{one}");
+    assert_eq!(one, eight);
+}
+
+/// `n` chains of two NAND gates of the smallest size, `p<k>` in front of `q<k>`, each from its
+/// own input ports to its own output port. The loads differ from chain to chain, so the pairs
+/// differ in what a larger driver, a larger sink and both together gain.
+fn chains_sn(n: usize) -> String {
+    let full = drivers_sn(0);
+    let head = full.split("die ").next().unwrap();
+    let mut s = String::from(head);
+    for k in 0..n {
+        let _ = writeln!(
+            s,
+            "sdc set_input_transition 0.02 [get_ports {{a{k} b{k} c{k}}}]\n\
+             sdc set_input_delay 0.1 -clock clk [get_ports {{a{k} b{k} c{k}}}]\n\
+             sdc set_output_delay 9.9 -clock clk [get_ports z{k}]\n\
+             sdc set_load {} [get_ports z{k}]",
+            ["0.005", "0.01", "0.05", "0.2"][k % 4],
+        );
+    }
+    let rows = i32::try_from(n).unwrap();
+    let _ = writeln!(s, "die 0 0 100000 {}", rows * 10_000 + 20_000);
+    let _ = writeln!(s, "pin clk 0 0");
+    for k in 0..rows {
+        let y = k * 10_000 + 10_000;
+        let _ = writeln!(
+            s,
+            "pin a{k} 0 {y}\npin b{k} 0 {}\npin c{k} 0 {}\npin z{k} 100000 {y}\n\
+             place p{k} 30000 {y}\nplace q{k} 70000 {y}",
+            y + 2_000,
+            y + 4_000,
+        );
+    }
+    let list = |p: &str| {
+        (0..n)
+            .map(|k| format!("{p}{k}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let _ = writeln!(
+        s,
+        "module top (clk, {}, {}, {}, {});",
+        list("a"),
+        list("b"),
+        list("c"),
+        list("z")
+    );
+    let _ = writeln!(
+        s,
+        "  input clk, {}, {}, {};",
+        list("a"),
+        list("b"),
+        list("c")
+    );
+    let _ = writeln!(s, "  output {};", list("z"));
+    let _ = writeln!(s, "  wire {};", list("w"));
+    for k in 0..n {
+        let _ = writeln!(
+            s,
+            "  sky130_fd_sc_hd__nand2_1 p{k} (.A(a{k}), .B(b{k}), .Y(w{k}));\n  \
+             sky130_fd_sc_hd__nand2_1 q{k} (.A(w{k}), .B(c{k}), .Y(z{k}));"
+        );
+    }
+    s.push_str("endmodule\n");
+    s
+}
+
+#[test]
+fn the_band_is_sized_the_same_at_one_and_eight_threads() {
+    let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let dir = Path::new(&root).join("tests/passes/size_band");
+    let input = chains_sn(24);
+    // A band as wide as the period holds every chain, so every pair makes its offers.
+    let run = "netlist(size_band{band_pct=100,band_joint=true,band_isolate=2})";
+    let one = print_at(&format!("{run} threads=1"), &input, "chains.sn", &dir);
+    let eight = print_at(&format!("{run} threads=8"), &input, "chains.sn", &dir);
+    assert!(!one.starts_with("error"), "{one}");
+    assert!(
+        one.contains("// diag OPT0271: the band sizing kept "),
+        "{one}"
+    );
+    assert!(!one.contains("the band sizing kept 0 resizes"), "{one}");
+    // Cells of both places of a chain went up, so the runs have something to differ in.
+    assert!(!one.contains("sky130_fd_sc_hd__nand2_1 p3 ("), "{one}");
+    assert!(!one.contains("sky130_fd_sc_hd__nand2_1 q3 ("), "{one}");
     assert_eq!(one, eight);
 }

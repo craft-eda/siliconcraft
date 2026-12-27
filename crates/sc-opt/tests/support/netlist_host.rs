@@ -21,9 +21,9 @@ use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome};
 use sc_opt::RepairDesign;
 use sc_opt::hooks::{
-    DrvFault, EditFault, EngineFault, Fault, HoldFault, LogicalFault, RebufferFault, RecoverFault,
-    RemapFault, RemapUnitFault, RemoveFault, RestructureFault, SizeFault, TreesFault, TrialFault,
-    arm, arm_remap,
+    BandFault, DrvFault, EditFault, EngineFault, Fault, HoldFault, LogicalFault, RebufferFault,
+    RecoverFault, RemapFault, RemapUnitFault, RemoveFault, RestructureFault, SizeFault, TreesFault,
+    TrialFault, arm, arm_remap,
 };
 use sc_pass::{NoCheck, run_pass};
 
@@ -199,6 +199,20 @@ fn sizing_fault_of(name: &str) -> Option<Fault> {
     recover_fault_of(name)
         .map(Fault::from)
         .or_else(|| size_fault_of(name).map(Fault::from))
+        .or_else(|| band_fault_of(name).map(Fault::from))
+}
+
+fn band_fault_of(name: &str) -> Option<BandFault> {
+    Some(match name {
+        "band.total" => BandFault::Total,
+        "band.no_joint" => BandFault::NoJoint,
+        "band.one_rung" => BandFault::OneRung,
+        "band.no_slew" => BandFault::NoSlew,
+        "band.no_isolate" => BandFault::NoIsolate,
+        "band.isolate_all" => BandFault::IsolateAll,
+        "band.no_min_gain" => BandFault::NoMinGain,
+        _ => return None,
+    })
 }
 
 fn engine_fault_of(name: &str) -> Option<EngineFault> {

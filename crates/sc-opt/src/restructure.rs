@@ -317,6 +317,10 @@ impl RoundTrees {
 pub struct RestructureTiming {
     /// What the last run did. Before a run, and after a failed one, `None`.
     pub out: Option<RestructureOut>,
+    /// Whether the repair of each round runs the pass `size_band` before its setup search.
+    /// `optimize` sets it at the stage `placed` with `opt.sizing.band`; a run of the pass
+    /// alone (`pass.run`) leaves it off.
+    pub band: bool,
 }
 
 impl RestructureTiming {
@@ -370,7 +374,7 @@ impl Pass<NetlistSubject> for RestructureTiming {
         let mut an = sc_kernel::take(env);
         let start = an.mark(subject.db_mut(), &mut []);
         env.analyses = an;
-        let r = rounds(subject, env);
+        let r = rounds(subject, env, self.band);
         let mut an = sc_kernel::take(env);
         let r = match r {
             Ok(o) => an.release(subject.db_mut(), start, &mut []).map(|()| o),
@@ -529,7 +533,11 @@ enum Covered {
 
 /// The rounds of the phase: the covers, the repair and the judge of each, and the take-back of
 /// a round that is not kept. The caller takes back every round when this fails.
-fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut, Diagnostic> {
+fn rounds(
+    subject: &mut NetlistSubject,
+    env: &mut Env,
+    band: bool,
+) -> Result<RestructureOut, Diagnostic> {
     let rk = OptRestructureKnobs::from_values(&env.knobs)?;
     let limit = u32::try_from(rk.rounds).unwrap_or(u32::MAX);
     let mut out = RestructureOut::default();
@@ -561,7 +569,7 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
             Err(e) => return sc_kernel::put_back(env, an, Err(e)),
         };
         env.analyses = an;
-        let mut j = repair_and_judge(subject, env, (round, Kind::Covers, false), &block)?;
+        let mut j = repair_and_judge(subject, env, (round, Kind::Covers, false, band), &block)?;
         let after = figures(&j.f, j.area);
         out.rounds.push(RestructureRound {
             found: block.found,
@@ -631,7 +639,7 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
         again = false;
     }
     stop.clone_into(&mut out.stop);
-    repair_rounds(subject, env, &rk, &mut out)?;
+    repair_rounds(subject, env, (&rk, band), &mut out)?;
     Ok(out)
 }
 
@@ -680,7 +688,7 @@ enum Kind {
 fn repair_rounds(
     subject: &mut NetlistSubject,
     env: &mut Env,
-    rk: &OptRestructureKnobs,
+    (rk, band): (&OptRestructureKnobs, bool),
     out: &mut RestructureOut,
 ) -> Result<(), Diagnostic> {
     let limit = if armed(RestructureFault::NoRepairRounds) {
@@ -722,7 +730,7 @@ fn repair_rounds(
             Err(e) => return sc_kernel::put_back(env, an, Err(e)),
         };
         env.analyses = an;
-        let mut j = repair_and_judge(subject, env, (round, Kind::Repair, trees), &block)?;
+        let mut j = repair_and_judge(subject, env, (round, Kind::Repair, trees, band), &block)?;
         let after = figures(&j.f, j.area);
         out.repair_rounds.push(RepairRound {
             kept: j.keep,
@@ -876,7 +884,7 @@ struct Judgement {
 fn repair_and_judge(
     subject: &mut NetlistSubject,
     env: &mut Env,
-    (round, kind, trees): (u32, Kind, bool),
+    (round, kind, trees, band): (u32, Kind, bool, bool),
     block: &Block,
 ) -> Result<Judgement, Diagnostic> {
     let mut repairs = sc_api::event::EventBuf::default();
@@ -889,7 +897,7 @@ fn repair_and_judge(
             } else {
                 None
             };
-            repair_block(subject, env).map(|()| built)
+            repair_block(subject, env, band).map(|()| built)
         })
     };
     let read = first.and_then(|built| Ok((built, read_block(subject, env, block)?)));
@@ -1145,11 +1153,15 @@ fn take_back(
     }
 }
 
-/// The repair of the covers of a round: the pass `repair_design`, then the pass `repair_setup`,
-/// each with its own knobs.
-fn repair_block(subject: &mut NetlistSubject, env: &mut Env) -> Result<(), Diagnostic> {
+/// The repair of the covers of a round: the pass `repair_design`, with `band` the pass
+/// `size_band` (the sizing of the band of the worst slack, never a second sizer), then the pass
+/// `repair_setup`, each with its own knobs.
+fn repair_block(subject: &mut NetlistSubject, env: &mut Env, band: bool) -> Result<(), Diagnostic> {
     let _phase = env.live.phase("repair");
     repair_rules(subject, env, "opt.restructure")?;
+    if band {
+        crate::size::SizeBand::placing(false).run(subject, env)?;
+    }
     let mut repair = crate::engine::RepairSetup::from_knobs(
         &mut Cx {
             db: subject.db_mut(),

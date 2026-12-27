@@ -1119,12 +1119,29 @@ pub fn split_plan(
     buffer: LibCellId,
     at: Point,
 ) -> Option<BufferPlan> {
-    let module = *design.nets.parent.get(stage.net.raw());
-    let mut moves = Vec::with_capacity(sinks.len());
+    let mut pins = Vec::with_capacity(sinks.len());
     for &i in sinks {
-        let pin = (*extra.sink_pins.get(i as usize)?)?;
+        pins.push((*extra.sink_pins.get(i as usize)?)?);
+    }
+    split_pins(design, stage.net, &pins, buffer, at)
+}
+
+/// The edit that moves the pins `pins` of the net `net` behind a new buffer `buffer` with its
+/// origin at `at`: one new net in the module of `net`, the buffer between the two. `None` when
+/// a pin is not on `net` or its cell is not in the module of `net`.
+#[must_use]
+pub fn split_pins(
+    design: &Design,
+    net: NetId,
+    pins: &[sc_core::id::PinId],
+    buffer: LibCellId,
+    at: Point,
+) -> Option<BufferPlan> {
+    let module = *design.nets.parent.get(net.raw());
+    let mut moves = Vec::with_capacity(pins.len());
+    for &pin in pins {
         let inst = *design.pins.inst.get(pin.raw());
-        if *design.pins.net.get(pin.raw()) != Some(stage.net)
+        if *design.pins.net.get(pin.raw()) != Some(net)
             || *design.insts.parent.get(inst.raw()) != module
         {
             return None;
@@ -1135,13 +1152,13 @@ pub fn split_plan(
         });
     }
     Some(BufferPlan {
-        net: Some(stage.net),
+        net: Some(net),
         nets: vec![module],
         buffers: vec![NewBuffer {
             module,
             cell: buffer,
             at,
-            input: PlanNet::Existing(stage.net),
+            input: PlanNet::Existing(net),
             output: PlanNet::New(0),
         }],
         moves,

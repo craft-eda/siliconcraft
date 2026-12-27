@@ -741,6 +741,28 @@ pub enum SizeFault {
     KeepMisplaced,
 }
 
+/// A fault of the band sizing (pass `size_band`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandFault {
+    /// The passes are judged on every endpoint below the setup margin, not on the band of the
+    /// worst slack (`band.total`).
+    Total,
+    /// No move of a driver and its sink together is offered (`band.no_joint`).
+    NoJoint,
+    /// A cell is offered only the next step up of its size family (`band.one_rung`).
+    OneRung,
+    /// The slew above the bound at the pins of the band counts for nothing (`band.no_slew`).
+    NoSlew,
+    /// No net of the band is offered a split (`band.no_isolate`).
+    NoIsolate,
+    /// A split moves every sink that can move behind the buffer, whatever its slack
+    /// (`band.isolate_all`).
+    IsolateAll,
+    /// The passes go on after a pass that raised the worst slack by less than the floor
+    /// (`band.no_min_gain`).
+    NoMinGain,
+}
+
 /// A fault of the edit or of the engine, whichever pass it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -773,6 +795,8 @@ pub enum Fault {
     Recover(RecoverFault),
     /// A fault of the pass `size_setup`.
     Size(SizeFault),
+    /// A fault of the pass `size_band`.
+    Band(BandFault),
     /// A fault of the units of the stage `remap`.
     RemapUnit(RemapUnitFault),
     /// A fault of the pass `late_cofactor`.
@@ -856,6 +880,11 @@ impl From<SizeFault> for Fault {
         Fault::Size(f)
     }
 }
+impl From<BandFault> for Fault {
+    fn from(f: BandFault) -> Fault {
+        Fault::Band(f)
+    }
+}
 impl From<RecoverFault> for Fault {
     fn from(f: RecoverFault) -> Fault {
         Fault::Recover(f)
@@ -874,7 +903,7 @@ impl From<PhaseFault> for Fault {
 #[cfg(feature = "testing")]
 mod bits {
     use super::{
-        DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, LateCofactorFault,
+        BandFault, DatapathFault, DrvFault, EditFault, EngineFault, HoldFault, LateCofactorFault,
         LogicalFault, PhaseFault, RebufferFault, RecoverFault, RelaxFault, RemapUnitFault,
         RemoveFault, RestructureFault, SizeFault, TreesFault, TrialFault,
     };
@@ -899,7 +928,8 @@ mod bits {
     pub(super) const LATE_COFACTOR: u8 = REMAP_UNIT + RemapUnitFault::COUNT;
     pub(super) const RELAX: u8 = LATE_COFACTOR + LateCofactorFault::COUNT;
     pub(super) const SIZE: u8 = RELAX + RelaxFault::COUNT;
-    pub(super) const END: u8 = SIZE + SizeFault::COUNT;
+    pub(super) const BAND: u8 = SIZE + SizeFault::COUNT;
+    pub(super) const END: u8 = BAND + BandFault::COUNT;
 
     // `END` is a `u8`, so a table past 255 bits fails to evaluate; the armed set has 256.
     const _: () = assert!(END as usize <= super::SET_BITS, "the faults need more bits");
@@ -927,6 +957,7 @@ impl Fault {
             Fault::LateCofactor(f) => bits::LATE_COFACTOR + f as u8,
             Fault::Relax(f) => bits::RELAX + f as u8,
             Fault::Size(f) => bits::SIZE + f as u8,
+            Fault::Band(f) => bits::BAND + f as u8,
         };
         ((b / 128) as usize, 1_u128 << (b % 128))
     }
@@ -1158,6 +1189,13 @@ pub const MUTATION_NAMES: &[&str] = &[
     "size.cone_no_worst",
     "size.no_tabu",
     "size.keep_misplaced",
+    "band.total",
+    "band.no_joint",
+    "band.one_rung",
+    "band.no_slew",
+    "band.no_isolate",
+    "band.isolate_all",
+    "band.no_min_gain",
     "trees.threshold_exclusive",
     "trees.corner_placed",
     "remove.fixed_goes",
@@ -1333,6 +1371,10 @@ mod bit_tests {
                 Fault::Size(SizeFault::NoGainFilter),
                 Fault::Size(SizeFault::KeepMisplaced),
             ),
+            (
+                Fault::Band(BandFault::Total),
+                Fault::Band(BandFault::NoMinGain),
+            ),
         ];
         for w in groups.windows(2) {
             assert!(
@@ -1458,6 +1500,13 @@ impl SizeFault {
     /// The number of variants: the last one plus one. A variant added after
     /// `KeepMisplaced` changes this line.
     const COUNT: u8 = SizeFault::KeepMisplaced as u8 + 1;
+}
+
+#[cfg(feature = "testing")]
+impl BandFault {
+    /// The number of variants: the last one plus one. A variant added after `NoMinGain`
+    /// changes this line.
+    const COUNT: u8 = BandFault::NoMinGain as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

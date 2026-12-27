@@ -339,6 +339,16 @@ pub const SIZING_PLACED_WORSE: Code = Code::note("OPT0252");
 pub const SIZING_PLACE_UNDO_FAILED: Code = Code::error("OPT0253");
 /// The setup sizing was taken back because its cells could not be placed.
 pub const SIZING_PLACE_FAILED: Code = Code::note("OPT0254");
+/// The band sizing splits no net in a step that places its cells.
+pub const BAND_SPLIT_PLACED: Code = Code::note("OPT0273");
+/// The band sizing has no band.
+pub const BAND_NO_WIDTH: Code = Code::note("OPT0274");
+/// The band sizing has no slew bound.
+pub const BAND_NO_SLEW_BOUND: Code = Code::note("OPT0272");
+/// One pass of the band sizing.
+pub const BAND_SIZING_PASS: Code = Code::note("OPT0270");
+/// The summary of the band sizing.
+pub const BAND_SIZING_SUMMARY: Code = Code::note("OPT0271");
 /// `optimize` was given no phase.
 pub const PHASES_EMPTY: Code = Code::error("OPT0132");
 /// `optimize` was given the parameter of a phase that does not run.
@@ -1148,6 +1158,31 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "With `legalize_changed`, the pass `size_setup` could not take back its resizes and the placement of their cells after the placed result did not keep the gain. The pass fails and the command takes back its earlier commits. The message gives the error of the database. Severity: error.",
     },
     CodeInfo {
+        code: BAND_SPLIT_PLACED,
+        summary: "band sizing splits no net in a step that places its cells",
+        explanation: "With `opt.sizing.band_isolate` the pass `size_band` offers the nets of the worst paths of the band a split: the sinks above the band go behind a new buffer. The buffer is put where its plan says, at the driver, not on a site. This note says the step places the cells it changes (`legalize_changed`), so no net is split and only cells are resized. Run the step without `legalize_changed` and legalise after it to get the splits. Severity: note.",
+    },
+    CodeInfo {
+        code: BAND_NO_WIDTH,
+        summary: "band sizing has no band",
+        explanation: "The pass `size_band` works on the endpoints within `opt.sizing.band_pct` percent of the shortest clock period above the worst setup slack. This note says that width is 0: the knob is 0, or no clock of the constraints has a finite period. No endpoint is in such a band, so the pass sizes no cell and the design is as it was. Set `opt.sizing.band_pct` above 0, or turn `opt.sizing.band` off. Severity: note.",
+    },
+    CodeInfo {
+        code: BAND_NO_SLEW_BOUND,
+        summary: "band sizing has no slew bound",
+        explanation: "With `opt.sizing.band_slew` the pass `size_band` counts the slew above a bound at the pins of the worst paths of the band against a move. The bound is the target slew of the buffers of the library: each buffer of the pruned buffer list drives ten times its input capacitance. This note says the library gives no buffer such a slew, so the pass runs with no slew bound. Give the library a buffer the passes may use, or turn the knob off. Severity: note.",
+    },
+    CodeInfo {
+        code: BAND_SIZING_PASS,
+        summary: "band sizing pass",
+        explanation: "One pass of the pass `size_band`, which the phase `setup` of `optimize` runs before its search at the stage `placed` with `opt.sizing.band`: the endpoints in the band of the worst setup slack (below its top, `opt.sizing.band_pct` percent of the shortest clock period above the worst slack), the moves offered to the cells on their worst paths and to the loads of the nets of those paths (a resize, or the resizes of a driver and its sink together), the moves a design rule refused, the moves with an estimated gain, the cones the timer was asked for, the moves picked, how many resizes the timer kept and in how many parts, the parts taken back, the timer syncs, the area added and the worst and the total negative setup slack before and after. Nothing needs to be done. Severity: note.",
+    },
+    CodeInfo {
+        code: BAND_SIZING_SUMMARY,
+        summary: "band sizing summary",
+        explanation: "The summary of the pass `size_band`: the passes, the resizes kept, the area added, the worst and the total negative setup slack before and after, and why the passes ended (a pass kept no resize, a pass found no move, no endpoint is below the setup margin, `opt.sizing.band_passes` passes ran, or every resize was taken back after the placement of the resized cells). Nothing needs to be done. Severity: note.",
+    },
+    CodeInfo {
         code: RECOVERY_UNTIMED,
         summary: "area recovery found no timed endpoint",
         explanation: "The pass `recover_area` takes cells down in size under the required times of the setup endpoints. The design has no timed setup endpoint (no clock, or no constrained path), so there is no required time to recover under, and the pass changed nothing. Constrain the design first. Severity: note.",
@@ -1234,6 +1269,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 160);
+        assert_eq!(CODES.len(), 165);
     }
 }

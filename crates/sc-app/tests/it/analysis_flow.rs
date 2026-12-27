@@ -490,25 +490,21 @@ fn a_query_step_between_two_repair_steps_changes_nothing_after_it() {
         Some(base.clone()),
         from_repair,
     );
-    // Both steps have work, and the second one reads the timer of the first.
+    // Both steps have work, and the second one reads the timer of the first. The work of a step
+    // is a kept pass of its search or a kept resize of the band sizing before it.
+    let works = |v: &serde_json::Value| {
+        let phase = &v["phases"][0];
+        phase["setup"]["kept_rounds"].as_u64().unwrap() > 0
+            || phase["band_sizing"]["kept"].as_u64().is_some_and(|k| k > 0)
+    };
     let first = serde_json::from_str::<serde_json::Value>(&output(&pr, "repair")).unwrap();
-    assert!(
-        first["phases"][0]["setup"]["kept_rounds"].as_u64().unwrap() > 0,
-        "{first}"
-    );
+    assert!(works(&first), "{first}");
     let second = serde_json::from_str::<serde_json::Value>(&output(&pr, "setup")).unwrap();
-    assert!(
-        second["phases"][0]["setup"]["kept_rounds"]
-            .as_u64()
-            .unwrap()
-            > 0,
-        "{second}"
-    );
+    assert!(works(&second), "{second}");
     assert_eq!(ps.metric("setup", "analysis.timing.builds"), Some(0.0));
-    // The step never builds the timer and takes the one that was handed over three times: the
-    // search, the setup sizing after it (`opt.sizing.enabled`, on by default) and the search
-    // that runs once more because the sizing kept a resize.
-    assert_eq!(ps.metric("setup", "analysis.timing.reused"), Some(3.0));
+    // The step never builds the timer and takes the one that was handed over twice: the band
+    // sizing before the search (`opt.sizing.band`, on by default) and the search.
+    assert_eq!(ps.metric("setup", "analysis.timing.reused"), Some(2.0));
     let want = design(&plain, "setup");
     let want_metrics = ps.metrics(&["setup"]);
     assert_ne!(want_metrics.len(), 0);

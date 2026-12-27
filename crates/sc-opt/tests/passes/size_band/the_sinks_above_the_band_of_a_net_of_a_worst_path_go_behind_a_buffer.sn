@@ -1,0 +1,195 @@
+# RUN: netlist(size_band{band_passes=1,band_isolate=3})
+# MUTATE: band.no_isolate
+# MUTATE: band.isolate_all
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 1.0
+sdc create_clock -name clk -period 1 [get_ports clk]
+sdc set_input_transition 0.02 [get_ports {a b e}]
+sdc set_input_delay 0.1 -clock clk [get_ports {a b e}]
+sdc set_output_delay 0.7 -clock clk [get_ports y]
+sdc set_load 0.01 [get_ports y]
+sdc set_output_delay -2.0 -clock clk [get_ports z0]
+sdc set_load 0.005 [get_ports z0]
+sdc set_output_delay -2.0 -clock clk [get_ports z1]
+sdc set_load 0.005 [get_ports z1]
+sdc set_output_delay -2.0 -clock clk [get_ports z2]
+sdc set_load 0.005 [get_ports z2]
+sdc set_output_delay -2.0 -clock clk [get_ports z3]
+sdc set_load 0.005 [get_ports z3]
+sdc set_output_delay -2.0 -clock clk [get_ports z4]
+sdc set_load 0.005 [get_ports z4]
+sdc set_output_delay -2.0 -clock clk [get_ports z5]
+sdc set_load 0.005 [get_ports z5]
+die 0 0 100000 200000
+pin clk 0 10000
+pin a 0 30000
+pin b 0 35000
+pin e 0 40000
+pin y 100000 30000
+pin z0 100000 50000
+place s0 60000 50000
+pin z1 100000 60000
+place s1 60000 60000
+pin z2 100000 70000
+place s2 60000 70000
+pin z3 100000 80000
+place s3 60000 80000
+pin z4 100000 90000
+place s4 60000 90000
+pin z5 100000 100000
+place s5 60000 100000
+place d 30000 30000
+place c 60000 30000
+module top (clk, a, b, e, y, z0, z1, z2, z3, z4, z5);
+  input clk, a, b, e;
+  output y, z0, z1, z2, z3, z4, z5;
+  wire w;
+  sky130_fd_sc_hd__nand2_4 d (.A(a), .B(b), .Y(w));
+  sky130_fd_sc_hd__nand2_4 c (.A(w), .B(e), .Y(y));
+  sky130_fd_sc_hd__inv_1 s0 (.A(w), .Y(z0));
+  sky130_fd_sc_hd__inv_1 s1 (.A(w), .Y(z1));
+  sky130_fd_sc_hd__inv_1 s2 (.A(w), .Y(z2));
+  sky130_fd_sc_hd__inv_1 s3 (.A(w), .Y(z3));
+  sky130_fd_sc_hd__inv_1 s4 (.A(w), .Y(z4));
+  sky130_fd_sc_hd__inv_1 s5 (.A(w), .Y(z5));
+endmodule
+# CHECK: sc.netlist 1
+# CHECK-NEXT: liberty ../../libs/sky130.lib
+# CHECK-NEXT: tech_lef ../../libs/sky130.tlef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+# CHECK-NEXT: cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+# CHECK-NEXT: wire_rc 0.001 1
+# CHECK-NEXT: sdc create_clock -name clk -period 1 [get_ports clk]
+# CHECK-NEXT: sdc set_input_transition 0.02 [get_ports {a b e}]
+# CHECK-NEXT: sdc set_input_delay 0.1 -clock clk [get_ports {a b e}]
+# CHECK-NEXT: sdc set_output_delay 0.7 -clock clk [get_ports y]
+# CHECK-NEXT: sdc set_load 0.01 [get_ports y]
+# CHECK-NEXT: sdc set_output_delay -2.0 -clock clk [get_ports z0]
+# CHECK-NEXT: sdc set_load 0.005 [get_ports z0]
+# CHECK-NEXT: sdc set_output_delay -2.0 -clock clk [get_ports z1]
+# CHECK-NEXT: sdc set_load 0.005 [get_ports z1]
+# CHECK-NEXT: sdc set_output_delay -2.0 -clock clk [get_ports z2]
+# CHECK-NEXT: sdc set_load 0.005 [get_ports z2]
+# CHECK-NEXT: sdc set_output_delay -2.0 -clock clk [get_ports z3]
+# CHECK-NEXT: sdc set_load 0.005 [get_ports z3]
+# CHECK-NEXT: sdc set_output_delay -2.0 -clock clk [get_ports z4]
+# CHECK-NEXT: sdc set_load 0.005 [get_ports z4]
+# CHECK-NEXT: sdc set_output_delay -2.0 -clock clk [get_ports z5]
+# CHECK-NEXT: sdc set_load 0.005 [get_ports z5]
+# CHECK-NEXT: die 0 0 100000 200000
+# CHECK-NEXT: pin clk 0 10000
+# CHECK-NEXT: pin a 0 30000
+# CHECK-NEXT: pin b 0 35000
+# CHECK-NEXT: pin e 0 40000
+# CHECK-NEXT: pin y 100000 30000
+# CHECK-NEXT: pin z0 100000 50000
+# CHECK-NEXT: pin z1 100000 60000
+# CHECK-NEXT: pin z2 100000 70000
+# CHECK-NEXT: pin z3 100000 80000
+# CHECK-NEXT: pin z4 100000 90000
+# CHECK-NEXT: pin z5 100000 100000
+# CHECK-NEXT: place d 30000 30000
+# CHECK-NEXT: place c 60000 30000
+# CHECK-NEXT: place s0 60000 50000
+# CHECK-NEXT: place s1 60000 60000
+# CHECK-NEXT: place s2 60000 70000
+# CHECK-NEXT: place s3 60000 80000
+# CHECK-NEXT: place s4 60000 90000
+# CHECK-NEXT: place s5 60000 100000
+# CHECK-NEXT: place g0 31940 31550
+# CHECK-NEXT: module top (clk, a, b, e, y, z0, z1, z2, z3, z4, z5);
+# CHECK-NEXT:   input clk;
+# CHECK-NEXT:   input a;
+# CHECK-NEXT:   input b;
+# CHECK-NEXT:   input e;
+# CHECK-NEXT:   output y;
+# CHECK-NEXT:   output z0;
+# CHECK-NEXT:   output z1;
+# CHECK-NEXT:   output z2;
+# CHECK-NEXT:   output z3;
+# CHECK-NEXT:   output z4;
+# CHECK-NEXT:   output z5;
+# CHECK-NEXT:   wire w;
+# CHECK-NEXT:   wire sc_hfn0;
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_4 d (
+# CHECK-NEXT:     .A(a),
+# CHECK-NEXT:     .B(b),
+# CHECK-NEXT:     .Y(w)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nand2_4 c (
+# CHECK-NEXT:     .A(w),
+# CHECK-NEXT:     .B(e),
+# CHECK-NEXT:     .Y(y)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s0 (
+# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .Y(z0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s1 (
+# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .Y(z1)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s2 (
+# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .Y(z2)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s3 (
+# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .Y(z3)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s4 (
+# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .Y(z4)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__inv_1 s5 (
+# CHECK-NEXT:     .A(sc_hfn0),
+# CHECK-NEXT:     .Y(z5)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__buf_8 g0 (
+# CHECK-NEXT:     .A(w),
+# CHECK-NEXT:     .X(sc_hfn0)
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NEXT: // diag TIM0304: 1 arcs of kind MinPulseWidth are not timed
+# CHECK-NEXT: // diag TIM0425: 78 arcs and output edges have no CCS current waveform in the library, so a fitted driver is used where the tables allow one (first: sky130_fd_sc_hd__buf_1: A -> X rise, sky130_fd_sc_hd__buf_1: A -> X fall, sky130_fd_sc_hd__buf_2: A -> X rise)
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for time; using the library unit of 1000 ps
+# CHECK-NEXT: // diag TIM0215: clock `clk` has no `-waveform`; it rises at 0 and falls at half its period
+# CHECK-NEXT: // diag TIM0207: `netlist.sdc` has no `set_units` for capacitance; using the library unit of 1000 fF
+# CHECK-NEXT: // diag TIM0209: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
+# CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
+# CHECK-NEXT: // diag OPT0270: pass 1 of the band sizing: 1 endpoints below the top of the band, 3 moves offered, 0 refused by a design rule, 0 with no estimate, 1 with an estimated gain, 0 cones, 1 picked (0 of two cells, 1 splits of a net, 0 left out next to a pick), 0 resizes and 1 splits kept in 1 parts, 0 parts taken back, 1 timer syncs, 15.014 um2 added; worst setup slack -81.829 ps after -290.249 ps, total negative slack -81.829 ps after -290.249 ps
+# CHECK-NEXT: // diag OPT0271: the band sizing kept 0 resizes and 1 splits of a net in 1 passes and added 15.014 um2: worst setup slack -81.829 ps after -290.249 ps, total negative slack -81.829 ps after -290.249 ps; slew bound 142.378 ps, 20.869 ps of slew above it at the pins of the last pass, 245.150 ps at those of the first pass before it; it ended at the pass limit

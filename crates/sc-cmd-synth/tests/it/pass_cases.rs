@@ -142,6 +142,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         pass: "size_setup",
     },
     FaultEnum {
+        name: "BandFault",
+        file: "crates/sc-opt/src/hooks.rs",
+        group: "band",
+        prefix: "",
+        pass: "size_band",
+    },
+    FaultEnum {
         name: "TreesFault",
         file: "crates/sc-opt/src/hooks.rs",
         group: "trees",

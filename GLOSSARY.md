@@ -14,6 +14,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 |---|---|---|
 | Action key | A state key and a checked logical command revision that together authorize a whole-command Session action. | `session::ActionKey` |
 | Backend | An implementation of a kernel for one execution target: `cpu` (Rust reference), `cxx` (C/C++ via FFI), `gpu` or `tt` (Tenstorrent TT-Metalium). | `kernel::Backend` |
+| Band sizing | The sizing of the cells on the worst paths of the endpoints in a band above the worst setup slack, many at a time, judged on the slack of that band: the pass `size_band` that the placed optimisation runs before its setup search. The band is `opt.sizing.band_pct` percent of the shortest clock period. | `sc_opt::size::SizeBand` |
 | Bit IR | The bit-level generic representation: an XAG with complemented edges plus `bit.dff`, `bit.latch`, `bit.clock_gate`, multi-output cell nodes and pre-bound tri-state port nodes. Strictly 2-state. | `sc_bit::BitIr` |
 | Block | A definition marked with `design.block`, by its RTL name. Synthesis does not cross its ports and flatten does not expand its instances. | `db::blocks` |
 | Blockage | A rectangle that keeps instances out (placement, soft placement, or partial placement up to a density limit) or keeps routing off one layer (routing). | `db::BlockageTable` |

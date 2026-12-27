@@ -106,12 +106,29 @@ fn start_u(
     util: f64,
 ) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
     let (reg, mut c) = start_default(dir, v, s, legal, util);
-    // The cases are about the search alone: the setup sizing that follows it by default is off.
+    // The cases are about the search alone: the band sizing that runs before it by default
+    // and the setup sizing that can follow it are off.
+    knob(&mut c, "opt.sizing.band", KnobValue::Bool(false));
     knob(&mut c, "opt.sizing.enabled", KnobValue::Bool(false));
     (reg, c)
 }
 
-/// `start_u` with every knob of `optimize` at its default, the setup sizing included.
+/// `start_u` with the setup sizing after the search on (`opt.sizing.enabled`) and the band
+/// sizing before it off: the cases of the setup sizing.
+fn start_sized(
+    dir: &Path,
+    v: &str,
+    s: &str,
+    legal: bool,
+    util: f64,
+) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let (reg, mut c) = start_default(dir, v, s, legal, util);
+    knob(&mut c, "opt.sizing.band", KnobValue::Bool(false));
+    knob(&mut c, "opt.sizing.enabled", KnobValue::Bool(true));
+    (reg, c)
+}
+
+/// `start_u` with every knob of `optimize` at its default, the band sizing included.
 fn start_default(
     dir: &Path,
     v: &str,
@@ -598,16 +615,52 @@ fn clock_stages_are_never_resized() {
     assert!(out["left_out"]["clock"].as_u64().unwrap() >= 1, "{out}");
 }
 
-/// The phase `setup` at the stage `placed` runs the setup sizing after its search by default
-/// (`opt.sizing.enabled`): the output has `sizing` and the summary `OPT0248` is raised. With
-/// the knob off the output has no `sizing` and no note of the sizing is raised.
+/// The phase `setup` at the stage `placed` runs the band sizing before its search by default
+/// (`opt.sizing.band`): the output has `band_sizing` and the summary `OPT0271` is raised. With
+/// the knob off the output has no `band_sizing` and no note of the band sizing is raised. The
+/// setup sizing after the search is off by default: no `sizing` in either run.
 #[test]
-fn the_setup_sizing_runs_by_default_and_not_with_its_knob_off() {
+fn the_band_sizing_runs_before_the_search_by_default_and_not_with_its_knob_off() {
     let sized = |on: bool| {
         let dir = tempfile::tempdir().unwrap();
         let (v, s) = (stuck(120, 0), sdc(0.5, ""));
         let (reg, mut c) = if on {
             start_default(dir.path(), &v, &s, true, 0.5)
+        } else {
+            start_v(dir.path(), &v, &s, true)
+        };
+        let out = sc_kernel::run_at(1, || {
+            call(&reg, &mut c, "optimize", json!({"phases": ["setup"]}))
+        })
+        .unwrap()
+        .unwrap();
+        (out["phases"][0].clone(), codes(&mut c))
+    };
+    let (out, cs) = sized(true);
+    assert!(out["band_sizing"].is_object(), "{out}");
+    assert!(out["band_sizing"]["passes"].is_array(), "{out}");
+    assert!(out["sizing"].is_null(), "{out}");
+    assert!(cs.contains(&"OPT0271".to_owned()), "{cs:?}");
+    assert!(!cs.iter().any(|c| c == "OPT0248"), "{cs:?}");
+    let (out, cs) = sized(false);
+    assert!(out["setup"].is_object(), "{out}");
+    assert!(out["band_sizing"].is_null(), "{out}");
+    assert!(
+        !cs.iter().any(|c| c == "OPT0270" || c == "OPT0271"),
+        "{cs:?}"
+    );
+}
+
+/// The phase `setup` at the stage `placed` runs the setup sizing after its search with
+/// `opt.sizing.enabled`: the output has `sizing` and the summary `OPT0248` is raised. With
+/// the knob off the output has no `sizing` and no note of the sizing is raised.
+#[test]
+fn the_setup_sizing_runs_with_its_knob_on_and_not_with_it_off() {
+    let sized = |on: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let (v, s) = (stuck(120, 0), sdc(0.5, ""));
+        let (reg, mut c) = if on {
+            start_sized(dir.path(), &v, &s, true, 0.5)
         } else {
             start_v(dir.path(), &v, &s, true)
         };
@@ -1641,7 +1694,7 @@ fn a_second_search_after_the_sizing_repeats_no_note_of_the_start() {
         let dir = tempfile::tempdir().unwrap();
         let (v, s) = (chains(6), sdc(0.4, ""));
         let (reg, mut c) = if sizing {
-            start_default(dir.path(), &v, &s, false, 0.5)
+            start_sized(dir.path(), &v, &s, false, 0.5)
         } else {
             start_u(dir.path(), &v, &s, false, 0.5)
         };
@@ -1767,7 +1820,7 @@ fn a_resize_does_not_overload_the_net_of_its_side_input() {
     }
 }
 
-/// The setup sizing holds the same limit. With the sizing on (the default) the NAND of
+/// The setup sizing holds the same limit. With the sizing on (`opt.sizing.enabled`) the NAND of
 /// `side_design` keeps its cell under the 3 fF limit of its side net, whether a cell or an
 /// input port drives the net, and the sizing counts the larger NAND as refused by a design
 /// rule. Mutation: leave the nets in front out of the rules of the sizing (`front_holds` in
@@ -1785,7 +1838,7 @@ fn the_setup_sizing_does_not_overload_the_net_in_front_of_an_input() {
         let extra = format!(
             "set_input_delay 0.1 -clock clk [get_ports b]\nset_max_capacitance 0.003 {limit}\n"
         );
-        let (reg, mut c) = start_default(
+        let (reg, mut c) = start_sized(
             dir.path(),
             &side_design(8, port),
             &sdc(0.3, &extra),

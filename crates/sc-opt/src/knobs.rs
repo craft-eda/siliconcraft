@@ -290,7 +290,8 @@ sc_api::knobs! {
 }
 
 sc_api::knobs! {
-    /// Knobs of the setup sizing of the phase `setup` of `optimize`.
+    /// Knobs of the sizing steps of the placed optimisation: the band sizing before the setup
+    /// search and the setup sizing after it.
     pub struct OptSizingKnobs in "opt.sizing" {
         /// Whether the phase `setup` of `optimize` at the stage `placed` runs the pass
         /// `size_setup` after its search, and the search once more when the pass kept a
@@ -298,10 +299,46 @@ sc_api::knobs! {
         /// the search is left as it is. With `legalize_changed` the pass places the cells it
         /// resized on free sites and keeps its result only when the placed design keeps the
         /// gain (`OPT0252`), so the second search starts from a legal placement.
-        enabled: bool = true, any, measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, see the design page of the optimisation engine"), experimental, semantic;
+        enabled: bool = false, any, measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, see the design page of the optimisation engine"), experimental, semantic;
         /// The most passes: a cost cap, not a target. The passes end earlier when one keeps
         /// no resize or no endpoint is below the margin.
         max_passes: i64 = 6, range(1, 1000), measured("most of the gain of the worst slack comes in the first six passes, see the design page of the optimisation engine"), experimental, semantic;
+        /// Whether `optimize` at the stage `placed` runs the pass `size_band` before each of
+        /// its setup searches: the one of the phase `setup` and the one of each round of the
+        /// phase `restructure`. The pass sizes the cells on the worst paths of the endpoints
+        /// in the band of the worst setup slack. A design with no endpoint below
+        /// `opt.repair_timing.setup_margin` is left as it is.
+        band: bool = true, any, measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, see the design page of the optimisation engine"), experimental, semantic;
+        /// The band of the worst setup slack that the pass `size_band` works on, in percent
+        /// of the shortest clock period: the endpoints at most this far above the worst slack
+        /// and below `opt.repair_timing.setup_margin`. A pass is judged on the total slack of
+        /// those endpoints below the top of the band. With 0, or with no clock of a finite
+        /// period, there is no band and the pass sizes no cell (`OPT0274`).
+        band_pct: f64 = 5.0, range(0.0, 100.0), proposed, experimental, semantic;
+        /// The most passes of `size_band`: a cost cap, not a target. The passes end earlier
+        /// when one keeps nothing or no endpoint is below the setup margin.
+        band_passes: i64 = 12, range(1, 1000), proposed, experimental, semantic;
+        /// The most steps up of its size family that a cell of the band is offered in a pass
+        /// of `size_band`, the nearest in size first. 1 offers the next larger cell only.
+        band_rungs: i64 = 8, range(1, 1000), proposed, experimental, semantic;
+        /// Whether a pass of `size_band` also offers a driver and its sink on a worst path of
+        /// the band as one move.
+        band_joint: bool = false, any, proposed, experimental, semantic;
+        /// The least number of sinks of a net of a worst path of the band that the pass
+        /// `size_band` offers a split: the sinks whose slack is above the band go behind one
+        /// new buffer at the driver and the sinks of the band stay on the driver. 0 splits no
+        /// net. A step that places its cells splits none (`OPT0273`).
+        band_isolate: i64 = 0, range(0, 1_000_000), proposed, experimental, semantic;
+        /// The least rise of the worst slack in a pass of `size_band` that lets its passes go
+        /// on, in percent of the shortest clock period. A pass that raises the worst slack by
+        /// less ends the passes: the worst slack sets the achieved period and each pass costs
+        /// its cones. 0 sets no floor.
+        band_min_gain_pct: f64 = 0.15, range(0.0, 100.0), proposed, experimental, semantic;
+        /// Whether the pass `size_band` counts the slew above its bound at the input pins of
+        /// the worst paths of the band against a move: a ps of slew above the bound as a ps
+        /// of slack. The bound is the target slew of the buffers of the library (each buffer
+        /// at ten times its input capacitance), the one the setup search sizes to.
+        band_slew: bool = true, any, proposed, experimental, semantic;
     }
 }
 

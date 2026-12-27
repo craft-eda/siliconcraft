@@ -341,7 +341,7 @@ impl SearchCfg<'_> {
 
 /// The buffers of `ids` the moves use (`findBuffers`): the usable library list, or the list the
 /// user gave, pruned by [`super::bufsel::find_buffers`].
-pub(super) fn pruned_buffers(
+pub(crate) fn pruned_buffers(
     tm: &sc_timing::Timer,
     libs: &sc_db::LibSet,
     calc: &sc_timing::stage::StageCalc<'_>,
