@@ -13,8 +13,14 @@ use sc_opt::restructure::{RestructureFigures, RestructureOut};
 use super::restructure_threads::chains_sn;
 
 /// The printed text of a run of `options` of `restructure_timing` on `input`, and the output
-/// of the pass.
+/// of the pass. The repair rounds build no tree again (`repair_rebuffer=false`): the subject
+/// is the repair of a round.
 fn run(input: &str, options: &str) -> (String, RestructureOut) {
+    run_with(input, &format!("{options},repair_rebuffer=false"))
+}
+
+/// The same with the options as they are.
+fn run_with(input: &str, options: &str) -> (String, RestructureOut) {
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let dir = Path::new(&root).join("tests/passes/restructure_timing");
     let mut text = NetlistText::read(input, "case.sn", &dir).unwrap();
@@ -168,7 +174,7 @@ fn the_judge_of_a_repair_round_keeps_only_a_round_that_gains() {
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let dir = Path::new(&root).join("tests/passes/restructure_timing");
     let input = chains_sn(1);
-    let run = "netlist(restructure_timing{wire=\"steiner\",delay_calc=\"correlate\",max_passes=1,repair_rounds=6})";
+    let run = "netlist(restructure_timing{wire=\"steiner\",delay_calc=\"correlate\",max_passes=1,repair_rounds=6,repair_rebuffer=false})";
     let right = crate::netlist_host::print_with(run, &input, "case.sn", &dir, None);
     assert!(
         right.contains("// diag OPT0257: repair round 4 "),
@@ -196,4 +202,56 @@ fn the_default_of_the_repair_rounds_is_three() {
         .find(|d| d.name == "opt.restructure.repair_rounds")
         .unwrap();
     assert_eq!(def.default, sc_api::knob::KnobValue::Int(3));
+}
+
+/// A repair round builds the buffer trees of the failing roots again by default, and its row
+/// says what the rebuffer did, as the note `OPT0262` does; with `repair_rebuffer=false` the row
+/// has no trees and the round keeps the buffers of the netlist.
+#[test]
+fn the_row_of_a_repair_round_has_the_trees_it_built_again() {
+    let input = case_input("a_repair_round_builds_the_buffer_trees_of_the_failing_roots_again.sn");
+    let (printed, out) = run_with(&input, "repair_rounds=2");
+    assert_eq!(out.repair_stop, "no_gain");
+    assert_eq!(
+        out.repair_rounds.iter().map(|r| r.kept).collect::<Vec<_>>(),
+        [true, false]
+    );
+    let t = out.repair_rounds[0].trees.unwrap();
+    assert_eq!(
+        (t.rebuffered, t.buffers_out, t.buffers_in, t.drivers_resized),
+        (1, 3, 1, 0)
+    );
+    let want = format!(
+        "// diag OPT0262: repair round 1 after the restructuring built the buffer trees of the roots below slack 0 again before its repair: {} roots got a new tree, {} buffers out, {} in, {} drivers resized, buffer area {:+.3} um2",
+        t.rebuffered, t.buffers_out, t.buffers_in, t.drivers_resized, t.area_delta_um2
+    );
+    assert!(printed.contains(&want), "{want}\n{printed}");
+    // The second round finds the trees it would build already there, gains nothing and is
+    // taken back with its note.
+    let again = out.repair_rounds[1].trees.unwrap();
+    assert_eq!((again.rebuffered, again.buffers_in), (0, 0));
+    assert!(
+        !printed.contains("// diag OPT0262: repair round 2 "),
+        "{printed}"
+    );
+    assert!(!netlist_of(&printed).contains(" b0 ("), "{printed}");
+
+    let (printed, out) = run(&input, "repair_rounds=2");
+    assert!(out.repair_rounds.iter().all(|r| r.trees.is_none()));
+    assert!(!printed.contains("OPT0262"), "{printed}");
+    assert!(netlist_of(&printed).contains(" b0 ("), "{printed}");
+    // The trees are worth more than the sizes of the repair alone.
+    let with_trees = run_with(&input, "repair_rounds=2").1.end.wns_ps.unwrap();
+    assert!(with_trees > out.end.wns_ps.unwrap() + 50.0);
+}
+
+/// A repair round builds the trees again by default (page "Restructuring on the placed
+/// netlist").
+#[test]
+fn a_repair_round_rebuffers_by_default() {
+    let def = sc_opt::OptRestructureKnobs::defs()
+        .into_iter()
+        .find(|d| d.name == "opt.restructure.repair_rebuffer")
+        .unwrap();
+    assert_eq!(def.default, sc_api::knob::KnobValue::Bool(true));
 }

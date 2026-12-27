@@ -1,4 +1,4 @@
-# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",max_passes=1,repair_rounds=2})
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",max_passes=1,repair_rounds=2,repair_rebuffer=false})
 # MUTATE: restructure.no_repair_round_limit
 # MUTATE: restructure.no_repair_rounds
 sc.netlist 1

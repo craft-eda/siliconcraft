@@ -255,6 +255,16 @@ sc_api::knobs! {
         /// round runs on a design that meets its timing. Each kept round costs about one run of
         /// the phase `setup` and some cell area; the default bounds that cost (design page).
         repair_rounds: i64 = 3, range(0, 64), measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130: the median achieved period is lower at the three missed points and no run keeps more than two rounds, see the design page of the placed restructuring"), experimental, semantic;
+        /// Whether a repair round first builds the buffer trees of the roots below slack 0
+        /// again (`OPT0262`): the body of the pass `rebuffer` on those roots with no area bound,
+        /// before the design-rule repair and the setup repair of the round. The buffer move of
+        /// the setup repair plans one net and leaves the buffers behind it as they are, so
+        /// after a search a tree is a chain of single moves; the dynamic program builds it for
+        /// the required time at its driver. The judge of the round keeps or takes back the
+        /// trees with the repair. The step reads `opt.rebuffer.isolate` and
+        /// `opt.buffer.dp_sinks` as the pass `rebuffer` does, and never
+        /// `opt.rebuffer.area_bound`. Off, a repair round changes nothing before its repair.
+        repair_rebuffer: bool = true, any, measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130: the worst slack after legalisation is higher in all fifteen runs at the three missed points and the met points are the same, see the design page of the placed restructuring"), experimental, semantic;
     }
 }
 

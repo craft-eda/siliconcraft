@@ -1,0 +1,98 @@
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",repair_rounds=2,repair_rebuffer=false})
+sc.netlist 1
+liberty ../../libs/sky130.lib
+tech_lef ../../libs/sky130.tlef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__buf_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__inv_8.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ebufn_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__nand2_4.lef
+cell_lef ../../libs/sky130_fd_sc_hd__dfxtp_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_1.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_2.lef
+cell_lef ../../libs/sky130_fd_sc_hd__ha_4.lef
+wire_rc 0.001 0.2
+sdc create_clock -name clk -period 0.3
+sdc set_input_delay 0 -clock clk [get_ports a]
+sdc set_input_transition 0.02 [get_ports a]
+sdc set_output_delay 0.008 -clock clk [get_ports y0]
+sdc set_output_delay 0.063 -clock clk [get_ports y1]
+sdc set_output_delay 0.026 -clock clk [get_ports y2]
+sdc set_output_delay 0.007 -clock clk [get_ports y3]
+sdc set_output_delay 0.067 -clock clk [get_ports y4]
+sdc set_output_delay 0.07 -clock clk [get_ports y5]
+sdc set_output_delay 0.073 -clock clk [get_ports y6]
+sdc set_output_delay 0.075 -clock clk [get_ports y7]
+sdc set_output_delay 0.046 -clock clk [get_ports y8]
+sdc set_input_delay 0 -clock clk [get_ports e]
+sdc set_input_transition 0.02 [get_ports e]
+sdc set_output_delay 0 -clock clk [get_ports z]
+sdc set_dont_touch [get_cells {d s0 s1 s2 s3 s4 s5 s6 s7 s8 t u}]
+die 0 0 300000 300000
+pin a 0 150000
+pin y0 96000 268000
+pin y1 197000 184000
+pin y2 254000 142000
+pin y3 119000 69000
+pin y4 238000 91000
+pin y5 256000 217000
+pin y6 82000 178000
+pin y7 273000 285000
+pin y8 225000 199000
+pin e 0 20000
+pin z 60000 20000
+place d 5000 150000
+place b0 59000 231000
+place b1 58000 102000
+place b2 35000 115000
+place s0 88000 268000
+place s1 189000 184000
+place s2 246000 142000
+place s3 111000 69000
+place s4 230000 91000
+place s5 248000 217000
+place s6 74000 178000
+place s7 265000 285000
+place s8 217000 199000
+place t 5000 20000
+place e0 20000 20000
+place e1 35000 20000
+place u 50000 20000
+module top (a, e, y0, y1, y2, y3, y4, y5, y6, y7, y8, z);
+  input a, e;
+  output y0, y1, y2, y3, y4, y5, y6, y7, y8, z;
+  wire w, n0, n1, n2, v, v0, v1;
+  sky130_fd_sc_hd__inv_1 d (.A(a), .Y(w));
+  sky130_fd_sc_hd__buf_1 b0 (.A(w), .X(n0));
+  sky130_fd_sc_hd__buf_1 b1 (.A(w), .X(n1));
+  sky130_fd_sc_hd__buf_1 b2 (.A(w), .X(n2));
+  sky130_fd_sc_hd__inv_1 s6 (.A(n0), .Y(y6));
+  sky130_fd_sc_hd__buf_1 s7 (.A(n0), .X(y7));
+  sky130_fd_sc_hd__buf_1 s8 (.A(n0), .X(y8));
+  sky130_fd_sc_hd__buf_1 s4 (.A(n1), .X(y4));
+  sky130_fd_sc_hd__inv_1 s0 (.A(n1), .Y(y0));
+  sky130_fd_sc_hd__buf_1 s3 (.A(n1), .X(y3));
+  sky130_fd_sc_hd__inv_1 s2 (.A(n2), .Y(y2));
+  sky130_fd_sc_hd__inv_1 s5 (.A(n2), .Y(y5));
+  sky130_fd_sc_hd__buf_1 s1 (.A(n2), .X(y1));
+  sky130_fd_sc_hd__inv_1 t (.A(e), .Y(v));
+  sky130_fd_sc_hd__buf_1 e0 (.A(v), .X(v0));
+  sky130_fd_sc_hd__buf_1 e1 (.A(v0), .X(v1));
+  sky130_fd_sc_hd__inv_1 u (.A(v1), .Y(z));
+endmodule
+# CHECK: module top (a, e, y0, y1, y2, y3, y4, y5, y6, y7, y8, z);
+# CHECK:   sky130_fd_sc_hd__buf_8 b0 (
+# CHECK:   sky130_fd_sc_hd__buf_8 b1 (
+# CHECK:   sky130_fd_sc_hd__buf_8 b2 (
+# CHECK: endmodule
+# CHECK-NOT: OPT0262
+# CHECK: // diag OPT0256: repair round 1 after the restructuring ran the design-rule repair and the setup repair again: worst slack -992.665 -> -289.763 ps, total negative slack -8297.020 -> -2170.427 ps, area 63.811 -> 112.608 um2; the round is kept
+# CHECK-NEXT: // diag OPT0257: repair round 2 after the restructuring ran the design-rule repair and the setup repair again: worst slack -289.763 -> -289.763 ps, total negative slack -2170.427 -> -2170.427 ps, area 112.608 -> 112.608 um2; not better: the round is taken back and the repair rounds end

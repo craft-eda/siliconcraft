@@ -82,9 +82,11 @@ const REPAIR_SETUP_OPTIONS: &[(&str, &str)] = &[
 /// `map.multi_output`), `wns_band_pct` (`opt.repair_timing.wns_band_pct`, the band of the
 /// judge), `wire` and `delay_calc` (`timing.wire`, `timing.delay_calc`), `dont_use` (a list of
 /// name patterns, `synth.dont_use`), `sop` (`opt.restructure.sop`), `repair_rounds`
-/// (`opt.restructure.repair_rounds`) and the options of the setup repair that end one call of
-/// it early (`max_passes`, `stuck_passes`, `patience`, `stall_rounds`, `crit_window_pct`:
-/// `opt.repair_timing.*`), so that a later call of it still gains.
+/// and `repair_rebuffer` (`opt.restructure.*`), `area_bound`
+/// (`opt.rebuffer.area_bound`, which the rebuffer of a repair round does not read) and the options of
+/// the setup repair that end one call of it early (`max_passes`, `stuck_passes`, `patience`,
+/// `stall_rounds`, `crit_window_pct`: `opt.repair_timing.*`), so that a later call of it still
+/// gains.
 const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
     ("rounds", "opt.restructure.rounds"),
     ("band_pct", "opt.restructure.band_pct"),
@@ -97,6 +99,8 @@ const RESTRUCTURE_OPTIONS: &[(&str, &str)] = &[
     ("dont_use", "synth.dont_use"),
     ("sop", "opt.restructure.sop"),
     ("repair_rounds", "opt.restructure.repair_rounds"),
+    ("repair_rebuffer", "opt.restructure.repair_rebuffer"),
+    ("area_bound", "opt.rebuffer.area_bound"),
     ("max_passes", "opt.repair_timing.max_passes"),
     ("stuck_passes", "opt.repair_timing.stuck_passes"),
     ("patience", "opt.repair_timing.patience"),

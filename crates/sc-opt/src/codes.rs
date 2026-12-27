@@ -229,6 +229,8 @@ pub const REPAIR_ROUND_RULES_AGAIN: Code = Code::note("OPT0259");
 pub const REPAIR_ROUND_LIMIT: Code = Code::note("OPT0260");
 /// A repair round after the restructuring could not be taken back.
 pub const REPAIR_ROUND_UNDO_FAILED: Code = Code::error("OPT0261");
+/// A repair round after the restructuring built the buffer trees of the failing roots again.
+pub const REPAIR_ROUND_REBUFFERED: Code = Code::note("OPT0262");
 /// The step model has no gate delay to turn arrivals into levels; the timing remap covers no
 /// region in an arrival-driven form.
 pub const REMAP_NO_UNIT: Code = Code::warning("OPT0232");
@@ -796,6 +798,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A repair round of the phase `restructure` of `optimize` (`opt.restructure.repair_rounds`) was not judged better and the database could not undo its transactions. The command fails and takes back the commits it made. Report it with the design. Severity: error.",
     },
     CodeInfo {
+        code: REPAIR_ROUND_REBUFFERED,
+        summary: "a repair round built the buffer trees of the failing roots again",
+        explanation: "With `opt.restructure.repair_rebuffer` (the default) a repair round of the phase `restructure` of `optimize` starts with the body of the pass `rebuffer` on the roots below slack 0: the removable buffers below each such root are taken out and the tree is built again for the required time at its driver by the dynamic program, with the cell of the driver chosen with the tree and with no area bound; a root whose tree is already the best keeps it. The design-rule repair and the setup repair of the round follow, and the judge of the round keeps or takes back all of it. The message gives the round, the roots that got a new tree, the buffers taken out and put in, the drivers resized and the change of the buffer area. The note is dropped with a round that is taken back. Severity: note.",
+    },
+    CodeInfo {
         code: RESTRUCTURE_KEPT,
         summary: "a restructure round was kept",
         explanation: "A round of the phase `restructure` of `optimize` covered the regions around the gates within the band of the worst setup slack again, placed the new cells and ran the design-rule repair and the setup repair on the result, and the placed timer judged the design better than before the round: the worst setup slack rose by more than `opt.repair_timing.wns_band_pct` percent of the shortest clock period, or the design meets its timing. The round stays. The message gives the regions and cells of the round, the worst slack before the round, after the covers and after the repair, the total negative slack and the area before and after. Severity: note.",
@@ -1185,6 +1192,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 153);
+        assert_eq!(CODES.len(), 154);
     }
 }

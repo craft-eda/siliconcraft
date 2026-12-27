@@ -75,7 +75,13 @@
 //! 8. after the rounds, at most `opt.restructure.repair_rounds` repair rounds (3 by
 //!    default, 0 runs none): the design-rule repair and the setup repair run again on the design as it
 //!    is, with no cover before them. A call of the setup repair ends on the state of its
-//!    search, so a new call can gain where the last one stopped. A repair round is a block
+//!    search, so a new call can gain where the last one stopped. With
+//!    `opt.restructure.repair_rebuffer` (the default) a repair round first builds the buffer
+//!    trees of the roots below slack 0 again, with no area bound (the body of the pass
+//!    `rebuffer`, [`crate::buffering::rebuffer::run`], never a second builder; `OPT0262`): the
+//!    buffer move of the setup repair plans one net and leaves the buffers behind it, so
+//!    after a search a tree is a chain of single moves, and the repair that follows sizes
+//!    the tree that replaces it. A repair round is a block
 //!    with the judge of step 6 and its own notes: kept (`OPT0256`) or taken back, which ends
 //!    the repair rounds (`OPT0257`, or `OPT0258` for the design rules after one more
 //!    design-rule repair, `OPT0259`). `OPT0260` says the limit ended rounds that still
@@ -156,8 +162,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::codes::{
-    REPAIR_ROUND_KEPT, REPAIR_ROUND_LIMIT, REPAIR_ROUND_NO_GAIN, REPAIR_ROUND_RULES,
-    REPAIR_ROUND_RULES_AGAIN, REPAIR_ROUND_UNDO_FAILED, RESTRUCTURE_AGAIN,
+    REPAIR_ROUND_KEPT, REPAIR_ROUND_LIMIT, REPAIR_ROUND_NO_GAIN, REPAIR_ROUND_REBUFFERED,
+    REPAIR_ROUND_RULES, REPAIR_ROUND_RULES_AGAIN, REPAIR_ROUND_UNDO_FAILED, RESTRUCTURE_AGAIN,
     RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT, RESTRUCTURE_LEFT_OUT, RESTRUCTURE_MET,
     RESTRUCTURE_NO_GAIN, RESTRUCTURE_NO_GATE, RESTRUCTURE_NO_SLACK, RESTRUCTURE_NO_UNIT,
     RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES, RESTRUCTURE_RULES_AGAIN, RESTRUCTURE_UNDO_FAILED,
@@ -261,6 +267,31 @@ pub struct RepairRound {
     /// The figures after the repair of the round that the judge read (before the round is
     /// taken back).
     pub after: RestructureFigures,
+    /// What the rebuffer of the round did before its repair; `null` for a round that built no
+    /// tree again (`opt.restructure.repair_rebuffer` off).
+    pub trees: Option<RoundTrees>,
+}
+
+/// What the rebuffer of a repair round did before its repair.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct RoundTrees {
+    /// The roots that got a new tree.
+    pub rebuffered: u64,
+    /// The buffers taken out.
+    pub buffers_out: u64,
+    /// The buffers put in.
+    pub buffers_in: u64,
+    /// The drivers that got another cell with their tree.
+    pub drivers_resized: u64,
+    /// The change of the buffer area in um^2.
+    pub area_delta_um2: f64,
+}
+
+impl RoundTrees {
+    /// Whether the rebuffer changed the design: a root got a new tree or a driver another cell.
+    fn changed(&self) -> bool {
+        self.rebuffered > 0 || self.drivers_resized > 0
+    }
 }
 
 /// The pass that restructures the critical logic of a placed netlist against the placed timer,
@@ -295,7 +326,7 @@ impl RestructureTiming {
     .with_codes(&[
         "OPT0160", "OPT0161", "OPT0162", "OPT0163", "OPT0164", "OPT0165", "OPT0166", "OPT0167",
         "OPT0168", "OPT0169", "OPT0230", "OPT0234", "OPT0256", "OPT0257", "OPT0258", "OPT0259",
-        "OPT0260", "OPT0261", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
+        "OPT0260", "OPT0261", "OPT0262", "OPT0090", "SYN0416", "SYN0418", "SYN0429", "SYN0432", "SYN0433", "SYN0436",
         "SYN0437",
     ])
     .with_phases(&["restructure"])
@@ -478,7 +509,7 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
             Err(e) => return sc_kernel::put_back(env, an, Err(e)),
         };
         env.analyses = an;
-        let mut j = repair_and_judge(subject, env, (round, Kind::Covers), &block)?;
+        let mut j = repair_and_judge(subject, env, (round, Kind::Covers, false), &block)?;
         let after = figures(&j.f, j.area);
         out.rounds.push(RestructureRound {
             found: block.found,
@@ -588,6 +619,7 @@ fn repair_rounds(
         u32::try_from(rk.repair_rounds).unwrap_or(u32::MAX)
     };
     let when_met = armed(RestructureFault::RepairRoundsWhenMet);
+    let trees = rk.repair_rebuffer && !armed(RestructureFault::RepairRoundKeepsTrees);
     if limit == 0 {
         "off".clone_into(&mut out.repair_stop);
         return Ok(());
@@ -620,22 +652,15 @@ fn repair_rounds(
             Err(e) => return sc_kernel::put_back(env, an, Err(e)),
         };
         env.analyses = an;
-        let mut j = repair_and_judge(subject, env, (round, Kind::Repair), &block)?;
+        let mut j = repair_and_judge(subject, env, (round, Kind::Repair, trees), &block)?;
         let after = figures(&j.f, j.area);
         out.repair_rounds.push(RepairRound {
             kept: j.keep,
             before: figures(&block.before, block.area_before),
             after,
+            trees: j.trees,
         });
-        let what = format!(
-            "repair round {round} after the restructuring ran the design-rule repair and the setup repair again: worst slack {} -> {} ps, total negative slack {} -> {} ps, area {:.3} -> {:.3} um2",
-            show_ps(block.before.wns_ps),
-            show_ps(j.f.wns_ps),
-            show_ps(Some(block.before.tns_ps)),
-            show_ps(Some(j.f.tns_ps)),
-            block.area_before,
-            j.area,
-        );
+        let what = repair_round_text(round, &block, &j);
         if !j.keep {
             let why = take_back(
                 subject,
@@ -676,6 +701,24 @@ fn repair_rounds(
     }
     stop.clone_into(&mut out.repair_stop);
     Ok(())
+}
+
+/// What repair round `round` did, for its note.
+fn repair_round_text(round: u32, block: &Block, j: &Judgement) -> String {
+    format!(
+        "repair round {round} after the restructuring {}ran the design-rule repair and the setup repair again: worst slack {} -> {} ps, total negative slack {} -> {} ps, area {:.3} -> {:.3} um2",
+        if j.trees.is_some_and(|t| t.changed()) {
+            "built the buffer trees of the roots below slack 0 again and "
+        } else {
+            ""
+        },
+        show_ps(block.before.wns_ps),
+        show_ps(j.f.wns_ps),
+        show_ps(Some(block.before.tns_ps)),
+        show_ps(Some(j.f.tns_ps)),
+        block.area_before,
+        j.area,
+    )
 }
 
 /// The block of a repair round before its repair: the figures of the placed timer, the band
@@ -739,6 +782,8 @@ struct Judgement {
     keep: bool,
     /// What the repairs emitted, held until the block is kept or taken back.
     repairs: sc_api::event::EventBuf,
+    /// What the rebuffer of a repair round did, none for a block with no rebuffer.
+    trees: Option<RoundTrees>,
 }
 
 /// The repair of the covers of a round and the judgement of the block: the design-rule repair
@@ -750,6 +795,8 @@ struct Judgement {
 /// (`OPT0230`) and the placed timer judges the block again. A block the second repair does not
 /// mend is taken back for the rules, with the figures it had before that repair: the repair
 /// may have given up a size for a limit it could not meet, and the gain with it.
+/// With `trees` (a repair round under `opt.restructure.repair_rebuffer`) the buffer trees of the
+/// roots below slack 0 are built again before the repairs ([`rebuild_trees`]).
 /// What the repairs emit is held until the block is judged: the notes and metrics of a block
 /// that is taken back describe a design that no longer exists, so they are dropped with it. A
 /// failure here shows what the repairs emitted. Bound: the diagnostics of the three repairs of
@@ -757,17 +804,25 @@ struct Judgement {
 fn repair_and_judge(
     subject: &mut NetlistSubject,
     env: &mut Env,
-    (round, kind): (u32, Kind),
+    (round, kind, trees): (u32, Kind, bool),
     block: &Block,
 ) -> Result<Judgement, Diagnostic> {
     let mut repairs = sc_api::event::EventBuf::default();
     let first = if armed(RestructureFault::NoRepair) {
-        Ok(())
+        Ok(None)
     } else {
-        held(env, &mut repairs, |env| repair_block(subject, env))
+        held(env, &mut repairs, |env| {
+            let built = if trees {
+                Some(rebuild_trees(subject, env, round)?)
+            } else {
+                None
+            };
+            repair_block(subject, env).map(|()| built)
+        })
     };
-    let mut j = match first.and_then(|()| read_block(subject, env, block)) {
-        Ok(read) => verdict(block, read),
+    let read = first.and_then(|built| Ok((built, read_block(subject, env, block)?)));
+    let (built, mut j) = match read {
+        Ok((built, read)) => (built, verdict(block, read)),
         Err(e) => {
             env.events.append(repairs);
             return Err(e);
@@ -813,7 +868,50 @@ fn repair_and_judge(
         }
     }
     j.repairs = repairs;
+    j.trees = built;
     Ok(j)
+}
+
+/// The rebuffer of repair round `round`: the body of the pass `rebuffer` on the
+/// roots below slack 0, with no area bound whatever `opt.rebuffer.area_bound` says, since the
+/// judge of the round decides what its area is worth. The other knobs of the body are read as
+/// they are (`opt.rebuffer.isolate`, `opt.buffer.dp_sinks`, the buffer list). Each root gets
+/// the tree of the dynamic program for the required time at its driver, with the cell of the
+/// driver chosen with the tree, or keeps the tree it has. The roots of a level are planned in
+/// parallel and committed in net order (the body states its bound: threads times the largest
+/// tree), so the result is the same at any thread count.
+fn rebuild_trees(
+    subject: &mut NetlistSubject,
+    env: &mut Env,
+    round: u32,
+) -> Result<RoundTrees, Diagnostic> {
+    let failing_only = !armed(RestructureFault::RebufferAllRoots);
+    // No bound, whatever `opt.rebuffer.area_bound` says; the fault reads the knob.
+    let bound = (!armed(RestructureFault::RebufferKnobBound)).then_some(0.0);
+    let o = crate::buffering::rebuffer::run(
+        &mut Cx {
+            db: subject.db_mut(),
+            env: &mut *env,
+        },
+        "opt.restructure",
+        failing_only,
+        bound,
+    )?;
+    let t = RoundTrees {
+        rebuffered: o.rebuffered,
+        buffers_out: o.buffers_out,
+        buffers_in: o.buffers_in,
+        drivers_resized: o.drivers_resized,
+        area_delta_um2: o.area_delta_um2,
+    };
+    env.emit(Diagnostic::new(
+        REPAIR_ROUND_REBUFFERED,
+        format!(
+            "repair round {round} after the restructuring built the buffer trees of the roots below slack 0 again before its repair: {} roots got a new tree, {} buffers out, {} in, {} drivers resized, buffer area {:+.3} um2",
+            t.rebuffered, t.buffers_out, t.buffers_in, t.drivers_resized, t.area_delta_um2
+        ),
+    ));
+    Ok(t)
 }
 
 /// The judgement of a block from the reads of the placed timer `read` (the figures, the
@@ -832,6 +930,7 @@ fn verdict(block: &Block, read: ((Figures, u64, u64), f64)) -> Judgement {
         for_rules,
         keep: armed(RestructureFault::KeepWithoutGain) || (timing && !for_rules),
         repairs: sc_api::event::EventBuf::default(),
+        trees: None,
     }
 }
 

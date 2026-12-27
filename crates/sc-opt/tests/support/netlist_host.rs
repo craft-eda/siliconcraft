@@ -138,6 +138,9 @@ fn restructure_fault_of(name: &str) -> Option<RestructureFault> {
         "restructure.no_repair_rounds" => RestructureFault::NoRepairRounds,
         "restructure.repair_rounds_when_met" => RestructureFault::RepairRoundsWhenMet,
         "restructure.no_repair_round_limit" => RestructureFault::NoRepairRoundLimit,
+        "restructure.repair_round_keeps_trees" => RestructureFault::RepairRoundKeepsTrees,
+        "restructure.rebuffer_all_roots" => RestructureFault::RebufferAllRoots,
+        "restructure.rebuffer_knob_bound" => RestructureFault::RebufferKnobBound,
         _ => return None,
     })
 }

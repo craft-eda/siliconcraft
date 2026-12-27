@@ -606,6 +606,15 @@ pub enum RestructureFault {
     /// The repair rounds go on past `opt.restructure.repair_rounds` while they are kept
     /// (`restructure.no_repair_round_limit`).
     NoRepairRoundLimit,
+    /// A repair round builds no buffer tree again before its repair, whatever
+    /// `opt.restructure.repair_rebuffer` says (`restructure.repair_round_keeps_trees`).
+    RepairRoundKeepsTrees,
+    /// The rebuffer of a repair round also plans the roots with a slack of 0 or more
+    /// (`restructure.rebuffer_all_roots`).
+    RebufferAllRoots,
+    /// The rebuffer of a repair round runs under `opt.rebuffer.area_bound`, not with no bound
+    /// (`restructure.rebuffer_knob_bound`).
+    RebufferKnobBound,
     /// No region is covered in its sum-of-products form, whatever `opt.restructure.sop` says
     /// (`restructure.no_sop`).
     NoSop,
@@ -1036,6 +1045,9 @@ pub const MUTATION_NAMES: &[&str] = &[
     "restructure.no_repair_rounds",
     "restructure.repair_rounds_when_met",
     "restructure.no_repair_round_limit",
+    "restructure.repair_round_keeps_trees",
+    "restructure.rebuffer_all_roots",
+    "restructure.rebuffer_knob_bound",
     "restructure.no_sop",
     "restructure.worse_form_wins",
     "restructure.gates_by_name",
