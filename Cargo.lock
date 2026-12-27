@@ -6173,6 +6173,7 @@ name = "sc-sim"
 version = "0.0.0"
 dependencies = [
  "multiversion",
+ "sc-core",
  "sc-kernel",
 ]
 

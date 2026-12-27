@@ -20,6 +20,8 @@
     reason = "circuit code names signals a, b, c, g, p, s as the adder literature does"
 )]
 
+use sc_core::rng::step;
+
 use crate::solver::SatSolver;
 use crate::types::{Lit, Var};
 
@@ -46,15 +48,6 @@ impl Instance {
             solver.add_clause(c);
         }
     }
-}
-
-/// The step of the splitmix64 generator (Steele, Lea and Flood, OOPSLA 2014).
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
 }
 
 /// Builds a gate-level circuit as clauses (the Tseitin encoding, Tseitin 1968).
@@ -263,14 +256,14 @@ pub fn random_3sat(n: u32, seed: u64) -> Instance {
         let mut vars = [0u32; 3];
         for k in 0..3 {
             loop {
-                let v = u32::try_from(splitmix64(&mut st) % u64::from(n)).unwrap_or(0);
+                let v = u32::try_from(step(&mut st) % u64::from(n)).unwrap_or(0);
                 if !vars[..k].contains(&v) {
                     vars[k] = v;
                     break;
                 }
             }
         }
-        let neg = splitmix64(&mut st);
+        let neg = step(&mut st);
         clauses.push(
             vars.iter()
                 .enumerate()

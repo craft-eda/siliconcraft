@@ -67,11 +67,10 @@ mod tests {
     use crate::graph::{Builder, Edge, Graph, Id, Spec};
 
     fn next(s: &Cell<u64>) -> u64 {
-        s.set(s.get().wrapping_add(0x9E37_79B9_7F4A_7C15));
-        let mut z = s.get();
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+        let mut x = s.get();
+        let r = sc_core::rng::step(&mut x);
+        s.set(x);
+        r
     }
 
     /// Inputs, then gates of every kind (tables of 0 to 6 inputs) over earlier nodes.

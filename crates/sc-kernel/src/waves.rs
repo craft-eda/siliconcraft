@@ -238,7 +238,7 @@ mod tests {
     use super::*;
     use crate::determinism_check;
     use crate::levels::levels;
-    use crate::testing::splitmix64;
+    use sc_core::rng::step;
 
     /// The counting placement lists the vertices as a stable sort by level does, for levels with
     /// holes (`u32::MAX`), at any thread count, and the table of waves is not made when there are
@@ -255,7 +255,7 @@ mod tests {
             let mut s = n as u64;
             let level: Vec<u32> = (0..n)
                 .map(|_| {
-                    let r = splitmix64(&mut s);
+                    let r = step(&mut s);
                     if r.is_multiple_of(11) {
                         u32::MAX
                     } else {
@@ -284,8 +284,8 @@ mod tests {
         let mut pairs: Vec<(u32, u32)> = Vec::new();
         let mut pred = vec![Vec::new(); n];
         for v in 1..n as u32 {
-            for _ in 0..(splitmix64(&mut s) % 3) {
-                let back = 1 + splitmix64(&mut s) % 40;
+            for _ in 0..(step(&mut s) % 3) {
+                let back = 1 + step(&mut s) % 40;
                 let u = u64::from(v).saturating_sub(back) as u32;
                 pairs.push((u, v));
                 pred[v as usize].push(u);

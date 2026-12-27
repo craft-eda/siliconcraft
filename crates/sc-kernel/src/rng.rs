@@ -9,6 +9,8 @@
     reason = "words are split on purpose, and the 53 bit value converts exactly"
 )]
 
+use sc_core::rng::step;
+
 use crate::TaskKey;
 
 const M0: u32 = 0xD251_1F53;
@@ -41,12 +43,9 @@ pub fn philox4x32_10(ctr: [u32; 4], key: [u32; 2]) -> [u32; 4] {
     c
 }
 
-/// The splitmix64 step and finaliser (Steele et al., OOPSLA 2014).
-fn splitmix64(x: u64) -> u64 {
-    let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
+/// The step and finaliser of a copy of `x`.
+fn splitmix64(mut x: u64) -> u64 {
+    step(&mut x)
 }
 
 /// FNV-1a, 64 bit.

@@ -55,26 +55,18 @@ impl Transform {
     }
 }
 
-/// The variable masks: `VAR[i]` has the rows where variable `i` is 0.
-const ZERO: [u64; MAX_VARS] = [
-    0x5555_5555_5555_5555,
-    0x3333_3333_3333_3333,
-    0x0F0F_0F0F_0F0F_0F0F,
-    0x00FF_00FF_00FF_00FF,
-    0x0000_FFFF_0000_FFFF,
-    0x0000_0000_FFFF_FFFF,
-];
+use sc_core::tt::ZEROS;
 
 /// `t` with variable `i` negated: `t'(x) = t(x ^ e_i)`.
 fn flip(t: u64, i: usize) -> u64 {
     let s = 1u32 << i;
-    ((t & ZERO[i]) << s) | ((t >> s) & ZERO[i])
+    ((t & ZEROS[i]) << s) | ((t >> s) & ZEROS[i])
 }
 
 /// `t` with variables `i` and `i + 1` exchanged.
 fn swap_adjacent(t: u64, i: usize) -> u64 {
     // Rows with variable `i` at 1 and variable `i + 1` at 0 move up by `1 << i` rows.
-    let a = !ZERO[i] & ZERO[i + 1];
+    let a = !ZEROS[i] & ZEROS[i + 1];
     let s = 1u32 << i;
     (t & !(a | (a << s))) | ((t & a) << s) | ((t >> s) & a)
 }
@@ -164,8 +156,8 @@ pub fn signature(f: u64, k: u8) -> u128 {
         let g = g & m;
         let mut pairs = [(0u32, 0u32); MAX_VARS];
         for (i, p) in pairs.iter_mut().enumerate().take(usize::from(k)) {
-            let z = (g & ZERO[i]).count_ones();
-            let o = (g & !ZERO[i]).count_ones();
+            let z = (g & ZEROS[i]).count_ones();
+            let o = (g & !ZEROS[i]).count_ones();
             *p = (z.min(o), z.max(o));
         }
         let pairs = &mut pairs[..usize::from(k)];

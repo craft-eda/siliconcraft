@@ -238,7 +238,7 @@ fn induced(nodes: &[u32], succ: &Csr<u32>, reverse: bool) -> Result<Csr<u32>, Di
 mod tests {
     use super::*;
     use crate::determinism_check;
-    use crate::testing::splitmix64;
+    use sc_core::rng::step;
 
     /// The components by mutual reachability, the slow way.
     fn naive(n: usize, succ: &Csr<u32>) -> Vec<Vec<u32>> {
@@ -282,8 +282,8 @@ mod tests {
         let mut s = seed;
         let mut pairs = Vec::new();
         for _ in 0..arcs {
-            let a = (splitmix64(&mut s) % n as u64) as u32;
-            let b = (splitmix64(&mut s) % n as u64) as u32;
+            let a = (step(&mut s) % n as u64) as u32;
+            let b = (step(&mut s) % n as u64) as u32;
             pairs.push((a, b));
         }
         crate::csr_from_pairs(n, &pairs).unwrap()
@@ -356,7 +356,7 @@ mod tests {
         // The giant: a ring over 0..30000 with random chords.
         for v in 0..30_000_u32 {
             pairs.push((v, (v + 1) % 30_000));
-            let w = (splitmix64(&mut s) % 30_000) as u32;
+            let w = (step(&mut s) % 30_000) as u32;
             pairs.push((v, w));
         }
         // Rings of three, a self-loop, and arcs between the parts.

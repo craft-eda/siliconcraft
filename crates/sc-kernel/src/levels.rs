@@ -183,7 +183,7 @@ pub fn reach(
 mod tests {
     use super::*;
     use crate::determinism_check;
-    use crate::testing::splitmix64;
+    use sc_core::rng::step;
 
     fn serial(n: usize, succ: &Csr<u32>) -> (Vec<u32>, Vec<u32>) {
         let mut indeg = vec![0_u32; n];
@@ -220,8 +220,8 @@ mod tests {
         let mut s = 3_u64;
         let mut pairs: Vec<(u32, u32)> = Vec::new();
         for v in 1..n as u32 {
-            for _ in 0..(splitmix64(&mut s) % 4) {
-                let u = (splitmix64(&mut s) % u64::from(v)) as u32;
+            for _ in 0..(step(&mut s) % 4) {
+                let u = (step(&mut s) % u64::from(v)) as u32;
                 pairs.push((u, v));
             }
         }
@@ -247,8 +247,8 @@ mod tests {
         let mut s = 11_u64;
         let succ: Vec<Vec<u32>> = (0..n)
             .map(|_| {
-                (0..splitmix64(&mut s) % 3)
-                    .map(|_| (splitmix64(&mut s) % u64::from(n)) as u32)
+                (0..step(&mut s) % 3)
+                    .map(|_| (step(&mut s) % u64::from(n)) as u32)
                     .collect()
             })
             .collect();

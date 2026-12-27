@@ -16,9 +16,10 @@
 use std::fmt;
 
 use sc_api::diag::Diagnostic;
+use sc_core::rng::mix;
 use sc_kernel::Job;
 use sc_sat::{BatSolver, Budget, Lit as SatLit, Model, SatResult, SatSolver, Var, gates};
-use sc_sim::{Edge, Graph, Id, Spec, Values, mix};
+use sc_sim::{Edge, Graph, Id, Spec, Values};
 
 use crate::Storage;
 use crate::algo::AigOps;
@@ -95,7 +96,7 @@ impl Rng {
     }
 
     pub(crate) fn word(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(sc_sim::GOLDEN);
+        self.0 = self.0.wrapping_add(sc_core::rng::GOLDEN);
         mix(self.0)
     }
 

@@ -237,15 +237,7 @@ const BLOCK: usize = 4096;
 const MUX_GATES: usize = 3;
 const MUX_LEAVES: usize = 3;
 
-/// The variable masks of up to six leaves, as rows of a 64-row truth table.
-const VAR: [u64; 6] = [
-    0xAAAA_AAAA_AAAA_AAAA,
-    0xCCCC_CCCC_CCCC_CCCC,
-    0xF0F0_F0F0_F0F0_F0F0,
-    0xFF00_FF00_FF00_FF00,
-    0xFFFF_0000_FFFF_0000,
-    0xFFFF_FFFF_0000_0000,
-];
+use sc_core::tt::ONES;
 
 /// A gate as the scan of the shapes reads it: its kind and its two operands as (node, complement).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -332,7 +324,7 @@ fn eval<B: BorrowMut<BitIr> + Sync>(
 ) -> u64 {
     let mut val: BTreeMap<u32, u64> = BTreeMap::new();
     for (i, &l) in leaves.iter().enumerate() {
-        val.insert(l, VAR[i]);
+        val.insert(l, ONES[i]);
     }
     val.insert(0, 0);
     // From the root, fanins first, whatever the order of the node ids; a cone has at most nine

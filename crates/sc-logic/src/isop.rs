@@ -89,15 +89,7 @@ fn word_num(n: u8) -> usize {
     if n <= 5 { 1 } else { 1usize << (n - 5) }
 }
 
-/// The rows where variable `i < 6` is 1, in one word.
-const ONES: [u64; 6] = [
-    0xAAAA_AAAA_AAAA_AAAA,
-    0xCCCC_CCCC_CCCC_CCCC,
-    0xF0F0_F0F0_F0F0_F0F0,
-    0xFF00_FF00_FF00_FF00,
-    0xFFFF_0000_FFFF_0000,
-    0xFFFF_FFFF_0000_0000,
-];
+use sc_core::tt::ONES;
 
 /// The words of a table that reads the variables below `top`.
 fn words_of(top: u8) -> usize {

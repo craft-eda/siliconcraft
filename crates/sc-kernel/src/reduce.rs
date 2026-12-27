@@ -43,8 +43,8 @@ pub fn tree_reduce<T: Sync, R: Send>(
 mod tests {
     use super::*;
     use crate::determinism_check;
-    use crate::testing::splitmix64;
     use proptest::prelude::*;
+    use sc_core::rng::step;
 
     #[test]
     fn tree_shape() {
@@ -64,7 +64,7 @@ mod tests {
         let mut s = 7_u64;
         let data: Vec<f64> = (0..100_003)
             .map(|_| {
-                let r = splitmix64(&mut s);
+                let r = step(&mut s);
                 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
                 let m = (r >> 11) as f64 / (1_u64 << 53) as f64 - 0.5;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
@@ -85,7 +85,7 @@ mod tests {
         #[test]
         fn tree_int_sum_matches_serial(len in 0_usize..5_000, grain in 0_usize..300, seed in any::<u64>()) {
             let mut s = seed;
-            let data: Vec<u64> = (0..len).map(|_| splitmix64(&mut s)).collect();
+            let data: Vec<u64> = (0..len).map(|_| step(&mut s)).collect();
             let serial = data.iter().fold(0_u64, |a, &b| a.wrapping_add(b));
             let tree = tree_reduce(
                 &data,

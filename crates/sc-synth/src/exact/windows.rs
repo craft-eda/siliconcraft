@@ -110,15 +110,6 @@ pub struct Report {
     pub open_classes: usize,
 }
 
-/// The `SplitMix64` step.
-fn mix(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
 /// `count` of the logic nodes (AND and XOR) of module `m`, drawn without repeats from `seed`,
 /// ascending. All of them when there are at most `count`.
 #[must_use]
@@ -135,7 +126,7 @@ pub fn sample_roots(ir: &BitIr, m: BModuleId, count: usize, seed: u64) -> Vec<No
     let mut state = seed;
     let mut chosen: BTreeSet<usize> = BTreeSet::new();
     for j in logic.len() - count..logic.len() {
-        let t = (mix(&mut state) % (j as u64 + 1)) as usize;
+        let t = (sc_core::rng::step(&mut state) % (j as u64 + 1)) as usize;
         if !chosen.insert(t) {
             chosen.insert(j);
         }

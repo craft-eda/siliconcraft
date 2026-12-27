@@ -7,16 +7,7 @@
 
 use crate::seq::{Init, Role, Seq};
 
-/// The `SplitMix64` output function (Steele, Lea and Flood, OOPSLA 2014).
-#[must_use]
-pub const fn mix(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-/// The step of the `SplitMix64` state.
-pub const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
+pub use sc_core::rng::{GOLDEN, mix};
 
 /// Salt that separates the initial words of a [`Counter`] from its input words.
 const INIT_SALT: u64 = 0x5EED_1417_C0FF_EE01;

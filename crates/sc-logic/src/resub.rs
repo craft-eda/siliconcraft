@@ -298,14 +298,7 @@ impl<S: Storage> Eval<'_, S> {
     fn simulate(&mut self, n_leaves: usize) {
         // The variable words of the leaves: leaf `j < 6` is the pattern of the variable, a
         // higher leaf is all ones in the words whose index has bit `j - 6` set.
-        const VARS: [u64; 6] = [
-            0xAAAA_AAAA_AAAA_AAAA,
-            0xCCCC_CCCC_CCCC_CCCC,
-            0xF0F0_F0F0_F0F0_F0F0,
-            0xFF00_FF00_FF00_FF00,
-            0xFFFF_0000_FFFF_0000,
-            0xFFFF_FFFF_0000_0000,
-        ];
+        use sc_core::tt::ONES;
         let total = self.divs.nodes.len();
         let nw = self.nw;
         self.sims = vec![0; total * nw];
@@ -323,13 +316,13 @@ impl<S: Storage> Eval<'_, S> {
             pos.binary_search_by_key(&n, |&(id, _)| id)
                 .map(|i| pos[i].1)
         };
-        #[allow(clippy::needless_range_loop)] // `j` also indexes `VARS`, `sims` and the leaf test
+        #[allow(clippy::needless_range_loop)] // `j` also indexes `ONES`, `sims` and the leaf test
         for j in 0..total {
             let n = self.divs.nodes[j];
             if j < n_leaves {
                 for w in 0..nw {
                     self.sims[j * nw + w] = if j < 6 {
-                        VARS[j]
+                        ONES[j]
                     } else if (w >> (j - 6)) & 1 == 1 {
                         u64::MAX
                     } else {

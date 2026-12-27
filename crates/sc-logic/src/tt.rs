@@ -9,15 +9,7 @@
 
 use std::ops::{BitAnd, BitOr, BitXor, Not};
 
-/// The rows where variable `i < 6` is 1, in one word.
-const ONES: [u64; 6] = [
-    0xAAAA_AAAA_AAAA_AAAA,
-    0xCCCC_CCCC_CCCC_CCCC,
-    0xF0F0_F0F0_F0F0_F0F0,
-    0xFF00_FF00_FF00_FF00,
-    0xFFFF_0000_FFFF_0000,
-    0xFFFF_FFFF_0000_0000,
-];
+use sc_core::tt::{ONES, ZEROS};
 
 /// A truth table of `n` variables.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -220,16 +212,6 @@ macro_rules! binop {
 binop!(BitAnd, bitand, &);
 binop!(BitOr, bitor, |);
 binop!(BitXor, bitxor, ^);
-
-/// The rows where variable `i < 6` is 0, in one word.
-const ZEROS: [u64; 6] = [
-    0x5555_5555_5555_5555,
-    0x3333_3333_3333_3333,
-    0x0F0F_0F0F_0F0F_0F0F,
-    0x00FF_00FF_00FF_00FF,
-    0x0000_FFFF_0000_FFFF,
-    0x0000_0000_FFFF_FFFF,
-];
 
 /// `f` with variables `i` and `i + 1` exchanged (`i + 1 < 6`).
 fn swap_adjacent(f: u64, i: usize) -> u64 {

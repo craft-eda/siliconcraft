@@ -146,7 +146,7 @@ impl FixedAccum {
 mod tests {
     use super::*;
     use crate::determinism_check;
-    use crate::testing::splitmix64;
+    use sc_core::rng::step;
 
     fn sc(n: u32) -> FixedScale {
         FixedScale::new(n).unwrap()
@@ -225,7 +225,7 @@ mod tests {
         let mut s = 99_u64;
         let vals: Vec<(usize, i64)> = (0..200_000)
             .map(|_| {
-                let r = splitmix64(&mut s);
+                let r = step(&mut s);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
                 ((r % 64) as usize, (r >> 32) as i64 - (1 << 31))
             })

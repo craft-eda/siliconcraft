@@ -104,6 +104,15 @@ pub enum Fold {
 }
 
 impl Fold {
+    /// The literal of a fold that makes no gate.
+    #[must_use]
+    pub fn lit(self) -> Option<LocalLit> {
+        match self {
+            Fold::Lit(l) => Some(l),
+            Fold::Gate { .. } => None,
+        }
+    }
+
     /// The literal of a gate whose node is `node`, with the complement of the fold.
     #[must_use]
     pub fn with_node(self, node: LocalLit) -> LocalLit {

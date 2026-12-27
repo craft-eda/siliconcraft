@@ -89,8 +89,8 @@ pub fn commit_round<P>(
 mod tests {
     use super::*;
     use crate::determinism_check;
-    use crate::testing::splitmix64;
     use rayon::prelude::*;
+    use sc_core::rng::step;
 
     fn key(priority: i64, id: u64) -> CommitKey {
         CommitKey { priority, id }
@@ -188,7 +188,7 @@ mod tests {
     fn commit_is_thread_invariant() {
         let mut s = 99_u64;
         let seeds: Vec<(u64, u64, u64)> = (0..5_000)
-            .map(|_| (splitmix64(&mut s), splitmix64(&mut s), splitmix64(&mut s)))
+            .map(|_| (step(&mut s), step(&mut s), step(&mut s)))
             .collect();
         let (won, lost) = determinism_check(|| {
             let r = commit_round(build_proposals(&seeds), 500, claims).unwrap();

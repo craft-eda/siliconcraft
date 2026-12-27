@@ -63,8 +63,6 @@ pub mod scan;
 pub mod scc;
 pub mod self_check;
 pub mod sort;
-#[cfg(test)]
-mod testing;
 pub use sc_db::union_find;
 pub mod view;
 pub mod waves;

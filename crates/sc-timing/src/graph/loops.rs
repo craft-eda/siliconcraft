@@ -312,13 +312,7 @@ mod tests {
     #[test]
     fn random_graphs_give_the_components_of_the_whole_search() {
         let mut s = 0x1074_u64;
-        let mut next = move |m: u64| {
-            s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = s;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            (z ^ (z >> 31)) % m
-        };
+        let mut next = move |m: u64| sc_core::rng::step(&mut s) % m;
         let mut with_loops = 0;
         for round in 0..200 {
             let n = 2 + next(300) as usize;

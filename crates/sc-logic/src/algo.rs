@@ -30,7 +30,7 @@ pub mod aigpkg;
 use crate::net::Kind;
 use crate::network::{LocalLit, OutSlot, Reader};
 use crate::storage::{Aux, Obj, Prov, Special, Storage, is_input_node, row_fanins};
-use crate::strash::{Fold, StrashKey, fold_xor};
+use crate::strash::{Fold, StrashKey, fold_and, fold_xor};
 
 fn sorted(a: LocalLit, b: LocalLit) -> (LocalLit, LocalLit) {
     if a.node() > b.node() { (b, a) } else { (a, b) }
@@ -80,32 +80,6 @@ pub(crate) fn note_operands<S: Storage + ?Sized>(s: &mut S, id: u32, f: [LocalLi
     }
 }
 
-/// The trivial cases of `Abc_AigAndLookup` (`a & a`, `a & !a`, a constant operand): the value of
-/// `a & b` when it is a literal, with no table.
-fn and_trivial(a: LocalLit, b: LocalLit) -> Option<LocalLit> {
-    if a == b {
-        return Some(a);
-    }
-    if a == b.not() {
-        return Some(LocalLit::FALSE);
-    }
-    if a.node() == 0 {
-        return Some(if a == LocalLit::TRUE {
-            b
-        } else {
-            LocalLit::FALSE
-        });
-    }
-    if b.node() == 0 {
-        return Some(if b == LocalLit::TRUE {
-            a
-        } else {
-            LocalLit::FALSE
-        });
-    }
-    None
-}
-
 /// Takes `id` out of the hash table.
 ///
 /// Only the entry of `id` goes: a gate that is not in the table (a duplicate that a session on the
@@ -143,7 +117,8 @@ pub trait AigOps: Storage {
     /// first. Nothing is found when a fanin has no fanouts. A frozen gate holds no entry of the table
     /// ([`crate::frozen`]), so it is never found.
     fn and_lookup_in(&self, a: LocalLit, b: LocalLit, tag: u32) -> Option<LocalLit> {
-        if let Some(l) = and_trivial(a, b) {
+        // The trivial cases of `Abc_AigAndLookup` (`a & a`, `a & !a`, a constant operand).
+        if let Some(l) = fold_and(a, b, 0).lit() {
             return Some(l);
         }
         if self.num_fanouts(a.node()) == 0 || self.num_fanouts(b.node()) == 0 {
@@ -164,7 +139,7 @@ pub trait AigOps: Storage {
     fn and_prov(&mut self, a: LocalLit, b: LocalLit, prov: Prov) -> LocalLit {
         let fresh = self.makes_frozen(prov);
         let found = if fresh {
-            and_trivial(a, b)
+            fold_and(a, b, 0).lit()
         } else {
             self.and_lookup_in(a, b, prov.tag)
         };
@@ -859,7 +834,7 @@ pub(crate) fn is_pinned<S: Storage + ?Sized>(s: &S, id: u32) -> bool {
 /// constant) stays: it is no merge of two gates.
 fn cascade_hit<S: Edit + ?Sized>(s: &S, fo: u32, a: LocalLit, b: LocalLit) -> Option<LocalLit> {
     let merges =
-        s.aux().faults.frozen_cascade_merge || !s.frozen(fo) || and_trivial(a, b).is_some();
+        s.aux().faults.frozen_cascade_merge || !s.frozen(fo) || fold_and(a, b, 0).lit().is_some();
     s.and_lookup_in(a, b, s.tag(fo)).filter(|_| merges)
 }
 

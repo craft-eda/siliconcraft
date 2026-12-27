@@ -495,13 +495,7 @@ mod tests {
     /// A fixed stream (splitmix64), so the test is the same on every run.
     fn stream(seed: u64) -> impl FnMut(u64) -> u64 {
         let mut s = seed;
-        move |m| {
-            s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut z = s;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            (z ^ (z >> 31)) % m
-        }
+        move |m| sc_core::rng::step(&mut s) % m
     }
 
     fn random_adj(r: &mut impl FnMut(u64) -> u64, n: usize, big: u64) -> Vec<Vec<(u32, u64)>> {

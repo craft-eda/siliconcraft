@@ -536,15 +536,6 @@ pub(crate) fn simulate(
     val
 }
 
-/// `SplitMix64`, for the seeded patterns of the check.
-fn splitmix(x: &mut u64) -> u64 {
-    *x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = *x;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
 /// The words of seeded or exhaustive patterns for `n` inputs: every pattern when `n` is at most
 /// 16, else `random_words` words from `seed`.
 pub(crate) fn patterns(n: usize, seed: u64, random_words: usize) -> Vec<Vec<u64>> {
@@ -570,7 +561,7 @@ pub(crate) fn patterns(n: usize, seed: u64, random_words: usize) -> Vec<Vec<u64>
     } else {
         let mut s = seed;
         (0..random_words)
-            .map(|_| (0..n).map(|_| splitmix(&mut s)).collect())
+            .map(|_| (0..n).map(|_| sc_core::rng::step(&mut s)).collect())
             .collect()
     }
 }

@@ -124,9 +124,9 @@ pub fn csr_from_pairs<T: Copy + Send + Sync>(
 mod tests {
     use super::*;
     use crate::determinism_check;
-    use crate::testing::splitmix64;
     use proptest::prelude::*;
     use sc_core::id::PinId;
+    use sc_core::rng::step;
     use sc_db::{Db, MasterRef};
 
     #[test]
@@ -176,7 +176,7 @@ mod tests {
         let rows = 3_000;
         let pairs: Vec<(u32, u32)> = (0..200_000_u32)
             .map(|i| {
-                let x = splitmix64(&mut s);
+                let x = step(&mut s);
                 // One row is much longer than the others.
                 let r = if x % 8 == 0 { 0 } else { x % rows };
                 (u32::try_from(r).unwrap(), i)
@@ -216,7 +216,7 @@ mod tests {
         let mut s = 5_u64;
         #[allow(clippy::cast_possible_truncation)]
         let pairs: Vec<(u32, u32)> = (0..200_000_u32)
-            .map(|i| ((splitmix64(&mut s) % 1_000) as u32, i))
+            .map(|i| ((step(&mut s) % 1_000) as u32, i))
             .collect();
         let csr = determinism_check(|| csr_from_pairs(1_000, &pairs).unwrap());
         for r in 0..csr.rows() {
@@ -258,7 +258,7 @@ mod tests {
             let mut s = seed;
             #[allow(clippy::cast_possible_truncation)]
             let pairs: Vec<(u32, PinId)> = (0..len)
-                .map(|i| ((splitmix64(&mut s) % rows as u64) as u32, PinId::new(i as u32)))
+                .map(|i| ((step(&mut s) % rows as u64) as u32, PinId::new(i as u32)))
                 .collect();
             let got = csr_from_pairs(rows, &pairs).unwrap();
             let want = sc_db::Csr::from_pairs(rows, || {

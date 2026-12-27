@@ -47,8 +47,8 @@ pub fn exclusive_scan(counts: &[u32]) -> Option<Vec<u32>> {
 mod tests {
     use super::*;
     use crate::determinism_check;
-    use crate::testing::splitmix64;
     use proptest::prelude::*;
+    use sc_core::rng::step;
 
     #[test]
     fn scan_basic() {
@@ -74,9 +74,7 @@ mod tests {
     fn scan_is_thread_invariant() {
         let mut s = 11_u64;
         #[allow(clippy::cast_possible_truncation)]
-        let counts: Vec<u32> = (0..300_000)
-            .map(|_| (splitmix64(&mut s) & 15) as u32)
-            .collect();
+        let counts: Vec<u32> = (0..300_000).map(|_| (step(&mut s) & 15) as u32).collect();
         let r = determinism_check(|| exclusive_scan(&counts));
         assert_eq!(r.map(|v| v.len()), Some(300_001));
     }
@@ -99,7 +97,7 @@ mod tests {
             #[allow(clippy::cast_possible_truncation)]
             let counts: Vec<u32> = (0..len)
                 .map(|_| {
-                    let r = splitmix64(&mut s);
+                    let r = step(&mut s);
                     if wide { (r >> 32) as u32 } else { (r & 0xffff) as u32 }
                 })
                 .collect();

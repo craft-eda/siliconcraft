@@ -978,16 +978,6 @@ pub fn cofactor_bits(bits: u64, n: usize, at: usize, value: bool) -> u64 {
 /// The most variables of a truth table that [`Function::table_words`] builds.
 pub const MAX_TABLE_VARS: usize = 16;
 
-/// Truth table words of the first six variables: bit `i` of `VAR_WORDS[k]` is bit `k` of `i`.
-const VAR_WORDS: [u64; 6] = [
-    0xAAAA_AAAA_AAAA_AAAA,
-    0xCCCC_CCCC_CCCC_CCCC,
-    0xF0F0_F0F0_F0F0_F0F0,
-    0xFF00_FF00_FF00_FF00,
-    0xFFFF_0000_FFFF_0000,
-    0xFFFF_FFFF_0000_0000,
-];
-
 impl Function {
     /// The variables of the function: of the table, or of the graph in node order.
     #[must_use]
@@ -1072,7 +1062,7 @@ impl Function {
                 let pos: Vec<usize> = a.vars.iter().map(position).collect::<Option<_>>()?;
                 let var = |k: usize| -> Vec<u64> {
                     (0..nw)
-                        .map(|w| match VAR_WORDS.get(pos[k]) {
+                        .map(|w| match sc_core::tt::ONES.get(pos[k]) {
                             Some(m) => *m,
                             None if (w >> (pos[k] - 6)) & 1 == 1 => u64::MAX,
                             None => 0,

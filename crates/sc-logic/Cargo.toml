@@ -19,6 +19,7 @@ testing = []
 sc-aiger = { path = "../sc-aiger" }
 sc-bit = { path = "../sc-bit" }
 sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core" }
 sc-kernel = { path = "../sc-kernel" }
 sc-lit = { path = "../sc-lit" }
 sc-sat = { path = "../sc-sat" }
@@ -27,7 +28,6 @@ sc-sim = { path = "../sc-sim" }
 [dev-dependencies]
 sc-logic = { path = ".", features = ["testing"] }
 sc-bit = { path = "../sc-bit", features = ["testing"] }
-sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
 sc-equiv-cert = { path = "../sc-equiv-cert" }
 datatest-stable = "0.3.3"

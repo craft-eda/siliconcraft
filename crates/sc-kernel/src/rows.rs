@@ -312,7 +312,7 @@ pub fn min_into(
 mod tests {
     use super::*;
     use crate::determinism_check;
-    use crate::testing::splitmix64;
+    use sc_core::rng::step;
 
     #[test]
     fn cost_ranges_cover_the_items_in_order_and_cut_by_cost() {
@@ -353,7 +353,7 @@ mod tests {
         let mut s = 7_u64;
         let lens: Vec<u32> = (0..50_000)
             .map(|_| {
-                let x = splitmix64(&mut s);
+                let x = step(&mut s);
                 // Mostly short rows, a few long ones.
                 if x % 1000 == 0 {
                     (x % 50_000) as u32
