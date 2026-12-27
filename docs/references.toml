@@ -4346,7 +4346,6 @@ title = "Fast and Exact Simultaneous Gate and Wire Sizing by Lagrangian Relaxati
 venue = "Technical report, Department of Computer Sciences, University of Texas at Austin"
 year = 1997
 summary = "Gives the base form of Lagrangian relaxation for sizing under the Elmore delay model: timing constraints move into the objective with one multiplier per edge, and the problem then splits into one local sizing problem per gate or wire, solved in turn with a proof of convergence to the global optimum. The method is the root of the discrete sizers that followed it. It is relevant to sizing in the optimisation passes (the initial sizing and area recovery of the sizing design page), where the continuous form would need a discrete rounding step."
-uncited = true
 
 [flach14]
 authors = ["Guilherme Flach", "Tiago Reimann", "Gracieli Posser", "Marcelo Johann", "Ricardo Reis"]
@@ -4357,7 +4356,6 @@ pages = "546-557"
 year = 2014
 doi = "10.1109/TCAD.2014.2305847"
 summary = "A discrete sizer in three stages: a start without slew and load violations, a Lagrangian relaxation that picks the cell version of each gate for leakage under the timing constraints, and a recovery of the slack that is left, followed by a power-reduction step. It reports violation-free results on the whole contest benchmark set. It is relevant to leakage-driven sizing and threshold-voltage choice among the cell versions of a library, which the sizing passes do not do yet."
-uncited = true
 
 [held09]
 authors = ["Stephan Held"]
