@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core" }
 sc-kernel = { path = "../sc-kernel" }
 batsat = "=0.6.0"
 

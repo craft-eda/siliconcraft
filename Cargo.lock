@@ -6115,6 +6115,7 @@ dependencies = [
  "batsat",
  "proptest",
  "sc-api",
+ "sc-core",
  "sc-kernel",
 ]
 
