@@ -146,7 +146,7 @@ The step `timing_gp` at 1 and at 16 threads with the forms, against a build of m
 
 ## Repair rounds
 
-**Decision.** After its rounds of covers the phase can run repair rounds: the design-rule repair and the setup repair run again on the design as it is, with no cover before them. `opt.restructure.repair_rounds` is the most of them; 0 runs none, which is the default, and the flow of a design is then the same as without the option. A round of covers ends on the setup repair of its block, and the repair of the block works only the endpoints its covers moved. A repair round gives the design the whole repair again.
+**Decision.** After its rounds of covers the phase can run repair rounds: the design-rule repair and the setup repair run again on the design as it is, with no cover before them. `opt.restructure.repair_rounds` is the most of them; 0 runs none, which is the default, and the flow of a design is then the same as without the option. A round of covers ends on the repair of its block; a repair round is that repair once more, without the covers.
 
 **Why a new call can gain.** A call of the setup repair ends on the state of its search: the endpoints it left after `opt.repair_timing.stuck_passes` passes, the stall rounds it used, its patience and its best state. A new call builds that state again from the design the last call left, so an endpoint it parked is worked again with the moves of the design as it is now. This is an iterated local search [@lourenco03] with a new start and no perturbation: the local search is the repair, and the design it ends on is the start of the next call. A local minimum of the sizing moves is a limit of those moves, not of the design [@coudert97].
 
@@ -171,6 +171,18 @@ flowchart TD
 **Parallel and serial.** The rounds are serial and inherently ordered: each starts from the design the last one left. The cost of a round is its repair, which has the parallel structure of the setup repair, plus two reads of the judge, each one pass over the nets of the design. A round costs about one run of the phase `setup`. Peak memory is that of the repair and its notes, held until the round is judged.
 
 **What would change it.** The option is a cost cap, not a target: the rounds end by themselves on the first one that does not gain. The default changes when a measurement of the worst slack after legalisation, the cell area and the run time with the option above 0 beats the option at 0 at every missed point. The repair rounds are removed when a single call of the setup repair with a larger budget (`opt.repair_timing.patience`, `opt.repair_timing.max_passes`) gains the same for less time. A design where a kept repair round is followed by another that gains only after a change of the design before it (a perturbation, as in iterated local search [@lourenco03]) is the case for adding one.
+
+**Measured, the repair rounds off against on.** The command of "Measured, the phase off against on", five points, five periods each (the period and the period plus and minus 0.5 % and 1 %), `opt.restructure.repair_rounds` 0 against 6 from one binary, back to back on one host per period, 16 threads, one run each; the figures are after `timing_legal` on the placed timer. A positive pair is a higher worst slack with the repair rounds.
+
+| point | pairs of the worst slack in ps | achieved period, median, 0 and 6 | cell area, median pair | flow CPU, median pair | flow wall, median and largest pair | peak RSS in MiB, 0 and 6 |
+|---|---|---|---|---|---|---|
+| ibex.minimal, ASAP7, 700 ps | -0.1, +4.6, -3.6, +7.6, +5.2 | 1209.0, 1203.8 | +0.14 % | +10.2 % | +6.1 %, +13.5 % | 5725, 5733 |
+| ibex.minimal, ASAP7, 1000 ps | 0, 0, 0, +2.8, +1.8 | 1254.0, 1252.2 | 0 % | +1.8 % | +2.1 %, +8.9 % | 3601, 3709 |
+| ibex.minimal, ASAP7, 1600 ps (met) | 0, 0, 0, 0, 0 | 1600.0, 1600.0 | 0 % | -1.7 % | +0.9 %, +1.9 % | 629, 629 |
+| cv32e40p.default, ASAP7, 1000 ps | -4.0, +1.1, 0, +5.8, +5.6 | 1146.4, 1140.8 | +0.13 % | +13.1 % | +12.4 %, +15.3 % | 3347, 3330 |
+| ibex.minimal, sky130, 8000 ps | 0, 0, 0, 0, 0 | 8000.0, 8000.0 | 0 % | +0.7 % | +1.8 %, +3.1 % | 952, 951 |
+
+The worst slack of the runs without the repair rounds spans 84 ps over the five periods at ibex.minimal 700 ps, 128 ps at 1000 ps and 38 ps at cv32e40p.default, so no pair is outside the spread of the flow. Eleven of the fifteen pairs at the missed ASAP7 points differ: eight are higher by 1.1 to 7.6 ps and three are lower by 0.1 to 4.0 ps. The met point and the sky130 point give the same result in every run, and `synth.check` proves every output in every run of both arms. On these two kits the rounds of covers carry the gain of the phase, and a repair round after them is mostly taken back at once: in single steps from the state after the rounds of covers, the first repair round ends inside the band of the judge at cv32e40p.default 1000 ps (-131.757 against -131.801 ps) and below the state before it at ibex.minimal 990 ps (-222.1 against -220.7 ps), for 4 to 12 s.
 
 ## Revisit when
 
