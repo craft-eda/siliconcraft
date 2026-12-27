@@ -716,6 +716,58 @@ impl Db {
         Ok(())
     }
 
+    /// Ends `mark` and joins the groups committed since into one group with the label `label`:
+    /// its operations are theirs in order, its design before is that of the first and its
+    /// design after and epoch are those of the last. Returns how many groups were joined, 0
+    /// when they stay as they are: fewer than two groups since the mark, a journal that went
+    /// back below the mark, or a mark opened after `mark` that is still open and pins a group
+    /// in between.
+    ///
+    /// A caller that will never take back a part of what it committed since the mark calls
+    /// this in place of [`Db::release_mark`]. Every group holds the design before and after
+    /// it, so a run of `n` groups keeps `n` copies of each chunk they all write; the joined
+    /// group keeps two, whatever `n` is, and the operations, which are as long as the edits.
+    /// An undo then takes the whole run back at once. The change log of
+    /// [`Db::changes_since`] is not touched: it has the records of each epoch. The epochs of
+    /// the run but the last have no group of their own afterwards, as the epochs of a
+    /// take-back have none, so a reader that wants one group for each epoch (the undo
+    /// evidence of the interactive session) reads a joined run as it reads a run with a
+    /// take-back in it.
+    ///
+    /// # Errors
+    /// [`DbError::StaleMark`] when the mark is not open on this database;
+    /// [`DbError::MarkMismatch`] when the journal was trimmed below it.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "a mark is used once: the call ends it"
+    )]
+    pub fn release_mark_joined(&mut self, mark: Mark, label: &str) -> Result<usize, DbError> {
+        let first = self.open_mark(&mark)?;
+        self.marks.retain(|o| o.id != mark.id);
+        let pinned = self.marks.iter().any(|o| o.at > mark.at);
+        // As in `back_to`: the group before the mark is older than it and the run is newer.
+        let intact = self.applied >= first.saturating_add(2)
+            && first
+                .checked_sub(1)
+                .is_none_or(|i| self.history[i].epoch.0 <= mark.epoch.0)
+            && self.history[first].epoch.0 > mark.epoch.0;
+        let mut joined = 0;
+        if intact && !pinned {
+            let rest: Vec<Group> = self.history.drain(first + 1..self.applied).collect();
+            joined = rest.len() + 1;
+            self.applied = first + 1;
+            let head = &mut self.history[first];
+            label.clone_into(&mut head.label);
+            for g in rest {
+                head.ops.extend(g.ops);
+                head.after = g.after;
+                head.epoch = g.epoch;
+            }
+        }
+        self.trim();
+        Ok(joined)
+    }
+
     /// Discards unapplied journal groups without publishing a change.
     pub fn discard_redo(&mut self) {
         self.history.truncate(self.applied);
@@ -1910,6 +1962,98 @@ mod tests {
         assert_eq!(db.redo().unwrap_err(), DbError::NothingToRedo);
         // The change log names what the take-back changed.
         assert!(db.changes_since(at.epoch).is_some());
+    }
+
+    #[test]
+    fn a_joined_release_leaves_one_group_that_undoes_and_redoes_the_run() {
+        let mut db = Db::new();
+        add_module(&mut db, "a");
+        let outer = db.mark();
+        add_module(&mut db, "b");
+        let at = db.snapshot();
+        let mark = db.mark();
+        for k in 0..4 {
+            add_module(&mut db, &format!("m{k}"));
+        }
+        let end = db.snapshot();
+        assert_eq!(db.history().len(), 6);
+        assert_eq!(db.release_mark_joined(mark, "run"), Ok(4));
+        // One group for the four: its operations in order, the designs of both ends.
+        assert_eq!(db.history().len(), 3);
+        let g = db.history().last().unwrap();
+        assert_eq!(g.label, "run");
+        assert_eq!(g.ops.len(), 4);
+        assert!(g.before.content_eq(&at.design));
+        assert!(g.after.content_eq(&end.design));
+        assert_eq!(g.epoch, end.epoch);
+        // The current design is not touched and no epoch is published.
+        assert_eq!(db.snapshot().epoch, end.epoch);
+        // One undo takes the run back, one redo makes it again.
+        db.undo().unwrap();
+        assert!(db.snapshot().design.content_eq(&at.design));
+        db.redo().unwrap();
+        assert!(db.snapshot().design.content_eq(&end.design));
+        // A mark opened before the run still takes it back, with the group before it.
+        assert_eq!(db.back_to(outer), Ok(2));
+        assert_eq!(db.history().len(), 1);
+        // A mark opened after the join names the groups as they are now.
+        let later = db.mark();
+        add_module(&mut db, "z");
+        assert_eq!(db.back_to(later), Ok(1));
+    }
+
+    #[test]
+    fn a_joined_release_leaves_the_groups_a_later_mark_pins_and_a_run_of_one() {
+        let mut db = Db::new();
+        let mark = db.mark();
+        add_module(&mut db, "a");
+        // One group: nothing to join.
+        assert_eq!(db.release_mark_joined(mark, "run"), Ok(0));
+        assert_eq!(db.history().last().unwrap().label, "c");
+        let mark = db.mark();
+        add_module(&mut db, "b");
+        let inner = db.mark();
+        add_module(&mut db, "c");
+        add_module(&mut db, "d");
+        // The inner mark is open and names a group of the run: the groups stay apart.
+        assert_eq!(db.release_mark_joined(mark, "run"), Ok(0));
+        assert_eq!(db.history().len(), 4);
+        assert_eq!(db.back_to(inner), Ok(2));
+        assert_eq!(db.history().len(), 2);
+        // A journal that went back below the mark and on: the groups are not those of the
+        // mark, and they stay apart.
+        let mark = db.mark();
+        db.undo().unwrap();
+        for k in 0..3 {
+            add_module(&mut db, &format!("n{k}"));
+        }
+        assert_eq!(db.release_mark_joined(mark, "run"), Ok(0));
+        assert_eq!(db.history().len(), 4);
+        // A mark that is not open is refused.
+        let mut other = Db::new();
+        let foreign = other.mark();
+        assert_eq!(
+            db.release_mark_joined(foreign, "run"),
+            Err(DbError::StaleMark)
+        );
+    }
+
+    #[test]
+    fn a_joined_release_gives_the_undo_limit_back() {
+        let mut db = Db::new();
+        db.set_undo_limit(2);
+        let mark = db.mark();
+        for k in 0..5 {
+            add_module(&mut db, &format!("m{k}"));
+        }
+        assert_eq!(db.history().len(), 5);
+        assert_eq!(db.release_mark_joined(mark, "run"), Ok(5));
+        assert_eq!(db.history().len(), 1);
+        // The joined run is one group against the limit.
+        add_module(&mut db, "x");
+        add_module(&mut db, "y");
+        assert_eq!(db.history().len(), 2);
+        assert_eq!(db.history()[0].ops.len(), 1);
     }
 
     #[test]

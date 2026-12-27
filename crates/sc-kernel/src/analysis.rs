@@ -837,6 +837,30 @@ impl Analyses {
         }
         Ok(())
     }
+
+    /// Ends `mark` and joins the groups since it into one group with the label `label`
+    /// ([`Db::release_mark_joined`]): for a caller that will never take back a part of them,
+    /// so the journal keeps one copy of the chunks they wrote and not one per group. The
+    /// hooks see a release.
+    ///
+    /// # Errors
+    /// `DB0044` when the mark is not open, `DB0045` when the journal was trimmed below it.
+    pub fn release_joined(
+        &mut self,
+        db: &mut Db,
+        mark: Mark,
+        held: &mut [&mut dyn Rollback],
+        label: &str,
+    ) -> Result<usize, Diagnostic> {
+        let id = mark.id();
+        let n = db
+            .release_mark_joined(mark.db, label)
+            .map_err(Diagnostic::from)?;
+        for h in held.iter_mut() {
+            h.on_release(id);
+        }
+        Ok(n)
+    }
 }
 
 /// The analyses of the session, taken out of `env` for a command that needs `env` besides them.
