@@ -58,12 +58,16 @@ fn placed_from(def: &Path) -> sc_kernel::Ctx {
 
 /// The guides of `route.global` on the DEF.
 fn written(dir: &Path) -> String {
+    written_of(&mut placed(), dir)
+}
+
+/// The guides of `route.global` on the placed design of `ctx`.
+fn written_of(ctx: &mut sc_kernel::Ctx, dir: &Path) -> String {
     let reg = standard();
-    let mut ctx = placed();
     run(
         &reg,
         "route.global",
-        &mut ctx,
+        ctx,
         json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
     )
     .unwrap();
@@ -71,7 +75,7 @@ fn written(dir: &Path) -> String {
     run(
         &reg,
         "io.write_guides",
-        &mut ctx,
+        ctx,
         json!({"out": path.display().to_string()}),
     )
     .unwrap();
@@ -400,4 +404,29 @@ fn a_guide_that_misses_a_pin_is_rte0052_and_names_the_pins_left_out() {
         .find(|d| d.code().as_str() == "RTE0052")
         .unwrap();
     assert!(d.message.contains("pins left out"), "{}", d.message);
+}
+
+/// A port on a layer above the first routing layer has its guide on every layer from there down,
+/// in the `GCell` of the pin, so that a router that keeps to the guides reaches it.
+#[test]
+fn the_guide_of_a_port_reaches_the_layer_of_its_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(
+        Path::new(crate::manifest_dir()).join("../sc-io/testdata/def/sky130_flat.def"),
+    )
+    .unwrap();
+    let (head, rest) = text.split_once("\nPINS ").unwrap();
+    let (pins, tail) = rest.split_once("\nEND PINS").unwrap();
+    assert_eq!(pins.matches("LAYER met2").count(), 10);
+    let pins = pins.replace("LAYER met2", "LAYER met3");
+    let def = dir.path().join("met3.def");
+    std::fs::write(&def, format!("{head}\nPINS {pins}\nEND PINS{tail}")).unwrap();
+    let guides = cells(&written_of(&mut placed_from(&def), dir.path()));
+    for layer in ["met1", "met2", "met3"] {
+        // `clk` is at (230, 0) and `q[3]` at (3910, 0), both in the first `GCell`.
+        for net in ["clk", "q[3]"] {
+            let c = guides.get(&(net.to_owned(), layer.to_owned()));
+            assert!(c.is_some_and(|c| c.contains(&(0, 0))), "{net} on {layer}");
+        }
+    }
 }

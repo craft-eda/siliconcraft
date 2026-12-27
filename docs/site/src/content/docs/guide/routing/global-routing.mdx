@@ -163,7 +163,7 @@ note: 2 more RTE0046 in the run record
 
 The coarse grid is faster but worse here: 25 651 µm of overflow is left, the router stops with the warning `RTE0009` and the detour factor is 1.24 against 1.18. Keep the tile you used in global placement unless you have a reason; a result on another grid is not comparable.
 
-`io.write_guides` writes the routes as route guides, one block per net: its name, then one rectangle `x1 y1 x2 y2 layer` in database units for every GCell the net crosses on a layer, in parentheses. Detailed routers of other tools read this format:
+`io.write_guides` writes the routes as route guides, one block per net: its name, then one rectangle `x1 y1 x2 y2 layer` in database units for every GCell the net crosses on a layer and for the layers up to the pin of a port, in parentheses. Detailed routers of other tools read this format:
 
 ```text
 clk
