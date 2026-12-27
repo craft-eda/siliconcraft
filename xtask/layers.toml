@@ -412,8 +412,9 @@ allow = [
   "Task",
   "Verdict",
   "prove_shared",
+  "prove_shared_so_far",
 ]
-why = "the check of one cone at a time asks the shared engine about graphs it built itself; the parts of the engine that synthesis uses (linear forms, patterns) are not part of the question, and the proof list only goes to the certificate, which the checker repeats"
+why = "the check of one cone at a time asks the shared engine about graphs it built itself; the parts of the engine that synthesis uses (linear forms, patterns) are not part of the question; the answers of a stopped run (`prove_shared_so_far`) only name the claims that are open; the proof list only goes to the certificate, which the checker repeats"
 
 [isolated.equiv.paths.sc-sat]
 allow = [
@@ -442,12 +443,13 @@ allow = [
   "for_chunks_mut",
   "guard",
   "job",
+  "map_range",
   "rng",
   "run_at",
   "try_map",
   "try_map_costed",
 ]
-why = "the checker uses the job runner, the random streams and the ordered parallel map, the chunked parallel writes of the simulation sinks (`for_chunks_mut`), and runs a test at a chosen thread count; the context (it holds the database), the other data-parallel helpers, the commit rounds and the backends belong to the placers"
+why = "the checker uses the job runner, the random streams and the ordered parallel maps (`map_range` in the search for chosen values, which the checker does not trust), the chunked parallel writes of the simulation sinks (`for_chunks_mut`), and runs a test at a chosen thread count; the context (it holds the database), the other data-parallel helpers, the commit rounds and the backends belong to the placers"
 
 [isolated.equiv.paths.sc-format]
 allow = ["Span", "Spanned", "span"]
