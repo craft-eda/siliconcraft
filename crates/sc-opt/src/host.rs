@@ -203,7 +203,7 @@ pub fn run_netlist(
     pipeline: &str,
     wire_rc: Option<(f64, f64)>,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
-    run_netlist_out(db, pipeline, wire_rc).map(|(diags, _)| diags)
+    run_netlist_all(db, pipeline, wire_rc).map(|(diags, _)| diags)
 }
 
 /// [`run_netlist`] and the output of each call of `restructure_timing`, in order (for the tests
@@ -211,7 +211,17 @@ pub fn run_netlist(
 ///
 /// # Errors
 /// As [`run_netlist`].
+#[cfg(feature = "testing")]
 pub fn run_netlist_out(
+    db: &mut Db,
+    pipeline: &str,
+    wire_rc: Option<(f64, f64)>,
+) -> Result<(Vec<Diagnostic>, Vec<RestructureOut>), Diagnostic> {
+    run_netlist_all(db, pipeline, wire_rc)
+}
+
+/// [`run_netlist`] with the outputs of its calls of `restructure_timing`.
+fn run_netlist_all(
     db: &mut Db,
     pipeline: &str,
     wire_rc: Option<(f64, f64)>,

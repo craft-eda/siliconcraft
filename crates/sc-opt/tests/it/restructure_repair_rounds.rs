@@ -6,8 +6,11 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use sc_api::knob::Knobs as _;
 use sc_libbuild::netlist_text::NetlistText;
 use sc_opt::restructure::{RestructureFigures, RestructureOut};
+
+use super::restructure_threads::chains_sn;
 
 /// The printed text of a run of `options` of `restructure_timing` on `input`, and the output
 /// of the pass.
@@ -26,67 +29,6 @@ fn run(input: &str, options: &str) -> (String, RestructureOut) {
     }
     assert_eq!(outs.len(), 1);
     (printed, outs.remove(0))
-}
-
-/// A chain of `n` NAND gates of the smallest size, `step` database units apart, with the load
-/// `load` pF on its output: one call of the setup repair with one pass sizes one gate.
-fn nand_chain(n: usize, step: i32, load: &str) -> String {
-    let mut s = String::from(
-        "sc.netlist 1\nliberty ../../libs/sky130.lib\ntech_lef ../../libs/sky130.tlef\n",
-    );
-    for cell in [
-        "buf_1", "buf_2", "buf_4", "buf_8", "inv_1", "inv_2", "inv_4", "inv_8", "ebufn_2",
-        "ebufn_4", "nand2_1", "nand2_2", "nand2_4", "dfxtp_1", "ha_1", "ha_2", "ha_4",
-    ] {
-        let _ = writeln!(s, "cell_lef ../../libs/sky130_fd_sc_hd__{cell}.lef");
-    }
-    let ins: Vec<String> = std::iter::once("a".to_owned())
-        .chain((0..n).map(|i| format!("b{i}")))
-        .collect();
-    let ins = ins.join(" ");
-    s.push_str("wire_rc 0.02 0.05\nsdc create_clock -name clk -period 0.2\n");
-    let _ = writeln!(s, "sdc set_input_delay 0 -clock clk [get_ports {{{ins}}}]");
-    let _ = writeln!(s, "sdc set_input_transition 0.02 [get_ports {{{ins}}}]");
-    let _ = writeln!(s, "sdc set_output_delay 0 -clock clk [get_ports y]");
-    let _ = writeln!(s, "sdc set_load {load} [get_ports y]");
-    let width = step * i32::try_from(n + 1).unwrap();
-    let _ = writeln!(s, "die 0 0 {width} 100000\npin a 0 50000");
-    for i in 0..n {
-        let x = step * i32::try_from(i + 1).unwrap();
-        let _ = writeln!(s, "pin b{i} {x} 70000");
-    }
-    let _ = writeln!(s, "pin y {width} 50000");
-    for i in 0..n {
-        let x = step * i32::try_from(i + 1).unwrap();
-        let _ = writeln!(s, "place g{i} {x} 50000");
-    }
-    let ports: Vec<String> = (0..n).map(|i| format!("b{i}")).collect();
-    let _ = writeln!(s, "module top (a, {}, y);\n  input a;", ports.join(", "));
-    for i in 0..n {
-        let _ = writeln!(s, "  input b{i};");
-    }
-    s.push_str("  output y;\n");
-    for i in 0..n - 1 {
-        let _ = writeln!(s, "  wire n{i};");
-    }
-    for i in 0..n {
-        let a = if i == 0 {
-            "a".to_owned()
-        } else {
-            format!("n{}", i - 1)
-        };
-        let o = if i == n - 1 {
-            "y".to_owned()
-        } else {
-            format!("n{i}")
-        };
-        let _ = writeln!(
-            s,
-            "  sky130_fd_sc_hd__nand2_1 g{i} (.A({a}), .B(b{i}), .Y({o}));"
-        );
-    }
-    s.push_str("endmodule\n");
-    s
 }
 
 /// The text of the case file `name` without its directive lines.
@@ -113,21 +55,28 @@ fn wns(f: &RestructureFigures) -> String {
     format!("{:.3}", f.wns_ps.unwrap())
 }
 
-/// A repair round that is not better is taken back whole: the netlist and the output of the
-/// phase are those of the run with no repair round, except for the rows of the repair rounds.
+/// A repair round that edits the design and is not better is taken back whole: with a band of
+/// the judge wider than the 29 ps its sizing gains, the first repair round sizes a gate and is
+/// refused, and the netlist and the output of the phase are those of the run with no repair
+/// round, except for the rows of the repair rounds.
 #[test]
 fn a_repair_round_that_is_taken_back_leaves_nothing_behind() {
-    let input = nand_chain(3, 100_000, "0.02");
-    let (with, out_with) = run(&input, "max_passes=1,repair_rounds=3");
-    let (without, out_without) = run(&input, "max_passes=1,repair_rounds=0");
-    // The rounds of covers keep their round and the first repair round finds nothing.
-    assert!(with.contains("// diag OPT0168: round 1 "), "{with}");
+    let input = chains_sn(1);
+    let (with, out_with) = run(&input, "max_passes=1,wns_band_pct=20,repair_rounds=3");
+    let (without, out_without) = run(&input, "max_passes=1,wns_band_pct=20,repair_rounds=0");
     assert!(with.contains("// diag OPT0257: repair round 1 "), "{with}");
     assert!(!with.contains("// diag OPT0256"), "{with}");
     assert_eq!(out_with.repair_stop, "no_gain");
     assert_eq!(out_with.kept_repair_rounds, 0);
     assert_eq!(out_with.repair_rounds.len(), 1);
-    assert!(!out_with.repair_rounds[0].kept);
+    let row = &out_with.repair_rounds[0];
+    assert!(!row.kept);
+    // The round did edit: it sized a gate, so the area and the worst slack moved.
+    assert!(row.after.area_um2 > row.before.area_um2, "{row:?}");
+    assert!(
+        row.after.wns_ps.unwrap() > row.before.wns_ps.unwrap(),
+        "{row:?}"
+    );
     assert_eq!(out_without.repair_stop, "off");
     assert_eq!(out_without.repair_rounds.len(), 0);
     assert_eq!(netlist_of(&with), netlist_of(&without));
@@ -157,7 +106,7 @@ fn a_repair_round_that_is_taken_back_leaves_nothing_behind() {
 /// The stops `limit` and `no_gain` and the rows of the repair rounds agree with the notes.
 #[test]
 fn the_rows_of_the_repair_rounds_agree_with_their_notes() {
-    let input = nand_chain(5, 150_000, "0.005");
+    let input = chains_sn(1);
     let (printed, out) = run(&input, "max_passes=1,repair_rounds=6");
     assert_eq!(out.repair_stop, "no_gain");
     assert_eq!(out.kept_repair_rounds, 3);
@@ -218,7 +167,7 @@ fn a_met_design_and_the_option_zero_have_their_own_stop() {
 fn the_judge_of_a_repair_round_keeps_only_a_round_that_gains() {
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let dir = Path::new(&root).join("tests/passes/restructure_timing");
-    let input = nand_chain(5, 150_000, "0.005");
+    let input = chains_sn(1);
     let run = "netlist(restructure_timing{wire=\"steiner\",delay_calc=\"correlate\",max_passes=1,repair_rounds=6})";
     let right = crate::netlist_host::print_with(run, &input, "case.sn", &dir, None);
     assert!(
@@ -237,4 +186,14 @@ fn the_judge_of_a_repair_round_keeps_only_a_round_that_gains() {
         "{faulty}"
     );
     assert!(!faulty.contains("// diag OPT0257"), "{faulty}");
+}
+
+/// The default of the repair rounds is three (page "Restructuring on the placed netlist").
+#[test]
+fn the_default_of_the_repair_rounds_is_three() {
+    let def = sc_opt::OptRestructureKnobs::defs()
+        .into_iter()
+        .find(|d| d.name == "opt.restructure.repair_rounds")
+        .unwrap();
+    assert_eq!(def.default, sc_api::knob::KnobValue::Int(3));
 }
