@@ -9,7 +9,7 @@
     reason = "test code"
 )]
 
-use std::sync::OnceLock;
+use std::cell::OnceCell;
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobValue, Knobs};
@@ -81,7 +81,7 @@ fn testdata(name: &str) -> String {
 }
 
 /// The sky130 `.sclib` built from the cell LEFs, where `edit` changes the text of each.
-fn build_sclib(edit: impl Fn(&str, String) -> String) -> (tempfile::TempDir, String) {
+fn build_sclib(edit: impl Fn(&str, String) -> String) -> (tempfile::TempDir, &'static str) {
     let dir = tempfile::tempdir().unwrap();
     let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<std::path::PathBuf> = std::fs::read_dir(hd.join("cells"))
@@ -107,31 +107,38 @@ fn build_sclib(edit: impl Fn(&str, String) -> String) -> (tempfile::TempDir, Str
         "out": out,
     });
     run(&standard(), "lib.build", &mut new_ctx(), p).unwrap();
-    (dir, out)
+    (dir, out.leak())
 }
 
-/// The sky130 `.sclib`, built once.
+/// The sky130 `.sclib`, built once for each test. Its folder is removed when the thread of the
+/// test ends.
 fn sclib() -> &'static str {
-    static LIB: OnceLock<(tempfile::TempDir, String)> = OnceLock::new();
-    &LIB.get_or_init(|| build_sclib(|_, text| text)).1
+    thread_local! {
+        static LIB: OnceCell<(tempfile::TempDir, &'static str)> = const { OnceCell::new() };
+    }
+    LIB.with(|l| l.get_or_init(|| build_sclib(|_, text| text)).1)
 }
 
 /// The sky130 `.sclib` where `and2_1` is two rows high: a macro for the placer.
 fn sclib_with_macro() -> &'static str {
-    static LIB: OnceLock<(tempfile::TempDir, String)> = OnceLock::new();
-    &LIB.get_or_init(|| {
-        build_sclib(|name, text| {
-            if name == "sky130_fd_sc_hd__and2_1" {
-                let tall =
-                    text.replace("SIZE  2.300000 BY  2.720000", "SIZE  2.300000 BY  5.440000");
-                assert_ne!(tall, text);
-                tall
-            } else {
-                text
-            }
+    thread_local! {
+        static LIB: OnceCell<(tempfile::TempDir, &'static str)> = const { OnceCell::new() };
+    }
+    LIB.with(|l| {
+        l.get_or_init(|| {
+            build_sclib(|name, text| {
+                if name == "sky130_fd_sc_hd__and2_1" {
+                    let tall =
+                        text.replace("SIZE  2.300000 BY  2.720000", "SIZE  2.300000 BY  5.440000");
+                    assert_ne!(tall, text);
+                    tall
+                } else {
+                    text
+                }
+            })
         })
+        .1
     })
-    .1
 }
 
 /// A floorplanned session on `small.v`. `sdc` is the text of the constraints, if any.

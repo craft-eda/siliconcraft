@@ -2150,13 +2150,20 @@ mod tests {
     const H: MasterRef = MasterRef::LibCell(LibCellId::new(1));
 
     fn load_libs(t: &mut Txn) {
-        // The library file must outlive the checkpoint tests that reopen it.
-        let dir: &'static tempfile::TempDir = Box::leak(Box::new(tempfile::tempdir().unwrap()));
-        let path = crate::libset::testlib::write_lib(
-            dir.path(),
-            "g.sclib",
-            &crate::libset::testlib::tiny("g", &["G", "H"], &[]),
-        );
+        thread_local! {
+            /// The folder of the library file and its path. The checkpoint tests reopen the file,
+            /// so the folder stays until the thread of the test ends.
+            static LIB: (tempfile::TempDir, String) = {
+                let dir = tempfile::tempdir().unwrap();
+                let path = crate::libset::testlib::write_lib(
+                    dir.path(),
+                    "g.sclib",
+                    &crate::libset::testlib::tiny("g", &["G", "H"], &[]),
+                );
+                (dir, path)
+            };
+        }
+        let path = LIB.with(|l| l.1.clone());
         t.set_libs(crate::libset::LibSet::load("tt", &[path]).unwrap())
             .unwrap();
     }

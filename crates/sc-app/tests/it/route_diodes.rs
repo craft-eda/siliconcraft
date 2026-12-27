@@ -6,7 +6,7 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use std::sync::OnceLock;
+use std::cell::OnceCell;
 
 use serde_json::{Value, json};
 
@@ -29,7 +29,7 @@ pub(crate) enum Kit {
     Wide,
 }
 
-fn edited(kit: Kit) -> String {
+fn edited(kit: Kit) -> (tempfile::TempDir, &'static str) {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let hd = sc_testdata::sky130_hd();
@@ -72,21 +72,25 @@ fn edited(kit: Kit) -> String {
         }),
     )
     .unwrap();
-    // The folder lives as long as the process.
-    std::mem::forget(dir);
-    out
+    (dir, out.leak())
 }
 
+/// The library of `k`, built once for each test. Its folder is removed when the thread of the
+/// test ends.
 fn kit(k: Kit) -> &'static str {
-    static AREA: OnceLock<String> = OnceLock::new();
-    static NO_CELL: OnceLock<String> = OnceLock::new();
-    static WIDE: OnceLock<String> = OnceLock::new();
-    match k {
-        Kit::Plain => sclib(&standard()),
-        Kit::Area => AREA.get_or_init(|| edited(k)),
-        Kit::NoAntennaCell => NO_CELL.get_or_init(|| edited(k)),
-        Kit::Wide => WIDE.get_or_init(|| edited(k)),
+    type Lib = OnceCell<(tempfile::TempDir, &'static str)>;
+    thread_local! {
+        static AREA: Lib = const { Lib::new() };
+        static NO_CELL: Lib = const { Lib::new() };
+        static WIDE: Lib = const { Lib::new() };
     }
+    let lib = match k {
+        Kit::Plain => return sclib(&standard()),
+        Kit::Area => &AREA,
+        Kit::NoAntennaCell => &NO_CELL,
+        Kit::Wide => &WIDE,
+    };
+    lib.with(|l| l.get_or_init(|| edited(k)).1)
 }
 
 pub(crate) fn loaded(text: &str, dir: &std::path::Path, k: Kit) -> sc_kernel::Ctx {

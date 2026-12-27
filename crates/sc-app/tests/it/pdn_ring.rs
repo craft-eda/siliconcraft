@@ -129,10 +129,24 @@ fn files(dir: &Path, prefix: &str, ext: &str) -> Vec<String> {
     v
 }
 
-/// The library of sky130 hd and `sky130_ef_io`, built once for all tests of the file.
+/// A library file and its folder.
+type LibFile = std::cell::OnceCell<(tempfile::TempDir, String)>;
+
+/// The path of the library in `cell`, built by `build` on first use in this thread. The folder is
+/// removed when the thread of the test ends; the destructor of a `static` never runs.
+fn once(
+    cell: &'static std::thread::LocalKey<LibFile>,
+    build: impl FnOnce() -> (tempfile::TempDir, String),
+) -> String {
+    cell.with(|l| l.get_or_init(build).1.clone())
+}
+
+/// The library of sky130 hd and `sky130_ef_io`, built once for each test.
 fn sclib(reg: &sc_app::Registry) -> String {
-    static LIB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    LIB.get_or_init(|| {
+    thread_local! {
+        static LIB: LibFile = const { LibFile::new() };
+    }
+    once(&LIB, || {
         let dir = tempfile::tempdir().unwrap();
         let hd = sc_testdata::sky130_hd();
         let io = sc_testdata::sky130_io();
@@ -152,18 +166,17 @@ fn sclib(reg: &sc_app::Registry) -> String {
             }),
         )
         .unwrap();
-        // The file stays for the whole run.
-        std::mem::forget(dir);
-        out
+        (dir, out)
     })
-    .clone()
 }
 
 /// The library with the two `met3` shapes of the pin `VCCD` of `sky130_ef_io__vccd_lvc_clamped_pad`
 /// each drawn twice: with a rectangle inside it, as one pin drawn in pieces.
 fn sclib_split(reg: &sc_app::Registry) -> String {
-    static LIB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    LIB.get_or_init(|| {
+    thread_local! {
+        static LIB: LibFile = const { LibFile::new() };
+    }
+    once(&LIB, || {
         let dir = tempfile::tempdir().unwrap();
         let hd = sc_testdata::sky130_hd();
         let io = sc_testdata::sky130_io();
@@ -202,16 +215,16 @@ fn sclib_split(reg: &sc_app::Registry) -> String {
             }),
         )
         .unwrap();
-        std::mem::forget(dir);
-        out
+        (dir, out)
     })
-    .clone()
 }
 
 /// The library with a macro `tmacro` (CLASS BLOCK, 10 by 10 um) with an obstruction on `met4`.
 fn sclib_macro(reg: &sc_app::Registry) -> String {
-    static LIB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    LIB.get_or_init(|| {
+    thread_local! {
+        static LIB: LibFile = const { LibFile::new() };
+    }
+    once(&LIB, || {
         let dir = tempfile::tempdir().unwrap();
         let hd = sc_testdata::sky130_hd();
         let io = sc_testdata::sky130_io();
@@ -238,18 +251,18 @@ fn sclib_macro(reg: &sc_app::Registry) -> String {
             }),
         )
         .unwrap();
-        std::mem::forget(dir);
-        out
+        (dir, out)
     })
-    .clone()
 }
 
 /// The library with a macro `pmacro` (CLASS BLOCK, 60 by 40 um) that has a power pin, a ground
 /// pin, a signal pin on `met4` and one on `met3`, each a vertical shape of 2 um by 30 um, and no
 /// obstruction.
 fn sclib_pin_macro(reg: &sc_app::Registry) -> String {
-    static LIB: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    LIB.get_or_init(|| {
+    thread_local! {
+        static LIB: LibFile = const { LibFile::new() };
+    }
+    once(&LIB, || {
         let dir = tempfile::tempdir().unwrap();
         let hd = sc_testdata::sky130_hd();
         let io = sc_testdata::sky130_io();
@@ -289,10 +302,8 @@ fn sclib_pin_macro(reg: &sc_app::Registry) -> String {
             }),
         )
         .unwrap();
-        std::mem::forget(dir);
-        out
+        (dir, out)
     })
-    .clone()
 }
 
 /// The library, the netlist and a die of 1000 um with a core of 493 by 490 um (sites 0.46 by

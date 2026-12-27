@@ -14,8 +14,8 @@
     reason = "test code"
 )]
 
+use std::cell::OnceCell;
 use std::fmt::Write as _;
-use std::sync::OnceLock;
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobType, KnobValue, Knobs};
@@ -73,30 +73,35 @@ pub(crate) fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<V
     reg.command(id).unwrap().run_json(ctx, p)
 }
 
-/// The sky130 `.sclib`, built once.
+/// The sky130 `.sclib`, built once for each test. Its folder is removed when the thread of the
+/// test ends; the destructor of a `static` never runs, so a folder in one would stay on disk.
 pub(crate) fn sclib(reg: &Registry) -> &'static str {
-    static LIB: OnceLock<(tempfile::TempDir, String)> = OnceLock::new();
-    &LIB.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        let hd = sc_testdata::sky130_hd();
-        let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
-            .map(|p| p.display().to_string())
-            .collect();
-        cells.sort();
-        let out = dir.path().join("hd.sclib").display().to_string();
-        let p = json!({
-            "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
-            "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
-            "cell_lefs": cells,
-            "out": out,
-        });
-        run(reg, "lib.build", &mut new_ctx(), p).unwrap();
-        (dir, out)
+    thread_local! {
+        static LIB: OnceCell<(tempfile::TempDir, &'static str)> = const { OnceCell::new() };
+    }
+    LIB.with(|l| {
+        l.get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let hd = sc_testdata::sky130_hd();
+            let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+                .map(|p| p.display().to_string())
+                .collect();
+            cells.sort();
+            let out = dir.path().join("hd.sclib").display().to_string();
+            let p = json!({
+                "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+                "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+                "cell_lefs": cells,
+                "out": out,
+            });
+            run(reg, "lib.build", &mut new_ctx(), p).unwrap();
+            (dir, &*out.leak())
+        })
+        .1
     })
-    .1
 }
 
 /// The inputs of a measurement that the environment sets. Only the ignored measurement tests

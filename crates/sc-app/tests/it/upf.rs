@@ -1,8 +1,9 @@
 //! `io.read_upf` on the two-domain sky130 netlist (needs `SC_SKY130_HD`).
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
 use sc_api::event::{Event, EventBody, Metric};
@@ -58,31 +59,36 @@ pub(crate) fn run(text: &str) -> (Session, RunReport, Memory) {
     (s, r, sink)
 }
 
-/// The compiled sky130 library, built once for the tests of this file.
+/// The compiled sky130 library, built once for each test. Its folder is removed when the thread
+/// of the test ends.
 pub(crate) fn sclib() -> &'static Path {
-    static LIB: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
-    &LIB.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("hd.sclib");
-        let hd = sc_testdata::sky130_hd();
-        let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
-            .map(|p| p.display().to_string())
-            .collect();
-        cells.sort();
-        let params = serde_json::json!({
-            "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
-            "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
-            "cell_lefs": cells,
-            "out": out,
-        });
-        let (_, r, sink) = run(&step("build", "lib.build", &params));
-        assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
-        (dir, out)
+    thread_local! {
+        static LIB: OnceCell<(tempfile::TempDir, &'static Path)> = const { OnceCell::new() };
+    }
+    LIB.with(|l| {
+        l.get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join("hd.sclib");
+            let hd = sc_testdata::sky130_hd();
+            let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+                .map(|p| p.display().to_string())
+                .collect();
+            cells.sort();
+            let params = serde_json::json!({
+                "liberty": hd.join("sky130_fd_sc_hd__tt_025C_1v80.lib"),
+                "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+                "cell_lefs": cells,
+                "out": out,
+            });
+            let (_, r, sink) = run(&step("build", "lib.build", &params));
+            assert!(r.ok, "{:#?}", sink.0.lock().unwrap().events);
+            (dir, &*out.leak())
+        })
+        .1
     })
-    .1
 }
 
 /// The steps that load the library and read the two-domain netlist.

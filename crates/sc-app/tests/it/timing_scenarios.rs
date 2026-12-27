@@ -2,8 +2,8 @@
 //! declaration, the errors at declaration, the implicit scenario and the checkpoint.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use std::cell::OnceCell;
 use std::path::Path;
-use std::sync::OnceLock;
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
@@ -20,36 +20,42 @@ fn run(reg: &sc_app::Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Valu
     reg.command(id).unwrap().run_json(ctx, p)
 }
 
-/// The `tt` and `ss` libraries, built once for all tests of this module.
-fn libs() -> &'static (tempfile::TempDir, [String; 2]) {
-    static LIBS: OnceLock<(tempfile::TempDir, [String; 2])> = OnceLock::new();
-    LIBS.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        let reg = standard();
-        let mut ctx = Ctx::new(Db::new());
-        for d in LibFitKnobs::defs() {
-            ctx.env.knobs.insert(d.name, d.default);
-        }
-        let hd = sc_testdata::sky130_hd();
-        let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
-            .map(|p| p.display().to_string())
-            .collect();
-        cells.sort();
-        let paths = ["tt_025C_1v80", "ss_100C_1v60"].map(|l| {
-            let out = dir.path().join(format!("{l}.sclib")).display().to_string();
-            let p = json!({
-                "liberty": hd.join(format!("sky130_fd_sc_hd__{l}.lib")),
-                "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
-                "cell_lefs": cells,
-                "out": out,
+/// The `tt` and `ss` libraries, built once for each test. Their folder is removed when the thread
+/// of the test ends.
+fn libs() -> [&'static str; 2] {
+    thread_local! {
+        static LIBS: OnceCell<(tempfile::TempDir, [&'static str; 2])> = const { OnceCell::new() };
+    }
+    LIBS.with(|l| {
+        l.get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let reg = standard();
+            let mut ctx = Ctx::new(Db::new());
+            for d in LibFitKnobs::defs() {
+                ctx.env.knobs.insert(d.name, d.default);
+            }
+            let hd = sc_testdata::sky130_hd();
+            let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+                .map(|p| p.display().to_string())
+                .collect();
+            cells.sort();
+            let paths = ["tt_025C_1v80", "ss_100C_1v60"].map(|l| {
+                let out = dir.path().join(format!("{l}.sclib")).display().to_string();
+                let p = json!({
+                    "liberty": hd.join(format!("sky130_fd_sc_hd__{l}.lib")),
+                    "tech_lef": hd.join("sky130_fd_sc_hd__nom.tlef"),
+                    "cell_lefs": cells,
+                    "out": out,
+                });
+                run(&reg, "lib.build", &mut ctx, p).unwrap();
+                &*out.leak()
             });
-            run(&reg, "lib.build", &mut ctx, p).unwrap();
-            out
-        });
-        (dir, paths)
+            (dir, paths)
+        })
+        .1
     })
 }
 
@@ -57,7 +63,7 @@ fn libs() -> &'static (tempfile::TempDir, [String; 2]) {
 fn session() -> (sc_app::Registry, Ctx) {
     let reg = standard();
     let mut ctx = Ctx::new(Db::new());
-    let p = &libs().1;
+    let p = libs();
     let load = json!({
         "corner": "tt",
         "sclib": [p[0]],
