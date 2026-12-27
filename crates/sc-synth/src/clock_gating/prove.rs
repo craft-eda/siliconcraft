@@ -15,7 +15,7 @@ use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
 use sc_check::CheckOpts;
 use sc_core::sorted::{SortedMap, SortedSet};
 use sc_kernel::Job;
-use sc_sat::{BatSolver, Budget, Lit as SLit, Model, SatResult, SatSolver, Var, gates};
+use sc_sat::{BatSolver, Budget, Circuit, Lit as SLit, Model, SatResult, SatSolver, Var};
 
 use super::record::{RelKind, Relation};
 use crate::codes::SYN1211;
@@ -71,14 +71,11 @@ pub(crate) fn cone_cost(ir: &BitIr, rel: &Relation) -> u64 {
 pub(crate) struct SatCone<'a> {
     ir: &'a BitIr,
     m: BModuleId,
-    solver: BatSolver,
-    tru: SLit,
+    c: Circuit,
     id_of: SortedMap<NodeId, u32>,
     nodes: Vec<NodeId>,
     encoded: Vec<Option<SLit>>,
     is_leaf: Vec<bool>,
-    and_hash: SortedMap<(SLit, SLit), SLit>,
-    xor_hash: SortedMap<(SLit, SLit), SLit>,
     stamp: Vec<u32>,
     walk: u32,
     queries: u64,
@@ -88,20 +85,14 @@ pub(crate) struct SatCone<'a> {
 impl<'a> SatCone<'a> {
     /// Creates an empty solver for cones of module `m` in `ir`.
     pub(crate) fn new(ir: &'a BitIr, m: BModuleId) -> SatCone<'a> {
-        let mut solver = BatSolver::new();
-        let tru = SLit::pos(solver.new_var());
-        solver.add_clause(&[tru]);
         SatCone {
             ir,
             m,
-            solver,
-            tru,
+            c: Circuit::new(BatSolver::new()),
             id_of: SortedMap::new(),
             nodes: Vec::new(),
             encoded: Vec::new(),
             is_leaf: Vec::new(),
-            and_hash: SortedMap::new(),
-            xor_hash: SortedMap::new(),
             stamp: Vec::new(),
             walk: 0,
             queries: 0,
@@ -114,8 +105,8 @@ impl<'a> SatCone<'a> {
         self.queries
     }
 
-    fn fresh(&mut self) -> SLit {
-        SLit::pos(self.solver.new_var())
+    fn tru(&self) -> SLit {
+        self.c.tru()
     }
 
     fn intern(&mut self, n: NodeId) -> usize {
@@ -133,7 +124,7 @@ impl<'a> SatCone<'a> {
 
     fn encoded_lit(&self, l: Lit) -> SLit {
         let base = if l.node().raw() == 0 {
-            !self.tru
+            !self.tru()
         } else {
             self.id_of
                 .get(&l.node())
@@ -141,67 +132,10 @@ impl<'a> SatCone<'a> {
                 .unwrap_or_else(|| {
                     // `lit` encodes every fanin before its node, or returns the loop error.
                     debug_assert!(false, "a fanin that is not encoded");
-                    !self.tru
+                    !self.tru()
                 })
         };
         if l.is_compl() { !base } else { base }
-    }
-
-    fn encode_and(&mut self, a: SLit, b: SLit) -> SLit {
-        if a == !self.tru || b == !self.tru {
-            return !self.tru;
-        }
-        if a == self.tru || a == b {
-            return b;
-        }
-        if b == self.tru {
-            return a;
-        }
-        if a == !b {
-            return !self.tru;
-        }
-        let key = if a <= b { (a, b) } else { (b, a) };
-        if let Some(&v) = self.and_hash.get(&key) {
-            return v;
-        }
-        let v = self.fresh();
-        gates::add_and(&mut self.solver, v, key.0, key.1);
-        self.and_hash.insert(key, v);
-        v
-    }
-
-    fn encode_xor(&mut self, a: SLit, b: SLit) -> SLit {
-        if a == !self.tru {
-            return b;
-        }
-        if b == !self.tru {
-            return a;
-        }
-        if a == self.tru {
-            return !b;
-        }
-        if b == self.tru {
-            return !a;
-        }
-        if a == b {
-            return !self.tru;
-        }
-        if a == !b {
-            return self.tru;
-        }
-        let inv = a.is_neg() ^ b.is_neg();
-        let pa = SLit::pos(a.var());
-        let pb = SLit::pos(b.var());
-        let key = if pa <= pb { (pa, pb) } else { (pb, pa) };
-        let v = if let Some(&v) = self.xor_hash.get(&key) {
-            v
-        } else {
-            let v = self.fresh();
-            gates::add_xor(&mut self.solver, v, key.0, key.1);
-            self.xor_hash.insert(key, v);
-            v
-        };
-        if inv { !v } else { v }
     }
 
     /// Encodes the combinational cone of `l` into the solver and returns its solver literal.
@@ -226,17 +160,17 @@ impl<'a> SatCone<'a> {
                     NodeKind::And => {
                         let [fa, fb] = self.ir.fanins(n);
                         let (sa, sb) = (self.encoded_lit(fa), self.encoded_lit(fb));
-                        self.encode_and(sa, sb)
+                        self.c.and(sa, sb)
                     }
                     NodeKind::Xor => {
                         let [fa, fb] = self.ir.fanins(n);
                         let (sa, sb) = (self.encoded_lit(fa), self.encoded_lit(fb));
-                        self.encode_xor(sa, sb)
+                        self.c.xor(sa, sb)
                     }
-                    NodeKind::Const0 => !self.tru,
+                    NodeKind::Const0 => !self.tru(),
                     _ => {
                         self.is_leaf[id] = true;
-                        self.fresh()
+                        self.c.fresh()
                     }
                 };
                 self.encoded[id] = Some(val);
@@ -288,7 +222,7 @@ impl<'a> SatCone<'a> {
             self.walk = 1;
         }
         let mark = self.walk;
-        let mut vars = vec![self.tru.var()];
+        let mut vars = vec![self.tru().var()];
         let mut leaves = Vec::new();
         let mut stack = vec![roots[0].node(), roots[1].node()];
         while let Some(n) = stack.pop() {
@@ -341,7 +275,7 @@ impl<'a> SatCone<'a> {
         self.queries += 1;
         match rel.kind {
             RelKind::Equal if sa == sb => return Ok((Verdict::Holds, None)),
-            RelKind::Implies if sa == sb || sa == !self.tru || sb == self.tru => {
+            RelKind::Implies if sa == sb || sa == !self.tru() || sb == self.tru() => {
                 return Ok((Verdict::Holds, None));
             }
             _ => {}
@@ -352,20 +286,18 @@ impl<'a> SatCone<'a> {
             (Vec::new(), Vec::new())
         };
         if restrict {
-            self.solver.restrict_decisions(&vars);
+            self.c.solver_mut().restrict_decisions(&vars);
             self.restricted = true;
         } else if self.restricted {
-            self.solver.lift_decisions();
+            self.c.solver_mut().lift_decisions();
             self.restricted = false;
         }
         let res = match rel.kind {
-            RelKind::Implies => self.solver.solve(&[sa, !sb], budget, job)?,
+            RelKind::Implies => self.c.solver_mut().solve(&[sa, !sb], budget, job)?,
             RelKind::Equal => {
-                let q = self.fresh();
-                self.solver.add_clause(&[!q, sa, sb]);
-                self.solver.add_clause(&[!q, !sa, !sb]);
-                let r = self.solver.solve(&[q], budget, job)?;
-                self.solver.add_clause(&[!q]);
+                let q = self.c.differ(sa, sb);
+                let r = self.c.solver_mut().solve(&[q], budget, job)?;
+                self.c.solver_mut().add_clause(&[!q]);
                 r
             }
         };
@@ -406,10 +338,10 @@ impl<'a> SatCone<'a> {
         for &(l, want) in targets {
             let sl = self.lit(l)?;
             let t = if want { sl } else { !sl };
-            if t == !self.tru {
+            if t == !self.tru() {
                 return Ok(Probe::Unsat);
             }
-            if t != self.tru {
+            if t != self.tru() {
                 if assumps.contains(&!t) {
                     return Ok(Probe::Unsat);
                 }
@@ -420,17 +352,17 @@ impl<'a> SatCone<'a> {
         }
         let leaves = if restrict {
             let (vars, leaves) = self.collect_cone(roots, true);
-            self.solver.restrict_decisions(&vars);
+            self.c.solver_mut().restrict_decisions(&vars);
             self.restricted = true;
             leaves
         } else {
             if self.restricted {
-                self.solver.lift_decisions();
+                self.c.solver_mut().lift_decisions();
                 self.restricted = false;
             }
             Vec::new()
         };
-        let res = self.solver.solve(&assumps, budget, job)?;
+        let res = self.c.solver_mut().solve(&assumps, budget, job)?;
         Ok(match res {
             SatResult::Sat(model) => Probe::Sat(if restrict {
                 leaves
@@ -504,8 +436,8 @@ mod tests {
 
         let job = Job::default();
         let mut cone = SatCone::new(&ir, m);
-        assert_eq!(cone.lit(self_zero).unwrap(), !cone.tru);
-        assert_eq!(cone.lit(xor_zero).unwrap(), !cone.tru);
+        assert_eq!(cone.lit(self_zero).unwrap(), !cone.tru());
+        assert_eq!(cone.lit(xor_zero).unwrap(), !cone.tru());
         assert_eq!(cone.lit(ab).unwrap(), cone.lit(ab_dup).unwrap());
 
         for (lhs, rhs) in [(ab, aba), (a, xabb), (ab, ab_dup)] {
