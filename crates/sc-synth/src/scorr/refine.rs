@@ -30,7 +30,7 @@
 //!
 //! Search first (AGENTS.md): `clock_gating/share.rs` refines classes by SAT too, but over the
 //! Bit IR cones of enable literals, with its own signatures and a sink-driven sweep; its frame
-//! is not the register frame of `SatCkt`, and the sweep of `sc_logic` (fraig) works on a
+//! is not the register frame of `Circuit`, and the sweep of `sc_logic` (fraig) works on a
 //! combinational graph with no registers to assume. The replay is `sc_sim::Seq::step` on the
 //! model that `sim.rs` already builds.
 //!

@@ -55,9 +55,9 @@ use std::collections::HashMap;
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, try_map_costed};
 use sc_logic::window::Marks;
-use sc_sat::{Budget, Ladder, Lit as SLit, SatResult, SatSolver};
+use sc_sat::{BatSolver, Budget, Circuit, Ladder, Lit as SLit, SatResult, SatSolver};
 
-use super::model::{FrameEnc, Kind, Ll, Model, SatCkt, encode_next};
+use super::model::{FrameEnc, Kind, Ll, Model, encode_next};
 
 /// The cost of the cones in one task, in gates counted once per task. Our own value.
 pub(super) const TASK_COST: u64 = 40_000;
@@ -269,7 +269,7 @@ pub(super) fn tasks(m: &Model, rel: &[Rel], frozen: &[bool]) -> Vec<(Vec<u32>, u
 pub(super) struct Enc<'a> {
     m: &'a Model,
     rel: &'a [Rel],
-    pub(super) ckt: SatCkt,
+    pub(super) ckt: Circuit,
     map: HashMap<u32, SLit>,
     ns: HashMap<u32, SLit>,
     /// The stored value of each flop made so far.
@@ -287,7 +287,7 @@ impl<'a> Enc<'a> {
         Enc {
             m,
             rel,
-            ckt: SatCkt::new(),
+            ckt: Circuit::new(BatSolver::new()),
             map: HashMap::new(),
             ns: HashMap::new(),
             st: HashMap::new(),
@@ -304,7 +304,7 @@ impl<'a> Enc<'a> {
             return l;
         }
         let l = match self.m.kind[k] {
-            Kind::Const => !self.ckt.tru,
+            Kind::Const => !self.ckt.tru(),
             Kind::Reg if self.m.regs[self.m.reg_of[k] as usize].cut => {
                 let v = self.ckt.fresh();
                 self.free_lits.push((k as u64 | super::sim::CUT_KEY, v));
@@ -326,7 +326,7 @@ impl<'a> Enc<'a> {
         if let Some(&l) = self.st.get(&(k as u32)) {
             return l;
         }
-        let tru = self.ckt.tru;
+        let tru = self.ckt.tru();
         let r = self.m.reg_of[k];
         let l = match self.rel[r as usize] {
             Rel::Keep => {
@@ -388,7 +388,7 @@ impl<'a> Enc<'a> {
     fn violation(&mut self, r: usize) -> SLit {
         let n = self.next(r);
         match self.rel[r] {
-            Rel::Keep => !self.ckt.tru,
+            Rel::Keep => !self.ckt.tru(),
             Rel::Const(v) => {
                 if v {
                     !n
@@ -410,7 +410,7 @@ impl FrameEnc for Enc<'_> {
         self.m
     }
 
-    fn ckt(&mut self) -> &mut SatCkt {
+    fn ckt(&mut self) -> &mut Circuit {
         &mut self.ckt
     }
 
@@ -461,14 +461,14 @@ fn run_task(
         if done[i] {
             continue;
         }
-        let before = e.ckt.s.stats().conflicts;
-        let res = e.ckt.s.solve(&[viol[i]], budget, job)?;
+        let before = e.ckt.solver_mut().stats().conflicts;
+        let res = e.ckt.solver_mut().solve(&[viol[i]], budget, job)?;
         out.calls += 1;
-        out.conflicts += e.ckt.s.stats().conflicts - before;
+        out.conflicts += e.ckt.solver_mut().stats().conflicts - before;
         match res {
             SatResult::Unsat(_) => {
                 done[i] = true;
-                e.ckt.s.add_clause(&[!viol[i]]);
+                e.ckt.solver_mut().add_clause(&[!viol[i]]);
             }
             SatResult::Sat(model) => {
                 let mut leaves = std::collections::BTreeSet::new();

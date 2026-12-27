@@ -35,11 +35,11 @@ use sc_bit::{BModuleId, BitIr, NodeId};
 use sc_core::hier_name::{Form, HierPath};
 use sc_kernel::{Job, try_map, try_map_costed};
 use sc_logic::window::Marks;
-use sc_sat::{Budget, Lit as SLit, SatResult, SatSolver};
+use sc_sat::{BatSolver, Budget, Circuit, Lit as SLit, SatResult, SatSolver};
 
 use super::check::Placement;
 use super::induct::{Rel, roots_of, tasks};
-use super::model::{FrameEnc, Kind, Ll, Model, SatCkt, encode_next};
+use super::model::{FrameEnc, Kind, Ll, Model, encode_next};
 use crate::codes::SYN1119;
 
 /// The base of one module: the steps and the input nodes (local numbers) that are constants in
@@ -247,7 +247,7 @@ impl BaseSim {
 /// The encoder of one task: `steps` frames of the next-state functions from a free state.
 struct Unroll<'a> {
     m: &'a Model,
-    ckt: SatCkt,
+    ckt: Circuit,
     forced: HashMap<u32, bool>,
     /// The literal of every gate and free source of each frame, made on demand.
     vals: Vec<HashMap<u32, SLit>>,
@@ -261,7 +261,7 @@ impl<'a> Unroll<'a> {
         let frames = ctx.steps as usize + 1;
         Unroll {
             m,
-            ckt: SatCkt::new(),
+            ckt: Circuit::new(BatSolver::new()),
             forced: ctx.forced.iter().copied().collect(),
             vals: vec![HashMap::new(); frames],
             regs: vec![HashMap::new(); frames],
@@ -274,7 +274,7 @@ impl<'a> Unroll<'a> {
         if let Some(&l) = self.vals[t].get(&(k as u32)) {
             return l;
         }
-        let tru = self.ckt.tru;
+        let tru = self.ckt.tru();
         let l = match self.m.kind[k] {
             Kind::Const => !tru,
             // A flop with an asynchronous control is an item (`cone`), so it is in `vals`; a
@@ -326,7 +326,7 @@ impl FrameEnc for UnrollFrame<'_, '_> {
         self.unroll.m
     }
 
-    fn ckt(&mut self) -> &mut SatCkt {
+    fn ckt(&mut self) -> &mut Circuit {
         &mut self.unroll.ckt
     }
 
@@ -403,7 +403,7 @@ fn run_task(
     for &r in obligations {
         let x = u.reg_lit(n, r);
         let v = match rel[r as usize] {
-            Rel::Keep => !u.ckt.tru,
+            Rel::Keep => !u.ckt.tru(),
             Rel::Const(v) => {
                 if v {
                     !x
@@ -426,10 +426,10 @@ fn run_task(
         if done[i] {
             continue;
         }
-        match u.ckt.s.solve(&[viol[i]], budget, job)? {
+        match u.ckt.solver_mut().solve(&[viol[i]], budget, job)? {
             SatResult::Unsat(_) => {
                 done[i] = true;
-                u.ckt.s.add_clause(&[!viol[i]]);
+                u.ckt.solver_mut().add_clause(&[!viol[i]]);
             }
             SatResult::Sat(model) => {
                 for (j, v) in viol.iter().enumerate() {

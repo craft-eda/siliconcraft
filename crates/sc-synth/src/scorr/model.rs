@@ -8,9 +8,8 @@
 
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SetReset};
 use sc_check::LocalIndex;
-use sc_core::sorted::SortedMap;
 use sc_logic::window::Marks;
-use sc_sat::{BatSolver, Lit as SLit, SatSolver, gates};
+use sc_sat::{Circuit, Lit as SLit};
 
 /// A literal by local number: `node << 1 | complemented`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -279,126 +278,11 @@ impl Model {
     }
 }
 
-/// Shared SAT encoder with constant/identity simplification and structural hashing of AND/XOR.
-pub(super) struct SatCkt {
-    pub s: BatSolver,
-    pub tru: SLit,
-    and_map: SortedMap<(SLit, SLit), SLit>,
-    xor_map: SortedMap<(SLit, SLit), SLit>,
-}
-
-impl SatCkt {
-    /// Creates a solver with a unit-propagated constant `tru` literal.
-    pub(super) fn new() -> Self {
-        let mut s = BatSolver::new();
-        let v = s.new_var();
-        let tru = SLit::pos(v);
-        s.add_clause(&[tru]);
-        Self {
-            s,
-            tru,
-            and_map: SortedMap::new(),
-            xor_map: SortedMap::new(),
-        }
-    }
-
-    /// Allocates a fresh positive solver literal.
-    pub(super) fn fresh(&mut self) -> SLit {
-        SLit::pos(self.s.new_var())
-    }
-
-    /// Encodes `a & b`, folding constants/complements and hashing structurally equal pairs.
-    pub(super) fn and(&mut self, a: SLit, b: SLit) -> SLit {
-        if a == !self.tru || b == !self.tru || a == !b {
-            return !self.tru;
-        }
-        if a == self.tru || a == b {
-            return b;
-        }
-        if b == self.tru {
-            return a;
-        }
-        let key = if a <= b { (a, b) } else { (b, a) };
-        if let Some(&v) = self.and_map.get(&key) {
-            return v;
-        }
-        let v = self.fresh();
-        gates::add_and(&mut self.s, v, key.0, key.1);
-        self.and_map.insert(key, v);
-        v
-    }
-
-    /// Encodes `a ^ b`, folding constants/identities and hashing structurally equal variable pairs.
-    pub(super) fn xor(&mut self, a: SLit, b: SLit) -> SLit {
-        if a == !self.tru {
-            return b;
-        }
-        if b == !self.tru {
-            return a;
-        }
-        if a == self.tru {
-            return !b;
-        }
-        if b == self.tru {
-            return !a;
-        }
-        if a == b {
-            return !self.tru;
-        }
-        if a == !b {
-            return self.tru;
-        }
-        let inv = a.is_neg() ^ b.is_neg();
-        let (pa, pb) = (SLit::pos(a.var()), SLit::pos(b.var()));
-        let key = if pa <= pb { (pa, pb) } else { (pb, pa) };
-        let v = if let Some(&v) = self.xor_map.get(&key) {
-            v
-        } else {
-            let v = self.fresh();
-            gates::add_xor(&mut self.s, v, key.0, key.1);
-            self.xor_map.insert(key, v);
-            v
-        };
-        if inv { !v } else { v }
-    }
-
-    /// Encodes `c ? a : b`, delegating constant/symmetric arms to `and` and `xor`.
-    pub(super) fn mux(&mut self, c: SLit, a: SLit, b: SLit) -> SLit {
-        if c == self.tru || a == b {
-            return a;
-        }
-        if c == !self.tru {
-            return b;
-        }
-        if a == !b {
-            return self.xor(c, b);
-        }
-        if a == self.tru {
-            return !self.and(!c, !b);
-        }
-        if a == !self.tru {
-            return self.and(!c, b);
-        }
-        if b == self.tru {
-            return !self.and(c, !a);
-        }
-        if b == !self.tru {
-            return self.and(c, a);
-        }
-        let v = self.fresh();
-        self.s.add_clause(&[!c, !a, v]);
-        self.s.add_clause(&[!c, a, !v]);
-        self.s.add_clause(&[c, !b, v]);
-        self.s.add_clause(&[c, b, !v]);
-        v
-    }
-}
-
 /// Frame storage interface shared by [`base`](super::base) unrolling and
 /// [`induct`](super::induct) SAT encoding.
 pub(super) trait FrameEnc {
     fn model(&self) -> &Model;
-    fn ckt(&mut self) -> &mut SatCkt;
+    fn ckt(&mut self) -> &mut Circuit;
     fn seen_mut(&mut self) -> &mut Marks;
     fn mapped(&self, k: u32) -> Option<SLit>;
     fn set_mapped(&mut self, k: u32, v: SLit);
@@ -434,7 +318,7 @@ pub(super) fn encode_cone<E: FrameEnc>(enc: &mut E, root: Ll) {
                 .asynch
                 .unwrap_or((Ll(0), false));
             let a = enc.resolve_lit(c.0);
-            let tru = enc.ckt().tru;
+            let tru = enc.ckt().tru();
             let val = if c.1 { tru } else { !tru };
             let v = if a == tru {
                 val
@@ -460,7 +344,7 @@ pub(super) fn encode_cone<E: FrameEnc>(enc: &mut E, root: Ll) {
 /// overridden enable or data cones are skipped when an active control forces a constant.
 pub(super) fn encode_next<E: FrameEnc>(enc: &mut E, r: usize) -> SLit {
     let g = enc.model().regs[r].clone();
-    let tru = enc.ckt().tru;
+    let tru = enc.ckt().tru();
     let asynch = if let Some((c, sets)) = g.asynch {
         encode_cone(enc, c);
         let a = enc.resolve_lit(c);
