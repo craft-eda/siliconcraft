@@ -120,6 +120,8 @@ sc-equiv-model = { path = "../sc-equiv-model", features = ["mutation-controls"] 
 sc-equiv-rtl = { path = "../sc-equiv-rtl", features = ["mutation-controls"] }
 sc-frontend = { path = "../sc-frontend", features = ["testing"] }
 sc-io = { path = "../sc-io" }
+# The scan model of `tests/it/pin_role_users.rs`.
+sc-netlist-logic = { path = "../sc-netlist-logic" }
 sc-sdf = { path = "../sc-sdf", features = ["testing"] }
 # The test faults of the rewrite round (`sc_synth::rewrite::Hooks`).
 sc-synth = { path = "../sc-synth", features = ["testing"] }

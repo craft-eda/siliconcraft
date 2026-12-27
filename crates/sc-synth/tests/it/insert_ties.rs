@@ -436,6 +436,89 @@ fn a_cell_with_one_value_under_tie_cell_is_app0902() {
     assert_eq!(b.ctx.db.snapshot().epoch, before);
 }
 
+/// A cell with a supply pin `VPWR` and no signal pin.
+fn supply_cell(name: &str) -> Master {
+    let mut vpwr = pin("VPWR", PinDirection::Inout, None, 0.0);
+    vpwr.use_ = PinUse::Power;
+    master(name, 1.0, vec![vpwr])
+}
+
+impl Built {
+    /// Adds an instance of `supply` whose pin `VPWR` is on the constant net of `module`.
+    fn supply(&mut self, module: ModuleId, name: &str, value: bool) -> sc_core::id::PinId {
+        let cell = self.libs.cell("supply").unwrap();
+        let mut t = self.ctx.db.begin();
+        let net = t.add_const_net(module, value).unwrap();
+        let inst = t
+            .add_inst(
+                sc_core::id::ScopeId::ROOT,
+                name,
+                module,
+                MasterRef::LibCell(cell),
+            )
+            .unwrap();
+        let p = t.add_pin(inst, "VPWR").unwrap();
+        t.connect(p, Some(net)).unwrap();
+        let _ = t.commit("supply");
+        p
+    }
+}
+
+/// A supply pin on a constant net is neither a driver nor a load: it gets no tie cell and stays
+/// on the constant net, beside a signal load that does get one.
+#[test]
+fn a_supply_pin_on_a_constant_net_gets_no_tie_cell() {
+    let mut b = built(vec![
+        tie("tie1", 2.0),
+        load_cell("load"),
+        supply_cell("supply"),
+    ]);
+    let top = b.top;
+    let vpwr = b.supply(top, "p0", true);
+    // Only the supply pin is on the net: nothing to tie.
+    let out = b.run().unwrap();
+    assert_eq!(out["loads"], 0, "{out}");
+    assert!(b.ties(top).is_empty(), "{:?}", b.ties(top));
+    // With a signal load beside it, that load alone is tied.
+    b.load(top, "l0", true);
+    let out = b.run().unwrap();
+    assert_eq!(out["loads"], 1, "{out}");
+    assert_eq!(b.ties(top).len(), 1, "{:?}", b.ties(top));
+    let snap = b.ctx.db.snapshot();
+    let d = &snap.design;
+    let net = (*d.pins.net.get(vpwr.raw())).unwrap();
+    assert!(
+        d.nets.constant_of(net).is_some(),
+        "the supply pin stays on the constant net"
+    );
+    assert_ne!(net, b.net_of("l0"));
+}
+
+/// Only a supply pin of the master is left alone: a pin the master does not have is still a load
+/// and gets its tie.
+#[test]
+fn a_pin_the_master_lacks_on_a_constant_net_is_still_tied() {
+    let mut b = built(vec![tie("tie1", 2.0), load_cell("load")]);
+    let top = b.top;
+    let cell = b.libs.cell("load").unwrap();
+    let mut t = b.ctx.db.begin();
+    let net = t.add_const_net(top, true).unwrap();
+    let inst = t
+        .add_inst(
+            sc_core::id::ScopeId::ROOT,
+            "odd",
+            top,
+            MasterRef::LibCell(cell),
+        )
+        .unwrap();
+    let p = t.add_pin(inst, "NOPE").unwrap();
+    t.connect(p, Some(net)).unwrap();
+    let _ = t.commit("odd");
+    let out = b.run().unwrap();
+    assert_eq!(out["loads"], 1, "{out}");
+    assert_eq!(b.ties(top).len(), 1, "{:?}", b.ties(top));
+}
+
 #[test]
 fn an_input_port_on_a_constant_net_is_app0903() {
     let mut b = built(vec![tie("tie1", 2.0), load_cell("load")]);

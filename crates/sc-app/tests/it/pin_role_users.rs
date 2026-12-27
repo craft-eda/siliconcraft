@@ -14,6 +14,7 @@ use sc_db::library::{
 use sc_db::{Db, LibSet, LoadedLib, MasterRef, PinRole, PortDir, ROOT_SCOPE, pin_role};
 use sc_kernel::Env;
 use sc_kernel::Job;
+use sc_netlist_logic::model::{Drv, Model};
 use sc_opt::Hier;
 use sc_pass::Check;
 use sc_synth::{NetlistRefinement, NetlistSubject};
@@ -178,10 +179,10 @@ fn build_named(net_names: [&str; 2]) -> Fx {
 }
 
 /// The driver of the flat net named `net` as the timer source gives it.
-fn timer_driver(fx: &Fx, net: &str) -> Option<String> {
-    let snap = fx.db.snapshot();
+fn timer_driver(db: &Db, libs: &LibSet, net: &str) -> Option<String> {
+    let snap = db.snapshot();
     let src = NetlistSource::new(&snap).unwrap();
-    let lib = PackedLib::build(&fx.libs).unwrap().0;
+    let lib = PackedLib::build(libs).unwrap().0;
     let input = src.input(&lib, &Job::new(None)).unwrap();
     let names = src.names();
     input
@@ -216,7 +217,7 @@ fn every_user_names_the_same_driver_on_a_net_with_a_pad_pin() {
         assert_eq!(got, vec![want_pin], "sc-db on {name}");
         // The timer.
         assert_eq!(
-            timer_driver(&fx, name).as_deref(),
+            timer_driver(&fx.db, &fx.libs, name).as_deref(),
             Some(want_name),
             "sc-timing on {name}"
         );
@@ -270,4 +271,110 @@ fn the_synthesis_refinement_names_the_driver_it_describes() {
         .unwrap();
     assert!(got.iter().any(|m| m.before.contains("drv0.Y")), "{got:?}");
     assert!(got.iter().any(|m| m.after.contains("pad0.IO")), "{got:?}");
+}
+
+/// A net `pads` with two pad pins, no driver and a sink. `swap` makes the instance of the
+/// pad `y` come before the pad `x`, so the lowest pin ID is the other pad.
+fn two_pads(swap: bool) -> (Db, LibSet) {
+    let libs = libs();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs.clone()).unwrap();
+    let top = t.add_module("top");
+    let n = t.add_net(ROOT_SCOPE, "pads", top).unwrap();
+    let mut names = ["x", "y"];
+    if swap {
+        names.reverse();
+    }
+    for (inst, cell, p) in [
+        (names[0], "pad", "IO"),
+        (names[1], "pad", "IO"),
+        ("snk", "snk", "A"),
+    ] {
+        let c = t.design().libs.as_deref().unwrap().cell(cell).unwrap();
+        let u = t
+            .add_inst(ROOT_SCOPE, inst, top, MasterRef::LibCell(c))
+            .unwrap();
+        let pin = t.add_pin(u, p).unwrap();
+        t.connect(pin, Some(n)).unwrap();
+    }
+    t.set_top(Some(top)).unwrap();
+    let _ = t.commit("build");
+    (db, libs)
+}
+
+/// Several pad pins and no driver: one of them drives, the one of the timer (the lowest pin
+/// ID, a port first), for the database rule, the timer, the scan model and the refinement.
+#[test]
+fn every_user_names_the_same_single_driver_among_several_pad_pins() {
+    let (db, libs) = two_pads(false);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let net = NetId::new(0);
+    let pins = d.net_pins().row(net.index()).to_vec();
+    let (lowest, other) = (pins[0], pins[1]);
+    assert!(lowest < other);
+    // The timer.
+    assert_eq!(
+        timer_driver(&db, &libs, "pads").as_deref(),
+        Some("x/IO"),
+        "sc-timing"
+    );
+    // The scan model: one driver, not several.
+    let top = d.top.unwrap();
+    let model = Model::new(d, &libs, top).unwrap();
+    let m = &model.mods[0];
+    let ix = m.net_ix(net).unwrap();
+    assert!(
+        matches!(m.driver[ix], Drv::Cell { pin, .. } if pin == lowest),
+        "sc-netlist-logic: {:?}",
+        m.driver[ix]
+    );
+    // The refinement: of two designs that differ only in which pad has the lower ID, the
+    // driver differs, and the check names both.
+    let (db2, _) = two_pads(true);
+    let got = NetlistRefinement
+        .check(
+            &NetlistSubject::new(db),
+            &NetlistSubject::new(db2),
+            &(),
+            &Env::default(),
+            64,
+        )
+        .unwrap();
+    assert!(got.iter().any(|m| m.before.contains("x.IO")), "{got:?}");
+    assert!(got.iter().any(|m| m.after.contains("y.IO")), "{got:?}");
+}
+
+/// The inout port of an inner module is the boundary to its parent, not a pad: the pad pin
+/// inside drives the net, as it does in the flat view of the timer.
+#[test]
+fn a_port_of_an_inner_module_is_not_preferred_over_a_pad_pin() {
+    let libs = libs();
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libs.clone()).unwrap();
+    let top = t.add_module("top");
+    let sub = t.add_module("sub");
+    t.add_inst(ROOT_SCOPE, "u_sub", top, MasterRef::Module(sub))
+        .unwrap();
+    let n = t.add_net(ROOT_SCOPE, "n", sub).unwrap();
+    let c = t.design().libs.as_deref().unwrap().cell("pad").unwrap();
+    let u = t
+        .add_inst(ROOT_SCOPE, "pad", sub, MasterRef::LibCell(c))
+        .unwrap();
+    let pin = t.add_pin(u, "IO").unwrap();
+    t.connect(pin, Some(n)).unwrap();
+    let port = t.add_port(sub, "P", None, PortDir::Inout).unwrap();
+    t.connect_port(port, Some(n)).unwrap();
+    t.set_top(Some(top)).unwrap();
+    let _ = t.commit("build");
+    let snap = db.snapshot();
+    let model = Model::new(&snap.design, &libs, top).unwrap();
+    let m = &model.mods[model.row_of(sub).unwrap()];
+    let got = m.driver[m.net_ix(n).unwrap()];
+    assert!(
+        matches!(got, Drv::Cell { pin: p, .. } if p == pin),
+        "sc-netlist-logic: {got:?}"
+    );
 }

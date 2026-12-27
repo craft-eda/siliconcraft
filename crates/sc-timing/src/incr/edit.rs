@@ -1301,8 +1301,8 @@ impl Timer {
                 sinks: Vec::new(),
                 tie: constant.get(&n).copied().unwrap_or(false),
             };
-            // A bidirectional pin drives only a net that nothing else drives, a port first and
-            // else the lowest of them; otherwise it is a sink (`TimingSource::input`).
+            // A bidirectional pin drives only a net that nothing else drives, the one of
+            // `sc_db::pick_driver`; otherwise it is a sink (`TimingSource::input`).
             let mut weak = Vec::new();
             for p in pins {
                 let Some(v) = g.vertex(p) else {
@@ -1310,7 +1310,7 @@ impl Timer {
                 };
                 let kind = self.info[v as usize].kind;
                 match kind.role() {
-                    PinRole::DriverIfAlone => weak.push(v),
+                    PinRole::DriverIfAlone => weak.push((p, v)),
                     PinRole::Driver => {
                         if np.driver.is_some() {
                             // Two drivers: a fresh build reports it.
@@ -1326,14 +1326,19 @@ impl Timer {
                 }
             }
             if np.driver.is_none() && !weak.is_empty() {
-                // A bidirectional port first, else the lowest pin, as `TimingSource::input`.
-                let first = weak
-                    .iter()
-                    .position(|&v| self.info[v as usize].kind == PinKind::InOutPort)
-                    .unwrap_or(0);
-                np.driver = Some(weak.remove(first));
+                let picked = sc_db::pick_driver(
+                    false,
+                    weak.iter().map(|&(p, v)| sc_db::Terminal {
+                        id: p,
+                        role: PinRole::DriverIfAlone,
+                        port: self.info[v as usize].kind == PinKind::InOutPort,
+                    }),
+                );
+                if let Some(at) = weak.iter().position(|&(p, _)| Some(p) == picked) {
+                    np.driver = Some(weak.remove(at).1);
+                }
             }
-            np.sinks.extend(weak);
+            np.sinks.extend(weak.into_iter().map(|(_, v)| v));
             np.sinks.sort_by_key(|&v| g.vertex_src[v as usize]);
             // The net is or becomes one of a pad (`bidir::expand`): a port or a driver on it
             // and a bidirectional cell pin that a cell arc drives. The graph may have split no

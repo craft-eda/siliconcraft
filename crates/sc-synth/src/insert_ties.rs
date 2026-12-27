@@ -52,7 +52,7 @@ use crate::codes::{
 };
 use crate::matchlib::{DontUse, best_tie, tie_cell};
 use crate::netlist::NetlistSubject;
-use sc_db::{PinRole, PortDirs, pin_role, port_dirs, port_dirs_of};
+use sc_db::{PinRole, PortDirs, is_supply_pin, pin_role, port_dirs, port_dirs_of};
 
 sc_api::knobs! {
     /// Knobs of tie insertion.
@@ -695,8 +695,12 @@ fn constant_loads(
         };
         let module = *d.nets.parent.get(n);
         let net_name = d.net_name(n);
-        // The constant drives the net: a bidirectional terminal never does (`drives(true)`).
+        // The constant drives the net: a bidirectional terminal never does (`drives(true)`). A
+        // supply pin of a master is neither a driver nor a load: it is left on the net.
         for &p in pins.row(n) {
+            if is_supply_pin(d, libs, p) {
+                continue;
+            }
             if pin_role(d, libs, &dirs, p).drives(true) {
                 diags.push(Diagnostic::new(
                     TIE_CONSTANT_DRIVEN,

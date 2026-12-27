@@ -5096,6 +5096,7 @@ dependencies = [
  "sc-libbuild",
  "sc-liberty",
  "sc-macro",
+ "sc-netlist-logic",
  "sc-opt",
  "sc-pass",
  "sc-pins",

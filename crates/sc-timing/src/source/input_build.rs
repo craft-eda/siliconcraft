@@ -1127,17 +1127,30 @@ pub(super) fn input_walk(
         )?;
     }
     let mut touched = a.vector(q, "touched")?;
-    // A bidirectional port drives its net before a bidirectional pin of a cell does: a pad is
-    // reached from the port. Else the lowest pin drives.
+    // One bidirectional terminal drives a net no strong driver is on. The weak pins arrive in
+    // the order of `sc_db::pick_driver` (the ports first, each kind by ID), so the first one
+    // is the pick and the rest are sinks.
     let (cells_weak, ports_weak) = weak.split_at(weak_ports);
     for &(f, pin) in ports_weak.iter().chain(cells_weak) {
         a.check(job, "source.input.weak")?;
-        if nets[f].driver.is_none() {
+        let Some(cur) = nets[f].driver else {
             nets[f].driver = Some(pin);
-        } else {
-            a.push(&mut nets[f].sinks, pin, "sinks")?;
-            a.push(&mut touched, f, "touched")?;
-        }
+            continue;
+        };
+        debug_assert!(
+            drivers[f] > 0 || {
+                let of = |p: SrcPin| sc_db::Terminal {
+                    id: p,
+                    role: PinRole::DriverIfAlone,
+                    port: p.0 >= flat.pin_base,
+                };
+                sc_db::pick_driver(false, [of(cur), of(pin)]) == Some(cur)
+            },
+            "the weak pins arrive in the order of the pick"
+        );
+        a.push(&mut nets[f].sinks, pin, "sinks")?;
+        a.push(&mut touched, f, "touched")?;
+        a.push(&mut touched, f, "touched")?;
     }
     for f in touched {
         a.check(job, "source.input.sort.before")?;
@@ -1374,15 +1387,18 @@ pub(super) fn parallel_input(
     }
     let nets: Vec<SrcNet> = map_range(flat.net_root.len(), |f| {
         let row = groups.row(f);
-        // The driver, else the bidirectional terminals (`PinRole::drives`): of several of those
-        // a bidirectional port first, else the lowest ID.
+        // The driver, else the bidirectional terminals (`sc_db::pick_driver`).
         let strong = row.iter().any(|&i| pins[i as usize].kind.drives());
-        let driver = row
-            .iter()
-            .map(|&i| &pins[i as usize])
-            .filter(|r| r.kind.role().drives(strong))
-            .min_by_key(|r| (r.kind != PinKind::InOutPort, r.id))
-            .map(|r| r.id);
+        let driver = sc_db::pick_driver(
+            strong,
+            row.iter()
+                .map(|&i| &pins[i as usize])
+                .map(|r| sc_db::Terminal {
+                    id: r.id,
+                    role: r.kind.role(),
+                    port: r.kind == PinKind::InOutPort,
+                }),
+        );
         let sinks: Vec<SrcPin> = row
             .iter()
             .map(|&i| &pins[i as usize])

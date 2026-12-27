@@ -28,6 +28,10 @@ pub enum Drv {
     Multi,
 }
 
+/// A terminal of the net with the given local index, with what drives there. Its ID orders a
+/// port (`true`) after the pins; only a port of the top module counts as a pad.
+type NetTerm = (usize, Drv, sc_db::Terminal<(bool, u32)>);
+
 /// One module reachable from the top.
 pub struct ModData {
     pub id: ModuleId,
@@ -364,13 +368,23 @@ impl<'a> Model<'a> {
     }
 
     /// The drivers of the nets of module row `k`: a bidirectional terminal drives only when no
-    /// other terminal does (`PinRole::drives`).
+    /// other terminal does, and then one of them does (`sc_db::pick_driver`).
     fn drivers(&self, mods: &[ModData], k: usize) -> Vec<Drv> {
         let m = &mods[k];
-        let mut terms: Vec<(usize, Drv, PinRole)> = Vec::new();
+        let top = k == 0;
+        let mut terms: Vec<NetTerm> = Vec::new();
         let mut push = |net: Option<NetId>, v: Drv, role: PinRole| {
             if let Some(ix) = net.and_then(|n| m.net_ix(n)) {
-                terms.push((ix, v, role));
+                let id = match v {
+                    Drv::Port(p) => (true, p.raw()),
+                    Drv::Cell { pin, .. } | Drv::Child { pin, .. } => (false, pin.raw()),
+                    Drv::None | Drv::Multi => (false, 0),
+                };
+                // A port of an inner module is the boundary to its parent, not a pad: it is
+                // not preferred. The rule is exact for the ports of the top and per module
+                // below it.
+                let port = top && matches!(v, Drv::Port(_));
+                terms.push((ix, v, sc_db::Terminal { id, role, port }));
             }
         };
         for &p in &m.ports {
@@ -414,17 +428,30 @@ impl<'a> Model<'a> {
             }
         }
         let mut strong = vec![false; m.nets.len()];
-        for &(ix, _, role) in &terms {
-            strong[ix] |= role == PinRole::Driver;
+        for &(ix, _, t) in &terms {
+            strong[ix] |= t.role == PinRole::Driver;
         }
+        // Two strong drivers are `Multi`; of bidirectional terminals alone one drives.
         let mut driver = vec![Drv::None; m.nets.len()];
-        for (ix, v, role) in terms {
-            if role.drives(strong[ix]) {
-                driver[ix] = if driver[ix] == Drv::None {
-                    v
-                } else {
-                    Drv::Multi
-                };
+        let mut weak: Vec<NetTerm> = Vec::new();
+        for (ix, v, t) in terms {
+            if strong[ix] {
+                if t.role == PinRole::Driver {
+                    driver[ix] = if driver[ix] == Drv::None {
+                        v
+                    } else {
+                        Drv::Multi
+                    };
+                }
+            } else if t.role.drives(false) {
+                weak.push((ix, v, t));
+            }
+        }
+        weak.sort_by_key(|w| w.0);
+        for run in weak.chunk_by(|a, b| a.0 == b.0) {
+            let picked = sc_db::pick_driver(false, run.iter().map(|w| w.2));
+            if let Some(w) = run.iter().find(|w| Some(w.2.id) == picked) {
+                driver[w.0] = w.1;
             }
         }
         driver

@@ -80,7 +80,10 @@ pub use overlay::{
     PlacementView,
 };
 pub use parasitics::{Parasitics, RcNet, RcNode};
-pub use pin_role::{PinRole, PortDirs, has_driver, pin_role, port_dirs, port_dirs_of};
+pub use pin_role::{
+    PinRole, PortDirs, Terminal, has_driver, is_supply_pin, pick_driver, pin_role, port_dirs,
+    port_dirs_of,
+};
 pub use route_tables::{
     GcellGridTable, RouteKind, RouteRule, RouteShape, RouteStatus, Seg, SegForm, Via, ViaDef,
     ViaDefParams, ViaDefTable, ViaRef, ViaTable, seg_rect,

@@ -1,8 +1,8 @@
 //! The self-check of a netlist pass: what every load reads must not change.
 //!
 //! A load is an instance pin that its master does not drive (a pin of a cell that is not an
-//! output, a pin of a module instance that is not an output port) and an output port of a
-//! module. Loads pair by name: module, instance and pin (or port), and the bit. Each load reads
+//! output, a pin of a module instance that is not an output port), a bidirectional pin that
+//! the pick of `sc_db::pick_driver` did not take as the driver, and an output port of a module. Loads pair by name: module, instance and pin (or port), and the bit. Each load reads
 //! its net, and a net is read as
 //!
 //! - a constant, when the net is marked constant or its one driver is a tie cell output
@@ -40,7 +40,7 @@ use sc_pass::{Check, Mismatch};
 use super::NetlistSubject;
 use super::roles::constant_output;
 use crate::codes::SYN1606;
-use sc_db::{PinRole, PortDirs, has_driver, pin_role, port_dirs};
+use sc_db::{PinRole, PortDirs, Terminal, has_driver, pick_driver, pin_role, port_dirs};
 
 const _: () = assert!(std::mem::size_of::<Load>() <= 64);
 
@@ -247,8 +247,30 @@ fn net_loads(
     let mut readers: Vec<(u128, At)> = Vec::new();
     // The constant of the net is its driver: a bidirectional terminal alone on it is a reader.
     let strong = d.nets.constant_of(net).is_some() || has_driver(d, libs, dirs, pins, ports);
-    for &p in pins {
-        if pin_role(d, libs, dirs, p).drives(strong) {
+    // With no strong driver one bidirectional terminal drives: the pick of the database, by ID
+    // like the timer's, so a pad created again with a new ID can move the pick. A port of an
+    // inner module is not a pad (see `Model::drivers` of `sc-netlist-logic`).
+    let roles: Vec<PinRole> = pins.iter().map(|&p| pin_role(d, libs, dirs, p)).collect();
+    let top = d.top == Some(*d.nets.parent.get(net.raw()));
+    let one = (!strong).then(|| {
+        let pin = pins.iter().zip(&roles).map(|(&p, &role)| Terminal {
+            id: (false, p.raw()),
+            role,
+            port: false,
+        });
+        let port = ports.iter().map(|&p| Terminal {
+            id: (true, p.raw()),
+            role: PinRole::of_top_port(*d.ports.dir.get(p.raw())),
+            port: top,
+        });
+        pick_driver(false, port.chain(pin))
+    });
+    let is_driver = |role: PinRole, id: (bool, u32)| match one {
+        Some(one) => one == Some(id),
+        None => role.drives(true),
+    };
+    for (&p, &role) in pins.iter().zip(&roles) {
+        if is_driver(role, (false, p.raw())) {
             let key = pin_key(d, libs, b"D", p);
             drivers.push(key);
             drivers_out.push(driver_row(key, At::Pin(p), net));
@@ -261,7 +283,10 @@ fn net_loads(
         }
     }
     for &p in ports {
-        if PinRole::of_top_port(*d.ports.dir.get(p.raw())).drives(strong) {
+        if is_driver(
+            PinRole::of_top_port(*d.ports.dir.get(p.raw())),
+            (true, p.raw()),
+        ) {
             let key = port_key(d, b"D", p);
             drivers.push(key);
             drivers_out.push(driver_row(key, At::Port(p), net));
@@ -341,16 +366,34 @@ fn describe(
             let on_net = pins.row(net.index());
             let strong = d.nets.constant_of(net).is_some()
                 || has_driver(d, libs, dirs, on_net, ports.row(net.index()));
-            let driver = on_net
-                .iter()
-                .find(|&&p| pin_role(d, libs, dirs, p).drives(strong))
-                .map(|&p| {
-                    format!(
+            let port = ports.row(net.index()).iter().map(|&p| Terminal {
+                id: (true, p.raw()),
+                role: PinRole::of_top_port(*d.ports.dir.get(p.raw())),
+                port: d.top == Some(*d.nets.parent.get(net.raw())),
+            });
+            let pin = on_net.iter().map(|&p| Terminal {
+                id: (false, p.raw()),
+                role: pin_role(d, libs, dirs, p),
+                port: false,
+            });
+            // With a strong driver the message names the first output pin (an input port may
+            // be beside it); else the pick, which may be a port: then no pin is named.
+            let named = if strong {
+                pin.clone().find(|t| t.role.drives(true)).map(|t| t.id)
+            } else {
+                pick_driver(false, port.chain(pin))
+            };
+            let driver = match named {
+                Some((false, raw)) => {
+                    let p = PinId::new(raw);
+                    Some(format!(
                         "{}.{}",
                         d.inst_name(d.pins.inst.get(p.raw()).raw()),
                         d.name(*d.pins.port.get(p.raw()))
-                    )
-                });
+                    ))
+                }
+                _ => None,
+            };
             driver.map_or_else(
                 || format!("net `{net_name}`"),
                 |n| format!("the output {n} on net `{net_name}`"),
