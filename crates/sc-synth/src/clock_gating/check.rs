@@ -12,6 +12,9 @@
 //! 4. Each moved flop: the gate has no test enable, the gate clock is the old clock of the flop
 //!    and the enable along the new clock, with the enable the flop keeps, is the old enable
 //!    for the reason the record gives.
+//!    Each rewritten flop (a `Data` op bit) is a moved flop behind the gate of its found enable
+//!    (the relation of its `Hold` move has the enable of the rewrite), its new data is the one
+//!    of the record, and a bit with no proved relation keeps its data.
 //! 5. Each relation is proved again from the Bit IR alone. A refutation fails the check; an
 //!    open answer is a warning (`SYN1212`) and a count, and keeps the result: the pass applies
 //!    only relations it proved itself, and this is a second check.
@@ -42,7 +45,7 @@ use sc_kernel::{Env, try_map, try_map_costed};
 
 use super::prove::{Verdict, cone_cost, prove};
 use super::record::{GateOp, GateRecord, RelKind, Relation, Why, apply_record};
-use crate::codes::{SYN1211, SYN1212, SYN1223};
+use crate::codes::{SYN1211, SYN1212, SYN1223, SYN1226};
 use crate::dce::BitSubject;
 use crate::map::gates::{TakenGate, apply_takes};
 use sc_pass::{Check, Mismatch};
@@ -50,11 +53,48 @@ use sc_pass::{Check, Mismatch};
 /// The move records of one chunk of the parallel check 4.
 const CHUNK: usize = 4096;
 
+/// The kind of the relations that a re-proof left open.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum OpenKind {
+    /// Equalities and implications of the sharing.
+    Share,
+    /// Holds of the hold search.
+    Hold,
+    /// Data rewrites of the hold search.
+    Rewrite,
+}
+
+impl OpenKind {
+    fn of(k: RelKind) -> OpenKind {
+        match k {
+            RelKind::Hold { .. } => OpenKind::Hold,
+            RelKind::Rewrite { .. } => OpenKind::Rewrite,
+            _ => OpenKind::Share,
+        }
+    }
+
+    fn code(self) -> sc_api::diag::Code {
+        match self {
+            OpenKind::Share => SYN1212,
+            OpenKind::Hold => SYN1223,
+            OpenKind::Rewrite => SYN1226,
+        }
+    }
+
+    fn what(self) -> &'static str {
+        match self {
+            OpenKind::Share => "relations",
+            OpenKind::Hold => "hold relations",
+            OpenKind::Rewrite => "data rewrite relations",
+        }
+    }
+}
+
 /// What the re-proof left open in one module.
 #[derive(Clone, Debug)]
 struct Open {
     /// Whether the relations are holds of the hold search (`SYN1223`), else `SYN1212`.
-    hold: bool,
+    kind: OpenKind,
     name: String,
     count: u32,
     first: String,
@@ -95,12 +135,12 @@ impl ClockGateRefinement {
             .iter()
             .map(|o| {
                 Diagnostic::new(
-                    if o.hold { SYN1223 } else { SYN1212 },
+                    o.kind.code(),
                     format!(
                         "module {}: {} {} the pass applied were not proved again within {c} conflicts ({})",
                         o.name,
                         o.count,
-                        if o.hold { "hold relations" } else { "relations" },
+                        o.kind.what(),
                         o.first
                     ),
                 )
@@ -160,6 +200,15 @@ fn relation_text(ir: &BitIr, r: &Relation) -> String {
                 lit_text(ir, ctrl),
                 lit_text(ir, r.b),
                 lit_text(ir, q)
+            );
+        }
+        RelKind::Rewrite { r: ctrl, d2 } => {
+            return format!(
+                "({} & !{}) -> {} == {}",
+                lit_text(ir, r.a),
+                lit_text(ir, ctrl),
+                lit_text(ir, d2),
+                lit_text(ir, r.b)
             );
         }
     };
@@ -324,6 +373,68 @@ fn move_failure(rec: &GateRecord, mid: &BitIr, after: &BitIr, seq: SeqId, why: W
     Ok(used)
 }
 
+/// Check 4 for the data rewrites: each bit of a `Data` op is moved with a `Hold` whose found
+/// enable is the enable of the rewrite, a bit with a relation has the new data and the relation
+/// `(g & !r) -> d2 == d` of its flop, and a bit with none keeps its data. A relation is marked
+/// as used (the register and gate are those of the bit's move).
+fn data_failure(
+    rec: &GateRecord,
+    mid: &BitIr,
+    after: &BitIr,
+    uses: &mut BTreeMap<u32, (SeqId, u32)>,
+) -> Result<(), String> {
+    // The hold relation of each moved flop and its gate, by element.
+    let moved_by: BTreeMap<SeqId, (u32, u32)> = rec
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            GateOp::Move {
+                seq,
+                gate,
+                why: Why::Hold { hold, .. },
+                ..
+            } => Some((*seq, (*hold, *gate))),
+            _ => None,
+        })
+        .collect();
+    for op in &rec.ops {
+        let GateOp::Data { m, c, bits } = op else {
+            continue;
+        };
+        for b in bits {
+            let name = reg_name(mid, b.seq);
+            let old = mid.seq_info(b.seq);
+            let new = after.seq_info(b.seq);
+            let wrong = |what: &str| format!("register {name}: the data rewrite {what}");
+            let Some(&(hold, gate)) = moved_by.get(&b.seq) else {
+                return Err(wrong(
+                    "is of a flop that is not moved behind a gate by a hold",
+                ));
+            };
+            if relation(rec, hold, *m).is_none_or(|h| h.a != c.not()) {
+                return Err(wrong("is not under the found enable of the move"));
+            }
+            let Some(i) = b.rel else {
+                if new.data != old.data {
+                    return Err(wrong("changed the data without a proved relation"));
+                }
+                continue;
+            };
+            let ctrl = old.sync_ctrl.map_or(Lit::FALSE, |(r, _)| r);
+            let ok = relation(rec, i, *m).is_some_and(|r| {
+                r.kind == RelKind::Rewrite { r: ctrl, d2: b.d2 }
+                    && r.a == c.not()
+                    && r.b == old.data
+            });
+            if !ok || new.data != b.d2 {
+                return Err(wrong("does not rest on its relation"));
+            }
+            uses.entry(i).or_insert((b.seq, gate));
+        }
+    }
+    Ok(())
+}
+
 /// Whether the literal is a node of module `m` (or the constant).
 fn lit_in(ir: &BitIr, l: Lit, m: BModuleId) -> bool {
     l.node().raw() == 0 || (l.node().raw() < ir.node_count() && ir.node_module(l.node()) == Some(m))
@@ -437,6 +548,9 @@ impl Check<BitSubject> for ClockGateRefinement {
                 uses.entry(i).or_insert(u);
             }
         }
+        if let Err(reason) = data_failure(rec, &mid, &after.ir, &mut uses) {
+            return Err(fail(&reason));
+        }
         self.reprove(&after.ir, rec, (&uses, &gate_names), &env.job)?;
         Ok(Vec::new())
     }
@@ -457,6 +571,9 @@ impl ClockGateRefinement {
         for r in &rec.relations {
             let extra = match r.kind {
                 RelKind::Hold { q, r: ctrl } => lit_in(after, q, r.m) && lit_in(after, ctrl, r.m),
+                RelKind::Rewrite { r: ctrl, d2 } => {
+                    lit_in(after, d2, r.m) && lit_in(after, ctrl, r.m)
+                }
                 _ => true,
             };
             if !lit_in(after, r.a, r.m) || !lit_in(after, r.b, r.m) || !extra {
@@ -495,7 +612,7 @@ impl ClockGateRefinement {
                 }
             },
         )?;
-        let mut open: BTreeMap<(u32, bool), Open> = BTreeMap::new();
+        let mut open: BTreeMap<(u32, OpenKind), Open> = BTreeMap::new();
         for (i, (r, v)) in rec.relations.iter().zip(verdicts).enumerate() {
             match v {
                 Verdict::Holds => {}
@@ -514,11 +631,11 @@ impl ClockGateRefinement {
                     )));
                 }
                 Verdict::Undecided => {
-                    let hold = matches!(r.kind, RelKind::Hold { .. });
-                    open.entry((r.m.raw(), hold))
+                    let kind = OpenKind::of(r.kind);
+                    open.entry((r.m.raw(), kind))
                         .and_modify(|o| o.count += 1)
                         .or_insert_with(|| Open {
-                            hold,
+                            kind,
                             name: after.module_name(r.m).to_owned(),
                             count: 1,
                             first: text(i, r),

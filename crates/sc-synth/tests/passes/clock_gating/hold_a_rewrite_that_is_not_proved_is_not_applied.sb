@@ -1,0 +1,39 @@
+# RUN: bit(clock_gating{hold=true, min_width=2, implication_conflicts=0})
+# MUTATE: clock_gating.take_unproved_rewrite
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "x" 0
+  %3 = input "y" 0
+  %4 = input "z0" 0
+  %5 = input "z1" 0
+  %6 = and %2, %3
+  %7 = and %4, %6
+  %8 = and %5, %6
+  %9 = xor %7, %11
+  %10 = xor %8, %12
+  %11 = dff "t[0]" clk %1 d %9
+  %12 = dff "t[1]" clk %1 d %10
+  output "t" 0 %11
+  output "t" 1 %12
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "x" 0
+# CHECK-NEXT:   %3 = input "y" 0
+# CHECK-NEXT:   %4 = input "z0" 0
+# CHECK-NEXT:   %5 = input "z1" 0
+# CHECK-NEXT:   %6 = and %2, %3
+# CHECK-NEXT:   %7 = and %4, %6
+# CHECK-NEXT:   %8 = and %5, %6
+# CHECK-NEXT:   %9 = xor %7, %11
+# CHECK-NEXT:   %10 = xor %8, %12
+# CHECK-NEXT:   %11 = dff "t[0]" clk %15 d %9
+# CHECK-NEXT:   %12 = dff "t[1]" clk %15 d %10
+# CHECK-NEXT:   %13 = xor %4, %11
+# CHECK-NEXT:   %14 = xor %5, %12
+# CHECK-NEXT:   %15 = clock_gate "clock_gate_0" clk %1 en %6 te %0
+# CHECK-NEXT:   output "t" 0 %11
+# CHECK-NEXT:   output "t" 1 %12
+# CHECK-NEXT: }

@@ -18,8 +18,8 @@ module "top" {
 # CHECK-NEXT:   %3 = input "r" 0
 # CHECK-NEXT:   %4 = xor %2, %6
 # CHECK-NEXT:   %5 = xor %2, %7
-# CHECK-NEXT:   %6 = dff "t[0]" clk %8 d %4 async reset %3
-# CHECK-NEXT:   %7 = dff "t[1]" clk %8 d %5 async reset %3
+# CHECK-NEXT:   %6 = dff "t[0]" clk %8 d ~%6 async reset %3
+# CHECK-NEXT:   %7 = dff "t[1]" clk %8 d ~%7 async reset %3
 # CHECK-NEXT:   %8 = clock_gate "clock_gate_0" clk %1 en %2 te %0
 # CHECK-NEXT:   output "t" 0 %6
 # CHECK-NEXT:   output "t" 1 %7

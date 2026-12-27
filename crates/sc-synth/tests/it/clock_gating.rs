@@ -766,6 +766,10 @@ fn the_search_output_is_the_same_at_1_8_and_16_threads() {
     assert_eq!(first.1.gates, 100);
     assert_eq!(first.1.gated_bits, 800);
     assert_eq!(first.1.total(GateClass::NoHold), 8);
+    // The data rewrite is in the compared output: every gated bit is rewritten.
+    assert_eq!(first.1.rewrites.len(), 1);
+    assert_eq!(first.1.rewrites[0].bits, 800);
+    assert_eq!(first.1.rewrites[0].kept, 0);
     assert_eq!(
         note_of_notes(&first.2, "SYN1220"),
         [
@@ -851,6 +855,60 @@ fn a_second_run_of_the_search_gates_nothing_more() {
     let (s2, second) = run_opts(match_lib(), s.ir, hold_opts(3, 1000, 10));
     assert_eq!(second.report.gates, 0);
     assert_eq!(gates(&s2.ir, m).len(), 1);
+    // The first run rewrote the data under the enable, the second finds nothing to rewrite.
+    assert_eq!(first.report.rewrites[0].bits, 4);
+    assert_eq!(second.report.rewrites, Vec::new());
+}
+
+#[test]
+fn a_condition_read_outside_the_gated_bits_is_kept_and_counted() {
+    let mut d = fx();
+    let (m, x) = (d.m, d.x);
+    toggles(&mut d, "t", 4, x);
+    // A port reads the node of the condition.
+    d.ir.add_output(m, "n", 0, x).unwrap();
+    let (s, pass) = run_opts(match_lib(), d.ir, hold_opts(3, 1000, 10));
+    assert_eq!(pass.report.gates, 1);
+    assert_eq!(pass.report.rewrites[0].bits, 0);
+    assert_eq!(
+        note_of(&pass, "SYN1221"),
+        [
+            "module top: 1 hold condition nodes are not replaced by their constant in the data of the gated bits: a flop, a port, an instance pin or a gate outside those data cones reads them"
+        ]
+    );
+    let info = by_name(&s.ir, m, "t[0]");
+    assert_ne!(info.data, Lit::new(info.node, false).not());
+}
+
+#[test]
+fn a_rewrite_that_is_not_decided_is_not_applied_and_is_counted() {
+    let mut d = fx();
+    let x = d.x;
+    toggles(&mut d, "t", 4, x);
+    let m = d.m;
+    let options = ClockGateOpts {
+        prove: reproof(0),
+        ..hold_opts(3, 1000, 10)
+    };
+    let (s, pass) = run_opts(match_lib(), d.ir.clone(), options.clone());
+    assert_eq!(pass.report.gates, 1);
+    assert_eq!(
+        note_of(&pass, "SYN1225"),
+        [
+            "module top: the data of 4 gated bits is not rewritten under their enable, the rewrite was not proved (t[0], t[1], t[2], t[3])"
+        ]
+    );
+    let info = by_name(&s.ir, m, "t[0]");
+    assert_ne!(info.data, Lit::new(info.node, false).not());
+    // The same bits are rewritten when the fault takes an unproved rewrite.
+    let (s, _) = run_fault(
+        match_lib(),
+        d.ir,
+        options,
+        Some(ClockGateFault::TakeUnprovedRewrite),
+    );
+    let info = by_name(&s.ir, m, "t[0]");
+    assert_eq!(info.data, Lit::new(info.node, false).not());
 }
 
 #[test]

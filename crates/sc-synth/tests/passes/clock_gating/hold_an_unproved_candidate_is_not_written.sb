@@ -73,9 +73,16 @@ module "top" {
 # CHECK-NEXT:   %30 = and %16, %29
 # CHECK-NEXT:   %31 = xor %30, %33
 # CHECK-NEXT:   %32 = xor %30, %34
-# CHECK-NEXT:   %33 = dff "t[0]" clk %35 d %31
-# CHECK-NEXT:   %34 = dff "t[1]" clk %35 d %32
-# CHECK-NEXT:   %35 = clock_gate "clock_gate_0" clk %1 en %24 te %0
+# CHECK-NEXT:   %33 = dff "t[0]" clk %42 d %40
+# CHECK-NEXT:   %34 = dff "t[1]" clk %42 d %41
+# CHECK-NEXT:   %35 = and %11, %12
+# CHECK-NEXT:   %36 = and %13, %35
+# CHECK-NEXT:   %37 = and %14, %36
+# CHECK-NEXT:   %38 = and %15, %37
+# CHECK-NEXT:   %39 = and %16, %38
+# CHECK-NEXT:   %40 = xor %33, %39
+# CHECK-NEXT:   %41 = xor %34, %39
+# CHECK-NEXT:   %42 = clock_gate "clock_gate_0" clk %1 en %24 te %0
 # CHECK-NEXT:   output "t" 0 %33
 # CHECK-NEXT:   output "t" 1 %34
 # CHECK-NEXT: }

@@ -16,8 +16,8 @@ module "top" {
 # CHECK-NEXT:   %2 = input "x" 0
 # CHECK-NEXT:   %3 = xor %2, %5
 # CHECK-NEXT:   %4 = xor %2, %6
-# CHECK-NEXT:   %5 = dff "t[0]" clk %7 d %3
-# CHECK-NEXT:   %6 = dff "t[1]" clk %7 d %4
+# CHECK-NEXT:   %5 = dff "t[0]" clk %7 d ~%5
+# CHECK-NEXT:   %6 = dff "t[1]" clk %7 d ~%6
 # CHECK-NEXT:   %7 = clock_gate "clock_gate_0" clk %1 en %2 te %0
 # CHECK-NEXT:   output "t" 0 %5
 # CHECK-NEXT:   output "t" 1 %6

@@ -20,8 +20,8 @@ module "top" {
 # CHECK-NEXT:   %3 = input "f" 0
 # CHECK-NEXT:   %4 = xor %2, %6
 # CHECK-NEXT:   %5 = xor %2, %7
-# CHECK-NEXT:   %6 = dff "t[0]" clk %9 d %4
-# CHECK-NEXT:   %7 = dff "t[1]" clk %9 d %5
+# CHECK-NEXT:   %6 = dff "t[0]" clk %9 d ~%6
+# CHECK-NEXT:   %7 = dff "t[1]" clk %9 d ~%7
 # CHECK-NEXT:   %8 = clock_gate "cg_lat" clk %1 en %3 te %0
 # CHECK-NEXT:   %9 = clock_gate "clock_gate_0" clk %8 en %2 te %0
 # CHECK-NEXT:   output "t" 0 %6

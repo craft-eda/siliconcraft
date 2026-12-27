@@ -35,8 +35,8 @@ module "top" {
 # CHECK-NEXT:   %11 = and %7, ~%9
 # CHECK-NEXT:   %12 = xor ~%10, %14
 # CHECK-NEXT:   %13 = xor ~%11, %15
-# CHECK-NEXT:   %14 = dff "t[0]" clk %17 d %12 sync reset %2
-# CHECK-NEXT:   %15 = dff "t[1]" clk %17 d %13 sync reset %2
+# CHECK-NEXT:   %14 = dff "t[0]" clk %17 d ~%14 sync reset %2
+# CHECK-NEXT:   %15 = dff "t[1]" clk %17 d ~%15 sync reset %2
 # CHECK-NEXT:   %16 = and ~%2, %7
 # CHECK-NEXT:   %17 = clock_gate "clock_gate_0" clk %1 en ~%16 te %0
 # CHECK-NEXT:   output "t" 0 %14

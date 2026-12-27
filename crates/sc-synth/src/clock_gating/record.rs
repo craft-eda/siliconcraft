@@ -48,6 +48,17 @@ pub enum GateOp {
         /// The register whose origin the gate output takes.
         origin_of: NodeId,
     },
+    /// The data of the flops of one gate that get a found enable, simplified under that enable:
+    /// the node of the condition `c = !g` is its constant, and the data cones are rebuilt.
+    /// Made before the gates (the rebuilt nodes come first), see [`DataBit`].
+    Data {
+        /// The module.
+        m: BModuleId,
+        /// The condition `c`: the found enable `g` is `!c`.
+        c: Lit,
+        /// The flops, in element order.
+        bits: Vec<DataBit>,
+    },
     /// Flop `seq` moved behind the `gate`-th `Gate` op, keeping its own enable or not.
     Move {
         /// The flop.
@@ -59,6 +70,18 @@ pub enum GateOp {
         /// Why the flop may join the gate.
         why: Why,
     },
+}
+
+/// The data rewrite of one flop of a [`GateOp::Data`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct DataBit {
+    /// The flop.
+    pub seq: SeqId,
+    /// The new data, the rebuilt cone of the old data with the node of `c` at its constant.
+    pub d2: Lit,
+    /// The [`RelKind::Rewrite`] relation (index) that was proved; none when it was not proved,
+    /// and then the data stays (the nodes are made all the same: the replay makes them too).
+    pub rel: Option<u32>,
 }
 
 /// The enable of a gate.
@@ -105,18 +128,27 @@ pub enum RelKind {
         /// The synchronous control that wins over the enable.
         r: Lit,
     },
+    /// `(a & !r) -> b == d2`: where the found enable `a` holds and the synchronous control `r`
+    /// (`Lit::FALSE` for none) is off, the new data `d2` of a flop is its old data `b`.
+    Rewrite {
+        /// The synchronous control that wins over the enable.
+        r: Lit,
+        /// The new data.
+        d2: Lit,
+    },
 }
 
-/// A relation between literals of a module: two, and for [`RelKind::Hold`] two more.
+/// A relation between literals of a module: two, and for [`RelKind::Hold`] and
+/// [`RelKind::Rewrite`] two more.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Relation {
     /// The module.
     pub m: BModuleId,
     /// Equality or implication.
     pub kind: RelKind,
-    /// The left literal (the enable of a hold).
+    /// The left literal (the found enable of a hold or a rewrite).
     pub a: Lit,
-    /// The right literal (the data of a hold).
+    /// The right literal (the data of a hold, the old data of a rewrite).
     pub b: Lit,
 }
 
@@ -135,14 +167,16 @@ fn bad(what: String) -> Diagnostic {
     Diagnostic::new(SYN1216, what)
 }
 
-/// Applies `ops`: the OR and gate nodes are made one by one (one node per group: the serial part
-/// of the pass, edit-sized), then every move is written by one `set_dff_controls`.
+/// Applies `ops`: the OR and gate nodes and the rebuilt data cones are made one by one (one node
+/// per group, and the nodes of a cone that reads the condition: the serial part of the pass,
+/// edit-sized), then every move is written by one `set_dff_controls`.
 pub(crate) fn apply_ops(ir: &mut BitIr, ops: &[GateOp]) -> Result<(), Diagnostic> {
     let mut ors: Vec<Lit> = Vec::new();
     let mut gates: Vec<Lit> = Vec::new();
     let mut moves: Vec<(SeqId, Lit, Option<Lit>)> = Vec::new();
     for op in ops {
         match op {
+            GateOp::Data { m, c, bits } => super::rewrite::replay(ir, *m, *c, bits)?,
             GateOp::Or { m, en, srst } => {
                 let both_off = ir.and(*m, en.not(), srst.not(), None)?;
                 ors.push(both_off.not());

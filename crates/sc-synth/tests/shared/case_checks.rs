@@ -419,6 +419,60 @@ pub fn hier_same_function(before: &BitIr, after: &BitIr) -> Res<()> {
     bit_same_function(&flat(before)?, &flat(&stripped)?, false)
 }
 
+/// The data pin of a flop that the pass moved behind a gate and whose data it rewrote under the
+/// gate enable `ge`: before the pass the flop loads `d` in every cycle, after it the flop loads
+/// `ge ? d2 : q`. The two are the same function outside a synchronous control `r` that is
+/// active (the flop loads its own value then), so the pin is compared as `!r & d` before and
+/// `!r & (ge ? d2 : q)` after. A pin whose data is the same literal is left as it is. The new
+/// nodes are made in `b2` and `a2` (copies of the sides), whose cut outputs are replaced.
+fn mask_gated_data(
+    (b, a): (&BitIr, &BitIr),
+    (b2, a2): (&mut BitIr, &mut BitIr),
+    m: sc_bit::BModuleId,
+    (before, after): (&mut Cut, &mut Cut),
+) -> Res<()> {
+    let (kb, ka) = (name_key(b, m), name_key(a, m));
+    for (pb, lb) in &mut before.outputs {
+        let CutPoint::Seq { pin: SeqPin::D, .. } = *pb else {
+            continue;
+        };
+        let Some(key) = kb(pb) else { continue };
+        let Some((pa, la)) = after
+            .outputs
+            .iter_mut()
+            .find(|(q, _)| ka(q).as_deref() == Some(key.as_str()))
+        else {
+            continue;
+        };
+        let (CutPoint::Seq { seq: sb, .. }, CutPoint::Seq { seq: sa, .. }) = (*pb, *pa) else {
+            continue;
+        };
+        if *la == *lb {
+            continue;
+        }
+        let (info, now) = (b.seq_info(sb), a.seq_info(sa));
+        let gate = now
+            .clk
+            .and_then(|c| a.seq_of(c.node()))
+            .map(|g| a.seq_info(g))
+            .filter(|g| g.kind == sc_bit::NodeKind::ClockGate);
+        let Some(ge) = gate.and_then(|g| g.en) else {
+            continue;
+        };
+        let r = info.sync_ctrl.map_or(sc_bit::Lit::FALSE, |(r, _)| r);
+        let q = sc_bit::Lit::new(now.node, false);
+        let load = a2.and(m, ge, *la, None).map_err(|e| show(&e))?;
+        let keep = a2.and(m, ge.not(), q, None).map_err(|e| show(&e))?;
+        let mux = a2
+            .and(m, load.not(), keep.not(), None)
+            .map_err(|e| show(&e))?
+            .not();
+        *la = a2.and(m, r.not(), mux, None).map_err(|e| show(&e))?;
+        *lb = b2.and(m, r.not(), *lb, None).map_err(|e| show(&e))?;
+    }
+    Ok(())
+}
+
 /// The cut points that both sides have (a register that the pass removed is in the cut of the
 /// input only), paired by name and proved equal one output at a time (`check_comb`). Every
 /// output port bit of the input must be in both.
@@ -427,7 +481,10 @@ pub fn bit_same_function(before: &BitIr, after: &BitIr, gating: bool) -> Res<()>
     for m in b.modules() {
         let (ka, kb) = (name_key(b, m), name_key(a, m));
         let (mut ca, mut cb) = (comb_cut(b, m), comb_cut(a, m));
+        // The sides with the nodes of the masked data pins (gating only).
+        let (mut b2, mut a2) = (b.clone(), a.clone());
         if gating {
+            mask_gated_data((b, a), (&mut b2, &mut a2), m, (&mut ca, &mut cb))?;
             // The pass moves the enable of a register to a gate and its clock to the gate
             // output: those pins differ by design.
             let kept = |p: &(CutPoint, sc_bit::Lit)| {
@@ -465,7 +522,7 @@ pub fn bit_same_function(before: &BitIr, after: &BitIr, gating: bool) -> Res<()>
         let mut pairs = pair(&fa, &fb, &ka, &kb).map_err(|d| show(&d))?;
         // A register of the input that the pass removed is a source of the input circuit. It is
         // paired with a spare input of the result: no output of the result may depend on it.
-        let mut spare_after = a.clone();
+        let mut spare_after = a2.clone();
         for (i, p) in ca.inputs.iter().enumerate() {
             if !fa.inputs.contains(p) {
                 let lit = spare_after
@@ -481,7 +538,7 @@ pub fn bit_same_function(before: &BitIr, after: &BitIr, gating: bool) -> Res<()>
         // The output of a clock gate that the pass added is a source of the result only: it is
         // read by the clock pins, which are not compared. It is paired with a spare input that
         // the copy of the input circuit gets, so that no output may depend on it.
-        let mut spare = b.clone();
+        let mut spare = b2.clone();
         for (i, p) in cb.inputs.iter().enumerate() {
             if !fb.inputs.contains(p) {
                 let lit = spare

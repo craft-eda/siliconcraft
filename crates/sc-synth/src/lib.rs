@@ -105,8 +105,9 @@ pub use check::{
 };
 pub use clock_gate_record::{CLOCK_GATING, ClockGateRecord};
 pub use clock_gating::{
-    ClassCount, ClockGateFault, ClockGateOpts, ClockGateRefinement, ClockGating, EqualOpen,
-    GateClass, GateEn, GateOp, GateRecord, GateReport, NoModel, RelKind, Relation, Why,
+    ClassCount, ClockGateFault, ClockGateOpts, ClockGateRefinement, ClockGating, DataBit,
+    EqualOpen, GateClass, GateEn, GateOp, GateRecord, GateReport, NoModel, RelKind, Relation,
+    Rewrites, Why,
 };
 pub use codes::CODES;
 pub use csa_merge::{CsaCfg, CsaEvidence, CsaFault, CsaMerge, CsaRefinement, csa_merge};

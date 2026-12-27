@@ -32,9 +32,12 @@
 //!    `FIRST` names, not its flops).
 //! 8. The gates are numbered in module order by one walk over the gated groups, which gives
 //!    each its name and its record entries.
-//! 9. The edits are made by `record::apply_ops`: one OR node for a group whose synchronous
-//!    control wins over its enable, one gate node per group, and one `set_dff_controls` for
-//!    every moved flop.
+//! 9. With the hold search, the data of the bits that got a gate by a found enable is rewritten
+//!    under it (`rewrite`, its doc): the node of the condition is its constant, the cones are
+//!    rebuilt and each rewrite is proved. Its `Data` ops are first in the record.
+//! 10. The edits are made by `record::apply_ops`: one OR node for a group whose synchronous
+//!     control wins over its enable, one gate node per group, and one `set_dff_controls` for
+//!     every moved flop.
 //!
 //! Serial parts, all in proportion to the work the pass does and not to the design: the walk of
 //! step 8 (one step per gated group, one record entry per moved flop), the concatenation of the
@@ -56,6 +59,7 @@ mod hold;
 mod key;
 mod prove;
 mod record;
+mod rewrite;
 mod share;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,11 +76,11 @@ use crate::knobs::ClockGateKnobs;
 
 pub use check::ClockGateRefinement;
 use record::apply_ops;
-pub use record::{GateEn, GateOp, GateRecord, RelKind, Relation, Why};
+pub use record::{DataBit, GateEn, GateOp, GateRecord, RelKind, Relation, Why};
 
 use crate::codes::{
     SYN1201, SYN1202, SYN1203, SYN1204, SYN1205, SYN1206, SYN1207, SYN1208, SYN1209, SYN1210,
-    SYN1217, SYN1218, SYN1219, SYN1220, SYN1224,
+    SYN1217, SYN1218, SYN1219, SYN1220, SYN1221, SYN1224, SYN1225,
 };
 use crate::dce::BitSubject;
 use crate::map::gates::take_clock_gates_with;
@@ -271,6 +275,22 @@ pub struct GateReport {
     /// Per module (module order), the register bits that the hold search left alone because the
     /// module has no sequential model. These bits are also in the class "no enable".
     pub no_model: Vec<NoModel>,
+    /// Per module (module order), what the data rewrite did (modules it did not reach are left
+    /// out).
+    pub rewrites: Vec<Rewrites>,
+}
+
+/// What the data rewrite did in one module.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rewrites {
+    /// The module.
+    pub module: String,
+    /// The bits whose data was rewritten.
+    pub bits: u64,
+    /// The condition nodes that stay because a reader lies outside the gated bits (`SYN1221`).
+    pub kept: u64,
+    /// The bits whose rewrite was not proved and not applied (`SYN1225`) and the first names.
+    pub unproved: ClassCount,
 }
 
 /// The register bits of one module that the hold search left alone: no sequential model.
@@ -419,11 +439,17 @@ pub enum ClockGateFault {
     /// The choice of the hold search counts the cycles of a condition without the reset that
     /// opens the gate.
     CountUnmasked,
+    /// The data of the gated bits is not rewritten under their enable.
+    KeepData,
+    /// The node of a condition is replaced even when a reader lies outside the gated bits.
+    SkipCompleteCheck,
+    /// A data rewrite that was not proved is applied.
+    TakeUnprovedRewrite,
 }
 
 impl ClockGateFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [ClockGateFault; 15] = [
+    pub const ALL: [ClockGateFault; 18] = [
         ClockGateFault::WidthExclusive,
         ClockGateFault::ImpliedDropsEnable,
         ClockGateFault::TakeUnproved,
@@ -439,6 +465,9 @@ impl ClockGateFault {
         ClockGateFault::CrossRegion,
         ClockGateFault::StarveConflicts,
         ClockGateFault::CountUnmasked,
+        ClockGateFault::KeepData,
+        ClockGateFault::SkipCompleteCheck,
+        ClockGateFault::TakeUnprovedRewrite,
     ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `clock_gating.`.
@@ -460,6 +489,9 @@ impl ClockGateFault {
             ClockGateFault::CrossRegion => "cross_region",
             ClockGateFault::StarveConflicts => "starve_conflicts",
             ClockGateFault::CountUnmasked => "count_unmasked",
+            ClockGateFault::KeepData => "keep_data",
+            ClockGateFault::SkipCompleteCheck => "skip_complete_check",
+            ClockGateFault::TakeUnprovedRewrite => "take_unproved_rewrite",
         }
     }
 
@@ -526,6 +558,7 @@ impl<'a> ClockGating<'a> {
         }
         let mut open = self.report.equal_open.iter().peekable();
         let mut no_model = self.report.no_model.iter().peekable();
+        let mut rewrites = self.report.rewrites.iter().peekable();
         for (i, (module, classes)) in self.report.classes.iter().enumerate() {
             for (class, count) in classes {
                 let gates = self.gates_by_module.get(i).copied().unwrap_or(0);
@@ -539,6 +572,9 @@ impl<'a> ClockGating<'a> {
             }
             while let Some(o) = no_model.next_if(|o| o.module == *module) {
                 out.push(no_model_note(o));
+            }
+            while let Some(o) = rewrites.next_if(|o| o.module == *module) {
+                out.extend(rewrite_notes(o));
             }
         }
         out
@@ -663,6 +699,39 @@ impl<'a> ClockGating<'a> {
     }
 }
 
+/// The notes of the data rewrite of one module: the nodes that stay, the rewrites not proved.
+fn rewrite_notes(o: &Rewrites) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    if o.kept > 0 {
+        out.push(
+            Diagnostic::new(
+                SYN1221,
+                format!(
+                    "module {}: {} hold condition nodes are not replaced by their constant in the data of the gated bits: a flop, a port, an instance pin or a gate outside those data cones reads them",
+                    o.module, o.kept
+                ),
+            )
+            .with_payload(serde_json::json!({"module": o.module, "nodes": o.kept})),
+        );
+    }
+    if o.unproved.bits > 0 {
+        let (n, names) = (o.unproved.bits, names_text(&o.unproved));
+        out.push(
+            Diagnostic::new(
+                SYN1225,
+                format!(
+                    "module {}: the data of {n} gated bits is not rewritten under their enable, the rewrite was not proved ({names})",
+                    o.module
+                ),
+            )
+            .with_payload(serde_json::json!({
+                "module": o.module, "bits": n, "first": o.unproved.first,
+            })),
+        );
+    }
+    out
+}
+
 /// The note of a module whose hold search was skipped for want of a sequential model.
 fn no_model_note(o: &NoModel) -> Diagnostic {
     let (n, names) = (o.count.bits, names_text(&o.count));
@@ -679,6 +748,29 @@ fn no_model_note(o: &NoModel) -> Diagnostic {
 }
 
 impl ClockGating<'_> {
+    /// Fills `report.rewrites` from the counts of the data rewrite.
+    fn finish_rewrites(
+        &mut self,
+        ir: &sc_bit::BitIr,
+        modules: &BTreeMap<u32, rewrite::ModuleCount>,
+    ) {
+        for (&m, c) in modules {
+            self.report.rewrites.push(Rewrites {
+                module: ir.module_name(BModuleId::new(m)).to_owned(),
+                bits: c.rewritten,
+                kept: c.kept,
+                unproved: ClassCount {
+                    bits: c.unproved,
+                    first: c
+                        .first
+                        .iter()
+                        .map(|&s| ir.str(ir.seq_name(s)).to_owned())
+                        .collect(),
+                },
+            });
+        }
+    }
+
     /// Fills `report.no_model` from the counts of the bits of modules with no model.
     fn finish_no_model(&mut self, ir: &sc_bit::BitIr, counts: Counts) {
         for ((m, _), (bits, firsts)) in counts.0 {
@@ -738,7 +830,7 @@ impl ClockGating<'_> {
     .with_codes(&[
         "SYN1201", "SYN1202", "SYN1203", "SYN1204", "SYN1205", "SYN1206", "SYN1207", "SYN1208",
         "SYN1209", "SYN1210", "SYN1211", "SYN1212", "SYN1216", "SYN1217", "SYN1218", "SYN1219",
-        "SYN1220", "SYN1221", "SYN1222", "SYN1223", "SYN1224",
+        "SYN1220", "SYN1221", "SYN1222", "SYN1223", "SYN1224", "SYN1225", "SYN1226",
     ])
     .with_phases(&[
         "take",
@@ -1195,17 +1287,27 @@ impl ClockGating<'_> {
         record.relations = plan.relations;
         // Only the hold relations that a move rests on are recorded: the found enable of a bit
         // that stays ungated is no edit.
-        let mut used: Vec<u32> = record
-            .ops
-            .iter()
-            .filter_map(|op| match op {
-                GateOp::Move {
-                    why: Why::Hold { hold, .. },
-                    ..
-                } => Some(*hold - hold_base),
-                _ => None,
-            })
-            .collect();
+        let mut used: Vec<u32> = Vec::new();
+        let mut on_gate: Vec<rewrite::Gated> = Vec::new();
+        for op in &record.ops {
+            if let GateOp::Move {
+                seq,
+                why: Why::Hold { hold, .. },
+                ..
+            } = op
+            {
+                let rel = found.relations[(*hold - hold_base) as usize];
+                if let RelKind::Hold { r, .. } = rel.kind {
+                    on_gate.push(rewrite::Gated {
+                        m: rel.m,
+                        seq: *seq,
+                        g: rel.a,
+                        r,
+                    });
+                }
+                used.push(*hold - hold_base);
+            }
+        }
         used.sort_unstable();
         used.dedup();
         for op in &mut record.ops {
@@ -1226,7 +1328,21 @@ impl ClockGating<'_> {
         self.finish_classes(ir, counts, &gates);
         self.finish_open(ir, open, &open_gated);
         self.finish_no_model(ir, found.no_model);
-        apply_ops(&mut subject.ir, &record.ops)
+        // The data rewrite makes its nodes before the gates, so its ops come first.
+        let rewritten = {
+            let _phase = live.phase("rewrite");
+            let at = u32::try_from(record.relations.len()).unwrap_or(u32::MAX);
+            let opts = rewrite::RewriteOpts {
+                prove: self.opts.prove,
+                fault: self.fault,
+            };
+            rewrite::rewrite(&mut subject.ir, &on_gate, at, &opts, job)?
+        };
+        record.relations.extend(rewritten.relations);
+        self.finish_rewrites(&subject.ir, &rewritten.modules);
+        apply_ops(&mut subject.ir, &record.ops)?;
+        record.ops.splice(0..0, rewritten.ops);
+        Ok(())
     }
 }
 

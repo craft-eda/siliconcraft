@@ -13,6 +13,7 @@ module "top" {
   %8 = dff "t[1]" clk %1 d %6
   output "t" 0 %7
   output "t" 1 %8
+  output "n" 0 %4
 }
 # CHECK: sc.bit 1
 # CHECK-NEXT: module "top" {
@@ -27,4 +28,5 @@ module "top" {
 # CHECK-NEXT:   %9 = clock_gate "clock_gate_0" clk %1 en %4 te %0
 # CHECK-NEXT:   output "t" 0 %7
 # CHECK-NEXT:   output "t" 1 %8
+# CHECK-NEXT:   output "n" 0 %4
 # CHECK-NEXT: }

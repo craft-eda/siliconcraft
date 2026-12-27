@@ -70,14 +70,20 @@ struct Run {
 }
 
 fn go(ir: BitIr, min_width: u32, conflicts: u64, edit: Edit) -> Run {
-    let pass = ClockGating::new(
-        match_lib(),
+    go_with(
+        ir,
         ClockGateOpts {
             // The wrapper passes make the implied moves by hand.
             implication: false,
             ..opts(min_width)
         },
-    );
+        conflicts,
+        edit,
+    )
+}
+
+fn go_with(ir: BitIr, options: ClockGateOpts, conflicts: u64, edit: Edit) -> Run {
+    let pass = ClockGating::new(match_lib(), options);
     let check = ClockGateRefinement::new(reproof(conflicts));
     let mut gate = Corrupt { inner: pass, edit };
     let before = subject(ir);
@@ -704,4 +710,69 @@ fn a_recorded_hold_merged_by_an_equality_to_another_enable_fails() {
     let (code, msg) = r.failed();
     assert_eq!(code, "SYN1211");
     assert!(msg.contains("enable along its new clock"), "{msg}");
+}
+
+/// Four flops with no enable that toggle with `x`: the hold search gates them by `x` and
+/// rewrites their data to the complement of their output.
+fn toggling() -> Fx {
+    let mut d = fx();
+    let (clk, x, m) = (d.clk, d.x, d.m);
+    for i in 0..4 {
+        let seq = d.flop(&format!("t[{i}]"), clk, None);
+        let q = Lit::new(d.ir.seq_info(seq).node, false);
+        let t = d.ir.xor(m, x, q, None).unwrap();
+        d.ir.set_seq_data(seq, t).unwrap();
+    }
+    d
+}
+
+fn hold_options() -> ClockGateOpts {
+    ClockGateOpts {
+        hold: true,
+        ..opts(3)
+    }
+}
+
+#[test]
+fn a_data_rewrite_passes_its_self_check() {
+    let r = go_with(toggling().ir, hold_options(), 1000, keep());
+    r.result.as_ref().unwrap();
+    assert_eq!(r.check.undecided(), 0);
+    let info = by_name(&r.after.ir, top(), "t[0]");
+    assert_eq!(info.data, Lit::new(info.node, false).not());
+    assert_eq!(r.gate.inner.report.rewrites[0].bits, 4);
+}
+
+#[test]
+fn a_data_rewrite_whose_relation_names_another_reset_fails_check_4() {
+    let e = toggling().e;
+    let edit: Edit = Box::new(move |_, rec| {
+        for r in &mut rec.relations {
+            if let RelKind::Rewrite { d2, .. } = r.kind {
+                r.kind = RelKind::Rewrite { r: e, d2 };
+            }
+        }
+    });
+    let r = go_with(toggling().ir, hold_options(), 1000, edit);
+    let (code, msg) = r.failed();
+    assert_eq!(code, "SYN1211");
+    assert_eq!(
+        msg,
+        "pass clock_gate: register t[0]: the data rewrite does not rest on its relation"
+    );
+}
+
+#[test]
+fn a_data_rewrite_of_a_bit_with_a_wrong_new_literal_is_not_the_replay() {
+    let edit: Edit = Box::new(|_, rec| {
+        for op in &mut rec.ops {
+            if let GateOp::Data { bits, .. } = op {
+                bits[0].d2 = Lit::TRUE;
+            }
+        }
+    });
+    let r = go_with(toggling().ir, hold_options(), 1000, edit);
+    let (code, msg) = r.failed();
+    assert_eq!(code, "SYN1211");
+    assert!(msg.contains("the record cannot be applied"), "{msg}");
 }

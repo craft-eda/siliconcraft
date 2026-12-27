@@ -53,8 +53,10 @@ pub(crate) enum Probe {
 pub(crate) fn cone_cost(ir: &BitIr, rel: &Relation) -> u64 {
     let mut seen: SortedSet<NodeId> = SortedSet::new();
     let mut stack = vec![rel.a.node(), rel.b.node()];
-    if let RelKind::Hold { q, r } = rel.kind {
-        stack.extend([q.node(), r.node()]);
+    match rel.kind {
+        RelKind::Hold { q, r } => stack.extend([q.node(), r.node()]),
+        RelKind::Rewrite { r, d2 } => stack.extend([d2.node(), r.node()]),
+        _ => {}
     }
     while let Some(n) = stack.pop() {
         if !seen.insert(n) {
@@ -273,8 +275,14 @@ impl<'a> SatCone<'a> {
         restrict: bool,
         job: &Job,
     ) -> Result<(Verdict, Option<bool>), Diagnostic> {
-        if let RelKind::Hold { q, r } = rel.kind {
-            return self.prove_hold(rel, (q, r), budget, restrict, job);
+        match rel.kind {
+            RelKind::Hold { q, r } => {
+                return self.prove_hold(rel, (q, r, false), budget, restrict, job);
+            }
+            RelKind::Rewrite { r, d2 } => {
+                return self.prove_hold(rel, (d2, r, true), budget, restrict, job);
+            }
+            _ => {}
         }
         let sa = self.lit(rel.a)?;
         let sb = self.lit(rel.b)?;
@@ -300,7 +308,9 @@ impl<'a> SatCone<'a> {
         }
         let res = match rel.kind {
             RelKind::Implies => self.c.solver_mut().solve(&[sa, !sb], budget, job)?,
-            RelKind::Hold { .. } => unreachable!("a hold is proved by `prove_hold`"),
+            RelKind::Hold { .. } | RelKind::Rewrite { .. } => {
+                unreachable!("a hold or a rewrite is proved by `prove_hold`")
+            }
             RelKind::Equal => {
                 let q = self.c.differ(sa, sb);
                 let r = self.c.solver_mut().solve(&[q], budget, job)?;
@@ -333,13 +343,14 @@ impl<'a> SatCone<'a> {
     }
 
     /// Checks the hold `(!g & !r) -> d == q` of `rel` (`g` is `rel.a`, `d` is `rel.b`): asks for
-    /// `!g & !r & (d ^ q)` under the budget. An unsatisfiable answer keeps the clause that
+    /// `!g & !r & (d ^ q)` under the budget. With `on` (a rewrite `(g & !r) -> d2 == d`, the
+    /// second literal is `d2`) it asks for `g & !r & (d ^ d2)`. An unsatisfiable answer keeps the clause that
     /// forbids it on the solver, as `Cgt_CheckImplication` does. On `Verdict::Refuted` the value
     /// returned with it is the value of `d` in the counterexample.
     fn prove_hold(
         &mut self,
         rel: &Relation,
-        (q, r): (Lit, Lit),
+        (q, r, on): (Lit, Lit, bool),
         budget: Budget,
         restrict: bool,
         job: &Job,
@@ -348,8 +359,11 @@ impl<'a> SatCone<'a> {
         let (sq, sr) = (self.lit(q)?, self.lit(r)?);
         self.queries += 1;
         let diff = self.c.differ(sd, sq);
-        // The query is unsatisfiable by one literal: `g` on, `r` on, or `d == q`.
-        if sg == self.tru() || sr == self.tru() || diff == !self.tru() {
+        // The enable literal the query asks for: off for a hold, on for a rewrite.
+        let ask = if on { sg } else { !sg };
+        // The query is unsatisfiable by one literal: the enable the other way, `r` on, or
+        // `d == q`.
+        if ask == !self.tru() || sr == self.tru() || diff == !self.tru() {
             return Ok((Verdict::Holds, None));
         }
         let roots = [rel.a, rel.b, q, r];
@@ -365,10 +379,10 @@ impl<'a> SatCone<'a> {
             self.c.solver_mut().lift_decisions();
             self.restricted = false;
         }
-        let res = self.c.solver_mut().solve(&[!sg, !sr, diff], budget, job)?;
+        let res = self.c.solver_mut().solve(&[ask, !sr, diff], budget, job)?;
         Ok(match res {
             SatResult::Unsat(_) => {
-                self.c.solver_mut().add_clause(&[sg, sr, !diff]);
+                self.c.solver_mut().add_clause(&[!ask, sr, !diff]);
                 (Verdict::Holds, None)
             }
             SatResult::Exhausted => (Verdict::Undecided, None),
