@@ -1270,8 +1270,10 @@ fn split_placed_n(
             .to_vec(),
         ),
     );
-    // One flat resistance for the wires (the mean of the vertical layers of the kit), at which
-    // a split is the move that wins on this net and its buffer stays after the placement.
+    // The scenario is one of an explicit wire resistance: one flat rate (the mean of the
+    // vertical layers of the kit), at which a split is the move that wins on this net and its
+    // buffer stays after the placement. With the resistance per segment of the layers the
+    // repair of this net ends without a split.
     knob(
         &mut c,
         "wire.signal_r_kohm_per_um",

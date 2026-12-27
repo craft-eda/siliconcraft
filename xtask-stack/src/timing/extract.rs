@@ -204,47 +204,77 @@ pub fn max_elmore(net: &Net, pin_cap: &BTreeMap<String, f64>) -> Option<f64> {
             cap[i] += c;
         }
     }
-    let n = ids.len();
+    let tree = rooted(ids.len(), &edges).ok()?;
+    let at: Vec<usize> = sinks
+        .iter()
+        .map(|&s| Some(tree.new_of[s]).filter(|&k| k != usize::MAX))
+        .collect::<Option<_>>()?;
+    let mut c = vec![0.0; tree.parent.len()];
+    for (old, &new) in tree.new_of.iter().enumerate() {
+        if new != usize::MAX {
+            c[new] = cap[old];
+        }
+    }
+    let (_, delay) = sc_core::rc::elmore(&tree.parent, &tree.r, &c);
+    at.iter().map(|&s| delay[s]).reduce(f64::max)
+}
+
+/// The resistors of a net read as a tree from node 0, the driver, breadth first: a parent has a
+/// lower index than its children, the form [`sc_core::rc::elmore`] takes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rooted {
+    /// The parent of each node of the tree; the root's is itself.
+    pub parent: Vec<u32>,
+    /// The resistance in kOhm from the parent to the node; 0 for the root.
+    pub r: Vec<f64>,
+    /// The node of the tree for each node of the net, `usize::MAX` for one the driver does not
+    /// reach.
+    pub new_of: Vec<usize>,
+}
+
+/// The resistors among the nodes the driver reaches do not form a tree: a second way to a node,
+/// or a resistor from a node to itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Loop;
+
+/// The tree of the resistors `edges` (two nodes below `n` and kOhm) from node 0.
+///
+/// # Errors
+/// [`Loop`] when the part the driver reaches has a loop.
+pub fn rooted(n: usize, edges: &[(usize, usize, f64)]) -> std::result::Result<Rooted, Loop> {
     let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
-    for &(a, b, r) in &edges {
+    for &(a, b, r) in edges {
         adj[a].push((b, r));
         adj[b].push((a, r));
     }
-    // Preorder from the driver; a second way to a node is a loop.
-    let mut parent = vec![usize::MAX; n];
-    let mut r_up = vec![0.0; n];
-    let mut order = vec![0];
-    parent[0] = 0;
-    let mut k = 0;
-    while k < order.len() {
-        let v = order[k];
-        let mut back = 0;
-        for &(u, r) in &adj[v] {
-            if u == parent[v] && back == 0 && v != 0 {
-                back += 1;
-                continue;
+    let mut new_of = vec![usize::MAX; n];
+    let mut order = vec![0_usize];
+    let (mut parent, mut r) = (vec![0_u32], vec![0.0_f64]);
+    if n > 0 {
+        new_of[0] = 0;
+    }
+    let mut head = 0;
+    while head < order.len() && n > 0 {
+        let u = order[head];
+        for &(v, res) in &adj[u] {
+            if new_of[v] == usize::MAX {
+                new_of[v] = order.len();
+                order.push(v);
+                parent.push(u32::try_from(head).map_err(|_| Loop)?);
+                r.push(res);
             }
-            if parent[u] != usize::MAX {
-                return None;
-            }
-            parent[u] = v;
-            r_up[u] = r;
-            order.push(u);
         }
-        k += 1;
+        head += 1;
     }
-    if sinks.iter().any(|&s| parent[s] == usize::MAX) {
-        return None;
+    // A tree has one resistor less than the nodes it reaches.
+    let reached = edges
+        .iter()
+        .filter(|e| new_of[e.0] != usize::MAX && new_of[e.1] != usize::MAX)
+        .count();
+    if reached + 1 != order.len() {
+        return Err(Loop);
     }
-    let mut down = cap.clone();
-    for &v in order.iter().skip(1).rev() {
-        down[parent[v]] += down[v];
-    }
-    let mut delay = vec![0.0; n];
-    for &v in order.iter().skip(1) {
-        delay[v] = delay[parent[v]] + r_up[v] * down[v];
-    }
-    sinks.iter().map(|&s| delay[s]).reduce(f64::max)
+    Ok(Rooted { parent, r, new_of })
 }
 
 #[cfg(test)]

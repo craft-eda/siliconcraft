@@ -93,8 +93,8 @@ pub struct WireCtx {
     /// (the factor 1, with the note `TIM0449`).
     pub detour: Option<std::sync::Arc<Detour>>,
     /// The notes of the wire knobs, given by the timer at its build: a kit with no table
-    /// (`TIM0442`), no detour factors (`TIM0449`), and the warning of cut layers with no
-    /// resistance in the via stacks (`TIM0456`).
+    /// (`TIM0442`), no detour factors (`TIM0449`), and the warnings of the via stacks: cut layers
+    /// with no resistance (`TIM0456`), no cut layer between two layers (`TIM0459`).
     pub notes: Vec<Diagnostic>,
     /// The density term of the capacitance of signal wires (`wire.signal_c_slope_ff`): the
     /// slope and the map of the timer, `None` without a slope. Set when the timer has built the
@@ -380,8 +380,8 @@ pub fn wire_ctx(
     let (rh, rv, via) = if let Some(r) = r_given {
         (r, r, NO_VIA)
     } else {
-        let (s, warning) = segment_r(&first.layers, signal_range, SIGNAL_RANGE)?;
-        notes.extend(warning);
+        let (s, warnings) = segment_r(&first.layers, signal_range, SIGNAL_RANGE)?;
+        notes.extend(warnings);
         (s.h, s.v, s.via)
     };
     let mut unit = UnitRc {

@@ -14,8 +14,9 @@ use sc_api::diag::Diagnostic;
 use sc_db::library::{Direction, Layer, LayerKind};
 
 use crate::codes::{
-    LAYER_NO_RC, LAYER_RANGE_COUNT, LAYER_RANGE_ORDER, LAYER_RANGE_UNKNOWN, NO_DIRECTION_LAYER,
-    SEGMENT_LAYER_NO_R, SEGMENT_NO_LAYER, VIA_NO_R, WIRE_RC_AND_RANGE, WIRE_RC_HALF, WIRE_RC_RANGE,
+    LAYER_NO_RC, LAYER_RANGE_COUNT, LAYER_RANGE_ORDER, LAYER_RANGE_UNKNOWN, NO_CUT_LAYER,
+    NO_DIRECTION_LAYER, SEGMENT_LAYER_NO_R, SEGMENT_NO_LAYER, VIA_NO_R, WIRE_RC_AND_RANGE,
+    WIRE_RC_HALF, WIRE_RC_RANGE,
 };
 
 /// The unit resistance (kOhm per um) and capacitance (fF per um) of each direction, the via
@@ -83,8 +84,9 @@ pub struct SegmentR {
 /// the pins (the rule of the routing estimate, which takes every pin on the lowest routing
 /// layer). A via stack is the sum of the resistance of one cut of every cut layer between its
 /// two routing layers. A cut layer of a stack that has no resistance in the library counts 0
-/// and is named in the warning `TIM0456`, the second value. `knob` names the range in the
-/// messages.
+/// and is named in the warning `TIM0456`; two layers of a stack with no cut layer between them
+/// in the library give a stack of 0 and the warning `TIM0459`. The warnings are the second
+/// value. `knob` names the range in the messages.
 ///
 /// # Errors
 /// `TIM0416` and `TIM0417` for the range; `TIM0458` when the layers in use lack a direction;
@@ -93,7 +95,7 @@ pub fn segment_r(
     layers: &[Layer],
     range: Option<(&str, &str)>,
     knob: &str,
-) -> Result<(SegmentR, Option<Diagnostic>), Diagnostic> {
+) -> Result<(SegmentR, Vec<Diagnostic>), Diagnostic> {
     // The positions of the routing layers in `layers`, from the lowest.
     let routing: Vec<usize> = (0..layers.len())
         .filter(|&i| layers[i].kind == LayerKind::Routing)
@@ -146,31 +148,53 @@ pub fn segment_r(
             )
         })
     };
-    // The stack between two positions: one cut of every cut layer between them. A cut layer
-    // without a resistance counts 0 and is named in the warning.
+    let pin = routing.first().copied().unwrap_or(h.min(v));
+    let (via, warnings) = stacks(layers, pin, h, v);
+    Ok((
+        SegmentR {
+            h: rate(h)?,
+            v: rate(v)?,
+            via,
+        },
+        warnings,
+    ))
+}
+
+/// The via stacks between the positions `pin`, `h` and `v` of `layers` (the pin layer and the
+/// layers of the horizontal and the vertical wires), with their warnings. A stack is one cut of
+/// every cut layer between its two positions. A cut layer without a resistance counts 0
+/// (`TIM0456`), and two positions with no cut layer between them give a stack of 0
+/// (`TIM0459`).
+fn stacks(layers: &[Layer], pin: usize, h: usize, v: usize) -> (Vias, Vec<Diagnostic>) {
     let mut missing: Vec<&str> = Vec::new();
+    let mut no_cut: Vec<(usize, usize)> = Vec::new();
     let mut stack = |a: usize, b: usize| -> f64 {
         let (lo, hi) = (a.min(b), a.max(b));
         let mut sum = 0.0;
+        let mut cuts = 0;
         for l in &layers[lo..hi] {
             if l.kind != LayerKind::Cut {
                 continue;
             }
+            cuts += 1;
             match l.via_r_kohm {
                 Some(r) => sum += r,
                 None if missing.contains(&l.name.as_str()) => {}
                 None => missing.push(&l.name),
             }
         }
+        if lo != hi && cuts == 0 && !no_cut.contains(&(lo, hi)) {
+            no_cut.push((lo, hi));
+        }
         sum
     };
-    let pin = routing.first().copied().unwrap_or(h.min(v));
     let via = Vias {
         pin: [stack(pin, h), stack(pin, v)],
         bend: stack(h, v),
     };
-    let warning = (!missing.is_empty()).then(|| {
-        Diagnostic::new(
+    let mut warnings = Vec::new();
+    if !missing.is_empty() {
+        warnings.push(Diagnostic::new(
             VIA_NO_R,
             format!(
                 "the via stacks of the signal wires, from the pin layer `{}` to `{}` \
@@ -181,16 +205,23 @@ pub fn segment_r(
                 layers[v].name,
                 missing.join(", ")
             ),
-        )
-    });
-    Ok((
-        SegmentR {
-            h: rate(h)?,
-            v: rate(v)?,
-            via,
-        },
-        warning,
-    ))
+        ));
+    }
+    if !no_cut.is_empty() {
+        let pairs: Vec<String> = no_cut
+            .iter()
+            .map(|&(lo, hi)| format!("`{}` and `{}`", layers[lo].name, layers[hi].name))
+            .collect();
+        warnings.push(Diagnostic::new(
+            NO_CUT_LAYER,
+            format!(
+                "the library has no cut layer between routing layers of the signal wires, so \
+                 the via stack between them counts 0 kOhm: {}",
+                pairs.join(", ")
+            ),
+        ));
+    }
+    (via, warnings)
 }
 
 /// The position of `layer`, an element of `layers`, in it.
@@ -643,8 +674,8 @@ mod tests {
 
     #[test]
     fn the_segments_take_the_lowest_layer_of_each_direction_above_the_pins() {
-        let (s, warning) = segment_r(&cut_stack(), None, KNOB).unwrap();
-        assert_eq!(warning, None);
+        let (s, warnings) = segment_r(&cut_stack(), None, KNOB).unwrap();
+        assert_eq!(warnings, Vec::new());
         // l1 and l2; the pins are on l0.
         assert_eq!((s.h, s.v), (0.3, 0.5));
         assert_eq!(s.via.pin, [0.009, 0.009 + 0.0045]);
@@ -671,10 +702,11 @@ mod tests {
     fn a_cut_layer_without_resistance_counts_zero_with_the_warning_tim0456() {
         let mut s = cut_stack();
         s[3].via_r_kohm = None;
-        let (r, warning) = segment_r(&s, None, KNOB).unwrap();
+        let (r, mut warnings) = segment_r(&s, None, KNOB).unwrap();
         // The stack to l2 and the bend pass c1: they count the rest.
         assert_eq!((r.via.pin, r.via.bend), ([0.009, 0.009], 0.0));
-        let w = warning.unwrap();
+        assert_eq!(warnings.len(), 1);
+        let w = warnings.remove(0);
         assert_eq!(*w.code(), VIA_NO_R);
         assert_eq!(w.severity(), sc_api::diag::Severity::Warning);
         assert_eq!(
@@ -686,7 +718,37 @@ mod tests {
         // A cut layer above the layers of the segments is not read.
         let mut s = cut_stack();
         s[5].via_r_kohm = None;
-        assert_eq!(segment_r(&s, None, KNOB).unwrap().1, None);
+        assert_eq!(segment_r(&s, None, KNOB).unwrap().1, Vec::new());
+    }
+
+    #[test]
+    fn routing_layers_with_no_cut_layer_between_them_are_tim0459() {
+        // The cut layer between l1 and l2 is not in the library: the bend and the upper part
+        // of the stack to l2 count 0, with a warning that names the pairs.
+        let mut s = cut_stack();
+        s.remove(3);
+        let (r, warnings) = segment_r(&s, None, KNOB).unwrap();
+        assert_eq!((r.via.pin, r.via.bend), ([0.009, 0.009], 0.0));
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(*warnings[0].code(), NO_CUT_LAYER);
+        assert_eq!(warnings[0].severity(), sc_api::diag::Severity::Warning);
+        assert_eq!(
+            warnings[0].message,
+            "the library has no cut layer between routing layers of the signal wires, so the \
+             via stack between them counts 0 kOhm: `l1` and `l2`"
+        );
+        // Two cut layers between two routing layers are both in the stack.
+        let mut s = cut_stack();
+        let mut extra = s[1].clone();
+        extra.name = "c0b".to_owned();
+        extra.via_r_kohm = Some(0.001);
+        s.insert(2, extra);
+        let (r, warnings) = segment_r(&s, None, KNOB).unwrap();
+        assert_eq!(r.via.pin[0], 0.009 + 0.001);
+        assert_eq!(warnings, Vec::new());
+        // One routing layer: no layer above the pins.
+        let e = segment_r(&cut_stack()[..1], None, KNOB).unwrap_err();
+        assert_eq!(*e.code(), SEGMENT_NO_LAYER);
     }
 
     #[test]

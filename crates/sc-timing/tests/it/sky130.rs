@@ -378,7 +378,11 @@ fn the_sky130_kit_takes_the_resistance_of_its_lowest_layers_and_the_sink_stub() 
         ..WireKnobs::default()
     };
     let ctx = wire_ctx(set(), &tk, &range).unwrap();
-    assert!(ctx.c_table.is_none());
+    assert!(
+        ctx.c_table.is_none() && only_the_slope_note(&ctx),
+        "{:?}",
+        ctx.notes
+    );
     assert_eq!((ctx.unit.h.0, ctx.unit.v.0), (layer("met3"), layer("met2")));
 }
 

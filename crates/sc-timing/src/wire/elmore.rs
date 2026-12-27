@@ -62,13 +62,15 @@ impl RcTree {
     ///   straight run, pin or not, cuts no segment and costs nothing.
     /// - The driver pin is joined to its wires by the stack from the pin layer to the layer of
     ///   the first segment that leaves it (`Vias::pin`), one node below the driver that every
-    ///   edge out of the driver starts from, so the stack lies on the path of every sink.
+    ///   edge with a length out of the driver (or out of a node at its place, which an edge
+    ///   with no length reaches) starts from, so the stack lies on the path of every sink.
+    /// - Two branches that leave one node in the other direction each pay their own stack.
     /// - Each sink pin is joined to the wire that reaches its place by the stack from the layer
     ///   of that wire down to the pin layer, on its own path only (the leaf below).
     ///
     /// An edge with no length has no resistance and no via, and a pin that no wire reaches (it
     /// lies on the driver) has no stack. The resistance of an edge is the sum of its segments
-    /// and vias; its capacitance is split between its two nodes as before.
+    /// and vias; its capacitance is split between its two nodes.
     ///
     /// With via stacks or a stub capacitance (`UnitRc::sink_c`, not 0), each sink (the tree
     /// nodes `1..pin_caps_ff.len()`) gets one more node after all others: a leaf below the
@@ -84,28 +86,23 @@ impl RcTree {
     #[allow(clippy::many_single_char_names, reason = "the symbols of the paper")]
     pub fn build(tree: &Tree, unit: &UnitRc, dbu_per_um: f64, pin_caps_ff: &[f64]) -> RcTree {
         let n = tree.nodes.len();
-        let mut node = vec![u32::MAX; n];
-        let mut parent = Vec::with_capacity(n);
-        let mut r = Vec::with_capacity(n);
-        let mut c = Vec::with_capacity(n);
-        let mut edge_c = Vec::with_capacity(n);
-        let mut pin_c = Vec::with_capacity(n);
+        let mut t = RcTree {
+            parent: Vec::with_capacity(n),
+            r: Vec::with_capacity(n),
+            c: Vec::with_capacity(n),
+            edge_c: Vec::with_capacity(n),
+            pin_c: Vec::with_capacity(n),
+            node: vec![u32::MAX; n],
+        };
         if n == 0 {
-            return RcTree {
-                parent,
-                r,
-                c,
-                edge_c,
-                pin_c,
-                node,
-            };
+            return t;
         }
-        node[0] = 0;
-        parent.push(0);
-        r.push(0.0);
-        c.push(0.0);
-        edge_c.push(0.0);
-        pin_c.push(0.0);
+        t.node[0] = 0;
+        t.parent.push(0);
+        t.r.push(0.0);
+        t.c.push(0.0);
+        t.edge_c.push(0.0);
+        t.pin_c.push(0.0);
         let vias = !unit.via.is_none();
         // The direction (0 horizontal, 1 vertical) of the wire that arrives at each tree node;
         // `NO_DIR` for the driver and for a node that no wire with a length reaches.
@@ -114,7 +111,7 @@ impl RcTree {
         // leaves the driver, and the direction of the first segment there.
         let mut top: Option<(u32, u8)> = None;
         for &(p, ch) in &tree.edges {
-            let mut pp = node[p as usize];
+            let mut pp = t.node[p as usize];
             assert!(pp != u32::MAX, "edge from a node that no edge reached");
             let (a, b) = (tree.nodes[p as usize], tree.nodes[ch as usize]);
             let (dx, dy) = lengths_um(a, b, dbu_per_um);
@@ -122,18 +119,13 @@ impl RcTree {
             let ec = unit.h.1 * dx + unit.v.1 * dy;
             if vias {
                 let mut from = arrives[p as usize];
-                if from == NO_DIR && p == 0 && (dx > 0.0 || dy > 0.0) {
-                    // The first wire out of the driver: the stack up from the pin layer, as a
-                    // node that every wire out of the driver starts from.
+                if from == NO_DIR && (dx > 0.0 || dy > 0.0) {
+                    // A wire out of the driver, or out of a node at the place of the driver
+                    // (no wire reaches it): the stack up from the pin layer, as one node that
+                    // every such wire starts from.
                     let (at, dir) = *top.get_or_insert_with(|| {
                         let first = u8::from(dx <= 0.0);
-                        let id = u32::try_from(parent.len()).unwrap_or(u32::MAX);
-                        parent.push(0);
-                        r.push(unit.via.pin[usize::from(first)]);
-                        c.push(0.0);
-                        edge_c.push(0.0);
-                        pin_c.push(0.0);
-                        (id, first)
+                        (t.add(0, unit.via.pin[usize::from(first)], 0.0), first)
                     });
                     pp = at;
                     from = dir;
@@ -142,27 +134,15 @@ impl RcTree {
                 er += stacks;
                 arrives[ch as usize] = to;
             }
-            let id = u32::try_from(parent.len()).unwrap_or(u32::MAX);
-            node[ch as usize] = id;
-            parent.push(pp);
-            r.push(er);
-            c.push(0.5 * ec);
-            edge_c.push(ec);
-            pin_c.push(0.0);
-            c[pp as usize] += 0.5 * ec;
+            let id = t.add(pp, er, ec);
+            t.node[ch as usize] = id;
         }
         // The leaf of each sink pin, from the place of the pin in the tree, which takes the pin.
         // The place stays a node of the tree (a sink that is also a branch point keeps its
         // branches there), so the stack down to a pin is only on the path to that pin.
-        let sc = unit.sink_c;
-        if vias || sc != 0.0 {
-            for (i, slot) in node
-                .iter_mut()
-                .enumerate()
-                .take(pin_caps_ff.len().min(n))
-                .skip(1)
-            {
-                let at = *slot;
+        if vias || unit.sink_c != 0.0 {
+            for i in 1..pin_caps_ff.len().min(n) {
+                let at = t.node[i];
                 if at == u32::MAX {
                     continue;
                 }
@@ -170,31 +150,31 @@ impl RcTree {
                     Some(&d) if d != NO_DIR => unit.via.pin[usize::from(d)],
                     _ => 0.0,
                 };
-                let id = u32::try_from(parent.len()).unwrap_or(u32::MAX);
-                *slot = id;
-                parent.push(at);
-                r.push(sr);
-                c.push(0.5 * sc);
-                edge_c.push(sc);
-                pin_c.push(0.0);
-                c[at as usize] += 0.5 * sc;
+                let id = t.add(at, sr, unit.sink_c);
+                t.node[i] = id;
             }
         }
         for (i, &cap) in pin_caps_ff.iter().enumerate().take(n) {
-            let id = node[i];
+            let id = t.node[i];
             if id != u32::MAX {
-                c[id as usize] += cap;
-                pin_c[id as usize] += cap;
+                t.c[id as usize] += cap;
+                t.pin_c[id as usize] += cap;
             }
         }
-        RcTree {
-            parent,
-            r,
-            c,
-            edge_c,
-            pin_c,
-            node,
-        }
+        t
+    }
+
+    /// Adds a node below `parent`, joined by an edge of the resistance `r` (kOhm) and the wire
+    /// capacitance `ec` (fF), which is split between the two nodes; returns the node.
+    fn add(&mut self, parent: u32, r: f64, ec: f64) -> u32 {
+        let id = u32::try_from(self.parent.len()).unwrap_or(u32::MAX);
+        self.parent.push(parent);
+        self.r.push(r);
+        self.c.push(0.5 * ec);
+        self.edge_c.push(ec);
+        self.pin_c.push(0.0);
+        self.c[parent as usize] += 0.5 * ec;
+        id
     }
 
     /// The number of nodes.
@@ -244,22 +224,19 @@ const NO_DIR: u8 = u8::MAX;
 /// in at its end.
 ///
 /// The edge runs the part in the direction of arrival first. It pays the stack between the two
-/// layers when it leaves in the other direction and when it has both parts (a bend). From a
-/// node that no wire reaches it starts at the pin there, with the stack up from the pin layer,
-/// and runs its horizontal part first. An edge with no length has no via and keeps `from`.
+/// layers when it leaves in the other direction and when it has both parts (a bend). An edge
+/// with no length has no via and keeps `from`; an edge with a length has a direction of
+/// arrival (the caller gives a wire out of the driver the direction of the driver stack).
 fn edge_vias(via: &Vias, from: u8, dx: f64, dy: f64) -> (f64, u8) {
     let (across, up) = (dx > 0.0, dy > 0.0);
     if !across && !up {
         return (0.0, from);
     }
+    debug_assert!(
+        from != NO_DIR,
+        "a wire with a length and no direction of arrival"
+    );
     let mut r = 0.0;
-    let from = if from == NO_DIR {
-        let first = u8::from(!across);
-        r += via.pin[usize::from(first)];
-        first
-    } else {
-        from
-    };
     let (first, bend) = match (across, up) {
         (true, true) => (from, true),
         (true, false) => (0, false),
@@ -603,6 +580,66 @@ mod tests {
         assert_eq!(rc.parent.iter().filter(|&&q| q == 0).count(), 2);
         close(path_r(&rc, rc.node[1] as usize), 0.03 + 0.02 + 0.03);
         close(path_r(&rc, rc.node[2] as usize), 0.03 + 0.02 + 0.08 + 0.01);
+    }
+
+    #[test]
+    fn wires_out_of_a_node_at_the_driver_share_the_stack_of_the_driver() {
+        // Sink a lies on the driver; b is 10 um to the right of a, c 20 um above the driver.
+        let tree = Tree {
+            nodes: vec![p(0, 0), p(0, 0), p(10_000, 0), p(0, 20_000)],
+            edges: vec![(0, 1), (1, 2), (0, 3)],
+        };
+        let rc = RcTree::build(&tree, &via_unit(), 1000.0, &[0.0, 1.0, 1.0, 1.0]);
+        // One stack below the driver, to the horizontal layer of the first wire.
+        assert_eq!(rc.r.iter().filter(|&&r| r == 0.03).count(), 2, "{:?}", rc.r);
+        let top = rc.parent[rc.parent[rc.node[2] as usize] as usize];
+        assert_eq!((rc.parent[top as usize], rc.r[top as usize]), (0, 0.03));
+        close(path_r(&rc, rc.node[2] as usize), 0.03 + 0.02 + 0.03);
+        // The vertical wire starts at the same node and pays the stack between the layers.
+        close(path_r(&rc, rc.node[3] as usize), 0.03 + 0.02 + 0.08 + 0.01);
+        assert_eq!(rc.parent[rc.parent[rc.node[3] as usize] as usize], top);
+        // The sink on the driver has no wire and no stack.
+        close(path_r(&rc, rc.node[1] as usize), 0.0);
+    }
+
+    #[test]
+    fn an_edge_with_no_length_keeps_the_direction_of_arrival() {
+        // Sink b lies on sink a, 10 um to the right of the driver: both land from the
+        // horizontal layer, and the wire on to c (20 um up) pays the stack between the layers.
+        let tree = Tree {
+            nodes: vec![p(0, 0), p(10_000, 0), p(10_000, 0), p(10_000, 20_000)],
+            edges: vec![(0, 1), (1, 2), (2, 3)],
+        };
+        let rc = RcTree::build(&tree, &via_unit(), 1000.0, &[0.0, 1.0, 1.0, 1.0]);
+        close(path_r(&rc, rc.node[1] as usize), 0.03 + 0.02 + 0.03);
+        close(path_r(&rc, rc.node[2] as usize), 0.03 + 0.02 + 0.03);
+        close(
+            path_r(&rc, rc.node[3] as usize),
+            0.03 + 0.02 + 0.02 + 0.08 + 0.01,
+        );
+    }
+
+    #[test]
+    fn a_cross_pays_one_stack_for_each_branch() {
+        // A horizontal trunk through s (10,0) to b (20,0), with a up and c down from s.
+        let tree = Tree {
+            nodes: vec![
+                p(0, 0),
+                p(10_000, 10_000),
+                p(20_000, 0),
+                p(10_000, -10_000),
+                p(10_000, 0),
+            ],
+            edges: vec![(0, 4), (4, 1), (4, 2), (4, 3)],
+        };
+        let rc = RcTree::build(&tree, &via_unit(), 1000.0, &[0.0, 1.0, 1.0, 1.0]);
+        for k in [1, 3] {
+            close(
+                path_r(&rc, rc.node[k] as usize),
+                0.03 + 0.02 + 0.02 + 0.04 + 0.01,
+            );
+        }
+        close(path_r(&rc, rc.node[2] as usize), 0.03 + 0.04 + 0.03);
     }
 
     #[test]

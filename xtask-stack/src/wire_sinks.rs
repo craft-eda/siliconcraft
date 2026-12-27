@@ -125,34 +125,9 @@ pub fn sinks(net: &SpefNet, pin_ff: f64) -> std::result::Result<Sinks, Skip> {
         .iter()
         .map(|c| (of(node_name(&c.a), &mut id), c.ff))
         .collect();
-    let n = id.len();
-    if edges.len() + 1 > n {
-        return Err(Skip::Loop);
-    }
-    let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
-    for &(a, b, r) in &edges {
-        adj[a].push((b, r));
-        adj[b].push((a, r));
-    }
-    // Breadth first from the driver: a parent gets a lower index than its children.
-    let mut new_of = vec![usize::MAX; n];
-    let mut order = vec![0_usize];
-    let (mut parent, mut r) = (vec![0_u32], vec![0.0_f64]);
-    new_of[0] = 0;
-    let mut head = 0;
-    while head < order.len() {
-        let u = order[head];
-        for &(v, res) in &adj[u] {
-            if new_of[v] == usize::MAX {
-                new_of[v] = order.len();
-                order.push(v);
-                parent.push(u32::try_from(head).map_err(|_| Skip::Open)?);
-                r.push(res);
-            }
-        }
-        head += 1;
-    }
-    let mut c = vec![0.0_f64; order.len()];
+    let tree = crate::timing::extract::rooted(id.len(), &edges).map_err(|_| Skip::Loop)?;
+    let (parent, r, new_of) = (&tree.parent, &tree.r, &tree.new_of);
+    let mut c = vec![0.0_f64; parent.len()];
     let mut wire_c = 0.0;
     for &(node, ff) in &caps {
         wire_c += ff;
@@ -172,7 +147,7 @@ pub fn sinks(net: &SpefNet, pin_ff: f64) -> std::result::Result<Sinks, Skip> {
         sink_nodes.push((name.clone(), node));
     }
     // The Elmore delay of the tree: the one rule of the workspace.
-    let (_, delay) = sc_core::rc::elmore(&parent, &r, &c);
+    let (_, delay) = sc_core::rc::elmore(parent, r, &c);
     for (name, node) in sink_nodes {
         let mut path = 0.0;
         let mut k = node;
@@ -344,6 +319,10 @@ pub fn render(t: &Table) -> String {
     for (name, mut c) in rows {
         c.path_ratio.sort_by(f64::total_cmp);
         c.elmore_ratio.sort_by(f64::total_cmp);
+        if c.nets == 0 {
+            let _ = writeln!(s, "| {name} | 0 | 0 | - | - | - | - | - | - | - |");
+            continue;
+        }
         let ratio = |k: usize| c.sums[k][0] / c.sums[k][1];
         let spread = |v: &[f64]| {
             format!(
@@ -484,6 +463,13 @@ mod tests {
         assert_eq!(sinks(&port[0], 1.0), Err(Skip::Port));
         let looped = parse(&trunk(2.0, 1.0).replace("*END", "5 a:A b:A 1\n*END"));
         assert_eq!(sinks(&looped[0], 1.0), Err(Skip::Loop));
+        // A capacitor on a node that no resistor reaches does not hide the loop.
+        let hidden = parse(
+            &trunk(2.0, 1.0)
+                .replace("*RES", "3 n:9 1\n*RES")
+                .replace("*END", "5 a:A b:A 1\n*END"),
+        );
+        assert_eq!(sinks(&hidden[0], 1.0), Err(Skip::Loop));
         let open = parse(&trunk(2.0, 1.0).replace("4 n:2 b:A 1\n", ""));
         assert_eq!(sinks(&open[0], 1.0), Err(Skip::Open));
         let two = parse(&trunk(2.0, 1.0).replace("*I a:A I", "*I a:A O"));

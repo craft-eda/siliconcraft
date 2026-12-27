@@ -6,6 +6,10 @@
 //! the fixtures of `fixture.rs` (seeds 0 to 59, two timer settings, `correlate` with no wires and with Steiner wires and the capacitance of the kit's table by net length, the larger of the two),
 //! rounded up a little, so the test fails when an estimate gets worse. The errors are in ps; a
 //! flip is a move with an estimated gain above 1 ps whose cone trial loses more than 1 ps.
+//!
+//! The Steiner fixtures run the resistance per segment of the layers: the timer and the cone
+//! trial pay the via stacks of each path, so the absolute delays, and with them the errors of
+//! the estimates on nets with several sinks, are larger than with a rate per um alone.
 
 use super::kinds::Bound;
 

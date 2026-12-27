@@ -112,7 +112,7 @@ The netlist text (`.sn`) is the line `sc.netlist 1`, the library lines and struc
 |---|---|
 | `liberty`, `tech_lef`, `cell_lef` | The library, as for every netlist case. |
 | `sdc <command>` | One SDC command, read by the SDC reader (`sc-io`) into the constraints of the mode `default`. Only `create_clock`, `set_input_delay`, `set_output_delay`, `set_input_transition`, `set_load`, `set_dont_touch` and `set_max_fanout` are read; any other command is `LB0151`. Errors in the command itself keep the codes of the SDC reader. |
-| `wire_rc <kOhm per um> <fF per um>` | The wire resistance and capacitance per unit length. The runner sets `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` from it. Without the line the timer takes the layer average of the technology file, and a text with `sdc`, `die`, `place` or `pin` lines gets the note `LB0154`. |
+| `wire_rc <kOhm per um> <fF per um>` | The wire resistance and capacitance per unit length. The runner sets `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um` from it. Without the line the timer takes the values of the layers of the technology file, and a text with `sdc`, `die`, `place` or `pin` lines gets the note `LB0154`. |
 | `die <x0> <y0> <x1> <y1>` | The die area, integers in database units. One line. |
 | `row <name> <site> <x> <y> <orientation> <count> <step x> <step y>` | A row of sites, the fields of a DEF `ROW` statement (origin and step in database units), for a pass that places its cells (`legalize`). |
 | `pin <port> <x> <y> [<orientation>] [fixed]` | A placed I/O pin of a port of the top module (`a[3]` for a bit). |

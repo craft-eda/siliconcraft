@@ -95,9 +95,9 @@ pub const WAVE_SLEW_EXTRAPOLATION: Code = Code::note("TIM0441");
 /// The kit of the library has no table of the wire capacitance by net length: signal wires take
 /// the mean of the routing layers.
 pub const WIRE_C_NO_TABLE: Code = Code::note("TIM0442");
-// `TIM0444` to `TIM0447` (the resistance of signal nets by length: given twice, a malformed row,
-// without a capacitance, with a layer range) are retired and never reused: the knob is gone,
-// the resistance of signal wires comes per segment from the layers of the library.
+// `TIM0444` to `TIM0447` (a resistance of signal nets by length: given twice, a malformed row,
+// without a capacitance, with a layer range) are retired and never reused: the resistance of
+// signal wires comes per segment from the layers of the library.
 /// `timing.pd_degree` or `timing.pd_alpha` is set and the estimate is the minimum-length tree,
 /// which does not read it.
 pub const PD_UNREAD: Code = Code::note("TIM0448");
@@ -123,6 +123,8 @@ pub const VIA_NO_R: Code = Code::warning("TIM0456");
 pub const SEGMENT_LAYER_NO_R: Code = Code::error("TIM0457");
 /// The routing layers in use give the signal wires no layer of a direction.
 pub const SEGMENT_NO_LAYER: Code = Code::error("TIM0458");
+/// The library has no cut layer between two routing layers of a via stack of the signal wires.
+pub const NO_CUT_LAYER: Code = Code::warning("TIM0459");
 
 /// The design has no top module.
 pub const NO_TOP: Code = Code::error("TIM0102");
@@ -1181,7 +1183,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: WIRE_RC_AND_RANGE,
         summary: "wire RC value and layer range for one kind of net",
-        explanation: "The estimate of one kind of net has both an explicit RC (`wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, or the `wire.clock_` pair) and a layer range (`wire.signal_layer_range`, or `wire.clock_layer_range`). An explicit RC replaces the layer average, so the range would have no meaning. The message names the knobs. Unset one of them. Severity: error.",
+        explanation: "The estimate of one kind of net has both an explicit RC (`wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, or the `wire.clock_` pair) and a layer range (`wire.signal_layer_range`, or `wire.clock_layer_range`). An explicit RC replaces the values of the layers, so the range would have no meaning. The message names the knobs. Unset one of them. Severity: error.",
     },
     CodeInfo {
         code: WIRE_BOUND,
@@ -1352,6 +1354,11 @@ pub const CODES: &[CodeInfo] = &[
         code: VIA_NO_R,
         summary: "cut layer of a via stack of the signal wires without resistance",
         explanation: "The resistance of a signal wire is computed per segment: the resistance per micron of one routing layer per direction, and the via stack between two layers where a path changes layer or reaches a pin. A stack is one cut of every cut layer between its two routing layers, and a cut layer of a stack has no resistance in the library. Such a layer counts 0 kOhm, so the wires carry less resistance than the technology has. The message names the pin layer, the layer of each direction and the cut layers without a value. Give the values with the `lib.build` parameter `via_rc`, or set `wire.signal_r_kohm_per_um` to give the wires one rate per micron with no via. It is given once at the build of a timer with Steiner wires. Severity: warning.",
+    },
+    CodeInfo {
+        code: NO_CUT_LAYER,
+        summary: "no cut layer between two routing layers of a via stack of the signal wires",
+        explanation: "The resistance of a signal wire is computed per segment, with a via stack between two routing layers where a path changes layer or reaches a pin. A stack is one cut of every cut layer between its two routing layers, and the layer list of the library has no cut layer between two of those routing layers. That stack counts 0 kOhm, so the wires carry less resistance than the technology has. The message names each pair of routing layers. Read a technology LEF that has the cut layers, or set `wire.signal_r_kohm_per_um` to give the wires one rate per micron with no via. It is given once at the build of a timer with Steiner wires. Severity: warning.",
     },
     CodeInfo {
         code: SEGMENT_LAYER_NO_R,
@@ -2479,7 +2486,7 @@ mod tests {
                 "TIM0427", "TIM0428", "TIM0429", "TIM0430", "TIM0431", "TIM0432", "TIM0434",
                 "TIM0435", "TIM0436", "TIM0437", "TIM0438", "TIM0439", "TIM0440", "TIM0441",
                 "TIM0442", "TIM0443", "TIM0448",
-                "TIM0449", "TIM0450", "TIM0451", "TIM0452", "TIM0453", "TIM0454", "TIM0455", "TIM0456", "TIM0457", "TIM0458",
+                "TIM0449", "TIM0450", "TIM0451", "TIM0452", "TIM0453", "TIM0454", "TIM0455", "TIM0456", "TIM0457", "TIM0458", "TIM0459",
                 "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
                 "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515",
                 "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",

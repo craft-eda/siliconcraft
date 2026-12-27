@@ -86,7 +86,7 @@ These trees are the wires of the estimate of the timer and of the SPEF file of [
 ## Estimating RC from placement
 
 <GuideSection id="estimating-rc-from-placement" written>
-Before routing, the timer gives each Steiner tree a resistance and a capacitance for each um of wire, from the technology: for each direction the mean over the routing layers that signal nets use. Clock nets have their own pair, since they use wider wires. A placed design is enough: run any timing command with `timing.wire steiner`.
+Before routing, the timer gives each Steiner tree a resistance and a capacitance for each um of wire, from the technology: the resistance of the layer of each direction with the vias of each path, and the capacitance of the kit table or of the routing layers. Clock nets have their own pair, since they use wider wires. A placed design is enough: run any timing command with `timing.wire steiner`.
 
 The choices are the layers and the values:
 

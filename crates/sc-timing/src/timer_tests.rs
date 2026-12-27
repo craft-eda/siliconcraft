@@ -535,10 +535,21 @@ pub(crate) fn libs_with_estimated(names: &[&str]) -> LibSet {
         c_ff_per_um: Some(c),
         via_r_kohm: None,
     };
-    // `m0` holds the pins; the wires are on `m1` and `m2`. No cut layer: no via stack.
+    // `m0` holds the pins; the wires are on `m1` and `m2`. The cuts have no resistance, so
+    // the wires have no via stack.
+    let cut = |name: &str| Layer {
+        kind: LayerKind::Cut,
+        direction: None,
+        r_kohm_per_um: None,
+        c_ff_per_um: None,
+        via_r_kohm: Some(0.0),
+        ..routing(name, Direction::Vertical, 0.0, 0.0)
+    };
     l.layers = vec![
         routing("m0", Direction::Vertical, 0.02, 0.2),
+        cut("v0"),
         routing("m1", Direction::Horizontal, 0.01, 0.1),
+        cut("v1"),
         routing("m2", Direction::Vertical, 0.02, 0.2),
     ];
     set(vec![l])

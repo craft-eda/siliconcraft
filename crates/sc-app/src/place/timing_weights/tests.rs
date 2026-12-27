@@ -602,13 +602,9 @@ fn a_share_measures_the_criticality_from_the_best_net_outside_it() {
         stats[0].threshold
     );
     // The three nets of the path of c have the slack of the threshold up to the rounding of
-    // their own sums, so one of them can lie below it by a last bit and count as critical, with
-    // a criticality of 0 up to that rounding and the weight 1.
-    assert!(
-        (3..=5).contains(&stats[0].critical) && stats[0].critical == stats[0].weighted,
-        "{:?}",
-        (stats[0].critical, stats[0].weighted)
-    );
+    // their own sums: one of them lies below it by a last bit and counts as critical, with a
+    // criticality of 0 up to that rounding and the weight 1.
+    assert_eq!((stats[0].critical, stats[0].weighted), (4, 4));
     let w = |n: &str| named.iter().find(|(m, _)| m == n).unwrap().1;
     for n in ["y", "m1", "q1"] {
         assert!(close(w(n), 2.0), "{n} {}", w(n));

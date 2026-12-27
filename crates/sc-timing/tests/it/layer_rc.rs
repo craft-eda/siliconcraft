@@ -586,7 +586,13 @@ fn only_one_of_the_clock_resistance_and_capacitance_is_tim0413() {
         signal_r_kohm_per_um: SIGNAL.0,
         ..WireKnobs::default()
     };
-    timer_with(with_rc(), true, &w).unwrap();
+    let (t, snap) = timer_with(with_rc(), true, &w).unwrap();
+    let p = t
+        .net_parasitics(&sc_db::DesignPlacement::new(&snap))
+        .unwrap()
+        .unwrap();
+    assert_eq!((p.unit.h.0, p.unit.v.0), (SIGNAL.0, SIGNAL.0));
+    assert_eq!(p.unit.via, sc_timing::wire::unit_rc::NO_VIA);
     let w = WireKnobs {
         clock_c_ff_per_um: CLOCK.1,
         ..WireKnobs::default()

@@ -24,7 +24,6 @@ use sc_cts::{BuildLimits, CellModel, CtsClusterKnobs, CtsKnobs, StageTable, Tabl
 use sc_db::library::{FnVar, Function, Master, Repeater, SeqKind, Thresholds};
 use sc_db::{Design, LibSet, MasterRef};
 use sc_kernel::{Backend, Ctx};
-use sc_timing::wire::unit_rc::{UnitRc, layer_range, routing_layers};
 use sc_timing::{Timer, TimingKnobs, WireKnobs};
 
 /// The cells of `cts.cells` as the library and the timer know them, weakest first.
@@ -70,38 +69,11 @@ impl Setup {
     }
 }
 
-/// The unit RC of the clock nets per database unit, as the timer resolves it: the explicit
-/// `wire.clock_*` pair, else the mean over `wire.clock_layer_range`, else the signal estimate
-/// (explicit pair, else the mean over `wire.signal_layer_range`).
-fn clock_rc(libs: &LibSet, wire: &WireKnobs) -> Result<WireRc, Diagnostic> {
-    let layers = libs.layers();
-    let clock_range = layer_range("wire.clock_layer_range", &wire.clock_layer_range)?;
-    let signal_range = layer_range("wire.signal_layer_range", &wire.signal_layer_range)?;
-    let clock = UnitRc::explicit(
-        "clock",
-        wire.clock_r_kohm_per_um,
-        wire.clock_c_ff_per_um,
-        clock_range.is_some(),
-    )?;
-    let unit = match (clock, clock_range) {
-        (Some(u), _) => u,
-        (None, Some(r)) => {
-            UnitRc::from_layers(&routing_layers(layers, Some(r), "wire.clock_layer_range")?)?
-        }
-        (None, None) => match UnitRc::explicit(
-            "signal",
-            wire.signal_r_kohm_per_um,
-            wire.signal_c_ff_per_um,
-            signal_range.is_some(),
-        )? {
-            Some(u) => u,
-            None => UnitRc::from_layers(&routing_layers(
-                layers,
-                signal_range,
-                "wire.signal_layer_range",
-            )?)?,
-        },
-    };
+/// The unit RC of the clock nets per database unit, as the timer resolves it
+/// (`sc_timing::para::wire_ctx`, the one rule): the explicit `wire.clock_*` pair, else the mean
+/// over `wire.clock_layer_range`, else the rates per um of the signal estimate, with no via.
+fn clock_rc(libs: &LibSet, tk: &TimingKnobs, wire: &WireKnobs) -> Result<WireRc, Diagnostic> {
+    let unit = sc_timing::para::wire_ctx(libs, tk, wire)?.clock_unit?;
     let dbu = f64::from(libs.dbu_per_micron());
     let rc = WireRc {
         r: f64::midpoint(unit.h.0, unit.v.0) / dbu,
@@ -553,7 +525,7 @@ pub(super) fn setup(ctx: &mut Ctx) -> Result<Setup, Diagnostic> {
     let libs = snap.design.libs.clone().ok_or_else(|| {
         Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
     })?;
-    let rc = clock_rc(&libs, &wire)?;
+    let rc = clock_rc(&libs, &tk, &wire)?;
     // The stage wire of the builders is the tree of the two Prim-Dijkstra knobs, whatever
     // `timing.estimate_tree` says: the build is a decision, not an estimate. The tables of
     // FLUTE load once.
