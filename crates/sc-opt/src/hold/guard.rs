@@ -7,8 +7,25 @@ use sc_timing::types::El;
 
 use super::report::Fp;
 
-/// The endpoints with a hold violation at the start of the command, by endpoint index, with
-/// their slack. An endpoint that is not here had a slack of zero or more (or none): its floor is
+/// The endpoints below zero with their slack, by a key of the pin or port that survives a
+/// renumbering of the timer's endpoints (the guards compare lists of different moments, and
+/// buffers change the order of the endpoints).
+#[must_use]
+pub fn violators(tr: TimingReady<'_>, el: El) -> Vec<(usize, f64)> {
+    let t = tr.timer();
+    tr.violating_endpoints(el)
+        .into_iter()
+        .map(|(ei, s)| {
+            let key = t
+                .vertex_key(t.endpoints()[ei].vertex)
+                .map_or(usize::MAX - ei, |k| k as usize);
+            (key, s)
+        })
+        .collect()
+}
+
+/// The endpoints with a hold violation at the start of the command, by the key of
+/// [`violators`], with their slack. An endpoint that is not here had a slack of zero or more (or none): its floor is
 /// zero, so only the violators are read, which costs their number.
 #[must_use]
 pub fn hold_base(violating: &[(usize, f64)]) -> Vec<(usize, f64)> {

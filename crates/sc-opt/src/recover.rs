@@ -102,7 +102,7 @@ use crate::codes::{
 };
 use crate::engine::drv::net::{TrialNet, stage_trial};
 use crate::engine::vt::VtMap;
-use crate::hold::guard::{hold_base, hold_harm};
+use crate::hold::guard::{hold_base, hold_harm, violators};
 use crate::hooks::{RecoverFault, armed};
 use crate::remap::{
     CONE_LIMIT, Fit, FitTimer, SlackBudget, UNJUDGEABLE, downsize_set_room_on, no_worse_above,
@@ -700,10 +700,11 @@ pub(crate) struct Judged {
     pub(crate) hold: Vec<(usize, f64)>,
 }
 
-/// One design-rule violation as the keep rule reads it: the net of the graph, the pin, the
-/// class and the edge. A resize changes no pin and no net, so the key of a violation is the
-/// same before and after the commit of a part.
-pub(crate) type RuleKey = (u32, VertexId, DrcClass, Option<Rf>);
+/// One design-rule violation as the keep rule reads it: the pin or port (`Timer::vertex_key`,
+/// which survives a renumbering of the graph), the class and the edge. A pin is on one net,
+/// so the key of a violation is the same before and after the commit of a part, also of a
+/// part that adds a buffer and a net.
+pub(crate) type RuleKey = (u32, DrcClass, Option<Rf>);
 
 /// The session of one run: the knobs, the library tables and the timer.
 pub(crate) struct Run<'a> {
@@ -751,7 +752,7 @@ impl Run<'_> {
                     tns_boundary_ps: 0.0,
                     violators: sf.violating,
                 },
-                hold_base(&tr.violating_endpoints(El::Early)),
+                hold_base(&violators(tr, El::Early)),
             )
         };
         let rules = rule_violations(timer, nets)?;
@@ -782,13 +783,20 @@ fn rule_violations(
 ) -> Result<BTreeSet<RuleKey>, Diagnostic> {
     let flat: BTreeSet<u32> = nets.iter().filter_map(|&n| timer.graph_net(n)).collect();
     let flat: Vec<u32> = flat.into_iter().collect();
-    let guard = timer.drc_ready(Scenario(0))?;
-    Ok(guard
-        .ready()
-        .design_rules_of(&flat)
-        .records
-        .iter()
-        .map(|r| (r.net, r.vertex, r.class, r.edge))
+    let records: Vec<(VertexId, DrcClass, Option<Rf>)> = {
+        let guard = timer.drc_ready(Scenario(0))?;
+        guard
+            .ready()
+            .design_rules_of(&flat)
+            .records
+            .iter()
+            .map(|r| (r.vertex, r.class, r.edge))
+            .collect()
+    };
+    // A spare slot of the graph has no pin and no violation; its key is kept apart.
+    Ok(records
+        .into_iter()
+        .map(|(v, class, edge)| (timer.vertex_key(v).unwrap_or(u32::MAX - v.0), class, edge))
         .collect())
 }
 
@@ -1872,9 +1880,9 @@ mod tests {
         assert_eq!(step_of(&own, false, std::iter::empty(), false), None);
     }
 
-    /// The key of a transition violation at vertex `v` of net `v`.
+    /// The key of a transition violation at the pin `v`.
     fn rule(v: u32) -> RuleKey {
-        (v, VertexId(v), DrcClass::Transition, Some(Rf::Rise))
+        (v, DrcClass::Transition, Some(Rf::Rise))
     }
 
     fn judged(wns: Option<i64>, tns: i64, violators: u64, rules: u32) -> Judged {
@@ -1904,14 +1912,11 @@ mod tests {
             "{w}"
         );
         // The same pin on its other edge, or in another class, is another violation.
-        now.rules = [
-            rule(0),
-            (1, VertexId(1), DrcClass::Transition, Some(Rf::Fall)),
-        ]
-        .into_iter()
-        .collect();
+        now.rules = [rule(0), (1, DrcClass::Transition, Some(Rf::Fall))]
+            .into_iter()
+            .collect();
         assert!(worse_by(&now, &base, 100, 0).is_some());
-        now.rules = [rule(0), (1, VertexId(1), DrcClass::Capacitance, None)]
+        now.rules = [rule(0), (1, DrcClass::Capacitance, None)]
             .into_iter()
             .collect();
         assert!(worse_by(&now, &base, 100, 0).is_some());

@@ -51,7 +51,9 @@ use crate::{
     HierDelta, HierState, Names, OptBufferKnobs, OptKnobs, OptRepairTimingKnobs, ResizePlan,
 };
 
-use super::guard::{HoldHarm, bins_of, check_ripple, count, hold_base, hold_harm, read_figures};
+use super::guard::{
+    HoldHarm, bins_of, check_ripple, count, hold_base, hold_harm, read_figures, violators,
+};
 use super::place::{Placed, bisect_prefix, place_changed};
 use super::report::{Figures, Fp, HoldRoundOut, LeftOut, RepairTimingOut, RoundOut, Stop};
 use super::rows::{Round, Rows};
@@ -923,22 +925,6 @@ fn harmed(base: &[(usize, f64)], now: &[(usize, f64)], ripple: f64) -> Vec<usize
 fn hold_better(new: &Fp, old: &Fp) -> bool {
     let w = |f: &Fp| f.hold_wns.unwrap_or(i64::MAX);
     (new.hold_tns, w(new)) > (old.hold_tns, w(old))
-}
-
-/// The endpoints below zero with their slack, by a key of the pin or port that survives a
-/// renumbering of the timer's endpoints (the guards compare lists of different moments, and
-/// buffers change the order of the endpoints).
-fn violators(tr: TimingReady<'_>, el: El) -> Vec<(usize, f64)> {
-    let t = tr.timer();
-    tr.violating_endpoints(el)
-        .into_iter()
-        .map(|(ei, s)| {
-            let key = t
-                .vertex_key(t.endpoints()[ei].vertex)
-                .map_or(usize::MAX - ei, |k| k as usize);
-            (key, s)
-        })
-        .collect()
 }
 
 /// The placements of the prefixes of the kept rounds: as `PlaceRun` of the setup mode, for the
