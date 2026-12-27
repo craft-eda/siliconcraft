@@ -199,7 +199,7 @@ fn atoms(ir: &WordIr, v: ValueId, out: &mut BTreeSet<ValueId>) -> usize {
 
 /// The value of the one-bit control `v` under `assign` (one value per atom, in the order of
 /// `vars`).
-fn bit(
+pub(super) fn bit(
     ir: &WordIr,
     v: ValueId,
     vars: &[ValueId],
@@ -445,64 +445,6 @@ fn pick(s: &Side<'_>, walk: &Walk, q: Slot, vars: &[ValueId], assign: &[bool]) -
 }
 
 impl Cnf {
-    /// The literal of a one-bit control, as [`bit`] reads it.
-    fn control_ext(&mut self, ir: &WordIr, v: ValueId, vars: &[ValueId]) -> Lit {
-        if let Ok(i) = vars.binary_search(&v) {
-            return self.vars[i];
-        }
-        if let Some(l) = self.controls.get(&v) {
-            return *l;
-        }
-        let op = ir.value_op(v);
-        let a = ir.op_args(op);
-        let o = match ir.op_kind(op) {
-            OpKind::Const => {
-                if ir.const_bits(op).bit(0) {
-                    self.t
-                } else {
-                    !self.t
-                }
-            }
-            OpKind::Not => !self.control_ext(ir, a[0], vars),
-            OpKind::Mux => {
-                let s = self.control_ext(ir, a[0], vars);
-                let x = self.control_ext(ir, a[1], vars);
-                let y = self.control_ext(ir, a[2], vars);
-                self.mux(s, x, y)
-            }
-            OpKind::Xor => {
-                let mut acc = !self.t;
-                for x in &a {
-                    let l = self.control_ext(ir, *x, vars);
-                    // acc ^ l is acc ? !l : l.
-                    acc = self.mux(acc, !l, l);
-                }
-                acc
-            }
-            kind => {
-                let or = kind == OpKind::Or;
-                let xs: Vec<Lit> = a
-                    .iter()
-                    .map(|x| {
-                        let l = self.control_ext(ir, *x, vars);
-                        if or { !l } else { l }
-                    })
-                    .collect();
-                // An OR is the complement of the AND of the complements.
-                let o = self.fresh();
-                let mut all = vec![o];
-                for x in xs {
-                    self.s.add_clause(&[!o, x]);
-                    all.push(!x);
-                }
-                self.s.add_clause(&all);
-                if or { !o } else { o }
-            }
-        };
-        self.controls.insert(v, o);
-        o
-    }
-
     /// The code of the bits a side chooses, as [`pick`] does, and the literal of its
     /// assumption holding.
     fn side(
@@ -515,49 +457,32 @@ impl Cnf {
     ) -> Vec<Lit> {
         self.controls.clear();
         if let Some((c, want)) = s.assume {
-            let l = self.control_ext(s.ir, c, vars);
-            self.s.add_clause(&[if want { l } else { !l }]);
+            let l = self.control(s.ir, c, vars);
+            self.c.solver_mut().add_clause(&[if want { l } else { !l }]);
         }
         let mut val: BTreeMap<Slot, Vec<Lit>> = BTreeMap::new();
         for slot in &walk.order {
             let Some((sel, t, f)) = walk.muxes.get(slot) else {
                 continue;
             };
-            let sel = self.control_ext(s.ir, *sel, vars);
+            let sel = self.control(s.ir, *sel, vars);
             let get = |x: &Slot| val.get(x).unwrap_or_else(|| &code[x]).clone();
             let (t, f) = (get(t), get(f));
-            let c = t
-                .iter()
-                .zip(&f)
-                .map(|(a, b)| self.mux(sel, *a, *b))
-                .collect();
+            let c = self.pick(sel, &t, &f);
             val.insert(*slot, c);
         }
         let root = walk.root.unwrap_or(q);
         let d = val.remove(&root).unwrap_or_else(|| code[&root].clone());
-        let pick = |me: &mut Cnf, s: Lit, a: &[Lit], b: &[Lit]| -> Vec<Lit> {
-            a.iter().zip(b).map(|(x, y)| me.mux(s, *x, *y)).collect()
+        let loads = s.en.map(|e| self.control(s.ir, e, vars));
+        let reset = match s.reset {
+            Some((ResetKind::Async, ..)) | None => None,
+            Some((k, r, v)) => Some((
+                k == ResetKind::SyncEn,
+                self.control(s.ir, r, vars),
+                code[&Slot { v, ..q }].as_slice(),
+            )),
         };
-        let held = |me: &mut Cnf, x: &[Lit]| match s.en {
-            Some(e) => {
-                let e = me.control_ext(s.ir, e, vars);
-                pick(me, e, x, &code[&q])
-            }
-            None => x.to_vec(),
-        };
-        match s.reset {
-            Some((ResetKind::SyncEn, r, v)) => {
-                let r = self.control_ext(s.ir, r, vars);
-                let inner = pick(self, r, &code[&Slot { v, ..q }], &d);
-                held(self, &inner)
-            }
-            Some((ResetKind::Sync, r, v)) => {
-                let r = self.control_ext(s.ir, r, vars);
-                let below = held(self, &d);
-                pick(self, r, &code[&Slot { v, ..q }], &below)
-            }
-            _ => held(self, &d),
-        }
+        self.next(&d, &code[&q], loads, reset)
     }
 }
 
@@ -651,31 +576,15 @@ fn compare(
             }
         }
         let mut cnf = Cnf::new(vars.len());
-        let bits = (leaves.len() - 1).bit_width().max(1) as usize;
-        let t = cnf.t;
-        let code: BTreeMap<Slot, Vec<Lit>> = leaves
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                (
-                    *s,
-                    (0..bits)
-                        .map(|j| if i >> j & 1 == 1 { t } else { !t })
-                        .collect(),
-                )
-            })
-            .collect();
+        let code = cnf.codes(&leaves);
         let x = cnf.side(a, &wa, qs, &vars, &code);
         let y = cnf.side(b, &wb, qs, &vars, &code);
-        let mut any = Vec::with_capacity(bits);
-        for (p, r) in x.iter().zip(&y) {
-            let d = cnf.fresh();
-            cnf.s.add_clause(&[!d, *p, *r]);
-            cnf.s.add_clause(&[!d, !*p, !*r]);
-            any.push(d);
-        }
-        cnf.s.add_clause(&any);
-        match cnf.s.solve(&[], Budget::conflicts(budget.conflicts), job)? {
+        cnf.c.any_differs(&x, &y);
+        match cnf
+            .c
+            .solver_mut()
+            .solve(&[], Budget::conflicts(budget.conflicts), job)?
+        {
             SatResult::Unsat(_) => {}
             SatResult::Exhausted => {
                 return Ok(Verdict::Unfinished(

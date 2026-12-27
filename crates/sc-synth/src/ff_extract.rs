@@ -54,7 +54,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_kernel::{Env, Job};
-use sc_sat::{BatSolver, Budget, Lit, SatResult, SatSolver};
+use sc_sat::{BatSolver, Budget, Circuit, Lit, SatResult, SatSolver};
 use sc_word::{OpId, OpKind, OpSpec, Reset, ResetKind, StrId, ValueId, WModuleId, WordIr};
 
 use crate::codes::{SYN0114, SYN0115, SYN0116};
@@ -879,33 +879,6 @@ fn atoms(ir: &WordIr, v: ValueId, out: &mut BTreeSet<ValueId>) -> usize {
     seen.len()
 }
 
-/// The value of a one-bit control under `assign` (one value per atom, in the order of
-/// `vars`). `memo` holds the values already found under this `assign`.
-fn bit(
-    ir: &WordIr,
-    v: ValueId,
-    vars: &[ValueId],
-    assign: &[bool],
-    memo: &mut BTreeMap<ValueId, bool>,
-) -> bool {
-    if let Ok(i) = vars.binary_search(&v) {
-        return assign[i];
-    }
-    if let Some(b) = memo.get(&v) {
-        return *b;
-    }
-    let op = ir.value_op(v);
-    let b = match ir.op_kind(op) {
-        OpKind::Not => !bit(ir, ir.op_args(op)[0], vars, assign, memo),
-        _ => ir
-            .op_args(op)
-            .iter()
-            .all(|a| bit(ir, *a, vars, assign, memo)),
-    };
-    memo.insert(v, b);
-    b
-}
-
 /// The multiplexers of one side of a check whose select is made of the variables only, by
 /// result, with their operands.
 type Muxes = BTreeMap<ValueId, [ValueId; 3]>;
@@ -946,14 +919,14 @@ fn arm(
     let mut d = canon.of(d);
     let mut memo = BTreeMap::new();
     while let Some([s, t, f]) = muxes.get(&d) {
-        d = if bit(ir, *s, vars, assign, &mut memo) {
+        d = if holds::bit(ir, *s, vars, assign, &mut memo) {
             *t
         } else {
             *f
         };
     }
-    let loads = en.is_none_or(|e| bit(ir, e, vars, assign, &mut memo));
-    match reset.map(|(k, r, v)| (k, bit(ir, r, vars, assign, &mut memo), v)) {
+    let loads = en.is_none_or(|e| holds::bit(ir, e, vars, assign, &mut memo));
+    match reset.map(|(k, r, v)| (k, holds::bit(ir, r, vars, assign, &mut memo), v)) {
         Some((ResetKind::SyncEn, r, v)) => {
             if !loads {
                 q
@@ -1049,10 +1022,9 @@ fn cone(
     true
 }
 
-/// The clauses of one check: a literal for each variable and the constant true.
+/// The clauses of one check: a literal for each variable, on a [`Circuit`].
 struct Cnf {
-    s: BatSolver,
-    t: Lit,
+    c: Circuit,
     vars: Vec<Lit>,
     /// The literal of each control value of the side being encoded.
     controls: BTreeMap<ValueId, Lit>,
@@ -1060,39 +1032,43 @@ struct Cnf {
 
 impl Cnf {
     fn new(n: usize) -> Cnf {
-        let mut s = BatSolver::new();
-        let t = Lit::pos(s.new_var());
-        s.add_clause(&[t]);
-        let vars = (0..n).map(|_| Lit::pos(s.new_var())).collect();
+        let mut c = Circuit::new(BatSolver::new());
+        let vars = (0..n).map(|_| c.fresh()).collect();
         Cnf {
-            s,
-            t,
+            c,
             vars,
             controls: BTreeMap::new(),
         }
     }
 
-    fn fresh(&mut self) -> Lit {
-        Lit::pos(self.s.new_var())
+    /// `s ? a : b` bit by bit.
+    fn pick(&mut self, s: Lit, a: &[Lit], b: &[Lit]) -> Vec<Lit> {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| self.c.mux(s, *x, *y))
+            .collect()
     }
 
-    /// `s ? a : b`.
-    fn mux(&mut self, s: Lit, a: Lit, b: Lit) -> Lit {
-        if a == b || s == self.t {
-            return a;
-        }
-        if s == !self.t {
-            return b;
-        }
-        let o = self.fresh();
-        self.s.add_clause(&[!s, !a, o]);
-        self.s.add_clause(&[!s, a, !o]);
-        self.s.add_clause(&[s, !b, o]);
-        self.s.add_clause(&[s, b, !o]);
-        o
+    /// A number for each leaf, as constant literals.
+    fn codes<K: Ord + Copy>(&self, leaves: &BTreeSet<K>) -> BTreeMap<K, Vec<Lit>> {
+        let bits = (leaves.len() - 1).bit_width().max(1) as usize;
+        leaves
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                (
+                    *k,
+                    (0..bits).map(|j| self.c.konst(i >> j & 1 == 1)).collect(),
+                )
+            })
+            .collect()
     }
 
-    /// The literal of a one-bit control, as [`bit`] reads it.
+    /// The literal of a one-bit control, as [`holds::bit`] reads it.
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "value, ops, select and arms, as in `bit`"
+    )]
     fn control(&mut self, ir: &WordIr, v: ValueId, vars: &[ValueId]) -> Lit {
         if let Ok(i) = vars.binary_search(&v) {
             return self.vars[i];
@@ -1101,22 +1077,30 @@ impl Cnf {
             return *l;
         }
         let op = ir.value_op(v);
-        let o = if ir.op_kind(op) == OpKind::Not {
-            !self.control(ir, ir.op_args(op)[0], vars)
-        } else {
-            let xs: Vec<Lit> = ir
-                .op_args(op)
-                .iter()
-                .map(|a| self.control(ir, *a, vars))
-                .collect();
-            let o = self.fresh();
-            let mut all = vec![o];
-            for x in xs {
-                self.s.add_clause(&[!o, x]);
-                all.push(!x);
+        let a = ir.op_args(op);
+        let o = match ir.op_kind(op) {
+            OpKind::Const => self.c.konst(ir.const_bits(op).bit(0)),
+            OpKind::Not => !self.control(ir, a[0], vars),
+            OpKind::Mux => {
+                let [s, x, y] = [0, 1, 2].map(|i| self.control(ir, a[i], vars));
+                self.c.mux(s, x, y)
             }
-            self.s.add_clause(&all);
-            o
+            OpKind::Xor => {
+                let mut acc = self.c.fals();
+                for x in &a {
+                    let l = self.control(ir, *x, vars);
+                    acc = self.c.xor(acc, l);
+                }
+                acc
+            }
+            kind => {
+                let xs: Vec<Lit> = a.iter().map(|x| self.control(ir, *x, vars)).collect();
+                if kind == OpKind::Or {
+                    self.c.or_many(&xs)
+                } else {
+                    self.c.and_many(&xs)
+                }
+            }
         };
         self.controls.insert(v, o);
         o
@@ -1149,31 +1133,45 @@ impl Cnf {
             let s = self.control(ir, s, vars);
             let pick = |x: &ValueId| muxes.get(x).unwrap_or_else(|| &code[x]).clone();
             let (t, f) = (pick(&t), pick(&f));
-            let c = t.iter().zip(&f).map(|(a, b)| self.mux(s, *a, *b)).collect();
+            let c = self.pick(s, &t, &f);
             muxes.insert(*v, c);
         }
         let d = muxes.remove(&d).unwrap_or_else(|| code[&d].clone());
-        let q = code[&q].clone();
-        let pick = |me: &mut Cnf, s: Lit, a: &[Lit], b: &[Lit]| -> Vec<Lit> {
-            a.iter().zip(b).map(|(x, y)| me.mux(s, *x, *y)).collect()
-        };
         let loads = en.map(|e| self.control(ir, e, vars));
+        let reset = reset.map(|(k, r, v)| {
+            (
+                k == ResetKind::SyncEn,
+                self.control(ir, r, vars),
+                code[&v].as_slice(),
+            )
+        });
+        self.next(&d, &code[&q], loads, reset)
+    }
+
+    /// The next state `reset ? v : (loads ? d : q)`, or `loads ? (reset ? v : d) : q` when the
+    /// reset is of the kind `sync_en`; a missing control is a constant 1 for `loads` and a 0
+    /// for the reset.
+    fn next(
+        &mut self,
+        d: &[Lit],
+        q: &[Lit],
+        loads: Option<Lit>,
+        reset: Option<(bool, Lit, &[Lit])>,
+    ) -> Vec<Lit> {
         let held = |me: &mut Cnf, x: &[Lit]| match loads {
-            Some(l) => pick(me, l, x, &q),
+            Some(l) => me.pick(l, x, q),
             None => x.to_vec(),
         };
         match reset {
-            Some((ResetKind::SyncEn, r, v)) => {
-                let r = self.control(ir, r, vars);
-                let inner = pick(self, r, &code[&v], &d);
+            Some((true, r, v)) => {
+                let inner = self.pick(r, v, d);
                 held(self, &inner)
             }
-            Some((_, r, v)) => {
-                let r = self.control(ir, r, vars);
-                let below = held(self, &d);
-                pick(self, r, &code[&v], &below)
+            Some((false, r, v)) => {
+                let below = held(self, d);
+                self.pick(r, v, &below)
             }
-            None => held(self, &d),
+            None => held(self, d),
         }
     }
 }
@@ -1317,31 +1315,15 @@ fn check_register(
     }
     // Each arm gets a number; the code of a register is the number of the arm it chooses.
     let mut cnf = Cnf::new(vars.len());
-    let width = (leaves.len() - 1).bit_width().max(1) as usize;
-    let t = cnf.t;
-    let code: BTreeMap<ValueId, Vec<Lit>> = leaves
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            (
-                *v,
-                (0..width)
-                    .map(|j| if i >> j & 1 == 1 { t } else { !t })
-                    .collect(),
-            )
-        })
-        .collect();
+    let code = cnf.codes(&leaves);
     let x = cnf.arm(before, op, &vars, &sides[0], &canon[0], &code);
     let y = cnf.arm(after, op, &vars, &sides[1], &canon[1], &code);
-    let mut any = Vec::with_capacity(width);
-    for (a, b) in x.iter().zip(&y) {
-        let d = cnf.fresh();
-        cnf.s.add_clause(&[!d, *a, *b]);
-        cnf.s.add_clause(&[!d, !*a, !*b]);
-        any.push(d);
-    }
-    cnf.s.add_clause(&any);
-    match cnf.s.solve(&[], Budget::conflicts(budget.conflicts), job)? {
+    cnf.c.any_differs(&x, &y);
+    match cnf
+        .c
+        .solver_mut()
+        .solve(&[], Budget::conflicts(budget.conflicts), job)?
+    {
         SatResult::Unsat(_) => Ok(None),
         SatResult::Exhausted => Ok(Some(unproven(Limit::Conflicts(budget.conflicts)))),
         SatResult::Sat(model) => {
