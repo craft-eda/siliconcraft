@@ -72,6 +72,16 @@
 //! The phase does nothing on a design that meets its timing (`OPT0161`), and stops when a
 //! round reaches it.
 //!
+//! 8. after the rounds, at most `opt.restructure.repair_rounds` repair rounds (0, the default,
+//!    runs none): the design-rule repair and the setup repair run again on the design as it
+//!    is, with no cover before them. A call of the setup repair ends on the state of its
+//!    search, so a new call can gain where the last one stopped. A repair round is a block
+//!    with the judge of step 6 and its own notes: kept (`OPT0256`) or taken back, which ends
+//!    the repair rounds (`OPT0257`, or `OPT0258` for the design rules after one more
+//!    design-rule repair, `OPT0259`). `OPT0260` says the limit ended rounds that still
+//!    gained. No repair round runs when the rounds ended on a design that meets its timing
+//!    or has no worst slack, and none starts once the worst slack is at or above zero.
+//!
 //! The cover model is the gain line of the synthesis remap (`sc_synth::CellLine`) at
 //! `timing.gain_target`, without the fanout term: the delay of a cell is that of its family
 //! driving `gain` times its input capacitance, since the repair that follows sizes each cell
@@ -147,10 +157,10 @@ use serde::Serialize;
 
 use crate::codes::{
     REPAIR_ROUND_KEPT, REPAIR_ROUND_LIMIT, REPAIR_ROUND_NO_GAIN, REPAIR_ROUND_RULES,
-    REPAIR_ROUND_RULES_AGAIN, RESTRUCTURE_AGAIN, RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT, RESTRUCTURE_LEFT_OUT,
-    RESTRUCTURE_MET, RESTRUCTURE_NO_GAIN, RESTRUCTURE_NO_GATE, RESTRUCTURE_NO_SLACK,
-    RESTRUCTURE_NO_UNIT, RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES, RESTRUCTURE_RULES_AGAIN,
-    RESTRUCTURE_UNDO_FAILED,
+    REPAIR_ROUND_RULES_AGAIN, RESTRUCTURE_AGAIN, RESTRUCTURE_FORM_UNCOVERED, RESTRUCTURE_KEPT,
+    RESTRUCTURE_LEFT_OUT, RESTRUCTURE_MET, RESTRUCTURE_NO_GAIN, RESTRUCTURE_NO_GATE,
+    RESTRUCTURE_NO_SLACK, RESTRUCTURE_NO_UNIT, RESTRUCTURE_ROUND_LIMIT, RESTRUCTURE_RULES,
+    RESTRUCTURE_RULES_AGAIN, RESTRUCTURE_UNDO_FAILED,
 };
 use crate::engine::legacy::{band_of, beyond_band, shortest_period};
 use crate::hooks::{RestructureFault, armed};
@@ -491,7 +501,15 @@ fn rounds(subject: &mut NetlistSubject, env: &mut Env) -> Result<RestructureOut,
             // them. One more run of the round with no form; it costs a repair, so it runs
             // only here.
             let retry = block.decomposed > 0 && !again && !armed(RestructureFault::NoFallback);
-            let why = take_back(subject, env, mark, (round, Kind::Covers), &what, &block, (&j, retry))?;
+            let why = take_back(
+                subject,
+                env,
+                mark,
+                (round, Kind::Covers),
+                &what,
+                &block,
+                (&j, retry),
+            )?;
             out.undone_rounds += 1;
             let Some(why) = why else {
                 again = true;
@@ -618,7 +636,15 @@ fn repair_rounds(
             j.area,
         );
         if !j.keep {
-            let why = take_back(subject, env, mark, (round, Kind::Repair), &what, &block, (&j, false))?;
+            let why = take_back(
+                subject,
+                env,
+                mark,
+                (round, Kind::Repair),
+                &what,
+                &block,
+                (&j, false),
+            )?;
             stop = why.unwrap_or("no_gain");
             break;
         }
@@ -663,7 +689,7 @@ fn repair_round_start(
     let wns_band_pct = OptRepairTimingKnobs::from_values(&cx.env.knobs)?.wns_band_pct;
     let (key, rules) = timer_key(cx.env)?;
     let mut timing = an.lease::<Timing>(cx.db, cx.env, (), key)?;
-    let r = (|| {
+    let r: Result<_, Diagnostic> = (|| {
         let (mut view, _) = PlacedRegions::new(&mut timing, cx.db, rules, &cx.env.job)?;
         let f0 = view.figures()?;
         let period = shortest_period(view.timer()?);
