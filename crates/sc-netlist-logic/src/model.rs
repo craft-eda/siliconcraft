@@ -8,8 +8,8 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
-use sc_db::library::{Master, PinDirection};
-use sc_db::{Csr, Design, LibSet, MasterRef, PortDir};
+use sc_db::library::Master;
+use sc_db::{Csr, Design, LibSet, MasterRef, PinRole};
 
 const NONE: u32 = u32::MAX;
 
@@ -18,11 +18,11 @@ const NONE: u32 = u32::MAX;
 pub enum Drv {
     /// Nothing.
     None,
-    /// An input port of the module.
+    /// An input port of the module, or a bidirectional one that drives alone.
     Port(PortId),
-    /// An output pin of a library cell: the master pin index `ix`.
+    /// An output pin of a library cell (or a bidirectional one that drives alone): the master pin index `ix`.
     Cell { pin: PinId, inst: InstId, ix: u16 },
-    /// An output pin of an instance of a module of the design.
+    /// An output pin of an instance of a module of the design (or a bidirectional one that drives alone).
     Child { pin: PinId, inst: InstId },
     /// More than one of the above.
     Multi,
@@ -363,26 +363,22 @@ impl<'a> Model<'a> {
             .find(|&p| self.pin_key(p) == key)
     }
 
-    /// The drivers of the nets of module row `k`.
+    /// The drivers of the nets of module row `k`: a bidirectional terminal drives only when no
+    /// other terminal does (`PinRole::drives`).
     fn drivers(&self, mods: &[ModData], k: usize) -> Vec<Drv> {
         let m = &mods[k];
-        let mut driver = vec![Drv::None; m.nets.len()];
-        let mut set = |net: Option<NetId>, v: Drv| {
+        let mut terms: Vec<(usize, Drv, PinRole)> = Vec::new();
+        let mut push = |net: Option<NetId>, v: Drv, role: PinRole| {
             if let Some(ix) = net.and_then(|n| m.net_ix(n)) {
-                driver[ix] = if driver[ix] == Drv::None {
-                    v
-                } else {
-                    Drv::Multi
-                };
+                terms.push((ix, v, role));
             }
         };
         for &p in &m.ports {
-            if matches!(
-                *self.d.ports.dir.get(p.raw()),
-                PortDir::Input | PortDir::Inout
-            ) {
-                set(self.d.ports.net_of(p), Drv::Port(p));
-            }
+            push(
+                self.d.ports.net_of(p),
+                Drv::Port(p),
+                PinRole::of_top_port(*self.d.ports.dir.get(p.raw())),
+            );
         }
         for &inst in &m.insts {
             if let Some(master) = self.master(inst) {
@@ -395,32 +391,40 @@ impl<'a> Model<'a> {
                     else {
                         continue;
                     };
-                    if matches!(
-                        master.pins[ix].direction,
-                        PinDirection::Output | PinDirection::Inout
-                    ) {
-                        set(
-                            self.pin_net(pin),
-                            Drv::Cell {
-                                pin,
-                                inst,
-                                ix: u16::try_from(ix).unwrap_or(u16::MAX),
-                            },
-                        );
-                    }
+                    push(
+                        self.pin_net(pin),
+                        Drv::Cell {
+                            pin,
+                            inst,
+                            ix: u16::try_from(ix).unwrap_or(u16::MAX),
+                        },
+                        PinRole::of_master_pin(&master.pins[ix]),
+                    );
                 }
             } else if let Some(c) = self.child_of_in(mods, inst) {
                 for &pin in self.pins_of(inst) {
-                    let out = mods[c].port_by_key(self.pin_key(pin)).is_some_and(|p| {
-                        matches!(
-                            *self.d.ports.dir.get(p.raw()),
-                            PortDir::Output | PortDir::Inout
-                        )
-                    });
-                    if out {
-                        set(self.pin_net(pin), Drv::Child { pin, inst });
+                    if let Some(p) = mods[c].port_by_key(self.pin_key(pin)) {
+                        push(
+                            self.pin_net(pin),
+                            Drv::Child { pin, inst },
+                            PinRole::of_instance_port(*self.d.ports.dir.get(p.raw())),
+                        );
                     }
                 }
+            }
+        }
+        let mut strong = vec![false; m.nets.len()];
+        for &(ix, _, role) in &terms {
+            strong[ix] |= role == PinRole::Driver;
+        }
+        let mut driver = vec![Drv::None; m.nets.len()];
+        for (ix, v, role) in terms {
+            if role.drives(strong[ix]) {
+                driver[ix] = if driver[ix] == Drv::None {
+                    v
+                } else {
+                    Drv::Multi
+                };
             }
         }
         driver

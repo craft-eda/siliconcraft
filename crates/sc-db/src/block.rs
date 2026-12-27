@@ -44,6 +44,7 @@ use crate::constraints::Constraint;
 use crate::db::Db;
 use crate::design::Design;
 use crate::error::DbError;
+use crate::pin_role::{PortDirs, pin_role, port_dirs_of};
 use crate::tables::{MasterRef, PortDir};
 use crate::txn::Txn;
 
@@ -501,45 +502,10 @@ fn outside_nets_ports(base: &Design, edited: &Design, is: &[bool]) -> Result<(),
     Ok(())
 }
 
-/// The direction of the module ports that the instances of the block use as masters.
-type PortDirs = BTreeMap<(ModuleId, String, Option<i32>), PortDir>;
-
-fn port_dirs(d: &Design, modules: &BTreeSet<ModuleId>) -> PortDirs {
-    let mut out = PortDirs::new();
-    for p in 0..d.ports.len() {
-        let m = *d.ports.module.get(p);
-        if *d.ports.alive.get(p) && modules.contains(&m) {
-            out.insert(
-                (
-                    m,
-                    d.name(*d.ports.name.get(p)).to_owned(),
-                    d.ports.bit_of(sc_core::id::PortId::new(p)),
-                ),
-                *d.ports.dir.get(p),
-            );
-        }
-    }
-    out
-}
-
-/// Whether the pin drives its net (an output or an inout of its master).
+/// Whether the pin may drive its net: an output or a bidirectional pin. The counts compare the
+/// block before and after, so a bidirectional pin counts like a driver and no swap hides it.
 fn drives(d: &Design, dirs: &PortDirs, pin: sc_core::id::PinId) -> bool {
-    let r = pin.raw();
-    let name = d.name(*d.pins.port.get(r));
-    match *d.insts.master.get(d.pins.inst.get(r).raw()) {
-        MasterRef::Module(m) => dirs
-            .get(&(m, name.to_owned(), d.pins.bit_of(pin)))
-            .is_some_and(|&dir| dir != PortDir::Input),
-        MasterRef::LibCell(c) => d.libs.as_ref().is_some_and(|l| {
-            l.master(c).pins.iter().any(|p| {
-                p.name == name
-                    && matches!(
-                        p.direction,
-                        crate::library::PinDirection::Output | crate::library::PinDirection::Inout
-                    )
-            })
-        }),
-    }
+    pin_role(d, d.libs.as_deref(), dirs, pin).may_drive()
 }
 
 /// The number of drivers inside the members on each net of `nets`.
@@ -747,7 +713,12 @@ fn check_ports(base: &Design, edited: &Design, old: &Rows, new: &Rows) -> Result
             }
         }
     }
-    let dirs = port_dirs(edited, &masters);
+    let dirs = port_dirs_of(
+        edited,
+        (0..edited.ports.len()).filter(|&p| {
+            *edited.ports.alive.get(p) && masters.contains(edited.ports.module.get(p))
+        }),
+    );
     let all: BTreeSet<NetId> = out_nets.union(&in_nets).copied().collect();
     let (before, after) = (
         driver_counts(base, &old.insts, &all, &dirs),

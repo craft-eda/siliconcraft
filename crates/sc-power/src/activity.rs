@@ -853,7 +853,7 @@ fn propagate_inner(
                 return c;
             }
             PinKind::CellOut | PinKind::CellInOut => {}
-            PinKind::OutPort | PinKind::CellIn => return c,
+            PinKind::OutPort | PinKind::CellIn | PinKind::CellOther(_) => return c,
         }
         let src = graph.vertex_src[dv as usize].0;
         let Some(lc) = info.cell.filter(|_| src < n_pins) else {

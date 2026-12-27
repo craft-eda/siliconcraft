@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, ModuleId, NameId, NetId, PinId, PortId};
 use sc_db::library::Master;
-use sc_db::{Design, MasterRef, Op, PortDir, Txn};
+use sc_db::{Design, MasterRef, Op, PinRole, PortDir, Txn};
 
 use crate::codes::SELF_CHECK;
 use crate::edit::buffer_pins;
@@ -368,7 +368,9 @@ impl<'a> Check<'_, 'a, '_> {
     /// `None` when it is neither.
     fn drives(&self, pin: PinId) -> Option<bool> {
         if let Some(q) = self.log.punch_pins.get(&pin) {
-            return Some(*self.after.ports.dir.get(q.raw()) == PortDir::Output);
+            return Some(
+                PinRole::of_instance_port(*self.after.ports.dir.get(q.raw())) == PinRole::Driver,
+            );
         }
         self.hier.pin_drives(self.after, pin)
     }
@@ -428,10 +430,10 @@ impl<'a> Check<'_, 'a, '_> {
             }
         }
         for q in ports {
-            match *self.after.ports.dir.get(q.raw()) {
-                PortDir::Input => out.push(Drv::Port(q)),
-                PortDir::Output => {}
-                PortDir::Inout => {
+            match PinRole::of_top_port(*self.after.ports.dir.get(q.raw())) {
+                PinRole::Driver => out.push(Drv::Port(q)),
+                PinRole::Sink => {}
+                PinRole::DriverIfAlone | PinRole::Unknown => {
                     return Err(fail(
                         "c",
                         format!("net {} has a bidirectional port", self.net_label(net)),

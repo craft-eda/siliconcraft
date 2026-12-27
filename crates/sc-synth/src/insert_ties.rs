@@ -43,7 +43,7 @@ use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::block::BlockCopy;
 use sc_db::library::Master;
-use sc_db::{Db, Design, LibSet, MasterRef, PortDir};
+use sc_db::{Db, Design, LibSet, MasterRef};
 use sc_kernel::{Env, try_map_costed};
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 
@@ -51,7 +51,8 @@ use crate::codes::{
     TIE_CELL_CHOICE, TIE_CELL_EXCLUDED, TIE_CELL_FLAGGED, TIE_CONSTANT_DRIVEN, TIE_NO_CELL,
 };
 use crate::matchlib::{DontUse, best_tie, tie_cell};
-use crate::netlist::{NetlistSubject, PortDirs, drives, port_dirs, port_dirs_of};
+use crate::netlist::NetlistSubject;
+use sc_db::{PinRole, PortDirs, pin_role, port_dirs, port_dirs_of};
 
 sc_api::knobs! {
     /// Knobs of tie insertion.
@@ -694,8 +695,9 @@ fn constant_loads(
         };
         let module = *d.nets.parent.get(n);
         let net_name = d.net_name(n);
+        // The constant drives the net: a bidirectional terminal never does (`drives(true)`).
         for &p in pins.row(n) {
-            if libs.is_some_and(|l| drives(d, l, &dirs, p)) {
+            if pin_role(d, libs, &dirs, p).drives(true) {
                 diags.push(Diagnostic::new(
                     TIE_CONSTANT_DRIVEN,
                     format!(
@@ -711,7 +713,7 @@ fn constant_loads(
         }
         for &port in ports.get(&n).map_or(&[][..], Vec::as_slice) {
             let pname = d.name(*d.ports.name.get(port.raw()));
-            if *d.ports.dir.get(port.raw()) == PortDir::Input {
+            if PinRole::of_top_port(*d.ports.dir.get(port.raw())).drives(true) {
                 diags.push(Diagnostic::new(
                     TIE_CONSTANT_DRIVEN,
                     format!(

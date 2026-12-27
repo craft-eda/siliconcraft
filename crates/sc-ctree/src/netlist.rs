@@ -242,6 +242,8 @@ impl<'a> View<'a> {
         let Some((m, ix, inst)) = self.master_pin(pin) else {
             return Load::Sink;
         };
+        // Not `PinRole`: a clock net's load is a pin that clock passes through, so only an input
+        // can be one; an output or inout pin on the net is a sink, whatever it drives.
         if m.pins[ix].direction != PinDirection::Input {
             return Load::Sink;
         }

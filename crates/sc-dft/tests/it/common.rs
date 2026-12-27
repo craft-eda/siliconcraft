@@ -43,6 +43,10 @@ fn input(name: &str) -> MasterPin {
     pin(name, PinDirection::Input, PinUse::Signal, None)
 }
 
+fn inout(name: &str) -> MasterPin {
+    pin(name, PinDirection::Inout, PinUse::Signal, None)
+}
+
 fn clock(name: &str) -> MasterPin {
     pin(name, PinDirection::Input, PinUse::Clock, None)
 }
@@ -168,7 +172,7 @@ fn repeater(name: &str, bits: u64) -> Master {
 /// RESET_B), `sdfxtp_1` (scan flop: SCD, SCE), `sdfqn_1` (a scan flop that inverts behind its
 /// state), `dfqn_1` and `sdfhqn_1` (a plain and a scan flop that invert in front of it),
 /// `dlxtp_1` (latch), `dlclkp_1` (clock gate with no test pin), `sdlclkp_1` (clock gate with the
-/// test pin SCE), `ram_1` (a macro).
+/// test pin SCE), `ram_1` (a macro), `pad_1` (one bidirectional pin `IO`).
 fn cells() -> Vec<Master> {
     let mut dff = master(
         "dfxtp_1",
@@ -466,6 +470,7 @@ fn cells() -> Vec<Master> {
     ram.class = MasterClass::Block;
 
     let mut v = vec![
+        master("pad_1", vec![inout("IO")]),
         repeater("buf_1", 0b10),
         repeater("inv_1", 0b01),
         gate2("and2_1", 0b1000),

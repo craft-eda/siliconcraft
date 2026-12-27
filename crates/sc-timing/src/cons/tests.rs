@@ -4445,3 +4445,16 @@ fn a_replay_that_the_budget_cannot_pay_is_evaluated_and_runs_out_at_its_command(
     let _on = super::fault::set(super::fault::Fault::ReplayUnpaid);
     assert!(run_logged(&fx, &text, Some(Charge::Leave(0))).is_ok());
 }
+
+/// The `direction` attribute of a supply or other pin of a cell is the direction its library
+/// gives it.
+#[test]
+fn a_supply_pin_has_its_library_direction() {
+    use crate::source::PinKind;
+    use sc_db::library::PinDirection as D;
+    let of = |d| super::topo::direction(PinKind::CellOther(d));
+    assert_eq!(
+        (of(D::Input), of(D::Output), of(D::Inout)),
+        ("in", "out", "inout")
+    );
+}

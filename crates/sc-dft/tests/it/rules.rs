@@ -833,3 +833,34 @@ fn a_module_held_twice_sits_where_the_walk_meets_it_first() {
     assert_eq!(r.scannable.len(), 1);
     assert_eq!(r.domains[0].clock, w.port("clk"));
 }
+
+#[test]
+fn a_bidirectional_pin_beside_an_output_is_no_second_driver() {
+    let mut w = World::new();
+    w.nets(&["g", "q"]);
+    w.cell("b0", "buf_1", &[("A", "clk"), ("X", "g")]);
+    w.cell("pad", "pad_1", &[("IO", "g")]);
+    let f = w.cell("ff0", "dfxtp_1", &[("CLK", "g"), ("D", "d"), ("Q", "q")]);
+    let r = run(&w, &shift(&w), &RuleOpts::default(), 1);
+    assert_eq!(r.scannable, vec![f], "the clock comes from the buffer");
+    assert!(r.classes.is_empty(), "{:?}", r.classes);
+}
+
+#[test]
+fn a_bidirectional_pin_alone_drives_the_net() {
+    let mut w = World::new();
+    w.nets(&["g", "q"]);
+    w.cell("pad", "pad_1", &[("IO", "g")]);
+    let f = w.cell("ff0", "dfxtp_1", &[("CLK", "g"), ("D", "d"), ("Q", "q")]);
+    let r = run(&w, &shift(&w), &RuleOpts::default(), 1);
+    assert_eq!(
+        r.classes,
+        vec![(UnscannedClass::UncontrollableClock, vec![f])]
+    );
+    let n = find(&r.notes, "DFT0012");
+    assert!(
+        n.message.contains("its clock comes from `pad/IO`"),
+        "{}",
+        n.message
+    );
+}

@@ -18,8 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
-use sc_db::library::PinDirection;
-use sc_db::{Csr, Design, LibSet, MasterRef, Op, PortDir};
+use sc_db::{Csr, Design, LibSet, MasterRef, Op, PinRole, PortDir};
 
 /// How a segment is entered, or what drives the flat net.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -734,6 +733,16 @@ pub struct Hier<'a> {
     idx: NetSegments,
 }
 
+/// Whether a terminal of this role drives its net. A bidirectional or unknown terminal is
+/// `None`: this crate never edits a net with one (the conservative answer of an inout).
+fn drives_of(role: PinRole) -> Option<bool> {
+    match role {
+        PinRole::Driver => Some(true),
+        PinRole::Sink => Some(false),
+        PinRole::DriverIfAlone | PinRole::Unknown => None,
+    }
+}
+
 impl<'a> Hier<'a> {
     /// Indexes `design`.
     ///
@@ -872,8 +881,8 @@ impl<'a> Hier<'a> {
         self.idx.port_of.get(&key).copied()
     }
 
-    /// The direction of a pin of a leaf cell of `d`, `None` when the master has no such pin.
-    fn leaf_dir(&self, d: &Design, pin: PinId) -> Option<PinDirection> {
+    /// The role of a pin of a leaf cell of `d`, `None` when the master has no such pin.
+    fn leaf_role(&self, d: &Design, pin: PinId) -> Option<PinRole> {
         let inst = *d.pins.inst.get(pin.raw());
         let MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) else {
             return None;
@@ -883,7 +892,7 @@ impl<'a> Hier<'a> {
         m.pins
             .binary_search_by(|p| p.name.as_str().cmp(name))
             .ok()
-            .map(|i| m.pins[i].direction)
+            .map(|i| PinRole::of_master_pin(&m.pins[i]))
     }
 
     /// Whether `pin` drives its net, as seen from its own module: an output pin of a leaf cell,
@@ -894,11 +903,7 @@ impl<'a> Hier<'a> {
     pub fn pin_drives(&self, d: &Design, pin: PinId) -> Option<bool> {
         let inst = *d.pins.inst.get(pin.raw());
         match *d.insts.master.get(inst.raw()) {
-            MasterRef::LibCell(_) => match self.leaf_dir(d, pin)? {
-                PinDirection::Output => Some(true),
-                PinDirection::Input => Some(false),
-                PinDirection::Inout | PinDirection::Internal => None,
-            },
+            MasterRef::LibCell(_) => drives_of(self.leaf_role(d, pin)?),
             MasterRef::Module(sub) => {
                 let key = (
                     sub.raw(),
@@ -906,11 +911,7 @@ impl<'a> Hier<'a> {
                     bit_key(d.pins.bit_of(pin)),
                 );
                 let q = self.idx.port_of.get(&key)?;
-                match *d.ports.dir.get(q.raw()) {
-                    PortDir::Output => Some(true),
-                    PortDir::Input => Some(false),
-                    PortDir::Inout => None,
-                }
+                drives_of(PinRole::of_instance_port(*d.ports.dir.get(q.raw())))
             }
         }
     }
@@ -1043,17 +1044,15 @@ impl<'a> Hier<'a> {
                 }
                 let inst = *d.pins.inst.get(pin.raw());
                 match *d.insts.master.get(inst.raw()) {
-                    MasterRef::LibCell(_) => match self.leaf_dir(d, pin) {
-                        Some(PinDirection::Output) => {
+                    MasterRef::LibCell(_) => match self.leaf_role(d, pin) {
+                        Some(PinRole::Driver) => {
                             if entry != Entry::Driver(pin) {
                                 drivers.push(Entry::Driver(pin));
                             }
                         }
-                        Some(PinDirection::Input) => sinks.push(pin),
-                        Some(PinDirection::Inout) => {
-                            return Err(SegError::Inout(Entry::Driver(pin)));
-                        }
-                        _ => return Err(SegError::UnknownPin(pin)),
+                        Some(PinRole::Sink) => sinks.push(pin),
+                        Some(PinRole::Unknown) | None => return Err(SegError::UnknownPin(pin)),
+                        Some(_) => return Err(SegError::Inout(Entry::Driver(pin))),
                     },
                     MasterRef::Module(sub) if self.idx.is_cut(sub) => {
                         // A block instance is a leaf: the direction of its port says what its
@@ -1067,18 +1066,18 @@ impl<'a> Hier<'a> {
                             .idx
                             .port_of
                             .get(&key)
-                            .map(|q| *d.ports.dir.get(q.raw()))
+                            .map(|q| PinRole::of_instance_port(*d.ports.dir.get(q.raw())))
                         {
-                            Some(PortDir::Output) => {
+                            Some(PinRole::Driver) => {
                                 if entry != Entry::Driver(pin) {
                                     drivers.push(Entry::Driver(pin));
                                 }
                             }
-                            Some(PortDir::Input) => sinks.push(pin),
-                            Some(PortDir::Inout) => {
-                                return Err(SegError::Inout(Entry::Driver(pin)));
+                            Some(PinRole::Sink) => sinks.push(pin),
+                            Some(PinRole::Unknown) | None => {
+                                return Err(SegError::UnknownPin(pin));
                             }
-                            None => return Err(SegError::UnknownPin(pin)),
+                            Some(_) => return Err(SegError::Inout(Entry::Driver(pin))),
                         }
                     }
                     MasterRef::Module(sub) => {

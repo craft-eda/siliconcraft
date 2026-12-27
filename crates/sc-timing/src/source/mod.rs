@@ -11,6 +11,7 @@ use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::hier_name;
 use sc_core::id::LibCellId;
+use sc_db::PinRole;
 use sc_kernel::Job;
 use sc_text::glob::Pattern;
 
@@ -57,23 +58,53 @@ pub enum PinKind {
     /// A bidirectional port of the design. Like [`PinKind::CellInOut`], it drives its net only
     /// when no other pin does.
     InOutPort,
+    /// A pin of a cell that is no driver and no load: a supply pin (`PinRole::Unknown`). A net
+    /// that only these are on has no timing. It holds the direction the library gives the pin,
+    /// which the `direction` attribute answers.
+    CellOther(sc_db::library::PinDirection),
 }
 
 impl PinKind {
+    /// The kind that a role gives to a pin of a cell.
+    #[must_use]
+    pub fn of_role(role: PinRole) -> PinKind {
+        match role {
+            PinRole::Sink => PinKind::CellIn,
+            PinRole::Driver => PinKind::CellOut,
+            PinRole::DriverIfAlone => PinKind::CellInOut,
+            // A role has no direction: `of_master` gives the pin its own.
+            PinRole::Unknown => PinKind::CellOther(sc_db::library::PinDirection::Inout),
+        }
+    }
+
+    /// The kind of a pin of a library cell by the shared role (`sc_db::pin_role`); a supply
+    /// pin is `CellOther`. `None` for an internal pin, which the timer cannot place.
+    #[must_use]
+    pub fn of_master(p: &sc_db::library::MasterPin) -> Option<PinKind> {
+        (p.direction != sc_db::library::PinDirection::Internal).then(
+            || match PinRole::of_master_pin(p) {
+                PinRole::Unknown => PinKind::CellOther(p.direction),
+                role => PinKind::of_role(role),
+            },
+        )
+    }
+
+    /// The pin role of this kind: the one rule of `sc_db::pin_role`.
+    #[must_use]
+    pub fn role(self) -> PinRole {
+        match self {
+            PinKind::InPort | PinKind::CellOut => PinRole::Driver,
+            PinKind::OutPort | PinKind::CellIn => PinRole::Sink,
+            PinKind::CellInOut | PinKind::InOutPort => PinRole::DriverIfAlone,
+            PinKind::CellOther(_) => PinRole::Unknown,
+        }
+    }
+
     /// Whether a pin of this kind drives its net whatever else is on it: an input port or a
     /// cell output. Two of these on one net are `TIM0104`.
     #[must_use]
     pub fn drives(self) -> bool {
-        matches!(self, PinKind::InPort | PinKind::CellOut)
-    }
-
-    /// Whether a pin of this kind drives its net only when no pin that [`PinKind::drives`] is
-    /// on it, and is a sink otherwise. Of several such pins on a net with no other driver, a
-    /// port drives (a pad is reached from its port), and of several ports or of several pins
-    /// the one with the lowest ID.
-    #[must_use]
-    pub fn drives_if_alone(self) -> bool {
-        matches!(self, PinKind::CellInOut | PinKind::InOutPort)
+        self.role() == PinRole::Driver
     }
 }
 
@@ -404,7 +435,10 @@ mod tests {
         ];
         let strong: Vec<_> = all.into_iter().filter(|k| k.drives()).collect();
         assert_eq!(strong, [PinKind::InPort, PinKind::CellOut]);
-        let weak: Vec<_> = all.into_iter().filter(|k| k.drives_if_alone()).collect();
+        let weak: Vec<_> = all
+            .into_iter()
+            .filter(|k| k.role() == PinRole::DriverIfAlone)
+            .collect();
         assert_eq!(weak, [PinKind::CellInOut, PinKind::InOutPort]);
     }
 }

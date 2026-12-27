@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
-use sc_db::Snapshot;
+use sc_db::{PinRole, Snapshot};
 use sc_kernel::Job;
 
 use super::dirty::{Rebuild, Topo};
@@ -1309,16 +1309,17 @@ impl Timer {
                     continue;
                 };
                 let kind = self.info[v as usize].kind;
-                if kind.drives_if_alone() {
-                    weak.push(v);
-                } else if kind.drives() {
-                    if np.driver.is_some() {
-                        // Two drivers: a fresh build reports it.
-                        return Ok(Patched::Rebuild(Rebuild::Topology(TopoSite::TwoDrivers)));
+                match kind.role() {
+                    PinRole::DriverIfAlone => weak.push(v),
+                    PinRole::Driver => {
+                        if np.driver.is_some() {
+                            // Two drivers: a fresh build reports it.
+                            return Ok(Patched::Rebuild(Rebuild::Topology(TopoSite::TwoDrivers)));
+                        }
+                        np.driver = Some(v);
                     }
-                    np.driver = Some(v);
-                } else {
-                    np.sinks.push(v);
+                    PinRole::Sink => np.sinks.push(v),
+                    PinRole::Unknown => {}
                 }
                 if v >= id32(base) {
                     net_of_fresh.insert(v, n);

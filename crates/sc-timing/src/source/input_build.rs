@@ -9,8 +9,8 @@ use std::mem::size_of;
 use sc_api::diag::{Code, Diagnostic};
 use sc_core::id::{InstId, LibCellId, NetId, PortId};
 use sc_db::accounting::{AccountingError, fresh_hash_map_layout, fresh_vec_layout};
-use sc_db::library::{Master, PinDirection};
-use sc_db::{Design, MasterRef, PortDir};
+use sc_db::library::Master;
+use sc_db::{Design, MasterRef, PinRole, PortDir};
 use sc_kernel::{Job, JobChargeError};
 
 use super::build::{BoundedWriter, FlatNetlist, PreparedNetlist, SourceFailureRef, formatted_len};
@@ -25,14 +25,15 @@ const NONE: u32 = u32::MAX;
 const CANCELLED: &str = "job cancelled";
 const BUDGET: &str = "work budget exhausted";
 const DRIVER_INVARIANT: &str = "a net counts two drivers but has fewer";
-type PinMap<'a> = HashMap<&'a str, (u16, PinDirection)>;
+/// The position and kind of a pin of a library cell; `None` kind: an internal pin.
+type PinMap<'a> = HashMap<&'a str, (u16, Option<PinKind>)>;
 type MasterMap<'a> = HashMap<LibCellId, PinMap<'a>>;
 /// The most port bits of a block the timer numbers: the pin number is a `u16` whose top bit
 /// marks a driver pin (`graph::bidir::DRIVE_PIN`).
 pub(crate) const MAX_BLOCK_PORT_BITS: u16 = 0x7FFF;
 /// The ports of the blocks kept as cells: `(module, port name, bit)` to the position of the
 /// port among those of its module and its direction.
-type BlockPorts = HashMap<(u32, u32, i32), (u16, PinDirection)>;
+type BlockPorts = HashMap<(u32, u32, i32), (u16, PinKind)>;
 
 /// Fixed inspection failure. Converting it to owned diagnostic text is a separate,
 /// allocating caller operation. `MissingLibrary` has the TIM0108 meaning and text
@@ -239,7 +240,8 @@ impl<'a> InputBuildPlan<'a> {
                 inspect_check(job, "input.plan.master")?;
                 pin_maps = add(
                     pin_maps,
-                    fresh_hash_map_layout::<&str, (u16, PinDirection)>(master.pins.len())?.size(),
+                    fresh_hash_map_layout::<&str, (u16, Option<PinKind>)>(master.pins.len())?
+                        .size(),
                 )?;
                 master_name = master_name.max(master.name.len());
             }
@@ -575,11 +577,7 @@ impl<'a> SourceView<'a> {
                 continue;
             }
             let at = next.entry(module).or_insert(0);
-            let dir = match *self.d.ports.dir.get(p) {
-                PortDir::Input => PinDirection::Input,
-                PortDir::Output => PinDirection::Output,
-                PortDir::Inout => PinDirection::Inout,
-            };
+            let kind = PinKind::of_role(PinRole::of_instance_port(*self.d.ports.dir.get(p)));
             if *at >= MAX_BLOCK_PORT_BITS {
                 return Err(a.failure(
                     BLOCK_PORT_BITS,
@@ -589,7 +587,7 @@ impl<'a> SourceView<'a> {
                     ),
                 ));
             }
-            table.insert(key, (*at, dir));
+            table.insert(key, (*at, kind));
             *at += 1;
         }
         Ok(table)
@@ -606,12 +604,12 @@ impl<'a> SourceView<'a> {
             .flat_map(|&i| self.d.pins_of(InstId::new(i)))
             .filter(|p| {
                 self.block_pin(&ports, p.raw())
-                    .is_some_and(|(_, dir)| dir == PinDirection::Input)
+                    .is_some_and(|(_, kind)| kind == PinKind::CellIn)
             })
             .count()
     }
     /// The position and direction of the port that pin `p` of an instance of a block is on.
-    fn block_pin(self, ports: &BlockPorts, p: u32) -> Option<(u16, PinDirection)> {
+    fn block_pin(self, ports: &BlockPorts, p: u32) -> Option<(u16, PinKind)> {
         let sub = self.block_of(self.d.pins.inst.get(p).raw())?;
         let bit = self
             .d
@@ -887,17 +885,18 @@ fn attach(
     let Some(f) = source.flat_net(net) else {
         return Ok(());
     };
-    if kind.drives_if_alone() {
-        a.push(weak, (f, pin), "weak")?;
-    } else if kind.drives() {
-        drivers[f] += 1;
-        match nets[f].driver {
-            None => nets[f].driver = Some(pin),
-            Some(_) if second[f].is_none() => second[f] = Some(pin),
-            Some(_) => {}
+    match kind.role() {
+        PinRole::DriverIfAlone => a.push(weak, (f, pin), "weak")?,
+        PinRole::Driver => {
+            drivers[f] += 1;
+            match nets[f].driver {
+                None => nets[f].driver = Some(pin),
+                Some(_) if second[f].is_none() => second[f] = Some(pin),
+                Some(_) => {}
+            }
         }
-    } else {
-        a.push(&mut nets[f].sinks, pin, "sinks")?;
+        PinRole::Sink => a.push(&mut nets[f].sinks, pin, "sinks")?,
+        PinRole::Unknown => {}
     }
     Ok(())
 }
@@ -989,7 +988,7 @@ pub(super) fn input_walk(
         let inst = flat.cell_inst[cell as usize];
         let Some((cid, master)) = source.master_of(inst) else {
             // An instance of a block kept as a cell: the pin is on a port of the block.
-            let Some((lib_pin, dir)) = source.block_pin(&block_ports, p) else {
+            let Some((lib_pin, kind)) = source.block_pin(&block_ports, p) else {
                 return Err(a.failure(
                     BLOCK_PIN_NOT_PORT,
                     format_args!(
@@ -1001,11 +1000,6 @@ pub(super) fn input_walk(
                         }
                     ),
                 ));
-            };
-            let kind = match dir {
-                PinDirection::Output => PinKind::CellOut,
-                PinDirection::Inout => PinKind::CellInOut,
-                PinDirection::Input | PinDirection::Internal => PinKind::CellIn,
             };
             let id = SrcPin(p);
             a.push(
@@ -1051,7 +1045,7 @@ pub(super) fn input_walk(
                         master.pins.len().min(table.capacity()),
                         "pin_maps",
                     )?;
-                    table.insert(mp.name.as_str(), (i, mp.direction));
+                    table.insert(mp.name.as_str(), (i, PinKind::of_master(mp)));
                 }
             }
             by_name.insert(cid, table);
@@ -1072,15 +1066,10 @@ pub(super) fn input_walk(
                 ),
             )
         };
-        let &(lib_pin, dir) = table
+        let &(lib_pin, kind) = table
             .get(port.as_ref())
             .ok_or_else(|| bad("is not a pin"))?;
-        let kind = match dir {
-            PinDirection::Input => PinKind::CellIn,
-            PinDirection::Output => PinKind::CellOut,
-            PinDirection::Inout => PinKind::CellInOut,
-            PinDirection::Internal => return Err(bad("is an internal pin")),
-        };
+        let kind = kind.ok_or_else(|| bad("is an internal pin"))?;
         let id = SrcPin(p);
         a.push(
             &mut pins,
@@ -1238,7 +1227,9 @@ pub(super) fn parallel_input(
         let master = libs.master(LibCellId::new(id as u32));
         for (i, mp) in master.pins.iter().enumerate() {
             if let Ok(i) = u16::try_from(i) {
-                table.entry(mp.name.as_str()).or_insert((i, mp.direction));
+                table
+                    .entry(mp.name.as_str())
+                    .or_insert((i, PinKind::of_master(mp)));
             }
         }
         table
@@ -1249,11 +1240,15 @@ pub(super) fn parallel_input(
         source.leaf_pin(p as u32).is_some()
     });
     a.check(job, "source.input.pins")?;
-    let looked_up = |p: u32| -> (Option<(u16, PinDirection)>, u32, u32) {
+    let looked_up = |p: u32| -> (Option<(u16, Option<PinKind>)>, u32, u32) {
         let cell = source.leaf_pin(p).unwrap_or(NONE);
         let inst = flat.cell_inst[cell as usize];
         let Some((id, _)) = source.master_of(inst) else {
-            return (source.block_pin(&block_ports, p), cell, inst);
+            return (
+                source.block_pin(&block_ports, p).map(|(i, k)| (i, Some(k))),
+                cell,
+                inst,
+            );
         };
         let port = d.names.get(d.pins.port.get(p).raw());
         (
@@ -1263,10 +1258,9 @@ pub(super) fn parallel_input(
         )
     };
     // The first pin in ID order that its cell does not have.
-    if let Some(&k) = compact(
-        rows.len(),
-        |k| !matches!(looked_up(rows[k]).0, Some((_, dir)) if dir != PinDirection::Internal),
-    )
+    if let Some(&k) = compact(rows.len(), |k| {
+        !matches!(looked_up(rows[k]).0, Some((_, Some(_))))
+    })
     .first()
     {
         let p = rows[k as usize];
@@ -1312,14 +1306,10 @@ pub(super) fn parallel_input(
     let pins: Vec<SrcPinRec> = map_range(records, |i| {
         if let Some(&p) = rows.get(i) {
             let (found, cell, _) = looked_up(p);
-            let (lib_pin, dir) = found.unwrap_or((0, PinDirection::Input));
+            let (lib_pin, kind) = found.unwrap_or((0, Some(PinKind::CellIn)));
             SrcPinRec {
                 id: SrcPin(p),
-                kind: match dir {
-                    PinDirection::Output => PinKind::CellOut,
-                    PinDirection::Inout => PinKind::CellInOut,
-                    PinDirection::Input | PinDirection::Internal => PinKind::CellIn,
-                },
+                kind: kind.unwrap_or(PinKind::CellIn),
                 cell: Some(cell),
                 lib_pin: Some(lib_pin),
             }
@@ -1384,26 +1374,21 @@ pub(super) fn parallel_input(
     }
     let nets: Vec<SrcNet> = map_range(flat.net_root.len(), |f| {
         let row = groups.row(f);
-        let is_weak = |r: &SrcPinRec| r.kind.drives_if_alone();
-        let is_strong = |r: &SrcPinRec| !r.kind.drives_if_alone() && r.kind.drives();
-        let strong_driver = row
+        // The driver, else the bidirectional terminals (`PinRole::drives`): of several of those
+        // a bidirectional port first, else the lowest ID.
+        let strong = row.iter().any(|&i| pins[i as usize].kind.drives());
+        let driver = row
             .iter()
             .map(|&i| &pins[i as usize])
-            .find(|r| is_strong(r))
+            .filter(|r| r.kind.role().drives(strong))
+            .min_by_key(|r| (r.kind != PinKind::InOutPort, r.id))
             .map(|r| r.id);
-        let weak_driver = strong_driver.is_none().then(|| {
-            // A bidirectional port first, else the lowest bidirectional pin.
-            row.iter()
-                .map(|&i| &pins[i as usize])
-                .filter(|r| is_weak(r))
-                .min_by_key(|r| (r.kind != PinKind::InOutPort, r.id))
-                .map(|r| r.id)
-        });
-        let driver = strong_driver.or(weak_driver.flatten());
         let sinks: Vec<SrcPin> = row
             .iter()
             .map(|&i| &pins[i as usize])
-            .filter(|r| !is_strong(r) && Some(r.id) != driver)
+            .filter(|r| {
+                r.kind.role() != PinRole::Unknown && !r.kind.drives() && Some(r.id) != driver
+            })
             .map(|r| r.id)
             .collect();
         SrcNet {

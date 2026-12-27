@@ -294,7 +294,17 @@ impl Built {
     }
 
     fn run(&mut self) -> Result<serde_json::Value, sc_api::diag::Diagnostic> {
-        let mut pass = InsertTies::default();
+        self.run_with(None)
+    }
+
+    fn run_with(
+        &mut self,
+        fault: Option<sc_synth::TieFault>,
+    ) -> Result<serde_json::Value, sc_api::diag::Diagnostic> {
+        let mut pass = InsertTies {
+            fault,
+            ..InsertTies::default()
+        };
         let ctx = &mut self.ctx;
         with_subject(&mut ctx.db, |s| {
             run_pass(&mut ctx.env, &mut pass, s, &NetlistRefinement)
@@ -1112,4 +1122,86 @@ fn nested_blocks_are_one_copy_and_the_cells_are_counted_by_occurrence() {
     for m in [top, mid, inner] {
         assert_eq!(b.ties(m).len(), 1, "{:?}", b.ties(m));
     }
+}
+
+/// An instance of `cell` with its pin `pin` on the constant net of `module` (#2007).
+fn on_constant_net(b: &mut Built, cell: &str, name: &str, pin: &str) {
+    let cell = b.libs.cell(cell).unwrap();
+    let top = b.top;
+    let mut t = b.ctx.db.begin();
+    let net = t.add_const_net(top, true).unwrap();
+    let inst = t
+        .add_inst(
+            sc_core::id::ScopeId::ROOT,
+            name,
+            top,
+            MasterRef::LibCell(cell),
+        )
+        .unwrap();
+    let p = t.add_pin(inst, pin).unwrap();
+    t.connect(p, Some(net)).unwrap();
+    let _ = t.commit("pin");
+}
+
+/// The constant is the driver of its net, so a bidirectional terminal alone on it is a load
+/// that gets a tie, as before the shared pin role.
+#[test]
+fn a_bidirectional_pin_alone_on_a_constant_net_gets_a_tie() {
+    let pad = master("pad", 1.0, vec![pin("IO", PinDirection::Inout, None, 1.0)]);
+    let mut b = built(vec![tie("tie1", 2.0), load_cell("load"), pad]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    on_constant_net(&mut b, "pad", "pad0", "IO");
+    let out = b.run().unwrap();
+    assert_eq!(out["loads"], 2, "{out}");
+    assert_eq!(b.ties(top).len(), 1, "{:?}", b.ties(top));
+}
+
+#[test]
+fn a_bidirectional_port_alone_on_a_constant_net_gets_a_tie() {
+    let mut b = built(vec![tie("tie1", 2.0), load_cell("load")]);
+    let top = b.top;
+    b.load(top, "l0", true);
+    let mut t = b.ctx.db.begin();
+    let net = t.add_const_net(top, true).unwrap();
+    let port = t.add_port(top, "io", None, PortDir::Inout).unwrap();
+    t.connect_port(port, Some(net)).unwrap();
+    let _ = t.commit("port");
+    let out = b.run().unwrap();
+    assert_eq!(out["loads"], 2, "{out}");
+    assert_eq!(b.ties(top).len(), 1, "{:?}", b.ties(top));
+}
+
+#[test]
+fn a_bidirectional_pin_next_to_an_output_does_not_drive_the_constant_net() {
+    let pad = master("pad", 1.0, vec![pin("IO", PinDirection::Inout, None, 1.0)]);
+    let drv = master("drv", 1.0, vec![pin("Y", PinDirection::Output, None, 0.0)]);
+    let mut b = built(vec![tie("tie1", 2.0), load_cell("load"), pad, drv]);
+    on_constant_net(&mut b, "pad", "pad0", "IO");
+    on_constant_net(&mut b, "drv", "drv0", "Y");
+    let e = b.run().unwrap_err();
+    assert_eq!(e.code().as_str(), "APP0903", "{e:?}");
+    assert!(
+        e.message.contains("pin `Y` of instance `drv0` drives it"),
+        "{}",
+        e.message
+    );
+    assert!(!e.message.contains("pad0"), "{}", e.message);
+}
+
+/// The refinement compares the tie of a bidirectional pin alone on a constant net: the
+/// constant is the driver there, so the pin is a reader (#2007). A wrong tie value is caught.
+#[test]
+fn a_wrong_tie_on_a_bidirectional_pin_alone_on_a_constant_net_is_caught() {
+    let pad = master("pad", 1.0, vec![pin("IO", PinDirection::Inout, None, 1.0)]);
+    let mut b = built(vec![tie("tie1", 2.0), load_cell("load"), pad]);
+    let sub = b.sub;
+    // A load on constant 0 (in another module, so the two tie cells are no pair of drivers of
+    // one name) gives the pass a tie output for 0, which the fault takes for the 1 of the pad.
+    b.load(sub, "l0", false);
+    on_constant_net(&mut b, "pad", "pad0", "IO");
+    let e = b
+        .run_with(Some(sc_synth::TieFault::WrongValue))
+        .unwrap_err();
+    assert!(e.message.contains("pad0"), "{}", e.message);
 }

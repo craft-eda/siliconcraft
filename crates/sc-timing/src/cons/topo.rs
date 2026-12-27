@@ -13,6 +13,7 @@
 //! last level). The `@` before an attribute is optional.
 
 use crate::source::{GraphInput, PinKind, SrcPin};
+use sc_db::library::PinDirection;
 
 /// The connectivity of a flat source.
 pub struct Topo<'a> {
@@ -121,6 +122,11 @@ pub fn direction(kind: PinKind) -> &'static str {
     match kind {
         PinKind::InPort | PinKind::CellIn => "in",
         PinKind::OutPort | PinKind::CellOut => "out",
+        PinKind::CellOther(dir) => match dir {
+            PinDirection::Input => "in",
+            PinDirection::Output => "out",
+            PinDirection::Inout | PinDirection::Internal => "inout",
+        },
         PinKind::InOutPort | PinKind::CellInOut => "inout",
     }
 }

@@ -6,7 +6,7 @@
 //! strongly connected component (see [`crate::solve`]).
 
 use sc_db::Csr;
-use sc_db::library::{FnVar, Function, PinDirection, PinUse, SeqKind, Sequential};
+use sc_db::library::{FnVar, Function, SeqKind, Sequential};
 
 use crate::activity::{Activity, ActivitySource};
 use crate::prob::{MAX_VARS, Table};
@@ -158,10 +158,7 @@ impl MasterRec {
         rec.outputs = master
             .pins
             .iter()
-            .map(|p| {
-                matches!(p.direction, PinDirection::Output | PinDirection::Inout)
-                    && !matches!(p.use_, PinUse::Power | PinUse::Ground)
-            })
+            .map(|p| sc_db::PinRole::of_master_pin(p).may_drive())
             .collect();
         rec
     }

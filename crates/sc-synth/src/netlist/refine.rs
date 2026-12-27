@@ -38,8 +38,9 @@ use sc_kernel::{Env, try_map};
 use sc_pass::{Check, Mismatch};
 
 use super::NetlistSubject;
-use super::roles::{PortDirs, constant_output, drives, port_dirs};
+use super::roles::constant_output;
 use crate::codes::SYN1606;
+use sc_db::{PinRole, PortDirs, has_driver, pin_role, port_dirs};
 
 const _: () = assert!(std::mem::size_of::<Load>() <= 64);
 
@@ -122,12 +123,9 @@ fn module_name(d: &Design, m: ModuleId) -> &str {
     d.name(*d.modules.name.get(m.raw()))
 }
 
-/// The loads of `d`, sorted by key.
-fn loads(d: &Design) -> Result<Vec<Load>, Diagnostic> {
-    let libs = d.libs.as_deref();
-    let dirs = port_dirs(d);
-    let pins = d.net_pins();
-    let ports: Csr<PortId> = Csr::from_pairs(d.nets.len() as usize, || {
+/// The top ports of each net.
+fn net_ports(d: &Design) -> Csr<PortId> {
+    Csr::from_pairs(d.nets.len() as usize, || {
         (0..d.ports.len()).filter_map(|i| {
             let id = PortId::new(i);
             if !*d.ports.alive.get(i) {
@@ -138,7 +136,15 @@ fn loads(d: &Design) -> Result<Vec<Load>, Diagnostic> {
                 .filter(|n| d.nets.is_alive(*n))
                 .map(|n| (n.index(), id))
         })
-    });
+    })
+}
+
+/// The loads of `d`, sorted by key.
+fn loads(d: &Design) -> Result<Vec<Load>, Diagnostic> {
+    let libs = d.libs.as_deref();
+    let dirs = port_dirs(d);
+    let pins = d.net_pins();
+    let ports = net_ports(d);
     let net_runs = chunks(&pins, &ports);
     let per_chunk = try_map(&net_runs, |_, &(lo, hi)| {
         let mut out = Vec::new();
@@ -239,9 +245,10 @@ fn net_loads(
     let mut drivers: Vec<u128> = Vec::new();
     let mut tie: Option<bool> = None;
     let mut readers: Vec<(u128, At)> = Vec::new();
+    // The constant of the net is its driver: a bidirectional terminal alone on it is a reader.
+    let strong = d.nets.constant_of(net).is_some() || has_driver(d, libs, dirs, pins, ports);
     for &p in pins {
-        let drv = libs.is_some_and(|l| drives(d, l, dirs, p));
-        if drv {
+        if pin_role(d, libs, dirs, p).drives(strong) {
             let key = pin_key(d, libs, b"D", p);
             drivers.push(key);
             drivers_out.push(driver_row(key, At::Pin(p), net));
@@ -254,19 +261,14 @@ fn net_loads(
         }
     }
     for &p in ports {
-        match *d.ports.dir.get(p.raw()) {
-            PortDir::Input => {
-                let key = port_key(d, b"D", p);
-                drivers.push(key);
-                drivers_out.push(driver_row(key, At::Port(p), net));
-            }
-            PortDir::Output => readers.push((port_key(d, b"L", p), At::Port(p))),
-            PortDir::Inout => {
-                let key = port_key(d, b"D", p);
-                drivers.push(key);
-                drivers_out.push(driver_row(key, At::Port(p), net));
-                readers.push((port_key(d, b"L", p), At::Port(p)));
-            }
+        if PinRole::of_top_port(*d.ports.dir.get(p.raw())).drives(strong) {
+            let key = port_key(d, b"D", p);
+            drivers.push(key);
+            drivers_out.push(driver_row(key, At::Port(p), net));
+        }
+        // An output port reads the net, and so does an inout port: a pad is read too.
+        if *d.ports.dir.get(p.raw()) != PortDir::Input {
+            readers.push((port_key(d, b"L", p), At::Port(p)));
         }
     }
     drivers.sort_unstable();
@@ -326,21 +328,32 @@ fn word(v: Val, w: u32, seed: u64) -> u64 {
     }
 }
 
-fn describe(d: &Design, pins: &Csr, dirs: &PortDirs, net: NetId, v: Val) -> String {
+fn describe(
+    d: &Design,
+    pins: &Csr,
+    ports: &Csr<PortId>,
+    dirs: &PortDirs,
+    net: NetId,
+    v: Val,
+) -> String {
     match v {
         Val::Const(b) => format!("constant {}", u8::from(b)),
         Val::Src(_) => {
             let net_name = d.net_name(net);
-            let driver = pins.row(net.index()).iter().find_map(|&p| {
-                let libs = d.libs.as_deref()?;
-                drives(d, libs, dirs, p).then(|| {
+            let libs = d.libs.as_deref();
+            let on_net = pins.row(net.index());
+            let strong = d.nets.constant_of(net).is_some()
+                || has_driver(d, libs, dirs, on_net, ports.row(net.index()));
+            let driver = on_net
+                .iter()
+                .find(|&&p| pin_role(d, libs, dirs, p).drives(strong))
+                .map(|&p| {
                     format!(
                         "{}.{}",
                         d.inst_name(d.pins.inst.get(p.raw()).raw()),
                         d.name(*d.pins.port.get(p.raw()))
                     )
-                })
-            });
+                });
             driver.map_or_else(
                 || format!("net `{net_name}`"),
                 |n| format!("the output {n} on net `{net_name}`"),
@@ -419,6 +432,7 @@ impl Check<NetlistSubject> for NetlistRefinement {
         // The runner reports at most 16; describe no more than that.
         all.truncate(16);
         let (pins_old, pins_new) = (old.net_pins(), new.net_pins());
+        let (ports_old, ports_new) = (net_ports(&old), net_ports(&new));
         let (dirs_old, dirs_new) = (port_dirs(&old), port_dirs(&new));
         let mut out = Vec::new();
         for (key, what) in all {
@@ -429,7 +443,7 @@ impl Check<NetlistSubject> for NetlistRefinement {
                     unit,
                     what: name,
                     pattern: 0,
-                    before: describe(&old, &pins_old, &dirs_old, l.net, l.val),
+                    before: describe(&old, &pins_old, &ports_old, &dirs_old, l.net, l.val),
                     after: "no such load".to_owned(),
                 },
                 Some((p, bv, av)) => {
@@ -438,8 +452,8 @@ impl Check<NetlistSubject> for NetlistRefinement {
                         unit,
                         what: name,
                         pattern: p,
-                        before: describe(&old, &pins_old, &dirs_old, l.net, bv),
-                        after: describe(&new, &pins_new, &dirs_new, m.net, av),
+                        before: describe(&old, &pins_old, &ports_old, &dirs_old, l.net, bv),
+                        after: describe(&new, &pins_new, &ports_new, &dirs_new, m.net, av),
                     }
                 }
             });

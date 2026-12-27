@@ -78,6 +78,7 @@ mod pdn_ring;
 mod pdn_sky130;
 mod phases;
 mod pin_demand;
+mod pin_role_users;
 mod place_congestion;
 mod place_global_rows;
 mod place_macros;

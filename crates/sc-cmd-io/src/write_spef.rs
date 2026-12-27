@@ -121,7 +121,7 @@ fn dir(kind: PinKind) -> SpefDir {
     match kind {
         PinKind::InPort | PinKind::CellIn => SpefDir::Input,
         PinKind::OutPort | PinKind::CellOut => SpefDir::Output,
-        PinKind::CellInOut | PinKind::InOutPort => SpefDir::Both,
+        PinKind::CellInOut | PinKind::CellOther(_) | PinKind::InOutPort => SpefDir::Both,
     }
 }
 

@@ -12,7 +12,7 @@ use sc_db::library::{
 };
 use sc_db::{Db, DbError, LibSet, LoadedLib, MasterRef, PortDir, ROOT_SCOPE};
 
-fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
+pub(crate) fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     MasterPin {
         name: name.into(),
         direction: dir,
@@ -39,7 +39,7 @@ fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> MasterPin {
     }
 }
 
-fn master(name: &str, pins: Vec<MasterPin>) -> Master {
+pub(crate) fn master(name: &str, pins: Vec<MasterPin>) -> Master {
     Master {
         name: name.into(),
         class: MasterClass::Core,

@@ -102,7 +102,7 @@ use sc_db::library::{
     ArcKind, FnVar, Function, InternalPowerArc, Master, MasterClass, MasterPin, PinDirection,
     PinUse, Sense, TableVar,
 };
-use sc_db::{LibSet, Snapshot};
+use sc_db::{LibSet, PinRole, Snapshot};
 use sc_kernel::{Job, try_map};
 use sc_timing::delay::nldm::lookup_table;
 use sc_timing::types::VertexId;
@@ -219,8 +219,10 @@ fn drives_pin(m: &Master, k: u16) -> bool {
     m.pins.get(usize::from(k)).is_some_and(drives)
 }
 
+/// Whether the pin of the cell may drive a net: the shared pin role, which leaves out the
+/// supply pins. A pin with no net asks no net rule.
 fn drives(p: &MasterPin) -> bool {
-    matches!(p.direction, PinDirection::Output | PinDirection::Inout) && !supply(p)
+    PinRole::of_master_pin(p).may_drive()
 }
 
 /// The literal a variable stands for: the second state variable is the complement of the first.
@@ -1717,5 +1719,43 @@ mod tests {
         // The cap still gives every item a few units at 16 million instances.
         assert!(cost_cap(16_000_000) >= 255);
         assert_eq!(cost_cap(0), COST_CAP);
+    }
+
+    fn pin(direction: PinDirection, use_: PinUse) -> MasterPin {
+        MasterPin {
+            name: "P".into(),
+            direction,
+            use_,
+            cap_ff: 0.0,
+            rise_cap_ff: None,
+            fall_cap_ff: None,
+            max_transition_ps: None,
+            max_cap_ff: None,
+            max_fanout: None,
+            fanout_load: None,
+            function: None,
+            three_state: None,
+            thresholds: sc_db::library::PinThresholds::default(),
+            shapes: Vec::new(),
+            pad: None,
+            antenna: sc_db::library::PinAntenna::default(),
+            internal: Vec::new(),
+            supply: None,
+            related: sc_db::library::RelatedPins::default(),
+            power_down: None,
+            low_power: sc_db::library::PinLowPower::default(),
+            pulse: sc_db::library::PinPulse::default(),
+        }
+    }
+
+    #[test]
+    fn a_bidirectional_pin_drives_unless_it_is_a_supply_pin() {
+        use PinDirection::{Inout, Input, Output};
+        assert!(drives(&pin(Output, PinUse::Signal)));
+        assert!(drives(&pin(Inout, PinUse::Signal)));
+        assert!(!drives(&pin(Input, PinUse::Signal)));
+        for supply in [PinUse::Power, PinUse::Ground] {
+            assert!(!drives(&pin(Inout, supply)), "{supply:?}");
+        }
     }
 }

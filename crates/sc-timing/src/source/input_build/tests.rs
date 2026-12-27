@@ -4,6 +4,7 @@ use super::*;
 use crate::source::{TimingSource, netlist::NetlistSource};
 use crate::testdb::leaf;
 use sc_db::Snapshot;
+use sc_db::library::PinDirection;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
@@ -327,7 +328,7 @@ fn isolated_term(kind: usize) {
                 for (i, pin) in master.pins.iter().enumerate() {
                     map.insert(
                         pin.name.as_str(),
-                        (u16::try_from(i).unwrap(), pin.direction),
+                        (u16::try_from(i).unwrap(), PinKind::of_master(pin)),
                     );
                 }
                 *slot = Some(map);
@@ -769,6 +770,75 @@ fn duplicate_library_pin_names_keep_the_first_entry() {
     assert_eq!(input.pins[0].lib_pin, Some(0));
     assert_eq!(input.pins[0].kind, PinKind::CellIn);
     assert_eq!(input.pins[1].lib_pin, Some(3));
+}
+
+/// A supply pin that a netlist connects is neither a driver nor a load (`PinRole::Unknown`)
+/// in the admitted build (`input_walk`, through `InputBuildPlan`); the same pin as a signal
+/// inout is a pin of the net. The parallel build is the next test.
+#[test]
+fn a_connected_supply_pin_is_on_no_net_as_driver_or_load() {
+    for supply in [true, false] {
+        let mut snap = fanout(1, 0, true, 1, false);
+        set_pin_use(&mut snap, supply);
+        let job = Job::default();
+        let prepared = SourceBuildPlan::inspect(&snap, &job)
+            .unwrap()
+            .materialize(&job, |_| Ok::<_, ()>(()))
+            .unwrap();
+        let pair = InputBuildPlan::inspect(&prepared, &job)
+            .unwrap()
+            .materialize(&job, |_| Ok::<_, ()>(()))
+            .unwrap();
+        let Some(Ok(input)) = &pair.input else {
+            panic!("input failed");
+        };
+        check_supply_pin(input, supply);
+    }
+}
+
+/// The same in the production build, `NetlistSource::input` (`parallel_input`), whose sinks
+/// filter is its own code.
+#[test]
+fn a_connected_supply_pin_is_on_no_net_in_the_parallel_build() {
+    for supply in [true, false] {
+        let mut snap = fanout(1, 0, true, 1, false);
+        set_pin_use(&mut snap, supply);
+        let packed = crate::delay::PackedLib::build(snap.design.libs.as_deref().unwrap()).unwrap();
+        let input = NetlistSource::new(&snap)
+            .unwrap()
+            .input(&packed.0, &Job::default())
+            .unwrap();
+        check_supply_pin(&input, supply);
+    }
+}
+
+/// The first pin of the first master is an inout, a supply pin when `supply`.
+fn set_pin_use(snap: &mut Snapshot, supply: bool) {
+    let libs = Arc::make_mut(snap.design.libs.as_mut().unwrap());
+    let pin = &mut Arc::make_mut(&mut libs.libs[0].library).masters[0].pins[0];
+    pin.direction = PinDirection::Inout;
+    pin.use_ = if supply {
+        sc_db::library::PinUse::Power
+    } else {
+        sc_db::library::PinUse::Signal
+    };
+}
+
+/// A supply pin is `CellOther` with its library direction and on no net; a signal inout is a
+/// `CellInOut` on its net.
+fn check_supply_pin(input: &GraphInput, supply: bool) {
+    let id = input.pins[0].id;
+    let on_net = input
+        .nets
+        .iter()
+        .any(|n| n.driver == Some(id) || n.sinks.contains(&id));
+    let want = if supply {
+        PinKind::CellOther(PinDirection::Inout)
+    } else {
+        PinKind::CellInOut
+    };
+    assert_eq!(input.pins[0].kind, want, "supply {supply}");
+    assert_eq!(on_net, !supply, "supply {supply}");
 }
 
 #[test]

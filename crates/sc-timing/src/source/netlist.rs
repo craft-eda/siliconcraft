@@ -26,7 +26,8 @@ use sc_core::geom::{Dbu, Point, centre2, oriented2};
 use sc_core::id::{InstId, LibCellId, NetId, PinId, PortId};
 use sc_db::hier::{HierarchyStorage, UnboundedStorage};
 use sc_db::hier_walk::{Edge, Graph, Leaf, Sink};
-use sc_db::library::{Master, PinDirection, SeqKind};
+use sc_db::library::{Master, SeqKind};
+use sc_db::pin_role::PinRole;
 use sc_db::{Design, MasterRef, PlaceStatus, PortDir, Snapshot};
 use sc_kernel::Job;
 use sc_text::glob::Pattern;
@@ -1040,7 +1041,7 @@ impl NetlistSource {
         let name = self.pin_name(pin);
         let (cell, _) = sc_core::hier_name::split_pin(&name)?;
         let alias = self.aliases().get(cell)?;
-        matches!(self.pin_rec(pin.0), Ok(Some(r)) if r.kind == PinKind::CellOut)
+        matches!(self.pin_rec(pin.0), Ok(Some(r)) if r.kind.role() == PinRole::Driver)
             .then(|| alias.clone())
     }
 
@@ -1196,19 +1197,14 @@ impl NetlistSource {
                 ),
             )
         };
-        let (lib_pin, dir) = master
+        let (lib_pin, kind) = master
             .pins
             .iter()
             .enumerate()
             .find(|(_, mp)| mp.name == **port)
-            .and_then(|(i, mp)| u16::try_from(i).ok().map(|i| (i, mp.direction)))
+            .and_then(|(i, mp)| u16::try_from(i).ok().map(|i| (i, PinKind::of_master(mp))))
             .ok_or_else(|| bad("is not a pin"))?;
-        let kind = match dir {
-            PinDirection::Input => PinKind::CellIn,
-            PinDirection::Output => PinKind::CellOut,
-            PinDirection::Inout => PinKind::CellInOut,
-            PinDirection::Internal => return Err(bad("is an internal pin")),
-        };
+        let kind = kind.ok_or_else(|| bad("is an internal pin"))?;
         Ok(Some(SrcPinRec {
             id: SrcPin(p),
             kind,
@@ -1653,7 +1649,7 @@ impl NetlistSource {
             for q in adj.pins.row(member as usize) {
                 let q = q.raw();
                 if self.leaf_pin(q).is_some()
-                    && matches!(self.pin_rec(q), Ok(Some(r)) if r.kind != PinKind::CellOut)
+                    && matches!(self.pin_rec(q), Ok(Some(r)) if matches!(r.kind.role(), PinRole::Sink | PinRole::DriverIfAlone))
                     && !listed.contains(&q)
                     && !others.contains(&q)
                 {
@@ -1730,7 +1726,7 @@ impl NetlistSource {
                 for q in adj.pins.row(member as usize) {
                     let q = q.raw();
                     if self.leaf_pin(q).is_some()
-                        && matches!(self.pin_rec(q), Ok(Some(r)) if r.kind == PinKind::CellOut)
+                        && matches!(self.pin_rec(q), Ok(Some(r)) if r.kind.role() == PinRole::Driver)
                         && driver.replace(q).is_some()
                     {
                         return None;
@@ -1786,7 +1782,7 @@ impl NetlistSource {
                 let Ok(Some(r)) = self.pin_rec(q) else {
                     return false;
                 };
-                if r.kind == PinKind::CellOut {
+                if matches!(r.kind.role(), PinRole::Driver | PinRole::Unknown) {
                     continue;
                 }
                 if listed.contains(&q) {

@@ -1342,3 +1342,34 @@ fn a_cell_added_behind_a_buffer_of_a_recorded_pin_makes_it_stale_in_the_sync() {
         "the pin is stale"
     );
 }
+
+/// A supply pin of a new cell that an edit connects to a signal net is neither a driver nor
+/// a load of the net (`PinRole::Unknown`): the patch leaves the net as it is, and
+/// `timing.check_full` compares the timer with a fresh build at the sync. The pin is then
+/// taken off the net again.
+#[test]
+fn a_supply_pin_on_a_signal_net_is_patched_as_no_load() {
+    let (mut db, _) = chain();
+    let mut t = timer(&db, &knobs(0.125, 1.0));
+    let n = net(&db, pin(&db, "g3", "A"));
+    let buf = common::sky130().cell("sky130_fd_sc_hd__buf_1").unwrap();
+    let mut x = db.begin();
+    let top = x.design().top.unwrap();
+    let b = x
+        .add_inst(sc_db::ROOT_SCOPE, "b1", top, MasterRef::LibCell(buf))
+        .unwrap();
+    let out = x.add_net(sc_db::ROOT_SCOPE, "b1_x", top).unwrap();
+    let a = x.add_pin(b, "A").unwrap();
+    x.connect(a, Some(n)).unwrap();
+    let y = x.add_pin(b, "X").unwrap();
+    x.connect(y, Some(out)).unwrap();
+    let supply = x.add_pin(b, "VPWR").unwrap();
+    x.connect(supply, Some(n)).unwrap();
+    x.place(b, Point { x: 920, y: 0 }, Orient::N, PlaceStatus::Placed)
+        .unwrap();
+    let _ = x.commit("buffer with a supply pin on a signal net");
+    t.sync_db(&db, &Job::new(None)).unwrap();
+    let s = t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 1), "{s:?}");
+    assert_fresh(&mut t, &db);
+}
