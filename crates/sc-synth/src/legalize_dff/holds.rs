@@ -103,6 +103,12 @@ fn as_mux(ir: &BitIr, l: Lit) -> Option<(Lit, Lit, Lit)> {
     None
 }
 
+/// Whether the data `d` of a flop with output `q` is a multiplexer at its root with `q` as one
+/// arm: the hold that the rule `holds` and the controls of `ff_extract` own.
+pub(crate) fn root_hold(ir: &BitIr, d: Lit, q: Lit) -> bool {
+    as_mux(ir, d).is_some_and(|(_, t, f)| t == q || f == q)
+}
+
 /// The tree of `d` for the flop output `q`, with the multiplexers counted in `muxes`.
 fn tree(ir: &BitIr, d: Lit, q: Lit, depth: u32, muxes: &mut usize) -> Tree {
     if d == q {

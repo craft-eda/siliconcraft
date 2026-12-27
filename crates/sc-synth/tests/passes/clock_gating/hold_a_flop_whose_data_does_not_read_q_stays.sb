@@ -1,0 +1,30 @@
+# RUN: bit(clock_gating{hold=true, min_width=1})
+# MUTATE: clock_gating.skip_q_read
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "x" 0
+  %3 = input "y" 0
+  %4 = input "w" 0
+  %5 = input "z" 0
+  %6 = and %2, %3
+  %7 = and ~%2, %4
+  %8 = and %6, %7
+  %9 = and ~%5, ~%8
+  %10 = dff "q" clk %1 d ~%9
+  output "q" 0 %10
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "x" 0
+# CHECK-NEXT:   %3 = input "y" 0
+# CHECK-NEXT:   %4 = input "w" 0
+# CHECK-NEXT:   %5 = input "z" 0
+# CHECK-NEXT:   %6 = and %2, %3
+# CHECK-NEXT:   %7 = and ~%2, %4
+# CHECK-NEXT:   %8 = and %6, %7
+# CHECK-NEXT:   %9 = and ~%5, ~%8
+# CHECK-NEXT:   %10 = dff "q" clk %1 d ~%9
+# CHECK-NEXT:   output "q" 0 %10
+# CHECK-NEXT: }

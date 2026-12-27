@@ -1,0 +1,29 @@
+# RUN: bit(clock_gating{hold=true, min_width=2})
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "x" 0
+  %3 = input "f" 0
+  %4 = latch "cg_lat" en ~%1 d %3
+  %5 = and %1, %4
+  %6 = xor %2, %8
+  %7 = xor %2, %9
+  %8 = dff "t[0]" clk %5 d %6
+  %9 = dff "t[1]" clk %5 d %7
+  output "t" 0 %8
+  output "t" 1 %9
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "x" 0
+# CHECK-NEXT:   %3 = input "f" 0
+# CHECK-NEXT:   %4 = xor %2, %6
+# CHECK-NEXT:   %5 = xor %2, %7
+# CHECK-NEXT:   %6 = dff "t[0]" clk %9 d %4
+# CHECK-NEXT:   %7 = dff "t[1]" clk %9 d %5
+# CHECK-NEXT:   %8 = clock_gate "cg_lat" clk %1 en %3 te %0
+# CHECK-NEXT:   %9 = clock_gate "clock_gate_0" clk %8 en %2 te %0
+# CHECK-NEXT:   output "t" 0 %6
+# CHECK-NEXT:   output "t" 1 %7
+# CHECK-NEXT: }

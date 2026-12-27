@@ -663,7 +663,7 @@ need = "Insert clock gates for power"
 reference = "cgt (clock-gate insertion; enable conditions proved by simulation and SAT)"
 status = "done"
 issues = [209]
-note = "`clock_gating` stage (on by default) puts one library clock gate in front of each group of flops that share a clock and an enable; every merge is proved by SAT. A memory written by rows gets one gate for each row, because `elaborate` makes each row hold an enable of its register; a memory with a bit mask has one enable for each bit and is not changed. A register with an enable whose slices load under different conditions, such as a counter written by halves, gets one gate for each slice that is wide enough. `synth.report_clock_gating` counts the gated flops of the netlist, the gating levels and the reasons for the ungated ones."
+note = "`clock_gating` stage (on by default) puts one library clock gate in front of each group of flops that share a clock and an enable; every merge is proved by SAT. A memory written by rows gets one gate for each row, because `elaborate` makes each row hold an enable of its register; a memory with a bit mask has one enable for each bit and is not changed. A register with an enable whose slices load under different conditions, such as a counter written by halves, gets one gate for each slice that is wide enough. With `synth.clock_gating.hold` (off by default) a flop that has no enable gets one from the condition under which it keeps its value, found by simulation and proved by SAT, so the groups gate it. `synth.report_clock_gating` counts the gated flops of the netlist, the gating levels and the reasons for the ungated ones."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#retiming"

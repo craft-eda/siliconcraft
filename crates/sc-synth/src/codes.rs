@@ -535,6 +535,10 @@ pub const SYN1219: Code = Code::note("SYN1219");
 pub const SYN1220: Code = Code::note("SYN1220");
 /// Nodes of a hold search that stay because a reader lies outside the gated bits.
 pub const SYN1221: Code = Code::note("SYN1221");
+/// The sequential run of the hold search cannot be built for a module.
+pub const SYN1222: Code = Code::error("SYN1222");
+/// Hold relations the clock gate pass applied were not proved again within the budget.
+pub const SYN1223: Code = Code::warning("SYN1223");
 /// Flops left as plain flops because a pattern of `dft.exclude` matches their name.
 pub const SYN1301: Code = Code::note("SYN1301");
 /// Flops left as plain flops because no scan cell has their function and `dft.no_scan_twin` is
@@ -1881,6 +1885,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1221,
         summary: "nodes of the hold search stay because a reader is outside the gated bits",
         explanation: "Per module, the nodes of a hold condition that the data rewrite of the stage `clock_gating` did not replace by their constant because a flop, a port or an instance pin outside the gated bits reads them. The count does not change the class of a bit. The message names the module and the number of nodes. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1223,
+        summary: "hold relations the clock gate pass applied were not proved again",
+        explanation: "The self-check of the stage `clock_gating` proves again each hold relation `(!g & !r) -> d == q` that the hold search of the pass recorded (`synth.clock_gating.hold`), on the result, with a conflict budget. The solver did not decide some of them within that budget. The pass proved them itself, so the result is kept; the message gives the module, the number of relations and the first of them. One warning per module. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1222,
+        summary: "the sequential run of the hold search cannot be built",
+        explanation: "The choice of the hold search of the stage `clock_gating` (`synth.clock_gating.hold`) simulates the whole module that has proved conditions on the simulation kernel. The module has no sequential model (a loop through gates only, or a literal outside it), a node of a proved condition is not in the model, or the run does not fit in memory. The message names the module and the reason. The IR is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1216,

@@ -553,3 +553,155 @@ fn a_record_that_cannot_be_applied_is_syn1211() {
 // A loop in the cone of a relation (the `its cone has a loop` reason) cannot be tested: the Bit
 // IR makes every gate from existing fanins and the verifier refuses a loop through logic, so no
 // verified Bit IR has a cone with a loop to hand to the check.
+
+/// A design with `a[0..4]` gated by `e`, a flop `h` with no enable whose data is `q ^ x`
+/// (`x` given), and a flop `k` with the enable `f` and the same data shape.
+fn hold_fixture(x: impl FnOnce(&mut BitIr, BModuleId, Lit, Lit) -> Lit) -> (Fx, Lit) {
+    let mut d = fx();
+    let (clk, e, f, m) = (d.clk, d.e, d.f, d.m);
+    d.bus("a", 4, clk, Some(e));
+    let xl = x(&mut d.ir, m, e, f);
+    for (name, en) in [("h", None), ("k", Some(f))] {
+        let seq = d.flop(name, clk, en);
+        let q = Lit::new(d.ir.seq_info(seq).node, false);
+        let t = d.ir.xor(m, xl, q, None).unwrap();
+        d.ir.set_seq_data(seq, t).unwrap();
+    }
+    (d, xl)
+}
+
+/// The edit of a move of flop `name` behind gate 0 by the hold relation `rel`, with `equal`.
+fn hold_move(
+    name: &'static str,
+    rel: impl Fn(&BitIr) -> Relation + 'static,
+    equal: Option<Relation>,
+) -> Edit {
+    Box::new(move |s, rec| {
+        let h = seq_by_name(&s.ir, top(), name);
+        let g0 = out(&gates(&s.ir, top())[0].1);
+        s.ir.set_dff_controls(&[(h, g0, None)]).unwrap();
+        let hold = u32::try_from(rec.relations.len()).unwrap();
+        rec.relations.push(rel(&s.ir));
+        let eq = equal.map(|r| {
+            rec.relations.push(r);
+            hold + 1
+        });
+        rec.ops.push(GateOp::Move {
+            seq: h,
+            gate: 0,
+            keep_en: false,
+            why: Why::Hold { hold, equal: eq },
+        });
+    })
+}
+
+/// The hold relation of flop `name` for the enable `g`: `(!g & !0) -> d == q`.
+fn hold_of(name: &'static str, g: Lit) -> impl Fn(&BitIr) -> Relation {
+    move |ir| {
+        let info = by_name(ir, top(), name);
+        Relation {
+            m: top(),
+            kind: RelKind::Hold {
+                q: Lit::new(info.node, false),
+                r: Lit::FALSE,
+            },
+            a: g,
+            b: info.data,
+        }
+    }
+}
+
+#[test]
+fn a_recorded_hold_that_holds_passes() {
+    let (d, e) = hold_fixture(|_, _, e, _| e);
+    let r = go(d.ir, 3, 1000, hold_move("h", hold_of("h", e), None));
+    r.result.as_ref().unwrap();
+    assert_eq!(by_name(&r.after.ir, top(), "h").en, None);
+}
+
+#[test]
+fn a_recorded_hold_of_another_flop_fails_check_4() {
+    // The relation names the output and data of `k`, but moves `h`.
+    let (d, e) = hold_fixture(|_, _, e, _| e);
+    let r = go(d.ir, 3, 1000, hold_move("h", hold_of("k", e), None));
+    let (code, msg) = r.failed();
+    assert_eq!(code, "SYN1211");
+    assert_eq!(
+        msg,
+        "pass clock_gate: register h: the enable along its new clock is not its old enable"
+    );
+}
+
+#[test]
+fn a_recorded_hold_with_other_data_fails_check_4() {
+    let (d, e) = hold_fixture(|_, _, e, _| e);
+    let wrong = move |ir: &BitIr| Relation {
+        b: e,
+        ..hold_of("h", e)(ir)
+    };
+    let r = go(d.ir, 3, 1000, hold_move("h", wrong, None));
+    let (code, msg) = r.failed();
+    assert_eq!(code, "SYN1211");
+    assert_eq!(
+        msg,
+        "pass clock_gate: register h: the enable along its new clock is not its old enable"
+    );
+}
+
+#[test]
+fn a_recorded_hold_of_a_flop_that_has_an_enable_fails_check_4() {
+    let (d, e) = hold_fixture(|_, _, e, _| e);
+    let r = go(d.ir, 3, 1000, hold_move("k", hold_of("k", e), None));
+    let (code, msg) = r.failed();
+    assert_eq!(code, "SYN1211");
+    assert_eq!(
+        msg,
+        "pass clock_gate: register k: the enable along its new clock is not its old enable"
+    );
+}
+
+#[test]
+fn a_recorded_hold_that_does_not_hold_fails_the_reproof() {
+    // The gate has the enable `e`, but `h` toggles with `f`: it does not keep its value where
+    // `e` is off.
+    let (d, _) = hold_fixture(|_, _, _, f| f);
+    let e = d.e;
+    let r = go(d.ir, 3, 1000, hold_move("h", hold_of("h", e), None));
+    let (code, msg) = r.failed();
+    assert_eq!(code, "SYN1211");
+    assert!(msg.contains("does not hold"), "{msg}");
+}
+
+/// The enable `same = (e ^ s) ^ s`, equal to `e` by its function only: the hold is proved for
+/// `same`, and the gate of `e` takes the flop by the equality `same == e` (S1).
+fn merged_hold(equal_to: impl Fn(Lit, Lit) -> Lit) -> Run {
+    let (d, same) = hold_fixture(|ir, m, e, _| {
+        let s = ir.add_input(m, "s", 0).unwrap();
+        let t = ir.xor(m, e, s, None).unwrap();
+        ir.xor(m, t, s, None).unwrap()
+    });
+    let e = d.e;
+    let eq = Relation {
+        m: top(),
+        kind: RelKind::Equal,
+        a: same,
+        b: equal_to(same, e),
+    };
+    go(d.ir, 3, 1000, hold_move("h", hold_of("h", same), Some(eq)))
+}
+
+#[test]
+fn a_recorded_hold_merged_by_an_equality_passes() {
+    let r = merged_hold(|_, e| e);
+    r.result.as_ref().unwrap();
+    assert_eq!(by_name(&r.after.ir, top(), "h").en, None);
+}
+
+#[test]
+fn a_recorded_hold_merged_by_an_equality_to_another_enable_fails() {
+    // The equality joins `same` to `f`, but the gate has the enable `e`.
+    let r = merged_hold(|_, _| Lit::FALSE);
+    let (code, msg) = r.failed();
+    assert_eq!(code, "SYN1211");
+    assert!(msg.contains("enable along its new clock"), "{msg}");
+}

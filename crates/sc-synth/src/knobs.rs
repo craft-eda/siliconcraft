@@ -426,7 +426,7 @@ sc_api::knobs! {
         /// Search for an enable of a flop that has none, from the condition under which the flop
         /// keeps its value (the method of the clock gating of ABC, `cgt`). Found enables join
         /// the keys of the groups, so the width, the sharing and the classes count them. Off, the
-        /// pass does not search. The search is not written yet: the knob changes nothing.
+        /// pass does not search.
         hold: bool = false, any, proposed, experimental, semantic;
         /// The most logic levels from the inputs of a node of the data cone of a flop that the
         /// search takes as a candidate hold condition (`nLevelMax` of `cgt`).

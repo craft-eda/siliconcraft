@@ -57,7 +57,7 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
-    fn all(m: &Model) -> Scope {
+    pub(crate) fn all(m: &Model) -> Scope {
         Scope {
             nodes: None,
             order: m.order.clone(),

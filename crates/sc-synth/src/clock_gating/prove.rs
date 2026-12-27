@@ -53,6 +53,9 @@ pub(crate) enum Probe {
 pub(crate) fn cone_cost(ir: &BitIr, rel: &Relation) -> u64 {
     let mut seen: SortedSet<NodeId> = SortedSet::new();
     let mut stack = vec![rel.a.node(), rel.b.node()];
+    if let RelKind::Hold { q, r } = rel.kind {
+        stack.extend([q.node(), r.node()]);
+    }
     while let Some(n) = stack.pop() {
         if !seen.insert(n) {
             continue;
@@ -213,7 +216,7 @@ impl<'a> SatCone<'a> {
     /// encoded cones of `roots`, in deterministic walk order.
     fn collect_cone(
         &mut self,
-        roots: [Lit; 2],
+        roots: &[Lit],
         want_leaves: bool,
     ) -> (Vec<Var>, Vec<(NodeId, SLit)>) {
         self.walk = self.walk.wrapping_add(1);
@@ -224,7 +227,7 @@ impl<'a> SatCone<'a> {
         let mark = self.walk;
         let mut vars = vec![self.tru().var()];
         let mut leaves = Vec::new();
-        let mut stack = vec![roots[0].node(), roots[1].node()];
+        let mut stack: Vec<NodeId> = roots.iter().map(|l| l.node()).collect();
         while let Some(n) = stack.pop() {
             if n.raw() == 0 {
                 continue;
@@ -252,7 +255,7 @@ impl<'a> SatCone<'a> {
         (vars, leaves)
     }
 
-    fn extract_cex(&mut self, roots: [Lit; 2], model: &Model) -> Vec<(NodeId, bool)> {
+    fn extract_cex(&mut self, roots: &[Lit], model: &Model) -> Vec<(NodeId, bool)> {
         let (_, leaves) = self.collect_cone(roots, true);
         leaves
             .into_iter()
@@ -270,6 +273,9 @@ impl<'a> SatCone<'a> {
         restrict: bool,
         job: &Job,
     ) -> Result<(Verdict, Option<bool>), Diagnostic> {
+        if let RelKind::Hold { q, r } = rel.kind {
+            return self.prove_hold(rel, (q, r), budget, restrict, job);
+        }
         let sa = self.lit(rel.a)?;
         let sb = self.lit(rel.b)?;
         self.queries += 1;
@@ -281,7 +287,7 @@ impl<'a> SatCone<'a> {
             _ => {}
         }
         let (vars, leaves) = if restrict {
-            self.collect_cone([rel.a, rel.b], true)
+            self.collect_cone(&[rel.a, rel.b], true)
         } else {
             (Vec::new(), Vec::new())
         };
@@ -294,6 +300,7 @@ impl<'a> SatCone<'a> {
         }
         let res = match rel.kind {
             RelKind::Implies => self.c.solver_mut().solve(&[sa, !sb], budget, job)?,
+            RelKind::Hold { .. } => unreachable!("a hold is proved by `prove_hold`"),
             RelKind::Equal => {
                 let q = self.c.differ(sa, sb);
                 let r = self.c.solver_mut().solve(&[q], budget, job)?;
@@ -312,7 +319,7 @@ impl<'a> SatCone<'a> {
                         .map(|(n, sl)| (n, model.lit_value(sl)))
                         .collect()
                 } else {
-                    self.extract_cex([rel.a, rel.b], &model)
+                    self.extract_cex(&[rel.a, rel.b], &model)
                 };
                 (
                     Verdict::Refuted {
@@ -320,6 +327,67 @@ impl<'a> SatCone<'a> {
                         cex,
                     },
                     Some(b_val),
+                )
+            }
+        })
+    }
+
+    /// Checks the hold `(!g & !r) -> d == q` of `rel` (`g` is `rel.a`, `d` is `rel.b`): asks for
+    /// `!g & !r & (d ^ q)` under the budget. An unsatisfiable answer keeps the clause that
+    /// forbids it on the solver, as `Cgt_CheckImplication` does. On `Verdict::Refuted` the value
+    /// returned with it is the value of `d` in the counterexample.
+    fn prove_hold(
+        &mut self,
+        rel: &Relation,
+        (q, r): (Lit, Lit),
+        budget: Budget,
+        restrict: bool,
+        job: &Job,
+    ) -> Result<(Verdict, Option<bool>), Diagnostic> {
+        let (sg, sd) = (self.lit(rel.a)?, self.lit(rel.b)?);
+        let (sq, sr) = (self.lit(q)?, self.lit(r)?);
+        self.queries += 1;
+        let diff = self.c.differ(sd, sq);
+        // The query is unsatisfiable by one literal: `g` on, `r` on, or `d == q`.
+        if sg == self.tru() || sr == self.tru() || diff == !self.tru() {
+            return Ok((Verdict::Holds, None));
+        }
+        let roots = [rel.a, rel.b, q, r];
+        let (vars, leaves) = if restrict {
+            self.collect_cone(&roots, true)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        if restrict {
+            self.c.solver_mut().restrict_decisions(&vars);
+            self.restricted = true;
+        } else if self.restricted {
+            self.c.solver_mut().lift_decisions();
+            self.restricted = false;
+        }
+        let res = self.c.solver_mut().solve(&[!sg, !sr, diff], budget, job)?;
+        Ok(match res {
+            SatResult::Unsat(_) => {
+                self.c.solver_mut().add_clause(&[sg, sr, !diff]);
+                (Verdict::Holds, None)
+            }
+            SatResult::Exhausted => (Verdict::Undecided, None),
+            SatResult::Sat(model) => {
+                let d_val = model.lit_value(sd);
+                let cex = if restrict {
+                    leaves
+                        .into_iter()
+                        .map(|(n, sl)| (n, model.lit_value(sl)))
+                        .collect()
+                } else {
+                    self.extract_cex(&roots, &model)
+                };
+                (
+                    Verdict::Refuted {
+                        why: format!("a counterexample over {} free signals", cex.len()),
+                        cex,
+                    },
+                    Some(d_val),
                 )
             }
         })
@@ -351,7 +419,7 @@ impl<'a> SatCone<'a> {
             }
         }
         let leaves = if restrict {
-            let (vars, leaves) = self.collect_cone(roots, true);
+            let (vars, leaves) = self.collect_cone(&roots, true);
             self.c.solver_mut().restrict_decisions(&vars);
             self.restricted = true;
             leaves
@@ -370,7 +438,7 @@ impl<'a> SatCone<'a> {
                     .map(|(n, sl)| (n, model.lit_value(sl)))
                     .collect()
             } else {
-                self.extract_cex(roots, &model)
+                self.extract_cex(&roots, &model)
             }),
             SatResult::Unsat(_) => Probe::Unsat,
             SatResult::Exhausted => Probe::Exhausted,

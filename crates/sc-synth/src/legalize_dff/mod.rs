@@ -61,6 +61,7 @@ use crate::prefix::GateSink;
 
 mod check;
 mod holds;
+pub(crate) use holds::root_hold;
 
 pub(crate) use check::next_state;
 pub use check::{LegalizeRefinement, illegal_controls, unfolded};

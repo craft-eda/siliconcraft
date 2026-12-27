@@ -202,6 +202,14 @@ impl Groups<'_> {
         (k.m, k.key.clk, k.key.srst)
     }
 
+    /// Whether a flop of group `g` has an enable that the hold search found.
+    fn has_found(&self, g: usize) -> bool {
+        let at = self.groups[g];
+        self.keyed[at.at..at.at + at.len]
+            .iter()
+            .any(|k| k.found != super::NOT_FOUND)
+    }
+
     fn en(&self, g: usize) -> Lit {
         self.first(g).key.en
     }
@@ -1386,6 +1394,10 @@ fn implied(
             if absorbed.contains(&small) || gated.binary_search(&small).is_ok() {
                 continue;
             }
+            // A group with a found enable keeps no enable of its own to join with.
+            if grp.has_found(small) {
+                continue;
+            }
             let (cands, limited) = index.candidates(small);
             if cands.is_empty() && !limited {
                 continue;
@@ -1540,6 +1552,7 @@ mod tests {
                 },
                 node: q.node(),
                 seq,
+                found: crate::clock_gating::NOT_FOUND,
             });
         }
         groups.push(Group { at, len: width });

@@ -79,6 +79,15 @@ pub enum Why {
     Equal(u32),
     /// An implication in `relations` (index) from the flop's enable to the gate enable.
     Implied(u32),
+    /// The flop has no enable. The relation `hold` (index, a [`RelKind::Hold`] of this flop)
+    /// says it keeps its value where the found enable is off. The gate has the found enable, or,
+    /// with `equal` (index), the other side of that equality.
+    Hold {
+        /// The hold relation of the flop.
+        hold: u32,
+        /// The equality that joins the found enable to the enable of the gate.
+        equal: Option<u32>,
+    },
 }
 
 /// The kind of a relation.
@@ -88,18 +97,26 @@ pub enum RelKind {
     Equal,
     /// `a -> b`.
     Implies,
+    /// `(!a & !r) -> b == q`: where the found enable `a` is off and the synchronous control `r`
+    /// (`Lit::FALSE` for none) is off, the data `b` of the flop with output `q` is its value.
+    Hold {
+        /// The output of the flop.
+        q: Lit,
+        /// The synchronous control that wins over the enable.
+        r: Lit,
+    },
 }
 
-/// A relation between two literals of a module.
+/// A relation between literals of a module: two, and for [`RelKind::Hold`] two more.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Relation {
     /// The module.
     pub m: BModuleId,
     /// Equality or implication.
     pub kind: RelKind,
-    /// The left literal.
+    /// The left literal (the enable of a hold).
     pub a: Lit,
-    /// The right literal.
+    /// The right literal (the data of a hold).
     pub b: Lit,
 }
 

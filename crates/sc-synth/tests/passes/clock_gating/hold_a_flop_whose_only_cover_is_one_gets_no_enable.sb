@@ -1,0 +1,30 @@
+# RUN: bit(clock_gating{hold=true, min_width=1})
+# MUTATE: clock_gating.allow_constant
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "x" 0
+  %3 = input "y" 0
+  %4 = and ~%2, ~%3
+  %5 = and %2, ~%8
+  %6 = dff "or" clk %1 d ~%4
+  %7 = dff "inv" clk %1 d ~%7
+  %8 = dff "sel" clk %1 d %5
+  output "or" 0 %6
+  output "inv" 0 %7
+  output "sel" 0 %8
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "x" 0
+# CHECK-NEXT:   %3 = input "y" 0
+# CHECK-NEXT:   %4 = and ~%2, ~%3
+# CHECK-NEXT:   %5 = and %2, ~%8
+# CHECK-NEXT:   %6 = dff "or" clk %1 d ~%4
+# CHECK-NEXT:   %7 = dff "inv" clk %1 d ~%7
+# CHECK-NEXT:   %8 = dff "sel" clk %1 d %5
+# CHECK-NEXT:   output "or" 0 %6
+# CHECK-NEXT:   output "inv" 0 %7
+# CHECK-NEXT:   output "sel" 0 %8
+# CHECK-NEXT: }

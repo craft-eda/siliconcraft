@@ -1,0 +1,81 @@
+# RUN: bit(clock_gating{hold=true, min_width=2})
+# MUTATE: clock_gating.take_unproved
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "a" 0
+  %3 = input "b" 0
+  %4 = input "c" 0
+  %5 = input "d" 0
+  %6 = input "e" 0
+  %7 = input "f" 0
+  %8 = input "g" 0
+  %9 = input "h" 0
+  %10 = input "i" 0
+  %11 = input "j" 0
+  %12 = input "k" 0
+  %13 = input "l" 0
+  %14 = input "m" 0
+  %15 = input "n" 0
+  %16 = input "o" 0
+  %17 = and %2, %3
+  %18 = and %4, %17
+  %19 = and %5, %18
+  %20 = and %6, %19
+  %21 = and %7, %20
+  %22 = and %8, %21
+  %23 = and %9, %22
+  %24 = and %10, %23
+  %25 = and %11, %24
+  %26 = and %12, %25
+  %27 = and %13, %26
+  %28 = and %14, %27
+  %29 = and %15, %28
+  %30 = and %16, %29
+  %31 = xor %30, %33
+  %32 = xor %30, %34
+  %33 = dff "t[0]" clk %1 d %31
+  %34 = dff "t[1]" clk %1 d %32
+  output "t" 0 %33
+  output "t" 1 %34
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "a" 0
+# CHECK-NEXT:   %3 = input "b" 0
+# CHECK-NEXT:   %4 = input "c" 0
+# CHECK-NEXT:   %5 = input "d" 0
+# CHECK-NEXT:   %6 = input "e" 0
+# CHECK-NEXT:   %7 = input "f" 0
+# CHECK-NEXT:   %8 = input "g" 0
+# CHECK-NEXT:   %9 = input "h" 0
+# CHECK-NEXT:   %10 = input "i" 0
+# CHECK-NEXT:   %11 = input "j" 0
+# CHECK-NEXT:   %12 = input "k" 0
+# CHECK-NEXT:   %13 = input "l" 0
+# CHECK-NEXT:   %14 = input "m" 0
+# CHECK-NEXT:   %15 = input "n" 0
+# CHECK-NEXT:   %16 = input "o" 0
+# CHECK-NEXT:   %17 = and %2, %3
+# CHECK-NEXT:   %18 = and %4, %17
+# CHECK-NEXT:   %19 = and %5, %18
+# CHECK-NEXT:   %20 = and %6, %19
+# CHECK-NEXT:   %21 = and %7, %20
+# CHECK-NEXT:   %22 = and %8, %21
+# CHECK-NEXT:   %23 = and %9, %22
+# CHECK-NEXT:   %24 = and %10, %23
+# CHECK-NEXT:   %25 = and %11, %24
+# CHECK-NEXT:   %26 = and %12, %25
+# CHECK-NEXT:   %27 = and %13, %26
+# CHECK-NEXT:   %28 = and %14, %27
+# CHECK-NEXT:   %29 = and %15, %28
+# CHECK-NEXT:   %30 = and %16, %29
+# CHECK-NEXT:   %31 = xor %30, %33
+# CHECK-NEXT:   %32 = xor %30, %34
+# CHECK-NEXT:   %33 = dff "t[0]" clk %35 d %31
+# CHECK-NEXT:   %34 = dff "t[1]" clk %35 d %32
+# CHECK-NEXT:   %35 = clock_gate "clock_gate_0" clk %1 en %24 te %0
+# CHECK-NEXT:   output "t" 0 %33
+# CHECK-NEXT:   output "t" 1 %34
+# CHECK-NEXT: }

@@ -76,13 +76,31 @@ pub(crate) fn opts(min_width: u32) -> ClockGateOpts {
     }
 }
 
+/// The options of a test of the hold search: it is on, with the sharing by implication off.
+fn hold_opts(min_width: u32, candidates: u32, conflicts: u32) -> ClockGateOpts {
+    ClockGateOpts {
+        hold: true,
+        hold_candidates: candidates,
+        hold_conflicts: conflicts,
+        ..opts(min_width)
+    }
+}
+
 fn run_with(
     lib: &'static MatchLib,
     ir: BitIr,
     min_width: u32,
 ) -> (BitSubject, ClockGating<'static>) {
+    run_opts(lib, ir, opts(min_width))
+}
+
+fn run_opts(
+    lib: &'static MatchLib,
+    ir: BitIr,
+    options: ClockGateOpts,
+) -> (BitSubject, ClockGating<'static>) {
     let mut s = subject(ir);
-    let mut pass = ClockGating::new(lib, opts(min_width));
+    let mut pass = ClockGating::new(lib, options);
     // Every pass test is also a self-check test: the result goes through the refinement.
     let check = ClockGateRefinement::new(reproof(1000));
     run_pass(&mut env(), &mut pass, &mut s, &check).unwrap();
@@ -686,4 +704,140 @@ fn a_group_that_spans_a_segment_boundary_stays_one_group() {
         assert!(first.0.content_eq(&again.0), "{threads} threads");
         assert_eq!(first.1, again.1, "{threads} threads");
     }
+}
+
+/// A register of `width` flops `<name>[i]` whose data is `q ^ x`, with `x` an input: it holds
+/// where `x` is 0.
+fn toggles(d: &mut Fx, name: &str, width: u32, x: Lit) {
+    let (clk, m) = (d.clk, d.m);
+    for i in 0..width {
+        let seq = d.flop(&format!("{name}[{i}]"), clk, None);
+        let q = Lit::new(d.ir.seq_info(seq).node, false);
+        let t = d.ir.xor(m, x, q, None).unwrap();
+        d.ir.set_seq_data(seq, t).unwrap();
+    }
+}
+
+#[test]
+fn the_search_output_is_the_same_at_1_8_and_16_threads() {
+    let build = || {
+        let mut d = fx();
+        // The cone of each register is a chain of 39 ANDs over a window of a pool of inputs,
+        // so the cost of the bits is above one task (`TASK_COST`) and the cut gives several.
+        let pool: Vec<Lit> = (0..140)
+            .map(|i| d.ir.add_input(d.m, &format!("p{i}"), 0).unwrap())
+            .collect();
+        for g in 0..100 {
+            let mut x = pool[g];
+            for k in 1..40 {
+                x = d.ir.and(d.m, x, pool[g + k], None).unwrap();
+            }
+            toggles(&mut d, &format!("r{g}"), 8, x);
+        }
+        // Registers with no hold condition, in the same tasks.
+        let (m, clk, y) = (d.m, d.clk, d.x);
+        for i in 0..8 {
+            let seq = d.flop(&format!("plain[{i}]"), clk, None);
+            let q = Lit::new(d.ir.seq_info(seq).node, false);
+            let z = d.ir.and(m, y, q.not(), None).unwrap();
+            d.ir.set_seq_data(seq, z).unwrap();
+        }
+        d.ir
+    };
+    let one = |threads: usize| {
+        let ir = build();
+        sc_kernel::pool(threads).unwrap().install(|| {
+            let (s, pass) = run_opts(match_lib(), ir, hold_opts(3, 1000, 10));
+            (s.ir, pass.report.clone(), notes(&pass))
+        })
+    };
+    let first = one(1);
+    assert_eq!(first.1.gates, 100);
+    assert_eq!(first.1.gated_bits, 800);
+    assert_eq!(first.1.total(GateClass::NoHold), 8);
+    assert_eq!(
+        note_of_notes(&first.2, "SYN1220"),
+        [
+            "module top: 8 register bits have no hold condition (plain[0], plain[1], plain[2], plain[3], plain[4], ...)"
+        ]
+    );
+    for threads in [8, 16] {
+        let again = one(threads);
+        assert!(first.0.content_eq(&again.0), "{threads} threads");
+        assert_eq!(first.1, again.1, "{threads} threads");
+        assert_eq!(first.2, again.2, "{threads} threads");
+    }
+}
+
+#[test]
+fn every_bit_is_in_one_class_with_the_search_on_and_a_cap_skips_and_counts() {
+    let mut d = fx();
+    let (clk, m, x, y) = (d.clk, d.m, d.x, d.f);
+    toggles(&mut d, "t", 4, x);
+    // A window with more than 3 candidates: skipped.
+    for i in 0..2 {
+        let seq = d.flop(&format!("w[{i}]"), clk, None);
+        let q = Lit::new(d.ir.seq_info(seq).node, false);
+        let a = d.ir.and(m, x, y, None).unwrap();
+        let t = d.ir.xor(m, a, q, None).unwrap();
+        d.ir.set_seq_data(seq, t).unwrap();
+    }
+    d.flop("n0", clk, None);
+    let live =
+        d.ir.nodes_of(m)
+            .into_iter()
+            .filter(|&n| matches!(d.ir.node_kind(n), NodeKind::Dff | NodeKind::Latch))
+            .count() as u64;
+    let (_, pass) = run_opts(match_lib(), d.ir, hold_opts(3, 3, 10));
+    let sum: u64 = pass
+        .report
+        .classes
+        .iter()
+        .flat_map(|(_, c)| c.values())
+        .map(|c| c.bits)
+        .sum();
+    assert_eq!(sum, live);
+    assert_eq!(pass.report.total(GateClass::Grouped), 4);
+    assert_eq!(pass.report.total(GateClass::HoldSkipped), 2);
+    assert_eq!(pass.report.total(GateClass::NoHold), 1);
+    assert_eq!(
+        note_of(&pass, "SYN1218"),
+        [
+            "module top: 2 register bits are skipped by the hold search: the cone of their data has more than 3 candidates (w[0], w[1])"
+        ]
+    );
+}
+
+#[test]
+fn a_toggle_is_gated_by_its_enable_and_never_by_a_constant() {
+    let mut d = fx();
+    let (clk, m, x, y) = (d.clk, d.m, d.x, d.f);
+    toggles(&mut d, "t", 4, x);
+    // `d = x | y` and `d = !q` have no cover but the constant.
+    for i in 0..2 {
+        let seq = d.flop(&format!("o[{i}]"), clk, None);
+        let t = d.ir.and(m, x.not(), y.not(), None).unwrap().not();
+        d.ir.set_seq_data(seq, t).unwrap();
+    }
+    let seq = d.flop("inv", clk, None);
+    d.ir.set_seq_data(seq, Lit::new(d.ir.seq_info(seq).node, true))
+        .unwrap();
+    let (s, pass) = run_opts(match_lib(), d.ir, hold_opts(1, 1000, 10));
+    let gs = gates(&s.ir, d.m);
+    assert_eq!(gs.len(), 1);
+    assert_eq!(gs[0].1.en, Some(x));
+    assert_eq!(pass.report.total(GateClass::NoHold), 3);
+}
+
+#[test]
+fn a_second_run_of_the_search_gates_nothing_more() {
+    let mut d = fx();
+    let x = d.x;
+    toggles(&mut d, "t", 4, x);
+    let (s, first) = run_opts(match_lib(), d.ir, hold_opts(3, 1000, 10));
+    assert_eq!(first.report.gates, 1);
+    let m = d.m;
+    let (s2, second) = run_opts(match_lib(), s.ir, hold_opts(3, 1000, 10));
+    assert_eq!(second.report.gates, 0);
+    assert_eq!(gates(&s2.ir, m).len(), 1);
 }

@@ -1,0 +1,69 @@
+# RUN: bit(clock_gating{hold=true, min_width=2, hold_conflicts=100000})
+# MUTATE: clock_gating.starve_conflicts
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "a" 0
+  %3 = input "b" 0
+  %4 = input "c" 0
+  %5 = input "d" 0
+  %6 = input "e" 0
+  %7 = input "f" 0
+  %8 = input "g" 0
+  %9 = input "h" 0
+  %10 = xor %2, %3
+  %11 = xor %4, %10
+  %12 = xor %5, %11
+  %13 = xor %6, %12
+  %14 = xor %7, %13
+  %15 = xor %8, %14
+  %16 = xor %9, %15
+  %17 = xor %8, %9
+  %18 = xor %7, %17
+  %19 = xor %6, %18
+  %20 = xor %5, %19
+  %21 = xor %4, %20
+  %22 = xor %3, %21
+  %23 = xor %2, %22
+  %24 = xor %16, %23
+  %25 = xor %24, %27
+  %26 = xor %24, %28
+  %27 = dff "t[0]" clk %1 d %25
+  %28 = dff "t[1]" clk %1 d %26
+  output "t" 0 %27
+  output "t" 1 %28
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "a" 0
+# CHECK-NEXT:   %3 = input "b" 0
+# CHECK-NEXT:   %4 = input "c" 0
+# CHECK-NEXT:   %5 = input "d" 0
+# CHECK-NEXT:   %6 = input "e" 0
+# CHECK-NEXT:   %7 = input "f" 0
+# CHECK-NEXT:   %8 = input "g" 0
+# CHECK-NEXT:   %9 = input "h" 0
+# CHECK-NEXT:   %10 = xor %2, %3
+# CHECK-NEXT:   %11 = xor %4, %10
+# CHECK-NEXT:   %12 = xor %5, %11
+# CHECK-NEXT:   %13 = xor %6, %12
+# CHECK-NEXT:   %14 = xor %7, %13
+# CHECK-NEXT:   %15 = xor %8, %14
+# CHECK-NEXT:   %16 = xor %9, %15
+# CHECK-NEXT:   %17 = xor %8, %9
+# CHECK-NEXT:   %18 = xor %7, %17
+# CHECK-NEXT:   %19 = xor %6, %18
+# CHECK-NEXT:   %20 = xor %5, %19
+# CHECK-NEXT:   %21 = xor %4, %20
+# CHECK-NEXT:   %22 = xor %3, %21
+# CHECK-NEXT:   %23 = xor %2, %22
+# CHECK-NEXT:   %24 = xor %16, %23
+# CHECK-NEXT:   %25 = xor %24, %27
+# CHECK-NEXT:   %26 = xor %24, %28
+# CHECK-NEXT:   %27 = dff "t[0]" clk %29 d %25
+# CHECK-NEXT:   %28 = dff "t[1]" clk %29 d %26
+# CHECK-NEXT:   %29 = clock_gate "clock_gate_0" clk %1 en ~%8 te %0
+# CHECK-NEXT:   output "t" 0 %27
+# CHECK-NEXT:   output "t" 1 %28
+# CHECK-NEXT: }

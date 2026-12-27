@@ -49,9 +49,10 @@
 //! per such flop of the design, plus one group entry per group, plus the record (one entry per
 //! moved flop). The sharing adds threads times the largest union cone of a signature chunk, per
 //! active colliding module one `ConeSim` (reusing its `LocalIndex`) of its colliding enables, and
-//! threads times one SAT batch (`SatCone`). Nothing is sized by the node count of the design.
+//! threads times one SAT batch (`SatCone`). The hold search (`hold`) adds, for a task (about `TASK_COST` nodes of cones), its `ConeSim`, one solver and at most 68 stored pattern words over the candidate table, and for a module with proved conditions one dense model and kernel graph of the module for the count run (a serial pass over the module's nodes, once per such module, see `hold::ones_of`). Nothing else is sized by the node count of the design.
 
 mod check;
+mod hold;
 mod key;
 mod prove;
 mod record;
@@ -375,13 +376,50 @@ pub enum ClockGateFault {
     /// A group that joins the gate of an implied enable drops its own enable, so it loads in
     /// every cycle the gate clocks it.
     ImpliedDropsEnable,
+    /// The hold search takes a candidate that the filter lets through without a proof.
+    TakeUnproved,
+    /// The hold search takes the constants as candidates (and a condition with no one in the
+    /// run can be chosen, which would hide them).
+    AllowConstant,
+    /// The hold search does not ask that the data reads the flop (and a condition with no one
+    /// in the run can be chosen, which would hide it).
+    SkipQRead,
+    /// The hold search also looks at flops that have an enable.
+    SkipKeyableFilter,
+    /// A found enable loses the synchronous reset that wins over it: the gate does not open
+    /// for it.
+    DropResetTerm,
+    /// A group of found enables is gated at any width.
+    IgnoreWidth,
+    /// A bit with more candidates than the cap is searched with all of them.
+    SkipCapCheck,
+    /// The search takes an enable that a gate on the clock of the flop has already.
+    SkipGateGuard,
+    /// The window of a candidate goes through the nodes of arithmetic regions.
+    CrossRegion,
+    /// A query of the hold search has no conflicts to spend.
+    StarveConflicts,
+    /// The choice of the hold search counts the cycles of a condition without the reset that
+    /// opens the gate.
+    CountUnmasked,
 }
 
 impl ClockGateFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [ClockGateFault; 2] = [
+    pub const ALL: [ClockGateFault; 13] = [
         ClockGateFault::WidthExclusive,
         ClockGateFault::ImpliedDropsEnable,
+        ClockGateFault::TakeUnproved,
+        ClockGateFault::AllowConstant,
+        ClockGateFault::SkipQRead,
+        ClockGateFault::SkipKeyableFilter,
+        ClockGateFault::DropResetTerm,
+        ClockGateFault::IgnoreWidth,
+        ClockGateFault::SkipCapCheck,
+        ClockGateFault::SkipGateGuard,
+        ClockGateFault::CrossRegion,
+        ClockGateFault::StarveConflicts,
+        ClockGateFault::CountUnmasked,
     ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `clock_gating.`.
@@ -390,6 +428,17 @@ impl ClockGateFault {
         match self {
             ClockGateFault::WidthExclusive => "width_exclusive",
             ClockGateFault::ImpliedDropsEnable => "implied_drops_enable",
+            ClockGateFault::TakeUnproved => "take_unproved",
+            ClockGateFault::AllowConstant => "allow_constant",
+            ClockGateFault::SkipQRead => "skip_q_read",
+            ClockGateFault::SkipKeyableFilter => "skip_keyable_filter",
+            ClockGateFault::DropResetTerm => "drop_reset_term",
+            ClockGateFault::IgnoreWidth => "ignore_width",
+            ClockGateFault::SkipCapCheck => "skip_cap_check",
+            ClockGateFault::SkipGateGuard => "skip_gate_guard",
+            ClockGateFault::CrossRegion => "cross_region",
+            ClockGateFault::StarveConflicts => "starve_conflicts",
+            ClockGateFault::CountUnmasked => "count_unmasked",
         }
     }
 
@@ -634,9 +683,17 @@ impl ClockGating<'_> {
     .with_codes(&[
         "SYN1201", "SYN1202", "SYN1203", "SYN1204", "SYN1205", "SYN1206", "SYN1207", "SYN1208",
         "SYN1209", "SYN1210", "SYN1211", "SYN1212", "SYN1216", "SYN1217", "SYN1218", "SYN1219",
-        "SYN1220", "SYN1221",
+        "SYN1220", "SYN1221", "SYN1222", "SYN1223",
     ])
-    .with_phases(&["take", "keys", "group", "share", "apply", "self_check"])
+    .with_phases(&[
+        "take",
+        "keys",
+        "hold",
+        "group",
+        "share",
+        "apply",
+        "self_check",
+    ])
     .with_facts(&[Fact::Bit, Fact::Library], &[], &[Fact::Netlist])
     .with_gate("synth.clock_gating.enable")
     .with_check(CheckKind::Output {
@@ -675,7 +732,12 @@ struct Keyed {
     key: Key,
     node: NodeId,
     seq: SeqId,
+    /// The index of its hold relation among the found enables, or `NOT_FOUND`.
+    found: u32,
 }
+
+/// The `found` of a flop whose enable is its own.
+const NOT_FOUND: u32 = u32::MAX;
 
 impl Keyed {
     fn same_group(&self, o: &Keyed) -> bool {
@@ -690,6 +752,8 @@ struct Looked {
     keyed: Vec<Keyed>,
     /// `(module, name)` of the elements whose name starts like a new gate.
     names: Vec<(u32, String)>,
+    /// The bits the hold search looks at.
+    search: Vec<hold::Searched>,
 }
 
 /// The prefix of the names of the new gates.
@@ -700,8 +764,8 @@ fn look_chunk(
     ir: &sc_bit::BitIr,
     libs: Option<&sc_db::LibSet>,
     has_cell: bool,
-    lo: u32,
-    hi: u32,
+    (lo, hi): (u32, u32),
+    (search, fault): (bool, Option<ClockGateFault>),
 ) -> Looked {
     let mut out = Looked::default();
     let mut cache: BTreeMap<sc_bit::Lit, Trace> = BTreeMap::new();
@@ -721,11 +785,27 @@ fn look_chunk(
             out.counts.add(m.raw(), GateClass::NoLibraryGate, n, seq);
             continue;
         }
-        match key::look(ir, libs, &mut cache, n, seq) {
+        match key::look(ir, libs, &mut cache, n, seq, search) {
             Outcome::Class(c) => out.counts.add(m.raw(), c, n, seq),
+            // The fault lets the search see a flop that has an enable.
+            Outcome::Key(_) | Outcome::Search
+                if search && fault == Some(ClockGateFault::SkipKeyableFilter) =>
+            {
+                out.search.push(hold::Searched {
+                    m: m.raw(),
+                    node: n,
+                    seq,
+                });
+            }
             Outcome::Key(key) => out.keyed.push(Keyed {
                 m: m.raw(),
                 key,
+                node: n,
+                seq,
+                found: NOT_FOUND,
+            }),
+            Outcome::Search => out.search.push(hold::Searched {
+                m: m.raw(),
                 node: n,
                 seq,
             }),
@@ -794,7 +874,74 @@ fn classify(
     (counts, open, open_gated)
 }
 
+/// What the hold search hands to the grouping.
+#[derive(Default)]
+struct Holds {
+    /// The hold relations of the bits with a found enable, in the order of `Keyed::found`.
+    relations: Vec<Relation>,
+    /// The queries asked.
+    calls: u64,
+}
+
 impl ClockGating<'_> {
+    /// The hold search over the `searched` bits. A bit with an enable becomes a keyed flop, any
+    /// other is counted in its class. The search is parallel by task (`hold`); this part is one
+    /// step for each searched bit (edit-sized).
+    fn search_holds(
+        &self,
+        ir: &sc_bit::BitIr,
+        searched: &[hold::Searched],
+        job: &Job,
+        counts: &mut Counts,
+        keyed: &mut Vec<Keyed>,
+    ) -> Result<Holds, Diagnostic> {
+        let mut out = Holds::default();
+        if searched.is_empty() {
+            return Ok(out);
+        }
+        let mut bits = searched.to_vec();
+        sort_by(&mut bits, |a, b| (a.m, a.seq).cmp(&(b.m, b.seq)));
+        let conflicts = if self.fault == Some(ClockGateFault::StarveConflicts) {
+            0
+        } else {
+            u64::from(self.opts.hold_conflicts)
+        };
+        let opts = hold::HoldOpts {
+            levels: self.opts.hold_levels,
+            candidates: self.opts.hold_candidates,
+            prove: CheckOpts {
+                budget: Budget::conflicts(conflicts),
+                ..self.opts.prove
+            },
+            fault: self.fault,
+        };
+        let found = hold::search(ir, &bits, &opts, job)?;
+        out.calls = found.calls;
+        for (s, class) in found.missed {
+            counts.add(s.m, class, s.node, s.seq);
+        }
+        for f in found.found {
+            let info = ir.seq_info(f.seq);
+            let Some(clk) = info.clk else {
+                debug_assert!(false, "a searched bit has a clock");
+                continue;
+            };
+            let mut key = key::key_with(ir, clk, info.sync_ctrl.map(|(r, _)| r), f.g);
+            if self.fault == Some(ClockGateFault::DropResetTerm) {
+                key.srst = None;
+            }
+            keyed.push(Keyed {
+                m: f.m,
+                key,
+                node: f.node,
+                seq: f.seq,
+                found: u32::try_from(out.relations.len()).unwrap_or(u32::MAX),
+            });
+            out.relations.push(f.rel);
+        }
+        Ok(out)
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "one pass in phases: take, keys, group, apply"
@@ -830,16 +977,29 @@ impl ClockGating<'_> {
             let hi = lo
                 .saturating_add(u32::try_from(CHUNK).unwrap_or(u32::MAX))
                 .min(total);
-            Ok(look_chunk(ir, libs.as_deref(), has_cell, lo, hi))
+            Ok(look_chunk(
+                ir,
+                libs.as_deref(),
+                has_cell,
+                (lo, hi),
+                (self.opts.hold, self.fault),
+            ))
         })?;
         let mut counts = Counts::default();
+        let mut searched: Vec<hold::Searched> = Vec::new();
         let mut names: BTreeSet<(u32, String)> = BTreeSet::new();
         let mut keyed: Vec<Keyed> = Vec::with_capacity(looked.iter().map(|l| l.keyed.len()).sum());
         for l in looked {
             counts.merge(l.counts);
             names.extend(l.names);
             keyed.extend(l.keyed);
+            searched.extend(l.search);
         }
+        // The hold search: a found enable is the key of the bit, so the width, the sharing and
+        // the classes count it as they count the enable of the RTL.
+        let hold_phase = live.phase("hold");
+        let found = self.search_holds(ir, &searched, job, &mut counts, &mut keyed)?;
+        drop(hold_phase);
 
         // The groups: a total order, then segments cut at the changes of `(module, key)`.
         sort_by(&mut keyed, Ord::cmp);
@@ -869,16 +1029,21 @@ impl ClockGating<'_> {
             &keyed,
             &groups,
             &ShareOpts {
-                // The fault `WidthExclusive` asks one bit more than the least width.
-                min_width: self.opts.min_width as usize
-                    + usize::from(self.fault == Some(ClockGateFault::WidthExclusive)),
+                // The fault `WidthExclusive` asks one bit more than the least width,
+                // `IgnoreWidth` none.
+                min_width: if self.fault == Some(ClockGateFault::IgnoreWidth) {
+                    1
+                } else {
+                    self.opts.min_width as usize
+                        + usize::from(self.fault == Some(ClockGateFault::WidthExclusive))
+                },
                 implication: self.opts.implication,
                 max_candidates: self.opts.max_candidates as usize,
                 prove: self.opts.prove,
             },
             job,
         )?;
-        self.report.solver_calls = plan.solver_calls;
+        self.report.solver_calls = plan.solver_calls + found.calls;
         let classed = try_map(&chunk_ranges(groups.len()), |_, &range| {
             Ok(classify(&keyed, &groups, &plan, range))
         })?;
@@ -899,6 +1064,7 @@ impl ClockGating<'_> {
         let mut gates: BTreeMap<u32, u32> = BTreeMap::new();
         let mut ors = 0u32;
         let mut gate_count = 0u32;
+        let hold_base = u32::try_from(plan.relations.len()).unwrap_or(u32::MAX);
         for &gi in &plan.gated {
             let g = groups[gi];
             let first = keyed[g.at];
@@ -938,7 +1104,17 @@ impl ClockGating<'_> {
                         seq: k.seq,
                         gate: gate_count,
                         keep_en,
-                        why,
+                        why: if k.found == NOT_FOUND {
+                            why
+                        } else {
+                            Why::Hold {
+                                hold: hold_base + k.found,
+                                equal: match why {
+                                    Why::Equal(i) => Some(i),
+                                    _ => None,
+                                },
+                            }
+                        },
                     }));
             };
             moves(gi, false, Why::Literal);
@@ -955,6 +1131,34 @@ impl ClockGating<'_> {
             gate_count += 1;
         }
         record.relations = plan.relations;
+        // Only the hold relations that a move rests on are recorded: the found enable of a bit
+        // that stays ungated is no edit.
+        let mut used: Vec<u32> = record
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                GateOp::Move {
+                    why: Why::Hold { hold, .. },
+                    ..
+                } => Some(*hold - hold_base),
+                _ => None,
+            })
+            .collect();
+        used.sort_unstable();
+        used.dedup();
+        for op in &mut record.ops {
+            if let GateOp::Move {
+                why: Why::Hold { hold, .. },
+                ..
+            } = op
+                && let Ok(rank) = used.binary_search(&(*hold - hold_base))
+            {
+                *hold = hold_base + u32::try_from(rank).unwrap_or(u32::MAX);
+            }
+        }
+        record
+            .relations
+            .extend(used.iter().map(|&i| found.relations[i as usize]));
         self.report.gates = gate_count;
         self.report.groups = gate_count;
         self.finish_classes(ir, counts, &gates);

@@ -42,7 +42,7 @@ use sc_kernel::{Env, try_map, try_map_costed};
 
 use super::prove::{Verdict, cone_cost, prove};
 use super::record::{GateOp, GateRecord, RelKind, Relation, Why, apply_record};
-use crate::codes::{SYN1211, SYN1212};
+use crate::codes::{SYN1211, SYN1212, SYN1223};
 use crate::dce::BitSubject;
 use crate::map::gates::{TakenGate, apply_takes};
 use sc_pass::{Check, Mismatch};
@@ -53,6 +53,8 @@ const CHUNK: usize = 4096;
 /// What the re-proof left open in one module.
 #[derive(Clone, Debug)]
 struct Open {
+    /// Whether the relations are holds of the hold search (`SYN1223`), else `SYN1212`.
+    hold: bool,
     name: String,
     count: u32,
     first: String,
@@ -93,10 +95,13 @@ impl ClockGateRefinement {
             .iter()
             .map(|o| {
                 Diagnostic::new(
-                    SYN1212,
+                    if o.hold { SYN1223 } else { SYN1212 },
                     format!(
-                        "module {}: {} relations the pass applied were not proved again within {c} conflicts ({})",
-                        o.name, o.count, o.first
+                        "module {}: {} {} the pass applied were not proved again within {c} conflicts ({})",
+                        o.name,
+                        o.count,
+                        if o.hold { "hold relations" } else { "relations" },
+                        o.first
                     ),
                 )
                 .with_payload(serde_json::json!({
@@ -148,6 +153,15 @@ fn relation_text(ir: &BitIr, r: &Relation) -> String {
     let op = match r.kind {
         RelKind::Equal => "==",
         RelKind::Implies => "->",
+        RelKind::Hold { q, r: ctrl } => {
+            return format!(
+                "(!{} & !{}) -> {} == {}",
+                lit_text(ir, r.a),
+                lit_text(ir, ctrl),
+                lit_text(ir, r.b),
+                lit_text(ir, q)
+            );
+        }
     };
     format!("{} {op} {}", lit_text(ir, r.a), lit_text(ir, r.b))
 }
@@ -204,7 +218,7 @@ fn relation(rec: &GateRecord, i: u32, m: BModuleId) -> Option<&Relation> {
 }
 
 /// What check 4 found for one move: the reason it fails, or the relation it uses.
-type MoveResult = Result<Option<u32>, String>;
+type MoveResult = Result<Vec<u32>, String>;
 
 /// Check 4 for the move `seq` behind the gate of `after`. `mid` is the input with the takes
 /// applied; the OR node of a gate enable is made by the pass, so it is read in `after` (its
@@ -244,21 +258,57 @@ fn move_failure(rec: &GateRecord, mid: &BitIr, after: &BitIr, seq: SeqId, why: W
             name()
         )
     };
-    let (Some(en0), Some(gate_en), Some((m, _))) = (old.en, gate.en, mid.seq_live(seq)) else {
+    let (Some(gate_en), Some((m, _))) = (gate.en, mid.seq_live(seq)) else {
         return Err(wrong());
     };
-    // The enable the gate has to pass, the enable the flop keeps and the relation used.
-    let (target, own, used) = match why {
-        Why::Literal => (en0, None, None),
-        Why::Equal(i) => match relation(rec, i, m) {
-            Some(r) if r.kind == RelKind::Equal && r.a == en0 => (r.b, None, Some(i)),
-            Some(r) if r.kind == RelKind::Equal && r.b == en0 => (r.a, None, Some(i)),
+    // The enable the flop had, the enable the gate has to pass, the enable the flop keeps and
+    // the relations used. A flop with a found enable had none: its enable is the one of the
+    // hold relation.
+    let (en0, target, own, used) = if let Why::Hold { hold, equal } = why {
+        let node = Lit::new(old.node, false);
+        let ctrl = old.sync_ctrl.map_or(Lit::FALSE, |(r, _)| r);
+        let found = match relation(rec, hold, m) {
+            Some(r)
+                if r.kind == RelKind::Hold { q: node, r: ctrl }
+                    && r.b == old.data
+                    && matches!(old.en, None | Some(Lit::TRUE)) =>
+            {
+                r.a
+            }
             _ => return Err(wrong()),
-        },
-        Why::Implied(i) => match relation(rec, i, m) {
-            Some(r) if r.kind == RelKind::Implies && r.a == en0 => (r.b, Some(en0), Some(i)),
-            _ => return Err(wrong()),
-        },
+        };
+        let target = match equal {
+            None => found,
+            Some(i) => match relation(rec, i, m) {
+                Some(r) if r.kind == RelKind::Equal && r.a == found => r.b,
+                Some(r) if r.kind == RelKind::Equal && r.b == found => r.a,
+                _ => return Err(wrong()),
+            },
+        };
+        (
+            found,
+            target,
+            None,
+            vec![hold].into_iter().chain(equal).collect(),
+        )
+    } else {
+        let Some(en0) = old.en else {
+            return Err(wrong());
+        };
+        let (target, own, used) = match why {
+            Why::Literal => (en0, None, None),
+            Why::Equal(i) => match relation(rec, i, m) {
+                Some(r) if r.kind == RelKind::Equal && r.a == en0 => (r.b, None, Some(i)),
+                Some(r) if r.kind == RelKind::Equal && r.b == en0 => (r.a, None, Some(i)),
+                _ => return Err(wrong()),
+            },
+            Why::Implied(i) => match relation(rec, i, m) {
+                Some(r) if r.kind == RelKind::Implies && r.a == en0 => (r.b, Some(en0), Some(i)),
+                _ => return Err(wrong()),
+            },
+            Why::Hold { .. } => return Err(wrong()),
+        };
+        (en0, target, own, used.into_iter().collect())
     };
     // A synchronous control wins over the enable, so the gate also passes it unless it acts
     // under the enable only.
@@ -369,10 +419,11 @@ impl Check<BitSubject> for ClockGateRefinement {
                         chunk.failure = Some(reason);
                         break;
                     }
-                    Ok(Some(i)) => {
-                        chunk.uses.entry(i).or_insert((seq, gate));
+                    Ok(used) => {
+                        for i in used {
+                            chunk.uses.entry(i).or_insert((seq, gate));
+                        }
                     }
-                    Ok(None) => {}
                 }
             }
             Ok(chunk)
@@ -404,7 +455,11 @@ impl ClockGateRefinement {
         // 5. Each relation is proved again. Its literals are checked first: a literal outside
         // its module would not be a cone.
         for r in &rec.relations {
-            if !lit_in(after, r.a, r.m) || !lit_in(after, r.b, r.m) {
+            let extra = match r.kind {
+                RelKind::Hold { q, r: ctrl } => lit_in(after, q, r.m) && lit_in(after, ctrl, r.m),
+                _ => true,
+            };
+            if !lit_in(after, r.a, r.m) || !lit_in(after, r.b, r.m) || !extra {
                 return Err(fail(&format!(
                     "a recorded relation names a literal that is not in module {}",
                     after.module_name(r.m)
@@ -440,7 +495,7 @@ impl ClockGateRefinement {
                 }
             },
         )?;
-        let mut open: BTreeMap<u32, Open> = BTreeMap::new();
+        let mut open: BTreeMap<(u32, bool), Open> = BTreeMap::new();
         for (i, (r, v)) in rec.relations.iter().zip(verdicts).enumerate() {
             match v {
                 Verdict::Holds => {}
@@ -459,9 +514,11 @@ impl ClockGateRefinement {
                     )));
                 }
                 Verdict::Undecided => {
-                    open.entry(r.m.raw())
+                    let hold = matches!(r.kind, RelKind::Hold { .. });
+                    open.entry((r.m.raw(), hold))
                         .and_modify(|o| o.count += 1)
                         .or_insert_with(|| Open {
+                            hold,
                             name: after.module_name(r.m).to_owned(),
                             count: 1,
                             first: text(i, r),

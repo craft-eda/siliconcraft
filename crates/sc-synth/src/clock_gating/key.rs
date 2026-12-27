@@ -117,6 +117,9 @@ pub(crate) enum Outcome {
     Class(GateClass),
     /// The bit may join a group.
     Key(Key),
+    /// The bit has no enable and a traced rising clock: the hold search may give it one. Only
+    /// with `search` of [`look`].
+    Search,
 }
 
 /// Looks at the register `n` (element `seq`): its class, or its key. A flop with a clock that
@@ -128,6 +131,7 @@ pub(crate) fn look(
     cache: &mut BTreeMap<Lit, Trace>,
     n: NodeId,
     seq: SeqId,
+    search: bool,
 ) -> Outcome {
     let info = ir.seq_info(seq);
     debug_assert_eq!(info.node, n);
@@ -152,9 +156,21 @@ pub(crate) fn look(
                     .filter(|&r| !under_enable(ir, r, en));
                 Outcome::Key(Key { clk, srst, en })
             }
+            None | Some(Lit::TRUE)
+                if search && !crate::legalize_dff::root_hold(ir, info.data, Lit::new(n, false)) =>
+            {
+                Outcome::Search
+            }
             _ => Outcome::Class(GateClass::NoEnable),
         },
     }
+}
+
+/// The key of a flop that has the found enable `g`: its clock, the control that wins over `g`
+/// and `g`.
+pub(crate) fn key_with(ir: &BitIr, clk: Lit, sync: Option<Lit>, g: Lit) -> Key {
+    let srst = sync.filter(|&r| !under_enable(ir, r, g));
+    Key { clk, srst, en: g }
 }
 
 /// Whether the control `r` is `and(x, en)`: a reset that is active only under the enable.
