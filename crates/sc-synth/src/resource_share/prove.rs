@@ -187,7 +187,12 @@ impl<'a> Prover<'a> {
                 Cond::False => !self.t,
                 Cond::Atom(v, bit) => {
                     let lits = self.value(v);
-                    lits.get(bit as usize).copied().unwrap_or(!self.t)
+                    // The verifier gives a one-hot select as many bits as it has arms
+                    // (`WRD0101`), and the other selects are one bit.
+                    lits.get(bit as usize).copied().unwrap_or_else(|| {
+                        debug_assert!(false, "an atom bit past the width of its value");
+                        !self.t
+                    })
                 }
                 Cond::Not(y) => !self.conds[&y],
                 Cond::And(y, z) => {

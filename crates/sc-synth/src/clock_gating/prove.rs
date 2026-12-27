@@ -138,7 +138,11 @@ impl<'a> SatCone<'a> {
             self.id_of
                 .get(&l.node())
                 .and_then(|&id| self.encoded[id as usize])
-                .unwrap_or(!self.tru)
+                .unwrap_or_else(|| {
+                    // `lit` encodes every fanin before its node, or returns the loop error.
+                    debug_assert!(false, "a fanin that is not encoded");
+                    !self.tru
+                })
         };
         if l.is_compl() { !base } else { base }
     }

@@ -2174,7 +2174,12 @@ pub(crate) fn solve_groups(
         let base = if l.var() == 0 {
             !truth
         } else {
-            lits[cone.binary_search(&l.var()).unwrap_or(0)]
+            // The cone holds every fanin of its gates, and a gate comes after its fanins.
+            let k = cone.binary_search(&l.var()).unwrap_or_else(|_| {
+                debug_assert!(false, "a literal outside the cone");
+                0
+            });
+            lits[k]
         };
         if l.is_negated() { !base } else { base }
     };

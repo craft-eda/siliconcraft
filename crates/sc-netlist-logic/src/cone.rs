@@ -124,7 +124,12 @@ impl Enc<'_, '_> {
                 o
             }
             Function::Aig(a) => self.aig(a, &mut input),
-            Function::TruthTable { .. } => self.fresh(),
+            Function::TruthTable { .. } => {
+                // A fresh variable would only over-approximate; cutting is for consistency with
+                // the shift rule, which also leaves a function it cannot read undecided.
+                self.truncated = true;
+                self.fresh()
+            }
         }
     }
 
@@ -135,16 +140,24 @@ impl Enc<'_, '_> {
             let l = input(self, v);
             node.push(l);
         }
-        let lit = |node: &[Lit], l: u32, fallback: Lit| -> Lit {
-            let n = node.get((l >> 1) as usize).copied().unwrap_or(fallback);
+        // A literal naming a node the function does not have cannot be read: cut the encoding.
+        let mut missing = false;
+        let zero = !self.t;
+        let mut lit = |node: &[Lit], l: u32| -> Lit {
+            let n = node.get((l >> 1) as usize).copied().unwrap_or_else(|| {
+                missing = true;
+                zero
+            });
             if l & 1 == 1 { !n } else { n }
         };
         for [x, y] in &a.ands {
-            let (lx, ly) = (lit(&node, *x, self.t), lit(&node, *y, self.t));
+            let (lx, ly) = (lit(&node, *x), lit(&node, *y));
             let o = self.and(lx, ly);
             node.push(o);
         }
-        lit(&node, a.output, self.t)
+        let out = lit(&node, a.output);
+        self.truncated |= missing;
+        out
     }
 }
 

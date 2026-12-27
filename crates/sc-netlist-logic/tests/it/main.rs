@@ -13,6 +13,7 @@ use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
 use sc_netlist_logic::model::Model;
 use sc_netlist_logic::propagate::propagate;
 use sc_netlist_logic::trace::{Kind, Traced, Tracer};
+use sc_netlist_logic::value::V3;
 
 fn pin(name: &str, dir: PinDirection, use_: PinUse, function: Option<Function>) -> MasterPin {
     MasterPin {
@@ -139,8 +140,27 @@ fn icg() -> Master {
     m
 }
 
+/// A cell `A0.. Y` with a valid placeholder function; `libset` replaces it with one the reader
+/// would refuse.
+fn unreadable(name: &str, n: usize) -> Master {
+    let mut pins: Vec<MasterPin> = (0..n)
+        .map(|i| pin(&format!("A{i}"), PinDirection::Input, PinUse::Signal, None))
+        .collect();
+    let f = Function::TruthTable {
+        vars: vec![FnVar::Pin(0)],
+        bits: 0b10,
+    };
+    pins.push(pin("Y", PinDirection::Output, PinUse::Signal, Some(f)));
+    master(name, pins, None)
+}
+
 fn libset() -> LibSet {
-    let mut masters = vec![flop("dff_1", 0b10), icg()];
+    let mut masters = vec![
+        flop("dff_1", 0b10),
+        icg(),
+        unreadable("aig_bad_1", 1),
+        unreadable("tt_wide_1", 7),
+    ];
     masters.sort_by(|a, b| a.name.cmp(&b.name));
     let members = (0..masters.len())
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
@@ -166,7 +186,7 @@ fn libset() -> LibSet {
         families: Vec::new(),
         footprints: vec![Footprint { members }],
     };
-    LibSet::from_libraries(
+    let mut set = LibSet::from_libraries(
         "tt",
         vec![LoadedLib {
             path: "gating.sclib".into(),
@@ -174,7 +194,33 @@ fn libset() -> LibSet {
             library: Arc::new(library),
         }],
     )
-    .unwrap()
+    .unwrap();
+    // In memory, past the check of the reader: an AIG literal naming a node the function does not
+    // have, and a table of seven variables.
+    let lib = Arc::get_mut(&mut set.libs[0].library).unwrap();
+    for m in &mut lib.masters {
+        let vars: Vec<FnVar> = (0..m.pins.len() - 1)
+            .map(|i| FnVar::Pin(u16::try_from(i).unwrap()))
+            .collect();
+        let y = m.pins.iter_mut().find(|p| p.name == "Y");
+        match (m.name.as_str(), y) {
+            ("aig_bad_1", Some(y)) => {
+                y.function = Some(Function::Aig(sc_db::library::Aig {
+                    vars,
+                    ands: Vec::new(),
+                    output: 10,
+                }));
+            }
+            ("tt_wide_1", Some(y)) => {
+                y.function = Some(Function::TruthTable {
+                    vars,
+                    bits: u64::MAX,
+                });
+            }
+            _ => {}
+        }
+    }
+    set
 }
 
 /// `clk` through the gate `g` (enable `en`) to the flop `f`; returns the database and the port
@@ -276,4 +322,65 @@ fn a_gate_with_a_constant_zero_enable_stops_a_clock_and_is_followed_in_the_worki
         "{through:?}"
     );
     assert_eq!(t.gates.len(), 1);
+}
+
+/// The cell `master` with its inputs on ports and its output on the net `y`; returns the
+/// database and the top module.
+fn lone(master: &str, n: usize) -> (Db, sc_core::id::ModuleId) {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libset()).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let cell = t.design().libs.as_deref().unwrap().cell(master).unwrap();
+    let inst = t
+        .add_inst(sc_db::ROOT_SCOPE, "u", top, MasterRef::LibCell(cell))
+        .unwrap();
+    let mut pins: Vec<String> = (0..n).map(|k| format!("A{k}")).collect();
+    pins.push("Y".into());
+    for name in pins {
+        let net = t.add_net(sc_db::ROOT_SCOPE, &name, top).unwrap();
+        let pin = t.add_pin(inst, &name).unwrap();
+        t.connect(pin, Some(net)).unwrap();
+        if name != "Y" {
+            let port = t.add_port(top, &name, None, PortDir::Input).unwrap();
+            t.connect_port(port, Some(net)).unwrap();
+        }
+    }
+    t.place(inst, Point { x: 0, y: 0 }, Orient::N, PlaceStatus::Unplaced)
+        .unwrap();
+    let _ = t.commit("lone");
+    (db, top)
+}
+
+/// The value `refine` gives the output of `master` with `n` free inputs and the nets it lists
+/// as undecided.
+fn refined(master: &str, n: usize) -> (V3, Vec<String>) {
+    let (db, top) = lone(master, n);
+    let snap = db.snapshot();
+    let design = &snap.design;
+    let m = Model::new(design, design.libs.as_deref().unwrap(), top).unwrap();
+    let vals = propagate(&m, &[]).unwrap();
+    let y = (0..design.nets.len())
+        .map(sc_core::id::NetId::new)
+        .find(|&x| design.nets.is_alive(x) && design.net_name(x) == "Y")
+        .and_then(|x| m.mods[0].net_ix(x))
+        .unwrap();
+    let mut tracer = Tracer::new(&m, &vals, 1000);
+    let val = tracer.refine(0, y).unwrap();
+    (val, tracer.undecided.clone())
+}
+
+#[test]
+fn an_aig_literal_naming_a_missing_node_leaves_the_net_undecided_and_asserts_no_constant() {
+    let (v, undecided) = refined("aig_bad_1", 1);
+    assert_eq!(v, V3::X);
+    assert_eq!(undecided, ["Y"]);
+}
+
+#[test]
+fn a_truth_table_of_seven_variables_leaves_the_net_undecided() {
+    let (v, undecided) = refined("tt_wide_1", 7);
+    assert_eq!(v, V3::X);
+    assert_eq!(undecided, ["Y"]);
 }
