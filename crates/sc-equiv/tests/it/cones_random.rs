@@ -26,6 +26,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use sc_api::diag::Diagnostic;
 use sc_equiv::aig::aig::Node as ANode;
 use sc_equiv::aig::{Aig, Init, Lit, Side};
 use sc_equiv::cert::checker::cones::file::{Certificate, Entry};
@@ -42,6 +43,7 @@ use sc_equiv::model::rules::Rules;
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::model::step::{Step, one_step};
 use sc_equiv::model::verify::verify;
+use sc_equiv::testing::rules_of;
 
 use crate::cones_clocks::{PORTS, Seen, both_ports, check_miter, port_sig, spread};
 
@@ -699,6 +701,7 @@ fn implement(
         .aig
         .inputs()
         .filter(|(n, v)| *v <= s.gold_end && !n.starts_with("undefined") && !edges.contains(v))
+        .filter(|(n, _)| !is_unread(n))
         .map(|(n, v)| (n.to_owned(), v))
         .collect();
     if bits + inputs.len() > if seeded.is_some() { 7 } else { 10 } {
@@ -737,6 +740,9 @@ fn implement(
         .map(|c| (c.gold, c.undefined))
         .chain(s.gold.iter().map(|g| (g.next, g.undefined)))
         .collect();
+    let read = cone_of(&s.aig, roots.iter().flat_map(|r| [r.0, r.1]));
+    let mut unread = s.aig.inputs().filter(|i| is_unread(i.0));
+    assert!(unread.all(|i| !read.contains(&i.1)));
     let size = 1usize << n;
     let style = r.below(4);
     let mut tables = vec![vec![false; size]; roots.len()];
@@ -1078,11 +1084,44 @@ pub struct Errors {
     pub gate: bool,
 }
 
+/// The variables of the logic that `roots` read, and of what the latches there read.
+fn cone_of(aig: &Aig, roots: impl Iterator<Item = Lit>) -> BTreeSet<u32> {
+    let mut stack: Vec<u32> = roots.map(Lit::var).collect();
+    let mut seen = BTreeSet::new();
+    while let Some(v) = stack.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        match aig.node(v) {
+            Some(ANode::And(a, b)) => stack.extend([a.var(), b.var()]),
+            Some(ANode::Latch(id)) => stack.push(aig.latches()[id.index()].next.var()),
+            _ => {}
+        }
+    }
+    seen
+}
+
+/// Whether an input is a bit of a sum of gold that nothing reads.
+fn is_unread(name: &str) -> bool {
+    name.starts_with("unread_")
+}
+
+/// The inputs of `aig` that a run chooses, by name and variable: all but the bits of a sum of gold that
+/// nothing reads. No function reads one of these, so they have no part in the exact answer.
+pub fn run_inputs(aig: &Aig) -> Vec<(String, u32)> {
+    let bads = aig.bads().iter().map(|b| b.1);
+    let read = cone_of(aig, bads.chain(aig.latches().iter().map(|l| l.next)));
+    let (unread, rest): (Vec<_>, Vec<_>) = aig.inputs().partition(|i| is_unread(i.0));
+    assert!(unread.iter().all(|i| !read.contains(&i.1)), "{unread:?}");
+    rest.into_iter().map(|(n, v)| (n.to_owned(), v)).collect()
+}
+
 /// Which bads of `aig` some run from a start reaches.
 pub fn reachable(aig: &Aig) -> Vec<bool> {
     let latches = aig.latches();
     let at: BTreeMap<u32, usize> = latches.iter().map(|l| l.var).zip(0..).collect();
-    let inputs: BTreeMap<u32, usize> = aig.inputs().map(|(_, v)| v).zip(0..).collect();
+    let inputs = run_inputs(aig).into_iter().map(|i| i.1);
+    let inputs: BTreeMap<u32, usize> = inputs.zip(0..).collect();
     let free: Vec<usize> = (0..latches.len())
         .filter(|k| latches[*k].init == Init::Free)
         .collect();
@@ -1115,7 +1154,7 @@ pub fn reachable(aig: &Aig) -> Vec<bool> {
             let v = sweep(aig, &mut |k| match at.get(&k) {
                 Some(l) if state >> l & 1 == 1 => u64::MAX,
                 Some(_) => 0,
-                None => pattern(inputs[&k], block),
+                None => inputs.get(&k).map_or(0, |i| pattern(*i, block)),
             });
             for (b, (_, l)) in bad.iter_mut().zip(aig.bads()) {
                 *b |= word(&v, *l) & mask != 0;
@@ -1153,6 +1192,12 @@ pub struct Count {
     spoiled_choice: u32,
     refused: u32,
     pub decided: u32,
+    /// The decided modules with the sums of a check of a netlist and with those of one against the Word IR,
+    /// and those where the two give other logic.
+    sums: [u32; 2],
+    sums_differ: [u32; 2],
+    /// Those with full sums that the other setting refuses ([`other_answer`]).
+    sums_refused: u32,
     pub all_proved: u32,
     some_proved: u32,
     /// Bits that are not proved and that the miter shows a difference for.
@@ -1355,10 +1400,21 @@ impl Starts {
 
     /// The miter from these starts.
     pub fn miter(&self, g: &Model, imp: &Model, spec: &MiterSpec, rules: Rules) -> Miter {
+        let m = self.try_miter(g, imp, spec, rules);
+        m.unwrap_or_else(|d| panic!("{d:?}"))
+    }
+
+    fn try_miter(
+        &self,
+        g: &Model,
+        imp: &Model,
+        spec: &MiterSpec,
+        rules: Rules,
+    ) -> Result<Miter, Vec<Diagnostic>> {
         let mut spec = spec.clone();
         spec.start_pairs.clone_from(&self.pairs);
-        let mut m = build(g, imp, &spec, &rules).unwrap_or_else(|d| panic!("{d:?}"));
-        let cover = cover(g, imp, &spec, &rules).unwrap_or_else(|d| panic!("{d:?}"));
+        let mut m = build(g, imp, &spec, &rules)?;
+        let cover = cover(g, imp, &spec, &rules)?;
         let of = |bit: &RegBitRef| {
             let mut all = m.reg_bits.iter();
             all.find(|b| *b.1 == (Side::Gold, *bit)).unwrap().0.var()
@@ -1368,7 +1424,7 @@ impl Starts {
         let covers = covers.map(|(bit, x)| (cover.free_starts[bit].var(), *x));
         m.cover = with_starts(&cover.aig, &covers.collect());
         m.model = with_starts(&m.model, &model);
-        m
+        Ok(m)
     }
 }
 
@@ -1536,23 +1592,33 @@ pub struct Case {
     pub faults: Vec<Fault>,
     /// What the RTL says about its registers, not always the truth.
     pub facts: Facts,
+    /// How gold is built: as in a check of a netlist or against the Word IR, by the seed.
+    pub rules: Rules,
     /// The step of gold against itself.
     alone: Step,
     rng: R,
 }
 
+/// The rules of the case of a seed: those of a check against the Word IR for an even one, and those of a check
+/// of a netlist for an odd one.
+fn rules_of_seed(seed: u64) -> Rules {
+    rules_of(seed.is_multiple_of(2))
+}
+
 /// The case of a seed. `None` for models that are refused.
 pub fn draw(seed: u64, n: &mut Count) -> Option<Case> {
-    draw_from(R(seed.wrapping_mul(0x2545_F491_4F6C_DD1D)), false, n)
+    let rng = R(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+    draw_from(rng, rules_of_seed(seed), false, n)
 }
 
 /// A case whose gold has a state register and whose netlist can have other values in the states that no
 /// run has.
 pub fn draw_states(seed: u64, n: &mut Count) -> Option<Case> {
-    draw_from(R(seed.wrapping_mul(0x9E6C_63D0_876A_3F6B)), true, n)
+    let rng = R(seed.wrapping_mul(0x9E6C_63D0_876A_3F6B));
+    draw_from(rng, rules_of_seed(seed), true, n)
 }
 
-fn draw_from(mut rng: R, state: bool, n: &mut Count) -> Option<Case> {
+fn draw_from(mut rng: R, rules: Rules, state: bool, n: &mut Count) -> Option<Case> {
     let r = &mut rng;
     let g = gold(r, state, false);
     // A loop through the cell, or a net that a node reads, is refused by the model.
@@ -1573,7 +1639,6 @@ fn draw_from(mut rng: R, state: bool, n: &mut Count) -> Option<Case> {
     {
         sp.constants = vec![("tst".to_owned(), r.pct(50))];
     }
-    let rules = Rules::exact();
     let s = one_step(&g, &g, &sp, &rules, &BTreeSet::new()).ok()?;
     let rare = state.then_some((sp.reset_steps, sp.resets.first()?.1 == Level::High));
     let (imp, copied, facts) = implement(r, &g, &s, rare, None)?;
@@ -1597,6 +1662,7 @@ fn draw_from(mut rng: R, state: bool, n: &mut Count) -> Option<Case> {
         spec: sp,
         faults,
         facts,
+        rules,
         alone: s,
         rng,
     })
@@ -1624,7 +1690,7 @@ pub fn draw_clocks(
         1 | 2 => sp.resets[0].1 = Level::Low,
         _ => {}
     }
-    let rules = Rules::exact();
+    let rules = rules_of_seed(seed);
     let s = one_step(&g, &g, &sp, &rules, &BTreeSet::new()).ok()?;
     let mut errors = Errors::default();
     let rare = state.then_some((sp.reset_steps, sp.resets.first()?.1 == Level::High));
@@ -1658,17 +1724,91 @@ pub fn draw_clocks(
         spec: sp,
         faults,
         facts,
+        rules,
         alone: s,
         rng,
     };
     Some((case, errors.what))
 }
 
+/// The rules with the other setting of the sums.
+fn other_sums(rules: Rules) -> Rules {
+    rules.with_read_bits_only(!rules.read_bits_only())
+}
+
+/// The exact answer with `rules`, as the bits with a reachable difference and those that a run defines. `m` is
+/// the miter of the other setting; `None` when the two are the same logic or the one of `rules` is too large.
+///
+/// Also `None`, and counted in `refused`, when the sums that are read refuse the label of a case and the full
+/// ones do not: `c ? 1'bx : 1'bx` is folded to its arm there, so the x of the label is a constant one.
+fn other_answer(
+    (g, imp): (&Model, &Model),
+    sp: &MiterSpec,
+    (starts, m): (&Starts, &Miter),
+    rules: Rules,
+    refused: &mut u32,
+) -> Option<(Vec<bool>, Vec<bool>)> {
+    let other = match starts.try_miter(g, imp, sp, rules) {
+        Ok(m) => m,
+        Err(d) => {
+            let is_label = |d: &Diagnostic| {
+                d.code().as_str() == "EQV0311" && d.message.contains("has a label")
+            };
+            assert!(rules.read_bits_only() && d.iter().all(is_label), "{d:?}");
+            *refused += 1;
+            return None;
+        }
+    };
+    let size = |a: &Aig| (a.num_ands(), a.num_inputs());
+    let is_same = size(&other.model) == size(&m.model) && size(&other.cover) == size(&m.cover);
+    let is_large = |a: &Aig| run_inputs(a).len() > 12;
+    if is_same || is_large(&other.model) || is_large(&other.cover) {
+        return None;
+    }
+    Some((reachable(&other.model), reachable(&other.cover)))
+}
+
+/// Both settings of the sums occur, about as often, and in both some modules have other logic with the other.
+pub fn assert_both_sums(n: &Count, runs: u64) {
+    let least = u32::try_from(runs / 5).unwrap();
+    assert!(u64::from(n.sums_refused) <= 1 + runs / 1000, "{n:?}");
+    assert!(n.sums.iter().all(|k| *k >= least), "{n:?}");
+    assert!(n.sums_differ.iter().all(|k| *k > 0), "{n:?}");
+}
+
+/// A wrong sum in the full width is seen: the exact answer of the sums that are read is another one.
+#[test]
+fn a_wrong_sum_in_full_width_has_another_exact_answer() {
+    use sc_equiv::model::rules::Mutation;
+    let wrong = Rules::mutated(Mutation::FuseDropsBorrow).with_read_bits_only(false);
+    let (mut right, mut seen) = (0, 0);
+    for seed in (2..=1200).step_by(2) {
+        let Some(case) = draw(seed, &mut Count::default()) else {
+            continue;
+        };
+        let models = (&case.gold, &case.imp);
+        let starts = Starts::default();
+        let m = starts.miter(models.0, models.1, &case.spec, case.rules);
+        if m.model.latches().len() > 20 || run_inputs(&m.model).len() > 12 {
+            continue;
+        }
+        let answer = |rules| other_answer(models, &case.spec, (&starts, &m), rules, &mut 0);
+        let own = (reachable(&m.model), reachable(&m.cover));
+        if let Some(full) = answer(other_sums(case.rules)) {
+            assert_eq!(full, own, "seed {seed}");
+            right += 1;
+        }
+        seen += u32::from(answer(wrong).is_some_and(|a| a != own));
+    }
+    println!("{right} with other logic in full width, {seen} with another answer for a wrong sum");
+    assert!(right > 0 && seen > 0, "{right} {seen}");
+}
+
 pub fn one(seed: u64, case: Option<Case>, n: &mut Count) {
     let Some(case) = case else { return };
     let facts = case.facts;
     let (g, imp, sp, s, faults) = (case.gold, case.imp, case.spec, case.alone, case.faults);
-    let (mut rng, rules) = (case.rng, Rules::exact());
+    let (mut rng, rules) = (case.rng, case.rules);
     let r = &mut rng;
     // In half of the runs a claim that reads an undefined bit is left open for free values.
     let mut with = faults.clone();
@@ -1692,7 +1832,7 @@ pub fn one(seed: u64, case: Option<Case>, n: &mut Count) {
     let both = one_step(&g, &imp, &sp, &rules, &BTreeSet::new()).unwrap();
     let starts = Starts::of(&found.files.certificate, &both);
     let m = starts.miter(&g, &imp, &sp, rules);
-    if m.model.latches().len() > 20 || m.model.num_inputs() > 12 {
+    if m.model.latches().len() > 20 || run_inputs(&m.model).len() > 12 {
         return;
     }
     for (k, reads) in reads_open_cell(&both, &found).into_iter().enumerate() {
@@ -1706,6 +1846,19 @@ pub fn one(seed: u64, case: Option<Case>, n: &mut Count) {
     let cover = reachable(&m.cover);
     assert_eq!(found.proved.len(), bad.len(), "seed {seed}");
     check_miter(seed, (&g, &imp), &sp, &starts, (&bad, &cover));
+    let others = other_sums(rules);
+    let refused = &mut n.sums_refused;
+    if let Some(other) = other_answer((&g, &imp), &sp, (&starts, &m), others, refused) {
+        assert_eq!(
+            other.0, bad,
+            "seed {seed}: the other sums show other differences"
+        );
+        assert_eq!(
+            other.1, cover,
+            "seed {seed}: the other sums define other bits"
+        );
+        n.sums_differ[usize::from(rules.read_bits_only())] += 1;
+    }
     for (k, o) in m.outputs.iter().enumerate() {
         assert!(
             !(found.proved[k] && bad[k]),
@@ -1808,6 +1961,7 @@ pub fn one(seed: u64, case: Option<Case>, n: &mut Count) {
     n.flop_entry += u32::from(proved == bad.len() && read);
     n.no_reset += u32::from(sp.resets.is_empty());
     n.decided += 1;
+    n.sums[usize::from(rules.read_bits_only())] += 1;
     n.all_proved += u32::from(proved == bad.len());
     n.some_proved += u32::from(proved > 0 && proved < bad.len());
     n.differ += u32::from(bad.iter().any(|b| *b));
@@ -1841,6 +1995,7 @@ fn a_proved_bit_has_no_reachable_difference() {
         one(seed, case, &mut n);
     }
     println!("{n:?}");
+    assert_both_sums(&n, runs);
     // A bit that some run defines stays open only when the samples and the search miss it.
     assert!(u64::from(n.open_defined) <= runs / 100, "{n:?}");
     // The runs reach every part of the check.
@@ -1897,7 +2052,7 @@ struct Recorded {
 
 /// The check with a random record. Its lines are about any two register bits, so most of them are wrong.
 fn recorded(seed: u64, case: Case, n: &mut Recorded) {
-    let (g, imp, sp, rules) = (case.gold, case.imp, case.spec, Rules::exact());
+    let (g, imp, sp, rules) = (case.gold, case.imp, case.spec, case.rules);
     let r = &mut R(seed ^ 0x5ec0_4d00);
     let both = one_step(&g, &imp, &sp, &rules, &BTreeSet::new()).unwrap();
     let name = |k: usize| {
@@ -1933,7 +2088,7 @@ fn recorded(seed: u64, case: Case, n: &mut Recorded) {
     };
     let found = run(&lines);
     let m = Starts::of(&found.files.certificate, &both).miter(&g, &imp, &sp, rules);
-    if m.model.latches().len() > 20 || m.model.num_inputs() > 12 {
+    if m.model.latches().len() > 20 || run_inputs(&m.model).len() > 12 {
         return;
     }
     n.decided += 1;
@@ -2024,6 +2179,7 @@ fn a_bit_proved_on_a_fact_has_no_reachable_difference() {
         one(seed, case, &mut n);
     }
     println!("{n:?}");
+    assert_both_sums(&n, runs);
     let least = u32::try_from(runs / 100).unwrap();
     for (what, k) in [
         ("decided", n.decided / 50),

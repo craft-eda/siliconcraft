@@ -4,10 +4,19 @@ use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_cert::solver::{Answer, Cnf, SolveError, Solver};
+use sc_equiv_model::blast::mul::MulArch;
+use sc_equiv_model::rules::Rules;
 
 use crate::budget::Meter;
 use crate::codes::{EQV0004, EQV0008};
 use crate::runner::{Runner, Tool, ToolIdentity};
+
+/// The rules that `equiv.frontend` (`word`) or `equiv.netlist` builds gold with, from the function that the
+/// commands call.
+#[must_use]
+pub fn rules_of(word: bool) -> Rules {
+    crate::run::rules_for(Rules::exact(), MulArch::default(), word)
+}
 
 /// A runner with the tools that a test gives it.
 #[derive(Debug, Default)]

@@ -34,7 +34,8 @@ use sc_equiv::cones::Fault;
 use sc_equiv::cones::testing::check_models;
 
 use crate::cones_random::{
-    B, Case, Count, MUX, R, Starts, draw_clocks, model, one, pattern, sweep, word,
+    B, Case, Count, MUX, R, Starts, assert_both_sums, draw_clocks, model, one, pattern, run_inputs,
+    sweep, word,
 };
 
 /// The clock ports of the modules.
@@ -267,8 +268,9 @@ fn runs(
 ) -> Vec<bool> {
     let latches = aig.latches();
     let at: BTreeMap<u32, usize> = latches.iter().map(|l| l.var).zip(0..).collect();
-    let inputs: BTreeMap<u32, usize> = aig.inputs().map(|(_, v)| v).zip(0..).collect();
-    let place = |name: &str| aig.inputs().position(|i| i.0 == name);
+    let named = run_inputs(aig);
+    let inputs: BTreeMap<u32, usize> = named.iter().map(|i| i.1).zip(0..).collect();
+    let place = |name: &str| named.iter().position(|i| i.0 == name);
     let ticks: Vec<Option<usize>> = (0..events.len()).map(|k| place(&format!("t{k}"))).collect();
     let resets: Vec<(usize, bool)> = { spec.resets.iter() }
         .filter_map(|(n, l)| Some((place(n)?, *l == Level::High)))
@@ -301,7 +303,7 @@ fn runs(
             let v = sweep(aig, &mut |k| match at.get(&k) {
                 Some(l) if state >> l & 1 == 1 => u64::MAX,
                 Some(_) => 0,
-                None => pattern(inputs[&k], block),
+                None => inputs.get(&k).map_or(0, |i| pattern(*i, block)),
             });
             let bads: Vec<u64> = aig.bads().iter().map(|(_, l)| word(&v, *l)).collect();
             let next: Vec<u64> = latches.iter().map(|l| word(&v, l.next)).collect();
@@ -372,7 +374,7 @@ pub fn exact(
         ..spec.clone()
     };
     let m: Miter = starts.miter(&models[0], &models[1], &one, Rules::exact());
-    let most = |a: &Aig| a.latches().len() <= 18 && a.num_inputs() <= 14;
+    let most = |a: &Aig| a.latches().len() <= 18 && run_inputs(a).len() <= 14;
     if !most(&m.model) || !most(&m.cover) {
         return None;
     }
@@ -449,6 +451,7 @@ fn a_bit_proved_with_several_clocks_has_no_reachable_difference() {
         }
     }
     println!("{seen:?}\n{n:?}");
+    assert_both_sums(&n, runs);
     let least = u32::try_from(runs / 100).unwrap();
     let error = |name: &str| seen.errors.get(name).copied().unwrap_or_default();
     for (what, k) in [
@@ -534,9 +537,13 @@ fn the_step_has_the_edges_in_the_next_values_only() {
             continue;
         };
         let Case {
-            gold, imp, spec, ..
+            gold,
+            imp,
+            spec,
+            rules,
+            ..
         } = &case;
-        let Ok(s) = one_step(gold, imp, spec, &Rules::exact(), &BTreeSet::new()) else {
+        let Ok(s) = one_step(gold, imp, spec, rules, &BTreeSet::new()) else {
             continue;
         };
         several += u32::from(!s.ticks.is_empty());

@@ -26,7 +26,6 @@ use sc_equiv::cert::checker::check::{Options, check};
 use sc_equiv::cert::checker::cones::file::{Certificate, Entry, Fact};
 use sc_equiv::cones::testing::{Found, check_with};
 use sc_equiv::model::miter::Miter;
-use sc_equiv::model::rules::Rules;
 use sc_equiv::model::step::{Step, one_step};
 use sc_equiv::testing::EngineSolver;
 
@@ -199,12 +198,12 @@ fn of_case(case: Case, seed: u64, other: bool) -> Option<([Vec<u8>; 2], usize)> 
         spec,
         faults,
         facts,
+        rules,
         ..
     } = case;
     if spec.reset_steps > 1 {
         return None;
     }
-    let rules = Rules::exact();
     let with = (&faults[..], None, &facts);
     let found: Found = check_with((&gold, &imp), &spec, &rules, seed, with).unwrap();
     let all = vec![true; found.proved.len()];

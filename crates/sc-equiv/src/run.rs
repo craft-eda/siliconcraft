@@ -657,6 +657,12 @@ fn file_name(p: &Path) -> String {
         .map_or_else(|| "?".to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
+/// The rules of a check against the Word IR (`word`) or against a netlist. Gold has the sums as the
+/// implementation has them: the bits that are read, or all those of the source.
+pub(crate) fn rules_for(base: Rules, mul: MulArch, word: bool) -> Rules {
+    base.with_mul(mul).with_read_bits_only(word)
+}
+
 fn run(
     job: &Params<'_>,
     runner: &dyn Runner,
@@ -670,9 +676,7 @@ fn run(
         p: job,
         runner,
         meter,
-        rules: rules
-            .with_mul(job.gold_mul)
-            .with_read_bits_only(matches!(job.imp, ImplSrc::Word(_))),
+        rules: rules_for(rules, job.gold_mul, matches!(job.imp, ImplSrc::Word(_))),
         layout: Layout::new(job.run_dir),
         clock: Clock::start(),
         corrupt: seams.corrupt,
