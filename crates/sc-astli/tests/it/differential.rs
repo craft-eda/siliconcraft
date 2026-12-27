@@ -114,10 +114,6 @@ const EXPECTED: &[(&str, &str)] = &[
         "unknown-definition: no module, interface or program is called `BUF_X1`",
     ),
     (
-        "loop_dynamic_bound",
-        "unsupported-construct: astli does not lower a loop that no constant ends within 65,536 turns to hardware",
-    ),
-    (
         "opt_enum_conv",
         "incompatible-type: a `logic [1:0]` does not convert to `e_t`",
     ),
@@ -195,7 +191,7 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "struct_member_init",
-        "looser: 56 bits from struct_member_init: port a_out [0]",
+        "differs: 8 bits from struct_member_init: port a_out [1]; looser: 24 bits from struct_member_init: port b_out [0]",
     ),
     (
         "too_many_errors",
@@ -221,7 +217,6 @@ const EXPECTED: &[(&str, &str)] = &[
         "two_state_concat",
         "unsupported-construct: astli does not lower a `z` to hardware",
     ),
-    ("two_state_x", "looser: 7 bits from two_state_x: next qn"),
 ];
 
 fn tests_of_frontend() -> PathBuf {

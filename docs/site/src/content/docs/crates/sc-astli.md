@@ -54,4 +54,6 @@ An op whose constant operands decide it is replaced by its value, with the rules
 
 The initial value of a variable that nothing writes drives it. The initial value of any other variable and attributes, `keep` included, have no effect; each is a finding.
 
+The initial value of a struct member is not applied, with no finding: a read past the end of an array gives 0 for a two-state member that has one, and the bits of a member that nothing drives are undefined.
+
 Design page: [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/).
