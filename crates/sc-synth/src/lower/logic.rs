@@ -62,14 +62,8 @@ impl Lowerer<'_> {
 
     /// `a & b`.
     pub(crate) fn and(&mut self, m: BModuleId, a: Lit, b: Lit, dp: Option<DpRegionId>) -> R<Lit> {
-        if a == Lit::FALSE || b == Lit::FALSE || a == b.not() {
-            return Ok(Lit::FALSE);
-        }
-        if a == Lit::TRUE || a == b {
-            return Ok(b);
-        }
-        if b == Lit::TRUE {
-            return Ok(a);
+        if let Some(l) = Lit::fold_and(a, b) {
+            return Ok(l);
         }
         let (x, y) = if a <= b { (a, b) } else { (b, a) };
         let key = Key::and(x.raw(), y.raw(), tag_of(self.strash_dp(dp)));
@@ -90,23 +84,8 @@ impl Lowerer<'_> {
 
     /// `a ^ b`.
     pub(crate) fn xor(&mut self, m: BModuleId, a: Lit, b: Lit, dp: Option<DpRegionId>) -> R<Lit> {
-        if a == b {
-            return Ok(Lit::FALSE);
-        }
-        if a == b.not() {
-            return Ok(Lit::TRUE);
-        }
-        if a == Lit::FALSE {
-            return Ok(b);
-        }
-        if b == Lit::FALSE {
-            return Ok(a);
-        }
-        if a == Lit::TRUE {
-            return Ok(b.not());
-        }
-        if b == Lit::TRUE {
-            return Ok(a.not());
+        if let Some(l) = Lit::fold_xor(a, b) {
+            return Ok(l);
         }
         // The node stores uncomplemented fanins; the complements go into the result.
         let (key, flip) = Key::xor(a.raw(), b.raw(), tag_of(self.strash_dp(dp)));

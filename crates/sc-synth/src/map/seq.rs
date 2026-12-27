@@ -774,14 +774,8 @@ impl<'a> Builder<'a> {
     }
 
     fn and(&mut self, a: Lit, b: Lit) -> Result<Lit, Diagnostic> {
-        if a == Lit::FALSE || b == Lit::FALSE || a == b.not() {
-            return Ok(Lit::FALSE);
-        }
-        if a == Lit::TRUE || a == b {
-            return Ok(b);
-        }
-        if b == Lit::TRUE {
-            return Ok(a);
+        if let Some(l) = Lit::fold_and(a, b) {
+            return Ok(l);
         }
         let key = (self.region, a.min(b), a.max(b));
         match &mut self.gates {

@@ -1970,16 +1970,10 @@ pub(super) fn fold_and(
     a: Lit,
     b: Lit,
 ) -> Res<Lit> {
-    if a == Lit::FALSE || b == Lit::FALSE || a == b.not() {
-        return Ok(Lit::FALSE);
+    match Lit::fold_and(a, b) {
+        Some(l) => Ok(l),
+        None => ir.and(m, a, b, dp),
     }
-    if a == Lit::TRUE || a == b {
-        return Ok(b);
-    }
-    if b == Lit::TRUE {
-        return Ok(a);
-    }
-    ir.and(m, a, b, dp)
 }
 
 fn fold_or(ir: &mut BitIr, m: BModuleId, dp: Option<DpRegionId>, a: Lit, b: Lit) -> Res<Lit> {
@@ -1987,25 +1981,10 @@ fn fold_or(ir: &mut BitIr, m: BModuleId, dp: Option<DpRegionId>, a: Lit, b: Lit)
 }
 
 fn fold_xor(ir: &mut BitIr, m: BModuleId, dp: Option<DpRegionId>, a: Lit, b: Lit) -> Res<Lit> {
-    if a == b {
-        return Ok(Lit::FALSE);
+    match Lit::fold_xor(a, b) {
+        Some(l) => Ok(l),
+        None => ir.xor(m, a, b, dp),
     }
-    if a == b.not() {
-        return Ok(Lit::TRUE);
-    }
-    if a == Lit::FALSE {
-        return Ok(b);
-    }
-    if a == Lit::TRUE {
-        return Ok(b.not());
-    }
-    if b == Lit::FALSE {
-        return Ok(a);
-    }
-    if b == Lit::TRUE {
-        return Ok(a.not());
-    }
-    ir.xor(m, a, b, dp)
 }
 
 /// The logic of a truth table of `n` variables over `lits`, split on the highest variable; the

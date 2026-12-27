@@ -86,14 +86,8 @@ impl GateSink for BitSink<'_> {
     type Error = Diagnostic;
 
     fn and(&mut self, a: Lit, b: Lit) -> Result<Lit, Diagnostic> {
-        if a == Lit::FALSE || b == Lit::FALSE || a == b.not() {
-            return Ok(Lit::FALSE);
-        }
-        if a == Lit::TRUE || a == b {
-            return Ok(b);
-        }
-        if b == Lit::TRUE {
-            return Ok(a);
+        if let Some(l) = Lit::fold_and(a, b) {
+            return Ok(l);
         }
         let key = Key::and(a.raw(), b.raw(), tag_of(self.dp));
         if let Some(hit) = self.table.get(&key) {
@@ -110,23 +104,8 @@ impl GateSink for BitSink<'_> {
     }
 
     fn xor(&mut self, a: Lit, b: Lit) -> Result<Lit, Diagnostic> {
-        if a == Lit::FALSE {
-            return Ok(b);
-        }
-        if b == Lit::FALSE {
-            return Ok(a);
-        }
-        if a == Lit::TRUE {
-            return Ok(b.not());
-        }
-        if b == Lit::TRUE {
-            return Ok(a.not());
-        }
-        if a == b {
-            return Ok(Lit::FALSE);
-        }
-        if a == b.not() {
-            return Ok(Lit::TRUE);
+        if let Some(l) = Lit::fold_xor(a, b) {
+            return Ok(l);
         }
         // The node of the positive literals; the parity of the complements goes outside.
         let (key, flip) = Key::xor(a.raw(), b.raw(), tag_of(self.dp));

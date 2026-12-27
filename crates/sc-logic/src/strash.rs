@@ -120,17 +120,16 @@ impl Fold {
     }
 }
 
+/// The Bit IR literal with the same encoding, for the shared folds of [`sc_bit::Lit`].
+fn shared(l: LocalLit) -> sc_bit::Lit {
+    sc_bit::Lit::from_raw(l.raw())
+}
+
 /// `a & b`: the trivial cases of `Abc_AigAnd` and `create_and`, else the gate.
 #[must_use]
 pub fn fold_and(a: LocalLit, b: LocalLit, tag: u32) -> Fold {
-    if a == LocalLit::FALSE || b == LocalLit::FALSE || a == b.not() {
-        return Fold::Lit(LocalLit::FALSE);
-    }
-    if a == LocalLit::TRUE || a == b {
-        return Fold::Lit(b);
-    }
-    if b == LocalLit::TRUE {
-        return Fold::Lit(a);
+    if let Some(l) = sc_bit::Lit::fold_and(shared(a), shared(b)) {
+        return Fold::Lit(LocalLit::from_raw(l.raw()));
     }
     let (x, y) = if a <= b { (a, b) } else { (b, a) };
     Fold::Gate {
@@ -143,26 +142,14 @@ pub fn fold_and(a: LocalLit, b: LocalLit, tag: u32) -> Fold {
 /// with the parity of the complements on the result.
 #[must_use]
 pub fn fold_xor(a: LocalLit, b: LocalLit, tag: u32) -> Fold {
+    if let Some(l) = sc_bit::Lit::fold_xor(shared(a), shared(b)) {
+        return Fold::Lit(LocalLit::from_raw(l.raw()));
+    }
     let flip = a.is_compl() != b.is_compl();
     let (pa, pb) = (
         LocalLit::new(a.node(), false),
         LocalLit::new(b.node(), false),
     );
-    if pa == pb {
-        return Fold::Lit(if flip {
-            LocalLit::TRUE
-        } else {
-            LocalLit::FALSE
-        });
-    }
-    if pa == LocalLit::FALSE {
-        return Fold::Lit(if flip { pb.not() } else { pb });
-    }
-    if pb == LocalLit::FALSE {
-        return Fold::Lit(if flip { pa.not() } else { pa });
-    }
-    // A constant operand with a polarity: the parity of both complements is `flip`, and the
-    // polarity of the constant node is already in it (the constant 1 is node 0 complemented).
     let (x, y) = if pa <= pb { (pa, pb) } else { (pb, pa) };
     Fold::Gate {
         key: StrashKey(Key::from_parts(true, x.raw(), y.raw(), tag)),

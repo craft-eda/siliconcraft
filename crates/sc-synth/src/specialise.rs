@@ -604,36 +604,6 @@ fn ports(ir: &BitIr, m: BModuleId, dir: BitPortDir) -> Vec<Lit> {
         .collect()
 }
 
-/// The literal an AND of `a` and `b` is, when it is one of them or a constant.
-fn fold_and(a: Lit, b: Lit) -> Option<Lit> {
-    if a == Lit::FALSE || b == Lit::FALSE || a == b.not() {
-        Some(Lit::FALSE)
-    } else if a == Lit::TRUE || a == b {
-        Some(b)
-    } else if b == Lit::TRUE {
-        Some(a)
-    } else {
-        None
-    }
-}
-
-/// The literal an XOR of `a` and `b` is, when it is one of them, its complement or a constant.
-fn fold_xor(a: Lit, b: Lit) -> Option<Lit> {
-    if a == Lit::FALSE {
-        Some(b)
-    } else if a == Lit::TRUE {
-        Some(b.not())
-    } else if b == Lit::FALSE {
-        Some(a)
-    } else if b == Lit::TRUE {
-        Some(a.not())
-    } else if a.node() == b.node() {
-        Some(if a == b { Lit::FALSE } else { Lit::TRUE })
-    } else {
-        None
-    }
-}
-
 /// Who reads a node of one module.
 #[derive(Default)]
 struct Readers {
@@ -926,9 +896,9 @@ impl<'a> Engine<'a> {
         let [fa, fb] = self.ir.fanins(gate);
         let (x, y) = (self.resolve(fa), self.resolve(fb));
         let folded = if self.ir.node_kind(gate) == NodeKind::And {
-            fold_and(x, y)
+            Lit::fold_and(x, y)
         } else {
-            fold_xor(x, y)
+            Lit::fold_xor(x, y)
         };
         if let Some(lit) = folded {
             self.set(module, gate, lit);
