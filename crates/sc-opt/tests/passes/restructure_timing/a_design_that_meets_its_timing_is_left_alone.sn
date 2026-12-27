@@ -1,5 +1,6 @@
-# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate"})
+# RUN: netlist(restructure_timing{wire="steiner",delay_calc="correlate",repair_rounds=2})
 # MUTATE: restructure.start_when_met
+# MUTATE: restructure.repair_rounds_when_met
 sc.netlist 1
 liberty ../../../../sc-cmd-timing/tests/libs/timing.lib
 tech_lef ../../../../sc-cmd-timing/tests/libs/timing.tlef
@@ -86,3 +87,6 @@ endmodule
 # CHECK-NEXT: // diag TIM0452: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 # CHECK-NEXT: // diag TIM0436: 1 nets have a driver waveform read below the first load point of the library and continued linearly; first: y
 # CHECK-NEXT: // diag OPT0161: the worst setup slack on the placed timer is 4324.258 ps: nothing is restructured
+# CHECK-NOT: OPT0256
+# CHECK-NOT: OPT0257
+# CHECK-NOT: OPT0260
