@@ -3,8 +3,8 @@
 //! started here.
 
 use sc_api::diag::{Code, Diagnostic, Location};
-pub use sc_ghdl::GhdlOptions;
 use sc_ghdl::{EXCHANGE_FILE, RequestInput, WORKER, worker_request};
+pub use sc_ghdl::{GhdlOptions, VhdlStd};
 use sc_worker::{Budgets, Outcome, Request, Response, WorkerEnv};
 use serde_json::json;
 

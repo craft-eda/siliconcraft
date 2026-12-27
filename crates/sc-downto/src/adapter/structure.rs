@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::expr::Val;
 use super::shape::{Shape, positions, standard_resolution};
 use super::{Adapter, R, Stop, index};
+use crate::LINKAGE;
 
 /// The port of a callee as the port map sees it.
 struct Formal {
@@ -85,6 +86,9 @@ impl Adapter<'_> {
         let mut inputs = BTreeSet::new();
         for region in &du.unit.regions {
             if let RegionKind::Block { ports, .. } = &region.kind {
+                for port in ports.iter().filter(|p| p.mode == Mode::Linkage) {
+                    self.report(du.unit.objects[port.object.index()].span, LINKAGE);
+                }
                 inputs.extend(
                     ports
                         .iter()
@@ -125,7 +129,7 @@ impl Adapter<'_> {
             Mode::In => (PortDir::In, VarKind::Wire),
             Mode::Out | Mode::Buffer => (PortDir::Out, VarKind::Variable),
             Mode::Inout => (PortDir::InOut, VarKind::Tri),
-            Mode::Linkage => return self.refuse(object.span, "port of mode linkage"),
+            Mode::Linkage => return self.refuse(object.span, LINKAGE),
         };
         let var = self.variable(id, kind, mode != Mode::In)?;
         self.module.ports.push(Port {
@@ -281,7 +285,8 @@ impl Adapter<'_> {
             }
             (Mode::Out | Mode::Buffer, None) => Ok(()),
             (Mode::Inout, _) => self.refuse(span, "block port of mode inout"),
-            (Mode::Linkage, _) => self.refuse(span, "port of mode linkage"),
+            // `objects` reports it at the port.
+            (Mode::Linkage, _) => Err(Stop),
         }
     }
 
@@ -331,6 +336,9 @@ impl Adapter<'_> {
             } => {
                 if !generics.is_empty() {
                     return self.refuse(span, "generics of a component that is not bound");
+                }
+                for port in ports.iter().filter(|p| p.mode == Mode::Linkage) {
+                    self.report(port.span, LINKAGE);
                 }
                 for port in ports {
                     let shape = self.known_shape(self.unit, port.ty, span)?;
@@ -396,7 +404,8 @@ impl Adapter<'_> {
         span: SpanId,
     ) -> R<Option<u32>> {
         if formal.mode == Mode::Linkage {
-            return self.refuse(span, "port of mode linkage");
+            // Reported at the port, by the unit of the port or for the component.
+            return Err(Stop);
         }
         let input = formal.mode == Mode::In;
         let connection = match connections {

@@ -404,7 +404,7 @@ mod tests {
                    signal m : mem := (others => 7); begin q <= a and a and a; end;",
         };
         let sources = [source];
-        let (design, findings) = crate::design(&sources, "work", "top").unwrap();
+        let (design, findings) = crate::design(&sources, "work", "top", true).unwrap();
         let run = |limit| adapt_within(&design, &sources, &findings, limit);
         assert!(run(20).is_ok());
         let Err(Failure::Unsupported(all)) = run(5) else {

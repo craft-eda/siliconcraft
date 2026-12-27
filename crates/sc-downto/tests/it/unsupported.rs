@@ -1,6 +1,6 @@
 //! What has no place in the exchange is refused by name at its place, never left out.
 
-use sc_downto::{Failure, Source, exchange};
+use sc_downto::{Failure, Options, Source, exchange};
 
 const HEAD: &str = "library ieee; use ieee.std_logic_1164.all; use ieee.numeric_std.all;\n";
 
@@ -13,7 +13,7 @@ fn refused(text: &str, want: &[(&str, &str)]) {
         path: "top.vhd",
         text: &text,
     };
-    let all = match exchange(&[source], "work", "top") {
+    let all = match exchange(&[source], "work", "top", Options::default()) {
         Err(Failure::Unsupported(all)) => all,
         Err(other) => panic!("{other:#?}"),
         Ok(ex) => panic!("mapped to\n{}", crate::render::render(&ex)),
@@ -179,7 +179,7 @@ fn a_process_in_a_generate_statement_counts_where_the_statement_has_a_block() {
         path: "top.vhd",
         text: &none,
     };
-    let ex = exchange(&[source], "work", "top").unwrap();
+    let ex = exchange(&[source], "work", "top", Options::default()).unwrap();
     assert_eq!(ex.modules.len(), 1);
 }
 
@@ -264,7 +264,7 @@ fn an_expression_near_the_limit_is_mapped_and_a_deeper_one_is_refused() {
             path: "top.vhd",
             text: &text,
         };
-        exchange(&[source], "work", "top")
+        exchange(&[source], "work", "top", Options::default())
     };
     for shape in [("", " and a"), ("", " + a")] {
         // The operand and the conversions to `q` are some levels more.
@@ -314,7 +314,7 @@ fn a_directive_after_two_dashes_in_a_literal_is_refused() {
         path: "top.vhd",
         text: &text,
     };
-    assert!(exchange(&[source], "work", "top").is_ok());
+    assert!(exchange(&[source], "work", "top", Options::default()).is_ok());
 }
 
 /// A cell of a library cannot have the name of a module.
@@ -431,5 +431,5 @@ fn a_part_of_a_result_whose_index_range_depends_on_values_is_refused() {
         path: "top.vhd",
         text: &text,
     };
-    assert!(exchange(&[source], "work", "top").is_ok());
+    assert!(exchange(&[source], "work", "top", Options::default()).is_ok());
 }

@@ -9,16 +9,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::Adapter;
-
-/// The first and second word of the comments that a synthesis tool stops to read the text at.
-const OFF: [[&str; 2]; 6] = [
-    ["synthesis", "translate_off"],
-    ["synthesis", "synthesis_off"],
-    ["synopsys", "translate_off"],
-    ["synopsys", "synthesis_off"],
-    ["pragma", "translate_off"],
-    ["pragma", "synthesis_off"],
-];
+use crate::regions::{Directive, directive};
 
 impl Adapter<'_> {
     /// Reports the comments that switch the text after them off: `downto` reads that text, so
@@ -37,11 +28,7 @@ impl Adapter<'_> {
                     .text
                     .get(token.span.range.clone())
                     .unwrap_or_default();
-                let words = text.get(2..).unwrap_or_default().split_whitespace().take(2);
-                let words: Vec<String> = words
-                    .map(|w| w.trim_end_matches("*/").to_lowercase())
-                    .collect();
-                if OFF.iter().any(|off| words == off) {
+                if let Some(Directive::Off(_)) = directive(text) {
                     let start = token.span.range.start;
                     self.report_at(
                         &source.path.into(),

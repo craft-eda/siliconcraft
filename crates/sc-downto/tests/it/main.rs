@@ -6,6 +6,7 @@ mod differential;
 mod elaborate;
 mod exchange;
 mod meaning;
+mod options;
 mod render;
 mod scaling;
 mod unsupported;

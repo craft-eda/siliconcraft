@@ -1,6 +1,6 @@
 //! The top unit and its ports, and the two kinds of failure.
 
-use sc_downto::{Failure, Mode, Severity, Source, elaborate};
+use sc_downto::{Failure, Mode, Options, Severity, Source, elaborate};
 
 const COUNTER: &str = "\
 library ieee;
@@ -38,7 +38,13 @@ fn work<'a>(path: &'a str, text: &'a str) -> Source<'a> {
 
 #[test]
 fn the_top_unit_has_its_ports_in_order_with_their_modes() {
-    let top = elaborate(&[work("counter.vhd", COUNTER)], "work", "counter").unwrap();
+    let top = elaborate(
+        &[work("counter.vhd", COUNTER)],
+        "work",
+        "counter",
+        Options::default(),
+    )
+    .unwrap();
     assert_eq!(
         (&*top.library, &*top.entity, &*top.architecture),
         ("work", "counter", "rtl")
@@ -68,7 +74,7 @@ fn the_top_unit_is_found_in_its_library_among_several_files() {
          entity top is port (d : in bit_vector(lib.widths.w - 1 downto 0)); end entity;
          architecture a of top is begin end architecture;",
     );
-    let top = elaborate(&[top, package], "work", "top").unwrap();
+    let top = elaborate(&[top, package], "work", "top", Options::default()).unwrap();
     assert_eq!(top.entity, "top");
     assert_eq!(top.ports.len(), 1);
     assert_eq!((&*top.ports[0].name, top.ports[0].mode), ("d", Mode::In));
@@ -79,7 +85,13 @@ fn an_error_in_the_sources_is_reported_at_its_place() {
     let text = "entity top is port (q : out bit); end entity;
                 architecture a of top is begin q <= missing; end architecture;";
     let package = work("other.vhd", "package other is end package;");
-    let failure = elaborate(&[package, work("top.vhd", text)], "work", "top").unwrap_err();
+    let failure = elaborate(
+        &[package, work("top.vhd", text)],
+        "work",
+        "top",
+        Options::default(),
+    )
+    .unwrap_err();
     let Failure::Sources(findings) = failure else {
         panic!("{failure:?}");
     };
@@ -96,7 +108,13 @@ fn an_error_in_the_sources_is_reported_at_its_place() {
 
 #[test]
 fn a_top_entity_that_is_not_there_is_a_wrong_request() {
-    let failure = elaborate(&[work("counter.vhd", COUNTER)], "work", "timer").unwrap_err();
+    let failure = elaborate(
+        &[work("counter.vhd", COUNTER)],
+        "work",
+        "timer",
+        Options::default(),
+    )
+    .unwrap_err();
     let Failure::Request(message) = failure else {
         panic!("{failure:?}");
     };

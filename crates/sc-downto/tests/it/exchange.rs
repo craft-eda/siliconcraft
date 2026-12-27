@@ -1,7 +1,7 @@
 //! The parts of a module: ports, signals, types, blocks, instances and assignments, as the
 //! text of [`crate::render`].
 
-use sc_downto::{Source, exchange};
+use sc_downto::{Options, Source, exchange};
 use sc_frontend::exchange::Exchange;
 use sc_frontend::exchange::model::{DiagSeverity, Expr};
 use sc_frontend::lower::{LowerOptions, lower};
@@ -18,7 +18,7 @@ fn run(text: &str) -> Exchange {
         path: "top.vhd",
         text: &text,
     };
-    exchange(&[source], "work", "top").unwrap_or_else(|e| panic!("{e:#?}"))
+    exchange(&[source], "work", "top", Options::default()).unwrap_or_else(|e| panic!("{e:#?}"))
 }
 
 /// Checks the text of the exchange, and that it lowers to a valid design. A cell that no
@@ -496,6 +496,7 @@ fn a_place_names_its_file_by_the_position_in_the_sources() {
         &[source("top.vhd", top), source("p.vhd", package)],
         "work",
         "top",
+        Options::default(),
     )
     .unwrap();
     let paths: Vec<&str> = ex.files.iter().map(|f| &*f.path).collect();
