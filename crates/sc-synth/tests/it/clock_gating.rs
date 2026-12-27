@@ -17,7 +17,8 @@ use sc_kernel::Env;
 use sc_pass::{Subject, run_pass};
 use sc_sat::Budget;
 use sc_synth::{
-    BitSubject, ClockGateOpts, ClockGateRefinement, ClockGating, DontUse, GateClass, MatchLib,
+    BitSubject, ClockGateFault, ClockGateOpts, ClockGateRefinement, ClockGating, DontUse,
+    GateClass, MatchLib,
 };
 
 use super::common::fixture::{cell, libs, match_lib, pin_index};
@@ -99,8 +100,18 @@ fn run_opts(
     ir: BitIr,
     options: ClockGateOpts,
 ) -> (BitSubject, ClockGating<'static>) {
+    run_fault(lib, ir, options, None)
+}
+
+fn run_fault(
+    lib: &'static MatchLib,
+    ir: BitIr,
+    options: ClockGateOpts,
+    fault: Option<ClockGateFault>,
+) -> (BitSubject, ClockGating<'static>) {
     let mut s = subject(ir);
     let mut pass = ClockGating::new(lib, options);
+    pass.fault = fault;
     // Every pass test is also a self-check test: the result goes through the refinement.
     let check = ClockGateRefinement::new(reproof(1000));
     run_pass(&mut env(), &mut pass, &mut s, &check).unwrap();
@@ -840,4 +851,34 @@ fn a_second_run_of_the_search_gates_nothing_more() {
     let (s2, second) = run_opts(match_lib(), s.ir, hold_opts(3, 1000, 10));
     assert_eq!(second.report.gates, 0);
     assert_eq!(gates(&s2.ir, m).len(), 1);
+}
+
+#[test]
+fn a_module_with_no_sequential_model_is_skipped_with_a_note_and_its_bits_stay_in_their_class() {
+    let mut d = fx();
+    let x = d.x;
+    toggles(&mut d, "t", 4, x);
+    let m = d.m;
+    // The same module with a model gets a gate.
+    let (_, with) = run_opts(match_lib(), d.ir.clone(), hold_opts(3, 1000, 10));
+    assert_eq!(with.report.gates, 1);
+    assert_eq!(note_of(&with, "SYN1224"), Vec::<String>::new());
+    let (s, pass) = run_fault(
+        match_lib(),
+        d.ir,
+        hold_opts(3, 1000, 10),
+        Some(ClockGateFault::NoModel),
+    );
+    assert_eq!(pass.report.gates, 0);
+    assert_eq!(gates(&s.ir, m).len(), 0);
+    assert_eq!(pass.report.total(GateClass::NoEnable), 4);
+    assert_eq!(pass.report.total(GateClass::NoHold), 0);
+    assert_eq!(
+        note_of(&pass, "SYN1224"),
+        [
+            "module top: no hold condition is chosen: the module has no sequential model, so 4 register bits stay in the class no enable (t[0], t[1], t[2], t[3])"
+        ]
+    );
+    // No error: the run ends and the other classes are unchanged.
+    assert_eq!(note_of(&pass, "SYN1222"), Vec::<String>::new());
 }

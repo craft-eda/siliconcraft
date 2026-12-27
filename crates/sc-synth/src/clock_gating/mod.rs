@@ -76,7 +76,7 @@ pub use record::{GateEn, GateOp, GateRecord, RelKind, Relation, Why};
 
 use crate::codes::{
     SYN1201, SYN1202, SYN1203, SYN1204, SYN1205, SYN1206, SYN1207, SYN1208, SYN1209, SYN1210,
-    SYN1217, SYN1218, SYN1219, SYN1220,
+    SYN1217, SYN1218, SYN1219, SYN1220, SYN1224,
 };
 use crate::dce::BitSubject;
 use crate::map::gates::take_clock_gates_with;
@@ -268,6 +268,18 @@ pub struct GateReport {
     /// not decide kept apart, with the number of them that have a gate anyway. These bits are
     /// also in a class of `classes`.
     pub equal_open: Vec<EqualOpen>,
+    /// Per module (module order), the register bits that the hold search left alone because the
+    /// module has no sequential model. These bits are also in the class "no enable".
+    pub no_model: Vec<NoModel>,
+}
+
+/// The register bits of one module that the hold search left alone: no sequential model.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NoModel {
+    /// The module.
+    pub module: String,
+    /// The register bits and the first names.
+    pub count: ClassCount,
 }
 
 /// The register bits of one module in groups kept apart by an open equality.
@@ -395,6 +407,11 @@ pub enum ClockGateFault {
     SkipCapCheck,
     /// The search takes an enable that a gate on the clock of the flop has already.
     SkipGateGuard,
+    /// The search skips a flop whose gate has the found enable as a literal, but not one whose
+    /// gate enable implies it.
+    GateEqualOnly,
+    /// The count run finds no sequential model for any module, as if `Model::new` failed.
+    NoModel,
     /// The window of a candidate goes through the nodes of arithmetic regions.
     CrossRegion,
     /// A query of the hold search has no conflicts to spend.
@@ -406,7 +423,7 @@ pub enum ClockGateFault {
 
 impl ClockGateFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [ClockGateFault; 13] = [
+    pub const ALL: [ClockGateFault; 15] = [
         ClockGateFault::WidthExclusive,
         ClockGateFault::ImpliedDropsEnable,
         ClockGateFault::TakeUnproved,
@@ -417,6 +434,8 @@ impl ClockGateFault {
         ClockGateFault::IgnoreWidth,
         ClockGateFault::SkipCapCheck,
         ClockGateFault::SkipGateGuard,
+        ClockGateFault::GateEqualOnly,
+        ClockGateFault::NoModel,
         ClockGateFault::CrossRegion,
         ClockGateFault::StarveConflicts,
         ClockGateFault::CountUnmasked,
@@ -436,6 +455,8 @@ impl ClockGateFault {
             ClockGateFault::IgnoreWidth => "ignore_width",
             ClockGateFault::SkipCapCheck => "skip_cap_check",
             ClockGateFault::SkipGateGuard => "skip_gate_guard",
+            ClockGateFault::GateEqualOnly => "gate_equal_only",
+            ClockGateFault::NoModel => "no_model",
             ClockGateFault::CrossRegion => "cross_region",
             ClockGateFault::StarveConflicts => "starve_conflicts",
             ClockGateFault::CountUnmasked => "count_unmasked",
@@ -504,6 +525,7 @@ impl<'a> ClockGating<'a> {
             );
         }
         let mut open = self.report.equal_open.iter().peekable();
+        let mut no_model = self.report.no_model.iter().peekable();
         for (i, (module, classes)) in self.report.classes.iter().enumerate() {
             for (class, count) in classes {
                 let gates = self.gates_by_module.get(i).copied().unwrap_or(0);
@@ -514,6 +536,9 @@ impl<'a> ClockGating<'a> {
             // Both lists are in module order, so they are walked together.
             while let Some(o) = open.next_if(|o| o.module == *module) {
                 out.push(self.equal_open_note(o));
+            }
+            while let Some(o) = no_model.next_if(|o| o.module == *module) {
+                out.push(no_model_note(o));
             }
         }
         out
@@ -638,7 +663,37 @@ impl<'a> ClockGating<'a> {
     }
 }
 
+/// The note of a module whose hold search was skipped for want of a sequential model.
+fn no_model_note(o: &NoModel) -> Diagnostic {
+    let (n, names) = (o.count.bits, names_text(&o.count));
+    Diagnostic::new(
+        SYN1224,
+        format!(
+            "module {}: no hold condition is chosen: the module has no sequential model, so {n} register bits stay in the class no enable ({names})",
+            o.module
+        ),
+    )
+    .with_payload(serde_json::json!({
+        "module": o.module, "bits": n, "first": o.count.first,
+    }))
+}
+
 impl ClockGating<'_> {
+    /// Fills `report.no_model` from the counts of the bits of modules with no model.
+    fn finish_no_model(&mut self, ir: &sc_bit::BitIr, counts: Counts) {
+        for ((m, _), (bits, firsts)) in counts.0 {
+            let first = firsts
+                .0
+                .iter()
+                .map(|&(_, s)| ir.str(ir.seq_name(s)).to_owned())
+                .collect();
+            self.report.no_model.push(NoModel {
+                module: ir.module_name(BModuleId::new(m)).to_owned(),
+                count: ClassCount { bits, first },
+            });
+        }
+    }
+
     /// Fills `report.equal_open` from the counts of the groups an open equality kept apart.
     fn finish_open(&mut self, ir: &sc_bit::BitIr, open: Counts, gated: &BTreeMap<u32, u64>) {
         for ((m, _), (bits, firsts)) in open.0 {
@@ -683,7 +738,7 @@ impl ClockGating<'_> {
     .with_codes(&[
         "SYN1201", "SYN1202", "SYN1203", "SYN1204", "SYN1205", "SYN1206", "SYN1207", "SYN1208",
         "SYN1209", "SYN1210", "SYN1211", "SYN1212", "SYN1216", "SYN1217", "SYN1218", "SYN1219",
-        "SYN1220", "SYN1221", "SYN1222", "SYN1223",
+        "SYN1220", "SYN1221", "SYN1222", "SYN1223", "SYN1224",
     ])
     .with_phases(&[
         "take",
@@ -879,6 +934,8 @@ fn classify(
 struct Holds {
     /// The hold relations of the bits with a found enable, in the order of `Keyed::found`.
     relations: Vec<Relation>,
+    /// The bits of the modules with no sequential model (one class), counted by module.
+    no_model: Counts,
     /// The queries asked.
     calls: u64,
 }
@@ -919,6 +976,11 @@ impl ClockGating<'_> {
         out.calls = found.calls;
         for (s, class) in found.missed {
             counts.add(s.m, class, s.node, s.seq);
+        }
+        // A module with no model keeps its bits in the class "no enable".
+        for s in found.no_model {
+            counts.add(s.m, GateClass::NoEnable, s.node, s.seq);
+            out.no_model.add(s.m, GateClass::NoEnable, s.node, s.seq);
         }
         for f in found.found {
             let info = ir.seq_info(f.seq);
@@ -1163,6 +1225,7 @@ impl ClockGating<'_> {
         self.report.groups = gate_count;
         self.finish_classes(ir, counts, &gates);
         self.finish_open(ir, open, &open_gated);
+        self.finish_no_model(ir, found.no_model);
         apply_ops(&mut subject.ir, &record.ops)
     }
 }

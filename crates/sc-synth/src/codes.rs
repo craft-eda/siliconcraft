@@ -539,6 +539,8 @@ pub const SYN1221: Code = Code::note("SYN1221");
 pub const SYN1222: Code = Code::error("SYN1222");
 /// Hold relations the clock gate pass applied were not proved again within the budget.
 pub const SYN1223: Code = Code::warning("SYN1223");
+/// Register bits left alone by the hold search because their module has no sequential model.
+pub const SYN1224: Code = Code::note("SYN1224");
 /// Flops left as plain flops because a pattern of `dft.exclude` matches their name.
 pub const SYN1301: Code = Code::note("SYN1301");
 /// Flops left as plain flops because no scan cell has their function and `dft.no_scan_twin` is
@@ -1892,9 +1894,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The self-check of the stage `clock_gating` proves again each hold relation `(!g & !r) -> d == q` that the hold search of the pass recorded (`synth.clock_gating.hold`), on the result, with a conflict budget. The solver did not decide some of them within that budget. The pass proved them itself, so the result is kept; the message gives the module, the number of relations and the first of them. One warning per module. Severity: warning.",
     },
     CodeInfo {
+        code: SYN1224,
+        summary: "the hold search skipped a module that has no sequential model",
+        explanation: "The choice of the hold search of the stage `clock_gating` (`synth.clock_gating.hold`) counts the cycles of each proved condition on a sequential model of the module, as `scorr` does for its candidates. A module with a loop through gates only, or a literal outside it, has no such model. The search skips the module the way `scorr` does: when it has proved conditions, none is chosen, so none of its bits gets a hold enable and they stay in the class `SYN1203` (no enable), and the IR is as it was. One note per module; the message gives the module, the number of bits and the first names. Severity: note.",
+    },
+    CodeInfo {
         code: SYN1222,
         summary: "the sequential run of the hold search cannot be built",
-        explanation: "The choice of the hold search of the stage `clock_gating` (`synth.clock_gating.hold`) simulates the whole module that has proved conditions on the simulation kernel. The module has no sequential model (a loop through gates only, or a literal outside it), a node of a proved condition is not in the model, or the run does not fit in memory. The message names the module and the reason. The IR is as it was. Severity: error.",
+        explanation: "The choice of the hold search of the stage `clock_gating` (`synth.clock_gating.hold`) simulates the whole module that has proved conditions on the simulation kernel. A node of a proved condition is not in the model, or the run does not fit in memory. A module with no sequential model is not this error: the search skips it (`SYN1224`). The message names the module and the reason. The IR is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1216,

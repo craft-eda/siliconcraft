@@ -42,7 +42,7 @@
 //! table. A module simulation holds one `Seq` of the module, a dense copy of it, one module at
 //! a time for each thread.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind, SeqId};
@@ -133,6 +133,9 @@ pub(super) struct HoldOut {
     pub found: Vec<Found>,
     /// The bits without one and their class, in element order.
     pub missed: Vec<(Searched, GateClass)>,
+    /// The bits of the modules that have no sequential model, searched and left in their class
+    /// (no enable), in element order.
+    pub no_model: Vec<Searched>,
     /// The queries asked of the solver.
     pub calls: u64,
 }
@@ -571,7 +574,7 @@ impl Asker<'_, '_> {
     }
 
     /// Whether a gate on the clock of the flop has the enable `g`, or `g | r` (the enable of a
-    /// gate that this search made for a flop with a winning reset).
+    /// gate that this search made for a flop with a winning reset). Free: no query.
     #[allow(
         clippy::many_single_char_names,
         reason = "the bit, the enable and the fanins of the OR node"
@@ -587,6 +590,34 @@ impl Asker<'_, '_> {
                     }
                 })
         })
+    }
+
+    /// Whether a gate on the clock of the flop has an enable that implies `g`: that gate stops
+    /// the clock in every cycle that a gate on `g` would, so a second gate adds nothing. The
+    /// implication is the `Implies` relation of `prove.rs`, asked of the shared solver of the
+    /// task, one query per gate, after the hold of the candidate is proved; an answer that is
+    /// open or refuted is "no gate". With a reset the enable of the new gate is `g | r` and the
+    /// test is the stronger `ge -> g`, so a gate that this search made (`g' | r`) is found by
+    /// its literal only ([`Asker::has_gate`]).
+    fn implied_by_gate(&mut self, b: &BitCtx, g: Lit) -> Result<bool, Diagnostic> {
+        if self.opts.fault == Some(ClockGateFault::GateEqualOnly) {
+            return Ok(false);
+        }
+        for &ge in &b.gates {
+            let rel = Relation {
+                m: BModuleId::new(b.s.m),
+                kind: RelKind::Implies,
+                a: ge,
+                b: g,
+            };
+            let (v, _) = self
+                .sat
+                .prove_relation(&rel, self.opts.prove.budget, true, self.job)?;
+            if v == Verdict::Holds {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Tries the condition `c` of bit `i`. Returns whether it is proved.
@@ -624,6 +655,12 @@ impl Asker<'_, '_> {
         }
         match v {
             Verdict::Holds => {
+                // A gate whose enable implies this one already stops the clock there.
+                if self.opts.fault != Some(ClockGateFault::SkipGateGuard)
+                    && self.implied_by_gate(b, g)?
+                {
+                    return Ok(false);
+                }
                 out.proved.push(c);
                 Ok(true)
             }
@@ -678,25 +715,29 @@ fn hold_relation(b: &BitCtx, g: Lit) -> Relation {
 /// nothing, because the gate opens for the reset.
 ///
 /// Serial parts: the dense model of the module (`Model::new`) and the kernel graph of the
-/// `Seq` (`SeqBuilder`, as `scorr` and the register search build theirs) are one pass over the
+/// `Seq` (`Seq::levelled` through `seq_model`, as `scorr` builds its own) are one pass over the
 /// nodes of the module, a few operations per node, once per module that has proved conditions;
 /// the fill of the graph and every step are parallel in `sc-sim`. The 32 steps are one
-/// sequence. Memory: the model and the kernel graph of one module (about 60 bytes per node), one
+/// sequence. Memory: the model of one module, the kernel graph (24 bytes per node, and 52 more while it is built: the specs and the levels), one
 /// word per row of values (8 bytes per node) and 4 bytes per pair; the values of the steps are
 /// not kept, each step only adds to the counts of the pairs.
 fn ones_of(
     ir: &BitIr,
     m: BModuleId,
     pairs: &[(Lit, Lit)],
-    seed: u64,
-) -> Result<Vec<u32>, Diagnostic> {
+    opts: &HoldOpts,
+) -> Result<Option<Vec<u32>>, Diagnostic> {
+    let seed = opts.prove.seed;
     let bad = |what: &str| {
         Diagnostic::new(
             SYN1222,
             format!("pass clock_gate: module {}: {what}", ir.module_name(m)),
         )
     };
-    let model = Model::new(ir, m).ok_or_else(|| bad("the module has no sequential model"))?;
+    // A module with no model is skipped, as `scorr` skips it: the caller leaves its bits in
+    // their class and notes it (`SYN1224`).
+    let model = Model::new(ir, m).filter(|_| opts.fault != Some(ClockGateFault::NoModel));
+    let Some(model) = model else { return Ok(None) };
     let scope = Scope::all(&model);
     let (seq, edges) = seq_edges(&model, &scope, &[], false);
     let mut values =
@@ -735,7 +776,7 @@ fn ones_of(
             *o += (c & !r & LANES_MASK).count_ones();
         }
     }
-    Ok(ones)
+    Ok(Some(ones))
 }
 
 /// The conditions proved for a register: for each, the bits it covers and its first place in the
@@ -789,19 +830,24 @@ pub(super) fn search(
     // The ones of the proved conditions, a module at a time.
     let modules = modules_of(bits, &results, opts.fault);
     let counted = try_map(&modules, |_, (m, pairs)| {
-        ones_of(ir, BModuleId::new(*m), pairs, opts.prove.seed)
+        ones_of(ir, BModuleId::new(*m), pairs, opts)
     })?;
-    let ones: BTreeMap<(u32, u32, u32), u32> = modules
-        .iter()
-        .zip(counted)
-        .flat_map(|((m, pairs), n)| {
-            pairs
-                .iter()
-                .zip(n)
-                .map(|(&(c, r), n)| ((*m, c.raw(), r.raw()), n))
-        })
-        .collect();
-    choose(ir, bits, &results, &ones, opts, &mut hold);
+    let mut no_model: BTreeSet<u32> = BTreeSet::new();
+    let mut ones = Ones::new();
+    for ((m, pairs), n) in modules.iter().zip(counted) {
+        match n {
+            None => {
+                no_model.insert(*m);
+            }
+            Some(n) => ones.extend(
+                pairs
+                    .iter()
+                    .zip(n)
+                    .map(|(&(c, r), n)| ((*m, c.raw(), r.raw()), n)),
+            ),
+        }
+    }
+    choose(ir, bits, &results, (&ones, &no_model), opts, &mut hold);
     Ok(hold)
 }
 
@@ -840,13 +886,16 @@ fn mask_of(o: &BitOut, fault: Option<ClockGateFault>) -> Lit {
     }
 }
 
+/// The ones of a proved condition `(module, condition, reset)` in the count run.
+type Ones = BTreeMap<(u32, u32, u32), u32>;
+
 /// The choice of one condition for each register (the bits in `bits` with one name in one
 /// module, in element order).
 fn choose(
     ir: &BitIr,
     bits: &[Searched],
     results: &[BitOut],
-    ones: &BTreeMap<(u32, u32, u32), u32>,
+    (ones, no_model): (&Ones, &BTreeSet<u32>),
     opts: &HoldOpts,
     hold: &mut HoldOut,
 ) {
@@ -863,6 +912,11 @@ fn choose(
                 .iter()
                 .take_while(|s| s.m == bits[from].m && register_of(ir, s.seq) == name)
                 .count();
+        if no_model.contains(&bits[from].m) {
+            hold.no_model.extend_from_slice(&bits[from..to]);
+            from = to;
+            continue;
+        }
         let mut conds = Conditions::default();
         for (i, o) in results[from..to].iter().enumerate() {
             let r = mask_of(o, opts.fault).raw();
