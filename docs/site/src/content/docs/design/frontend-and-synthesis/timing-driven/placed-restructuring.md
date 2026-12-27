@@ -144,6 +144,34 @@ The form of this phase alone does not separate from the range of the runs. It st
 
 The step `timing_gp` at 1 and at 16 threads with the forms, against a build of main without them, is in "Measured, threads and the cost of the comparison" on [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/): the result is the same at both thread counts with and without the forms.
 
+## Repair rounds
+
+**Decision.** After its rounds of covers the phase can run repair rounds: the design-rule repair and the setup repair run again on the design as it is, with no cover before them. `opt.restructure.repair_rounds` is the most of them; 0 runs none, which is the default, and the flow of a design is then the same as without the option. A round of covers ends on the setup repair of its block, and the repair of the block works only the endpoints its covers moved. A repair round gives the design the whole repair again.
+
+**Why a new call can gain.** A call of the setup repair ends on the state of its search: the endpoints it left after `opt.repair_timing.stuck_passes` passes, the stall rounds it used, its patience and its best state. A new call builds that state again from the design the last call left, so an endpoint it parked is worked again with the moves of the design as it is now. This is an iterated local search [@lourenco03] with a new start and no perturbation: the local search is the repair, and the design it ends on is the start of the next call. A local minimum of the sizing moves is a limit of those moves, not of the design [@coudert97].
+
+**A repair round is a block.** It has the mark of the journal, the passes `repair_design` and `repair_setup`, and the judge of a round (step 6 above): kept when the worst slack rises by more than `opt.repair_timing.wns_band_pct` percent of the shortest clock period, or the design meets its timing, and the design has no more design-rule violations than before the round. A round whose setup repair leaves more violations gets the design-rule repair once more (`OPT0259`) and is judged again. The first round that is not kept is taken back through the journal with the notes of its repairs and ends the repair rounds (`OPT0257`, `OPT0258` for the design rules), so a design where a new call finds nothing costs one call. A kept round is `OPT0256`; `OPT0260` says that the limit ended rounds that still gained.
+
+```mermaid
+flowchart TD
+  rounds["Rounds of covers end"] --> met{"Met, or no worst slack?"}
+  met -->|yes| none["No repair round"]
+  met -->|no| mark["Mark of the journal"]
+  mark --> rep["repair_design, repair_setup, repair_design again when a rule broke"]
+  rep --> judge{"Worst slack above the band, no new rule violation?"}
+  judge -->|no| back["Take the round back, end"]
+  judge -->|yes| keep["Keep"]
+  keep --> done{"Meets, or the limit reached?"}
+  done -->|no| mark
+  done -->|yes| end["End"]
+```
+
+**Where it does not run.** No repair round runs when the rounds ended on a design that meets its timing or has no worst slack, and none starts once the worst slack is at or above zero. The repair rounds end on `met`, `no_gain`, `rules` or `limit` (`repair_stop` of the output; `off` when the option is 0 and `none` when the rounds ended on a design with no slack to gain).
+
+**Parallel and serial.** The rounds are serial and inherently ordered: each starts from the design the last one left. The cost of a round is its repair, which has the parallel structure of the setup repair, plus two reads of the judge, each one pass over the nets of the design. A round costs about one run of the phase `setup`. Peak memory is that of the repair and its notes, held until the round is judged.
+
+**What would change it.** The option is a cost cap, not a target: the rounds end by themselves on the first one that does not gain. The default changes when a measurement of the worst slack after legalisation, the cell area and the run time with the option above 0 beats the option at 0 at every missed point. The repair rounds are removed when a single call of the setup repair with a larger budget (`opt.repair_timing.patience`, `opt.repair_timing.max_passes`) gains the same for less time. A design where a kept repair round is followed by another that gains only after a change of the design before it (a perturbation, as in iterated local search [@lourenco03]) is the case for adding one.
+
 ## Revisit when
 
 The second run of a round without the forms is part of the default of the measurement of the forms on [Mapping with timing](/design/frontend-and-synthesis/timing-driven/mapping-with-timing/) and is not measured alone. A measurement that counts the rounds it runs and the rounds it keeps changes it: when it keeps no round at the measured points it goes, and when a round with a form that is kept loses against the same round without one, the two rounds are compared after their repairs, at the cost of a second repair.

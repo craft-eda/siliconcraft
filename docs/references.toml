@@ -3548,6 +3548,15 @@ title = "A tutorial on tabu search"
 url = "http://www.dei.unipd.it/~fisch/ricop/OR1/tabu_search_tutorial.pdf"
 note = "Section 2, pp. 3-4 of the PDF: the general step keeps the best solution i* found so far (set i* = i when f(i) < f(i*)) and stops when a stopping condition is met; the immediate stopping conditions listed are an empty neighbourhood, k larger than the maximum number of iterations allowed, the number of iterations since the last improvement of i* larger than a specified number, and evidence that an optimum was found."
 
+[lourenco03]
+authors = ["Helena R. Lourenço", "Olivier C. Martin", "Thomas Stützle"]
+title = "Iterated Local Search"
+venue = "Handbook of Metaheuristics"
+publisher = "Kluwer Academic Publishers"
+year = 2003
+pages = "320-353"
+summary = "Iterated local search runs a local search to a local minimum, changes that solution, runs the local search again and accepts the new minimum by a rule. We take the loop and its acceptance by a better result for the repair rounds of the placed restructuring: the local search is the setup repair, which ends on its own state, and a new call starts from the design the last one left. The perturbation step is left out."
+
 [openroad-rsz-design-code]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: gate resizer, design-rule repair, src/rsz/src/RepairDesign.cc"
