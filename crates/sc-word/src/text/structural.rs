@@ -38,7 +38,8 @@ impl WordIr {
     /// A copy that holds only the live modules and ops, in the order the text form writes
     /// them, with dense IDs, dense region tags and the port indexes of the live ports. The copy
     /// is a working value whatever the role of `self` is, as the role is not in the text.
-    /// `None` when a module cannot be added.
+    /// `None` when a module, an inout port or a wire cannot be added, and when a member of a wire
+    /// is on an instance that is not in the copy: without the member it would be another design.
     ///
     /// The values are numbered before any op is built, so an operand that is defined later in
     /// its module (the output of a register read by its own input) is mapped too.
