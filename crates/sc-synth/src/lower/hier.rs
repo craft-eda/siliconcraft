@@ -84,7 +84,7 @@ impl Lowerer<'_> {
         }
         (0..width)
             .map(|k| {
-                let name = format!("{pname}[{k}]");
+                let name = sc_core::names::bus_bit_name(pname, k);
                 pin(&name).ok_or_else(|| (SYN0111, format!("the cell has no pin {name:?}")))
             })
             .collect()

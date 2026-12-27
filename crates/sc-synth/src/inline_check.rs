@@ -2217,8 +2217,9 @@ mod tests {
             .iter()
             .map(|i| {
                 let n = d.name_of(i);
-                n.rsplit_once('/')
-                    .map_or(String::new(), |(s, _)| s.to_owned())
+                sc_core::hier_name::split_leaf(&n)
+                    .0
+                    .map_or(String::new(), str::to_owned)
             })
             .collect();
         assert_eq!(

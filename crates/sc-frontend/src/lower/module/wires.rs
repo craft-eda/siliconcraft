@@ -622,7 +622,7 @@ pub(super) fn build(
             let name = if segments.len() == 1 {
                 base
             } else if e - s == 1 {
-                format!("{base}[{s}]")
+                sc_core::names::bus_bit_name(&base, *s)
             } else {
                 format!("{base}[{}:{s}]", e - 1)
             };

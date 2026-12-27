@@ -476,7 +476,7 @@ fn port_name(d: &sc_db::Design, p: u32) -> String {
     let n = d.name(*d.ports.name.get(p));
     match *d.ports.bit.get(p) {
         i32::MIN => n.to_owned(),
-        b => format!("{n}[{b}]"),
+        b => sc_core::names::bus_bit_name(n, b),
     }
 }
 

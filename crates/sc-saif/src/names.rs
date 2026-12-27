@@ -108,35 +108,34 @@ pub fn normalised(raw: &str, divider: char) -> String {
     s
 }
 
-/// The bus bit at the end of the last segment of `raw`, if it has one. `a[3]` and `a\[3\]`
-/// have one; `a[x]`, `a[]`, `a[3]b`, `a\[3]` and an index above `u32::MAX` do not.
+/// The bus bit at the end of the last segment of `raw`, if it has one. `a[3]`, `a[03]` and
+/// `a\[3\]` have one; `a[x]`, `a[]`, `a[3]b`, `a\[3]`, `[3]` and an index outside `0..=i32::MAX`
+/// do not. The bit is read by [`sc_core::names::split_padded_bus_bit`] on the name without
+/// escapes (a SAIF index may be padded with zeros); this adds only that both brackets are
+/// escaped or neither is.
 #[must_use]
 pub fn bus_bit(raw: &str, divider: char) -> Option<BusBit> {
     let last = segments(raw, divider).last()?;
-    let b = last.as_bytes();
-    let (&close, head) = b.split_last()?;
-    if close != b']' {
-        return None;
-    }
-    // The run of backslashes before a bracket: odd means the bracket is escaped.
-    let run = |end: usize| b[..end].iter().rev().take_while(|&&c| c == b'\\').count();
-    let escaped = run(head.len()) % 2 == 1;
-    let digits_end = head.len() - usize::from(escaped);
-    let mut start = digits_end;
-    while start > 0 && b[start - 1].is_ascii_digit() {
-        start -= 1;
-    }
-    if start == digits_end || start == 0 || b[start - 1] != b'[' {
-        return None;
-    }
-    let open = start - 1;
-    if (run(open) % 2 == 1) != escaped {
-        return None;
-    }
-    let index: u32 = last[start..digits_end].parse().ok()?;
-    let base_end = open - usize::from(escaped);
-    Some(BusBit {
-        base: decode(&last[..base_end]),
+    let plain = decode(last);
+    let (base, index) = sc_core::names::split_padded_bus_bit(&plain, ('[', ']'))?;
+    let index = u32::try_from(index).ok()?;
+    let escaped = last.ends_with("\\]");
+    // The suffix as the file wrote it: the brackets and the digits as the owner read them, and
+    // a backslash before each bracket when escaped.
+    let digits = plain
+        .strip_prefix(base)?
+        .strip_prefix('[')?
+        .strip_suffix(']')?;
+    let written = if escaped {
+        format!("\\[{digits}\\]")
+    } else {
+        format!("[{digits}]")
+    };
+    let raw_base = last.strip_suffix(written.as_str())?;
+    // The backslashes before the bracket pair up, so none of them escapes the bracket.
+    let run = raw_base.bytes().rev().take_while(|&c| c == b'\\').count();
+    (run % 2 == 0).then(|| BusBit {
+        base: base.to_owned(),
         index,
         escaped,
     })

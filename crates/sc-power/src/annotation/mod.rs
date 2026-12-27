@@ -815,7 +815,7 @@ fn local_name(d: &Design, i: u32) -> String {
     if bit == i32::MIN {
         name
     } else {
-        format!("{name}[{bit}]")
+        sc_core::names::bus_bit_name(&name, bit)
     }
 }
 

@@ -10,6 +10,14 @@ pub trait NameLookup {
     fn name(&self, id: NameId) -> &str;
 }
 
+/// The name `<base>[<bit>]` of bit `bit` of the bus `base`: the one build of a bus bit name,
+/// the inverse of [`split_bus_bit`] with the brackets `[` and `]`. `base` is written as given
+/// (escapes are the caller's, the format's).
+#[must_use]
+pub fn bus_bit_name(base: &str, bit: impl Into<i64>) -> String {
+    format!("{base}[{}]", bit.into())
+}
+
 /// The names a constraint file finds a port bit by: the bit name (`name` for a scalar,
 /// `name[bit]` for a vector bit) and, for a vector bit whose base name has no brackets, the
 /// base vector name.
@@ -17,7 +25,7 @@ pub trait NameLookup {
 pub fn port_bit_names(name: &str, bit: Option<i32>) -> (String, Option<String>) {
     match bit {
         Some(b) => (
-            format!("{name}[{b}]"),
+            bus_bit_name(name, b),
             (!name.contains(['[', ']'])).then(|| name.to_owned()),
         ),
         None => (name.to_owned(), None),
@@ -30,24 +38,41 @@ pub fn port_bit_names(name: &str, bit: Option<i32>) -> (String, Option<String>) 
 /// `[3]`, `a[3]b`, `a[03]` and `a[-0]` have no bus bit, so such a text keeps its one reading
 /// as a scalar. `text` is a name without escapes.
 #[must_use]
-pub fn split_bus_bit(text: &str, (open, close): (char, char)) -> Option<(&str, i32)> {
+pub fn split_bus_bit(text: &str, bus: (char, char)) -> Option<(&str, i32)> {
+    let (base, digits) = split_digits(text, bus)?;
+    // The one written form: no leading zero unless the magnitude is exactly 0.
+    let magnitude = digits.strip_prefix('-').unwrap_or(digits);
+    if magnitude.len() > 1 && magnitude.starts_with('0') {
+        return None;
+    }
+    Some((base, digits.parse().ok()?))
+}
+
+/// [`split_bus_bit`] for a format whose index may be padded with zeros (`a[01]` is bit 1 of
+/// `a`, as a waveform or activity file spells a padded index). `[3]`, `a[+3]` and `a[-0]`
+/// still have no bus bit.
+#[must_use]
+pub fn split_padded_bus_bit(text: &str, bus: (char, char)) -> Option<(&str, i32)> {
+    let (base, digits) = split_digits(text, bus)?;
+    Some((base, digits.parse().ok()?))
+}
+
+/// The base and the digit text (with an optional `-`) of the bus bit at the end of `text`; no
+/// `-0`, no sign but `-`, a base that is not empty.
+fn split_digits(text: &str, (open, close): (char, char)) -> Option<(&str, &str)> {
     let head = text.strip_suffix(close)?;
     let at = head.rfind(open)?;
     let (base, digits) = (&head[..at], &head[at + open.len_utf8()..]);
     let magnitude = digits.strip_prefix('-').unwrap_or(digits);
-    let canonical = if magnitude == "0" {
-        digits == "0"
-    } else {
-        !magnitude.starts_with('0')
-    };
+    let negative_zero = digits.len() != magnitude.len() && magnitude.bytes().all(|b| b == b'0');
     if base.is_empty()
         || magnitude.is_empty()
         || !magnitude.bytes().all(|b| b.is_ascii_digit())
-        || !canonical
+        || negative_zero
     {
         return None;
     }
-    Some((base, digits.parse().ok()?))
+    Some((base, digits))
 }
 
 /// The two readings of a name that one tool writes as a bus bit and another as a scalar whose
@@ -251,6 +276,53 @@ pub fn plain_file_name(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn bus_bit_edge_cases() {
+        let bus = ('[', ']');
+        let table: [(&str, Option<(&str, i32)>); 12] = [
+            ("a[3]", Some(("a", 3))),
+            ("a[-1]", Some(("a", -1))),
+            ("a[0]", Some(("a", 0))),
+            ("a[1][3]", Some(("a[1]", 3))),
+            ("a[03]", None),
+            ("a[+3]", None),
+            ("a[-0]", None),
+            ("[3]", None),
+            ("a[ 3]", None),
+            ("a[]", None),
+            ("a[x]", None),
+            ("\\a[3] ", None),
+        ];
+        for (text, want) in table {
+            assert_eq!(split_bus_bit(text, bus), want, "{text}");
+        }
+        assert_eq!(split_padded_bus_bit("a[03]", bus), Some(("a", 3)));
+        assert_eq!(split_padded_bus_bit("a[00]", bus), Some(("a", 0)));
+        assert_eq!(split_padded_bus_bit("a[-03]", bus), Some(("a", -3)));
+        assert_eq!(split_padded_bus_bit("[3]", bus), None);
+        for (base, bit) in [("a", 3), ("a[1]", -2), ("q", 0)] {
+            let name = bus_bit_name(base, bit);
+            assert_eq!(split_bus_bit(&name, bus), Some((base, bit)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_vector_port_bit_has_its_names() {
+        // A vector whose name has brackets has no vector name, so it cannot be mistaken for
+        // bit 0 of the vector `a`.
+        assert_eq!(
+            port_bit_names("a[0]", Some(1)),
+            ("a[0][1]".to_owned(), None)
+        );
+        assert_eq!(
+            port_bit_names("a", Some(0)),
+            ("a[0]".to_owned(), Some("a".to_owned()))
+        );
+        assert_eq!(port_bit_names("a[0]", None), ("a[0]".to_owned(), None));
+    }
+
     #[test]
     fn plain_file_names() {
         for ok in ["a", "node_x.bin", "A-1.json", "..x"] {
@@ -260,8 +332,6 @@ mod tests {
             assert!(!plain_file_name(bad), "{bad}");
         }
     }
-
-    use super::*;
 
     #[test]
     fn intern_is_idempotent() {

@@ -727,7 +727,7 @@ fn port_locals(ir: &BitIr, m: BModuleId) -> Vec<(String, bool, usize)> {
             let local = if g.0 == 1 && g.1 == 0 && !g.2 {
                 name.to_owned()
             } else {
-                format!("{name}[{}]", p.bit)
+                sc_core::names::bus_bit_name(name, p.bit)
             };
             match p.dir {
                 BitPortDir::In => {

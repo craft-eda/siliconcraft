@@ -316,25 +316,23 @@ pub fn net_name(d: &Design, n: NetId) -> Result<String, Diagnostic> {
 /// `base` escaped, `[n]` as it is. A reader that matches the pin of the LEF gets the same name;
 /// an escaped `\[n\]` names a scalar with brackets, which the master does not have.
 fn master_pin(name: &str) -> R<String> {
-    if let Some(open) = name.rfind('[')
-        && let Some(digits) = name[open + 1..].strip_suffix(']')
-        && open > 0
-        && !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
+    // The index stays as written (`a[01]` stays padded), so the suffix is copied, not rebuilt.
+    if let Some((base, bit)) = sc_core::names::split_padded_bus_bit(name, ('[', ']'))
+        && bit >= 0
     {
-        let base = escape(&name[..open], "pin", Pos::Plain)?;
-        return Ok(format!("{base}[{digits}]"));
+        let base_text = escape(base, "pin", Pos::Plain)?;
+        return Ok(format!("{base_text}{}", &name[base.len()..]));
     }
     escape(name, "pin", Pos::Plain)
 }
 
 /// A name with an optional bus bit: `name[bit]`.
 fn bit_name(name: &str, bit: Option<i32>, what: &str, pos: Pos) -> R<String> {
-    let mut s = escape(name, what, pos)?;
-    if let Some(b) = bit {
-        let _ = write!(s, "[{b}]");
-    }
-    Ok(s)
+    let s = escape(name, what, pos)?;
+    Ok(match bit {
+        Some(b) => sc_core::names::bus_bit_name(&s, b),
+        None => s,
+    })
 }
 
 fn corner(p: Point) -> String {
@@ -1690,7 +1688,7 @@ END SCANCHAINS
             .map(|i| {
                 let n = d.net_name(i).into_owned();
                 match d.nets.bit_of(NetId::new(i)) {
-                    Some(b) => format!("{n}[{b}]"),
+                    Some(b) => sc_core::names::bus_bit_name(&n, b),
                     None => n,
                 }
             })

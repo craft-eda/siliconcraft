@@ -87,17 +87,16 @@ fn things_that_look_like_a_bit_but_are_not() {
         "a",
         "[3]x",
         "a[-1]",
-        "a[4294967296]",
+        "a[2147483648]",
+        "[3]",
         "",
     ] {
         assert_eq!(bus_bit(raw, '/'), None, "{raw:?}");
     }
-    // Digits only, with the bracket at the start, are a base of nothing: `[3]` has an empty base.
     assert_eq!(
-        bus_bit("[3]", '/').map(|b| (b.base, b.index)),
-        Some((String::new(), 3))
+        bus_bit("a[2147483647]", '/').unwrap().index,
+        i32::MAX as u32
     );
-    assert_eq!(bus_bit("a[4294967295]", '/').unwrap().index, u32::MAX);
 }
 
 #[test]
@@ -188,4 +187,45 @@ fn walk_resets_the_scope_between_top_instances() {
     let mut got = Vec::new();
     s.walk_entries(|e| got.push(e.file_name.to_owned()));
     assert_eq!(got, ["a/b/n", "c/m"]);
+}
+
+#[test]
+fn bus_bit_agrees_with_the_owner() {
+    for name in [
+        "a[3]",
+        "a[-1]",
+        "a[03]",
+        "a[+3]",
+        "[3]",
+        "a[ 3]",
+        "a[1][3]",
+        "a[]",
+        "a[x]",
+        "\u{e9}[3]",
+        "a\\[3\\]",
+        "\u{e9}\\[3\\]",
+    ] {
+        let plain = decode(name);
+        let owner = sc_core::names::split_padded_bus_bit(&plain, ('[', ']'))
+            .and_then(|(b, i)| Some((b, u32::try_from(i).ok()?)));
+        let got = bus_bit(name, '/');
+        assert_eq!(
+            got.as_ref().map(|b| (b.base.as_str(), b.index)),
+            owner,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn bus_bit_of_a_multibyte_or_mixed_escape_name_is_safe() {
+    // No panic on a multibyte character before the brackets.
+    assert_eq!(bus_bit("\u{e9}[3\\]", '/'), None);
+    // A plain `[` with an escaped `]` is no bus bit.
+    assert_eq!(bus_bit("a[\\1\\2\\]", '/'), None);
+    assert_eq!(bus_bit("a\\[3]", '/'), None);
+    let b = bus_bit("\u{e9}\\[3\\]", '/').unwrap();
+    assert_eq!((b.base.as_str(), b.index, b.escaped), ("\u{e9}", 3, true));
+    let b = bus_bit("\u{e9}[3]", '/').unwrap();
+    assert_eq!((b.base.as_str(), b.index, b.escaped), ("\u{e9}", 3, false));
 }

@@ -1035,7 +1035,9 @@ impl Run<'_> {
             let names: Vec<String> = if *width == 1 && pin_of(name).is_some() {
                 vec![name.clone()]
             } else {
-                (0..*width).map(|k| format!("{name}[{k}]")).collect()
+                (0..*width)
+                    .map(|k| sc_core::names::bus_bit_name(name, k))
+                    .collect()
             };
             let mut list = Vec::with_capacity(names.len());
             for n in &names {

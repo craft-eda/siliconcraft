@@ -27,23 +27,16 @@ fn port_symbol(name: &str, bit: u32) -> Result<String, Diagnostic> {
             "port name {name:?} cannot be a symbol: it is empty or has a line feed"
         )));
     }
-    Ok(format!("{name}[{bit}]"))
+    Ok(sc_core::names::bus_bit_name(name, bit))
 }
 
 /// The port name and bit of a symbol. A symbol `name[bit]` with a canonical decimal bit gives
 /// that name and bit; any other symbol is a name of bit 0.
 fn parse_port(sym: &str) -> (String, u32) {
-    if let Some(inner) = sym.strip_suffix(']')
-        && let Some(open) = inner.rfind('[')
-        && open > 0
+    if let Some((base, bit)) = sc_core::names::split_bus_bit(sym, ('[', ']'))
+        && let Ok(bit) = u32::try_from(bit)
     {
-        let digits = &inner[open + 1..];
-        let canonical = !digits.is_empty()
-            && digits.bytes().all(|b| b.is_ascii_digit())
-            && (digits.len() == 1 || !digits.starts_with('0'));
-        if canonical && let Ok(bit) = digits.parse::<u32>() {
-            return (inner[..open].to_owned(), bit);
-        }
+        return (base.to_owned(), bit);
     }
     (sym.to_owned(), 0)
 }

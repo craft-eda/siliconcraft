@@ -1621,7 +1621,7 @@ impl Mw<'_> {
 }
 
 fn port_text(name: &str, bit: Option<i32>) -> String {
-    bit.map_or(name.to_owned(), |b| format!("{name}[{b}]"))
+    bit.map_or(name.to_owned(), |b| sc_core::names::bus_bit_name(name, b))
 }
 
 /// The output nodes of the cells and instances of a module: `(is_cell, row)` to the pairs of

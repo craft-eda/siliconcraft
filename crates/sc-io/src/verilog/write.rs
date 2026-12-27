@@ -385,7 +385,7 @@ impl<'a> ModView<'a> {
                     parts.push(if first == msb && last == lsb {
                         id
                     } else if first == last {
-                        format!("{id}[{first}]")
+                        sc_core::names::bus_bit_name(&id, first)
                     } else {
                         format!("{id}[{first}:{last}]")
                     });

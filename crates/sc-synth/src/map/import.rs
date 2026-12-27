@@ -693,7 +693,7 @@ impl Imp<'_> {
     fn net_text(&self, n: NetId) -> String {
         let name = self.d.net_name(n);
         match self.d.nets.bit_of(n) {
-            Some(b) => format!("{name}[{b}]"),
+            Some(b) => sc_core::names::bus_bit_name(&name, b),
             None => name.into_owned(),
         }
     }
@@ -2066,7 +2066,7 @@ fn pin_text(key: &(String, Option<i32>)) -> String {
 }
 
 fn port_text(name: &str, bit: Option<i32>) -> String {
-    bit.map_or(name.to_owned(), |b| format!("{name}[{b}]"))
+    bit.map_or(name.to_owned(), |b| sc_core::names::bus_bit_name(name, b))
 }
 
 /// The pins of a cell that the import turns into one thing (a gate, an element, a three-state
@@ -2463,7 +2463,7 @@ fn hold_shared_ports(
         let name = if bit == 0 {
             port.to_owned()
         } else {
-            format!("{port}[{bit}]")
+            sc_core::names::bus_bit_name(port, bit)
         };
         list.push(format!("{module}.{name} = {}", u8::from(value)));
     }

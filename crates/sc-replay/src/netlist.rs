@@ -220,7 +220,7 @@ impl<'a> Netlist<'a> {
                 name: if bit == i32::MIN {
                     name
                 } else {
-                    format!("{name}[{bit}]")
+                    sc_core::names::bus_bit_name(&name, bit)
                 },
                 input: *design.ports.dir.get(i) == PortDir::Input,
                 net,

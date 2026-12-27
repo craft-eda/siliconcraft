@@ -111,12 +111,6 @@ count = 1
 reason = "removes a folder prefix from a message"
 
 [[allow]]
-path = "crates/sc-app/src/phases.rs"
-kind = "step name"
-count = 1
-reason = "joins the phase names of a step into its record path"
-
-[[allow]]
 path = "crates/sc-bookshelf/src/read.rs"
 kind = "text syntax"
 count = 1
@@ -151,12 +145,6 @@ path = "crates/sc-equiv/src/verdict.rs"
 kind = "not a path"
 count = 1
 reason = "a fraction `n/d` of a limit in a message"
-
-[[allow]]
-path = "crates/sc-floorplan/src/pdn/check.rs"
-kind = "not a path"
-count = 1
-reason = "a ratio in a message"
 
 [[allow]]
 path = "crates/sc-floorplan/src/tracks.rs"

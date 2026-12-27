@@ -87,7 +87,7 @@ fn net_text(net: &SpefNet) -> Result<String, Diagnostic> {
 fn net_text_of(name: &str, bit: Option<i32>) -> Result<String, Diagnostic> {
     let base = escape("net", name, true)?;
     Ok(match bit {
-        Some(b) => format!("{base}[{b}]"),
+        Some(b) => sc_core::names::bus_bit_name(&base, b),
         None => base,
     })
 }

@@ -98,7 +98,7 @@ impl<'a, 'm> Tracer<'a, 'm> {
         let net = self.m.mods[mi].nets[ix];
         let base = d.net_name(net);
         let local = match d.nets.bit_of(net) {
-            Some(b) => format!("{base}[{b}]"),
+            Some(b) => sc_core::names::bus_bit_name(&base, b),
             None => base.into_owned(),
         };
         let p = &self.m.paths[mi];

@@ -35,18 +35,14 @@ pub struct BusBit {
     pub escaped: bool,
 }
 
-/// The bus bit at the end of `name`: the part before it and the index. `a[3]` gives
-/// `("a", 3)`; `a[x]`, `a[]`, `a[3]b`, `a[-1]` and an index above `u32::MAX` do not have one.
+/// The bus bit at the end of `name`: the part before it and the index, as
+/// [`sc_core::names::split_padded_bus_bit`] reads it (an index may be padded with zeros).
+/// `a[3]` gives `("a", 3)`; `a[x]`, `a[]`, `a[3]b`, `a[-1]`, `[3]` and an index above
+/// `i32::MAX` do not have one.
 #[must_use]
 pub(crate) fn split_bus_bit(name: &str) -> Option<(&str, u32)> {
-    let head = name.strip_suffix(']')?;
-    let open = head.rfind('[')?;
-    let digits = &head[open + 1..];
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let index = digits.parse::<u32>().ok()?;
-    Some((&head[..open], index))
+    let (base, index) = sc_core::names::split_padded_bus_bit(name, ('[', ']'))?;
+    Some((base, u32::try_from(index).ok()?))
 }
 
 /// A variable name without its trailing index and the index, when the index is `[i]` or
@@ -124,9 +120,10 @@ mod tests {
         assert_eq!(split_bus_bit("a[]"), None);
         assert_eq!(split_bus_bit("a[3]b"), None);
         assert_eq!(split_bus_bit("a[-1]"), None);
-        assert_eq!(split_bus_bit("a[4294967296]"), None);
-        assert_eq!(split_bus_bit("a[4294967295]"), Some(("a", u32::MAX)));
-        assert_eq!(split_bus_bit("[3]"), Some(("", 3)));
+        assert_eq!(split_bus_bit("a[2147483648]"), None);
+        assert_eq!(split_bus_bit("a[2147483647]"), Some(("a", i32::MAX as u32)));
+        assert_eq!(split_bus_bit("[3]"), None);
+        assert_eq!(split_bus_bit("a[03]"), Some(("a", 3)));
     }
 
     #[test]

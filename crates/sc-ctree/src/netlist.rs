@@ -132,7 +132,7 @@ pub fn net_name(d: &Design, n: NetId) -> String {
     }
     let base = d.net_name(n);
     match d.nets.bit_of(n) {
-        Some(b) => format!("{base}[{b}]"),
+        Some(b) => sc_core::names::bus_bit_name(&base, b),
         None => base.into_owned(),
     }
 }

@@ -740,7 +740,7 @@ impl PlaceModel {
             let shape = io.shape;
             let name = d.names.get(d.ports.name.get(p).raw());
             let name: Arc<str> = match d.ports.bit_of(id) {
-                Some(b) => Arc::from(format!("{name}[{b}]")),
+                Some(b) => Arc::from(sc_core::names::bus_bit_name(name, b)),
                 None => name.clone(),
             };
             let Some(c2) = centre2(std::iter::once(shape)) else {

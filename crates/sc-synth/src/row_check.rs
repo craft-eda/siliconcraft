@@ -2270,7 +2270,7 @@ fn input_bits(name: &str, width: u32, assign: &Assign, blind: bool) -> Result<Bi
             let key = if width == 1 {
                 name.to_owned()
             } else {
-                format!("{name}[{i}]")
+                sc_core::names::bus_bit_name(name, i)
             };
             if assign.get(&key).copied().unwrap_or(false) {
                 words[(i / 32) as usize] |= 1 << (i % 32);

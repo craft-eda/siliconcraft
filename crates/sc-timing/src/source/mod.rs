@@ -145,7 +145,7 @@ pub trait Names: Send + Sync {
     /// `[bit]` after it for a bus bit.
     fn net(&self, name_id: u32) -> String {
         match self.net_bit(name_id) {
-            (name, Some(b)) => format!("{name}[{b}]"),
+            (name, Some(b)) => sc_core::names::bus_bit_name(&name, b),
             (name, None) => name,
         }
     }

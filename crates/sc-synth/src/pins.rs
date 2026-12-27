@@ -82,7 +82,7 @@ fn input_name(ir: &BitIr, m: BModuleId, index: u32) -> String {
         .nth(index as usize)
         .map_or_else(
             || format!("input {index}"),
-            |p| format!("{}[{}]", ir.str(p.name), p.bit),
+            |p| sc_core::names::bus_bit_name(ir.str(p.name), p.bit),
         )
 }
 

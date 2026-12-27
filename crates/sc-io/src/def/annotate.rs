@@ -61,7 +61,7 @@ fn is_supply(use_: Option<&NetUse>) -> bool {
 
 fn show(n: &NameBit) -> String {
     match n.bit {
-        Some(b) => format!("{}[{b}]", n.name),
+        Some(b) => sc_core::names::bus_bit_name(&n.name, b),
         None => n.name.clone(),
     }
 }

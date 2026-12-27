@@ -590,7 +590,7 @@ impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for PhaseLayer {
             }
         }
         names.reverse();
-        let path = names.join("/");
+        let path = sc_core::hier_name::join(names.iter().map(String::as_str));
         let mut st = self.rec.lock();
         let step = step.unwrap_or_else(|| st.step.clone());
         let i = st.slot(step, path);

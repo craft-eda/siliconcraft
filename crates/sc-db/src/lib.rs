@@ -58,7 +58,7 @@ pub use db::HistoryState;
 pub use db::{
     CHANGE_LOG_LEN, Change, Db, DbSourceIdentity, HighWater, Mark, Snapshot, SnapshotSource,
 };
-pub use design::{Design, Row, SegsByLayer, port_bit_names};
+pub use design::{Design, Row, SegsByLayer};
 
 /// The scope of an object at the level of its module: no scope.
 pub const ROOT_SCOPE: sc_core::id::ScopeId = sc_core::id::ScopeId::ROOT;

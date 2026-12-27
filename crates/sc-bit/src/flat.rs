@@ -1302,7 +1302,7 @@ impl<'a> FlatPlan<'a> {
                     let local = if scalar {
                         name.to_string()
                     } else {
-                        format!("{name}[{bit}]")
+                        sc_core::names::bus_bit_name(name, bit)
                     };
                     if !pin_ok(&hier_name::object_parts(&path, &local).concat()) {
                         continue;
@@ -1338,7 +1338,7 @@ impl<'a> FlatPlan<'a> {
         let local = if pick.scalar {
             name.to_string()
         } else {
-            format!("{name}[{}]", self.src.ports.bit.get(pick.port.raw()))
+            sc_core::names::bus_bit_name(name, *self.src.ports.bit.get(pick.port.raw()))
         };
         hier_name::object_parts(&self.path(pick.occ), &local).concat()
     }

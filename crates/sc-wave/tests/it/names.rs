@@ -129,12 +129,14 @@ const SHARED: &[(&str, &str, &str, Option<(&str, u32, bool)>)] = &[
     ("a[-1]", "a[-1]", "a[-1]", None),
     ("a[4294967296]", "a[4294967296]", "a[4294967296]", None),
     (
-        "a[4294967295]",
-        "a[4294967295]",
-        "a[4294967295]",
-        Some(("a", u32::MAX, false)),
+        "a[2147483647]",
+        "a[2147483647]",
+        "a[2147483647]",
+        Some(("a", i32::MAX as u32, false)),
     ),
-    ("[3]", "[3]", "[3]", Some(("", 3, false))),
+    ("a[2147483648]", "a[2147483648]", "a[2147483648]", None),
+    ("[3]", "[3]", "[3]", None),
+    ("a[03]", "a[03]", "a[03]", Some(("a", 3, false))),
 ];
 
 #[test]
@@ -223,4 +225,34 @@ fn a_negative_or_huge_range_index_has_no_bus_bit_index_but_keeps_its_name() {
             ("t.h[4294967296]".to_owned(), None),
         ]
     );
+}
+
+#[test]
+fn bus_bit_has_the_expected_reading() {
+    // A literal table: a padded index reads as its number, and there is no bit for `[3]`, a
+    // sign, a space, an empty or non-digit index, or an index above `i32::MAX`.
+    let table: [(&str, Option<(&str, u32)>); 14] = [
+        ("a[3]", Some(("a", 3))),
+        ("a[03]", Some(("a", 3))),
+        ("a[00]", Some(("a", 0))),
+        ("a[1][3]", Some(("a[1]", 3))),
+        ("\u{e9}[3]", Some(("\u{e9}", 3))),
+        ("a[2147483647]", Some(("a", 2_147_483_647))),
+        ("a[2147483648]", None),
+        ("a[-1]", None),
+        ("a[+3]", None),
+        ("[3]", None),
+        ("a[ 3]", None),
+        ("a[]", None),
+        ("a[x]", None),
+        ("a[3]b", None),
+    ];
+    for (name, want) in table {
+        let got = sc_wave::names::bus_bit(name);
+        assert_eq!(
+            got.as_ref().map(|b| (b.base.as_str(), b.index)),
+            want,
+            "{name}"
+        );
+    }
 }

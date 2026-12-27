@@ -13,7 +13,7 @@
 //!   a macro whose tokens are no expressions is scanned token by token.
 //!
 //! A file whose `/` is no instance path is listed in `xtask/data/names-allow.toml` with the
-//! kind (file-system path, URL, step name, the syntax of a named format, or not a path), the exact number of
+//! kind (file-system path, URL, the syntax of a named format, or not a path), the exact number of
 //! sites and the reason. One more site, or one fewer, fails, so a new join in an allowed file is
 //! found. The module of `hier_name` is exempt. An entry that allows nothing is an error.
 
@@ -33,7 +33,7 @@ const HOME: &str = "crates/sc-core/src/hier_name.rs";
 struct Allow {
     /// The file, relative to the repository root.
     path: String,
-    /// One of `file-system path`, `url`, `step name`, `text syntax` or `not a path`. A `text
+    /// One of `file-system path`, `url`, `text syntax` or `not a path`. A `text
     /// syntax` entry names in its reason the format whose syntax has the `/`; `not a path` is a
     /// false positive of the scan, such as a fraction `n/d`.
     kind: String,
@@ -49,13 +49,7 @@ struct AllowFile {
 }
 
 /// The kinds an entry may have.
-const KINDS: [&str; 5] = [
-    "file-system path",
-    "url",
-    "step name",
-    "text syntax",
-    "not a path",
-];
+const KINDS: [&str; 4] = ["file-system path", "url", "text syntax", "not a path"];
 
 /// One site: a line and what it does.
 #[derive(Debug, PartialEq, Eq)]

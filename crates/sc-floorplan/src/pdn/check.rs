@@ -559,7 +559,8 @@ pub fn check_with(snap: &Snapshot, job: &sc_kernel::Job) -> Result<CheckReport, 
                     if !reached {
                         o.unreached += 1;
                         if o.first.len() < LISTED {
-                            o.first.push(format!("{}/{}", d.inst_name(inst), p.name));
+                            o.first
+                                .push(sc_core::hier_name::object(&d.inst_name(inst), &p.name));
                         }
                     }
                 }

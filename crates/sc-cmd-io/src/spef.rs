@@ -506,9 +506,10 @@ io.read_spef -file out/help/extracted.spef -label read
             |s| (s.caps.len() + s.res.len() + s.conns.len()) as u64,
             |_, s| {
                 let Some((net, other)) = names.net_of(s) else {
-                    let shown = s
-                        .bit
-                        .map_or_else(|| s.name.clone(), |b| format!("{}[{b}]", s.name));
+                    let shown = s.bit.map_or_else(
+                        || s.name.clone(),
+                        |b| sc_core::names::bus_bit_name(&s.name, b),
+                    );
                     return Ok(Err(Left::Unknown(shown)));
                 };
                 Ok(network(&names, net, s, dbu_per_um).map(|(rc, f)| (net, rc, f, other)))

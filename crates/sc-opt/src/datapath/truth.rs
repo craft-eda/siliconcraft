@@ -402,7 +402,8 @@ impl<'a> Truth<'a> {
         {
             let at = SrcSpan { start: 0, end: 0 };
             let port = |name: &str, k: usize| {
-                let pats = vec![format!("{name}[{k}]")];
+                let bit = u32::try_from(k).unwrap_or(u32::MAX); // leaves are indexed by 32-bit node IDs
+                let pats = vec![sc_core::names::bus_bit_name(name, bit)];
                 vec![ObjSpec::Query(Query::plain(QueryKind::Ports, pats, at))]
             };
             let clock = || {

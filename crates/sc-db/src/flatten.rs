@@ -2341,7 +2341,8 @@ mod tests {
             let mut regions = Vec::new();
             for i in 0..d.insts.len() {
                 let id = InstId::new(i);
-                if !d.insts.is_alive(id) || d.inst_name(i).rsplit('/').next() != Some("g") {
+                if !d.insts.is_alive(id) || sc_core::hier_name::split_leaf(&d.inst_name(i)).1 != "g"
+                {
                     continue;
                 }
                 let Some(ri) = d.insts.dp_region_of(id) else {
@@ -2417,7 +2418,7 @@ mod tests {
         let d = db.snapshot().design;
         let mut sums = Vec::new();
         for i in (0..d.insts.len()).map(InstId::new) {
-            if !d.insts.is_alive(i) || d.inst_name(i).rsplit('/').next() != Some("g") {
+            if !d.insts.is_alive(i) || sc_core::hier_name::split_leaf(&d.inst_name(i)).1 != "g" {
                 continue;
             }
             let ri = d.insts.dp_region_of(i).unwrap();

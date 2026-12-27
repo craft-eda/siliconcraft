@@ -53,7 +53,7 @@ pub(crate) fn inout_pin_of(
     if width == 1 {
         pin(name).or_else(|| pin(&format!("{name}[0]")))
     } else {
-        pin(&format!("{name}[{bit}]"))
+        pin(&sc_core::names::bus_bit_name(name, bit))
     }
 }
 
@@ -214,7 +214,7 @@ impl Lowerer<'_> {
                 let name = if width == 1 {
                     e.name.to_owned()
                 } else {
-                    format!("{}[{k}]", e.name)
+                    sc_core::names::bus_bit_name(e.name, k)
                 };
                 if let Err(d) = self.bit.add_wire(md.b, &name, &list) {
                     self.error(d);

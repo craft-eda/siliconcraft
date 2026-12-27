@@ -149,13 +149,15 @@ fn written(name: &str) -> String {
 /// An SDF name for a name with an optional bit select at its end (`din0[3]`): the base escaped,
 /// the select as it is.
 fn with_select(name: &str) -> String {
-    if let Some(base) = name.strip_suffix(']')
-        && let Some((base, idx)) = base.rsplit_once('[')
-        && !base.is_empty()
-        && !idx.is_empty()
-        && idx.bytes().all(|b| b.is_ascii_digit())
+    // The select stays as written (`a[01]` stays padded), so the suffix is copied, not rebuilt.
+    if let Some((base, bit)) = sc_core::names::split_padded_bus_bit(name, ('[', ']'))
+        && bit >= 0
     {
-        return format!("{}[{idx}]", sc_sdf::escape_name(&written(base)));
+        return format!(
+            "{}{}",
+            sc_sdf::escape_name(&written(base)),
+            &name[base.len()..]
+        );
     }
     sc_sdf::escape_name(&written(name))
 }
@@ -203,7 +205,7 @@ impl Names for SdfNames {
     fn port(&self, d: &Design, port: PortId) -> String {
         let name = d.names.get(d.ports.name.get(port.raw()).raw());
         match d.ports.bit_of(port) {
-            Some(b) => format!("{}[{b}]", sc_sdf::escape_name(&written(name))),
+            Some(b) => sc_core::names::bus_bit_name(&sc_sdf::escape_name(&written(name)), b),
             None => sc_sdf::escape_name(&written(name)),
         }
     }

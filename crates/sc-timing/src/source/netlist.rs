@@ -857,7 +857,7 @@ impl NetlistSource {
             }
             let mut name = self.pin_name(SrcPin(row));
             if let Some(b) = self.d.pins.bit_of(p) {
-                name = format!("{name}[{b}]");
+                name = sc_core::names::bus_bit_name(&name, b);
             }
             out.push(crate::cons::log::EditObject {
                 kind: QueryKind::Pin,
@@ -951,7 +951,7 @@ impl NetlistSource {
                         continue;
                     };
                     let port = match b.bit {
-                        Some(k) => format!("{}[{k}]", rec.str(b.name)),
+                        Some(k) => sc_core::names::bus_bit_name(rec.str(b.name), k),
                         None => rec.str(b.name).to_owned(),
                     };
                     let owner = self.d.scopes.owner_of(sc_core::id::ScopeId::new(b.inst));
@@ -987,7 +987,7 @@ impl NetlistSource {
                 return Vec::new();
             };
             let text = |name: String, bit: Option<i32>| match bit {
-                Some(b) => format!("{name}[{b}]"),
+                Some(b) => sc_core::names::bus_bit_name(&name, b),
                 None => name,
             };
             let rows = rec.nets();
@@ -1402,14 +1402,14 @@ impl NetlistSource {
                 continue;
             };
             let (name, bit) = rec.flat_key(&self.d, net_row);
-            let key = bit.map_or_else(|| name.clone(), |b| format!("{name}[{b}]"));
+            let key = bit.map_or_else(|| name.clone(), |b| sc_core::names::bus_bit_name(&name, b));
             let Some(&flat) = by_name.get(&key) else {
                 continue;
             };
             let path = sc_db::hierarchy::scope_path(&self.d, p.inst).unwrap_or_default();
             let mut pin = super::join_pin(path, rec.str(p.name));
             if let Some(b) = p.bit {
-                pin = format!("{pin}[{b}]");
+                pin = sc_core::names::bus_bit_name(&pin, b);
             }
             let dir = match dirs.get(&(p.inst, p.name, p.bit)) {
                 Some(0) | None => HierDir::Input,
@@ -1451,7 +1451,7 @@ impl NetlistSource {
                     // A bit of a vector port is named with its bit, as in the constraints.
                     let mut name = self.pin_name(SrcPin(p));
                     if let Some(b) = self.d.pins.bit_of(sc_core::id::PinId::new(p)) {
-                        name = format!("{name}[{b}]");
+                        name = sc_core::names::bus_bit_name(&name, b);
                     }
                     let dir = self.pin_dir(adj, p);
                     m.entry(name).or_default().push(HierRow {
@@ -1490,9 +1490,10 @@ impl NetlistSource {
             let name = rec.str(s.name);
             let Some(cell) = rec.sink_cell(&self.d, s) else {
                 // A port of the top module, named with its bit as a constraint writes it.
-                let text = s
-                    .bit
-                    .map_or_else(|| name.to_owned(), |b| format!("{name}[{b}]"));
+                let text = s.bit.map_or_else(
+                    || name.to_owned(),
+                    |b| sc_core::names::bus_bit_name(name, b),
+                );
                 names.push((QueryKind::Port, false, text.clone()));
                 let ports = self.literal_names(QueryKind::Port);
                 let p = ports
@@ -1509,7 +1510,9 @@ impl NetlistSource {
                 continue;
             }
             // A pin of a block that stays a module: what is below it.
-            let key = s.bit.map_or(text.clone(), |b| format!("{text}[{b}]"));
+            let key = s
+                .bit
+                .map_or(text.clone(), |b| sc_core::names::bus_bit_name(&text, b));
             names.push((QueryKind::Pin, true, key.clone()));
             let Some(row) = self.hier_rows().get(&key).and_then(|v| v.first()) else {
                 // No pin of the netlist: a pass may have removed the cell.
