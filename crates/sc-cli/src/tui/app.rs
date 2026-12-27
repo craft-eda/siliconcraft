@@ -3142,20 +3142,16 @@ mod tests {
                 }
             }
             let file = dir.path().join("run").join("stream.jsonl");
-            // Hold the step for a while so the loop samples it, then let it end.
-            let mut since = None;
+            // Hold the step until the loop has a sample of it, then let it end. The job of a step
+            // starts some disk work after its begin event, so no fixed time is long enough.
             let steps: Vec<Step> = vec![Box::new({
                 let release = Arc::clone(&release);
                 move |app, _| {
-                    if app.view.running().is_none() {
-                        return (Vec::new(), false);
-                    }
-                    let t = *since.get_or_insert_with(Instant::now);
-                    let over = t.elapsed() > Duration::from_millis(500);
-                    if over {
+                    let sampled = app.last_sample.is_some();
+                    if sampled {
                         release.store(true, Ordering::SeqCst);
                     }
-                    (Vec::new(), over)
+                    (Vec::new(), sampled)
                 }
             })];
             let mut surface = Script::new(&release, steps);
