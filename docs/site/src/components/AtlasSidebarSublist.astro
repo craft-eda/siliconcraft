@@ -2,6 +2,7 @@
 import { Icon, Badge } from '@astrojs/starlight/components';
 import SidebarRestorePoint from '@astrojs/starlight/components/SidebarRestorePoint.astro';
 type SidebarEntry = (typeof Astro.locals.starlightRoute.sidebar)[number];
+// Every group starts collapsed, except the ones around the current page.
 const sidebarGroupHasCurrent = (entry: SidebarEntry): boolean => entry.type === 'link' ? entry.isCurrent : entry.entries.some(sidebarGroupHasCurrent);
 const links = (entries: SidebarEntry[]): Extract<SidebarEntry, { type: 'link' }>[] => entries.flatMap(entry => entry.type === 'link' ? [entry] : links(entry.entries));
 function overview(entry: SidebarEntry) {
@@ -39,7 +40,7 @@ const { sublist, nested } = Astro.props;
 						)}
 					</a>
 				) : (
-					<details open={sidebarGroupHasCurrent(entry) || !entry.collapsed}>
+					<details open={sidebarGroupHasCurrent(entry)}>
 						<summary aria-label={index ? `Toggle ${entry.label} pages` : undefined}>
 							<span class="group-label">
 								{index?.type === 'link' ? <a class="large group-overview" href={index.href} aria-current={index.isCurrent ? 'page' : undefined}>{entry.label}</a> : <span class="large">{entry.label}</span>}

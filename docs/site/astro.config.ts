@@ -7,7 +7,6 @@ import starlightLinksValidator from "starlight-links-validator";
 import { fileURLToPath } from "node:url";
 import { citations } from "./src/plugins/citations.ts";
 import { codeLinks } from "./src/plugins/codes.ts";
-import { benchSections } from "./src/plugins/bench-sections.ts";
 import { guidePills } from "./src/plugins/guide-pills.ts";
 import { math } from "./src/plugins/math.ts";
 import { guideSidebar } from "./src/lib/guide-tree.ts";
@@ -36,7 +35,6 @@ export default defineConfig({
     codeLinks({ file: fileURLToPath(new URL("./generated/codes.json", import.meta.url)) }),
     math(),
     guidePills(),
-    benchSections(),
     starlight({
       title: "SiliconCraft",
       logo: { src: "../../assets/app-icon/siliconcraft.svg", replacesTitle: false },
@@ -56,7 +54,6 @@ export default defineConfig({
       head: [
         { tag: "script", attrs: { src: "/coverage-filter.js", defer: true } },
         { tag: "script", attrs: { src: "/mermaid-zoom.js", defer: true } },
-        { tag: "script", attrs: { src: "/bench-sections.js", defer: true } },
       ],
       sidebar: [
         { label: "Overview", items: [{ autogenerate: { directory: "overview" } }] },
@@ -77,7 +74,6 @@ export default defineConfig({
             "benchmarks/placement-sky130",
             {
               label: "Methods",
-              collapsed: true,
               items: [
                 "benchmarks/corpus-method",
                 "benchmarks/corpus-pnr-method",
@@ -99,7 +95,6 @@ export default defineConfig({
             "design",
             {
               label: "Platform and database",
-              collapsed: true,
               items: [
                 "design/platform",
                 "design/platform/crate-layering",
@@ -124,7 +119,6 @@ export default defineConfig({
             },
             {
               label: "Tools and UI",
-              collapsed: true,
               items: [
                 "design/tools-and-ui",
                 "design/tools-and-ui/step-contracts",
@@ -148,7 +142,6 @@ export default defineConfig({
             },
             {
               label: "Formats and IO",
-              collapsed: true,
               items: [
                 "design/formats-and-io",
                 "design/formats-and-io/verilog-netlists",
@@ -165,7 +158,6 @@ export default defineConfig({
             },
             {
               label: "Library and delay",
-              collapsed: true,
               items: [
                 "design/library-and-delay",
                 "design/library-and-delay/library-identity",
@@ -180,7 +172,6 @@ export default defineConfig({
             },
             {
               label: "Frontend and synthesis",
-              collapsed: true,
               items: [
                 "design/frontend-and-synthesis",
                 "design/frontend-and-synthesis/rtl-frontend",
@@ -207,7 +198,6 @@ export default defineConfig({
                 "design/frontend-and-synthesis/simulation-kernel",
                 {
                   label: "Timing-driven synthesis",
-                  collapsed: true,
                   items: [
                     "design/frontend-and-synthesis/timing-driven",
                     "design/frontend-and-synthesis/timing-driven/slack-and-wire-models",
@@ -226,7 +216,6 @@ export default defineConfig({
             },
             {
               label: "Timing",
-              collapsed: true,
               items: [
                 "design/timing",
                 "design/timing/timing-engine",
@@ -244,7 +233,6 @@ export default defineConfig({
             },
             {
               label: "Floorplan",
-              collapsed: true,
               items: [
                 "design/floorplan",
                 "design/floorplan/floorplan-init",
@@ -260,7 +248,6 @@ export default defineConfig({
             },
             {
               label: "Placement",
-              collapsed: true,
               items: [
                 "design/placement",
                 "design/placement/placement-model",
@@ -277,7 +264,6 @@ export default defineConfig({
             },
             {
               label: "Clock tree synthesis",
-              collapsed: true,
               items: [
                 "design/cts",
                 "design/cts/tree-building",
@@ -289,7 +275,6 @@ export default defineConfig({
             },
             {
               label: "Routing",
-              collapsed: true,
               items: [
                 "design/routing",
                 "design/routing/grid-and-capacity",
@@ -307,17 +292,14 @@ export default defineConfig({
             },
             {
               label: "Power",
-              collapsed: true,
               items: ["design/power", "design/power/power-analysis"],
             },
             {
               label: "Power intent",
-              collapsed: true,
               items: ["design/power-intent", "design/power-intent/how-power-intent-works"],
             },
             {
               label: "Equivalence",
-              collapsed: true,
               items: [{ autogenerate: { directory: "design/equivalence-check" } }],
             },
           ],
@@ -326,7 +308,7 @@ export default defineConfig({
         { label: "Coverage", items: [{ autogenerate: { directory: "coverage" } }] },
         { label: "Reference", items: [{ autogenerate: { directory: "reference" } }] },
         { label: "Contributing", items: [{ autogenerate: { directory: "contributing" } }] },
-        { label: "Crates", collapsed: true, items: [{ autogenerate: { directory: "crates" } }] },
+        { label: "Crates", items: [{ autogenerate: { directory: "crates" } }] },
       ],
     }),
     mdx({ optimize: true }),
