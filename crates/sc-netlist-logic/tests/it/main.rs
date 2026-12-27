@@ -1,6 +1,8 @@
 //! The clock tracer on a hand-built netlist: a clock gate whose enable is constant 0.
 #![allow(clippy::unwrap_used, reason = "tests")]
 
+mod function;
+
 use std::sync::Arc;
 
 use sc_core::geom::{Orient, Point};

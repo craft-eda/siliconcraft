@@ -121,7 +121,7 @@ fn property(seed: u64, n: usize, steps: usize) {
             }
             3 => {
                 let (x, y) = (g.pick(), g.pick());
-                let r = (c.eq(x.0, y.0), zip(&x, &y, |p, q| p == q));
+                let r = (!c.xor(x.0, y.0), zip(&x, &y, |p, q| p == q));
                 g.push(&mut c, &ls, r, &format!("{what} eq"));
             }
             4 => {
@@ -260,7 +260,7 @@ fn xor_folds() {
     free(&mut c, f, |c| c.xor(a, a), "a ^ a");
     free(&mut c, t, |c| c.xor(a, !a), "a ^ !a");
     free(&mut c, f, |c| c.xor(!a, !a), "!a ^ !a");
-    free(&mut c, t, |c| c.eq(a, a), "a == a");
+    free(&mut c, t, |c| !c.xor(a, a), "a == a");
 }
 
 #[test]
@@ -270,7 +270,7 @@ fn mux_folds() {
     free(&mut c, a, |c| c.mux(t, a, b), "T ? a : b");
     free(&mut c, b, |c| c.mux(f, a, b), "F ? a : b");
     free(&mut c, a, |c| c.mux(s, a, a), "s ? a : a");
-    free(&mut c, !a, |c| c.ite(f, b, !a), "ite F");
+    free(&mut c, !a, |c| c.mux(f, b, !a), "ite F");
     let x = c.xor(s, !a);
     free(&mut c, x, |c| c.mux(s, a, !a), "s ? a : !a is s ^ !a");
     let x = c.xor(s, b);
@@ -686,7 +686,7 @@ fn the_clause_stream_is_that_of_the_scorr_encoder() {
             assert_eq!(x, y, "seed {seed}");
             pool.push(x);
         }
-        let ours = c.into_solver();
+        let ours = c.solver_mut();
         assert_eq!(ours.vars, r.s.vars, "seed {seed}: variables");
         assert_eq!(ours.clauses, r.s.clauses, "seed {seed}: clauses");
     }

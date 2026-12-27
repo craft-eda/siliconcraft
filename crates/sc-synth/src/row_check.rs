@@ -112,8 +112,8 @@ pub struct RowHooks {
     pub conflicts: Option<u64>,
     /// The replay of a model gives every input the value 0, so it confirms nothing.
     pub blind_replay: bool,
-    /// The clauses of a call are not hashed (every gate of the model is a variable), so a unit
-    /// that the hash decides by itself needs the search again.
+    /// Equal gates of a call are not shared (each is its own variable), so a unit that the
+    /// sharing decides by itself needs the search again. The folds stay on.
     pub no_hash: bool,
     /// The sweep of the miter of a piece is skipped, so every bit goes to its own call.
     pub no_sweep: bool,

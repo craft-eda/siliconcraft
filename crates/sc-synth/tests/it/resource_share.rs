@@ -1347,3 +1347,81 @@ fn adds_behind_a_select_that_feeds_a_write_port_share() {
     exhaustive(&b.ir, &after);
     verified(&after);
 }
+
+// ---- the folds of the circuit builder, seen through the exclusion proof -------------------------
+
+/// Two adds under the selects `f(b, s, t)` and `g(b, s, t)` (one bit inputs `s`, `t`); the adds
+/// share when the two selects are never 1 together.
+fn exclusion_of(
+    f: impl Fn(&mut B, ValueId, ValueId) -> ValueId,
+    g: impl Fn(&mut B, ValueId, ValueId) -> ValueId,
+) {
+    let mut b = B::new();
+    let i = ins(&mut b, 4);
+    let t = b.input("t", 1);
+    let z = b.k(4, 0);
+    let (s1, s2) = (f(&mut b, i.s, t), g(&mut b, i.s, t));
+    let x = b.n2(OpKind::Add, i.a, i.b);
+    let y = b.n2(OpKind::Add, i.c, i.d);
+    let o1 = b.mux(s1, x, z);
+    let o2 = b.mux(s2, y, z);
+    b.out("o1", o1);
+    b.out("o2", o2);
+    let (after, counts) = run(&b.ir);
+    assert_eq!(counts.shared, 1, "{counts:?}");
+    exhaustive(&b.ir, &after);
+}
+
+#[test]
+fn an_and_with_a_true_input_is_the_other_input() {
+    // `s & 1` is `s`, `!s` is its opposite: exclusive.
+    exclusion_of(
+        |b, s, _| {
+            let one = b.k(1, 1);
+            b.n2(OpKind::And, s, one)
+        },
+        |b, s, _| b.n1(OpKind::Not, s),
+    );
+}
+
+#[test]
+fn an_xor_of_equal_inputs_is_false() {
+    // `t ^ t` is 0, so it is exclusive with anything.
+    exclusion_of(|_, s, _| s, |b, _, t| b.n2(OpKind::Xor, t, t));
+}
+
+#[test]
+fn an_xor_with_a_complemented_input_is_the_complement() {
+    // `!s ^ t` is `!(s ^ t)`: exclusive with `s ^ t`.
+    exclusion_of(
+        |b, s, t| b.n2(OpKind::Xor, s, t),
+        |b, s, t| {
+            let n = b.n1(OpKind::Not, s);
+            b.n2(OpKind::Xor, n, t)
+        },
+    );
+}
+
+#[test]
+fn a_mux_with_a_false_select_is_its_else_arm() {
+    // `0 ? t : s` is `s`: exclusive with `!s`.
+    exclusion_of(
+        |b, s, t| {
+            let zero = b.k(1, 0);
+            b.mux(zero, t, s)
+        },
+        |b, s, _| b.n1(OpKind::Not, s),
+    );
+}
+
+#[test]
+fn a_mux_of_complement_arms_is_an_xor() {
+    // `t ? s : !s` is `!(t ^ s)`: exclusive with `t ^ s`, overlapping with `s`.
+    exclusion_of(
+        |b, s, t| {
+            let n = b.n1(OpKind::Not, s);
+            b.mux(t, s, n)
+        },
+        |b, s, t| b.n2(OpKind::Xor, t, s),
+    );
+}

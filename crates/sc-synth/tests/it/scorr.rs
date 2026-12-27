@@ -1410,3 +1410,39 @@ fn members_whose_cones_hold_an_asynchronous_control_and_a_cut_flop_are_refined_e
     assert_eq!(r.pass.merged(), 1);
     assert_eq!(names(&r.s.ir, top_of(&r.s.ir)), ["c", "h", "p0", "p2"]);
 }
+
+// ---- the folds of the circuit builder, seen through the induction -------------------------------
+
+#[test]
+fn a_register_loading_an_and_with_a_true_input_is_merged_with_the_one_loading_the_other_input() {
+    // `x & 1` is `x`: the encoding of the cone folds the constant input.
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let a = dff(ir, m, "a", reset(clk, rst, x, Some(en), SetReset::Reset));
+        let d = ir.and(m, x, Lit::TRUE, None).unwrap();
+        let b = dff(ir, m, "b", reset(clk, rst, d, Some(en), SetReset::Reset));
+        let y = ir.xor(m, a, b, None).unwrap();
+        vec![y]
+    });
+    let r = run(ir.clone(), m);
+    assert_eq!((r.pass.constants(), r.pass.merged(), r.removed), (0, 1, 1));
+    assert!(same_behaviour_from(0, (&ir, m), (&r.s.ir, top_of(&r.s.ir))));
+}
+
+#[test]
+fn a_register_loading_an_xor_with_a_complemented_input_is_opposite_to_the_one_loading_the_xor() {
+    // `a` loads `x ^ en`, `b` loads `!x ^ en`, which is `!(x ^ en)`: the encoding of the
+    // second gate keeps the polarity of its input.
+    let (ir, m) = module(|ir, m, [clk, rst, en, x]| {
+        let d1 = ir.xor(m, x, en, None).unwrap();
+        let a = dff(ir, m, "a", reset(clk, rst, d1, None, SetReset::Reset));
+        let d2 = ir.xor(m, x, en, None).unwrap();
+        let [f0, _] = ir.fanins(d2.node());
+        let at = usize::from(f0 != x);
+        ir.set_fanin(d2.node(), at, x.not()).unwrap();
+        let b = dff(ir, m, "b", reset(clk, rst, d2, None, SetReset::Set));
+        let y = ir.and(m, a, b, None).unwrap();
+        vec![y]
+    });
+    let r = run(ir.clone(), m);
+    assert_eq!((r.pass.constants(), r.pass.merged(), r.removed), (0, 1, 1));
+}

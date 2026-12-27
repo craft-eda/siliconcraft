@@ -4,6 +4,7 @@
 
 Layer 2, see `xtask/layers.toml`; same-layer exceptions `sc-kernel`, `sc-sat` and `sc-sim`. The shared proof engine: it decides claims about a small AND/XOR graph. It is not trusted. It holds:
 
+- `cnf.rs` and `miter.rs` keep their own encoders (lazy, proof logging) and do not use `sc_sat::Circuit`: a bug of the shared builder must not hide in the prover.
 - the graph (`cone.rs`): `Cone` (node 0 the constant 0, leaves and gates in topological order, the first side, then after `second_side` the gates of the second; 8 bytes a node), its `Lit` and `ConeError`. The caller copies its logic in, at a cost linear in it;
 - the question and the answer (`task.rs`): `Task` (cone, goals, hints, `ProveOpts`, `stop_at_open`), `Goal` (`Equal`, `BothZero`), `Hint`, `Outcome` (a `Verdict` for each goal: `Proved { steps }`, `Refuted(assignment)`, `Open(Cause)`; the `Proof`; `Stats`), `ProveError`, `HintCounts`, `MEMBER_TRIES`;
 - the proof list (`proof.rs`): `Proof` (the `Step`s in order, each with its `Rule`: `Hash` names the gate with the same structure, `Table` the points and gates of `local::Cut`; and the entries of the cuts, parities and words); `append` renumbers the entries, `map` renames the nodes;

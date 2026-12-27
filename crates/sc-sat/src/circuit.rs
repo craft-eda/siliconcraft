@@ -19,9 +19,10 @@
 //! Variables are allocated in the order of the calls: the constant first, then one per new gate.
 //! A caller that must reproduce a clause stream relies on that order.
 //!
-//! The builder is for passes whose answer is a self-check or a cost. The equivalence checkers
-//! keep their own encoders: a bug here must not be able to hide a bug there (trust boundary,
-//! `design/platform/sat-solving.md`).
+//! The builder serves the passes that prove a fact of their own (register correspondence,
+//! clock gating, resource sharing, flop extraction, lowering, the row and DFT checks). The
+//! sign-off checkers keep their own encoders: a bug here must not be able to hide a bug there
+//! (trust boundary, `design/platform/sat-solving.md`).
 
 use crate::batsat_backend::BatSolver;
 use crate::gates;
@@ -71,11 +72,6 @@ impl<S: SatSolver> Circuit<S> {
     /// The solver, to add other clauses and to solve.
     pub fn solver_mut(&mut self) -> &mut S {
         &mut self.s
-    }
-
-    /// The solver, when the circuit is done.
-    pub fn into_solver(self) -> S {
-        self.s
     }
 
     /// A fresh positive literal.
@@ -175,12 +171,6 @@ impl<S: SatSolver> Circuit<S> {
         if inv { !v } else { v }
     }
 
-    /// `a == b`.
-    #[inline]
-    pub fn eq(&mut self, a: Lit, b: Lit) -> Lit {
-        !self.xor(a, b)
-    }
-
     /// `c ? a : b`.
     #[inline]
     pub fn mux(&mut self, c: Lit, a: Lit, b: Lit) -> Lit {
@@ -211,12 +201,6 @@ impl<S: SatSolver> Circuit<S> {
         self.s.add_clause(&[c, !b, v]);
         self.s.add_clause(&[c, b, !v]);
         v
-    }
-
-    /// `c ? a : b`, under the name of the gate in a netlist.
-    #[inline]
-    pub fn ite(&mut self, c: Lit, a: Lit, b: Lit) -> Lit {
-        self.mux(c, a, b)
     }
 
     /// The AND of all `xs`: `T` for none.

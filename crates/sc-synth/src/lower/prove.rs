@@ -390,6 +390,8 @@ fn lit_of(
     l: Lit,
 ) -> Result<sc_sat::Lit, String> {
     let mut stack = vec![l.node()];
+    // The nodes whose fanins are being built: a fanin that is one of them closes a loop.
+    let mut open: HashSet<u32> = HashSet::new();
     while let Some(&n) = stack.last() {
         if map.contains_key(&n.raw()) {
             stack.pop();
@@ -404,8 +406,12 @@ fn lit_of(
             match bit.node_kind(n) {
                 kind @ (NodeKind::And | NodeKind::Xor) => {
                     let fanins = bit.fanins(n);
+                    open.insert(n.raw());
                     let mut ready = true;
                     for f in fanins {
+                        if open.contains(&f.node().raw()) {
+                            return Err("the sum reaches a loop".to_string());
+                        }
                         if !map.contains_key(&f.node().raw()) {
                             stack.push(f.node());
                             ready = false;
@@ -414,6 +420,7 @@ fn lit_of(
                     if !ready {
                         continue;
                     }
+                    open.remove(&n.raw());
                     let [x, y] = fanins.map(|f| {
                         let v = map[&f.node().raw()];
                         if f.is_compl() { !v } else { v }
@@ -1238,7 +1245,66 @@ pub fn prove_macc(snapshot: &WordIr, merged: &WordIr, roots: &[OpId]) -> MaccPro
 
 #[cfg(test)]
 mod tests {
-    use super::walk_reads;
+    use super::{lit_of, walk_reads};
+    use sc_bit::BitIr;
+    use sc_sat::Circuit;
+    use std::collections::{HashMap, HashSet};
+
+    /// The literal of `l` and the leaf `a` of a one-input module `m`, with `a` free.
+    fn built(
+        build: impl FnOnce(&mut BitIr, sc_bit::BModuleId, sc_bit::Lit) -> sc_bit::Lit,
+    ) -> (Circuit, sc_sat::Lit, sc_sat::Lit) {
+        let mut bit = BitIr::new();
+        let m = bit.add_module("m");
+        let a = bit.add_input(m, "a", 0).unwrap();
+        let l = build(&mut bit, m, a);
+        let free: HashSet<u32> = [a.node().raw()].into();
+        let mut c = Circuit::new(sc_sat::BatSolver::new());
+        let mut map = HashMap::new();
+        let r = lit_of(&bit, &mut c, &mut map, &free, l).unwrap();
+        let leaf = map[&a.node().raw()];
+        (c, r, leaf)
+    }
+
+    /// Whether the circuit allows all of `assume` at once.
+    fn possible(c: &mut Circuit, assume: &[sc_sat::Lit]) -> bool {
+        use sc_sat::{Budget, SatResult, SatSolver};
+        match c
+            .solver_mut()
+            .solve(assume, Budget::UNLIMITED, &sc_kernel::Job::default())
+            .unwrap()
+        {
+            SatResult::Sat(_) => true,
+            SatResult::Unsat(_) => false,
+            SatResult::Exhausted => panic!("exhausted"),
+        }
+    }
+
+    /// An `and` with a constant 1 input is the other input and an `xor` of equal inputs is 0
+    /// (folds of the circuit builder, on the cones that the proof of a counter tree reads).
+    #[test]
+    fn the_folds_of_the_builder_give_the_function_of_the_cone() {
+        let (mut c, r, a) = built(|bit, m, a| bit.and(m, a, sc_bit::Lit::TRUE, None).unwrap());
+        assert!(!possible(&mut c, &[r, !a]), "a & 1 is 1 only when a is");
+        assert!(!possible(&mut c, &[!r, a]), "a & 1 is 0 only when a is");
+        let (mut c, r, _) = built(|bit, m, a| bit.xor(m, a, a, None).unwrap());
+        assert!(!possible(&mut c, &[r]), "a ^ a is 0");
+    }
+
+    /// A cone that reads itself ends with an error and no panic or endless walk.
+    #[test]
+    fn a_cyclic_cone_is_reported_as_a_loop() {
+        let mut bit = BitIr::new();
+        let m = bit.add_module("m");
+        let a = bit.add_input(m, "a", 0).unwrap();
+        let g = bit.and(m, a, a.not(), None).unwrap();
+        let h = bit.and(m, g, a, None).unwrap();
+        bit.set_fanin(g.node(), 1, h).unwrap();
+        let free: HashSet<u32> = [a.node().raw()].into();
+        let mut c = Circuit::new(sc_sat::BatSolver::new());
+        let r = lit_of(&bit, &mut c, &mut HashMap::new(), &free, h);
+        assert_eq!(r, Err("the sum reaches a loop".to_string()));
+    }
 
     #[test]
     fn the_walk_reads_a_root_of_1_to_256_bits() {
