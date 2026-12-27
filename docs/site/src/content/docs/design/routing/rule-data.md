@@ -31,7 +31,7 @@ The list is the set of rules that the reference router's checker turns into cons
 
 The ISPD 2018 sample technology LEF of the reference router's tests uses only classic statements, all of which the library holds. The two synthetic technology LEFs (the 2000 DBU technology with `LEF58_CORNERSPACING` and the 1000 DBU technology without `LEF58_*`; hand-written in `crates/sc-io/testdata/lef/synth/`) read with no lost layer rule: they use only the classic statements, cut `ADJACENTCUTS` spacing and `LEF58_CORNERSPACING` with `EXCEPTEOL`, all held. Their notes are global settings, the property declaration and the pin `SHAPE` of the cells, and the obsolete `TOPOFSTACKONLY` of a via (a keyword without `;`).
 
-A rule the library does not model drops its statement with a "rule lost" note (`LEF0003`) that names the clause: on the two kits this happens for no layer rule. Properties outside the list (`LEF58_MINSTEP`, `LEF58_AREA` and others), and clauses the checker itself skips (`EXCEPTEXACTWIDTH`, `FILLCONCAVECORNER`, `WITHCUT`, `SAMEMASK` of a cut table, ...), are noted the same way.
+A rule the library does not model drops its statement with a "rule lost" note (`LEF0003`) that names the clause: on the two kits this happens for no layer rule. Properties outside the list (`LEF58_MINSTEP`, `LEF58_AREA` and others), and clauses the checker itself skips (`EXCEPTEXACTWIDTH`, `FILLCONCAVECORNER`, `WITHCUT`, ...), are noted the same way.
 
 ## Routing spacing tables
 
@@ -48,7 +48,7 @@ The clauses that the library does not hold, and what losing each does:
 | `PARALLELSPANLENGTH` | no | weaker | A supplement to the spacing by width [@lefdef58nov24, pp. 847 to 848]. |
 | `INFLUENCE` | no | weaker | The spacing between perpendicular wires near a wide wire [@lefdef58nov24, p. 593]. |
 
-`SAMEMASK` and `MASK` are stored and not interpreted. `EXACTSPANLENGTHSPACING`, `EXACTSPACING`, `EXACTSELFSPACING`, `SPACINGTOMINSPAN` and `EXCEPTWITHIN` only allow more than the table does.
+`SAMEMASK` and `MASK` are stored and not interpreted, as are the mask clauses of the keep-out rules and `SAMEMASK` of the cut class tables ([Masks and spacing of cell shapes](/design/library-and-delay/cell-shape-masks/)). `EXACTSPANLENGTHSPACING`, `EXACTSPACING`, `EXACTSELFSPACING`, `SPACINGTOMINSPAN` and `EXCEPTWITHIN` only allow more than the table does.
 
 ## Where the grammar comes from
 

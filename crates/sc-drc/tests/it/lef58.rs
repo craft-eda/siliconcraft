@@ -251,6 +251,7 @@ fn two_parallel_edges_need_metal_on_both_sides() {
 
 fn keepout(f: impl FnOnce(&mut EolKeepOut)) -> Tech {
     let mut e = EolKeepOut {
+        mask: None,
         eol_width: 120,
         backward: 30,
         side: 20,
@@ -560,6 +561,7 @@ fn cref(class: u32, edge: Option<CutEdge>) -> CutClassRef {
 
 fn table(default: Option<i32>, entry: (Option<i32>, Option<i32>)) -> CutSpacingTable {
     CutSpacingTable {
+        same_mask: false,
         default,
         same: None,
         layer: None,

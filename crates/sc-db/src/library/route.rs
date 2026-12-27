@@ -134,6 +134,7 @@ impl ViaParams {
             let (ex, ey) = (i64::from(enc.x), i64::from(enc.y));
             let (fx, fy) = (ox + i64::from(off.x), oy + i64::from(off.y));
             Some(Shape {
+                mask: None,
                 layer,
                 rect: Rect {
                     lo: Point {
@@ -158,6 +159,7 @@ impl ViaParams {
                 let x = -hw + c * (cx + sx) + ox;
                 let y = -hh + r * (cy + sy) + oy;
                 out.push(Shape {
+                    mask: None,
                     layer: cut,
                     rect: Rect {
                         lo: Point { x: d(x)?, y: d(y)? },
@@ -941,6 +943,10 @@ fn unused_in(r: &LayerRules) -> Vec<&'static str> {
         ("antenna rules", !r.antenna.is_empty()),
         ("LEF58_SPACING ENDOFLINE", !r.eol_spacing.is_empty()),
         ("LEF58_EOLKEEPOUT", !r.eol_keepout.is_empty()),
+        (
+            "LEF58_EOLKEEPOUT MASK, DIFFMASK or SAMEMASK",
+            r.eol_keepout.iter().any(|k| k.mask.is_some()),
+        ),
         ("LEF58_CORNERSPACING", !r.corner_spacing.is_empty()),
         ("LEF58_WIDTHTABLE", !r.width_tables.is_empty()),
         ("LEF58_PITCH", r.pitch.is_some()),
@@ -969,6 +975,10 @@ fn unused_in(r: &LayerRules) -> Vec<&'static str> {
             "LEF58_SPACINGTABLE CUTCLASS",
             !r.cut_spacing_tables.is_empty(),
         ),
+        (
+            "LEF58_SPACINGTABLE CUTCLASS SAMEMASK",
+            r.cut_spacing_tables.iter().any(|t| t.same_mask),
+        ),
         ("LEF58_ENCLOSURE", !r.cut_enclosure.is_empty()),
     ]
     .into_iter()
@@ -987,8 +997,13 @@ pub fn unhonoured_rule_warnings(lib: &Library) -> Vec<Diagnostic> {
             .into_iter()
             .map(|r| (crate::error::DB0038, r))
             .chain(
-                unused_in(rules)
+                // No wire or via is given a mask.
+                layer
+                    .masks
+                    .is_some()
+                    .then_some("MASK")
                     .into_iter()
+                    .chain(unused_in(rules))
                     .map(|r| (crate::error::DB0041, r)),
             );
         for (code, rule) in tagged {
@@ -1041,6 +1056,7 @@ mod tests {
         assert_eq!(
             s[0],
             Shape {
+                mask: None,
                 layer: bot,
                 rect: r(-80, -85, 80, 85)
             }
@@ -1048,6 +1064,7 @@ mod tests {
         assert_eq!(
             s[1],
             Shape {
+                mask: None,
                 layer: top,
                 rect: r(-110, -55, 110, 55)
             }
@@ -1056,6 +1073,7 @@ mod tests {
         assert_eq!(
             s[2],
             Shape {
+                mask: None,
                 layer: cut,
                 rect: r(-60, -35, -40, -15)
             }
@@ -1063,6 +1081,7 @@ mod tests {
         assert_eq!(
             s[7],
             Shape {
+                mask: None,
                 layer: cut,
                 rect: r(40, 15, 60, 35)
             }

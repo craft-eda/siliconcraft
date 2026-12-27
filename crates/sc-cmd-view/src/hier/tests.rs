@@ -31,6 +31,8 @@ use crate::codes::HIER_NONE;
 
 fn master(name: &str, class: MasterClass, size: Point, area: Option<f64>, fp: u32) -> Master {
     Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: name.into(),
         class,
         size,
@@ -61,6 +63,8 @@ fn master(name: &str, class: MasterClass, size: Point, area: Option<f64>, fp: u3
 /// `BUF` (core, 2 square microns) and `BLK` (block, 300 square microns), 1000 DBU per micron.
 fn libs() -> LibSet {
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,

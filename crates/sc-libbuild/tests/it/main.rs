@@ -9,6 +9,7 @@ mod function_eval;
 mod gzip_inputs;
 mod io_cells;
 mod lowpower;
+mod masks;
 mod multi_units;
 mod netlist_text;
 mod scan;

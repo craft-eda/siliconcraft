@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 
 use super::intern::ArcInterner;
 use super::model::{
-    Aig, ClockGate, DelayKind, DriverWaves, Fit, FnVar, Function, GateTest, InputRole, Library,
-    Master, MasterPin, Nldm, PgType, PinDirection, PinThresholds, ScanRoles, SeqKind, Sequential,
-    Shape, Table, Thresholds, WaveSource,
+    Aig, ClockGate, DelayKind, DriverWaves, Fit, FnVar, Function, GateTest, InputRole, Layer,
+    Library, Master, MasterPin, Nldm, PgType, PinDirection, PinThresholds, ScanRoles, SeqKind,
+    Sequential, Shape, Table, Thresholds, WaveSource,
 };
+use super::rules::{KeepOutMask, RoutingTableKind};
 
 /// The format version. The format is not stable and stays at 1.
 pub const FORMAT_VERSION: u32 = 1;
@@ -743,9 +744,74 @@ fn check_scan(
     )
 }
 
-fn check_shapes(shapes: &[Shape], layers: usize, field: Arguments<'_>) -> Result<(), LibraryError> {
-    if shapes.iter().any(|s| s.layer.index() >= layers) {
-        return Err(invalid(format!("{field}: layer out of range")));
+fn check_shapes(
+    shapes: &[Shape],
+    layers: &[Layer],
+    field: Arguments<'_>,
+) -> Result<(), LibraryError> {
+    for s in shapes {
+        let Some(l) = layers.get(s.layer.index()) else {
+            return Err(invalid(format!("{field}: layer out of range")));
+        };
+        if let Some(m) = s.mask {
+            check_mask(m, l, field)?;
+        }
+    }
+    Ok(())
+}
+
+/// A mask number runs from 1 to the mask count of its layer.
+fn check_mask(mask: u32, l: &Layer, field: Arguments<'_>) -> Result<(), LibraryError> {
+    if mask == 0 || mask > l.mask_count() {
+        return Err(invalid(format!(
+            "{field}: mask {mask} is not between 1 and the {} mask(s) of layer {}",
+            l.mask_count(),
+            l.name
+        )));
+    }
+    Ok(())
+}
+
+/// Checks the mask counts of the layers, the masks that rules name and the layer mask shift
+/// statements.
+fn check_masks(lib: &Library) -> Result<(), LibraryError> {
+    for l in &lib.layers {
+        if l.masks.is_some_and(|n| n < 2) {
+            return Err(invalid(format!(
+                "layer {}: a mask count is at least 2",
+                l.name
+            )));
+        }
+    }
+    for (l, r) in lib.layers.iter().zip(&lib.route.layers) {
+        let keepout = r.eol_keepout.iter().filter_map(|k| match k.mask {
+            Some(KeepOutMask::Number { mask, .. }) => Some(("LEF58_EOLKEEPOUT", mask)),
+            _ => None,
+        });
+        let tables = r
+            .routing_spacing_tables
+            .iter()
+            .filter_map(|t| match t.kind {
+                RoutingTableKind::TwoWidths { mask, .. } => mask.map(|m| ("LEF58_SPACINGTABLE", m)),
+                _ => None,
+            });
+        for (rule, mask) in keepout.chain(tables) {
+            check_mask(mask, l, format_args!("layer {} {rule}", l.name))?;
+        }
+    }
+    let in_range = |l: &LayerId| l.index() < lib.layers.len();
+    for s in &lib.mask_shift {
+        if s.layers.is_empty() || !s.layers.iter().all(in_range) {
+            return Err(invalid("mask_shift: no layer or a layer out of range"));
+        }
+    }
+    for m in &lib.masters {
+        if !m.mask_shift.iter().all(in_range) || m.mask_shift.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(invalid(format!(
+                "master {}.mask_shift: a layer out of range or not ascending",
+                m.name
+            )));
+        }
     }
     Ok(())
 }
@@ -772,7 +838,13 @@ fn check_route(lib: &Library) -> Result<(), LibraryError> {
         for l in [v.bottom, v.cut, v.top] {
             layer(l, f)?;
         }
-        check_shapes(&v.shapes, layers, f)?;
+        check_shapes(&v.shapes, &lib.layers, f)?;
+        let mut cuts = v.shapes.iter().filter(|s| s.layer == v.cut);
+        if let Some(first) = cuts.next()
+            && cuts.any(|s| s.mask.is_some() != first.mask.is_some())
+        {
+            return Err(invalid(format!("{f}: only some cuts have a mask")));
+        }
         opt_num(v.r_kohm, format_args!("{f}.r_kohm"))?;
     }
     for (i, v) in r.via_rules.iter().enumerate() {
@@ -1179,7 +1251,7 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
             has_seq,
             format_args!("{pf}.three_state"),
         )?;
-        check_shapes(&p.shapes, lib.layers.len(), pf)?;
+        check_shapes(&p.shapes, &lib.layers, pf)?;
         check_pin_thresholds(&p.thresholds, &lib.thresholds, pf)?;
         check_pin_pad(p, m, &pf)?;
         check_pin_antenna(&p.antenna, lib.layers.len(), pf)?;
@@ -1240,7 +1312,7 @@ fn check_master(m: &Master, lib: &Library) -> Result<(), LibraryError> {
     }
     check_shapes(
         &m.obstructions,
-        lib.layers.len(),
+        &lib.layers,
         format_args!("{field}.obstructions"),
     )?;
     if let Some(s) = &m.seq {
@@ -1406,6 +1478,7 @@ impl Library {
             opt_num(l.c_ff_per_um, format_args!("{f}.c_ff_per_um"))?;
             opt_num(l.via_r_kohm, format_args!("{f}.via_r_kohm"))?;
         }
+        check_masks(self)?;
         check_route(self)?;
         for o in &self.operating_conditions {
             let f = format_args!("operating_conditions {}", o.name);
@@ -1722,6 +1795,7 @@ mod tests {
             three_state: None,
             thresholds: PinThresholds::default(),
             shapes: vec![Shape {
+                mask: None,
                 layer: LayerId::new(0),
                 rect: Rect::new(Point { x: 0, y: 0 }, Point { x: 10, y: 10 }),
             }],
@@ -1762,6 +1836,8 @@ mod tests {
 
     fn master_without_power(name: &str) -> Master {
         Master {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             name: name.into(),
             class: MasterClass::Core,
             size: Point { x: 460, y: 2720 },
@@ -1844,6 +1920,8 @@ mod tests {
 
     fn lib() -> Library {
         Library {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             route: crate::library::RouteRules::default(),
             name: "test".into(),
             dbu_per_micron: 1000,
@@ -1876,6 +1954,7 @@ mod tests {
                 blake3: [1; 32],
             }],
             layers: vec![Layer {
+                masks: None,
                 name: "met1".into(),
                 kind: LayerKind::Routing,
                 direction: Some(Direction::Horizontal),
@@ -3102,6 +3181,8 @@ mod tests {
         use sc_core::geom::{Point, Rect};
         let mut l = lib();
         let l0 = LayerId::new(0);
+        // The two widths table of the layer names mask 2.
+        l.layers[0].masks = Some(2);
         l.route = RouteRules {
             vias: vec![ViaDef {
                 name: "v".into(),
@@ -3110,6 +3191,7 @@ mod tests {
                 cut: l0,
                 top: l0,
                 shapes: vec![Shape {
+                    mask: None,
                     layer: l0,
                     rect: Rect::new(Point { x: -1, y: -1 }, Point { x: 1, y: 1 }),
                 }],
@@ -3227,6 +3309,7 @@ mod tests {
                 enclose_cut: None,
             }],
             eol_keepout: vec![EolKeepOut {
+                mask: None,
                 eol_width: 25,
                 backward: 0,
                 side: 13,
@@ -3268,6 +3351,7 @@ mod tests {
                 cuts: Some(4),
             }],
             cut_spacing_tables: vec![CutSpacingTable {
+                same_mask: false,
                 default: Some(34),
                 same: None,
                 layer: Some(CutTableLayer {
@@ -3472,6 +3556,119 @@ mod tests {
             let want = format!("route.layers[0]: LEF58_SPACINGTABLE {want}");
             assert!(e.to_string().contains(&want), "{want}: {e}");
             assert_eq!(decode(&raw_file(&l)).unwrap_err(), e, "{want}");
+        }
+    }
+
+    /// `route_lib` with every kind of mask data set.
+    fn masked_lib() -> Library {
+        use super::super::model::{LayerMaskShift, ShiftClass};
+        use super::super::rules::KeepOutMask;
+        let mut good = route_lib();
+        good.route.vias[0].shapes[0].mask = Some(2);
+        good.fixed_mask = true;
+        good.mask_shift = vec![LayerMaskShift {
+            layers: vec![LayerId::new(0)],
+            macro_classes: vec![ShiftClass::EndCap],
+        }];
+        good.masters[0].fixed_mask = true;
+        good.masters[0].mask_shift = vec![LayerId::new(0)];
+        good.route.layers[0].eol_keepout[0].mask = Some(KeepOutMask::Number {
+            mask: 2,
+            two_sides: true,
+            same_mask: true,
+        });
+        good.route.layers[0].cut_spacing_tables[0].same_mask = true;
+        good
+    }
+
+    #[test]
+    fn masks_round_trip() {
+        let good = masked_lib();
+        let bytes = encode(&good, [7; 32], &meta()).unwrap();
+        assert_eq!(decode(&bytes).unwrap().0, good);
+    }
+
+    #[test]
+    fn crafted_masks_rejected() {
+        use super::super::rules::KeepOutMask;
+        type Edit = fn(&mut Library);
+        let good = masked_lib();
+        let cases: &[(&str, Edit)] = &[
+            (
+                "route.vias[0] v: mask 0 is not between 1 and the 2 mask(s) of layer",
+                |l| l.route.vias[0].shapes[0].mask = Some(0),
+            ),
+            (
+                "route.vias[0] v: mask 3 is not between 1 and the 2 mask(s) of layer",
+                |l| l.route.vias[0].shapes[0].mask = Some(3),
+            ),
+            ("mask 2 is not between 1 and the 1 mask(s) of layer", |l| {
+                l.layers[0].masks = None;
+            }),
+            ("a mask count is at least 2", |l| {
+                l.layers[0].masks = Some(1);
+            }),
+            ("a mask count is at least 2", |l| {
+                l.layers[0].masks = Some(0);
+            }),
+            ("LEF58_EOLKEEPOUT: mask 3 is not between", |l| {
+                l.route.layers[0].eol_keepout[0].mask = Some(KeepOutMask::Number {
+                    mask: 3,
+                    two_sides: false,
+                    same_mask: false,
+                });
+            }),
+            ("LEF58_EOLKEEPOUT: mask 0 is not between", |l| {
+                l.route.layers[0].eol_keepout[0].mask = Some(KeepOutMask::Number {
+                    mask: 0,
+                    two_sides: false,
+                    same_mask: false,
+                });
+            }),
+            ("only some cuts have a mask", |l| {
+                let mut s = l.route.vias[0].shapes[0];
+                s.mask = None;
+                l.route.vias[0].shapes.push(s);
+            }),
+            ("mask_shift: no layer or a layer out of range", |l| {
+                l.mask_shift[0].layers = vec![LayerId::new(99)];
+            }),
+            ("mask_shift: no layer or a layer out of range", |l| {
+                l.mask_shift[0].layers.clear();
+            }),
+            (".mask_shift: a layer out of range or not ascending", |l| {
+                l.masters[0].mask_shift = vec![LayerId::new(99)];
+            }),
+            (".mask_shift: a layer out of range or not ascending", |l| {
+                l.masters[0].mask_shift = vec![LayerId::new(0), LayerId::new(0)];
+            }),
+        ];
+        for (want, edit) in cases {
+            let mut l = good.clone();
+            edit(&mut l);
+            let e = l.validate().unwrap_err();
+            assert!(e.to_string().contains(want), "{want}: {e}");
+            assert_eq!(decode(&raw_file(&l)).unwrap_err(), e, "{want}");
+        }
+    }
+
+    /// A shape of a pin or an obstruction is checked like one of a via.
+    #[test]
+    fn crafted_masks_of_cell_shapes_rejected() {
+        type Edit = fn(&mut Library);
+        let good = masked_lib();
+        for edit in [
+            (|l| l.masters[0].pins[0].shapes[0].mask = Some(3)) as Edit,
+            |l| {
+                let s = l.masters[0].pins[0].shapes[0];
+                l.masters[0].obstructions = vec![s];
+                l.masters[0].obstructions[0].mask = Some(3);
+            },
+        ] {
+            let mut l = good.clone();
+            edit(&mut l);
+            let e = l.validate().unwrap_err();
+            assert!(e.to_string().contains("mask 3 is not between"), "{e}");
         }
     }
 
@@ -4098,18 +4295,19 @@ mod tests {
     /// The hashes changed with the supply pin (`pg_pin`) of the leakage states and of the
     /// internal power groups, and with `LeakageState` as a record of its own, and with the SDF
     /// conditions of the arcs and the pulse and period groups of the pins, and with the driver
-    /// waveforms of the arcs. The format version stays 1 before the first release candidate.
+    /// waveforms of the arcs, and with the mask data. The format version stays 1 before the first
+    /// release candidate.
     #[test]
     fn golden_bytes() {
         let bytes = encode(&lib(), [7; 32], &meta()).unwrap();
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "bc7e6920fc694ee529de64841d96d4bbafc4d6499c92685884017575dac1d5d1"
+            "bf01296364618c99cbefaf7d0f537ca7cd3cce258bba1da9f08b46fc876374e3"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "d7da6c27b4d33a860b8739897a26237917a99304f7dce69cd767d2f5db272146"
+            "9a08fdc54fb4a85f6b825b61adbe575ba091aa8b7a4c10c4466d02b03e4e6863"
         );
     }
 

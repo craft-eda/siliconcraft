@@ -204,10 +204,8 @@ fn every_rule_and_via_form_is_read() {
     let fixed = &lef.vias[0];
     assert!(fixed.default);
     assert_eq!(fixed.resistance, Some(2.0));
-    assert_eq!(
-        fixed.layers[1].polygons,
-        vec![vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]]
-    );
+    let points: Vec<_> = fixed.layers[1].polygons.iter().map(|p| &p.points).collect();
+    assert_eq!(points, [&vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]]);
     let g = lef.vias[1].generated.as_ref().unwrap();
     assert_eq!(g.rule, "gen");
     assert_eq!(g.layers.as_ref().unwrap()[1], "v1");
@@ -274,9 +272,9 @@ fn bad_rules_and_vias_are_reported() {
         ),
         (
             "    RECT -0.2 -0.2 0.2 0.2 ;",
-            "    RECT MASK 1 -0.2 -0.2 0.2 0.2 ;",
-            "LEF0002",
-            "`RECT MASK` in `VIA`: multi-patterning masks are not supported",
+            "    RECT MASK 0 -0.2 -0.2 0.2 0.2 ;",
+            "LEF0005",
+            "the mask number of `RECT MASK` must be positive",
         ),
         (
             "    SPACING 0.4 BY 0.5 ;\n",
@@ -363,8 +361,14 @@ fn a_via_mask_in_a_5_7_file_is_also_a_version_warning() {
         "    RECT MASK 1 -0.2 -0.2 0.2 0.2 ;",
         1,
     );
-    let d = read(src.as_bytes(), "t.lef").unwrap_err();
+    let (lef, d) = read(src.as_bytes(), "t.lef").unwrap();
     let got = codes(&d);
     assert!(got.iter().any(|(c, _)| c == "LEF0007"), "{got:?}");
-    assert!(got.iter().any(|(c, _)| c == "LEF0002"), "{got:?}");
+    assert!(
+        lef.vias
+            .iter()
+            .flat_map(|v| &v.layers)
+            .flat_map(|l| &l.rects)
+            .any(|r| r.mask == Some(1))
+    );
 }

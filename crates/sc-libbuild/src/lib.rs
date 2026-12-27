@@ -17,6 +17,7 @@ mod gzip;
 mod knobs;
 mod lef_rules;
 mod lowpower;
+mod masks;
 mod merge;
 pub mod netlist_text;
 mod pads;

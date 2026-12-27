@@ -350,6 +350,7 @@ PERIOD	TIMING	5.8	Si2 lef.y 5.8, rule one_pin_trigger	parser only
 MPWH	TIMING	5.8	Si2 lef.y 5.8, rule one_pin_trigger	parser only
 MPWL	TIMING	5.8	Si2 lef.y 5.8, rule one_pin_trigger	parser only
 LEF_CDN_CELLEDGESPACINGTABLE	PROPERTY	6.0	LEF/DEF 6.0 p16, Library	renamed from LEF58_CELLEDGESPACINGTABLE in 6.0
+LEF58_LAYERMASKSHIFT	PROPERTY	5.8	LEF/DEF 5.8 (November 2024), Layer Mask Shift Rule; LEF/DEF 6.0 (November 2024), Layer Mask Shift Rule	
 LEF_CDN_LAYERMASKSHIFT	PROPERTY	6.0	LEF/DEF 6.0 p16, Library	renamed from LEF58_LAYERMASKSHIFT in 6.0
 LEF_CDN_OALAYERMAP	PROPERTY	6.0	LEF/DEF 6.0 p16, Library	renamed from LEF58_OALAYERMAP in 6.0
 LEF_CDN_EDGETYPE	PROPERTY	6.0	LEF/DEF 6.0 p19, Library	renamed from LEF58_EDGETYPE in 6.0

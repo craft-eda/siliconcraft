@@ -1071,6 +1071,8 @@ mod tests {
 
     fn master(name: &str, pins: Vec<MasterPin>, seq: Option<Sequential>) -> Master {
         Master {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             name: name.to_owned(),
             class: MasterClass::Core,
             size: Point { x: 460, y: 2720 },

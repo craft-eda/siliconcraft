@@ -98,6 +98,7 @@ fn with_rules(rules: &[LayerRules]) -> DrcRules {
     let layers: Vec<Layer> = stack()
         .into_iter()
         .map(|l| Layer {
+            masks: None,
             name: l.name,
             kind: if l.class == LayerClass::Cut {
                 LayerKind::Cut
@@ -1182,6 +1183,7 @@ fn a_keep_out_of_the_technology_moves_a_point() {
     // through the rule engine with no code of its own.
     let keep = LayerRules {
         eol_keepout: vec![EolKeepOut {
+            mask: None,
             eol_width: 1000,
             backward: 0,
             side: 30,

@@ -200,7 +200,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RULE_NOT_CHECKED,
         summary: "rule not checked",
-        explanation: "The library holds a rule of a layer that the checker does not check. The message names the layer and the LEF statement. Severity: note.",
+        explanation: "The library holds a rule of a layer, or a clause of one, that the checker does not check. The message names the layer and the LEF statement. Severity: note.",
     },
     CodeInfo {
         code: POLYGON_TOO_LARGE,

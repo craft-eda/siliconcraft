@@ -502,6 +502,7 @@ mod tests {
 
     fn layer(name: &str, r: Option<f64>) -> Layer {
         Layer {
+            masks: None,
             name: name.to_owned(),
             kind: LayerKind::Routing,
             direction: None,

@@ -678,13 +678,50 @@ fn timing_arc(from: u16, to: u16, kind: sc_db::library::ArcKind) -> sc_db::libra
     }
 }
 
+/// The library `extra` with two masters, each a footprint of its own, on the layers and sites of
+/// `first`.
+fn two_master_library(
+    first: &sc_db::library::Library,
+    masters: Vec<sc_db::library::Master>,
+) -> sc_db::library::Library {
+    use sc_db::library::{DelayKind, Footprint, Library};
+
+    Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
+        route: sc_db::library::RouteRules::default(),
+        name: "extra".into(),
+        dbu_per_micron: first.dbu_per_micron,
+        manufacturing_grid: first.manufacturing_grid,
+        delay: DelayKind::Liberty,
+        ref_slew: None,
+        thresholds: sc_db::library::Thresholds::default(),
+        design_rules: sc_db::library::DesignRules::default(),
+        wire_loads: sc_db::library::WireLoads::default(),
+        nom_voltage_v: None,
+        operating_conditions: Vec::new(),
+        default_operating_conditions: None,
+        source_units: None,
+        inputs: Vec::new(),
+        layers: first.layers.clone(),
+        sites: first.sites.clone(),
+        masters,
+        families: Vec::new(),
+        footprints: vec![
+            Footprint {
+                members: vec![sc_core::id::LibCellId::new(0)],
+            },
+            Footprint {
+                members: vec![sc_core::id::LibCellId::new(1)],
+            },
+        ],
+    }
+}
+
 /// `sky130` plus `PADBUS` (input bus, constant `1`/`0` ties, `inout PAD`) and `NOARCS` (a
 /// black box with Liberty data but no `function` and no timing arcs).
 fn sky130_with_pad_and_no_arcs() -> LibSet {
-    use sc_db::library::{
-        ArcKind, DelayKind, Footprint, Library, Master, MasterBus, MasterClass, PinDirection,
-        Symmetry,
-    };
+    use sc_db::library::{ArcKind, Master, MasterBus, MasterClass, PinDirection, Symmetry};
 
     let base = sky130();
     let first = &*base.libs[0].library;
@@ -703,6 +740,8 @@ fn sky130_with_pad_and_no_arcs() -> LibSet {
         master_pin("TIE_HI", PinDirection::Output, Some(tt_fn(&[], 1))), // 8
     ];
     let mut pad_master = Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: "PADBUS".into(),
         class: MasterClass::Block,
         size: sc_core::geom::Point { x: 1, y: 1 },
@@ -748,34 +787,7 @@ fn sky130_with_pad_and_no_arcs() -> LibSet {
         ..pad_master.clone()
     };
     pad_master.footprint = sc_core::id::FootprintId::new(1);
-    let extra = Library {
-        route: sc_db::library::RouteRules::default(),
-        name: "extra".into(),
-        dbu_per_micron: first.dbu_per_micron,
-        manufacturing_grid: first.manufacturing_grid,
-        delay: DelayKind::Liberty,
-        ref_slew: None,
-        thresholds: sc_db::library::Thresholds::default(),
-        design_rules: sc_db::library::DesignRules::default(),
-        wire_loads: sc_db::library::WireLoads::default(),
-        nom_voltage_v: None,
-        operating_conditions: Vec::new(),
-        default_operating_conditions: None,
-        source_units: None,
-        inputs: Vec::new(),
-        layers: first.layers.clone(),
-        sites: first.sites.clone(),
-        masters: vec![no_arcs_master, pad_master],
-        families: Vec::new(),
-        footprints: vec![
-            Footprint {
-                members: vec![sc_core::id::LibCellId::new(0)],
-            },
-            Footprint {
-                members: vec![sc_core::id::LibCellId::new(1)],
-            },
-        ],
-    };
+    let extra = two_master_library(first, vec![no_arcs_master, pad_master]);
     let extra_loaded = LoadedLib {
         path: "extra".to_owned(),
         digest: [1; 32],

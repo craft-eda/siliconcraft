@@ -153,6 +153,8 @@ fn setup_arc(from: u16, to: u16) -> TimingArc {
 
 fn master(name: &str, pins: Vec<MasterPin>, arcs: Vec<TimingArc>) -> Master {
     Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: name.to_owned(),
         class: MasterClass::Core,
         size: Point { x: 460, y: 2720 },
@@ -258,6 +260,8 @@ fn libs_with(inv4: bool) -> LibSet {
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
     let lib = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: sc_db::library::RouteRules::default(),
         name: "lib".to_owned(),
         dbu_per_micron: 1000,

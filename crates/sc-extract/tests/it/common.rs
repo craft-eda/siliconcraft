@@ -52,6 +52,7 @@ pub fn metal_of(l: LayerId) -> Option<u8> {
 /// A layer with a pitch of 0.34 um and a width of 0.14 um on both axes.
 pub fn layer(name: &str, kind: LayerKind, dir: Option<Direction>, r: Option<f64>) -> Layer {
     Layer {
+        masks: None,
         name: name.into(),
         kind,
         direction: dir,
@@ -80,7 +81,11 @@ fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) 
         function: None,
         three_state: None,
         thresholds: PinThresholds::default(),
-        shapes: vec![Shape { layer: M1, rect }],
+        shapes: vec![Shape {
+            mask: None,
+            layer: M1,
+            rect,
+        }],
         pad: None,
         antenna: PinAntenna::default(),
         internal: Vec::new(),
@@ -91,6 +96,8 @@ fn master(name: &str, pin_name: &str, use_: PinUse, rect: Rect, footprint: u32) 
         pulse: sc_db::library::PinPulse::default(),
     };
     Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: name.into(),
         class: MasterClass::Core,
         size: pt(10, 10),
@@ -159,6 +166,7 @@ fn library(m1_pitch: Point) -> LibSet {
                 top: M2,
                 shapes: vec![
                     Shape {
+                        mask: None,
                         layer: M1,
                         rect: Rect {
                             lo: pt(-100, -100),
@@ -166,6 +174,7 @@ fn library(m1_pitch: Point) -> LibSet {
                         },
                     },
                     Shape {
+                        mask: None,
                         layer: M2,
                         rect: Rect {
                             lo: pt(-145, -115),
@@ -180,6 +189,8 @@ fn library(m1_pitch: Point) -> LibSet {
         ..RouteRules::default()
     };
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route,
         name: "ext".into(),
         dbu_per_micron: 1000,

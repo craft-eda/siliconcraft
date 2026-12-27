@@ -234,7 +234,7 @@ path = "crates/sc-io/testdata/lef/synth/*.lef"
 origin = "written"
 licence = "Apache-2.0"
 source = "written for the technology LEF reader tests"
-how = "hand-written technology LEFs: database units 2000 and 1000, LEF58_CORNERSPACING, cut spacing, via rules with enclosures, TOPOFSTACKONLY vias"
+how = "hand-written technology LEFs: database units 2000 and 1000, LEF58_CORNERSPACING, cut spacing, via rules with enclosures, TOPOFSTACKONLY vias; a two-mask technology and its cell LEF with invented values"
 
 [[data]]
 path = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules"

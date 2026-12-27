@@ -566,6 +566,7 @@ fn lef58_end_of_line_spacing_and_end_to_end() {
 fn metal_in_the_keep_out_of_a_line_end() {
     let t = tech(0, |r| {
         r[0].eol_keepout.push(EolKeepOut {
+            mask: None,
             eol_width: 120,
             backward: 0,
             side: 0,
@@ -648,6 +649,7 @@ fn classes(r: &mut sc_db::library::LayerRules, default: i32) {
         edge: None,
     };
     r.cut_spacing_tables.push(CutSpacingTable {
+        same_mask: false,
         default: Some(default),
         same: None,
         layer: None,

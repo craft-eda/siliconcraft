@@ -25,6 +25,7 @@ use sc_route::detailed::{
 /// per micron, library indexes 0 to 4.
 fn lib_layers() -> Vec<Layer> {
     let l = |name: &str, kind, direction| Layer {
+        masks: None,
         name: name.to_owned(),
         kind,
         direction,
@@ -1098,6 +1099,7 @@ fn a_layer_with_rect_only_and_other_rules_raises_no_note() {
 /// `li` (vertical), `mcon`, `m1` (horizontal), `v1`, `m2`, `v2`, `m3`: library indexes 0 to 6.
 fn tech7(f: impl FnOnce(&mut [LayerRules])) -> Tech {
     let l = |name: &str, kind, direction| Layer {
+        masks: None,
         name: name.to_owned(),
         kind,
         direction,

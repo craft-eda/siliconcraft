@@ -52,6 +52,8 @@ fn table(vars: &[u16], bits: u64) -> Function {
 
 fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
     Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: name.into(),
         class: MasterClass::Core,
         size: Point { x: 1, y: 1 },
@@ -217,6 +219,8 @@ pub fn libset() -> LibSet {
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: sc_db::library::RouteRules::default(),
         name: "opt".into(),
         dbu_per_micron: 1000,

@@ -16,8 +16,8 @@ use crate::{
     ConvexOnly, CornerKind, CornerSpacing, CornerSpacingRow, CutClass, CutClassRef, CutEdge,
     CutEnclosure, CutEnclosureKind, CutEnclosureWidth, CutSameKind, CutSpacingTable, CutTableEntry,
     CutTableLayer, CutTablePrl, EnclosureSide, EolEncloseCut, EolEndToEnd, EolKeepOut, EolLength,
-    EolParallelEdge, EolSpacing, ExceptEol, ExceptSame, Pitch, RectOnly, RightWayOnGridOnly,
-    SpacingTable, WidthTable,
+    EolParallelEdge, EolSpacing, ExceptEol, ExceptSame, KeepOutMask, LayerMaskShift, Pitch,
+    RectOnly, RightWayOnGridOnly, SpacingTable, WidthTable,
 };
 
 use super::super::{Bad, Frame, Reader, bad, clip};
@@ -137,6 +137,62 @@ enum On {
 }
 
 impl Reader<'_> {
+    /// The `LAYERMASKSHIFT layer1 [layer2 ...] [MACROCLASS class...] ;` statements of the
+    /// string value of the property `name`. `MACROCLASS` is a clause of the library property
+    /// only.
+    pub(crate) fn mask_shift(
+        &self,
+        name: &str,
+        v: Tok,
+        library: bool,
+    ) -> Result<Vec<LayerMaskShift>, Bad> {
+        if v.kind != Kind::Str {
+            return Err(bad(format!("`{name}` needs a string value"), v.span()));
+        }
+        let toks = tokens(self.sc.bytes(v), v.start + 1);
+        let c = &mut Cur::new(&toks, v.span());
+        let mut out = Vec::new();
+        while !c.done() {
+            if !self.c_eat(c, "LAYERMASKSHIFT") {
+                return Err(bad(format!("`{name}` expects `LAYERMASKSHIFT`"), c.here()));
+            }
+            let mut layers = Vec::new();
+            while !matches!(self.c_peek(c), None | Some(";" | "MACROCLASS")) {
+                layers.push(self.c_word(c)?);
+            }
+            if layers.is_empty() {
+                return Err(bad("`LAYERMASKSHIFT` needs a layer", c.here()));
+            }
+            let mut macro_classes = Vec::new();
+            if library && self.c_eat(c, "MACROCLASS") {
+                while matches!(
+                    self.c_peek(c),
+                    Some("RING" | "BLOCK" | "PAD" | "CORE" | "ENDCAP")
+                ) {
+                    macro_classes.push(self.c_word(c)?);
+                }
+                if macro_classes.is_empty() {
+                    return Err(bad(
+                        "`MACROCLASS` takes `RING`, `BLOCK`, `PAD`, `CORE` or `ENDCAP`",
+                        c.here(),
+                    ));
+                }
+            }
+            if !self.c_eat(c, ";") {
+                return Err(bad("`LAYERMASKSHIFT` is not closed by `;`", c.here()));
+            }
+            out.push(LayerMaskShift {
+                layers,
+                macro_classes,
+                span: v.span(),
+            });
+        }
+        if out.is_empty() {
+            return Err(bad(format!("`{name}` has no `LAYERMASKSHIFT`"), v.span()));
+        }
+        Ok(out)
+    }
+
     /// A `PROPERTY {name value} ... ;` statement of a layer.
     pub(crate) fn layer_property(&mut self, args: &[Tok], span: Span) -> Result<(), Bad> {
         if args.is_empty() || !args.len().is_multiple_of(2) {
@@ -550,10 +606,10 @@ impl Reader<'_> {
     /// [EXCEPTEOLSPACING eolSpacing]]] [EXCEPTSAMEMETAL] ;` (LEF/DEF 5.8 of November 2024
     /// p647 to p659; 6.0 p650 to p661, without `FORWARDGAP`).
     ///
-    /// The rule keeps the upper end of line width, the three extensions, `EXCEPTWITHIN` and
-    /// `CORNERONLY`. A clause that only narrows where the keep-out applies is lost with a note
+    /// The rule keeps the upper end of line width, the three extensions, `EXCEPTWITHIN`,
+    /// `CORNERONLY` and the mask clause. A clause that only narrows where the keep-out applies is lost with a note
     /// and the rule is kept, stricter than the reference: the lower width, the direction, the
-    /// `EXCEPT*` and mask clauses and `OTHEREOL`. `EXTRAFORWARDKEEPOUT` adds a window, so
+    /// `EXCEPT*` clauses and `OTHEREOL`. `EXTRAFORWARDKEEPOUT` adds a window, so
     /// without it the rule is weaker. `CLASS` makes a violation only when every rule of the
     /// class fails, and `FORWARDGAP` and `EXACTALIGNED` change the window in a way that is
     /// stricter for some layouts and weaker for others: a rule with one of these is lost.
@@ -599,9 +655,11 @@ impl Reader<'_> {
             }
         }
         let corner_only = self.c_eat(c, "CORNERONLY");
-        if corner_only {
-            self.keepout_except_from(c, &mut dropped)?;
-        }
+        let mask = if corner_only {
+            self.keepout_except_from(c, &mut dropped)?
+        } else {
+            None
+        };
         let at = c.here();
         if self.c_eat(c, "EXCEPTSAMEMETAL") {
             Self::lose(c, CTX, "EXCEPTSAMEMETAL", at)?;
@@ -626,55 +684,45 @@ impl Reader<'_> {
             forward,
             except_within,
             corner_only,
+            mask,
         });
         Ok(())
     }
 
     /// The clauses after `CORNERONLY` of a keep-out rule, from `EXCEPTFROM` on. The words that
     /// follow `EXCEPTFROM {BACKEDGE ... | FRONTEDGE}` may come in any order, each at most once.
-    fn keepout_except_from(&self, c: &mut Cur<'_>, dropped: &mut Option<Fail>) -> Result<(), Fail> {
+    /// Returns the mask clause.
+    fn keepout_except_from(
+        &self,
+        c: &mut Cur<'_>,
+        dropped: &mut Option<Fail>,
+    ) -> Result<Option<KeepOutMask>, Fail> {
         const CTX: &str = "LEF58_EOLKEEPOUT";
         let at = c.here();
         if !self.c_eat(c, "EXCEPTFROM") {
-            return Ok(());
+            return Ok(None);
         }
         Self::lose(c, CTX, "EXCEPTFROM", at)?;
         if !self.c_eat(c, "FRONTEDGE") {
             if !self.c_eat(c, "BACKEDGE") {
                 return Err(bad("expected `BACKEDGE` or `FRONTEDGE`", c.here()).into());
             }
-            let mut seen = Vec::new();
-            loop {
-                let at = c.here();
-                let Some(w) = self.c_peek(c).map(str::to_owned) else {
-                    break;
-                };
-                match w.as_str() {
-                    "FORWARDGAP" | "EXACTALIGNED" | "EXTRAFORWARDKEEPOUT" => {}
-                    _ => break,
-                }
-                Self::once(c, &mut seen, &w)?;
-                if w == "EXTRAFORWARDKEEPOUT" {
-                    self.c_num(c)?;
-                    self.c_num(c)?;
-                    Self::lose(c, CTX, "EXTRAFORWARDKEEPOUT", at)?;
-                } else {
-                    self.c_num(c)?;
-                    let name = if w == "FORWARDGAP" {
-                        "FORWARDGAP"
-                    } else {
-                        "EXACTALIGNED"
-                    };
-                    dropped.get_or_insert(Self::lost_fail(CTX, name, at));
-                }
-            }
+            self.keepout_back_edge(c, dropped)?;
         }
         let mut seen = Vec::new();
+        let mut mask: Option<KeepOutMask> = None;
         loop {
             let at = c.here();
             let Some(w) = self.c_peek(c).map(str::to_owned) else {
-                return Ok(());
+                return Ok(mask);
             };
+            // `MASK`, `DIFFMASK` and `SAMEMASK` are alternatives of one clause.
+            if mask.is_some() && matches!(w.as_str(), "MASK" | "DIFFMASK" | "SAMEMASK") {
+                return Err(Fail::Bad(bad(
+                    format!("`{w}` does not fit after another mask clause"),
+                    at,
+                )));
+            }
             match w.as_str() {
                 "OTHEREOL" => {
                     Self::once(c, &mut seen, &w)?;
@@ -685,18 +733,19 @@ impl Reader<'_> {
                 }
                 "MASK" => {
                     Self::once(c, &mut seen, &w)?;
-                    let num = c.here();
-                    // `maskNum` is a positive integer.
-                    if self.c_int(c)? == 0 {
-                        return Err(Fail::Bad(bad(
-                            "the mask number of `MASK` must be positive, got 0",
-                            num,
-                        )));
-                    }
-                    self.c_eat(c, "TWOSIDES");
-                    self.c_eat(c, "SAMEMASK");
+                    mask = Some(self.keepout_mask_number(c)?);
+                    continue;
                 }
-                "DIFFMASK" | "SAMEMASK" | "EXCEPTLINEENDGAP" => {
+                "DIFFMASK" | "SAMEMASK" => {
+                    Self::once(c, &mut seen, &w)?;
+                    mask = Some(if w == "DIFFMASK" {
+                        KeepOutMask::Different
+                    } else {
+                        KeepOutMask::Same
+                    });
+                    continue;
+                }
+                "EXCEPTLINEENDGAP" => {
                     Self::once(c, &mut seen, &w)?;
                 }
                 "EXCEPTSAMESIDEMETAL" | "EXCEPTNOOPPSIDEMETAL" => {
@@ -714,10 +763,61 @@ impl Reader<'_> {
                         self.c_eat(c, "FROMBELOW");
                     }
                 }
-                _ => return Ok(()),
+                _ => return Ok(mask),
             }
             Self::lose(c, CTX, &w, at)?;
         }
+    }
+
+    /// The clauses after `EXCEPTFROM BACKEDGE` of a keep-out rule, in any order.
+    fn keepout_back_edge(&self, c: &mut Cur<'_>, dropped: &mut Option<Fail>) -> Result<(), Fail> {
+        const CTX: &str = "LEF58_EOLKEEPOUT";
+        let mut seen = Vec::new();
+        loop {
+            let at = c.here();
+            let Some(w) = self.c_peek(c).map(str::to_owned) else {
+                break;
+            };
+            match w.as_str() {
+                "FORWARDGAP" | "EXACTALIGNED" | "EXTRAFORWARDKEEPOUT" => {}
+                _ => break,
+            }
+            Self::once(c, &mut seen, &w)?;
+            if w == "EXTRAFORWARDKEEPOUT" {
+                self.c_num(c)?;
+                self.c_num(c)?;
+                Self::lose(c, CTX, "EXTRAFORWARDKEEPOUT", at)?;
+            } else {
+                self.c_num(c)?;
+                let name = if w == "FORWARDGAP" {
+                    "FORWARDGAP"
+                } else {
+                    "EXACTALIGNED"
+                };
+                dropped.get_or_insert(Self::lost_fail(CTX, name, at));
+            }
+        }
+        Ok(())
+    }
+
+    /// The number and the words after `MASK` of a keep-out rule.
+    fn keepout_mask_number(&self, c: &mut Cur<'_>) -> Result<KeepOutMask, Fail> {
+        let num = c.here();
+        // `maskNum` is a positive integer.
+        let n = self.c_int(c)?;
+        if n == 0 {
+            return Err(Fail::Bad(bad(
+                "the mask number of `MASK` must be positive, got 0",
+                num,
+            )));
+        }
+        let two_sides = self.c_eat(c, "TWOSIDES");
+        let same_mask = self.c_eat(c, "SAMEMASK");
+        Ok(KeepOutMask::Number {
+            mask: n,
+            two_sides,
+            same_mask,
+        })
     }
 
     /// Notes that the clause `kw` of `ctx` is lost and that the rule is kept.
@@ -1033,6 +1133,7 @@ impl Reader<'_> {
             return Ok(());
         }
         let default = self.opt_num(c, "DEFAULT")?;
+        let same_mask = self.c_eat(c, "SAMEMASK");
         let same = if self.c_eat(c, "SAMENET") {
             Some(CutSameKind::Net)
         } else if self.c_eat(c, "SAMEMETAL") {
@@ -1191,6 +1292,7 @@ impl Reader<'_> {
         r.cut_spacing_tables.push(CutSpacingTable {
             default,
             same,
+            same_mask,
             layer,
             center_to_center,
             center_and_edge,

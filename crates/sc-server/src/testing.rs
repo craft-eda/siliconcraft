@@ -33,6 +33,8 @@ fn libset(dir: &Path) -> LibSet {
 
 fn bare_master() -> Master {
     Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: "BUF".into(),
         class: MasterClass::Core,
         size: Point { x: 100, y: 200 },
@@ -62,6 +64,8 @@ fn bare_master() -> Master {
 
 fn libset_of(dir: &Path, master: Master, layers: Vec<Layer>) -> LibSet {
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,
@@ -170,6 +174,7 @@ fn wired_pin(name: &str, direction: PinDirection, shapes: Vec<Rect>) -> MasterPi
         shapes: shapes
             .into_iter()
             .map(|rect| Shape {
+                mask: None,
                 layer: LayerId::new(0),
                 rect,
             })
@@ -194,6 +199,7 @@ fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
 
 fn tech_layer(name: &str, kind: LayerKind) -> Layer {
     Layer {
+        masks: None,
         name: name.into(),
         kind,
         direction: (kind == LayerKind::Routing).then_some(Direction::Horizontal),
@@ -580,6 +586,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         function: None,
         three_state: None,
         shapes: vec![Shape {
+            mask: None,
             layer: LayerId::new(0),
             rect: Rect::new(Point { x, y: 60 }, Point { x: x + 20, y: 140 }),
         }],
@@ -607,6 +614,8 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         ("NOR", 300, 200),
     ] {
         let mut m = Master {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             name: name.into(),
             class: if name == "BIGMACRO" {
                 MasterClass::Block
@@ -647,6 +656,8 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
     }
     let cells = u32::try_from(masters.len()).unwrap();
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: RouteRules::default(),
         name: "demo".into(),
         dbu_per_micron: 1000,
@@ -662,6 +673,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         source_units: None,
         inputs: Vec::new(),
         layers: vec![TechLayer {
+            masks: None,
             name: "met1".into(),
             kind: LayerKind::Routing,
             direction: Some(Direction::Horizontal),

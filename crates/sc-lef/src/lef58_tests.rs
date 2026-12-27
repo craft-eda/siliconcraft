@@ -9,7 +9,7 @@
 
 use crate::{
     AntennaRatio, ConvexOnly, CornerKind, CutClassRef, CutEdge, CutEnclosureKind, CutSameKind,
-    CutTableEntry, EnclosureSide, EolLength, ExactSpanLength, ExceptSame, LayerRules,
+    CutTableEntry, EnclosureSide, EolLength, ExactSpanLength, ExceptSame, KeepOutMask, LayerRules,
     RoutingSpacingTable, RoutingTableKind, SpacingTable, SpanAllowance, SpanLengthRow,
     SpanLengthTable, SpanRowEol, TwoWidthsRow,
 };
@@ -561,8 +561,10 @@ fn cut_spacing_table_is_row_major() {
         "LEF58_SPACINGTABLE",
         "SPACINGTABLE SAMEMASK CUTCLASS a a 0.1 0.1 ;",
     );
-    assert_eq!(r.cut_spacing_tables.len(), 0);
-    assert_eq!(notes(&d), note("LEF0003", "LEF58_SPACINGTABLE", "SAMEMASK"));
+    let [t] = &r.cut_spacing_tables[..] else {
+        panic!("{d:?}")
+    };
+    assert!(t.same_mask && d.is_empty(), "{d:?}");
     // The orthogonal form is the classic table.
     let (r, _) = cut(
         "LEF58_SPACINGTABLE",
@@ -1013,12 +1015,19 @@ fn keep_out_corner_clauses_are_noted_and_the_rule_is_kept() {
     );
     assert_eq!((k.except_within, k.corner_only), (Some((0.01, 0.02)), true));
     assert_eq!(
+        k.mask,
+        Some(KeepOutMask::Number {
+            mask: 2,
+            two_sides: true,
+            same_mask: true
+        })
+    );
+    assert_eq!(
         names(&d),
         [
             "EXCEPTFROM",
             "EXTRAFORWARDKEEPOUT",
             "OTHEREOL",
-            "MASK",
             "EXCEPTSAMESIDEMETAL",
             "EXCEPTNOOPPSIDEMETAL",
             "EXCEPTLINEENDSPACING",
@@ -1042,17 +1051,14 @@ fn keep_out_corner_clauses_are_noted_and_the_rule_is_kept() {
          EXCEPTLINEENDGAP OTHEREOL ; EOLKEEPOUT 0.2 EXTENSION 0 0 0 CORNERONLY EXCEPTFROM \
          FRONTEDGE SAMEMASK EOLWITHINCUT 0.1 FROMBELOW ;",
     );
-    assert_eq!(r.eol_keepout.len(), 2);
+    let masks: Vec<_> = r.eol_keepout.iter().map(|k| k.mask).collect();
+    assert_eq!(
+        masks,
+        [Some(KeepOutMask::Different), Some(KeepOutMask::Same)]
+    );
     assert_eq!(
         names(&d),
-        [
-            "EXCEPTFROM",
-            "DIFFMASK",
-            "EXCEPTLINEENDGAP",
-            "OTHEREOL",
-            "SAMEMASK",
-            "EOLWITHINCUT"
-        ]
+        ["EXCEPTFROM", "EXCEPTLINEENDGAP", "OTHEREOL", "EOLWITHINCUT"]
     );
     assert_eq!(d[0].payload["count"], 2);
 }

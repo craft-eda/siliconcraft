@@ -1291,6 +1291,8 @@ pub(in crate::def) mod tests {
 
     fn master(name: &str) -> Master {
         Master {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             name: name.to_owned(),
             class: MasterClass::Core,
             size: Point { x: 460, y: 2720 },
@@ -1353,6 +1355,7 @@ pub(in crate::def) mod tests {
     /// (class `CoreWelltap`, a supply pin).
     pub(in crate::def) fn libs() -> LibSet {
         let layer = |n: &str| Layer {
+            masks: None,
             name: n.to_owned(),
             kind: LayerKind::Routing,
             direction: Some(Direction::Horizontal),
@@ -1364,6 +1367,8 @@ pub(in crate::def) mod tests {
             via_r_kohm: None,
         };
         let lib = Library {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             route: sc_db::library::RouteRules {
                 vias: vec![sc_db::library::ViaDef {
                     name: "VIA12".to_owned(),

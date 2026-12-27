@@ -519,6 +519,23 @@ fn eol_keepout(r: &lef::EolKeepOut, f: &mut impl FnMut(f64) -> Dbu) -> db::EolKe
         forward: f(r.forward),
         except_within: r.except_within.map(|(a, b)| (f(a), f(b))),
         corner_only: r.corner_only,
+        mask: r.mask.map(keepout_mask),
+    }
+}
+
+fn keepout_mask(m: lef::KeepOutMask) -> db::KeepOutMask {
+    match m {
+        lef::KeepOutMask::Number {
+            mask,
+            two_sides,
+            same_mask,
+        } => db::KeepOutMask::Number {
+            mask,
+            two_sides,
+            same_mask,
+        },
+        lef::KeepOutMask::Different => db::KeepOutMask::Different,
+        lef::KeepOutMask::Same => db::KeepOutMask::Same,
     }
 }
 
@@ -579,6 +596,7 @@ fn cut_spacing_table(
     db::CutSpacingTable {
         default: opt(t.default, f),
         same: t.same.map(cut_same_kind),
+        same_mask: t.same_mask,
         layer: t.layer.as_ref().map(|l| db::CutTableLayer {
             layer: g(&l.layer),
             no_stack: l.no_stack,

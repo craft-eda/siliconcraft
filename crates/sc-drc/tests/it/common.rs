@@ -8,6 +8,7 @@ use sc_drc::{Class, Engine, Measure, Owner, Partition, Rule, Scope, Shape, Tech}
 /// `m1` (horizontal), `v1` (cut) and `m2` (vertical), all 100 wide, 1000 DBU per micron.
 pub fn layers() -> Vec<Layer> {
     let l = |name: &str, kind, direction| Layer {
+        masks: None,
         name: name.to_owned(),
         kind,
         direction,

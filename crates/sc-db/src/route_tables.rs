@@ -437,7 +437,11 @@ impl ViaDefTable {
                 .rects
                 .get(i)
                 .iter()
-                .map(|&(layer, rect)| crate::library::Shape { layer, rect })
+                .map(|&(layer, rect)| crate::library::Shape {
+                    mask: None,
+                    layer,
+                    rect,
+                })
                 .collect();
             return (!r.is_empty()).then_some(r);
         }

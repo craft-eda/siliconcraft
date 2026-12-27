@@ -7138,6 +7138,7 @@ mod tests {
 
         fn tech() -> Tech {
             let l = |name: &str, kind, direction| Layer {
+                masks: None,
                 name: name.to_owned(),
                 kind,
                 direction,
@@ -7217,6 +7218,7 @@ mod tests {
                 .layers
                 .iter()
                 .map(|x| Layer {
+                    masks: None,
                     name: x.name.clone(),
                     kind: x.kind,
                     direction: None,
@@ -7596,6 +7598,7 @@ mod queue_tests {
 
     fn tech() -> Tech {
         let l = |name: &str, kind, direction| Layer {
+            masks: None,
             name: name.to_owned(),
             kind,
             direction,
@@ -8004,6 +8007,7 @@ mod queue_tests {
     /// A technology whose `m1` has a convex corner spacing of 100 and no other rule.
     fn tech_corner() -> Tech {
         let l = |name: &str, kind, direction| Layer {
+            masks: None,
             name: name.to_owned(),
             kind,
             direction,

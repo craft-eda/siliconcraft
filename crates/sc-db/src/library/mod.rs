@@ -20,14 +20,15 @@ pub use io::{
 pub use model::{
     Aig, ArcKind, ClearPresetValue, ClockGate, ClockPass, DelayKind, DesignRules, Direction,
     DriverWaves, Family, Fit, FittedDelay, FnVar, Footprint, Foreign, Function, GateEdge, GateTest,
-    InputDigest, InputRole, InternalPowerArc, Layer, LayerKind, LeakageState, Library, Line,
-    MAX_TABLE_VARS, MAX_TREE_STAGES, Master, MasterBus, MasterClass, MasterFrame, MasterLowPower,
-    MasterPin, MinPeriod, MinPulseWidth, Nldm, OperatingCondition, PgType, PinDirection,
-    PinLowPower, PinPulse, PinRole, PinSupply, PinThresholds, PinUse, RefSlew, RefSlewSource,
-    RelatedPins, Repeater, RepeaterPins, RetentionCondition, ScanRoles, ScanSource, SdfCond,
-    SdfEdges, Sense, SeqKind, Sequential, Shape, Site, SiteClass, SlewFit, SourceUnits,
-    SpecialRole, Symmetry, Table, TableVar, Thresholds, TimingArc, WaveAbsent, WaveSource,
-    WireLoad, WireLoadRange, WireLoadSelection, WireLoads, cofactor_bits, ideal_tree_stages,
+    InputDigest, InputRole, InternalPowerArc, Layer, LayerKind, LayerMaskShift, LeakageState,
+    Library, Line, MAX_TABLE_VARS, MAX_TREE_STAGES, Master, MasterBus, MasterClass, MasterFrame,
+    MasterLowPower, MasterPin, MinPeriod, MinPulseWidth, Nldm, OperatingCondition, PgType,
+    PinDirection, PinLowPower, PinPulse, PinRole, PinSupply, PinThresholds, PinUse, RefSlew,
+    RefSlewSource, RelatedPins, Repeater, RepeaterPins, RetentionCondition, ScanRoles, ScanSource,
+    SdfCond, SdfEdges, Sense, SeqKind, Sequential, Shape, ShiftClass, Site, SiteClass, SlewFit,
+    SourceUnits, SpecialRole, Symmetry, Table, TableVar, Thresholds, TimingArc, WaveAbsent,
+    WaveSource, WireLoad, WireLoadRange, WireLoadSelection, WireLoads, cofactor_bits,
+    ideal_tree_stages,
 };
 pub use route::{
     CutSpacing, Enclosure, EnclosureSide, LayerRules, MAX_VIA_CUTS, MinEnclosedArea, MinStep,
@@ -39,9 +40,9 @@ pub use rules::{
     CornerSpacingRow, CutClass, CutClassRef, CutEdge, CutEnclosure, CutEnclosureKind,
     CutEnclosureWidth, CutSameKind, CutSpacingTable, CutTableEntry, CutTableLayer, CutTablePrl,
     EolEncloseCut, EolEndToEnd, EolKeepOut, EolLength, EolParallelEdge, EolSpacing,
-    ExactSpanLength, ExceptEol, ExceptSame, LayerArea, LayerRatio, MinSize, MinimumCut, NdrLayer,
-    NonDefaultRule, PinAntenna, PinAntennaModel, Pitch, RectOnly, RightWayOnGridOnly,
-    RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
-    SpanRowEol, WidthTable,
+    ExactSpanLength, ExceptEol, ExceptSame, KeepOutMask, LayerArea, LayerRatio, MinSize,
+    MinimumCut, NdrLayer, NonDefaultRule, PinAntenna, PinAntennaModel, Pitch, RectOnly,
+    RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow,
+    SpanLengthTable, SpanRowEol, WidthTable,
 };
 pub use table::lookup_grid;

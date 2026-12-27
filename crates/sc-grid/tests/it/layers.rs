@@ -17,6 +17,7 @@ use sc_grid::layers::routing_layers;
 
 fn layer(name: &str, direction: Direction, pitch: i32, offset: i32, width: i32) -> Layer {
     Layer {
+        masks: None,
         name: name.into(),
         kind: LayerKind::Routing,
         direction: Some(direction),
@@ -34,6 +35,8 @@ fn layer(name: &str, direction: Direction, pitch: i32, offset: i32, width: i32) 
 
 fn libs(layers: Vec<Layer>) -> LibSet {
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,

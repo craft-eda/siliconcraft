@@ -135,6 +135,26 @@ pub struct EolKeepOut<L = Dbu> {
     pub except_within: Option<(L, L)>,
     /// `CORNERONLY`: only the corners of the region count.
     pub corner_only: bool,
+    /// The mask clause; `None` when the rule has none.
+    pub mask: Option<KeepOutMask>,
+}
+
+/// `[MASK maskNum [TWOSIDES] [SAMEMASK] | DIFFMASK | SAMEMASK]` of a keep-out rule.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepOutMask {
+    /// `MASK maskNum`: the mask of the triggering wire.
+    Number {
+        /// `maskNum`.
+        mask: u32,
+        /// `TWOSIDES`: a different-mask wire on both sides.
+        two_sides: bool,
+        /// `SAMEMASK`.
+        same_mask: bool,
+    },
+    /// `DIFFMASK`: only objects of another mask.
+    Different,
+    /// `SAMEMASK`: only objects of the same mask.
+    Same,
 }
 
 /// `LEF58_CORNERSPACING`: `CORNERSPACING {CONVEXCORNER ... | CONCAVECORNER ...}
@@ -693,6 +713,8 @@ pub struct CutSpacingTable<L = Dbu, N = LayerId> {
     pub default: Option<L>,
     /// `SAMENET`, `SAMEMETAL` or `SAMEVIA`.
     pub same: Option<CutSameKind>,
+    /// `SAMEMASK`: only between cuts of one mask.
+    pub same_mask: bool,
     /// `LAYER`: a table between this cut layer and another.
     pub layer: Option<CutTableLayer<N>>,
     /// `CENTERTOCENTER` pairs.
@@ -1335,6 +1357,7 @@ impl<A: Copy> EolKeepOut<A> {
             forward: f(self.forward),
             except_within: self.except_within.map(|(a, b)| (f(a), f(b))),
             corner_only: self.corner_only,
+            mask: self.mask,
         }
     }
 }
@@ -1434,6 +1457,7 @@ impl<A: Copy, M> CutSpacingTable<A, M> {
         CutSpacingTable {
             default: opt(self.default, f),
             same: self.same,
+            same_mask: self.same_mask,
             layer: self.layer.as_ref().map(|l| CutTableLayer {
                 layer: g(&l.layer),
                 no_stack: l.no_stack,
@@ -1560,6 +1584,7 @@ mod tests {
             spacing2: None,
         };
         let t: CutSpacingTable = CutSpacingTable {
+            same_mask: false,
             default: Some(34),
             same: None,
             layer: None,

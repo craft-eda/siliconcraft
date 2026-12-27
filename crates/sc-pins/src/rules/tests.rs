@@ -25,6 +25,7 @@ fn tech(l: &[Layer]) -> PinTech<'_> {
 
 fn layer(name: &str, kind: LayerKind, direction: Option<Direction>, pitch: i32) -> Layer {
     Layer {
+        masks: None,
         name: name.into(),
         kind,
         direction,

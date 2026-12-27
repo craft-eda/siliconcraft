@@ -266,6 +266,7 @@ mod tests {
 
     fn layer(name: &str, kind: LayerKind, dir: Option<Direction>, r: f64, c: f64) -> Layer {
         Layer {
+            masks: None,
             name: name.to_owned(),
             kind,
             direction: dir,

@@ -52,8 +52,26 @@ pub struct Lef {
     pub via_rules: Vec<ViaRule>,
     /// Non-default rules, in file order.
     pub non_default_rules: Vec<NonDefault>,
+    /// `FIXEDMASK`: no mask shifting; every macro of the database keeps its masks (LEF/DEF
+    /// 6.0 p14).
+    pub fixed_mask: bool,
+    /// The `LAYERMASKSHIFT` statements of the library property `LEF58_LAYERMASKSHIFT`
+    /// (`LEF_CDN_LAYERMASKSHIFT`), in file order.
+    pub mask_shift: Vec<LayerMaskShift>,
     /// The length of the file in bytes, which bounds what may be made from it.
     pub bytes: u64,
+}
+
+/// `LAYERMASKSHIFT layer1 [layer2 ...] [MACROCLASS {RING | BLOCK | PAD | CORE | ENDCAP}...] ;`
+/// of the library property: the layers on which a mask may be shifted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerMaskShift {
+    /// The layer names.
+    pub layers: Vec<String>,
+    /// The `MACROCLASS` words; empty for every class.
+    pub macro_classes: Vec<String>,
+    /// The `PROPERTYDEFINITIONS` statement of the value.
+    pub span: Span,
 }
 
 /// The `BUSBITCHARS` value when the statement is absent (LEF/DEF 5.7, p15).
@@ -120,6 +138,9 @@ pub struct Layer {
     pub edge_capacitance: Option<f64>,
     /// Plain `RESISTANCE` on a `CUT` layer.
     pub cut_resistance: Option<f64>,
+    /// `MASK maskNum`: how many masks the layer uses, at least 2; `None` without the
+    /// statement (LEF/DEF 6.0 p108).
+    pub masks: Option<u32>,
     /// The routing rules, in microns, with layers by name.
     pub rules: LayerRules,
     /// The oxide model of the last `ANTENNAMODEL` statement, 1 to 32.
@@ -168,6 +189,11 @@ pub struct Macro {
     pub obs: Vec<Shape>,
     /// Obstruction polygons, in file order.
     pub obs_polygons: Vec<PolygonShape>,
+    /// `FIXEDMASK`: the macro allows no mask shifting (LEF/DEF 6.0 p23).
+    pub fixed_mask: bool,
+    /// The layers of the macro property `LEF58_LAYERMASKSHIFT`, as written; each span is that of
+    /// the property.
+    pub mask_shift: Vec<Spanned<String>>,
     /// The `PROPERTY` statements as (name, value) pairs, in file order. A string value is
     /// stored without its quotes.
     pub properties: Vec<(String, String)>,
@@ -231,6 +257,8 @@ pub struct Shape {
     /// The mask of `RECT MASK maskNum`, as written; `None` when the shape names none
     /// (LEF/DEF 5.8 What's New p10, Macro Layer Geometries Support Masks).
     pub mask: Option<u32>,
+    /// True for a shape of an obstruction `LAYER` with a `SPACING` clause.
+    pub spacing_override: bool,
     /// The `RECT` statement.
     pub span: Span,
 }
@@ -244,6 +272,8 @@ pub struct PolygonShape {
     pub points: Vec<(f64, f64)>,
     /// The mask of `POLYGON MASK maskNum`, as written; `None` when the shape names none.
     pub mask: Option<u32>,
+    /// True for a shape of an obstruction `LAYER` with a `SPACING` clause.
+    pub spacing_override: bool,
     /// The `POLYGON` statement.
     pub span: Span,
 }
@@ -272,12 +302,30 @@ pub struct Via {
 pub struct ViaLayer {
     /// The layer name.
     pub name: String,
-    /// `RECT` shapes: `[x1, y1, x2, y2]` as written.
-    pub rects: Vec<[f64; 4]>,
-    /// `POLYGON` shapes: the points as written.
-    pub polygons: Vec<Vec<(f64, f64)>>,
+    /// `RECT` shapes, in file order.
+    pub rects: Vec<ViaRect>,
+    /// `POLYGON` shapes, in file order.
+    pub polygons: Vec<ViaPolygon>,
     /// The `LAYER` statement.
     pub span: Span,
+}
+
+/// `RECT [MASK maskNum] pt pt` of a fixed via.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViaRect {
+    /// `[x1, y1, x2, y2]` as written.
+    pub rect: [f64; 4],
+    /// The mask, as written; `None` when the shape names none.
+    pub mask: Option<u32>,
+}
+
+/// `POLYGON [MASK maskNum] pt pt pt ...` of a fixed via.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViaPolygon {
+    /// The points as written.
+    pub points: Vec<(f64, f64)>,
+    /// The mask, as written; `None` when the shape names none.
+    pub mask: Option<u32>,
 }
 
 /// The parameters of a generated via, as written.

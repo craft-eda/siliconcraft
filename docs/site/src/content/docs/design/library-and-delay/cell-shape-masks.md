@@ -4,16 +4,30 @@ title: Masks and spacing of cell shapes
 
 ## Decision
 
-The LEF reader reads every `RECT` and `POLYGON` of a macro pin port or obstruction, with or without `MASK maskNum` [@lefdef60, p. 49]. The mask number is part of the LEF model (`sc_lef::Shape::mask` and `PolygonShape::mask`, `None` when the shape names none). The compiled library does not store it: a shape of a pin or an obstruction is a layer and a rectangle (`sc_db::library::Shape`), and the library build drops the mask and gives the note `LB0166`, once for pin shapes and once for obstruction shapes in a build, with the count.
+The compiled library keeps the mask data of the LEF files: the mask count of each layer, the mask of each pin, obstruction and fixed via shape, `FIXEDMASK`, the layer mask shift statements and the mask clauses of the rules it reads [@lefdef60, p. 49; @lefdef58wn, pp. 9 to 11]. The fields are listed on the [LEF page](/formats/lef/#masks) and in the library format of `sc-db`. Nothing places, routes, checks or colours by them; the router warning `DB0041` and the checker note `DRC0101` name what a technology holds and they do not honour.
+
+- **A field of the shape.** `Shape::mask` is part of every library shape, not a side list by index, so a shape and its mask cannot come apart when shapes are copied, sorted or filtered.
+- **No mask is a value.** A shape without `MASK` is `None`. It is not mask 1: the reference leaves the mask of such a shape open, so a later colouring step must still choose it.
+- **One mask without `MASK` on the layer.** A layer without the statement has one mask, so `MASK 1` is legal on it and a higher number is an error (`LB0170`). The library load rejects the same data.
+- **`FIXEDMASK`.** A shape without a mask that the macro may not shift is a warning (`LB0171`), not an error: the reference says the shapes should all have a mask [@lefdef60, p. 23]. A layer named by a mask shift statement for the macro is exempt, and so is an obstruction with its own `SPACING`. The library statement covers the macros of its `MACROCLASS` classes, and every macro without the clause.
+- **Fixed via cuts.** The cuts of a fixed via all have a mask or none does (`LB0172`) [@lefdef60, p. 88].
+- **A rule with a mask clause is not an unconditional rule.** The cut class table with `SAMEMASK` is stored with the flag and not checked. A keep-out rule with `MASK`, `DIFFMASK` or `SAMEMASK` is checked on wires of every mask, which is stricter than the reference, and the checker says so.
 
 `LAYER layerName SPACING minSpacing` and `LAYER layerName DESIGNRULEWIDTH value` in an `OBS` give the spacing that other shapes keep to the obstruction [@lefdef60, p. 49]. The library has no place for an obstruction spacing, so the reader skips the clause and its value with the folded note `LEF0003` (context `OBS LAYER`). The shapes after the clause are kept. On a pin port layer both clauses are an error before LEF 6.0 and are skipped with `LEF0010` in a 6.0 file.
 
 ## Evidence
 
-- The mask clause is part of the 5.8 syntax of the layer geometries of a macro [@lefdef58wn, p. 10], so a file that uses it is a valid file and the mask cannot be an error.
-- Nothing in the library reads a mask: the router, the placement legaliser, the pin access and the GDS writer take layers and rectangles. A mask field on `Shape` would change the library encoding and every consumer for a value none of them uses.
-- Tests: `masked_shapes_keep_geometry_and_mask` and `obstruction_spacing_is_ignored_with_a_note_and_keeps_the_shapes` (`sc-lef`) assert the geometry, the mask and the note; `masked_shapes_are_stored_without_the_mask_and_noted_once_per_kind` (`sc-libbuild`) asserts the stored shapes and the counts of `LB0166`.
+- The mask clauses are part of the 5.8 syntax of layers, macros and vias [@lefdef58wn, pp. 9 to 11].
+- A mask is a field of each shape in the encoding, one byte for a shape without a mask.
+- Tests: `crates/sc-libbuild/tests/it/masks.rs` builds the synthetic two-mask technology (`crates/sc-io/testdata/lef/synth/two_mask_*.lef`, invented values), asserts every stored mask after a round trip through the file, and each diagnostic; `crafted_masks_rejected` (`sc-db`) asserts that the load rejects each bad value.
 
 ## Revisit when
 
-A tool of the flow reads masks: a mask-aware pin access, a router that colours, or a checker of same-mask spacing. The mask is then a field of the library shape, with the format page changed in place, and `LB0166` goes. An obstruction spacing is stored when the router or the checker honours it.
+A tool of the flow reads masks: a mask-aware pin access, a router that colours, or a checker of same-mask spacing. That tool then takes its names off the lists of `DB0041` and `DRC0101`. An obstruction spacing is stored when the router or the checker honours it.
+
+## Extension points
+
+| Point | Interface |
+|---|---|
+| Masks of tracks, routed wires and vias | The same mask numbers against `Layer::mask_count` |
+| Same-mask checks and colouring | `Shape::mask` with `None` as the value to choose; `fixed_mask` and `mask_shift` say what may move |

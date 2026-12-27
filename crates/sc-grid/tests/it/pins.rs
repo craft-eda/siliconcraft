@@ -19,6 +19,7 @@ use sc_grid::tiles::TileGrid;
 
 fn layer(name: &str, direction: Direction, pitch: i32, width: i32) -> Layer {
     Layer {
+        masks: None,
         name: name.into(),
         kind: LayerKind::Routing,
         direction: Some(direction),
@@ -63,6 +64,8 @@ fn pin(name: &str, use_: PinUse, shapes: Vec<Shape>) -> MasterPin {
 
 fn master(name: &str, size: i32, pins: Vec<MasterPin>) -> Master {
     Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: name.into(),
         class: MasterClass::Block,
         size: Point { x: size, y: size },
@@ -99,6 +102,7 @@ fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
 /// signal pin on met1.
 fn libs() -> LibSet {
     let on = |l: u32, r: Rect| Shape {
+        mask: None,
         layer: LayerId::new(l),
         rect: r,
     };
@@ -128,6 +132,8 @@ fn libs() -> LibSet {
         )],
     );
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,

@@ -1,0 +1,66 @@
+# Hand-written cell LEF for two_mask_tech.lef. Every value is invented.
+VERSION 5.8 ;
+BUSBITCHARS "[]" ;
+DIVIDERCHAR "/" ;
+
+# A core cell whose masks are fixed: every shape on m1, via1 and m2 names one.
+MACRO fixed
+  CLASS CORE ;
+  FIXEDMASK ;
+  SIZE 0.6 BY 1.0 ;
+  SITE unit ;
+  PIN A
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER m1 ;
+        RECT MASK 1 0.05 0.1 0.15 0.3 ;
+        POLYGON MASK 2 0.25 0.1 0.35 0.1 0.35 0.3 0.25 0.3 ;
+    END
+  END A
+  PIN Y
+    DIRECTION OUTPUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER m2 ;
+        RECT MASK 2 0.45 0.1 0.55 0.3 ;
+      LAYER m3 ;
+        RECT 0.1 0.4 0.5 0.6 ;
+    END
+  END Y
+  OBS
+    LAYER m1 ;
+      RECT MASK 1 0.05 0.7 0.15 0.9 ;
+    LAYER via1 ;
+      RECT MASK 2 0.25 0.7 0.3 0.75 ;
+    LAYER m2 SPACING 0.1 ;
+      RECT 0.45 0.7 0.55 0.9 ;
+  END
+END fixed
+
+# No FIXEDMASK: a shape without a mask stays without one. The macro may shift m1.
+MACRO free
+  CLASS CORE ;
+  SIZE 0.6 BY 1.0 ;
+  SITE unit ;
+  PROPERTY LEF58_LAYERMASKSHIFT "LAYERMASKSHIFT m1 via1 ;" ;
+  PIN A
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER m1 ;
+        RECT 0.05 0.1 0.15 0.3 ;
+        RECT MASK 2 0.25 0.1 0.35 0.3 ;
+    END
+  END A
+  PIN Y
+    DIRECTION OUTPUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER m2 ;
+        RECT 0.45 0.1 0.55 0.3 ;
+    END
+  END Y
+END free
+
+END LIBRARY

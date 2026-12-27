@@ -161,6 +161,8 @@ fn the_rule_on_a_cut_layer_is_a_note_that_names_the_layer_kind() {
 /// A library set whose layers are those of the tests.
 fn libs() -> LibSet {
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,

@@ -168,6 +168,7 @@ mod tests {
             shapes: shapes
                 .into_iter()
                 .map(|rect| Shape {
+                    mask: None,
                     layer: LayerId::new(0),
                     rect,
                 })
@@ -190,6 +191,8 @@ mod tests {
     /// `bare` has none.
     fn libs() -> crate::LibSet {
         let master = Master {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             name: "C".into(),
             class: MasterClass::Core,
             size: Point { x: 460, y: 2720 },
@@ -222,6 +225,8 @@ mod tests {
             low_power: crate::library::MasterLowPower::default(),
         };
         let library = Library {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             route: RouteRules::default(),
             name: "t".into(),
             dbu_per_micron: 1000,
@@ -237,6 +242,7 @@ mod tests {
             source_units: None,
             inputs: Vec::new(),
             layers: vec![Layer {
+                masks: None,
                 name: "M1".into(),
                 kind: LayerKind::Routing,
                 direction: Some(Direction::Horizontal),

@@ -1028,6 +1028,8 @@ fn icg_set() -> LibSet {
     let masters: Vec<Master> = cells
         .into_iter()
         .map(|(name, pins)| Master {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             name: name.to_owned(),
             class: MasterClass::Core,
             size: Point { x: 460, y: 2720 },
@@ -1127,6 +1129,8 @@ fn icg_set() -> LibSet {
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: sc_db::library::RouteRules::default(),
         name: "cells".to_owned(),
         dbu_per_micron: 1000,

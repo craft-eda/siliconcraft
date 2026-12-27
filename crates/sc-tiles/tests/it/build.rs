@@ -29,6 +29,7 @@ fn libset() -> LibSet {
         function: None,
         three_state: None,
         shapes: vec![Shape {
+            mask: None,
             layer: LayerId::new(0),
             rect: Rect::new(Point { x: 10, y: 20 }, Point { x: 30, y: 60 }),
         }],
@@ -45,6 +46,8 @@ fn libset() -> LibSet {
         pulse: Default::default(),
     };
     let master = Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: "CELL".into(),
         class: MasterClass::Core,
         size: CELL,
@@ -82,6 +85,8 @@ fn libset() -> LibSet {
     tiny.name = "TINY".into();
     tiny.pins[0].shapes[0].rect = Rect::new(Point { x: 10, y: 10 }, Point { x: 12, y: 12 });
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: sc_db::library::RouteRules::default(),
         name: "t".into(),
         dbu_per_micron: 1000,
@@ -97,6 +102,7 @@ fn libset() -> LibSet {
         source_units: None,
         inputs: Vec::new(),
         layers: vec![sc_db::library::Layer {
+            masks: None,
             name: "met1".into(),
             kind: sc_db::library::LayerKind::Routing,
             direction: Some(sc_db::library::Direction::Horizontal),

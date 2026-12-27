@@ -23,6 +23,7 @@ pub(crate) fn tech() -> Tech {
 /// [`tech`] with what `f` sets in the rules.
 fn tech_with(f: impl FnOnce(&mut [LayerRules])) -> Tech {
     let l = |name: &str, kind, direction| Layer {
+        masks: None,
         name: name.to_owned(),
         kind,
         direction,

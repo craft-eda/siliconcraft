@@ -278,6 +278,7 @@ mod tests {
 
     fn shape(x: i32) -> Shape {
         Shape {
+            mask: None,
             layer: LayerId::new(0),
             rect: Rect {
                 lo: Point { x, y: 0 },
@@ -329,6 +330,8 @@ mod tests {
         pins.sort_by(|a, b| a.name.cmp(&b.name));
         // `Y` sorts after `A` and `B`, so the input is pin 0.
         Master {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             name: name.to_string(),
             class: MasterClass::Core,
             size: Point { x: width, y: 100 },

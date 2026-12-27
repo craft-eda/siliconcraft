@@ -91,7 +91,11 @@ pub fn via_shapes(d: &Design, libs: &LibSet) -> (Vec<ViaShapes>, Vec<ViaShapes>)
                     .rects
                     .get(i)
                     .iter()
-                    .map(|&(layer, rect)| LibShape { layer, rect })
+                    .map(|&(layer, rect)| LibShape {
+                        mask: None,
+                        layer,
+                        rect,
+                    })
                     .collect();
                 return (!r.is_empty()).then(|| keep(&r));
             }

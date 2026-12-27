@@ -261,7 +261,11 @@ fn via_shapes(d: &Design, libs: &LibSet, slot: &[Option<u32>]) -> (Vec<ViaShapes
                     .rects
                     .get(i)
                     .iter()
-                    .map(|&(layer, rect)| Shape { layer, rect })
+                    .map(|&(layer, rect)| Shape {
+                        mask: None,
+                        layer,
+                        rect,
+                    })
                     .collect();
                 return (!r.is_empty()).then(|| keep(&r));
             }

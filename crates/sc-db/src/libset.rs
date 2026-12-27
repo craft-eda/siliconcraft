@@ -431,6 +431,8 @@ pub(crate) mod testlib {
         let masters: Vec<Master> = names
             .iter()
             .map(|n| Master {
+                fixed_mask: false,
+                mask_shift: Vec::new(),
                 name: (*n).to_owned(),
                 class: MasterClass::Core,
                 size: Point { x: 460, y: 2720 },
@@ -461,6 +463,8 @@ pub(crate) mod testlib {
             .map(|i| sc_core::id::LibCellId::new(u32::try_from(i).unwrap()))
             .collect();
         Library {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             route: crate::library::RouteRules::default(),
             name: name.to_owned(),
             dbu_per_micron: 1000,
@@ -478,6 +482,7 @@ pub(crate) mod testlib {
             layers: layers
                 .iter()
                 .map(|l| Layer {
+                    masks: None,
                     name: (*l).to_owned(),
                     kind: LayerKind::Routing,
                     direction: Some(Direction::Horizontal),

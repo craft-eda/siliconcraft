@@ -60,7 +60,7 @@ pub(crate) fn libset() -> LibSet {
     ];
     let masters: Vec<Master> = cells
         .iter()
-        .map(|(n, pins)| Master {
+        .map(|(n, pins)| Master { fixed_mask: false, mask_shift: Vec::new(), 
             name: (*n).to_owned(),
             class: MasterClass::Core,
             size: Point { x: 460, y: 2720 },
@@ -97,7 +97,7 @@ io: None,
             low_power: sc_db::library::MasterLowPower::default(),
         })
         .collect();
-    let lib = Library {
+    let lib = Library { fixed_mask: false, mask_shift: Vec::new(), 
         route: sc_db::library::RouteRules::default(),
         name: "t".to_owned(),
         dbu_per_micron: 1000,

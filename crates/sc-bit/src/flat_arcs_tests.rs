@@ -68,6 +68,8 @@ fn arc(from: u16, to: u16, kind: ArcKind) -> TimingArc {
 
 fn master_of(name: &str, has_liberty: bool, pins: Vec<MasterPin>, arcs: Vec<TimingArc>) -> Master {
     Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: name.into(),
         class: MasterClass::Block,
         size: Point { x: 1, y: 1 },
@@ -319,6 +321,8 @@ fn libs() -> LibSet {
         master("STUB", false, None, Vec::new()),
     ];
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: sc_db::library::RouteRules::default(),
         name: "arcs".into(),
         dbu_per_micron: 1000,

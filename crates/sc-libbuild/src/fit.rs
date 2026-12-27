@@ -1413,6 +1413,8 @@ mod tests {
 
     fn lib_of(masters: Vec<Master>) -> Library {
         Library {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             route: sc_db::library::RouteRules::default(),
             name: "t".into(),
             dbu_per_micron: 1000,

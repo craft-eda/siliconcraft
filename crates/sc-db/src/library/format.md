@@ -174,6 +174,22 @@ layer are in `LayerRules.antenna`, one entry per oxide model.
 each list has one value per layer, the oxide models are 1 to 32 and distinct, and that the
 thickness is not negative.
 
+# Mask data
+
+A mask number is the `MASK maskNum` of the LEF. `Layer.masks` is the number of masks of a layer,
+at least 2, and `None` for a layer without the statement, which has one mask. `Shape.mask` is the
+mask of a shape of a pin, an obstruction or a via, from 1 to the count of its layer; `None` is a
+shape with no mask, which is not mask 1. `Library.fixed_mask` and `Master.fixed_mask` are
+`FIXEDMASK` of the library and of the macro. `Library.mask_shift` holds the library
+`LAYERMASKSHIFT` statements (layers and `MACROCLASS` classes) and `Master.mask_shift` the layers of
+the macro property, ascending. The mask clauses of rules are `EolKeepOut.mask`,
+`CutSpacingTable.same_mask` and the fields of the routing spacing tables.
+
+`validate` rejects a layer count below 2; a mask of a shape or of a rule that is 0 or above the
+count of its layer; a fixed via with masks on some of its cuts only; a shift statement without a
+layer or with a layer out of range; and a macro shift list out of range or not ascending. It
+allocates nothing by a count of the file.
+
 # Routing spacing tables
 
 `LayerRules.routing_spacing_tables` holds the `LEF58_SPACINGTABLE` tables of a routing layer, in

@@ -354,6 +354,14 @@ impl Tech {
                 }
             };
             let routing = l.kind == LayerKind::Routing;
+            // Shapes have no mask here.
+            if l.masks.is_some() {
+                skip("MASK (the masks of the layer)");
+            }
+            if r.eol_keepout.iter().any(|k| k.mask.is_some()) {
+                // The rule is checked, on wires of every mask.
+                skip("LEF58_EOLKEEPOUT MASK, DIFFMASK or SAMEMASK (the mask part)");
+            }
             let mut t = LayerTech {
                 name: l.name.clone(),
                 kind: l.kind,
@@ -479,6 +487,8 @@ impl Tech {
                     || c.same == Some(CutSameKind::Via)
                 {
                     skip("LEF58_SPACINGTABLE clause");
+                } else if c.same_mask {
+                    skip("LEF58_SPACINGTABLE CUTCLASS with SAMEMASK");
                 } else {
                     t.cut_tables.push(c.clone());
                 }

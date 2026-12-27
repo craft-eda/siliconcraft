@@ -1,6 +1,7 @@
 //! The integration tests of `sc-lef`: one binary, one module per test file.
 
 mod keywords;
+mod masks;
 mod sram_macros;
 mod tech_rules;
 

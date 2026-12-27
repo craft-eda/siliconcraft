@@ -205,6 +205,8 @@ pub(crate) fn pin(name: &str, dir: PinDirection, function: Option<Function>) -> 
 
 pub(crate) fn master(name: &str, area: f64, pins: Vec<MasterPin>) -> Master {
     Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: name.into(),
         class: MasterClass::Core,
         size: Point { x: 1, y: 1 },
@@ -298,6 +300,8 @@ fn libset(mut masters: Vec<Master>) -> LibSet {
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: sc_db::library::RouteRules::default(),
         name: "built".into(),
         dbu_per_micron: 1000,

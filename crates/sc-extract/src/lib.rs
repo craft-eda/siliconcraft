@@ -662,6 +662,7 @@ mod tests {
 
     fn layer(dir: Option<Direction>, pitch: (i32, i32), width: i32) -> Layer {
         Layer {
+            masks: None,
             name: "m".into(),
             kind: LayerKind::Routing,
             direction: dir,

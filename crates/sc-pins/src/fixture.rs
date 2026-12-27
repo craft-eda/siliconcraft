@@ -30,6 +30,7 @@ pub(crate) fn die() -> Rect {
 
 fn layer(name: &str, direction: Direction) -> Layer {
     Layer {
+        masks: None,
         name: name.into(),
         kind: LayerKind::Routing,
         direction: Some(direction),

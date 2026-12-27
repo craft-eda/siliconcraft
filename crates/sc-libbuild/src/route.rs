@@ -408,17 +408,31 @@ fn via(t: &Tech<'_>, tech: &Lef, v: &Via, ctx: &mut Ctx) -> Option<ViaDef> {
             continue;
         };
         ids.push(id);
+        let layer = &t.layers[id.index()];
         for r in &l.rects {
+            let at = l.span.loc(t.file);
+            crate::masks::check(r.mask, layer, &owner, at, ctx);
             shapes.push(Shape {
                 layer: id,
-                rect: t.rect(*r, l.span, &format!("{owner} RECT"), ctx),
+                rect: t.rect(r.rect, l.span, &format!("{owner} RECT"), ctx),
+                mask: r.mask,
             });
         }
         for p in &l.polygons {
             let what = format!("{owner} POLYGON");
-            let pts: Vec<Point> = p.iter().map(|&q| t.pt(q, l.span, &what, ctx)).collect();
+            let at = l.span.loc(t.file);
+            crate::masks::check(p.mask, layer, &owner, at, ctx);
+            let pts: Vec<Point> = p
+                .points
+                .iter()
+                .map(|&q| t.pt(q, l.span, &what, ctx))
+                .collect();
             if let Some(rs) = rects_of_polygon(&pts) {
-                shapes.extend(rs.into_iter().map(|rect| Shape { layer: id, rect }));
+                shapes.extend(rs.into_iter().map(|rect| Shape {
+                    layer: id,
+                    rect,
+                    mask: p.mask,
+                }));
             } else {
                 ctx.emit(
                     LB0066,
@@ -453,7 +467,7 @@ fn via(t: &Tech<'_>, tech: &Lef, v: &Via, ctx: &mut Ctx) -> Option<ViaDef> {
     } else {
         per_cut(t, ctx, v.span, t.cut_r(cut), cuts)
     };
-    Some(ViaDef {
+    let def = ViaDef {
         name: v.name.clone(),
         default: v.default,
         bottom,
@@ -462,7 +476,9 @@ fn via(t: &Tech<'_>, tech: &Lef, v: &Via, ctx: &mut Ctx) -> Option<ViaDef> {
         shapes,
         r_kohm,
         generated: None,
-    })
+    };
+    crate::masks::via_cuts(&def, v.span.loc(t.file), ctx);
+    Some(def)
 }
 
 /// The resistance of `cuts` cuts in parallel, each of `r` kOhm; the reference gives the via
@@ -850,6 +866,7 @@ END LIBRARY
         // Two cuts of 6 ohm in parallel.
         assert_eq!(fixed.r_kohm, Some(0.003));
         assert!(fixed.shapes.contains(&Shape {
+            mask: None,
             layer: m1,
             rect: r(-100, -100, 300, 100)
         }));
@@ -861,6 +878,7 @@ END LIBRARY
         assert_eq!(
             made.shapes[0],
             Shape {
+                mask: None,
                 layer: m1,
                 rect: r(-160, -70, 160, 70)
             }

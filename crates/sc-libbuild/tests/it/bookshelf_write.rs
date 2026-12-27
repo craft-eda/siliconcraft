@@ -601,11 +601,19 @@ fn lef_like(shapes_a: Vec<Rect>, shapes_y: Vec<Rect>) -> Design {
         .map_or(sc_core::id::LayerId::new(0), |s| s.layer);
     cell.pins[0].shapes = shapes_a
         .into_iter()
-        .map(|rect| Shape { layer, rect })
+        .map(|rect| Shape {
+            mask: None,
+            layer,
+            rect,
+        })
         .collect();
     cell.pins[1].shapes = shapes_y
         .into_iter()
-        .map(|rect| Shape { layer, rect })
+        .map(|rect| Shape {
+            mask: None,
+            layer,
+            rect,
+        })
         .collect();
     let set = LibSet::from_libraries(
         "tt",

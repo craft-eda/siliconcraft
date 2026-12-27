@@ -112,6 +112,7 @@ To add a term, open a `docs(glossary):` commit that adds it in alphabetical orde
 | Live attach | Connecting a GUI to a running headless session to follow snapshots and event streams without blocking the engine. | `rpc` |
 | Logic optimisation job | The logic between the cut points of one module or datapath region, exported as an AIGER file; the stage `logic_opt` exports the whole module as one job to count its gates. | `sc_bit::aiger::module_job` |
 | Machine class | A set of machines that run with the same identity tuple. | |
+| Mask number | The mask of multi-patterning a shape is assigned to (LEF `MASK maskNum`), from 1 to the mask count of its layer. A shape without one has no mask, which is not mask 1. | `db::library::Shape` |
 | Macro array | The macros under a hierarchy path laid out as islands of rows and columns, relative to their floorplan block or to the die, in a floorplan constraint file. | `sc_blocks::MacroArray` |
 | Manifest | The table at the end of a checkpoint that lists every section with one blake3 hash per chunk, and whose own hash in the header identifies the checkpoint content. | `db::checkpoint::Manifest` |
 | Metric | A named numeric value recorded per step or per iteration in `metrics.parquet`. | `api::event::Metric` |

@@ -512,15 +512,18 @@ pub const LB0163: Code = Code::note("LB0163");
 pub const LB0164: Code = Code::error("LB0164");
 /// A gzip-compressed Liberty or LEF input does not decompress.
 pub const LB0165: Code = Code::error("LB0165");
-/// A pin or obstruction shape names a mask (`RECT MASK`, `POLYGON MASK`); the shape is
-/// stored without it.
-pub const LB0166: Code = Code::note("LB0166");
 /// A `wire_load` or `wire_load_selection` group has other values in another Liberty file.
 pub const LB0167: Code = Code::error("LB0167");
 /// A later Liberty file gives another `default_wire_load` or `default_wire_load_mode`.
 pub const LB0168: Code = Code::note("LB0168");
 /// The resistance of a wire-load model of a further Liberty file has no comparable unit.
 pub const LB0169: Code = Code::warning("LB0169");
+/// A shape or a rule names a mask above the mask count of its layer.
+pub const LB0170: Code = Code::error("LB0170");
+/// A `FIXEDMASK` macro has a shape without `MASK` on a layer with several masks.
+pub const LB0171: Code = Code::warning("LB0171");
+/// A fixed via has masks on some of its cuts only.
+pub const LB0172: Code = Code::error("LB0172");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1750,11 +1753,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An input file of the build starts with the gzip magic bytes (1f 8b), so it is read as gzip, and the stream is damaged: a bad header, a failed checksum or length check, bad compressed data, or a file that ends before the end of the stream. The message names the file and what the decoder found. A file is taken as gzip by its first two bytes, never by its name, and all its members are read one after the other. The file is not read as plain text and no library is built. Compress the file again from its source. Severity: error.",
     },
     CodeInfo {
-        code: LB0166,
-        summary: "mask of a pin or obstruction shape is not stored",
-        explanation: "A `RECT` or `POLYGON` of a macro pin port or obstruction names a multi-patterning mask (`MASK maskNum`, LEF/DEF 6.0 p49). The library stores the layer and the geometry of the shape and not its mask, so the mask number is dropped and the shape keeps its place. One note for pin shapes and one for obstruction shapes in each build, with the count. Severity: note.",
-    },
-    CodeInfo {
         code: LB0167,
         summary: "wire-load group has other values in another file",
         explanation: "Two Liberty files of one build (`lib.build` with `extra_liberty`) give a `wire_load` or `wire_load_selection` group of one name with other values, after each file is converted with its own units (Liberty Reference Manual R-2020.09, pp94 to 97). A group is found by its name, so only one can be in the library, and the build does not choose. The message names both files and the group. Severity: error.",
@@ -1768,6 +1766,21 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0169,
         summary: "wire-load resistance of a further file without a comparable unit",
         explanation: "A further Liberty file of a build (`lib.build` with `extra_liberty`) has a `wire_load` group with a `resistance`, and `pulling_resistance_unit` is known for this file or for the files before it, but not for both. The library has one unit for the resistances of its models, so this one cannot be converted. The model is kept without its resistance. The message names the file and the model. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0170,
+        summary: "mask above the mask count of its layer",
+        explanation: "A shape of a macro pin, obstruction or fixed via, or a `LEF58_EOLKEEPOUT` or `LEF58_SPACINGTABLE` rule of a layer, names a mask (`MASK maskNum`) above the number of masks of the layer (LEF/DEF 6.0 p49 and p108). A layer has the number of its `MASK` statement, and one mask without the statement. The message names the owner, the mask, the layer and its count. Correct the mask number, or the `MASK` statement of the layer in the technology LEF. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0171,
+        summary: "shape without a mask in a FIXEDMASK macro",
+        explanation: "A macro has `FIXEDMASK`, or a LEF file of the library has it for all macros, and a pin or obstruction shape of the macro on a layer with several masks has no `MASK` (LEF/DEF 6.0 p14 and p23: the shapes of such a macro should all have a mask). Exempt are a layer that `LEF58_LAYERMASKSHIFT` lets shift and an obstruction with its own `SPACING`. The shape is stored without a mask, which is not mask 1. The message names the first macro and layer and the number of shapes. Severity: warning.",
+    },
+    CodeInfo {
+        code: LB0172,
+        summary: "fixed via with masks on some cuts only",
+        explanation: "A fixed via of the technology LEF gives a `MASK` to some of its cut shapes and none to others. The cuts of a fixed via are all with a mask or all without one (LEF/DEF 6.0 p88). The message names the via. Severity: error.",
     },
 ];
 

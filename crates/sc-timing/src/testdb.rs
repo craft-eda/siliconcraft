@@ -137,6 +137,7 @@ fn check_arc(from: u16, to: u16, kind: ArcKind) -> TimingArc {
 
 fn shaped(mut p: MasterPin, rect: Rect) -> MasterPin {
     p.shapes = vec![Shape {
+        mask: None,
         layer: LayerId::new(0),
         rect,
     }];
@@ -244,6 +245,7 @@ pub(crate) fn libs() -> LibSet {
         vec![buf, dff, inv, lat, pad, zio],
     );
     l.layers = vec![Layer {
+        masks: None,
         name: "met1".to_owned(),
         kind: LayerKind::Routing,
         direction: None,

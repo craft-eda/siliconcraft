@@ -55,6 +55,8 @@ fn pin(name: &str, dir: PinDirection, supply: Option<PgType>) -> MasterPin {
 fn master(name: &str, mut pins: Vec<MasterPin>) -> Master {
     pins.sort_by(|a, b| a.name.cmp(&b.name));
     Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: name.into(),
         class: MasterClass::Core,
         size: Point { x: 10, y: 10 },
@@ -118,6 +120,8 @@ pub fn libset() -> LibSet {
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: sc_db::library::RouteRules::default(),
         name: "pi".into(),
         dbu_per_micron: 1000,

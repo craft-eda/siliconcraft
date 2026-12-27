@@ -71,7 +71,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "WRONGDIRECTION");
     Ignored("LEF58_SPACING CUT", "cut spacing rule in a property lost"; "SPACING");
     Supported("LEF58_EOLKEEPOUT", "a clause of an end of line keep-out rule"; "EOLKEEPOUT",
-        "EXTENSION", "EXCEPTWITHIN", "CORNERONLY");
+        "EXTENSION", "EXCEPTWITHIN", "CORNERONLY", "MASK", "DIFFMASK", "SAMEMASK", "TWOSIDES");
     Ignored("LEF58_EOLKEEPOUT", "keep-out rule lost: a violation needs every rule of the class \
         to fail, which is not modelled, and each rule alone would be stricter";
         "CLASS", "OTHERENDEOL");
@@ -89,9 +89,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         also applies when the neighbour is not a line end of the given widths";
         "OTHEREOL");
     Ignored("LEF58_EOLKEEPOUT", "clause lost and the rule kept, stricter than the reference: it \
-        also applies to wires of every mask";
-        "MASK", "DIFFMASK", "SAMEMASK");
-    Ignored("LEF58_EOLKEEPOUT", "clause lost and the rule kept, stricter than the reference: it \
         also applies where the exception holds";
         "EXCEPTSAMESIDEMETAL", "EXCEPTNOOPPSIDEMETAL", "EXCEPTLINEENDSPACING",
         "EXCEPTLINEENDGAP", "EXCEPTEOLSPACING", "EXCEPTSAMEMETAL");
@@ -102,7 +99,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         extra forward window is not checked";
         "EXTRAFORWARDKEEPOUT");
     Ignored("LEF58_EOLKEEPOUT", "a word of a clause that is lost with the clause";
-        "BACKEDGE", "FRONTEDGE", "TWOSIDES", "FROMABOVE", "FROMBELOW");
+        "BACKEDGE", "FRONTEDGE", "FROMABOVE", "FROMBELOW");
     Ignored("LEF58_EOLKEEPOUT TWO WIDTHS", "lower width lost and the rule kept with the upper \
         width, stricter than the reference: it also applies to line ends narrower than the \
         lower width"; "EOLKEEPOUT");
@@ -123,11 +120,11 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Supported("LEF58_CUTCLASS", "a clause of a cut class"; "CUTCLASS", "WIDTH", "LENGTH", "CUTS");
     Error("LEF58_CUTCLASS", "cut class orientation is not supported"; "ORIENT");
     Supported("LEF58_SPACINGTABLE", "a clause of a cut spacing table"; "SPACINGTABLE",
-        "DEFAULT", "SAMENET", "SAMEMETAL", "SAMEVIA", "LAYER", "NOSTACK", "NONZEROENCLOSURE",
+        "DEFAULT", "SAMEMASK", "SAMENET", "SAMEMETAL", "SAMEVIA", "LAYER", "NOSTACK", "NONZEROENCLOSURE",
         "CENTERTOCENTER", "CENTERANDEDGE", "NOPRL", "TO", "PRL", "HORIZONTAL", "VERTICAL",
         "MAXXY", "CUTCLASS", "SIDE", "END", "ORTHOGONAL", "WITHIN", "SPACING", "USEDEFAULT");
     Ignored("LEF58_SPACINGTABLE", "cut spacing table lost: the clause is not modelled";
-        "SAMEMASK", "PRLFORALIGNEDCUT", "ENDEXTENSION", "SIDEEXTENSION", "EXACTALIGNEDSPACING",
+        "PRLFORALIGNEDCUT", "ENDEXTENSION", "SIDEEXTENSION", "EXACTALIGNEDSPACING",
         "NONOPPOSITEENCLOSURESPACING", "OPPOSITEENCLOSURERESIZESPACING");
     Ignored("LEF58_SPACINGTABLE", "clause lost and the table kept, stricter than the reference: \
         the spacing to the second layer also applies to cuts with an enclosure up to the value";
@@ -181,7 +178,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "PARALLELRUNLENGTH", "INFLUENCE", "TWOWIDTHS", "PRL", "ORTHOGONAL");
     Supported("VIA", ""; "DEFAULT", "VIARULE", "CUTSIZE", "LAYERS", "CUTSPACING", "ENCLOSURE",
         "ROWCOL", "ORIGIN", "OFFSET", "PATTERN", "RESISTANCE", "LAYER", "RECT", "POLYGON");
-    Error("VIA", "multi-patterning masks are not supported"; "RECT MASK", "POLYGON MASK");
+    Supported("VIA", "the mask of a via shape"; "RECT MASK", "POLYGON MASK");
     Ignored("VIA", "custom properties are lost"; "PROPERTY");
     Ignored("VIA", "obsolete since 5.6, no meaning for the library"; "TOPOFSTACKONLY");
     Supported("VIARULE", ""; "LAYER", "VIA");
@@ -211,12 +208,14 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "PROTRUSIONWIDTH", "SHRINKAGE", "CAPMULTIPLIER",
         "FILLACTIVESPACING", "MAXADJACENTSLOTSPACING", "MAXCOAXIALSLOTSPACING",
         "MAXEDGESLOTSPACING", "SLOTLENGTH", "SLOTWIDTH", "SLOTWIREWIDTH", "SLOTWIRELENGTH",
-        "SPLITWIREWIDTH", "MASK");
+        "SPLITWIREWIDTH");
+    Supported("LAYER", "the mask count of the layer"; "MASK");
     Ignored("LAYER", "layer height is lost"; "HEIGHT");
     Ignored("LAYER", "antenna rule lost"; "ANTENNALENGTHFACTOR");
     Ignored("LAYER", "current density limits are lost"; "DCCURRENTDENSITY", "ACCURRENTDENSITY");
     Ignored("MACRO", "macro data lost"; "SOURCE", "BUFFER", "INVERTER", "FUNCTION", "GENERATE",
-        "GENERATOR", "CLOCKTYPE", "FIXEDMASK", "OBSSPACING");
+        "GENERATOR", "CLOCKTYPE", "OBSSPACING");
+    Supported("MACRO", "no mask shifting"; "FIXEDMASK");
     Ignored("MACRO", "equivalent macros are lost"; "EEQ", "LEQ");
     Ignored("MACRO", "macro density is lost"; "DENSITY");
     Ignored("PIN", "the pin shape type is lost"; "SHAPE");
@@ -279,7 +278,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("top", "antenna setting lost"; "INPUTPINANTENNASIZE", "OUTPUTPINANTENNASIZE",
         "INOUTPINANTENNASIZE", "ANTENNAINPUTGATEAREA", "ANTENNAINOUTDIFFAREA",
         "ANTENNAOUTPUTDIFFAREA");
-    Ignored("top", "mask assignment lost"; "FIXEDMASK");
+    Supported("top", "no mask shifting"; "FIXEDMASK");
+    Supported("PROPERTY", "the layers whose masks may be shifted";
+        "LEF58_LAYERMASKSHIFT", "LEF_CDN_LAYERMASKSHIFT");
     Ignored("ARRAY", "array floorplan lost"; "CANPLACE", "CANNOTOCCUPY", "TRACKS", "GCELLGRID",
         "FLOORPLAN", "DEFAULTCAP");
     Ignored("LAYER", "current density limit lost"; "CURRENTDEN");
@@ -293,8 +294,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("PORT LAYER", "custom property lost"; "PROPERTY");
     Ignored("OBS LAYER", "custom property lost"; "PROPERTY");
     Ignored("OBS LAYER", "obstruction type lost"; "REAL", "ABSTRACT", "NOROUTE");
-    Error("PORT LAYER", "multi-patterning masks are not supported"; "MASK");
-    Error("OBS LAYER", "multi-patterning masks are not supported"; "MASK");
+    Error("PORT LAYER", "`MASK` is a clause of the shapes, not of `LAYER`"; "MASK");
+    Error("OBS LAYER", "`MASK` is a clause of the shapes, not of `LAYER`"; "MASK");
     Error("PORT", "iterated shapes are not supported"; "PATH ITERATE", "RECT ITERATE",
         "POLYGON ITERATE", "VIA ITERATE");
     Error("OBS", "iterated shapes are not supported"; "PATH ITERATE", "RECT ITERATE",

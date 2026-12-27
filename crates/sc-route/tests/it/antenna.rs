@@ -34,6 +34,7 @@ fn pt(x: i32, y: i32) -> Point {
 
 fn layers() -> Vec<Layer> {
     let l = |name: &str, kind, direction| Layer {
+        masks: None,
         name: name.to_owned(),
         kind,
         direction,

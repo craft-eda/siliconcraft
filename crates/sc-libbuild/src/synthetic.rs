@@ -203,6 +203,7 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
             shapes: vec![Shape {
                 layer: LayerId::new(0),
                 rect: Rect::new(at, at),
+                mask: None,
             }],
             pad: None,
             antenna: sc_db::library::PinAntenna::default(),
@@ -273,6 +274,8 @@ fn master(m: &SyntheticMaster, dbu: DbuPerMicron, shared: &Shared, ctx: &mut Ctx
         leakage_nw: None,
         leakage_states: Vec::new(),
         low_power: sc_db::library::MasterLowPower::default(),
+        fixed_mask: false,
+        mask_shift: Vec::new(),
     }
 }
 
@@ -393,6 +396,7 @@ pub fn build_synthetic(
             r_kohm_per_um: None,
             c_ff_per_um: None,
             via_r_kohm: None,
+            masks: None,
         }],
         sites: vec![Site {
             name: "core".to_owned(),
@@ -403,6 +407,8 @@ pub fn build_synthetic(
         masters,
         families,
         footprints,
+        fixed_mask: false,
+        mask_shift: Vec::new(),
     };
     let meta = Meta {
         tool_version: tool_version.to_owned(),

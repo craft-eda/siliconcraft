@@ -28,6 +28,7 @@ fn pat(start: i32, count: u32, step: i32) -> TrackPattern {
 
 fn layer(pitch: i32, offset: i32, width: i32) -> Layer {
     Layer {
+        masks: None,
         name: "met1".to_owned(),
         kind: LayerKind::Routing,
         direction: Some(Direction::Horizontal),

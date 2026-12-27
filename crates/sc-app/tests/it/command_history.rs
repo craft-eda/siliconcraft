@@ -710,6 +710,8 @@ fn tiny_library(path: &std::path::Path) {
         DelayKind, Footprint, Library, Master, MasterClass, Meta, Symmetry, Thresholds,
     };
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: "fixture".into(),
         dbu_per_micron: 1000,
         manufacturing_grid: 1,
@@ -719,6 +721,8 @@ fn tiny_library(path: &std::path::Path) {
         layers: vec![],
         sites: vec![],
         masters: vec![Master {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             name: "block".into(),
             class: MasterClass::Block,
             size: sc_core::geom::Point { x: 1, y: 1 },

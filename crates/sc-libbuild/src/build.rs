@@ -478,6 +478,18 @@ fn joined_name(libs: &[(&str, &sc_liberty::Library)]) -> String {
     names.join("+")
 }
 
+/// Notes (`LB0079`) that the default limits of a further file differ from those of the first.
+fn note_file_defaults(lib: &sc_liberty::Library, path: &str, lib_path: &str, ctx: &mut Ctx) {
+    ctx.emit(
+        crate::codes::LB0079,
+        format!(
+            "{path}: the default design-rule limits differ from those of {lib_path}; \
+             its pins that set no limit take the defaults of {path}"
+        ),
+        Some(lib.span.loc(path)),
+    );
+}
+
 /// Runs the import steps on read files. `None` when a step cannot continue.
 fn import(
     libs: &[(&str, &sc_liberty::Library)],
@@ -501,6 +513,9 @@ fn import(
     let route = crate::route::route(tech_lef, tech_path, dbu, &layers, ctx);
     note_cell_lef_vias(lefs, ctx);
     let mut masters = physical::masters(lefs, dbu, &layers, &sites, ctx);
+    let fixed_mask = crate::masks::fixed_mask(tech_lef, lefs);
+    let mask_shift = crate::masks::library_shifts((tech_path, tech_lef), lefs, &layers, ctx);
+    crate::masks::unmasked(lefs, fixed_mask, &mask_shift, &layers, ctx);
     merge::check(&libs, lefs, ctx);
     let u = units::from_liberty(liberty, lib_path, ctx)?;
     let thresholds = units::thresholds(liberty, lib_path, ctx)?;
@@ -541,14 +556,7 @@ fn import(
             wire_loads.add(lib, path, lu, ctx);
             let file_rules = electrical::design_rules(lib, path, lu, &lt, ctx);
             if electrical::file_defaults(lib, &file_rules, &design_rules, &mut masters) {
-                ctx.emit(
-                    crate::codes::LB0079,
-                    format!(
-                        "{path}: the default design-rule limits differ from those of {lib_path}; \
-                         its pins that set no limit take the defaults of {path}"
-                    ),
-                    Some(lib.span.loc(path)),
-                );
+                note_file_defaults(lib, path, lib_path, ctx);
             }
         }
     }
@@ -577,7 +585,10 @@ fn import(
         masters,
         families: Vec::new(),
         footprints: Vec::new(),
+        fixed_mask,
+        mask_shift,
     };
+    crate::masks::rules(&library, tech_lef, tech_path, ctx);
     let fit_summary = fit::apply(&mut library, knobs, ctx);
     // Arcs with equal tables and fits keep one record each.
     ArcInterner::new().share(&mut library);

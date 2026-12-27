@@ -21,6 +21,7 @@ use crate::detailed::{
 
 fn lib_layers() -> Vec<Layer> {
     let l = |name: &str, kind, direction| Layer {
+        masks: None,
         name: name.to_owned(),
         kind,
         direction,

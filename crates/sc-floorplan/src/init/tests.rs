@@ -40,6 +40,7 @@ pub(crate) fn layer(
     pitch: i32,
 ) -> Layer {
     Layer {
+        masks: None,
         name: name.into(),
         kind,
         direction,
@@ -54,6 +55,8 @@ pub(crate) fn layer(
 
 pub(super) fn master(name: &str, class: MasterClass, size: Point) -> Master {
     Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: name.into(),
         class,
         size,
@@ -94,6 +97,8 @@ pub(crate) fn library(sites: Vec<Site>, extra: Vec<Master>) -> Library {
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
     Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: sc_db::library::RouteRules::default(),
         name: "built".into(),
         dbu_per_micron: 1000,

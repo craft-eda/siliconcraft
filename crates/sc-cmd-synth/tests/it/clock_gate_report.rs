@@ -75,6 +75,8 @@ fn master(name: &str, mut pins: Vec<MasterPin>, seq: Option<Sequential>) -> Mast
         leakage_nw: None,
         leakage_states: Vec::new(),
         low_power: sc_db::library::MasterLowPower::default(),
+        fixed_mask: false,
+        mask_shift: Vec::new(),
     }
 }
 
@@ -172,6 +174,8 @@ fn libset() -> LibSet {
         masters,
         families: Vec::new(),
         footprints: vec![Footprint { members }],
+        fixed_mask: false,
+        mask_shift: Vec::new(),
     };
     LibSet::from_libraries(
         "tt",

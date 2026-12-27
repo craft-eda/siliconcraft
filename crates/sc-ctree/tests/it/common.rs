@@ -34,6 +34,7 @@ fn pin(
         three_state: None,
         thresholds: PinThresholds::default(),
         shapes: vec![Shape {
+            mask: None,
             layer: LayerId::new(0),
             rect: Rect {
                 lo: Point { x, y: 0 },
@@ -75,6 +76,8 @@ fn master(name: &str, pins: Vec<MasterPin>) -> Master {
     let mut pins = pins;
     pins.sort_by(|a, b| a.name.cmp(&b.name));
     Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: name.into(),
         class: MasterClass::Core,
         size: Point { x: 10, y: 10 },
@@ -216,6 +219,8 @@ pub fn libset() -> LibSet {
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: sc_db::library::RouteRules::default(),
         name: "ctree".into(),
         dbu_per_micron: 1000,
@@ -233,6 +238,7 @@ pub fn libset() -> LibSet {
         layers: ["m1", "via1", "m2"]
             .iter()
             .map(|n| sc_db::library::Layer {
+                masks: None,
                 name: (*n).into(),
                 kind: if *n == "via1" {
                     sc_db::library::LayerKind::Cut

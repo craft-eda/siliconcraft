@@ -2119,6 +2119,7 @@ mod tests {
     /// one class is the 60 wide cut of the kit.
     fn tech_built(spacing: bool, cut: Option<i32>) -> Tech {
         let l = |name: &str, kind, direction| Layer {
+            masks: None,
             name: name.to_owned(),
             kind,
             direction,
@@ -2186,6 +2187,7 @@ mod tests {
             rules[1]
                 .cut_spacing_tables
                 .push(sc_db::library::CutSpacingTable {
+                    same_mask: false,
                     default: Some(default),
                     same: None,
                     layer: None,
@@ -3407,6 +3409,7 @@ mod tests {
         use crate::access::{AccessVia, Piece};
 
         let layer = |name: &str, kind, direction| Layer {
+            masks: None,
             name: name.to_owned(),
             kind,
             direction,

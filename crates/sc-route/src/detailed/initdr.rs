@@ -479,6 +479,7 @@ mod tests {
 
     fn tech() -> Tech {
         let l = |name: &str, kind, direction| Layer {
+            masks: None,
             name: name.to_owned(),
             kind,
             direction,

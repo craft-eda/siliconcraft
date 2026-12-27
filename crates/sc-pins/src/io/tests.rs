@@ -76,6 +76,8 @@ fn master(
     pins: Vec<MasterPin>,
 ) -> Master {
     Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: name.to_owned(),
         class,
         size: Point { x: width, y: 2000 },
@@ -249,6 +251,8 @@ fn library(k: Kit) -> Library {
         None => Vec::new(),
     };
     Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: "t".to_owned(),
         dbu_per_micron: 1000,
         manufacturing_grid: 1,

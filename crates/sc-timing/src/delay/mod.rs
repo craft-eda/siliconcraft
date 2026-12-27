@@ -357,6 +357,8 @@ pub(crate) mod testlib {
     /// A cell master.
     pub(crate) fn master(name: &str, pins: Vec<MasterPin>, arcs: Vec<TimingArc>) -> Master {
         Master {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             name: name.to_owned(),
             class: MasterClass::Core,
             size: Point { x: 460, y: 2720 },
@@ -395,6 +397,8 @@ pub(crate) mod testlib {
             .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
             .collect();
         Library {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             route: sc_db::library::RouteRules::default(),
             name: name.to_owned(),
             dbu_per_micron: 1000,

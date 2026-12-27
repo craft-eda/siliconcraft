@@ -448,6 +448,7 @@ fn latch_with(name: &str, dq: Nldm) -> sc_db::library::Master {
 
 fn shaped(mut p: MasterPin) -> MasterPin {
     p.shapes = vec![Shape {
+        mask: None,
         layer: LayerId::new(0),
         rect: Rect::new(Point { x: 0, y: 0 }, Point { x: 0, y: 0 }),
     }];
@@ -523,6 +524,7 @@ pub(crate) fn libs_with_estimated(names: &[&str]) -> LibSet {
         }
     }
     let routing = |name: &str, dir, r, c| Layer {
+        masks: None,
         name: name.to_owned(),
         kind: LayerKind::Routing,
         direction: Some(dir),

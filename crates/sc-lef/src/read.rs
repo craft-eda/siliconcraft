@@ -17,7 +17,8 @@ use crate::coverage::{Support, Tally};
 use crate::folds::Folds;
 use crate::lefdef::Version;
 use crate::model::{
-    Layer, Lef, Macro, NonDefault, Pin, PolygonShape, Shape, Site, Stmts, Via, ViaRule,
+    Layer, LayerMaskShift, Lef, Macro, NonDefault, Pin, PolygonShape, Shape, Site, Stmts, Via,
+    ViaRule,
 };
 use crate::scan::{Kind, Scanner, Tok};
 use crate::{LayerRules, NdrLayer, NonDefaultRule, PinAntenna};
@@ -28,6 +29,9 @@ mod rules;
 
 /// The longest construct name kept in a folded warning.
 const MAX_NAME: usize = 64;
+
+/// The names of the layer mask shift property (6.0 renamed it).
+const MASK_SHIFT: [&str; 2] = ["LEF58_LAYERMASKSHIFT", "LEF_CDN_LAYERMASKSHIFT"];
 
 /// Block openers of every context.
 const OPENERS: &[&str] = &[
@@ -104,6 +108,8 @@ enum Frame {
     },
     Obs {
         layer: Option<String>,
+        /// The current `LAYER` has a `SPACING` clause.
+        spacing: bool,
         start: usize,
     },
     Via(Via),
@@ -663,6 +669,7 @@ impl<'a> Reader<'a> {
                     cpersqdist: None,
                     edge_capacitance: None,
                     cut_resistance: None,
+                    masks: None,
                     rules: LayerRules::default(),
                     antenna_model: None,
                     span,
@@ -683,6 +690,8 @@ impl<'a> Reader<'a> {
                     pins: Vec::new(),
                     obs: Vec::new(),
                     obs_polygons: Vec::new(),
+                    fixed_mask: false,
+                    mask_shift: Vec::new(),
                     properties: Vec::new(),
                     span,
                     stmts: Stmts::default(),
@@ -733,7 +742,11 @@ impl<'a> Reader<'a> {
                     stmts: Stmts::default(),
                 })
             }
-            _ => Frame::Obs { layer: None, start },
+            _ => Frame::Obs {
+                layer: None,
+                spacing: false,
+                start,
+            },
         };
         self.stack.push(frame);
         Ok(())
@@ -781,6 +794,12 @@ impl<'a> Reader<'a> {
                 if let Ok(w) = std::str::from_utf8(b) {
                     self.version_check("PROPERTYDEFINITIONS", w, t.span());
                 }
+                if b == b"LIBRARY" {
+                    // The value of a library property is in its definition.
+                    self.library_property(t)?;
+                    cur = self.next()?;
+                    continue;
+                }
             }
             at_start = t.kind == Kind::Semi;
             match end {
@@ -811,6 +830,31 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+    }
+
+    /// `LIBRARY propName propType [value] ;` of `PROPERTYDEFINITIONS`, from after `LIBRARY`.
+    /// The layer mask shift property is read; the others are custom properties.
+    fn library_property(&mut self, k: Tok) -> Flow {
+        let semi = self.skip_stmt(k, "PROPERTYDEFINITIONS")?;
+        let toks = std::mem::take(&mut self.skipped);
+        let name = toks
+            .first()
+            .and_then(|t| std::str::from_utf8(self.sc.bytes(*t)).ok())
+            .filter(|n| MASK_SHIFT.contains(n));
+        let value = toks.iter().find(|t| t.kind == Kind::Str);
+        if let (Some(name), Some(&value)) = (name, value) {
+            match self.mask_shift(name, value, true) {
+                Ok(shifts) => {
+                    let span = Span::from_range(k.start, semi.end);
+                    self.lef
+                        .mask_shift
+                        .extend(shifts.into_iter().map(|s| LayerMaskShift { span, ..s }));
+                }
+                Err(b) => self.report(b),
+            }
+        }
+        self.skipped = toks;
+        Ok(())
     }
 
     fn end(&mut self, k: Tok) -> Flow {
@@ -973,6 +1017,14 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn none(args: &[Tok], kw: &str, span: Span) -> Result<(), Bad> {
+        if args.is_empty() {
+            Ok(())
+        } else {
+            Err(bad(format!("`{kw}` takes no value"), span))
+        }
+    }
+
     fn pair(&self, args: &[Tok], span: Span) -> Result<(f64, f64), Bad> {
         match args {
             [a, b] => Ok((self.float(*a)?, self.float(*b)?)),
@@ -1107,6 +1159,10 @@ impl<'a> Reader<'a> {
                     span: t.span(),
                 });
             }
+            ("top", "FIXEDMASK") => {
+                Self::none(args, "FIXEDMASK", span)?;
+                self.lef.fixed_mask = true;
+            }
             ("top", "MANUFACTURINGGRID") => {
                 let t = *Self::one(args, span)?;
                 let value = self.float(t)?;
@@ -1196,6 +1252,7 @@ impl<'a> Reader<'a> {
             Cpersqdist(f64),
             Edge(f64),
             Cut(f64),
+            Masks(u32),
         }
         if let Some(Frame::Layer(l)) = self.stack.last_mut() {
             l.stmts.record(kw, span);
@@ -1218,6 +1275,23 @@ impl<'a> Reader<'a> {
             "WIDTH" => Set::Width(self.float(*Self::one(args, span)?)?),
             "EDGECAPACITANCE" => Set::Edge(self.float(*Self::one(args, span)?)?),
             "CAPACITANCE" => Set::Cpersqdist(self.keyed(args, "CPERSQDIST", span)?),
+            "MASK" => {
+                let t = *Self::one(args, span)?;
+                let text = self.text(t)?;
+                // `maskNum` is an integer of at least 2 (LEF/DEF 6.0 p108).
+                match text.parse::<u32>() {
+                    Ok(v) if v >= 2 && text.bytes().all(|b| b.is_ascii_digit()) => Set::Masks(v),
+                    _ => {
+                        return Err(bad(
+                            format!(
+                                "`MASK` of a layer takes an integer of at least 2, got `{}`",
+                                clip(text)
+                            ),
+                            t.span(),
+                        ));
+                    }
+                }
+            }
             _ => match args {
                 [_] if is_cut => Set::Cut(self.float(args[0])?),
                 [_] => {
@@ -1240,6 +1314,7 @@ impl<'a> Reader<'a> {
                 Set::Cpersqdist(v) => l.cpersqdist = Some(v),
                 Set::Edge(v) => l.edge_capacitance = Some(v),
                 Set::Cut(v) => l.cut_resistance = Some(v),
+                Set::Masks(v) => l.masks = Some(v),
             }
         }
         Ok(())
@@ -1314,6 +1389,12 @@ impl<'a> Reader<'a> {
             m.stmts.record(kw, span);
         }
         match kw {
+            "FIXEDMASK" => {
+                Self::none(args, "FIXEDMASK", span)?;
+                if let Some(Frame::Macro(m)) = self.stack.last_mut() {
+                    m.fixed_mask = true;
+                }
+            }
             "CLASS" => {
                 let v = self.words(args, span)?.join(" ");
                 if let Some(Frame::Macro(m)) = self.stack.last_mut() {
@@ -1352,6 +1433,15 @@ impl<'a> Reader<'a> {
                 let mut pairs = Vec::with_capacity(args.len() / 2);
                 for pair in args.chunks(2) {
                     let name = self.text(pair[0])?.to_owned();
+                    if MASK_SHIFT.contains(&name.as_str()) {
+                        let shifts = self.mask_shift(&name, pair[1], false)?;
+                        if let Some(Frame::Macro(m)) = self.stack.last_mut() {
+                            for l in shifts.into_iter().flat_map(|s| s.layers) {
+                                m.mask_shift.push(Spanned { value: l, span });
+                            }
+                        }
+                        continue;
+                    }
                     // A layout rule in a property (`LEF58_*`, `LEF_CDN_*`) is not modelled.
                     if let Some(row) = constructs::find("PROPERTY", &name)
                         .filter(|r| r.support == Support::Ignored)
@@ -1482,6 +1572,7 @@ impl<'a> Reader<'a> {
             layer,
             points,
             mask,
+            spacing_override: self.spacing_override(),
             span,
         };
         let depth = self.stack.len();
@@ -1532,6 +1623,7 @@ impl<'a> Reader<'a> {
             layer,
             rect,
             mask,
+            spacing_override: self.spacing_override(),
             span,
         };
         let depth = self.stack.len();
@@ -1547,6 +1639,10 @@ impl<'a> Reader<'a> {
 }
 
 impl Reader<'_> {
+    fn spacing_override(&self) -> bool {
+        matches!(self.stack.last(), Some(Frame::Obs { spacing: true, .. }))
+    }
+
     /// `LAYER name [clauses] ;` inside `PORT` or `OBS`. A clause that changes the geometry is
     /// an error, the others are ignored with a note, and anything else is a bad value.
     fn layer_shape(&mut self, ctx: &'static str, args: &[Tok], span: Span) -> Result<(), Bad> {
@@ -1556,6 +1652,9 @@ impl Reader<'_> {
         let v = self.text(first)?.to_owned();
         if let Some(Frame::Port { layer, .. } | Frame::Obs { layer, .. }) = self.stack.last_mut() {
             *layer = Some(v);
+        }
+        if let Some(Frame::Obs { spacing, .. }) = self.stack.last_mut() {
+            *spacing = false;
         }
         let clause_ctx = if ctx == "PORT" {
             "PORT LAYER"
@@ -1598,6 +1697,9 @@ impl Reader<'_> {
                     .next()
                     .ok_or_else(|| bad(format!("`{name}` needs a value"), t.span()))?;
                 self.float(*value)?;
+                if let Some(Frame::Obs { spacing, .. }) = self.stack.last_mut() {
+                    *spacing |= name == "SPACING";
+                }
             }
             self.tally
                 .ignored(LEF0003, clause_ctx, row.name, t.span(), row.note);
@@ -3006,7 +3108,8 @@ END m
         let v = &lef.vias[0];
         assert_eq!(v.name, "L1M1_PR");
         assert_eq!(v.layers[2].name, "met1");
-        assert_eq!(v.layers[2].rects, vec![[-0.145, -0.115, 0.145, 0.115]]);
+        let rects: Vec<_> = v.layers[2].rects.iter().map(|r| r.rect).collect();
+        assert_eq!(rects, [[-0.145, -0.115, 0.145, 0.115]]);
         let r = &lef.via_rules[0];
         assert_eq!(r.layers[1].enclosure, Some((0.06, 0.03)));
         assert_eq!(r.layers[2].spacing, Some((0.36, 0.36)));

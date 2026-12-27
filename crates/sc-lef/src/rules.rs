@@ -11,7 +11,7 @@ use crate::{
 use super::{Bad, Frame, Reader, bad, clip};
 use crate::codes::{LEF0003, LEF0004};
 use crate::constructs;
-use crate::model::{Via, ViaGen, ViaLayer, ViaRule, ViaRuleLayer};
+use crate::model::{Via, ViaGen, ViaLayer, ViaPolygon, ViaRect, ViaRule, ViaRuleLayer};
 use crate::scan::Tok;
 use crate::{Span, num};
 
@@ -752,16 +752,27 @@ impl Reader<'_> {
                 }
             }
             "RECT" | "POLYGON" => {
-                if self.c_peek(c) == Some("MASK") {
+                let mask = if self.c_eat(c, "MASK") {
                     let name = if kw == "RECT" {
                         "RECT MASK"
                     } else {
                         "POLYGON MASK"
                     };
                     self.version_check("VIA", name, span);
-                    self.not_supported("VIA", name, span);
-                    return Ok(());
-                }
+                    let at = c.here();
+                    // `maskNum` is a positive integer (LEF/DEF 6.0 p49).
+                    match self.c_int(c)? {
+                        0 => {
+                            return Err(bad(
+                                format!("the mask number of `{name}` must be positive, got 0"),
+                                at,
+                            ));
+                        }
+                        m => Some(m),
+                    }
+                } else {
+                    None
+                };
                 let nums = self.c_nums(c)?;
                 self.c_end(c, kw)?;
                 if !has_layers {
@@ -778,10 +789,15 @@ impl Reader<'_> {
                     && let Some(l) = v.layers.last_mut()
                 {
                     if rect {
-                        l.rects.push([nums[0], nums[1], nums[2], nums[3]]);
+                        l.rects.push(ViaRect {
+                            rect: [nums[0], nums[1], nums[2], nums[3]],
+                            mask,
+                        });
                     } else {
-                        l.polygons
-                            .push(nums.chunks(2).map(|p| (p[0], p[1])).collect());
+                        l.polygons.push(ViaPolygon {
+                            points: nums.chunks(2).map(|p| (p[0], p[1])).collect(),
+                            mask,
+                        });
                     }
                 }
             }

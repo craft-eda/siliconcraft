@@ -29,6 +29,7 @@ fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
 
 fn lib_layer(name: &str, kind: LayerKind, dir: Option<Direction>) -> LibLayer {
     LibLayer {
+        masks: None,
         name: name.into(),
         kind,
         direction: dir,
@@ -43,6 +44,7 @@ fn lib_layer(name: &str, kind: LayerKind, dir: Option<Direction>) -> LibLayer {
 
 fn shape(layer: u32, r: Rect) -> Shape {
     Shape {
+        mask: None,
         layer: LayerId::new(layer),
         rect: r,
     }
@@ -93,6 +95,8 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
         pulse: Default::default(),
     };
     let cell = Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: "CELL".into(),
         class: MasterClass::Core,
         size: Point { x: 100, y: 200 },
@@ -199,6 +203,8 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
         generated: None,
     });
     let library = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route,
         name: "t".into(),
         dbu_per_micron: dbu,

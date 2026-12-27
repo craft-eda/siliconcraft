@@ -283,6 +283,8 @@ mod tests {
             pins: numbers.iter().map(|k| pin_of(*k)).collect(),
         };
         Master {
+            fixed_mask: false,
+            mask_shift: Vec::new(),
             name: "PADB".to_owned(),
             class: MasterClass::Pad,
             size: Point { x: 100, y: 100 },

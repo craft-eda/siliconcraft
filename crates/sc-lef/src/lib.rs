@@ -26,8 +26,9 @@ pub use codes::{
 };
 pub use constructs::{CONSTRUCTS, INTRODUCED};
 pub use model::{
-    ABSTRACT_PROPERTY, DEFAULT_BUSBITCHARS, DEFAULT_DIVIDERCHAR, Layer, Lef, Macro, NonDefault,
-    Pin, PolygonShape, Shape, Site, Stmts, Via, ViaGen, ViaLayer, ViaRule, ViaRuleLayer,
+    ABSTRACT_PROPERTY, DEFAULT_BUSBITCHARS, DEFAULT_DIVIDERCHAR, Layer, LayerMaskShift, Lef, Macro,
+    NonDefault, Pin, PolygonShape, Shape, Site, Stmts, Via, ViaGen, ViaLayer, ViaPolygon, ViaRect,
+    ViaRule, ViaRuleLayer,
 };
 pub use read::read;
 pub use route_model::{
@@ -39,10 +40,10 @@ pub use rules_model::{
     CornerSpacingRow, CutClass, CutClassRef, CutEdge, CutEnclosure, CutEnclosureKind,
     CutEnclosureWidth, CutSameKind, CutSpacingTable, CutTableEntry, CutTableLayer, CutTablePrl,
     EolEncloseCut, EolEndToEnd, EolKeepOut, EolLength, EolParallelEdge, EolSpacing,
-    ExactSpanLength, ExceptEol, ExceptSame, LayerArea, LayerRatio, MinSize, MinimumCut, NdrLayer,
-    NonDefaultRule, PinAntenna, PinAntennaModel, Pitch, RectOnly, RightWayOnGridOnly,
-    RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
-    SpanRowEol, WidthTable,
+    ExactSpanLength, ExceptEol, ExceptSame, KeepOutMask, LayerArea, LayerRatio, MinSize,
+    MinimumCut, NdrLayer, NonDefaultRule, PinAntenna, PinAntennaModel, Pitch, RectOnly,
+    RightWayOnGridOnly, RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow,
+    SpanLengthTable, SpanRowEol, WidthTable,
 };
 
 /// The inventory of the LEF references: one line per construct (see the file header).

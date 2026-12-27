@@ -120,6 +120,26 @@ pub struct EolKeepOut {
     pub except_within: Option<(f64, f64)>,
     /// `CORNERONLY`: only the corners of the region count.
     pub corner_only: bool,
+    /// The mask clause; `None` when the rule has none.
+    pub mask: Option<KeepOutMask>,
+}
+
+/// `[MASK maskNum [TWOSIDES] [SAMEMASK] | DIFFMASK | SAMEMASK]` of a keep-out rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepOutMask {
+    /// `MASK maskNum`: the mask of the triggering wire.
+    Number {
+        /// `maskNum`.
+        mask: u32,
+        /// `TWOSIDES`: a different-mask wire on both sides.
+        two_sides: bool,
+        /// `SAMEMASK`.
+        same_mask: bool,
+    },
+    /// `DIFFMASK`: only objects of another mask.
+    Different,
+    /// `SAMEMASK`: only objects of the same mask.
+    Same,
 }
 
 /// `LEF58_CORNERSPACING`: `CORNERSPACING {CONVEXCORNER ... | CONCAVECORNER ...}
@@ -494,6 +514,8 @@ pub struct CutSpacingTable {
     pub default: Option<f64>,
     /// `SAMENET`, `SAMEMETAL` or `SAMEVIA`.
     pub same: Option<CutSameKind>,
+    /// `SAMEMASK`: only between cuts of one mask.
+    pub same_mask: bool,
     /// `LAYER`: a table between this cut layer and another.
     pub layer: Option<CutTableLayer>,
     /// `CENTERTOCENTER` pairs.

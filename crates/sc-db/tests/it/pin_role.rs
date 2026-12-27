@@ -48,6 +48,8 @@ fn libs() -> LibSet {
         source_units: None,
         inputs: Vec::new(),
         layers: Vec::new(),
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         sites: Vec::new(),
         masters,
         families: Vec::new(),

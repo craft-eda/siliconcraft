@@ -315,7 +315,8 @@ fn synth_second_technology_reads_obsolete_via_keyword() {
     assert!(stack.default);
     let layers: Vec<&str> = stack.layers.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(layers, ["metal2", "via2", "metal3"]);
-    assert_eq!(stack.layers[0].rects, [[-0.05, -0.09, 0.05, 0.43]]);
+    let rects: Vec<_> = stack.layers[0].rects.iter().map(|r| r.rect).collect();
+    assert_eq!(rects, [[-0.05, -0.09, 0.05, 0.43]]);
 }
 
 #[test]

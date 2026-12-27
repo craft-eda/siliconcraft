@@ -48,6 +48,7 @@ fn r(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
 
 fn layer(name: &str, kind: LayerKind) -> Layer {
     Layer {
+        masks: None,
         name: name.into(),
         kind,
         direction: Some(Direction::Horizontal),
@@ -89,6 +90,7 @@ fn pin(name: &str, use_: PinUse, shapes: Vec<Shape>) -> MasterPin {
 
 fn m1(rect: Rect) -> Shape {
     Shape {
+        mask: None,
         layer: LayerId::new(0),
         rect,
     }
@@ -102,6 +104,8 @@ fn master(name: &str, class: MasterClass, width: i32) -> Master {
     ];
     pins.sort_by(|a, b| a.name.cmp(&b.name));
     Master {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         name: name.into(),
         class,
         size: p(width, 1000),
@@ -190,6 +194,8 @@ fn libset_full(
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
         .collect();
     let lib = Library {
+        fixed_mask: false,
+        mask_shift: Vec::new(),
         route: RouteRules {
             vias: Vec::new(),
             via_rules,

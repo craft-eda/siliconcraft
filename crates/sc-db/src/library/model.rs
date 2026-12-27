@@ -56,6 +56,36 @@ pub struct Library {
     pub operating_conditions: Vec<OperatingCondition>,
     /// The `default_operating_conditions` name of the first Liberty file that gives one.
     pub default_operating_conditions: Option<String>,
+    /// `FIXEDMASK` of a LEF file of the library: no mask shifting. Every macro keeps the masks
+    /// of its shapes, except on the layers of a layer mask shift statement.
+    pub fixed_mask: bool,
+    /// The layer mask shift statements of the library (`LEF58_LAYERMASKSHIFT` in
+    /// `PROPERTYDEFINITIONS`): the layers on which a mask may be shifted.
+    pub mask_shift: Vec<LayerMaskShift>,
+}
+
+/// One library `LAYERMASKSHIFT layer... [MACROCLASS class...]` statement.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq, Eq)]
+pub struct LayerMaskShift {
+    /// The layers on which a mask may be shifted, in the order written.
+    pub layers: Vec<LayerId>,
+    /// `MACROCLASS`: the macro classes the statement is for. Empty for every class.
+    pub macro_classes: Vec<ShiftClass>,
+}
+
+/// A class of `MACROCLASS` in a `LAYERMASKSHIFT` statement.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShiftClass {
+    /// `RING`.
+    Ring,
+    /// `BLOCK`.
+    Block,
+    /// `PAD`.
+    Pad,
+    /// `CORE`.
+    Core,
+    /// `ENDCAP`.
+    EndCap,
 }
 
 /// One `operating_conditions` group of a Liberty file (Liberty Reference Manual R-2020.09,
@@ -324,6 +354,17 @@ pub struct Layer {
     pub c_ff_per_um: Option<f64>,
     /// Resistance of one cut in kOhm, for cut layers.
     pub via_r_kohm: Option<f64>,
+    /// `MASK maskNum`: the number of masks of the layer, at least 2. `None` for a layer
+    /// without the statement, which has one mask.
+    pub masks: Option<u32>,
+}
+
+impl Layer {
+    /// The number of masks of the layer: the largest mask number a shape on it may have.
+    #[must_use]
+    pub fn mask_count(&self) -> u32 {
+        self.masks.unwrap_or(1)
+    }
 }
 
 /// The use of a layer.
@@ -436,6 +477,10 @@ pub struct MasterFrame {
 
 /// A cell master: one library cell with its geometry, pins and timing.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the cell"
+)]
 pub struct Master {
     /// Cell name.
     pub name: String,
@@ -496,6 +541,12 @@ pub struct Master {
     pub leakage_states: Vec<LeakageState>,
     /// The low-power data of the cell that the pins do not carry.
     pub low_power: MasterLowPower,
+    /// `FIXEDMASK` of the LEF macro: no mask shifting. [`Library::fixed_mask`] holds for every
+    /// macro too.
+    pub fixed_mask: bool,
+    /// The layers of the `LEF58_LAYERMASKSHIFT` property of the macro, ascending: a mask may
+    /// be shifted on them, also with `FIXEDMASK`.
+    pub mask_shift: Vec<LayerId>,
 }
 
 /// The low-power data of a cell master (Liberty Reference Manual R-2020.09 and User Guide
@@ -888,6 +939,9 @@ pub struct Shape {
     pub layer: LayerId,
     /// The rectangle in DBU, with the cell origin applied.
     pub rect: Rect,
+    /// The mask of the shape (`MASK maskNum`), from 1 to the mask count of the layer. `None`
+    /// when the source gives no mask: the shape has none, which is not mask 1.
+    pub mask: Option<u32>,
 }
 
 /// A logic function.
