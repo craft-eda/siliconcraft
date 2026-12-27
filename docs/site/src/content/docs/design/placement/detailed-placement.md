@@ -136,7 +136,7 @@ A knob out of range is `PLC0703`. A placement that is not legal is `PLC0701` wit
 
 ## What would change it
 
-- A timing or design-rule limit in the pass itself ([@hipp07]'s pin limits on delay, slew and load, from a timer before the pass), if a flow needs detailed placement after its last repair. `no net grows above 500 um` shows the shape of such a rule: 0.1 percent of wire for 16 violating nets against 26.
+- A timing or design-rule limit in the pass itself (the pin limits of Hippocrates on delay, slew and load [@hipp07], from a timer before the pass), if a flow needs detailed placement after its last repair. `no net grows above 500 um` shows the shape of such a rule: 0.1 percent of wire for 16 violating nets against 26.
 - A displacement limit, if a flow must hold cells near an earlier placement (the incremental case of [@iccad15c]). It would be a required knob of the flow, with no default in the tool.
 
 - A sweep on designs other than adaptec1 to adaptec4 (the bigblue designs, or a pinned sky130 design) that picks other values for `rounds`, `min_gain`, `candidates` or `ism_window`; the sweep varied one knob at a time and a few combinations, not the full grid.

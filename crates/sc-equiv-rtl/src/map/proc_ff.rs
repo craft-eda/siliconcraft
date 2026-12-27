@@ -4,13 +4,14 @@
 //! reading of the flip-flop idiom that synthesis accepts (1364.1-2002 5.2.2 gives the idiom, the
 //! rule below is the exact test the mapping applies).
 //!
-//! - An `always_ff` block, or an `always` block whose event control is an edge list (9.4.2, 9.2.2.4),
-//!   is a set of flip-flops on one clock edge. Its statements are lowered with
-//!   [`crate::map::proc_comb::lower_stmts_held`]: nonblocking assignments take their effect at the
-//!   end of the step and every read sees the values before the block (10.4.2); blocking
-//!   assignments run in order (10.4.1). A block may use both kinds: a variable written by a blocking assignment (a temporary) is read at its current value, every other read sees the value before the block. A bit that no path
-//!   assigns holds its value (10.4.2), so the next value of a register is the value the lowering
-//!   leaves in it, starting from its own output.
+//! - An `always_ff` block, or an `always` block whose event control is an edge list (9.4.2,
+//!   9.2.2.4), is a set of flip-flops on one clock edge. Its statements are lowered with
+//!   [`crate::map::proc_comb::lower_stmts_held`]: nonblocking assignments take their effect at
+//!   the end of the step and every read sees the values before the block (10.4.2); blocking
+//!   assignments run in order (10.4.1). A block may use both kinds: a variable written by a
+//!   blocking assignment (a temporary) is read at its current value, every other read sees the
+//!   value before the block. A bit that no path assigns holds its value (10.4.2), so the next
+//!   value of a register is the value the lowering leaves in it, starting from its own output.
 //! - Event list shapes. One edge (`posedge` or `negedge`) is a clock without reset: the whole
 //!   body is the logic in front of the register, a synchronous reset included. Two edges are a
 //!   clock and an asynchronous reset, with the reset rule below. Any other list (both
@@ -19,16 +20,16 @@
 //!   not that `if` is `EQV0154`.
 //! - Asynchronous reset rule. The body is one `if (<reset active>) A else B`, possibly inside
 //!   `begin end`. The condition is the reset signal of the event list, or its `!` or `~`, or its
-//!   comparison with the constant 0 or 1 of any width; it must be active at the level the edge names (`negedge` is
-//!   active low) or the block is `EQV0154`. `A` is lowered with constant folding. A register bit
-//!   that `A` assigns a constant on every path gets that constant as its asynchronous reset
-//!   value; two arms that assign equal constants are one constant, and the path of a `unique` or
-//!   `priority` construct that matches no item is a don't-care. A bit `A` assigns on some paths
-//!   only, or with a value that is not a constant, is `EQV0126`. A bit `A` does not assign has no
-//!   reset and holds while the reset is active: its register enable is the inactive reset.
-//!   `B` gives the next value. Declarations may stand in front of the `if`: they are part of each
-//!   pass, so an initial value is assigned in front of `A` and in front of `B` (6.21). An
-//!   automatic variable is no register.
+//!   comparison with the constant 0 or 1 of any width; it must be active at the level the edge
+//!   names (`negedge` is active low) or the block is `EQV0154`. `A` is lowered with constant
+//!   folding. A register bit that `A` assigns a constant on every path gets that constant as its
+//!   asynchronous reset value; two arms that assign equal constants are one constant, and the
+//!   path of a `unique` or `priority` construct that matches no item is a don't-care. A bit `A`
+//!   assigns on some paths only, or with a value that is not a constant, is `EQV0126`. A bit `A`
+//!   does not assign has no reset and holds while the reset is active: its register enable is the
+//!   inactive reset. `B` gives the next value. Declarations may stand in front of the `if`: they
+//!   are part of each pass, so an initial value is assigned in front of `A` and in front of `B`
+//!   (6.21). An automatic variable is no register.
 //! - A synchronous reset is the same `if` without the reset in the event list; nothing is
 //!   special about it, it is logic in front of the register.
 //! - The model state: a register is created for each run of consecutive written bits of a

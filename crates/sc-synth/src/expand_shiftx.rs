@@ -730,7 +730,7 @@ pub struct ExpandShiftx {
     pub cfg: ShiftxCfg,
     /// The records of the last run, as rows of run 0 (the caller numbers the run).
     pub records: Vec<UndefRecord>,
-    /// What the last run did (`decoded` counts the ops that took the tree).
+    /// What the last run did (`trees` counts the ops that took the tree).
     pub counts: ExpandCounts,
 }
 

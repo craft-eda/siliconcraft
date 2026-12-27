@@ -136,14 +136,16 @@ pub fn budget_iters(budget: u64, per_iter: u64) -> usize {
 /// A design with a movable object taller than a row (a macro) runs the mixed-size flow of
 /// [`crate::mixed`] instead: mGP, macro legalisation, filler-only placement and cGP.
 ///
-/// The fillers start at uniform random points from `env.rng(TaskKey(0))`, the centre start
-/// draws from `env.rng(TaskKey(1))`. `weigher`, when given, is asked for net weights once before
-/// the first gradient and at the start of every iteration it says is due ([`NetWeigher::due`]). Metrics per iteration (with the
-/// iteration number, from 1): `place.global.hpwl` (DBU, of the reference solution),
-/// `place.global.overflow`, `place.global.lambda` and `place.global.backtracks`. Work: `env.job` gets the total
-/// `max_iters` times [`work_per_iter`] and one charge of [`work_per_iter`] per iteration. With a
-/// `work_budget` the run stops after the last whole iteration that fits it, with the note
-/// `PLC0408` when the overflow is above the stop (and not `PLC0401`).
+/// The fillers start at uniform random points from `env.rng(TaskKey(0))`, the centre start draws
+/// from `env.rng(TaskKey(1))`. `weigher`, when given, is asked for net weights once before the
+/// first gradient and at the start of every iteration it says is due ([`NetWeigher::due`]).
+/// Metrics per iteration (with the iteration number, from 1): `place.global.hpwl` (DBU, of the
+/// reference solution), `place.global.overflow`, `place.global.lambda` and
+/// `place.global.backtracks`. Work: `env.job` gets the total [`work_per_iter`] times `max_iters`,
+/// or times the iterations that `work_budget` allows when they are fewer, and one charge of
+/// [`work_per_iter`] per iteration. With a `work_budget` the run stops after the last whole
+/// iteration that fits it, with the note `PLC0408` when the overflow is above the stop (and not
+/// `PLC0401`).
 ///
 /// A model with no movable object returns the snapshot positions after 0 iterations.
 ///

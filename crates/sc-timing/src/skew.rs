@@ -30,6 +30,7 @@
 //! candidate per clock and check of an endpoint, in the order of the level. Memory: one empty
 //! list per vertex (24 bytes), and the lists of the vertices a later level still reads, 80
 //! bytes per clock and launch edge each; a list is dropped after the last level that reads it.
+//! The order of the drops takes 4 bytes per vertex, and 8 while it is made.
 
 #![allow(
     clippy::float_cmp,
