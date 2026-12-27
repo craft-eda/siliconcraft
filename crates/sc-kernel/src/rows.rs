@@ -197,6 +197,7 @@ pub fn compact(n: usize, keep: impl Fn(usize) -> bool + Sync) -> Vec<u32> {
         !crate::pool::is_serial(),
         "`compact` is not one of the blocks a `serial` scope covers"
     );
+    assert!(u32::try_from(n).is_ok(), "{n} indices do not fit u32");
     let blocks = n.div_ceil(GRAIN);
     let block = |b: usize| b * GRAIN..((b + 1) * GRAIN).min(n);
     let offsets = row_offsets(blocks, |b| {
@@ -392,6 +393,13 @@ mod tests {
             .collect();
         assert_eq!(got, want);
         assert!(compact(0, |_| true).is_empty());
+    }
+
+    /// The kept indices fit `u32` here, only `n` does not: the filter must not run at all.
+    #[test]
+    #[should_panic(expected = "4294967296 indices do not fit u32")]
+    fn compact_refuses_more_indices_than_u32_holds() {
+        let _ = compact(1 << 32, |_| panic!("the filter runs"));
     }
 
     #[test]
