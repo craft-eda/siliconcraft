@@ -28,6 +28,7 @@ use sc_equiv::model::ir::{
 use sc_equiv::model::miter::{Miter, MiterSpec};
 use sc_equiv::model::rules::Rules;
 use sc_equiv::model::seq::{ClockPort, ClockSpec};
+use sc_equiv::model::step::one_step;
 
 use sc_equiv::cones::Fault;
 use sc_equiv::cones::testing::check_models;
@@ -527,7 +528,6 @@ fn a_fact_that_only_a_step_without_the_edge_needs_stays() {
 /// A literal of the netlist side reads no edge of a clock but in the next value of a register.
 #[test]
 fn the_step_has_the_edges_in_the_next_values_only() {
-    use sc_equiv::model::step::one_step;
     let (mut n, mut seen, mut several) = (Count::default(), Seen::default(), 0);
     for seed in 0..60 {
         let Some((case, _)) = draw_clocks(seed, &mut n, &mut seen) else {
@@ -615,4 +615,58 @@ fn a_value_of_an_undefined_bit_reads_no_edge() {
     assert_eq!(f.proved, [true, true], "{}", f.table);
     let stats = f.files.check(&f.files.certificate, &f.proved);
     assert!(stats.unwrap().chosen > 0);
+}
+
+/// The same with one clock and an asynchronous reset, so a step can have no edge and each claim about a register
+/// has two halves. The checker has to accept the chosen values beside them and in the reset phase. The third
+/// register has no reset.
+#[test]
+fn an_undefined_bit_has_a_value_with_an_asynchronous_reset() {
+    let side = |gold: bool| {
+        let mut b = B::new("top");
+        let clk = b.input(PORTS[0], 1);
+        let [rst, a, s] = ["rst", "a", "s"].map(|n| b.input(n, 1));
+        let mut any = [0, 1].map(|_| {
+            if gold {
+                b.bit(Bit4::X)
+            } else {
+                b.node(Op::Free, &[], 1)
+            }
+        });
+        if !gold {
+            any.reverse();
+        }
+        let zero = b.konst(Bits4::from_u64(1, 0));
+        let q = any.map(|_| b.sig(1));
+        for k in 0..2 {
+            let load = b.node(MUX, &[s, any[k], a], 1);
+            b.reg(&format!("q{k}"), clk, load, q[k]).async_rst = Some((rst, Level::High, zero));
+        }
+        let (last, both) = (b.sig(1), b.node(Op::And, &q, 1));
+        b.reg("last", clk, both, last);
+        b.output("y", both);
+        b.output("z", last);
+        model(vec![b.0])
+    };
+    let spec = MiterSpec {
+        clock: ClockSpec::One {
+            port: PORTS[0].to_owned(),
+            edge: Edge::Pos,
+        },
+        resets: vec![("rst".to_owned(), Level::High)],
+        reset_steps: 2,
+        start_pairs: vec![],
+        constants: vec![],
+        ignored_outputs: vec![],
+    };
+    let (gold, imp, rules) = (side(true), side(false), Rules::exact());
+    let step = one_step(&gold, &imp, &spec, &rules, &BTreeSet::new()).unwrap();
+    assert_eq!((step.halves.len(), step.ticks.len()), (6, 1));
+    // The edge is no free value of the implementation.
+    assert_eq!(step.free.len(), 2);
+    assert!(!step.free.contains(&step.ticks[0].input));
+    let f = check_models(&gold, &imp, &spec, &rules, 1, &[Fault::OpenForFree]).unwrap();
+    assert_eq!(f.proved, [true, true], "{}", f.table);
+    let stats = f.files.check(&f.files.certificate, &f.proved);
+    assert_eq!(stats.unwrap().chosen, 2);
 }

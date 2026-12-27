@@ -375,17 +375,25 @@ pub(super) fn look_first(run: &Run<'_>, list: &[Point], own: &[Status]) -> Vec<b
         .collect()
 }
 
+/// What a claim is in a run that a limit stopped. `rest` is the answer for a step without the edge of the one
+/// clock, when it was asked: the claim is about both kinds of step.
+fn status_so_far(edge: &Answer, rest: Option<&Answer>) -> Status {
+    let worst = rest.filter(|r| edge.is_proved() && !r.is_proved());
+    match worst.unwrap_or(edge) {
+        Answer::Holds | Answer::Chosen => Status::Step,
+        Answer::Fails(_) => Status::Fails,
+        Answer::Open => Status::Open,
+    }
+}
+
 /// The rows of a run that a limit stopped: what each point of the present map is by the answers so far.
 /// Nothing is proved by them.
 pub(super) fn so_far(run: &Run<'_>) -> Vec<Row> {
     let points = points::collect(run.step, &run.map);
     let own = run.answers(&points);
-    let own: Vec<Status> = { own.iter() }
-        .map(|a| match a {
-            Answer::Holds | Answer::Chosen => Status::Step,
-            Answer::Fails(_) => Status::Fails,
-            Answer::Open => Status::Open,
-        })
+    let rest = |p: &Point| run.rested.get(&super::slot(p.what)).map(|r| &r.0);
+    let own: Vec<Status> = { points.list.iter().zip(&own) }
+        .map(|(p, a)| status_so_far(a, rest(p)))
         .collect();
     let first = look_first(run, &points.list, &own);
     let rows = points.list.iter().zip(own).zip(first);
@@ -653,7 +661,7 @@ pub(crate) fn first_names<'a>(list: impl Iterator<Item = &'a str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::words;
+    use super::{Answer, Status, status_so_far, words};
 
     #[test]
     fn bits_are_joined_to_words_below_a_limit() {
@@ -662,5 +670,16 @@ mod tests {
         assert_eq!(of(&["m[3][4]"]), ["`m[3]` = 'h10"]);
         assert_eq!(of(&["r[99999999999999]"]), ["`r[99999999999999]` = 1"]);
         assert_eq!(of(&["r[4294967295]"]), ["`r[4294967295]` = 1"]);
+    }
+
+    /// A claim that is proved for a step with the clock edge is no more than the answer without it.
+    #[test]
+    fn a_stopped_claim_has_the_answer_of_both_halves() {
+        let [holds, open, fails] = [Answer::Holds, Answer::Open, Answer::Fails(None)];
+        assert_eq!(status_so_far(&holds, None), Status::Step);
+        assert_eq!(status_so_far(&Answer::Chosen, Some(&holds)), Status::Step);
+        assert_eq!(status_so_far(&holds, Some(&open)), Status::Open);
+        assert_eq!(status_so_far(&holds, Some(&fails)), Status::Fails);
+        assert_eq!(status_so_far(&fails, Some(&open)), Status::Fails);
     }
 }

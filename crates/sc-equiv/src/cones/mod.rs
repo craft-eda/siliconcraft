@@ -881,7 +881,15 @@ impl Run<'_> {
                 break;
             }
             let how = (None, facts);
-            let r = points::prove(step, &self.map, &ask, how, &self.effort, self.job)?;
+            let r = points::prove(step, &self.map, &ask, how, &self.effort, self.job);
+            let r = r.map_err(|c| {
+                // For the report of a stopped run, as [`Run::keep`]: with facts only a proof says something.
+                c.after(|so_far| {
+                    let of = ask.iter().map(|p| slot(p.what)).zip(so_far);
+                    let of = of.filter(|(_, a)| !facts || a.is_proved());
+                    self.rested.extend(of.map(|(p, a)| (p, (a, facts))));
+                })
+            })?;
             self.work = self.work.plus(r.work);
             self.sections.push(r.section);
             for (p, a) in ask.iter().zip(&r.answers) {

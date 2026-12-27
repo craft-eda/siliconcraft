@@ -1195,8 +1195,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use sc_equiv_model::ir::{
-        Bit4, Bits4, Conn, DeclName, Dir, Inst, InstTarget, Model, Module, ModuleId, Node as Op1,
-        Op, Port, SelectForm, Sig, SigId, gold_inst_name,
+        Bit4, Bits4, Conn, DeclName, Dir, Edge as ClockEdge, Inst, InstTarget, Level, Model,
+        Module, ModuleId, Node as Op1, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
+        gold_inst_name,
     };
     use sc_equiv_model::miter::MiterSpec;
     use sc_equiv_model::rules::Rules;
@@ -1205,6 +1206,7 @@ mod tests {
 
     use super::*;
     use crate::cones::points::collect;
+    use crate::cones::wrong::Without;
 
     const COND: Op = Op::Mux {
         form: SelectForm::Cond,
@@ -1298,12 +1300,17 @@ mod tests {
             let m = b.node(Op::Mul, &[p, q], 4);
             b.node(Op::Concat, &[p, m, r], 12)
         });
-        equal_everywhere(&gold, &imp);
+        let step = step_of(&gold, &imp);
+        equal_everywhere(&step, &RegisterMap::empty(&step));
     }
 
     fn step_of(gold: &Model, imp: &Model) -> Step {
+        step_with(gold, imp, ClockSpec::None)
+    }
+
+    fn step_with(gold: &Model, imp: &Model, clock: ClockSpec) -> Step {
         let spec = MiterSpec {
-            clock: ClockSpec::None,
+            clock,
             resets: vec![],
             reset_steps: 0,
             start_pairs: vec![],
@@ -1315,18 +1322,20 @@ mod tests {
 
     /// Every compared bit of gold with the chosen values has the value of the implementation, for random
     /// inputs and free values and also where gold is undefined.
-    fn equal_everywhere(gold: &Model, imp: &Model) {
-        let step = step_of(gold, imp);
-        let map = RegisterMap::empty(&step);
-        let points = collect(&step, &map).list;
-        let c = choices(&step, &map, &points, 7).unwrap();
+    fn equal_everywhere(step: &Step, map: &RegisterMap) {
+        let points = collect(step, map).list;
+        let c = choices(step, map, &points, 7).unwrap();
         assert!(!c.is_empty());
         let mut outside = 0;
         for k in 0..64u64 {
-            let any = |v: u32| mix(k ^ u64::from(v) << 32);
+            let any = |v: u32| {
+                let l = map.stands_for(v).unwrap_or(Lit::new(v, false));
+                let x = mix(k ^ u64::from(l.var()) << 32);
+                if l.is_negated() { !x } else { x }
+            };
             let values = c.values(&mut Word, &mut |_, v| any(v));
-            let live = view::reached(&step, points.iter().flat_map(Point::lits));
-            let vals = view::run(&step, &live, &mut Word, &mut |g, v| {
+            let live = view::reached(step, points.iter().flat_map(Point::lits));
+            let vals = view::run(step, &live, &mut Word, &mut |g, v| {
                 c.get(g, &values, v).unwrap_or_else(|| any(v))
             });
             for p in &points {
@@ -1386,7 +1395,63 @@ mod tests {
         let (gold, imp) = (side(true), side(false));
         // The ports `i`, `d0` to `d4` and `y` of both instances; the inputs are the same variables.
         let bits = 3 + 5 * 4 + 2 * 4;
-        assert_eq!(step_of(&gold, &imp).nets.len(), bits);
-        equal_everywhere(&gold, &imp);
+        let step = step_of(&gold, &imp);
+        assert_eq!(step.nets.len(), bits);
+        equal_everywhere(&step, &RegisterMap::empty(&step));
+    }
+
+    /// The same as two registers with an asynchronous reset. Only the name of the register says which free
+    /// value belongs to which undefined bit, by its next value in a step with the edge of the clock: the
+    /// next value of the latch reads the edge, and no value may.
+    #[test]
+    fn a_register_with_an_asynchronous_reset_names_the_signal_of_the_implementation() {
+        let side = |gold: bool| {
+            design(|b, i, d| {
+                let [clk, rst] = ["clk", "rst"].map(|n| {
+                    let s = b.sig(1);
+                    b.port(n, Dir::In, s);
+                    s
+                });
+                let zero = b.number(4, 0);
+                let mut last = [0, 1].map(|_| {
+                    if gold {
+                        b.node(Op::Const(Bits4::repeat(Bit4::X, 4)), &[], 4)
+                    } else {
+                        b.node(Op::Free, &[], 4)
+                    }
+                });
+                if !gold {
+                    last.reverse();
+                }
+                let q = [0, 1].map(|k: usize| {
+                    let next = read(b, i, &[zero; 5], &[0, 1, 2, 3, 4], last[k]);
+                    let q = b.sig(4);
+                    b.0.regs.push(Reg {
+                        name: RegName::parse(&format!("q{k}[3:0]")).unwrap(),
+                        clk,
+                        edge: ClockEdge::Pos,
+                        d: next,
+                        en: None,
+                        sync_rst: None,
+                        async_rst: Some((rst, Level::High, zero)),
+                        init: None,
+                        q,
+                    });
+                    q
+                });
+                let s = b.node(Op::Add, &[q[0], d[0]], 4);
+                b.node(Op::Mul, &[s, q[1]], 4)
+            })
+        };
+        let clock = ClockSpec::One {
+            port: "clk".to_owned(),
+            edge: ClockEdge::Pos,
+        };
+        let step = step_with(&side(true), &side(false), clock);
+        assert_eq!((step.halves.len(), step.ticks.len()), (16, 1));
+        let mut map = RegisterMap::empty(&step);
+        map.add_named(&step, None, &Without::default());
+        assert_eq!(map.without_entry(), 0);
+        equal_everywhere(&step, &map);
     }
 }
