@@ -3200,6 +3200,41 @@ mod tests {
             rec.with_tree(b.finish()).validate_against(&d).unwrap_err(),
             "a boundary buffer names a scope that is not a scope of a live module reachable from the top"
         );
+        // A row of a scope of a live module that the top does not reach.
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        t.add_module("mid");
+        let orphan = t.add_module("orphan");
+        t.set_top(Some(top)).unwrap();
+        let info = |state| crate::tables::ScopeInfo {
+            module: "mid",
+            def: "mid",
+            state,
+            before_cells: 0,
+            seq: 0,
+        };
+        t.add_scope(crate::ROOT_SCOPE, top, "m0", &info(ScopeState::Dissolved))
+            .unwrap();
+        t.add_scope(
+            crate::ROOT_SCOPE,
+            orphan,
+            "o0",
+            &info(ScopeState::Dissolved),
+        )
+        .unwrap();
+        t.set_extension(Arc::new(HierRecord::default().with_rooted(true)))
+            .unwrap();
+        let _ = t.commit("orphan");
+        let d2 = db.snapshot().design;
+        let r2 = record_of(&d2).unwrap().with_buffers(&[row("m0/y[3]$pin")]);
+        assert!(r2.validate_against(&d2).is_ok());
+        let mut b = TreeBuilder::from_tree(r2.tree());
+        b.buffers[0].inst = 2;
+        assert_eq!(
+            r2.with_tree(b.finish()).validate_against(&d2).unwrap_err(),
+            "a boundary buffer names a scope that is not a scope of a live module reachable from the top"
+        );
         let mut b = TreeBuilder::from_tree(rec.tree());
         b.buffers[0].dir = 2;
         assert!(rec.with_tree(b.finish()).validate().is_err());

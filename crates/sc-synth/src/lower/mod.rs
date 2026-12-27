@@ -484,39 +484,18 @@ impl<'a> Lowerer<'a> {
 
     /// The modules to lower, each after the modules it instantiates; otherwise in ID order.
     fn module_order(&self) -> Vec<WModuleId> {
-        let mut order = Vec::new();
-        let mut seen = BTreeSet::new();
-        for root in self.word.modules() {
-            if self.word.is_library(root) || !seen.insert(root) {
-                continue;
-            }
-            // Each frame is a module and the position of the next op to look at.
-            let mut stack = vec![(root, 0usize)];
-            while let Some((m, at)) = stack.pop() {
-                let ops = &self.ops_by_module[m.index()];
-                let mut next = at;
-                let mut descend = None;
-                while next < ops.len() {
-                    let op = ops[next];
-                    next += 1;
-                    if self.word.op_kind(op) == OpKind::Inst {
-                        let callee = WModuleId::new(self.word.op_attr(op)[0]);
-                        if !self.word.is_library(callee) && seen.insert(callee) {
-                            descend = Some(callee);
-                            break;
-                        }
-                    }
-                }
-                match descend {
-                    Some(c) => {
-                        stack.push((m, next));
-                        stack.push((c, 0));
-                    }
-                    None => order.push(m),
-                }
-            }
-        }
-        order
+        let roots = self.word.modules().into_iter();
+        sc_db::occurrence::callee_first(
+            roots.filter(|&m| !self.word.is_library(m)).collect(),
+            |m| {
+                self.ops_by_module[m.index()]
+                    .iter()
+                    .filter(|&&op| self.word.op_kind(op) == OpKind::Inst)
+                    .map(|&op| WModuleId::new(self.word.op_attr(op)[0]))
+                    .filter(|&c| !self.word.is_library(c))
+                    .collect()
+            },
+        )
     }
 
     /// The literals of `v`; a placeholder for each bit when `v` is not lowered yet.

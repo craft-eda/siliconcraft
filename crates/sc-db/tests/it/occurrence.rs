@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use sc_db::occurrence::{
-    CutKind, HierSource, by_depth, occurrence_counts, occurrences, occurrences_once,
+    CutKind, HierSource, by_depth, callee_first, occurrence_counts, occurrences, occurrences_once,
 };
 
 /// A tree given as modules `0..n`; instance `(name, Some(child))` or a leaf cell.
@@ -142,4 +142,28 @@ fn several_tops_are_several_trees() {
         occurrence_counts(&t),
         BTreeMap::from([(0, 1), (1, 1), (2, 2)])
     );
+}
+
+#[test]
+fn callee_first_is_post_order_from_the_roots_in_their_order() {
+    // 0 -> 1 -> 3, 0 -> 2 -> 3, 4 alone; a module twice under one parent is met once.
+    let kids = |m: u32| match m {
+        0 => vec![1, 2, 1],
+        1 | 2 => vec![3],
+        _ => vec![],
+    };
+    assert_eq!(callee_first(vec![0, 4], kids), [3, 1, 2, 0, 4]);
+    // A later root met earlier as a callee keeps its first place.
+    assert_eq!(callee_first(vec![4, 2, 0], kids), [4, 3, 2, 1, 0]);
+    assert_eq!(callee_first(Vec::<u32>::new(), kids), Vec::<u32>::new());
+}
+
+#[test]
+fn callee_first_cuts_the_edge_that_closes_a_loop() {
+    let kids = |m: u32| match m {
+        0 => vec![1],
+        1 => vec![0, 2],
+        _ => vec![],
+    };
+    assert_eq!(callee_first(vec![0], kids), [2, 1, 0]);
 }

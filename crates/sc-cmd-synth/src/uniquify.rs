@@ -244,7 +244,7 @@ pub(crate) fn run_with(ctx: &mut Ctx, cx: UniquifyContext) -> Result<DesignUniqu
         Decision::Units(defs, free) => {
             let snap = ctx.db.snapshot();
             let d = &snap.design;
-            let counts = sc_opt::units::instance_counts(d);
+            let counts = sc_opt::units::definition_instance_counts(d);
             let units: Vec<KeptUnit> = defs
                 .iter()
                 .filter(|m| counts.get(m).copied().unwrap_or(0) > 1)

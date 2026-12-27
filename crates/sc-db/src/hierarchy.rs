@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use sc_core::hier_name;
-use sc_core::id::DpRegionId;
+use sc_core::id::{DpRegionId, InstId, ModuleId};
 pub use sc_core::scope::ScopeState;
 use serde::{Deserialize, Serialize};
 
@@ -1014,13 +1014,29 @@ impl HierRecord {
             return Err("a row names a scope that is not a scope of the top module".to_owned());
         }
         if !b.buffers.is_empty() {
-            let reach = reachable_modules(d);
+            // Only module to module edges, in one pass over the instance column: no list of
+            // the leaf cells of a module.
+            let mut edges: std::collections::BTreeMap<ModuleId, Vec<ModuleId>> =
+                std::collections::BTreeMap::new();
+            for i in 0..d.insts.len() {
+                if let (true, MasterRef::Module(c)) =
+                    (d.insts.is_alive(InstId::new(i)), *d.insts.master.get(i))
+                {
+                    edges.entry(*d.insts.parent.get(i)).or_default().push(c);
+                }
+            }
+            let reach: std::collections::BTreeSet<ModuleId> =
+                crate::occurrence::callee_first(d.top.into_iter().collect(), |m| {
+                    edges.get(&m).cloned().unwrap_or_default()
+                })
+                .into_iter()
+                .collect();
             let ok = |i: u32| {
                 i >= 1
                     && i <= d.scopes.len()
                     && d.scopes
                         .owner_of(sc_core::id::ScopeId::new(i))
-                        .is_some_and(|o| reach.contains(&o))
+                        .is_some_and(|o| d.modules.is_alive(o) && reach.contains(&o))
             };
             if !b.buffers.iter().all(|x| ok(x.inst)) {
                 return Err(
@@ -1149,25 +1165,6 @@ impl HierRecord {
         rec.validate()?;
         Ok(rec)
     }
-}
-
-/// The live modules the top reaches through module instances, the top included.
-fn reachable_modules(d: &crate::Design) -> std::collections::HashSet<sc_core::id::ModuleId> {
-    let mut kids: std::collections::HashMap<sc_core::id::ModuleId, Vec<sc_core::id::ModuleId>> =
-        std::collections::HashMap::new();
-    for i in (0..d.insts.len()).filter(|&i| *d.insts.alive.get(i)) {
-        if let crate::MasterRef::Module(c) = *d.insts.master.get(i) {
-            kids.entry(*d.insts.parent.get(i)).or_default().push(c);
-        }
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut stack: Vec<_> = d.top.into_iter().collect();
-    while let Some(m) = stack.pop() {
-        if *d.modules.alive.get(m.raw()) && seen.insert(m) {
-            stack.extend(kids.get(&m).into_iter().flatten().copied());
-        }
-    }
-    seen
 }
 
 /// The flat path text of scope `scope` (a number of the scope table, 0 for the top), `None`

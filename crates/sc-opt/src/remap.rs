@@ -572,7 +572,7 @@ fn units_body(
     let name_of = |d: &sc_db::Design, m: sc_core::id::ModuleId| {
         d.name(*d.modules.name.get(m.raw())).to_owned()
     };
-    let counts = crate::units::instance_counts(&snap0.design);
+    let counts = crate::units::definition_instance_counts(&snap0.design);
     let instances = |m: sc_core::id::ModuleId| counts.get(&m).copied().unwrap_or(0);
     let mut units = crate::units::Units::build(cx.env, cx.db, defs, false)
         .map_err(crate::units::needs_copies_first)?;

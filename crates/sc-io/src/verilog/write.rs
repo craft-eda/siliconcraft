@@ -161,29 +161,8 @@ fn module_order(d: &Design, top: ModuleId, rows: &[Rows]) -> Vec<ModuleId> {
             })
             .collect()
     };
-    let mut seen = vec![false; d.modules.len() as usize];
-    let mut order = Vec::new();
     let roots = std::iter::once(top).chain((0..d.modules.len()).map(ModuleId::new));
-    for root in roots {
-        if seen[root.index()] || !d.modules.is_alive(root) {
-            continue;
-        }
-        seen[root.index()] = true;
-        let mut stack = vec![(root, children(root), 0usize)];
-        while let Some((module, kids, next)) = stack.last_mut() {
-            if let Some(&child) = kids.get(*next) {
-                *next += 1;
-                if !seen[child.index()] {
-                    seen[child.index()] = true;
-                    stack.push((child, children(child), 0));
-                }
-            } else {
-                order.push(*module);
-                stack.pop();
-            }
-        }
-    }
-    order
+    sc_db::occurrence::callee_first(roots.filter(|&m| d.modules.is_alive(m)).collect(), children)
 }
 
 /// A port name with its rows: a scalar or one vector.

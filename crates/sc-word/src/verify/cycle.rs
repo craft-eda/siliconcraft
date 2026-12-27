@@ -190,7 +190,8 @@ fn run(
 }
 
 /// The modules callee first, and which modules are called. Reports each recursion once at
-/// the instance that closes it.
+/// the instance that closes it, with the path of the loop (`WRD0114`): the shared walk
+/// (`sc_db::occurrence::callee_first`) cuts a loop without a trace, so this verifier keeps its own.
 fn hierarchy(ctx: &Ctx<'_>, sink: &mut Sink) -> (Vec<u32>, Vec<bool>) {
     let n = ctx.mods as usize;
     let mut calls: Vec<Vec<(u32, u32)>> = vec![Vec::new(); n];

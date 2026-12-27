@@ -631,7 +631,7 @@ pub fn find_shared_pins(
     } else {
         KeptPaths::new()
     };
-    let counts = occurrence_counts(ir, top);
+    let counts = sc_db::occurrence::occurrence_counts(&ir.hier(top));
     for parent in shared_parents(ir, top, stop) {
         let prefixes: Vec<String> = if parent == top {
             vec![String::new()]
@@ -667,40 +667,6 @@ pub fn find_shared_pins(
         });
     }
     Ok(out)
-}
-
-/// How many times each module below `top` (the top included) occurs in the instance tree: the
-/// top once, a module as often as its instances in each parent times the occurrences of that
-/// parent. One walk of the definition graph (each module once, not each occurrence); a count
-/// saturates instead of overflowing.
-fn occurrence_counts(ir: &BitIr, top: BModuleId) -> std::collections::BTreeMap<BModuleId, u64> {
-    let mut order = Vec::new();
-    let mut seen: BTreeSet<BModuleId> = BTreeSet::new();
-    // Post-order of the definition graph, so reversed it has every parent before its callees.
-    let mut stack = vec![(top, false)];
-    while let Some((m, done)) = stack.pop() {
-        if done {
-            order.push(m);
-            continue;
-        }
-        if !seen.insert(m) {
-            continue;
-        }
-        stack.push((m, true));
-        for i in ir.insts_of(m) {
-            stack.push((ir.inst_callee(i), false));
-        }
-    }
-    let mut counts = std::collections::BTreeMap::new();
-    counts.insert(top, 1_u64);
-    for &m in order.iter().rev() {
-        let n = counts.get(&m).copied().unwrap_or(0);
-        for i in ir.insts_of(m) {
-            let c = counts.entry(ir.inst_callee(i)).or_insert(0);
-            *c = c.saturating_add(n);
-        }
-    }
-    counts
 }
 
 /// The modules that are in `kept` or instantiate, at any depth, a module of `kept`, among those

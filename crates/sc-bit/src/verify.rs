@@ -1826,6 +1826,8 @@ impl<'a> Verifier<'a> {
     }
 
     /// Callees-first topological order of live modules and `BIT0111` diagnostics on cycles.
+    /// Kept next to the shared `sc_db::occurrence::callee_first`: that walk cuts a loop without
+    /// a trace, and this verifier must report each one.
     fn dfs_order(&self, edges: &[Vec<u32>]) -> (Vec<u32>, Vec<(Obj, u32, Diagnostic)>) {
         let ir = self.ir;
         let mods = ir.modules.alive.len() as usize;

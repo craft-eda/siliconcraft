@@ -83,7 +83,7 @@ pub(super) fn units(
         ));
     }
     let d = &snap.design;
-    let counts = sc_opt::units::instance_counts(d);
+    let counts = sc_opt::units::definition_instance_counts(d);
     let name = |m: sc_core::id::ModuleId| d.name(*d.modules.name.get(m.raw())).to_owned();
     let mut out = Vec::with_capacity(blocks.len() + 1);
     out.push(Unit {

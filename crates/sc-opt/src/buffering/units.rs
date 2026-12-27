@@ -71,7 +71,7 @@ use crate::codes::{BUFFER_UNITS_INPUT_LOAD, BUFFER_UNITS_REFUSED};
 use crate::hooks::{TrialFault, armed};
 use crate::knobs::OptBufferKnobs;
 use crate::trial::block_frame;
-use crate::units::{Units, instance_counts, needs_copies_first, refusal_note};
+use crate::units::{Units, definition_instance_counts, needs_copies_first, refusal_note};
 
 type Counts = BTreeMap<ModuleId, u32>;
 
@@ -344,7 +344,7 @@ pub fn reread_seeds(env: &Env, db: &Db, defs: &[ModuleId]) -> Result<Seeding, Di
 
 fn units_body(ctx: &mut Cx<'_>, defs: &[ModuleId]) -> Result<BufferOut, Diagnostic> {
     let snap0 = ctx.db.snapshot();
-    let counts = instance_counts(&snap0.design);
+    let counts = definition_instance_counts(&snap0.design);
     let instances = |m: ModuleId| counts.get(&m).copied().unwrap_or(0);
     let k = WireTrialKnobs::from_values(&ctx.env.knobs)?;
     let rebuilds0 = sc_timing::seeded_rebuilds();

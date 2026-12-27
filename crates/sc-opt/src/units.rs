@@ -52,9 +52,11 @@ pub fn needs_copies_first(mut e: Diagnostic) -> Diagnostic {
     e
 }
 
-/// The live instances of each module, in one pass over the instance column (not one per block).
+/// The live instances that name each module as their master (per definition, not per
+/// occurrence in the instance tree: see `sc_db::occurrence::occurrence_counts`), in one pass
+/// over the instance column (not one per block).
 #[must_use]
-pub fn instance_counts(d: &sc_db::Design) -> std::collections::BTreeMap<ModuleId, u32> {
+pub fn definition_instance_counts(d: &sc_db::Design) -> std::collections::BTreeMap<ModuleId, u32> {
     let mut counts = std::collections::BTreeMap::new();
     for i in 0..d.insts.len() {
         if let (true, sc_db::MasterRef::Module(c)) = (*d.insts.alive.get(i), *d.insts.master.get(i))

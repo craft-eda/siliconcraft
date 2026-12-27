@@ -1,25 +1,28 @@
 //! One walk over an instance tree, for every form of the design.
 //!
 //! A form (the design, the Bit IR, the Word IR) says its tops and the instances of a module
-//! ([`HierSource`]). Three functions read the tree from that:
+//! ([`HierSource`]). Four functions read the tree from that:
 //!
 //! - [`occurrences`] lists every occurrence of every module, depth first, instances in their
 //!   order. The table grows with the number of occurrences.
 //! - [`occurrence_counts`] counts the occurrences of each module on the definition graph, with
 //!   no table of occurrences.
 //! - [`by_depth`] groups the modules by height on the definition graph, leaves first.
+//! - [`callee_first`] lists the modules reached from given roots, each after the modules it
+//!   instantiates, from a function that gives the child modules of a module (no [`HierSource`]
+//!   needed, so no list of leaf cells).
 //!
-//! On a hierarchy with a loop (a verifier error) the walk cuts an instance per path and the two
+//! On a hierarchy with a loop (a verifier error) the walk cuts an instance per path and the
 //! graph functions cut the edges that close a loop in their own depth-first order, so
 //! [`occurrence_counts`] and the walk may differ; on a tree they agree.
 //!
 //! An instance of a module that is on its own path would make the tree infinite. The walk and
-//! the two graph functions leave such an instance out; [`occurrences`] records each one
+//! the graph functions leave such an instance out; [`occurrences`] records each one
 //! ([`Occurrences::cuts`]), so nothing is dropped without a trace.
 //!
 //! Parallelism: the walk is inherently ordered (depth first, ids in visit order), and its cost
 //! is one call of [`HierSource::instances`] and a few vector pushes per occurrence, small next
-//! to the work any caller does for an occurrence. The two graph functions cost one call per
+//! to the work any caller does for an occurrence. The graph functions cost one call per
 //! module. Peak memory of the walk is the table plus the depth times the largest instance list.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -386,6 +389,25 @@ pub fn occurrence_counts<S: HierSource>(s: &S) -> BTreeMap<S::Module, u64> {
         }
     }
     count
+}
+
+/// The modules reached from `roots`, each after every module it instantiates (post order of a
+/// depth first walk of the definition graph, roots and children in the order given). `children`
+/// gives the modules a module instantiates, one entry per instance. An instance that closes a
+/// loop is left out, like in [`by_depth`].
+#[must_use]
+pub fn callee_first<M: Copy + Ord>(roots: Vec<M>, children: impl Fn(M) -> Vec<M>) -> Vec<M> {
+    struct Adapter<M, F>(Vec<M>, F);
+    impl<M: Copy + Ord, F: Fn(M) -> Vec<M>> HierSource for Adapter<M, F> {
+        type Module = M;
+        fn tops(&self) -> Vec<M> {
+            self.0.clone()
+        }
+        fn instances(&self, m: M) -> Vec<(&str, Option<M>)> {
+            (self.1)(m).into_iter().map(|c| ("", Some(c))).collect()
+        }
+    }
+    graph(&Adapter(roots, children)).0
 }
 
 /// The modules below the tops by height on the definition graph: level 0 has the modules with
