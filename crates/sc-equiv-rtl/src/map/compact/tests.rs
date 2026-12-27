@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 
 use sc_equiv_model::aig::{AigBuilder, Trace, eval};
 use sc_equiv_model::blast::{self, Encoding, XLit};
-use sc_equiv_model::ir::{DeclName, Model, ModuleId, NamePiece, Port, SelectForm};
+use sc_equiv_model::ir::{
+    CellTarget, ClockGate, Conn, DeclName, Edge, Inst, InstTarget, Latch, Level, Model, ModuleId,
+    NamePiece, Port, Reg, RegName, SelectForm, gold_inst_name,
+};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
 
@@ -130,7 +133,7 @@ impl Build {
     /// One random signal over `pool`.
     fn step(&mut self, pool: &[SigId]) -> SigId {
         let wide = 48 + self.rng.below(40);
-        match self.rng.below(9) {
+        match self.rng.below(12) {
             0 => {
                 let w = 1 + self.rng.below(70);
                 self.constant(w)
@@ -161,6 +164,21 @@ impl Build {
                 let (x, y) = (self.of_width(pool, 7), self.of_width(pool, 7));
                 self.emit(Op::Xor, vec![x, y], 7)
             }
+            8 => {
+                let (w, n) = (1 + self.rng.below(20), 1 + self.rng.below(3));
+                let x = self.of_width(pool, w);
+                self.emit(Op::Repl(n), vec![x], w * n)
+            }
+            9 => {
+                let (w, more) = (1 + self.rng.below(40), self.rng.below(20));
+                let x = self.of_width(pool, w);
+                let (signed, width) = (self.rng.below(2) == 0, w + more);
+                self.emit(Op::Ext { signed, width }, vec![x], width)
+            }
+            10 => {
+                let w = 1 + self.rng.below(70);
+                self.emit(Op::Undriven, Vec::new(), w)
+            }
             _ => {
                 let (x, y) = (self.of_width(pool, 6), self.of_width(pool, 6));
                 self.emit(Op::Eq, vec![x, y], 1)
@@ -169,7 +187,60 @@ impl Build {
     }
 }
 
-/// A module of random wiring, conditionals and logic, and its outputs.
+impl Build {
+    /// A register, a latch, a clock gate and an instance that read signals of `pool`. Gives what they read.
+    fn state(&mut self, pool: &[SigId]) -> Vec<SigId> {
+        let one = [0; 9].map(|_| self.of_width(pool, 1));
+        let [d, load, held] = [0; 3].map(|_| self.of_width(pool, 30));
+        let pin = self.of_width(pool, 12);
+        let [q, h] = [0; 2].map(|_| self.sig(30));
+        let gclk = self.sig(1);
+        self.m.regs.push(Reg {
+            name: RegName::parse("q[29:0]").unwrap(),
+            clk: one[0],
+            edge: Edge::Pos,
+            d,
+            en: Some(one[1]),
+            sync_rst: Some((one[2], Bits4::from_u64(30, 5))),
+            async_rst: Some((one[3], Level::Low, load)),
+            init: None,
+            q,
+        });
+        self.m.latches.push(Latch {
+            name: RegName::parse("h[29:0]").unwrap(),
+            en: one[4],
+            en_level: Level::High,
+            d: held,
+            q: h,
+        });
+        self.m.clock_gates.push(ClockGate {
+            clk: one[5],
+            en: one[6],
+            te: one[7],
+            gclk,
+        });
+        self.m.insts.push(Inst {
+            name: gold_inst_name("u").unwrap(),
+            target: InstTarget::Cell(CellTarget {
+                name: "cell".into(),
+                deps: None,
+                clock_pins: Vec::new().into(),
+                inert: None,
+            }),
+            conns: [("a", pin), ("b", one[8])]
+                .map(|(port, sig)| Conn {
+                    port: port.to_owned(),
+                    dir: Dir::In,
+                    sig,
+                })
+                .to_vec(),
+        });
+        one.into_iter().chain([d, load, held, pin]).collect()
+    }
+}
+
+/// A module of random wiring, conditionals and logic, its outputs and what its registers, latches, clock
+/// gates and instances read.
 fn random(seed: u64) -> (Module, Vec<SigId>) {
     let mut b = Build::new(Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1));
     let mut pool = Vec::new();
@@ -189,7 +260,8 @@ fn random(seed: u64) -> (Module, Vec<SigId>) {
     for (k, s) in outs.iter().enumerate() {
         b.port(&format!("o{k}"), Dir::Out, *s);
     }
-    (b.m, outs)
+    let read = b.state(&pool);
+    (b.m, outs.into_iter().chain(read).collect())
 }
 
 /// The outputs on random inputs with x bits, as text.
@@ -246,7 +318,7 @@ fn random_modules_keep_every_value_and_x() {
     for seed in 1..400 {
         let (m, outs) = random(seed);
         let mut small = m.clone();
-        rewrite(&mut small).unwrap();
+        run(&mut small).unwrap();
         let (want, got) = (values(&m, &outs, seed), values(&small, &outs, seed));
         assert_eq!(want, got, "seed {seed}");
         before += node_bits(&m);
@@ -263,7 +335,7 @@ fn a_signal_that_is_read_before_its_node_keeps_its_driver() {
         let (mut m, _) = random(seed);
         m.nodes.reverse();
         m.sigs.iter_mut().for_each(|s| s.name = None);
-        rewrite(&mut m).unwrap();
+        run(&mut m).unwrap();
         let model = Model {
             modules: vec![m],
             top: ModuleId(0),
@@ -288,7 +360,7 @@ fn two_nodes_that_drive_one_signal_both_stay() {
         out,
     });
     b.port("o", Dir::Out, out);
-    rewrite(&mut b.m).unwrap();
+    run(&mut b.m).unwrap();
     assert_eq!(b.m.nodes.len(), 2);
     let model = Model {
         modules: vec![b.m],
@@ -301,6 +373,41 @@ fn two_nodes_that_drive_one_signal_both_stay() {
         .map(|d| d.code().as_str().to_owned())
         .collect();
     assert_eq!(codes, ["EQV0302"]);
+}
+
+/// Two nodes that drive one signal without a name stay too when only another node reads it.
+#[test]
+fn two_nodes_that_drive_one_inner_signal_both_stay() {
+    type Second = fn(SigId) -> (Op, Vec<SigId>);
+    let seconds: [Second; 3] = [
+        |i| (Op::Slice { lo: 4, width: 4 }, vec![i]),
+        |_| (Op::Const(Bits4::from_u64(4, 5)), Vec::new()),
+        |i| (Op::Concat, vec![i]),
+    ];
+    for (k, second) in seconds.into_iter().enumerate() {
+        let mut b = Build::new(Rng(1));
+        let i = b.sig(8);
+        b.port("i", Dir::In, i);
+        let low = b.emit(Op::Slice { lo: 0, width: 4 }, vec![i], 4);
+        let twice = b.emit(Op::Slice { lo: 2, width: 4 }, vec![i], 4);
+        let (op, args) = second(if k == 2 { low } else { i });
+        b.m.nodes.push(Node {
+            op,
+            args,
+            out: twice,
+        });
+        let o = b.emit(Op::Not, vec![twice], 4);
+        b.port("o", Dir::Out, o);
+        run(&mut b.m).unwrap();
+        let drivers = b.m.nodes.iter().filter(|n| n.out == twice).count();
+        assert_eq!(drivers, 2, "{k}");
+    }
+}
+
+/// The bits of the results of all nodes.
+fn node_bits(m: &Module) -> u64 {
+    let width = |n: &Node| u64::from(m.sigs[n.out.index()].width);
+    m.nodes.iter().map(width).sum()
 }
 
 /// `n` conditional writes of one element each to a variable of `n * 8` bits.
@@ -316,7 +423,7 @@ fn loop_cost(n: u32) -> u64 {
         cur = b.emit(Op::Mux { form }, vec![bit, new, cur], n * 8);
     }
     b.port("o", Dir::Out, cur);
-    rewrite(&mut b.m).unwrap();
+    run(&mut b.m).unwrap();
     node_bits(&b.m)
 }
 
@@ -328,12 +435,72 @@ fn a_loop_of_writes_costs_its_elements() {
     assert_eq!(loop_cost(512), 512 * (8 + 8 + 1 + 8 + 8));
 }
 
+/// 20 bits that both arms of a conditional have from one source stay behind it when they may carry a z or the
+/// drive of a net: the model refuses such an arm. The result of an operator goes past it, and the
+/// conditional that is left has the one bit that differs.
+#[test]
+fn what_can_carry_a_drive_stays_behind_its_conditional() {
+    type Source = fn(&mut Build) -> SigId;
+    let sources: [(Source, u32); 7] = [
+        (
+            |b| {
+                let d = b.sig(20);
+                b.emit(Op::Not, vec![d], 20)
+            },
+            1,
+        ),
+        (
+            |b| b.emit(Op::Const(Bits4::repeat(Bit4::X, 20)), Vec::new(), 20),
+            1,
+        ),
+        (|b| b.sig(20), 21),
+        (|b| b.emit(Op::Undriven, Vec::new(), 20), 21),
+        (
+            |b| {
+                let (en, d) = (b.sig(1), b.sig(20));
+                b.emit(Op::Tristate { en, d }, Vec::new(), 20)
+            },
+            21,
+        ),
+        (
+            |b| {
+                let d = b.emit(Op::Undriven, Vec::new(), 20);
+                b.emit(Op::Resolve, vec![d, d], 20)
+            },
+            21,
+        ),
+        (
+            |b| b.emit(Op::Const(Bits4::repeat(Bit4::Z, 20)), Vec::new(), 20),
+            21,
+        ),
+    ];
+    for (k, (source, width)) in sources.into_iter().enumerate() {
+        let mut b = Build::new(Rng(1));
+        let (cond, x, y) = (b.sig(1), b.sig(1), b.sig(1));
+        // Two constants of one value are two nodes.
+        let same = source(&mut b);
+        let constant = matches!(b.m.nodes.last(), Some(n) if matches!(n.op, Op::Const(_)));
+        let other = if constant { source(&mut b) } else { same };
+        let [one, two] = [(same, x), (other, y)].map(|(a, s)| b.emit(Op::Concat, vec![a, s], 21));
+        let form = SelectForm::If;
+        let out = b.emit(Op::Mux { form }, vec![cond, one, two], 21);
+        b.port("y", Dir::Out, out);
+        run(&mut b.m).unwrap();
+        let left = b.m.nodes.iter();
+        let left = left.filter(|n| matches!(n.op, Op::Mux { .. }));
+        let widths: Vec<u32> = left.map(|n| b.w(n.out)).collect();
+        assert_eq!(widths, [width], "{k}");
+    }
+}
+
 /// A conditional whose arms agree in few bits keeps its shape, and one whose arms agree in all of
 /// them keeps the node: its condition is still checked for a z.
 #[test]
 fn a_conditional_with_little_to_pass_on_stays() {
     let mut b = Build::new(Rng(1));
-    let (cond, old) = (b.sig(1), b.sig(12));
+    let (cond, held) = (b.sig(1), b.sig(12));
+    // The result of an operator, so that nothing but the count of the bits keeps the node.
+    let old = b.emit(Op::Not, vec![held], 12);
     let piece = b.sig(4);
     let new = b.splice(old, 4, piece);
     let form = SelectForm::If;
@@ -341,7 +508,7 @@ fn a_conditional_with_little_to_pass_on_stays() {
     let all = b.emit(Op::Mux { form }, vec![cond, old, old], 12);
     b.port("y", Dir::Out, some);
     b.port("z", Dir::Out, all);
-    rewrite(&mut b.m).unwrap();
+    run(&mut b.m).unwrap();
     let muxes: Vec<SigId> =
         b.m.nodes
             .iter()
@@ -349,45 +516,4 @@ fn a_conditional_with_little_to_pass_on_stays() {
             .map(|n| n.out)
             .collect();
     assert_eq!(muxes, [some, all]);
-}
-
-/// A slice of the whole input of `half` bits and `more` slices of one bit, each of the one before.
-fn slices(half: u32, more: u32) -> Module {
-    let mut b = Build::new(Rng(1));
-    let i = b.sig(half);
-    b.port("i", Dir::In, i);
-    let whole = Op::Slice { lo: 0, width: half };
-    let one = b.emit(whole, vec![i], half);
-    let low = Op::Slice { lo: 1, width: 1 };
-    let mut last = b.emit(low.clone(), vec![one], 1);
-    for _ in 1..more {
-        last = b.emit(Op::Slice { lo: 0, width: 1 }, vec![last], 1);
-    }
-    b.port("o", Dir::Out, last);
-    b.m
-}
-
-/// A module at the bound keeps every node, and one bit more is rewritten, with the same function.
-#[test]
-fn only_a_module_above_the_bound_is_rewritten() {
-    let half = u32::try_from(LARGE).unwrap() - 2;
-    for (more, rewritten) in [(2, false), (3, true)] {
-        let mut m = slices(half, more);
-        assert_eq!(node_bits(&m), u64::from(half + more));
-        let before = m.nodes.clone();
-        run(&mut m).unwrap();
-        assert_eq!(m.nodes != before, rewritten, "{more}");
-        let want = if rewritten {
-            // The one bit of the input that is read.
-            1
-        } else {
-            before.len()
-        };
-        assert_eq!(m.nodes.len(), want);
-        if rewritten {
-            let [n] = &m.nodes[..] else { unreachable!() };
-            assert_eq!(n.op, Op::Slice { lo: 1, width: 1 });
-            assert_eq!(n.args, [m.ports[0].sig]);
-        }
-    }
 }

@@ -7,7 +7,7 @@
 //! bits reach 2^31 bits. Every later pass (the loop check, the flattening, the blaster) pays for
 //! them.
 //!
-//! [`run`] rewrites the finished module once when it is [`LARGE`]:
+//! [`run`] rewrites the finished module once:
 //!
 //! - a `Slice` or `Concat` without a name is a list of parts of other signals, looked through and
 //!   written only where something that is no wiring reads it, from the sources of the parts;
@@ -57,16 +57,6 @@ enum What {
 /// that is left: below that the copies cost more nodes than they save bits.
 const PASSED_PER_PIECE: u32 = 16;
 
-/// The bits of nodes above which a module is rewritten. The blaster keeps 8 bytes for each bit of each
-/// instance, so this is 256 MiB for one, and a quarter of the nodes that the loop check takes for the whole
-/// design (2^27).
-///
-/// A smaller module stays as it is, because the pass is not free for the proof: the gates come out the same but
-/// in another order, and what the proof engine finds within its budgets depends on the order (issue 1987).
-/// With the pass on every module 58 of the 73 outputs of a floating-point unit were undecided against its
-/// netlist.
-const LARGE: u64 = 1 << 25;
-
 struct Pass {
     /// The signals of the module, new ones at the end.
     sigs: Vec<Sig>,
@@ -83,25 +73,12 @@ struct Pass {
     out: Vec<Node>,
 }
 
-/// Rewrites the wiring of `m` (see the module documentation) when it has more than [`LARGE`] bits of nodes.
+/// Rewrites the wiring of `m` (see the module documentation).
 ///
 /// # Errors
 ///
 /// `EQV0135` if the signals no longer fit their ids.
 pub(crate) fn run(m: &mut Module) -> R<()> {
-    if node_bits(m) <= LARGE {
-        return Ok(());
-    }
-    rewrite(m)
-}
-
-/// The bits of the results of all nodes.
-fn node_bits(m: &Module) -> u64 {
-    let width = |n: &Node| m.sigs.get(n.out.index()).map_or(0, |s| u64::from(s.width));
-    m.nodes.iter().map(width).sum()
-}
-
-fn rewrite(m: &mut Module) -> R<()> {
     let nodes = std::mem::take(&mut m.nodes);
     let count = m.sigs.len();
     let mut needed: Vec<bool> = m.sigs.iter().map(|s| s.name.is_some()).collect();
@@ -111,6 +88,16 @@ fn rewrite(m: &mut Module) -> R<()> {
         }
     }
     let nodes = live(nodes, &needed);
+    // Both drivers of a signal are written, so the verifier sees the fault.
+    let mut driven = vec![false; count];
+    for n in &nodes {
+        let k = n.out.index();
+        if let Some(d) = driven.get_mut(k)
+            && std::mem::replace(d, true)
+        {
+            needed[k] = true;
+        }
+    }
     let mut reads = vec![0u32; count];
     for n in &nodes {
         for s in operands(n) {
