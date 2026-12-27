@@ -1280,31 +1280,23 @@ fn active_callee(inst: &Inst, n: usize, active: &impl Fn(usize) -> bool) -> Opti
 /// The lowered modules in caller-before-callee order (Kahn's algorithm over the instances).
 fn callers_first(ex: &Exchange, active: &impl Fn(usize) -> bool) -> Vec<usize> {
     let n = ex.modules.len();
-    let mut indeg = vec![0usize; n];
-    for (mi, md) in ex.modules.iter().enumerate() {
-        if !active(mi) {
-            continue;
-        }
-        for inst in &md.insts {
-            if let Some(c) = active_callee(inst, n, active) {
-                indeg[c] += 1;
-            }
-        }
-    }
-    let mut ready: Vec<usize> = (0..n).filter(|&i| active(i) && indeg[i] == 0).collect();
-    let mut order = Vec::with_capacity(n);
-    while let Some(u) = ready.pop() {
-        order.push(u);
-        for inst in &ex.modules[u].insts {
-            if let Some(c) = active_callee(inst, n, active) {
-                indeg[c] -= 1;
-                if indeg[c] == 0 {
-                    ready.push(c);
+    // A module that is not active has no arc in or out: a lone source, left out of the order.
+    sc_core::topo::kahn(
+        n,
+        |u, visit| {
+            if active(u) {
+                for inst in &ex.modules[u].insts {
+                    if let Some(c) = active_callee(inst, n, active) {
+                        visit(c);
+                    }
                 }
             }
-        }
-    }
-    order
+        },
+        sc_core::topo::Ties::Last,
+    )
+    .into_iter()
+    .filter(|&u| active(u))
+    .collect()
 }
 
 /// The variables of `md` with exactly one whole-variable continuous assignment (or net

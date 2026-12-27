@@ -64,7 +64,7 @@ use sc_buffer::choose::{Stage, by_area, largest, pick, pick_timed};
 use sc_buffer::cluster::{Cx, Over, centroid};
 use sc_buffer::vg::{Extra, Node, Out, Shape, Solution, Source, Vg, critical_len};
 use sc_buffer::{BuildKnobs, DriverIn, Q_FREE, Src, StageSink, Term};
-use sc_core::geom::Point;
+use sc_core::geom::{Point, manhattan};
 use sc_core::id::{LibCellId, ModuleId};
 use sc_kernel::try_map_costed;
 use sc_steiner::Lut;
@@ -363,11 +363,6 @@ fn run_builder<'a>(
         crit_open: std::cell::Cell::new(true),
     }
 }
-
-fn manhattan(a: Point, b: Point) -> i64 {
-    (i64::from(a.x) - i64::from(b.x)).abs() + (i64::from(a.y) - i64::from(b.y)).abs()
-}
-
 /// Whether a stage over `terms` and the fixed loads `fixed` has a sink with a required time: a
 /// timed terminal or a timed fixed load (`Fixed::timed`).
 fn timed(terms: &[Term], fixed: &[Fixed]) -> bool {

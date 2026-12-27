@@ -145,8 +145,7 @@ pub(crate) fn number(what: &str, v: f64, non_negative: bool) -> Result<String, D
             ),
         ));
     }
-    // `-0.0 == 0.0`, so one zero is written.
-    Ok(format!("{}", if v == 0.0 { 0.0 } else { v }))
+    Ok(sc_core::float::fmt_f64(v))
 }
 
 /// The smallest and largest magnitude of a nonzero value that is written. Our own range: no

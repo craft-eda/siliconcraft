@@ -192,7 +192,7 @@ pub(crate) fn groups(
         }
         let c = part_centroid(sinks, p);
         p.iter()
-            .all(|&s| crate::geom::manhattan(sinks[s as usize].at, c) <= reach)
+            .all(|&s| sc_core::geom::manhattan(sinks[s as usize].at, c) <= reach)
     };
     let mut done: Vec<(bool, Vec<u32>)> = vec![(false, part)];
     while done.iter().any(|(ok, _)| !ok) {

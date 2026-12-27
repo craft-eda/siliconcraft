@@ -64,8 +64,9 @@ use crate::build::{
 use crate::cluster::{Cluster, clusters};
 use crate::codes::INTERNAL;
 use crate::dme::{Cx, NO_CELL, NONE, Node, greedy};
-use crate::geom::{Trr, manhattan};
+use crate::geom::Trr;
 use crate::model::{BuildLimits, DelayModel, pick_cell, stage_fits};
+use sc_core::geom::manhattan;
 
 /// The most delay buffers put on one node of a level, and the most levels of repeaters; the
 /// bound of a loop, not a choice of the build.

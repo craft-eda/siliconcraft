@@ -168,11 +168,6 @@ fn grow(b: &mut Option<[i32; 4]>, p: [i32; 2]) {
         ],
     });
 }
-
-fn manhattan(a: [i32; 2], b: [i32; 2]) -> i64 {
-    (i64::from(a[0]) - i64::from(b[0])).abs() + (i64::from(a[1]) - i64::from(b[1])).abs()
-}
-
 /// The place of a pin row or port row.
 fn row_place(d: &Design, index: &NetIndex, row: u64, pins: u64) -> Option<[i32; 2]> {
     let found = if row < pins {
@@ -206,7 +201,7 @@ fn visit(
     }
     state.total += 1;
     let dist = match (place, state.anchor) {
-        (Some(at), Some(from)) => manhattan(at, from),
+        (Some(at), Some(from)) => sc_core::geom::manhattan2(at.map(i64::from), from.map(i64::from)),
         // No place: after those that have a distance.
         (None, _) => i64::MAX,
         // Nothing to measure from: creation order.

@@ -95,7 +95,7 @@ impl<'a> Sites<'a> {
             let Some(pin) = pin_at(origin, orient) else {
                 continue;
             };
-            let d = sc_cts::geom::manhattan(pin, at);
+            let d = sc_core::geom::manhattan(pin, at);
             if best.is_none_or(|b| d < b.0) {
                 best = Some((
                     d,

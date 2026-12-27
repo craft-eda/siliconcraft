@@ -32,10 +32,11 @@ use sc_core::geom::Point;
 use crate::build::{Built, BuiltNode, NodeKind, Sink, Stage};
 use crate::dme::{NO_CELL, NONE, Node};
 use crate::eval::{NodeTimes, node_times};
-use crate::geom::{Trr, manhattan};
+use crate::geom::Trr;
 use crate::level::{PadAim, pad_chain, plan_pad, stage_reach};
 use crate::merge::Side;
 use crate::model::{BuildLimits, DelayModel, Drive, pick_cell};
+use sc_core::geom::manhattan;
 
 /// The skew in ps that the leveling of a build keeps: no point is padded by less. The builders
 /// plan the gate inputs of the tree above from the latest of the trees below, and a latest that

@@ -605,7 +605,7 @@ impl Sh<'_> {
     /// How far `mv` takes its cell from where it is, in DBU along x plus y.
     pub(crate) fn displacement(&self, mv: &Move) -> i64 {
         let at = self.pos[mv.obj as usize];
-        (i64::from(at.x) - i64::from(mv.to.x)).abs() + (i64::from(at.y) - i64::from(mv.to.y)).abs()
+        sc_core::geom::manhattan(at, mv.to)
     }
 
     /// The nets that touch an object of `objs`, sorted, once each: those that count

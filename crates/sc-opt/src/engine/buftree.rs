@@ -180,10 +180,7 @@ pub struct Bn {
     pub buffers: u32,
 }
 
-/// What a node reads of the node below.
-pub(super) fn dist(a: Point, b: Point) -> i64 {
-    (i64::from(a.x) - i64::from(b.x)).abs() + (i64::from(a.y) - i64::from(b.y)).abs()
-}
+pub(super) use sc_core::geom::manhattan as dist;
 
 impl Bn {
     /// The metrics of the node (`BufferedNet::Metrics`).

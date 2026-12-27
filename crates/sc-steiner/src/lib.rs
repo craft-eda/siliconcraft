@@ -54,10 +54,7 @@ impl Tree {
     pub fn length(&self) -> i64 {
         self.edges
             .iter()
-            .map(|&(a, b)| {
-                let (p, q) = (self.nodes[a as usize], self.nodes[b as usize]);
-                (i64::from(p.x) - i64::from(q.x)).abs() + (i64::from(p.y) - i64::from(q.y)).abs()
-            })
+            .map(|&(a, b)| sc_core::geom::manhattan(self.nodes[a as usize], self.nodes[b as usize]))
             .sum()
     }
 }

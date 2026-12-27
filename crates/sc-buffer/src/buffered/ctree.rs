@@ -20,7 +20,7 @@
 )]
 
 use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
+use sc_core::geom::{Point, manhattan};
 use sc_core::id::LibCellId;
 use sc_steiner::{Lut, SteinerKnobs, steiner};
 
@@ -123,8 +123,8 @@ fn wire_len(at: Point, pts: impl Iterator<Item = Point>, k: &SteinerKnobs, lut: 
     clippy::cast_precision_loss,
     reason = "a Manhattan distance below 2^33"
 )]
-fn manhattan(a: Point, b: Point) -> f64 {
-    ((i64::from(a.x) - i64::from(b.x)).abs() + (i64::from(a.y) - i64::from(b.y)).abs()) as f64
+fn dist(a: Point, b: Point) -> f64 {
+    manhattan(a, b) as f64
 }
 
 /// One level of a cluster tree: its terminals and their clusters (indices into `terms`).
@@ -365,7 +365,7 @@ impl Characterised {
                     .stage_detail(cells[bi].cell, cells[bi].out_at(at), &sinks, 0.0)
                     .ok()?;
                 for &i in c {
-                    let lk = self.look(gr, bclass, manhattan(at, lv.terms[i].at));
+                    let lk = self.look(gr, bclass, dist(at, lv.terms[i].at));
                     multi[i] = true;
                     for e in 0..2 {
                         cost[i][e] = st.delay_ps[e]
@@ -395,9 +395,9 @@ impl Characterised {
         let mut hops = Vec::with_capacity(n);
         for (s, sk) in q.sinks.iter().enumerate() {
             let t = &top.terms[idx[s]];
-            let lk = self.look(gr, dclass, manhattan(entry, t.at));
+            let lk = self.look(gr, dclass, dist(entry, t.at));
             let direct = slew[s][0].is_nan();
-            let ul = self.look(gr, dclass, manhattan(entry, sk.at?));
+            let ul = self.look(gr, dclass, dist(entry, sk.at?));
             let mut h = Hop {
                 est: [SinkEst::default(); 2],
                 b: [(0.0, 0.0); 2],

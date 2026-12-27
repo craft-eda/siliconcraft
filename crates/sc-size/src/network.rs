@@ -6,8 +6,6 @@
 //! their nodes; the driver sees the total capacitance and the slew is not degraded by the wire
 //! (both optimistic, see `AGENTS.md`). A cell stage takes the largest arrival over its arcs.
 
-use std::collections::VecDeque;
-
 use sc_api::diag::Diagnostic;
 use sc_db::library::{ArcKind, Sense};
 
@@ -265,14 +263,12 @@ impl Network {
         let loads = self.loads(m, sizes);
         let mut sink_of = vec![(NONE, 0_u32); n];
         let mut net_of = vec![NONE; n];
-        let mut indeg = vec![0_u32; n];
         let mut succ: Vec<Vec<u32>> = vec![Vec::new(); n];
         for (ni, net) in self.nets.iter().enumerate() {
             net_of[net.driver as usize] = ni as u32;
             for (k, &s) in net.sinks.iter().enumerate() {
                 sink_of[s as usize] = (ni as u32, k as u32);
                 succ[net.driver as usize].push(s);
-                indeg[s as usize] += 1;
             }
         }
         for cl in &self.cells {
@@ -287,11 +283,14 @@ impl Network {
                 );
                 if f != NONE && t != NONE && !succ[f as usize].contains(&t) {
                     succ[f as usize].push(t);
-                    indeg[t as usize] += 1;
                 }
             }
         }
-        let mut q: VecDeque<u32> = (0..n as u32).filter(|&p| indeg[p as usize] == 0).collect();
+        let order = sc_core::topo::kahn(
+            n,
+            |p, visit| succ[p].iter().for_each(|&s| visit(s as usize)),
+            sc_core::topo::Ties::First,
+        );
         let mut out = Timing {
             arrival: vec![[f64::NAN; 2]; n],
             slew: vec![[f64::NAN; 2]; n],
@@ -300,10 +299,8 @@ impl Network {
             out.arrival[s.pin as usize] = s.arrival;
             out.slew[s.pin as usize] = s.slew;
         }
-        let mut done = 0;
-        while let Some(p) = q.pop_front() {
-            done += 1;
-            let pi = p as usize;
+        for &pi in &order {
+            let p = pi as u32;
             let (ni, k) = sink_of[pi];
             if ni != NONE {
                 let net = &self.nets[ni as usize];
@@ -320,17 +317,14 @@ impl Network {
                 out.arrival[pi] = a;
                 out.slew[pi] = s;
             }
-            for &s in &succ[pi] {
-                indeg[s as usize] -= 1;
-                if indeg[s as usize] == 0 {
-                    q.push_back(s);
-                }
-            }
         }
-        if done != n {
+        if order.len() != n {
             return Err(Diagnostic::new(
                 TIMING_LOOP,
-                format!("{} of {n} pins are on or behind a timing loop", n - done),
+                format!(
+                    "{} of {n} pins are on or behind a timing loop",
+                    n - order.len()
+                ),
             ));
         }
         Ok(out)

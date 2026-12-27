@@ -200,7 +200,7 @@ fn parent(p: &HierPath) -> HierPath {
 }
 
 fn num(r: Real) -> String {
-    format!("{}", r.get())
+    sc_core::float::fmt_f64(r.get())
 }
 
 fn paths(v: &[HierPath]) -> String {

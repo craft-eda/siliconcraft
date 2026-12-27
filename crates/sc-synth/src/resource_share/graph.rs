@@ -94,36 +94,25 @@ impl ModGraph {
     /// cycle of words or reads one. A cycle of words is rare and the nodes near one are left alone.
     fn order_nodes(&mut self) {
         let n = self.len();
-        let mut indeg = vec![0u32; n];
-        for us in &self.users {
-            for (u, _) in us {
-                if self.passes(*u) {
-                    indeg[*u as usize] += 1;
-                }
-            }
-        }
-        let mut queue: Vec<u32> = (0..n)
-            .filter(|i| indeg[*i] == 0)
-            .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
-            .collect();
-        let mut head = 0;
-        while head < queue.len() {
-            let p = queue[head];
-            head += 1;
-            for (u, _) in &self.users[p as usize] {
-                if self.passes(*u) {
-                    indeg[*u as usize] -= 1;
-                    if indeg[*u as usize] == 0 {
-                        queue.push(*u);
+        let queue = sc_core::topo::kahn(
+            n,
+            |p, visit| {
+                for (u, _) in &self.users[p] {
+                    if self.passes(*u) {
+                        visit(*u as usize);
                     }
                 }
-            }
-        }
+            },
+            sc_core::topo::Ties::First,
+        );
         let mut cyclic = vec![true; n];
-        for p in &queue {
-            cyclic[*p as usize] = false;
+        for &p in &queue {
+            cyclic[p] = false;
         }
-        self.order = queue;
+        self.order = queue
+            .into_iter()
+            .map(|p| u32::try_from(p).unwrap_or(u32::MAX))
+            .collect();
         self.cyclic = cyclic;
     }
 }

@@ -1,7 +1,7 @@
 //! Strongly connected components of a directed graph that hold a cycle.
 //!
 //! [`cyclic_components`] trims the graph, takes the components of the pivots out of what is left
-//! in parallel, and splits the rest with [`tarjan`]:
+//! in parallel, and splits the rest with [`sc_core::scc::tarjan`]:
 //!
 //! 1. The nodes that no cycle reaches are the ones [`levels`](crate::levels()) gives a level
 //!    (Kahn's count). Drop them.
@@ -16,8 +16,9 @@
 //!    Take it out, trim what is left (step 1 and 2 again) and repeat, at most [`MAX_STEPS`]
 //!    times. A core that is one giant component (every design whose clock gates and registers
 //!    feed each other) is gone in the first step.
-//! 4. [`tarjan`] on what is left (R. Tarjan, "Depth-First Search and Linear Graph Algorithms",
-//!    SIAM J. Comput. 1(2), 1972, doi 10.1137/0201010), without recursion.
+//! 4. [`sc_core::scc::tarjan`] on what is left (R. Tarjan, "Depth-First Search and Linear
+//!    Graph Algorithms", SIAM J. Comput. 1(2), 1972,
+//!    doi 10.1137/0201010), without recursion.
 //!
 //! Serial: the search of step 4, inherently ordered, on at most [`TARJAN_BOUND`] nodes when the
 //! steps of 3 take out the components that hold most of the core (one step per giant
@@ -40,12 +41,12 @@ use crate::reduce::{GRAIN, tree_reduce};
 use crate::rows::{compact, fill_rows, map_range, row_offsets, scatter};
 use crate::sort::sort_by_key;
 
-/// The size of a core below which [`tarjan`] takes it whole: a serial search over 16 384 nodes
-/// and their arcs is about a millisecond, less than the passes of one more step.
+/// The size of a core below which [`sc_core::scc::tarjan`] takes it whole: a serial search over
+/// 16 384 nodes and their arcs is about a millisecond, less than the passes of one more step.
 pub const TARJAN_BOUND: usize = 1 << 14;
 
-/// The most forward-backward steps before [`tarjan`] takes the rest, whatever its size: every
-/// step costs a pass over the rest and takes out one component.
+/// The most forward-backward steps before [`sc_core::scc::tarjan`] takes the rest, whatever its
+/// size: every step costs a pass over the rest and takes out one component.
 pub const MAX_STEPS: usize = 8;
 
 /// The components of a graph that hold a cycle.
@@ -75,9 +76,9 @@ pub fn cyclic_components(
     cyclic_components_with(n, succ, check, TARJAN_BOUND)
 }
 
-/// [`cyclic_components`] with the size of the core that [`tarjan`] takes whole given: a test
-/// sets it small to take the forward-backward steps on a small graph. The result does not
-/// depend on it.
+/// [`cyclic_components`] with the size of the core that [`sc_core::scc::tarjan`] takes whole
+/// given: a test sets it small to take the forward-backward steps on a small graph. The
+/// result does not depend on it.
 ///
 /// # Errors
 ///
@@ -130,14 +131,10 @@ pub fn cyclic_components_with(
     }
     let sub = induced(&rest, succ, false)?;
     found.extend(
-        tarjan(&sub)
-            .into_iter()
+        sc_core::scc::tarjan(sub.offsets.len() - 1, |v| sub.row(v))
+            .iter()
             .filter(|c| c.len() > 1 || sub.row(c[0] as usize).contains(&c[0]))
-            .map(|c| {
-                c.into_iter()
-                    .map(|i| rest[i as usize])
-                    .collect::<Vec<u32>>()
-            }),
+            .map(|c| c.iter().map(|&i| rest[i as usize]).collect::<Vec<u32>>()),
     );
     drop(sub);
     // Members ascend (the core does and Tarjan sorts each component); order the components.
@@ -232,71 +229,6 @@ fn induced(nodes: &[u32], succ: &Csr<u32>, reverse: bool) -> Result<Csr<u32>, Di
     }
 }
 
-/// The strongly connected components of the graph `succ`, Tarjan's search without recursion.
-/// Each component is sorted; a component comes after every component it has an arc to.
-///
-/// Serial: one visit per node and arc.
-#[must_use]
-pub fn tarjan(succ: &Csr<u32>) -> Vec<Vec<u32>> {
-    const UNSET: u32 = u32::MAX;
-    let n = succ.offsets.len().saturating_sub(1);
-    let id = |i: usize| u32::try_from(i).unwrap_or(UNSET);
-    let mut index = vec![UNSET; n];
-    let mut low = vec![0_u32; n];
-    let mut on_stack = vec![false; n];
-    let mut stack: Vec<u32> = Vec::new();
-    let mut counter = 0_u32;
-    let mut comps = Vec::new();
-    for root in 0..n {
-        if index[root] != UNSET {
-            continue;
-        }
-        index[root] = counter;
-        low[root] = counter;
-        counter += 1;
-        stack.push(id(root));
-        on_stack[root] = true;
-        // A frame: the node and the next arc to follow.
-        let mut call: Vec<(usize, usize)> = vec![(root, 0)];
-        while let Some(&(v, e)) = call.last() {
-            if let Some(&w) = succ.row(v).get(e) {
-                if let Some(top) = call.last_mut() {
-                    top.1 += 1;
-                }
-                let w = w as usize;
-                if index[w] == UNSET {
-                    index[w] = counter;
-                    low[w] = counter;
-                    counter += 1;
-                    stack.push(id(w));
-                    on_stack[w] = true;
-                    call.push((w, 0));
-                } else if on_stack[w] {
-                    low[v] = low[v].min(index[w]);
-                }
-            } else {
-                call.pop();
-                if low[v] == index[v] {
-                    let mut comp = Vec::new();
-                    while let Some(x) = stack.pop() {
-                        on_stack[x as usize] = false;
-                        comp.push(x);
-                        if x as usize == v {
-                            break;
-                        }
-                    }
-                    comp.sort_unstable();
-                    comps.push(comp);
-                }
-                if let Some(&(p, _)) = call.last() {
-                    low[p] = low[p].min(low[v]);
-                }
-            }
-        }
-    }
-    comps
-}
-
 #[cfg(test)]
 #[allow(
     clippy::cast_possible_truncation,
@@ -362,7 +294,10 @@ mod tests {
         for seed in 0..20 {
             let n = 40;
             let g = graph(n, seed, 55);
-            let mut got = tarjan(&g);
+            let mut got: Vec<Vec<u32>> = sc_core::scc::tarjan(n, |v| g.row(v))
+                .iter()
+                .map(<[u32]>::to_vec)
+                .collect();
             got.sort();
             let mut want = naive(n, &g);
             want.sort();

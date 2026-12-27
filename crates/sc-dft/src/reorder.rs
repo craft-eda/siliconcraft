@@ -70,6 +70,7 @@ use pathfinding::matrix::Matrix;
 use rstar::RTree;
 use rstar::primitives::GeomWithData;
 use sc_api::diag::Diagnostic;
+use sc_core::geom::manhattan2;
 use sc_core::id::{InstId, NetId, PinId, PortId};
 use sc_db::library::{FnVar, Function, Master, PinDirection, PinUse};
 use sc_db::pin_point::NoPoint;
@@ -197,11 +198,6 @@ struct Info {
     in_pt: Option<P>,
     out_pt: Option<P>,
 }
-
-fn manhattan(a: P, b: P) -> i64 {
-    (a[0] - b[0]).abs() + (a[1] - b[1]).abs()
-}
-
 fn dbl(p: P) -> P {
     [p[0] * 2, p[1] * 2]
 }
@@ -210,13 +206,13 @@ fn dbl(p: P) -> P {
 fn wirelength(order: &[u32], cells: &[Cell], in_pt: Option<P>, out_pt: Option<P>) -> u64 {
     let mut total = 0i64;
     if let (Some(p), Some(&c)) = (in_pt, order.first()) {
-        total += manhattan(p, cells[c as usize].si);
+        total += manhattan2(p, cells[c as usize].si);
     }
     for w in order.windows(2) {
-        total += manhattan(cells[w[0] as usize].so, cells[w[1] as usize].si);
+        total += manhattan2(cells[w[0] as usize].so, cells[w[1] as usize].si);
     }
     if let (Some(p), Some(&c)) = (out_pt, order.last()) {
-        total += manhattan(cells[c as usize].so, p);
+        total += manhattan2(cells[c as usize].so, p);
     }
     total.unsigned_abs()
 }
@@ -241,7 +237,7 @@ impl Search {
         if (self.free_a && (i == 0 || j == 0)) || (self.free_z && (i == last || j == last)) {
             return 0;
         }
-        manhattan(self.np[i as usize], self.np[j as usize])
+        manhattan2(self.np[i as usize], self.np[j as usize])
     }
 
     fn at(&self, i: usize) -> u32 {
@@ -383,7 +379,7 @@ fn order_run(pts: &[P], a: Option<P>, z: Option<P>, k: usize) -> Vec<u32> {
             .nearest_neighbor_iter(q)
             .filter(|e| e.data as usize != i)
             .take(k)
-            .map(|e| (manhattan(*p, pts[e.data as usize]), e.data))
+            .map(|e| (manhattan2(*p, pts[e.data as usize]), e.data))
             .collect();
         near.sort_unstable();
         neigh[i + 1] = near.into_iter().map(|(_, c)| c + 1).collect();
@@ -603,8 +599,8 @@ fn rebalance(
         let cost = Matrix::from_fn(ids.len(), ids.len(), |(r, q)| {
             let cen = centres[r];
             let inf = &infos[group[pool[ids[q]].g]];
-            inf.in_pt.map_or(0, |p| manhattan(dbl(p), cen))
-                + inf.out_pt.map_or(0, |p| manhattan(cen, dbl(p)))
+            inf.in_pt.map_or(0, |p| manhattan2(dbl(p), cen))
+                + inf.out_pt.map_or(0, |p| manhattan2(cen, dbl(p)))
         });
         let (_, cols) = kuhn_munkres_min(&cost);
         for (r, &q) in cols.iter().enumerate() {

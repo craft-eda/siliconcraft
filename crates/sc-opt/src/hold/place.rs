@@ -8,7 +8,7 @@ use sc_core::id::InstId;
 use sc_kernel::Cx;
 
 use crate::buffering::place_changed::{ChangedPlaced, emit_moves, place_cells, stats};
-use crate::pass_placer::manhattan;
+use sc_core::geom::manhattan;
 
 /// What the placement of the changed cells did.
 pub struct Placed {

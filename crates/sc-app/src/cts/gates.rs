@@ -206,7 +206,7 @@ pub(super) fn size(
                 }
                 _ => continue,
             };
-            wire += e.cells.model.wire.cap(sc_cts::geom::manhattan(at, pt));
+            wire += e.cells.model.wire.cap(sc_core::geom::manhattan(at, pt));
             loads.push(StageSink {
                 at: pt,
                 cap_ff: cap,

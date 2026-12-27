@@ -165,6 +165,36 @@ pub fn hpwl_split(m: &PlaceModel, pos: &[Point], orient: &[Orient]) -> HpwlSplit
     }
 }
 
+/// The length of net `net` at the real-valued positions `xs`, `ys` (the box of its pins), in DBU,
+/// and whether every pin position is finite. A net of fewer than two pins is 0.
+pub(crate) fn net_len_f64(
+    m: &PlaceModel,
+    net: usize,
+    xs: &[f64],
+    ys: &[f64],
+    orient: &[Orient],
+) -> (f64, bool) {
+    let pins = m.nets.row(net);
+    if pins.len() < 2 {
+        return (0.0, true);
+    }
+    let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut finite = true;
+    for p in pins {
+        let (obj, slot) = (p.obj as usize, p.slot as usize);
+        let off = m.pin_off2(obj, slot, orient[obj]);
+        #[allow(clippy::cast_precision_loss, reason = "an offset far below 2^52")]
+        let (px, py) = (xs[obj] + off[0] as f64 / 2.0, ys[obj] + off[1] as f64 / 2.0);
+        finite &= px.is_finite() && py.is_finite();
+        x0 = x0.min(px);
+        x1 = x1.max(px);
+        y0 = y0.min(py);
+        y1 = y1.max(py);
+    }
+    ((x1 - x0) + (y1 - y0), finite)
+}
+
 /// The HPWL of real-valued positions, in DBU. The sum of the nets is taken in fixed point
 /// (resolution 1/1024 DBU, each net rounded half to even), so it does not depend on the order
 /// or the thread count. The result is `NaN` when a position is not finite.
@@ -182,29 +212,8 @@ pub fn hpwl_f64(m: &PlaceModel, xs: &[f64], ys: &[f64], orient: &[Orient]) -> f6
     let mut per_net: Vec<Option<i64>> = vec![Some(0); m.net_count()];
     for_chunks_mut(&mut per_net, GRAIN, |start, chunk| {
         for (k, v) in chunk.iter_mut().enumerate() {
-            let pins = m.nets.row(start + k);
-            if pins.len() < 2 {
-                continue;
-            }
-            let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
-            let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
-            let mut finite = true;
-            for p in pins {
-                let (obj, slot) = (p.obj as usize, p.slot as usize);
-                let off = m.pin_off2(obj, slot, orient[obj]);
-                #[allow(clippy::cast_precision_loss, reason = "an offset far below 2^52")]
-                let (px, py) = (xs[obj] + off[0] as f64 / 2.0, ys[obj] + off[1] as f64 / 2.0);
-                finite &= px.is_finite() && py.is_finite();
-                x0 = x0.min(px);
-                x1 = x1.max(px);
-                y0 = y0.min(py);
-                y1 = y1.max(py);
-            }
-            *v = if finite {
-                to_fixed((x1 - x0) + (y1 - y0))
-            } else {
-                None
-            };
+            let (len, finite) = net_len_f64(m, start + k, xs, ys, orient);
+            *v = if finite { to_fixed(len) } else { None };
         }
     });
     let mut total = 0_i128;

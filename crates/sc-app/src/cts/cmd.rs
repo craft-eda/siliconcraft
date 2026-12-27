@@ -210,7 +210,7 @@ fn buffer_moves(model: &PlaceModel, only: &[bool], pos: &[Point]) -> Vec<(Buffer
             let (from, to) = (model.objs.at[i], pos[i]);
             (
                 BufferMove {
-                    dist: sc_cts::geom::manhattan(from, to),
+                    dist: sc_core::geom::manhattan(from, to),
                     obj: i,
                     from,
                     to,
@@ -342,7 +342,7 @@ fn legal_or_why(
     p.logic = Some(
         (0..only.len())
             .filter(|&i| !only[i] && model.objs.movable[i] && p.moved(model, i))
-            .map(|i| sc_cts::geom::manhattan(model.objs.at[i], p.pos[i]))
+            .map(|i| sc_core::geom::manhattan(model.objs.at[i], p.pos[i]))
             .collect(),
     );
     Ok(p)

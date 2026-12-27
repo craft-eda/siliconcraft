@@ -556,7 +556,7 @@ pub(super) fn record_nodes(
         let par = anchor[p];
         let pp = point[p];
         let detour = |q: Point| {
-            i32::try_from((wire - sc_cts::geom::manhattan(pp, q)).max(0)).unwrap_or(i32::MAX)
+            i32::try_from((wire - sc_core::geom::manhattan(pp, q)).max(0)).unwrap_or(i32::MAX)
         };
         net[i] = net[p];
         match v.kind {

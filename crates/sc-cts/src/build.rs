@@ -26,8 +26,9 @@ use sc_kernel::Job;
 use crate::cluster::clusters;
 use crate::codes::INTERNAL;
 use crate::dme::{Cx, NO_CELL, NONE, Node, greedy};
-use crate::geom::{Trr, manhattan};
+use crate::geom::Trr;
 use crate::model::{BuildLimits, DelayModel, pick_cell};
+use sc_core::geom::manhattan;
 
 /// A sink of a tree.
 #[derive(Clone, Copy, Debug, PartialEq)]

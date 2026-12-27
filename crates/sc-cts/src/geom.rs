@@ -108,15 +108,10 @@ impl Trr {
     }
 }
 
-/// The rectilinear distance of two points.
-#[must_use]
-pub fn manhattan(a: Point, b: Point) -> i64 {
-    (i64::from(a.x) - i64::from(b.x)).abs() + (i64::from(a.y) - i64::from(b.y)).abs()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sc_core::geom::manhattan;
 
     fn p(x: i32, y: i32) -> Point {
         Point { x, y }

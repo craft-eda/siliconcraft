@@ -479,22 +479,7 @@ impl Raster {
 
 /// The HPWL of net `n` with the positions `x`, `y` (pins in the snapshot orientations).
 fn net_len(m: &PlaceModel, n: usize, x: &[f64], y: &[f64]) -> f64 {
-    let pins = m.nets.row(n);
-    if pins.len() < 2 {
-        return 0.0;
-    }
-    let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
-    let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
-    for p in pins {
-        let (obj, slot) = (p.obj as usize, p.slot as usize);
-        let off = m.pin_off2(obj, slot, m.objs.orient[obj]);
-        let (px, py) = (x[obj] + off[0] as f64 / 2.0, y[obj] + off[1] as f64 / 2.0);
-        x0 = x0.min(px);
-        x1 = x1.max(px);
-        y0 = y0.min(py);
-        y1 = y1.max(py);
-    }
-    (x1 - x0) + (y1 - y0)
+    crate::hpwl::net_len_f64(m, n, x, y, &m.objs.orient).0
 }
 
 /// A pin of a movable macro on a macro net, with precomputed north/snapshot offset `/ 2.0`.

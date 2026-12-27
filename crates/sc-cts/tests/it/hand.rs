@@ -558,7 +558,7 @@ impl sc_cts::DelayModel for GateLoaded {
         #[allow(clippy::cast_precision_loss, reason = "a test length")]
         let wire = leaves
             .iter()
-            .map(|l| sc_cts::geom::manhattan(at, l.at))
+            .map(|l| sc_core::geom::manhattan(at, l.at))
             .sum::<i64>() as f64;
         let (d, slew) = match drive {
             sc_cts::model::Drive::Root(Some(3)) => {
@@ -645,7 +645,7 @@ fn the_buffer_a_gate_drives_alone_meets_a_floor_by_its_stem_on_free_sites() {
     let at = b.nodes[1].at;
     assert!(at.x > 0 && at.x % 10 == 0 && at.y % 10 == 0, "{at:?}");
     assert_eq!(b.nodes.len(), 4);
-    assert_eq!(b.nodes[1].wire_dbu, sc_cts::geom::manhattan(p(0, 0), at));
+    assert_eq!(b.nodes[1].wire_dbu, sc_core::geom::manhattan(p(0, 0), at));
     // Without sites, nothing below a delay stage moves it.
     let (mut b0, _, _, _) = gated_tree();
     sc_cts::tune_to(

@@ -94,7 +94,7 @@ pub use rows::{
 pub use sc_api::event::TaskKey;
 pub use sc_db::Csr;
 pub use scan::exclusive_scan;
-pub use scc::{Cyclic, cyclic_components, tarjan};
+pub use scc::{Cyclic, cyclic_components};
 pub use self_check::{RunSelfCheck, self_check_on, self_check_requested};
 pub use sort::{sort_by, sort_by_key};
 pub use view::{Chunked, View};

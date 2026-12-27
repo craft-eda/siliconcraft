@@ -100,64 +100,12 @@ fn shift_amount(ir: &WordIr, op: OpId) -> u32 {
 /// The strongly connected sets of a graph in compressed form that are cycles: of two or more
 /// nodes, or of one node with an edge to itself.
 fn cyclic_sets(n: usize, offsets: &[usize], targets: &[u32]) -> Vec<Vec<usize>> {
-    const NONE: u32 = u32::MAX;
-    let mut index = vec![NONE; n];
-    let mut low = vec![0u32; n];
-    let mut on_stack = vec![false; n];
-    let mut stack: Vec<usize> = Vec::new();
-    let mut calls: Vec<(usize, usize)> = Vec::new();
-    let mut counter = 0u32;
-    let mut out = Vec::new();
-    for root in 0..n {
-        if index[root] != NONE {
-            continue;
-        }
-        index[root] = counter;
-        low[root] = counter;
-        counter += 1;
-        stack.push(root);
-        on_stack[root] = true;
-        calls.push((root, offsets[root]));
-        while let Some(&mut (v, ref mut next)) = calls.last_mut() {
-            if *next < offsets[v + 1] {
-                let w = targets[*next] as usize;
-                *next += 1;
-                if index[w] == NONE {
-                    index[w] = counter;
-                    low[w] = counter;
-                    counter += 1;
-                    stack.push(w);
-                    on_stack[w] = true;
-                    calls.push((w, offsets[w]));
-                } else if on_stack[w] {
-                    low[v] = low[v].min(index[w]);
-                }
-                continue;
-            }
-            calls.pop();
-            if let Some(&(parent, _)) = calls.last() {
-                low[parent] = low[parent].min(low[v]);
-            }
-            if low[v] == index[v] {
-                let mut set = Vec::new();
-                while let Some(w) = stack.pop() {
-                    on_stack[w] = false;
-                    set.push(w);
-                    if w == v {
-                        break;
-                    }
-                }
-                let self_loop = u32::try_from(v).is_ok_and(|v| {
-                    targets[offsets[v as usize]..offsets[v as usize + 1]].contains(&v)
-                });
-                if set.len() > 1 || self_loop {
-                    set.sort_unstable();
-                    out.push(set);
-                }
-            }
-        }
-    }
-    out
+    let row = |v: usize| &targets[offsets[v]..offsets[v + 1]];
+    sc_core::scc::tarjan(n, row)
+        .iter()
+        .filter(|c| c.len() > 1 || row(c[0] as usize).contains(&c[0]))
+        .map(|c| c.iter().map(|&v| v as usize).collect())
+        .collect()
 }
 
 /// The bit of the first operand that bit `j` of a constant-start `shiftx` reads, or `None` when

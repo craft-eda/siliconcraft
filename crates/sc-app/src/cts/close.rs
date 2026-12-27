@@ -495,7 +495,7 @@ pub(super) fn snap(
             if moved[i] || moved[p] {
                 let pa = x.built.nodes[p].at;
                 let v = &mut x.built.nodes[i];
-                v.wire_dbu = sc_cts::geom::manhattan(pa, v.at) + v.detour_dbu;
+                v.wire_dbu = sc_core::geom::manhattan(pa, v.at) + v.detour_dbu;
             }
         }
         x.ev = evaluate(&x.built, &x.sinks, model, lim.max_slew_ps);

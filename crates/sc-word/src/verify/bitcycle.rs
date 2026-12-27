@@ -212,61 +212,16 @@ thread_local! {
 /// Component numbers follow the finishing order, so a component comes after every component
 /// that it reaches.
 pub(super) fn components(offsets: &[usize], targets: &[u32]) -> (Vec<u32>, Vec<bool>) {
-    const NONE: u32 = u32::MAX;
     let n = offsets.len().saturating_sub(1);
-    let mut index = vec![NONE; n];
-    let mut low = vec![0u32; n];
-    let mut comp = vec![NONE; n];
-    let mut cyclic: Vec<bool> = Vec::new();
-    let mut open: Vec<u32> = Vec::new();
-    let mut calls: Vec<(u32, usize)> = Vec::new();
-    let mut counter = 0u32;
-    for root in 0..n {
-        if index[root] != NONE {
-            continue;
+    let row = |v: usize| &targets[offsets[v]..offsets[v + 1]];
+    let comps = sc_core::scc::tarjan(n, row);
+    let mut comp = vec![u32::MAX; n];
+    let mut cyclic = Vec::with_capacity(comps.len());
+    for (id, members) in (0u32..).zip(comps.iter()) {
+        for &w in members {
+            comp[w as usize] = id;
         }
-        let r = root as u32;
-        index[root] = counter;
-        low[root] = counter;
-        counter += 1;
-        open.push(r);
-        calls.push((r, offsets[root]));
-        while let Some(&mut (v, ref mut next)) = calls.last_mut() {
-            let vi = v as usize;
-            if *next < offsets[vi + 1] {
-                let w = targets[*next];
-                *next += 1;
-                let wi = w as usize;
-                if index[wi] == NONE {
-                    index[wi] = counter;
-                    low[wi] = counter;
-                    counter += 1;
-                    open.push(w);
-                    calls.push((w, offsets[wi]));
-                } else if comp[wi] == NONE {
-                    low[vi] = low[vi].min(index[wi]);
-                }
-                continue;
-            }
-            calls.pop();
-            if let Some(&(parent, _)) = calls.last() {
-                low[parent as usize] = low[parent as usize].min(low[vi]);
-            }
-            if low[vi] != index[vi] {
-                continue;
-            }
-            let id = cyclic.len() as u32;
-            let mut size = 0usize;
-            while let Some(w) = open.pop() {
-                comp[w as usize] = id;
-                size += 1;
-                if w == v {
-                    break;
-                }
-            }
-            let self_loop = targets[offsets[vi]..offsets[vi + 1]].contains(&v);
-            cyclic.push(size > 1 || self_loop);
-        }
+        cyclic.push(members.len() > 1 || row(members[0] as usize).contains(&members[0]));
     }
     (comp, cyclic)
 }

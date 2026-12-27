@@ -11,6 +11,7 @@ pub mod dsu;
 #[cfg(test)]
 mod dsu_tests;
 pub mod fit_name;
+pub mod float;
 #[cfg(feature = "fuzzy")]
 pub mod fuzzy;
 pub mod geom;
@@ -19,7 +20,9 @@ pub mod id;
 pub mod names;
 pub mod panic;
 pub mod reg_name;
+pub mod scc;
 pub mod scope;
 pub mod sorted;
+pub mod topo;
 pub mod units;
 pub mod work;

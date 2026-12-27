@@ -242,11 +242,7 @@ fn num(command: &str, v: f64) -> Res<String> {
             format!("a value of `{command}` is not a finite number"),
         ));
     }
-    Ok(if v == 0.0 {
-        "0".to_owned()
-    } else {
-        format!("{v}")
-    })
+    Ok(sc_core::float::fmt_f64(v))
 }
 
 fn missing(command: &str, part: &str) -> Diagnostic {

@@ -5,7 +5,7 @@
 //! from the log: a value that comes back is built again at the next request.
 
 use sc_api::diag::Diagnostic;
-use sc_core::geom::{Orient, Point};
+use sc_core::geom::{Orient, Point, manhattan};
 use sc_core::id::{Epoch, InstId};
 use sc_db::{Db, PlaceStatus};
 use sc_kernel::{Analysis, Env, Refresh, Rollback, map_range};
@@ -31,13 +31,6 @@ impl Moved {
         manhattan(self.from, self.to)
     }
 }
-
-/// The rectilinear distance of two points in database units.
-#[must_use]
-pub fn manhattan(a: Point, b: Point) -> i64 {
-    (i64::from(a.x) - i64::from(b.x)).abs() + (i64::from(a.y) - i64::from(b.y)).abs()
-}
-
 /// Whether `d` is the cancel or the budget of the job.
 #[must_use]
 pub fn is_job_error(d: &Diagnostic) -> bool {

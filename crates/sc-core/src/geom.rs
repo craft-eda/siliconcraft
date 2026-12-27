@@ -14,6 +14,18 @@ pub struct Point {
     pub y: Dbu,
 }
 
+/// The rectilinear distance of two points, as pairs of coordinates.
+#[must_use]
+pub fn manhattan2(a: [i64; 2], b: [i64; 2]) -> i64 {
+    (a[0] - b[0]).abs() + (a[1] - b[1]).abs()
+}
+
+/// The rectilinear distance of two points in database units.
+#[must_use]
+pub fn manhattan(a: Point, b: Point) -> i64 {
+    manhattan2([a.x, a.y].map(i64::from), [b.x, b.y].map(i64::from))
+}
+
 /// An axis-aligned rectangle. `lo` is inclusive, `hi` is exclusive.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -211,6 +223,18 @@ pub fn turn_rect(r: Rect, o: Orient, at: Point) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manhattan_is_the_sum_of_the_axis_distances() {
+        let p = |x, y| Point { x, y };
+        assert_eq!(manhattan(p(0, 0), p(3, -4)), 7);
+        assert_eq!(manhattan(p(3, -4), p(0, 0)), 7);
+        assert_eq!(
+            manhattan(p(i32::MIN, i32::MIN), p(i32::MAX, i32::MAX)),
+            2 * 0xFFFF_FFFF
+        );
+        assert_eq!(manhattan2([1, 2], [1, 2]), 0);
+    }
 
     #[test]
     fn compose_is_the_group_of_the_eight_orientations() {

@@ -304,7 +304,7 @@ impl DelayModel for Tabled {
     fn stage_wire(&self, driver: Point, leaves: &[Point]) -> Option<i64> {
         let k = self.steiner.as_ref()?;
         if let [one] = leaves {
-            return Some(crate::geom::manhattan(driver, *one));
+            return Some(sc_core::geom::manhattan(driver, *one));
         }
         let lut = Lut::load().ok()?;
         let mut pins = Vec::with_capacity(leaves.len() + 1);

@@ -593,11 +593,6 @@ pub fn driver_and_fanout(pins: &[Pin]) -> (Option<&str>, usize) {
     let fanout = pins.iter().filter(|p| p.dir != Dir::Driver).count();
     (driver.map(|p| p.label.as_str()), fanout)
 }
-
-fn manhattan(a: [i32; 2], b: [i32; 2]) -> i64 {
-    (i64::from(a[0]) - i64::from(b[0])).abs() + (i64::from(a[1]) - i64::from(b[1])).abs()
-}
-
 /// Star fly-lines of an unrouted net.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Star {
@@ -626,7 +621,7 @@ pub fn star(pins: &[Pin], limit: usize) -> Option<Star> {
     if loads.is_empty() {
         return None;
     }
-    loads.sort_by_key(|p| manhattan(from, *p));
+    loads.sort_by_key(|p| sc_core::geom::manhattan2(from.map(i64::from), p.map(i64::from)));
     let more = loads.len().saturating_sub(limit);
     let bbox = (more > 0).then(|| {
         let mut b = [from[0], from[1], from[0], from[1]];

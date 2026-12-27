@@ -44,6 +44,7 @@ use super::{
     gain_levels,
 };
 use crate::buffered::Branch;
+use sc_core::geom::manhattan;
 use sc_steiner::Tree;
 
 /// A table read at one length.
@@ -113,8 +114,7 @@ fn shape(t: &Tree, n: usize) -> Option<Shape> {
         }
         let (a, b) = (t.nodes[p], t.nodes[c]);
         #[allow(clippy::cast_precision_loss, reason = "a Manhattan length below 2^33")]
-        let l = ((i64::from(a.x) - i64::from(b.x)).abs() + (i64::from(a.y) - i64::from(b.y)).abs())
-            as f64;
+        let l = manhattan(a, b) as f64;
         s.len.push(l);
         s.dist[c] = s.dist[p] + l;
         s.children[p] += 1;

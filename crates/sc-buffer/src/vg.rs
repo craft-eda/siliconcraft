@@ -106,7 +106,7 @@
 //! node and the decision arena of the net, by the candidates and solutions of the net only.
 
 use sc_api::diag::Diagnostic;
-use sc_core::geom::Point;
+use sc_core::geom::{Point, manhattan};
 use sc_core::id::LibCellId;
 use sc_steiner::{Lut, steiner};
 
@@ -259,11 +259,6 @@ pub struct Shape {
     /// pins it stands for (`Term::pts`): the wire inside a child segment. 0 for a pin.
     pub inner: Vec<i64>,
 }
-
-fn manhattan(a: Point, b: Point) -> i64 {
-    (i64::from(a.x) - i64::from(b.x)).abs() + (i64::from(a.y) - i64::from(b.y)).abs()
-}
-
 impl Shape {
     /// The length of the tree in database units: its edges and the wire inside the segments.
     #[must_use]
