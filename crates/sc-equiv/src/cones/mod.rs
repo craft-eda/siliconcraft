@@ -1436,6 +1436,8 @@ fn count(run: &Run<'_>, end: &Asked, out: &mut Outcome) {
             out.hunt.trails.iter().filter(|t| t.sure).count() as u64,
         ),
         ("undefined-bits", step.undefined.len() as u64),
+        ("undefined-trials", run.choices.search().trials),
+        ("undefined-unsettled", run.choices.search().unsettled),
     ] {
         out.counts.push((name.to_owned(), n));
     }

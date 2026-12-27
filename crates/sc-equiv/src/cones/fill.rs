@@ -21,15 +21,25 @@
 //!
 //! First one form is tried for every place, so places that are read together are right together.
 //! Then the places are judged one by one, in the order of how many places are below them: those
-//! of one level against one simulation, in parallel, a few rounds. A round that loses matches is
-//! taken back.
+//! of one level against one simulation, in parallel, in rounds ([`Layer::settle`]). A place is judged for the
+//! present values of the others. Two places whose bits meet in a gate can each be right to change and
+//! wrong to change together, for ever: with `p ^ q` in gold and a 1 in the netlist both bits leave 0
+//! together and then leave 1 together. So a round changes only places that do not meet, and it counts
+//! only when more signals match than before. A round that does not pay is undone and its changes are tried
+//! alone. The matches grow with every step that counts, so a level ends by itself, and at its end each
+//! place has the value that is best for it or one whose change was tried and does not pay.
 //!
-//! Cost: up to 7 simulations, 3 more when the implementation has free values, and [`ROUNDS`] for each level of places that read each other, of
-//! [`WORDS`] words of the logic that the points read, each word a task,
-//! and for each place and form at most [`WINDOW`] gates (for each bit and signal of a place of at most
-//! [`EACH_BIT`] bits that takes signals of the netlist). Memory: the words of every variable, and
-//! for each thread one window. A design without an open claim pays nothing. The table of the signals of
-//! the implementation is made serially, with one lookup for each signal that reads a free value.
+//! Cost: up to 7 simulations, 3 more when the implementation has free values, and for each level of
+//! places that read each other one for each round or change that is tried ([`TRIALS`] at most), of
+//! [`WORDS`] words of the logic that the points read, each word a task. For each round each place and form
+//! has at most [`WINDOW`] gates (each bit and signal of a place of at most [`EACH_BIT`] bits that takes
+//! signals of the netlist). Rounds grow with the places that meet, not with the design. Memory: the words of
+//! every variable, twice while a change is tried; for each thread one window; and the windows of
+//! [`PART`] places that change. A design without an open claim pays nothing. Two parts are serial: the
+//! table of the signals of the implementation, with one lookup for each signal that reads a free value, and
+//! the choice of the places that do not meet, with one lookup for each gate in the windows of the places
+//! that change. The judgement that finds these places visits the same gates for each form of every
+//! place, in parallel.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -96,8 +106,12 @@ const WINDOW: usize = 2000;
 /// The most bits of a place whose signals are chosen one by one.
 const EACH_BIT: usize = 256;
 
-/// The rounds in which the places of one level are judged, at most.
-const ROUNDS: u32 = 4;
+/// The simulations of rounds and changes that are tried for one level, at most. A bound of the cost only:
+/// the rounds end by themselves, and what is not settled then is counted ([`Search::unsettled`]).
+const TRIALS: u32 = 256;
+
+/// The places whose windows are held at once.
+const PART: usize = 4096;
 
 /// No undefined bit.
 const NONE: u32 = u32::MAX;
@@ -389,6 +403,38 @@ struct Choice<'a> {
     /// The keys of the signals of the netlist, sorted.
     table: Vec<u64>,
     nets: Arc<Nets>,
+    /// [`WINDOW`], and less in a test.
+    window: usize,
+}
+
+/// What a change gives a place.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum To {
+    Form(Form),
+    /// For each undefined bit of the place that gold reads the position of its signal.
+    Nets(Vec<u8>),
+}
+
+/// Another value that is better for a place while the others stay.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Change {
+    place: usize,
+    to: To,
+    /// The gates in the window that match more than now.
+    gain: usize,
+    /// [`Weighed::seen`].
+    seen: u64,
+}
+
+/// Which of some values for a place is best.
+#[derive(Default)]
+struct Weighed {
+    best: usize,
+    /// The matches that it has more than the first.
+    gain: usize,
+    /// A hash of all that was looked at: the gates that one of the values changes, with what they are now
+    /// and what they would be. When it is the same again, nothing in the window changed.
+    seen: u64,
 }
 
 /// The inputs of the step that no value of an undefined bit may read, as the checker demands: the outputs
@@ -605,8 +651,29 @@ impl Choice<'_> {
         (full, read)
     }
 
+    /// The best value of the place `p`, with the undefined bits `bits`, when it is not the present one.
+    fn judge(&self, sim: &Sim, p: usize, bits: &[u32], now: &Forms) -> Option<Change> {
+        let place = &self.step.fills.places[p];
+        let (to, gain, seen) = match now.form[p].unwrap_or(Form::Zero) {
+            Form::Net => {
+                let (picks, w) = self.judge_nets(sim, bits, now)?;
+                (To::Nets(picks), w.gain, w.seen)
+            }
+            form => {
+                let (form, w) = self.judge_form(sim, place, bits, form)?;
+                (To::Form(form), w.gain, w.seen)
+            }
+        };
+        Some(Change {
+            place: p,
+            to,
+            gain,
+            seen,
+        })
+    }
+
     /// The best form of the place `p` when it is not the present one.
-    fn judge(&self, sim: &Sim, p: &Place, bits: &[u32], now: Form) -> Option<Form> {
+    fn judge_form(&self, sim: &Sim, p: &Place, bits: &[u32], now: Form) -> Option<(Form, Weighed)> {
         // The forms with different values, by the values of the bits.
         let mut forms: Vec<Form> = Vec::new();
         let (mut rows, mut seen): (Vec<Vec<Row>>, Vec<Vec<Row>>) = (Vec::new(), Vec::new());
@@ -621,20 +688,17 @@ impl Choice<'_> {
                 seen.push(read);
             }
         }
-        let best = self.best(sim, bits, &rows);
-        (best != 0).then(|| forms[best])
+        let w = self.weigh(sim, bits, &rows);
+        (w.best != 0).then(|| (forms[w.best], w))
     }
 
     /// The best signals of a place with [`Form::Net`], for each bit in `bits`, when they are not the
     /// present ones: first one position for all bits, because the bits of one word mostly have
     /// their signals in one order, and then bit by bit.
-    fn judge_nets(&self, sim: &Sim, bits: &[u32], now: &Forms) -> Option<Vec<u8>> {
+    fn judge_nets(&self, sim: &Sim, bits: &[u32], now: &Forms) -> Option<(Vec<u8>, Weighed)> {
         let start: Vec<u8> = bits.iter().map(|b| now.pick[*b as usize]).collect();
-        let row = |b: u32, n: u8| sim.get(self.nets.get(b, n).unwrap_or(Lit::FALSE));
-        let rows = |picks: &[u8]| -> Vec<Row> {
-            let of = bits.iter().zip(picks);
-            of.map(|(b, n)| row(*b, *n)).collect()
-        };
+        let row = |b: u32, n: u8| self.net_row(sim, b, n);
+        let rows = |picks: &[u8]| self.net_rows(sim, bits, picks);
         let most = |b: &u32| u8::try_from(self.nets.of[*b as usize].len()).unwrap_or(u8::MAX);
         let mut picks = start.clone();
         let words = (0..bits.iter().map(most).max().unwrap_or(0)).map(|n| {
@@ -643,7 +707,7 @@ impl Choice<'_> {
         });
         let options: Vec<Vec<u8>> = std::iter::once(picks.clone()).chain(words).collect();
         let values: Vec<Vec<Row>> = options.iter().map(|o| rows(o)).collect();
-        picks.clone_from(&options[self.best(sim, bits, &values)]);
+        picks.clone_from(&options[self.weigh(sim, bits, &values).best]);
         // Each turn has the rows of the whole place, so a wide one keeps the common position.
         let each = if bits.len() > EACH_BIT { &[] } else { bits };
         for (k, b) in each.iter().enumerate().filter(|(_, b)| most(b) > 1) {
@@ -655,22 +719,57 @@ impl Choice<'_> {
                 all
             };
             let values: Vec<Vec<Row>> = options.iter().map(with).collect();
-            picks[k] = options[self.best(sim, bits, &values)];
+            picks[k] = options[self.weigh(sim, bits, &values).best];
         }
-        (picks != start).then_some(picks)
+        // Each turn was for one bit. What the whole change is worth is seen against the present picks.
+        let w = self.weigh(sim, bits, &[rows(&start), rows(&picks)]);
+        (w.best != 0).then_some((picks, w))
+    }
+
+    /// The values of signal `n` of the undefined bit `bit`, 0 without one.
+    fn net_row(&self, sim: &Sim, bit: u32, n: u8) -> Row {
+        sim.get(self.nets.get(bit, n).unwrap_or(Lit::FALSE))
+    }
+
+    /// The values of the undefined bits `bits` with the signals at `picks`.
+    fn net_rows(&self, sim: &Sim, bits: &[u32], picks: &[u8]) -> Vec<Row> {
+        let of = bits.iter().zip(picks);
+        of.map(|(b, n)| self.net_row(sim, *b, *n)).collect()
+    }
+
+    /// The gates that the change `c` of a place with the undefined bits `bits` is about: those with an
+    /// operand that changes, up to the end of its window.
+    ///
+    /// Two changes without a gate in common are worth together what they are worth alone, but for what the
+    /// places above read of them: no gate has an operand of each. Behind a window that is full they can
+    /// meet unseen. They count as apart then. To keep all changes with a full window apart would make one
+    /// round for each of them, and most never meet. What is wrong about it shows in the matches of the whole
+    /// design: either the round does not pay and is undone, or it pays all the same, the next one sees what is
+    /// wrong now, and the matches cannot grow for ever.
+    fn window(&self, sim: &Sim, c: &Change, bits: &[u32]) -> Vec<u32> {
+        let rows = match &c.to {
+            To::Form(f) => {
+                self.trial(sim, &self.step.fills.places[c.place], bits, *f)
+                    .0
+            }
+            To::Nets(picks) => self.net_rows(sim, bits, picks),
+        };
+        let mut reads = Vec::new();
+        self.above(sim, bits, &rows, &mut { u32::MAX }, &mut |v| reads.push(v));
+        reads
     }
 
     /// The first of `options`, values for the undefined bits `bits`, with the most gates above them that
     /// match a signal of the netlist.
-    fn best(&self, sim: &Sim, bits: &[u32], options: &[Vec<Row>]) -> usize {
+    fn weigh(&self, sim: &Sim, bits: &[u32], options: &[Vec<Row>]) -> Weighed {
         if options.len() < 2 {
-            return 0;
+            return Weighed::default();
         }
         // For each option the gates above that change, in order, until the window is full.
         let mut stop = u32::MAX;
         let runs: Vec<Vec<(u32, u64)>> = options
             .iter()
-            .map(|rows| self.above(sim, bits, rows, &mut stop))
+            .map(|rows| self.above(sim, bits, rows, &mut stop, &mut |_| ()))
             .collect();
         let mut all: Vec<u32> = runs
             .iter()
@@ -691,13 +790,29 @@ impl Choice<'_> {
                 all.iter().filter(matches).count()
             })
             .collect();
-        let best = score.iter().copied().max().unwrap_or(0);
-        score.iter().position(|s| *s == best).unwrap_or(0)
+        let most = score.iter().copied().max().unwrap_or(0);
+        let present = all.iter().map(|v| (*v, key(&sim.row(*v))));
+        let of_options = runs.iter().flatten().copied();
+        Weighed {
+            best: score.iter().position(|s| *s == most).unwrap_or(0),
+            gain: most - score[0],
+            seen: present
+                .chain(of_options)
+                .fold(0, |h, (v, k)| mix(h ^ mix(u64::from(v) ^ k))),
+        }
     }
 
     /// The gates above the bits that change when the bits have the values `rows`, with the keys
-    /// of their new values. `stop` drops to the first gate that the window leaves out.
-    fn above(&self, sim: &Sim, bits: &[u32], rows: &[Row], stop: &mut u32) -> Vec<(u32, u64)> {
+    /// of their new values. `stop` drops to the first gate that the window leaves out. `reads` gets each
+    /// gate before it with an operand that changes.
+    fn above(
+        &self,
+        sim: &Sim,
+        bits: &[u32],
+        rows: &[Row],
+        stop: &mut u32,
+        reads: &mut dyn FnMut(u32),
+    ) -> Vec<(u32, u64)> {
         let mut over: BTreeMap<u32, Row> = BTreeMap::new();
         let mut heap: BinaryHeap<Reverse<u32>> = BinaryHeap::new();
         let push = |heap: &mut BinaryHeap<Reverse<u32>>, v: u32| {
@@ -717,7 +832,7 @@ impl Choice<'_> {
                 continue;
             }
             last = v;
-            if changed.len() >= WINDOW {
+            if changed.len() >= self.window {
                 *stop = (*stop).min(v);
                 break;
             }
@@ -729,6 +844,7 @@ impl Choice<'_> {
                 Some(r) => *r,
                 None => sim.get(l),
             };
+            reads(v);
             let (a, b) = (val(a), val(b));
             let r: Row = std::array::from_fn(|k| a[k] & b[k]);
             if r != sim.row(v) {
@@ -770,7 +886,7 @@ fn mask(sim: &Sim, p: &Place, bit: u32, mut r: Row) -> Row {
 }
 
 /// Chooses the form of every place. `entry` gives the literal that stands for a gold register
-/// bit. The answer depends on the step, the entries and the seed only.
+/// bit, `window` is [`WINDOW`]. The answer depends on the step, the entries and the seed only.
 ///
 /// # Errors
 /// A diagnostic of the parallel map (a cancel).
@@ -778,11 +894,32 @@ fn choose(
     step: &Step,
     entry: &(dyn Fn(u32) -> Option<Lit> + Sync),
     seed: u64,
-) -> Result<Forms, Diagnostic> {
-    let mut now = Forms::zero(step);
+    window: usize,
+) -> Result<(Forms, Search), Diagnostic> {
     if step.fills.bits.is_empty() {
-        return Ok(now);
+        return Ok((Forms::zero(step), Search::default()));
     }
+    let (c, places, now, sim) = prepare(step, entry, seed, window)?;
+    let best = one_form(&c, now, sim)?;
+    one_by_one(&c, &places, best)
+}
+
+/// The places that gold reads.
+struct Places {
+    /// The undefined bits of each place that gold reads.
+    bits: Vec<Vec<u32>>,
+    /// The number of places below each place, and itself; 0 for a place that gold does not read.
+    level: Vec<u32>,
+}
+
+/// What [`choose`] works on, and the first values with their simulation.
+fn prepare<'a>(
+    step: &'a Step,
+    entry: &'a (dyn Fn(u32) -> Option<Lit> + Sync),
+    seed: u64,
+    window: usize,
+) -> Result<(Choice<'a>, Places, Forms, Sim), Diagnostic> {
+    let mut now = Forms::zero(step);
     let any = Forms::all(step, None);
     let gold_roots = step
         .compares
@@ -833,6 +970,7 @@ fn choose(
         readers: Readers::new(n, |f| gate_reads(&step.aig, f)),
         table: Vec::new(),
         nets: Arc::default(),
+        window,
     };
     c.nets = Arc::new(c.find_nets(&of, net)?);
     now.nets = c.nets.clone();
@@ -850,8 +988,11 @@ fn choose(
     }
     c.table.sort_unstable();
     c.table.dedup();
-    let best = one_form(&c, now, sim)?;
-    one_by_one(&c, &of, &place_level, best)
+    let places = Places {
+        bits: of,
+        level: place_level,
+    };
+    Ok((c, places, now, sim))
 }
 
 /// The best of the trials so far: the forms, their values and the gates of gold that match.
@@ -878,47 +1019,134 @@ fn one_form(c: &Choice<'_>, now: Forms, sim: Sim) -> Result<Best, Diagnostic> {
     Ok(best)
 }
 
-/// Judges the places one by one, those with the same number of places below them against one
-/// simulation. `of` are the undefined bits of each place that gold reads.
+/// What the search for the values did.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) struct Search {
+    /// The rounds and the single changes that were tried, each a simulation.
+    pub(super) trials: u64,
+    /// The places that another value is better for at the end of their level, and that keep the present one
+    /// because the change does not pay or because the trials were used up.
+    pub(super) unsettled: u64,
+}
+
+/// Judges the places one by one, those with the same number of places below them together
+/// ([`Layer::settle`]).
 fn one_by_one(
     c: &Choice<'_>,
-    of: &[Vec<u32>],
-    place_level: &[u32],
-    (mut now, mut sim, mut matched): Best,
-) -> Result<Forms, Diagnostic> {
-    for l in 1..=place_level.iter().copied().max().unwrap_or(0) {
+    places: &Places,
+    mut best: Best,
+) -> Result<(Forms, Search), Diagnostic> {
+    let mut search = Search::default();
+    let of = &places.bits;
+    for l in 1..=places.level.iter().copied().max().unwrap_or(0) {
         let here: Vec<usize> = (0..of.len())
-            .filter(|p| place_level[*p] == l && !of[*p].is_empty())
+            .filter(|p| places.level[*p] == l && !of[*p].is_empty())
             .collect();
-        for _ in 0..ROUNDS {
-            let picks = try_map(&here, |_, p| {
-                Ok(match now.form[*p].unwrap_or(Form::Zero) {
-                    Form::Net => (None, c.judge_nets(&sim, &of[*p], &now)),
-                    f => (c.judge(&sim, &c.step.fills.places[*p], &of[*p], f), None),
-                })
-            })?;
-            if picks.iter().all(|p| p.0.is_none() && p.1.is_none()) {
-                break;
+        let mut layer = Layer {
+            c,
+            of,
+            best,
+            trials: 0,
+        };
+        search.unsettled += layer.settle(&here)? as u64;
+        search.trials += u64::from(layer.trials);
+        best = layer.best;
+    }
+    Ok((best.0, search))
+}
+
+/// The places that do not read each other's values and have the same number of places below them.
+struct Layer<'a> {
+    c: &'a Choice<'a>,
+    /// The undefined bits of each place that gold reads.
+    of: &'a [Vec<u32>],
+    best: Best,
+    trials: u32,
+}
+
+impl Layer<'_> {
+    /// Changes the places `here` until no change pays, and gives the number of those that another value is
+    /// better for all the same.
+    ///
+    /// Every change that stays makes more gates match, of which there are finitely many, and a round without
+    /// one ends the loop or refuses a change for the present values of its window. So it ends without
+    /// [`TRIALS`].
+    fn settle(&mut self, here: &[usize]) -> Result<usize, Diagnostic> {
+        // The changes that did not pay alone, by place. One is out until something in its window changes: the
+        // judgement is another one then.
+        let mut refused: BTreeMap<usize, Change> = BTreeMap::new();
+        loop {
+            let (c, of) = (self.c, self.of);
+            let (now, sim, _) = &self.best;
+            let found = try_map(here, |_, p| Ok(c.judge(sim, *p, &of[*p], now)))?;
+            let found: Vec<Change> = found.into_iter().flatten().collect();
+            let wanted = found.len();
+            let found = found.into_iter();
+            let mut list: Vec<Change> =
+                found.filter(|x| refused.get(&x.place) != Some(x)).collect();
+            if list.is_empty() || self.trials >= TRIALS {
+                return Ok(wanted);
             }
-            let mut trial = now.clone();
-            for (p, (form, nets)) in here.iter().zip(picks) {
-                if form.is_some() {
-                    trial.form[*p] = form;
+            list.sort_by_key(|x| (Reverse(x.gain), x.place));
+            let round = self.apart(&list)?;
+            if self.pays(&round)? {
+                continue;
+            }
+            // A round of one change was that change alone.
+            let one = round.len() == 1;
+            for x in round {
+                if one || (self.trials < TRIALS && !self.pays(std::slice::from_ref(&x))?) {
+                    refused.insert(x.place, x);
                 }
-                for (b, n) in of[*p].iter().zip(nets.into_iter().flatten()) {
-                    trial.pick[*b as usize] = n;
-                }
             }
-            // Changes that are right alone can be wrong together: a round has to pay.
-            let s = c.simulate(&trial, &|_| None)?;
-            let m = c.matched(&s)?;
-            if m < matched {
-                break;
-            }
-            (matched, now, sim) = (m, trial, s);
         }
     }
-    Ok(now)
+
+    /// Those of `list` that have no gate in common with one before them, see [`Choice::window`].
+    ///
+    /// Serial, because each one depends on those that were taken. It is one lookup for each gate of the
+    /// windows, and the judgement of the same places went through these gates for each of their
+    /// values. The windows themselves are made in parallel, [`PART`] at a time.
+    fn apart(&self, list: &[Change]) -> Result<Vec<Change>, Diagnostic> {
+        let (_, sim, _) = &self.best;
+        let mut taken = vec![false; self.c.live.len()];
+        let mut out = Vec::new();
+        for part in list.chunks(PART) {
+            let windows = try_map(part, |_, x| Ok(self.c.window(sim, x, &self.of[x.place])))?;
+            for (x, window) in part.iter().zip(windows) {
+                if !window.iter().any(|v| taken[*v as usize]) {
+                    for v in window {
+                        taken[v as usize] = true;
+                    }
+                    out.push(x.clone());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Makes `changes` when more gates match with all of them than now.
+    fn pays(&mut self, changes: &[Change]) -> Result<bool, Diagnostic> {
+        self.trials += 1;
+        let mut trial = self.best.0.clone();
+        for x in changes {
+            match &x.to {
+                To::Form(f) => trial.form[x.place] = Some(*f),
+                To::Nets(picks) => {
+                    for (b, n) in self.of[x.place].iter().zip(picks) {
+                        trial.pick[*b as usize] = *n;
+                    }
+                }
+            }
+        }
+        let sim = self.c.simulate(&trial, &|_| None)?;
+        let matched = self.c.matched(&sim)?;
+        let pays = matched > self.best.2;
+        if pays {
+            self.best = (trial, sim, matched);
+        }
+        Ok(pays)
+    }
 }
 
 /// The values of undefined bits as functions of the netlist and the inputs, one graph for all.
@@ -933,6 +1161,7 @@ pub(super) struct Choices {
     value: BTreeMap<u32, u32>,
     /// Whether some value is a signal of the netlist.
     signals: bool,
+    search: Search,
 }
 
 impl Choices {
@@ -943,6 +1172,11 @@ impl Choices {
     /// Whether some undefined bits have the value of a signal that the netlist has at their place.
     pub(super) fn names_signals(&self) -> bool {
         self.signals
+    }
+
+    /// What the search for the values did.
+    pub(super) fn search(&self) -> Search {
+        self.search
     }
 
     /// Whether variable `v` has a value.
@@ -1058,7 +1292,7 @@ pub(super) fn choices(
     if !step.undefined.iter().any(|l| live[l.var() as usize]) {
         return Ok(Choices::default());
     }
-    let forms = choose(step, &|v| map.stands_for(v), seed)?;
+    let (forms, search) = choose(step, &|v| map.stands_for(v), seed, WINDOW)?;
     let mut banned = vec![false; step.aig.num_vars() as usize + 1];
     not_read(step).for_each(|v| banned[v as usize] = true);
     for g in &step.gold {
@@ -1128,6 +1362,7 @@ pub(super) fn choices(
         out.gates.push((xor, [literal(&to, a), literal(&to, b)]));
         to[n] = number(out.leaves.len() + out.gates.len());
     });
+    out.search = search;
     out.signals = forms.nets.has.contains(&true);
     out.value = roots.iter().map(|(v, e)| (*v, literal(&to, *e))).collect();
     Ok(out)
@@ -1235,6 +1470,12 @@ mod tests {
 
     /// `i` of 3 bits, five words `d0` to `d4` of 4 bits, and the output `y` that `body` makes of them.
     fn design(body: impl FnOnce(&mut B, SigId, &[SigId]) -> SigId) -> Model {
+        design_after(0, body)
+    }
+
+    /// The same with an input `a` of `first` bits before all others that nothing reads. It moves the numbers of
+    /// all variables, and the patterns are drawn by number.
+    fn design_after(first: u32, body: impl FnOnce(&mut B, SigId, &[SigId]) -> SigId) -> Model {
         let mut b = B(Module {
             name: "top".to_owned(),
             ports: vec![],
@@ -1250,6 +1491,9 @@ mod tests {
             b.port(name, Dir::In, s);
             s
         };
+        if first > 0 {
+            input("a", first);
+        }
         let i = input("i", 3);
         let d: Vec<SigId> = (0..5).map(|k| input(&format!("d{k}"), 4)).collect();
         let y = body(&mut b, i, &d);
@@ -1268,6 +1512,255 @@ mod tests {
             let hit = b.node(Op::Eq, &[i, key], 1);
             b.node(COND, &[hit, d[*k], below], 4)
         })
+    }
+
+    /// An undefined word.
+    fn x(b: &mut B, width: u32) -> SigId {
+        b.node(Op::Const(Bits4::repeat(Bit4::X, width)), &[], width)
+    }
+
+    /// A bit that gold leaves undefined, and that is `imp` in the implementation. It is no plain constant: a
+    /// copy of one is an undefined bit of its own.
+    fn loose(b: &mut B, gold: bool, imp: u64) -> SigId {
+        if gold {
+            let (x, zero) = (x(b, 1), b.number(1, 0));
+            b.node(Op::Xor, &[x, zero], 1)
+        } else {
+            b.number(1, imp)
+        }
+    }
+
+    /// `(word + bit) * by`: hardly a signal of it is the same for the other value of the bit.
+    fn plus(b: &mut B, word: SigId, bit: SigId, by: SigId) -> SigId {
+        let zero = b.number(3, 0);
+        let bit = b.node(Op::Concat, &[zero, bit], 4);
+        let sum = b.node(Op::Add, &[word, bit], 4);
+        b.node(Op::Mul, &[sum, by], 4)
+    }
+
+    /// `word ^ {4{bit}}` times `count` words of `by`, one after the other.
+    fn tower(b: &mut B, (word, bit): (SigId, SigId), by: &[SigId], count: usize) -> SigId {
+        // A copy of the bit would be an undefined bit of its own.
+        let bits = [3, 2, 1, 0].map(|lo| {
+            let one = b.node(Op::Slice { lo, width: 1 }, &[word], 1);
+            b.node(Op::Xor, &[one, bit], 1)
+        });
+        let first = b.node(Op::Concat, &bits, 4);
+        let all = by.iter().cycle().take(count);
+        all.fold(first, |t, w| {
+            let sum = b.node(Op::Add, &[t, *w], 4);
+            b.node(Op::Mul, &[sum, *w], 4)
+        })
+    }
+
+    /// The value 1 of each undefined bit of gold, in the order they are made, for a gold whose undefined bits are
+    /// constants; and what the search did.
+    fn ones(step: &Step, seed: u64, window: usize) -> (Vec<bool>, Search) {
+        let (forms, search) = choose(step, &|_| None, seed, window).unwrap();
+        let bits = step.fills.bits.iter();
+        let one = bits.map(|b| match forms.form[b.place as usize].unwrap() {
+            Form::Zero => false,
+            Form::One => true,
+            f => panic!("{f:?}"),
+        });
+        (one.collect(), search)
+    }
+
+    /// Gold adds `p ^ q` of two undefined bits where the netlist adds 1. For the present value 0 of the other one
+    /// each of the two has to be 1, and for the value 1 it has to be 0. They change one after the other: changed
+    /// together, they would be 0, 1, 0, 1 for ever.
+    #[test]
+    fn two_bits_that_meet_do_not_change_together() {
+        for first in 0..4 {
+            let side = |gold: bool| {
+                design_after(first, |b, _, d| {
+                    let one = if gold {
+                        let (p, q) = (x(b, 1), x(b, 1));
+                        b.node(Op::Xor, &[p, q], 1)
+                    } else {
+                        b.number(1, 1)
+                    };
+                    plus(b, d[0], one, d[1])
+                })
+            };
+            let step = step_of(&side(true), &side(false));
+            for seed in 1..=8 {
+                let (one, search) = ones(&step, seed, WINDOW);
+                assert!(one[0] != one[1], "{one:?} {first} {seed}");
+                let settled = Search {
+                    trials: 1,
+                    unsettled: 0,
+                };
+                assert_eq!(search, settled, "{first} {seed}");
+            }
+            let map = RegisterMap::empty(&step);
+            let chosen = choices(&step, &map, &collect(&step, &map).list, 7).unwrap();
+            assert_eq!(chosen.search().trials, 1);
+            equal_everywhere(&step, &map);
+        }
+    }
+
+    /// The same for signals of the implementation. It multiplies two reads of one table, each with a free value
+    /// of its own, and the two undefined words of gold can take either. Each word has to take the one that the
+    /// other has not.
+    #[test]
+    fn two_words_that_meet_take_two_signals() {
+        for first in 0..4 {
+            let side = |gold: bool| {
+                design_after(first, |b, i, d| {
+                    let mut one = || {
+                        let last = if gold {
+                            x(b, 4)
+                        } else {
+                            b.node(Op::Free, &[], 4)
+                        };
+                        read(b, i, d, &[0], last)
+                    };
+                    let both = [one(), one()];
+                    b.node(Op::Mul, &both, 4)
+                })
+            };
+            let step = step_of(&side(true), &side(false));
+            for seed in 1..=8 {
+                let (forms, search) = choose(&step, &|_| None, seed, WINDOW).unwrap();
+                let bits = step.fills.bits.iter().zip(0..);
+                let of = |p: u32| -> Vec<Lit> {
+                    let own = bits.clone().filter(|(b, _)| b.place == p);
+                    own.map(|(_, k)| forms.net(k)).collect()
+                };
+                // The places of the two reads. Gold reads the constants behind them nowhere else.
+                assert!(of(1).iter().zip(of(3)).all(|(p, q)| *p != q), "{seed}");
+                let settled = Search {
+                    trials: 2,
+                    unsettled: 0,
+                };
+                assert_eq!(search, settled, "{first} {seed}");
+            }
+            equal_everywhere(&step, &RegisterMap::empty(&step));
+        }
+    }
+
+    /// Two undefined bits without a gate in common change in one round. A third one keeps the first
+    /// values at 0.
+    #[test]
+    fn two_bits_that_do_not_meet_change_together() {
+        let side = |gold: bool| {
+            design(|b, _, d| {
+                let [p, q] = [0, 1].map(|_| loose(b, gold, 1));
+                let zero = loose(b, gold, 0);
+                let near = [plus(b, d[0], p, d[1]), plus(b, d[1], q, d[4])];
+                let most = tower(b, (d[4], zero), &d[..3], 9);
+                b.node(Op::Concat, &[near[0], near[1], most], 12)
+            })
+        };
+        let step = step_of(&side(true), &side(false));
+        let settled = Search {
+            trials: 1,
+            unsettled: 0,
+        };
+        assert_eq!(ones(&step, 7, WINDOW), (vec![true, true, false], settled));
+    }
+
+    /// Two undefined bits that are each better at 1 near by, and wrong at 1 together far above. A window
+    /// that ends before that place does not show it: the round with both does not pay, and then one of them
+    /// is changed alone. With the whole window they meet, and no round is lost.
+    #[test]
+    fn a_round_that_does_not_pay_is_undone_and_its_changes_are_tried_alone() {
+        let side = |gold: bool| {
+            design(|b, _, d| {
+                let [p, q] = [0, 1].map(|_| loose(b, gold, 1));
+                let near = [plus(b, d[0], p, d[1]), plus(b, d[1], q, d[4])];
+                let both = if gold {
+                    b.node(Op::And, &[p, q], 1)
+                } else {
+                    b.number(1, 0)
+                };
+                let far = tower(b, (d[2], both), &d[3..], 3);
+                b.node(Op::Concat, &[near[0], near[1], far], 12)
+            })
+        };
+        let step = step_of(&side(true), &side(false));
+        for window in 24..64 {
+            let (one, search) = ones(&step, 7, window);
+            assert!(one[0] != one[1], "{one:?} {window}");
+            // The round and each of the two alone. The one that stays 0 is still better at 1 near by.
+            let settled = Search {
+                trials: 3,
+                unsettled: 1,
+            };
+            assert_eq!(search, settled, "{window}");
+        }
+        let whole = Search {
+            trials: 1,
+            unsettled: 0,
+        };
+        assert_eq!(ones(&step, 7, WINDOW).1, whole);
+    }
+
+    /// A bit whose change does not pay is asked again when something in its window changed. `p` is better at 1
+    /// near by, and far above it is wrong as long as `q` is 0. The two meet near by.
+    #[test]
+    fn a_change_that_did_not_pay_is_tried_again_after_a_change_in_its_window() {
+        let side = |gold: bool| {
+            design(|b, _, d| {
+                let [p, q] = [0, 1].map(|_| loose(b, gold, 1));
+                // A third bit that has to be 0, with the most above it: all bits start at 0.
+                let zero = loose(b, gold, 0);
+                let meet = b.node(Op::And, &[p, q], 1);
+                let near = plus(b, d[0], p, d[1]);
+                let near = plus(b, near, p, d[3]);
+                let own = plus(b, d[1], q, d[4]);
+                let not = b.node(Op::Not, &[q], 1);
+                let alone = b.node(Op::And, &[p, not], 1);
+                let far = tower(b, (d[2], alone), &d[3..], 3);
+                let most = tower(b, (d[4], zero), &d[..3], 9);
+                b.node(Op::Concat, &[near, meet, own, far, most], 17)
+            })
+        };
+        let step = step_of(&side(true), &side(false));
+        for window in 80..160 {
+            let (one, search) = ones(&step, 7, window);
+            assert_eq!(one, [true, true, false], "{window}");
+            // `p`, `q`, and `p` again.
+            let settled = Search {
+                trials: 3,
+                unsettled: 0,
+            };
+            assert_eq!(search, settled, "{window}");
+        }
+    }
+
+    /// A step has to make more signals match. One that leaves their number as it is could be undone by the
+    /// next one, and so on.
+    #[test]
+    fn a_change_without_another_match_does_not_pay() {
+        let side = |gold: bool| {
+            design(|b, _, d| {
+                let bit = loose(b, gold, 0);
+                plus(b, d[0], bit, d[1])
+            })
+        };
+        let step = step_of(&side(true), &side(false));
+        let entry = |_| None;
+        let (c, places, now, sim) = prepare(&step, &entry, 7, WINDOW).unwrap();
+        let matched = c.matched(&sim).unwrap();
+        let mut layer = Layer {
+            c: &c,
+            of: &places.bits,
+            best: (now, sim, matched),
+            trials: 0,
+        };
+        let mut to = |form| {
+            let change = Change {
+                place: 0,
+                to: To::Form(form),
+                gain: 0,
+                seen: 0,
+            };
+            layer.pays(&[change]).unwrap()
+        };
+        assert_eq!([Form::Zero, Form::One].map(&mut to), [false, false]);
+        assert_eq!((layer.best.2, layer.trials), (matched, 2));
     }
 
     /// Gold reads five words with an index of eight values, in three ways, and says x for the others. The

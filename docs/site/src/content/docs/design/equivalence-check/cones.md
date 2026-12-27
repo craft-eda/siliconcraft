@@ -140,6 +140,14 @@ So when no claim fails, one that stays open is asked again with more effort: wit
 
 The values are found by simulation (`cones/fill.rs`): a constant, one of the rows of an array read, or a tree over the low bits of its index, whichever makes the most signals of gold equal to a signal of the netlist. They are not trusted.
 
+Each place is judged for the present values of the others, and places can depend on each other. When gold reads $p \oplus q$ of two undefined bits and the netlist has 1 there, each of the two has to leave 0 while the other one is 0, and to leave 1 while the other one is 1. Changed together they never come to an end, and what they are at the last round is chance: the random patterns decide it. One such bit is enough to lose claims. It gives a word of gold another function than the word of the netlist, the proof of the two words fails, and every claim above them is left to the solver. So the search of one level of places works like this:
+
+1. All places are judged against one simulation.
+2. Of those that another value is better for, a round changes the ones that have no gate in common, those that gain the most first. Such changes are worth together what they are worth alone.
+3. A round counts only when more signals of gold match than before. Otherwise it is undone, and its changes are tried one at a time, those that gain the most first. A change that does not pay alone is left out until something changes in the gates above its place.
+
+A place is judged on 2,000 gates above it at most, and two places can meet behind them. Step 3 is for these. The matches grow with each step that counts, so the search ends by itself, and at its end no change that it knows pays. A bound of 256 simulations for each level is for the cost only. `undefined-trials` in `stats.json` is the number of rounds and single changes that were tried, `undefined-unsettled` the number of places that another value looks better for at the end of their level. The second one is 0 for a search that came to a clean end.
+
 ### Free values of the Word IR
 
 A netlist has a constant or a row where gold is x. The Word IR has not decided yet: an `undef`, an array read past the end and a select that is not one-hot are free values of the implementation, inputs of the graph that only this side reads. A claim holds for each of them. No constant and no row makes the two sides equal there, so the operands of a multiply-add behind an array read differ, and the two sums are no longer one word.
@@ -340,7 +348,7 @@ The checker alone, at a load of 12 to 23:
 
 On `cva6.default` the check takes more than half of the CPU time of the run. Nearly all of it is CaDiCaL. 5 % of the calls take about half of the time: 64 steps over 60,000 to 90,000 variables. Smaller lists (16 or 32 steps in a CNF), logic cut near the step, and other options of CaDiCaL made it no faster. On 8 threads the check of `cva6.default` takes 651 s of CPU and 101 s: with 16 the solvers share cores.
 
-- **The base.** On `cva6.default` and `cv32e40p.default` the constants of the reset decide all 20,795 and 2,410 claims of the phase that one step leaves. `ibex.minimal` asks 177.
+- **The base.** The reset phase asks only the claims that read a register for which the map does not hold yet, or that no step proves. On none of the designs here does one of them reach the proof engine, in both commands: folding decides the few that there are, 33 on `cva6.default` and 3 on `ibex.full` against the netlist.
 - **`cvfpu.full`** has multiply-adds and sums of products whose adders are not those of the source. 164 of its claims rest on chosen values: 68 output bits and 96 register bits. The others hold for free values. The certificate has 2,028,066 steps and 214 words with 608,084 adders. What it needs, on the question of all claims with chosen values (8 threads, load 30 to 60):
 
   | Without | Open claims |

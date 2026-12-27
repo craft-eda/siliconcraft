@@ -1618,7 +1618,12 @@ fn a_claim_on_a_chosen_value_is_counted_and_hides_no_error() {
     assert!(!message(&free, "EQV0001").contains("chosen"));
 
     let hi = MAP.replace(".LO(lo)", ".HI(lo)");
-    assert_eq!(map_run(&hi, &open).verdict.status(), RunStatus::Equivalent);
+    let r = map_run(&hi, &open);
+    assert_eq!(r.verdict.status(), RunStatus::Equivalent);
+    // One form for all places is right here: the search has nothing to change, and the run says so.
+    for name in ["undefined-trials", "undefined-unsettled"] {
+        assert!(r.stats.counts.contains(&(name.to_owned(), 0)), "{name}");
+    }
     for wrong in [".A0(lo)", ".A0(v_i[2])"] {
         let text = hi.replace(".A0(v_i[0])", wrong);
         let r = map_run(&text, &open);
