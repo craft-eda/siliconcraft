@@ -188,6 +188,9 @@ pub struct NetlistJob {
     pub reset_steps: u32,
     /// Liberty files, at least one: the cells of the netlist are library cells.
     pub liberty: Vec<PathBuf>,
+    /// The LEF files of the cells that no Liberty file has, optional: a tap, a filler or an end
+    /// cap with supply pins only is left out of the check.
+    pub cell_lefs: Vec<PathBuf>,
     /// The modules of the gold RTL that stand for library cells (`black_boxes` of
     /// `elaborate`). The cells are not modelled: their inputs are properties and their
     /// outputs are shared by both sides.
@@ -239,6 +242,7 @@ struct Params<'a> {
     resets: &'a [(String, Level)],
     reset_steps: u32,
     liberty: &'a [PathBuf],
+    cell_lefs: &'a [PathBuf],
     black_boxes: &'a [BlackBoxEntry],
     run_dir: &'a Path,
     budget: &'a Budget,
@@ -264,6 +268,7 @@ impl<'a> Params<'a> {
             resets: &j.resets,
             reset_steps: j.reset_steps,
             liberty: &j.liberty,
+            cell_lefs: &[],
             black_boxes: &j.black_boxes,
             run_dir: &j.run_dir,
             budget: &j.budget,
@@ -289,6 +294,7 @@ impl<'a> Params<'a> {
             resets: &j.resets,
             reset_steps: j.reset_steps,
             liberty: &j.liberty,
+            cell_lefs: &j.cell_lefs,
             black_boxes: &j.black_boxes,
             run_dir: &j.run_dir,
             budget: &j.budget,
@@ -988,6 +994,29 @@ fn liberty(
     }
 }
 
+/// The cells without a signal pin of the LEF files of the job (`crate::physical`). The notes of the
+/// reader are not kept: they are about the layout of each cell, which the check does not read.
+fn physical_cells(files: &[PathBuf], st: &mut State) -> Option<Vec<String>> {
+    let mut lefs = Vec::with_capacity(files.len());
+    for path in files {
+        let bytes = read_input(st, path)?;
+        st.input_hashes
+            .push((format!("lef:{}", file_name(path)), hash(&bytes)));
+        match sc_lef::read(&bytes, &file_name(path)) {
+            Ok((lef, found)) => {
+                let kept = |d: &Diagnostic| d.severity() != sc_api::diag::Severity::Note;
+                st.diags.extend(found.into_iter().filter(kept));
+                lefs.push(lef);
+            }
+            Err(ds) => {
+                refuse(st, ds);
+                return None;
+            }
+        }
+    }
+    Some(crate::physical::supply_cells(&lefs))
+}
+
 /// Reads the gold design from the AST and maps it. `None` after a refusal (recorded).
 fn load_gold(cx: &Ctx<'_>, st: &mut State, cells: Option<&CellLib>, rules: Rules) -> Option<Model> {
     let job = cx.p;
@@ -1079,12 +1108,15 @@ fn load(cx: &Ctx<'_>, st: &mut State, rules: Rules) -> Option<(Model, Model)> {
         refuse(st, vec![Diagnostic::new(EQV0005, why)]);
         return None;
     }
-    let libs = liberty(job.liberty, st).ok()?.map(|(cells, lib)| {
+    let libs = liberty(job.liberty, st).ok()?;
+    let physical = physical_cells(job.cell_lefs, st)?;
+    let libs = libs.map(|(cells, lib)| {
         let deps = sc_equiv_net::CellDeps::from_liberty(&lib);
         let targets = lib.cells.iter().map(|c| deps.target(&c.name));
         let cells = cells
             .with_black_boxes(job.black_boxes.to_vec())
-            .with_targets(targets);
+            .with_targets(targets)
+            .with_supply_cells(physical);
         (cells, lib)
     });
     match job.imp {

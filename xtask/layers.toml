@@ -260,7 +260,7 @@ build-allow = []
 # `sc-prove` is the proof engine that synthesis uses too. The application asks it for a
 # proof, which the checker of `sc-equiv-cert` repeats with its own code; the crates that give the designs their
 # meaning (`-model`, `-rtl`, `-word`, `-net`) may not depend on it.
-"sc-equiv" = ["sc-api", "sc-liberty", "sc-verilog", "sc-worker", "sc-kernel", "sc-prove"]
+"sc-equiv" = ["sc-api", "sc-lef", "sc-liberty", "sc-verilog", "sc-worker", "sc-kernel", "sc-prove"]
 
 # Per group crate: the external (non-workspace) crates it may depend on, as normal, build or dev
 # dependencies. Default deny: a dependency that is not listed fails, and so does a listed one
@@ -294,6 +294,7 @@ build-allow = []
 "sc-alloc-probe" = []
 "sc-text" = ["sc-core"]
 "sc-format" = ["sc-api"]
+"sc-lef" = ["sc-api", "sc-format", "sc-text"]
 "sc-liberty" = ["sc-api", "sc-format", "sc-text"]
 "sc-verilog" = ["sc-api", "sc-format"]
 
@@ -319,6 +320,7 @@ build-allow = []
   "tempfile",
   "thiserror",
 ]
+"sc-lef" = ["serde_json"]
 "sc-liberty" = ["winnow"]
 "sc-format" = ["serde_json"]
 "sc-kernel" = ["rayon", "serde_json"]
@@ -481,6 +483,10 @@ allow = [
   "read_with",
 ]
 why = "the checker uses the Liberty reader and its parse model only, and the resolver for the files of `include_file` statements"
+
+[isolated.equiv.paths.sc-lef]
+allow = ["Lef", "Macro", "read"]
+why = "the netlist run reads the class and the pins of the cells that no Liberty file has, from the parse model; what such a cell is for the check is decided in sc-equiv"
 
 [isolated.equiv.paths.sc-verilog]
 allow = [

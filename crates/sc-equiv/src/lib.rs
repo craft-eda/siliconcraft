@@ -13,6 +13,7 @@ pub mod clock;
 pub mod codes;
 pub mod cones;
 pub mod outputs;
+mod physical;
 pub mod run;
 pub mod runner;
 #[cfg(any(test, feature = "testing"))]

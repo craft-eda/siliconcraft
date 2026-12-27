@@ -31,7 +31,7 @@ use sc_liberty::expr::Expr;
 use sc_liberty::{Cell, Library, Pin, SeqKind};
 
 use crate::codes::EQV0334;
-use crate::ir::{CellTarget, Conn, Dir, SigId};
+use crate::ir::{CellTarget, Conn, Dir, Inert, SigId};
 
 /// The pins of an integrated clock gate cell, by the text of their names.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -127,6 +127,8 @@ pub struct CellLib {
     shapes: BTreeMap<(String, String), Result<PinShape, String>>,
     /// The dependencies and clock pins of the cells that are not modelled, by cell name.
     targets: BTreeMap<String, CellTarget>,
+    /// The cells that cannot change a logic value, by name.
+    inert: BTreeMap<String, Inert>,
 }
 
 /// The width of a pin or bus of a cell and whether its members run from `width - 1` down to 0
@@ -208,7 +210,40 @@ impl CellLib {
             black_boxes: Vec::new(),
             shapes: BTreeMap::new(),
             targets: BTreeMap::new(),
+            inert: BTreeMap::new(),
         }
+    }
+
+    /// Adds the cells `names` that a physical library has and this library lacks: cells without a
+    /// signal pin, so an instance that connects a pin of one is refused as for a pin that the
+    /// library does not list. A name that the library has already changes nothing.
+    #[must_use]
+    pub fn with_supply_cells(mut self, names: impl IntoIterator<Item = String>) -> CellLib {
+        for name in names {
+            if self.index.contains_key(&name) {
+                continue;
+            }
+            self.index.insert(name.clone(), self.cells.len());
+            self.inert.insert(name.clone(), Inert::Supply);
+            // `logic` is empty for a library that did not come from a Liberty file.
+            if self.logic.len() == self.cells.len() {
+                self.logic.push(CellLogic::default());
+            }
+            self.cells.push(CellInfo {
+                name,
+                pins: Vec::new(),
+                inouts: Vec::new(),
+                clock_gate: None,
+            });
+        }
+        self
+    }
+
+    /// Why the cell `name` cannot change a logic value, or `None` for a cell that can or that a
+    /// Liberty file does not describe in full.
+    #[must_use]
+    pub fn inert(&self, name: &str) -> Option<Inert> {
+        self.inert.get(name).copied()
     }
 
     /// Adds the dependencies and clock pins of the cells that are not modelled.
@@ -220,14 +255,18 @@ impl CellLib {
         self
     }
 
-    /// The cell target of `name`: with its dependencies and clock pins when the library has
-    /// them, else a cell without them.
+    /// The cell target of `name` in a design that is not a netlist (the RTL, the Word IR): with
+    /// its dependencies and clock pins when the library has them, else a cell without them. Such
+    /// a design has a cell with inputs only on purpose, so [`Inert::Inputs`] is not set.
     #[must_use]
     pub fn target(&self, name: &str) -> CellTarget {
-        self.targets
+        let mut t = self
+            .targets
             .get(name)
             .cloned()
-            .unwrap_or_else(|| CellTarget::new(name))
+            .unwrap_or_else(|| CellTarget::new(name));
+        t.inert = self.inert(name).filter(|i| *i == Inert::Supply);
+        t
     }
 
     /// The width and bit order of the pin or bus `pin` of the cell `cell`, when the library came
@@ -409,6 +448,9 @@ pub fn from_liberty(lib: &Library) -> Result<CellLib, Vec<Diagnostic>> {
         };
         if !out.index.contains_key(&cell.name) {
             out.index.insert(cell.name.clone(), out.cells.len());
+            if let Some(i) = inert_of(cell) {
+                out.inert.insert(cell.name.clone(), i);
+            }
             for p in &pins {
                 // A bus whose members the type does not number is refused where it is bound.
                 let shape = if cell.buses.iter().any(|b| b.attrs.name == p.name) {
@@ -655,6 +697,40 @@ fn pins_of(cell: &Cell) -> Vec<PinRow<'_>> {
         }
     }
     v
+}
+
+/// Why `cell` cannot change a logic value. Every group that can hold a state and every pin that is
+/// not said to be an input keeps the cell in the check: a pin without a direction, a pin with a
+/// `function` or a `three_state`, a bus whose own group gives no direction (its members may not all
+/// be listed) and a bus with a member that says something else. The supply pins (`pg_pin`) are no
+/// signal pins.
+fn inert_of(cell: &Cell) -> Option<Inert> {
+    let input = |p: &Pin| {
+        dir_of(p.direction.as_deref()) == Some(Dir::In)
+            && p.function.is_none()
+            && p.three_state.is_none()
+    };
+    let member = |p: &Pin| {
+        (p.direction.is_none() || dir_of(p.direction.as_deref()) == Some(Dir::In))
+            && p.function.is_none()
+            && p.three_state.is_none()
+    };
+    if cell.seq.is_some()
+        || cell.has_statetable
+        || cell.has_state_group
+        || cell.clock_gating_integrated_cell.is_some()
+    {
+        return None;
+    }
+    if cell.pins.is_empty() && cell.buses.is_empty() {
+        return Some(Inert::Supply);
+    }
+    let all = cell.pins.iter().all(input)
+        && cell
+            .buses
+            .iter()
+            .all(|b| input(&b.attrs) && b.pins.iter().all(member));
+    all.then_some(Inert::Inputs)
 }
 
 /// The pins and buses of `cell` that are `inout` pins, in file order. A pin of a supply group

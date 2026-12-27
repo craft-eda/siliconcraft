@@ -102,7 +102,10 @@ The choices:
 
 - `-record` gives the file of `io.write_equiv_record`: the registers that synthesis found constant or equal to another ([Constant and equivalent registers](/guide/synthesis/logic-optimisation/#constant-and-equivalent-registers)). The check takes each entry as a hint and proves it like any other claim. So a wrong entry cannot make a wrong verdict, but it can leave an output undecided. The right file helps the check find the same relations faster.
 - `-black_boxes` takes the same entries as `elaborate` for the modules that stand for library cells, such as memories.
+- `-cell_lefs` takes the LEF files of the cells that the Liberty files do not have. A netlist written after place and route has taps and fillers, and many libraries describe these in the LEF only.
 - `equiv.constants` holds input ports at 0 or 1, such as the test mode of a design with scan chains, and `equiv.ignore_outputs` leaves out outputs that only the netlist has, such as the scan outs.
+
+The check leaves out cells that cannot change a logic value: taps, fillers, decaps and the antenna diodes of the netlist. The note `EQV0042` and `left_out_cells` of the result count them for each cell. Read these counts: the check does not say that such a cell is placed or connected right. The rule is on [Cells that are left out](/design/equivalence-check/netlist/#cells-that-are-left-out).
 
 The step succeeds only for the verdict `equivalent`; a difference fails it with `EQV0002`, which names the bits that differ. An output that is neither proved nor different is undecided and fails the step too. `equiv/points.tsv` in `-out_dir` then lists each register and output with its state, and the note `EQV0033` names the ones to look at first ([One check for each cone](/design/equivalence-check/cones/)). Beside a difference, other wrong outputs may be listed as undecided. Like the frontend check, it needs the external tools that the release archives do not include, and stops with `EQV0008` without them. The example above is not run when the docs are built. The method is on [Equivalence check](/design/equivalence-check/).
 </GuideSection>

@@ -83,6 +83,8 @@ pub const EQV0039: Code = Code::note("EQV0039");
 pub const EQV0040: Code = Code::note("EQV0040");
 /// The edges that each of several clocks needs in the reset phase.
 pub const EQV0041: Code = Code::note("EQV0041");
+/// Library cells that cannot change a logic value are left out.
+pub const EQV0042: Code = Code::note("EQV0042");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -378,6 +380,17 @@ pub const CODES: &[CodeInfo] = &[
                       message also counts the entries that no number of edges settles, for \
                       example a register that waits for one on another clock. Severity: note.",
     },
+    CodeInfo {
+        code: EQV0042,
+        summary: "library cells left out of the check",
+        explanation: "The run leaves out library cells that cannot change a logic value. \
+                      `supply_only` is a cell without a signal pin (a tap, a filler, a decap), on \
+                      either side. `inputs_only` is a cell whose signal pins are all inputs and \
+                      that has no state (an antenna diode), in the implementation only: one that \
+                      gold has under the same instance name is compared. The message gives the \
+                      number of instances for each cell, with its side and kind. The result does \
+                      not say that these cells are placed or connected right. Severity: note.",
+    },
 ];
 
 #[cfg(test)]
@@ -406,7 +419,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 34);
+        assert_eq!(seen.len(), 35);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -442,6 +455,7 @@ mod tests {
             (EQV0039, Severity::Note),
             (EQV0040, Severity::Note),
             (EQV0041, Severity::Note),
+            (EQV0042, Severity::Note),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

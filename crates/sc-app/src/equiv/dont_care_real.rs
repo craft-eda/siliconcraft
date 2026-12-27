@@ -177,6 +177,7 @@ fn check(gold: &Synth, net: &Synth, rules: Rules, out: &Path) -> Report {
         resets: Vec::new(),
         reset_steps: 1,
         liberty: vec![lib],
+        cell_lefs: vec![],
         black_boxes: Vec::new(),
         run_dir: out.join("run"),
         budget: Budget {

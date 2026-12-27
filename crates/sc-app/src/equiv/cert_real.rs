@@ -187,6 +187,7 @@ fn run_facts(dir: &tempfile::TempDir, faults: &[Fault]) -> Report {
         resets: f.resets,
         reset_steps: f.reset_steps,
         liberty: vec![lib.join("sky130_fd_sc_hd__tt_025C_1v80.lib")],
+        cell_lefs: vec![],
         black_boxes: vec![],
         run_dir: f.run_dir,
         budget: f.budget,

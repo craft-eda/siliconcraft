@@ -40,6 +40,7 @@ fn job(dir: &Path, case: &str, steps: u32) -> NetlistJob {
         resets: vec![("rst_ni".to_owned(), Level::Low)],
         reset_steps: steps,
         liberty: vec![lib],
+        cell_lefs: vec![],
         black_boxes: Vec::new(),
         run_dir: dir.to_owned(),
         budget: Budget {

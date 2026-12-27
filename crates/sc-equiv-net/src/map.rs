@@ -39,6 +39,8 @@
 //!   open pin. An integrated clock gate
 //!   cell becomes a `ClockGate`, and a cell instance of the other pins only when one of them is
 //!   neither the enable nor the test enable ([`CellLib::split_gate`], `GateSplit::keeps_instance`).
+//! - An instance of a cell that cannot change a logic value (`CellLib::inert`) is mapped like
+//!   any other and marked: `sc_equiv_model::left_out` decides whether the check leaves it out.
 //!
 //! # Cost
 //!
@@ -355,7 +357,11 @@ impl<'a> Cache<'a> {
         let info = w.cells.get(master)?;
         let dirs: HashMap<&'a str, Dir> = info.pins.iter().map(|(n, d)| (n.as_str(), *d)).collect();
         let gate = info.clock_gate.is_some();
-        let plain = || InstTarget::Cell(w.deps.target(master));
+        let plain = || {
+            let mut t = w.deps.target(master);
+            t.inert = w.cells.inert(master);
+            InstTarget::Cell(t)
+        };
         let target = if gate {
             plain()
         } else {

@@ -40,6 +40,11 @@ pub struct NetlistParams {
     pub netlist: String,
     /// The Liberty files of the cells of the netlist, at least one.
     pub liberty: Vec<String>,
+    /// The LEF files of the cells of the netlist that no Liberty file has (taps, fillers),
+    /// optional. Such a cell is left out of the check when its class is a spacer, a well tap or
+    /// an end cap and it has supply pins only; any other cell without a Liberty view is refused.
+    #[serde(default)]
+    pub cell_lefs: Vec<String>,
     /// The record of register facts that synthesis wrote (`io.write_equiv_record`), optional.
     /// Its entries only propose candidate lemmas, each is proved like any other, and its hash is
     /// one of the input hashes of the verdict.
@@ -63,6 +68,22 @@ pub struct Checked {
     pub outputs: u64,
     /// The output bits proved and covered.
     pub proved: u64,
+    /// The library cells that the check left out.
+    pub left_out_cells: Vec<LeftOut>,
+}
+
+/// The instances of a library cell that the check left out: the cell cannot change a logic value.
+#[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct LeftOut {
+    /// The side of the instances: `gold` or `impl`.
+    pub side: String,
+    /// `supply_only` for a cell without a signal pin, `inputs_only` for a cell with inputs only
+    /// and no state.
+    pub kind: String,
+    /// The library cell.
+    pub cell: String,
+    /// The number of instances.
+    pub count: u64,
 }
 
 struct NetlistCmd;
@@ -78,13 +99,14 @@ impl Command<Ctx> for NetlistCmd {
             CommandKind::Query,
             Stability::Experimental,
             &["equiv", "worker"],
-            &["netlist", "liberty", "record"],
+            &["netlist", "liberty", "cell_lefs", "record"],
         )
         .with_description(
             "Checks that the RTL of the design and a gate-level Verilog netlist compute the same value at every output bit of the top module after the reset phase, and that each bit can be defined. The RTL is mapped from slang's own AST, read by the pinned slang worker from the exact request that `elaborate` sent (kept in the design as `slang.bundle`). The netlist is read from the file and its cells from the Liberty files, by the checker's own mapping, not from the design. Both become one model, and an independent checker has to accept the certificate of every proof (`equiv/verdict.json` lists the tools). The certificate is `equiv/cert/cones.cert`, which the checker reads with `step.aig` and `step.claims`.\n\n\
             The command succeeds only for the status `equivalent`. A difference, an output bit with no reachable defined state, an undecided bit, a refused input and an internal error each fail it, with the summary of the verdict (`EQV0001` to `EQV0005`) and the reasons.\n\n\
             The clocks are the ports of `create_clock` in the constraints of the design, and the note `APP1010` names them. The knob `equiv.clock` overrides them: `[\"none\"]` for a design without a register, otherwise a port and `posedge` or `negedge` for each edge that a register uses. A run without both is `APP1001`, and a clock that the design uses and the run does not name is `EQV0317`. With several clocks the check is for every order of their edges. `equiv.resets` maps the reset ports to `high` or `low`; empty means that the design has no reset port. `equiv.constants` holds input ports at 0 or 1 in every step (test ports), and `equiv.ignore_outputs` leaves out outputs that only the implementation has (a scan out); the result names both. The other knobs `equiv.*` have defaults, and a note `APP1003` states each one that has its default value. `run.work_budget` does not limit this command: its searches have limits of their own. The checker needs the pinned tools of `SC_EQUIV_TOOLS` and the slang worker (`SC_WORKERS`).\n\n\
             `black_boxes` takes the entries that `elaborate` of the netlist took, with the Liberty files of their cells in `liberty`: a module of the RTL that an entry matches is not mapped, and each of its instances is the cell. The cells are not modelled: both sides read the same output values, and every input bit of a cell is a property. An instance of such a module with no single matching entry is `EQV0195`, and a connection of another width than its pin `EQV0196`. A malformed entry is `RTL0011` and an entry that names a parameter twice `RTL0012`.\n\n\
+            Library cells that cannot change a logic value are left out: a cell without a signal pin (a tap, a filler, a decap) on either side, and a cell with inputs only and no state (an antenna diode) that only the netlist has. The Liberty files say what a cell is; `cell_lefs` adds the cells that only a LEF has. The note `EQV0042` and `left_out_cells` of the result give the count for each cell. The result does not say that these cells are placed or connected right.\n\n\
             `out_dir` is the directory of the run: `bundle.json` (the request of the worker) and `equiv/` with `verdict.json`, `stats.json`, `report.txt` and the models, certificates and traces. The command clears `equiv/` first when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty; any other `equiv/` is refused with `EQV0023` and left as it is. The phases are `read` and `cones` (the claims and their proof, with the checker), then `miter` and `replay` when a run from reset that shows a difference is replayed. `equiv/points.tsv` lists the claims.",
         )
         .with_examples(const { &[
@@ -114,7 +136,7 @@ equiv.netlist -top sel_reg \
             "EQV0001", "EQV0002", "EQV0003", "EQV0004", "EQV0005", "EQV0006",
             "EQV0007", "EQV0008", "EQV0009", "EQV0010", "EQV0011", "EQV0012", "EQV0013",
             "EQV0015", "EQV0020", "EQV0021", "EQV0022", "EQV0033",
-            "EQV0034", "EQV0035", "EQV0036", "EQV0037", "EQV0038", "EQV0039", "EQV0040", "EQV0041", "EQV0195",
+            "EQV0034", "EQV0035", "EQV0036", "EQV0037", "EQV0038", "EQV0039", "EQV0040", "EQV0041", "EQV0042", "EQV0195",
             "EQV0196", "RTL0011", "RTL0012", "RTL0436",
         ])
         .with_outputs(&["out_dir"])
@@ -185,6 +207,7 @@ fn run_with(ctx: &mut Ctx, p: &NetlistParams, host: &dyn Host) -> Result<Checked
         resets: set.resets.clone(),
         reset_steps: set.reset_steps,
         liberty: p.liberty.iter().map(Into::into).collect(),
+        cell_lefs: p.cell_lefs.iter().map(Into::into).collect(),
         black_boxes: gold_black_boxes(&p.black_boxes)?,
         run_dir: out.to_owned(),
         budget: set.budget,
@@ -222,6 +245,14 @@ fn check(
             .metric(None, &format!("equiv.netlist.{name}"), v);
     }
     if report.verdict.status() == RunStatus::Equivalent {
+        let left_out = { report.verdict.held().cells.iter() }
+            .map(|c| LeftOut {
+                side: c.side.as_str().to_owned(),
+                kind: c.kind.as_str().to_owned(),
+                cell: c.cell.to_string(),
+                count: c.count,
+            })
+            .collect();
         for d in report.diagnostics {
             ctx.env.emit(d);
         }
@@ -229,6 +260,7 @@ fn check(
             out_dir: p.out_dir.clone(),
             outputs: counts.outputs,
             proved: counts.proved,
+            left_out_cells: left_out,
         });
     }
     Err(fail(ctx, report.diagnostics, "the netlist check"))
@@ -292,6 +324,7 @@ endmodule
             top: "net_comb".into(),
             netlist: netlist.to_string_lossy().into_owned(),
             liberty: vec![liberty()],
+            cell_lefs: Vec::new(),
             record: None,
             black_boxes: Vec::new(),
             out_dir: dir.to_string_lossy().into_owned(),
@@ -315,6 +348,35 @@ endmodule
         assert_eq!(*h.seen.borrow(), RECORD);
         assert_eq!(std::fs::read(d.path().join("bundle.json")).unwrap(), RECORD);
         assert!(d.path().join("equiv/verdict.json").is_file());
+        assert_eq!(out.left_out_cells, []);
+    }
+
+    #[test]
+    fn the_result_counts_the_cells_that_are_left_out() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = ctx(Some(RECORD), &["none"]);
+        let more = "  sky130_fd_sc_hd__diode_2 d0 (.DIODE(t));
+  sky130_fd_sc_hd__tapvpwrvgnd_1 w0 ();
+  sky130_fd_sc_hd__tapvpwrvgnd_1 w1 ();
+endmodule";
+        let mut p = params(d.path(), &COMB.replace("endmodule", more));
+        let e = run_with(&mut c, &p, &host(true)).unwrap_err();
+        assert_eq!(e.code().as_str(), "EQV0408");
+        let hd = std::env::var("SC_SKY130_HD").unwrap();
+        p.cell_lefs = vec![format!("{hd}/cells/sky130_fd_sc_hd__tapvpwrvgnd_1.lef")];
+        let out = run_with(&mut c, &p, &host(true)).unwrap();
+        assert_eq!((out.outputs, out.proved), (2, 2));
+        let row = |kind: &str, cell: &str, count| LeftOut {
+            side: "impl".into(),
+            kind: kind.into(),
+            cell: format!("sky130_fd_sc_hd__{cell}"),
+            count,
+        };
+        let rows = [
+            row("supply_only", "tapvpwrvgnd_1", 2),
+            row("inputs_only", "diode_2", 1),
+        ];
+        assert_eq!(out.left_out_cells, rows);
     }
 
     /// Both outputs read a changed cell, so no proof needs a certificate.

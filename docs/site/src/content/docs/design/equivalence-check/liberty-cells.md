@@ -3,7 +3,7 @@ title: Liberty cells
 description: How the equivalence check uses a Liberty library for pin directions, library clock gates and cell functions.
 ---
 
-A Liberty library gives the check three facts about a cell: the direction of each pin, whether the cell is an integrated clock gate, and what the cell computes. The library is read with the `sc-liberty` reader and its parse model; `CellLib` (in `sc-equiv-model`) holds the result.
+A Liberty library gives the check four facts about a cell: the direction of each pin, whether the cell is an integrated clock gate, what the cell computes, and whether it [cannot change a logic value](/design/equivalence-check/netlist/#cells-that-are-left-out). The library is read with the `sc-liberty` reader and its parse model; `CellLib` (in `sc-equiv-model`) holds the result.
 
 ## Pin directions
 

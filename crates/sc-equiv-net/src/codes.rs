@@ -94,10 +94,12 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0408,
         summary: "unknown instance master",
         explanation: "An instance names a master that is neither a module of the netlist nor \
-                      a cell of the Liberty library given to the run. Without the cell the \
-                      mapping does not know the directions of its pins. The message names the \
-                      module, the instance and the master. Read the library that the netlist \
-                      was made with. Severity: error.",
+                      a cell of the library given to the run: a cell of the Liberty files, or \
+                      a tap, a filler or an end cap of the LEF files (`cell_lefs`) that has \
+                      supply pins only. Without the cell the mapping does not know the \
+                      directions of its pins. The message names the module, the instance and \
+                      the master. Give the Liberty file that the netlist was made with, or the \
+                      LEF of the cell when no Liberty file has it. Severity: error.",
     },
     CodeInfo {
         code: EQV0409,

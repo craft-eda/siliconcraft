@@ -166,6 +166,7 @@ pub fn netlist_job(dir: &Path, gold: &str, text: &str) -> sc_equiv::run::Netlist
         resets: f.resets,
         reset_steps: f.reset_steps,
         liberty: vec![sky130_lib()],
+        cell_lefs: vec![],
         black_boxes: f.black_boxes,
         run_dir: f.run_dir,
         budget: f.budget,

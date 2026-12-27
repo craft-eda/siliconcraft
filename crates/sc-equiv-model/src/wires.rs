@@ -31,6 +31,7 @@ use crate::codes::{EQV0350, EQV0351, EQV0352};
 use sc_core::hier_name::HierPath;
 
 use crate::ir::{InstTarget, Model, WireMember};
+use crate::left_out::{LeftOut, reaching};
 
 /// What a leaf is on its wire.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
@@ -140,69 +141,28 @@ impl Flat<'_> {
     }
 }
 
-/// Whether each module that the top reaches holds a wire or reaches a module that does: one
-/// walk of the module graph, callees first (a module on its own path adds nothing).
-fn live_modules(m: &Model) -> Vec<bool> {
-    let n = m.modules.len();
-    let has = |i: usize| {
-        m.wires
-            .get(&u32::try_from(i).unwrap_or(u32::MAX))
-            .is_some_and(|w| !w.is_empty())
-    };
-    let mut live = vec![false; n];
-    // 0: not met, 1: on the stack, 2: done.
-    let mut state = vec![0u8; n];
-    let top = m.top.index();
-    if top >= n {
-        return live;
-    }
-    state[top] = 1;
-    live[top] = has(top);
-    // (module, next instance)
-    let mut stack: Vec<(usize, usize)> = vec![(top, 0)];
-    while let Some(&(mi, k)) = stack.last() {
-        let Some(inst) = m.modules[mi].insts.get(k) else {
-            state[mi] = 2;
-            stack.pop();
-            if let Some(&(parent, _)) = stack.last() {
-                live[parent] |= live[mi];
-            }
-            continue;
-        };
-        if let Some(top_of_stack) = stack.last_mut() {
-            top_of_stack.1 += 1;
-        }
-        let InstTarget::Module(c) = &inst.target else {
-            continue;
-        };
-        let c = c.index();
-        if c >= n {
-            continue;
-        }
-        match state[c] {
-            0 => {
-                state[c] = 1;
-                live[c] = has(c);
-                stack.push((c, 0));
-            }
-            2 => live[mi] |= live[c],
-            _ => {}
-        }
-    }
-    live
-}
-
 /// The flat wires of `m`: each wire as its sorted leaves, the wires in the order of their first
 /// leaf. A wire with no leaf (only ports of modules between) is left out.
 ///
 /// # Errors
 /// `EQV0351` for a wire that names an instance that is not there, or a driver or a load on
-/// an instance of a module.
+/// an instance of a module, and the first error of the verifier for a hierarchy that it refuses.
 #[allow(
     clippy::too_many_lines,
     reason = "one walk over the members of the wires of an occurrence"
 )]
 pub fn flat_wires(m: &Model) -> Result<Vec<Vec<Leaf>>, Diagnostic> {
+    let holds = |i: usize| {
+        m.wires
+            .get(&u32::try_from(i).unwrap_or(u32::MAX))
+            .is_some_and(|w| !w.is_empty())
+    };
+    let Some(live) = reaching(m, holds) else {
+        // The verifier refuses such a model and says why.
+        let why = crate::verify::verify(m).err().unwrap_or_default();
+        let why = why.into_iter().next();
+        return Err(why.unwrap_or_else(|| Diagnostic::new(EQV0351, "the hierarchy is not valid")));
+    };
     let mut f = Flat {
         m,
         occ: vec![HierPath::root()],
@@ -210,7 +170,7 @@ pub fn flat_wires(m: &Model) -> Result<Vec<Vec<Leaf>>, Diagnostic> {
         nodes: HashMap::new(),
         uf: Vec::new(),
         leaf: Vec::new(),
-        live: live_modules(m),
+        live,
     };
     // (occurrence, module)
     let mut stack: Vec<(u32, usize)> = vec![(0, m.top.index())];
@@ -357,7 +317,24 @@ pub struct Compared {
     pub leaves: usize,
 }
 
-/// Compares the flat wires of `gold` and `imp`: the sets of leaves must be equal.
+/// Takes the loads of `imp` that are pins of a cell which the check leaves out
+/// ([`crate::left_out`]) off the wires: an antenna diode on a pad wire is no difference. A load
+/// connects nothing, so the wires stay as they are otherwise.
+fn without_left_out(gold: &Model, imp: &Model, mut wires: Vec<Vec<Leaf>>) -> Vec<Vec<Leaf>> {
+    if !wires.iter().flatten().any(|l| l.role == LeafRole::Load) {
+        return wires;
+    }
+    let left = LeftOut::of(gold, imp);
+    for w in &mut wires {
+        w.retain(|l| l.role != LeafRole::Load || !left.has_input_cell(&l.path));
+    }
+    wires.retain(|w| !w.is_empty());
+    wires.sort();
+    wires
+}
+
+/// Compares the flat wires of `gold` and `imp`: the sets of leaves must be equal, but for the
+/// loads of the cells of `imp` that the check leaves out.
 ///
 /// # Errors
 /// `EQV0351` for a model whose wires are not valid; `EQV0350` for the first wire that differs,
@@ -365,7 +342,7 @@ pub struct Compared {
 pub fn compare(gold: &Model, imp: &Model) -> Result<Compared, Diagnostic> {
     let gw = flat_wires(gold)?;
     one_driver("gold", &gw)?;
-    let iw = flat_wires(imp)?;
+    let iw = without_left_out(gold, imp, flat_wires(imp)?);
     one_driver("impl", &iw)?;
     let by_leaf = |side: &[Vec<Leaf>]| -> HashMap<Leaf, usize> {
         side.iter()

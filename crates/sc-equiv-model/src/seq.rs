@@ -91,8 +91,10 @@ use crate::codes::{
 use crate::ir::{
     Bit4, Bits4, Dir, Edge, InstTarget, Level, Model, Module, ModuleId, Node, Op, SelectForm, SigId,
 };
+use crate::left_out::LeftOut;
 use crate::rules::Rules;
 use crate::verify::verify;
+use sc_equiv_aig::Side;
 
 /// The clock of a run.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -189,12 +191,12 @@ pub(crate) struct Flat {
     pub paths: Vec<String>,
     /// The instance path of each entry of `paths`, parallel to it; the key of the pairing.
     pub path_keys: Vec<HierPath>,
-    /// The number of library cell instances; the ordinal of the next one.
-    pub cell_count: u32,
     /// The ordinal of the instance of each entry of `cell_in`.
     pub cell_in_ord: Vec<u32>,
     /// The ordinal of the instance of each entry of `cell_out`.
     pub cell_out_ord: Vec<u32>,
+    /// The library cell instances, by ordinal: path, instance and library cell name.
+    pub cells: Vec<(u32, HierPath, Arc<str>)>,
     pub node_org: Vec<Origin>,
     /// What each node stands for.
     pub node_kind: Vec<NodeKind>,
@@ -333,6 +335,9 @@ impl Flat {
 
 struct Flattener<'m> {
     m: &'m Model,
+    /// The side of `m` and the library cells that the check leaves out.
+    side: Side,
+    left: &'m LeftOut,
     parent: Vec<u32>,
     widths: Vec<u32>,
     flat: Flat,
@@ -491,8 +496,13 @@ impl Flattener<'_> {
                     }
                 }
                 InstTarget::Cell(kind) => {
-                    let ordinal = self.flat.cell_count;
-                    self.flat.cell_count += 1;
+                    let above = &self.flat.path_keys[path as usize];
+                    if self.left.has(self.side, above, inst) {
+                        continue;
+                    }
+                    let ordinal = u32::try_from(self.flat.cells.len()).unwrap_or(u32::MAX);
+                    let cell = (path, inst.name.clone(), kind.name.clone());
+                    self.flat.cells.push(cell);
                     // A clock pin is no property; an open one would let the cell see no edge.
                     if let Some(pin) = kind
                         .clock_pins
@@ -581,10 +591,12 @@ fn map_gate(g: &mut crate::ir::ClockGate, f: &impl Fn(SigId) -> SigId) {
 }
 
 /// Inlines every instance of a module. An instance of a library cell becomes free values on its
-/// outputs; its inputs are only recorded.
-fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
+/// outputs; its inputs are only recorded. An instance in `left` leaves nothing.
+fn flatten(m: &Model, side: Side, left: &LeftOut) -> Result<Flat, Vec<Diagnostic>> {
     let mut fl = Flattener {
         m,
+        side,
+        left,
         parent: Vec::new(),
         widths: Vec::new(),
         flat: Flat {
@@ -603,7 +615,7 @@ fn flatten(m: &Model) -> Result<Flat, Vec<Diagnostic>> {
             outputs: Vec::new(),
             paths: vec![String::new()],
             path_keys: vec![HierPath::root()],
-            cell_count: 0,
+            cells: Vec::new(),
             cell_in_ord: Vec::new(),
             cell_out_ord: Vec::new(),
             node_org: Vec::new(),
@@ -882,8 +894,20 @@ pub fn clock_nets_with(
     clock: &ClockSpec,
     rules: &Rules,
 ) -> Result<ClockNets, Vec<Diagnostic>> {
+    clock_nets_of(m, clock, rules, Side::Gold, &LeftOut::default())
+}
+
+/// As [`clock_nets_with`] for one side of a pair of designs, without the library cells that
+/// `left` leaves out.
+pub(crate) fn clock_nets_of(
+    m: &Model,
+    clock: &ClockSpec,
+    rules: &Rules,
+    side: Side,
+    left: &LeftOut,
+) -> Result<ClockNets, Vec<Diagnostic>> {
     verify(m)?;
-    let mut flat = flatten(m)?;
+    let mut flat = flatten(m, side, left)?;
     match clock {
         ClockSpec::None => {
             let fm = &flat.module;
@@ -1584,6 +1608,17 @@ pub struct CellPinInfo {
 }
 
 impl ClockNets {
+    /// The library cell instances of the flattened design: the key of the pairing, the library
+    /// cell and the instance for messages. An instance without a connected pin is one of them.
+    pub(crate) fn cell_instances(&self) -> Vec<(HierPath, Arc<str>, String)> {
+        let f = &self.flat;
+        let one = |(path, inst, cell): &(u32, HierPath, Arc<str>)| {
+            let text = format!("{}{}", f.paths[*path as usize], inst.as_flat());
+            (f.inst_key(*path, inst), cell.clone(), text)
+        };
+        f.cells.iter().map(one).collect()
+    }
+
     /// The pins of the library cell instances of the flattened design, inputs first, then the
     /// outputs, then the clock pins (as inputs: the pairing compares them by name, though they
     /// are no property), in the order of the flattened design.
@@ -3068,7 +3103,8 @@ mod name_tests {
 
     fn names(nets: &[&str]) -> Vec<Option<(String, bool)>> {
         let m = model(nets);
-        let flat = flatten(&m).unwrap_or_else(|_| panic!("flatten"));
+        let flat =
+            flatten(&m, Side::Gold, &LeftOut::default()).unwrap_or_else(|_| panic!("flatten"));
         flop_net_names(&m, &flat)
     }
 

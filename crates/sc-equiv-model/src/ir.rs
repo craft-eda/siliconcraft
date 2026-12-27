@@ -503,6 +503,30 @@ pub struct CellTarget {
     /// pin takes no value in a step: on the clock of the run it is no property, anywhere else it
     /// is refused (`EQV0348` on a gated clock, `EQV0344` elsewhere). Shared as `deps` is.
     pub clock_pins: Arc<[String]>,
+    /// Why the cell cannot change a logic value, when the library says so. `None` keeps every
+    /// instance in the check. [`crate::left_out`] has the rule that uses it.
+    pub inert: Option<Inert>,
+}
+
+/// Why a cell cannot change a logic value. It comes from the pins of the library cell, never
+/// from its name or from the pins that an instance connects.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Inert {
+    /// The cell has no signal pin (a tap, a filler, a decap).
+    Supply,
+    /// Every signal pin of the cell is an input and the cell has no state (an antenna diode).
+    Inputs,
+}
+
+impl Inert {
+    /// The word of a message and of the verdict record.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Supply => "supply_only",
+            Self::Inputs => "inputs_only",
+        }
+    }
 }
 
 impl CellTarget {
@@ -513,6 +537,7 @@ impl CellTarget {
             name: Arc::from(name),
             deps: None,
             clock_pins: Arc::from([]),
+            inert: None,
         }
     }
 

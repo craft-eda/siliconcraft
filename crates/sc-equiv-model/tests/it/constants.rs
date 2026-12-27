@@ -100,6 +100,7 @@ fn a_scan_flop_builds_with_the_scan_enable_held_0() {
             }],
             ignored_outputs: vec!["so".to_owned()],
             free_impl_inputs: vec!["si".to_owned()],
+            cells: vec![],
         }
     );
     // The held port is no input of the graph; the free scan in is one, and no bad reads it.

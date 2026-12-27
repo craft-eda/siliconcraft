@@ -1320,9 +1320,16 @@ mod tests {
     fn lef_and_sdc_changes_do_not_select_unrelated_crates() {
         let ws = real();
         let lef = sel(&ws, &["crates/sc-lef/src/read.rs"]);
-        for c in ["sc-steiner", "sc-floorplan", "sc-equiv-net", "sc-equiv"] {
+        for c in [
+            "sc-steiner",
+            "sc-floorplan",
+            "sc-equiv-net",
+            "sc-equiv-model",
+        ] {
             assert!(!lef.crates.contains(c), "{c} does not follow sc-lef");
         }
+        // The netlist run reads the LEF of the cells that no Liberty file has.
+        assert!(lef.crates.contains("sc-equiv"));
         let sdc = sel(&ws, &["crates/sc-sdc/src/read.rs"]);
         for c in ["sc-steiner", "sc-floorplan", "sc-equiv-net", "sc-equiv"] {
             assert!(!sdc.crates.contains(c), "{c} does not follow sc-sdc");

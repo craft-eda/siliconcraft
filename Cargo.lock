@@ -5589,6 +5589,7 @@ dependencies = [
  "sc-equiv-search",
  "sc-equiv-word",
  "sc-kernel",
+ "sc-lef",
  "sc-liberty",
  "sc-prove",
  "sc-verilog",

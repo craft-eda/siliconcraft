@@ -13,8 +13,10 @@ use serde_json::{Value, json};
 
 use crate::codes::{
     EQV0001, EQV0002, EQV0003, EQV0004, EQV0005, EQV0011, EQV0012, EQV0028, EQV0029, EQV0030,
+    EQV0042,
 };
 use crate::runner::ToolIdentity;
+use sc_equiv_model::left_out::LeftOutCells;
 use sc_equiv_model::miter::{Held, HeldOn};
 
 /// What a run established for one output bit.
@@ -391,6 +393,10 @@ impl Verdict {
         if !self.held.is_empty() {
             value["held"] = held_json(&self.held);
         }
+        // Likewise only a run that left cells out.
+        if !self.held.cells.is_empty() {
+            value["left_out_cells"] = self.held.cells.iter().map(left_out_json).collect();
+        }
         // Likewise only a run with such claims.
         if self.chosen > 0 {
             value["claims_on_chosen_values"] = json!(self.chosen);
@@ -424,6 +430,15 @@ fn held_json(h: &Held) -> Value {
         })).collect::<Vec<Value>>(),
         "ignored_outputs": h.ignored_outputs,
         "free_impl_inputs": h.free_impl_inputs,
+    })
+}
+
+fn left_out_json(c: &LeftOutCells) -> Value {
+    json!({
+        "side": c.side.as_str(),
+        "kind": c.kind.as_str(),
+        "cell": &*c.cell,
+        "count": c.count,
     })
 }
 
@@ -604,6 +619,23 @@ pub fn diagnostics(verdict: &Verdict, x_rate_limit: (u64, u64)) -> Vec<Diagnosti
                     "no compared output depends on them"
                 },
                 h.free_impl_inputs.join(", ")
+            ),
+        ));
+    }
+    if !h.cells.is_empty() {
+        let n: u64 = h.cells.iter().map(|c| c.count).sum();
+        let rows: Vec<String> = { h.cells.iter() }
+            .map(|c| {
+                let (side, kind) = (c.side.as_str(), c.kind.as_str());
+                format!("{} {} ({side}, {kind})", c.count, c.cell)
+            })
+            .collect();
+        out.push(Diagnostic::new(
+            EQV0042,
+            format!(
+                "{} left out of the check: {}",
+                noun(n, "library cell is", "library cells are"),
+                rows.join(", ")
             ),
         ));
     }

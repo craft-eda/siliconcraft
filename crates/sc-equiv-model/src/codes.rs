@@ -413,7 +413,8 @@ pub const CODES: &[CodeInfo] = &[
                       name with its path. An instance of one side has no instance of that \
                       name on the other side, so the shared cell outputs would not mean one \
                       cell. The message names the instance and the side that has it. Give \
-                      both sides the same cell instances. Severity: error.",
+                      both sides the same cell instances. A cell that cannot change a logic \
+                      value (`EQV0042`) needs no partner. Severity: error.",
     },
     CodeInfo {
         code: EQV0326,
@@ -436,10 +437,11 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: EQV0328,
         summary: "instance name bound twice on one side",
-        explanation: "A pin of a library cell instance is bound twice under one instance \
-                      name and path on one side, so two instances (or two bindings) share \
-                      a name and the instance cannot be paired by name. The message names \
-                      the side, the instance and the pin. Give the instances unique names. \
+        explanation: "Two library cell instances of one side have the same name and path, \
+                      whatever pins they connect, or one instance binds a pin twice, so the \
+                      instance cannot be paired by name. The message names the side and the \
+                      instance, and the pin that is bound twice. Give the instances unique \
+                      names. \
                       Severity: error.",
     },
     CodeInfo {

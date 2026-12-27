@@ -16,6 +16,7 @@ use sc_equiv::verdict::{BitStatus, RunStatus};
 const LIB: &str = "library (padlib) {
   cell (PADC) { area : 1; pin (I) { direction : input; } pin (PAD) { direction : inout; } }
   cell (DRVC) { area : 1; pin (O) { direction : output; } }
+  cell (ANT) { area : 1; pin (D) { direction : input; } }
   cell (LOADC) { area : 1; pin (A) { direction : input; } pin (Y) { direction : output; } }
 }
 ";
@@ -71,6 +72,28 @@ fn a_correct_pad_ring_is_equivalent_and_counts_its_wires() {
     // load, bit 1 the port, the pin and the load, `spare` the port.
     assert_eq!(count(&r, "wires"), 3);
     assert_eq!(count(&r, "wire-leaves"), 4 + 3 + 1);
+}
+
+#[test]
+fn a_diode_on_a_pad_wire_is_left_out_and_hides_no_other_load() {
+    let diode = PADS.replace("  DRVC drv", "  ANT an0 (.D(a[0]));\n  DRVC drv");
+    let r = run(&diode);
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    let cells = &r.verdict.held().cells;
+    assert_eq!(
+        (cells.len(), &*cells[0].cell, cells[0].count),
+        (1, "ANT", 1)
+    );
+    assert_eq!(count(&r, "wire-leaves"), 4 + 3 + 1);
+    // The load of `ld0` moves to the other wire next to the diode.
+    let r = run(&diode.replace("LOADC ld0 (.A(a[0])", "LOADC ld0 (.A(a[1])"));
+    assert_eq!(r.verdict.status(), RunStatus::Different);
+    assert!(r.diagnostics.iter().any(|d| *d.code() == EQV0350));
 }
 
 #[test]

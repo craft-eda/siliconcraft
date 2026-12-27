@@ -39,7 +39,8 @@
 //! name); the two instances must be the same library cell. An output pin of a cell is one AIG
 //! input that both sides read, and gold treats it as defined. The inputs of the cell become
 //! extra properties, one per bit, with the check of an output bit (a bad in `model.aig`, a
-//! cover target in `cover.aig`).
+//! cover target in `cover.aig`). The instances that cannot change a logic value and that gold does
+//! not ask for are left out before that ([`crate::left_out`]).
 //!
 //! Why sharing is sound: the cell is not modelled, so its real output is some function of its
 //! history. In every step the shared free input can take the real output of impl's cell. The
@@ -79,10 +80,11 @@ use crate::codes::{
 use sc_core::hier_name::HierPath;
 
 use crate::ir::{Dir, Edge, Level, Model, ModuleId, Port};
+use crate::left_out::{LeftOut, LeftOutCells};
 use crate::rules::Rules;
 use crate::seq::{
     CellPin, CellPinInfo, ClockEvent, ClockNets, ClockSpec, Encoded, Shared, bit_name,
-    clock_nets_with, one_clock_shared,
+    clock_nets_of, one_clock_shared,
 };
 use sc_equiv_aig::{NameTable, RailMap, Side};
 
@@ -173,10 +175,12 @@ pub struct Held {
     /// reads under the held inputs (checked on the finished graph, through the next-state
     /// functions of the registers). They are free inputs of impl.
     pub free_impl_inputs: Vec<String>,
+    /// The library cells that are left out ([`crate::left_out`]).
+    pub cells: Vec<LeftOutCells>,
 }
 
 impl Held {
-    /// Whether nothing is held, ignored or admitted.
+    /// Whether no port is held, ignored or admitted.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.constants.is_empty()
@@ -568,7 +572,6 @@ fn read_by_bads(aig: &Aig) -> Vec<bool> {
 /// What the pairing needs of a cell pin.
 struct PinData {
     width: u32,
-    cell: Arc<str>,
     ordinal: u32,
     /// The instance for messages.
     inst: String,
@@ -578,9 +581,8 @@ struct PinData {
 type PinKey = (HierPath, String, Dir);
 
 /// The pins of one side by (instance, pin, direction). The instance is the `HierPath` key of the
-/// flattened path, so no raw text can make two instances one. A key that is met a
-/// second time is `EQV0328`: either one pin bound twice in one instance, or two instances (two
-/// ordinals) under one key.
+/// flattened path, so no raw text can make two instances one. A pin bound twice in one instance is
+/// `EQV0328`. Two instances (two ordinals) under one key are a matter of [`instances`].
 fn pin_map(
     side: &str,
     pins: Vec<CellPinInfo>,
@@ -590,26 +592,22 @@ fn pin_map(
     for p in pins {
         let key = (p.key.clone(), p.port.clone(), p.dir);
         if let Some(old) = m.get(&key) {
-            let why = if old.ordinal == p.ordinal {
-                "is bound twice in the instance"
-            } else {
-                "is bound by two instances with one name"
-            };
-            diags.push(Diagnostic::new(
-                EQV0328,
-                format!(
-                    "{side}: the pin `{}` of the cell instance `{}` {why}, so the instance \
-                     cannot be paired by name",
-                    p.port, p.inst
-                ),
-            ));
+            if old.ordinal == p.ordinal {
+                diags.push(Diagnostic::new(
+                    EQV0328,
+                    format!(
+                        "{side}: the pin `{}` of the cell instance `{}` is bound twice in the \
+                         instance, so the instance cannot be paired by name",
+                        p.port, p.inst
+                    ),
+                ));
+            }
             continue;
         }
         m.insert(
             key,
             PinData {
                 width: p.width,
-                cell: p.cell,
                 ordinal: p.ordinal,
                 inst: p.inst,
             },
@@ -618,18 +616,53 @@ fn pin_map(
     m
 }
 
-/// The cell and the name for messages of each instance of one side, by `HierPath` key.
-fn instances(m: &BTreeMap<PinKey, PinData>) -> BTreeMap<&HierPath, (&Arc<str>, &str)> {
-    m.iter()
-        .map(|(k, d)| (&k.0, (&d.cell, d.inst.as_str())))
-        .collect()
+/// The library cell instances of one side: the key, the cell and the name for messages.
+type CellInsts = [(HierPath, Arc<str>, String)];
+
+/// The cell and the name for messages of each instance of one side, by `HierPath` key. Two
+/// instances under one key are `EQV0328`, once for the key and whatever pins they connect: one of
+/// them would stand for both. Such a key goes into `twice`.
+fn instances<'a>(
+    side: &str,
+    insts: &'a CellInsts,
+    twice: &mut BTreeSet<&'a HierPath>,
+    diags: &mut Vec<Diagnostic>,
+) -> BTreeMap<&'a HierPath, (&'a Arc<str>, &'a str)> {
+    let mut m = BTreeMap::new();
+    let mut found = BTreeSet::new();
+    for (k, c, n) in insts {
+        if m.insert(k, (c, n.as_str())).is_some() && found.insert(k) {
+            diags.push(Diagnostic::new(
+                EQV0328,
+                format!(
+                    "{side}: two cell instances have the name `{n}`, so neither can be paired by \
+                     name"
+                ),
+            ));
+        }
+    }
+    twice.extend(found);
+    m
 }
 
 /// Pairs the library cell instances by name: both sides must have the instance, with the same
-/// cell, the same pins and the same pin widths.
-fn pair_cells(g: Vec<CellPinInfo>, i: Vec<CellPinInfo>, diags: &mut Vec<Diagnostic>) {
-    let (gm, im) = (pin_map("gold", g, diags), pin_map("impl", i, diags));
-    let (gi, ii) = (instances(&gm), instances(&im));
+/// cell, the same pins and the same pin widths. An instance without a connected pin needs its
+/// partner too. A key that two instances of a side share is not paired.
+fn pair_cells(
+    [g, i]: [Vec<CellPinInfo>; 2],
+    [gi, ii]: [&CellInsts; 2],
+    diags: &mut Vec<Diagnostic>,
+) {
+    let (mut gm, mut im) = (pin_map("gold", g, diags), pin_map("impl", i, diags));
+    let mut twice = BTreeSet::new();
+    let mut gi = instances("gold", gi, &mut twice, diags);
+    let mut ii = instances("impl", ii, &mut twice, diags);
+    if !twice.is_empty() {
+        gi.retain(|k, _| !twice.contains(k));
+        ii.retain(|k, _| !twice.contains(k));
+        gm.retain(|k, _| !twice.contains(&k.0));
+        im.retain(|k, _| !twice.contains(&k.0));
+    }
     for (k, (gc, n)) in &gi {
         match ii.get(k) {
             None => diags.push(Diagnostic::new(
@@ -800,6 +833,8 @@ pub(crate) struct Sides<'a> {
     pub(crate) clocks: Clocks,
     /// For each register of gold and of impl the position of its event in `ticks`.
     pub(crate) reg_events: [Vec<Option<u32>>; 2],
+    /// The library cells that are left out.
+    left_out: Vec<LeftOutCells>,
 }
 
 /// A bit of an output port: the port, the label, gold and impl, and their drives when a side has one.
@@ -896,6 +931,7 @@ impl Sides<'_> {
                 .collect(),
             ignored_outputs: self.paired.ignored.clone(),
             free_impl_inputs: self.free_impl.iter().map(|(n, _)| n.clone()).collect(),
+            cells: self.left_out.clone(),
         }
     }
 
@@ -1136,10 +1172,11 @@ fn both_nets(
     imp: &Model,
     clock: &ClockSpec,
     rules: Rules,
+    left: &LeftOut,
 ) -> Result<(ClockNets, ClockNets), Vec<Diagnostic>> {
     let (gn, inn) = (
-        clock_nets_with(gold, clock, &rules),
-        clock_nets_with(imp, clock, &rules),
+        clock_nets_of(gold, clock, &rules, Side::Gold, left),
+        clock_nets_of(imp, clock, &rules, Side::Impl, left),
     );
     let (gn, inn) = match (gn, inn) {
         (Ok(g), Ok(i)) => (g, i),
@@ -1182,7 +1219,9 @@ fn pair_all(
         );
     }
     let mut cells = Vec::new();
-    pair_cells(nets[0].cell_pins(), nets[1].cell_pins(), &mut cells);
+    let insts = nets.map(ClockNets::cell_instances);
+    let pins = nets.map(ClockNets::cell_pins);
+    pair_cells(pins, [&insts[0], &insts[1]], &mut cells);
     check_cell_clocks(nets[0], nets[1], &mut cells);
     let mut resets = Vec::new();
     check_resets(
@@ -1216,7 +1255,8 @@ pub(crate) fn sides<'a>(
     };
     let one_step = one_step.is_some();
     let rules = &rules;
-    let (mut gn, mut inn) = both_nets(gold, imp, &spec.clock, *rules)?;
+    let left = LeftOut::of(gold, imp);
+    let (mut gn, mut inn) = both_nets(gold, imp, &spec.clock, *rules, &left)?;
     let (events, is_free) = ClockNets::settle(&mut gn, &mut inn);
     let clock: BTreeSet<String> = spec.clock.ports().into_iter().map(|p| p.port).collect();
     let clock = &clock;
@@ -1294,6 +1334,7 @@ pub(crate) fn sides<'a>(
         ticks,
         clocks: Clocks::new(&spec.clock, events),
         reg_events: [gn.reg_events(), inn.reg_events()],
+        left_out: left.cells(),
     })
 }
 
@@ -1821,7 +1862,7 @@ mod tests {
     }
 
     #[test]
-    fn one_key_under_two_ordinals_is_eqv0328() {
+    fn a_pin_bound_twice_in_one_instance_is_eqv0328() {
         let info = |ordinal: u32, port: &str| CellPinInfo {
             inst: "u0".to_owned(),
             key: crate::ir::net_inst_name("u0").unwrap(),
@@ -1832,27 +1873,18 @@ mod tests {
             cell: Arc::from("BUF"),
         };
         let mut d = Vec::new();
-        // Two instances under one key, a pin bound twice in one instance, and a fine pin.
+        // Two instances under one key (no matter of the pins), a pin bound twice in one instance,
+        // and a fine pin.
         let m = pin_map(
             "gold",
             vec![info(0, "I"), info(1, "I"), info(1, "J"), info(1, "J")],
             &mut d,
         );
         assert_eq!(m.len(), 2);
-        let texts: Vec<(&str, bool, bool)> = d
-            .iter()
-            .map(|x| {
-                (
-                    x.code().as_str(),
-                    x.message.contains("bound by two instances with one name"),
-                    x.message.contains("bound twice in the instance"),
-                )
-            })
-            .collect();
-        assert_eq!(
-            texts,
-            vec![("EQV0328", true, false), ("EQV0328", false, true)]
-        );
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].code().as_str(), "EQV0328");
+        let part = "the pin `J` of the cell instance `u0` is bound twice in the instance";
+        assert!(d[0].message.contains(part), "{}", d[0].message);
     }
 
     #[test]
