@@ -14,13 +14,54 @@ use sc_app::sink::RtlText;
 
 use crate::highlight::{self, Class, Classes};
 
+/// The bytes between two entries of a [`LineIndex`].
+const INDEX_STEP: usize = 1 << 16;
+
+/// The number of lines that end before each multiple of [`INDEX_STEP`], so the line number of a
+/// place costs one step of the text, not all the text before it.
+struct LineIndex(Vec<usize>);
+
+impl LineIndex {
+    fn new(bytes: &[u8]) -> Self {
+        let mut ended = 0;
+        let mut index = vec![0];
+        for block in bytes.chunks(INDEX_STEP) {
+            ended += newlines(block);
+            index.push(ended);
+        }
+        Self(index)
+    }
+
+    /// The 1-based line of `offset` in `bytes`, the text of the index, clamped to its end.
+    fn line(&self, bytes: &[u8], offset: usize) -> usize {
+        let offset = offset.min(bytes.len());
+        let block = offset / INDEX_STEP;
+        self.0[block] + newlines(&bytes[block * INDEX_STEP..offset]) + 1
+    }
+
+    /// The 1-based line and byte column of `offset`, clamped to the end of `bytes`.
+    fn line_col(&self, bytes: &[u8], offset: usize) -> (usize, usize) {
+        let head = &bytes[..offset.min(bytes.len())];
+        let col = head.len() - head.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1) + 1;
+        (self.line(bytes, offset), col)
+    }
+}
+
+#[allow(
+    clippy::naive_bytecount,
+    reason = "the text is counted once, then by step"
+)]
+fn newlines(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|b| **b == b'\n').count()
+}
+
 /// A source file, read once.
 enum Cached {
     /// Valid UTF-8, with the coloured ranges of an RTL file once they were asked for (`None`
     /// inside: the file gets no colours).
-    Text(String, OnceCell<Option<Classes>>),
+    Text(String, LineIndex, OnceCell<Option<Classes>>),
     /// Readable but not UTF-8.
-    Bytes(Vec<u8>),
+    Bytes(Vec<u8>, LineIndex),
     /// Could not be read.
     Missing,
 }
@@ -41,14 +82,6 @@ impl std::fmt::Debug for Snippets {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Snippets").finish_non_exhaustive()
     }
-}
-
-/// The 1-based line and byte column of `offset`, clamped to the end of `bytes`.
-fn line_col(bytes: &[u8], offset: usize) -> (usize, usize) {
-    let head = &bytes[..offset.min(bytes.len())];
-    let line = head.split(|b| *b == b'\n').count();
-    let col = head.len() - head.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1) + 1;
-    (line, col)
 }
 
 impl Snippets {
@@ -72,14 +105,18 @@ impl Snippets {
         let rtl = &self.rtl;
         self.sources.entry(file.to_owned()).or_insert_with(|| {
             if let Some(text) = rtl.as_ref().and_then(|r| r.text(file)) {
-                return Cached::Text(text.to_owned(), OnceCell::new());
+                let lines = LineIndex::new(text.as_bytes());
+                return Cached::Text(text.to_owned(), lines, OnceCell::new());
             }
             match std::fs::read(file) {
                 Err(_) => Cached::Missing,
-                Ok(bytes) => match String::from_utf8(bytes) {
-                    Ok(text) => Cached::Text(text, OnceCell::new()),
-                    Err(e) => Cached::Bytes(e.into_bytes()),
-                },
+                Ok(bytes) => {
+                    let lines = LineIndex::new(&bytes);
+                    match String::from_utf8(bytes) {
+                        Ok(text) => Cached::Text(text, lines, OnceCell::new()),
+                        Err(e) => Cached::Bytes(e.into_bytes(), lines),
+                    }
+                }
             }
         })
     }
@@ -105,11 +142,11 @@ impl Snippets {
                     Cached::Missing => {
                         let _ = writeln!(buf, "  --> {file} bytes {start}..{end}");
                     }
-                    Cached::Bytes(bytes) => {
-                        let (l, c) = line_col(bytes, start);
+                    Cached::Bytes(bytes, lines) => {
+                        let (l, c) = lines.line_col(bytes, start);
                         let _ = writeln!(buf, "  --> {file}:{l}:{c}");
                     }
-                    Cached::Text(text, classes) => {
+                    Cached::Text(text, lines, classes) => {
                         let fits = start <= end
                             && end <= text.len()
                             && text.is_char_boundary(start)
@@ -117,7 +154,7 @@ impl Snippets {
                         let drawn = fits
                             .then(|| widen(text, start, end))
                             .flatten()
-                            .and_then(|range| draw(color, severity, file, range, text));
+                            .and_then(|range| draw(color, severity, file, range, (text, lines)));
                         if let Some(d) = drawn {
                             let painted = (color && highlight::is_rtl(file))
                                 .then(|| {
@@ -129,7 +166,7 @@ impl Snippets {
                                 .flatten();
                             buf.push_str(painted.as_deref().unwrap_or(&d));
                         } else {
-                            let (l, c) = line_col(text.as_bytes(), start);
+                            let (l, c) = lines.line_col(text.as_bytes(), start);
                             let _ = writeln!(buf, "  --> {file}:{l}:{c}");
                         }
                     }
@@ -253,14 +290,20 @@ pub(crate) fn colour_line_for_test(
 }
 
 /// Draws one span in the layout of rustc: the arrow row, the gutter and the line with carets
-/// under the span, with no label. `None` if the renderer gives nothing.
+/// under the span, with no label. `None` if the renderer gives nothing. The span lies on one
+/// line (see [`widen`]), and the renderer gets that line and its number only: it reads all the
+/// text it is given, which for a large file and many diagnostics takes minutes.
 fn draw(
     color: bool,
     severity: Severity,
     file: &str,
     range: Range<usize>,
-    text: &str,
+    (text, lines): (&str, &LineIndex),
 ) -> Option<String> {
+    let from = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+    let to = text[range.end..]
+        .find('\n')
+        .map_or(text.len(), |i| range.end + i + 1);
     let level = match severity {
         Severity::Error => Level::ERROR,
         Severity::Warning => Level::WARNING,
@@ -272,9 +315,10 @@ fn draw(
         Renderer::plain()
     };
     let report = [level.primary_title("").element(
-        Snippet::source(text)
+        Snippet::source(&text[from..to])
+            .line_start(lines.line(text.as_bytes(), from))
             .path(file)
-            .annotation(AnnotationKind::Primary.span(range)),
+            .annotation(AnnotationKind::Primary.span(range.start - from..range.end - from)),
     )];
     let full = renderer.render(&report);
     // The first line is the title, which repeats our `error[CODE]: message` line.
@@ -292,6 +336,51 @@ mod tests {
     use sc_api::diag::{Code, ObjRef};
     use sc_core::geom::Point;
     use sc_core::id::InstId;
+
+    /// The number and the column of a line do not depend on where the steps of the index fall,
+    /// and the snippet of a line is the one the renderer draws from the whole text.
+    #[test]
+    fn a_line_far_into_a_file_is_drawn_as_from_the_whole_text() {
+        let mut text = String::new();
+        while text.len() < 3 * INDEX_STEP {
+            let n = text.len();
+            writeln!(text, "line at {n}\twith text").unwrap();
+        }
+        text.push_str("the last line has no end");
+        let lines = LineIndex::new(text.as_bytes());
+        let places = [
+            0,
+            1,
+            INDEX_STEP - 1,
+            INDEX_STEP,
+            INDEX_STEP + 1,
+            2 * INDEX_STEP,
+            text.len() - 3,
+        ];
+        for at in places {
+            let before = &text[..at];
+            let line = before.matches('\n').count() + 1;
+            let col = at - before.rfind('\n').map_or(0, |i| i + 1) + 1;
+            assert_eq!(lines.line_col(text.as_bytes(), at), (line, col), "{at}");
+            let Some(range) = widen(&text, at, at + 2) else {
+                continue;
+            };
+            let whole = [Level::ERROR.primary_title("").element(
+                Snippet::source(text.as_str())
+                    .path("f.def")
+                    .annotation(AnnotationKind::Primary.span(range.clone())),
+            )];
+            let whole = Renderer::plain().render(&whole);
+            let got = draw(false, Severity::Error, "f.def", range, (&text, &lines)).unwrap();
+            assert_eq!(
+                got.trim_end(),
+                whole.split_once('\n').unwrap().1.trim_end(),
+                "{at}"
+            );
+        }
+        let end = lines.line_col(text.as_bytes(), text.len() + 9);
+        assert_eq!(end, lines.line_col(text.as_bytes(), text.len()));
+    }
 
     fn render(d: &Diagnostic) -> String {
         Snippets::new().locations(d, false)
