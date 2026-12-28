@@ -2216,10 +2216,14 @@ fn a_gpu_that_does_not_answer_is_cleared_and_the_kept_blobs_keep_their_pick_data
     c.insert(root, Some(labelled(root, "r")));
     let (cam, view) = at_level(0, 256.0, 0.0);
     assert!(c.plan(&cam, view, 1.0, 0.0).sharp);
-    // More operations than the outbox holds, none acknowledged.
+    // More operations than the outbox holds. The first list has them all: a GPU that answers
+    // takes any number of tiles at once.
     for n in 0..=OUTBOX_MAX as u32 {
         c.active.pending.push(GpuOp::Evict((P, id(12, n, 0))));
     }
+    let work = c.take_gpu_work();
+    assert!(!has_clear(&work) && work.ops.len() > OUTBOX_MAX);
+    // None of them is acknowledged.
     let work = c.take_gpu_work();
     assert!(has_clear(&work) && work.ops.len() == 1);
     // The root is still drawn and picked, and decoded again for its upload.
@@ -2276,6 +2280,7 @@ fn after_a_clear_the_gpu_gets_the_kept_blobs_again_also_when_their_decode_was_dr
     for n in 0..=OUTBOX_MAX as u32 {
         c.active.pending.push(GpuOp::Evict((P, id(12, n, 0))));
     }
+    assert!(!has_clear(&c.take_gpu_work()), "sent for the first time");
     assert!(has_clear(&c.take_gpu_work()));
     // A plan of B drops the queued decodes of A's tiles (they are not in B's view).
     let _ = frame(&mut c, b);

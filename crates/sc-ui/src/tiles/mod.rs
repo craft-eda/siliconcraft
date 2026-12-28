@@ -1255,6 +1255,8 @@ pub struct Core {
     /// Operations sent to the GPU and not yet acknowledged, with the number of the list that
     /// first carried them.
     outbox: Vec<(GpuOp, Option<u64>)>,
+    /// The most operations that wait for an answer before the GPU is cleared: [`OUTBOX_MAX`].
+    outbox_max: usize,
     gpu_cid: Arc<str>,
     /// The name each group built on request is asked for under.
     lazy: std::collections::BTreeMap<u16, String>,
@@ -1286,6 +1288,7 @@ impl Core {
             cap,
             repaint,
             outbox: Vec::new(),
+            outbox_max: OUTBOX_MAX,
             gpu_seq: 0,
             gpu_ack: Arc::new(AtomicU64::new(0)),
             switches: 0,
@@ -1334,6 +1337,12 @@ impl Core {
         for p in std::iter::once(&mut self.active).chain(self.staging.as_mut()) {
             p.reupload_decoded();
         }
+    }
+
+    /// A small outbox, for a test of a view with more tiles than it holds.
+    #[cfg(test)]
+    pub fn set_outbox_max(&mut self, n: usize) {
+        self.outbox_max = n;
     }
 
     /// Decodes for an upload after [`Core::gpu_lost`] are still on their way.
@@ -1608,7 +1617,10 @@ impl Core {
         }
         let mut it = drop.into_iter();
         self.outbox.retain(|_| !it.next().unwrap_or(false));
-        if self.outbox.len() > OUTBOX_MAX {
+        // Only what was sent before counts: a view of many tiles sends a long list once, and a GPU
+        // that answers has it before the next one.
+        let unanswered = self.outbox.iter().filter(|(_, n)| n.is_some()).count();
+        if unanswered > self.outbox_max {
             // A GPU that does not answer is cleared instead; the decoded blobs keep their pick data
             // and are decoded again from the cached bytes for their uploads.
             self.outbox.clear();

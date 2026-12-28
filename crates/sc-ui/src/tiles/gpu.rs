@@ -1364,6 +1364,15 @@ pub fn group_style(
     tech_style(kind, g, hatch)
 }
 
+#[cfg(any(test, not(target_arch = "wasm32")))]
+impl GpuState {
+    /// The draws of `cb` whose tile the GPU does not hold: they are left out of the frame.
+    pub(crate) fn missing(&self, cb: &TileCallback) -> usize {
+        let held = |d: &super::Draw| self.res.tiles.contains_key(&(d.group, d.source));
+        cb.draws.iter().filter(|d| !held(d)).count()
+    }
+}
+
 impl CallbackTrait for TileCallback {
     fn prepare(
         &self,

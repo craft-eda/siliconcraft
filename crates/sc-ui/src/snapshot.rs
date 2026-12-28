@@ -403,11 +403,11 @@ fn outline(image: &mut Image, sides: &[[egui::Pos2; 2]], color: egui::Color32) {
 
 /// The frame of the die of `c` in `ctx` at `size` pixels: the die fitted with a little margin, the
 /// tiles of the plan waited for, and the layers of the canvas painted over the canvas colour of the
-/// theme of `ctx` with the paint callback of the window, and the outline of the die on top. The one function of the picture, so a
-/// picture in a theme is the frame the window draws in that theme.
+/// theme of `ctx` with the paint callback of the window, and the outline of the die on top. The one
+/// function of the picture, so a picture in a theme is the frame the window draws in that theme.
 ///
 /// # Errors
-/// No adapter, or tiles that do not come.
+/// No adapter, tiles that do not come, or tiles that did not reach the adapter.
 #[allow(
     clippy::disallowed_methods,
     clippy::cast_precision_loss,
@@ -461,7 +461,13 @@ pub fn frame(c: &mut Connected, ctx: &egui::Context, size: [u32; 2]) -> Result<I
     let look = sc_render::style_for(ctx);
     let back = look.background;
     let clear = [back.r(), back.g(), back.b(), back.a()].map(|v| f64::from(v) / 255.0);
-    let (rgba, _, _) = offscreen::paint(&device, &queue, &cb, 1.0, [w, h], clear)?;
+    let (rgba, _, _, missing) = offscreen::paint(&device, &queue, &cb, 1.0, [w, h], clear)?;
+    if missing > 0 {
+        return Err(format!(
+            "{missing} of the {} tiles of the picture are not on the graphics adapter",
+            cb.draws.len()
+        ));
+    }
     let mut image = Image { size: [w, h], rgba };
     let sides = crate::canvas::die_sides(c.die(), &cam, canvas_of(size));
     let die = look.object(sc_render::ObjectRole::Die).stroke.color;

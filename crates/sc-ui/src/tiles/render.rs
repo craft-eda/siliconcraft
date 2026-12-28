@@ -329,8 +329,11 @@ fn paint_state(
     cb: &TileCallback,
     ppp: f32,
 ) -> (Vec<u8>, usize, u64) {
-    super::offscreen::paint(device, queue, cb, ppp, [SIZE, SIZE], [0.5, 0.5, 0.5, 1.0])
-        .expect("a painted frame")
+    let clear = [0.5, 0.5, 0.5, 1.0];
+    let (px, tiles, bytes, _) =
+        super::offscreen::paint(device, queue, cb, ppp, [SIZE, SIZE], clear)
+            .expect("a painted frame");
+    (px, tiles, bytes)
 }
 
 /// The sink of tree 299 sits at (300000, 200000): x = 128 + 50, y = 128 + 50 on the screen; the
@@ -2076,6 +2079,32 @@ fn a_served_design_is_drawn_headless_with_an_overlay_over_its_placement() {
             diff, 0,
             "dark {dark}: {diff} channels differ from the stored image"
         );
+    }
+}
+
+/// A picture is one frame, so it has every tile of a view with more of them than may wait for an
+/// answer of the GPU, also right after another picture.
+#[test]
+fn a_picture_with_more_tiles_than_the_outbox_holds_is_whole() {
+    use crate::snapshot::{Look, Options, Overlay, render as snap};
+    if device_or_skip().is_none() {
+        eprintln!("no adapter: skipped");
+        return;
+    }
+    let o = Options {
+        size: [SIZE, SIZE],
+        look: Look {
+            preset: Some("All".to_owned()),
+            ..Look::default()
+        },
+        overlay: Overlay::None,
+    };
+    let (mut c, _dir, _running) = crate::timing::tests::connected_with(write_routed);
+    let whole = snap(&mut c, &o).unwrap();
+    let (mut c, _dir, _running) = crate::timing::tests::connected_with(write_routed);
+    c.core.set_outbox_max(0);
+    for turn in ["first", "second"] {
+        assert_eq!(snap(&mut c, &o).unwrap(), whole, "{turn}");
     }
 }
 

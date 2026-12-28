@@ -44,8 +44,8 @@ pub(crate) fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
 }
 
 /// Paints `cb` into a texture of `size` pixels at `ppp` physical pixels per point over the colour
-/// `clear` and returns the RGBA pixels (row 0 at the top), the number of tiles resident on the GPU
-/// and their bytes.
+/// `clear` and returns the RGBA pixels (row 0 at the top), the number of tiles resident on the GPU,
+/// their bytes, and how many draws of `cb` had no tile there and are not in the picture.
 pub(crate) fn paint(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -53,7 +53,7 @@ pub(crate) fn paint(
     ppp: f32,
     [w, h]: [u32; 2],
     clear: [f64; 4],
-) -> Result<(Vec<u8>, usize, u64), String> {
+) -> Result<(Vec<u8>, usize, u64, usize), String> {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut resources = CallbackResources::default();
     resources.insert(GpuState::new(device, queue, format));
@@ -174,5 +174,5 @@ pub(crate) fn paint(
     }
     drop(mapped);
     let state = resources.get::<GpuState>().ok_or("the GPU state is gone")?;
-    Ok((px, state.resident, state.gpu_bytes))
+    Ok((px, state.resident, state.gpu_bytes, state.missing(cb)))
 }
