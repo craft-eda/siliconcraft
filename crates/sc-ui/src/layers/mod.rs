@@ -128,6 +128,8 @@ pub struct Item {
     pub key: Option<u8>,
     /// For a cut: the technology group of the metal below (its hue).
     pub below: Option<u16>,
+    /// The layer has wires of special nets: the metals of the power grid.
+    pub special: bool,
     /// The download size of a technology layer in bytes.
     pub bytes: Option<u64>,
     /// Tile loading in percent, while tiles arrive.
@@ -162,6 +164,7 @@ impl Item {
             tier: 1,
             key: None,
             below: None,
+            special: false,
             bytes: None,
             load: None,
             v_mixed: false,
@@ -207,6 +210,8 @@ pub struct TechIn {
     pub tier: u8,
     pub key: Option<u8>,
     pub below: Option<u16>,
+    /// The layer has wires of special nets.
+    pub special: bool,
     /// The kinds with content on the layer and their shape counts.
     pub kinds: Vec<(Kind, Option<u64>)>,
     pub bytes: Option<u64>,
@@ -344,6 +349,7 @@ impl LayerState {
                 it.tier = t.tier;
                 it.key = t.key;
                 it.below = t.below;
+                it.special = t.special;
                 it.bytes = t.bytes;
                 it.opacity = crate::view_style::default_opacity(t.cut);
                 let total: Option<u64> = t
@@ -839,6 +845,7 @@ impl Inputs {
                         .then(|| metals.iter().rev().find(|m| **m < i).copied())
                         .flatten()
                         .and_then(|m| u16::try_from(m).ok()),
+                    special: meta.tech_kinds.contains(&(g, Kind::SpecialWires)),
                     kinds: kinds.iter().map(|k| (*k, meta.kind_count(g, *k))).collect(),
                     bytes: meta.group_bytes(g),
                 }

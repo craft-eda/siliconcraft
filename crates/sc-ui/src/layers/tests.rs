@@ -26,6 +26,7 @@ pub(super) fn sky130() -> Inputs {
             tier: rank.map_or(1, |r| (r * 3 / metals.len()) as u8),
             key: rank.map(|r| r as u8 + 1),
             below: if cut { below } else { None },
+            special: ["met1", "met4", "met5"].contains(name),
             kinds: if cut {
                 vec![(Kind::Vias, Some(10)), (Kind::Obstructions, Some(0))]
             } else {
@@ -502,11 +503,57 @@ fn presets_replace_the_whole_state() {
         .filter(|i| i.v)
         .map(|i| i.name.as_str())
         .collect();
+    // The metals of the grid of this design and the cuts its straps end on, not the ones the via
+    // stacks pass through.
     assert_eq!(on, ["met1", "via3", "met4", "via4", "met5"]);
     assert!(v(&s, "pl.rows") && v(&s, "pl.mac") && !v(&s, "pl.inst"));
     assert!(s.classes.power && !s.classes.signal);
     s.apply_preset("Placement", &sv()).unwrap();
     assert!(v(&s, "pl.inst") && !v(&s, "t.met1"));
+}
+
+/// The Power grid preset follows the design, not the names or the number of its layers: a stack of
+/// fourteen metals, more than there are number keys, with a grid on the lowest and the top three.
+#[test]
+fn the_power_grid_preset_shows_the_metals_that_have_special_wiring() {
+    let tech = |grid: &[usize]| -> Vec<TechIn> {
+        (0..27)
+            .map(|g| {
+                let (metal, cut) = (g / 2 + 1, g % 2 == 1);
+                TechIn {
+                    group: g as u16,
+                    name: format!("{}{metal}", if cut { "c" } else { "w" }),
+                    cut,
+                    horizontal: (!cut).then_some(metal % 2 == 0),
+                    tier: 1,
+                    key: (!cut && metal <= 10).then_some(metal as u8),
+                    below: None,
+                    special: !cut && grid.contains(&metal),
+                    kinds: Vec::new(),
+                    bytes: None,
+                }
+            })
+            .collect()
+    };
+    let on = |grid: &[usize]| -> Vec<String> {
+        let mut s = LayerState::new(&Inputs {
+            tech: tech(grid),
+            place: Vec::new(),
+        });
+        s.apply_preset("Power grid", &sv()).unwrap();
+        let items = &s.group(GroupId::Technology).items;
+        items
+            .iter()
+            .filter(|i| i.v)
+            .map(|i| i.name.clone())
+            .collect()
+    };
+    assert_eq!(
+        on(&[1, 12, 13, 14]),
+        ["w1", "c11", "w12", "c12", "w13", "c13", "w14"]
+    );
+    // A design without a power grid has nothing to show.
+    assert_eq!(on(&[]), Vec::<String>::new());
 }
 
 #[test]

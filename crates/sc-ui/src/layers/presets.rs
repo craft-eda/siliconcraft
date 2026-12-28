@@ -7,9 +7,6 @@ use serde::{Deserialize, Serialize};
 /// The built-in presets, in the order of the panel.
 pub const BUILTIN: [&str; 5] = ["All", "None", "Placement", "Routing", "Power grid"];
 
-/// The layers of the Power grid preset, as the sky130 stack names them.
-const POWER_GRID: [&str; 5] = ["met1", "via3", "met4", "via4", "met5"];
-
 impl LayerState {
     /// Applies a built-in or saved preset, replacing the state, and returns the notes (a layer of
     /// a saved preset that this stack lacks). `None` when no preset has the name.
@@ -111,34 +108,19 @@ impl LayerState {
         Some(notes)
     }
 
-    /// The ids of the Power grid preset: the named layers of the sky130 stack; on another stack
-    /// the lowest metal, the top two metals and the cuts that join the top three metals.
+    /// The ids of the Power grid preset: the metals with wires of special nets, and the cut layer
+    /// below each of them but the lowest. The cuts between two metals without such wires hold the
+    /// via stacks that pass through, which hide the grid.
     fn power_grid_ids(&self) -> Vec<String> {
-        let tech = &self.group(GroupId::Technology).items;
-        let named: Vec<String> = tech
-            .iter()
-            .filter(|i| POWER_GRID.contains(&i.name.as_str()))
-            .map(|i| i.id.clone())
-            .collect();
-        if !named.is_empty() {
-            return named;
-        }
-        let metals: Vec<usize> = tech
-            .iter()
-            .enumerate()
-            .filter(|(_, i)| i.key.is_some())
-            .map(|(n, _)| n)
-            .collect();
         let mut out = Vec::new();
-        if let Some(&lo) = metals.first() {
-            out.push(tech[lo].id.clone());
-        }
-        let top: Vec<usize> = metals.iter().rev().take(2).copied().collect();
-        let from = metals.iter().rev().nth(2).copied();
-        for (n, i) in tech.iter().enumerate() {
-            if top.contains(&n)
-                || (i.cut && from.is_some_and(|f| n > f && top.iter().any(|t| *t > n)))
-            {
+        let mut cut = None;
+        for i in &self.group(GroupId::Technology).items {
+            if i.cut {
+                cut = Some(i);
+            } else if i.special {
+                if !out.is_empty() {
+                    out.extend(cut.map(|c| c.id.clone()));
+                }
                 out.push(i.id.clone());
             }
         }
