@@ -98,27 +98,27 @@ siliconcraft run out/mac/check.tcl --run-dir out/mac/check 2>&1
 ```
 
 ```text out
-✓ floorplan  place.hpwl.dbu 2 658 362.50  place.violations.truncated 0
+✓ floorplan  place.hpwl.dbu 2 661 742.50  place.violations.truncated 0
 note[PLC0006]: 55 connected ports have no placed I/O pin and are left out
-note[PLC0113]: HPWL 0.002658 m, 0.1782 m/mm2 of core, mean net 3.13 um, utilisation with taps 0.5134
+note[PLC0113]: HPWL 0.002662 m, 0.1784 m/mm2 of core, mean net 3.14 um, utilisation with taps 0.5110
 note[PLC0115]: `tile_um`, `min_layer` and `max_layer` are not all given: no wire ratio
-note[PLC0107]: placement not legal yet: outside_rows 753, overlap 283128
-note[APP1316]: floorplan: HPWL 2658 um, violations: {PLC0102 x 753} {PLC0104 x 283128}
-✓ global  place.global   overflow 0.984 → 0.097   HPWL 2.13 → 12.31 mm   153 iterations · stopped: overflow at its target
+note[PLC0107]: placement not legal yet: outside_rows 751, overlap 281625
+note[APP1316]: floorplan: HPWL 2662 um, violations: {PLC0102 x 751} {PLC0104 x 281625}
+✓ global  place.global   overflow 0.984 → 0.097   HPWL 2.13 → 11.94 mm   153 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
-       0      0.984      2.13        3.7e−14
-     100      0.306     10.50        4.7e−12
-     153      0.097     12.31        6.3e−11
+       0      0.984      2.13        3.6e−14
+     100      0.293     10.15        4.5e−12
+     153      0.097     11.94        5.7e−11
     3 of 154 rows; all of them are in the run record
 note[PLC0808]: `place.timing.enabled` is on and 55 connected ports have no placed I/O pin and are left out: placed without timing weights; place the I/O pins (floorplan.place_pins) before place.global to weight the nets, or set place.timing.enabled to false
 note[PLC0419]: place.routability.enabled is not given and the run goes without the routability passes: the step gives no `tile_um`, `min_layer` and `max_layer` for the congestion map
-note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5056 plus 0.01 when the cells would not fit)
-✓ rough  place.hpwl.dbu 12 310 246  place.violations.truncated 0
-note[PLC0107]: placement not legal yet: off_grid 753, overlap 1327, orientation 398
-note[APP1316]: global: HPWL 12310 um, violations: {PLC0103 x 753} {PLC0104 x 1327} {PLC0105 x 398}
-✓ legalize  place.lg.disp.max 11 034.02  place.hpwl.dbu 13 577 370
-✓ legal  place.hpwl.dbu 13 577 370  place.violations.truncated 0
-note[APP1316]: legal: HPWL 13577 um, violations: 
+note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5032 plus 0.01 when the cells would not fit)
+✓ rough  place.hpwl.dbu 11 937 065.50  place.violations.truncated 0
+note[PLC0107]: placement not legal yet: off_grid 751, overlap 1312, orientation 386
+note[APP1316]: global: HPWL 11937 um, violations: {PLC0103 x 751} {PLC0104 x 1312} {PLC0105 x 386}
+✓ legalize  place.lg.disp.max 9 011.98  place.hpwl.dbu 13 387 147.50
+✓ legal  place.hpwl.dbu 13 387 147.50  place.violations.truncated 0
+note[APP1316]: legal: HPWL 13387 um, violations: 
 8 repeated diagnostics not shown; all are in the run record
 ```
 
@@ -148,16 +148,16 @@ siliconcraft run out/mac/solver.tcl --run-dir out/mac/solver 2>&1
 ```
 
 ```text out
-✓ coarse  place.global   overflow 0.984 → 0.100   HPWL 2.13 → 11.57 mm   151 iterations · stopped: overflow at its target
+✓ coarse  place.global   overflow 0.984 → 0.099   HPWL 2.13 → 11.56 mm   151 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
-       0      0.984      2.13        3.6e−14
-     100      0.290     10.01        4.4e−12
-     151      0.100     11.57        5.3e−11
+       0      0.984      2.13        3.5e−14
+     100      0.293      9.92        4.4e−12
+     151      0.099     11.56        5.1e−11
     3 of 152 rows; all of them are in the run record
 note[PLC0006]: 55 connected ports have no placed I/O pin and are left out
 note[PLC0808]: `place.timing.enabled` is on and 55 connected ports have no placed I/O pin and are left out: placed without timing weights; place the I/O pins (floorplan.place_pins) before place.global to weight the nets, or set place.timing.enabled to false
 note[PLC0419]: place.routability.enabled is not given and the run goes without the routability passes: the step gives no `tile_um`, `min_layer` and `max_layer` for the congestion map
-note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5056 plus 0.01 when the cells would not fit)
+note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5032 plus 0.01 when the cells would not fit)
 ✓ pins
 note[PIN0037]: section_slots is not given: 200 (the section size of the reference pin placer)
 note[PIN0037]: max_move_um is not given: a pin may move any distance
@@ -189,28 +189,28 @@ siliconcraft run out/mac/overflow.tcl --run-dir out/mac/overflow 2>&1
 ```
 
 ```text out
-✓ stop1  place.global   overflow 0.984 → 0.199   HPWL 6.86 → 12.17 mm   96 iterations · stopped: overflow at its target
+✓ stop1  place.global   overflow 0.984 → 0.198   HPWL 6.86 → 12.07 mm   94 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.984      6.86        1.4e−13
-      96      0.199     12.17        1.4e−11
-    2 of 97 rows; all of them are in the run record
+      94      0.198     12.07        1.2e−11
+    2 of 95 rows; all of them are in the run record
 note[PLC0419]: place.routability.enabled is not given and the run goes without the routability passes: the step gives no `tile_um`, `min_layer` and `max_layer` for the congestion map
-note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5056 plus 0.01 when the cells would not fit)
-note[APP1316]: overflow_stop 0.2: 96 iterations, HPWL 12172870 dbu
-✓ stop2  place.global   overflow 0.984 → 0.099   HPWL 6.86 → 12.89 mm   127 iterations · stopped: overflow at its target
+note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5032 plus 0.01 when the cells would not fit)
+note[APP1316]: overflow_stop 0.2: 94 iterations, HPWL 12070353 dbu
+✓ stop2  place.global   overflow 0.984 → 0.098   HPWL 6.86 → 12.87 mm   126 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.984      6.86        1.4e−13
-     100      0.181     12.27        1.7e−11
-     127      0.099     12.89        6.2e−11
-    3 of 128 rows; all of them are in the run record
-note[APP1316]: overflow_stop 0.1: 127 iterations, HPWL 12886438 dbu
-✓ stop3  place.global   overflow 0.984 → 0.050   HPWL 6.86 → 13.18 mm   146 iterations · stopped: overflow at its target
+     100      0.175     12.23        1.6e−11
+     126      0.098     12.87        5.8e−11
+    3 of 127 rows; all of them are in the run record
+note[APP1316]: overflow_stop 0.1: 126 iterations, HPWL 12867133 dbu
+✓ stop3  place.global   overflow 0.984 → 0.049   HPWL 6.87 → 13.18 mm   145 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
-       0      0.984      6.86        1.4e−13
-     100      0.177     12.31        1.8e−11
-     146      0.050     13.18        1.7e−10
-    3 of 147 rows; all of them are in the run record
-note[APP1316]: overflow_stop 0.05: 146 iterations, HPWL 13184381 dbu
+       0      0.984      6.87        1.4e−13
+     100      0.168     12.24        1.7e−11
+     145      0.049     13.18        1.5e−10
+    3 of 146 rows; all of them are in the run record
+note[APP1316]: overflow_stop 0.05: 145 iterations, HPWL 13175259 dbu
 4 repeated diagnostics not shown; all are in the run record
 ```
 
@@ -242,29 +242,29 @@ siliconcraft run out/mac/gamma.tcl --run-dir out/mac/gamma 2>&1
 ```
 
 ```text out
-✓ gamma1  place.global   overflow 0.984 → 0.098   HPWL 6.88 → 12.86 mm   128 iterations · stopped: overflow at its target
+✓ gamma1  place.global   overflow 0.984 → 0.100   HPWL 6.87 → 12.76 mm   119 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
-       0      0.984      6.88        5.2e−13
-     100      0.168     12.36        6.6e−11
-     128      0.098     12.86        2.6e−10
-    3 of 129 rows; all of them are in the run record
+       0      0.984      6.87        5.2e−13
+     100      0.156     12.38        6.6e−11
+     119      0.100     12.76        1.7e−10
+    3 of 120 rows; all of them are in the run record
 note[PLC0419]: place.routability.enabled is not given and the run goes without the routability passes: the step gives no `tile_um`, `min_layer` and `max_layer` for the congestion map
-note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5056 plus 0.01 when the cells would not fit)
-note[APP1316]: gamma_scale 2: 128 iterations, HPWL 12864757 dbu
-✓ gamma2  place.global   overflow 0.984 → 0.098   HPWL 6.87 → 12.85 mm   124 iterations · stopped: overflow at its target
+note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5032 plus 0.01 when the cells would not fit)
+note[APP1316]: gamma_scale 2: 119 iterations, HPWL 12758024 dbu
+✓ gamma2  place.global   overflow 0.984 → 0.099   HPWL 6.87 → 12.88 mm   124 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.984      6.87        1.5e−13
-     100      0.174     12.32        1.9e−11
-     124      0.098     12.85        6.0e−11
+     100      0.169     12.30        1.8e−11
+     124      0.099     12.88        5.8e−11
     3 of 125 rows; all of them are in the run record
-note[APP1316]: gamma_scale 8: 124 iterations, HPWL 12852133 dbu
-✓ gamma3  place.global   overflow 0.984 → 0.100   HPWL 6.87 → 13.71 mm   129 iterations · stopped: overflow at its target
+note[APP1316]: gamma_scale 8: 124 iterations, HPWL 12880418 dbu
+✓ gamma3  place.global   overflow 0.984 → 0.095   HPWL 6.88 → 13.67 mm   128 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
-       0      0.984      6.87        3.7e−14
-     100      0.179     13.48        4.5e−12
-     129      0.100     13.71        1.6e−11
-    3 of 130 rows; all of them are in the run record
-note[APP1316]: gamma_scale 32: 129 iterations, HPWL 13714261 dbu
+       0      0.984      6.88        3.7e−14
+     100      0.189     13.54        4.2e−12
+     128      0.095     13.67        1.4e−11
+    3 of 129 rows; all of them are in the run record
+note[APP1316]: gamma_scale 32: 128 iterations, HPWL 13674684 dbu
 4 repeated diagnostics not shown; all are in the run record
 ```
 
@@ -298,28 +298,28 @@ siliconcraft run out/mac/density.tcl --run-dir out/mac/density 2>&1
 ```
 
 ```text out
-✓ density1  place.global   overflow 0.994 → 0.099   HPWL 6.87 → 11.42 mm   197 iterations · stopped: overflow at its target
+✓ density1  place.global   overflow 0.994 → 0.098   HPWL 6.87 → 11.45 mm   196 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
-       0      0.994      6.87        9.0e−14
-     100      0.360     10.49        9.9e−12
-     197      0.099     11.42         1.0e−9
-    3 of 198 rows; all of them are in the run record
+       0      0.994      6.87        9.1e−14
+     100      0.355     10.49        1.0e−11
+     196      0.098     11.45         1.1e−9
+    3 of 197 rows; all of them are in the run record
 note[PLC0419]: place.routability.enabled is not given and the run goes without the routability passes: the step gives no `tile_um`, `min_layer` and `max_layer` for the congestion map
-note[APP1316]: target_density 1.0: 197 iterations, HPWL 11415283 dbu
-✓ density2  place.global   overflow 0.994 → 0.098   HPWL 6.87 → 12.08 mm   167 iterations · stopped: overflow at its target
+note[APP1316]: target_density 1.0: 196 iterations, HPWL 11447934 dbu
+✓ density2  place.global   overflow 0.994 → 0.100   HPWL 6.87 → 12.08 mm   166 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.994      6.87        1.2e−13
-     100      0.304     11.09        1.4e−11
-     167      0.098     12.08        3.7e−10
-    3 of 168 rows; all of them are in the run record
-note[APP1316]: target_density 0.8: 167 iterations, HPWL 12076133 dbu
-✓ density3  place.global   overflow 0.994 → 0.099   HPWL 6.88 → 12.60 mm   157 iterations · stopped: overflow at its target
+     100      0.297     11.11        1.5e−11
+     166      0.100     12.08        3.6e−10
+    3 of 167 rows; all of them are in the run record
+note[APP1316]: target_density 0.8: 166 iterations, HPWL 12077458 dbu
+✓ density3  place.global   overflow 0.994 → 0.099   HPWL 6.87 → 12.60 mm   157 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
-       0      0.994      6.88        1.4e−13
-     100      0.268     11.55        1.7e−11
-     157      0.099     12.60        2.8e−10
+       0      0.994      6.87        1.4e−13
+     100      0.275     11.53        1.7e−11
+     157      0.099     12.60        2.7e−10
     3 of 158 rows; all of them are in the run record
-note[APP1316]: target_density 0.7: 157 iterations, HPWL 12603579 dbu
+note[APP1316]: target_density 0.7: 157 iterations, HPWL 12599847 dbu
 2 repeated diagnostics not shown; all are in the run record
 ```
 
@@ -381,8 +381,8 @@ siliconcraft run out/mac/trial.tcl --run-dir out/mac/trial 2>&1
 note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
 note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
 note[PIN0001]: io_corner_keepout_um is not given: 15 tracks, at most 1 micron, the default of the reference pin placer: 1000 DBU on met2 (bottom and top), 1000 DBU on met3 (left and right)
-note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.4976 plus 0.01 when the cells would not fit)
-note[APP1316]: trial: 753 cells, 68 iterations, overflow 0.3, HPWL 13412337 dbu
+note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.4953 plus 0.01 when the cells would not fit)
+note[APP1316]: trial: 751 cells, 70 iterations, overflow 0.298, HPWL 13519414 dbu
 note[APP1316]: core: 121900 by 122400 dbu, 45 rows
 ```
 
@@ -446,14 +446,14 @@ siliconcraft run out/mac/timing.tcl --run-dir out/mac/timing 2>&1
 ```
 
 ```text out
-✓ td1  place.global   overflow 0.984 → 0.099   HPWL 6.87 → 12.89 mm   126 iterations · stopped: overflow at its target
+✓ td1  place.global   overflow 0.984 → 0.098   HPWL 6.87 → 12.90 mm   126 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.984      6.87        1.4e−13
-     100      0.176     12.31        1.8e−11
-     126      0.099     12.89        6.2e−11
+     100      0.168     12.27        1.7e−11
+     126      0.098     12.90        6.2e−11
     3 of 127 rows; all of them are in the run record
 note[PLC0419]: place.routability.enabled is not given and the run goes without the routability passes: the step gives no `tile_um`, `min_layer` and `max_layer` for the congestion map
-note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5056 plus 0.01 when the cells would not fit)
+note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5032 plus 0.01 when the cells would not fit)
 ✓ sum1
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
@@ -465,15 +465,15 @@ note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does no
 note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff` is not set; the capacitance per um of a signal wire is the same at every wire density
 note[TIM0436]: 27 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
-note[APP1316]: place.timing.enabled false: HPWL 12890692 dbu, WNS -783 ps, TNS -9487 ps
-✓ td2  place.global   overflow 0.984 → 0.097   HPWL 6.87 → 14.01 mm   143 iterations · stopped: overflow at its target
+note[APP1316]: place.timing.enabled false: HPWL 12901417 dbu, WNS -723 ps, TNS -8693 ps
+✓ td2  place.global   overflow 0.984 → 0.097   HPWL 6.87 → 14.36 mm   142 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.984      6.87        1.4e−13
-     100      0.214     13.20        1.8e−11
-     143      0.097     14.01        1.4e−10
-    3 of 144 rows; all of them are in the run record
+     100      0.215     13.32        1.8e−11
+     142      0.097     14.36        1.3e−10
+    3 of 143 rows; all of them are in the run record
 ✓ sum2
-note[APP1316]: place.timing.enabled true: HPWL 14007533 dbu, WNS -683 ps, TNS -7344 ps
+note[APP1316]: place.timing.enabled true: HPWL 14357393 dbu, WNS -568 ps, TNS -6111 ps
 22 repeated diagnostics not shown; all are in the run record
 ```
 
@@ -516,14 +516,14 @@ siliconcraft run out/mac/weights.tcl --run-dir out/mac/weights 2>&1
 ```
 
 ```text out
-✓ w1  place.global   overflow 0.984 → 0.098   HPWL 6.88 → 12.89 mm   127 iterations · stopped: overflow at its target
+✓ w1  place.global   overflow 0.984 → 0.099   HPWL 6.87 → 12.90 mm   126 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
-       0      0.984      6.88        1.4e−13
-     100      0.181     12.30        1.7e−11
-     127      0.098     12.89        6.3e−11
-    3 of 128 rows; all of them are in the run record
+       0      0.984      6.87        1.4e−13
+     100      0.172     12.24        1.7e−11
+     126      0.099     12.90        5.9e−11
+    3 of 127 rows; all of them are in the run record
 note[PLC0419]: place.routability.enabled is not given and the run goes without the routability passes: the step gives no `tile_um`, `min_layer` and `max_layer` for the congestion map
-note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5056 plus 0.01 when the cells would not fit)
+note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5032 plus 0.01 when the cells would not fit)
 note[TIM0304]: 12 arcs of kind NonSeqSetupRising are not timed
 note[TIM0304]: 12 arcs of kind NonSeqHoldRising are not timed
 note[TIM0304]: 113 arcs of kind MinPulseWidth are not timed
@@ -535,23 +535,23 @@ note[TIM0452]: library `sky130_fd_sc_hd__tt_025C_1v80`: `wire.signal_c_slope_ff`
 note[TIM0436]: 27 nets have a driver waveform read below the first load point of the library and continued linearly; first: ra[0], ra[1], ra[2]
 note[TIM0439]: 76 nets have a driver waveform read below the first input slew point of the library and continued linearly; first: q[0], q[1], q[2]
 ✓ sum1
-note[APP1316]: weight_max 1: HPWL 12892901 dbu, WNS -787 ps, TNS -9565 ps
-✓ w2  place.global   overflow 0.984 → 0.098   HPWL 6.87 → 14.00 mm   138 iterations · stopped: overflow at its target
+note[APP1316]: weight_max 1: HPWL 12899008 dbu, WNS -719 ps, TNS -8670 ps
+✓ w2  place.global   overflow 0.984 → 0.098   HPWL 6.87 → 14.24 mm   138 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.984      6.87        1.5e−13
-     100      0.205     13.18        1.9e−11
-     138      0.098     14.00        1.1e−10
+     100      0.204     13.35        1.9e−11
+     138      0.098     14.24        1.2e−10
     3 of 139 rows; all of them are in the run record
 ✓ sum2
-note[APP1316]: weight_max 3: HPWL 14003234 dbu, WNS -572 ps, TNS -5607 ps
-✓ w3  place.global   overflow 0.984 → 0.097   HPWL 6.86 → 17.62 mm   140 iterations · stopped: overflow at its target
+note[APP1316]: weight_max 3: HPWL 14244670 dbu, WNS -562 ps, TNS -6068 ps
+✓ w3  place.global   overflow 0.984 → 0.100   HPWL 6.87 → 17.86 mm   144 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
-       0      0.984      6.86        1.5e−13
-     100      0.244     15.89        1.8e−11
-     140      0.097     17.62        1.3e−10
-    3 of 141 rows; all of them are in the run record
+       0      0.984      6.87        1.5e−13
+     100      0.245     16.13        1.9e−11
+     144      0.100     17.86        1.6e−10
+    3 of 145 rows; all of them are in the run record
 ✓ sum3
-note[APP1316]: weight_max 8: HPWL 17622323 dbu, WNS -443 ps, TNS -3779 ps
+note[APP1316]: weight_max 8: HPWL 17859643 dbu, WNS -333 ps, TNS -3430 ps
 54 repeated diagnostics not shown; all are in the run record
 ```
 
@@ -601,20 +601,20 @@ siliconcraft run out/mac/routability.tcl --run-dir out/mac/routability 2>&1
 ```
 
 ```text out
-✓ inflate  place.global   overflow 0.985 → 0.099   HPWL 6.87 → 13.35 mm   127 iterations · stopped: overflow at its target
+✓ inflate  place.global   overflow 0.985 → 0.098   HPWL 6.87 → 13.35 mm   127 iterations · stopped: overflow at its target
     iter   overflow   HPWL mm   density pen.
        0      0.985      6.87        1.4e−13
-     100      0.187     12.78        1.7e−11
-     127      0.099     13.35        6.4e−11
+     100      0.181     12.70        1.7e−11
+     127      0.098     13.35        6.4e−11
     3 of 128 rows; all of them are in the run record
-note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5056 plus 0.01 when the cells would not fit)
-note[PLC0414]: 682 cells changed size, 4.54 percent of the movable area added
-note[PLC0412]: 1 inflation passes, pass 1 kept (routing cost 203039840 square DBU), RC 0.840 to 0.840, added area 0.00 percent of the movable area, target density 0.6000, ended at target; RC by pass 0.840; routing cost by pass 203039840
-note[PLC0416]: wire ratio (HPWL over usable capacity of 100358 um) by pass 0.1190
+note[PLC0418]: place.global.target_density is not given: 0.6000 taken (the density of the reference flow, 0.60, raised to the uniform density 0.5032 plus 0.01 when the cells would not fit)
+note[PLC0414]: 684 cells changed size, 4.65 percent of the movable area added
+note[PLC0412]: 1 inflation passes, pass 1 kept (routing cost 168808680 square DBU), RC 0.867 to 0.867, added area 0.00 percent of the movable area, target density 0.6000, ended at target; RC by pass 0.867; routing cost by pass 168808680
+note[PLC0416]: wire ratio (HPWL over usable capacity of 100210 um) by pass 0.1199
 note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
 note[APP1316]: iterations 127, overflow of the estimate 0.0 um
-✓ congestion  overflow_um 0  peak_utilisation 0.543
-note[APP1316]: peak utilisation 54 percent, overflowed tiles 0
+✓ congestion  overflow_um 0  peak_utilisation 0.529
+note[APP1316]: peak utilisation 53 percent, overflowed tiles 0
 1 repeated diagnostic not shown; it is in the run record
 ```
 
@@ -648,17 +648,17 @@ siliconcraft run out/mac/demand.tcl --run-dir out/mac/demand 2>&1
 ```
 
 ```text out
-✓ check  place.hpwl.dbu 12 875 564.50  place.violations.truncated 0
-note[PLC0113]: HPWL 0.012876 m, 0.8629 m/mm2 of core, mean net 14.75 um, utilisation with taps 0.5134
+✓ check  place.hpwl.dbu 12 874 206  place.violations.truncated 0
+note[PLC0113]: HPWL 0.012874 m, 0.8629 m/mm2 of core, mean net 14.76 um, utilisation with taps 0.5110
 note[RTE0034]: the capacity of met2, met3, met4, met5 keeps 0.9 to 0.9 of its free tracks (the same share in every GCell)
-note[PLC0114]: wire ratio 0.1378 (horizontal 0.1537, vertical 0.1233): HPWL 12876 um over usable capacity 93444 um (horizontal 44521, vertical 48923), raw 118930 um
-note[PLC0107]: placement not legal yet: off_grid 753, overlap 1360, orientation 387
-note[APP1316]: HPWL 12876 um, 0.86 m per mm2 of core
-note[APP1316]: wire ratio 0.138: horizontal 0.154, vertical 0.123
-✓ rudy  peak 2.88  top_1 2.85
-note[APP1316]: RUDY: peak density 2.88 um of wire per um2, in 20 by 20 tiles
-✓ congestion  overflow_um 0  peak_utilisation 0.650
-note[APP1316]: capacity 105987 um, demand 12876 um, overflow 0.0 um
+note[PLC0114]: wire ratio 0.1375 (horizontal 0.1510, vertical 0.1251): HPWL 12874 um over usable capacity 93626 um (horizontal 44703, vertical 48923), raw 118930 um
+note[PLC0107]: placement not legal yet: off_grid 751, overlap 1307, orientation 330
+note[APP1316]: HPWL 12874 um, 0.86 m per mm2 of core
+note[APP1316]: wire ratio 0.138: horizontal 0.151, vertical 0.125
+✓ rudy  peak 2.87  top_1 2.83
+note[APP1316]: RUDY: peak density 2.87 um of wire per um2, in 20 by 20 tiles
+✓ congestion  overflow_um 0  peak_utilisation 0.647
+note[APP1316]: capacity 105960 um, demand 12874 um, overflow 0.0 um
 note[APP1316]: peak utilisation of a tile 65 percent
 1 repeated diagnostic not shown; it is in the run record
 ```
