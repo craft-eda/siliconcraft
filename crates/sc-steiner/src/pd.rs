@@ -19,8 +19,9 @@
 //! to every point whose octant nearest neighbour it is). The graph has at most `8n` edges. Its
 //! first four octants alone contain a rectilinear minimum spanning tree (ZSN02 theorem 3), so
 //! `alpha = 0` gives a minimum spanning tree; the other four give `alpha > 0` the nearest
-//! neighbours below each point (measured on the design page `design/timing/steiner-trees`). For `alpha > 0` the graph need not hold the tree that all pairs would give: a sink can
-//! only hang from a graph neighbour. PD18 section 4 (p12) sparsifies with the empty-rectangle
+//! neighbours below each point (measured on the design page `design/timing/steiner-trees`). For
+//! `alpha > 0` the graph need not hold the tree that all pairs would give: a sink can only hang
+//! from a graph neighbour. PD18 section 4 (p12) sparsifies with the empty-rectangle
 //! neighbours, which keep every Manhattan shortest path but are `Theta(n^2)` in the worst case.
 //! The growth is Prim's algorithm with a binary heap on the graph (PD18 section 4, p12): `O(n log
 //! n)` for the sweep and the growth. The Steinerisation at a node grows with the square of its
