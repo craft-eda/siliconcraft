@@ -328,6 +328,9 @@ impl Bins {
     /// row, ascending within a bin, an entry repeated where it touches several bins.
     #[allow(clippy::cast_sign_loss, reason = "clamped to the grid")]
     fn for_runs(&self, layer: u16, q: Rect, mut f: impl FnMut(&[u32])) {
+        if inverted(q) {
+            return;
+        }
         if let Some((c0, c1, r0, r1)) = self.span(layer, q)
             && let Some(g) = self.grids.get(usize::from(layer))
         {
@@ -343,7 +346,7 @@ impl Bins {
     }
 
     /// The entries of the bins `q` touches on `layer`, ascending and without repeats: every
-    /// entry that meets `q` and some that do not.
+    /// entry that meets `q` and some that do not. None for an inverted `q`.
     #[must_use]
     #[allow(clippy::cast_sign_loss, reason = "clamped to the grid")]
     pub fn candidates(&self, layer: u16, q: Rect) -> Vec<u32> {
@@ -419,10 +422,11 @@ impl Index {
     }
 
     /// Visits the items on `layer` that meet `q` (closed), in a fixed order (built items by
-    /// item, then added items by item), with the scratch of the thread. A visitor that breaks
-    /// stops the query. The scratch is taken out of the thread while the query runs, so a query
-    /// from inside a visitor starts from an empty scratch of its own (a short list, grown by
-    /// its matches only) and cannot alias the outer one.
+    /// item, then added items by item), with the scratch of the thread. An inverted `q` (`lo`
+    /// above `hi` on an axis) meets nothing. A visitor that breaks stops the query. The scratch
+    /// is taken out of the thread while the query runs, so a query from inside a visitor starts
+    /// from an empty scratch of its own (a short list, grown by its matches only) and cannot
+    /// alias the outer one.
     pub fn visit(&self, layer: u16, q: Rect, f: impl FnMut(&Item) -> ControlFlow<()>) {
         let mut scratch = SCRATCH.with(RefCell::take);
         self.visit_with(&mut scratch, layer, q, f);
@@ -442,6 +446,9 @@ impl Index {
         q: Rect,
         mut f: impl FnMut(&Item) -> ControlFlow<()>,
     ) {
+        if inverted(q) {
+            return;
+        }
         let ids = &mut scratch.ids;
         ids.clear();
         self.bins.for_runs(layer, q, |run| {
@@ -516,6 +523,11 @@ impl Index {
     pub fn added(&self) -> usize {
         self.extra.len()
     }
+}
+
+/// True when `r` has no point: `lo` is above `hi` on an axis.
+fn inverted(r: Rect) -> bool {
+    r.lo.x > r.hi.x || r.lo.y > r.hi.y
 }
 
 /// The inclusive prefix sums of `counts` (the end of every bin), in parallel: block sums, a scan
