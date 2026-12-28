@@ -208,7 +208,7 @@ cargo xtask docs serve
 
 ## Scheduled benchmark runs
 
-The workflow `bench-nightly.yml` runs the rtl-bench corpus benchmark on a Compute Engine spot VM when an input changed; a systemd timer on the NAS starts it every day at 07:17 UTC (`gh workflow run`, with a login that may dispatch workflows of this repository); `bench-merge.yml` merges the pull request with the results. The design is on the [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/) page. The jobs other than `bench` run on the runner scale set `home`, which needs nix. The jobs `plan`, `cleanup` and (in `bench-merge.yml`) `merge` build into the `target/` folder of their own checkout (`CARGO_TARGET_DIR: target`), because the scale set's runners check out into different folders and the target claim refuses a folder that names another tree. sccache keeps the rebuilds cheap. The owner sets it up once, by hand, in this order.
+The workflow `bench-nightly.yml` runs the rtl-bench corpus benchmark on a Compute Engine spot VM when an input changed; a timer outside GitHub starts it every day at 07:17 UTC (`gh workflow run`, with a login that may dispatch workflows of this repository); `bench-merge.yml` merges the pull request with the results. The design is on the [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/) page. The jobs other than `bench` run on the runner scale set `home`, which needs nix. The jobs `plan`, `cleanup` and (in `bench-merge.yml`) `merge` build into the `target/` folder of their own checkout (`CARGO_TARGET_DIR: target`), because the scale set's runners check out into different folders and the target claim refuses a folder that names another tree. sccache keeps the rebuilds cheap. The owner sets it up once, by hand, in this order.
 
 ### GitHub App
 
@@ -308,12 +308,12 @@ The provider name for the variable below is `projects/<NUM>/locations/global/wor
 | `GCP_ZONE` | `us-east1-b` |
 | `GCP_WIF_PROVIDER` | the provider name above |
 
-The secret `BOT_APP_KEY` is required. Three more secrets enable the upload of the run folders (`bench upload`); while any is empty the step prints a notice and skips:
+The secret `BOT_APP_KEY` is required. Three more secrets enable the buckets of Cloudflare R2 (the result files, the run folders and the rows; `bench results push`, `bench upload` and `bench rows`); while any is empty the steps print a notice and skip:
 
-- `TS_BENCH_OAUTH_SECRET`: a Tailscale OAuth client secret (`tskey-client-`) that may create auth keys with the tag `tag:bench-vm`, or a reusable, ephemeral, pre-approved auth key (`tskey-auth-`) for that tag.
-- `NAS_S3_ACCESS_KEY_ID` and `NAS_S3_SECRET_ACCESS_KEY`: the Garage key `siliconcraft-ci`, which may use only the bucket `siliconcraft`.
+- `R2_ACCOUNT_ID`: the account that owns the buckets `siliconcraft-public` and `siliconcraft-ci`.
+- `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`: an object read and write key for these two buckets.
 
-The tag and its policy (it may reach only `tag:nas:3900`) are set in the tailnet policy, not in this repository.
+The domain `data.craft-eda.org` serves `siliconcraft-public` to anyone, which is how the docs build and the gate read the result files without a secret. The lifecycle rule of `siliconcraft-ci` and the lock on the prefix `results/` of `siliconcraft-public` are set in the bucket rules, not in this repository.
 
 ### Running it by hand
 
