@@ -19,6 +19,7 @@ pub type ReadResult<T> = Result<(T, Vec<Diagnostic>), Vec<Diagnostic>>;
 pub const MAX_DEPTH: usize = 64;
 
 /// Checks that `len` fits the 32-bit offsets and counts that most readers keep in their models.
+/// A reader of files that grow past 4 GiB (DEF) keeps none and does not call it.
 ///
 /// # Errors
 ///

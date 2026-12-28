@@ -1,13 +1,17 @@
 //! The routing of DEF: regular and special wiring, `VIAS` and `GCELLGRID` (LEF/DEF 6.0,
 //! Regular Wiring Statement, Special Wiring Statement, Vias, gcell grid).
 
-use super::{Bad, Class, Cur, Flow, Reader, bad, dup, group_span, short, split, unescape};
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use super::{Bad, Class, Cur, Flow, Halt, Reader, bad, dup, group_span, short, split, unescape};
 use crate::codes::{DEF0013, DEF0015, DEF0016};
+use crate::constructs;
 use crate::model::{
-    DefTrackDir, DefVia, DefViaRule, GcellLine, Pt, SpecialNet, SpecialSupply, Wire, WireItem,
-    WireStatus,
+    DefTrackDir, DefVia, DefViaRule, GcellLine, Name, NetUse, Pt, SpecialNet, SpecialSupply, Wire,
+    WireItem, WireStatus,
 };
-use crate::scan::Tok;
+use crate::scan::{Kind, Tok};
 use crate::{Span, Spanned};
 
 /// The keyword of a status, if `w` is one.
@@ -21,10 +25,83 @@ pub(super) fn status_of(w: &[u8]) -> Option<WireStatus> {
     })
 }
 
+/// Gives back the spare room of the last path, which is complete. A file can have many million
+/// paths of one or two items.
+fn fit(wires: &mut [Wire]) {
+    if let Some(Wire::Path { items, .. }) = wires.last_mut() {
+        items.shrink_to_fit();
+    }
+}
+
 /// The orientation keywords that may follow a via name.
 const ORIENTS: &[&str] = &["N", "S", "E", "W", "FN", "FS", "FE", "FW"];
 
+/// The context of special wiring in the construct table.
+const SPECIAL: &str = "SPECIALNETS wiring";
+
+/// A piece of a `SPECIALNETS` entry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Piece {
+    /// The net name and the connections.
+    Head,
+    /// An option group, from its keyword.
+    Group,
+    /// A further path of a wiring group, from its `NEW`.
+    Path,
+}
+
+/// The token that ends a piece.
+#[derive(Clone, Copy)]
+enum End {
+    /// `;`.
+    Semi,
+    /// The `+` before the next option group.
+    Plus(Tok),
+    /// The `NEW` of the next path of the group.
+    New(Tok),
+}
+
+/// What the option groups of a special net have given so far.
+struct Special {
+    use_: Option<NetUse>,
+    wires: Vec<Wire>,
+    path_status: WireStatus,
+    /// The status of the next `RECT` or `VIA` only.
+    once: Option<WireStatus>,
+    /// The `SHAPE` of the next item.
+    shape: Option<&'static str>,
+    /// True while the last wire is a path that a `+ SHAPE` group or a `NEW` may continue.
+    open: bool,
+}
+
+/// The text of the tokens of a piece.
+fn piece_span(toks: &[Tok], k: Tok) -> Span {
+    let (a, b) = (toks.first().unwrap_or(&k), toks.last().unwrap_or(&k));
+    Span::from_range(a.start, b.end)
+}
+
 impl Reader<'_> {
+    /// A layer, via or rule name of the wiring, with its text shared.
+    fn wire_name(&mut self, c: &mut Cur<'_>, what: &str) -> Result<Spanned<Name>, Bad> {
+        let t = c.word(what)?;
+        let raw = c.text(t);
+        let text = match std::str::from_utf8(raw) {
+            Ok(s) if !raw.contains(&b'\\') => Cow::Borrowed(s),
+            _ => Cow::Owned(unescape(raw)),
+        };
+        let value = if let Some(n) = self.names.get(text.as_ref()) {
+            Arc::clone(n)
+        } else {
+            let n: Name = Arc::from(text.as_ref());
+            self.names.insert(Arc::clone(&n));
+            n
+        };
+        Ok(Spanned {
+            value,
+            span: t.span(),
+        })
+    }
+
     /// The paths of one wiring statement, after its status (or after `+ SHAPE x` of special
     /// wiring when `cont` continues the last path of `wires`). Pushes the paths to `wires`.
     #[allow(
@@ -36,15 +113,15 @@ impl Reader<'_> {
         c: &mut Cur<'_>,
         ctx: &'static str,
         status: WireStatus,
-        shape: Option<String>,
+        shape: Option<&'static str>,
         wires: &mut Vec<Wire>,
         cont: bool,
     ) -> Result<(), Bad> {
-        let special = ctx == "SPECIALNETS wiring";
+        let special = ctx == SPECIAL;
         // The paths this call makes or continues, for the check of one-point paths.
         let from = wires.len().saturating_sub(usize::from(cont));
         if !cont {
-            let layer = c.name("a layer name")?;
+            let layer = self.wire_name(c, "a layer name")?;
             let width = if special {
                 Some(c.int("the route width")?)
             } else {
@@ -67,8 +144,8 @@ impl Reader<'_> {
             _ => None,
         };
         while let Some(t) = c.peek() {
-            let w = c.text(t).to_vec();
-            let item = match w.as_slice() {
+            let w = c.text(t);
+            let item = match w {
                 b"(" => {
                     let (at, ext, span) = Self::wire_point(c, last, true)?;
                     // Only a point after a via may repeat the last point (an extension).
@@ -100,12 +177,13 @@ impl Reader<'_> {
                 b"NEW" => {
                     c.next();
                     self.classify(ctx, "NEW", t.span());
-                    let layer = c.name("a layer name")?;
+                    let layer = self.wire_name(c, "a layer name")?;
                     let width = if special {
                         Some(c.int("the route width")?)
                     } else {
                         None
                     };
+                    fit(wires);
                     wires.push(Wire::Path {
                         status,
                         layer,
@@ -119,12 +197,14 @@ impl Reader<'_> {
                 b"WIDTH" | b"RECT" | b"VIRTUAL" | b"MASK" | b"STYLE" | b"TAPER" | b"TAPERRULE"
                 | b"SHIELD" | b"PROPERTY" => {
                     c.next();
-                    let kw = String::from_utf8_lossy(&w).into_owned();
-                    match self.classify(ctx, &kw, t.span()) {
-                        Class::Supported => match w.as_slice() {
+                    let kw = std::str::from_utf8(w).unwrap_or_default();
+                    match self.classify(ctx, kw, t.span()) {
+                        Class::Supported => match w {
                             b"WIDTH" => WireItem::Width(c.int("the wire width")?),
                             b"TAPER" => WireItem::Taper(None),
-                            b"TAPERRULE" => WireItem::Taper(Some(c.name("a rule name")?)),
+                            b"TAPERRULE" => {
+                                WireItem::Taper(Some(self.wire_name(c, "a rule name")?))
+                            }
                             b"RECT" => {
                                 let open = c.expect("(")?;
                                 let x1 = c.int("a coordinate")?;
@@ -159,7 +239,7 @@ impl Reader<'_> {
                         },
                         Class::Error => return Err(skip_rest(c)),
                         _ => {
-                            if w.as_slice() == b"PROPERTY" {
+                            if w == b"PROPERTY" {
                                 c.word("a property name")?;
                                 c.next();
                             }
@@ -169,7 +249,7 @@ impl Reader<'_> {
                 }
                 _ => {
                     // A via at the last point.
-                    let name = c.name("a via name")?;
+                    let name = self.wire_name(c, "a via name")?;
                     if last.is_none() {
                         return Err(bad("a via needs a point before it", name.span));
                     }
@@ -209,6 +289,7 @@ impl Reader<'_> {
                 items.push(item);
             }
         }
+        fit(wires);
         // A path of one point and nothing else has zero length.
         for w in wires.get(from..).unwrap_or_default() {
             if let Wire::Path { items, .. } = w
@@ -266,108 +347,155 @@ impl Reader<'_> {
         self.paths(&mut c, "NETS wiring", status, None, wires, false)
     }
 
-    /// An entry of `SPECIALNETS`: the name is recorded; the wiring is read.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one arm per option of special wiring"
-    )]
-    pub(super) fn special_net(&mut self, dash: Tok) -> Flow {
-        let (toks, semi) = self.collect(dash)?;
-        let span = Span::from_range(dash.start, semi.end);
-        let src = self.src;
-        let (head, groups) = match split(src, &toks, &[]) {
-            Ok(x) => x,
-            Err(b) => {
-                self.report(b);
-                return Ok(());
+    /// Reads the next piece of the special net `k` into `toks`: up to a `+` outside
+    /// parentheses, to the `;`, or, in a group of paths, to the `NEW` of the next path. So the
+    /// tokens in memory are those of one path, however long the wiring of the net is.
+    fn piece(&mut self, k: Tok, toks: &mut Vec<Tok>, piece: Piece) -> Result<End, Halt> {
+        let mut depth = 0_usize;
+        let mut paths = piece == Piece::Path;
+        loop {
+            let t = self.stmt_tok(k)?;
+            match t.kind {
+                Kind::Semi => return Ok(End::Semi),
+                Kind::Str => {}
+                Kind::Word => match self.sc.bytes(t) {
+                    b"(" => depth += 1,
+                    b")" => depth = depth.saturating_sub(1),
+                    b"+" if depth == 0 => return Ok(End::Plus(t)),
+                    b"NEW" if depth == 0 && paths => return Ok(End::New(t)),
+                    w if piece == Piece::Group && toks.is_empty() => {
+                        paths = status_of(w).is_some() || w == b"SHAPE";
+                    }
+                    _ => {}
+                },
             }
-        };
-        let mut c = Cur::new(src, &toks[..head], span);
+            toks.push(t);
+        }
+    }
+
+    /// An entry of `SPECIALNETS`: the name is recorded; the wiring is read.
+    pub(super) fn special_net(&mut self, dash: Tok) -> Flow {
+        let mut toks = Vec::new();
+        let mut end = self.piece(dash, &mut toks, Piece::Head)?;
+        let mut c = Cur::new(self.src, &toks, piece_span(&toks, dash));
         let name = match c.word("a net name") {
             Ok(t) => self.name_bit_of(t.span(), c.text(t)),
             Err(b) => Err(b),
         };
-        let Some(name) = self.entry(name) else {
-            return Ok(());
-        };
-        self.special
-            .insert((name.value.name.clone(), name.value.bit));
+        let name = self.entry(name);
         // The `( * pin )` connections bind the supply pins of the cells; the others are noted.
         let mut supply_pins: Vec<Spanned<String>> = Vec::new();
-        let mut use_ = None;
-        let mut wires = Vec::new();
-        let mut failed = false;
-        while c.peek().is_some() {
+        let mut failed = name.is_none();
+        if let Some(n) = &name {
+            self.special.insert((n.value.name.clone(), n.value.bit));
+        }
+        while !failed && c.peek().is_some() {
             match self.special_conn(&mut c) {
                 Ok(Some(p)) => supply_pins.push(p),
                 Ok(None) => {}
                 Err(b) => {
                     self.report(b);
                     failed = true;
-                    break;
                 }
             }
         }
-        let mut path_status = WireStatus::Routed;
-        let mut once: Option<WireStatus> = None;
-        let mut shape: Option<String> = None;
-        // True while the last wire is a path that a `+ SHAPE` group may continue.
-        let mut open = false;
-        for g in &groups {
-            let kw = self.kw(toks[g.start]);
-            let gspan = group_span(&toks, g);
-            let wiring = matches!(
-                kw.as_str(),
-                "SHAPE" | "RECT" | "VIA" | "POLYGON" | "MASK" | "PROPERTY" | "STYLE"
-            );
-            let ctx = if wiring {
-                "SPECIALNETS wiring"
-            } else {
-                "SPECIALNETS"
+        let mut st = Special {
+            use_: None,
+            wires: Vec::new(),
+            path_status: WireStatus::Routed,
+            once: None,
+            shape: None,
+            open: false,
+        };
+        // True after an error in a group: its further paths are not read.
+        let mut skip = false;
+        loop {
+            toks.clear();
+            let piece = match end {
+                End::Semi => break,
+                End::Plus(_) => Piece::Group,
+                End::New(t) => {
+                    toks.push(t);
+                    Piece::Path
+                }
             };
-            let class = self.classify(ctx, &kw, gspan);
-            if class == Class::Error {
-                failed = true;
+            let start = end;
+            end = self.piece(dash, &mut toks, piece)?;
+            if name.is_none() || (skip && piece == Piece::Path) {
                 continue;
             }
-            if class != Class::Supported {
-                continue;
-            }
-            let mut gc = Cur::new(src, &toks[g.range()], gspan);
-            if kw == "USE" {
-                let r = Self::use_value(&mut gc, "NETS USE");
-                match self.entry(r) {
-                    Some(u) if use_.is_none() => use_ = Some(u),
-                    Some(_) => {
-                        self.report(dup("a special net has one USE", gspan));
-                        failed = true;
-                    }
-                    None => failed = true,
+            let ok = match start {
+                End::Plus(plus) if toks.is_empty() => {
+                    self.report(bad("`+` needs a keyword", plus.span()));
+                    false
                 }
-                continue;
-            }
-            let r = self.special_group(
-                &kw,
-                &mut gc,
-                (&mut path_status, &mut once, &mut shape, &mut open),
-                &mut wires,
-            );
-            failed |= !self.taken(r);
+                End::New(new) if !st.open => {
+                    self.report(bad("`NEW` needs a path before it", new.span()));
+                    false
+                }
+                End::New(new) => {
+                    let mut c = Cur::new(self.src, &toks, piece_span(&toks, new));
+                    let r = self.paths(&mut c, SPECIAL, st.path_status, None, &mut st.wires, true);
+                    self.taken(r)
+                }
+                _ => self.special_option(&toks, &mut st),
+            };
+            failed |= !ok;
+            skip = !ok;
         }
-        if !failed && !supply_pins.is_empty() {
+        let Some(name) = name.filter(|_| !failed) else {
+            return Ok(());
+        };
+        if !supply_pins.is_empty() {
             self.special_supplies.push(SpecialSupply {
                 name: name.clone(),
-                use_,
+                use_: st.use_,
                 pins: supply_pins,
             });
         }
-        if !failed && !wires.is_empty() {
+        if !st.wires.is_empty() {
             self.special_wiring.push(SpecialNet {
                 name,
-                wiring: wires,
+                wiring: st.wires,
             });
         }
         Ok(())
+    }
+
+    /// One option group of a special net, from its keyword. False after an error.
+    fn special_option(&mut self, toks: &[Tok], st: &mut Special) -> bool {
+        let Some((&first, rest)) = toks.split_first() else {
+            return true;
+        };
+        let kw = self.kw(first);
+        let span = piece_span(toks, first);
+        let wiring = matches!(
+            kw.as_str(),
+            "SHAPE" | "RECT" | "VIA" | "POLYGON" | "MASK" | "PROPERTY" | "STYLE"
+        );
+        let ctx = if wiring { SPECIAL } else { "SPECIALNETS" };
+        match self.classify(ctx, &kw, span) {
+            Class::Supported => {}
+            Class::Error => return false,
+            _ => return true,
+        }
+        let mut c = Cur::new(self.src, rest, span);
+        if kw == "USE" {
+            let r = Self::use_value(&mut c, "NETS USE");
+            return match self.entry(r) {
+                Some(u) if st.use_.is_none() => {
+                    st.use_ = Some(u);
+                    true
+                }
+                Some(_) => {
+                    self.report(dup("a special net has one USE", span));
+                    false
+                }
+                None => false,
+            };
+        }
+        let r = self.special_group(&kw, &mut c, st);
+        self.taken(r)
     }
 
     /// `( * pin )` gives the pin name; `( comp pin )` and `( PIN pin )` are noted and give
@@ -400,33 +528,20 @@ impl Reader<'_> {
     }
 
     /// One supported option group of special wiring.
-    fn special_group(
-        &mut self,
-        kw: &str,
-        c: &mut Cur<'_>,
-        state: (
-            &mut WireStatus,
-            &mut Option<WireStatus>,
-            &mut Option<String>,
-            &mut bool,
-        ),
-        wires: &mut Vec<Wire>,
-    ) -> Result<(), Bad> {
-        const CTX: &str = "SPECIALNETS wiring";
-        let (path_status, once, shape, open) = state;
+    fn special_group(&mut self, kw: &str, c: &mut Cur<'_>, st: &mut Special) -> Result<(), Bad> {
         match kw {
             "COVER" | "FIXED" | "ROUTED" => {
-                let st = status_of(kw.as_bytes()).unwrap_or(WireStatus::Routed);
+                let status = status_of(kw.as_bytes()).unwrap_or(WireStatus::Routed);
                 if c.peek().is_none() {
                     // The status of the next `RECT`, `POLYGON` or `VIA` only.
-                    *once = Some(st);
-                    *open = false;
+                    st.once = Some(status);
+                    st.open = false;
                     return Ok(());
                 }
-                *path_status = st;
-                let s = shape.take();
-                self.paths(c, CTX, st, s, wires, false)?;
-                *open = true;
+                st.path_status = status;
+                let shape = st.shape.take();
+                self.paths(c, SPECIAL, status, shape, &mut st.wires, false)?;
+                st.open = true;
             }
             "SHAPE" => {
                 let t = c.word("a shape")?;
@@ -434,37 +549,37 @@ impl Reader<'_> {
                 if self.classify("SPECIALNETS SHAPE", &s, t.span()) != Class::Supported {
                     return Err(bad(format!("`{s}` is not a shape"), t.span()));
                 }
-                let continues = *open
-                    && matches!(wires.last(), Some(Wire::Path { items, shape: None, .. }) if items.is_empty());
+                let shape = constructs::find("SPECIALNETS SHAPE", &s).map(|row| row.name);
+                let continues = st.open
+                    && matches!(st.wires.last(), Some(Wire::Path { items, shape: None, .. }) if items.is_empty());
                 if continues {
-                    if let Some(Wire::Path { shape: ps, .. }) = wires.last_mut() {
-                        *ps = Some(s);
+                    if let Some(Wire::Path { shape: ps, .. }) = st.wires.last_mut() {
+                        *ps = shape;
                     }
-                    let st = *path_status;
-                    self.paths(c, CTX, st, None, wires, true)?;
+                    self.paths(c, SPECIAL, st.path_status, None, &mut st.wires, true)?;
                 } else {
                     c.finish()?;
-                    *shape = Some(s);
-                    *open = false;
+                    st.shape = shape;
+                    st.open = false;
                 }
             }
             "RECT" => {
-                let layer = c.name("a layer name")?;
+                let layer = self.wire_name(c, "a layer name")?;
                 let a = c.point()?;
                 let b = c.point()?;
                 c.finish()?;
-                let status = self.default_status(once.take(), "RECT", layer.span);
-                wires.push(Wire::Rect {
+                let status = self.default_status(st.once.take(), "RECT", layer.span);
+                st.wires.push(Wire::Rect {
                     status,
                     layer,
                     corners: (a, b),
-                    shape: shape.take(),
+                    shape: st.shape.take(),
                 });
-                *open = false;
+                st.open = false;
             }
             _ => {
                 // `VIA viaName [orient] pt ...`.
-                let name = c.name("a via name")?;
+                let name = self.wire_name(c, "a via name")?;
                 let orient = match c.peek() {
                     Some(o) if ORIENTS.iter().any(|k| c.is(o, k)) => Some(c.orient()?),
                     _ => None,
@@ -479,15 +594,15 @@ impl Reader<'_> {
                 if at.is_empty() {
                     return Err(bad("`VIA` needs a point", name.span));
                 }
-                let status = self.default_status(once.take(), "VIA", name.span);
-                wires.push(Wire::Vias {
+                let status = self.default_status(st.once.take(), "VIA", name.span);
+                st.wires.push(Wire::Vias {
                     status,
                     name,
                     orient,
                     at,
-                    shape: shape.take(),
+                    shape: st.shape.take(),
                 });
-                *open = false;
+                st.open = false;
             }
         }
         Ok(())

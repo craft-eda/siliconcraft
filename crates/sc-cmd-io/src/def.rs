@@ -166,12 +166,16 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
         let id = Command::meta(self).id;
         let raw = std::fs::read(&p.def)
             .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {}: {e}", p.def)))?;
-        let bytes = gzip::decoded(raw, gzip::LIMIT_U32)
+        // A DEF file has no length limit. A gzip stream grows at most about a thousand times, so
+        // the text stays bounded by the file.
+        let bytes = gzip::decoded(raw, u64::MAX)
             .map_err(|e| Diagnostic::new(DEF0150, format!("cannot decompress {}: {e}", p.def)))?;
         let (model, mut diags) = match def::read(&bytes, &p.def) {
             Ok(r) => r,
             Err(d) => return Err(fail(ctx, d, "reading DEF")),
         };
+        // The model holds what the load needs, so the text of a large file goes now.
+        drop(bytes);
         let opts = LoadOptions {
             require_placed: self.placed,
             file_nets_win: matches!(p.net_conflict, NetConflict::File),

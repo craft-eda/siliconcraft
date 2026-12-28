@@ -13,7 +13,7 @@ pub mod read;
 pub mod scan;
 
 // Crate-private aliases keep the `crate::` paths of the reader modules valid.
-pub(crate) use sc_format::{ReadResult, Span, Spanned, check_len, coverage, folds, lefdef};
+pub(crate) use sc_format::{ReadResult, Span, Spanned, coverage, folds, lefdef};
 pub(crate) use sc_text::num;
 
 pub use codes::{

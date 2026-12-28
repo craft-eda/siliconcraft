@@ -6,6 +6,7 @@
 //! order, so that reading the written file gives the same rows.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::{LayerId, NetId};
@@ -43,14 +44,34 @@ struct PlanDef {
     params: Option<ViaParams>,
 }
 
+/// One via or via array of the wiring.
+struct PlanRow {
+    /// The definition; the net and the definition of `row` are set when the rows are added.
+    via: PlanVia,
+    /// The via at the start of the array.
+    row: Via,
+    /// `DO numX BY numY STEP stepX stepY`; one via is 1 by 1. Every via of it fits 32 bits.
+    array: (u32, u32, i32, i32),
+    span: Span,
+}
+
+/// The rows of one net entry of the file, as ranges of the rows of the plan.
+struct PlanNet {
+    key: NetKey,
+    segs: Range<usize>,
+    vias: Range<usize>,
+}
+
 /// The routing of the file in library units, checked.
 #[derive(Default)]
 pub(super) struct RoutePlan {
     defs: Vec<PlanDef>,
-    /// Segments with their net key; the net of the `Seg` is set when the rows are added.
-    segs: Vec<(NetKey, Seg, Span)>,
-    /// Vias with their net key and definition.
-    vias: Vec<(NetKey, PlanVia, Via, Span)>,
+    nets: Vec<PlanNet>,
+    /// Segments; the net of the `Seg` is set when the rows are added.
+    segs: Vec<(Seg, Span)>,
+    vias: Vec<PlanRow>,
+    /// The vias of `vias`, arrays expanded.
+    via_count: u64,
     gcells: Vec<(TrackDir, i32, u32, i32, Span)>,
 }
 
@@ -84,9 +105,19 @@ fn orient(o: Option<DefOrient>) -> Orient {
     }
 }
 
-fn shape(s: Option<&String>) -> RouteShape {
-    s.and_then(|k| RouteShape::from_keyword(k))
+fn shape(s: Option<&str>) -> RouteShape {
+    s.and_then(RouteShape::from_keyword)
         .unwrap_or(RouteShape::None)
+}
+
+/// The point of via `(ix, iy)` of an array from `at` with `step`, or `None` outside 32 bits.
+fn array_at(at: Point, step: (i32, i32), (ix, iy): (u32, u32)) -> Option<Point> {
+    let on =
+        |p: i32, n: u32, s: i32| i32::try_from(i64::from(p) + i64::from(n) * i64::from(s)).ok();
+    Some(Point {
+        x: on(at.x, ix, step.0)?,
+        y: on(at.y, iy, step.1)?,
+    })
 }
 
 /// The walk state of one path.
@@ -395,10 +426,11 @@ impl Loader<'_> {
             } else {
                 RouteKind::Regular
             };
+            let from = (plan.segs.len(), plan.vias.len());
             for w in wires {
                 let before = self.diags.len();
                 if self
-                    .plan_wire(&k, kind, w, ndr.map(|r| r.value.as_str()), &vias, &mut plan)
+                    .plan_wire(kind, w, ndr.map(|r| r.value.as_str()), &vias, &mut plan)
                     .is_err()
                 {
                     bad = true;
@@ -408,6 +440,11 @@ impl Loader<'_> {
                     }
                 }
             }
+            plan.nets.push(PlanNet {
+                key: k,
+                segs: from.0..plan.segs.len(),
+                vias: from.1..plan.vias.len(),
+            });
         }
         for g in &def.gcell_grid {
             let axis = match g.value.axis {
@@ -463,14 +500,13 @@ impl Loader<'_> {
     )]
     fn plan_wire(
         &mut self,
-        net: &NetKey,
         kind: RouteKind,
         w: &Wire,
         ndr: Option<&str>,
         vias: &HashMap<String, ViaInfo>,
         plan: &mut RoutePlan,
     ) -> Step<()> {
-        let base = |st: WireStatus, sh: Option<&String>| Seg {
+        let base = |st: WireStatus, sh: Option<&str>| Seg {
             net: NetId::new(0),
             layer: LayerId::new(0),
             a: Point::default(),
@@ -483,7 +519,7 @@ impl Loader<'_> {
             shape: shape(sh),
             form: SegForm::Path,
         };
-        let via_row = |st: WireStatus, sh: Option<&String>, at: Point, o: Option<DefOrient>| Via {
+        let via_row = |st: WireStatus, sh: Option<&str>, at: Point, o: Option<DefOrient>| Via {
             net: NetId::new(0),
             via: ViaRef::Lib(0),
             at,
@@ -504,13 +540,12 @@ impl Loader<'_> {
                 let b = self.route_pt(corners.1, layer.span)?;
                 let r = Rect::new(a, b);
                 plan.segs.push((
-                    net.clone(),
                     Seg {
                         layer: l,
                         a: r.lo,
                         b: r.hi,
                         form: SegForm::Rect,
-                        ..base(*st, sh.as_ref())
+                        ..base(*st, *sh)
                     },
                     layer.span,
                 ));
@@ -522,7 +557,7 @@ impl Loader<'_> {
                 at,
                 shape: sh,
             } => {
-                let Some(info) = vias.get(&name.value).copied() else {
+                let Some(info) = vias.get(&*name.value).copied() else {
                     return self.fail(
                         DEF0135,
                         name.span,
@@ -531,12 +566,13 @@ impl Loader<'_> {
                 };
                 for p in at {
                     let p = self.route_pt(*p, name.span)?;
-                    plan.vias.push((
-                        net.clone(),
-                        info.via,
-                        via_row(*st, sh.as_ref(), p, *o),
-                        name.span,
-                    ));
+                    plan.vias.push(PlanRow {
+                        via: info.via,
+                        row: via_row(*st, *sh, p, *o),
+                        array: (1, 1, 0, 0),
+                        span: name.span,
+                    });
+                    plan.via_count += 1;
                 }
             }
             Wire::Path {
@@ -561,7 +597,7 @@ impl Loader<'_> {
                 let mut rule = ndr;
                 for item in items {
                     if let WireItem::Taper(t) = item {
-                        rule = t.as_ref().map(|n| n.value.as_str());
+                        rule = t.as_ref().map(|n| &*n.value);
                     }
                 }
                 for item in items {
@@ -583,7 +619,6 @@ impl Loader<'_> {
                                     },
                                 };
                                 plan.segs.push((
-                                    net.clone(),
                                     Seg {
                                         layer: walk.layer,
                                         a: q,
@@ -591,7 +626,7 @@ impl Loader<'_> {
                                         width,
                                         ext_a: qe,
                                         ext_b: e,
-                                        ..base(*st, sh.as_ref())
+                                        ..base(*st, *sh)
                                     },
                                     *span,
                                 ));
@@ -607,7 +642,7 @@ impl Loader<'_> {
                             orient: o,
                             array,
                         } => {
-                            let Some(info) = vias.get(&name.value).copied() else {
+                            let Some(info) = vias.get(&*name.value).copied() else {
                                 return self.fail(
                                     DEF0135,
                                     name.span,
@@ -638,7 +673,8 @@ impl Loader<'_> {
                                 .bytes
                                 .saturating_mul(VIAS_PER_BYTE)
                                 .max(MIN_VIA_BUDGET);
-                            let total = (plan.vias.len() as u64)
+                            let total = plan
+                                .via_count
                                 .saturating_add(u64::from(nx).saturating_mul(u64::from(ny)));
                             if total > budget {
                                 return self.fail(
@@ -654,27 +690,21 @@ impl Loader<'_> {
                                 self.route_scale(sx, name.span)?,
                                 self.route_scale(sy, name.span)?,
                             );
-                            for iy in 0..ny {
-                                for ix in 0..nx {
-                                    let off = |n: u32, s: i32| i64::from(n) * i64::from(s);
-                                    let x = i64::from(at.x) + off(ix, sx);
-                                    let y = i64::from(at.y) + off(iy, sy);
-                                    let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y))
-                                    else {
-                                        return self.fail(
-                                            DEF0140,
-                                            name.span,
-                                            "a via of the array does not fit 32 bits",
-                                        );
-                                    };
-                                    plan.vias.push((
-                                        net.clone(),
-                                        info.via,
-                                        via_row(*st, sh.as_ref(), Point { x, y }, *o),
-                                        name.span,
-                                    ));
-                                }
+                            // The last via of the array is the farthest on both axes.
+                            if array_at(at, (sx, sy), (nx - 1, ny - 1)).is_none() {
+                                return self.fail(
+                                    DEF0140,
+                                    name.span,
+                                    "a via of the array does not fit 32 bits",
+                                );
                             }
+                            plan.vias.push(PlanRow {
+                                via: info.via,
+                                row: via_row(*st, *sh, at, *o),
+                                array: (nx, ny, sx, sy),
+                                span: name.span,
+                            });
+                            plan.via_count = total;
                             walk.last = Some((at, None));
                         }
                         WireItem::Rect(d1, d2, span) => {
@@ -694,13 +724,12 @@ impl Loader<'_> {
                             };
                             let r = Rect::new(a, b);
                             plan.segs.push((
-                                net.clone(),
                                 Seg {
                                     layer: walk.layer,
                                     a: r.lo,
                                     b: r.hi,
                                     form: SegForm::Rect,
-                                    ..base(*st, sh.as_ref())
+                                    ..base(*st, *sh)
                                 },
                                 *span,
                             ));
@@ -711,13 +740,12 @@ impl Loader<'_> {
                             };
                             let q = self.route_pt(*q, *span)?;
                             plan.segs.push((
-                                net.clone(),
                                 Seg {
                                     layer: walk.layer,
                                     a: at,
                                     b: q,
                                     form: SegForm::Virtual,
-                                    ..base(*st, sh.as_ref())
+                                    ..base(*st, *sh)
                                 },
                                 *span,
                             ));
@@ -749,31 +777,40 @@ impl Loader<'_> {
                 }
             }
         }
-        let nets = Self::net_ids(txn.design());
-        let mut segs: Vec<(NetId, &NetKey, &Seg, Span)> = plan
-            .segs
+        let ids = Self::net_ids(txn.design());
+        let mut nets: Vec<(NetId, &PlanNet)> = plan
+            .nets
             .iter()
-            .filter_map(|(k, s, sp)| nets.get(k).map(|n| (*n, k, s, *sp)))
+            .filter_map(|p| ids.get(&p.key).map(|n| (*n, p)))
             .collect();
-        segs.sort_by_key(|(n, _, _, _)| *n);
-        for (n, k, s, span) in segs {
-            if let Err(e) = txn.add_seg(Seg { net: n, ..*s }) {
-                return self.fail(DEF0140, span, format!("net `{}`: {e}", k.0));
+        nets.sort_by_key(|(n, _)| *n);
+        for &(net, p) in &nets {
+            for &(seg, span) in &plan.segs[p.segs.clone()] {
+                if let Err(e) = txn.add_seg(Seg { net, ..seg }) {
+                    return self.fail(DEF0140, span, format!("net `{}`: {e}", p.key.0));
+                }
             }
         }
-        let mut vias: Vec<(NetId, &NetKey, PlanVia, &Via, Span)> = plan
-            .vias
-            .iter()
-            .filter_map(|(k, pv, v, sp)| nets.get(k).map(|n| (*n, k, *pv, v, *sp)))
-            .collect();
-        vias.sort_by_key(|(n, _, _, _, _)| *n);
-        for (n, k, pv, v, span) in vias {
-            let via = match pv {
-                PlanVia::Lib(i) => ViaRef::Lib(i),
-                PlanVia::Def(i) => ViaRef::Design(def_ids[i]),
-            };
-            if let Err(e) = txn.add_via(Via { net: n, via, ..*v }) {
-                return self.fail(DEF0140, span, format!("net `{}`: {e}", k.0));
+        for &(net, p) in &nets {
+            for v in &plan.vias[p.vias.clone()] {
+                let via = match v.via {
+                    PlanVia::Lib(i) => ViaRef::Lib(i),
+                    PlanVia::Def(i) => ViaRef::Design(def_ids[i]),
+                };
+                let (nx, ny, sx, sy) = v.array;
+                for (iy, ix) in (0..ny).flat_map(|iy| (0..nx).map(move |ix| (iy, ix))) {
+                    let Some(at) = array_at(v.row.at, (sx, sy), (ix, iy)) else {
+                        return Err(Bail);
+                    };
+                    if let Err(e) = txn.add_via(Via {
+                        net,
+                        via,
+                        at,
+                        ..v.row
+                    }) {
+                        return self.fail(DEF0140, v.span, format!("net `{}`: {e}", p.key.0));
+                    }
+                }
             }
         }
         for &(axis, start, count, step, span) in &plan.gcells {

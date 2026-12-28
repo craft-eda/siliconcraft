@@ -16,7 +16,7 @@ pub const CODES: &[CodeInfo] = &[
         summary: "input longer than u32::MAX bytes",
         explanation: "The reader of this format keeps byte offsets and counts of its input as \
                       `u32`, so it cannot address an input longer than `u32::MAX` bytes. Split \
-                      the input. Severity: error.",
+                      the input. The DEF reader has no such limit. Severity: error.",
     },
     CodeInfo {
         code: IO0002,

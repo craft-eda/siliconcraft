@@ -2,8 +2,9 @@
 //!
 //! The reader is a loop over statements. A section is `NAME n ;`, a list of `- item ... ;`
 //! entries and `END NAME`. An entry is collected up to its `;` and split at its `+` markers
-//! into option groups; each group is classified by the construct table. The reader never
-//! allocates from a declared count.
+//! into option groups; each group is classified by the construct table. An entry of
+//! `SPECIALNETS` is read in pieces instead, because the wiring of one supply net can be most of
+//! a file. The reader never allocates from a declared count.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -23,7 +24,7 @@ use crate::model::{
     ScanChains, Tracks,
 };
 use crate::scan::{Kind, Scanner, Tok};
-use crate::{ReadResult, Span, Spanned, check_len, num};
+use crate::{ReadResult, Span, Spanned, num};
 
 #[path = "scanchains.rs"]
 mod scanchains;
@@ -411,6 +412,8 @@ struct Reader<'a> {
     scan_names: BTreeSet<String>,
     special: BTreeSet<(String, Option<i32>)>,
     special_wiring: Vec<crate::model::SpecialNet>,
+    /// The names of the wiring, each once.
+    names: BTreeSet<crate::model::Name>,
     special_supplies: Vec<crate::model::SpecialSupply>,
     vias: Vec<crate::model::DefVia>,
     gcell_grid: Vec<Spanned<crate::model::GcellLine>>,
@@ -496,6 +499,7 @@ impl<'a> Reader<'a> {
             scan_names: BTreeSet::new(),
             special: BTreeSet::new(),
             special_wiring: Vec::new(),
+            names: BTreeSet::new(),
             special_supplies: Vec::new(),
             vias: Vec::new(),
             gcell_grid: Vec::new(),
@@ -618,17 +622,23 @@ impl<'a> Reader<'a> {
     fn collect(&mut self, k: Tok) -> Result<(Vec<Tok>, Tok), Halt> {
         let mut toks = Vec::new();
         loop {
-            match self.next()? {
-                Some(t) if t.kind == Kind::Semi => return Ok((toks, t)),
-                Some(t) if self.word_is(t, "-") => {
-                    return Err(self.syntax(
-                        format!("`{}` is missing its `;` before this token", self.kw(k)),
-                        t.span(),
-                    ));
-                }
-                Some(t) => toks.push(t),
-                None => return Err(self.unclosed(k)),
+            let t = self.stmt_tok(k)?;
+            if t.kind == Kind::Semi {
+                return Ok((toks, t));
             }
+            toks.push(t);
+        }
+    }
+
+    /// The next token of the statement `k`, its `;` included.
+    fn stmt_tok(&mut self, k: Tok) -> Result<Tok, Halt> {
+        match self.next()? {
+            Some(t) if self.word_is(t, "-") => Err(self.syntax(
+                format!("`{}` is missing its `;` before this token", self.kw(k)),
+                t.span(),
+            )),
+            Some(t) => Ok(t),
+            None => Err(self.unclosed(k)),
         }
     }
 
@@ -2133,9 +2143,6 @@ pub type Met = BTreeSet<(&'static str, &'static str)>;
 
 /// Like [`read`], and also returns the Supported rows the text used.
 pub fn read_with(src: &[u8], file: &str) -> (ReadResult<Def>, Met) {
-    if let Err(d) = check_len(src, file) {
-        return (Err(vec![d]), Met::new());
-    }
     let mut r = Reader::new(src, file);
     let halted = r.run().is_err();
     let mut diags = std::mem::take(&mut r.diags);
@@ -2264,6 +2271,7 @@ mod tests {
         DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0011, DEF0012, DEF0013,
     };
     use crate::constructs::CONSTRUCTS;
+    use crate::model::{Wire, WireStatus};
 
     const HEAD: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\n";
 
@@ -2976,6 +2984,71 @@ END NETS
             ),
             _ => return None,
         })
+    }
+
+    /// The paths of a special net are read one at a time, and give what one list would: the
+    /// status of the group, the shape of each path, and one error for a group.
+    #[test]
+    fn special_paths_are_read_in_pieces() {
+        let net = |wiring: &str| {
+            def(&format!(
+                "SPECIALNETS 1 ;\n - v {wiring} ;\nEND SPECIALNETS\n"
+            ))
+        };
+        let src = net(
+            "+ FIXED m1 10 + SHAPE STRIPE ( 0 0 ) ( 9 * ) NEW m2 20 + SHAPE RING ( 0 0 ) ( * 9 ) w NEW m3 30 ( 1 1 ) w + ROUTED m1 40 ( 0 0 ) ( 5 0 ) NEW m1 50 ( 0 0 ) ( 6 0 ) + USE POWER",
+        );
+        let d = ok(&src).0;
+        let got: Vec<_> = d.special_wiring[0]
+            .wiring
+            .iter()
+            .map(|w| match w {
+                Wire::Path {
+                    status,
+                    layer,
+                    width,
+                    shape,
+                    items,
+                } => (*status, &*layer.value, *width, *shape, items.len()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (WireStatus::Fixed, "m1", Some(10), Some("STRIPE"), 2),
+                (WireStatus::Fixed, "m2", Some(20), Some("RING"), 3),
+                (WireStatus::Fixed, "m3", Some(30), None, 2),
+                (WireStatus::Routed, "m1", Some(40), None, 2),
+                (WireStatus::Routed, "m1", Some(50), None, 2),
+            ]
+        );
+        for (wiring, want) in [
+            // One error for a group, however many paths follow.
+            (
+                "+ ROUTED m1 10 ( 0 0 ) ( 5 5 ) NEW m1 10 ( 0 0 ) ( 6 6 ) NEW m1 x",
+                vec!["( 5 5 )"],
+            ),
+            // The next group is read again.
+            (
+                "+ ROUTED m1 10 ( 0 0 ) ( 5 5 ) NEW m1 x + ROUTED m1 y",
+                vec!["( 5 5 )", "y"],
+            ),
+            // A `NEW` continues a path only.
+            ("+ SHAPE STRIPE NEW m1 10 ( 0 0 ) ( 5 0 )", vec!["NEW"]),
+            ("+ ROUTED NEW m1 10 ( 0 0 ) ( 5 0 )", vec!["NEW"]),
+            ("+ + ROUTED m1 10 ( 0 0 ) ( 5 0 )", vec!["+"]),
+            ("+", vec!["+"]),
+        ] {
+            let src = net(wiring);
+            let e = err(&src);
+            let at: Vec<&str> = e
+                .iter()
+                .filter(|d| d.severity() == Severity::Error)
+                .map(|d| text(&src, d))
+                .collect();
+            assert_eq!(at, want, "{wiring}: {e:#?}");
+        }
     }
 
     #[test]

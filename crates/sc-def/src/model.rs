@@ -275,6 +275,10 @@ pub enum WireStatus {
     NoShield,
 }
 
+/// The name of a layer, a via or a rule in the wiring. Equal names share one text: the wiring of
+/// a large file repeats a few names many million times.
+pub type Name = std::sync::Arc<str>;
+
 /// One wiring statement: a path of routing points on a layer, or a special `RECT` or `VIA`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wire {
@@ -283,11 +287,11 @@ pub enum Wire {
         /// The status.
         status: WireStatus,
         /// The layer the path starts on.
-        layer: Spanned<String>,
+        layer: Spanned<Name>,
         /// The `routeWidth` of special wiring; `None` for regular wiring.
         width: Option<i32>,
         /// The special wiring `SHAPE` keyword.
-        shape: Option<String>,
+        shape: Option<&'static str>,
         /// The points, vias, rectangles and virtual points, in order.
         items: Vec<WireItem>,
     },
@@ -296,24 +300,24 @@ pub enum Wire {
         /// The status.
         status: WireStatus,
         /// The layer.
-        layer: Spanned<String>,
+        layer: Spanned<Name>,
         /// The two corners as written.
         corners: (Pt, Pt),
         /// The `SHAPE` keyword.
-        shape: Option<String>,
+        shape: Option<&'static str>,
     },
     /// `+ VIA viaName [orient] pt ...` of special wiring.
     Vias {
         /// The status.
         status: WireStatus,
         /// The via name.
-        name: Spanned<String>,
+        name: Spanned<Name>,
         /// The orientation; `None` for the default `N`.
         orient: Option<DefOrient>,
         /// The points.
         at: Vec<Pt>,
         /// The `SHAPE` keyword.
-        shape: Option<String>,
+        shape: Option<&'static str>,
     },
 }
 
@@ -333,11 +337,11 @@ pub enum WireItem {
     Width(i32),
     /// `TAPER` (`None`: the default rule) or `TAPERRULE name` of regular wiring: the rule of the
     /// wires of this path.
-    Taper(Option<Spanned<String>>),
+    Taper(Option<Spanned<Name>>),
     /// A via at the last point: name, orientation and a `DO numX BY numY STEP x y` array.
     Via {
         /// The via name.
-        name: Spanned<String>,
+        name: Spanned<Name>,
         /// The orientation; `None` for the default `N`.
         orient: Option<DefOrient>,
         /// `DO numX BY numY STEP stepX stepY`.
