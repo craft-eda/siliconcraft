@@ -608,7 +608,7 @@ fn tidy_net(
     }
     r.vias.sort_unstable();
     r.vias.dedup();
-    split_at_junctions(kit, input, &mut r);
+    split_at_junctions(kit, input, &mut r, &[]);
     let open = !connected(kit, input, terminals, &r);
     (r, open)
 }
@@ -1024,10 +1024,16 @@ fn access_into_routes(
 /// Cuts every wire of `r` at the points where another wire of the net ends on it or a via of
 /// the net has its origin on its layer, then sorts the wires and drops the equal ones. The
 /// wires of the reference router (`src/drt`) run between nodes, so a junction is always the end
-/// of the wires that meet there; the metal is the same.
-fn split_at_junctions(kit: &Kit<'_>, input: &DetailedInput, r: &mut RoutedNet) {
-    // The points per layer that cut a wire: ends of wires and origins of vias.
-    let mut cuts: Vec<(u8, Point)> = Vec::new();
+/// of the wires that meet there; the metal is the same. `pins` are more points (layer and point
+/// of a pin on the metal of its layer) that cut a wire that runs through them.
+fn split_at_junctions(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    r: &mut RoutedNet,
+    pins: &[(u8, Point)],
+) {
+    // The points per layer that cut a wire: ends of wires, origins of vias and pins.
+    let mut cuts: Vec<(u8, Point)> = pins.to_vec();
     for w in &r.wires {
         cuts.push((w.layer, w.a));
         cuts.push((w.layer, w.b));

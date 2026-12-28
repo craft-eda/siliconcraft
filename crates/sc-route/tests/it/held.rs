@@ -443,9 +443,10 @@ fn a_hop_the_net_routes_straight_under_is_cut_between_its_ends_at_the_start_too(
 }
 
 #[test]
-fn a_hop_with_a_pin_on_the_metal_below_it_cannot_be_cut_and_the_hold_fails() {
+fn a_hop_with_a_pin_on_the_metal_below_it_keeps_the_pin_on_one_end_and_loses_the_other_side() {
     // A pin of the net lies between the ends of the hop: the metal below joins it, and taking
-    // that metal out would open the net. The hop is bypassed and the hold is reported.
+    // all the metal below out would open the net. The metal between the pin and one end goes,
+    // so the pin hangs on the other end, the hop bypasses nothing and the net has no loop.
     let mut n0 = net(0, vec![term(X, 500, 1), term(X, 3300, 1), term(X, 6500, 1)]);
     n0.wires.push((1, 0, 0, 3));
     let i = DetailedInput {
@@ -454,8 +455,14 @@ fn a_hop_with_a_pin_on_the_metal_below_it_cannot_be_cut_and_the_hold_fails() {
     };
     let e = run_eco(&i, &[hop()]);
     assert_eq!(e.result.opens, Vec::<u32>::new());
-    assert_ne!(lower_between_ends(&e.result.routes[0]), vec![]);
-    assert_eq!(e.report.held_open, [0]);
+    let r = &e.result.routes[0];
+    assert!(holds_hop(r), "{r:?}");
+    assert_eq!(e.report.held_open, Vec::<u32>::new());
+    assert_eq!(
+        independent_cycles(&i, &tech(|_| {}), &cheap(8), 0, r).unwrap(),
+        0,
+        "{r:?}"
+    );
 }
 
 #[test]

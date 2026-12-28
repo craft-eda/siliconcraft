@@ -252,7 +252,7 @@ fn hop_input(t: Vec<Terminal>, held: Option<RoutedNet>) -> DetailedInput {
 }
 
 #[test]
-fn a_loop_that_a_held_hop_closes_is_cut_where_it_may_and_the_held_hop_stays_whole() {
+fn a_loop_that_a_held_hop_closes_loses_the_piece_that_bypasses_the_hop() {
     let (t, r) = hop_loop();
     let tech = tech(|_| {});
     let o = options();
@@ -280,10 +280,20 @@ fn a_loop_that_a_held_hop_closes_is_cut_where_it_may_and_the_held_hop_stays_whol
     let kept = without_loops(&held, &tech, &o, 0, &r).unwrap();
     assert!(hop.wires.iter().all(|x| kept.wires.contains(x)), "{kept:?}");
     assert!(hop.vias.iter().all(|x| kept.vias.contains(x)), "{kept:?}");
-    // The hop is the only piece of the loop that the cut would take out, so the loop stays:
-    // the route comes back as it was and is not cut anywhere else.
-    assert_eq!(kept, r);
-    assert_eq!(independent_cycles(&held, &tech, &o, 0, &kept).unwrap(), 1);
+    // The piece of the wire that bypasses the hop goes and the hop and the wire at its ends stay.
+    assert_eq!(independent_cycles(&held, &tech, &o, 0, &kept).unwrap(), 0);
+    assert!(
+        !kept.wires.contains(&w(1, (1100, 1500), (1100, 2500))),
+        "{kept:?}"
+    );
+    assert!(
+        kept.wires.contains(&w(1, (1100, 500), (1100, 1500))),
+        "{kept:?}"
+    );
+    assert!(
+        kept.wires.contains(&w(1, (1100, 2500), (1100, 3900))),
+        "{kept:?}"
+    );
 }
 
 #[test]
@@ -328,7 +338,34 @@ fn a_cut_that_would_leave_a_held_hop_with_no_way_to_the_pins_is_not_made() {
     };
     let held = hop_input(t, Some(hop));
     let kept = without_loops(&held, &tech, &o, 0, &r).unwrap();
-    // The loop stays, with the hop in it.
+    // The straight piece is the shorter way, so the detour with the hop is what the search
+    // would cut, which leaves the hop with no way to the pins: the loop stays, with the hop in it.
     assert_eq!(kept, r);
     assert_eq!(independent_cycles(&held, &tech, &o, 0, &kept).unwrap(), 1);
+}
+
+#[test]
+fn a_pin_on_a_wire_it_has_no_end_at_joins_the_wire_and_the_loop_beside_it_goes() {
+    // The pin in the middle of the straight wire has no node of its own; the rectangle of wires
+    // is the loop.
+    let direct = w(0, (500, 500), (1500, 500));
+    let r = sorted(RoutedNet {
+        wires: vec![
+            direct,
+            w(0, (500, 500), (500, 900)),
+            w(0, (500, 900), (1500, 900)),
+            w(0, (1500, 500), (1500, 900)),
+        ],
+        vias: vec![],
+    });
+    let t = vec![term(500, 500, 0), term(1000, 500, 0), term(1500, 500, 0)];
+    let (before, out, after) = run(t, &r);
+    assert_eq!((before, after), (1, 0));
+    assert_eq!(
+        out.wires,
+        vec![
+            w(0, (500, 500), (1000, 500)),
+            w(0, (1000, 500), (1500, 500))
+        ]
+    );
 }

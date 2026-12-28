@@ -10,17 +10,19 @@
 //!
 //! The same is done here on one net at a time, on its canonical form (`canonical`: the wires
 //! merged where they overlap and cut at every junction, the access vias of the pins added).
-//! Two departures, both to take away loops and nothing else:
+//! Three departures, all to take away loops and nothing else:
 //!
 //! - Only an object that lies on a cycle is removed. The reference also removes a branch that
 //!   ends in no pin; here such a branch stays (the router puts one at the end of a wire for the
 //!   minimum area), unless the loop removal cut it off from the pins.
 //! - The reference shrinks a wire to the nodes that are used. A wire here is already cut between
 //!   its nodes, so the pieces that stay are exact and none is shrunk.
+//! - The reference knows no held metal. Here the search steps over the objects of a held hop at
+//!   no cost, so a ring through a hop keeps the hop and loses the piece that bypasses it.
 //!
-//! A net whose pins the graph does not join in one part (metal that joins only by its width), or
-//! that the shapes do not join, is left as it is (`Look::Skipped`); so is a net whose removal
-//! would open it by the shapes.
+//! A net whose pins the graph does not join in one part, or that the shapes do not join, is left
+//! as it is (`Look::Skipped`); so is a net whose removal would open it by the shapes. A pin on
+//! the metal of its layer is a node of the wire that runs through it (`canonical`).
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -74,7 +76,13 @@ pub(super) fn canonical(
     }
     r.vias.sort_unstable();
     r.vias.dedup();
-    split_at_junctions(kit, input, &mut r);
+    // A pin on the metal of its layer joins the wire that runs through it: the wire is cut there.
+    let pins: Vec<(u8, Point)> = terminals
+        .iter()
+        .filter(|t| t.via.is_none())
+        .map(|t| (t.layer, t.at))
+        .collect();
+    split_at_junctions(kit, input, &mut r, &pins);
     r
 }
 
@@ -296,7 +304,7 @@ impl Graph {
     /// The objects the pins are joined by, as the reference searches them: a shortest path of
     /// objects (one step per object, objects that share a key are neighbours) from the tree so
     /// far to the next pin, the pins in order. `None` when a pin is not reached.
-    fn visited(&self) -> Option<Vec<bool>> {
+    fn visited(&self, free: &[bool]) -> Option<Vec<bool>> {
         let n_obj = self.ends.len();
         let pins: Vec<u32> = self.pins.iter().map(|p| p.unwrap_or(u32::MAX)).collect();
         let n_all = n_obj + pins.len();
@@ -353,7 +361,8 @@ impl Graph {
                 prev[n] = from;
                 for &m in &adj[n] {
                     if !visited[m as usize] {
-                        pq.push(Reverse((cost + 1, m, i64::from(node))));
+                        let step = u32::from(!free.get(m as usize).copied().unwrap_or(false));
+                        pq.push(Reverse((cost + step, m, i64::from(node))));
                     }
                 }
             }
@@ -431,10 +440,6 @@ pub(super) fn look(
     if !pins_joined || terminals.len() < 2 || !connected(kit, input, terminals, &c) {
         return Look::Skipped;
     }
-    let Some(visited) = g.visited() else {
-        return Look::Skipped;
-    };
-    let on_cycle = g.on_cycle();
     let n_wires = g.n_wires;
     let is_access = |o: usize| -> bool {
         o >= n_wires
@@ -453,6 +458,13 @@ pub(super) fn look(
             }
         })
     };
+    // The search prefers held metal: a ring through a held hop keeps the hop and loses the piece
+    // that bypasses it.
+    let free: Vec<bool> = (0..g.ends.len()).map(is_held).collect();
+    let Some(visited) = g.visited(&free) else {
+        return Look::Skipped;
+    };
+    let on_cycle = g.on_cycle();
     let gone: Vec<bool> = (0..g.ends.len())
         .map(|o| !visited[o] && on_cycle[o] && !is_access(o) && !is_held(o))
         .collect();

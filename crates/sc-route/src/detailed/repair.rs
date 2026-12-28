@@ -4210,7 +4210,7 @@ impl Repair<'_> {
                 }
                 r.vias.sort_unstable();
                 r.vias.dedup();
-                super::split_at_junctions(kit, input, &mut r);
+                super::split_at_junctions(kit, input, &mut r, &[]);
                 (!super::connected(kit, input, terminals, &r)).then_some(k as u32)
             })
             .into_iter()
