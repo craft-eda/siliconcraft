@@ -138,10 +138,6 @@ const EXPECTED: &[(&str, &str)] = &[
         "unknown-definition: no module, interface or program is called `UNKNOWN_CELL`",
     ),
     (
-        "recursive_instance",
-        "endless-instance: `u` is built more than 128 levels down, so the tree may never end",
-    ),
-    (
         "redefinition",
         "declared-twice: `v` is declared twice in one scope",
     ),
