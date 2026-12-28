@@ -19,6 +19,11 @@ use crate::corpus::{Job, Macros, Runner};
 /// adapter in place of their upstream source, which must still have the hash of the row, and are
 /// no black boxes; the library of the I/O cells the adapter instantiates is loaded with the
 /// views.
+///
+/// The kit view of the package (`[[variant.kits]]`, [`rtl_bench::Variant::kit_file_list`]) swaps
+/// its files in the same list, before the overlay copies, with the same swap as `[[replace]]`;
+/// the library cells it names are bound as black boxes by the same code as the cells of an
+/// adapter (`bind_cells`).
 pub(crate) fn rtl_bench_job(
     root: &Path,
     pkg: &Path,
@@ -35,7 +40,7 @@ pub(crate) fn rtl_bench_job(
         .iter()
         .find(|v| v.id == id)
         .with_context(|| format!("{id} is not in {manifest}"))?;
-    let mut list = v.file_list(pkg)?;
+    let (mut list, kit_cells) = v.kit_file_list(pkg, kit.technology())?;
     let replaced = v.replacements_for(kit.technology());
     let corpus = root.join(filelist::CORPUS_DIR);
     let sources: Vec<filelist::Replace> = replaced
@@ -52,18 +57,22 @@ pub(crate) fn rtl_bench_job(
     log_sources(id, &job);
     // A variant whose memory macros have views of the sram generator (`macros.toml`) takes
     // those from the caller; it has no stub rows.
+    let data = rtl_macros::RtlMacroData::builtin()?;
+    let dir = root.join(crate::pulp::set::LOGS_DIR).join("views").join(id);
+    // The libraries of the kit cells that the standard cell library does not have.
+    let cell_libs = kit_cell_libraries(&data, kit, &kit_cells, &dir)?;
     if !stubs {
+        let mut black_boxes = Vec::new();
+        bind_cells(&mut black_boxes, &kit_cells);
         return Ok((
             job,
             Macros {
-                sclibs: Vec::new(),
-                black_boxes: Vec::new(),
+                sclibs: cell_libs,
+                black_boxes,
                 read_only: false,
             },
         ));
     }
-    let data = rtl_macros::RtlMacroData::builtin()?;
-    let dir = root.join(crate::pulp::set::LOGS_DIR).join("views").join(id);
     for r in &replaced {
         r.check_also(&v.id, pkg)?;
     }
@@ -73,15 +82,10 @@ pub(crate) fn rtl_bench_job(
     for line in &views.summaries {
         eprintln!("  {line}");
     }
+    bind_cells(&mut views.black_boxes, &kit_cells);
+    views.sclibs.extend(cell_libs);
     for r in &replaced {
-        for cell in &r.cells {
-            views.black_boxes.push(serde_json::json!({
-                "module": cell,
-                "parameters": Vec::<String>::new(),
-                "ignore": Vec::<String>::new(),
-                "cell": cell,
-            }));
-        }
+        bind_cells(&mut views.black_boxes, &r.cells);
         let lib = rtl_macros::io_library(&data, kit, r, &dir)?;
         eprintln!(
             "  {}: the adapter {} with the library {}",
@@ -97,6 +101,45 @@ pub(crate) fn rtl_bench_job(
         read_only: false,
     };
     Ok((job, macros))
+}
+
+/// The libraries of the cells of `cells` that a row of `[[io_library]]` of the overlay defines
+/// (the pad cells of the I/O cell package), each built once into `dir`.
+fn kit_cell_libraries(
+    data: &rtl_macros::RtlMacroData,
+    kit: Kit,
+    cells: &[String],
+    dir: &Path,
+) -> Result<Vec<std::path::PathBuf>> {
+    let overlay = rtl_bench::Overlay::builtin()?;
+    let mut out = Vec::new();
+    for l in overlay
+        .io_library
+        .iter()
+        .filter(|l| l.kit == kit.technology() && l.cells.iter().any(|c| cells.contains(c)))
+    {
+        let lib = rtl_macros::io_library_of(data, kit, &l.cells[0], &l.liberty, &l.lef, dir)?;
+        eprintln!(
+            "  {}: the I/O library {}",
+            l.cells.join(", "),
+            lib.display()
+        );
+        out.push(lib);
+    }
+    Ok(out)
+}
+
+/// Binds each module of `cells` (declared without a body) to the library cell of the same name:
+/// a black box each, with the pins of the cell.
+pub(crate) fn bind_cells(black_boxes: &mut Vec<serde_json::Value>, cells: &[String]) {
+    for cell in cells {
+        black_boxes.push(serde_json::json!({
+            "module": cell,
+            "parameters": Vec::<String>::new(),
+            "ignore": Vec::<String>::new(),
+            "cell": cell,
+        }));
+    }
 }
 
 /// The language, unit, parameters and knobs of the job of variant `v`.

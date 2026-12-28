@@ -1919,6 +1919,23 @@ fn constraints_of(
     })
 }
 
+/// The black boxes of the job (the library cells of a kit view and of an adapter) followed by
+/// those of the sram views: both bind modules, so neither list replaces the other.
+fn with_view_black_boxes(
+    job: Option<serde_json::Value>,
+    views: &serde_json::Value,
+) -> serde_json::Value {
+    let mut all = match job {
+        Some(serde_json::Value::Array(a)) => a,
+        _ => Vec::new(),
+    };
+    match views {
+        serde_json::Value::Array(a) => all.extend(a.iter().cloned()),
+        other => all.push(other.clone()),
+    }
+    serde_json::Value::Array(all)
+}
+
 /// The job, the constraints and the libraries of a variant, for the synthesis flow and the place
 /// and route flow.
 ///
@@ -1987,7 +2004,10 @@ pub(crate) fn variant_inputs(
         libs.sclibs.extend(views.sclibs.iter().cloned());
         libs.libertys
             .extend(views.files.values().map(|f| f.1.clone()));
-        libs.black_boxes = Some(views.black_boxes.clone());
+        libs.black_boxes = Some(with_view_black_boxes(
+            libs.black_boxes.take(),
+            &views.black_boxes,
+        ));
         Some(views)
     } else {
         None
@@ -4387,6 +4407,23 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         // Without the knob the step list is the one of the flow.
         o.extra_sets.clear();
         assert_eq!(o.steps(), steps_of(o.buffering));
+    }
+
+    #[test]
+    fn the_black_boxes_of_the_sram_views_come_after_those_of_the_job_and_do_not_replace_them() {
+        let job = serde_json::json!([{"module": "sky130_fd_sc_hd__sdlclkp_1", "cell": "sky130_fd_sc_hd__sdlclkp_1"}]);
+        let views =
+            serde_json::json!([{"module": "tc_sram_blackbox", "cell": "c910_sram_1024x64"}]);
+        let all = with_view_black_boxes(Some(job), &views);
+        let modules: Vec<&str> = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["module"].as_str().unwrap())
+            .collect();
+        assert_eq!(modules, ["sky130_fd_sc_hd__sdlclkp_1", "tc_sram_blackbox"]);
+        // No black box of the job: the views alone.
+        assert_eq!(with_view_black_boxes(None, &views), views);
     }
 
     #[test]

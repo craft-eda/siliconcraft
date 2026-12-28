@@ -59,10 +59,8 @@ pub(crate) fn replace_sources_of(
 ) -> Result<bool> {
     let mut replaced = false;
     for r in entries.iter().filter(|r| r.variant == id) {
+        swap_source(file, list, id, &r.source, pkg, corpus.join(&r.with))?;
         let from = join_clean(pkg, &r.source);
-        let Some(slot) = list.sources.iter_mut().find(|s| **s == from) else {
-            bail!("{file}: {id}: the file list has no {}", r.source);
-        };
         let bytes =
             std::fs::read(&from).with_context(|| format!("cannot read {}", from.display()))?;
         let got: String = hex(&Sha256::digest(&bytes));
@@ -78,10 +76,31 @@ pub(crate) fn replace_sources_of(
             "{id}: {} read from bench/corpus/{}: {}",
             r.source, r.with, r.reason
         );
-        *slot = corpus.join(&r.with);
         replaced = true;
     }
     Ok(replaced)
+}
+
+/// Puts `with` in the place of the source `source` (relative to the package `pkg`) of `list`:
+/// the one swap that the copies of the corpus (`replace_sources_of`) and the kit views of the
+/// package (`Variant::kit_file_list`) share.
+///
+/// # Errors
+/// The file list has no such source.
+pub(crate) fn swap_source(
+    file: &str,
+    list: &mut FileList,
+    id: &str,
+    source: &str,
+    pkg: &Path,
+    with: PathBuf,
+) -> Result<()> {
+    let from = join_clean(pkg, source);
+    let Some(slot) = list.sources.iter_mut().find(|s| **s == from) else {
+        bail!("{file}: {id}: the file list has no {source}");
+    };
+    *slot = with;
+    Ok(())
 }
 
 /// A parsed file list.

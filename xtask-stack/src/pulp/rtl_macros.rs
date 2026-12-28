@@ -319,6 +319,21 @@ pub(crate) fn io_library(
     r: &rtl_bench::Replace,
     dir: &Path,
 ) -> Result<PathBuf> {
+    io_library_of(data, kit, &r.module, &r.liberty, &r.lef, dir)
+}
+
+/// [`io_library`] for the files `liberty` and `lef` of the I/O cell package, named `module`.
+///
+/// # Errors
+/// As [`io_library`].
+pub(crate) fn io_library_of(
+    data: &RtlMacroData,
+    kit: Kit,
+    module: &str,
+    liberty: &str,
+    lef: &[String],
+    dir: &Path,
+) -> Result<PathBuf> {
     let name = kit_name(kit);
     let k = data
         .kit
@@ -334,14 +349,14 @@ pub(crate) fn io_library(
     let file = |n: &str| -> Result<PathBuf> {
         let p = pkg.join(n);
         if !p.is_file() {
-            bail!("{}: the I/O package of {name} has no file {n}", r.module);
+            bail!("{module}: the I/O package of {name} has no file {n}");
         }
         Ok(p)
     };
-    let liberty = file(&r.liberty)?;
-    let lefs = r.lef.iter().map(|n| file(n)).collect::<Result<Vec<_>>>()?;
+    let liberty = file(liberty)?;
+    let lefs = lef.iter().map(|n| file(n)).collect::<Result<Vec<_>>>()?;
     std::fs::create_dir_all(dir)?;
-    let sclib = dir.join(format!("{}_io.sclib", r.module));
+    let sclib = dir.join(format!("{module}_io.sclib"));
     // The copy of a file of the store is read only: replace it.
     let copy = sclib.with_extension("lib");
     if copy.exists() {
@@ -365,7 +380,7 @@ pub(crate) fn io_library(
     .map_err(|d| {
         anyhow!(
             "{}: building the I/O library: {}",
-            r.module,
+            module,
             d.iter()
                 .map(|d| format!("{} {}", d.code().as_str(), d.message))
                 .collect::<Vec<_>>()

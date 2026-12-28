@@ -217,14 +217,6 @@ model = "designs/boom/src/generated/chipyard.harness.TestHarness.SmallBoomV3Conf
 module = "mem_ext"
 model = "designs/boom/src/generated/chipyard.harness.TestHarness.SmallBoomV3Config.top.mems.v"
 
-[[variant.macros]]
-module = "GenericDigitalInIOCell"
-model = "designs/boom/src/generated/GenericDigitalInIOCell.v"
-
-[[variant.macros]]
-module = "GenericDigitalOutIOCell"
-model = "designs/boom/src/generated/GenericDigitalOutIOCell.v"
-
 [[variant.clocks]]
 name = "uncore_clk"
 port = "clock_uncore"
@@ -232,10 +224,39 @@ port = "clock_uncore"
 [[variant.clocks]]
 name = "jtag_tck"
 port = "jtag_TCK"
+pin = "iocell_jtag_TCK/i"
 
 [[variant.clocks]]
 name = "serial_tl_clk"
 port = "serial_tl_0_clock_in"
+pin = "iocell_serial_tl_0_clock_in/i"
+
+[[variant.kits]]
+kit = "sky130"
+cells_file = "designs/boom/kits/sky130/cells.v"
+
+[[variant.kits.replace]]
+file = "designs/boom/src/generated/GenericDigitalInIOCell.v"
+with = "designs/boom/kits/sky130/GenericDigitalInIOCell.v"
+cells = ["sky130_ef_io__gpiov2_pad_wrapped"]
+
+[[variant.kits.replace]]
+file = "designs/boom/src/generated/GenericDigitalOutIOCell.v"
+with = "designs/boom/kits/sky130/GenericDigitalOutIOCell.v"
+cells = ["sky130_ef_io__gpiov2_pad_wrapped"]
+
+[[variant.kits]]
+kit = "asap7"
+
+[[variant.kits.replace]]
+file = "designs/boom/src/generated/GenericDigitalInIOCell.v"
+with = "designs/boom/kits/asap7/GenericDigitalInIOCell.v"
+cells = []
+
+[[variant.kits.replace]]
+file = "designs/boom/src/generated/GenericDigitalOutIOCell.v"
+with = "designs/boom/kits/asap7/GenericDigitalOutIOCell.v"
+cells = []
 
 [variant.sky130_clock_ps]
 jtag_tck = 100000
@@ -739,14 +760,6 @@ model = "designs/gemmini/src/generated/chipyard.harness.TestHarness.GemminiRocke
 module = "mem_1_ext"
 model = "designs/gemmini/src/generated/chipyard.harness.TestHarness.GemminiRocketConfig.top.mems.v"
 
-[[variant.macros]]
-module = "GenericDigitalInIOCell"
-model = "designs/gemmini/src/generated/GenericDigitalInIOCell.v"
-
-[[variant.macros]]
-module = "GenericDigitalOutIOCell"
-model = "designs/gemmini/src/generated/GenericDigitalOutIOCell.v"
-
 [[variant.clocks]]
 name = "uncore_clk"
 port = "clock_uncore"
@@ -754,10 +767,39 @@ port = "clock_uncore"
 [[variant.clocks]]
 name = "jtag_tck"
 port = "jtag_TCK"
+pin = "iocell_jtag_TCK/i"
 
 [[variant.clocks]]
 name = "serial_tl_clk"
 port = "serial_tl_0_clock_in"
+pin = "iocell_serial_tl_0_clock_in/i"
+
+[[variant.kits]]
+kit = "sky130"
+cells_file = "designs/gemmini/kits/sky130/cells.v"
+
+[[variant.kits.replace]]
+file = "designs/gemmini/src/generated/GenericDigitalInIOCell.v"
+with = "designs/gemmini/kits/sky130/GenericDigitalInIOCell.v"
+cells = ["sky130_ef_io__gpiov2_pad_wrapped"]
+
+[[variant.kits.replace]]
+file = "designs/gemmini/src/generated/GenericDigitalOutIOCell.v"
+with = "designs/gemmini/kits/sky130/GenericDigitalOutIOCell.v"
+cells = ["sky130_ef_io__gpiov2_pad_wrapped"]
+
+[[variant.kits]]
+kit = "asap7"
+
+[[variant.kits.replace]]
+file = "designs/gemmini/src/generated/GenericDigitalInIOCell.v"
+with = "designs/gemmini/kits/asap7/GenericDigitalInIOCell.v"
+cells = []
+
+[[variant.kits.replace]]
+file = "designs/gemmini/src/generated/GenericDigitalOutIOCell.v"
+with = "designs/gemmini/kits/asap7/GenericDigitalOutIOCell.v"
+cells = []
 
 [variant.sky130_clock_ps]
 jtag_tck = 100000
@@ -1277,6 +1319,44 @@ port = "dla_csb_clk"
 
 [variant.clocks.period_ps]
 asap7 = 1000.0
+
+[[variant.kits]]
+kit = "sky130"
+cells_file = "designs/nvdla/kits/sky130/cells.v"
+
+[[variant.kits.replace]]
+file = "designs/nvdla/src/main/outdir/nv_small_256_full/vmod/vlibs/CKLNQD12.v"
+with = "designs/nvdla/kits/sky130/CKLNQD12.v"
+cells = ["sky130_fd_sc_hd__dlclkp_1"]
+
+[[variant.kits.replace]]
+file = "designs/nvdla/src/main/outdir/nv_small_256_full/vmod/vlibs/CKLNQD12PO4.v"
+with = "designs/nvdla/kits/sky130/CKLNQD12PO4.v"
+cells = ["sky130_fd_sc_hd__sdlclkp_1"]
+
+[[variant.kits.replace]]
+file = "designs/nvdla/src/main/outdir/nv_small_256_full/vmod/vlibs/LNQD1PO4.v"
+with = "designs/nvdla/kits/sky130/LNQD1PO4.v"
+cells = ["sky130_fd_sc_hd__dlxtn_1"]
+
+[[variant.kits]]
+kit = "asap7"
+cells_file = "designs/nvdla/kits/asap7/cells.v"
+
+[[variant.kits.replace]]
+file = "designs/nvdla/src/main/outdir/nv_small_256_full/vmod/vlibs/CKLNQD12.v"
+with = "designs/nvdla/kits/asap7/CKLNQD12.v"
+cells = ["ICGx1_ASAP7_75t_R"]
+
+[[variant.kits.replace]]
+file = "designs/nvdla/src/main/outdir/nv_small_256_full/vmod/vlibs/CKLNQD12PO4.v"
+with = "designs/nvdla/kits/asap7/CKLNQD12PO4.v"
+cells = ["ICGx1_ASAP7_75t_R"]
+
+[[variant.kits.replace]]
+file = "designs/nvdla/src/main/outdir/nv_small_256_full/vmod/vlibs/LNQD1PO4.v"
+with = "designs/nvdla/kits/asap7/LNQD1PO4.v"
+cells = ["DLLx1_ASAP7_75t_R"]
 
 [[variant]]
 id = "occamy.full"
@@ -1801,6 +1881,24 @@ port = "jtag_tck_i"
 [variant.clocks.period_ps]
 asap7 = 50000.0
 
+[[variant.kits]]
+kit = "sky130"
+cells_file = "designs/pulp_c910/kits/sky130/cells.v"
+
+[[variant.kits.replace]]
+file = "designs/pulp_c910/src/main/vendor/thead_openc910/C910_RTL_FACTORY/gen_rtl/clk/rtl/gated_clk_cell.v"
+with = "designs/pulp_c910/kits/sky130/gated_clk_cell.v"
+cells = ["sky130_fd_sc_hd__sdlclkp_1"]
+
+[[variant.kits]]
+kit = "asap7"
+cells_file = "designs/pulp_c910/kits/asap7/cells.v"
+
+[[variant.kits.replace]]
+file = "designs/pulp_c910/src/main/vendor/thead_openc910/C910_RTL_FACTORY/gen_rtl/clk/rtl/gated_clk_cell.v"
+with = "designs/pulp_c910/kits/asap7/gated_clk_cell.v"
+cells = ["ICGx1_ASAP7_75t_R"]
+
 [[variant.source_copies]]
 source = "designs/pulp_c910/src/support/tc_sram_stubs.sv"
 sha256 = "4575ea0e349e647e8128ffa021c3c47fa280640fc715fda19e6fba0a5d9ff23a"
@@ -1905,14 +2003,6 @@ model = "designs/saturn/src/generated/chipyard.harness.TestHarness.REFV256D128Ro
 module = "mem_ext"
 model = "designs/saturn/src/generated/chipyard.harness.TestHarness.REFV256D128RocketConfig.top.mems.v"
 
-[[variant.macros]]
-module = "GenericDigitalInIOCell"
-model = "designs/saturn/src/generated/GenericDigitalInIOCell.v"
-
-[[variant.macros]]
-module = "GenericDigitalOutIOCell"
-model = "designs/saturn/src/generated/GenericDigitalOutIOCell.v"
-
 [[variant.clocks]]
 name = "uncore_clk"
 port = "clock_uncore"
@@ -1920,10 +2010,12 @@ port = "clock_uncore"
 [[variant.clocks]]
 name = "jtag_tck"
 port = "jtag_TCK"
+pin = "iocell_jtag_TCK/i"
 
 [[variant.clocks]]
 name = "serial_tl_clk"
 port = "serial_tl_0_clock_in"
+pin = "iocell_serial_tl_0_clock_in/i"
 
 [[variant.cpu_limits]]
 kit = "sky130"
@@ -1933,6 +2025,33 @@ commit = "6302ad7b1a"
 date = "2026-12-20"
 loadavg = "2.6/3.1"
 reason = "run 20261220T205439Z on a quiet host, one job, 8 threads: the whole flow with run.self_check costs about 3120 CPU s (check 2216, opt 354, buffer 154, map 137), above the default of 2200 s; the check runs on 7.4 of 8 threads and its cost follows the wide vector datapath, not the cell count (covered by the issue of the check run time)"
+
+[[variant.kits]]
+kit = "sky130"
+cells_file = "designs/saturn/kits/sky130/cells.v"
+
+[[variant.kits.replace]]
+file = "designs/saturn/src/generated/GenericDigitalInIOCell.v"
+with = "designs/saturn/kits/sky130/GenericDigitalInIOCell.v"
+cells = ["sky130_ef_io__gpiov2_pad_wrapped"]
+
+[[variant.kits.replace]]
+file = "designs/saturn/src/generated/GenericDigitalOutIOCell.v"
+with = "designs/saturn/kits/sky130/GenericDigitalOutIOCell.v"
+cells = ["sky130_ef_io__gpiov2_pad_wrapped"]
+
+[[variant.kits]]
+kit = "asap7"
+
+[[variant.kits.replace]]
+file = "designs/saturn/src/generated/GenericDigitalInIOCell.v"
+with = "designs/saturn/kits/asap7/GenericDigitalInIOCell.v"
+cells = []
+
+[[variant.kits.replace]]
+file = "designs/saturn/src/generated/GenericDigitalOutIOCell.v"
+with = "designs/saturn/kits/asap7/GenericDigitalOutIOCell.v"
+cells = []
 
 [variant.sky130_clock_ps]
 jtag_tck = 100000

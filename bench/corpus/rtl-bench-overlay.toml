@@ -23,6 +23,18 @@
 # pins of a cell through such a module). The
 # module must be a macro of the variant; the other kits keep it as one.
 
+# `[[io_library]]`: the library of cells that a kit view of the package (`[[variant.kits]]`) names
+# but the standard cell library of the kit does not have: the pad cells of the I/O cell package
+# of the kit (`liberty` and `lef`, file names in it). A run on that kit that binds one of `cells`
+# loads the library built from the files.
+
+[[io_library]]
+kit = "sky130"
+cells = ["sky130_ef_io__gpiov2_pad_wrapped"]
+liberty = "sky130_ef_io__gpiov2_pad_wrapped_tt_tt_025C_1v80_3v30.lib"
+lef = ["sky130_ef_io__gpiov2_pad_wrapped.lef"]
+reason = "the GPIO pad that the IO cell files of the kit views of boom, gemmini and saturn instantiate; the standard cell library has no pad cells"
+
 [[cpu_limit]]
 variant = "saturn.rocketv256d128"
 kit = "sky130"

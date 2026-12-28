@@ -47,6 +47,24 @@ pub(crate) struct Overlay {
     pub derived: Vec<OverlayDerived>,
     #[serde(default)]
     pub source: Vec<OverlaySource>,
+    #[serde(default)]
+    pub io_library: Vec<OverlayIoLibrary>,
+}
+
+/// The library of library cells that a kit view of the package names but the standard cell
+/// library of the kit does not have (the pad cells of the I/O cell package of the kit): the
+/// Liberty and LEF files, file names in that package. A run that binds one of `cells` loads the
+/// library built from them, as it does for the cells of a `[[replace]]` adapter.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OverlayIoLibrary {
+    /// The kit (`sky130` or `asap7`).
+    pub kit: String,
+    /// The cells the files define.
+    pub cells: Vec<String>,
+    pub liberty: String,
+    pub lef: Vec<String>,
+    pub reason: String,
 }
 
 /// A source of a variant that the flow reads from a copy of the corpus: the source in the file
@@ -369,6 +387,20 @@ impl Overlay {
             }
         }
         cpu_limits::check_rows("rtl-bench-overlay.toml", &o.cpu_limit)?;
+        for l in &o.io_library {
+            let what = format!("I/O library of {:?} for {}", l.cells, l.kit);
+            if !OVERLAY_KITS.contains(&l.kit.as_str()) {
+                bail!("rtl-bench-overlay.toml: {what}: the kit is not sky130 or asap7");
+            }
+            if l.cells.is_empty() || l.reason.trim().is_empty() {
+                bail!("rtl-bench-overlay.toml: {what} has no cells or no reason");
+            }
+            if !plain_name(&l.liberty) || l.lef.is_empty() || !l.lef.iter().all(|n| plain_name(n)) {
+                bail!(
+                    "rtl-bench-overlay.toml: {what}: the files are plain file names of the package"
+                );
+            }
+        }
         let mut seen = BTreeSet::new();
         for r in &o.replace {
             let what = format!("replacement of {} of {} for {}", r.module, r.variant, r.kit);
@@ -898,6 +930,10 @@ pub(crate) struct Clock {
     /// The port; absent for a virtual clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<String>,
+    /// A pin (`<instance>/<pin>`) the clock is defined on instead of the port, for a clock that
+    /// enters through a pad cell: its core-side pin. The port stays the chip input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
     /// The period in ps that the package gives for the clock, by open PDK (`asap7`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub period_ps: BTreeMap<String, f64>,
@@ -915,6 +951,38 @@ pub(crate) struct ClockReference {
     pub frequency_mhz: f64,
     /// The process the frequency is for.
     pub process: String,
+}
+
+/// The view of a variant for one open PDK (`[[variant.kits]]` of the package): files of the
+/// synthesis list that the kit reads in place of the upstream file, and the library cells they
+/// instantiate. Like a `[[replace]]` row of the overlay it swaps one source of the file list for
+/// another file and binds the cells it names as black boxes of the same name; unlike it, the
+/// package gives it (so no hash: the package is the version) and the module is no macro.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KitView {
+    /// `sky130` or `asap7`.
+    pub kit: String,
+    /// Declares the library cells of the kit that the replacements instantiate, as modules
+    /// without a body, relative to the package root; read last. Absent when no row has cells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells_file: Option<String>,
+    #[serde(default)]
+    pub replace: Vec<KitReplace>,
+}
+
+/// A file of the synthesis list that a kit reads in place of the upstream file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KitReplace {
+    /// The file of the synthesis list, relative to the package root.
+    pub file: String,
+    /// The file read in its place, relative to the package root.
+    pub with: String,
+    /// The library cells the file instantiates, each declared by `cells_file`; none: the file
+    /// declares its module itself.
+    #[serde(default)]
+    pub cells: Vec<String>,
 }
 
 /// One variant of the package.
@@ -999,6 +1067,10 @@ pub(crate) struct Variant {
     /// (`bench/corpus/rtl-bench-overlay.toml`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replace: Vec<Replace>,
+    /// The kit views of the package: per open PDK, the files that replace stand-in models of
+    /// foundry cells and the cells they instantiate ([`Variant::kit_file_list`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kits: Vec<KitView>,
     /// The cell count estimate of the variant, for the size filter of the sweeps
     /// (`bench/corpus/rtl-bench-periods.toml`). 0: none.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -1099,6 +1171,55 @@ impl Variant {
     /// overlay.
     pub(crate) fn replacements_for(&self, kit: &str) -> Vec<&Replace> {
         self.replace.iter().filter(|r| r.kit == kit).collect()
+    }
+
+    /// The kit view of `kit` (`sky130` or `asap7`), if the package has one.
+    pub(crate) fn kit_view(&self, kit: &str) -> Option<&KitView> {
+        self.kits.iter().find(|k| k.kit == kit)
+    }
+
+    /// The file list of the variant for `kit`: [`Variant::file_list`] with each replaced file
+    /// swapped for its `with` in the same place (the swap of the corpus copies,
+    /// `filelist::swap_source`) and the `cells_file` last. Without a kit view it is the list of
+    /// the package. Also returns the library cells the replacements instantiate, in the order of
+    /// the rows, once each.
+    ///
+    /// # Errors
+    /// The list cannot be read, a replaced file is not in it, or a replacement or the cells file
+    /// is missing in the package.
+    pub(crate) fn kit_file_list(&self, pkg: &Path, kit: &str) -> Result<(FileList, Vec<String>)> {
+        let mut list = self.file_list(pkg)?;
+        let mut cells: Vec<String> = Vec::new();
+        let Some(view) = self.kit_view(kit) else {
+            return Ok((list, cells));
+        };
+        let what = format!("MANIFEST.toml: {} kit {kit}", self.id);
+        for r in &view.replace {
+            let with = filelist::join_clean(pkg, &r.with);
+            if !with.is_file() {
+                bail!("{what}: the replacement {} is not in the package", r.with);
+            }
+            filelist::swap_source(&what, &mut list, &self.id, &r.file, pkg, with)?;
+            for c in &r.cells {
+                if !cells.contains(c) {
+                    cells.push(c.clone());
+                }
+            }
+        }
+        match &view.cells_file {
+            Some(f) => {
+                let p = filelist::join_clean(pkg, f);
+                if !p.is_file() {
+                    bail!("{what}: the cells file {f} is not in the package");
+                }
+                list.sources.push(p);
+            }
+            None if !cells.is_empty() => {
+                bail!("{what}: the rows name cells but the kit has no cells_file")
+            }
+            None => {}
+        }
+        Ok((list, cells))
     }
 
     /// The constraint files of the flow in the order they are read: the Tcl scripts first, in the
@@ -1219,10 +1340,11 @@ impl Variant {
                 };
                 scaled_ps(period_ps, m.frequency_mhz, f.frequency_mhz)
             };
-            let ports = c
-                .port
-                .as_ref()
-                .map_or_else(String::new, |p| format!(" [get_ports {{{p}}}]"));
+            let ports = match (&c.pin, &c.port) {
+                (Some(pin), _) => format!(" [get_pins {{{pin}}}]"),
+                (None, Some(p)) => format!(" [get_ports {{{p}}}]"),
+                (None, None) => String::new(),
+            };
             let _ = writeln!(
                 text,
                 "create_clock -name {} -period {}.{:03}{ports}",
@@ -1414,6 +1536,8 @@ struct PackageVariant {
     #[serde(default)]
     macros: Vec<Macro>,
     #[serde(default)]
+    kits: Vec<KitView>,
+    #[serde(default)]
     clocks: Vec<Clock>,
     #[serde(default)]
     resets: Vec<String>,
@@ -1578,6 +1702,7 @@ fn variant_of_package(v: PackageVariant, periods: &Periods) -> Result<Variant> {
         frontend_flags: v.frontend_flags,
         parameters: v.parameters,
         macros: v.macros,
+        kits: v.kits,
         clocks,
         resets: v.resets,
         asap7_period_ps: package_period.as_ref().map(|(_, ps)| *ps),
@@ -2042,6 +2167,7 @@ mod tests {
         let clock = |n: &str, mhz: Option<f64>| Clock {
             name: n.into(),
             port: Some(format!("{n}_p")),
+            pin: None,
             period_ps: BTreeMap::new(),
             reference: mhz
                 .map(|f| ClockReference {
@@ -2107,6 +2233,7 @@ mod tests {
                 reference: Vec::new(),
                 name: "clk".into(),
                 port: Some("clk_i".into()),
+                pin: None,
                 period_ps: BTreeMap::new(),
             }],
             resets: vec!["rst_ni".into()],
@@ -2122,6 +2249,7 @@ mod tests {
             sdc_unresolved: Vec::new(),
             cpu_limits: Vec::new(),
             replace: Vec::new(),
+            kits: Vec::new(),
             cells: 0,
             pnr: false,
             sky130_min_ps: None,
@@ -2196,6 +2324,155 @@ mod tests {
         assert_eq!(l.include_dirs, [dir.join("designs/a/src/inc")]);
         // A macro without a value stays a bare name.
         assert_eq!(l.defines, ["SYNTHESIS", "W=8"]);
+    }
+
+    /// A package folder with a file list of two sources and the files of a kit view.
+    fn kit_package(tag: &str) -> (PathBuf, Variant) {
+        let dir = std::env::temp_dir().join(format!("rtlb-kit-{tag}-{}", std::process::id()));
+        let mut v = variant("a.v");
+        let write = |rel: &str, text: &str| {
+            let f = dir.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, text).unwrap();
+        };
+        write(&v.files, "src/x.sv\nsrc/cg.v\nsrc/z.sv\n");
+        write("designs/a/kits/sky130/cg.v", "module cg; endmodule\n");
+        write(
+            "designs/a/kits/sky130/cells.v",
+            "module cell_a; endmodule\n",
+        );
+        v.kits = vec![KitView {
+            kit: "sky130".into(),
+            cells_file: Some("designs/a/kits/sky130/cells.v".into()),
+            replace: vec![KitReplace {
+                file: "designs/a/src/cg.v".into(),
+                with: "designs/a/kits/sky130/cg.v".into(),
+                cells: vec!["cell_a".into()],
+            }],
+        }];
+        (dir, v)
+    }
+
+    #[test]
+    fn a_kit_view_swaps_its_files_in_place_and_reads_the_cells_file_last() {
+        let (dir, v) = kit_package("swap");
+        let (l, cells) = v.kit_file_list(&dir, "sky130").unwrap();
+        let (base, none) = v.kit_file_list(&dir, "asap7").unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            l.sources,
+            [
+                dir.join("designs/a/src/x.sv"),
+                dir.join("designs/a/kits/sky130/cg.v"),
+                dir.join("designs/a/src/z.sv"),
+                dir.join("designs/a/kits/sky130/cells.v"),
+            ]
+        );
+        assert_eq!(cells, ["cell_a"]);
+        // Another kit has no view: the list of the package.
+        assert_eq!(base.sources.len(), 3);
+        assert_eq!(base.sources[1], dir.join("designs/a/src/cg.v"));
+        assert_eq!(none, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_kit_view_with_a_missing_file_or_an_unlisted_source_is_an_error() {
+        let (dir, mut v) = kit_package("bad");
+        v.kits[0].replace[0].file = "designs/a/src/other.v".into();
+        let e = v.kit_file_list(&dir, "sky130").unwrap_err().to_string();
+        assert!(
+            e.contains("the file list has no designs/a/src/other.v"),
+            "{e}"
+        );
+        v.kits[0].replace[0].file = "designs/a/src/cg.v".into();
+        v.kits[0].replace[0].with = "designs/a/kits/sky130/none.v".into();
+        let e = v.kit_file_list(&dir, "sky130").unwrap_err().to_string();
+        assert!(
+            e.contains("the replacement designs/a/kits/sky130/none.v is not in the package"),
+            "{e}"
+        );
+        v.kits[0].replace[0].with = "designs/a/kits/sky130/cg.v".into();
+        v.kits[0].cells_file = None;
+        let e = v.kit_file_list(&dir, "sky130").unwrap_err().to_string();
+        assert!(e.contains("no cells_file"), "{e}");
+        // A row without cells needs no cells file.
+        v.kits[0].replace[0].cells.clear();
+        let (l, cells) = v.kit_file_list(&dir, "sky130").unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(l.sources.len(), 3);
+        assert_eq!(cells, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_job_binds_the_cells_of_a_kit_view_as_black_boxes_of_the_same_name() {
+        let mut boxes = Vec::new();
+        super::super::rtl_job::bind_cells(&mut boxes, &["c1".to_owned(), "c2".to_owned()]);
+        assert_eq!(boxes.len(), 2);
+        assert_eq!(boxes[1]["module"], "c2");
+        assert_eq!(boxes[1]["cell"], "c2");
+    }
+
+    #[test]
+    fn a_clock_with_a_pin_is_defined_on_the_pin_and_the_port_gets_no_clock() {
+        let mut v = variant("a.v");
+        v.clocks[0].pin = Some("iocell_clk/i".into());
+        let text = v.period_sdc(10000, true).unwrap();
+        assert!(
+            text.contains("create_clock -name clk_i -period 10.000 [get_pins {iocell_clk/i}]\n")
+                || text
+                    .contains("create_clock -name clk -period 10.000 [get_pins {iocell_clk/i}]\n"),
+            "{text}"
+        );
+        assert!(!text.contains("get_ports"), "{text}");
+    }
+
+    #[test]
+    fn the_package_kit_views_and_clock_pins_are_read_and_survive_the_manifest_text() {
+        let text = MINI
+            .replacen(
+                "[[variant.clocks]]",
+                "[[variant.kits]]\nkit = \"sky130\"\ncells_file = \"k/cells.v\"\n\n[[variant.kits.replace]]\nfile = \"f.v\"\nwith = \"k/f.v\"\ncells = [\"c\"]\n\n[[variant.clocks]]",
+                1,
+            )
+            .replacen("port = \"clk_i\"", "port = \"clk_i\"\npin = \"u/i\"", 1);
+        let m = mini(&text).unwrap();
+        let v = &m.variant[0];
+        assert_eq!(v.kits[0].replace[0].cells, ["c"]);
+        assert_eq!(v.kits[0].cells_file.as_deref(), Some("k/cells.v"));
+        assert_eq!(v.clocks[0].pin.as_deref(), Some("u/i"));
+        assert_eq!(Manifest::parse(&m.text().unwrap()).unwrap(), m);
+        // The field `replaces_macros` of an older package is no key of the reader.
+        let old = text.replace(
+            "cells = [\"c\"]",
+            "cells = [\"c\"]\nreplaces_macros = [\"m\"]",
+        );
+        assert!(
+            format!("{:#}", mini(&old).unwrap_err()).contains("unknown field `replaces_macros`")
+        );
+    }
+
+    #[test]
+    fn an_io_library_row_is_checked_and_the_pad_cell_of_the_chipyard_kit_views_has_one() {
+        const ROW: &str = "[[io_library]]\nkit = \"sky130\"\ncells = [\"c\"]\nliberty = \"c.lib\"\nlef = [\"c.lef\"]\nreason = \"r\"\n";
+        Overlay::parse(ROW).unwrap();
+        for (from, to, why) in [
+            ("sky130", "gf180", "the kit is not sky130 or asap7"),
+            ("reason = \"r\"", "reason = \" \"", "no cells or no reason"),
+            ("cells = [\"c\"]", "cells = []", "no cells or no reason"),
+            ("c.lib", "../c.lib", "plain file names"),
+            ("[\"c.lef\"]", "[]", "plain file names"),
+        ] {
+            let e = Overlay::parse(&ROW.replace(from, to))
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(why), "{e}");
+        }
+        let o = Overlay::builtin().unwrap();
+        assert!(
+            o.io_library
+                .iter()
+                .any(|l| l.kit == "sky130" && l.cells == ["sky130_ef_io__gpiov2_pad_wrapped"])
+        );
     }
 
     #[test]
@@ -3147,7 +3424,7 @@ mod tests {
     }
 
     #[test]
-    fn chipyard_variants_mark_their_io_pad_cells_as_macros() {
+    fn chipyard_variants_read_their_io_pad_cells_from_a_kit_view_and_clock_the_pad_pins() {
         let path = crate::xtask_dir()
             .join("..")
             .join("bench/corpus/rtl-bench.toml");
@@ -3162,12 +3439,29 @@ mod tests {
                 .iter()
                 .find(|v| v.id == id)
                 .unwrap_or_else(|| panic!("missing variant {id}"));
-            for cell in ["GenericDigitalInIOCell", "GenericDigitalOutIOCell"] {
-                assert!(
-                    v.macros.iter().any(|mac| mac.module == cell),
-                    "{id} lacks macro entry for {cell}"
-                );
+            for kit in ["sky130", "asap7"] {
+                let view = v
+                    .kit_view(kit)
+                    .unwrap_or_else(|| panic!("{id} has no {kit} view"));
+                for cell in ["GenericDigitalInIOCell", "GenericDigitalOutIOCell"] {
+                    assert!(
+                        view.replace
+                            .iter()
+                            .any(|r| r.file.ends_with(&format!("{cell}.v"))),
+                        "{id} {kit}: no replacement for {cell}"
+                    );
+                    assert!(
+                        !v.macros.iter().any(|mac| mac.module == cell),
+                        "{id}: {cell} is still a macro"
+                    );
+                }
             }
+            assert!(
+                v.clocks
+                    .iter()
+                    .any(|c| c.pin.as_deref().is_some_and(|p| p.starts_with("iocell_"))),
+                "{id} has no clock on a pad pin"
+            );
         }
     }
 
@@ -3323,6 +3617,7 @@ reason = "whole file"
         v.clocks = vec![Clock {
             name: "virt".into(),
             port: None,
+            pin: None,
             period_ps: BTreeMap::new(),
             reference: Vec::new(),
         }];
