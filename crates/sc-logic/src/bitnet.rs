@@ -23,12 +23,14 @@ use std::borrow::BorrowMut;
 use sc_api::diag::Diagnostic;
 use sc_bit::fan::pack_gate;
 use sc_bit::flat::Par;
-use sc_bit::{BIT0103, BModuleId, BitBody, BitIr, Committed, Opened, State, View};
+use sc_bit::{
+    BIT0103, BModuleId, BitBody, BitIr, Committed, NodeId, NodeKind, Opened, State, View,
+};
 
 use crate::algo::Edit;
 use crate::net::{Gate, Kind};
 use crate::network::{Fanouts, Hashed, LocalLit, Network, OutSlot, Reader, Readers};
-use crate::storage::{Aux, Faults, Obj, Prov, Special, Storage};
+use crate::storage::{Aux, FaninView, Faults, Obj, Prov, Special, Storage};
 use crate::strash::{Fold, StrashKey, fold_xor};
 
 mod fold;
@@ -47,6 +49,63 @@ pub struct OpenReport {
     /// reader) or because a role holds them (a pinned unread duplicate counts here). Their other
     /// readers moved to the earlier gate.
     pub kept: u32,
+}
+
+/// A read-only view of a Bit IR for the walks over [`FaninView`] (the reconvergence-driven cut
+/// [`crate::cut::reconv_cut`]). It takes no session: no fanout lists, no merge and no module
+/// levels.
+///
+/// - Node ids are the node ids of the Bit IR (`NodeId::raw`), and a literal has the encoding of
+///   [`LocalLit`].
+/// - An AND and an XOR node are gates. A node of a datapath region (it keeps its mark), a
+///   register output, a port, a cell output and the constant have no fanins: they are leaves.
+/// - The level is the one the caller gives, task-local: `level(node)`. The cost of a walk
+///   follows its cone, so the caller sizes its table by the cone, not by the design.
+/// - There is no fanout count (the view reports 0), so the fanout stop of the walk never applies.
+pub struct BitView<'a, L> {
+    ir: &'a BitIr,
+    level: L,
+}
+
+impl<'a, L: Fn(u32) -> u32> BitView<'a, L> {
+    /// The view of `ir` with the levels `level` (by node id).
+    #[must_use]
+    pub fn new(ir: &'a BitIr, level: L) -> BitView<'a, L> {
+        BitView { ir, level }
+    }
+}
+
+impl<L: Fn(u32) -> u32> FaninView for BitView<'_, L> {
+    fn view_fanins(&self, node: u32) -> Option<[LocalLit; 2]> {
+        if node == 0 || node >= self.ir.node_count() {
+            return None;
+        }
+        let n = NodeId::new(node);
+        if !self.ir.is_alive(n)
+            || !matches!(self.ir.node_kind(n), NodeKind::And | NodeKind::Xor)
+            || self.ir.node_dp_region(n).is_some()
+        {
+            return None;
+        }
+        Some(self.ir.fanins(n).map(|l| lit(l.raw())))
+    }
+
+    fn view_tag(&self, _node: u32) -> u32 {
+        // a region node is a leaf, so every expanded node is in tag 0
+        0
+    }
+
+    fn view_barrier(&self, _node: u32) -> bool {
+        false
+    }
+
+    fn view_level(&self, node: u32) -> u32 {
+        (self.level)(node)
+    }
+
+    fn view_fanouts(&self, _node: u32) -> usize {
+        0
+    }
 }
 
 /// The ids checked by one task of the open for [`Aux::topo`].

@@ -34,7 +34,7 @@ use std::borrow::Cow;
 use crate::net::Kind;
 use crate::network::LocalLit;
 use crate::prelude::*;
-use crate::storage::{Obj, Storage};
+use crate::storage::{FaninView, Obj, Storage};
 use crate::tt::expand;
 
 /// The most leaves of a cut.
@@ -668,18 +668,18 @@ pub fn enumerate<S: Storage>(net: &S, params: CutParams) -> CutStore {
 /// The cost of taking `node` out of the leaves of a reconvergence-driven cut
 /// (`Abc_NodeGetLeafCostOne`): the number of leaves it brings in, or 999 when it cannot be
 /// expanded.
-fn leaf_cost<S: Storage>(
+fn leaf_cost<S: FaninView + ?Sized>(
     g: &S,
     visited: &[u32],
     node: u32,
     fanin_stop: usize,
     root_tag: u32,
 ) -> u32 {
-    let Some(f) = g.and_fanins(node) else {
+    let Some(f) = g.view_fanins(node) else {
         // an input (or the constant) cannot be expanded
         return 999;
     };
-    if g.cut_tag(node) != root_tag || g.cut_barrier(node) {
+    if g.view_tag(node) != root_tag || g.view_barrier(node) {
         // a node of another region is a leaf of the cut
         return 999;
     }
@@ -688,7 +688,7 @@ fn leaf_cost<S: Storage>(
     if cost < 2 {
         return cost;
     }
-    if g.num_fanouts(node) > fanin_stop {
+    if g.view_fanouts(node) > fanin_stop {
         return 999;
     }
     cost
@@ -714,19 +714,20 @@ fn leaf_cost<S: Storage>(
 /// construction zone is a short list of node numbers, not a mark on every node, so a call costs
 /// in proportion to the cone.
 ///
-/// Gates are read through the AND view ([`Storage::and_fanins`]): an XOR row of a session is a
-/// leaf that is never expanded.
+/// Gates are the nodes with fanins in the view ([`FaninView::view_fanins`]). Over a session
+/// (`Storage`) that is the AND view: an XOR row is a leaf that is never expanded. Over
+/// [`crate::BitView`] an XOR node is a gate too, so an XOR root gives a cut.
 ///
-/// `None` when `root` is not an AND node.
+/// `None` when `root` is not a gate of the view.
 #[must_use]
-pub fn reconv_cut<S: Storage>(
+pub fn reconv_cut<S: FaninView + ?Sized>(
     g: &S,
     root: u32,
     size_max: usize,
     fanin_stop: usize,
 ) -> Option<Vec<u32>> {
-    let f = g.and_fanins(root)?;
-    let root_tag = g.cut_tag(root);
+    let f = g.view_fanins(root)?;
+    let root_tag = g.view_tag(root);
     let mut visited: Vec<u32> = Vec::with_capacity(32);
     visited.extend([root, f[0].node(), f[1].node()]);
     let mut leaves: Vec<u32> = Vec::with_capacity(size_max + 2);
@@ -737,7 +738,7 @@ pub fn reconv_cut<S: Storage>(
         for &leaf in &leaves {
             let cost = leaf_cost(g, &visited, leaf, fanin_stop, root_tag);
             if best_cost > cost
-                || (best_cost == cost && best.is_some_and(|b| g.level(leaf) > g.level(b)))
+                || (best_cost == cost && best.is_some_and(|b| g.view_level(leaf) > g.view_level(b)))
             {
                 best_cost = cost;
                 best = Some(leaf);
@@ -753,7 +754,7 @@ pub fn reconv_cut<S: Storage>(
             return Some(leaves);
         }
         leaves.retain(|&l| l != b);
-        if let Some(bf) = g.and_fanins(b) {
+        if let Some(bf) = g.view_fanins(b) {
             for l in bf {
                 if !visited.contains(&l.node()) {
                     visited.push(l.node());

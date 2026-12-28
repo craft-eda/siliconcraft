@@ -81,7 +81,7 @@ pub mod window;
 pub use algo::aigpkg::AigPackage;
 pub use algo::{AigOps, Edit};
 pub use balance::{BalanceParams, balance_in, depth, levels};
-pub use bitnet::{BitNet, OpenReport};
+pub use bitnet::{BitNet, BitView, OpenReport};
 #[cfg(feature = "testing")]
 pub use body_strash::hooks::{strash_pass1_held, strash_pass1_with, strash_pass2_with};
 pub use body_strash::{
@@ -103,7 +103,7 @@ pub use network::{
 };
 pub use par_sweep::{ParParams, ParStats, par_fraig_in};
 pub use sop_balance::{SOP_CUTS, SOP_LEAVES, SopBalanceParams, SopBalanceStats, sop_balance_in};
-pub use storage::{Aux, Faults, Obj, Prov, Special, Storage};
+pub use storage::{Aux, FaninView, Faults, Obj, Prov, Special, Storage};
 pub use strash::{
     AndFanins, Fold, StrashKey, XorShape, fold_and, fold_and_two_level, fold_xor, xor_shape,
 };

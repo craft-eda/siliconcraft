@@ -813,6 +813,57 @@ pub(crate) fn is_input_node<S: Storage + ?Sized>(s: &S, n: u32) -> bool {
     s.is_ci_or_const(n) && (s.aux().faults.xor_levels_stale || s.gate_of(n).is_none())
 }
 
+/// The read-only view a cut of the reconvergence-driven kind needs of a graph: the gate fanins,
+/// the region tag, the barrier, the level and the fanout count of a node. Every [`Storage`] is
+/// one (the blanket impl reads the AND view, the tag, the barrier, the level and the readers
+/// of the storage), and a read-only graph that has no storage, such as [`crate::BitView`] over
+/// a Bit IR, implements it directly. The names carry `view_` so that a type that is both does
+/// not read two methods of one name.
+pub trait FaninView {
+    /// The fanins of `node` when it is a gate the walk expands; `None` for a leaf (the constant,
+    /// an input, a node the view does not expand).
+    fn view_fanins(&self, node: u32) -> Option<[LocalLit; 2]>;
+
+    /// The region tag of `node`; a walk never expands a node of another tag than its root.
+    fn view_tag(&self, node: u32) -> u32;
+
+    /// Whether the walk stops at `node` whatever its tag.
+    fn view_barrier(&self, node: u32) -> bool;
+
+    /// The level of `node`, the tie break of the walk.
+    fn view_level(&self, node: u32) -> u32;
+
+    /// The number of readers of `node`, for the fanout stop of the walk.
+    fn view_fanouts(&self, node: u32) -> usize;
+}
+
+impl<S: Storage + ?Sized> FaninView for S {
+    #[inline]
+    fn view_fanins(&self, node: u32) -> Option<[LocalLit; 2]> {
+        self.and_fanins(node)
+    }
+
+    #[inline]
+    fn view_tag(&self, node: u32) -> u32 {
+        self.cut_tag(node)
+    }
+
+    #[inline]
+    fn view_barrier(&self, node: u32) -> bool {
+        self.cut_barrier(node)
+    }
+
+    #[inline]
+    fn view_level(&self, node: u32) -> u32 {
+        self.level(node)
+    }
+
+    #[inline]
+    fn view_fanouts(&self, node: u32) -> usize {
+        self.num_fanouts(node)
+    }
+}
+
 /// The storage of a mutable AIG. A `Storage` is also a [`Network`](crate::Network) (the reads),
 /// [`Fanouts`] (readers and levels) and [`Hashed`] (the table of the gates); this trait adds the
 /// writes. The algorithms of [`crate::algo`] are written over it and nothing else.

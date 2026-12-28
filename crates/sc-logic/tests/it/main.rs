@@ -29,6 +29,7 @@ mod dc2_units;
 mod evaluate;
 mod expand_xor;
 mod factor;
+mod fanin_view;
 mod fraig_session;
 mod frozen;
 mod isop;
