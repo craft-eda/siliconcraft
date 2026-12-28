@@ -2027,6 +2027,17 @@ year = 1989
 url = "http://www2.eecs.berkeley.edu/Pubs/TechRpts/1989/ERL-89-49.pdf"
 summary = "A thesis on logic synthesis for VLSI design whose technology mapping part treats both phases of every node as separate cover targets, with an inverter added where one phase is taken from the other. We take this phase treatment: a node has two phases with their own best implementation, and one inverter is shared per source phase. The other parts (two-level and multilevel optimisation, timing) are not used."
 
+[benini97]
+authors = ["Luca Benini", "Giovanni De Micheli"]
+title = "A Survey of Boolean Matching Techniques for Library Binding"
+venue = "ACM Transactions on Design Automation of Electronic Systems"
+volume = "2(3)"
+pages = "193-226"
+year = 1997
+doi = "10.1145/264995.264996"
+url = "https://si2.epfl.ch/demichel/publications/archive/1997/TODAESvol2iss3Jul97pg193.pdf"
+summary = "Reviews Boolean matching of a cluster function against library cells: canonical forms, signatures, don't cares and matching for FPGA modules. Section 2.3 defines cell inputs that are bridged together (connected to the same input line) and Section 7 the extended class of a cell, which includes two or more inputs bridged to one cluster input with arbitrary polarity. We take that one extension for the cover (`map.tied_pins`): a pair of inputs of a cell on one leaf in opposite phases. Stuck-at inputs, more than one bridged pair and the matching formula of the paper are not used."
+
 # Equivalence checking: certificates, induction, LRAT and the slang AST serializer
 
 [yu-cav21]

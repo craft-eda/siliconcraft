@@ -569,6 +569,8 @@ impl Command<Ctx> for RemoveUnreadCmd {
             drop(t);
             return Err(Diagnostic::from(e));
         }
+        // The room that `relax_area` measured was of the Bit IR before this change.
+        t.remove_extension(&sc_synth::RELAX_AREA);
         // A region that lost a boundary signal ends here, with its note.
         match super::marks::dissolve_lost(&mut t, &bit) {
             Ok(notes) => {

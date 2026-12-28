@@ -26,7 +26,8 @@
 //!   its read-back check) in a database of its own that holds the library set, and gives the
 //!   database and the notes of the mapping. The runner of the cases writes the Verilog of the
 //!   database, because this crate has no writer. Its options are `cut_size`, `priority_cuts`,
-//!   `multi_output`, `scan`, `no_scan_twin` (`mux` or `exclude`), `exclude` (a list of
+//!   `multi_output`, `tied_pins` (`map.tied_pins`), `scan`, `no_scan_twin` (`mux` or
+//!   `exclude`), `exclude` (a list of
 //!   patterns) and `dont_use`.
 //! - Options. The options of a pass are the knobs of the pipeline text: `canonicalize` takes
 //!   one boolean for each compare rule (`arms`, `decoders`, `min_max`, `sub_compare`, `add_eq`,
@@ -2209,7 +2210,7 @@ fn int_option(
 }
 
 /// The map options of the options of the pass `techmap` in `spec`, and the `dont_use` patterns.
-fn techmap_options(spec: &PassSpec) -> Result<(MapOpts, Vec<String>), Diagnostic> {
+fn techmap_options(spec: &PassSpec) -> Result<(MapOpts, Vec<String>, bool), Diagnostic> {
     // The exact passes as the stage `map` runs them: until one gains nothing, at most the
     // default of `map.exact_passes`.
     let mut opts = MapOpts {
@@ -2217,6 +2218,7 @@ fn techmap_options(spec: &PassSpec) -> Result<(MapOpts, Vec<String>), Diagnostic
         exact_stop: true,
         ..MapOpts::default()
     };
+    let mut tied_pins = false;
     let (mut scan, mut twin, mut exclude, mut dont_use) =
         (false, NoScanTwin::Mux, Vec::new(), Vec::new());
     for (k, v) in &spec.options {
@@ -2229,6 +2231,7 @@ fn techmap_options(spec: &PassSpec) -> Result<(MapOpts, Vec<String>), Diagnostic
             "exact_passes" => {
                 opts.exact_passes = u8::try_from(int_option(spec, k, v, 0, 64)?).unwrap_or(8);
             }
+            "tied_pins" => tied_pins = bool_option(spec, k, v)?,
             "scan" => scan = bool_option(spec, k, v)?,
             "no_scan_twin" => match v {
                 KnobValue::Str(s) if s == "mux" => twin = NoScanTwin::Mux,
@@ -2260,7 +2263,7 @@ fn techmap_options(spec: &PassSpec) -> Result<(MapOpts, Vec<String>), Diagnostic
                 return Err(err(
                     SYN1504,
                     format!(
-                        "column {}: `techmap` has no option `{k}`; the options are cut_size, priority_cuts, multi_output, exact_passes, scan, no_scan_twin, exclude and dont_use",
+                        "column {}: `techmap` has no option `{k}`; the options are cut_size, priority_cuts, multi_output, tied_pins, exact_passes, scan, no_scan_twin, exclude and dont_use",
                         spec.column
                     ),
                 ));
@@ -2270,7 +2273,7 @@ fn techmap_options(spec: &PassSpec) -> Result<(MapOpts, Vec<String>), Diagnostic
     if scan {
         opts.scan = Some(ScanMap::new(&exclude, twin).map_err(|mut d| d.swap_remove(0))?);
     }
-    Ok((opts, dont_use))
+    Ok((opts, dont_use, tied_pins))
 }
 
 /// Runs the pipeline `pipeline` (`bit(techmap)`) on `text`: the Bit IR is mapped to the usable
@@ -2307,7 +2310,7 @@ pub fn run_techmap_with(
     if spec.name != Techmap::META.name {
         return Err(unknown_pass(spec, TECHMAP_PASSES));
     }
-    let (opts, patterns) = techmap_options(spec)?;
+    let (opts, patterns, tied_pins) = techmap_options(spec)?;
     let mut env = env("pass.bit");
     if !patterns.is_empty() {
         env.knobs
@@ -2317,6 +2320,7 @@ pub fn run_techmap_with(
         .map_err(|d| fail_in(&mut env, d, "reading synth.dont_use"))?;
     let lib = MatchLib::new(libs, &dont_use)
         .map_err(|d| fail_in(&mut env, d, "reading the usable library"))?;
+    let lib = lib.with_tied_pins(tied_pins);
     // The database of the text: the datapath regions of the case are in it.
     let mut db = Db::from_snapshot(&text.db.snapshot());
     {

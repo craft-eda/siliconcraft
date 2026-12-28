@@ -336,6 +336,8 @@ pub const SYN0546: Code = Code::error("SYN0546");
 pub const SYN0547: Code = Code::error("SYN0547");
 /// The exact passes of the area cover ended at their bound while they still gained.
 pub const SYN0548: Code = Code::note("SYN0548");
+/// The area cover took no tied form because the design has no recorded room for them.
+pub const SYN0549: Code = Code::note("SYN0549");
 
 /// An arithmetic region lost the roles of outputs that nothing reads.
 pub const SYN0918: Code = Code::note("SYN0918");
@@ -1446,6 +1448,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0547,
         summary: "a boundary buffer names a scope its module does not have",
         explanation: "The stage `map` writes one row of the hierarchy record for each boundary buffer that a constraint named, on the scope of the buffer in the scope tree of its module. A buffer of the Bit IR names a scope number that the tree of the module does not have, so no row can be written and the timer would not find the pin. This is a fault of the Bit IR, not of the design. The message names the buffer, the module and the scope. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0549,
+        summary: "the area cover took no tied form because the design has no recorded room for them",
+        explanation: "With `map.tied_pins` at `relaxed` or `room`, the area cover of the stage `map` puts one signal on two inputs of a cell only in a design with room, and the room is the one that the pass `relax_area` of the stage `logic_opt` recorded from its trial map: the worst slack against `logic_opt.relax_area_margin` (`relaxed`) or against `logic_opt.relax_area_regions_margin` (`room`) of the longest clock period. This design has less than the value of the knob asks for, or has no record because the pass made no trial map (the pass is off or not in the pipeline, it had nothing to apply, the constraints have no clock or the timer has no endpoint), so the cover is the one of `map.tied_pins = off`. The message says which. `map.tied_pins = on` takes the forms whatever the room. Severity: note.",
     },
     CodeInfo {
         code: SYN0548,

@@ -378,6 +378,10 @@ fn several_roots_leave_no_top_to_check_and_fail_with_syn0518() {
         .into_iter()
         .map(|(_, _, d)| d)
         .collect();
+    // No `logic_opt` ran here, so no room is recorded and the cover says it takes no tied form.
+    assert_eq!(notes[0].code().as_str(), "SYN0549", "{notes:?}");
+    assert!(notes[0].message.contains("recorded no room"), "{notes:?}");
+    let notes = &notes[1..];
     let codes: Vec<&str> = notes.iter().map(|d| d.code().as_str()).collect();
     assert_eq!(codes, ["SYN0513"], "{notes:?}");
     assert_eq!(
@@ -404,6 +408,10 @@ fn without_the_self_check_several_roots_warn_and_leave_the_top_unset() {
         .into_iter()
         .map(|(_, _, d)| d)
         .collect();
+    // No `logic_opt` ran here, so no room is recorded and the cover says it takes no tied form.
+    assert_eq!(notes[0].code().as_str(), "SYN0549", "{notes:?}");
+    assert!(notes[0].message.contains("recorded no room"), "{notes:?}");
+    let notes = &notes[1..];
     let codes: Vec<&str> = notes.iter().map(|d| d.code().as_str()).collect();
     assert_eq!(codes, ["SYN0005", "SYN0513"], "{notes:?}");
     assert_eq!(

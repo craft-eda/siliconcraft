@@ -567,6 +567,7 @@ fn finish_word(
     t.remove_extension(&sc_synth::SEQ_RELATIONS);
     t.remove_extension(&sc_synth::EQUIV_RECORD);
     t.remove_extension(&sc_synth::CLOCK_GATING);
+    t.remove_extension(&sc_synth::RELAX_AREA);
     t.remove_extension(&sc_word::UNDEF_RECORDS);
     let _ = t.commit("elaborate");
     for d in diags {

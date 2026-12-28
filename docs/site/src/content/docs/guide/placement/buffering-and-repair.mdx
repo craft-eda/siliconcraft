@@ -150,6 +150,7 @@ note[TIM0209]: 1 input ports have neither a driving cell nor an input transition
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
 note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 148.8463168218122 ps, the registered `map.critical_range` of 0.03 times the delay of the worst path
 note[OPT0080]: round 4 of the remap was undone: worst slack -18.888 -> -36.824 ps
+note[SYN0549]: the area cover takes no tied form: map.tied_pins is `room` and the trial map of `relax_area` recorded the room `None`
 note[SYN1604]: pass insert_ties was not compared with its input
 note[PIN0001]: io_edge is not given: the I/O pins go on the die edge, the default of the reference pin placer
 note[PIN0001]: io_min_spacing_tracks is not given: 2 tracks between I/O pins, the default of the reference pin placer
@@ -723,6 +724,7 @@ note[TIM0209]: 1 input ports have neither a driving cell nor an input transition
 note[TIM0509]: 105 pins have minimum pulse width checks, which the timer does not do; they are not checked; first: `q_reg[0]/RESET_B`, `q_reg[1]/RESET_B`, `q_reg[2]/RESET_B`, `q_reg[3]/RESET_B`, `q_reg[4]/RESET_B`, `q_reg[5]/RESET_B`, `q_reg[6]/RESET_B`, `q_reg[7]/RESET_B`, `q_reg[8]/RESET_B`, `q_reg[9]/RESET_B`
 note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.critical = wns_range` is 148.8463168218122 ps, the registered `map.critical_range` of 0.03 times the delay of the worst path
 note[OPT0082]: the remap stopped at `opt.remap_timing.rounds` = 4 with the worst slack -165.255 ps, still improving
+note[SYN0549]: the area cover takes no tied form: map.tied_pins is `room` and the trial map of `relax_area` recorded the room `None`
 note[OPT0080]: round 4 of the remap was undone: worst slack -26.080 -> -176.521 ps
 note[SYN1604]: pass insert_ties was not compared with its input
 note[OPT0015]: `logical_trees`: every sink is taken at its driver and loads are the sum of the pin capacitances

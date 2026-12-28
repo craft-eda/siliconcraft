@@ -244,6 +244,10 @@ pub struct RelaxReport {
     pub need_ps: Option<f64>,
     /// The decision; `None` before the first run.
     pub gate: Option<Gate>,
+    /// How the worst slack of the trial stands to the two margins of the pass
+    /// ([`sc_synth::Room`]); `None` when no trial ran, or it has no timed endpoint or no period.
+    /// The stage `logic_opt` stores it for the stage `map` (`sc_synth::RelaxRecord`).
+    pub room: Option<sc_synth::Room>,
     /// The adder regions of the rule and how many of them have the margin at their own results,
     /// read only when the worst slack of the design is below the margin (both 0 otherwise).
     pub regions_read: u64,
@@ -364,6 +368,10 @@ impl Pass<BitSubject> for RelaxArea<'_> {
         r.period_ps = period;
         r.need_ps = period.map(|p| margin * p);
         r.gate = Some(gate);
+        // The room is read from the plain numbers, so a test fault of the gate does not move it.
+        r.room = worst
+            .zip(period)
+            .map(|(w, p)| sc_synth::Room::of(w, p, margin, knobs.relax_area_regions_margin));
         r.regions_read = read.regions_read;
         r.regions_own_slack = own.len() as u64;
         self.note_gate(env, margin);

@@ -1,0 +1,4 @@
+subject = "feat(map): the area cover may put one signal on two inputs of a cell"
+date = "2026-12-28"
+text = "The area cover of the stage map takes a cell with one signal on two of its inputs in opposite phases when it is smaller than every cell of the function (map.tied_pins, room by default), in a design whose trial map of the pass relax_area has at least 2 % of the longest clock period as worst slack. A bus multiplexer becomes one AND-OR cell a bit and one select inverter. Where the design has that room, the netlist and every stage after synthesis change: the written netlist of synthesis is 0.92 % smaller on ibex.minimal on sky130 at 20000 ps, 1.52 % smaller in the median of five perturbed periods on ASAP7 at 2000 ps and 4.04 % smaller on cv32e40p.default on ASAP7 at 3000 ps. A design below that share (ibex.minimal on ASAP7 at 700 and 1000 ps) is not changed."
+stages = ["synth", "placement", "cts", "routing"]

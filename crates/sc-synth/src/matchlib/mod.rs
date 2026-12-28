@@ -47,7 +47,10 @@ use npn::{Transform, between, canonical, canonical_all, mask};
 /// `vars` of the truth table of its output pin) is fed by leaf `perm[i]`, negated when bit `i`
 /// of `in_neg` is set, and the output is negated when `out_neg` is set. Then
 /// `f(x) = out_neg ^ cell(x[perm[0]] ^ in_neg[0], x[perm[1]] ^ in_neg[1], ...)`. Entries of
-/// `perm` from `k` on are the identity.
+/// `perm` from the input count of the cell on are the identity. A cell of [`MatchLib::matches`]
+/// has `k` inputs and each leaf feeds one. A cell with a tied pair
+/// ([`MatchLib::with_tied_pins`], [`MatchLib::matches_all`] only) has `k + 1` inputs: one leaf
+/// feeds two of them, one plain and one negated.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Match {
     /// The cell.
@@ -70,6 +73,110 @@ struct Member {
     area: f64,
     to_canonical: Transform,
 }
+
+/// A cell of `k + 1` inputs with two of them on one signal in opposite phases, as a function
+/// of `k` variables (cell inputs bridged together, Benini and De Micheli, TODAES 1997, here
+/// with one of the two complemented). An AND-OR-invert of two pairs with one input of each
+/// pair tied this way is the inverting multiplexer.
+#[derive(Clone, Debug)]
+struct Tied {
+    cell: LibCellId,
+    area: f64,
+    /// The variable of the tied function that feeds each input of the cell.
+    var_of: [u8; 6],
+    /// Bit `i` negates input `i` of the cell against its variable: the second pin of the pair.
+    neg: u8,
+    /// From the tied function to the canonical form of its class.
+    to_canonical: Transform,
+}
+
+/// The function of `k - 1` variables of the cell function `bits` of `k` inputs with input `j`
+/// on the complement of input `i` (`i < j`), and the variable of each input. `None` when the
+/// function does not read every variable.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the indices of a truth table: inputs, variables and rows"
+)]
+fn tie_pair(bits: u64, k: u8, i: usize, j: usize) -> Option<(u64, [u8; 6])> {
+    let n = usize::from(k);
+    let mut var_of = [0u8; 6];
+    let mut next = 0u8;
+    for (p, v) in var_of.iter_mut().enumerate().take(n) {
+        if p != j {
+            *v = next;
+            next += 1;
+        }
+    }
+    var_of[j] = var_of[i];
+    let m = n - 1;
+    let mut g = 0u64;
+    for y in 0..1usize << m {
+        let mut z = 0usize;
+        for (p, v) in var_of.iter().enumerate().take(n) {
+            z |= ((y >> v & 1) ^ usize::from(p == j)) << p;
+        }
+        g |= (bits >> z & 1) << y;
+    }
+    let reads_all = (0..m).all(|v| {
+        (0..1usize << m)
+            .filter(|y| y >> v & 1 == 0)
+            .any(|y| g >> y & 1 != g >> (y | 1 << v) & 1)
+    });
+    reads_all.then_some((g, var_of))
+}
+
+/// The tied forms of the usable cells of `classes` that are smaller than every cell of their
+/// class: for each cell of 3 to 6 inputs and each pair of its inputs, the function with the
+/// pair on one variable in opposite phases, kept when it reads every variable and no cell of
+/// its class has an area as small. One form for each cell and class, the first pair in pin
+/// order; a class lists its forms by area, then cell.
+fn tied_forms(
+    classes: &BTreeMap<(u8, u64), Vec<Member>>,
+    cell_tts: &BTreeMap<LibCellId, (u8, u64)>,
+    areas: &[f64],
+) -> BTreeMap<(u8, u64), Vec<Tied>> {
+    let mut out: BTreeMap<(u8, u64), Vec<Tied>> = BTreeMap::new();
+    for (&cell, &(k, bits)) in cell_tts {
+        if !(3..=6).contains(&k) {
+            continue;
+        }
+        let area = areas[cell.index()];
+        for i in 0..usize::from(k) {
+            for j in i + 1..usize::from(k) {
+                let Some((g, var_of)) = tie_pair(bits, k, i, j) else {
+                    continue;
+                };
+                let (canon, to_canonical) = canonical(g, k - 1);
+                let plain = classes
+                    .get(&(k - 1, canon))
+                    .and_then(|v| v.first())
+                    .map_or(f64::INFINITY, |m| m.area);
+                if area + TIED_GAIN_UM2 > plain {
+                    continue;
+                }
+                let forms = out.entry((k - 1, canon)).or_default();
+                if forms.iter().any(|t| t.cell == cell) {
+                    continue;
+                }
+                forms.push(Tied {
+                    cell,
+                    area,
+                    var_of,
+                    neg: 1 << j,
+                    to_canonical,
+                });
+            }
+        }
+    }
+    for v in out.values_mut() {
+        by_area(v, |t| (t.area, t.cell));
+    }
+    out
+}
+
+/// What a tied form must save against the smallest cell of its class to be kept, the tie
+/// tolerance of the cover.
+const TIED_GAIN_UM2: f64 = 1e-9;
 
 /// A cell that is left out of the classes because it is not usable, kept so that a mapper can
 /// say that only such cells would have covered a function.
@@ -221,6 +328,9 @@ pub struct MatchLib {
     multi: MultiIndex,
     /// The canonical forms the matches have searched so far.
     canon: CanonMemo,
+    /// The tied forms of the cells, by class; empty unless [`MatchLib::with_tied_pins`]
+    /// turned them on.
+    tied: BTreeMap<(u8, u64), Vec<Tied>>,
 }
 
 /// The most functions [`CanonMemo`] keeps: a key and a form of 16 bytes each and their share of
@@ -865,6 +975,7 @@ impl MatchLib {
             areas: Vec::new(),
             multi: MultiIndex::new(Vec::new()),
             canon: CanonMemo::default(),
+            tied: BTreeMap::new(),
         }
     }
 
@@ -958,6 +1069,7 @@ impl MatchLib {
             areas,
             multi: MultiIndex::new(multi),
             canon: CanonMemo::default(),
+            tied: BTreeMap::new(),
             classes: f.classes,
             inverter,
             flops: f.flops,
@@ -1085,7 +1197,8 @@ impl MatchLib {
     /// cheapest. Cells in the order of [`MatchLib::matches`], and per cell the wirings in the
     /// order of the search; wirings of one cell that differ only by which of two equal
     /// literals feeds which pin are one entry per distinct (output negation, leaf and
-    /// negation of each input).
+    /// negation of each input). With the tied forms on ([`MatchLib::with_tied_pins`]) the
+    /// cells of `k + 1` inputs that compute the function with one leaf on two inputs follow.
     #[must_use]
     pub fn matches_all(&self, tt: u64, k: u8) -> Vec<Match> {
         if !(1..=6).contains(&k) {
@@ -1095,9 +1208,11 @@ impl MatchLib {
             return Vec::new();
         }
         let (canon, _) = self.canon.form(tt & mask(k), k);
-        let Some(class) = self.classes.get(&(k, canon)) else {
+        let class = self.classes.get(&(k, canon)).map_or(&[][..], Vec::as_slice);
+        let tied = self.tied.get(&(k, canon)).map_or(&[][..], Vec::as_slice);
+        if class.is_empty() && tied.is_empty() {
             return Vec::new();
-        };
+        }
         // The search for every transform costs as much as the one above; only a hit needs it.
         let (_, targets) = canonical_all(tt & mask(k), k);
         let kk = usize::from(k);
@@ -1121,7 +1236,64 @@ impl MatchLib {
                 }
             }
         }
+        for m in tied {
+            let mut seen: BTreeSet<(bool, Vec<(u8, bool)>)> = BTreeSet::new();
+            for target in &targets {
+                let t = between(&m.to_canonical, target, k);
+                let mut perm = Transform::identity().perm;
+                let mut in_neg = 0u8;
+                for (p, slot) in perm.iter_mut().enumerate().take(kk + 1) {
+                    let v = usize::from(m.var_of[p]);
+                    *slot = t.perm[v];
+                    in_neg |= ((t.in_neg >> v ^ m.neg >> p) & 1) << p;
+                }
+                let mut wiring: Vec<(u8, bool)> =
+                    (0..=kk).map(|p| (perm[p], in_neg >> p & 1 == 1)).collect();
+                wiring.sort_unstable();
+                if seen.insert((t.out_neg, wiring)) {
+                    out.push(Match {
+                        cell: m.cell,
+                        perm,
+                        in_neg,
+                        out_neg: t.out_neg,
+                        area: m.area,
+                    });
+                }
+            }
+        }
         out
+    }
+
+    /// The library with the tied forms on or off (off after [`MatchLib::new`]). On,
+    /// [`MatchLib::matches_all`] also gives, for a function of `k` leaves, each cell of
+    /// `k + 1` inputs that computes it with one leaf on two of its inputs in opposite phases,
+    /// when that cell is smaller than every cell of the class of the function. The negated
+    /// leaf is a literal like any other, so the cover prices its inverter once for all its
+    /// readers. [`MatchLib::matches`], [`MatchLib::smallest`] and [`MatchLib::require`] never
+    /// read the tied forms.
+    #[must_use]
+    pub fn with_tied_pins(mut self, on: bool) -> MatchLib {
+        self.tied = if on {
+            tied_forms(&self.classes, &self.cell_tts, &self.areas)
+        } else {
+            BTreeMap::new()
+        };
+        // The signatures are those of the classes and, when on, of the tied forms.
+        self.signatures = self
+            .classes
+            .keys()
+            .chain(self.tied.keys())
+            .map(|&(k, canon)| (k, npn::signature(canon, k)))
+            .collect();
+        self
+    }
+
+    /// The cells that have a tied form, ascending by `LibCellId`; none while the forms are
+    /// off.
+    #[must_use]
+    pub fn tied_cells(&self) -> Vec<LibCellId> {
+        let all: BTreeSet<LibCellId> = self.tied.values().flatten().map(|t| t.cell).collect();
+        all.into_iter().collect()
     }
 
     /// Every cell that some call of [`MatchLib::matches`] can return, by `LibCellId`.
@@ -1429,5 +1601,78 @@ mod tests {
             "the functions past the bound are searched"
         );
         assert_eq!(lib.canon.forms.read().unwrap().len(), 2);
+    }
+
+    /// The value of a match on the rows of its target: the cell function with each input on
+    /// the leaf and in the phase the match names.
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the indices of a truth table: inputs, variables and rows"
+    )]
+    fn table_of(lib: &MatchLib, m: &Match, k: u8) -> u64 {
+        let (n, bits) = lib.cell_function(m.cell).unwrap();
+        let mut f = 0u64;
+        for x in 0..1u64 << k {
+            let mut z = 0u64;
+            for i in 0..usize::from(n) {
+                z |= ((x >> m.perm[i] ^ u64::from(m.in_neg >> i)) & 1) << i;
+            }
+            f |= ((bits >> z ^ u64::from(m.out_neg)) & 1) << x;
+        }
+        f
+    }
+
+    /// With the tied forms on, the two-way multiplexer has a match on a cell of four inputs
+    /// that is smaller than every multiplexer cell, with the select on two inputs in opposite
+    /// phases; every match of every function of a class, tied or not, computes the function;
+    /// off, no cell of another input count is given.
+    #[test]
+    fn a_tied_form_computes_its_function_and_beats_the_cells_of_the_class() {
+        let off = MatchLib::new(&sky130(), &DontUse::none()).unwrap();
+        let on = off.clone().with_tied_pins(true);
+        assert_ne!(on.tied_cells(), []);
+        // Row r: leaf 0 is the select, leaf 1 the value at 1, leaf 2 the value at 0.
+        let mux = 0b1101_1000u64;
+        let plain = off.matches_all(mux, 3);
+        assert!(
+            plain
+                .iter()
+                .all(|m| off.var_pins(m.cell).unwrap().len() == 3)
+        );
+        let all = on.matches_all(mux, 3);
+        assert_eq!(
+            &all[..plain.len()],
+            &plain[..],
+            "the cells of the class come first"
+        );
+        let tied = &all[plain.len()..];
+        assert_ne!(tied, []);
+        let least = plain.iter().map(|m| m.area).fold(f64::INFINITY, f64::min);
+        for m in tied {
+            assert!(m.area < least, "{m:?}");
+            assert_eq!(on.var_pins(m.cell).unwrap().len(), 4);
+            // One leaf on two inputs, in opposite phases; the other two on one each.
+            let mut by_leaf = [Vec::new(), Vec::new(), Vec::new()];
+            for i in 0..4 {
+                by_leaf[usize::from(m.perm[i])].push(m.in_neg >> i & 1);
+            }
+            let mut counts: Vec<usize> = by_leaf.iter().map(Vec::len).collect();
+            counts.sort_unstable();
+            assert_eq!(counts, [1, 1, 2], "{m:?}");
+            let pair = by_leaf.iter().find(|v| v.len() == 2).unwrap();
+            assert_ne!(pair[0], pair[1], "{m:?}");
+        }
+        let mut checked = 0;
+        for (&(k, canon), forms) in &on.tied {
+            assert!(!forms.is_empty());
+            for m in on.matches_all(canon, k) {
+                assert_eq!(table_of(&on, &m, k), canon, "{k} {canon:#x} {m:?}");
+                checked += 1;
+            }
+            let n = off.matches_all(canon, k).len();
+            assert!(on.matches_all(canon, k).len() > n);
+            assert_eq!(on.matches(canon, k), off.matches(canon, k));
+        }
+        assert!(checked > 0);
     }
 }

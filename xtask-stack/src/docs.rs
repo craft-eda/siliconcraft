@@ -2045,6 +2045,7 @@ mod tests {
             ("pdn", "The power grid: supply nets, patterns"),
             ("pin_rules", "The I/O pin geometry and the port rules"),
             ("power_intent", "The power intent of the design"),
+            ("relax_area", "The room for area forms that the pass"),
             ("rtl", "The RTL sources"),
             ("scan", "The scan chain record"),
             (
@@ -2064,7 +2065,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 22);
+        assert_eq!(page.matches("### Extension `").count(), 23);
     }
 
     #[test]

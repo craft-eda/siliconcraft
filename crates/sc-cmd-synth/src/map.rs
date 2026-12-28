@@ -656,6 +656,20 @@ fn record(ctx: &mut Ctx, out: &Mapping) {
     }
 }
 
+/// Whether the area cover takes the tied forms of `map.tied_pins`, for the value `knob` of the
+/// knob and the room `room` that the pass `relax_area` recorded (`None`: no trial map ran).
+/// `off` never, `on` always; `relaxed` only with the gate of `relax_area` met, and `room` also
+/// when the worst slack of the trial is at least `logic_opt.relax_area_regions_margin` of the
+/// period. A design with no record has no measured slack and takes none.
+pub(crate) fn tied_forms_on(knob: &str, room: Option<sc_synth::Room>) -> bool {
+    match knob {
+        "on" => true,
+        "relaxed" => room == Some(sc_synth::Room::Design),
+        "room" => room >= Some(sc_synth::Room::Regions),
+        _ => false,
+    }
+}
+
 impl Command<Ctx> for MapCmd {
     type Params = MapParams;
     type Output = Mapping;
@@ -694,7 +708,7 @@ impl Command<Ctx> for MapCmd {
             "SYN0002", "SYN0005", "SYN0006", "SYN1602", "SYN0506", "SYN0507", "SYN0508", "SYN0509", "SYN0510", "SYN0511", "SYN0512",
             "SYN0513", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0540", "SYN0541",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
-            "SYN0527", "APP1439", "SYN0528", "SYN0542", "SYN0546", "SYN0547", "SYN0548", "SYN1301", "SYN1302", "SYN1303", "SYN1304", "SYN1305", "SYN1306", "SYN1307", "SYN1308", "SYN1309", "CHK0001", "CHK0002", "CHK0101", "CHK0102", "CHK0103", "CHK0104", "BIT0002",
+            "SYN0527", "APP1439", "SYN0528", "SYN0542", "SYN0546", "SYN0547", "SYN0548", "SYN0549", "SYN1301", "SYN1302", "SYN1303", "SYN1304", "SYN1305", "SYN1306", "SYN1307", "SYN1308", "SYN1309", "CHK0001", "CHK0002", "CHK0101", "CHK0102", "CHK0103", "CHK0104", "BIT0002",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -751,7 +765,30 @@ impl Command<Ctx> for MapCmd {
             ));
         };
         let lib = match MatchLib::new(libs, &dont_use) {
-            Ok(l) => l,
+            // The tied forms are for the area cover of the whole design only (a scoped map
+            // covers under arrival and required times), and only in a design with room.
+            Ok(l) => {
+                let room = design
+                    .ext::<sc_synth::RelaxRecord>(&sc_synth::RELAX_AREA)
+                    .and_then(sc_synth::RelaxRecord::room);
+                let tied = tied_forms_on(&map.tied_pins, room);
+                if !tied && map.scope == "all" && map.tied_pins != "off" {
+                    let why = match room {
+                        Some(r) => {
+                            format!("the trial map of `relax_area` recorded the room `{r:?}`")
+                        }
+                        None => "`relax_area` recorded no room (it made no trial map)".to_owned(),
+                    };
+                    ctx.env.emit(Diagnostic::new(
+                        sc_synth::codes::SYN0549,
+                        format!(
+                            "the area cover takes no tied form: map.tied_pins is `{}` and {why}",
+                            map.tied_pins
+                        ),
+                    ));
+                }
+                l.with_tied_pins(map.scope == "all" && tied)
+            }
             Err(diags) => return Err(fail(ctx, diags, "reading the usable library")),
         };
         #[allow(
@@ -914,5 +951,29 @@ impl Command<Ctx> for MapCmd {
             ctx.env.emit(note.clone());
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tied_tests {
+    use sc_synth::Room;
+
+    use super::tied_forms_on;
+
+    /// The gate of `map.tied_pins`: each value of the knob against each room, and a design
+    /// with no record takes the forms only with `on`.
+    #[test]
+    fn the_tied_forms_follow_the_knob_and_the_recorded_room() {
+        let rooms = [
+            None,
+            Some(Room::None),
+            Some(Room::Regions),
+            Some(Room::Design),
+        ];
+        let got = |knob: &str| rooms.map(|r| tied_forms_on(knob, r));
+        assert_eq!(got("off"), [false, false, false, false]);
+        assert_eq!(got("relaxed"), [false, false, false, true]);
+        assert_eq!(got("room"), [false, false, true, true]);
+        assert_eq!(got("on"), [true, true, true, true]);
     }
 }

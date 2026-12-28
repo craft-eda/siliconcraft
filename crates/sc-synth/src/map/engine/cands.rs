@@ -470,13 +470,17 @@ impl CellSet for MatchLib {
             let k = leaves.len();
             let found = memo.all(tt, k as u8, lib);
             for mt in found {
-                // Every matched cell is a combinational cell of `k` variables, each a pin.
-                let pins = lib.var_pins(mt.cell).filter(|p| p.len() == k);
+                // Every matched cell is a combinational cell whose variables are its pins: `k`
+                // of them, or `k + 1` for a tied form, where one leaf feeds two pins.
+                let pins = lib
+                    .var_pins(mt.cell)
+                    .filter(|p| p.len() == k || p.len() == k + 1);
                 debug_assert!(pins.is_some(), "no pins for the matched cell {:?}", mt.cell);
                 let Some(pins) = pins else {
                     continue;
                 };
-                let mut vars: Vec<usize> = (0..k).collect();
+                let n = pins.len();
+                let mut vars: Vec<usize> = (0..n).collect();
                 vars.sort_by_key(|&i| pins[i]);
                 let mut ins = [Lit::FALSE; 6];
                 let mut packed = 0u32;
@@ -486,7 +490,7 @@ impl CellSet for MatchLib {
                     ins[slot] = Lit::new(leaves[leaf], neg);
                     packed |= (keep[leaf] as u32 | u32::from(neg) << 3) << (4 * slot);
                 }
-                let mut key: Vec<u32> = ins[..k].iter().map(|l| l.raw()).collect();
+                let mut key: Vec<u32> = ins[..n].iter().map(|l| l.raw()).collect();
                 key.sort_unstable();
                 let key = (Some(mt.out_neg), key);
                 if seen.contains(&key) {
@@ -497,7 +501,7 @@ impl CellSet for MatchLib {
                     intern(mt.cell),
                     packed,
                     u16::try_from(ci).expect("a node has at most u16::MAX cuts"),
-                    k as u8 | if mt.out_neg { Packed::NEG } else { 0 },
+                    n as u8 | if mt.out_neg { Packed::NEG } else { 0 },
                 ));
             }
         });

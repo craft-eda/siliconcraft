@@ -183,6 +183,18 @@ sc_api::knobs! {
         /// they arrive no later (pass D) or meet the required times (area recovery). A scoped map
         /// takes none, whatever this says.
         multi_output: String = "on", one_of("off", "on"), proposed, experimental, semantic;
+        /// Whether the area cover of the stage `map` may put one signal on two inputs of a cell,
+        /// one of them negated: a cell of `k + 1` inputs then covers a function of `k` signals
+        /// when it is smaller than every cell of that function (an AND-OR-invert of two pairs
+        /// as a two-way multiplexer with the select and its complement). The complement is one
+        /// inverter for all the cells that read it. `off`: never. `relaxed`: only in a design
+        /// that the pass `relax_area` of the stage `logic_opt` found relaxed (the worst slack
+        /// of its trial map is at least `logic_opt.relax_area_margin` of the longest clock
+        /// period). `room`: also when that slack is at least
+        /// `logic_opt.relax_area_regions_margin` of the period. `on`: always. A design for
+        /// which `relax_area` made no trial map takes the forms only with `on`. The trial maps
+        /// and the covers under arrival and required times never take them.
+        tied_pins: String = "room", one_of("off", "relaxed", "room", "on"), literature("Benini and De Micheli, A survey of Boolean matching techniques for library binding, 1997, cell inputs bridged together"), experimental, semantic;
         /// The target stage gain `h_t` of the delay of a match, `p + g*h_t` (fanout of 4). A scoped
         /// map covers at `timing.gain_target` instead (the model of the step, `APP1439` for a
         /// value given).

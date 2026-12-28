@@ -372,6 +372,18 @@ impl Command<Ctx> for LogicOptCmd {
             })
             .collect();
         if entries.is_empty() {
+            // No pass ran, so no trial map: the room of an earlier run is not this run's.
+            let stale = ctx
+                .db
+                .snapshot()
+                .design
+                .ext::<sc_synth::RelaxRecord>(&sc_synth::RELAX_AREA)
+                .is_some();
+            if stale {
+                let mut t = ctx.db.begin();
+                t.remove_extension(&sc_synth::RELAX_AREA);
+                let _ = t.commit("synth.logic_opt");
+            }
             return Ok(LogicOptimisation::default());
         }
         // The second run of `relax_area` numbers its commands on after the first run, which is
@@ -429,6 +441,8 @@ impl Command<Ctx> for LogicOptCmd {
         let mut dissolved: Vec<DpRegionId> = Vec::new();
         let mut steps: Vec<StepReport> = Vec::new();
         let mut ran: u32 = 0;
+        // What the trial map of `relax_area` found; `None` when the pass made no trial.
+        let mut room: Option<sc_synth::Room> = None;
         for &i in &entries {
             ctx.env.job.check()?;
             let (values, occurrence) = ctx.env.pass_knobs_at(&plan, i);
@@ -449,6 +463,7 @@ impl Command<Ctx> for LogicOptCmd {
                     &RewriteRefinement,
                 )?;
                 ran += 1;
+                room = pass.report.room;
                 dissolved.extend(pass.report.ended.iter().copied());
                 lost.extend(pass.report.lost.iter().copied());
                 steps.append(&mut pass.report.steps);
@@ -532,6 +547,20 @@ impl Command<Ctx> for LogicOptCmd {
         if let Err(e) = t.set_extension(work.clone() as Arc<dyn sc_db::Extension>) {
             drop(t);
             return Err(Diagnostic::from(e));
+        }
+        // The room of this run replaces the one of an earlier run; a run with no trial map
+        // leaves none, so the stage `map` never reads the room of another Bit IR.
+        match room {
+            Some(r) => {
+                let rec = Arc::new(sc_synth::RelaxRecord::of(r));
+                if let Err(e) = t.set_extension(rec as Arc<dyn sc_db::Extension>) {
+                    drop(t);
+                    return Err(Diagnostic::from(e));
+                }
+            }
+            None => {
+                t.remove_extension(&sc_synth::RELAX_AREA);
+            }
         }
         // A region that `relax_area` ended or that lost a boundary signal ends here, with
         // its note.

@@ -640,6 +640,15 @@ issues = [103]
 note = "`map.multi_output` (on by default) maps pairs of roots to one multi-output cell, such as an adder; adders that the logic optimisation rewrites are not found."
 
 [[capability]]
+guide = "synthesis/mapping#how-the-mapper-chooses-cells"
+name = "Cells with two inputs on one signal"
+need = "Cover a function with a larger cell that has one signal on two of its inputs, one of them complemented, when that is smaller: a bus multiplexer as one AND-OR-invert cell a bit with one shared select inverter"
+reference = "Boolean matching with bridged inputs"
+status = "done"
+issues = []
+note = "`map.tied_pins` (`room` by default) lets the area cover of `map` stage take a cell with one leaf on two inputs in opposite phases when it is smaller than every cell of the function, in a design that the pass `relax_area` found to have room; the complemented leaf is one inverter for all the cells that read it."
+
+[[capability]]
 guide = "synthesis/mapping#after-mapping"
 name = "Re-optimisation of the mapped netlist"
 need = "Mapped-area recovery after mapping"
