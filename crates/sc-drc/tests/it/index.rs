@@ -1,7 +1,7 @@
 //! The region index: queries against a brute-force scan, the size of the keys and the thread
 //! count.
 
-use sc_core::geom::Rect;
+use sc_core::geom::{Point, Rect};
 use sc_drc::index::{Bins, Index, Item, ItemKind, meets};
 use sc_drc::shape::rect;
 
@@ -101,6 +101,52 @@ fn an_empty_index_and_a_layer_without_items_answer_nothing() {
     assert_eq!(ix.query(2, area()), vec![one]);
     assert_eq!(ix.query(1, area()), Vec::<Item>::new());
     assert_eq!(ix.query(7, area()), Vec::<Item>::new());
+}
+
+#[test]
+fn an_inverted_rectangle_answers_nothing() {
+    let all = items(20_000);
+    let mut ix = Index::build(all.clone(), area(), &[1, 1, 1, 1]).unwrap();
+    // One item in the grid and one on a layer without a grid, both added after the build.
+    for layer in [0, 9] {
+        ix.add(Item {
+            layer,
+            rect: area(),
+            kind: ItemKind::Shape(20_000),
+        });
+    }
+    let bins = Bins::build(
+        all.len(),
+        |i| (all[i].layer, all[i].rect),
+        area(),
+        &[1, 1, 1, 1],
+    )
+    .unwrap();
+    let inverted = |x0, y0, x1, y1| Rect {
+        lo: Point { x: x0, y: y0 },
+        hi: Point { x: x1, y: y1 },
+    };
+    // Inverted in x, in y and in both, far apart and by one unit (inside one bin).
+    for q in [
+        inverted(4000, 1000, 1000, 4000),
+        inverted(1000, 4000, 4000, 1000),
+        inverted(4000, 4000, 1000, 1000),
+        inverted(2501, 1000, 2500, 4000),
+        inverted(1000, 2501, 4000, 2500),
+    ] {
+        for layer in [0, 1, 2, 3, 9] {
+            assert_eq!(
+                ix.query(layer, q),
+                Vec::<Item>::new(),
+                "layer {layer} {q:?}"
+            );
+            assert_eq!(
+                bins.candidates(layer, q),
+                Vec::<u32>::new(),
+                "layer {layer} {q:?}"
+            );
+        }
+    }
 }
 
 #[test]
