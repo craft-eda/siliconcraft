@@ -427,16 +427,16 @@ sc_api::knobs! {
         /// keeps its value (the method of the clock gating of ABC, `cgt`). Found enables join
         /// the keys of the groups, so the width, the sharing and the classes count them. Off, the
         /// pass does not search.
-        hold: bool = false, any, proposed, experimental, semantic;
+        hold: bool = true, any, measured("corpus synthesis at sky130, 21 designs, docs/design/frontend-and-synthesis/clock-gating"), experimental, semantic;
         /// The most logic levels from the inputs of a node of the data cone of a flop that the
         /// search takes as a candidate hold condition (`nLevelMax` of `cgt`).
-        hold_levels: i64 = 25, range(1, 1_000_000), proposed, experimental, semantic;
+        hold_levels: i64 = 25, range(1, 1_000_000), literature("ABC, src/opt/cgt/cgtCore.c, Cgt_SetDefaultParams (nLevelMax = 25), berkeley-abc/abc as read at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc"), experimental, semantic;
         /// The most candidate nodes the search tries for one flop bit; a bit over it is skipped
         /// and counted (`nCandMax` of `cgt`, which does not enforce it).
-        hold_candidates: i64 = 1000, range(1, 1_000_000), proposed, experimental, semantic;
+        hold_candidates: i64 = 1000, range(1, 1_000_000), literature("ABC, src/opt/cgt/cgtCore.c, Cgt_SetDefaultParams (nCandMax = 1000), berkeley-abc/abc as read at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc"), experimental, semantic;
         /// The SAT conflicts the search spends on one candidate (`nConfMax` of `cgt`). A
         /// candidate that is not decided is dropped and counted.
-        hold_conflicts: i64 = 10, range(1, 1_000_000_000), proposed, experimental, semantic;
+        hold_conflicts: i64 = 10, range(1, 1_000_000_000), literature("ABC, src/opt/cgt/cgtCore.c, Cgt_SetDefaultParams (nConfMax = 10), berkeley-abc/abc as read at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc"), experimental, semantic;
     }
 }
 

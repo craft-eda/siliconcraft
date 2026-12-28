@@ -249,8 +249,10 @@ fn a_second_run_adds_no_gate() {
     let epoch = c.db.snapshot().epoch;
     let second = gate(&reg, &mut c).unwrap();
     assert_eq!(second["gates"], 0, "{second}");
-    // The five gated flops have a gate output as their clock and no enable.
-    assert_eq!(second["classes"]["no_enable"], 5, "{second}");
+    // The five gated flops have a gate output as their clock and no enable. The hold search
+    // runs by default and finds no condition for them, so they are counted as "no hold".
+    assert_eq!(second["classes"]["no_hold"], 5, "{second}");
+    assert_eq!(second["classes"]["no_enable"], 0, "{second}");
     assert!(bit_of(&c).content_eq(&after_first));
     // The record of the classes is new; a third run with the same classes commits nothing.
     assert_ne!(c.db.snapshot().epoch, epoch);
