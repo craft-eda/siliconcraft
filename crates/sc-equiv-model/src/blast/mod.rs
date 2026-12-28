@@ -555,6 +555,17 @@ fn comb_inner(
         };
         if let Some(f) = fills.as_deref_mut() {
             f.own(&n.op, &args, rules, aig, &mut bits)?;
+            if let Op::Add | Op::Sub | Op::Neg | Op::Mul | Op::Div { .. } | Op::Mod { .. } = n.op {
+                let root = fuse_plan.roots.get(&i).map(|r| r.low);
+                let built = root.or(fuse_plan.cut.get(&i).copied());
+                f.arith(
+                    &args,
+                    rules,
+                    aig,
+                    &mut bits,
+                    built.unwrap_or(width as usize),
+                );
+            }
         }
         if !matches!(n.op, Op::Tristate { .. } | Op::Resolve | Op::Undriven)
             && let Some(d) = drive_through(&n.op, &n.args, &values, &drives, width)

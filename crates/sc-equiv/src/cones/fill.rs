@@ -17,7 +17,14 @@
 //! of a gate above the undefined bit (a port of a module), or the one that agrees with such a gate when
 //! every undefined bit and every free value is 0, and when all are 1 ([`Nets`],
 //! [`Choice::find_nets`]). A claim holds for each of the free values, so the value of gold can read them:
-//! they are inputs like those of the design. A place with such a signal has no other form.
+//! they are inputs like those of the design. A place with such a signal has no other form. The bits of a
+//! place are a word, and so are the free values of an array read, so of several signals that agree the
+//! one of the word that fits the other bits comes first ([`Choice::in_words`]).
+//!
+//! The result of an arithmetic op with an undefined operand ([`Kind::Arith`]) has an input that flips the
+//! bit. It keeps what the circuit gives (the input is 0) as long as no signal of the implementation makes
+//! more signals match. To find these signals the bits are set to 0 and to 1 as a whole, in a second pair of
+//! simulations.
 //!
 //! First one form is tried for every place, so places that are read together are right together.
 //! Then the places are judged one by one, in the order of how many places are below them: those
@@ -29,15 +36,15 @@
 //! alone. The matches grow with every step that counts, so a level ends by itself, and at its end each
 //! place has the value that is best for it or one whose change was tried and does not pay.
 //!
-//! Cost: up to 7 simulations, 3 more when the implementation has free values, and for each level of
-//! places that read each other one for each round or change that is tried ([`TRIALS`] at most), of
+//! Cost: up to 7 simulations, 3 more when the implementation has free values and 2 more for arithmetic on
+//! undefined words then, and for each level of places that read each other one for each round or change that is tried ([`TRIALS`] at most), of
 //! [`WORDS`] words of the logic that the points read, each word a task. For each round each place and form
 //! has at most [`WINDOW`] gates (each bit and signal of a place of at most [`EACH_BIT`] bits that takes
 //! signals of the netlist). Rounds grow with the places that meet, not with the design. Memory: the words of
 //! every variable, twice while a change is tried; for each thread one window; and the windows of
 //! [`PART`] places that change. A design without an open claim pays nothing. Two parts are serial: the
-//! table of the signals of the implementation, with one lookup for each signal that reads a free value, and
-//! the choice of the places that do not meet, with one lookup for each gate in the windows of the places
+//! table of the signals of the implementation, with one pass over its gates and one lookup for each signal that
+//! reads a free value, and the choice of the places that do not meet, with one lookup for each gate in the windows of the places
 //! that change. The judgement that finds these places visits the same gates for each form of every
 //! place, in parallel.
 
@@ -78,6 +85,10 @@ enum Form {
     Last,
     /// What the netlist has there: for each bit the signal of [`Nets::of`] that [`Forms::pick`] says.
     Net,
+    /// The input for which the bit of an arithmetic result is 0, for [`Choice::find_nets`].
+    Off,
+    /// The input for which it is 1.
+    On,
 }
 
 /// The forms in the order they are tried: the earlier one wins a tie.
@@ -93,6 +104,12 @@ const FORMS: [Form; 7] = [
 
 /// The signals of the netlist that are tried for one bit, at most.
 const NETS: usize = 8;
+
+/// The signals that may agree with one gate and are looked at for one bit ([`Choice::in_words`]), at most.
+const FOUND: usize = 32;
+
+/// The position of no signal: a bit of an arithmetic result keeps what the circuit gives.
+const KEEP: u8 = u8::MAX;
 
 /// The gates above an undefined bit in which the search for its signal looks, at most.
 const CLIMB: usize = 512;
@@ -115,6 +132,9 @@ const PART: usize = 4096;
 
 /// No undefined bit.
 const NONE: u32 = u32::MAX;
+
+/// More than one free value.
+const SEVERAL: u32 = u32::MAX - 1;
 
 /// The signals of the netlist that a value can name.
 ///
@@ -168,6 +188,22 @@ impl Forms {
         Forms::all(step, Some(Form::Zero))
     }
 
+    /// Every undefined bit is `one`; the bits of the arithmetic results too with `arith`, else they are what
+    /// the circuit gives.
+    fn ends(step: &Step, one: bool, arith: bool) -> Forms {
+        let mut out = Forms::all(step, Some(if one { Form::One } else { Form::Zero }));
+        for (f, p) in out.form.iter_mut().zip(&step.fills.places) {
+            if p.kind == Kind::Arith {
+                *f = Some(match (arith, one) {
+                    (false, _) => Form::Zero,
+                    (true, false) => Form::Off,
+                    (true, true) => Form::On,
+                });
+            }
+        }
+        out
+    }
+
     /// The signal of the undefined bit `bit` under [`Form::Net`], 0 without one.
     fn net(&self, bit: u32) -> Lit {
         let n = self.pick[bit as usize];
@@ -193,7 +229,15 @@ impl Forms {
         let rows = |f: &mut dyn FnMut(Lit)| rows_of(place, bit).0.into_iter().for_each(f);
         match self.form[p] {
             Some(Form::Zero | Form::One) => {}
-            Some(Form::Net) => f(self.net(self.at[v as usize])),
+            Some(Form::Net) => {
+                let k = self.at[v as usize];
+                let has = self.nets.get(k, self.pick[k as usize]).is_some();
+                f(self.net(k));
+                if place.kind == Kind::Arith && has {
+                    rows(f);
+                }
+            }
+            Some(Form::Off | Form::On) => rows(f),
             Some(form) if !fits(place, form) => {}
             Some(Form::First) => rows_of(place, bit)
                 .0
@@ -218,7 +262,17 @@ impl Forms {
     fn value<L: Logic>(&self, step: &Step, v: u32, logic: &mut L, vals: &[L::V]) -> Option<L::V> {
         let (p, place, bit) = self.place(step, v)?;
         Some(match self.form[p]? {
-            Form::Net => get(logic, vals, self.net(self.at[v as usize])),
+            Form::Net => {
+                let k = self.at[v as usize];
+                let net = get(logic, vals, self.net(k));
+                let has = self.nets.get(k, self.pick[k as usize]).is_some();
+                if place.kind != Kind::Arith || !has {
+                    return Some(net);
+                }
+                let own = get(logic, vals, place.rows[0].1[bit as usize]);
+                let not = logic.not(&own);
+                logic.mux(&net, &not, &own)
+            }
             form => build(place, bit, form, logic, vals),
         })
     }
@@ -271,7 +325,7 @@ fn rows_of(p: &Place, bit: u32) -> (Vec<Lit>, bool) {
             .filter(|r| r.0 >= u64::from(bit))
             .map(|r| (r.0 - u64::from(bit), r.1[0]))
             .collect(),
-        Kind::Read | Kind::Arm | Kind::Const => p
+        Kind::Read | Kind::Arm | Kind::Const | Kind::Arith => p
             .rows
             .iter()
             .filter_map(|(k, r)| Some((*k, *r.get(bit as usize)?)))
@@ -284,13 +338,16 @@ fn rows_of(p: &Place, bit: u32) -> (Vec<Lit>, bool) {
 
 /// Whether a form says something of its own for this place.
 fn fits(p: &Place, f: Form) -> bool {
+    if p.kind == Kind::Arith {
+        return matches!(f, Form::Zero | Form::Off | Form::On);
+    }
     match f {
         Form::Zero | Form::One => true,
         Form::First | Form::Last => !p.rows.is_empty() && p.kind != Kind::Slice,
         Form::Tree | Form::LowElse0 | Form::LowElse1 => {
             matches!(p.kind, Kind::Read | Kind::Slice) && !p.rows.is_empty() && rows_of(p, 0).1
         }
-        Form::Net => false,
+        Form::Net | Form::Off | Form::On => false,
     }
 }
 
@@ -309,7 +366,8 @@ fn build<L: Logic>(p: &Place, bit: u32, form: Form, g: &mut L, vals: &[L::V]) ->
     match form {
         Form::Zero | Form::Net => zero,
         Form::One => g.constant(true),
-        Form::First => one_of(g, rows.first()).unwrap_or(zero),
+        Form::On => one_of(g, rows.first()).map_or(zero, |x| g.not(&x)),
+        Form::First | Form::Off => one_of(g, rows.first()).unwrap_or(zero),
         Form::Last => one_of(g, rows.last()).unwrap_or(zero),
         Form::Tree | Form::LowElse0 | Form::LowElse1 => {
             let pad = (form != Form::Tree).then(|| g.constant(form == Form::LowElse1));
@@ -403,6 +461,8 @@ struct Choice<'a> {
     /// The keys of the signals of the netlist, sorted.
     table: Vec<u64>,
     nets: Arc<Nets>,
+    /// The gates of gold that count, by variable: those of `gold`.
+    counts: Vec<bool>,
     /// [`WINDOW`], and less in a test.
     window: usize,
 }
@@ -508,15 +568,25 @@ impl Choice<'_> {
         let (barred, free) = (reads(&barred), reads(&own));
         let may = (1..free.len()).filter(|v| free[*v] && !barred[*v]);
         let may: Vec<u32> = may.map(number).collect();
-        let all = |one: bool| {
-            let form = if one { Form::One } else { Form::Zero };
+        let all = |one: bool, arith: bool| {
             let fixed = |v: u32| own[v as usize].then_some(one);
-            self.simulate(&Forms::all(step, Some(form)), &fixed)
+            self.simulate(&Forms::ends(step, one, arith), &fixed)
         };
         let of_var = |sim: &Sim| map_range(own.len(), |v| Seen::of(&sim.row(number(v))));
-        let (zeros, ones) = (of_var(&all(false)?), of_var(&all(true)?));
-        let both: Vec<Option<(u64, bool)>> = map_range(own.len(), |v| zeros[v].with(ones[v]));
-        drop((zeros, ones));
+        let both = |arith: bool| -> Result<Vec<Option<(u64, bool)>>, Diagnostic> {
+            let (zeros, ones) = (of_var(&all(false, arith)?), of_var(&all(true, arith)?));
+            Ok(map_range(own.len(), |v| zeros[v].with(ones[v])))
+        };
+        let is_arith = |k: u32| {
+            let b = &step.fills.bits[k as usize];
+            step.fills.places[b.place as usize].kind == Kind::Arith
+        };
+        let set = if bits.iter().flatten().any(|k| is_arith(*k)) {
+            both(true)?
+        } else {
+            Vec::new()
+        };
+        let both = both(false)?;
         let any = of_var(&self.simulate(&Forms::zero(step), &|_| None)?);
         let mut table: Table = BTreeMap::new();
         for v in may {
@@ -526,7 +596,7 @@ impl Choice<'_> {
                 // that have nothing to add, for example.
                 let any = any[v as usize];
                 let any = (any.key, any.phase != p);
-                if of.len() <= NETS && of.iter().all(|x| x.1 != any) {
+                if of.len() <= FOUND && of.iter().all(|x| x.1 != any) {
                     of.push((Lit::new(v, p), any));
                 }
             }
@@ -549,10 +619,16 @@ impl Choice<'_> {
                 named.entry(gold.var()).or_insert(same);
             }
         }
+        let words = self.single_free(&out.first);
         let found = try_map(bits, |_, bits| {
-            let var = |b: &u32| step.fills.bits[*b as usize].var.var();
-            let of = |b: &u32| self.climb(&both, (&table, &named), var(b));
-            Ok(bits.iter().map(of).collect::<Vec<_>>())
+            let of = |b: &u32| {
+                let out = step.fills.bits[*b as usize].out;
+                let both = if is_arith(*b) { &set } else { &both };
+                self.climb(both, (&table, &named), out)
+            };
+            let mut found: Vec<Vec<Lit>> = bits.iter().map(of).collect();
+            self.in_words(bits, &words, &mut found);
+            Ok(found)
         })?;
         for (p, (bits, found)) in bits.iter().zip(found).enumerate() {
             for (b, nets) in bits.iter().zip(found) {
@@ -566,6 +642,64 @@ impl Choice<'_> {
         Ok(out)
     }
 
+    /// For each variable that the netlist reads the position of the one free value that it reads.
+    /// [`NONE`] without one, [`SEVERAL`] with more.
+    fn single_free(&self, net: &[bool]) -> Vec<u32> {
+        let step = self.step;
+        let mut of = vec![NONE; net.len()];
+        for l in &step.free {
+            if let Some(Node::Input(k)) = step.aig.node(l.var()) {
+                of[l.var() as usize] = number(k);
+            }
+        }
+        for v in (1..net.len()).filter(|v| net[*v]) {
+            if let Some(Node::And(a, b)) = step.aig.node(number(v)) {
+                of[v] = match [a, b].map(|l| of[l.var() as usize]) {
+                    [NONE, x] | [x, NONE] => x,
+                    [x, y] if x == y => x,
+                    _ => SEVERAL,
+                };
+            }
+        }
+        of
+    }
+
+    /// Puts the signals `found` for the bits of one place in the order they are tried, and keeps [`NETS`] of each.
+    ///
+    /// The patterns do not tell apart signals that are 0 but for their free value in nearly all states, like
+    /// the "is a zero" of two operands. The place is a word, and the implementation has a word of free
+    /// values there: their inputs were made one after the other. So of the words that the signals of all
+    /// bits name, the one that the most bits have comes first, and among these the one with the most signals.
+    fn in_words(&self, bits: &[u32], free: &[u32], found: &mut [Vec<Lit>]) {
+        // The input of bit 0 of the word that a signal is a bit of.
+        let word = |b: u32, l: Lit| match free[l.var() as usize] {
+            NONE | SEVERAL => None,
+            k => k.checked_sub(self.step.fills.bits[b as usize].bit),
+        };
+        // For each word its bits and its signals.
+        let mut votes: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+        for (b, nets) in bits.iter().zip(&*found) {
+            let mut words: Vec<u32> = nets.iter().filter_map(|l| word(*b, *l)).collect();
+            words.sort_unstable();
+            for same in words.chunk_by(|a, b| a == b) {
+                let v = votes.entry(same[0]).or_default();
+                *v = (v.0 + 1, v.1 + same.len());
+            }
+        }
+        let best = votes.into_iter().max_by_key(|(w, n)| (*n, Reverse(*w)));
+        let best = best.filter(|(_, n)| n.0 > 1).map(|(w, _)| w);
+        for (b, nets) in bits.iter().zip(found) {
+            // The nearest gate to the bit is the last one.
+            let at = nets
+                .iter()
+                .rposition(|l| best.is_some() && word(*b, *l) == best);
+            if let Some(at) = at {
+                nets[..=at].rotate_right(1);
+            }
+            nets.truncate(NETS);
+        }
+    }
+
     /// The signals of the netlist that variable `v` can be, each complemented when it has to be: one that
     /// has the name of a gate above `v`, or else those of `table` that agree with one. `both` has the key
     /// of each variable for the table.
@@ -574,18 +708,18 @@ impl Choice<'_> {
     /// complement, and `v` is seen through it alone, so the choice of `v` is right when the gate has the
     /// value of the signal. The highest gate comes first: it has all arms of the choices that `v` goes
     /// through, and near `v` the reads of two tables with one index are alike. The undefined bits of
-    /// all these arms take one signal then. A gate with more than [`NETS`] signals says too little.
+    /// all these arms take one signal then. A gate with more than [`FOUND`] signals says too little.
     fn climb(
         &self,
         both: &[Option<(u64, bool)>],
         (table, named): (&Table, &BTreeMap<u32, Lit>),
-        bit: u32,
+        bit: Lit,
     ) -> Vec<Lit> {
         let mut found: Vec<Lit> = Vec::new();
         let mut name = None;
         // Whether the gate follows the complement of the bit.
-        let mut inverted = false;
-        let mut at = bit;
+        let mut inverted = bit.is_negated();
+        let mut at = bit.var();
         for _ in 0..CLIMB {
             if let Some(l) = named.get(&at) {
                 name = Some(if inverted { !*l } else { *l });
@@ -601,7 +735,7 @@ impl Choice<'_> {
             inverted ^= if a.var() == at { a } else { b }.is_negated();
             at = *up;
             if let Some((key, phase)) = both[at as usize]
-                && let Some(of) = table.get(&key).filter(|of| of.len() <= NETS)
+                && let Some(of) = table.get(&key).filter(|of| of.len() <= FOUND)
             {
                 let own = |l: Lit| if inverted == phase { l } else { !l };
                 // In reverse, as the list is turned at the end.
@@ -613,7 +747,7 @@ impl Choice<'_> {
         }
         let mut out: Vec<Lit> = Vec::new();
         for l in found.into_iter().rev() {
-            if out.len() < NETS && !out.contains(&l) {
+            if out.len() < FOUND && !out.contains(&l) {
                 out.push(l);
             }
         }
@@ -698,6 +832,8 @@ impl Choice<'_> {
     fn judge_nets(&self, sim: &Sim, bits: &[u32], now: &Forms) -> Option<(Vec<u8>, Weighed)> {
         let start: Vec<u8> = bits.iter().map(|b| now.pick[*b as usize]).collect();
         let row = |b: u32, n: u8| self.net_row(sim, b, n);
+        let keeps = bits.iter().any(|b| self.arith(*b).is_some());
+        let keep = || keeps.then_some(KEEP);
         let rows = |picks: &[u8]| self.net_rows(sim, bits, picks);
         let most = |b: &u32| u8::try_from(self.nets.of[*b as usize].len()).unwrap_or(u8::MAX);
         let mut picks = start.clone();
@@ -705,13 +841,20 @@ impl Choice<'_> {
             let last = |b: &u32| most(b).saturating_sub(1);
             bits.iter().map(|b| n.min(last(b))).collect()
         });
-        let options: Vec<Vec<u8>> = std::iter::once(picks.clone()).chain(words).collect();
+        let options: Vec<Vec<u8>> = std::iter::once(picks.clone())
+            .chain(words)
+            .chain(keep().map(|k| vec![k; bits.len()]))
+            .collect();
         let values: Vec<Vec<Row>> = options.iter().map(|o| rows(o)).collect();
         picks.clone_from(&options[self.weigh(sim, bits, &values).best]);
         // Each turn has the rows of the whole place, so a wide one keeps the common position.
         let each = if bits.len() > EACH_BIT { &[] } else { bits };
-        for (k, b) in each.iter().enumerate().filter(|(_, b)| most(b) > 1) {
-            let options = std::iter::once(picks[k]).chain(0..most(b));
+        for (k, b) in each
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| most(b) > u8::from(!keeps))
+        {
+            let options = std::iter::once(picks[k]).chain(0..most(b)).chain(keep());
             let options: Vec<u8> = options.collect();
             let with = |n: &u8| {
                 let mut all = rows(&picks);
@@ -728,7 +871,19 @@ impl Choice<'_> {
 
     /// The values of signal `n` of the undefined bit `bit`, 0 without one.
     fn net_row(&self, sim: &Sim, bit: u32, n: u8) -> Row {
-        sim.get(self.nets.get(bit, n).unwrap_or(Lit::FALSE))
+        let Some(net) = self.nets.get(bit, n) else {
+            return [0; WORDS];
+        };
+        let net = sim.get(net);
+        let own = self.arith(bit).map_or([0; WORDS], |l| sim.get(l));
+        std::array::from_fn(|w| net[w] ^ own[w])
+    }
+
+    /// What the circuit gives for the undefined bit `bit` when it is one of an arithmetic result.
+    fn arith(&self, bit: u32) -> Option<Lit> {
+        let b = &self.step.fills.bits[bit as usize];
+        let p = &self.step.fills.places[b.place as usize];
+        (p.kind == Kind::Arith).then(|| p.rows[0].1[b.bit as usize])
     }
 
     /// The values of the undefined bits `bits` with the signals at `picks`.
@@ -775,7 +930,7 @@ impl Choice<'_> {
             .iter()
             .flatten()
             .map(|x| x.0)
-            .filter(|v| *v < stop)
+            .filter(|v| *v < stop && self.counts[*v as usize])
             .collect();
         all.sort_unstable();
         all.dedup();
@@ -970,13 +1125,42 @@ fn prepare<'a>(
         readers: Readers::new(n, |f| gate_reads(&step.aig, f)),
         table: Vec::new(),
         nets: Arc::default(),
+        counts: Vec::new(),
         window,
     };
     c.nets = Arc::new(c.find_nets(&of, net)?);
     now.nets = c.nets.clone();
+    // Where an undefined bit takes a signal, the gates that see it alone say little: `outside and v` has a
+    // partner for each free value `v` behind a table with this index. What is read in more places than one
+    // tells the values apart, and so does what is compared.
+    if c.nets.has.contains(&true) {
+        let mut roots = vec![false; n];
+        for l in { step.compares.iter().map(|c| c.gold) }.chain(step.gold.iter().map(|g| g.next)) {
+            roots[l.var() as usize] = true;
+        }
+        let one = |v: &u32| {
+            let is_gold = |u: &&u32| c.live[**u as usize] && **u <= step.gold_end;
+            c.readers.of(*v).iter().filter(is_gold).take(2).count() == 1
+        };
+        c.gold = c
+            .gold
+            .iter()
+            .copied()
+            .filter(|v| roots[*v as usize] || !one(v))
+            .collect();
+    }
+    c.counts = vec![false; n];
+    for v in &c.gold {
+        c.counts[*v as usize] = true;
+    }
     for (form, has) in now.form.iter_mut().zip(&c.nets.has) {
         if *has {
             *form = Some(Form::Net);
+        }
+    }
+    for (p, k) in now.pick.iter_mut().zip(0..) {
+        if c.arith(k).is_some() {
+            *p = KEEP;
         }
     }
     let sim = c.simulate(&now, &|_| None)?;
@@ -1429,6 +1613,7 @@ mod tests {
 
     use std::collections::BTreeMap;
 
+    use sc_equiv_model::blast::fill::Bit;
     use sc_equiv_model::ir::{
         Bit4, Bits4, Conn, DeclName, Dir, Edge as ClockEdge, Inst, InstTarget, Level, Model,
         Module, ModuleId, Node as Op1, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
@@ -1557,7 +1742,13 @@ mod tests {
     /// constants; and what the search did.
     fn ones(step: &Step, seed: u64, window: usize) -> (Vec<bool>, Search) {
         let (forms, search) = choose(step, &|_| None, seed, window).unwrap();
-        let bits = step.fills.bits.iter();
+        // The results of the sums and products have no signal here, so they keep what the circuit gives.
+        let is_arith = |b: &&Bit| step.fills.places[b.place as usize].kind == Kind::Arith;
+        assert!(
+            { step.fills.bits.iter().filter(is_arith) }
+                .all(|b| forms.form[b.place as usize] == Some(Form::Zero))
+        );
+        let bits = step.fills.bits.iter().filter(|b| !is_arith(b));
         let one = bits.map(|b| match forms.form[b.place as usize].unwrap() {
             Form::Zero => false,
             Form::One => true,
@@ -1631,7 +1822,7 @@ mod tests {
                 // The places of the two reads. Gold reads the constants behind them nowhere else.
                 assert!(of(1).iter().zip(of(3)).all(|(p, q)| *p != q), "{seed}");
                 let settled = Search {
-                    trials: 2,
+                    trials: 1,
                     unsettled: 0,
                 };
                 assert_eq!(search, settled, "{first} {seed}");
@@ -1680,7 +1871,7 @@ mod tests {
             })
         };
         let step = step_of(&side(true), &side(false));
-        for window in 24..64 {
+        for window in 28..80 {
             let (one, search) = ones(&step, 7, window);
             assert!(one[0] != one[1], "{one:?} {window}");
             // The round and each of the two alone. The one that stays 0 is still better at 1 near by.
@@ -1718,7 +1909,7 @@ mod tests {
             })
         };
         let step = step_of(&side(true), &side(false));
-        for window in 80..160 {
+        for window in 90..220 {
             let (one, search) = ones(&step, 7, window);
             assert_eq!(one, [true, true, false], "{window}");
             // `p`, `q`, and `p` again.
@@ -1794,6 +1985,153 @@ mod tests {
             b.node(Op::Concat, &[p, m, r], 12)
         });
         let step = step_of(&gold, &imp);
+        equal_everywhere(&step, &RegisterMap::empty(&step));
+    }
+
+    /// Five reads of words with four bits. Two bits of each row are 1 for one value of 20 bits only, so the
+    /// patterns do not see that they differ, and the free values behind them are alike too: the ten bits have one
+    /// key. The other two bits say which word the free values are of.
+    #[test]
+    fn bits_that_look_alike_take_the_free_values_of_one_word() {
+        let side = |gold: bool| {
+            design(|b, i, d| {
+                let all = b.node(Op::Concat, d, 20);
+                let rare = [Op::RedAnd, Op::RedNor].map(|op| b.node(op, &[all], 1));
+                let words: Vec<SigId> = (0..5)
+                    .map(|k| {
+                        let bit = |b: &mut B, w: usize, lo| {
+                            b.node(Op::Slice { lo, width: 1 }, &[d[w % 5]], 1)
+                        };
+                        let rows: Vec<SigId> = (0..5)
+                            .map(|row| {
+                                let (p, q) = (bit(b, row + k, 0), bit(b, row + k, 1));
+                                b.node(Op::Concat, &[p, rare[0], rare[1], q], 4)
+                            })
+                            .collect();
+                        let last = if gold {
+                            x(b, 4)
+                        } else {
+                            b.node(Op::Free, &[], 4)
+                        };
+                        read(b, i, &rows, &[0, 1, 2, 3, 4], last)
+                    })
+                    .collect();
+                // The implementation makes the sums in another order.
+                let first = words[0];
+                words[1..].iter().fold(first, |s, w| {
+                    let both = if gold { [s, *w] } else { [*w, s] };
+                    b.node(Op::Mul, &both, 4)
+                })
+            })
+        };
+        let step = step_of(&side(true), &side(false));
+        for seed in 1..=8 {
+            let (forms, search) = choose(&step, &|_| None, seed, WINDOW).unwrap();
+            assert_eq!(search.unsettled, 0, "{seed}");
+            // The inputs of the free values, by the word of gold that takes them.
+            let mut words: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+            for (b, k) in step.fills.bits.iter().zip(0..) {
+                let is_read = step.fills.places[b.place as usize].kind == Kind::Read;
+                let live = view::reached(&step, std::iter::once(forms.net(k)));
+                let free = step.free.iter().map(|l| l.var());
+                let of: Vec<u32> = free.filter(|v| live[*v as usize]).collect();
+                if is_read {
+                    assert_eq!(of.len(), 1, "{seed}");
+                    words.entry(b.place).or_default().push(of[0]);
+                }
+            }
+            assert_eq!(words.len(), 5);
+            for w in words.values() {
+                assert!(w.windows(2).all(|p| p[1] == p[0] + 1), "{words:?} {seed}");
+            }
+        }
+        equal_everywhere(&step, &RegisterMap::empty(&step));
+    }
+
+    /// The gate that alone sees an undefined bit does not count where the bit can take a signal: `outside and v`
+    /// has a partner for each free value behind a table with this index. What is compared counts, and against
+    /// a netlist, which has no free value, every gate does.
+    #[test]
+    fn a_gate_that_alone_sees_a_bit_does_not_choose_its_signal() {
+        let side = |gold: bool, free: bool| {
+            design(|b, i, d| {
+                let last = match (gold, free) {
+                    (true, _) => x(b, 4),
+                    (_, true) => b.node(Op::Free, &[], 4),
+                    _ => b.number(4, 0),
+                };
+                let word = read(b, i, d, &[0, 1, 2, 3, 4], last);
+                b.node(Op::Mul, &[word, d[0]], 4)
+            })
+        };
+        for free in [false, true] {
+            let step = step_of(&side(true, true), &side(false, free));
+            let (c, places, _, _) = prepare(&step, &|_| None, 7, WINDOW).unwrap();
+            let bits = places.bits.iter().flatten();
+            let of_reads = bits.map(|b| &step.fills.bits[*b as usize]);
+            let is_read = |b: &&Bit| step.fills.places[b.place as usize].kind == Kind::Read;
+            let mut seen = 0;
+            for b in of_reads.filter(is_read) {
+                let [alone] = c.readers.of(b.var.var()) else {
+                    panic!("{b:?}");
+                };
+                assert_eq!(c.counts[*alone as usize], !free, "{b:?}");
+                seen += 1;
+            }
+            assert_eq!(seen, 4);
+            let roots = step.compares.iter().map(|p| p.gold.var());
+            assert!(roots.into_iter().all(|v| c.counts[v as usize]), "{free}");
+        }
+    }
+
+    /// Gold takes the low half of a read three times and that of another one five times. Where a read is undefined
+    /// the result is a multiple of 3 or of 5 for each value of the read. The implementation has a table of the products with a free value
+    /// behind it in the place of the first one, which can be any number, and a product like gold in the
+    /// place of the second. So the first one takes a signal, and the second keeps what its circuit gives.
+    #[test]
+    fn an_undefined_product_takes_a_free_value_or_keeps_its_own() {
+        let side = |gold: bool| {
+            design(|b, i, d| {
+                let order = [0, 1, 2, 3, 4];
+                let half = b.number(4, 3);
+                let by = [3, 5].map(|k| b.number(4, k));
+                let times = |b: &mut B, w: SigId, k: usize| {
+                    let low = b.node(Op::And, &[w, half], 4);
+                    b.node(Op::Mul, &[low, by[k]], 4)
+                };
+                let last = |b: &mut B| {
+                    if gold {
+                        x(b, 4)
+                    } else {
+                        b.node(Op::Free, &[], 4)
+                    }
+                };
+                let first = if gold {
+                    let last = last(b);
+                    let word = read(b, i, d, &order, last);
+                    times(b, word, 0)
+                } else {
+                    let rows: Vec<SigId> = d.iter().map(|w| times(b, *w, 0)).collect();
+                    let last = last(b);
+                    read(b, i, &rows, &order, last)
+                };
+                let end = last(b);
+                let word = read(b, i, d, &order, end);
+                let second = times(b, word, 1);
+                let more = [first, second].map(|w| b.node(Op::Mul, &[w, d[0]], 4));
+                b.node(Op::Concat, &[first, second, more[0], more[1]], 16)
+            })
+        };
+        let step = step_of(&side(true), &side(false));
+        for seed in 1..=8 {
+            let (forms, _) = choose(&step, &|_| None, seed, WINDOW).unwrap();
+            let is_signal = |k: u32| forms.nets.get(k, forms.pick[k as usize]).is_some();
+            let place = |b: &Bit| &step.fills.places[b.place as usize];
+            let arith = step.fills.bits.iter().zip(0..);
+            let arith = arith.filter(|(b, _)| place(b).kind == Kind::Arith);
+            let taken = arith.filter(|(_, k)| is_signal(*k)).count();
+            assert!(taken >= 4, "{taken} {seed}");
+        }
         equal_everywhere(&step, &RegisterMap::empty(&step));
     }
 

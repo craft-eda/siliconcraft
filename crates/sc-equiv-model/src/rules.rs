@@ -73,6 +73,9 @@ pub enum Mutation {
     /// The free input of the undefined part of a dynamic slice ([`crate::blast::fill`]) is also
     /// read inside the value, where the slice is defined.
     FillInsideTheValue,
+    /// The free input of a bit of an arithmetic result ([`crate::blast::fill`]) flips the bit also where
+    /// the result is defined.
+    FillOnDefinedArith,
     /// A fused sum builds a subtracted bit as a complemented bit without the borrow in the
     /// constant row.
     FuseDropsBorrow,

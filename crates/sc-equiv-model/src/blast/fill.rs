@@ -7,12 +7,33 @@
 //! puts a function in the place of each input.
 //!
 //! Why any function is right: the input is on the value rail only where the x rail of the same bit
-//! is 1. By property (b) of [`super::logic`] no defined bit of any later op depends on it. An x
-//! constant has the x rail 1. A dynamic slice makes its undefined part itself, so its input is
-//! gated by "the index is outside the value" (`Fills::own`).
+//! is 1. By property (b) of [`super::logic`] no defined bit of any later op depends on it, and by
+//! property (a) no x rail does. An x constant has the x rail 1. A dynamic slice makes its undefined
+//! part itself, so its input is gated by "the index is outside the value" (`Fills::own`).
 //!
-//! Not every undefined bit has a place: a division by 0, an undriven or a three-state net keep
-//! the 0 of the op.
+//! **Arithmetic.** An x bit of an operand makes every bit of a sum, a product or a quotient x. The value
+//! that the circuit gives there is a function of the operands, and not every function: `2**k - 1` is all
+//! ones below some bit for every `k`. So a result bit `v` with the x rail `x` becomes `v ^ (x & f)`, with a free
+//! input `f` of its own (`Fills::arith`). With `f = 0` it is what the circuit gives, and with `f = v ^ w` it
+//! is `w` where `x` is 1, for any `w`. Where `x` is 0 it is `v` for each `f`, so (b) holds for the
+//! result. The x rail is made before `f` and is not changed, so (a) holds. This argument asks nothing of
+//! the circuit but that `x` is the x rail of the bit. In particular:
+//!
+//! - A fused sum ([`super::fuse`]) is one op: its root gets the inputs, with the x rail of the root,
+//!   which is 1 where a leaf is x. No op reads a value inside the tree, so none is changed there.
+//! - A product or a sum that is cut to its low bits has inputs on these. The bits above are inputs
+//!   already, and nothing reads them.
+//! - `/` and `%` share a divider ([`super::arith::DivCache`]) by the literals of their operands. The cache
+//!   holds the quotient and the remainder of the circuit. The inputs come after it, for each op its own.
+//! - A register that stores a result holds a 0 or a 1 in the next step ([`crate::step`]). The claim about
+//!   its next value says "undefined or equal" with the x rail of this value, so there `f` has no say either.
+//!   The value that the register has then is the one of the implementation.
+//! - [`Op::TwoState`], the exception to (b), reads 0 for an x bit, so it does not depend on `f`.
+//!
+//! No input is made where the x rail is the constant 0, and none for a sum without an operand that can be x.
+//!
+//! Not every undefined bit has a place: a division by 0, a shift by an undefined amount, a comparison, an
+//! undriven or a three-state net keep the value of the op.
 
 use std::collections::BTreeMap;
 
@@ -32,6 +53,9 @@ pub enum Kind {
     Arm,
     /// A constant x that anything else reads.
     Const,
+    /// The result of an arithmetic op with an undefined operand. The value of the bit is that of
+    /// the circuit, flipped where the input is 1.
+    Arith,
 }
 
 /// Where undefined bits come from.
@@ -42,7 +66,8 @@ pub struct Place {
     /// The value bits of the index, bit 0 first; empty without one.
     pub idx: Vec<Lit>,
     /// The rows by index ([`Kind::Read`]), the bits of the value as rows of one bit
-    /// ([`Kind::Slice`]) or the other arms by position ([`Kind::Arm`]).
+    /// ([`Kind::Slice`]), the other arms by position ([`Kind::Arm`]) or what the circuit gives as the
+    /// one row ([`Kind::Arith`]).
     pub rows: Vec<(u64, Vec<Lit>)>,
 }
 
@@ -56,6 +81,8 @@ pub struct Bit {
     pub place: u32,
     /// The bit of the result of the source.
     pub bit: u32,
+    /// The bit of the result: the input itself, or for [`Kind::Arith`] the gate that flips.
+    pub out: Lit,
 }
 
 /// The undefined bits of an encoding, in the order they were made.
@@ -156,7 +183,13 @@ impl Fills {
     fn fresh(&mut self, aig: &mut AigBuilder, place: u32, bit: usize) -> Lit {
         let var = aig.input(format!("undefined{}", self.bits.len()));
         let bit = u32::try_from(bit).unwrap_or(u32::MAX);
-        self.bits.push(Bit { var, place, bit });
+        let out = var;
+        self.bits.push(Bit {
+            var,
+            place,
+            bit,
+            out,
+        });
         var
     }
 
@@ -228,6 +261,51 @@ impl Fills {
             out.insert(k, bits);
         }
         out
+    }
+
+    /// Puts free inputs on the low `built` bits of the result of an arithmetic op with an operand that
+    /// can be undefined. The other bits have no value ([`super::fuse::unread`]).
+    pub(crate) fn arith(
+        &mut self,
+        args: &[&[XLit]],
+        rules: Rules,
+        aig: &mut AigBuilder,
+        bits: &mut [XLit],
+        built: usize,
+    ) {
+        // Without such an operand only a division by 0 is x. It is one of the ops that keep their value.
+        if args
+            .iter()
+            .flat_map(|a| a.iter())
+            .all(|b| b.x == Lit::FALSE)
+        {
+            return;
+        }
+        let bits = bits.get_mut(..built).unwrap_or_default();
+        if bits.iter().all(|b| b.x == Lit::FALSE) {
+            return;
+        }
+        let at = self.place(Place {
+            kind: Kind::Arith,
+            idx: Vec::new(),
+            rows: vec![(0, bits.iter().map(|b| b.v).collect())],
+        });
+        for (i, b) in bits.iter_mut().enumerate() {
+            if b.x == Lit::FALSE {
+                continue;
+            }
+            let f = self.fresh(aig, at, i);
+            let mut g = logic::G::new(aig);
+            let flip = if logic::mutated(rules, logic::Hook::FillOnDefinedArith) {
+                f
+            } else {
+                g.and(b.x, f)
+            };
+            b.v = g.xor(b.v, flip);
+            if let Some(last) = self.bits.last_mut() {
+                last.out = b.v;
+            }
+        }
     }
 
     /// Puts free inputs on the bits `bits` of the result of a constant or a dynamic slice that

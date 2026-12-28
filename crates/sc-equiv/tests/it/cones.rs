@@ -14,7 +14,7 @@ use crate::cones_random::{B, MUX, model};
 use sc_equiv::cones::Fault;
 use sc_equiv::cones::testing::{Found, check_models, check_with};
 use sc_equiv::model::facts::{Fact, FactKind, Facts, RegLit};
-use sc_equiv::model::ir::{Bit4, Bits4, Edge, Level, Op, SigId};
+use sc_equiv::model::ir::{Bit4, Bits4, Edge, Level, Model, Op, SigId};
 use sc_equiv::model::miter::MiterSpec;
 use sc_equiv::model::rules::{Mutation, Rules};
 use sc_equiv::model::seq::ClockSpec;
@@ -1647,6 +1647,95 @@ fn a_choice_that_reaches_a_defined_bit_is_an_internal_error() {
     assert_eq!(r.verdict.status(), RunStatus::InternalError);
     let m = message(&r, "EQV0036");
     assert!(m.ends_with(": s_o"), "{m}");
+}
+
+/// The sides of [`the_choice_of_an_undefined_sum_hides_no_error`].
+#[derive(Clone, Copy, PartialEq)]
+enum Sums {
+    Gold,
+    Right,
+    WrongRow,
+    WrongArm,
+}
+
+/// Gold doubles a read of three words with an index of four values. The implementation has a table of the
+/// doubles with a free value behind it. `picked` has another word where the index has no row.
+fn sums(is: Sums) -> Model {
+    let (mut b, _, _) = top();
+    let i = b.input("i", 2);
+    let d: Vec<SigId> = (0..3).map(|k| b.input(&format!("d{k}"), 2)).collect();
+    let one = b.konst(Bits4::from_u64(2, 1));
+    let is_row = |b: &mut B, k: u64| {
+        let key = b.konst(Bits4::from_u64(2, k));
+        b.node(Op::Eq, &[i, key], 1)
+    };
+    let read = |b: &mut B, rows: &[SigId], last: SigId| {
+        (0..3u32)
+            .zip([rows[0], rows[1], rows[2]])
+            .rev()
+            .fold(last, |below, (k, row)| {
+                let hit = is_row(b, u64::from(k));
+                b.node(MUX, &[hit, row, below], 2)
+            })
+    };
+    let double = |b: &mut B, w: SigId| {
+        let low = b.node(Op::And, &[w, one], 2);
+        b.node(Op::Add, &[low, low], 2)
+    };
+    let sum = if is == Sums::Gold {
+        let x = b.konst(Bits4::repeat(Bit4::X, 2));
+        let word = read(&mut b, &d, x);
+        double(&mut b, word)
+    } else {
+        let mut rows: Vec<SigId> = d.iter().map(|w| double(&mut b, *w)).collect();
+        if is == Sums::WrongRow {
+            rows[1] = one;
+        }
+        let last = b.node(Op::Free, &[], 2);
+        read(&mut b, &rows, last)
+    };
+    let more = b.node(Op::Mul, &[sum, d[0]], 2);
+    let outside = is_row(&mut b, 3);
+    let arm = d[if is == Sums::WrongArm { 2 } else { 1 }];
+    let picked = b.node(MUX, &[outside, arm, more], 2);
+    for (name, s) in [("sum", sum), ("more", more), ("picked", picked)] {
+        b.output(name, s);
+    }
+    model(vec![b.0])
+}
+
+/// Which outputs of [`sums`] are proved, and whether no run shows a difference.
+fn proved_sums(imp: Sums, rules: Rules, faults: &[Fault]) -> (Vec<bool>, bool) {
+    let spec = spec_after(1, ("rst", Level::High));
+    let with = (faults, None, &Facts::default());
+    let sides = (&sums(Sums::Gold), &sums(imp));
+    let f = check_with(sides, &spec, &rules, 1, with).unwrap();
+    f.files.check(&f.files.certificate, &f.proved).unwrap();
+    let of: Vec<bool> = f.proved.chunks(2).map(|p| p[0] && p[1]).collect();
+    (of, f.runs.is_empty())
+}
+
+/// The sum of an undefined word may be anything, and nothing behind it hides an error where gold is
+/// defined. One wrong row is a difference in each output that reads it, and a wrong arm behind the sum is one
+/// where the index has no row: gold is defined there again.
+#[test]
+fn the_choice_of_an_undefined_sum_hides_no_error() {
+    for faults in [&[][..], &[Fault::OpenForFree]] {
+        let of = |imp: Sums| proved_sums(imp, Rules::exact(), faults);
+        assert_eq!(of(Sums::Right), (vec![true; 3], true), "{faults:?}");
+        assert_eq!(of(Sums::WrongRow), (vec![false; 3], false), "{faults:?}");
+        let arm = (vec![true, true, false], false);
+        assert_eq!(of(Sums::WrongArm), arm, "{faults:?}");
+    }
+}
+
+/// An encoder whose sums change with their undefined bits where they are defined (a seeded fault) is found
+/// before a claim counts.
+#[test]
+#[should_panic(expected = "EQV0036")]
+fn an_undefined_sum_that_reaches_a_defined_bit_is_an_internal_error() {
+    let rules = Rules::mutated(Mutation::FillOnDefinedArith);
+    proved_sums(Sums::Right, rules, &[]);
 }
 
 /// `p_q <= q_q` after `q_q <= x`: the netlist stores 0 in `q_q` and 1 in `p_q`. The documented

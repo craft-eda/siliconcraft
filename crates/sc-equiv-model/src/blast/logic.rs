@@ -228,6 +228,7 @@ pub(crate) enum Hook {
     EqValueSkipsX,
     CondOnXIgnoresArms,
     FillInsideTheValue,
+    FillOnDefinedArith,
 }
 
 #[cfg(feature = "mutation-controls")]
@@ -249,6 +250,7 @@ pub(crate) fn mutated(rules: Rules, hook: Hook) -> bool {
             Hook::EqValueSkipsX => Mutation::EqValueSkipsX,
             Hook::CondOnXIgnoresArms => Mutation::CondOnXIgnoresArms,
             Hook::FillInsideTheValue => Mutation::FillInsideTheValue,
+            Hook::FillOnDefinedArith => Mutation::FillOnDefinedArith,
         })
 }
 

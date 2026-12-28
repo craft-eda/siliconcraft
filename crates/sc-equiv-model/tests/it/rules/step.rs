@@ -9,12 +9,14 @@
     reason = "small test harness"
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use sc_equiv_model::aig::aig::Node;
-use sc_equiv_model::aig::{Aig, Lit};
-use sc_equiv_model::blast::fill::Kind;
-use sc_equiv_model::ir::{Base, Bits4, Dir, Edge, Level, Op, Port};
+use sc_equiv_model::aig::aig::Node as Gate;
+use sc_equiv_model::aig::{Aig, AigBuilder, Lit};
+use sc_equiv_model::blast::fill::{Bit, Kind};
+use sc_equiv_model::blast::fuse::shapes;
+use sc_equiv_model::blast::{Encoding, Refusal, XLit, comb_fused};
+use sc_equiv_model::ir::{Base, Bits4, Dir, Edge, Level, Node, Op, Port, SigId};
 use sc_equiv_model::ir::{DeclName, Model, SelectForm};
 use sc_equiv_model::miter::{MiterSpec, RegBitRef};
 use sc_equiv_model::rules::Rules;
@@ -54,7 +56,7 @@ fn eval(aig: &Aig, of: &mut dyn FnMut(u32) -> bool) -> Vec<bool> {
     let mut v = vec![false; aig.num_vars() as usize + 1];
     for k in 1..=aig.num_vars() {
         v[k as usize] = match aig.node(k) {
-            Some(Node::And(a, b)) => at(&v, a) && at(&v, b),
+            Some(Gate::And(a, b)) => at(&v, a) && at(&v, b),
             _ => of(k),
         };
     }
@@ -119,7 +121,7 @@ fn design(rng: &mut Rng) -> Model {
 /// gates that keep it there are what lets the check choose any function for it.
 pub fn check_fills(rules: &Rules) -> Res {
     let mut rng = Rng(0x6669_6c6c);
-    let (mut free, mut hidden, mut seen, mut refused) = (0u32, 0u32, [0u32; 4], 0u32);
+    let (mut free, mut hidden, mut seen, mut refused) = (0u32, 0u32, [0u32; 5], 0u32);
     for round in 0..4000 {
         let m = design(&mut rng);
         if m.modules[0].nodes.iter().any(|n| n.op == Op::TwoState) {
@@ -139,6 +141,7 @@ pub fn check_fills(rules: &Rules) -> Res {
                 Kind::Slice => 1,
                 Kind::Arm => 2,
                 Kind::Const => 3,
+                Kind::Arith => 4,
             }] += 1;
         }
         for _ in 0..16 {
@@ -173,6 +176,145 @@ pub fn check_fills(rules: &Rules) -> Res {
 #[test]
 fn an_undefined_bit_reaches_no_defined_bit() {
     assert_eq!(check_fills(&Rules::exact()), Ok(()));
+}
+
+/// A random graph with inputs `i0` to `i2` and outputs `y0` to `y3`: its last two nodes, a sum with a product,
+/// which is built as one, and the low bit of a product of which nothing else is read.
+fn combinational(rng: &mut Rng) -> (B, Vec<SigId>, Vec<SigId>) {
+    let n = 3 + rng.next() % 10;
+    let (mut b, ins, _) = graph(rng, n);
+    for (i, s) in ins.iter().enumerate() {
+        b.0.ports.push(Port {
+            name: DeclName::parse(&format!("i{i}")).unwrap(),
+            dir: Dir::In,
+            sig: *s,
+        });
+    }
+    let mut last: Vec<SigId> = b.0.nodes.iter().rev().take(2).map(|n| n.out).collect();
+    // A sum with a product, built as one, and a product of which one bit is read.
+    let wide = |n: &&Node| b.0.sigs[n.out.index()].width == 2;
+    let words: Vec<SigId> = b.0.nodes.iter().filter(wide).map(|n| n.out).collect();
+    let mut any = || words[(rng.next() % words.len() as u64) as usize];
+    let of = [any(), any(), any(), any()];
+    let product = b.node(Op::Mul, &of[..2], 2);
+    let sum = b.node(Op::Sub, &[of[2], product], 2);
+    let cut = b.node(Op::Mul, &of[2..], 2);
+    let low = b.node(Op::Slice { lo: 0, width: 1 }, &[cut], 1);
+    last.extend([sum, low]);
+    for (k, s) in last.iter().enumerate() {
+        b.output(&format!("y{k}"), *s);
+    }
+    (b, ins, last)
+}
+
+/// The encoding with the free inputs against the one without them, for every value of the module
+/// inputs: the x rails are the same, and so are the value rails where the x rail is 0. The free inputs take
+/// all values when there are few, else 0, 1 and random ones.
+pub fn check_fills_against_none(rules: &Rules) -> Res {
+    let mut rng = Rng(0x6e6f_6e65);
+    let (mut free, mut arith, mut hidden, mut all) = (0u32, 0u32, 0u32, 0u32);
+    let (mut fused, mut cuts) = (0u32, 0u32);
+    for round in 0..3000 {
+        let (b, ins, last) = combinational(&mut rng);
+        // One step refuses this op.
+        if b.0.nodes.iter().any(|n| n.op == Op::TwoState) {
+            continue;
+        }
+        let sums = shapes(&b.0).len() as u32;
+        let m = model(vec![b.0]);
+        let Ok(s) = one_step(&m, &m, &spec(false), rules, &none()) else {
+            continue;
+        };
+        let mut aig = AigBuilder::new();
+        let mut inputs = BTreeMap::new();
+        for (i, sig) in ins.iter().enumerate() {
+            let w = m.modules[0].sigs[sig.index()].width;
+            let bit = |b: u32| {
+                if w == 1 {
+                    format!("i{i}")
+                } else {
+                    format!("i{i}[{b}]")
+                }
+            };
+            let bits = (0..w).map(|b| XLit::defined(aig.input(bit(b)))).collect();
+            inputs.insert(*sig, bits);
+        }
+        let none = comb_fused(&m.modules[0], Encoding::Dual, rules, &mut aig, &inputs, &[]);
+        // One step drops a node that nothing reads before it looks at the labels.
+        let none = match none {
+            Err(Refusal::LabelXz { .. }) => continue,
+            none => none.map_err(|e| format!("graph {round}: {e}"))?,
+        };
+        let want: Vec<XLit> = { last.iter() }
+            .flat_map(|s| none.sigs[s].iter().copied())
+            .collect();
+        for x in &want {
+            aig.output("o", x.v);
+        }
+        let plain = aig.finish().unwrap();
+        let is_fill: BTreeMap<u32, usize> = { s.fills.bits.iter().map(|b| b.var.var()) }
+            .zip(0..)
+            .collect();
+        let of_arith = |b: &&Bit| s.fills.places[b.place as usize].kind == Kind::Arith;
+        let has_x = |k: usize| want[want.len() - k].x != Lit::FALSE;
+        fused += u32::from(sums > 0 && has_x(2));
+        cuts += u32::from(has_x(1));
+        arith += s.fills.bits.iter().filter(of_arith).count() as u32;
+        free += is_fill.len() as u32;
+        let few = is_fill.len() <= 6;
+        all += u32::from(few);
+        let names = |aig: &Aig| -> BTreeMap<u32, String> {
+            aig.inputs().map(|(n, v)| (v, n.to_owned())).collect()
+        };
+        let (here, there) = (names(&s.aig), names(&plain));
+        assert_eq!(s.compares.len(), want.len());
+        for key in 0..32u32 {
+            let input = |name: &str| {
+                let at = ["i0[0]", "i0[1]", "i1[0]", "i1[1]", "i2"];
+                at.iter()
+                    .position(|n| *n == name)
+                    .is_some_and(|k| key >> k & 1 == 1)
+            };
+            let v0 = eval(&plain, &mut |k| input(&there[&k]));
+            for draw in 0..if few { 1u64 << is_fill.len() } else { 32 } {
+                let word = match draw {
+                    _ if few => draw,
+                    0 => 0,
+                    1 => u64::MAX,
+                    _ => rng.next(),
+                };
+                let v = eval(&s.aig, &mut |k| match is_fill.get(&k) {
+                    Some(b) => word >> (b % 64) & 1 == 1,
+                    None => input(&here[&k]),
+                });
+                for (k, (c, w)) in s.compares.iter().zip(&want).enumerate() {
+                    let (a, b) = (
+                        (at(&v, c.gold), at(&v, c.undefined)),
+                        (at(&v0, w.v), at(&v0, w.x)),
+                    );
+                    if a.1 != b.1 || (!a.1 && a.0 != b.0) {
+                        return Err(format!(
+                            "graph {round} {:?}: bit {k} is {a:?}, and {b:?} without the free inputs",
+                            m.modules[0].nodes.iter().map(|n| &n.op).collect::<Vec<_>>()
+                        ));
+                    }
+                    hidden += u32::from(a.0 != b.0);
+                }
+            }
+        }
+    }
+    if free < 5000 || arith < 1000 || hidden < 1000 || fused < 500 || cuts < 500 || all < 500 {
+        return Err(format!(
+            "{free} undefined bits, {arith} of arithmetic, {hidden} values that they change, \
+             {fused} sums and {cuts} cut products with an x, {all} modules with every value"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn free_inputs_change_no_x_rail_and_no_defined_value() {
+    assert_eq!(check_fills_against_none(&Rules::exact()), Ok(()));
 }
 
 /// `y = i == 0 ? a : i == 1 ? b : i == 2 ? c : x`: the read of an array of three rows.
