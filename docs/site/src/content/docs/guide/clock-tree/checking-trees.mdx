@@ -102,18 +102,18 @@ siliconcraft run out/cts/report.tcl --run-dir out/cts-report --print-output 2>ou
           "propagated": true,
           "sinks": 8,
           "rise": {
-            "min_latency": 357.1776026370924,
+            "min_latency": 356.957604594567,
             "min_pin": "count_reg[0]/CLK",
-            "max_latency": 357.84519653015235,
-            "max_pin": "count_reg[5]/CLK",
-            "skew": 0.6675938930599727
+            "max_latency": 357.02307505536146,
+            "max_pin": "count_reg[2]/CLK",
+            "skew": 0.06547046079447227
           },
           "fall": {
-            "min_latency": 364.02115733805783,
+            "min_latency": 363.80494872638457,
             "min_pin": "count_reg[0]/CLK",
-            "max_latency": 364.6407478822142,
-            "max_pin": "count_reg[5]/CLK",
-            "skew": 0.6195905441563809
+            "max_latency": 363.8656897973475,
+            "max_pin": "count_reg[2]/CLK",
+            "skew": 0.06074107096293346
           }
         }
       ]
@@ -151,12 +151,12 @@ siliconcraft run out/cts/report.tcl --run-dir out/cts-report --print-output 2>ou
     }
   ],
   "buffer_levels": 2,
-  "insertion_delay_max_ps": 364.6407478822142,
+  "insertion_delay_max_ps": 363.8656897973475,
   "attribution": [
     {
       "clock": "clk",
-      "latest_pin": "count_reg[5]/CLK",
-      "latency_ps": 357.84519653015235,
+      "latest_pin": "count_reg[2]/CLK",
+      "latency_ps": 357.02307505536146,
       "start_ps": 0.0,
       "roles": [
         {
@@ -164,14 +164,14 @@ siliconcraft run out/cts/report.tcl --run-dir out/cts-report --print-output 2>ou
           "cells": 0,
           "area_um2": 0.0,
           "stages": 1,
-          "latency_ps": 0.05803392359662608
+          "latency_ps": 0.01518416778773516
         },
         {
           "role": "cluster",
           "cells": 1,
           "area_um2": 13.7632,
           "stages": 1,
-          "latency_ps": 137.34594186424079
+          "latency_ps": 136.79635264034664
         },
         {
           "role": "line",
@@ -199,14 +199,14 @@ siliconcraft run out/cts/report.tcl --run-dir out/cts-report --print-output 2>ou
           "cells": 1,
           "area_um2": 13.7632,
           "stages": 1,
-          "latency_ps": 92.39514621289818
+          "latency_ps": 92.17208557720794
         },
         {
           "role": "gate",
           "cells": 1,
           "area_um2": 17.5168,
           "stages": 2,
-          "latency_ps": 128.04607452941676
+          "latency_ps": 128.03945267001916
         },
         {
           "role": "unknown",
@@ -246,38 +246,38 @@ siliconcraft run out/cts/skew.tcl --run-dir out/cts-skew --print-output 2>out/ct
     {
       "clock": "clk",
       "rise": {
-        "min_latency": 357.1776026370924,
+        "min_latency": 356.957604594567,
         "min_pin": "count_reg[0]/CLK",
-        "max_latency": 357.84519653015235,
-        "max_pin": "count_reg[5]/CLK",
-        "skew": 0.6675938930599727
+        "max_latency": 357.02307505536146,
+        "max_pin": "count_reg[2]/CLK",
+        "skew": 0.06547046079447227
       },
       "fall": {
-        "min_latency": 364.02115733805783,
+        "min_latency": 363.80494872638457,
         "min_pin": "count_reg[0]/CLK",
-        "max_latency": 364.6407478822142,
-        "max_pin": "count_reg[5]/CLK",
-        "skew": 0.6195905441563809
+        "max_latency": 363.8656897973475,
+        "max_pin": "count_reg[2]/CLK",
+        "skew": 0.06074107096293346
       },
       "setup": {
         "launch": "count_reg[0]/CLK",
         "launch_edge": "rise",
-        "capture": "count_reg[5]/CLK",
+        "capture": "count_reg[2]/CLK",
         "capture_edge": "rise",
-        "launch_latency": 357.1776026370924,
-        "capture_latency": 357.84519653015235,
+        "launch_latency": 356.957604594567,
+        "capture_latency": 357.02307505536146,
         "uncertainty": 0.0,
-        "skew": -0.6675938930599727
+        "skew": -0.06547046079447227
       },
       "hold": {
         "launch": "count_reg[0]/CLK",
         "launch_edge": "rise",
-        "capture": "count_reg[5]/CLK",
+        "capture": "count_reg[2]/CLK",
         "capture_edge": "rise",
-        "launch_latency": 357.1776026370924,
-        "capture_latency": 357.84519653015235,
+        "launch_latency": 356.957604594567,
+        "capture_latency": 357.02307505536146,
         "uncertainty": 0.0,
-        "skew": -0.6675938930599727
+        "skew": -0.06547046079447227
       }
     }
   ]
@@ -318,32 +318,32 @@ siliconcraft run out/cts/latency-pins.tcl --run-dir out/cts-latency-pins --print
       },
       "network": {
         "rise": {
-          "early": 92.45318013649481,
-          "late": 92.45318013649481
+          "early": 92.18726974499567,
+          "late": 92.18726974499567
         },
         "fall": {
-          "early": 106.04653696656958,
-          "late": 106.04653696656958
+          "early": 105.78896798463823,
+          "late": 105.78896798463823
         }
       },
       "latency": {
         "rise": {
-          "early": 92.45318013649481,
-          "late": 92.45318013649481
+          "early": 92.18726974499567,
+          "late": 92.18726974499567
         },
         "fall": {
-          "early": 106.04653696656958,
-          "late": 106.04653696656958
+          "early": 105.78896798463823,
+          "late": 105.78896798463823
         }
       },
       "slew": {
         "rise": {
-          "early": 28.85762998299573,
-          "late": 28.85762998299573
+          "early": 28.837581061331836,
+          "late": 28.837581061331836
         },
         "fall": {
-          "early": 25.43385618814462,
-          "late": 25.43385618814462
+          "early": 25.416390660102596,
+          "late": 25.416390660102596
         }
       }
     }
