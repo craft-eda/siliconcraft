@@ -12,13 +12,18 @@ use crate::cmd;
 /// Seconds between two polls.
 const POLL_SECONDS: u64 = 15;
 
-/// Whether the runner `name` is in the JSON of `actions/runners` and online.
+/// Whether the runner `name` is in the JSON of `actions/runners`, a list of its pages, and online.
 fn runner_online(json: &str, name: &str) -> Result<bool> {
-    let v: serde_json::Value = serde_json::from_str(json).context("runners are not JSON")?;
-    let runners = v["runners"].as_array().context("no runners list")?;
-    Ok(runners
-        .iter()
-        .any(|r| r["name"] == name && r["status"] == "online"))
+    let pages: Vec<serde_json::Value> =
+        serde_json::from_str(json).context("runners are not a JSON list of pages")?;
+    let mut online = false;
+    for page in &pages {
+        let runners = page["runners"].as_array().context("no runners list")?;
+        online |= runners
+            .iter()
+            .any(|r| r["name"] == name && r["status"] == "online");
+    }
+    Ok(online)
 }
 
 /// The number of polls that fill `minutes`.
@@ -56,7 +61,10 @@ pub fn run(name: &str, timeout_min: u64) -> Result<()> {
     let online = wait(
         polls(timeout_min),
         || std::thread::sleep(Duration::from_secs(POLL_SECONDS)),
-        || runner_online(&cmd::output("gh", &["api", &path])?, name),
+        || {
+            let pages = cmd::output("gh", &["api", "--paginate", "--slurp", &path])?;
+            runner_online(&pages, name)
+        },
     )
     .with_context(|| format!("runner {name} did not come online in {timeout_min} minutes"))?;
     if !online {
@@ -72,7 +80,7 @@ mod tests {
 
     fn list(status: &str) -> String {
         format!(
-            r#"{{"total_count":2,"runners":[{{"name":"other","status":"online"}},{{"name":"sc-bench-1-1-1","status":"{status}"}}]}}"#
+            r#"[{{"total_count":2,"runners":[{{"name":"other","status":"online"}}]}},{{"total_count":2,"runners":[{{"name":"sc-bench-1-1-1","status":"{status}"}}]}}]"#
         )
     }
 
@@ -81,8 +89,8 @@ mod tests {
         assert!(runner_online(&list("online"), "sc-bench-1-1-1").unwrap());
         assert!(!runner_online(&list("offline"), "sc-bench-1-1-1").unwrap());
         assert!(!runner_online(&list("online"), "sc-bench-1-2-1").unwrap());
-        assert!(!runner_online(r#"{"runners":[]}"#, "x").unwrap());
-        assert!(runner_online("{}", "x").is_err());
+        assert!(!runner_online(r#"[{"runners":[]}]"#, "x").unwrap());
+        assert!(runner_online("[{}]", "x").is_err());
     }
 
     #[test]
