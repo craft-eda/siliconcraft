@@ -2233,6 +2233,7 @@ mod tests {
             sizes: Vec::new(),
             counts: Vec::new(),
             group_bytes: Vec::new(),
+            notes: Vec::new(),
         };
         let st = resolve(&catalog_of(&meta), true, LayerScheme::Generated);
         let look = |group: u16, kind: Kind| {

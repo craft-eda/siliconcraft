@@ -377,6 +377,83 @@ fn layer_ids_roundtrip_with_tech_layers() {
     assert!(Archive::from_bytes(out).is_err());
 }
 
+/// The notes of a build are part of the archive: a reader has what the builder said, in the
+/// metadata of a client too, and a design with other notes is other content.
+#[test]
+fn an_archive_keeps_the_notes_of_its_build() {
+    let virtual_wires = |n: i32| {
+        design_with(|t, net| {
+            for i in 0..n {
+                let mut s = seg(net, MET2, (3000, 4000 + i), (3000, 6000 + i), 0);
+                s.form = sc_db::SegForm::Virtual;
+                t.add_seg(s).unwrap();
+            }
+        })
+    };
+    let (one, report) = build_archive(&virtual_wires(1), &BuildOptions::default());
+    let said: Vec<(String, String)> = report
+        .diagnostics()
+        .iter()
+        .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect();
+    assert!(
+        said.contains(&(
+            "TIL0112".to_owned(),
+            "1 virtual segment has no metal and are not drawn".to_owned()
+        )),
+        "{said:?}"
+    );
+    let kept: Vec<(String, String)> = one
+        .meta()
+        .notes
+        .iter()
+        .map(|n| (n.code.clone(), n.text.clone()))
+        .collect();
+    assert_eq!(kept, said);
+    let again: Vec<_> = one
+        .meta()
+        .notes
+        .iter()
+        .filter_map(sc_tiles::Note::diagnostic)
+        .collect();
+    assert_eq!(again, report.diagnostics());
+    let client = sc_tiles::route::parse_meta(&one.meta().to_json()).unwrap();
+    assert_eq!(client.notes, one.meta().notes);
+    assert_eq!(client, sc_tiles::route::ClientMeta::of(one.meta()));
+    let (two, _) = build_archive(&virtual_wires(2), &BuildOptions::default());
+    assert_ne!(one.meta().content_id, two.meta().content_id);
+
+    // A code this program does not have, and a count that does not fit, are malformed.
+    let mut out = Vec::new();
+    build(&virtual_wires(1), &mut out, &BuildOptions::default()).unwrap();
+    let at = out
+        .windows(7)
+        .position(|w| w == b"TIL0112")
+        .expect("the code is in the file");
+    let mut bad = out.clone();
+    bad[at + 3] = b'9';
+    assert!(Archive::from_bytes(bad).is_err());
+    let first = out.windows(3).position(|w| w == b"TIL").unwrap();
+    out[first - 1] = 0xff;
+    assert!(Archive::from_bytes(out).is_err());
+}
+
+/// Text with quotes, backslashes and the brackets of JSON reaches a client as it is.
+#[test]
+fn a_client_reads_the_text_of_a_note_as_it_is() {
+    let (a, _) = build_archive(&design_with(|_, _| {}), &BuildOptions::default());
+    let mut meta = a.meta().clone();
+    meta.notes = [r#"a "b" \c ]}"#, "", "\"text\":"]
+        .iter()
+        .map(|t| sc_tiles::Note {
+            code: "TIL0101".to_owned(),
+            text: (*t).to_owned(),
+        })
+        .collect();
+    let client = sc_tiles::route::parse_meta(&meta.to_json()).unwrap();
+    assert_eq!(client.notes, meta.notes);
+}
+
 #[test]
 fn pins_go_to_their_technology_layer() {
     let d = design_with(|_, _| {});

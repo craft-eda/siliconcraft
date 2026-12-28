@@ -2980,6 +2980,7 @@ mod tests {
             sizes: Vec::new(),
             counts: Vec::new(),
             group_bytes: Vec::new(),
+            notes: Vec::new(),
         };
         c.core = crate::tiles::Core::new(
             std::sync::Arc::new(PickSrc { layout, drc }),

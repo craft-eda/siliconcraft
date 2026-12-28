@@ -31,9 +31,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rayon::prelude::*;
+use sc_api::diag::Diagnostic;
 use sc_db::Design;
 
-use crate::container::{Entry as DirEntry, Meta, write};
+use crate::container::{Entry as DirEntry, Meta, Note, write};
 use crate::geometry::{Leaf, enumerate, tech_table};
 use crate::{
     Feature, Kind, Layer, MIN_VECTOR_PX, RASTER, RASTER_LEN, TILE_PX, TechLayer, Tile, TileId,
@@ -159,50 +160,53 @@ pub struct BuildReport {
 impl BuildReport {
     /// The notes of the build as diagnostics.
     #[must_use]
-    pub fn diagnostics(&self) -> Vec<sc_api::diag::Diagnostic> {
-        use crate::codes::{
-            TIL0101, TIL0102, TIL0103, TIL0104, TIL0105, TIL0106, TIL0107, TIL0108, TIL0109,
-            TIL0110, TIL0111, TIL0112, TIL0113, TIL0114, TIL0115, TIL0116, TIL0117, TIL0121,
-            TIL0122,
-        };
-        let pl = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-        self.notes
-            .iter()
-            .filter_map(|&(name, n)| {
-                let (code, text) = match name {
-                    "no_die" => (TIL0101, "the design has no die: the world covers the features only".to_owned()),
-                    "unplaced_instances" => (TIL0102, format!("{} have no geometry", pl(n, "unplaced instance", "unplaced instances"))),
-                    "module_instances" => (TIL0103, format!("{} are not drawn: the design is not flat", pl(n, "instance of a module", "instances of modules"))),
-                    "missing_master" => (TIL0104, format!("{} no library master", pl(n, "instance has", "instances have"))),
-                    "missing_pin_shapes" => (TIL0105, format!("{} no shapes in their master", pl(n, "pin has", "pins have"))),
-                    "unplaced_pins" => (TIL0106, format!("{} of unplaced instances have no geometry", pl(n, "pin", "pins"))),
-                    "missing_site" => (TIL0107, format!("{} the library does not have", pl(n, "row names a site", "rows name a site"))),
-                    "unplaced_io_pins" => (TIL0108, format!("{} unplaced", pl(n, "I/O pin is", "I/O pins are"))),
-                    "empty_io_pin_shapes" => (TIL0109, format!("{} an empty shape", pl(n, "I/O pin has", "I/O pins have"))),
-                    "coordinate_overflow" => (TIL0110, format!("{} outside the 32-bit coordinate range", pl(n, "shape lies", "shapes lie"))),
-                    "virtual_segments" => (TIL0112, format!("{} no metal and are not drawn", pl(n, "virtual segment has", "virtual segments have"))),
-                    "unknown_layer_shapes" => (TIL0113, format!("{} on a layer the library does not list; the layer is named by its index", pl(n, "shape lies", "shapes lie"))),
-                    "vias_without_shapes" => (TIL0114, format!("{} no rectangles and are not drawn", pl(n, "via has", "vias have"))),
-                    "vias_without_definition" => (TIL0116, format!("{} a definition that does not exist and are not drawn", pl(n, "via names", "vias name"))),
-                    "vias_without_cut" => (TIL0121, format!("{} no cut layer, so {} not drawn", pl(n, "via has", "vias have"), if n == 1 { "it is" } else { "they are" })),
-                    "via_enclosures_off_the_cut" => (TIL0122, format!("{} on a layer that is not next to the cut; the side of the cut decides", pl(n, "via rectangle lies", "via rectangles lie"))),
-                    "zmax_budget_stop" => (TIL0117, format!("the finest level was not deepened further: the next level needs {n} entries, over the entry budget")),
-                    "zmax_deepened_by" => (TIL0115, format!("the finest level is {n} levels deeper than the instances need, so that no tile holds more than {} features of a layer", self.feature_cap)),
-                    "zmax_tiles_over_feature_cap" => (
-                        TIL0111,
-                        format!(
-                            "{} at the finest level hold more than {} features of a layer; the largest holds {}",
-                            pl(n, "tile", "tiles"),
-                            self.feature_cap,
-                            self.notes.iter().find(|x| x.0 == "zmax_max_features_in_a_tile").map_or(0, |x| x.1)
-                        ),
-                    ),
-                    _ => return None,
-                };
-                Some(sc_api::diag::Diagnostic::new(code, text))
-            })
-            .collect()
+    pub fn diagnostics(&self) -> Vec<Diagnostic> {
+        diagnostics(&self.notes, self.feature_cap)
     }
+}
+
+/// The counts of a build (`BuildReport::notes`) as diagnostics.
+fn diagnostics(counts: &[(&'static str, u64)], feature_cap: usize) -> Vec<Diagnostic> {
+    use crate::codes::{
+        TIL0101, TIL0102, TIL0103, TIL0104, TIL0105, TIL0106, TIL0107, TIL0108, TIL0109, TIL0110,
+        TIL0111, TIL0112, TIL0113, TIL0114, TIL0115, TIL0116, TIL0117, TIL0121, TIL0122,
+    };
+    let pl = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    counts
+        .iter()
+        .filter_map(|&(name, n)| {
+            let (code, text) = match name {
+                "no_die" => (TIL0101, "the design has no die: the world covers the features only".to_owned()),
+                "unplaced_instances" => (TIL0102, format!("{} have no geometry", pl(n, "unplaced instance", "unplaced instances"))),
+                "module_instances" => (TIL0103, format!("{} are not drawn: the design is not flat", pl(n, "instance of a module", "instances of modules"))),
+                "missing_master" => (TIL0104, format!("{} no library master", pl(n, "instance has", "instances have"))),
+                "missing_pin_shapes" => (TIL0105, format!("{} no shapes in their master", pl(n, "pin has", "pins have"))),
+                "unplaced_pins" => (TIL0106, format!("{} of unplaced instances have no geometry", pl(n, "pin", "pins"))),
+                "missing_site" => (TIL0107, format!("{} the library does not have", pl(n, "row names a site", "rows name a site"))),
+                "unplaced_io_pins" => (TIL0108, format!("{} unplaced", pl(n, "I/O pin is", "I/O pins are"))),
+                "empty_io_pin_shapes" => (TIL0109, format!("{} an empty shape", pl(n, "I/O pin has", "I/O pins have"))),
+                "coordinate_overflow" => (TIL0110, format!("{} outside the 32-bit coordinate range", pl(n, "shape lies", "shapes lie"))),
+                "virtual_segments" => (TIL0112, format!("{} no metal and are not drawn", pl(n, "virtual segment has", "virtual segments have"))),
+                "unknown_layer_shapes" => (TIL0113, format!("{} on a layer the library does not list; the layer is named by its index", pl(n, "shape lies", "shapes lie"))),
+                "vias_without_shapes" => (TIL0114, format!("{} no rectangles and are not drawn", pl(n, "via has", "vias have"))),
+                "vias_without_definition" => (TIL0116, format!("{} a definition that does not exist and are not drawn", pl(n, "via names", "vias name"))),
+                "vias_without_cut" => (TIL0121, format!("{} no cut layer, so {} not drawn", pl(n, "via has", "vias have"), if n == 1 { "it is" } else { "they are" })),
+                "via_enclosures_off_the_cut" => (TIL0122, format!("{} on a layer that is not next to the cut; the side of the cut decides", pl(n, "via rectangle lies", "via rectangles lie"))),
+                "zmax_budget_stop" => (TIL0117, format!("the finest level was not deepened further: the next level needs {n} entries, over the entry budget")),
+                "zmax_deepened_by" => (TIL0115, format!("the finest level is {n} levels deeper than the instances need, so that no tile holds more than {feature_cap} features of a layer")),
+                "zmax_tiles_over_feature_cap" => (
+                    TIL0111,
+                    format!(
+                        "{} at the finest level hold more than {feature_cap} features of a layer; the largest holds {}",
+                        pl(n, "tile", "tiles"),
+                        counts.iter().find(|x| x.0 == "zmax_max_features_in_a_tile").map_or(0, |x| x.1)
+                    ),
+                ),
+                _ => return None,
+            };
+            Some(Diagnostic::new(code, text))
+        })
+        .collect()
 }
 
 /// Why a build failed.
@@ -1131,7 +1135,7 @@ fn decide(c: &Ctx<'_>, min_dim: &[i64]) -> Vec<u8> {
 
 /// The content id: blake3 over the header fields and every blob of the directory, in directory
 /// order, with its address, group, length and hash. Two archives have the same id exactly when
-/// they have the same blobs at the same addresses.
+/// they have the same blobs at the same addresses and the same notes about what is not in them.
 fn content_id(meta: &Meta, entries: &[DirEntry]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(b"sctiles-v1");
@@ -1163,6 +1167,12 @@ fn content_id(meta: &Meta, entries: &[DirEntry]) -> [u8; 32] {
         h.update(&(t.name.len() as u32).to_le_bytes());
         h.update(t.name.as_bytes());
         h.update(&[t.kind as u8, t.direction as u8]);
+    }
+    h.update(&(meta.notes.len() as u32).to_le_bytes());
+    for n in &meta.notes {
+        h.update(n.code.as_bytes());
+        h.update(&(n.text.len() as u32).to_le_bytes());
+        h.update(n.text.as_bytes());
     }
     h.update(&(entries.len() as u64).to_le_bytes());
     for e in entries {
@@ -1353,6 +1363,17 @@ pub fn build(
             hash: *h,
         })
         .collect();
+    let mut counts = notes.list();
+    if world.zmax > zmax_start {
+        counts.push(("zmax_deepened_by", u64::from(world.zmax - zmax_start)));
+    }
+    if budget_stop > 0 && sink.over_tiles > 0 {
+        counts.push(("zmax_budget_stop", budget_stop));
+    }
+    if sink.over_tiles > 0 {
+        counts.push(("zmax_tiles_over_feature_cap", sink.over_tiles));
+        counts.push(("zmax_max_features_in_a_tile", sink.over_max));
+    }
     let mut meta = Meta {
         content_id: [0; 32],
         world,
@@ -1379,6 +1400,13 @@ pub fn build(
         },
         tech: tech.clone(),
         tile_count: entries.len() as u64,
+        notes: diagnostics(&counts, opts.feature_cap)
+            .iter()
+            .map(|d| Note {
+                code: d.code().as_str().to_owned(),
+                text: d.message.clone(),
+            })
+            .collect(),
     };
     meta.content_id = content_id(&meta, &entries);
     let total_bytes: u64 = sizes.iter().sum::<u64>()
@@ -1406,20 +1434,7 @@ pub fn build(
         total_bytes,
         max_tile_bytes,
         p99_tile_bytes,
-        notes: {
-            let mut n = notes.list();
-            if world.zmax > zmax_start {
-                n.push(("zmax_deepened_by", u64::from(world.zmax - zmax_start)));
-            }
-            if budget_stop > 0 && sink.over_tiles > 0 {
-                n.push(("zmax_budget_stop", budget_stop));
-            }
-            if sink.over_tiles > 0 {
-                n.push(("zmax_tiles_over_feature_cap", sink.over_tiles));
-                n.push(("zmax_max_features_in_a_tile", sink.over_max));
-            }
-            n
-        },
+        notes: counts,
         feature_cap: opts.feature_cap,
         vector_from: layers
             .iter()

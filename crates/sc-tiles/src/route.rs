@@ -8,7 +8,7 @@
     reason = "screen sizes and tile counts are far below 2^52"
 )]
 
-use crate::World;
+use crate::{Note, World};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClientMeta {
@@ -41,6 +41,8 @@ pub struct ClientMeta {
     /// The bytes of the blobs of each group, as `(group, bytes)`; empty when the server does not
     /// send them.
     pub group_bytes: Vec<(u16, u64)>,
+    /// What the build of the archive says about the design; empty when the server sends none.
+    pub notes: Vec<Note>,
 }
 
 impl ClientMeta {
@@ -208,26 +210,42 @@ fn tech_names(json: &str) -> Vec<String> {
     let end = rest.find("],\"groups\"").unwrap_or(rest.len());
     let mut out = Vec::new();
     let mut at = &rest[..end];
-    while let Some(i) = at.find("\"name\":\"") {
-        let tail = &at[i + 8..];
-        let mut name = String::new();
-        let mut used = tail.len();
-        let mut escaped = false;
-        for (k, c) in tail.char_indices() {
-            if escaped {
-                name.push(c);
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                used = k + 1;
-                break;
-            } else {
-                name.push(c);
-            }
-        }
+    while let Some((name, tail)) = text_after(at, "\"name\":\"") {
         out.push(name);
-        at = &tail[used..];
+        at = tail;
+    }
+    out
+}
+
+/// The string that starts after the first `mark` of `at`, and the text after its closing quote.
+fn text_after<'a>(at: &'a str, mark: &str) -> Option<(String, &'a str)> {
+    let tail = &at[at.find(mark)? + mark.len()..];
+    let mut text = String::new();
+    let mut escaped = false;
+    for (k, c) in tail.char_indices() {
+        if escaped {
+            text.push(c);
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            return Some((text, &tail[k + 1..]));
+        } else {
+            text.push(c);
+        }
+    }
+    Some((text, ""))
+}
+
+/// The entries of the `notes` array, the last field of the metadata.
+fn build_notes(json: &str) -> Vec<Note> {
+    let mut out = Vec::new();
+    let mut at = field(json, "notes").unwrap_or("");
+    while let Some((code, tail)) = text_after(at, "{\"code\":\"")
+        && let Some((text, tail)) = text_after(tail, "\"text\":\"")
+    {
+        out.push(Note { code, text });
+        at = tail;
     }
     out
 }
@@ -432,6 +450,7 @@ pub fn parse_meta(json: &str) -> Option<ClientMeta> {
         sizes: layer_sizes(json)?,
         counts: layer_counts(json),
         group_bytes,
+        notes: build_notes(json),
     })
     .filter(ClientMeta::is_valid)
 }
@@ -598,6 +617,7 @@ impl ClientMeta {
                 v.sort();
                 v
             },
+            notes: meta.notes.clone(),
             group_bytes: meta
                 .groups
                 .iter()

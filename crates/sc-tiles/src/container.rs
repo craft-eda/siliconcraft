@@ -5,7 +5,8 @@
 //! database units per micron u32 (0 when the design has no library), die rect (4 x i32), tile count
 //! u64, directory offset u64, blob offset u64, file length u64, zero padding. Then the layer section: the layers present (count u16, then kind u8
 //! and technology index u16 each; `u16::MAX` for none) and the technology layers in library order
-//! (count u16, then name length u8, the name, kind u8 and direction u8 each). Then the
+//! (count u16, then name length u8, the name, kind u8 and direction u8 each), then the notes of
+//! the build (count u16, then the code of 7 bytes, the text length u16 and the text each). Then the
 //! directory, 40 bytes per blob sorted by `(z, x, y, group)`: z u8, group u16, 1 zero byte, x u32,
 //! y u32, length u32, offset u64 (absolute), blake3 prefix (16). A tile is one blob per group:
 //! the placement layers, or one technology layer (its pins, obstructions, wires and vias). Then
@@ -23,12 +24,15 @@
 use std::io::Write;
 use std::path::Path;
 
+use sc_api::diag::Diagnostic;
 use sc_mmap::Mapped;
 
 use crate::{Kind, Layer, TechDirection, TechKind, TechLayer, TileId, World};
 
 pub(crate) const MAGIC: [u8; 8] = *b"SCTILES\0";
 pub(crate) const VERSION: u32 = 1;
+/// The bytes of a diagnostic code.
+const CODE_LEN: usize = 7;
 /// Most layers and most technology layers an archive lists.
 const MAX_LAYERS: usize = 1 << 13;
 pub(crate) const HEADER: usize = 128;
@@ -60,6 +64,28 @@ pub struct Meta {
     pub tech: Vec<TechLayer>,
     /// Number of tiles.
     pub tile_count: u64,
+    /// What the build says about the design: data that has no geometry and limits it met.
+    pub notes: Vec<Note>,
+}
+
+/// One note of the build of an archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    /// The diagnostic code, one of [`crate::codes::CODES`].
+    pub code: String,
+    /// The message.
+    pub text: String,
+}
+
+impl Note {
+    /// The note as a diagnostic; `None` when this version of the program has no such code.
+    #[must_use]
+    pub fn diagnostic(&self) -> Option<Diagnostic> {
+        let info = crate::codes::CODES
+            .iter()
+            .find(|c| c.code.as_str() == self.code)?;
+        Some(Diagnostic::new(info.code.clone(), self.text.clone()))
+    }
 }
 
 /// Why an archive did not open.
@@ -148,7 +174,7 @@ pub(crate) fn write(
     Ok(())
 }
 
-/// The layer section of `meta`: the layers present, then the technology layers.
+/// The layer section of `meta`: the layers present, the technology layers and the notes.
 #[cfg(feature = "build")]
 fn layer_section(meta: &Meta) -> Vec<u8> {
     let mut s = Vec::new();
@@ -173,6 +199,14 @@ fn layer_section(meta: &Meta) -> Vec<u8> {
         s.extend_from_slice(&name[..len]);
         s.push(t.kind as u8);
         s.push(t.direction as u8);
+    }
+    s.extend_from_slice(&(meta.notes.len() as u16).to_le_bytes());
+    for n in &meta.notes {
+        debug_assert_eq!(n.code.len(), CODE_LEN, "{}", n.code);
+        let text = n.text.as_bytes();
+        s.extend_from_slice(n.code.as_bytes());
+        s.extend_from_slice(&(text.len() as u16).to_le_bytes());
+        s.extend_from_slice(text);
     }
     s
 }
@@ -201,9 +235,16 @@ impl Section<'_> {
     }
 }
 
-/// The layers and technology layers of a section, `None` when it is malformed or has bytes left.
-type LayerSection = (Vec<Layer>, Vec<[u32; 2]>, Vec<u64>, Vec<TechLayer>);
+/// The layers, technology layers and notes of a section.
+struct LayerSection {
+    layers: Vec<Layer>,
+    sizes: Vec<[u32; 2]>,
+    counts: Vec<u64>,
+    tech: Vec<TechLayer>,
+    notes: Vec<Note>,
+}
 
+/// The layer section `b`; `None` when it is malformed or has bytes left.
 fn parse_layer_section(b: &[u8]) -> Option<LayerSection> {
     let mut r = Section { b, at: 0 };
     let n = usize::from(r.u16()?);
@@ -237,7 +278,26 @@ fn parse_layer_section(b: &[u8]) -> Option<LayerSection> {
             direction,
         });
     }
-    (r.at == b.len()).then_some((layers, sizes, counts, tech))
+    let count = usize::from(r.u16()?);
+    if count * (CODE_LEN + 2) > b.len() {
+        return None;
+    }
+    let mut notes = Vec::with_capacity(count);
+    for _ in 0..count {
+        let code = String::from_utf8(r.take(CODE_LEN)?.to_vec()).ok()?;
+        let len = usize::from(r.u16()?);
+        let text = String::from_utf8(r.take(len)?.to_vec()).ok()?;
+        let note = Note { code, text };
+        note.diagnostic()?;
+        notes.push(note);
+    }
+    (r.at == b.len()).then_some(LayerSection {
+        layers,
+        sizes,
+        counts,
+        tech,
+        notes,
+    })
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -322,8 +382,13 @@ impl Archive {
         if dir != HEADER as u64 + section || dir > total {
             return bad("directory offset");
         }
-        let Some((layers, layer_sizes, layer_counts, tech)) =
-            parse_layer_section(&b[HEADER..dir as usize])
+        let Some(LayerSection {
+            layers,
+            sizes: layer_sizes,
+            counts: layer_counts,
+            tech,
+            notes,
+        }) = parse_layer_section(&b[HEADER..dir as usize])
         else {
             return bad("layer section");
         };
@@ -392,6 +457,7 @@ impl Archive {
             layer_counts,
             tech,
             tile_count: count as u64,
+            notes,
         };
         Ok(Archive {
             bytes,
@@ -517,8 +583,19 @@ impl Meta {
                 )
             })
             .collect();
+        let notes: Vec<String> = self
+            .notes
+            .iter()
+            .map(|n| {
+                format!(
+                    "{{\"code\":{},\"text\":{}}}",
+                    json_string(&n.code),
+                    json_string(&n.text)
+                )
+            })
+            .collect();
         format!(
-            "{{\"content_id\":\"{hex}\",\"origin\":[{},{}],\"log2_side\":{},\"zmax\":{},\"die\":{die},\"dbu_per_micron\":{dbu},\"layers\":[{}],\"tech_layers\":[{}],\"groups\":[{}],\"group_bytes\":[{}],\"tiles\":{},\"tile_px\":{},\"raster\":{}}}",
+            "{{\"content_id\":\"{hex}\",\"origin\":[{},{}],\"log2_side\":{},\"zmax\":{},\"die\":{die},\"dbu_per_micron\":{dbu},\"layers\":[{}],\"tech_layers\":[{}],\"groups\":[{}],\"group_bytes\":[{}],\"tiles\":{},\"tile_px\":{},\"raster\":{},\"notes\":[{}]}}",
             self.world.origin[0],
             self.world.origin[1],
             self.world.log2_side,
@@ -534,6 +611,7 @@ impl Meta {
             self.tile_count,
             crate::TILE_PX,
             crate::RASTER,
+            notes.join(","),
         )
     }
 }

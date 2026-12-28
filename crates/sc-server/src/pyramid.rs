@@ -18,12 +18,21 @@ pub struct Pyramid {
     pub path: PathBuf,
     /// True when a sidecar of this checkpoint and builder version was reused.
     pub reused: bool,
-    /// Notes of the build (omitted data) and of a replaced sidecar.
+    /// Notes of the build (omitted data), which the archive keeps, and of a replaced sidecar.
     pub notes: Vec<Diagnostic>,
 }
 
 fn fail(what: &str, path: &Path, e: impl std::fmt::Display) -> Diagnostic {
     Diagnostic::new(SERVE_PYRAMID, format!("{what} {}: {e}", path.display()))
+}
+
+/// The notes of the build of `archive`.
+fn archive_notes(archive: &Archive) -> Vec<Diagnostic> {
+    let notes = &archive.meta().notes;
+    notes
+        .iter()
+        .filter_map(sc_tiles::Note::diagnostic)
+        .collect()
 }
 
 /// The sidecar name for a checkpoint hash.
@@ -58,10 +67,10 @@ pub fn ensure(
         match Archive::open(&path) {
             Ok(archive) => {
                 return Ok(Pyramid {
+                    notes: archive_notes(&archive),
                     archive,
                     path,
                     reused: true,
-                    notes,
                 });
             }
             Err(e) => notes.push(Diagnostic::new(
@@ -80,8 +89,7 @@ pub fn ensure(
         .build()
         .map_err(|e| fail("cannot start the build threads for", &path, e))?;
     let mut writer = BufWriter::with_capacity(1 << 20, temp.as_file());
-    let report = pool
-        .install(|| sc_tiles::build(design, &mut writer, &BuildOptions::default()))
+    pool.install(|| sc_tiles::build(design, &mut writer, &BuildOptions::default()))
         .map_err(|e| fail("cannot build", &path, e))?;
     std::io::Write::flush(&mut writer).map_err(|e| fail("cannot write", &path, e))?;
     drop(writer);
@@ -90,8 +98,8 @@ pub fn ensure(
         .map_err(|e| fail("cannot write", &path, e))?;
     temp.persist(&path)
         .map_err(|e| fail("cannot store", &path, e.error))?;
-    notes.extend(report.diagnostics());
     let archive = Archive::open(&path).map_err(|e| fail("cannot open the new", &path, e))?;
+    notes.extend(archive_notes(&archive));
     Ok(Pyramid {
         archive,
         path,
@@ -120,8 +128,7 @@ pub fn build_by_content(
         .build()
         .map_err(|e| fail("cannot start the build threads for", folder, e))?;
     let mut writer = BufWriter::with_capacity(1 << 20, temp.as_file());
-    let report = pool
-        .install(|| sc_tiles::build(design, &mut writer, &BuildOptions::default()))
+    pool.install(|| sc_tiles::build(design, &mut writer, &BuildOptions::default()))
         .map_err(|e| fail("cannot build", folder, e))?;
     std::io::Write::flush(&mut writer).map_err(|e| fail("cannot write", folder, e))?;
     drop(writer);
@@ -136,20 +143,20 @@ pub fn build_by_content(
     ));
     if let Ok(existing) = Archive::open(&path) {
         return Ok(Pyramid {
+            notes: archive_notes(&existing),
             archive: existing,
             path,
             reused: true,
-            notes: report.diagnostics(),
         });
     }
     temp.persist(&path)
         .map_err(|e| fail("cannot store", &path, e.error))?;
     let archive = Archive::open(&path).map_err(|e| fail("cannot open the new", &path, e))?;
     Ok(Pyramid {
+        notes: archive_notes(&archive),
         archive,
         path,
         reused: false,
-        notes: report.diagnostics(),
     })
 }
 
@@ -171,6 +178,13 @@ mod tests {
         assert!(!first.reused);
         let again = ensure(dir.path(), &hash, &design, 1).unwrap();
         assert!(again.reused);
+        // The notes of the build are in the sidecar: a reader of it gets them too.
+        assert!(
+            first.notes.iter().any(|n| n.code().as_str() == "TIL0101"),
+            "{:?}",
+            first.notes
+        );
+        assert_eq!(again.notes, first.notes);
         // The same bytes under the name of the version before: they are not looked at.
         let old = dir.path().join("tiles").join(format!(
             "{}-{}.sctiles",

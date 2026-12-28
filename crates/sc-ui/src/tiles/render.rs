@@ -182,6 +182,7 @@ fn scene() -> (World, Vec<u8>, Vec<u8>, ClientMeta) {
         sizes: Vec::new(),
         counts: Vec::new(),
         group_bytes: Vec::new(),
+        notes: Vec::new(),
     };
     (world, layout, ct, meta)
 }
@@ -1449,6 +1450,7 @@ fn render_raster(cam: &super::Camera) -> Option<(Vec<u8>, usize, u64)> {
         sizes: sizes.clone(),
         counts: Vec::new(),
         group_bytes: Vec::new(),
+        notes: Vec::new(),
     };
     let src = Src {
         layout,
@@ -1688,6 +1690,7 @@ fn render_io_cells(dark: bool) -> Option<(Vec<u8>, sc_render::RenderStyle)> {
         sizes: Vec::new(),
         counts: Vec::new(),
         group_bytes: Vec::new(),
+        notes: Vec::new(),
     };
     let mut core = Core::new(
         Arc::new(SceneSrc { world, features }),

@@ -23,7 +23,7 @@ mod stats;
 
 #[cfg(feature = "build")]
 pub use build::{BuildError, BuildOptions, BuildReport, LevelStats, build};
-pub use container::{Archive, ArchiveError, Meta, group_name, parse_group};
+pub use container::{Archive, ArchiveError, Meta, Note, group_name, parse_group};
 pub use decode::{DecodeError, Limits, decode, decode_raw};
 pub use encode::{encode, encode_raw};
 #[cfg(feature = "build")]
@@ -34,7 +34,7 @@ pub use stats::{LayerCount, stats};
 
 /// The version of the builder: it changes whenever the same checkpoint would give other bytes, so a
 /// stored archive of another version is built again.
-pub const BUILDER_VERSION: u32 = 9;
+pub const BUILDER_VERSION: u32 = 10;
 
 /// Tile edge in screen pixels at every level.
 pub const TILE_PX: i64 = 512;

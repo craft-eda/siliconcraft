@@ -61,6 +61,7 @@ fn meta_with(cid: &str, groups: Vec<u16>) -> ClientMeta {
         sizes: Vec::new(),
         counts: Vec::new(),
         group_bytes: Vec::new(),
+        notes: Vec::new(),
     }
 }
 
