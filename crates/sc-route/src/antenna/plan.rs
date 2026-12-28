@@ -66,6 +66,12 @@ pub const PARTIAL_CANDIDATES: usize = 64;
 /// gate is left with [`Reason::NoLegalPlace`]. A constant of the search.
 pub const MAX_SITES: usize = 256;
 
+/// The steps along a wire after its nearest position that a partial hop tries on one candidate.
+pub const PARTIAL_STEPS: usize = 16;
+
+/// The sites with a legal cut that a partial hop tries on one candidate before the next one.
+pub const PARTIAL_TRIES: usize = 6;
+
 /// A plan: the result and the boxes of its shapes.
 pub struct NetPlan {
     /// What the plan does and leaves.
@@ -542,8 +548,82 @@ impl Planner<'_, '_> {
         (e, cross)
     }
 
+    /// The shortest distance between the two vias of a hop along `w`, at least `floor`, that
+    /// keeps the spacing of their cuts, which belong to one net: the cut spacing rules of
+    /// `sc_drc` (an edge to edge rule adds the extent of the cuts along the wire, a centre to
+    /// centre rule does not) and, where the layer has cut class tables, the first grid step at
+    /// which `cut_pair_violates` is false for every pair of a cut of the first via and a cut of
+    /// the second. The pair test is monotone from `floor` on: the pads, which hold the cuts, are
+    /// `floor` apart, so the cuts are apart along the wire and the edge and centre distances only
+    /// grow with the distance; below that they overlap and the test would pass by accident.
+    fn cut_gap(&self, w: &Wire, hv: &HopVia, floor: i64) -> i64 {
+        let drc = &self.tech.drc;
+        let horizontal = w.horizontal();
+        let g = i64::from(drc.grid.max(1));
+        let mut need = 0;
+        for l in hv.bottom + 1..hv.top {
+            let cuts: Vec<Rect> = hv
+                .shapes
+                .iter()
+                .filter(|(k, _)| *k == l)
+                .map(|&(_, r)| r)
+                .collect();
+            let Some((&first, rest)) = cuts.split_first() else {
+                continue;
+            };
+            let all = rest.iter().fold(first, |a, r| Rect {
+                lo: Point {
+                    x: a.lo.x.min(r.lo.x),
+                    y: a.lo.y.min(r.lo.y),
+                },
+                hi: Point {
+                    x: a.hi.x.max(r.hi.x),
+                    y: a.hi.y.max(r.hi.y),
+                },
+            });
+            let extent = if horizontal {
+                i64::from(all.hi.x - all.lo.x)
+            } else {
+                i64::from(all.hi.y - all.lo.y)
+            };
+            let l = usize::from(l);
+            for c in drc.cut_spacing(l, true) {
+                let min = i64::from(c.min);
+                need = need.max(if c.center_to_center {
+                    min
+                } else {
+                    min + extent
+                });
+            }
+            let reach = i64::from(drc.cut_table_reach(l));
+            if reach > 0 {
+                // The tables hold from some distance on; the search ends past their reach.
+                let mut d = (need.max(floor) + g - 1) / g * g;
+                while d <= floor.max(need) + reach + extent + g {
+                    let at = Dbu::try_from(d).unwrap_or(Dbu::MAX);
+                    let to = if horizontal {
+                        Point { x: at, y: 0 }
+                    } else {
+                        Point { x: 0, y: at }
+                    };
+                    let hit = cuts.iter().any(|&a| {
+                        cuts.iter()
+                            .any(|&b| drc.cut_pair_violates(l, a, moved(b, to)))
+                    });
+                    if !hit {
+                        break;
+                    }
+                    d += g;
+                }
+                need = need.max(d);
+            }
+        }
+        need
+    }
+
     /// The lengths of a hop to try on `w`, shortest first: the pads of the two vias and the
-    /// spacing of the layer between them, rounded up to the manufacturing grid, then longer.
+    /// spacing of the layer between them, or the spacing of their cuts when that is longer,
+    /// rounded up to the manufacturing grid, then longer.
     fn lens(&self, w: &Wire, hv: &HopVia, f: u16) -> [Dbu; 3] {
         let (e, cross) = Self::pad(hv, f, w.horizontal());
         // The gap between the two pads lies along the wire; they overlap across it in full.
@@ -557,7 +637,8 @@ impl Planner<'_, '_> {
         let up = |x: i64| -> Dbu {
             Dbu::try_from((x + i64::from(g) - 1) / i64::from(g) * i64::from(g)).unwrap_or(Dbu::MAX)
         };
-        let base = i64::from(2 * e) + s;
+        let pads_gap = i64::from(2 * e) + s;
+        let base = pads_gap.max(self.cut_gap(w, hv, pads_gap));
         [up(base), up(base + base / 2), up(2 * base)]
     }
 
@@ -1153,9 +1234,13 @@ impl HopSearch<'_, '_, '_> {
         Err(Reason::NoLegalPlace)
     }
 
-    /// No single cut fixes the gate: the cut that lowers it the most, at the nearest
-    /// position of its part, among the candidates nearest the gate. `first` is the effect of
-    /// the first candidate.
+    /// No single cut fixes the gate: the cut that lowers it the most among the candidates
+    /// nearest the gate. The candidates are taken by their score; on each, the nearest
+    /// position first, then further along the wire in steps of the shortest hop length, at
+    /// most [`PARTIAL_STEPS`] steps and [`PARTIAL_TRIES`] sites that held a legal cut, so one
+    /// candidate takes at most `PARTIAL_STEPS + 1` of the [`MAX_SITES`] and `PARTIAL_TRIES` of
+    /// the [`MAX_TRIES`] of the gate and the next candidates are still tried. `first` is the
+    /// effect of the first candidate.
     fn best_partial(&mut self, st: &mut State, first: Option<Eval>) -> Result<(), Reason> {
         let mut scored: Vec<(f64, usize)> = Vec::new();
         let mut blocked = first.is_some_and(|e| e.fixed && e.introduces);
@@ -1171,8 +1256,17 @@ impl HopSearch<'_, '_, '_> {
         }
         scored.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
         for &(_, ci) in &scored {
-            if self.try_site(st, ci, 0, false)? {
-                return Ok(());
+            let step = self.lens(st, ci)[0];
+            let end = self.tmax_of(st, ci);
+            let (tries, mut t) = (self.tries, 0);
+            for _ in 0..=PARTIAL_STEPS {
+                if self.try_site(st, ci, t, false)? {
+                    return Ok(());
+                }
+                if t >= end || self.tries - tries >= PARTIAL_TRIES {
+                    break;
+                }
+                t = (t + step).min(end);
             }
         }
         Err(if !scored.is_empty() {

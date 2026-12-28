@@ -13,8 +13,9 @@
 
 use sc_core::geom::{Point, Rect};
 use sc_db::library::{
-    AntennaRatio, AntennaRules, Direction, Layer, LayerArea, LayerKind, LayerRules, PinAntenna,
-    PinAntennaModel, RangeThen, Spacing, SpacingRule,
+    AntennaRatio, AntennaRules, CutClass, CutClassRef, CutSameKind, CutSpacing, CutSpacingTable,
+    CutTableEntry, Direction, Layer, LayerArea, LayerKind, LayerRules, PinAntenna, PinAntennaModel,
+    RangeThen, Spacing, SpacingRule,
 };
 use sc_drc::antenna::AntennaTech;
 use sc_drc::antenna::net::PinRef;
@@ -662,6 +663,135 @@ fn a_gate_in_the_middle_of_a_wire_gets_the_heaviest_branch_cut_and_then_the_far_
         [
             [pt(50, 10_100), pt(50, 10_300)],
             [pt(50, 6_080), pt(50, 6_280)]
+        ]
+    );
+}
+
+#[test]
+fn a_hop_is_as_long_as_the_cut_spacing_of_its_two_cuts_needs() {
+    let mut t = tt(partial_m2_m3);
+    // Cut spacing of 400 between the 50 cuts of `v2`: the cuts of the hop must be 450 apart,
+    // where the pads and the spacing of `m2` ask for 200 only.
+    let mut rules = antenna_rules(partial_m2_m3);
+    rules[3].spacing.push(Spacing {
+        min: 400,
+        rule: SpacingRule::Cut {
+            center_to_center: false,
+            same_net: false,
+            kind: CutSpacing::Plain,
+        },
+    });
+    t.drc = Tech::new(&layers(), &rules, 1000, 10).0;
+    let out = run(&t, vec![column(5, 10_000)], &[]);
+    let r = &out.nets[0];
+    assert!(r.after.is_empty() && r.left.is_empty(), "{:?}", r.left);
+    assert_eq!(r.hops.len(), 1);
+    assert_eq!((r.hops[0].layer, r.hops[0].top), (M2, M3));
+    assert_eq!(r.hops[0].at, [pt(50, 3_870), pt(50, 4_320)]);
+}
+
+/// A table of cut classes on `v2`: one class of 50 by 50 cuts, `space` between two of them.
+fn cut_table(rules: &mut [LayerRules], space: i32) {
+    let c = CutClassRef {
+        class: 0,
+        edge: None,
+    };
+    rules[3].cut_classes = vec![CutClass {
+        name: "sq".to_owned(),
+        width: 50,
+        length: None,
+        cuts: None,
+    }];
+    rules[3].cut_spacing_tables = vec![CutSpacingTable {
+        same_mask: false,
+        default: Some(0),
+        same: Some(CutSameKind::Net),
+        layer: None,
+        center_to_center: Vec::new(),
+        center_and_edge: None,
+        prl: None,
+        cols: vec![c],
+        rows: vec![c],
+        entries: vec![CutTableEntry {
+            spacing1: Some(space),
+            spacing2: Some(space),
+        }],
+    }];
+}
+
+#[test]
+fn a_hop_is_as_long_as_the_cut_class_table_of_its_cuts_needs() {
+    let mut t = tt(partial_m2_m3);
+    // 400 between cuts of one net, as a table of cut classes: the cuts are 450 apart.
+    let mut rules = antenna_rules(partial_m2_m3);
+    cut_table(&mut rules, 400);
+    t.drc = Tech::new(&layers(), &rules, 1000, 10).0;
+    let out = run(&t, vec![column(5, 10_000)], &[]);
+    let r = &out.nets[0];
+    assert!(r.after.is_empty() && r.left.is_empty(), "{:?}", r.left);
+    assert_eq!(r.hops[0].at, [pt(50, 3_870), pt(50, 4_320)]);
+}
+
+#[test]
+fn a_via_of_two_cuts_is_spaced_cut_to_cut_by_the_table_and_not_as_one_box() {
+    let mut t = tt(partial_m2_m3);
+    // Two cuts of one via, 60 apart, and 60 between cuts of a net. The nearest cuts of two
+    // vias are 60 apart when the vias are 220 apart (the union of the cuts is 160 long); a
+    // test of the union box, which is of no class, would take 200.
+    let mut rules = antenna_rules(partial_m2_m3);
+    cut_table(&mut rules, 60);
+    t.drc = Tech::new(&layers(), &rules, 1000, 10).0;
+    t.hops[2] = Some(HopVia {
+        lib: 7,
+        bottom: 2,
+        top: 4,
+        shapes: vec![
+            (2, rect(-50, -50, 50, 50)),
+            (3, rect(-25, -50, 25, 0)),
+            (3, rect(-25, 60, 25, 110)),
+            (4, rect(-50, -50, 50, 50)),
+        ],
+    });
+    let out = run(&t, vec![column(5, 10_000)], &[]);
+    let r = &out.nets[0];
+    assert!(r.after.is_empty() && r.left.is_empty(), "{:?}", r.left);
+    assert_eq!(r.hops[0].at, [pt(50, 3_870), pt(50, 4_090)]);
+}
+
+#[test]
+fn a_partial_hop_tries_further_along_the_wire_when_the_nearest_position_is_blocked() {
+    let t = tt(partial_m2_m3);
+    // The gate is half way along a wire of 20 microns (see the test above). Metal of another
+    // net on `m3` up to y 10400. The nearest hop of the upper tail (10100 to 10300) meets it
+    // and so do the next two (10300 to 10500, 10500 to 10700: the pad of the via starts 50
+    // below the hop and is 50 from the block); the fourth position, 10700 to 10900, is free.
+    let n = HandNet {
+        id: 5,
+        wires: vec![wire(0, M2, pt(50, 50), pt(50, 20_050))],
+        vias: vec![via_at(pt(50, 10_050))],
+        pins: vec![HandPin {
+            inst: 7,
+            pin: 0,
+            input: true,
+            antenna: gate(0.1, 0.0),
+            shape: (M1, rect(0, 10_000, 100, 10_100)),
+        }],
+    };
+    let block = Shape {
+        layer: M3,
+        owner: Owner::Net(99),
+        rect: rect(0, 10_000, 100, 10_400),
+        class: Class::Routed,
+    };
+    let out = run(&t, vec![n], &[block]);
+    let r = &out.nets[0];
+    assert!(r.after.is_empty() && r.left.is_empty(), "{:?}", r.left);
+    let at: Vec<[Point; 2]> = r.hops.iter().map(|h| h.at).collect();
+    assert_eq!(
+        at,
+        [
+            [pt(50, 10_700), pt(50, 10_900)],
+            [pt(50, 9_600), pt(50, 9_800)]
         ]
     );
 }
