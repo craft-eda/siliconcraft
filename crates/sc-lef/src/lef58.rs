@@ -22,7 +22,7 @@ use crate::{
 
 use super::super::{Bad, Frame, Reader, bad, clip};
 use super::{Cur, Event, Fail, Later, Rules};
-use crate::codes::{LEF0003, LEF0015};
+use crate::codes::{LEF0003, LEF0015, LEF0017};
 use crate::constructs;
 use crate::coverage::Support;
 use crate::scan::{Kind, Tok};
@@ -359,6 +359,13 @@ impl Reader<'_> {
                 }
                 Event::Default(ctx, name, at, msg) => {
                     self.folds.add(LEF0015, ctx, name, at, || msg);
+                }
+                Event::Unordered(ctx, form, at) => {
+                    self.folds.add(LEF0017, ctx, form, at, || {
+                        format!(
+                            "the spacings of a `{form}` table decrease along a row or down a column; the table is kept as written"
+                        )
+                    });
                 }
             }
         }

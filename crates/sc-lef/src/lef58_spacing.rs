@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::super::super::{Reader, bad};
-use super::super::{Cur, Fail, Rules};
+use super::super::{Cur, Event, Fail, Rules};
 use super::sorted;
 use crate::Span;
 
@@ -211,6 +211,7 @@ impl Reader<'_> {
         }
         let mut rows: Vec<TwoWidthsRow> = Vec::new();
         let mut run = None;
+        let mut unordered = None;
         while self.c_eat(c, "WIDTH") {
             let width = self.row_key(c, rows.last().map(|r| r.width), "widths")?;
             let at = c.here();
@@ -226,16 +227,15 @@ impl Reader<'_> {
             };
             let at = c.here();
             let spacing = self.c_lens(c)?;
+            // The reference asks for spacings that do not decrease along a row nor down a
+            // column. Its lookup (the last row and column whose width and run length are
+            // exceeded) needs no such order, and tables in use break it: they are kept.
             if !sorted(spacing.iter().copied())
                 || rows
                     .last()
                     .is_some_and(|a| spacing.iter().zip(&a.spacing).any(|(v, a)| v < a))
             {
-                return Err(bad(
-                    "the spacings must not decrease along a row nor down a column",
-                    at,
-                )
-                .into());
+                unordered.get_or_insert(at);
             }
             rows.push(TwoWidthsRow {
                 width,
@@ -249,6 +249,9 @@ impl Reader<'_> {
         }
         if rows.iter().any(|r| r.spacing.len() != rows.len()) {
             return Err(bad("`TWOWIDTHS` needs one spacing per row in every row", c.span).into());
+        }
+        if let Some(at) = unordered {
+            c.events.push(Event::Unordered(CTX, "TWOWIDTHS", at));
         }
         Ok(RoutingSpacingTable {
             wrong_direction,

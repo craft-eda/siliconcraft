@@ -438,8 +438,9 @@ pub enum RoutingTableKind<L = Dbu> {
         /// a shape of any mask between them.
         mask: Option<u32>,
         /// The rows; each has one spacing per row. Widths, and the run lengths of the rows
-        /// that have one, are ascending; spacings do not decrease along a row nor down a
-        /// column.
+        /// that have one, are ascending. The reference asks for spacings that do not decrease
+        /// along a row nor down a column, but files break that and the lookup needs no order,
+        /// so a query must not assume it.
         rows: Vec<TwoWidthsRow<L>>,
     },
     /// `DIRECTIONALSPANLENGTH ...`.
@@ -574,15 +575,11 @@ impl<L: Copy + PartialOrd + Default> RoutingSpacingTable<L> {
                 if !ascending(rows.iter().filter_map(|r| r.prl)) {
                     return Some("has run lengths that are not ascending");
                 }
-                if rows.iter().any(|r| {
-                    negative(&r.width)
-                        || r.spacing.iter().any(negative)
-                        || !ascending(r.spacing.iter())
-                }) || rows
-                    .windows(2)
-                    .any(|w| w[0].spacing.iter().zip(&w[1].spacing).any(|(a, b)| b < a))
+                if rows
+                    .iter()
+                    .any(|r| negative(&r.width) || r.spacing.iter().any(negative))
                 {
-                    return Some("has values that are negative or decreasing");
+                    return Some("has a negative width or spacing");
                 }
             }
             RoutingTableKind::DirectionalSpanLength(t) => return t.fault(),

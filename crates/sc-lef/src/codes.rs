@@ -1,4 +1,4 @@
-//! Diagnostic codes of the LEF reader (`LEF0001` to `LEF0016`).
+//! Diagnostic codes of the LEF reader (`LEF0001` to `LEF0017`).
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -36,6 +36,8 @@ pub const LEF0014: Code = Code::note("LEF0014");
 pub const LEF0015: Code = Code::note("LEF0015");
 /// A LEF `UNITS` `CAPACITANCE` factor other than 1, which the reader does not apply (warning).
 pub const LEF0016: Code = Code::warning("LEF0016");
+/// A spacing table whose spacings break the order of the reference (warning, folded).
+pub const LEF0017: Code = Code::warning("LEF0017");
 
 /// Every code of this crate, in code order.
 pub const CODES: &[CodeInfo] = &[
@@ -170,6 +172,18 @@ pub const CODES: &[CodeInfo] = &[
                       file, or give the wire capacitance with the `layer_rc` parameter of \
                       `lib.build`. Severity: warning.",
     },
+    CodeInfo {
+        code: LEF0017,
+        summary: "LEF spacing table with decreasing spacings",
+        explanation: "The spacings of a `LEF58_SPACINGTABLE` `TWOWIDTHS` table decrease along a \
+                      row or down a column. The LEF/DEF references (6.0 and 5.8, Two-Width \
+                      Spacing Tables) ask for spacings that are the same or increasing from left \
+                      to right and from top to bottom. The lookup they define takes the last row \
+                      and the last column whose width and run length are exceeded, which does not \
+                      need that order, so the reader keeps the table as it is written and the \
+                      rule checker reads it so. A tool that relies on the order may read \
+                      another spacing. One warning per form, with a count. Severity: warning.",
+    },
 ];
 
 #[cfg(test)]
@@ -187,6 +201,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 16);
+        assert_eq!(CODES.len(), 17);
     }
 }

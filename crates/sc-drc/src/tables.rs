@@ -5,8 +5,8 @@
 //! design page of the rule checker states the choices made where the reference is silent.
 //!
 //! Every input that the caller does not know is taken as each of its possible values, and the
-//! largest result counts: the rows of a span length table have no order, so the last row is not
-//! the worst.
+//! largest result counts: the rows of a span length table and the spacings of a `TWOWIDTHS` table
+//! have no order, so the last row is not the worst.
 
 use sc_core::geom::Dbu;
 use sc_db::library::{
@@ -337,9 +337,16 @@ impl Tables {
                                 .any(|&k| prl[k].is_some_and(|p| p < 0 && run > p));
                         add(out, s, maxxy);
                     } else {
-                        add(out, at(i64::MAX).0, false);
-                        if prl.iter().any(|p| p.is_some_and(|p| p < 0)) {
-                            add(out, at(0).0, true);
+                        // The selection changes only where a run length is exceeded, and the
+                        // spacings have no order, so each of those places is tried.
+                        let exceeded = prl.iter().flatten().map(|p| p.saturating_add(1));
+                        let negative = prl.iter().flatten().any(|&p| p < 0);
+                        for run in exceeded.chain([i64::MIN]) {
+                            let s = at(run).0;
+                            add(out, s, false);
+                            if negative && run <= 0 {
+                                add(out, s, true);
+                            }
                         }
                     }
                 }

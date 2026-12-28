@@ -3541,8 +3541,8 @@ mod tests {
             (1, "has run lengths that are not ascending", |t| {
                 two(t, |r| r[0].prl = Some(0));
             }),
-            (1, "has values that are negative or decreasing", |t| {
-                two(t, |r| r[1].spacing[0] = 3);
+            (1, "has a negative width or spacing", |t| {
+                two(t, |r| r[1].spacing[0] = -3);
             }),
             (1, "has a bad mask clause", |t| t.same_mask = true),
             (2, "has the wrong shape", |t| {

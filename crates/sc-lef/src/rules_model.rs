@@ -426,8 +426,8 @@ pub enum RoutingTableKind {
         /// a shape of any mask between them.
         mask: Option<u32>,
         /// The rows; each has one spacing per row. Widths, and the run lengths of the rows
-        /// that have one, are ascending; spacings do not decrease along a row nor down a
-        /// column.
+        /// that have one, are ascending. Spacings that decrease along a row or down a column
+        /// are kept as written (`LEF0017`).
         rows: Vec<TwoWidthsRow>,
     },
     /// `DIRECTIONALSPANLENGTH ...`.

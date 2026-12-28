@@ -1455,6 +1455,54 @@ fn a_two_widths_table_is_read() {
     ));
 }
 
+/// A table whose spacings decrease along a row or down a column is kept as written, with one
+/// warning at the first such row.
+#[test]
+fn a_two_widths_table_out_of_order_is_kept_with_a_warning() {
+    for (value, want, at) in [
+        (
+            "SPACINGTABLE TWOWIDTHS WIDTH 0 0.2 0.1 WIDTH 1 0.2 0.3 ;",
+            [[0.2, 0.1], [0.2, 0.3]],
+            "0.2 0.1",
+        ),
+        (
+            "SPACINGTABLE TWOWIDTHS WIDTH 0 0.2 0.3 WIDTH 1 PRL 0.4 0.1 0.35 ;",
+            [[0.2, 0.3], [0.1, 0.35]],
+            "0.1 0.35",
+        ),
+    ] {
+        let src = layer(
+            "ROUTING",
+            &format!("  PROPERTY LEF58_SPACINGTABLE \"{value}\" ;"),
+        );
+        let (r, d) = rules(&src);
+        let [
+            RoutingSpacingTable {
+                kind: RoutingTableKind::TwoWidths { rows, .. },
+                ..
+            },
+        ] = &r.routing_spacing_tables[..]
+        else {
+            panic!("{r:#?}")
+        };
+        let got: Vec<&[f64]> = rows.iter().map(|r| r.spacing.as_slice()).collect();
+        assert_eq!(got, [&want[0][..], &want[1][..]], "{value}");
+        let [w] = &d[..] else { panic!("{d:#?}") };
+        assert_eq!(w.code().as_str(), "LEF0017");
+        assert_eq!(w.severity(), sc_api::diag::Severity::Warning);
+        assert!(
+            w.message.contains("`TWOWIDTHS` table decrease"),
+            "{}",
+            w.message
+        );
+        let [sc_api::diag::Location::Span { start, .. }] = &w.locations[..] else {
+            panic!("{w:?}")
+        };
+        let text = &src[usize::try_from(*start).unwrap()..];
+        assert!(text.starts_with(at), "{value}: {:?}", &text[..12]);
+    }
+}
+
 #[test]
 fn a_directional_span_length_table_is_read() {
     let t = one_table(
@@ -1704,16 +1752,6 @@ fn a_malformed_table_is_an_error_at_its_word() {
             "SPACINGTABLE TWOWIDTHS WIDTH 0 0.1 0.2 WIDTH 1 0.2 0.3 WIDTH 2 0.3 0.4 ;",
             "one spacing per row",
             "SPACINGTABLE",
-        ),
-        (
-            "SPACINGTABLE TWOWIDTHS WIDTH 0 0.2 0.1 WIDTH 1 0.2 0.3 ;",
-            "spacings must not decrease",
-            "0.2 0.1",
-        ),
-        (
-            "SPACINGTABLE TWOWIDTHS WIDTH 0 0.2 0.3 WIDTH 1 0.1 0.3 ;",
-            "spacings must not decrease",
-            "0.1 0.3",
         ),
         (
             "SPACINGTABLE DIRECTIONALSPANLENGTH SPANLENGTH 0 0.1 ;",

@@ -82,6 +82,9 @@ enum Event {
     /// A clause that takes the default of the reference: context, name, span and the message
     /// (`LEF0015`).
     Default(&'static str, &'static str, Span, String),
+    /// A table kept as written although its spacings decrease: context, form and span
+    /// (`LEF0017`).
+    Unordered(&'static str, &'static str, Span),
 }
 
 /// A cursor over the tokens of one statement.

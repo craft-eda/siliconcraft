@@ -662,11 +662,20 @@ mod naive {
                 let widths = s.some(&SIZES);
                 let prls = s.some(&RUNS);
                 let mut before = Vec::new();
+                // The spacings of a file may break the order the reference asks for.
+                let ordered = s.below(2) == 0;
                 let rows: Vec<(i32, Option<i32>, Vec<i32>)> = widths
                     .iter()
                     .enumerate()
                     .map(|(k, &w)| {
-                        before = s.spacings(widths.len(), &before);
+                        before = if ordered {
+                            s.spacings(widths.len(), &before)
+                        } else {
+                            widths
+                                .iter()
+                                .map(|_| s.pick(&[0, 100, 200, 300, 400]))
+                                .collect()
+                        };
                         let prl = (k > 0).then(|| prls.get(k - 1).copied()).flatten();
                         (w, prl, before.clone())
                     })
