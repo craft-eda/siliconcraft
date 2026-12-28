@@ -844,7 +844,7 @@ fn join(a: Fold, b: Fold) -> Fold {
 struct Folder<'v> {
     by_out: HashMap<SigId, usize>,
     memo: HashMap<SigId, Vec<Fold>>,
-    violation: &'v HashMap<SigId, Vec<bool>>,
+    violation: &'v BTreeMap<SigId, Vec<bool>>,
 }
 
 impl<'v> Folder<'v> {

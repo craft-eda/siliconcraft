@@ -228,12 +228,19 @@ pub(crate) fn reads_of(ast: &Ast, root: &Node, out: &mut BTreeSet<NodeId>) {
 /// The symbols that the procedural code below `root` may write, added to `out`: the base symbol
 /// of the left side of every assignment (the output arguments of a call are assignments too),
 /// of the operand of every `++` and `--`, and the variable of every declaration. A left side of another form adds every symbol it
-/// names, so the set never misses a symbol the mapping drives. A call writes no variable of the
-/// module (`subprog`, `EQV0124`), so the bodies of subroutines are not read. Iterative, each
+/// names, so the set never misses a symbol the mapping drives. A call writes what the body of the
+/// subroutine writes, its own variables included, and each body is read once. Iterative, each
 /// node is visited once and each left side once more.
-fn writes_of(ast: &Ast, root: &Node, out: &mut BTreeSet<NodeId>) {
+pub(crate) fn writes_of(ast: &Ast, root: &Node, out: &mut BTreeSet<NodeId>) {
     let mut nodes = vec![root];
+    let mut called = BTreeSet::new();
     while let Some(n) = nodes.pop() {
+        if n.kind == "Call"
+            && let Ok(Some(c)) = subprog::callee(ast, n)
+            && called.insert(c.id)
+        {
+            nodes.push(c.body);
+        }
         let target = match n.kind.as_str() {
             "Assignment" => ast.child(n, "left").ok().flatten(),
             "UnaryOp" if proc_loop::is_incdec(n) => ast.child(n, "operand").ok().flatten(),

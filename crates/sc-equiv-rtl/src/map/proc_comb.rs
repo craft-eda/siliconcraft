@@ -440,8 +440,9 @@ pub struct Lowered {
     /// matches no item (the violation of 12.4.2 and 12.5.3), with the bits that value takes. A
     /// reader that wants the constant a construct leaves in a variable treats those bits as
     /// don't-care.
-    pub violation: HashMap<SigId, Vec<bool>>,
-    /// The reads of bits that no path had assigned yet: variable, lowest bit, bits (0: all).
+    pub violation: BTreeMap<SigId, Vec<bool>>,
+    /// The reads of bits that no path had assigned yet: variable, lowest bit, bits (0: all). For the
+    /// body of a subroutine, those of its static variables and of the variables of the caller.
     pub early: Vec<(NodeId, u32, u32)>,
 }
 
@@ -515,7 +516,7 @@ fn lower_state<'c, 'a>(ctx: &'c mut ExprCtx<'a>, mode: Assign, hold: bool) -> Lo
         known_depth: BTreeMap::new(),
         loops: Vec::new(),
         known_loop: BTreeMap::new(),
-        violation: HashMap::new(),
+        violation: BTreeMap::new(),
         sub: None,
         pend: Vec::new(),
         open_conts: 0,
@@ -530,7 +531,8 @@ fn lower_state<'c, 'a>(ctx: &'c mut ExprCtx<'a>, mode: Assign, hold: bool) -> Lo
 /// statements on state of its own. `key` is the node of the subroutine; it names the state of
 /// the flag that says a `return` has run on the path. `ret_var` is the result variable of a
 /// function with a value. `inputs` are the arguments that start with a value: variable, value,
-/// and the value when it is a constant. The variables of the subroutine must have signals in
+/// and the value when it is a constant. `outer` are the variables of the caller that the body may
+/// write, with their state at the call. The variables of the subroutine must have signals in
 /// `ctx.symbols`.
 ///
 /// # Errors
@@ -543,6 +545,7 @@ pub(super) fn lower_body(
     ret_var: Option<NodeId>,
     inputs: &[(NodeId, SigId, Option<Bits4>)],
     statics: &BTreeSet<NodeId>,
+    outer: &BTreeMap<NodeId, SymState>,
 ) -> R<Lowered> {
     let zero = ctx.constant(Bits4::repeat(Bit4::Zero, 1))?;
     let one_sig = ctx.constant(Bits4::repeat(Bit4::One, 1))?;
@@ -563,7 +566,7 @@ pub(super) fn lower_body(
         known_depth: BTreeMap::new(),
         loops: Vec::new(),
         known_loop: BTreeMap::new(),
-        violation: HashMap::new(),
+        violation: BTreeMap::new(),
         pend: Vec::new(),
         open_conts: 0,
         last_returned: false,
@@ -590,6 +593,7 @@ pub(super) fn lower_body(
             def: vec![true],
         },
     );
+    l.env.extend(outer.iter().map(|(id, st)| (*id, st.clone())));
     for (id, sig, konst) in inputs {
         l.write_bits(*id, 0, *sig)?;
         if let Some(k) = konst {
@@ -600,12 +604,13 @@ pub(super) fn lower_body(
     l.stmt(body)?;
     l.resolve_pending(0)?;
     // A read of a static variable before its write is state, not a read before the write of
-    // this call: the caller reports it.
-    let (static_reads, rest): (Vec<_>, Vec<_>) =
-        l.early.drain(..).partition(|(s, _, _)| statics.contains(s));
+    // this call, and a variable of the caller can be written after the call: the caller reports
+    // both.
+    let (reported, rest): (Vec<_>, Vec<_>) =
+        { l.early.drain(..) }.partition(|(s, _, _)| statics.contains(s) || outer.contains_key(s));
     l.early = rest;
     let mut lowered = l.finish()?;
-    lowered.early = static_reads;
+    lowered.early = reported;
     Ok(lowered)
 }
 
@@ -1009,7 +1014,7 @@ pub(super) struct Lower<'c, 'a> {
     /// The variables a nonblocking assignment has written (for [`Assign::Mixed`]).
     pub(super) nonblocking: BTreeSet<NodeId>,
     /// The violation signals, see [`Lowered::violation`].
-    pub(super) violation: HashMap<SigId, Vec<bool>>,
+    pub(super) violation: BTreeMap<SigId, Vec<bool>>,
     /// The variables written so far on the current path.
     pub(super) env: BTreeMap<NodeId, SymState>,
     /// One log for each open branch: the state a variable had before the branch changed it.
@@ -1287,20 +1292,52 @@ impl Lower<'_, '_> {
         self.path_state() == Some(true)
     }
 
-    /// A call of a task or function as a statement: the arguments are copied out to their
-    /// actuals when the call returns.
+    /// A call of a task or function as a statement. The variables of the block that the body writes
+    /// take their values in order, as if its statements were at the call (13.3, 13.4.1): the body
+    /// starts from their state here and gives the state after it. Then the arguments are copied out
+    /// to their actuals.
     fn call_stmt(&mut self, e: &Node) -> R<()> {
         let ast = self.ctx.ast;
-        if crate::map::subprog::callee(ast, e)?.is_none() {
+        let Some(c) = crate::map::subprog::callee(ast, e)? else {
             return Err(unsupported(
                 e,
                 "a call of a system subroutine as a statement",
             ));
+        };
+        let mut outer = BTreeMap::new();
+        for sym in crate::map::subprog::outer_writes(ast, &c) {
+            // The call refuses the write of any other variable (`EQV0124`): one of another scope has no
+            // signal here, and in a block with nonblocking assignments the kind of the write is
+            // not followed through a call.
+            if self.mode == Assign::Blocking && self.ctx.symbols.contains_key(&sym) {
+                outer.insert(sym, self.base_state(sym)?);
+            }
         }
+        if !outer.is_empty() {
+            // The body says itself which of its reads of these variables are early, so only the
+            // actuals count here.
+            let actuals = crate::map::subprog::read_roots(ast, e, &c);
+            let saved = self.bind(&actuals)?;
+            self.unbind(saved);
+            let known: Vec<NodeId> = outer.keys().copied().collect();
+            self.release(&known);
+        }
+        let before = self.early.len();
         let saved = self.bind(&[e])?;
-        let r = crate::map::subprog::inline_call(self.ctx, e);
+        let kept = self.early.split_off(before);
+        let of_block = kept.into_iter().filter(|(s, _, _)| !outer.contains_key(s));
+        self.early.extend(of_block);
+        let r = crate::map::subprog::inline_call(self.ctx, e, &outer);
         self.unbind(saved);
         let inl = r?;
+        // In a block that holds state a read in front of an assignment sees the register.
+        if !self.hold {
+            self.early.extend(inl.early);
+        }
+        self.violation.extend(inl.violation);
+        for (sym, st) in inl.outer {
+            self.put(sym, st);
+        }
         if inl.outs.is_empty() {
             return Ok(());
         }
@@ -1309,6 +1346,17 @@ impl Lower<'_, '_> {
             let a = actuals[i];
             let left = child(ast, a, "left")?;
             let roots = index_nodes(ast, left);
+            let mut indices = BTreeSet::new();
+            for r in &roots {
+                crate::map::hier::reads_of(ast, r, &mut indices);
+            }
+            if indices.iter().any(|s| outer.contains_key(s)) {
+                return Err(unsupported(
+                    left,
+                    "an output argument placed by a variable that the call writes (13.5 does not \
+                     say which value the index has)",
+                ));
+            }
             let saved = self.bind(&roots)?;
             let target = lvalue(self.ctx, left);
             self.unbind(saved);

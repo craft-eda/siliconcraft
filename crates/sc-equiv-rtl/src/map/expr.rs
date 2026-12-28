@@ -2452,7 +2452,7 @@ fn clog2_of(bits: &Bits4) -> Option<u64> {
 /// A call of a function in an expression: the call is inlined (IEEE 1800-2023 13.4).
 fn user_call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     let ty = ctx.type_of(e)?;
-    let inl = crate::map::subprog::inline_call(ctx, e)?;
+    let inl = crate::map::subprog::inline_call(ctx, e, &BTreeMap::new())?;
     if !inl.outs.is_empty() {
         return Err(one(Diagnostic::new(
             crate::codes::EQV0124,

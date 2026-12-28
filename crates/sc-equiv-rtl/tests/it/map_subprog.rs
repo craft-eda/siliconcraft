@@ -21,7 +21,7 @@ use sc_equiv_model::ir::{Dir, Edge, Model, Module, SigId};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0124, EQV0157, EQV0180, EQV0182, EQV0183};
+use sc_equiv_rtl::codes::{EQV0101, EQV0122, EQV0124, EQV0147, EQV0157, EQV0180, EQV0182, EQV0183};
 use sc_equiv_rtl::json::read;
 use sc_equiv_rtl::map::subprog::SUPPORTED;
 
@@ -367,6 +367,63 @@ fn static_variable_read_before_write_is_eqv0124() {
 fn function_writing_module_variable_is_eqv0124() {
     let d = err("subprog_modvar");
     assert_eq!(d[0].code(), EQV0124, "{}", msgs(&d));
+}
+
+/// A call that is a statement writes variables of the module in order (13.3, 13.4.1): under a `case` and
+/// an `if`, before and after writes of the block, inside another call, in front of a `return`, and as
+/// the only statement of its block.
+#[test]
+fn a_call_as_a_statement_writes_variables_of_the_module_in_order() {
+    let rules = Rules::exact();
+    assert_eq!(crate::map_stream::table("subprog_effect", &rules), Ok(128));
+    // An x condition merges the paths with and without the call.
+    let m = ok("subprog_effect");
+    let ins = [("s", "0x"), ("a", "1000"), ("en", "1")];
+    let v = crate::map_comb::run(&m, &ins);
+    assert_eq!((v["d"].as_str(), v["load"].as_str()), ("1001", "x"));
+}
+
+#[test]
+fn a_call_that_writes_on_some_paths_only_is_a_latch() {
+    let d = err("subprog_effect_latch");
+    assert_eq!(d[0].code(), EQV0122, "{}", msgs(&d));
+    assert!(d[0].message.contains("bit 0 of `y`"), "{}", msgs(&d));
+}
+
+#[test]
+fn a_call_that_reads_a_variable_before_it_writes_it_is_eqv0147() {
+    let d = err("subprog_effect_early");
+    assert_eq!(d[0].code(), EQV0147, "{}", msgs(&d));
+    assert!(d[0].message.contains("bit 0 of `y`"), "{}", msgs(&d));
+}
+
+/// In a clocked block of blocking assignments the variable is a register, which the call reads and
+/// writes (9.4.2, 10.4.1).
+#[test]
+fn a_call_in_a_clocked_block_reads_and_writes_the_register() {
+    let m = ok("subprog_effect_ff");
+    let steps: Vec<&[(&str, &str)]> = vec![
+        &[("rst", "1")],
+        &[("en", "1")],
+        &[("en", "1")],
+        &[],
+        &[("en", "1")],
+        &[],
+    ];
+    let q = col(&run_clk(&m, "clk", &steps), "q");
+    assert_eq!(q[1..], ["000", "010", "100", "100", "110"], "{q:?}");
+}
+
+/// Among nonblocking assignments a side effect stays refused.
+#[test]
+fn a_side_effect_beside_nonblocking_assignments_is_eqv0124() {
+    let d = err("subprog_effect_nb");
+    assert_eq!(d[0].code(), EQV0124, "{}", msgs(&d));
+    assert!(
+        d[0].message.contains("writes the variable `t`"),
+        "{}",
+        msgs(&d)
+    );
 }
 
 #[test]

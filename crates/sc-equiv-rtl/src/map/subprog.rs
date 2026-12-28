@@ -19,10 +19,11 @@
 //!   call each static variable is written before it is read, the result and the `output`
 //!   arguments are assigned on every path, and no static variable has an initial value. Any
 //!   other static variable is state, `EQV0124`.
-//! - A call writes its own variables only. A write to a variable of the module (13.4.1 allows
-//!   it for a function in the standard, but it makes the value of an expression depend on
-//!   order), a `ref` argument, an `output` argument of a function inside an expression, and a
-//!   task that waits for an event or time are `EQV0124`.
+//! - A call that is a statement may write variables of the module (13.3, 13.4.1): the statements of
+//!   the body act on them in order, as if they were at the call. In an expression, where the
+//!   order of the operands would decide, and in a block with nonblocking assignments such a write
+//!   is `EQV0124`, and so are a `ref` argument, an `output` argument of a function inside an
+//!   expression, and a task that waits for an event or time.
 //! - A recursive subroutine is inlined as far as constants decide the condition that ends the
 //!   recursion. At most [`MAX_CALL_DEPTH`] calls are open at a time; one more is `EQV0180` when
 //!   the callee is one of the open calls and `EQV0181` otherwise.
@@ -35,7 +36,7 @@
 //! of calls is capped at [`MAX_CALL_DEPTH`], so the recursion depth of the mapping does not grow
 //! with the design: it is the call depth times the statement nesting, each capped.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::coverage::Construct;
 use sc_api::diag::Diagnostic;
@@ -45,7 +46,9 @@ use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{EQV0124, EQV0180, EQV0181, EQV0183};
 use crate::map::expr::{ExprCtx, map_expr};
 use crate::map::hier::BodyMap;
-use crate::map::proc_comb::{Lowered, child, invariant, lower_body, malformed, one, unsupported};
+use crate::map::proc_comb::{
+    Lowered, SymState, child, invariant, lower_body, malformed, one, unsupported,
+};
 
 /// The slang kinds this module maps, as `Supported` rows (context: the enum, name: the value).
 pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
@@ -229,12 +232,28 @@ pub(crate) fn read_roots<'a>(ast: &'a Ast, call: &Node, c: &Callee<'a>) -> Vec<&
     out
 }
 
+/// The variables that the body of `c`, or a subroutine it calls, may write and that are not its own.
+pub(crate) fn outer_writes(ast: &Ast, c: &Callee<'_>) -> BTreeSet<NodeId> {
+    let mut all = BTreeSet::new();
+    crate::map::hier::writes_of(ast, c.body, &mut all);
+    // A variable of another subroutine is written on a state of that call.
+    all.retain(|s| !c.locals.iter().any(|(id, _)| id == s));
+    all
+}
+
 /// What a call produced.
 pub(crate) struct Inlined {
     /// The value of a function.
     pub value: Option<SigId>,
     /// The values to copy out, as `(index of the argument, value in the type of the actual)`.
     pub outs: Vec<(usize, SigId)>,
+    /// The state after the call of the variables of the caller that the body may write.
+    pub outer: BTreeMap<NodeId, SymState>,
+    /// The reads of these variables in the body in front of an assignment, as in
+    /// [`Lowered::early`].
+    pub early: Vec<(NodeId, u32, u32)>,
+    /// As [`Lowered::violation`].
+    pub violation: BTreeMap<SigId, Vec<bool>>,
 }
 
 fn call_refused(why: &str) -> Vec<Diagnostic> {
@@ -243,7 +262,8 @@ fn call_refused(why: &str) -> Vec<Diagnostic> {
 
 /// Inlines the call `call` of a user subroutine: the value of a function and the values of its
 /// `output` and `inout` arguments. The actuals of `input` arguments are read through
-/// [`map_expr`] in the caller's scope.
+/// [`map_expr`] in the caller's scope. `outer` are the variables of the caller that the body may
+/// write, with their state at the call: empty in an expression.
 ///
 /// # Errors
 ///
@@ -252,7 +272,11 @@ fn call_refused(why: &str) -> Vec<Diagnostic> {
     clippy::too_many_lines,
     reason = "one pass: actuals, variables, body, results"
 )]
-pub(crate) fn inline_call(ctx: &mut ExprCtx<'_>, call: &Node) -> R<Inlined> {
+pub(crate) fn inline_call(
+    ctx: &mut ExprCtx<'_>,
+    call: &Node,
+    outer: &BTreeMap<NodeId, SymState>,
+) -> R<Inlined> {
     let ast = ctx.ast;
     let Some(c) = callee(ast, call)? else {
         return Err(unsupported(call, "a call of a system subroutine"));
@@ -331,8 +355,8 @@ pub(crate) fn inline_call(ctx: &mut ExprCtx<'_>, call: &Node) -> R<Inlined> {
         None => {
             ctx.calls.push(c.id);
             let statics = statics_of(&c);
-            let r = lower_body(ctx, c.body, c.id, c.ret_var, &inputs, &statics)
-                .and_then(|lowered| finish_call(ctx, &c, &lowered));
+            let r = lower_body(ctx, c.body, c.id, c.ret_var, &inputs, &statics, outer)
+                .and_then(|lowered| Ok((finish_call(ctx, &c, &lowered, outer)?, lowered)));
             ctx.calls.pop();
             r
         }
@@ -347,7 +371,7 @@ pub(crate) fn inline_call(ctx: &mut ExprCtx<'_>, call: &Node) -> R<Inlined> {
             None => ctx.consts.remove(&id),
         };
     }
-    let (value, formal_values) = run?;
+    let ((value, formal_values), mut lowered) = run?;
     // Each copied-out value in the type of its actual (the conversion slang wrote around the
     // empty argument).
     let mut outs = Vec::with_capacity(copy_out.len());
@@ -362,7 +386,15 @@ pub(crate) fn inline_call(ctx: &mut ExprCtx<'_>, call: &Node) -> R<Inlined> {
         ctx.empty = saved_empty;
         outs.push((i, mapped?));
     }
-    Ok(Inlined { value, outs })
+    lowered.early.retain(|(s, _, _)| outer.contains_key(s));
+    lowered.syms.retain(|s, _| outer.contains_key(s));
+    Ok(Inlined {
+        value,
+        outs,
+        outer: lowered.syms,
+        early: lowered.early,
+        violation: lowered.violation,
+    })
 }
 
 /// The checks after a call has been lowered, and its results: the value of the function and
@@ -376,14 +408,15 @@ fn finish_call(
     ctx: &mut ExprCtx<'_>,
     c: &Callee<'_>,
     lowered: &Lowered,
+    outer: &BTreeMap<NodeId, SymState>,
 ) -> R<(Option<SigId>, Vec<(NodeId, SigId)>)> {
     let own: BTreeSet<NodeId> = c.locals.iter().map(|(id, _)| *id).collect();
     for sym in lowered.syms.keys() {
-        if *sym != c.id && !own.contains(sym) {
+        if *sym != c.id && !own.contains(sym) && !outer.contains_key(sym) {
             let name = ctx.ast.node(*sym).map_err(one)?.name.clone();
             return Err(call_refused(&format!(
-                "`{}` writes the variable `{name}`, which is not one of its own: a call with a \
-                 side effect",
+                "`{}` writes the variable `{name}`, which is not one of its own: a side effect of a \
+                 call in an expression, in a block with nonblocking assignments or on another scope",
                 c.sub.name
             )));
         }

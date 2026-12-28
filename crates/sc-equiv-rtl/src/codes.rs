@@ -359,7 +359,8 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0124,
         summary: "function or task with side effects",
         explanation: "A function or task called from the design has effects that the \
-                      mapping does not model: it writes a variable outside its own scope, \
+                      mapping does not model: it writes a variable outside its own scope from an \
+                      expression or in a block with nonblocking assignments, \
                       it has a `ref` argument or an `output` argument in an expression, it \
                       reads a static variable before it writes it (the variable keeps its \
                       value between calls) or has a static variable with an initial value, \
