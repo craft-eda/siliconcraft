@@ -388,7 +388,7 @@ impl Index {
     #[must_use]
     #[doc(hidden)]
     pub fn key_bytes(&self) -> usize {
-        self.bins.entries() * std::mem::size_of::<u32>()
+        std::mem::size_of_val(self.bins.keys.as_slice())
     }
 
     /// Adds an item after the build.

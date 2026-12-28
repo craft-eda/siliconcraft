@@ -2,7 +2,7 @@
 //! count.
 
 use sc_core::geom::Rect;
-use sc_drc::index::{Index, Item, ItemKind, meets};
+use sc_drc::index::{Bins, Index, Item, ItemKind, meets};
 use sc_drc::shape::rect;
 
 /// Items from a fixed stream: small rectangles, long wires and a few big ones on four layers.
@@ -122,6 +122,36 @@ fn the_index_is_the_same_at_any_thread_count() {
         )
     });
     assert!(got.0 > 20_000);
+}
+
+/// The bins against a serial fill in entry order. The build has more bins than one block of the
+/// prefix sum holds (65536), so the sums of the blocks before are in the ends.
+#[test]
+fn the_bins_hold_their_entries_ascending_at_any_thread_count() {
+    let side = 1 << 20;
+    let place = |i: usize| {
+        let x = i32::try_from(i.wrapping_mul(7919) % (side - 8)).unwrap();
+        let y = i32::try_from(i.wrapping_mul(104_729) % (side - 8)).unwrap();
+        (0, rect(x, y, x + 8, y + 8))
+    };
+    let n = 600_000;
+    let side = i32::try_from(side).unwrap();
+    let got = sc_kernel::determinism_check(|| {
+        let bins = Bins::build(n, place, rect(0, 0, side, side), &[1]).unwrap();
+        assert!(bins.bins() > 1 << 16, "{}", bins.bins());
+        let mut want = vec![Vec::new(); bins.bins()];
+        for i in 0..n {
+            let (layer, r) = place(i);
+            for b in bins.bins_of(layer, r) {
+                want[b].push(u32::try_from(i).unwrap());
+            }
+        }
+        for (b, w) in want.iter().enumerate() {
+            assert_eq!(bins.bin(b), w, "bin {b}");
+        }
+        bins.entries()
+    });
+    assert!(got >= n);
 }
 
 /// Built items, then added ones (one on a layer without a grid), in a fixed order.
