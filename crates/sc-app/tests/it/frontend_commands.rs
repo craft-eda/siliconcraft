@@ -1502,6 +1502,7 @@ fn section_registry_has_rtl() {
             "equiv_record",
             "groute",
             "hier",
+            "latency_annotations",
             "lit_nets",
             "pdn",
             "pin_rules",

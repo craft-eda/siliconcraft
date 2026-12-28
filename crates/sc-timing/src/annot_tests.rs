@@ -306,21 +306,22 @@ struct Rig {
 
 impl Rig {
     fn new(insts: Insts, entries: Vec<Entry>) -> Rig {
-        let mut db = design_db(insts, REG_PORTS);
-        if !entries.is_empty() {
-            set_table(&mut db, entries);
-        }
         let k = TimingKnobs {
             check_full: true,
             ..knobs()
         };
+        Rig::with(insts, entries, &format!("{HEAD}{IO}"), k)
+    }
+
+    /// A rig with the constraints `sdc` and the knobs `k`.
+    fn with(insts: Insts, entries: Vec<Entry>, sdc: &str, k: TimingKnobs) -> Rig {
+        let mut db = design_db(insts, REG_PORTS);
+        if !entries.is_empty() {
+            set_table(&mut db, entries);
+        }
         let mut x = db.begin();
-        x.add_constraints(
-            "t.sdc",
-            "default",
-            crate::timer::tests::parse(&format!("{HEAD}{IO}")).cmds,
-        )
-        .unwrap();
+        x.add_constraints("t.sdc", "default", crate::timer::tests::parse(sdc).cmds)
+            .unwrap();
         let _ = x.commit("sdc");
         let job = Job::new(None);
         let (mut t, _) = Timer::from_db_committed(&db, &k, &WireKnobs::default(), &job).unwrap();
@@ -722,4 +723,377 @@ fn the_timing_is_the_same_at_one_and_many_threads() {
         .unwrap()
     };
     assert_eq!(run(1), run(4));
+}
+
+// Edits of the topology with entries in the table.
+
+/// A cell to add: instance name, master and pins with their nets.
+type NewCell<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+
+impl Rig {
+    /// Deletes the instances `remove` and adds the cells `add` in one commit; a net no cell
+    /// has yet is made.
+    fn edit(&mut self, remove: &[&str], add: &[NewCell<'_>]) {
+        let snap = self.db.snapshot();
+        let d = &snap.design;
+        let gone: Vec<sc_core::id::InstId> = (0..d.insts.len())
+            .map(sc_core::id::InstId::new)
+            .filter(|&i| d.insts.is_alive(i) && remove.contains(&&*d.inst_name(i)))
+            .collect();
+        assert_eq!(gone.len(), remove.len(), "{remove:?}");
+        let libs = d.libs.as_deref().unwrap();
+        let mut x = self.db.begin();
+        let top = x.design().top.unwrap();
+        for i in gone {
+            x.delete_inst(i).unwrap();
+        }
+        for &(name, cell, pins) in add {
+            let c = libs.cell(cell).unwrap();
+            let i = x
+                .add_inst(sc_db::ROOT_SCOPE, name, top, sc_db::MasterRef::LibCell(c))
+                .unwrap();
+            for &(p, n) in pins {
+                let found = {
+                    let d = x.design();
+                    (0..d.nets.len())
+                        .map(sc_core::id::NetId::new)
+                        .find(|&k| d.nets.is_alive(k) && d.net_name(k) == n)
+                };
+                let net = found.unwrap_or_else(|| x.add_net(sc_db::ROOT_SCOPE, n, top).unwrap());
+                let pin = x.add_pin(i, p).unwrap();
+                x.connect(pin, Some(net)).unwrap();
+            }
+            x.place(
+                i,
+                sc_core::geom::Point { x: 500, y: 0 },
+                sc_core::geom::Orient::N,
+                sc_db::PlaceStatus::Placed,
+            )
+            .unwrap();
+        }
+        let _ = x.commit("edit");
+    }
+
+    /// The messages of the build notes with `code`.
+    fn notes(&self, code: &str) -> Vec<String> {
+        self.t
+            .build_notes()
+            .iter()
+            .filter(|d| d.code().as_str() == code)
+            .map(|d| d.message.clone())
+            .collect()
+    }
+
+    /// The timer reads what a fresh one reads at `pins`; `timing.check_full` has compared
+    /// every value and the resolved rows at the sync already.
+    fn assert_fresh_at(&mut self, pins: &[&str]) {
+        let mut f = self.fresh();
+        for p in pins {
+            assert_eq!(bits(self.slacks(p)), bits(slacks(&mut f, p)), "{p}");
+        }
+        assert_eq!(rows_of(&self.t), rows_of(&f));
+    }
+}
+
+/// The annotation rows of the timer by pin name, edge, kind and value.
+fn rows_of(t: &Timer) -> Vec<(String, u8, u8, u64)> {
+    let mut v: Vec<_> = t
+        .res
+        .lat_index
+        .annotations()
+        .iter()
+        .map(|r| (t.name(r.vertex), r.rf as u8, r.el as u8, r.value.to_bits()))
+        .collect();
+    v.sort();
+    v
+}
+
+fn pins_of(rows: &[(String, u8, u8, u64)]) -> Vec<&str> {
+    let mut p: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    p.dedup();
+    p
+}
+
+const INV_A: &[(&str, &str)] = &[("A", "n_q1"), ("Y", "n_q1b")];
+const FF2: &[(&str, &str)] = &[("CK", "n_clk"), ("D", "n_q1b"), ("Q", "n_o")];
+const READ: [&str; 3] = ["u_ff1/D", "u_ff2/D", "dout"];
+
+/// The table of the tests of removal: the clock pin of `u_ff2` and both pins of the inverter,
+/// a plain cell a local update may delete.
+fn removal_table() -> Vec<Entry> {
+    let mut e = all4("u_ff2", "CK", "clk", 30.0);
+    e.extend(all4("u_inv", "A", "clk", 11.0));
+    e.extend(all4("u_inv", "Y", "clk", 12.0));
+    e
+}
+
+/// A plain cell with entries at its pins is deleted and another takes its place in the same
+/// edit, then the first comes back, as one edit and as two. The rows of the old numbering name
+/// vertices that are dead or taken by the new cell: the note counts the entries without a pin,
+/// no row is read at the new cell, and the value applies again when the name is back. Every
+/// sync is a local update compared with a fresh timer by `timing.check_full`.
+#[test]
+fn a_removed_cell_with_entries_and_its_return_equal_a_fresh_timer() {
+    let mut r = Rig::new(REG, removal_table());
+    let first = rows_of(&r.t);
+    assert_eq!(first.len(), 12);
+    // Removed, and another inverter on the same nets in the same edit.
+    r.edit(&["u_inv"], &[("u_inv2", "INV", INV_A)]);
+    r.sync().unwrap();
+    let n = r.notes("TIM0289");
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert!(n[0].starts_with("8 latency annotations"), "{}", n[0]);
+    assert!(n[0].ends_with("first: u_inv/A, u_inv/Y"), "{}", n[0]);
+    assert_eq!(pins_of(&rows_of(&r.t)), ["u_ff2/CK"]);
+    r.assert_fresh_at(&READ);
+    // The first one returns in place of the second.
+    r.edit(&["u_inv2"], &[("u_inv", "INV", INV_A)]);
+    r.sync().unwrap();
+    assert_eq!(r.notes("TIM0289"), Vec::<String>::new());
+    assert_eq!(rows_of(&r.t), first);
+    r.assert_fresh_at(&READ);
+    // Removed alone, then a cell on the freed slots in the next edit, then the name again.
+    r.edit(&["u_inv"], &[]);
+    r.sync().unwrap();
+    assert!(r.notes("TIM0289")[0].starts_with("8 latency annotations"));
+    r.assert_fresh_at(&["u_ff1/D"]);
+    r.edit(&[], &[("u_inv3", "INV", INV_A)]);
+    r.sync().unwrap();
+    assert_eq!(pins_of(&rows_of(&r.t)), ["u_ff2/CK"]);
+    r.assert_fresh_at(&READ);
+    r.edit(&["u_inv3"], &[("u_inv", "INV", INV_A)]);
+    r.sync().unwrap();
+    assert_eq!(r.notes("TIM0289"), Vec::<String>::new());
+    assert_eq!(rows_of(&r.t), first);
+    r.assert_fresh_at(&READ);
+    let s = r.t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology), (0, 5), "{s:?}");
+}
+
+/// A cell with a clock pin is no plain cell: its removal and its return build the timer again,
+/// and the entries of its pin are resolved again by the build.
+#[test]
+fn a_removed_flop_with_an_entry_and_its_return_rebuild_and_equal_a_fresh_timer() {
+    let mut r = Rig::new(REG, removal_table());
+    let first = rows_of(&r.t);
+    r.edit(&["u_ff2"], &[]);
+    r.sync().unwrap();
+    let n = r.notes("TIM0289");
+    assert!(n[0].starts_with("4 latency annotations"), "{n:?}");
+    assert!(n[0].ends_with("first: u_ff2/CK"), "{n:?}");
+    r.edit(&[], &[("u_ff2", "DFF", FF2)]);
+    r.sync().unwrap();
+    assert_eq!(r.notes("TIM0289"), Vec::<String>::new());
+    assert_eq!(rows_of(&r.t), first);
+    let mut f = r.fresh();
+    assert_eq!(bits(r.slacks("u_ff2/D")), bits(slacks(&mut f, "u_ff2/D")));
+    let s = r.t.incr_stats();
+    assert_eq!((s.rebuilds, s.rebuilds_topology), (2, 2), "{s:?}");
+}
+
+/// The knobs of a timer that renumbers in place at every topology edit: no spare slots and no
+/// overflow.
+fn renumbering() -> TimingKnobs {
+    TimingKnobs {
+        check_full: true,
+        level_spare: 0.0,
+        overflow_rebuild: 0.0,
+        ..knobs()
+    }
+}
+
+fn renumbering_rig(entries: Vec<Entry>) -> Rig {
+    Rig::with(REG, entries, &format!("{HEAD}{IO}"), renumbering())
+}
+
+/// A chain of two inverters on the data input: new pins past the last
+/// range of each level, so the sync renumbers in place.
+const CHAIN: &[NewCell<'static>] = &[
+    ("u_c1", "INV", &[("A", "n_d"), ("Y", "n_c1")]),
+    ("u_c2", "INV", &[("A", "n_c1"), ("Y", "n_c2")]),
+];
+
+/// The vertices are renumbered in place while the table has rows and the table does not
+/// change and no name moves: the rows alone follow their pins. Without the renumbering of the
+/// rows the resolved names differ from those of a fresh timer.
+#[test]
+fn renumbered_vertices_keep_the_rows_with_their_pins() {
+    let mut e = all4("u_ff1", "CK", "clk", -20.0);
+    e.extend(all4("u_ff2", "CK", "clk", 30.0));
+    e.extend(all4("u_inv", "A", "clk", 11.0));
+    // The chain pushes pins behind it to later slots of the layout.
+    e.extend(all4("u_ff2", "D", "clk", 3.0));
+    let mut r = renumbering_rig(e);
+    let before = rows_of(&r.t);
+    let pins = ["u_ff1/CK", "u_ff2/CK", "u_inv/A", "u_ff2/D"];
+    let slots = |r: &Rig| pins.map(|p| r.t.vertex(p).unwrap());
+    let moved = slots(&r);
+    r.edit(&[], CHAIN);
+    r.sync().unwrap();
+    let s = r.t.incr_stats();
+    assert_eq!((s.rebuilds, s.topology, s.renumbers), (0, 1, 1), "{s:?}");
+    assert_eq!(s.annot_updates, 0, "{s:?}");
+    assert_ne!(slots(&r), moved, "no pin changed its vertex");
+    assert_eq!(rows_of(&r.t), before);
+    r.assert_fresh_at(&["u_ff1/D", "u_ff2/D", "dout"]);
+}
+
+/// The table changes in the sync that renumbers, and a cell with an entry is added in it: the
+/// rows of the new table are resolved on the new numbering, and the pins of the changed rows
+/// are marked on it.
+#[test]
+fn a_changed_table_and_an_added_cell_in_a_renumbering_sync_equal_a_fresh_timer() {
+    let mut r = renumbering_rig(all4("u_ff2", "CK", "clk", 30.0));
+    let none = bits(r.slacks("u_ff2/D"));
+    r.edit(&[], CHAIN);
+    let mut e = all4("u_ff2", "CK", "clk", -50.0);
+    e.extend(all4("u_ff1", "CK", "clk", 25.0));
+    e.extend(all4("u_c2", "A", "clk", 5.0));
+    r.set(e);
+    r.sync().unwrap();
+    let s = r.t.incr_stats();
+    assert_eq!((s.rebuilds, s.renumbers), (0, 1), "{s:?}");
+    assert_eq!(s.annot_updates, 1, "{s:?}");
+    assert_ne!(bits(r.slacks("u_ff2/D")), none);
+    assert_eq!(pins_of(&rows_of(&r.t)), ["u_c2/A", "u_ff1/CK", "u_ff2/CK"]);
+    r.assert_fresh_at(&READ);
+}
+
+/// A cell with entries is removed in the sync that renumbers: its rows name slots that are
+/// gone in the new layout. They are left out with the note and no mark names them.
+#[test]
+fn a_removal_in_a_renumbering_sync_leaves_no_row_on_a_dead_slot() {
+    let mut r = renumbering_rig(removal_table());
+    r.edit(&["u_inv"], CHAIN);
+    r.sync().unwrap();
+    let s = r.t.incr_stats();
+    assert_eq!((s.rebuilds, s.renumbers), (0, 1), "{s:?}");
+    assert!(r.notes("TIM0289")[0].starts_with("8 latency annotations"));
+    assert_eq!(pins_of(&rows_of(&r.t)), ["u_ff2/CK"]);
+    r.assert_fresh_at(&["u_ff1/D"]);
+    // The cells come back on the same names.
+    r.edit(&["u_c1", "u_c2"], &[("u_inv", "INV", INV_A)]);
+    r.sync().unwrap();
+    assert_eq!(r.notes("TIM0289"), Vec::<String>::new());
+    assert_eq!(rows_of(&r.t).len(), 12);
+    r.assert_fresh_at(&READ);
+}
+
+/// The renumbering waits for the end of a partial update: the sync resolves on the numbering
+/// of the graph as it is, and the rows follow when the renumbering runs.
+#[test]
+fn the_rows_follow_a_renumbering_that_waits_for_the_end_of_a_partial_update() {
+    let mut r = renumbering_rig(removal_table());
+    let end = r.t.graph().vlevel[r.t.vertex("u_inv/A").unwrap().0 as usize] + 1;
+    let job = Job::new(None);
+    r.t.forward_partial_until(end, &job).unwrap();
+    assert!(r.t.is_partial());
+    r.edit(&[], CHAIN);
+    let mut e = removal_table();
+    e.extend(all4("u_c1", "Y", "clk", 7.0));
+    r.set(e);
+    r.sync().unwrap();
+    assert_eq!(r.t.incr_stats().renumbers, 0, "deferred while partial");
+    assert!(r.t.graph().overflow_len() > 0);
+    r.edit(&["u_inv"], &[]);
+    r.sync().unwrap();
+    r.t.end_partial(&job).unwrap();
+    assert_eq!(r.t.incr_stats().renumbers, 1);
+    assert_eq!(r.t.graph().overflow_len(), 0);
+    assert_eq!(pins_of(&rows_of(&r.t)), ["u_c1/Y", "u_ff2/CK"]);
+    r.assert_fresh_at(&["u_ff1/D"]);
+}
+
+// The clocks and the propagated pins.
+
+/// The clocks change their numbers: the constraints take a virtual clock away that came before
+/// `clk`, so `clk` is clock 0 after being clock 1. The change of the constraints builds the
+/// timer again, and the rows are resolved on the new numbers: the value still applies.
+#[test]
+fn rows_follow_their_clock_when_the_clock_changes_its_number() {
+    let with_virtual = format!("create_clock -name vclk -period 500\n{HEAD}{IO}");
+    let mut r = Rig::with(
+        REG,
+        all4("u_ff2", "CK", "clk", 30.0),
+        &with_virtual,
+        TimingKnobs {
+            check_full: true,
+            ..knobs()
+        },
+    );
+    let name = |r: &Rig, i: usize| r.t.res.clocks[i].name.clone();
+    assert_eq!(
+        (name(&r, 0), name(&r, 1)),
+        ("vclk".to_owned(), "clk".to_owned())
+    );
+    assert!(
+        r.t.res
+            .lat_index
+            .annotations()
+            .iter()
+            .all(|a| a.clock == ClockId(1))
+    );
+    let with = bits(r.slacks("u_ff2/D"));
+    let set = |r: &mut Rig, sdc: &str| {
+        let mut x = r.db.begin();
+        x.set_constraints("t.sdc", "default", crate::timer::tests::parse(sdc).cmds)
+            .unwrap();
+        let _ = x.commit("sdc");
+        r.sync().unwrap();
+    };
+    set(&mut r, &format!("{HEAD}{IO}"));
+    assert_eq!(name(&r, 0), "clk");
+    assert!(
+        r.t.res
+            .lat_index
+            .annotations()
+            .iter()
+            .all(|a| a.clock == ClockId(0))
+    );
+    assert_eq!(r.t.res.lat_index.annotations().len(), 4);
+    let mut f = r.fresh();
+    assert_eq!(bits(r.slacks("u_ff2/D")), bits(slacks(&mut f, "u_ff2/D")));
+    assert_eq!(rows_of(&r.t), rows_of(&f));
+    assert_eq!(bits(r.slacks("u_ff2/D")), with);
+    // The virtual clock comes back in front of it.
+    set(&mut r, &with_virtual);
+    assert!(
+        r.t.res
+            .lat_index
+            .annotations()
+            .iter()
+            .all(|a| a.clock == ClockId(1))
+    );
+    let mut f = r.fresh();
+    assert_eq!(bits(r.slacks("u_ff2/D")), bits(slacks(&mut f, "u_ff2/D")));
+    assert_eq!(bits(r.slacks("u_ff2/D")), with);
+    let s = r.t.incr_stats();
+    assert_eq!((s.rebuilds, s.rebuilds_constraints), (2, 2), "{s:?}");
+}
+
+/// `set_propagated_clock` on one pin: an annotation at that pin has no effect, one at another
+/// pin of the same clock has, and gives the slack of `set_clock_latency` there.
+#[test]
+fn an_annotation_at_a_propagated_pin_has_no_effect_and_one_at_another_pin_has() {
+    let sdc = format!("{HEAD}{IO}set_propagated_clock [get_pins u_ff1/CK]\n");
+    let pins = ["u_ff1/D", "u_ff2/D", "dout"];
+    let read = |snap: &sc_db::Snapshot, sdc: &str| {
+        let (mut t, _) = timer(snap, sdc);
+        pins.map(|p| bits(slacks(&mut t, p)))
+    };
+    let plain = design(REG, REG_PORTS);
+    let base = read(&plain, &sdc);
+    let at_propagated = snap_with(REG, REG_PORTS, all4("u_ff1", "CK", "clk", 300.0));
+    assert_eq!(read(&at_propagated, &sdc), base);
+    let at_other = snap_with(REG, REG_PORTS, all4("u_ff2", "CK", "clk", 300.0));
+    let moved = read(&at_other, &sdc);
+    assert_ne!(moved, base);
+    let by_constraint = read(
+        &plain,
+        &format!("{sdc}set_clock_latency 300 [get_pins u_ff2/CK]\n"),
+    );
+    assert_eq!(moved, by_constraint);
+    // Without the propagated pin the annotation at `u_ff1/CK` moves the timing.
+    let ideal = format!("{HEAD}{IO}");
+    assert_ne!(read(&at_propagated, &ideal), read(&plain, &ideal));
 }

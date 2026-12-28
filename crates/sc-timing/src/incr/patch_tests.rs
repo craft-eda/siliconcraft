@@ -1068,3 +1068,106 @@ fn the_port_table_names_are_names_of_compared_tables() {
             .all(|n| crate::cons::TABLES.contains(n))
     );
 }
+
+/// The latency annotations of the clock pins `pins` (instance, pin, ps) for both edges and both
+/// kinds of the clock `clk`, set in one commit.
+fn annotate(db: &mut Db, pins: &[(&str, &str, f64)]) {
+    use crate::{ClockSinkKey, El, Entry, LatencyAnnotations, Rf, Writer};
+    let entries = pins
+        .iter()
+        .flat_map(|&(i, p, v)| {
+            Rf::ALL.into_iter().flat_map(move |rf| {
+                El::ALL.into_iter().map(move |el| {
+                    Entry::absolute(ClockSinkKey::new(i, p), "clk", rf, el, Writer::Estimate, v)
+                })
+            })
+        })
+        .collect();
+    let mut x = db.begin();
+    x.set_extension(std::sync::Arc::new(
+        LatencyAnnotations::from_entries(entries).unwrap(),
+    ))
+    .unwrap();
+    let _ = x.commit("annotations");
+}
+
+/// The rows of the latency annotations a timer resolved, by pin name, edge, kind and value.
+fn annotation_rows(t: &Timer) -> Vec<(String, u8, u8, u64)> {
+    let mut v: Vec<_> = t
+        .res
+        .lat_index
+        .annotations()
+        .iter()
+        .map(|r| (t.name(r.vertex), r.rf as u8, r.el as u8, r.value.to_bits()))
+        .collect();
+    v.sort();
+    v
+}
+
+/// A patched resolution replaces the resolution of the timer and keeps the rows of the latency
+/// annotations: the graph and the clocks are the ones the rows were resolved on, as a patch
+/// needs equal clock tables. The rows are the ones of a fresh timer (the check of the sync),
+/// the capture clock of `f1/D` has its annotation, and the timing differs from the one with
+/// no table.
+#[test]
+fn a_patched_resolution_keeps_the_latency_annotations() {
+    let sdc = false_path(CELLS_OF_G5, "-to");
+    let table = [
+        ("f1", "CLK", 40.0),
+        ("f3", "CLK", -25.0),
+        ("f5", "CLK", 15.0),
+    ];
+    let prep = |db: &mut Db| annotate(db, &table);
+    let (s, mut t, db) = run(&sdc, &[], prep, join_input_net, None).unwrap();
+    assert_eq!(
+        (s.rebuilds, s.rebuilds_resolution, s.resolution_patched),
+        (0, 0, 1),
+        "{s:?}"
+    );
+    let rows = annotation_rows(&t);
+    assert_eq!(rows.len(), 12);
+    assert!(
+        rows.iter()
+            .any(|r| r.0 == "f1/CLK" && r.3 == 40.0f64.to_bits())
+    );
+    super::edit::tests::assert_fresh(&mut t, &db);
+    let (kept, full) = figures(&mut t);
+    assert_eq!(kept, full);
+    // The annotation counts: the same edit without the table reads other slacks at `f1/D`.
+    let (_, mut plain, _) = run(&sdc, &[], |_| {}, join_input_net, None).unwrap();
+    let slack = |t: &mut Timer| {
+        let v = t.vertex("f1/D").unwrap();
+        t.slack(v, crate::Scenario(0), crate::El::Late).unwrap()
+    };
+    assert_ne!(slack(&mut t), slack(&mut plain));
+    assert_eq!(annotation_rows(&plain), Vec::new());
+}
+
+/// A patch of the resolution and the removal of a cell with entries in one commit: the patch
+/// keeps the rows, then the sync resolves them again on the graph the edit made, so the entries
+/// of the removed cell are left out and counted.
+#[test]
+fn a_patch_and_a_removed_annotated_cell_in_one_commit_equal_a_fresh_timer() {
+    let sdc = false_path("[get_pins {g2/X g3/Y}]", "-through");
+    let prep = |db: &mut Db| annotate(db, &[("f1", "CLK", 40.0), ("g2", "A", 9.0)]);
+    let edit = |db: &mut Db| super::edit::tests::remove_buf(db, "g2");
+    let (s, mut t, db) = run(&sdc, &["g2/X"], prep, edit, None).unwrap();
+    assert_eq!(
+        (s.rebuilds, s.rebuilds_resolution, s.resolution_patched),
+        (0, 0, 1),
+        "{s:?}"
+    );
+    let rows = annotation_rows(&t);
+    assert!(rows.iter().all(|r| r.0 == "f1/CLK"), "{rows:?}");
+    assert_eq!(rows.len(), 4);
+    let note = t
+        .build_notes()
+        .iter()
+        .find(|d| d.code().as_str() == "TIM0289")
+        .unwrap()
+        .message
+        .clone();
+    assert!(note.starts_with("4 latency annotations"), "{note}");
+    assert!(note.ends_with("first: g2/A"), "{note}");
+    super::edit::tests::assert_fresh(&mut t, &db);
+}
