@@ -5,7 +5,9 @@ name: bench-nightly
 # but the emergency stop of 20 hours (`EMERGENCY_STOP_HOURS` of `xtask-cloud/src/profile.rs`, which
 # a test compares with the timeouts below); each stage of each design has its CPU budget
 # (`bench/corpus/pnr-budgets.toml`). Each finished design goes to the bucket at once, so a lost VM
-# loses only the design it was running. `plan` (on a hosted runner) decides whether the results are out of date and creates the VM;
+# loses only the design it was running. The result files go to the public bucket of Cloudflare R2
+# (`bench results push`) and the pull request carries their entries; the run folders and the finished
+# rows go to the private bucket (`bench upload`, `bench rows`). `plan` (on a hosted runner) decides whether the results are out of date and creates the VM;
 # `bench` runs on the VM as a
 # one-job runner (JIT config), records the results and opens the pull request; `cleanup`
 # deletes the VM and, when the run has no result because the VM was lost, starts the next
@@ -13,9 +15,9 @@ name: bench-nightly
 # Setup (GCP project, the GitHub App, the variables and the secret) is on the contributing page.
 
 on:
-  # No `schedule`: GitHub creates scheduled runs of this repository hours late. A systemd
-  # timer on the NAS dispatches the workflow every day at 07:17 UTC, the low-demand hours of
-  # the zone's region, when a spot VM is least likely to be preempted.
+  # No `schedule`: GitHub creates scheduled runs of this repository hours late. A timer outside
+  # GitHub dispatches the workflow every day at 07:17 UTC, the low-demand hours of the zone's
+  # region, when a spot VM is least likely to be preempted.
   workflow_dispatch:
     inputs:
       force:
@@ -146,9 +148,11 @@ jobs:
       # startup script of the VM and live on the cache disk; the build goes into the checkout.
       CARGO_INCREMENTAL: "0"
       SHA: ${{ needs.plan.outputs.sha }}
-      # The bucket on the NAS (`bench upload`, `bench rows`); without the secrets the steps that need it print a notice.
-      NAS_S3_ACCESS_KEY_ID: ${{ secrets.NAS_S3_ACCESS_KEY_ID }}
-      NAS_S3_SECRET_ACCESS_KEY: ${{ secrets.NAS_S3_SECRET_ACCESS_KEY }}
+      # The buckets of Cloudflare R2 (`bench results push`, `bench upload`, `bench rows`); without
+      # the secrets (a fork) the steps that need them print a notice (`--optional`) and go on.
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -162,19 +166,14 @@ jobs:
       # rows of this one under the same name.
       - name: Name the run folder
         run: echo "RUN_DIR=$(nix develop -c cargo xtask bench corpus pnr-dir --sha "$SHA")" >> "$GITHUB_ENV"
-      # A userspace Tailscale node that stays up for the steps below.
-      - id: nas
-        uses: ./.github/actions/nas
-        with:
-          oauth-secret: ${{ secrets.TS_BENCH_OAUTH_SECRET }}
       # The rows of an earlier attempt on this commit (a lost VM): the sweep takes them and runs
       # the designs that have none. The first attempt takes none, so a forced run measures again.
       - name: Take the rows of an earlier attempt
-        if: steps.nas.outputs.endpoint != '' && (env.ATTEMPT != '1' || github.run_attempt != '1')
+        if: env.ATTEMPT != '1' || github.run_attempt != '1'
         continue-on-error: true
         run: >
           nix develop .#nightly -c cargo xtask bench rows down --sha "$SHA" --dir "$RUN_DIR"
-          --endpoint "${{ steps.nas.outputs.endpoint }}" --proxy http://localhost:1055
+          --optional
       # No limit but the one of the step (the emergency stop less two hours, so the steps after it
       # still run) and the CPU budget of each stage. `--after-row` sends the rows out of the VM
       # when each design ends; a failing hook is a note. `--mem-cap` leaves 8 GB of the 64 GB to the
@@ -182,12 +181,9 @@ jobs:
       - name: Place and route
         timeout-minutes: 1080
         run: |
-          hook=
-          if [ -n "${{ steps.nas.outputs.endpoint }}" ]; then
-            hook="nix develop .#nightly -c cargo xtask bench rows up --sha $SHA --dir $RUN_DIR --endpoint ${{ steps.nas.outputs.endpoint }} --proxy http://localhost:1055"
-          fi
+          hook="nix develop .#nightly -c cargo xtask bench rows up --sha $SHA --dir $RUN_DIR --optional"
           nix develop .#synth -c cargo xtask bench corpus pnr --kit sky130 --nightly --record \
-            --run-dir "$RUN_DIR" --resume --mem-cap 56 ${hook:+--after-row "$hook"} --summary "$RUNNER_TEMP/pnr.md"
+            --run-dir "$RUN_DIR" --resume --mem-cap 56 --after-row "$hook" --summary "$RUNNER_TEMP/pnr.md"
       # After a sweep that was stopped (the step timeout, a crash) the result file is made from
       # the rows on disk; after one that ended it does nothing.
       - name: Record the rows of a stopped sweep
@@ -196,21 +192,25 @@ jobs:
         run: >
           nix develop .#synth -c cargo xtask bench corpus pnr-assemble --run-dir "$RUN_DIR"
           --record --summary "$RUNNER_TEMP/pnr.md"
-      # The run folders (logs, outputs, netlists, DEFs, checkpoints) die with the VM: copy them to S3
-      # on the NAS over Tailscale, the text files compressed. This runs after a failed sweep too, which is when the logs
-      # matter most, and never fails the job. Without the secrets it prints a notice and skips.
+      # The result files go to the public bucket, each one read back and checked before the file is
+      # deleted; the pull request then carries the entries. A file that is not proved stays in
+      # the tree, so the pull request carries the file itself and nothing is lost, and the step
+      # fails. Without the secrets it prints a notice and the files stay.
+      - name: Store the result files
+        if: always()
+        run: >
+          nix develop .#nightly -c cargo xtask bench results push --new --remove
+          --bucket siliconcraft-public --optional
+      # The run folders (logs, outputs, netlists, DEFs, checkpoints) die with the VM: copy them to
+      # the private bucket, the text files compressed. This runs after a failed sweep too, which is
+      # when the logs matter most, and never fails the job. Without the secrets it prints a notice.
       - name: Upload the run folders
         id: upload
         if: always()
         continue-on-error: true
         shell: nix develop .#nightly -c bash -eo pipefail {0}
         run: |
-          endpoint="${{ steps.nas.outputs.endpoint }}"
-          if [ -z "$endpoint" ] || [ -z "$NAS_S3_ACCESS_KEY_ID" ] || [ -z "$NAS_S3_SECRET_ACCESS_KEY" ]; then
-            echo "::notice::The run folders are not uploaded: there is no connection to the NAS or NAS_S3_ACCESS_KEY_ID or NAS_S3_SECRET_ACCESS_KEY is not set."
-            exit 0
-          fi
-          cargo xtask bench upload --target sc-pnr --endpoint "$endpoint" --proxy http://localhost:1055 | tee "$RUNNER_TEMP/upload.txt"
+          cargo xtask bench upload --target sc-pnr --optional | tee "$RUNNER_TEMP/upload.txt"
           sed -n 's/^prefix: //p' "$RUNNER_TEMP/upload.txt" | sed 's/^/prefix=/' >> "$GITHUB_OUTPUT"
       # The sweeps can run for hours and an App token lives one hour: mint it only now.
       - id: app
@@ -296,6 +296,9 @@ jobs:
       VM_NAME: ${{ needs.plan.outputs.vm || format('sc-bench-{0}-{1}-{2}', github.run_id, inputs.attempt || '1', github.run_attempt) }}
       CREATED: ${{ needs.plan.outputs.created }}
       BENCH: ${{ needs.bench.result }}
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
     steps:
       # The full history: the result file of a lost run is made at the commit of the run and the
       # pull request starts at `origin/main`.
@@ -372,27 +375,25 @@ jobs:
             target
           key: xtask-stack-hosted-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'xtask/**', 'xtask-stack/**') }}
           restore-keys: xtask-stack-hosted-${{ runner.os }}-
-      - name: Connect to the NAS
-        id: nas
-        if: always() && env.BENCH != 'success' && env.CREATED == 'true' && steps.retry.outputs.next == 'false'
-        uses: ./.github/actions/nas
-        with:
-          oauth-secret: ${{ secrets.TS_BENCH_OAUTH_SECRET }}
       - name: Record the rows of the lost run
-        if: always() && steps.nas.outputs.endpoint != ''
+        if: always() && env.BENCH != 'success' && env.CREATED == 'true' && steps.retry.outputs.next == 'false'
+        id: lost
         continue-on-error: true
         env:
-          NAS_S3_ACCESS_KEY_ID: ${{ secrets.NAS_S3_ACCESS_KEY_ID }}
-          NAS_S3_SECRET_ACCESS_KEY: ${{ secrets.NAS_S3_SECRET_ACCESS_KEY }}
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
           dir=$(nix develop -c cargo xtask bench corpus pnr-dir --sha "$SHA")
-          nix develop .#nightly -c cargo xtask bench rows down --sha "$SHA" --dir "$dir" \
-            --endpoint "${{ steps.nas.outputs.endpoint }}" --proxy http://localhost:1055
+          nix develop .#nightly -c cargo xtask bench rows down --sha "$SHA" --dir "$dir"
           nix develop -c cargo xtask bench corpus pnr-assemble --run-dir "$dir" --record \
             --summary "$RUNNER_TEMP/pnr.md"
+          echo "recorded=true" >> "$GITHUB_OUTPUT"
+      - name: Store the result files of the lost run
+        if: always() && steps.lost.outputs.recorded == 'true'
+        run: >
+          nix develop .#nightly -c cargo xtask bench results push --new --remove
+          --bucket siliconcraft-public
       - id: pr_app
-        if: always() && steps.nas.outputs.endpoint != ''
+        if: always() && steps.lost.outputs.recorded == 'true'
         continue-on-error: true
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:

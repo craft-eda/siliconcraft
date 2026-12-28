@@ -299,10 +299,10 @@
           # The pinned workers: `cargo xtask bench corpus pnr` runs our flow from RTL.
           SC_WORKERS = "${self.packages.${pkgs.stdenv.hostPlatform.system}.sc-workers}/workers.json";
         });
-        # The default shell plus `rclone` (the S3 client of `cargo xtask bench upload`) and
-        # `tailscale` (the userspace node that reaches the NAS from the benchmark VM).
+        # The default shell plus `rclone` (the S3 client of `cargo xtask bench upload`, `rows` and
+        # `results push`).
         nightly = default.overrideAttrs (old: {
-          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rclone pkgs.tailscale ];
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.rclone ];
         });
         # The default shell plus the pinned workers (slang and abc): `SC_WORKERS` is the manifest. The
         # RTL corpus is `SC_IBEX`, `SC_EPFL`, `SC_SV_TESTS`, `SC_COMMON_CELLS` and the rtl-bench
