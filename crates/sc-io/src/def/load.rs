@@ -1974,7 +1974,7 @@ pub(in crate::def) mod tests {
             panic!("not a span")
         };
         assert_eq!(
-            &src[*start as usize..*end as usize],
+            &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)],
             "- PLACEMENT RECT ( 0 0 ) ( 2000000000 5 ) ;"
         );
     }

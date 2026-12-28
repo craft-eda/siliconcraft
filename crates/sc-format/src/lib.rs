@@ -18,7 +18,7 @@ pub type ReadResult<T> = Result<(T, Vec<Diagnostic>), Vec<Diagnostic>>;
 /// The deepest Liberty group nesting the scanner accepts.
 pub const MAX_DEPTH: usize = 64;
 
-/// Checks that `len` fits a [`Span`].
+/// Checks that `len` fits the 32-bit offsets and counts that most readers keep in their models.
 ///
 /// # Errors
 ///
@@ -30,13 +30,13 @@ pub fn check_byte_len(len: usize, file: &str) -> Result<(), Diagnostic> {
     Err(
         Diagnostic::new(IO0001, format!("input is longer than {} bytes", u32::MAX)).at(Span {
             start: 0,
-            end: u32::MAX,
+            end: u64::from(u32::MAX),
         }
         .loc(file)),
     )
 }
 
-/// Checks that every byte offset of `src` fits a [`Span`].
+/// Checks that every byte offset of `src` fits `u32` ([`check_byte_len`]).
 ///
 /// # Errors
 ///

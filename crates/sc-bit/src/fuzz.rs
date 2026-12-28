@@ -165,7 +165,10 @@ fn check(diags: &[Diagnostic], len: usize) {
                 Location::Span { file, start, end } => {
                     assert_eq!(file, "fuzz");
                     assert!(start <= end, "start after end in {l:?}");
-                    assert!(*end as usize <= len, "span past the end ({len}) in {l:?}");
+                    assert!(
+                        sc_api::diag::text_index(*end) <= len,
+                        "span past the end ({len}) in {l:?}"
+                    );
                 }
                 Location::Object { .. } => panic!("a reader must not point at an object: {l:?}"),
             }

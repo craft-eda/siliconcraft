@@ -13,7 +13,7 @@ Layer 1, see `xtask/layers.toml`. The structural Verilog reader: a scanner (`sca
 
 - A reader returns `ReadResult`: warnings and notes on success, at least one error on failure; the first error ends the read.
 - Every construct of the inventory is in the construct table as supported, ignored with a note, or error, and every row has an inventory entry. The inventory cites IEEE Std 1800-2023 by clause and printed page and lists all 248 reserved keywords of Annex B and the compiler directives of clause 22. Rows the reference does not list are `extra` entries with a reason. `tests/it/keywords.rs` and `cargo xtask coverage` check both directions.
-- Recursion is bounded by `MAX_DEPTH`, no declared count is used to preallocate, and the reader never panics on file content. Input over `u32::MAX` bytes gives `IO0001`. Spans are `u32` offsets into the file.
+- Recursion is bounded by `MAX_DEPTH`, no declared count is used to preallocate, and the reader never panics on file content. Input over `u32::MAX` bytes gives `IO0001`.
 - Ignored and unknown constructs give folded diagnostics, one per construct with a count (`VLG0003`).
 
 ## Recurring mistakes

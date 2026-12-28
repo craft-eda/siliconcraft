@@ -134,8 +134,8 @@ impl<'a> Reader<'a> {
         let start = span.start.min(end);
         Diagnostic::new(code, msg).at(Location::Span {
             file: self.file.to_owned(),
-            start: u32::try_from(start).unwrap_or(u32::MAX),
-            end: u32::try_from(end).unwrap_or(u32::MAX),
+            start: start as u64,
+            end: end as u64,
         })
     }
 

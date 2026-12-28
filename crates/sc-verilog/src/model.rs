@@ -17,9 +17,7 @@ impl Name {
     /// text is empty only for a span outside `src`.
     #[must_use]
     pub fn text(self, src: &[u8]) -> &str {
-        let b = src
-            .get(self.span.start as usize..self.span.end as usize)
-            .unwrap_or_default();
+        let b = src.get(self.span.range()).unwrap_or_default();
         let b = b.strip_prefix(b"\\").unwrap_or(b);
         std::str::from_utf8(b).unwrap_or_default()
     }

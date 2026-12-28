@@ -125,8 +125,8 @@ impl Position {
     fn location(&self) -> Location {
         Location::Span {
             file: self.file.clone(),
-            start: self.start,
-            end: self.end,
+            start: self.start.into(),
+            end: self.end.into(),
         }
     }
 }

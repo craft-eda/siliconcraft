@@ -13,7 +13,7 @@ Layer 1, see `xtask/layers.toml`. The Bookshelf reader: a line scanner (`scan.rs
 
 - A reader returns `ReadResult`: warnings and notes on success, at least one error on failure.
 - Every construct of the inventory is in the construct table as supported, ignored with a note, or error, and every row has an inventory entry. Rows the references do not list are `extra` entries with a reason. `tests/it/keywords.rs` and `cargo xtask coverage` check both directions.
-- Recursion and counts: no declared count is used to preallocate, and the reader never panics on file content. Input over `u32::MAX` bytes gives `IO0001`. Spans are `u32` offsets.
+- Recursion and counts: no declared count is used to preallocate, and the reader never panics on file content. Input over `u32::MAX` bytes gives `IO0001`.
 - Ignored and unknown constructs give folded diagnostics, one per construct and file kind with a count (`BKS0003`, `BKS0004`).
 
 ## Recurring mistakes

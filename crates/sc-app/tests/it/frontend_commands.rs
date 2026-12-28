@@ -1987,7 +1987,7 @@ fn shown<'a>(diags: &'a [Diagnostic], text: &'a str) -> Vec<(&'a str, &'a str, &
     let at = |d: &Diagnostic| match d.locations.first() {
         Some(sc_api::diag::Location::Span { file, start, end }) => {
             assert_eq!(file, "R/t.sv");
-            &text[*start as usize..*end as usize]
+            &text[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
         }
         _ => "",
     };

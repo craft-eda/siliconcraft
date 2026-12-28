@@ -129,13 +129,13 @@ pub struct Include {
 /// main file are below the base of every include, so the main file needs no entry.
 #[must_use]
 pub fn locate(includes: &[Include], span: Span) -> Option<(&Include, Span)> {
-    let i = includes.partition_point(|i| i.base <= span.start);
+    let i = includes.partition_point(|i| u64::from(i.base) <= span.start);
     let inc = includes.get(i.checked_sub(1)?)?;
     Some((
         inc,
         Span {
-            start: span.start - inc.base,
-            end: span.end.saturating_sub(inc.base),
+            start: span.start - u64::from(inc.base),
+            end: span.end.saturating_sub(inc.base.into()),
         },
     ))
 }

@@ -262,7 +262,10 @@ fn unreachable_source_is_tim0271() {
     let [Location::Span { start, end, .. }] = &e.locations[..] else {
         panic!("{e:?}")
     };
-    assert!(text[*start as usize..*end as usize].starts_with("create_generated_clock -name div"));
+    assert!(
+        text[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+            .starts_with("create_generated_clock -name div")
+    );
     // The named master does not reach the source pin, though another clock does.
     let text = format!(
         "{HEAD}create_clock -name other -period 300 -waveform {{0 150}} [get_ports din]\n\

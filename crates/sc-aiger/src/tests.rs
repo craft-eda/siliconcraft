@@ -46,7 +46,10 @@ fn assert_spans(diags: &[Diagnostic], len: usize) {
             match l {
                 Location::Span { file, start, end } => {
                     assert_eq!(file, "t.aig");
-                    assert!(start <= end && *end as usize <= len, "{l:?} in {len}");
+                    assert!(
+                        start <= end && sc_api::diag::text_index(*end) <= len,
+                        "{l:?} in {len}"
+                    );
                 }
                 Location::Object { .. } => panic!("object location"),
             }
@@ -330,7 +333,7 @@ fn undefined_literal() {
     assert_eq!(code_of(b"aag 2 1 1 0 0\n2\n4 6\n"), "BIT0203");
 }
 
-fn first_error(data: &[u8]) -> (String, u32, u32, String) {
+fn first_error(data: &[u8]) -> (String, u64, u64, String) {
     let d = read(data, "t.aig").unwrap_err();
     assert_spans(&d, data.len());
     let Location::Span { start, end, .. } = d[0].locations[0] else {

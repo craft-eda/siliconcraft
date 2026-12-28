@@ -716,7 +716,7 @@ pub fn read_scl(src: &[u8], file: &str) -> ReadResult<Vec<SclRow>> {
                     return Err(rd.fail(BKS0001, "a CoreRow inside a CoreRow", t[0].span()));
                 }
                 open = Some(OpenRow {
-                    start: t[0].span().start as usize,
+                    start: t[0].span().range().start,
                     skip: true,
                     y: None,
                     height: None,
@@ -789,9 +789,9 @@ pub fn read_scl(src: &[u8], file: &str) -> ReadResult<Vec<SclRow>> {
 }
 
 /// Builds a row from the properties read, at its `End` (`end` is the end offset).
-fn finish_row(rd: &Rd<'_>, r: &OpenRow, end: u32) -> Step<SclRow> {
+fn finish_row(rd: &Rd<'_>, r: &OpenRow, end: u64) -> Step<SclRow> {
     let span = Span {
-        start: u32::try_from(r.start).unwrap_or(u32::MAX),
+        start: r.start as u64,
         end,
     };
     let missing = |what: &str| rd.fail(BKS0001, format!("the CoreRow has no `{what}`"), span);

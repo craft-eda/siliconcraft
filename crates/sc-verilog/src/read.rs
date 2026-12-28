@@ -84,7 +84,7 @@ pub fn read<'a>(src: &'a [u8], file: &str) -> ReadResult<Netlist<'a>> {
 /// `UPF_` (IEEE Std 1801-2018 cl. 5.6: power intent). The message names the first such
 /// attribute and the text that follows the instance, which is the object it is on.
 fn upf_attribute(src: &[u8], file: &str, span: Span) -> Option<Diagnostic> {
-    let (start, end) = (span.start as usize, span.end as usize);
+    let (start, end) = (span.range().start, span.range().end);
     let body = src.get(start + 2..end.checked_sub(2)?)?;
     let name = upf_attribute_name(body)?;
     let object = object_after(src, end);
@@ -950,7 +950,7 @@ impl<'a> Parser<'a, '_> {
                     return Err(self.unsupported(
                         "syntax",
                         "implicit_named_connection",
-                        Span::from_range(dot.start(), pin.span.end as usize),
+                        Span::from_range(dot.start(), pin.span.range().end),
                     ));
                 }
                 self.advance(1);
@@ -1471,7 +1471,9 @@ mod tests {
 
     fn text<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
         match &d.locations[0] {
-            sc_api::diag::Location::Span { start, end, .. } => &src[*start as usize..*end as usize],
+            sc_api::diag::Location::Span { start, end, .. } => {
+                &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+            }
             sc_api::diag::Location::Object { .. } => panic!("object location"),
         }
     }

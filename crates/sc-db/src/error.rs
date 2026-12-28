@@ -709,8 +709,8 @@ impl From<DbError> for Diagnostic {
                 | ConstraintRule::ThroughEdges { file, at, .. },
             ) => d.at(Location::Span {
                 file,
-                start: at.start,
-                end: at.end,
+                start: at.start.into(),
+                end: at.end.into(),
             }),
             _ => d,
         }

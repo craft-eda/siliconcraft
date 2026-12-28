@@ -31,7 +31,7 @@ fn line_of(text: &str, d: &Diagnostic) -> usize {
     let Some(Location::Span { start, .. }) = d.locations.first() else {
         panic!("no span: {d:?}");
     };
-    1 + text.as_bytes()[..*start as usize]
+    1 + text.as_bytes()[..sc_api::diag::text_index(*start)]
         .iter()
         .filter(|&&b| b == b'\n')
         .count()

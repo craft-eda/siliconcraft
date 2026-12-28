@@ -43,8 +43,8 @@ impl Span {
     pub fn loc(self, file: &str) -> Location {
         Location::Span {
             file: file.to_owned(),
-            start: self.start,
-            end: self.end,
+            start: self.start.into(),
+            end: self.end.into(),
         }
     }
 }

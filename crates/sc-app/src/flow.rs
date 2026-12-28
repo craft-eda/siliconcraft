@@ -371,8 +371,8 @@ impl Flow {
                 }
                 d = d.at(Location::Span {
                     file: file.to_owned(),
-                    start: u32::try_from(r.start).unwrap_or(u32::MAX),
-                    end: u32::try_from(r.end).unwrap_or(u32::MAX),
+                    start: r.start as u64,
+                    end: r.end as u64,
                 });
             }
             d

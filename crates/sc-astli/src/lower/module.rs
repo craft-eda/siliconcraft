@@ -254,8 +254,8 @@ pub(super) fn cell(
         cell,
         at: &Location::Span {
             file: declared.path,
-            start: declared.start,
-            end: declared.end,
+            start: declared.start.into(),
+            end: declared.end.into(),
         },
     };
     let mut ports = Vec::with_capacity(md.ports.len());

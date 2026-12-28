@@ -154,8 +154,8 @@ impl Host {
             .get(at.file as usize)
             .map_or_else(String::new, |p| p.display().to_string());
         Diagnostic::new(code, format!("line {} of {name}: {message}", at.line)).at(Span {
-            start: at.start,
-            end: at.end,
+            start: at.start.into(),
+            end: at.end.into(),
         }
         .loc(&name))
     }

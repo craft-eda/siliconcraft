@@ -354,7 +354,10 @@ fn check(text: &str, code: &str, want: &str, msg: &str) {
             panic!("expected one span in {d:?}\n{text}");
         };
         assert_eq!(file, "t.bit");
-        assert!(start <= end && *end as usize <= text.len(), "{d:?}");
+        assert!(
+            start <= end && sc_api::diag::text_index(*end) <= text.len(),
+            "{d:?}"
+        );
     }
     let d = &diags[0];
     assert_eq!(d.code().as_str(), code, "{text}\n{diags:#?}");
@@ -367,9 +370,17 @@ fn check(text: &str, code: &str, want: &str, msg: &str) {
         unreachable!()
     };
     if want.is_empty() {
-        assert_eq!(*start as usize, text.len(), "{text}\n{d:?}");
+        assert_eq!(
+            sc_api::diag::text_index(*start),
+            text.len(),
+            "{text}\n{d:?}"
+        );
     } else {
-        assert_eq!(&text[*start as usize..*end as usize], want, "{text}\n{d:?}");
+        assert_eq!(
+            &text[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)],
+            want,
+            "{text}\n{d:?}"
+        );
     }
 }
 
@@ -665,7 +676,10 @@ fn names_must_be_unique() {
     let Location::Span { start, .. } = &d[0].locations[0] else {
         unreachable!()
     };
-    assert_eq!(*start as usize, text.rfind("#0 \"b\"").unwrap());
+    assert_eq!(
+        sc_api::diag::text_index(*start),
+        text.rfind("#0 \"b\"").unwrap()
+    );
 }
 
 #[test]

@@ -97,7 +97,10 @@ impl Snippets {
                 buf.push('\n');
             }
             Location::Span { file, start, end } => {
-                let (start, end) = (*start as usize, *end as usize);
+                let (start, end) = (
+                    sc_api::diag::text_index(*start),
+                    sc_api::diag::text_index(*end),
+                );
                 match self.source(file) {
                     Cached::Missing => {
                         let _ = writeln!(buf, "  --> {file} bytes {start}..{end}");
@@ -294,7 +297,7 @@ mod tests {
         Snippets::new().locations(d, false)
     }
 
-    fn span(file: &str, start: u32, end: u32) -> Diagnostic {
+    fn span(file: &str, start: u64, end: u64) -> Diagnostic {
         Diagnostic::new(Code::error("LIB0001"), "bad").at(Location::Span {
             file: file.into(),
             start,
@@ -388,7 +391,7 @@ mod tests {
     #[test]
     fn layout_is_that_of_rustc() {
         let src = "module g;\n\tparameter int x = 'é' + (a ? $clog2(n) : 1'd1),\nend\n";
-        let start = u32::try_from(src.find("(a ?").unwrap()).unwrap();
+        let start = src.find("(a ?").unwrap() as u64;
         let out = render_rtl(src, start, start + 17, Severity::Warning, false);
         assert_eq!(
             out,
@@ -448,7 +451,7 @@ mod tests {
 
     const STUB: &str = "module m #(\n\tparameter int unsigned AddrWidth = (NumWords > 32'd1) ? $clog2(NumWords) : 32'd1,\n\tparameter X = 1\n);\nendmodule\n";
 
-    fn render_file(file: &str, src: &str, start: u32, end: u32, color: bool) -> String {
+    fn render_file(file: &str, src: &str, start: u64, end: u64, color: bool) -> String {
         let d = Diagnostic::new(Code::warning("RTL0402"), "m")
             .with_severity(Severity::Warning)
             .at(Location::Span {
@@ -465,7 +468,7 @@ mod tests {
     #[cfg(not(feature = "highlight"))]
     #[test]
     fn without_the_feature_the_source_row_has_no_colours() {
-        let start = u32::try_from(STUB.find("(NumWords > 32").unwrap()).unwrap();
+        let start = STUB.find("(NumWords > 32").unwrap() as u64;
         let out = render_file("C/m.sv", STUB, start, start + 16, true);
         let rows: Vec<&str> = out.lines().collect();
         assert!(rows[2].contains("\x1b[1m\x1b[94m|\x1b[0m"), "{:?}", rows[2]);
@@ -482,7 +485,7 @@ mod tests {
     #[cfg(feature = "highlight")]
     #[test]
     fn the_source_row_is_coloured_and_the_carets_do_not_move() {
-        let start = u32::try_from(STUB.find("(NumWords > 32").unwrap()).unwrap();
+        let start = STUB.find("(NumWords > 32").unwrap() as u64;
         let end = start + 16;
         let rtl = render_file("C/m.sv", STUB, start, end, true);
         let plain_file = render_file("C/m.txt", STUB, start, end, true);
@@ -510,7 +513,7 @@ mod tests {
     /// Without colour the bytes are those of the plain layout, whatever the file is.
     #[test]
     fn without_colour_the_bytes_are_the_same() {
-        let start = u32::try_from(STUB.find("(NumWords > 32").unwrap()).unwrap();
+        let start = STUB.find("(NumWords > 32").unwrap() as u64;
         let end = start + 16;
         let rtl = render_file("C/m.sv", STUB, start, end, false);
         let other = render_file("C/m.txt", STUB, start, end, false);
@@ -521,7 +524,7 @@ mod tests {
         assert_eq!(strip(&coloured), rtl);
     }
 
-    fn render_rtl(src: &str, start: u32, end: u32, severity: Severity, color: bool) -> String {
+    fn render_rtl(src: &str, start: u64, end: u64, severity: Severity, color: bool) -> String {
         let d = Diagnostic::new(Code::warning("RTL0402"), "m")
             .with_severity(severity)
             .at(Location::Span {

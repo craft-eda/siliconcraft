@@ -766,7 +766,7 @@ fn check(diags: &[Diagnostic], len: usize) {
                 _ => len,
             };
             assert!(
-                start <= end && *end as usize <= len,
+                start <= end && sc_api::diag::text_index(*end) <= len,
                 "diagnostic {} span {start}..{end} is out of bounds for length {len}",
                 d.code().as_str()
             );

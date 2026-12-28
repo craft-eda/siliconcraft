@@ -121,8 +121,8 @@ impl Reader<'_> {
     fn diag(&self, code: Code, l: Line, msg: &str) -> Diagnostic {
         Diagnostic::new(code, format!("line {}: {msg}", l.no)).at(Location::Span {
             file: self.file.to_owned(),
-            start: sat(l.start),
-            end: sat(l.end),
+            start: l.start as u64,
+            end: l.end as u64,
         })
     }
 
@@ -528,8 +528,8 @@ pub fn read(data: &[u8], file: &str) -> Result<(Rules, Vec<Diagnostic>), Vec<Dia
             let d = Diagnostic::new(RCX0101, format!("line {no}: the text is not valid UTF-8")).at(
                 Location::Span {
                     file: file.to_owned(),
-                    start: sat(at),
-                    end: sat(at + 1),
+                    start: at as u64,
+                    end: at as u64 + 1,
                 },
             );
             return Err(vec![d]);

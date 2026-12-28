@@ -15,7 +15,7 @@ Layer 1, see `xtask/layers.toml`. The DEF reader: scanner (`scan.rs`), parse mod
 - A reader returns `ReadResult`: warnings and notes on success, at least one error on failure.
 - Every construct of the inventory is in the construct table as supported, ignored with a note, or error, and every row has an inventory entry. `tests/it/keywords.rs` and `cargo xtask coverage` check both directions and verify `INTRODUCED` against `new in 5.8`, `new in 6.0` and `removed in 6.0` notes.
 - Accepts `VERSION` 5.7, 5.8 and 6.0. A construct outside the range `INTRODUCED` gives for the declared version is a folded warning (`DEF0008`).
-- No declared section count is used to preallocate, and the reader never panics on file content. Input over `u32::MAX` bytes gives `IO0001`. Spans are `u32` offsets into the file.
+- No declared section count is used to preallocate, and the reader never panics on file content. Input over `u32::MAX` bytes gives `IO0001`.
 - Ignored and unknown constructs give folded diagnostics, one per construct with a count (`DEF0003`, `DEF0004`).
 
 ## Recurring mistakes

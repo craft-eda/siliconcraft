@@ -631,8 +631,8 @@ fn span_loc(files: &[crate::exchange::model::SrcFile], span: &Span) -> Location 
         .unwrap_or_default();
     Location::Span {
         file,
-        start: span.start,
-        end: span.end,
+        start: span.start.into(),
+        end: span.end.into(),
     }
 }
 

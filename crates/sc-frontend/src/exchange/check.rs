@@ -1619,8 +1619,8 @@ fn body_rules(
             .ok()
             .and_then(|i| ex.files.get(i))
             .map_or_else(String::new, |f| f.path.clone()),
-        start: span.start,
-        end: span.end,
+        start: span.start.into(),
+        end: span.end.into(),
     };
     let mut stack = vec![Work::Stmt(body, 0)];
     while let Some(w) = stack.pop() {

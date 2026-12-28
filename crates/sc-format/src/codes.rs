@@ -14,8 +14,9 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IO0001,
         summary: "input longer than u32::MAX bytes",
-        explanation: "Spans store byte offsets as `u32`, so a reader cannot address an input \
-                      longer than `u32::MAX` bytes. Split the input. Severity: error.",
+        explanation: "The reader of this format keeps byte offsets and counts of its input as \
+                      `u32`, so it cannot address an input longer than `u32::MAX` bytes. Split \
+                      the input. Severity: error.",
     },
     CodeInfo {
         code: IO0002,

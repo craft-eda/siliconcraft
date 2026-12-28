@@ -557,13 +557,21 @@ fn check(text: &str, code: &str, want: &str, msg: &str) {
         unreachable!()
     };
     if want.is_empty() {
-        assert_eq!(*start as usize, text.len(), "{text}\n{d:?}");
+        assert_eq!(
+            sc_api::diag::text_index(*start),
+            text.len(),
+            "{text}\n{d:?}"
+        );
     } else {
-        assert_eq!(&text[*start as usize..*end as usize], want, "{text}\n{d:?}");
+        assert_eq!(
+            &text[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)],
+            want,
+            "{text}\n{d:?}"
+        );
         if ["%a", "#0", "\"m\""].contains(&want) && code == "WRD0203" {
             // A duplicate is reported at its second definition.
             let last = text.match_indices(want).last().unwrap().0;
-            assert_eq!(*start as usize, last, "{text}\n{d:?}");
+            assert_eq!(sc_api::diag::text_index(*start), last, "{text}\n{d:?}");
         }
     }
 }

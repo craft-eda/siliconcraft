@@ -87,7 +87,7 @@ fn output_current_vectors_are_read() {
     assert_eq!(nums(v.index_3.as_ref().unwrap()), [1.0, 1.5, 2.0]);
     assert_eq!(nums(&v.values), [0.2, 0.5, 0.3]);
     // The span of the vector is its group in the file.
-    let text = &src[v.span.start as usize..v.span.end as usize];
+    let text = &src[v.span.range()];
     assert!(
         text.starts_with("vector (cct)") && text.contains("0.5") && text.ends_with('}'),
         "{text}"
@@ -491,7 +491,7 @@ fn in_cell(body: &str) -> String {
 }
 
 fn stage_text<'a>(src: &'a str, s: &CcsnStage) -> &'a str {
-    &src[s.span.start as usize..s.span.end as usize]
+    &src[s.span.range()]
 }
 
 #[test]
@@ -749,7 +749,7 @@ fn ccs_power_dynamic_current_is_read() {
     assert!(compact.index_4.is_none());
     assert_eq!(compact.values.len(), 2);
     assert_eq!(nums(&compact.values[1]), [0.0, 0.2, 1.0, 0.0]);
-    let text = &src[vdd.span.start as usize..vdd.span.end as usize];
+    let text = &src[vdd.span.range()];
     assert!(
         text.starts_with("pg_current (vdd)") && text.ends_with('}'),
         "{text}"

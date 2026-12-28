@@ -50,7 +50,9 @@ fn close2(a: [f64; 2], d: f64) {
 /// The text of the span of `d` in `src`.
 fn span_text<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
     match &d.locations[..] {
-        [Location::Span { start, end, .. }] => &src[*start as usize..*end as usize],
+        [Location::Span { start, end, .. }] => {
+            &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+        }
         other => panic!("expected one span, got {other:?}"),
     }
 }

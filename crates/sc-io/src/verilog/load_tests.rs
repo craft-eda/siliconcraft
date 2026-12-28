@@ -691,7 +691,7 @@ fn diagnostics_point_at_the_expression() {
     let src = "module m (input a); wire [1:0] w; assign {2{a}} = w; endmodule";
     let d = fail(&[src], None);
     assert_eq!(codes(&d), ["VLG0110"]);
-    let at = u32::try_from(src.find("{2{a}}").unwrap() + 3).unwrap();
+    let at = src.find("{2{a}}").unwrap() as u64 + 3;
     let sc_api::diag::Location::Span { start, .. } = &d[0].locations[0] else {
         panic!()
     };

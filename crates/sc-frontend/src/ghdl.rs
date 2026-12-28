@@ -100,8 +100,8 @@ impl sc_worker::Exchange for GhdlExchange {
                         .unwrap_or_default();
                     diag = diag.at(Location::Span {
                         file,
-                        start: s.start,
-                        end: s.end,
+                        start: s.start.into(),
+                        end: s.end.into(),
                     });
                 }
                 diag

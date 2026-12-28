@@ -13,7 +13,7 @@ fn live(l: &Lowered, kind: OpKind) -> usize {
         .count()
 }
 
-fn loc(s: u32, e: u32) -> Location {
+fn loc(s: u64, e: u64) -> Location {
     Location::Span {
         file: "test.sv".into(),
         start: s,

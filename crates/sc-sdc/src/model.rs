@@ -85,6 +85,17 @@ pub struct SrcSpan {
     pub end: u32,
 }
 
+impl From<crate::Span> for SrcSpan {
+    /// A span of an SDC text, which the reader takes up to `u32::MAX` bytes (`IO0001`).
+    fn from(s: crate::Span) -> Self {
+        let fit = |x: u64| u32::try_from(x).unwrap_or(u32::MAX);
+        Self {
+            start: fit(s.start),
+            end: fit(s.end),
+        }
+    }
+}
+
 /// What an object query looks for.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum QueryKind {

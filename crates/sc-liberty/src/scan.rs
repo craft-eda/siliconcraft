@@ -333,7 +333,7 @@ impl<'a> Scanner<'a> {
                 let end = if self.terminate()? {
                     self.pos()
                 } else {
-                    value.span.end as usize
+                    value.span.range().end
                 };
                 Ok(Some(Event::Simple {
                     name: nm,
@@ -417,7 +417,7 @@ mod tests {
         e
     }
 
-    fn span_of(d: &Diagnostic) -> (u32, u32) {
+    fn span_of(d: &Diagnostic) -> (u64, u64) {
         match d.locations[..] {
             [Location::Span { start, end, .. }] => (start, end),
             _ => panic!("expected one span: {d:?}"),
@@ -514,7 +514,7 @@ mod tests {
         let src = "g () { /* never closed";
         let e = only_err(src);
         assert_eq!(e.code(), LIB0001);
-        assert_eq!(span_of(&e).1 as usize, src.len());
+        assert_eq!(span_of(&e).1, src.len() as u64);
     }
 
     #[test]
@@ -522,7 +522,7 @@ mod tests {
         let src = "g () { a : \"never closed ;";
         let e = only_err(src);
         assert_eq!(e.code(), LIB0001);
-        assert_eq!(span_of(&e).1 as usize, src.len());
+        assert_eq!(span_of(&e).1, src.len() as u64);
     }
 
     #[test]
@@ -530,7 +530,7 @@ mod tests {
         let src = "g () { a : 1 ;";
         let e = only_err(src);
         assert_eq!(e.code(), LIB0001);
-        assert_eq!(span_of(&e).1 as usize, src.len());
+        assert_eq!(span_of(&e).1, src.len() as u64);
     }
 
     #[test]
@@ -550,7 +550,10 @@ mod tests {
             let e = only_err(src);
             assert_eq!(e.code(), LIB0001, "{src:?}");
             let (a, b) = span_of(&e);
-            assert!(a <= b && b as usize <= src.len(), "{src:?}");
+            assert!(
+                a <= b && sc_api::diag::text_index(b) <= src.len(),
+                "{src:?}"
+            );
         }
     }
 
@@ -560,7 +563,7 @@ mod tests {
         let e = only_err(&src);
         assert_eq!(e.code(), LIB0002);
         let (a, b) = span_of(&e);
-        assert!(a <= b && b as usize <= src.len());
+        assert!(a <= b && sc_api::diag::text_index(b) <= src.len());
     }
 
     #[test]
@@ -638,7 +641,7 @@ mod tests {
             for r in &v {
                 if let Err(d) = r {
                     let (a, b) = span_of(d);
-                    assert!(a <= b && b as usize <= src.len());
+                    assert!(a <= b && sc_api::diag::text_index(b) <= src.len());
                 }
             }
         }

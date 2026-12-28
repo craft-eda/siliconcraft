@@ -561,7 +561,7 @@ fn a_bad_label_or_procedure_name_is_app1308() {
     assert!(r.report.steps.is_empty());
 }
 
-fn span(e: &ScriptError) -> Option<(String, u32, u32)> {
+fn span(e: &ScriptError) -> Option<(String, u64, u64)> {
     e.diagnostic().locations.iter().find_map(|l| match l {
         Location::Span { file, start, end } => Some((file.clone(), *start, *end)),
         Location::Object { .. } => None,
@@ -603,7 +603,7 @@ fn a_wrong_call_gives_its_code_at_the_position() {
         ]
     );
     for (k, (_, at, _)) in seen.iter().enumerate() {
-        let k = u32::try_from(k).unwrap() + 1;
+        let k = k as u64 + 1;
         assert_eq!(*at, Some(("flow.test".to_owned(), k * 10, k * 10 + 5)));
     }
     assert!(seen[1].2.contains("`m`"), "{}", seen[1].2);

@@ -187,7 +187,7 @@ fn an_unknown_clock_is_tim0201() {
         panic!("no span: {:?}", d.locations);
     };
     assert_eq!(
-        &text[start as usize..end as usize],
+        &text[sc_api::diag::text_index(start)..sc_api::diag::text_index(end)],
         "[all_registers -rise_clock nope]"
     );
 }

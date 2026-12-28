@@ -1138,7 +1138,7 @@ END met2
             panic!("not a span");
         };
         assert_eq!(file, "c.lef");
-        assert!(*start as usize <= at && at + 6 <= *end as usize);
+        assert!(sc_api::diag::text_index(*start) <= at && at + 6 <= sc_api::diag::text_index(*end));
     }
 
     #[test]
@@ -1412,7 +1412,7 @@ END met2
         let Location::Span { start, end, .. } = &d.locations[0] else {
             panic!("not a span");
         };
-        &src[*start as usize..*end as usize]
+        &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
     }
 
     fn tech_diags(src: &str) -> Vec<Diagnostic> {

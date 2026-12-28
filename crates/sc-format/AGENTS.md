@@ -13,7 +13,7 @@ Layer 0, see `xtask/layers.toml`. Owns what every file format reader shares, so 
 
 - A reader returns `ReadResult`: warnings and notes on success, at least one error on failure.
 - A `Tally` lists at most `MAX_DISTINCT` (1024) distinct (context, name) pairs per file, in order of first sight; later new pairs fold into one `IO0003` warning with their count. A hostile file must not grow the tally or the output without bound.
-- Spans are `u32` offsets; a reader calls `check_len` first, and input over `u32::MAX` bytes gives `IO0001`.
+- Spans and `Location::Span` are `u64` offsets. A reader that keeps `u32` offsets or counts of its input calls `check_len` first, and input over `u32::MAX` bytes gives `IO0001`.
 
 ## Recurring mistakes
 

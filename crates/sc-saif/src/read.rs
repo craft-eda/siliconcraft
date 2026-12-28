@@ -286,15 +286,11 @@ fn parse_rnumber(t: &str) -> Option<f64> {
     t.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-fn sat(x: usize) -> u32 {
-    u32::try_from(x).unwrap_or(u32::MAX)
-}
-
 fn diag(file: &str, code: Code, pos: Pos, msg: &str) -> Diagnostic {
     Diagnostic::new(code, format!("line {}: {msg}", pos.line)).at(Location::Span {
         file: file.to_owned(),
-        start: sat(pos.start),
-        end: sat(pos.end),
+        start: pos.start as u64,
+        end: pos.end as u64,
     })
 }
 
@@ -511,8 +507,8 @@ impl<'a> Parser<'a> {
                 )
                 .at(Location::Span {
                     file: self.file.to_owned(),
-                    start: sat(pos.start),
-                    end: sat(pos.end),
+                    start: pos.start as u64,
+                    end: pos.end as u64,
                 }),
             );
             return;

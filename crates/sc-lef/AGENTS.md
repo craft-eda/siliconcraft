@@ -15,7 +15,7 @@ Layer 1, see `xtask/layers.toml`. The LEF reader: scanner (`scan.rs`), parse mod
 - A reader returns `ReadResult`: warnings and notes on success, at least one error on failure.
 - Every construct of the inventory is in the construct table as supported, ignored with a note, or error, and every row has an inventory entry. `tests/it/keywords.rs` and `cargo xtask coverage` check both directions and verify `INTRODUCED` against `new in 5.8`, `new in 6.0` and `removed in 6.0` notes.
 - Accepts `VERSION` 5.7, 5.8 and 6.0. A construct outside the range `INTRODUCED` gives for the declared version is a folded warning (`LEF0007`); missing or other versions give one note only when a ranged construct is met (`LEF0008`, `LEF0009`).
-- No declared count is used to preallocate, and the reader never panics on file content. Input over `u32::MAX` bytes gives `IO0001`. Spans are `u32` offsets into the file.
+- No declared count is used to preallocate, and the reader never panics on file content. Input over `u32::MAX` bytes gives `IO0001`.
 - Ignored and unknown constructs give folded diagnostics, one per construct with a count (`LEF0003`, `LEF0004`).
 
 ## Recurring mistakes

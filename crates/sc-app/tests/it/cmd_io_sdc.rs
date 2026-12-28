@@ -727,7 +727,7 @@ fn read_sdc_driving_cell_not_in_the_libraries_warns() {
         Some(sc_api::diag::Location::Span { file, start, .. }) => {
             assert_eq!(file, &f);
             assert_eq!(
-                *start as usize,
+                sc_api::diag::text_index(*start),
                 text.find("set_driving_cell -lib_cell INVx1").unwrap()
             );
         }

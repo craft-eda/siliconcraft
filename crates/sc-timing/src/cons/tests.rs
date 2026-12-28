@@ -161,7 +161,9 @@ fn vertex(fx: &Fixture, name: &str) -> VertexId {
 
 fn span_text<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
     match &d.locations[..] {
-        [Location::Span { start, end, .. }] => &src[*start as usize..*end as usize],
+        [Location::Span { start, end, .. }] => {
+            &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+        }
         other => panic!("expected one span, got {other:?}"),
     }
 }
@@ -185,7 +187,7 @@ fn query_resolving_to_nothing_is_tim0201() {
     let Location::Span { start, end, .. } = d[0].locations[0] else {
         panic!("no span");
     };
-    assert_eq!((start, end), (q.at.start, q.at.end));
+    assert_eq!((start, end), (q.at.start.into(), q.at.end.into()));
     assert!(span_text(&text, &d[0]).contains("get_ports nope"));
     assert!(d[0].message.contains("`nope`"), "{}", d[0].message);
 }
@@ -4487,7 +4489,7 @@ fn a_replay_that_the_budget_cannot_pay_is_evaluated_and_runs_out_at_its_command(
     assert_eq!(hit.locations.len(), 1);
     let second = text.rfind("[get_nets a]").unwrap();
     assert!(
-        matches!(&hit.locations[0], sc_api::diag::Location::Span { start, .. } if *start as usize == second),
+        matches!(&hit.locations[0], sc_api::diag::Location::Span { start, .. } if sc_api::diag::text_index(*start) == second),
         "{hit:?}"
     );
     // A replay made without the steps passes.

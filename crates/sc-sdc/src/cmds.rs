@@ -81,10 +81,7 @@ pub(super) const PARSERS: &[(&str, ParseFn)] = &[
 ];
 
 fn src_span(s: Span) -> SrcSpan {
-    SrcSpan {
-        start: s.start,
-        end: s.end,
-    }
+    s.into()
 }
 
 /// An element of a flattened word.
@@ -182,8 +179,8 @@ impl Cx<'_> {
                     SDC0005,
                     m,
                     Span {
-                        start: at.start,
-                        end: at.end,
+                        start: at.start.into(),
+                        end: at.end.into(),
                     },
                 );
             }

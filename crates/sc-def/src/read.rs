@@ -2288,7 +2288,10 @@ mod tests {
 
     fn span_of(d: &Diagnostic) -> (usize, usize) {
         match &d.locations[0] {
-            Location::Span { start, end, .. } => (*start as usize, *end as usize),
+            Location::Span { start, end, .. } => (
+                sc_api::diag::text_index(*start),
+                sc_api::diag::text_index(*end),
+            ),
             Location::Object { .. } => panic!("not a span"),
         }
     }
@@ -3005,7 +3008,7 @@ END NETS
         );
         // The implicit port starts at its first clause, each shape keeps the span of its layer.
         let port = &d.pins[0].ports[0];
-        let at = |s: Span| &src[s.start as usize..s.end as usize];
+        let at = |s: Span| &src[s.range()];
         assert_eq!(at(port.span), "LAYER m1 ( 0 0 ) ( 1 1 )");
         assert_eq!(at(port.shapes[1].0.span), "m2");
     }

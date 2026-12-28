@@ -12,7 +12,7 @@ Layer 1, see `xtask/layers.toml`. The global routing file formats, with no datab
 
 - A reader returns `ReadResult`: warnings and notes on success, at least one error on failure.
 - Every construct of an inventory is in its construct table as supported, ignored with a note, or error, and every row has an inventory entry. Rows the references do not list are `extra` entries with a reason. `tests/it/keywords.rs` and `cargo xtask coverage` check both directions.
-- Input over `u32::MAX` bytes gives `IO0001`. Spans are `u32` offsets. Lists grow with the lines present, never by a count of the file.
+- Input over `u32::MAX` bytes gives `IO0001`. Lists grow with the lines present, never by a count of the file.
 
 ## Recurring mistakes
 

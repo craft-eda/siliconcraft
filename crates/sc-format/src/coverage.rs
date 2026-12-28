@@ -372,7 +372,7 @@ mod tests {
         let mut t = Tally::new();
         let total = MAX_DISTINCT * 4;
         for i in 0..total {
-            let start = u32::try_from(i).unwrap();
+            let start = i as u64;
             let span = Span {
                 start,
                 end: start + 1,
@@ -412,8 +412,8 @@ mod tests {
             last.locations,
             vec![Location::Span {
                 file: "a.lib".into(),
-                start: u32::try_from(MAX_DISTINCT).unwrap(),
-                end: u32::try_from(MAX_DISTINCT).unwrap() + 1
+                start: MAX_DISTINCT as u64,
+                end: MAX_DISTINCT as u64 + 1
             }]
         );
     }
@@ -423,7 +423,7 @@ mod tests {
         let mut t = Tally::new();
         let total = MAX_DISTINCT + 5;
         for i in 0..total {
-            let start = u32::try_from(i).unwrap();
+            let start = i as u64;
             let span = Span {
                 start,
                 end: start + 1,

@@ -203,7 +203,7 @@ impl Frame {
         }
     }
 
-    fn set_end(&mut self, end: u32) {
+    fn set_end(&mut self, end: u64) {
         let span = match self {
             Frame::Library(x) => &mut x.span,
             Frame::Template(x) => &mut x.span,
@@ -3478,8 +3478,8 @@ impl Reader {
 /// Moves a span of a file that starts at `base` into the offsets of the model.
 fn shift_span(s: Span, base: u32) -> Span {
     Span {
-        start: s.start + base,
-        end: s.end + base,
+        start: s.start + u64::from(base),
+        end: s.end + u64::from(base),
     }
 }
 

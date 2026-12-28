@@ -379,15 +379,11 @@ struct Parser<'a> {
     nets: Vec<RawNet<'a>>,
 }
 
-fn sat(x: usize) -> u32 {
-    u32::try_from(x).unwrap_or(u32::MAX)
-}
-
 fn diag(file: &str, code: Code, pos: Pos, msg: &str) -> Diagnostic {
     Diagnostic::new(code, format!("line {}: {msg}", pos.line)).at(Location::Span {
         file: file.to_owned(),
-        start: sat(pos.start),
-        end: sat(pos.end),
+        start: pos.start as u64,
+        end: pos.end as u64,
     })
 }
 

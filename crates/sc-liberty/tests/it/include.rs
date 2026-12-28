@@ -44,7 +44,7 @@ fn read_with(main: &str, files: &mut Files) -> Result<(Library, Vec<Diagnostic>)
     liberty::read_with(main.as_bytes(), "main.lib", files)
 }
 
-fn files_of(d: &Diagnostic) -> Vec<(&str, u32, u32)> {
+fn files_of(d: &Diagnostic) -> Vec<(&str, u64, u64)> {
     d.locations
         .iter()
         .filter_map(|l| match l {
@@ -80,13 +80,7 @@ fn spans_of_an_included_cell_point_into_the_included_file() {
     // A span of the model is an offset into the main file and the included files joined.
     let (file, span) = lib.locate("main.lib", lib.cells[0].span);
     assert_eq!(file, "b.lib");
-    assert_eq!(
-        &inc[span.start as usize..span.end as usize]
-            .split('{')
-            .next()
-            .unwrap(),
-        &"cell (b) "
-    );
+    assert_eq!(&inc[span.range()].split('{').next().unwrap(), &"cell (b) ");
     assert_eq!(lib.includes.len(), 1);
     let i = &lib.includes[0];
     assert_eq!(
@@ -96,10 +90,7 @@ fn spans_of_an_included_cell_point_into_the_included_file() {
     assert_eq!((i.base as usize, i.len as usize), (main.len(), inc.len()));
     let (file, span) = lib.locate("main.lib", i.span);
     assert_eq!(file, "main.lib");
-    assert_eq!(
-        &main[span.start as usize..span.end as usize],
-        "include_file (b.lib);"
-    );
+    assert_eq!(&main[span.range()], "include_file (b.lib);");
 }
 
 #[test]
@@ -118,10 +109,7 @@ fn spans_of_two_included_files_and_the_main_file_are_told_apart() {
         let (file, span) = lib.locate("main.lib", cell.span);
         let want = format!("cell ({}) ", cell.name);
         assert_eq!(
-            text(file)[span.start as usize..span.end as usize]
-                .split('{')
-                .next()
-                .unwrap(),
+            text(file)[span.range()].split('{').next().unwrap(),
             want,
             "{file}"
         );
@@ -174,7 +162,10 @@ fn a_diagnostic_of_an_included_file_names_that_file() {
         panic!("{:?}", bad[0].locations)
     };
     assert_eq!(file, "b.lib");
-    assert_eq!(&inc[start as usize..end as usize], "area : oops;");
+    assert_eq!(
+        &inc[sc_api::diag::text_index(start)..sc_api::diag::text_index(end)],
+        "area : oops;"
+    );
 }
 
 #[test]
@@ -204,7 +195,7 @@ fn a_missing_include_is_lib0019_with_name_and_reason() {
         panic!()
     };
     assert_eq!(
-        &main[start as usize..end as usize],
+        &main[sc_api::diag::text_index(start)..sc_api::diag::text_index(end)],
         "include_file (gone.lib);"
     );
     assert_eq!(file, "main.lib");
@@ -287,7 +278,10 @@ fn notes_of_a_file_included_twice_are_folded_per_path() {
         panic!("{:?}", notes[0].locations)
     };
     assert_eq!(file, "p.lib");
-    assert_eq!(&p[start as usize..end as usize], "technology : cmos;");
+    assert_eq!(
+        &p[sc_api::diag::text_index(start)..sc_api::diag::text_index(end)],
+        "technology : cmos;"
+    );
 }
 
 #[test]

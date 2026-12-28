@@ -271,8 +271,8 @@ fn span_of(ir: &WordIr, op: OpId) -> Option<Location> {
     let [start, end] = *ir.ops_span.get(op.raw());
     Some(Location::Span {
         file: ir.str(StrId::new(file)).to_owned(),
-        start,
-        end,
+        start: start.into(),
+        end: end.into(),
     })
 }
 

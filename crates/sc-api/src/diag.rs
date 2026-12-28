@@ -281,10 +281,17 @@ pub enum Location {
         /// The file path.
         file: String,
         /// Start offset in bytes (inclusive).
-        start: u32,
+        start: u64,
         /// End offset in bytes (exclusive).
-        end: u32,
+        end: u64,
     },
+}
+
+/// An offset of a [`Location::Span`] as an index into the text in memory. An offset beyond the
+/// address range gives `usize::MAX`, which is past the end of every text.
+#[must_use]
+pub fn text_index(at: u64) -> usize {
+    usize::try_from(at).unwrap_or(usize::MAX)
 }
 
 /// A machine-applicable suggestion: a command with parameters.

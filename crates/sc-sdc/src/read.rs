@@ -10,7 +10,7 @@ use super::eval::{Command, Skip, Vars, eval_skipping};
 use super::ports::PortNames;
 use crate::codes::{SDC0002, SDC0003, SDC0004, SDC0015, SDC0033, SDC0034};
 use crate::coverage::{Support, Tally};
-use crate::model::{Constraint, SrcSpan};
+use crate::model::Constraint;
 use crate::{ReadResult, Span};
 use sc_api::diag::{Diagnostic, Location, Severity};
 use std::rc::Rc;
@@ -104,10 +104,7 @@ pub fn read_skipping(
         if let Some(cmd) = command(&mut cx, c) {
             out.push(Constraint {
                 file: 0,
-                at: SrcSpan {
-                    start: c.at.start,
-                    end: c.at.end,
-                },
+                at: c.at.into(),
                 cmd,
             });
         }
@@ -184,6 +181,7 @@ mod tests {
     use super::*;
     use crate::codes::{SDC0005, SDC0006};
     use crate::constructs::{CONSTRUCTS, PARSED};
+    use crate::model::SrcSpan;
     use crate::model::{
         ClockSel, Cmd, EarlyLate, GroupKind, IoDir, LoadKind, MinMax, ObjSpec, PathClass, PathSpec,
         Query, QueryKind, RiseFall, SenseKind, SetupHold, StartEnd, Unit,
@@ -236,7 +234,9 @@ mod tests {
 
     fn text<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
         match &d.locations[..] {
-            [Location::Span { start, end, .. }] => &src[*start as usize..*end as usize],
+            [Location::Span { start, end, .. }] => {
+                &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -1364,11 +1364,11 @@ mod tests {
             codes(&d),
             ["SDC0010", "SDC0004", "SDC0007", "SDC0003", "SDC0014"]
         );
-        let starts: Vec<u32> = d.iter().filter_map(span_start).collect();
+        let starts: Vec<u64> = d.iter().filter_map(span_start).collect();
         assert!(starts.windows(2).all(|w| w[0] <= w[1]), "{starts:?}");
     }
 
-    fn span_start(d: &Diagnostic) -> Option<u32> {
+    fn span_start(d: &Diagnostic) -> Option<u64> {
         match d.locations.first() {
             Some(Location::Span { start, .. }) => Some(*start),
             _ => None,
@@ -1478,7 +1478,10 @@ mod tests {
         let d = errs(&src);
         assert_eq!(codes(&d), ["SDC0009"]);
         let (start, end) = match &d[0].locations[..] {
-            [Location::Span { start, end, .. }] => (*start as usize, *end as usize),
+            [Location::Span { start, end, .. }] => (
+                sc_api::diag::text_index(*start),
+                sc_api::diag::text_index(*end),
+            ),
             other => panic!("{other:?}"),
         };
         assert!(start < end && end <= src.len(), "{start}..{end}");
@@ -1655,7 +1658,7 @@ mod tests {
         assert_eq!(codes(&d), ["SDC0017"]);
         assert_eq!(text(src, &d[0]), "$n");
         assert!(d[0].message.contains("u1.a"), "{}", d[0].message);
-        let second = u32::try_from(src.rfind("$n").unwrap()).unwrap();
+        let second = src.rfind("$n").unwrap() as u64;
         assert!(matches!(&d[0].locations[..], [Location::Span { start, .. }] if *start == second));
     }
 

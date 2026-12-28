@@ -74,7 +74,9 @@ fn kinds(v: &Value) -> Vec<QueryKind> {
 
 fn slice<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
     match &d.locations[..] {
-        [sc_api::diag::Location::Span { start, end, .. }] => &src[*start as usize..*end as usize],
+        [sc_api::diag::Location::Span { start, end, .. }] => {
+            &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
+        }
         other => panic!("{other:?}"),
     }
 }

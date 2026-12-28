@@ -180,8 +180,8 @@ fn driving_cell_checks(
             )
             .at(sc_api::diag::Location::Span {
                 file: file.to_owned(),
-                start: c.at.start,
-                end: c.at.end,
+                start: c.at.start.into(),
+                end: c.at.end.into(),
             }),
         );
     }

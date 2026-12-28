@@ -74,7 +74,7 @@ pub fn read(data: &[u8], file: &str) -> Result<(Blif, Vec<Diagnostic>), Vec<Diag
         ]);
     }
     let text = std::str::from_utf8(data).map_err(|e| {
-        let at = u32::try_from(e.valid_up_to()).unwrap_or(0);
+        let at = e.valid_up_to() as u64;
         vec![
             Diagnostic::new(
                 BLF0001,
@@ -193,11 +193,10 @@ fn lines(text: &str) -> Result<Vec<Line<'_>>, usize> {
 
 impl<'a> Reader<'a> {
     fn err(&self, code: Code, l: &Line<'_>, msg: impl Into<String>) -> Diagnostic {
-        let clamp = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
         Diagnostic::new(code, msg).at(Location::Span {
             file: self.file.to_owned(),
-            start: clamp(l.start),
-            end: clamp(l.end),
+            start: l.start as u64,
+            end: l.end as u64,
         })
     }
 
@@ -215,7 +214,7 @@ impl<'a> Reader<'a> {
         let all = match lines(text) {
             Ok(l) => l,
             Err(first) => {
-                let at = u32::try_from(first).unwrap_or(0);
+                let at = first as u64;
                 return Err(
                     Diagnostic::new(BLF0009, "the input ends in a line continuation").at(
                         Location::Span {

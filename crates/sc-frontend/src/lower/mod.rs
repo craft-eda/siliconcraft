@@ -167,8 +167,8 @@ pub(crate) trait Reads {
 pub(crate) fn location(ex: &Exchange, span: &Span) -> Location {
     Location::Span {
         file: file_path(ex, span).to_owned(),
-        start: span.start,
-        end: span.end,
+        start: span.start.into(),
+        end: span.end.into(),
     }
 }
 

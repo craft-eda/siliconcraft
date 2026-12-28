@@ -1015,7 +1015,7 @@ mod tests {
         };
         assert!(file.ends_with("cells.lib"), "{file}");
         assert_eq!(
-            cells[*start as usize..*end as usize]
+            cells[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
                 .split('{')
                 .next()
                 .unwrap(),

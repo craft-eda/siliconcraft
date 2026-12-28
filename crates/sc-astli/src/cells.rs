@@ -187,8 +187,8 @@ pub(crate) fn bind(
 pub(crate) fn location(place: Place) -> Location {
     Location::Span {
         file: place.path,
-        start: place.start,
-        end: place.end,
+        start: place.start.into(),
+        end: place.end.into(),
     }
 }
 

@@ -150,8 +150,8 @@ impl Units {
 pub(super) fn span(cons: &Constraints, file: u32, at: SrcSpan) -> sc_api::diag::Location {
     sc_api::diag::Location::Span {
         file: cons.files.get(file as usize).cloned().unwrap_or_default(),
-        start: at.start,
-        end: at.end,
+        start: at.start.into(),
+        end: at.end.into(),
     }
 }
 

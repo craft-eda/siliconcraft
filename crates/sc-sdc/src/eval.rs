@@ -173,9 +173,9 @@ pub fn split_list(
 ) -> Result<Vec<Spanned<String>>, Diagnostic> {
     let at = |code: Code, msg: &str| Diagnostic::new(code, msg).at(word.span.loc(file));
     // A word that starts with `{` is braced; if the text is the body unchanged, offsets map.
-    let base = (src.get(word.span.start as usize) == Some(&b'{')
-        && (word.span.end - word.span.start) as usize == word.value.len() + 2)
-        .then_some(word.span.start as usize + 1);
+    let base = (src.get(word.span.range().start) == Some(&b'{')
+        && word.span.range().len() == word.value.len() + 2)
+        .then_some(word.span.range().start + 1);
     let b = word.value.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -239,11 +239,7 @@ fn sp(start: usize, end: usize) -> Span {
 }
 
 fn src_span(start: usize, end: usize) -> SrcSpan {
-    let s = sp(start, end);
-    SrcSpan {
-        start: s.start,
-        end: s.end,
-    }
+    sp(start, end).into()
 }
 
 struct Eval<'a> {
@@ -394,7 +390,7 @@ impl<'a> Eval<'a> {
     }
 
     fn err_at(&mut self, code: Code, msg: impl Into<String>, at: Span) -> Fail {
-        self.err(code, msg, at.start as usize, at.end as usize)
+        self.err(code, msg, at.range().start, at.range().end)
     }
 
     fn charge(&mut self, n: usize, start: usize, end: usize) -> Res<()> {
@@ -700,7 +696,7 @@ impl<'a> Eval<'a> {
         let (path, span, relative) = match arg {
             Value::Str(w) => {
                 // Charge before any split: a long path must stop at the budget, not after it.
-                self.charge(w.value.len(), w.span.start as usize, w.span.end as usize)?;
+                self.charge(w.value.len(), w.span.range().start, w.span.range().end)?;
                 let items = match self.split(w) {
                     Ok(items) => items,
                     Err(d) => return Err(self.diag_err(d)),
@@ -744,7 +740,7 @@ impl<'a> Eval<'a> {
             0
         };
         let cost = path.len() + (count + kept) * LEVEL_COST;
-        self.charge(cost, span.start as usize, span.end as usize)?;
+        self.charge(cost, span.range().start, span.range().end)?;
         // The empty text is one empty level, which is refused below.
         let empty = path.is_empty().then_some("");
         for level in hier_name::split(&path).chain(empty) {
@@ -1073,7 +1069,7 @@ impl<'a> Eval<'a> {
     fn collection_word(&mut self, parts: Vec<Part>, span: Span) -> Res<Value> {
         // Text words and collections in one word make one list of objects: the words are
         // names, the collections stay queries.
-        let at = src_span(span.start as usize, span.end as usize);
+        let at = src_span(span.range().start, span.range().end);
         let mut specs: Vec<ObjSpec> = Vec::new();
         let mut cur = String::new();
         let mut after_collection = false;
@@ -1117,7 +1113,7 @@ impl<'a> Eval<'a> {
             });
         }
         let value = Value::Objects(Spanned { value: specs, span });
-        self.charge(value.weight(), span.start as usize, span.end as usize)?;
+        self.charge(value.weight(), span.range().start, span.range().end)?;
         Ok(value)
     }
 
@@ -1239,10 +1235,7 @@ impl<'a> Eval<'a> {
                     list.into_iter()
                         .map(|item| ObjSpec::Name {
                             text: item.value,
-                            at: SrcSpan {
-                                start: item.span.start,
-                                end: item.span.end,
-                            },
+                            at: item.span.into(),
                         })
                         .collect(),
                 ),
@@ -2568,7 +2561,7 @@ mod tests {
     fn at<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
         match &d.locations[..] {
             [sc_api::diag::Location::Span { start, end, .. }] => {
-                &src[*start as usize..*end as usize]
+                &src[sc_api::diag::text_index(*start)..sc_api::diag::text_index(*end)]
             }
             other => panic!("{other:?}"),
         }
@@ -2610,18 +2603,18 @@ mod tests {
         let base = "set x 7\n".len();
         let Value::Str(b) = &c.args[1] else { panic!() };
         assert_eq!(
-            (b.span.start as usize, b.span.end as usize),
+            (b.span.range().start, b.span.range().end),
             (base + 6, base + 11)
         );
         let Value::Objects(o) = &c.args[3] else {
             panic!()
         };
         let at = src.find('[').unwrap() + base;
-        assert_eq!(o.span.start as usize, at);
-        assert_eq!(o.span.end as usize, base + src.len());
+        assert_eq!(o.span.range().start, at);
+        assert_eq!(o.span.range().end, base + src.len());
         assert_eq!(q.at.start as usize, at);
-        assert_eq!(c.at.start as usize, base);
-        assert_eq!(c.at.end as usize, base + src.len());
+        assert_eq!(c.at.range().start, base);
+        assert_eq!(c.at.range().end, base + src.len());
     }
 
     #[test]
@@ -2744,10 +2737,7 @@ mod tests {
             span: Span { start: 2, end: 14 },
         };
         let l = split_list(text.as_bytes(), &word, "t").unwrap();
-        let got: Vec<_> = l
-            .iter()
-            .map(|v| &text[v.span.start as usize..v.span.end as usize])
-            .collect();
+        let got: Vec<_> = l.iter().map(|v| &text[v.span.range()]).collect();
         assert_eq!(got, ["ab", "c d", "e"]);
         // Text that is not the braced body keeps the span of the word.
         let word = Spanned {

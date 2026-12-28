@@ -146,14 +146,14 @@ impl Frame {
     fn start(&self) -> usize {
         match self {
             Frame::Units(s) | Frame::Port { start: s, .. } | Frame::Obs { start: s, .. } => *s,
-            Frame::Site { site, .. } => site.span.start as usize,
-            Frame::Layer(l) => l.span.start as usize,
-            Frame::Macro(m) => m.span.start as usize,
-            Frame::Pin(p) => p.span.start as usize,
-            Frame::Via(v) => v.span.start as usize,
-            Frame::ViaRule(r) => r.span.start as usize,
-            Frame::Ndr(n) => n.span.start as usize,
-            Frame::NdrLayer { span, .. } => span.start as usize,
+            Frame::Site { site, .. } => site.span.range().start,
+            Frame::Layer(l) => l.span.range().start,
+            Frame::Macro(m) => m.span.range().start,
+            Frame::Pin(p) => p.span.range().start,
+            Frame::Via(v) => v.span.range().start,
+            Frame::ViaRule(r) => r.span.range().start,
+            Frame::Ndr(n) => n.span.range().start,
+            Frame::NdrLayer { span, .. } => span.range().start,
         }
     }
 }
@@ -910,7 +910,7 @@ impl<'a> Reader<'a> {
 
     /// Closes the innermost block; `end` is the end of its `END` statement.
     fn pop(&mut self, end: usize) {
-        let end = u32::try_from(end).unwrap_or(u32::MAX);
+        let end = end as u64;
         let Some(f) = self.stack.pop() else {
             return;
         };
@@ -1782,7 +1782,7 @@ mod tests {
         d.iter().map(|d| d.code().as_str()).collect()
     }
 
-    fn span_of(d: &Diagnostic) -> (u32, u32) {
+    fn span_of(d: &Diagnostic) -> (u64, u64) {
         match &d.locations[0] {
             Location::Span { start, end, .. } => (*start, *end),
             Location::Object { .. } => panic!("not a span"),
@@ -1905,9 +1905,9 @@ END LIBRARY
         assert_eq!(m.obs[0].rect, [0.0, 0.0, 0.1, 0.1]);
         let src = TECH_AND_MACRO;
         let at = src.find("MACRO buf").unwrap();
-        assert_eq!(m.span.start as usize, at);
+        assert_eq!(m.span.range().start, at);
         assert_eq!(
-            m.span.end as usize,
+            m.span.range().end,
             src.find("END buf").unwrap() + "END buf".len()
         );
     }
@@ -2057,7 +2057,11 @@ END LIBRARY
             let syn: Vec<_> = err.iter().filter(|d| d.code() == LEF0001).collect();
             assert_eq!(syn.len(), 1, "{src}");
             let (s, e) = span_of(syn[0]);
-            assert_eq!(&src[s as usize..e as usize], at, "{src}");
+            assert_eq!(
+                &src[sc_api::diag::text_index(s)..sc_api::diag::text_index(e)],
+                at,
+                "{src}"
+            );
         }
     }
 
@@ -2129,12 +2133,12 @@ END met1
         let src = "MACRO m\n PIN a\n DIRECTION INPUT ;\n";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
         assert_eq!(codes(&err), vec!["LEF0001"]);
-        assert_eq!(span_of(&err[0]).1 as usize, src.len());
+        assert_eq!(span_of(&err[0]).1, src.len() as u64);
         // An unfinished statement too.
         let src = "MACRO m\n CLASS CORE";
         let err = read(src.as_bytes(), "t.lef").unwrap_err();
         assert_eq!(codes(&err), vec!["LEF0001"]);
-        assert_eq!(span_of(&err[0]).1 as usize, src.len());
+        assert_eq!(span_of(&err[0]).1, src.len() as u64);
     }
 
     #[test]
@@ -2147,8 +2151,8 @@ END met1
         assert_eq!(codes(&err), vec!["LEF0001"]);
         let second = "MACRO m\nPIN a\nPORT\n".len();
         let (s, e) = span_of(&err[0]);
-        assert_eq!(s as usize, second);
-        assert_eq!(e as usize, second + 4);
+        assert_eq!(sc_api::diag::text_index(s), second);
+        assert_eq!(sc_api::diag::text_index(e), second + 4);
     }
 
     #[test]

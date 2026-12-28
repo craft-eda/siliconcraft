@@ -181,7 +181,7 @@ impl<'a> Reader<'a> {
     fn fault(&self, what: &str) -> Diagnostic {
         let at = self.pos.min(self.data.len());
         let line = self.data[..at].split(|&c| c == b'\n').count();
-        let start = u32::try_from(at).unwrap_or(u32::MAX);
+        let start = at as u64;
         Diagnostic::new(
             LUT_DATA,
             format!("{} line {line} (byte {at}): {what}", self.name),
@@ -189,7 +189,7 @@ impl<'a> Reader<'a> {
         .at(Location::Span {
             file: self.name.to_owned(),
             start,
-            end: start.saturating_add(1),
+            end: start + 1,
         })
     }
 

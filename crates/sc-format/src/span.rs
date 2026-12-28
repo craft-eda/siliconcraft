@@ -1,25 +1,30 @@
 //! Byte spans in a source file.
 
-use sc_api::diag::Location;
+use sc_api::diag::{Location, text_index};
 
 /// A byte range `start..end` in a source file (`end` exclusive).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
     /// Start offset in bytes.
-    pub start: u32,
+    pub start: u64,
     /// End offset in bytes.
-    pub end: u32,
+    pub end: u64,
 }
 
 impl Span {
-    /// A span from `usize` offsets. Offsets above `u32::MAX` saturate; readers reject such
-    /// inputs first with [`crate::check_len`].
+    /// A span from `usize` offsets.
     #[must_use]
     pub fn from_range(start: usize, end: usize) -> Self {
         Self {
-            start: u32::try_from(start).unwrap_or(u32::MAX),
-            end: u32::try_from(end).unwrap_or(u32::MAX),
+            start: start as u64,
+            end: end as u64,
         }
+    }
+
+    /// The span as a range of the text in memory.
+    #[must_use]
+    pub fn range(self) -> std::ops::Range<usize> {
+        text_index(self.start)..text_index(self.end)
     }
 
     /// The diagnostic location of this span in `file`.
@@ -51,7 +56,10 @@ pub fn assert_location_in_bounds(loc: &Location, file: &str, len: usize) {
         } => {
             assert_eq!(f, file, "wrong file in {loc:?}");
             assert!(start <= end, "start after end in {loc:?}");
-            assert!(*end as usize <= len, "span past the end ({len}) in {loc:?}");
+            assert!(
+                text_index(*end) <= len,
+                "span past the end ({len}) in {loc:?}"
+            );
         }
         Location::Object { .. } => panic!("a reader must not point at a database object: {loc:?}"),
     }

@@ -879,8 +879,8 @@ pub(super) fn split_cycles(cx: &mut Cx<'_>) -> Result<(), Diagnostic> {
                 .op_span(set_ops[0])
                 .map(|s| sc_api::diag::Location::Span {
                     file: s.file.to_owned(),
-                    start: s.start,
-                    end: s.end,
+                    start: s.start.into(),
+                    end: s.end.into(),
                 });
             let mut note = Diagnostic::new(
                 RTL0233,

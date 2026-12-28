@@ -74,7 +74,7 @@ pub struct Peaks {
 }
 
 /// The sort key of a location: file, then byte offsets. Other locations sort last.
-fn order(loc: &Location) -> (u8, &str, u32, u32) {
+fn order(loc: &Location) -> (u8, &str, u64, u64) {
     match loc {
         Location::Span { file, start, end } => (0, file, *start, *end),
         Location::Object { .. } => (1, "", 0, 0),
@@ -233,7 +233,7 @@ mod tests {
     use super::*;
     use crate::codes::{RTL0301, RTL0302};
 
-    fn at(start: u32) -> Location {
+    fn at(start: u64) -> Location {
         Location::Span {
             file: "a.sv".into(),
             start,

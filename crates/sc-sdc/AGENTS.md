@@ -15,7 +15,7 @@ Layer 1, see `xtask/layers.toml`. The SDC reader and writer: parse model (`model
 - A reader returns `ReadResult`: warnings and notes on success, at least one error on failure.
 - Every construct of `data/sdc-inventory.tsv` is in `CONSTRUCTS` as supported, ignored with a note (`SDC0003`), warned (`SDC0015`, `Support::Warned`), or error, and every row has an inventory entry. `tests/it/keywords.rs` and `cargo xtask coverage` check both directions.
 - The constraint model holds no current instance and no hierarchy separator: the reader rewrites names to flat `/` paths and refuses ambiguous cases with `SDC0016` and `SDC0017`.
-- Input over `u32::MAX` bytes gives `IO0001`. Spans are `u32` offsets. The reader never panics on file content.
+- Input over `u32::MAX` bytes gives `IO0001`. The reader never panics on file content.
 
 ## Recurring mistakes
 

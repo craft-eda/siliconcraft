@@ -324,7 +324,7 @@ fn adjustment_groups_repeat_and_a_later_line_sets_the_edge_again() {
 
 #[test]
 fn end_of_file_diagnostics_point_at_the_end() {
-    let end = |text: &str| -> (u32, u32) {
+    let end = |text: &str| -> (u64, u64) {
         let d = read(text, "p").unwrap_err().remove(0);
         match &d.locations[0] {
             sc_api::diag::Location::Span { start, end, .. } => (*start, *end),
@@ -332,11 +332,11 @@ fn end_of_file_diagnostics_point_at_the_end() {
         }
     };
     let cut = SAMPLE.replace("4\n1 0 1", "9\n1 0 1");
-    let n = u32::try_from(cut.len()).unwrap();
+    let n = cut.len() as u64;
     assert_eq!(end(&cut), (n, n));
     let (_, notes) = read(SAMPLE.split("4\n1 0 1").next().unwrap(), "p").unwrap();
     let cut = SAMPLE.split("4\n1 0 1").next().unwrap();
-    let n = u32::try_from(cut.len()).unwrap();
+    let n = cut.len() as u64;
     assert!(matches!(
         &notes[0].locations[0],
         sc_api::diag::Location::Span { start, end, .. } if (*start, *end) == (n, n)
@@ -344,7 +344,7 @@ fn end_of_file_diagnostics_point_at_the_end() {
     let d = read_route("A 0 1\n(5,5,1)-(15,5,1)\n", "r")
         .unwrap_err()
         .remove(0);
-    let n = u32::try_from("A 0 1\n(5,5,1)-(15,5,1)\n".len()).unwrap();
+    let n = "A 0 1\n(5,5,1)-(15,5,1)\n".len() as u64;
     assert!(matches!(
         &d.locations[0],
         sc_api::diag::Location::Span { start, end, .. } if (*start, *end) == (n, n)

@@ -1226,7 +1226,7 @@ fn source(case: &str) -> String {
 }
 
 /// The start offset of the first span of `d`.
-fn span_start(d: &sc_api::diag::Diagnostic) -> u32 {
+fn span_start(d: &sc_api::diag::Diagnostic) -> u64 {
     match &d.locations[0] {
         sc_api::diag::Location::Span { start, .. } => *start,
         other @ sc_api::diag::Location::Object { .. } => panic!("not a span: {other:?}"),
@@ -1289,7 +1289,7 @@ fn a_string_that_reaches_logic_is_an_error_at_the_read() {
         "{}",
         var.message
     );
-    assert_eq!(span_start(var), read, "{:?}", var.locations);
+    assert_eq!(span_start(var), u64::from(read), "{:?}", var.locations);
     assert!(
         e.iter()
             .any(|d| d.message.starts_with("`string` in `type` is not supported")),
