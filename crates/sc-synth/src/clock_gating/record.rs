@@ -53,7 +53,7 @@ pub enum GateOp {
     },
     /// The conditions of the covers that the cover search chose in module `m`, each the OR of
     /// its cubes and each cube the AND of its literals, built through the structural hash of
-    /// the module ([`build_covers`]). Made right after the takes and before every other op, and
+    /// the module (`build_covers`). Made right after the takes and before every other op, and
     /// no other node is made between the takes and the last cover op, so a replay makes the
     /// same nodes. The condition of a cover is read by a [`RelKind::Hold`] relation as
     /// `c = !g`.
