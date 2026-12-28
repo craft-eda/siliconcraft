@@ -299,14 +299,13 @@ fn fallback_after(how: impl Fn(&mut sc_kernel::Ctx, u64) -> Result<EcoFigures, D
     })
     .unwrap();
     // The runs that held the hop, then the round is taken back and runs again with no hop: the
-    // diode. The scripted ECO does not route the diode, so that round is stalled as the step
-    // with no hold ends in the same design (`RTE0075`), and its design is the one at the start.
+    // diode. The scripted ECO does not route the diode, so the round is stalled (`RTE0075`) and
+    // its design is the one at the start. Two runs hold nothing: the pass with the diode, and the
+    // pass after it that plans the diode again and is taken back alone.
     assert_eq!(calls[0], 1, "{calls:?} {out:?}");
-    // The run with no hop can have a pass more (the diode, which the scripted ECO does not route,
-    // leaves the round stalled and the pass after it changes nothing more).
     let held = calls.iter().take_while(|&&n| n == 1).count();
-    assert!(held >= 1 && held < calls.len(), "{calls:?} {out:?}");
-    assert!(calls[held..].iter().all(|&n| n == 0), "{calls:?}");
+    assert!(held >= 1, "{calls:?} {out:?}");
+    assert_eq!(calls[held..], [0, 0], "{calls:?} {out:?}");
     assert_eq!(out.hops_forced, 0, "{out:?}");
     assert_eq!(out.rounds.len(), 1, "{out:?}");
     assert_eq!(
@@ -471,6 +470,11 @@ fn a_round_whose_eco_undoes_a_hop_plans_the_gate_again_on_the_design_it_left() {
         "{out:?}"
     );
     assert_eq!((out.hops_forced, out.violations_after), (2, 0), "{out:?}");
+    assert_eq!(
+        (out.settle_passes, out.rounds[0].settle_passes),
+        (1, 1),
+        "{out:?}"
+    );
     let codes = codes(&mut ctx);
     assert_eq!(count(&codes, "RTE0080"), 0, "{codes:?}");
     assert_eq!(count(&codes, "RTE0075"), 0, "{codes:?}");
@@ -505,4 +509,70 @@ fn the_hops_of_a_round_kept_are_held_by_the_eco_of_the_rounds_after_it() {
     assert!(calls.len() >= 2, "{calls:?} {out:?}");
     assert_eq!(calls[0].len(), 1, "{calls:?}");
     assert_eq!(calls[1], calls[0], "{calls:?} {out:?}");
+}
+
+#[test]
+fn a_refusal_of_the_eco_after_a_round_was_kept_takes_that_round_back_and_keeps_the_rounds_before() {
+    // The ECO of the first round is fine; that of the second refuses the wiring, with the hop of
+    // the first held and in the run of the fallback too. The step does not fail: it ends with
+    // the round before it, as `rejected`.
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ready(&blocked_and_top(), dir.path(), Kit::Area);
+    let mut calls = 0;
+    let out = run_scripted(&mut ctx, 3, &mut |_, allowed, _| {
+        calls += 1;
+        if calls == 1 {
+            fine(allowed)
+        } else {
+            Err(Diagnostic::new(
+                sc_route::codes::ECO_BAD_WIRING,
+                "the wiring is no metal of the router",
+            ))
+        }
+    })
+    .unwrap();
+    assert_eq!(calls, 3, "{out:?}");
+    assert_eq!(
+        (out.stop.as_str(), out.rounds_kept, out.hops_forced),
+        ("rejected", 1, 1),
+        "{out:?}"
+    );
+    assert_eq!(out.violations_after, 1, "{out:?}");
+    let codes = codes(&mut ctx);
+    assert_eq!(count(&codes, "RTE0075"), 1, "{codes:?}");
+    assert_eq!(antenna_violations(&mut ctx), 1);
+}
+
+#[test]
+fn a_pass_after_the_first_whose_eco_refuses_the_wiring_is_taken_back_alone() {
+    // The first ECO takes the hop away, so the round is stalled; the ECO of the next pass
+    // refuses the wiring. That pass is taken back and the round is judged as it stood, stalled
+    // (the cause of the fallback is the violations that did not fall, not the refusal).
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ready(&blocked(), dir.path(), Kit::Area);
+    let mut calls = 0;
+    let out = run_scripted(&mut ctx, 3, &mut |c, allowed, _| {
+        calls += 1;
+        match calls {
+            1 => {
+                c.db.undo().unwrap();
+                fine(allowed)
+            }
+            2 => Err(Diagnostic::new(
+                sc_route::codes::ECO_BAD_WIRING,
+                "the wiring is no metal of the router",
+            )),
+            _ => fine(allowed),
+        }
+    })
+    .unwrap();
+    assert_eq!(out.rounds_kept, 0, "{out:?}");
+    let (events, _) = ctx.env.events.take_sorted();
+    let back: Vec<String> = events
+        .into_iter()
+        .filter(|(_, _, d)| d.code().as_str() == "RTE0080")
+        .map(|(_, _, d)| d.message)
+        .collect();
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert!(back[0].contains("violations after"), "{back:?}");
 }

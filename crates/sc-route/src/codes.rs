@@ -352,12 +352,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ANTENNA_HOLD_RELEASED,
         summary: "held hops released in an antenna repair round",
-        explanation: "A round of `route.repair_antennas` made hops against the wiring of other nets and held them while `route.eco` moved that wiring. After an ECO run the held metal of some nets was not whole, had a hop end with no metal of the net below it, or had a rule violation on it, so the hold of those nets was released and the ECO ran again without it. The message gives the round, the count of nets and the first one. The gates of a released net that its hop no longer serves are left to the diodes in the rounds after. Severity: note.",
+        explanation: "A round of `route.repair_antennas` made hops against the wiring of other nets and held them while `route.eco` moved that wiring. The hops of the rounds kept before are held too, also in a round that made none. After an ECO run the held metal of some nets was not whole, had a hop end with no metal of the net below it, had a rule violation on it, or was not in the input of the ECO (a net with fewer than two accessible pins), so the hold of those nets was released and, when a run was left for it, the ECO ran again without it. The message gives the round, the count of nets and the first one. The gates of a released net that its hop no longer serves are left to the diodes in the rounds after. Severity: note.",
     },
     CodeInfo {
         code: ANTENNA_FALLBACK,
         summary: "antenna repair round runs again with legal hops only",
-        explanation: "A round of `route.repair_antennas` that made hops against the wiring of other nets could not stay: the ECO refused the wiring (`RTE0060`, `RTE0061` or no global route), the round was stalled or rejected, or a hold failed with no release left. The round is taken back and runs again, and so do the rounds after it, with the hops that break no rule only, which is what the step does with no hold. The message gives the round and the cause. Severity: note.",
+        explanation: "A round of `route.repair_antennas` that made hops against the wiring of other nets could not stay: the ECO refused the wiring (`RTE0060`, `RTE0061` or no global route), the round was stalled or rejected, or a hold of a hop of this round failed with no release left. The round is taken back and runs again, and so do the rounds after it, with the hops that break no rule only; the hops of the rounds kept before stay held. The message gives the round and the cause. Severity: note.",
     },
     CodeInfo {
         code: LOOPS_LEFT,

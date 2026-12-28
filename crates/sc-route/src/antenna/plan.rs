@@ -891,9 +891,7 @@ impl Planner<'_, '_> {
                 let near = grown(r, self.tech.drc.max_spacing(usize::from(l)));
                 self.store.ids_on(l, near).into_iter().any(|i| {
                     let x = &self.store.shapes()[i as usize];
-                    x.owner != own
-                        && (x.class != Class::Routed
-                            || self.held.contains(&super::held_key(x.layer, x.rect)))
+                    x.owner != own && (x.class != Class::Routed || self.held.holds(x.layer, x.rect))
                 })
             })
     }

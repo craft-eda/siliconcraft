@@ -828,32 +828,41 @@ pub(crate) fn route_inner(
 /// that is a stub, floats, or is bypassed by metal of the net on the layer below that the cut
 /// between the ends cannot take out (`held::HeldNet::state`). A bypass that can be cut is cut:
 /// the metal below the hop is taken out between the ends when the net stays connected and the
-/// hold is whole. Serial: the work is that of the held nets, each found by a search on the
-/// ascending ids of the input.
+/// hold is whole. Parallel over the held nets (each found by a search on the ascending ids of
+/// the input), the answers in net order; the cuts are written back serially, in net order. Memory
+/// beyond the routes: the cut routes of the nets that have one, until they are written back.
 fn settle_holds(
     kit: &Kit<'_>,
     input: &DetailedInput,
     tidy: &mut [Vec<(RoutedNet, bool)>],
     terms: &[Vec<Terminal>],
 ) -> Vec<u32> {
-    let mut open: Vec<u32> = Vec::new();
-    for h in input.held.nets() {
+    let nets = input.held.nets();
+    // One task per held net, reading the routes as they are; the answers come back in net order.
+    let judged: Vec<(Option<(usize, RoutedNet)>, bool)> = sc_kernel::map_range(nets.len(), |i| {
+        let h = &nets[i];
         let Some(k) = input.net_index(h.net) else {
-            open.push(h.net);
-            continue;
+            return (None, true);
         };
-        let slot = &mut tidy[k >> 12][k & 0xfff].0;
+        let slot = &tidy[k >> 12][k & 0xfff].0;
         let t = repair::terminals_now(terms, input, k);
-        let mut state = h.state(input, kit, t, slot);
+        let state = h.state(input, kit, t, slot);
         if state == held::Hold::Bypassed
             && let Some(cut) = h.cut_between_ends(slot)
             && connected(kit, input, t, &cut)
             && h.state(input, kit, t, &cut) == held::Hold::Whole
         {
-            *slot = cut;
-            state = held::Hold::Whole;
+            return (Some((k, cut)), false);
         }
-        if state != held::Hold::Whole {
+        (None, state != held::Hold::Whole)
+    });
+    // The edit of the routes is serial and as long as the cuts (edit-sized).
+    let mut open: Vec<u32> = Vec::new();
+    for (h, (cut, failed)) in nets.iter().zip(judged) {
+        if let Some((k, route)) = cut {
+            tidy[k >> 12][k & 0xfff].0 = route;
+        }
+        if failed {
             open.push(h.net);
         }
     }

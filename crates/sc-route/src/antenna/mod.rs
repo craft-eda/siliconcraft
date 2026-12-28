@@ -229,13 +229,34 @@ pub struct Options<'a> {
     pub carried: &'a [HeldHops],
 }
 
-/// The shapes of the hops taken in a run, by layer and rectangle: a later hop never conflicts
-/// with them.
-pub(crate) type HeldSet = std::collections::BTreeSet<(u16, i32, i32, i32, i32)>;
+/// The shapes of the hops taken in a run, and those carried from the rounds before, by layer: a
+/// later hop never conflicts with a shape that lies inside one of them (a wire written back in
+/// pieces is still held).
+#[derive(Default)]
+pub struct HeldSet {
+    by_layer: std::collections::BTreeMap<u16, RTree<Foot>>,
+}
 
-/// The key of a shape in a [`HeldSet`].
-pub(crate) fn held_key(layer: u16, r: Rect) -> (u16, i32, i32, i32, i32) {
-    (layer, r.lo.x, r.lo.y, r.hi.x, r.hi.y)
+impl HeldSet {
+    /// The shapes `shapes` (layer and rectangle) added.
+    pub(crate) fn add(&mut self, shapes: impl IntoIterator<Item = (u16, Rect)>) {
+        for (l, r) in shapes {
+            self.by_layer.entry(l).or_default().insert(Foot(r));
+        }
+    }
+
+    /// True when `r` on layer `l` lies inside a held shape of the layer.
+    pub(crate) fn holds(&self, l: u16, r: Rect) -> bool {
+        self.by_layer.get(&l).is_some_and(|t| {
+            t.locate_in_envelope_intersecting(Foot(r).envelope())
+                .any(|f| {
+                    f.0.lo.x <= r.lo.x
+                        && f.0.lo.y <= r.lo.y
+                        && f.0.hi.x >= r.hi.x
+                        && f.0.hi.y >= r.hi.y
+                })
+        })
+    }
 }
 
 /// The metal of the hops of one net: what the ECO route keeps while it moves the wiring around.
@@ -268,32 +289,34 @@ fn touch(a: Rect, b: Rect) -> bool {
 
 /// The metal to hold in a round: the hops `carried` from the rounds kept before and the hops
 /// `new` of this round, each by net ascending with one entry per net, joined in net order. A net
-/// with both holds the union (a via that both have is held once), except when a new via has a
-/// shape that touches a held wire of the earlier hops on its layer: the new hop may have cut
-/// that wire, so the earlier hops of the net are not held in this round and the new ones are.
+/// with both holds the union (metal that both have is held once), except for the wires of the
+/// earlier hops that a new via touches on its layer: the new hop may have cut such a wire, so it
+/// is not held, nor is a via at its ends that no other held wire of the earlier hops ends at.
 #[must_use]
 pub fn join_held(carried: &[HeldHops], new: Vec<HeldHops>) -> Vec<HeldHops> {
     let mut by_net: std::collections::BTreeMap<u32, HeldHops> =
         carried.iter().map(|h| (h.net, h.clone())).collect();
     for mut n in new {
         if let Some(o) = by_net.remove(&n.net) {
-            let cuts = n
+            let cut = |w: &NewWire| {
+                n.vias
+                    .iter()
+                    .filter(|v| !o.vias.contains(v))
+                    .flat_map(|v| v.shapes.iter())
+                    .any(|&(l, r)| w.layer == l && touch(w.rect, r))
+            };
+            let (gone, kept): (Vec<NewWire>, Vec<NewWire>) =
+                o.wires.iter().copied().partition(|w| cut(w));
+            let ends = |ws: &[NewWire], at: Point| ws.iter().any(|w| w.a == at || w.b == at);
+            let vias: Vec<NewVia> = o
                 .vias
                 .iter()
-                .filter(|v| !o.vias.contains(v))
-                .flat_map(|v| v.shapes.iter())
-                .any(|&(l, r)| o.wires.iter().any(|w| w.layer == l && touch(w.rect, r)));
-            if !cuts {
-                let wires: Vec<NewWire> = o
-                    .wires
-                    .into_iter()
-                    .filter(|w| !n.wires.contains(w))
-                    .collect();
-                n.wires.extend(wires);
-                let vias: Vec<NewVia> =
-                    o.vias.into_iter().filter(|v| !n.vias.contains(v)).collect();
-                n.vias.extend(vias);
-            }
+                .filter(|v| !n.vias.contains(v) && (!ends(&gone, v.at) || ends(&kept, v.at)))
+                .cloned()
+                .collect();
+            let wires: Vec<NewWire> = kept.into_iter().filter(|w| !n.wires.contains(w)).collect();
+            n.wires.extend(wires);
+            n.vias.extend(vias);
         }
         by_net.insert(n.net, n);
     }
@@ -404,9 +427,9 @@ pub fn repair_with<S: Source>(
     opts: &Options<'_>,
 ) -> Result<Outcome, Diagnostic> {
     let mut out = Outcome::default();
-    let mut held = HeldSet::new();
+    let mut held = HeldSet::default();
     for h in opts.carried {
-        held.extend(h.shapes().into_iter().map(|(l, q)| held_key(l, q)));
+        held.add(h.shapes());
     }
     let mut pending: Vec<u32> = nets.to_vec();
     let halo = Dbu::try_from(store.halo()).unwrap_or(Dbu::MAX);
@@ -470,7 +493,7 @@ pub fn repair_with<S: Source>(
             }
             store.edit_rects(&ids, &add);
             if let Some(h) = result.held() {
-                held.extend(h.shapes().into_iter().map(|(l, q)| held_key(l, q)));
+                held.add(h.shapes());
             }
             for b in boxes {
                 taken.insert(Foot(b));

@@ -19377,7 +19377,7 @@ change = { abs = 1 }
 [[metric]]
 key = "antenna_repair.hops"
 stage = "routing"
-label = "antenna repair: hops"
+label = "antenna repair: hops made"
 unit = ""
 digits = 0
 better = "none"
@@ -19385,10 +19385,19 @@ better = "none"
 [[metric]]
 key = "antenna_repair.hops_forced"
 stage = "routing"
-label = "antenna repair: hops against other wiring"
+label = "antenna repair: hops made against other wiring"
 unit = ""
 digits = 0
 better = "none"
+
+[[metric]]
+key = "antenna_repair.settle_passes"
+stage = "routing"
+label = "antenna repair: passes after the first of a round"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
 
 [[metric]]
 key = "antenna_repair.holds_released"

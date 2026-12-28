@@ -1043,14 +1043,51 @@ fn a_net_with_hops_before_and_now_holds_both() {
 }
 
 #[test]
-fn a_new_via_on_a_held_wire_of_the_net_drops_the_earlier_hops_of_the_net() {
-    // The new hop may have cut the earlier wire: its pad lies on it, so only the new hop is held.
-    let old = held_wire(5, rect(0, 0, 100, 500));
+fn a_new_via_on_a_held_wire_of_the_net_drops_that_hop_and_no_other_of_the_net() {
+    // The new hop may have cut the first earlier wire: its pad lies on it, so that wire and the
+    // via at its end are not held. The second earlier hop of the net is as it was.
+    let (a, b) = (rect(0, 0, 100, 500), rect(1000, 0, 1100, 500));
+    let mut old = held_wire(5, a);
+    old.wires.extend(held_wire(5, b).wires);
+    let (va, vb) = (
+        via_with_pad(pt(0, 0), M3, rect(0, 0, 100, 100)),
+        via_with_pad(pt(1000, 0), M3, rect(1000, 0, 1100, 100)),
+    );
+    old.vias = vec![va.clone(), vb.clone()];
     let mut new = held_wire(5, rect(300, 0, 400, 500));
     new.vias
         .push(via_with_pad(pt(50, 250), M3, rect(0, 200, 100, 300)));
-    let joined = join_held(&[old], vec![new.clone()]);
-    assert_eq!(joined, [new]);
+    let joined = join_held(&[old.clone()], vec![new.clone()]);
+    assert_eq!(joined.len(), 1);
+    assert!(!joined[0].wires.contains(&old.wires[0]));
+    assert!(joined[0].wires.contains(&old.wires[1]));
+    assert!(joined[0].wires.contains(&new.wires[0]));
+    assert!(!joined[0].vias.contains(&va));
+    assert!(joined[0].vias.contains(&vb));
+    assert!(joined[0].vias.contains(&new.vias[0]));
+}
+
+#[test]
+fn a_hop_never_conflicts_with_a_piece_of_a_held_wire() {
+    // The wire of the hop was written back in two pieces: neither is the held rectangle, both lie
+    // in it, and they are as much in the way as the wire.
+    let t = tt(partial_m2_m3);
+    let w = wall(Owner::Net(99), Class::Routed);
+    let carried = [held_wire(99, w.rect)];
+    let piece = |lo: i32, hi: i32| Shape {
+        rect: rect(0, lo, 100, hi),
+        ..wall(Owner::Net(99), Class::Routed)
+    };
+    let pieces = [piece(0, 5_000), piece(5_000, 10_100)];
+    let opts = Options {
+        conflicts: Conflicts::Wiring,
+        avoid: &[],
+        carried: &carried,
+    };
+    let out = run_with_opts(&t, vec![column(5, 10_000)], &pieces, &opts);
+    let r = &out.nets[0];
+    assert_eq!(r.hops, vec![]);
+    assert_eq!(r.left[0].reason, Reason::NoLegalPlace);
 }
 
 #[test]

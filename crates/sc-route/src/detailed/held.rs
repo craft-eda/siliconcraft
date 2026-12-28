@@ -285,8 +285,10 @@ impl HeldNet {
         })
     }
 
-    /// True when, with the held wire taken out and the layers above the layer below it left
-    /// out, the two ends of a held wire are joined.
+    /// True when, with the held wires of a layer taken out and the layers above the layer below
+    /// it left out, the two ends of a held wire of the layer are joined. The metal that is left
+    /// is the same for every held wire of one layer (a held wire is on a layer above it), so the
+    /// net is joined once for each layer that holds a wire.
     fn bypassed(
         &self,
         input: &DetailedInput,
@@ -294,15 +296,18 @@ impl HeldNet {
         terminals: &[Terminal],
         route: &RoutedNet,
     ) -> bool {
-        self.route.wires.iter().any(|h| {
-            let Some(low) = h.layer.checked_sub(1) else {
+        let mut layers: Vec<u8> = self.route.wires.iter().map(|h| h.layer).collect();
+        layers.sort_unstable();
+        layers.dedup();
+        layers.into_iter().any(|layer| {
+            let Some(low) = layer.checked_sub(1) else {
                 return false;
             };
             let sub = RoutedNet {
                 wires: route
                     .wires
                     .iter()
-                    .filter(|w| w.layer <= low && !on_wire(h, w))
+                    .filter(|w| w.layer <= low)
                     .copied()
                     .collect(),
                 vias: route
@@ -314,16 +319,26 @@ impl HeldNet {
             };
             let mut ts: Vec<Terminal> = terminals.to_vec();
             let at = ts.len();
-            for p in [h.a, h.b] {
-                ts.push(Terminal {
-                    at: p,
-                    layer: low,
-                    via: None,
-                });
+            let held: Vec<&RoutedWire> = self
+                .route
+                .wires
+                .iter()
+                .filter(|h| h.layer == layer)
+                .collect();
+            for h in &held {
+                for p in [h.a, h.b] {
+                    ts.push(Terminal {
+                        at: p,
+                        layer: low,
+                        via: None,
+                    });
+                }
             }
             let mut j = super::join(kit, input, &ts, &sub);
-            let t = j.t0 + at;
-            j.parent.find(t as u32) == j.parent.find(t as u32 + 1)
+            (0..held.len()).any(|k| {
+                let t = (j.t0 + at + 2 * k) as u32;
+                j.parent.find(t) == j.parent.find(t + 1)
+            })
         })
     }
 
@@ -658,6 +673,47 @@ mod tests {
         let mut r = hop_with_both_ends();
         r.wires.push(low(pt(500, 500), pt(900, 500)));
         assert_eq!(state(&held(), &r, &[pin(100), pin(1500)]), Hold::Bypassed);
+    }
+
+    #[test]
+    fn a_bypass_of_the_second_of_two_hops_on_one_layer_is_found() {
+        // Hops at y = 500 and y = 1500; the metal below joins the ends of the second only.
+        let hop_at = |y: i32| {
+            let mut r = hop();
+            for w in &mut r.wires {
+                w.a.y = y;
+                w.b.y = y;
+            }
+            for v in &mut r.vias {
+                v.at.y = y;
+            }
+            r
+        };
+        let (a, b) = (hop_at(500), hop_at(1500));
+        let mut both = RoutedNet {
+            wires: [a.wires.clone(), b.wires.clone()].concat(),
+            vias: [a.vias.clone(), b.vias.clone()].concat(),
+        };
+        both.wires.sort_unstable();
+        both.vias.sort_unstable();
+        let held = HeldNet {
+            net: 3,
+            route: both.clone(),
+            shapes: Vec::new(),
+        };
+        for y in [500, 1500] {
+            both.wires.push(low(pt(100, y), pt(500, y)));
+            both.wires.push(low(pt(900, y), pt(1500, y)));
+        }
+        let at = |x, y| Terminal {
+            at: pt(x, y),
+            layer: 0,
+            via: None,
+        };
+        let pins = [at(100, 500), at(1500, 500), at(100, 1500), at(1500, 1500)];
+        assert_eq!(state(&held, &both, &pins), Hold::Whole);
+        both.wires.push(low(pt(500, 1500), pt(900, 1500)));
+        assert_eq!(state(&held, &both, &pins), Hold::Bypassed);
     }
 
     #[test]
