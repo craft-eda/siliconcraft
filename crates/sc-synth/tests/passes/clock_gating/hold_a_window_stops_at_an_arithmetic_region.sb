@@ -1,4 +1,4 @@
-# RUN: bit(clock_gating{hold=true, min_width=2})
+# RUN: bit(clock_gating{hold=true, hold_cover=false, min_width=2})
 # MUTATE: clock_gating.cross_region
 sc.bit 1
 dp_region #0 "r"

@@ -441,7 +441,7 @@ sc_api::knobs! {
         /// `hold_cover_vars` nodes) for the bits the hold search left without an enable, as a
         /// function of several nodes (the cover search of the design page "Clock gating"). Found
         /// enables join the keys as those of the hold search do. Off, the pass does not search.
-        hold_cover: bool = false, any, proposed, experimental, semantic;
+        hold_cover: bool = true, any, measured("synthesis of cva6.default at sky130, search off against on, docs/design/frontend-and-synthesis/clock-gating"), experimental, semantic;
         /// The most variables of the cut of one bit, with the flop and its synchronous control.
         /// The truth tables of the search have `2^vars` bits; the bound of the ISOP is 16.
         hold_cover_vars: i64 = 16, range(2, 16), proposed, experimental, semantic;

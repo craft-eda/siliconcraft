@@ -1,4 +1,4 @@
-# RUN: bit(clock_gating{hold=true, min_width=2, hold_candidates=3})
+# RUN: bit(clock_gating{hold=true, hold_cover=false, min_width=2, hold_candidates=3})
 # MUTATE: clock_gating.skip_cap_check
 sc.bit 1
 module "top" {
