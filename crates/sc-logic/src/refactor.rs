@@ -34,7 +34,7 @@ use crate::net::NetError;
 use crate::network::LocalLit;
 use crate::prelude::*;
 use crate::sparse::IdMap;
-use crate::storage::Storage;
+use crate::storage::{FaninView, Storage};
 use crate::tt::Tt;
 use crate::window::{MffcScratch, cone_between};
 
@@ -137,12 +137,19 @@ thread_local! {
 
 /// The function of the cone of `root` over `leaves` (variable `i` is `leaves[i]`). The tables
 /// of the cone nodes are the rows of one array of words, found through [`ConeMarks`], so a call
-/// allocates the rows and no table per node.
-pub(crate) fn cone_truth<S: Storage>(aig: &S, root: u32, leaves: &[u32]) -> Tt {
+/// allocates the rows and no table per node. A gate is an AND, or an XOR where the view says so
+/// ([`FaninView::view_is_xor`]); a node with no fanins in the view that is no leaf is the
+/// constant 0.
+pub fn cone_truth<S: FaninView + ?Sized>(aig: &S, root: u32, leaves: &[u32]) -> Tt {
     CONE_MARKS.with(|m| cone_truth_with(aig, root, leaves, &mut m.borrow_mut()))
 }
 
-fn cone_truth_with<S: Storage>(aig: &S, root: u32, leaves: &[u32], marks: &mut ConeMarks) -> Tt {
+fn cone_truth_with<S: FaninView + ?Sized>(
+    aig: &S,
+    root: u32,
+    leaves: &[u32],
+    marks: &mut ConeMarks,
+) -> Tt {
     let n = u8::try_from(leaves.len()).unwrap_or(u8::MAX);
     let nw = Tt::zero(n).words().len();
     let mask = if n >= 6 {
@@ -172,13 +179,14 @@ fn cone_truth_with<S: Storage>(aig: &S, root: u32, leaves: &[u32], marks: &mut C
         if marks.row.contains(id) {
             continue;
         }
-        let Some(f) = aig.and_fanins(id) else {
+        let Some(f) = aig.view_fanins(id) else {
             let zero = vec![0u64; nw];
             add(marks, id, &mut rows, &zero);
             continue;
         };
         if done {
             // A fanin that is not in the cone is the constant 0, as in the table before.
+            let xor = aig.view_is_xor(id);
             let at = |marks: &ConeMarks, l: LocalLit| marks.row.get(l.node()).map(|r| r as usize);
             let (r0, r1) = (at(marks, f[0]), at(marks, f[1]));
             let at_row = rows.len();
@@ -193,7 +201,12 @@ fn cone_truth_with<S: Storage>(aig: &S, root: u32, leaves: &[u32], marks: &mut C
                         w
                     }
                 };
-                rows[at_row + k] = get(r0, f[0]) & get(r1, f[1]);
+                let (x, y) = (get(r0, f[0]), get(r1, f[1]));
+                rows[at_row + k] = if xor {
+                    (x ^ y) & if k == 0 { mask } else { !0 }
+                } else {
+                    x & y
+                };
             }
             marks
                 .row

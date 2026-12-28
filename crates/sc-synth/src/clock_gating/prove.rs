@@ -407,6 +407,57 @@ impl<'a> SatCone<'a> {
         })
     }
 
+    /// Checks the hold `(c & !r) -> d == q` for a cover `c` that is not built: the OR of the
+    /// `cubes`, each the AND of its literals, encoded here only (a node of the solver, no node of
+    /// the Bit IR). Asks for `c & !r & (d ^ q)` under the budget; unsatisfiable keeps the clause
+    /// as [`SatCone::prove_relation`] does for a hold. A refutation has no counterexample (the
+    /// cover search filters by simulation first).
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the cover, the data, the flop and the control of one hold"
+    )]
+    pub(crate) fn prove_cover_hold(
+        &mut self,
+        cubes: &[Vec<Lit>],
+        (d, q, r): (Lit, Lit, Lit),
+        budget: Budget,
+        job: &Job,
+    ) -> Result<Verdict, Diagnostic> {
+        let mut c = !self.tru();
+        for cube in cubes {
+            let mut t = self.tru();
+            for &l in cube {
+                let sl = self.lit(l)?;
+                t = self.c.and(t, sl);
+            }
+            c = !self.c.and(!c, !t);
+        }
+        let (sd, sq, sr) = (self.lit(d)?, self.lit(q)?, self.lit(r)?);
+        self.queries += 1;
+        let diff = self.c.differ(sd, sq);
+        if c == !self.tru() || sr == self.tru() || diff == !self.tru() {
+            return Ok(Verdict::Holds);
+        }
+        if self.restricted {
+            self.c.solver_mut().lift_decisions();
+            self.restricted = false;
+        }
+        Ok(
+            match self.c.solver_mut().solve(&[c, !sr, diff], budget, job)? {
+                SatResult::Unsat(_) => {
+                    self.c.solver_mut().add_clause(&[!c, sr, !diff]);
+                    Verdict::Holds
+                }
+                SatResult::Exhausted => Verdict::Undecided,
+                SatResult::Sat(_) => Verdict::Refuted {
+                    why: "a value of the cut that the cover holds on and the flop does not"
+                        .to_owned(),
+                    cex: Vec::new(),
+                },
+            },
+        )
+    }
+
     /// Probes whether all `(lit, want)` targets can hold together inside the cone of `roots`.
     pub(crate) fn probe_lits(
         &mut self,

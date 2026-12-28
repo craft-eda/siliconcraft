@@ -32,6 +32,7 @@ pub mod balance;
 pub mod bitnet;
 pub mod body_strash;
 pub mod cofactor;
+pub mod cpml;
 pub mod cut;
 pub mod cut_bank;
 pub mod dar;

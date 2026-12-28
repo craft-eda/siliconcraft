@@ -73,6 +73,10 @@ pub(crate) fn opts(min_width: u32) -> ClockGateOpts {
         hold_levels: 25,
         hold_candidates: 1000,
         hold_conflicts: 10,
+        hold_cover: false,
+        hold_cover_vars: 16,
+        hold_cover_alphas: 4,
+        hold_cover_steps: 4096,
         reproof: reproof(1000),
     }
 }
@@ -83,6 +87,10 @@ fn hold_opts(min_width: u32, candidates: u32, conflicts: u32) -> ClockGateOpts {
         hold: true,
         hold_candidates: candidates,
         hold_conflicts: conflicts,
+        hold_cover: false,
+        hold_cover_vars: 16,
+        hold_cover_alphas: 4,
+        hold_cover_steps: 4096,
         ..opts(min_width)
     }
 }
@@ -939,4 +947,86 @@ fn a_module_with_no_sequential_model_is_skipped_with_a_note_and_its_bits_stay_in
     );
     // No error: the run ends and the other classes are unchanged.
     assert_eq!(note_of(&pass, "SYN1222"), Vec::<String>::new());
+}
+
+/// `regs` registers of 4 bits in each of two modules whose data holds when `!(a & b) & !c` over
+/// inputs of their own: no single node is a hold condition, so only the cover search gates them.
+/// The cones are above the cost of one task, so each module has several.
+fn cover_design(regs: u32) -> BitIr {
+    let mut ir = BitIr::new();
+    for name in ["top", "other"] {
+        let m = ir.add_module(name);
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        for g in 0..regs {
+            let mut input = |n: &str| ir.add_input(m, &format!("{n}{g}"), 0).unwrap();
+            let (a, b, c) = (input("a"), input("b"), input("c"));
+            let ab = ir.and(m, a, b, None).unwrap();
+            for i in 0..4 {
+                let x = ir.add_input(m, &format!("x{g}_{i}"), 0).unwrap();
+                let y = ir.add_input(m, &format!("y{g}_{i}"), 0).unwrap();
+                let spec = DffSpec {
+                    clk,
+                    d: x,
+                    en: None,
+                    async_ctrl: None,
+                    sync_ctrl: None,
+                };
+                let (s, _) = ir.dff(m, spec, &format!("r{g}[{i}]"), None).unwrap();
+                let q = Lit::new(ir.seq_info(s).node, false);
+                // c ? y : q, then ab ? x : that
+                let n1 = ir.and(m, c, y, None).unwrap();
+                let n2 = ir.and(m, c.not(), q, None).unwrap();
+                let inner = ir.and(m, n1.not(), n2.not(), None).unwrap().not();
+                let n3 = ir.and(m, ab, x, None).unwrap();
+                let n4 = ir.and(m, ab.not(), inner, None).unwrap();
+                let data = ir.and(m, n3.not(), n4.not(), None).unwrap().not();
+                ir.set_seq_data(s, data).unwrap();
+            }
+        }
+    }
+    ir
+}
+
+#[test]
+fn the_cover_search_is_the_same_at_1_8_and_16_threads() {
+    let on = ClockGateOpts {
+        hold: true,
+        hold_cover: true,
+        ..opts(4)
+    };
+    let one = |threads: usize| {
+        let ir = cover_design(400);
+        sc_kernel::pool(threads).unwrap().install(|| {
+            let (s, pass) = run_opts(match_lib(), ir, on.clone());
+            (
+                s.ir,
+                pass.report.clone(),
+                notes(&pass),
+                pass.record().clone(),
+            )
+        })
+    };
+    let first = one(1);
+    let c = &first.1.cover;
+    // More than one task and more than one module, so the merge in task order is tested.
+    assert!(c.tasks > 1 && c.modules > 1, "{c:?}");
+    assert_eq!(first.1.gates, 800, "{:?}", first.1.classes);
+    assert_eq!(first.1.gated_bits, 3200);
+    assert_eq!(c.found, 3200);
+    // One chosen cover for each register; the covers of a module are built once each.
+    assert!(c.covers_built >= 2 && c.cover_nodes > 0, "{c:?}");
+    let ops: Vec<_> = first
+        .3
+        .ops
+        .iter()
+        .filter(|o| matches!(o, sc_synth::GateOp::Cover { .. }))
+        .collect();
+    assert_eq!(ops.len(), 2, "one op for each module");
+    for threads in [8, 16] {
+        let again = one(threads);
+        assert!(first.0.content_eq(&again.0), "{threads} threads");
+        assert_eq!(first.1, again.1, "{threads} threads");
+        assert_eq!(first.2, again.2, "{threads} threads");
+        assert_eq!(first.3, again.3, "{threads} threads");
+    }
 }

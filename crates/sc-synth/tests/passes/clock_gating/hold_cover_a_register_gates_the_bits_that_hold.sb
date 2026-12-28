@@ -1,0 +1,37 @@
+# RUN: bit(clock_gating{hold=true, hold_cover=true, min_width=2})
+# MUTATE: clock_gating.cover_register_and
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "a" 0
+  %3 = input "b" 0
+  %4 = input "c" 0
+  %5 = input "x" 0
+  %6 = input "x" 1
+  %7 = input "x" 2
+  %8 = input "y" 0
+  %9 = input "y" 1
+  %10 = and %2, %3
+  %11 = and %4, %8
+  %12 = and ~%4, %23
+  %13 = and ~%11, ~%12
+  %14 = and %5, %10
+  %15 = and ~%10, ~%13
+  %16 = and ~%14, ~%15
+  %17 = and %4, %9
+  %18 = and ~%4, %24
+  %19 = and ~%17, ~%18
+  %20 = and %6, %10
+  %21 = and ~%10, ~%19
+  %22 = and ~%20, ~%21
+  %23 = dff "r[0]" clk %1 d ~%16
+  %24 = dff "r[1]" clk %1 d ~%22
+  %25 = dff "r[2]" clk %1 d %7
+  output "r" 0 %23
+  output "r" 1 %24
+  output "r" 2 %25
+}
+# CHECK: %23 = dff "r[0]" clk %29 d ~%16
+# CHECK: %24 = dff "r[1]" clk %29 d ~%22
+# CHECK: %25 = dff "r[2]" clk %1 d %7
+# CHECK: %29 = clock_gate "clock_gate_0" clk %1 en %28 te %0

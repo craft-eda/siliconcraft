@@ -437,6 +437,20 @@ sc_api::knobs! {
         /// The SAT conflicts the search spends on one candidate (`nConfMax` of `cgt`). A
         /// candidate that is not decided is dropped and counted.
         hold_conflicts: i64 = 10, range(1, 1_000_000_000), literature("ABC, src/opt/cgt/cgtCore.c, Cgt_SetDefaultParams (nConfMax = 10), berkeley-abc/abc as read at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc"), experimental, semantic;
+        /// Search a hold condition over a cut of the data cone (an OR of cubes of at most
+        /// `hold_cover_vars` nodes) for the bits the hold search left without an enable, as a
+        /// function of several nodes (the cover search of the design page "Clock gating"). Found
+        /// enables join the keys as those of the hold search do. Off, the pass does not search.
+        hold_cover: bool = false, any, proposed, experimental, semantic;
+        /// The most variables of the cut of one bit, with the flop and its synchronous control.
+        /// The truth tables of the search have `2^vars` bits; the bound of the ISOP is 16.
+        hold_cover_vars: i64 = 16, range(2, 16), proposed, experimental, semantic;
+        /// The probability constraints `i / alphas`, `i = 1..alphas`, of the prime selection (the
+        /// `alpha_i` of Benini and De Micheli, TCAD 1996, p. 639, a fixed schedule).
+        hold_cover_alphas: i64 = 4, range(1, 64), proposed, experimental, semantic;
+        /// The recursion steps of the branch and bound of one bit and one constraint; at the cap
+        /// the best selection so far stands (`SYN1230`).
+        hold_cover_steps: i64 = 4096, range(1, 1_000_000_000), proposed, experimental, semantic;
     }
 }
 

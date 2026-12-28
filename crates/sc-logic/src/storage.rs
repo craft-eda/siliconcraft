@@ -835,6 +835,12 @@ pub trait FaninView {
 
     /// The number of readers of `node`, for the fanout stop of the walk.
     fn view_fanouts(&self, node: u32) -> usize;
+
+    /// Whether the gate `node` (one with fanins in the view) is an XOR, not an AND. A session
+    /// has no such gate in its AND view.
+    fn view_is_xor(&self, _node: u32) -> bool {
+        false
+    }
 }
 
 impl<S: Storage + ?Sized> FaninView for S {

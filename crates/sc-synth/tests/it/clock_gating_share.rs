@@ -42,6 +42,10 @@ fn share(
             hold_levels: 25,
             hold_candidates: 1000,
             hold_conflicts: 10,
+            hold_cover: false,
+            hold_cover_vars: 16,
+            hold_cover_alphas: 4,
+            hold_cover_steps: 4096,
             reproof: reproof(1000),
         },
     );

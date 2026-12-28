@@ -59,6 +59,12 @@ pub(crate) struct ClockGateRun {
     pub equal_open_bits: u64,
     /// How many of `equal_open_bits` have a gate.
     pub equal_open_gated: u64,
+    /// The covers of the cover search that the stage built (`synth.clock_gating.hold_cover`).
+    pub covers_built: u64,
+    /// The Bit IR nodes those covers made.
+    pub cover_nodes: u64,
+    /// The register bits that got an enable from the cover search.
+    pub cover_bits: u64,
     /// Every live flop and latch bit in exactly one class.
     pub classes: GateClasses,
 }
@@ -148,6 +154,9 @@ impl ClockGateRun {
             reproof_undecided: 0,
             equal_open_bits: 0,
             equal_open_gated: 0,
+            covers_built: 0,
+            cover_nodes: 0,
+            cover_bits: 0,
             classes: GateClasses::default(),
         }
     }
@@ -195,12 +204,12 @@ impl Command<Ctx> for ClockGateCmd {
         .with_diagnostics(&[
             "SYN0001", "SYN0002", "SYN0005", "SYN0006",
             "SYN1201", "SYN1202", "SYN1203", "SYN1204", "SYN1205", "SYN1206", "SYN1207",
-            "SYN1208", "SYN1209", "SYN1210", "SYN1217", "SYN1218", "SYN1219", "SYN1220", "SYN1221", "SYN1222", "SYN1223", "SYN1224", "SYN1225", "SYN1226",
+            "SYN1208", "SYN1209", "SYN1210", "SYN1217", "SYN1218", "SYN1219", "SYN1220", "SYN1221", "SYN1222", "SYN1223", "SYN1224", "SYN1225", "SYN1226", "SYN1228", "SYN1230", "SYN1231",
             "SYN1211", "SYN1212", "SYN1213", "SYN1214", "SYN1215", "SYN1216",
         ])
         .with_undoable(true)
         .with_cancellable(true)
-        .with_phases(&["keys", "hold", "group", "share", "apply", "rewrite", "self_check"])
+        .with_phases(&["keys", "hold", "cover", "group", "share", "apply", "rewrite", "self_check"])
         .with_optional_phases(&["take"])
         .with_summary(&["synth.clock_gating.gates", "synth.clock_gating.gated_bits"])
         .with_frame(
@@ -289,9 +298,20 @@ impl Command<Ctx> for ClockGateCmd {
             reproof_undecided: refinement.undecided(),
             equal_open_bits: report.equal_open.iter().map(|o| o.count.bits).sum(),
             equal_open_gated: report.equal_open.iter().map(|o| o.gated).sum(),
+            covers_built: report.cover.covers_built,
+            cover_nodes: report.cover.cover_nodes,
+            cover_bits: report.cover.found,
             classes: GateClasses::of(report),
         };
         metrics(ctx, &out);
+        for (name, v) in pass.report.cover.rows() {
+            #[allow(clippy::cast_precision_loss, reason = "counts far below 2^53")]
+            ctx.env.events.metric(
+                None,
+                &format!("synth.clock_gating.hold_cover.{name}"),
+                v as f64,
+            );
+        }
         // The Bit IR changes only with a gate or a take. The record of the classes is set when it
         // differs from the stored one, so `synth.report_clock_gating` reads the last run and a run
         // that changes nothing keeps the epoch.

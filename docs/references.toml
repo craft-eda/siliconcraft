@@ -3540,6 +3540,26 @@ pages = "654-657"
 year = 2008
 doi = "10.1145/1391469.1391637"
 
+[benini-todaes1999]
+authors = ["L. Benini", "G. De Micheli", "E. Macii", "M. Poncino", "R. Scarsi"]
+title = "Symbolic Synthesis of Clock-Gating Logic for Power Optimization of Synchronous Controllers"
+venue = "ACM Transactions on Design Automation of Electronic Systems"
+volume = "4(4)"
+pages = "351-375"
+year = 1999
+doi = "10.1145/323480.323482"
+summary = "Derives the condition under which a controller keeps its state and outputs from BDDs, and gates the clock of the whole machine with it. We take the term of the hold function where the next state equals the present state, the cost in literals as a stand-in for power, and the reading of output equality as a gating class of its own. The Markov-chain probabilities, the terms for Mealy outputs and the data rewrite with the idle set as a don't care are left out."
+
+[benini-tcad1996]
+authors = ["Luca Benini", "Giovanni De Micheli"]
+title = "Automatic Synthesis of Low-Power Gated-Clock Finite-State Machines"
+venue = "IEEE TCAD"
+volume = "15(6)"
+pages = "630-643"
+year = 1996
+doi = "10.1109/43.503933"
+summary = "Poses the choice of a subfunction of the hold function that is smallest in literals under a lower bound on its probability, and solves it by a prime selection with branch and bound. We take the problem, its search space and the bound for the cover search of the clock gating step. The adaptive refinement of the probability bound and the second bound are left out."
+
 [openroad-rsz-setup-code]
 authors = ["The OpenROAD Project"]
 title = "OpenROAD: gate resizer, setup repair policy, src/rsz/src/policy/SetupLegacyBase.hh and SetupLegacyPolicy.cc"

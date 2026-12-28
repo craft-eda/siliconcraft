@@ -7,7 +7,10 @@
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId, SeqId};
 
-use crate::codes::SYN1216;
+use crate::adders::BitSink;
+use crate::prefix::GateSink;
+
+use crate::codes::{SYN1216, SYN1231};
 
 use crate::map::gates::{TakenGate, apply_takes};
 
@@ -47,6 +50,18 @@ pub enum GateOp {
         name: String,
         /// The register whose origin the gate output takes.
         origin_of: NodeId,
+    },
+    /// The conditions of the covers that the cover search chose in module `m`, each the OR of
+    /// its cubes and each cube the AND of its literals, built through the structural hash of
+    /// the module ([`build_covers`]). Made right after the takes and before every other op, and
+    /// no other node is made between the takes and the last cover op, so a replay makes the
+    /// same nodes. The condition of a cover is read by a [`RelKind::Hold`] relation as
+    /// `c = !g`.
+    Cover {
+        /// The module.
+        m: BModuleId,
+        /// The covers: cubes of literals of `m`.
+        covers: Vec<Vec<Vec<Lit>>>,
     },
     /// The data of the flops of one gate that get a found enable, simplified under that enable:
     /// the node of the condition `c = !g` is its constant, and the data cones are rebuilt.
@@ -163,6 +178,60 @@ pub(crate) fn apply_record(ir: &mut BitIr, record: &GateRecord) -> Result<(), Di
     apply_ops(ir, &record.ops)
 }
 
+/// The condition of each cover of module `m`, built through a hash table local to the call: a
+/// cube that two covers share is made once. The module is not scanned and gates it already has
+/// are not looked for, so a cube the module has may be made again; the nodes made are those of
+/// the cubes and ORs of the covers (at most the literals of the covers plus the cubes). Live run
+/// and replay call this one function.
+///
+/// # Errors
+/// `SYN1231` for a cover with no cube, an empty cube or a leaf that is no node of `m`; the errors
+/// of the Bit IR edits.
+pub(crate) fn build_covers(
+    ir: &mut BitIr,
+    m: BModuleId,
+    covers: &[Vec<Vec<Lit>>],
+) -> Result<Vec<Lit>, Diagnostic> {
+    for cover in covers {
+        if cover.is_empty() || cover.iter().any(Vec::is_empty) {
+            return Err(malformed(format!(
+                "a cover of module {} has no cube or an empty cube",
+                ir.module_name(m)
+            )));
+        }
+        for l in cover.iter().flatten() {
+            if l.node().raw() != 0 && ir.node_module(l.node()) != Some(m) {
+                return Err(malformed(format!(
+                    "a cover reads node {}, which is no node of module {}",
+                    l.node().raw(),
+                    ir.module_name(m)
+                )));
+            }
+        }
+    }
+    let mut sink = BitSink::new(ir, m, None);
+    let mut out = Vec::with_capacity(covers.len());
+    for cover in covers {
+        let mut acc: Option<Lit> = None;
+        for cube in cover {
+            let mut term = cube[0];
+            for &l in &cube[1..] {
+                term = sink.and(term, l)?;
+            }
+            acc = Some(match acc {
+                None => term,
+                Some(a) => sink.or(a, term)?,
+            });
+        }
+        out.push(acc.unwrap_or(Lit::FALSE));
+    }
+    Ok(out)
+}
+
+fn malformed(what: String) -> Diagnostic {
+    Diagnostic::new(SYN1231, what)
+}
+
 fn bad(what: String) -> Diagnostic {
     Diagnostic::new(SYN1216, what)
 }
@@ -176,6 +245,9 @@ pub(crate) fn apply_ops(ir: &mut BitIr, ops: &[GateOp]) -> Result<(), Diagnostic
     let mut moves: Vec<(SeqId, Lit, Option<Lit>)> = Vec::new();
     for op in ops {
         match op {
+            GateOp::Cover { m, covers } => {
+                build_covers(ir, *m, covers)?;
+            }
             GateOp::Data { m, c, bits } => super::rewrite::replay(ir, *m, *c, bits)?,
             GateOp::Or { m, en, srst } => {
                 let both_off = ir.and(*m, en.not(), srst.not(), None)?;
@@ -248,6 +320,73 @@ mod tests {
             e.message,
             format!("{seq} moves behind gate 0, which is not made")
         );
+    }
+
+    #[test]
+    fn a_cover_that_reads_a_node_of_another_module_is_syn1231() {
+        let (mut ir, m, _, clk) = flop();
+        let other = ir.add_module("other");
+        let x = ir.add_input(other, "x", 0).unwrap();
+        let ops = [GateOp::Cover {
+            m,
+            covers: vec![vec![vec![clk, x]]],
+        }];
+        let e = apply_ops(&mut ir, &ops).unwrap_err();
+        assert_eq!(e.code().as_str(), "SYN1231");
+        assert_eq!(
+            e.message,
+            format!(
+                "a cover reads node {}, which is no node of module top",
+                x.node().raw()
+            )
+        );
+    }
+
+    #[test]
+    fn an_empty_cover_and_an_empty_cube_are_syn1231() {
+        let (mut ir, m, _, clk) = flop();
+        for covers in [vec![vec![]], vec![vec![vec![clk], vec![]]]] {
+            let e = build_covers(&mut ir, m, &covers).unwrap_err();
+            assert_eq!(e.code().as_str(), "SYN1231");
+            assert_eq!(
+                e.message,
+                "a cover of module top has no cube or an empty cube"
+            );
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the module, the inputs and the nodes of the covers"
+    )]
+    fn covers_are_the_or_of_the_and_of_their_cubes_and_share_their_cubes() {
+        let (mut ir, m, _, clk) = flop();
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 0).unwrap();
+        let before = ir.node_count();
+        let c = build_covers(
+            &mut ir,
+            m,
+            &[
+                vec![vec![clk, a.not()], vec![b]],
+                vec![vec![a.not(), clk], vec![b, clk]],
+                vec![vec![a.not()]],
+            ],
+        )
+        .unwrap();
+        // !(!(clk & !a) & !b): the second cube is read as it is.
+        assert!(c[0].is_compl());
+        let top = ir.fanins(c[0].node());
+        assert!(top.contains(&b.not()));
+        let first = top.iter().find(|l| **l != b.not()).unwrap();
+        assert!(first.is_compl());
+        // The second cover starts with the same cube: one gate for both. One literal is that
+        // literal: no node.
+        assert!(ir.fanins(c[1].node()).contains(first));
+        assert_eq!(c[2], a.not());
+        // Nodes made: the cube and the OR of the first cover, `b & clk` and the OR of the second.
+        assert_eq!(ir.node_count() - before, 4);
     }
 
     #[test]

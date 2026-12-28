@@ -812,6 +812,30 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "clock_gate.covers_built"
+stage = "synth"
+label = "clock_gate: covers of the cover search built"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_gate.cover_nodes"
+stage = "synth"
+label = "clock_gate: Bit IR nodes made by those covers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "clock_gate.cover_bits"
+stage = "synth"
+label = "clock_gate: register bits gated by the cover search"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "clock_report.flop_bits"
 stage = "synth"
 label = "clock_report: flop bits"

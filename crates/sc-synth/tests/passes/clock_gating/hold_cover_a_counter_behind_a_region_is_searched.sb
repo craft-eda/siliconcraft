@@ -1,0 +1,15 @@
+# RUN: bit(clock_gating{hold=true, hold_cover=true, min_width=1})
+# MUTATE: clock_gating.cover_walk_stops_at_region
+sc.bit 1
+dp_region #0 "r"
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "x" 0
+  %3 = input "y" 0
+  %4 = and %2, %6 #0
+  %5 = xor %3, %4
+  %6 = dff "r" clk %1 d %5
+  output "r" 0 %6
+}
+# CHECK: %6 = dff "r" clk %15 d %5
+# CHECK: %15 = clock_gate "clock_gate_0" clk %1 en %14 te %0

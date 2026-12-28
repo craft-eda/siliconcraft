@@ -55,6 +55,7 @@
 //! threads times one SAT batch (`SatCone`). The hold search (`hold`) adds, for a task (about `TASK_COST` nodes of cones), its `ConeSim`, one solver and at most 68 stored pattern words over the candidate table, and for a module with proved conditions one dense model and kernel graph of the module for the count run (a serial pass over the module's nodes, once per such module, see `hold::ones_of`). Nothing else is sized by the node count of the design.
 
 mod check;
+mod cover;
 mod hold;
 mod key;
 mod prove;
@@ -75,12 +76,13 @@ use sc_sat::{Budget, SatKnobs};
 use crate::knobs::ClockGateKnobs;
 
 pub use check::ClockGateRefinement;
+pub use cover::{CoverCounts, CoverNoteKind};
 use record::apply_ops;
 pub use record::{DataBit, GateEn, GateOp, GateRecord, RelKind, Relation, Why};
 
 use crate::codes::{
     SYN1201, SYN1202, SYN1203, SYN1204, SYN1205, SYN1206, SYN1207, SYN1208, SYN1209, SYN1210,
-    SYN1217, SYN1218, SYN1219, SYN1220, SYN1221, SYN1224, SYN1225,
+    SYN1217, SYN1218, SYN1219, SYN1220, SYN1221, SYN1224, SYN1225, SYN1228, SYN1230,
 };
 use crate::dce::BitSubject;
 use crate::map::gates::take_clock_gates_with;
@@ -119,6 +121,16 @@ pub struct ClockGateOpts {
     pub hold_candidates: u32,
     /// The conflicts of one query of the hold search (`synth.clock_gating.hold_conflicts`).
     pub hold_conflicts: u32,
+    /// Whether the pass searches covers over a cut of the data cone for the bits the hold
+    /// search left without an enable (`synth.clock_gating.hold_cover`).
+    pub hold_cover: bool,
+    /// The most variables of a cut of the cover search (`synth.clock_gating.hold_cover_vars`).
+    pub hold_cover_vars: u32,
+    /// The probability constraints of CPML (`synth.clock_gating.hold_cover_alphas`).
+    pub hold_cover_alphas: u32,
+    /// The recursion steps of the branch and bound of one bit and constraint
+    /// (`synth.clock_gating.hold_cover_steps`).
+    pub hold_cover_steps: u32,
     /// The settings of the re-proof of the self-check (its conflict budget).
     pub reproof: CheckOpts,
 }
@@ -158,6 +170,10 @@ impl ClockGateOpts {
             hold_levels: u32::try_from(clock_gate.hold_levels).unwrap_or(u32::MAX),
             hold_candidates: u32::try_from(clock_gate.hold_candidates).unwrap_or(u32::MAX),
             hold_conflicts: u32::try_from(clock_gate.hold_conflicts).unwrap_or(u32::MAX),
+            hold_cover: clock_gate.hold_cover,
+            hold_cover_vars: u32::try_from(clock_gate.hold_cover_vars).unwrap_or(u32::MAX),
+            hold_cover_alphas: u32::try_from(clock_gate.hold_cover_alphas).unwrap_or(u32::MAX),
+            hold_cover_steps: u32::try_from(clock_gate.hold_cover_steps).unwrap_or(u32::MAX),
             reproof,
         }
     }
@@ -278,6 +294,21 @@ pub struct GateReport {
     /// Per module (module order), what the data rewrite did (modules it did not reach are left
     /// out).
     pub rewrites: Vec<Rewrites>,
+    /// What the cover search counted.
+    pub cover: CoverCounts,
+    /// Per module (module order) and kind, the bits a note of the cover search counts.
+    pub cover_notes: Vec<CoverNote>,
+}
+
+/// The bits that one note of the cover search counts in one module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoverNote {
+    /// The module.
+    pub module: String,
+    /// What the note counts.
+    pub kind: CoverNoteKind,
+    /// The bits and the first names.
+    pub count: ClassCount,
 }
 
 /// What the data rewrite did in one module.
@@ -445,11 +476,29 @@ pub enum ClockGateFault {
     SkipCompleteCheck,
     /// A data rewrite that was not proved is applied.
     TakeUnprovedRewrite,
+    /// The primes of the consensus over the flop are left out of the cover search.
+    CoverNoConsensus,
+    /// The hold function keeps the synchronous reset as a variable.
+    CoverCarryReset,
+    /// A register takes a cover only when every bit of it has a hold.
+    CoverRegisterAnd,
+    /// Only the primes with no complemented literal are taken.
+    CoverPosOnly,
+    /// A cover with no simulated one is a candidate, and a bit with no prime is searched.
+    CoverSkipOnes,
+    /// The cut of the data goes through the nodes of arithmetic regions.
+    CoverCrossRegion,
+    /// Every bit the hold search left is searched, whatever its class.
+    CoverSearchAll,
+    /// The complete walk of the class stops at the nodes of arithmetic regions.
+    CoverWalkStopsAtRegion,
+    /// The covers are built but not written in the record.
+    CoverSkipRecord,
 }
 
 impl ClockGateFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [ClockGateFault; 18] = [
+    pub const ALL: [ClockGateFault; 27] = [
         ClockGateFault::WidthExclusive,
         ClockGateFault::ImpliedDropsEnable,
         ClockGateFault::TakeUnproved,
@@ -468,6 +517,15 @@ impl ClockGateFault {
         ClockGateFault::KeepData,
         ClockGateFault::SkipCompleteCheck,
         ClockGateFault::TakeUnprovedRewrite,
+        ClockGateFault::CoverNoConsensus,
+        ClockGateFault::CoverCarryReset,
+        ClockGateFault::CoverRegisterAnd,
+        ClockGateFault::CoverPosOnly,
+        ClockGateFault::CoverSkipOnes,
+        ClockGateFault::CoverCrossRegion,
+        ClockGateFault::CoverSearchAll,
+        ClockGateFault::CoverWalkStopsAtRegion,
+        ClockGateFault::CoverSkipRecord,
     ];
 
     /// The name of the fault as the `MUTATE:` line of a case writes it after `clock_gating.`.
@@ -492,6 +550,15 @@ impl ClockGateFault {
             ClockGateFault::KeepData => "keep_data",
             ClockGateFault::SkipCompleteCheck => "skip_complete_check",
             ClockGateFault::TakeUnprovedRewrite => "take_unproved_rewrite",
+            ClockGateFault::CoverNoConsensus => "cover_no_consensus",
+            ClockGateFault::CoverCarryReset => "cover_carry_reset",
+            ClockGateFault::CoverRegisterAnd => "cover_register_and",
+            ClockGateFault::CoverPosOnly => "cover_pos_only",
+            ClockGateFault::CoverSkipOnes => "cover_skip_ones",
+            ClockGateFault::CoverCrossRegion => "cover_cross_region",
+            ClockGateFault::CoverSearchAll => "cover_search_all",
+            ClockGateFault::CoverWalkStopsAtRegion => "cover_walk_stops_at_region",
+            ClockGateFault::CoverSkipRecord => "cover_skip_record",
         }
     }
 
@@ -559,6 +626,7 @@ impl<'a> ClockGating<'a> {
         let mut open = self.report.equal_open.iter().peekable();
         let mut no_model = self.report.no_model.iter().peekable();
         let mut rewrites = self.report.rewrites.iter().peekable();
+        let mut cover = self.report.cover_notes.iter().peekable();
         for (i, (module, classes)) in self.report.classes.iter().enumerate() {
             for (class, count) in classes {
                 let gates = self.gates_by_module.get(i).copied().unwrap_or(0);
@@ -576,8 +644,33 @@ impl<'a> ClockGating<'a> {
             while let Some(o) = rewrites.next_if(|o| o.module == *module) {
                 out.extend(rewrite_notes(o));
             }
+            while let Some(o) = cover.next_if(|o| o.module == *module) {
+                out.push(self.cover_note(o));
+            }
         }
         out
+    }
+
+    fn cover_note(&self, o: &CoverNote) -> Diagnostic {
+        let (n, names) = (o.count.bits, names_text(&o.count));
+        let text = match o.kind {
+            CoverNoteKind::ZeroHold => (
+                SYN1228,
+                format!(
+                    "{n} register bits have no value of their cut at which they hold, so no cover exists ({names})"
+                ),
+            ),
+            CoverNoteKind::StepCap => (
+                SYN1230,
+                format!(
+                    "{n} register bits hit the cap of {} steps of the cover search, which kept the best selection so far ({names})",
+                    self.opts.hold_cover_steps
+                ),
+            ),
+        };
+        Diagnostic::new(text.0, format!("module {}: {}", o.module, text.1)).with_payload(
+            serde_json::json!({"module": o.module, "bits": n, "first": o.count.first}),
+        )
     }
 
     fn equal_open_note(&self, o: &EqualOpen) -> Diagnostic {
@@ -826,16 +919,22 @@ impl ClockGating<'_> {
         ("hold_levels", "synth.clock_gating.hold_levels"),
         ("hold_candidates", "synth.clock_gating.hold_candidates"),
         ("hold_conflicts", "synth.clock_gating.hold_conflicts"),
+        ("hold_cover", "synth.clock_gating.hold_cover"),
+        ("hold_cover_vars", "synth.clock_gating.hold_cover_vars"),
+        ("hold_cover_alphas", "synth.clock_gating.hold_cover_alphas"),
+        ("hold_cover_steps", "synth.clock_gating.hold_cover_steps"),
     ])
     .with_codes(&[
         "SYN1201", "SYN1202", "SYN1203", "SYN1204", "SYN1205", "SYN1206", "SYN1207", "SYN1208",
         "SYN1209", "SYN1210", "SYN1211", "SYN1212", "SYN1216", "SYN1217", "SYN1218", "SYN1219",
-        "SYN1220", "SYN1221", "SYN1222", "SYN1223", "SYN1224", "SYN1225", "SYN1226",
+        "SYN1220", "SYN1221", "SYN1222", "SYN1223", "SYN1224", "SYN1225", "SYN1226", "SYN1228",
+        "SYN1230", "SYN1231",
     ])
     .with_phases(&[
         "take",
         "keys",
         "hold",
+        "cover",
         "group",
         "share",
         "apply",
@@ -1031,6 +1130,12 @@ struct Holds {
     no_model: Counts,
     /// The queries asked.
     calls: u64,
+    /// The bits the hold search left without an enable, their class and the class of their
+    /// complete walk (counted after the cover search, which may find an enable for them).
+    missed: Vec<(hold::Searched, GateClass)>,
+    /// The bits whose enable the cover search found: the data rewrite leaves them alone (it
+    /// puts the node of one condition at its constant, and a cover is no node of the data).
+    from_cover: BTreeSet<SeqId>,
 }
 
 impl ClockGating<'_> {
@@ -1051,12 +1156,28 @@ impl ClockGating<'_> {
         }
         let mut bits = searched.to_vec();
         sort_by(&mut bits, |a, b| (a.m, a.seq).cmp(&(b.m, b.seq)));
+        let found = hold::search(ir, &bits, &self.hold_opts(), job)?;
+        out.calls = found.calls;
+        out.missed = found.missed;
+        // A module with no model keeps its bits in the class "no enable".
+        for s in found.no_model {
+            counts.add(s.m, GateClass::NoEnable, s.node, s.seq);
+            out.no_model.add(s.m, GateClass::NoEnable, s.node, s.seq);
+        }
+        for f in found.found {
+            self.push_found(ir, &f, keyed, &mut out.relations);
+        }
+        Ok(out)
+    }
+
+    /// The settings of the hold search (and of the proofs of the cover search).
+    fn hold_opts(&self) -> hold::HoldOpts {
         let conflicts = if self.fault == Some(ClockGateFault::StarveConflicts) {
             0
         } else {
             u64::from(self.opts.hold_conflicts)
         };
-        let opts = hold::HoldOpts {
+        hold::HoldOpts {
             levels: self.opts.hold_levels,
             candidates: self.opts.hold_candidates,
             prove: CheckOpts {
@@ -1064,37 +1185,175 @@ impl ClockGating<'_> {
                 ..self.opts.prove
             },
             fault: self.fault,
+        }
+    }
+
+    /// A found enable becomes a keyed flop and its hold relation.
+    fn push_found(
+        &self,
+        ir: &sc_bit::BitIr,
+        f: &hold::Found,
+        keyed: &mut Vec<Keyed>,
+        relations: &mut Vec<Relation>,
+    ) {
+        let info = ir.seq_info(f.seq);
+        let Some(clk) = info.clk else {
+            debug_assert!(false, "a searched bit has a clock");
+            return;
         };
-        let found = hold::search(ir, &bits, &opts, job)?;
-        out.calls = found.calls;
-        for (s, class) in found.missed {
-            counts.add(s.m, class, s.node, s.seq);
+        let mut key = key::key_with(ir, clk, info.sync_ctrl.map(|(r, _)| r), f.g);
+        if self.fault == Some(ClockGateFault::DropResetTerm) {
+            key.srst = None;
         }
-        // A module with no model keeps its bits in the class "no enable".
-        for s in found.no_model {
-            counts.add(s.m, GateClass::NoEnable, s.node, s.seq);
-            out.no_model.add(s.m, GateClass::NoEnable, s.node, s.seq);
+        keyed.push(Keyed {
+            m: f.m,
+            key,
+            node: f.node,
+            seq: f.seq,
+            found: u32::try_from(relations.len()).unwrap_or(u32::MAX),
+        });
+        relations.push(f.rel);
+    }
+
+    /// The cover search over the bits the hold search left (`hold_cover`), then the classes of
+    /// the bits that stay. The search proves before it builds. The covers that registers chose
+    /// are built here (serial, through a hash table local to the build, once for each module:
+    /// at most `MAX_COVERS` covers of at most `MAX_COVER_LITS` literals for each register that
+    /// chose one) and recorded as `GateOp::Cover` at the front of the record, so the replay
+    /// makes the same nodes. Returns the number of those ops.
+    fn cover_search(
+        &mut self,
+        subject: &mut BitSubject,
+        record: &mut GateRecord,
+        holds: &mut Holds,
+        (counts, keyed): (&mut Counts, &mut Vec<Keyed>),
+        (live, job): (&Live, &Job),
+    ) -> Result<usize, Diagnostic> {
+        let missed = std::mem::take(&mut holds.missed);
+        let count_missed = |counts: &mut Counts, skip: &BTreeSet<(u32, SeqId)>| {
+            for (s, class) in &missed {
+                if !skip.contains(&(s.m, s.seq)) {
+                    counts.add(s.m, *class, s.node, s.seq);
+                }
+            }
+        };
+        if !self.opts.hold_cover || missed.is_empty() {
+            count_missed(counts, &BTreeSet::new());
+            return Ok(0);
         }
-        for f in found.found {
-            let info = ir.seq_info(f.seq);
-            let Some(clk) = info.clk else {
-                debug_assert!(false, "a searched bit has a clock");
+        let _phase = live.phase("cover");
+        let hopts = self.hold_opts();
+        let copts = cover::CoverOpts {
+            vars: self.opts.hold_cover_vars,
+            alphas: self.opts.hold_cover_alphas,
+            steps: self.opts.hold_cover_steps,
+            min_width: self.opts.min_width,
+        };
+        let searched: Vec<hold::Searched> = missed.iter().map(|(s, _)| *s).collect();
+        let mut plan = cover::plan(&subject.ir, &searched, &copts, &hopts, job)?;
+        // The covers that enough bits took, by module and canonical form.
+        let mut width: Widths<'_> = BTreeMap::new();
+        for c in &plan.chosen {
+            let e = width.entry((c.m, &c.cover)).or_insert((0, c.bits[0]));
+            e.0 += c.bits.len();
+        }
+        let min = self.opts.min_width as usize;
+        let mut lit_of: BTreeMap<(u32, Vec<Vec<sc_bit::Lit>>), sc_bit::Lit> = BTreeMap::new();
+        let mut by_module: BTreeMap<u32, Vec<Vec<Vec<sc_bit::Lit>>>> = BTreeMap::new();
+        for ((m, cover), (n, first)) in &width {
+            if *n < min {
+                continue;
+            }
+            // A gate on the clock of the first bit that has this condition already gives it
+            // back: nothing is built (a second run, or an RTL gate with that enable).
+            if let Some(l) = existing_condition(&subject.ir, first, cover) {
+                lit_of.insert((*m, (*cover).clone()), l);
+            } else {
+                by_module.entry(*m).or_default().push((*cover).clone());
+            }
+        }
+        let before = subject.ir.node_count();
+        let mut ops = 0;
+        for (m, covers) in &by_module {
+            let id = BModuleId::new(*m);
+            let lits = record::build_covers(&mut subject.ir, id, covers)?;
+            for (c, l) in covers.iter().zip(lits) {
+                lit_of.insert((*m, c.clone()), l);
+            }
+            if self.fault != Some(ClockGateFault::CoverSkipRecord) {
+                record.ops.push(GateOp::Cover {
+                    m: id,
+                    covers: covers.clone(),
+                });
+                ops += 1;
+            }
+        }
+        plan.counts.covers_built = by_module.values().map(Vec::len).sum::<usize>() as u64;
+        plan.counts.covers_chosen = width.len() as u64;
+        plan.counts.cover_nodes = u64::from(subject.ir.node_count() - before);
+        let ir = &subject.ir;
+        let mut taken: BTreeSet<(u32, SeqId)> = BTreeSet::new();
+        for c in &plan.chosen {
+            let Some(&cond) = lit_of.get(&(c.m, c.cover.clone())) else {
                 continue;
             };
-            let mut key = key::key_with(ir, clk, info.sync_ctrl.map(|(r, _)| r), f.g);
-            if self.fault == Some(ClockGateFault::DropResetTerm) {
-                key.srst = None;
+            let g = cond.not();
+            for s in &c.bits {
+                let info = ir.seq_info(s.seq);
+                let r = info.sync_ctrl.map_or(sc_bit::Lit::FALSE, |(r, _)| r);
+                // A gate on the clock of the flop has this enable already.
+                if self.fault != Some(ClockGateFault::SkipGateGuard)
+                    && hold::gate_present(ir, &hold::gate_enables(ir, info.clk), r, g)
+                {
+                    continue;
+                }
+                let found = hold::Found {
+                    m: s.m,
+                    node: s.node,
+                    seq: s.seq,
+                    g,
+                    rel: Relation {
+                        m: BModuleId::new(s.m),
+                        kind: RelKind::Hold {
+                            q: sc_bit::Lit::new(s.node, false),
+                            r,
+                        },
+                        a: g,
+                        b: info.data,
+                    },
+                };
+                taken.insert((s.m, s.seq));
+                holds.from_cover.insert(s.seq);
+                self.push_found(ir, &found, keyed, &mut holds.relations);
             }
-            keyed.push(Keyed {
-                m: f.m,
-                key,
-                node: f.node,
-                seq: f.seq,
-                found: u32::try_from(out.relations.len()).unwrap_or(u32::MAX),
-            });
-            out.relations.push(f.rel);
         }
-        Ok(out)
+        count_missed(counts, &taken);
+        plan.counts.found = taken.len() as u64;
+        self.report.cover = plan.counts.clone();
+        self.finish_cover_notes(ir, &plan);
+        Ok(ops)
+    }
+
+    /// Fills `report.cover_notes` from the events of the cover search.
+    fn finish_cover_notes(&mut self, ir: &sc_bit::BitIr, plan: &cover::Plan) {
+        let mut by: BTreeMap<(u32, CoverNoteKind), (u64, Firsts)> = BTreeMap::new();
+        for e in &plan.events {
+            let c = by.entry((e.bit.m, e.kind)).or_default();
+            c.0 += 1;
+            c.1.add(e.bit.node, e.bit.seq);
+        }
+        for ((m, kind), (bits, firsts)) in by {
+            let first = firsts
+                .0
+                .iter()
+                .map(|&(_, s)| ir.str(ir.seq_name(s)).to_owned())
+                .collect();
+            self.report.cover_notes.push(CoverNote {
+                module: ir.module_name(BModuleId::new(m)).to_owned(),
+                kind,
+                count: ClassCount { bits, first },
+            });
+        }
     }
 
     #[allow(
@@ -1153,8 +1412,16 @@ impl ClockGating<'_> {
         // The hold search: a found enable is the key of the bit, so the width, the sharing and
         // the classes count it as they count the enable of the RTL.
         let hold_phase = live.phase("hold");
-        let found = self.search_holds(ir, &searched, job, &mut counts, &mut keyed)?;
+        let mut found = self.search_holds(ir, &searched, job, &mut counts, &mut keyed)?;
         drop(hold_phase);
+        let covers = self.cover_search(
+            subject,
+            record,
+            &mut found,
+            (&mut counts, &mut keyed),
+            (live, job),
+        )?;
+        let ir = &subject.ir;
 
         // The groups: a total order, then segments cut at the changes of `(module, key)`.
         sort_by(&mut keyed, Ord::cmp);
@@ -1298,7 +1565,9 @@ impl ClockGating<'_> {
             } = op
             {
                 let rel = found.relations[(*hold - hold_base) as usize];
-                if let RelKind::Hold { r, .. } = rel.kind {
+                if let RelKind::Hold { r, .. } = rel.kind
+                    && !found.from_cover.contains(seq)
+                {
                     on_gate.push(rewrite::Gated {
                         m: rel.m,
                         seq: *seq,
@@ -1341,8 +1610,8 @@ impl ClockGating<'_> {
         };
         record.relations.extend(rewritten.relations);
         self.finish_rewrites(&subject.ir, &rewritten.modules);
-        apply_ops(&mut subject.ir, &record.ops)?;
-        record.ops.splice(0..0, rewritten.ops);
+        apply_ops(&mut subject.ir, &record.ops[covers..])?;
+        record.ops.splice(covers..covers, rewritten.ops);
         Ok(())
     }
 }
@@ -1379,6 +1648,66 @@ fn chunk_ranges(n: usize) -> Vec<(usize, usize)> {
         .step_by(CHUNK)
         .map(|lo| (lo, (lo + CHUNK).min(n)))
         .collect()
+}
+
+/// The bits that took each cover of a module, with the first of them.
+type Widths<'a> = BTreeMap<(u32, &'a Vec<Vec<sc_bit::Lit>>), (usize, hold::Searched)>;
+
+/// The condition `c` of the cover `cover` when a gate on the clock of `bit` has the enable `!c`
+/// as a function of the nodes of the cover (the cone of the enable ends at them): its literal.
+/// At most 16 variables; a cone that reads another node is no match.
+fn existing_condition(
+    ir: &sc_bit::BitIr,
+    bit: &hold::Searched,
+    cover: &[Vec<sc_bit::Lit>],
+) -> Option<sc_bit::Lit> {
+    let mut leaves: Vec<u32> = cover.iter().flatten().map(|l| l.node().raw()).collect();
+    leaves.sort_unstable();
+    leaves.dedup();
+    let n = u8::try_from(leaves.len())
+        .ok()
+        .filter(|&n| n <= sc_logic::isop::MAX_VARS)?;
+    let mut want = sc_logic::Tt::zero(n);
+    for cube in cover {
+        let mut t = sc_logic::Tt::one(n);
+        for l in cube {
+            let v = u8::try_from(leaves.binary_search(&l.node().raw()).ok()?).ok()?;
+            let x = sc_logic::Tt::var(n, v);
+            t = &t & &if l.is_compl() { !x } else { x };
+        }
+        want = &want | &t;
+    }
+    let view = sc_logic::BitView::new(ir, |_| 0).through_regions();
+    for ge in hold::gate_enables(ir, ir.seq_info(bit.seq).clk) {
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        let mut stack = vec![ge.node().raw()];
+        let mut closed = true;
+        while let Some(x) = stack.pop() {
+            if x == 0 || leaves.binary_search(&x).is_ok() || !seen.insert(x) {
+                continue;
+            }
+            if seen.len() > 4096 {
+                closed = false;
+                break;
+            }
+            let Some(f) = sc_logic::FaninView::view_fanins(&view, x) else {
+                closed = false;
+                break;
+            };
+            stack.extend(f.iter().map(|l| l.node()));
+        }
+        if !closed {
+            continue;
+        }
+        let mut have = sc_logic::refactor::cone_truth(&view, ge.node().raw(), &leaves);
+        if ge.is_compl() {
+            have = !have;
+        }
+        if have == !want.clone() {
+            return Some(ge.not());
+        }
+    }
+    None
 }
 
 #[cfg(test)]

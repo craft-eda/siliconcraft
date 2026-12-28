@@ -545,6 +545,12 @@ pub const SYN1224: Code = Code::note("SYN1224");
 pub const SYN1225: Code = Code::note("SYN1225");
 /// Data rewrite relations the clock gate pass applied were not proved again within the budget.
 pub const SYN1226: Code = Code::warning("SYN1226");
+/// Register bits whose hold function over the cut is zero: no cover can exist.
+pub const SYN1228: Code = Code::note("SYN1228");
+/// Register bits whose cover search ended at its step cap.
+pub const SYN1230: Code = Code::note("SYN1230");
+/// A cover of a clock gate record is empty, has an empty cube or reads a node of another module.
+pub const SYN1231: Code = Code::error("SYN1231");
 /// Flops left as plain flops because a pattern of `dft.exclude` matches their name.
 pub const SYN1301: Code = Code::note("SYN1301");
 /// Flops left as plain flops because no scan cell has their function and `dft.no_scan_twin` is
@@ -1913,6 +1919,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The self-check of the stage `clock_gating` proves again each data rewrite relation `(g & !r) -> d2 == d` that the pass recorded (`synth.clock_gating.hold`), on the result, with a conflict budget. The solver did not decide some of them within that budget. The pass proved them itself, so the result is kept; the message gives the module, the number of relations and the first of them. One warning per module. Severity: warning.",
     },
     CodeInfo {
+        code: SYN1228,
+        summary: "the hold function over the cut is zero",
+        explanation: "The cover search of the stage `clock_gating` (`synth.clock_gating.hold_cover`) builds the function that is 1 where the data of a bit equals its flop output and the synchronous control is off, over the cut of the data cone. For the bits counted here that function is 0: over the cut there is no value of the leaves at which the flop holds, so no cover exists and the bit keeps its class from the hold search. The message names the module, the number of bits and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1231,
+        summary: "a cover edit of a clock gate record is malformed",
+        explanation: "An edit of the record of the stage `clock_gating` builds the condition of a cover (an OR of cubes, each an AND of literals of one module) that has no cube, has an empty cube, or reads a node that is not in its module. The record is not the one of a run of the pass. The message names the module and the fault. The IR is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1230,
+        summary: "the cover search ended at its step cap",
+        explanation: "The prime selection of the cover search of the stage `clock_gating` (`synth.clock_gating.hold_cover`) is a branch and bound that stops after `synth.clock_gating.hold_cover_steps` recursion steps for one bit and one probability constraint. For the bits counted here a search stopped at the cap, so the best selection found so far was used and a smaller cover may exist. The message names the module, the number of bits and the first names. Severity: note.",
+    },
+    CodeInfo {
         code: SYN1222,
         summary: "the sequential run of the hold search cannot be built",
         explanation: "The choice of the hold search of the stage `clock_gating` (`synth.clock_gating.hold`) simulates the whole module that has proved conditions on the simulation kernel. A node of a proved condition is not in the model, or the run does not fit in memory. A module with no sequential model is not this error: the search skips it (`SYN1224`). The message names the module and the reason. The IR is as it was. Severity: error.",
@@ -1920,7 +1941,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1216,
         summary: "a clock gate record names a gate or an OR that it does not make",
-        explanation: "An edit of the record of the stage `clock_gating` moves a flop behind a gate, or gives a gate an enable, that no earlier edit of the record makes. The record is not the one of a run of the pass. The message names the element and the index. The IR is as it was. Severity: error.",
+        explanation: "An edit of the record of the stage `clock_gating` moves a flop behind a gate, gives a gate an enable, that no earlier edit of the record makes. The record is not the one of a run of the pass. The message names the element and the index. The IR is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN1301,

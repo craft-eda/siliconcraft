@@ -65,13 +65,26 @@ pub struct OpenReport {
 pub struct BitView<'a, L> {
     ir: &'a BitIr,
     level: L,
+    regions: bool,
 }
 
 impl<'a, L: Fn(u32) -> u32> BitView<'a, L> {
     /// The view of `ir` with the levels `level` (by node id).
     #[must_use]
     pub fn new(ir: &'a BitIr, level: L) -> BitView<'a, L> {
-        BitView { ir, level }
+        BitView {
+            ir,
+            level,
+            regions: false,
+        }
+    }
+
+    /// The view that also takes the nodes of datapath regions for gates (a table over a cut
+    /// that was found without regard to them, or a test of the rule that stops at them).
+    #[must_use]
+    pub fn through_regions(mut self) -> BitView<'a, L> {
+        self.regions = true;
+        self
     }
 }
 
@@ -83,7 +96,7 @@ impl<L: Fn(u32) -> u32> FaninView for BitView<'_, L> {
         let n = NodeId::new(node);
         if !self.ir.is_alive(n)
             || !matches!(self.ir.node_kind(n), NodeKind::And | NodeKind::Xor)
-            || self.ir.node_dp_region(n).is_some()
+            || (!self.regions && self.ir.node_dp_region(n).is_some())
         {
             return None;
         }
@@ -105,6 +118,10 @@ impl<L: Fn(u32) -> u32> FaninView for BitView<'_, L> {
 
     fn view_fanouts(&self, _node: u32) -> usize {
         0
+    }
+
+    fn view_is_xor(&self, node: u32) -> bool {
+        self.ir.node_kind(NodeId::new(node)) == NodeKind::Xor
     }
 }
 

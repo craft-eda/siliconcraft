@@ -1,0 +1,40 @@
+# RUN: bit(clock_gating{hold=true, hold_cover=true, min_width=1, hold_candidates=3})
+# MUTATE: clock_gating.take_unproved
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "a" 0
+  %3 = input "z" 0
+  %4 = input "c" 0
+  %5 = input "y" 0
+  %6 = input "y" 1
+  %7 = input "x" 0
+  %8 = input "x" 1
+  %9 = xor %2, %23
+  %10 = and %4, %5
+  %11 = and ~%4, %25
+  %12 = and ~%10, ~%11
+  %13 = and %7, %9
+  %14 = and ~%9, ~%12
+  %15 = and ~%13, ~%14
+  %16 = xor %2, %24
+  %17 = and %4, %6
+  %18 = and ~%4, %26
+  %19 = and ~%17, ~%18
+  %20 = and %8, %16
+  %21 = and ~%16, ~%19
+  %22 = and ~%20, ~%21
+  %23 = dff "b" clk %1 d %3
+  %24 = dff "e" clk %1 d %3
+  %25 = dff "r[0]" clk %1 d ~%15
+  %26 = dff "r[1]" clk %1 d ~%22
+  output "r" 0 %25
+  output "r" 1 %26
+  output "b" 0 %23
+  output "e" 0 %24
+}
+# CHECK: %23 = dff "b" clk %1 d %3
+# CHECK: %24 = dff "e" clk %1 d %3
+# CHECK: %25 = dff "r[0]" clk %64 d ~%15
+# CHECK: %26 = dff "r[1]" clk %1 d ~%22
+# CHECK: %64 = clock_gate "clock_gate_0" clk %1 en %63 te %0

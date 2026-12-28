@@ -60,11 +60,11 @@ use crate::seq_model::{Scope, seq_edges};
 /// The cost of a task: the sum of the cone sizes of the data of its bits, cut at the first
 /// register boundary at or above it. Few registers have a cone this large each, so a task of
 /// large cones is one register.
-const TASK_COST: u64 = 20_000;
+pub(super) const TASK_COST: u64 = 20_000;
 
 /// The nodes that the cost walk of one bit counts at most: the cost is an estimate that orders
 /// and cuts the tasks, so a cone above it costs this much.
-const COST_WALK: usize = 4096;
+pub(super) const COST_WALK: usize = 4096;
 
 /// The words of counterexamples that one task keeps (64 counterexamples each). A counterexample
 /// after them is dropped, so the filter only gets weaker. The stored words are then at most
@@ -88,7 +88,7 @@ const CEX_SALT: u64 = 0x401D_C0DE_5EED_0003;
 const RUN_SALT: u64 = 0x401D_5EED_0A11_0007;
 
 /// A bit the search looks at.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) struct Searched {
     /// The module.
     pub m: u32,
@@ -167,7 +167,7 @@ struct TaskOut {
 }
 
 /// The name of a register: the element name before its last `[`.
-fn register_of(ir: &BitIr, seq: SeqId) -> &str {
+pub(super) fn register_of(ir: &BitIr, seq: SeqId) -> &str {
     let name = ir.str(ir.seq_name(seq));
     match name.rfind('[') {
         Some(at) if name.ends_with(']') => &name[..at],
@@ -192,16 +192,16 @@ fn bit_cost(ir: &BitIr, d: Lit) -> u64 {
 
 /// A task: the bits `from..to` and its cost.
 #[derive(Copy, Clone, Debug)]
-struct Task {
-    from: usize,
-    to: usize,
-    cost: u64,
+pub(super) struct Task {
+    pub from: usize,
+    pub to: usize,
+    pub cost: u64,
 }
 
 /// Cuts the sorted bits into tasks of whole registers by cost: the costs of the bits are made
 /// in parallel (chunks of `COST_CHUNK` bits), then one serial pass over the bits (a few steps
 /// for each bit) cuts at the first change of register or module once a task has `TASK_COST`.
-fn cut_tasks(ir: &BitIr, bits: &[Searched]) -> Result<Vec<Task>, Diagnostic> {
+pub(super) fn cut_tasks(ir: &BitIr, bits: &[Searched]) -> Result<Vec<Task>, Diagnostic> {
     let starts: Vec<usize> = (0..bits.len()).step_by(COST_CHUNK).collect();
     let costs: Vec<u64> = try_map(&starts, |_, &lo| {
         let hi = (lo + COST_CHUNK).min(bits.len());
@@ -232,8 +232,28 @@ fn cut_tasks(ir: &BitIr, bits: &[Searched]) -> Result<Vec<Task>, Diagnostic> {
 /// The bits of one chunk of the parallel cost walk.
 const COST_CHUNK: usize = 1024;
 
+/// Whether one of the gate enables `gates` (of the clock of a flop with synchronous control `r`)
+/// is `g`, or `g | r` (the enable of a gate that the pass made for a flop with a winning
+/// reset).
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the enable, the control and the fanins of the OR node"
+)]
+pub(super) fn gate_present(ir: &BitIr, gates: &[Lit], r: Lit, g: Lit) -> bool {
+    gates.iter().any(|&ge| {
+        ge == g
+            || (r != Lit::FALSE && ge.is_compl() && {
+                let n = ge.node();
+                ir.node_kind(n) == NodeKind::And && {
+                    let [x, y] = ir.fanins(n);
+                    (x == g.not() && y == r.not()) || (y == g.not() && x == r.not())
+                }
+            })
+    })
+}
+
 /// The enables of the clock gates on the clock of a flop, from the flop outwards.
-fn gate_enables(ir: &BitIr, clk: Option<Lit>) -> Vec<Lit> {
+pub(super) fn gate_enables(ir: &BitIr, clk: Option<Lit>) -> Vec<Lit> {
     let mut out = Vec::new();
     let mut l = clk;
     while let Some(c) = l {
@@ -254,7 +274,7 @@ fn gate_enables(ir: &BitIr, clk: Option<Lit>) -> Vec<Lit> {
 
 /// The levels of the nodes of an index: an AND is one level above its deepest fanin, an XOR two,
 /// every other node 0 (the arrival of the lowering). Iterative, so a deep cone does not recurse.
-fn levels(ir: &BitIr, ix: &LocalIndex) -> Vec<u32> {
+pub(super) fn levels(ir: &BitIr, ix: &LocalIndex) -> Vec<u32> {
     let mut level = vec![u32::MAX; ix.len()];
     let mut stack: Vec<(usize, bool)> = Vec::new();
     for start in 0..ix.len() {
@@ -575,21 +595,8 @@ impl Asker<'_, '_> {
 
     /// Whether a gate on the clock of the flop has the enable `g`, or `g | r` (the enable of a
     /// gate that this search made for a flop with a winning reset). Free: no query.
-    #[allow(
-        clippy::many_single_char_names,
-        reason = "the bit, the enable and the fanins of the OR node"
-    )]
     fn has_gate(&self, b: &BitCtx, g: Lit) -> bool {
-        b.gates.iter().any(|&ge| {
-            ge == g
-                || (b.r != Lit::FALSE && ge.is_compl() && {
-                    let n = ge.node();
-                    self.ir.node_kind(n) == NodeKind::And && {
-                        let [x, y] = self.ir.fanins(n);
-                        (x == g.not() && y == b.r.not()) || (y == g.not() && x == b.r.not())
-                    }
-                })
-        })
+        gate_present(self.ir, &b.gates, b.r, g)
     }
 
     /// Whether a gate on the clock of the flop has an enable that implies `g`: that gate stops
@@ -708,25 +715,29 @@ fn hold_relation(b: &BitCtx, g: Lit) -> Relation {
     }
 }
 
-/// The ones of the cycles that a gate with the hold condition `c` stops the clock, for each pair
-/// `(c, r)` of `pairs` (literals of module `m`): the lanes with `c & !r` in 32 cycles of 32
-/// patterns from the reset state of the whole module (the registers start at their reset value
-/// or 0, the inputs are random in every cycle). A condition that implies the reset stops
-/// nothing, because the gate opens for the reset.
+/// The sequential run of the choice: 32 cycles of 32 patterns from the reset state of the whole
+/// module `m` (the registers start at their reset value or 0, the inputs are random in every
+/// cycle). After each cycle `each(step, words)` gets, for each literal of `lits` (literals of
+/// `m`), its word of 32 lanes (the low 32 bits). `None` when the module has no sequential
+/// model (the caller leaves its bits in their class and notes it, `SYN1224`). Otherwise the
+/// answer says for each literal whether the model has its node: a node it lacks is an error
+/// unless `lenient`, which gives it the word 0.
 ///
 /// Serial parts: the dense model of the module (`Model::new`) and the kernel graph of the
 /// `Seq` (`Seq::levelled` through `seq_model`, as `scorr` builds its own) are one pass over the
-/// nodes of the module, a few operations per node, once per module that has proved conditions;
-/// the fill of the graph and every step are parallel in `sc-sim`. The 32 steps are one
-/// sequence. Memory: the model of one module, the kernel graph (24 bytes per node, and 52 more while it is built: the specs and the levels), one
-/// word per row of values (8 bytes per node) and 4 bytes per pair; the values of the steps are
-/// not kept, each step only adds to the counts of the pairs.
-fn ones_of(
+/// nodes of the module, a few operations per node, once per module that asks; the fill of the
+/// graph and every step are parallel in `sc-sim`. The 32 steps are one sequence. Memory: the
+/// model of one module, the kernel graph (24 bytes per node, and 52 more while it is built: the
+/// specs and the levels), one word per row of values (8 bytes per node) and one word per
+/// literal; the values of the steps are not kept, `each` decides what to keep.
+pub(super) fn run_lits(
     ir: &BitIr,
     m: BModuleId,
-    pairs: &[(Lit, Lit)],
+    lits: &[Lit],
     opts: &HoldOpts,
-) -> Result<Option<Vec<u32>>, Diagnostic> {
+    lenient: bool,
+    mut each: impl FnMut(u64, &[u64]),
+) -> Result<Option<Vec<bool>>, Diagnostic> {
     let seed = opts.prove.seed;
     let bad = |what: &str| {
         Diagnostic::new(
@@ -734,8 +745,6 @@ fn ones_of(
             format!("pass clock_gate: module {}: {what}", ir.module_name(m)),
         )
     };
-    // A module with no model is skipped, as `scorr` skips it: the caller leaves its bits in
-    // their class and notes it (`SYN1224`).
     let model = Model::new(ir, m).filter(|_| opts.fault != Some(ClockGateFault::NoModel));
     let Some(model) = model else { return Ok(None) };
     let scope = Scope::all(&model);
@@ -747,36 +756,59 @@ fn ones_of(
         .iter()
         .map(|r| if r.init == Init::One { !0 } else { 0 })
         .collect();
-    // The row and the polarity of a literal.
     let row_of = |l: &Lit| {
-        let k = model
+        let at = model
             .ids
             .binary_search(&l.node())
-            .map_err(|_| bad("a hold condition is not a node of the model"))?;
-        let at = scope
-            .at(k)
-            .ok_or_else(|| bad("a hold condition is not a node of the model"))?;
-        let e = edges[at];
-        Ok::<(usize, bool), Diagnostic>((seq.graph().slot(e.id()), e.inv() ^ l.is_compl()))
+            .ok()
+            .and_then(|k| scope.at(k));
+        match at {
+            Some(at) => {
+                let e = edges[at];
+                Ok(Some((seq.graph().slot(e.id()), e.inv() ^ l.is_compl())))
+            }
+            None if lenient => Ok(None),
+            None => Err(bad("a hold condition is not a node of the model")),
+        }
     };
-    let rows = pairs
+    let rows = lits
         .iter()
-        .map(|(c, r)| Ok((row_of(c)?, row_of(r)?)))
-        .collect::<Result<Vec<((usize, bool), (usize, bool))>, Diagnostic>>()?;
+        .map(row_of)
+        .collect::<Result<Vec<Option<(usize, bool)>>, Diagnostic>>()?;
     let keys: Vec<u64> = seq.inputs().iter().map(|i| i.key).collect();
-    let mut ones = vec![0u32; pairs.len()];
-    let flip = |inv: bool| if inv { !0u64 } else { 0 };
+    let mut words = vec![0u64; rows.len()];
     for step in 0..CYCLES {
         seq.step(&mut values, &mut state, |i, row| {
             row[0] = keyed_word(seed ^ RUN_SALT, keys[i], step);
         });
-        for (o, &((cs, ci), (rs, ri))) in ones.iter_mut().zip(&rows) {
-            let c = values.row(cs)[0] ^ flip(ci);
-            let r = values.row(rs)[0] ^ flip(ri);
-            *o += (c & !r & LANES_MASK).count_ones();
+        for (w, row) in words.iter_mut().zip(&rows) {
+            *w = row.map_or(0, |(slot, inv)| {
+                (values.row(slot)[0] ^ if inv { !0 } else { 0 }) & LANES_MASK
+            });
         }
+        each(step, &words);
     }
-    Ok(Some(ones))
+    Ok(Some(rows.iter().map(Option::is_some).collect()))
+}
+
+/// The ones of the cycles that a gate with the hold condition `c` stops the clock, for each pair
+/// `(c, r)` of `pairs` (literals of module `m`): the lanes with `c & !r` in the run of
+/// [`run_lits`]. A condition that implies the reset stops nothing, because the gate opens for
+/// the reset.
+fn ones_of(
+    ir: &BitIr,
+    m: BModuleId,
+    pairs: &[(Lit, Lit)],
+    opts: &HoldOpts,
+) -> Result<Option<Vec<u32>>, Diagnostic> {
+    let lits: Vec<Lit> = pairs.iter().flat_map(|&(c, r)| [c, r]).collect();
+    let mut ones = vec![0u32; pairs.len()];
+    let ran = run_lits(ir, m, &lits, opts, false, |_, w| {
+        for (i, o) in ones.iter_mut().enumerate() {
+            *o += (w[2 * i] & !w[2 * i + 1] & LANES_MASK).count_ones();
+        }
+    })?;
+    Ok(ran.map(|_| ones))
 }
 
 /// The conditions proved for a register: for each, the bits it covers and its first place in the
