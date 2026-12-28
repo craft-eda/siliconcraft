@@ -7,10 +7,10 @@
 //! the rows on a clock in a short list of their own, so a lookup costs the rows of that pin and
 //! clock.
 //!
-//! Precedence at a pin ([`network_latency`](crate::checks::network_latency)): the annotation
-//! for the clock, edge and kind, then the last matching row of the constraints on the pin, then
-//! the last matching row on the clock, then 0. The propagated value of a clock that is
-//! propagated at the pin comes before all of them and is not read here.
+//! Precedence at a pin (`crate::checks::network_latency`): the annotation for the clock, edge and
+//! kind, then the last matching row of the constraints on the pin, then the last matching row on
+//! the clock, then 0. The propagated value of a clock that is propagated at the pin comes before
+//! all of them and is not read here.
 //!
 //! Memory: 8 bytes for each latency row on a pin, 4 for each on a clock, and 24 for each
 //! annotation.
