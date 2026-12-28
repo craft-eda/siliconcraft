@@ -34,6 +34,15 @@ fn values_match_the_simulator() {
     }
 }
 
+/// The input ports of an interface that are unpacked arrays, of one and of two dimensions: the
+/// elements match those of the connection by position from the left (7.6), in the logic of the
+/// interface, through a modport and by a downward name.
+#[test]
+fn array_inputs_of_an_interface_match_the_simulator() {
+    let name = "iface_array_input";
+    assert_eq!(table(name, &Rules::exact()), Ok(128));
+}
+
 /// `m[0][3]` is the leftmost element of `m[0:1][3:2]`. The instance `rw[0]` and the instance
 /// `rr[1]` are the leftmost of their arrays, so they take the row `m[0]`, and in the port
 /// `r[1:0]` the element `r[1]` is `m[k][3]`. The port `p[1:0][0:1]` has `m[0][3]` at `p[1][0]`.

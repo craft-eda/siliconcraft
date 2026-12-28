@@ -112,11 +112,11 @@ fn a_clocked_concatenation_reads_its_indices_before_the_edge() {
 #[test]
 fn operands_of_a_concatenation_whose_order_decides_are_refused() {
     refused("comb_dyn_concat_two", &EQV0101, "can name the same bits");
-    refused(
-        "comb_dyn_concat_index",
-        &EQV0101,
-        "an index reads `i`, which the same concatenation writes",
-    );
+    // Also where the index is a constant before the assignment.
+    for name in ["comb_dyn_concat_index", "comb_dyn_concat_known"] {
+        let why = "an index reads `i`, which the same concatenation writes";
+        refused(name, &EQV0101, why);
+    }
 }
 
 // ---- constants with x bits ----

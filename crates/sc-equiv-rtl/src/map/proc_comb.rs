@@ -2157,7 +2157,9 @@ impl Lower<'_, '_> {
 
     /// Refuses a blocking assignment to a concatenation of which an index reads a variable that
     /// another operand writes (`{i, y[i]} = v`): no clause says whether the index sees the value
-    /// before or after that write, and a nonblocking assignment has no such write in between.
+    /// before or after that write, and a nonblocking assignment has no such write in between. A
+    /// constant value in front of the assignment decides nothing: slang's constant evaluation takes
+    /// it and Verilator the new one.
     fn refuse_own_index(&mut self, left: &Node, target: &Target) -> R<()> {
         if !matches!(left.kind.as_str(), "Concatenation" | "Streaming") {
             return Ok(());
