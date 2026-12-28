@@ -163,6 +163,40 @@ fn a_default_that_no_value_of_the_selector_takes_is_no_latch() {
     assert_eq!(out(&m, &ins, "z"), "1001");
 }
 
+/// Items wider than the selector: its extension adds no value, by zeros or by copies of the sign, and
+/// neither does a constant bit or a bit that is read twice (12.5, 11.6.1).
+#[test]
+fn items_for_each_value_of_a_narrower_selector_are_a_full_case() {
+    let name = "comb_case_wide_selector";
+    assert_eq!(table(name, &Rules::exact()), Ok(128));
+    // An x bit of the selector merges the items it can take and nothing else.
+    let m = model(name);
+    let ins = [("s", "x1x"), ("t", "xx"), ("d", "10010000")];
+    assert_eq!(out(&m, &ins, "y"), "x00x");
+    let ins = [("s", "11x"), ("t", "1x"), ("d", "10011001")];
+    assert_eq!(out(&m, &ins, "y"), "1001");
+    assert_eq!(out(&m, &ins, "z"), "1001");
+    assert_eq!(out(&m, &ins, "w"), "1001");
+}
+
+/// `-1` is 32'hffffffff, which the zero extension of the selector is never, so 3 has no item.
+#[test]
+fn an_item_that_the_extended_selector_never_is_covers_nothing() {
+    refused("comb_case_wide_open", &EQV0122, "`y` on some paths only");
+}
+
+/// The selects of a parameter are constants: the x and z bits are wildcards of `inside`, `==?` and
+/// `casez` (11.4.13, 11.4.6, 12.5.1). The `x` of `P[0]` is none for `casez`, which `z` does not read.
+#[test]
+fn a_select_of_a_parameter_is_a_pattern() {
+    assert_eq!(table("expr_inside_param", &Rules::exact()), Ok(16));
+    let m = model("expr_inside_param");
+    // An x bit of the left side is not read at a wildcard; elsewhere the match is x, or 0 where
+    // another bit differs.
+    assert_eq!(out(&m, &[("a", "1x0x")], "y"), "10x");
+    assert_eq!(out(&m, &[("a", "1xxx")], "y"), "x0x");
+}
+
 /// The operand that no value takes holds what the text has in its dead default, where that assigns all
 /// that the items assign, and else the last item. No value of the selector shows it, an x bit included:
 /// arms that agree give their value, and the x of the dead default of `z` is not in it.

@@ -74,7 +74,7 @@ use crate::codes::{
     EQV0101, EQV0104, EQV0122, EQV0124, EQV0139, EQV0147, EQV0152, EQV0156, EQV0164, EQV0182,
 };
 use crate::map::constant::truth;
-use crate::map::expr::{DynLv, ExprCtx, LvPart, constant_pattern, list_of, map_expr};
+use crate::map::expr::{DynLv, ExprCtx, LvPart, WiredBit, constant_pattern, list_of, map_expr};
 use crate::map::hier::BodyMap;
 use crate::map::{init, proc_ff, stream};
 
@@ -115,6 +115,76 @@ pub const MAX_STMT_DEPTH: u32 = 256;
 
 /// The steps the cover test of a `case` without `default` takes before it gives up.
 const COVER_BUDGET: usize = 1 << 16;
+
+/// Whether the constant labels cover every value of the selector `sel`. The selector is extended to the
+/// size of the longest item (12.5, 11.6.1), so its upper bits are 0 or copies of its sign: a bit
+/// that is wired to a constant has one value, and bits that are wired to one bit have the same.
+fn covers(ctx: &ExprCtx<'_>, sel: SigId, labels: &[(Label, usize)]) -> bool {
+    let bits = ctx.wired_bits(sel);
+    // The bits the selector really has, by their place among them.
+    let mut free: BTreeMap<WiredBit, usize> = BTreeMap::new();
+    for b in bits.iter().filter(|b| matches!(b, WiredBit::Of(..))) {
+        let next = free.len();
+        free.entry(*b).or_insert(next);
+    }
+    // For each label the values it tests; a label that no value of the selector matches is left out.
+    let cube = |l: &Label| -> Option<Vec<Option<bool>>> {
+        let mut out = vec![None; free.len()];
+        for (i, k) in l.konst.as_ref()?.iter().enumerate() {
+            if l.wild.get(i) == Some(&true) {
+                continue;
+            }
+            // An x or z bit that is no wildcard matches nothing definite.
+            let want = match k {
+                Bit4::Zero => false,
+                Bit4::One => true,
+                Bit4::X | Bit4::Z => return None,
+            };
+            match bits.get(i)? {
+                WiredBit::Const(b) => {
+                    if b != k {
+                        return None;
+                    }
+                }
+                of @ WiredBit::Of(..) => {
+                    let slot = out.get_mut(*free.get(of)?)?;
+                    if slot.is_some_and(|v| v != want) {
+                        return None;
+                    }
+                    *slot = Some(want);
+                }
+            }
+        }
+        Some(out)
+    };
+    let cubes: Vec<Vec<Option<bool>>> = labels.iter().filter_map(|(l, _)| cube(l)).collect();
+    // Labels that together match fewer values than the selector has are told apart first, in one
+    // pass: 2^-(the bits a label tests) is its share of the values.
+    let share: f64 = cubes
+        .iter()
+        .map(|c| 0.5f64.powi(i32::try_from(c.iter().flatten().count()).unwrap_or(i32::MAX)))
+        .sum();
+    if share < 1.0 - 1e-9 {
+        return false;
+    }
+    let mut budget = COVER_BUDGET;
+    let mut stack = vec![((0..cubes.len()).collect::<Vec<usize>>(), 0usize)];
+    while let Some((idx, bit)) = stack.pop() {
+        if budget == 0 || idx.is_empty() {
+            return false;
+        }
+        budget -= 1;
+        let Some(b) = (bit..free.len()).find(|b| idx.iter().any(|&i| cubes[i][*b].is_some()))
+        else {
+            continue;
+        };
+        for v in [false, true] {
+            let may = |i: &usize| cubes[*i][b].is_none_or(|c| c == v);
+            stack.push((idx.iter().copied().filter(may).collect(), b + 1));
+        }
+    }
+    true
+}
 
 /// The widest selector the cubes of a constant range of `case inside` are built for.
 const MAX_RANGE_WIDTH: u32 = 120;
@@ -2699,7 +2769,7 @@ impl Lower<'_, '_> {
         }
         // Items that cover every value of the selector leave no value for the default (12.5): it
         // is dead, so a variable it leaves unassigned is no latch.
-        let full = all_const && Self::covers(&labels, sel_w);
+        let full = all_const && covers(self.ctx, sel, &labels);
         // A checked case without `default` has a violation state for no match, and the
         // statements after it would widen that x; they stay with the caller.
         let checked_open = default_stmt.is_none() && check != Check::None;
@@ -2944,60 +3014,6 @@ impl Lower<'_, '_> {
             lo += 1u128 << k;
         }
         Ok(out)
-    }
-
-    /// Whether the constant labels cover every value of the selector. Labels that together match
-    /// fewer values than the selector has are told apart first, in one pass over the labels.
-    fn covers(labels: &[(Label, usize)], width: u32) -> bool {
-        // 2^-(the bits a label tests) is its share of the values.
-        let share: f64 = labels
-            .iter()
-            .map(|(l, _)| {
-                let tested = width as usize - l.wild.iter().filter(|w| **w).count();
-                0.5f64.powi(i32::try_from(tested).unwrap_or(i32::MAX))
-            })
-            .sum();
-        if share < 1.0 - 1e-9 {
-            return false;
-        }
-        let cubes: Vec<(Vec<bool>, Vec<bool>)> = labels
-            .iter()
-            .filter_map(|(l, _)| {
-                let k = l.konst.as_ref()?;
-                let wild: Vec<bool> = (0..k.len())
-                    .map(|i| l.wild.get(i).copied().unwrap_or(false))
-                    .collect();
-                // A bit that is x or z and no wildcard matches nothing definite.
-                if k.iter()
-                    .zip(&wild)
-                    .any(|(b, w)| !*w && matches!(b, Bit4::X | Bit4::Z))
-                {
-                    return None;
-                }
-                Some((k.iter().map(|b| *b == Bit4::One).collect(), wild))
-            })
-            .collect();
-        let width = width as usize;
-        let mut budget = COVER_BUDGET;
-        let mut stack = vec![((0..cubes.len()).collect::<Vec<usize>>(), 0usize)];
-        while let Some((idx, bit)) = stack.pop() {
-            if budget == 0 || idx.is_empty() {
-                return false;
-            }
-            budget -= 1;
-            let Some(b) = (bit..width).find(|b| idx.iter().any(|&i| !cubes[i].1[*b])) else {
-                continue;
-            };
-            for v in [false, true] {
-                let sub: Vec<usize> = idx
-                    .iter()
-                    .copied()
-                    .filter(|&i| cubes[i].1[b] || cubes[i].0[b] == v)
-                    .collect();
-                stack.push((sub, b + 1));
-            }
-        }
-        true
     }
 
     /// A 1-bit signal that is true when two or more items match the selector: for labels that

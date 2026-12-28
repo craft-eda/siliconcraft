@@ -869,6 +869,101 @@ impl<'a> ExprCtx<'a> {
         crate::map::constant::fold(&self.module, &self.producer, &self.rules, s)
     }
 
+    /// Where each bit of `s` comes from through the wiring of the expression (constants, slices,
+    /// concatenations, replications and extensions), bit 0 first. Cost: the width of `s` times the
+    /// wiring nodes behind a bit, and the operands of its concatenations.
+    pub(crate) fn wired_bits(&self, s: SigId) -> Vec<WiredBit> {
+        (0..self.width(s))
+            .map(|bit| self.wired_bit(s, bit))
+            .collect()
+    }
+
+    fn wired_bit(&self, mut s: SigId, mut bit: u32) -> WiredBit {
+        // The operands of a node are older than its result, so the walk ends.
+        loop {
+            let here = WiredBit::Of(s, bit);
+            let node = self
+                .producer
+                .get(s.index())
+                .and_then(|at| self.module.nodes.get(*at as usize));
+            let Some(n) = node else { return here };
+            let Some(&arg) = n.args.first() else {
+                return match &n.op {
+                    Op::Const(b) => b
+                        .bits()
+                        .get(bit as usize)
+                        .map_or(here, |b| WiredBit::Const(*b)),
+                    _ => here,
+                };
+            };
+            match n.op {
+                Op::Slice { lo, .. } => (s, bit) = (arg, lo + bit),
+                Op::Repl(_) => (s, bit) = (arg, bit % self.width(arg)),
+                Op::Ext { signed, .. } => {
+                    let w = self.width(arg);
+                    if bit >= w && !signed {
+                        return WiredBit::Const(Bit4::Zero);
+                    }
+                    (s, bit) = (arg, bit.min(w - 1));
+                }
+                Op::Concat => {
+                    let mut found = None;
+                    for a in n.args.iter().rev() {
+                        let w = self.width(*a);
+                        if bit < w {
+                            found = Some(*a);
+                            break;
+                        }
+                        bit -= w;
+                    }
+                    let Some(a) = found else { return here };
+                    s = a;
+                }
+                _ => return here,
+            }
+        }
+    }
+
+    /// The value of a constant expression (11.2.1) that slang wrote no constant for (`P[i]`, `-2`):
+    /// every name in it is a parameter, a named value of an enum or a known variable of a loop. A
+    /// select of a four-state parameter keeps the x and z bits of the parameter; any other
+    /// expression has a value here only without an x.
+    fn constant_expression(&mut self, n: &Node) -> R<Option<Bits4>> {
+        if !self.reads_constants_only(n).0 {
+            return Ok(None);
+        }
+        let s = map_expr(self, n)?;
+        let bits = self.wired_bits(s).into_iter().map(|b| match b {
+            WiredBit::Const(b) => Some(b),
+            WiredBit::Of(..) => None,
+        });
+        let bits = match bits.collect() {
+            Some(bits) => Some(Bits4::new(bits)),
+            None => self.fold(s),
+        };
+        match bits {
+            Some(b) if !b.is_two_valued() && !self.is_part_of_parameter(n)? => Ok(None),
+            bits => Ok(bits),
+        }
+    }
+
+    /// Whether `n` is a select of a parameter, all of whose steps have a four-state type.
+    fn is_part_of_parameter<'n>(&mut self, mut n: &'n Node) -> R<bool>
+    where
+        'a: 'n,
+    {
+        let ast = self.ast;
+        loop {
+            if !self.type_of(n)?.four_state {
+                return Ok(false);
+            }
+            match n.kind.as_str() {
+                "ElementSelect" | "RangeSelect" | "MemberAccess" => n = child(ast, n, "value")?,
+                kind => return Ok(kind == "NamedValue"),
+            }
+        }
+    }
+
     /// Whether the condition `s`, built by the nodes from `first` on, is true for no value of what
     /// it reads (see [`crate::map::constant::never_true`]).
     pub(crate) fn never_true(&self, s: SigId, first: usize) -> bool {
@@ -909,10 +1004,16 @@ impl<'a> ExprCtx<'a> {
             .all(|value| self.merges_only(*value, want, depth - 1))
     }
 
-    /// Whether the expression `n` reads at least one variable of [`ExprCtx::consts`] and every
-    /// name in it is such a variable, a parameter or a named value of an enum (6.19), and it has no call that slang did not evaluate: its value is then a
-    /// constant. Cost `O(size of n)`.
+    /// Whether the expression `n` reads at least one variable of [`ExprCtx::consts`] and
+    /// [`ExprCtx::reads_constants_only`]: its value is then a constant that slang did not write.
     fn reads_only_knowns(&self, n: &Node) -> bool {
+        self.reads_constants_only(n) == (true, true)
+    }
+
+    /// Whether every name in the expression `n` is a variable of [`ExprCtx::consts`], a parameter or a
+    /// named value of an enum (6.19), and it has no call that slang did not evaluate; and whether it
+    /// reads such a variable. Cost `O(size of n)`.
+    fn reads_constants_only(&self, n: &Node) -> (bool, bool) {
         let ast = self.ast;
         let mut known = false;
         let mut stack = vec![n];
@@ -920,10 +1021,10 @@ impl<'a> ExprCtx<'a> {
             match x.kind.as_str() {
                 "NamedValue" => {
                     let Some(Value::Link(l)) = x.get("symbol") else {
-                        return false;
+                        return (false, known);
                     };
                     let Ok(id) = ast.target(l) else {
-                        return false;
+                        return (false, known);
                     };
                     if self.consts.contains_key(&id) {
                         known = true;
@@ -931,14 +1032,14 @@ impl<'a> ExprCtx<'a> {
                         .node(id)
                         .is_ok_and(|s| matches!(s.kind.as_str(), "Parameter" | "EnumValue"))
                     {
-                        return false;
+                        return (false, known);
                     }
                     continue;
                 }
                 // A call that slang evaluated (`$clog2(N)`) is a constant: its arguments are not
                 // read.
                 "Call" if matches!(x.get("constant"), Some(Value::Const(_))) => continue,
-                "HierarchicalValue" | "Call" | "Assignment" => return false,
+                "HierarchicalValue" | "Call" | "Assignment" => return (false, known),
                 _ => {}
             }
             let mut values: Vec<&Value> = x
@@ -951,7 +1052,7 @@ impl<'a> ExprCtx<'a> {
                 match v {
                     Value::Node(id) => match ast.node(*id) {
                         Ok(c) => stack.push(c),
-                        Err(_) => return false,
+                        Err(_) => return (false, known),
                     },
                     Value::List(items) => values.extend(items.iter()),
                     Value::Obj(items) => values.extend(items.iter().map(|(_, i)| i)),
@@ -959,7 +1060,7 @@ impl<'a> ExprCtx<'a> {
                 }
             }
         }
-        known
+        (true, known)
     }
 
     /// A constant index or bound, as an integer.
@@ -1466,6 +1567,15 @@ pub(crate) fn power(a: &Bits4, a_signed: bool, b: &Bits4, b_signed: bool) -> Bit
     to(result)
 }
 
+/// Where a bit comes from through wiring ([`ExprCtx::wired_bits`]).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum WiredBit {
+    /// A constant.
+    Const(Bit4),
+    /// The bit of a signal that is no wiring.
+    Of(SigId, u32),
+}
+
 /// A piece of the right operand of a wildcard comparison.
 enum Piece {
     /// A constant, whose x and z bits are wildcards.
@@ -1497,13 +1607,7 @@ fn cut<'n, 'a: 'n>(
     }
     let ast = ctx.ast;
     if let Some(bits) = ctx.const_of(n)? {
-        let mut bits = bits.bits().to_vec();
-        if let Some(Cut::Const(high)) = out.last_mut() {
-            bits.append(high);
-            *high = bits;
-        } else {
-            out.push(Cut::Const(bits));
-        }
+        push_constant(out, bits.bits().to_vec());
         return Ok(());
     }
     match n.kind.as_str() {
@@ -1541,21 +1645,28 @@ fn cut<'n, 'a: 'n>(
             if !from.signed && !to.signed && to.four_state && to.width >= from.width {
                 let pad = Bits4::repeat(Bit4::Zero, to.width - from.width);
                 if pad.width() > 0 {
-                    let mut bits = pad.bits().to_vec();
-                    if let Some(Cut::Const(high)) = out.last_mut() {
-                        bits.append(high);
-                        *high = bits;
-                    } else {
-                        out.push(Cut::Const(bits));
-                    }
+                    push_constant(out, pad.bits().to_vec());
                 }
                 return cut(ctx, operand, depth + 1, out);
             }
         }
         _ => {}
     }
-    out.push(Cut::Expr(n));
+    match ctx.constant_expression(n)? {
+        Some(bits) => push_constant(out, bits.bits().to_vec()),
+        None => out.push(Cut::Expr(n)),
+    }
     Ok(())
+}
+
+/// Appends the constant `bits` below the pieces `out`; constants next to each other are one piece.
+fn push_constant(out: &mut Vec<Cut<'_>>, mut bits: Vec<Bit4>) {
+    if let Some(Cut::Const(high)) = out.last_mut() {
+        bits.append(high);
+        *high = bits;
+    } else {
+        out.push(Cut::Const(bits));
+    }
 }
 
 /// The value of `n`, with its x and z bits, if it is a constant or made of constants only
@@ -2392,7 +2503,7 @@ fn inside(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
             let ge = ctx.emit(Op::Ge { signed }, &[l, lo], 1)?;
             let le = ctx.emit(Op::Le { signed }, &[l, hi], 1)?;
             ctx.emit(Op::And, &[ge, le], 1)?
-        } else if let Some(bits) = ctx.const_of(item)? {
+        } else if let Some(bits) = constant_pattern(ctx, item)? {
             if ctx.width(l) != bits.width() {
                 return Err(invariant(item, "the member and the operand differ in size"));
             }
