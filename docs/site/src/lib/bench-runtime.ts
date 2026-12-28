@@ -191,6 +191,71 @@ export function stepRows(table: RuntimeTable): StepRow[] {
   return rows;
 }
 
+/** The most runs a design page draws as columns: the latest ones. The page stays the same size
+ *  as the number of runs grows; the ratios still use every run before the first column. */
+export const MAX_COLUMNS = 30;
+
+/** The last `n` of a list (all of it when it is shorter). */
+const tail = <T>(list: T[], n: number): T[] => list.slice(Math.max(0, list.length - n));
+
+/** The heatmap of a design: its runs, the table and the step rows cut to the latest `n` runs. The
+ *  ratios are those over all runs, so the first column keeps the ratio to the runs before it. */
+export function heatmapView(table: RuntimeTable, n: number = MAX_COLUMNS): { table: RuntimeTable; steps: StepRow[]; before: number } {
+  const steps = stepRows(table);
+  const before = Math.max(0, table.runs.length - n);
+  return {
+    table: { ...table, runs: tail(table.runs, n), cells: table.cells.map((row) => tail(row, n)) },
+    steps: steps.map((s) => ({ ...s, cells: tail(s.cells, n) })),
+    before,
+  };
+}
+
+/** The numbers of a design on the entry page: the wall time of all steps in the latest run and
+ *  its ratio to the median of the runs before it (the rule of the heatmap). */
+export interface DesignSummary {
+  design: string;
+  runs: number;
+  latestWall: number;
+  /** Null with fewer than `MIN_BEFORE` runs before. */
+  ratio: number | null;
+}
+
+export function designSummary(table: RuntimeTable): DesignSummary {
+  const steps = stepRows(table);
+  const totals = table.runs.map((_, j) => {
+    const cells = steps.flatMap((s) => (s.cells[j] ? [s.cells[j] as RuntimeCell] : []));
+    return cells.length === 0 ? undefined : cells.reduce((a, c) => a + c.wall, 0);
+  });
+  return {
+    design: table.design,
+    runs: table.runs.length,
+    latestWall: totals[totals.length - 1] ?? 0,
+    ratio: heatmapCells(totals)[totals.length - 1] ?? null,
+  };
+}
+
+/** The part of a design id in the address of its page: letters, digits, `.`, `_` and `-`, every other
+ *  run of characters one dash. Two designs that give one name are an error, never one page. */
+export function pageNames(designs: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const used = new Map<string, string>();
+  for (const d of designs) {
+    const name = d.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[-.]+|[-.]+$/g, "");
+    if (name === "") throw new Error(`design "${d}" has no name valid in an address`);
+    const other = used.get(name);
+    if (other !== undefined && other !== d) throw new Error(`designs "${other}" and "${d}" have the same page name "${name}"`);
+    used.set(name, d);
+    out.set(d, name);
+  }
+  return out;
+}
+
+/** The kit part of the address: the kit, or `all` for a target with no kit. */
+export const kitPage = (kit: string): string => (kit === "" ? "all" : kit.replace(/[^A-Za-z0-9._-]+/g, "-"));
+
+/** The address of the heatmap page of a design. */
+export const designHref = (kit: string, name: string): string => `/benchmarks/run-time/${kitPage(kit)}/${name}/`;
+
 /** One phase of the latest run, for the table and the scatter. */
 export interface LatestPhase extends PhaseKey, RuntimeCell {}
 
@@ -213,4 +278,25 @@ export function heatStyle(ratio: number | null): { dir: "fast" | "slow" | "even"
   const percent = Math.round(t * 60);
   if (percent === 0) return { dir: "even", percent: 0 };
   return { dir: ratio > 1 ? "slow" : "fast", percent };
+}
+
+/** The pages of the run-time benchmark: one per design with recorded phases in each kit. The
+ *  designs of a kit have distinct page names. */
+export function runtimePages<E extends { kit: string; target: Target }>(
+  entries: E[],
+): { kit: string; name: string; entry: E; design: string }[] {
+  const out: { kit: string; name: string; entry: E; design: string }[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const designs = designsWithPhases(entry.target);
+    const names = pageNames(designs);
+    for (const design of designs) {
+      const kit = kitPage(entry.kit);
+      const name = names.get(design)!;
+      if (seen.has(`${kit}/${name}`)) throw new Error(`two pages for ${kit}/${name}`);
+      seen.add(`${kit}/${name}`);
+      out.push({ kit, name, entry, design });
+    }
+  }
+  return out;
 }

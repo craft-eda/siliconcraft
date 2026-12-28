@@ -1,0 +1,10 @@
+---
+// One cell of the heatmap. A filled cell has its text once, in `title` (read as the description of
+// the cell by assistive technology and shown on hover); an empty cell has its class only.
+interface Props {
+  c: { dir: string; percent: number; title: string; text: string } | null;
+}
+const { c } = Astro.props;
+---
+
+{c ? <td class={`bench-hm-cell bench-hm-${c.dir}`} style={`--t:${c.percent}%`} title={c.title} tabindex="0">{c.text}</td> : <td class="bench-hm-none">-</td>}

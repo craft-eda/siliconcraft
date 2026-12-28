@@ -41,7 +41,7 @@ export const stageSections = (stage: string): Section[] =>
 
 /** The target of the run-time page. */
 export const RUNTIME_TARGET = "sc-pnr";
-export const RUNTIME_SECTIONS: Section[] = ["Heatmap", "Wall time against efficiency", "Table"].map(section);
+export const RUNTIME_SECTIONS: Section[] = ["Designs"].map(section);
 
 /** The id of the `details` of one step of a stage page in the tab of one kit. */
 export const stepId = (kit: string, step: string): string => `per-step-${kit === "" ? "all" : slug(kit)}-${slug(step)}`;

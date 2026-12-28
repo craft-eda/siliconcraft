@@ -1,0 +1,29 @@
+---
+// The page of one design of one kit of the run-time benchmark: heatmap, scatter and table
+// (`BenchRuntimeDesign.astro`). One page per design with recorded phases, made at build time from
+// the data, so no page grows with the number of designs. It is not in the sidebar and not in the
+// search; the entry page `benchmarks/run-time` links to it.
+import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
+import BenchRuntimeDesign from "../../../../components/BenchRuntimeDesign.astro";
+import { runtimePages } from "../../../../lib/bench-runtime.ts";
+import { kitTargets } from "../../../../lib/benchmarks.ts";
+import { RUNTIME_TARGET } from "../../../../lib/bench-sections.ts";
+
+export function getStaticPaths() {
+  return runtimePages(kitTargets(RUNTIME_TARGET)).map(({ kit, name, entry, design }) => ({
+    params: { kit, design: name },
+    props: { entry, design },
+  }));
+}
+const { entry, design } = Astro.props;
+const headings = [
+  { depth: 2, slug: "heatmap", text: "Heatmap" },
+  { depth: 2, slug: "wall-time-against-efficiency", text: "Wall time against efficiency" },
+  { depth: 2, slug: "table", text: "Table" },
+];
+---
+
+<StarlightPage frontmatter={{ title: design, description: `Wall time, CPU time and efficiency of the phases of ${design}, per run.`, pagefind: false, prev: false, next: false }} headings={headings}>
+  <p><a href="/benchmarks/run-time/">All designs</a>{entry.label !== "" ? ` (${entry.label})` : ""}</p>
+  <BenchRuntimeDesign entry={entry} design={design} />
+</StarlightPage>

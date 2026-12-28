@@ -32,7 +32,7 @@ test("the ids of the sections are the slugs of their titles, readable and stable
   );
   assert.deepEqual(
     RUNTIME_SECTIONS.map((s) => s.id),
-    ["heatmap", "wall-time-against-efficiency", "table"],
+    ["designs"],
   );
   for (const s of [...STAGE_SECTIONS, ...RUNTIME_SECTIONS]) assert.equal(s.id, slug(s.title));
   assert.equal(slug("Wall time & efficiency (s)"), "wall-time-efficiency-s");

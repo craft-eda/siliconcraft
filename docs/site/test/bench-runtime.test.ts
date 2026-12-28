@@ -3,7 +3,13 @@ import { test } from "node:test";
 import type { Row, Run, StepPhase, Target } from "../src/lib/benchmarks.ts";
 import {
   type LatestPhase,
+  MAX_COLUMNS,
+  designHref,
+  designSummary,
   designsWithPhases,
+  heatmapView,
+  pageNames,
+  runtimePages,
   efficiency,
   heatStyle,
   heatmapCells,
@@ -233,4 +239,55 @@ test("costliest takes the points with the most CPU time, largest first, ties in 
 test("stepSlots numbers the steps in order of first appearance and repeats the palette after its size", () => {
   const m = stepSlots(["a", "b", "a", "c", "d"], 3);
   assert.deepEqual([...m], [["a", 0], ["b", 1], ["c", 2], ["d", 0]]);
+});
+
+test("heatmapView keeps the latest columns and the ratios over the runs before the first one", () => {
+  const walls = [2, 2, 2, 2, 4];
+  const t = target(walls.map((w, i) => run(`r${i + 1}`, "h", [phase("opt", "optimise", w), phase("opt", "(other)", 1)])));
+  const table = runtimeTable(t, "d", short);
+  const view = heatmapView(table, 2);
+  assert.deepEqual(view.table.runs.map((r) => r.hash), ["r4", "r5"]);
+  assert.equal(view.before, 3);
+  // The first column has a ratio from the runs before it, which are not columns.
+  assert.deepEqual(view.table.cells[0]?.map((c) => c?.ratio), [1, 2]);
+  assert.deepEqual(view.steps[0]?.cells.map((c) => c?.ratio), [1, 5 / 3]);
+  assert.deepEqual(view.table.cells.map((row) => row.length), [2, 2]);
+  assert.deepEqual(view.steps.map((r) => r.cells.length), [2]);
+  // Fewer runs than the limit: all of them.
+  assert.equal(heatmapView(table).table.runs.length, 5);
+  assert.equal(heatmapView(table).before, 0);
+  assert.equal(MAX_COLUMNS, 30);
+});
+
+test("designSummary is the wall time of all steps in the latest run over the median of the runs before", () => {
+  const t = target([2, 2, 2, 6].map((w, i) => run(`r${i + 1}`, "h", [phase("a", "a", w), phase("b", "b", 1)])));
+  const s = designSummary(runtimeTable(t, "d", short));
+  assert.deepEqual(s, { design: "d", runs: 4, latestWall: 7, ratio: 7 / 3 });
+  const one = designSummary(runtimeTable(target([run("r1", "h", [phase("a", "a", 2)])]), "d", short));
+  assert.equal(one.ratio, null);
+});
+
+test("pageNames are valid in an address, and two designs with one name are an error", () => {
+  const names = pageNames(["ibex/small", "cva6 core", "a.b_c-d"]);
+  assert.deepEqual([...names.values()], ["ibex-small", "cva6-core", "a.b_c-d"]);
+  for (const n of names.values()) assert.match(n, /^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+  assert.throws(() => pageNames(["a/b", "a-b"]), /same page name "a-b"/);
+  assert.throws(() => pageNames(["//"]), /no name valid/);
+  assert.equal(designHref("asap7", "ibex-small"), "/benchmarks/run-time/asap7/ibex-small/");
+  assert.equal(designHref("", "x"), "/benchmarks/run-time/all/x/");
+});
+
+test("runtimePages lists exactly the designs with phases of each kit", () => {
+  const two = (id: string, phases: StepPhase[]): Run => {
+    const r = run(id, "h", phases);
+    return { ...r, rows: [...r.rows, { ...r.rows[0]!, design_id: "z/none", phases: [] }, { ...r.rows[0]!, design_id: "e", phases }] };
+  };
+  const a = target([two("r1", [phase("a", "a", 1)])]);
+  const pages = runtimePages([
+    { kit: "asap7", target: a },
+    { kit: "", target: a },
+  ]);
+  assert.deepEqual(pages.map((p) => `${p.kit}/${p.name}`), ["asap7/d", "asap7/e", "all/d", "all/e"]);
+  assert.deepEqual(pages.map((p) => p.design), ["d", "e", "d", "e"]);
+  assert.throws(() => runtimePages([{ kit: "x", target: a }, { kit: "x", target: a }]), /two pages for x\/d/);
 });
