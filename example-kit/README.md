@@ -58,7 +58,7 @@ The corners are tt (typical, 25 C, 1.80 V), ss (slow, 100 C, 1.60 V) and ff (fas
 | Files | Source | Commit | Licence |
 | --- | --- | --- | --- |
 | `sky130hd/` | [fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd](https://github.com/fossi-foundation/skywater-pdk-libs-sky130_fd_sc_hd) | `9cb2d7cb8ed4619094263614039a61b6b2d22a88` | Apache-2.0 |
-| `designs/ibex/src/`, `designs/ibex/variants/`, `designs/ibex/design.toml`, `designs/ibex/licences/` | [craft-eda/rtl-bench](https://github.com/craft-eda/rtl-bench), release v0.2.1 (variant `ibex.minimal`), from [lowRISC/ibex](https://github.com/lowRISC/ibex) | `efb1d83de3819f4a2602cc517a02ca9b1743d5dc` | Apache-2.0 |
+| `designs/ibex/src/`, `designs/ibex/variants/`, `designs/ibex/design.toml`, `designs/ibex/licences/` | [craft-eda/rtl-bench](https://github.com/craft-eda/rtl-bench), release v0.2.2 (variant `ibex.minimal`), from [lowRISC/ibex](https://github.com/lowRISC/ibex) | `200bfe7a816a3a9a756e0683ba3c5321cf1726f8` | Apache-2.0 |
 | everything else | the SiliconCraft repository | | Apache-2.0 |
 
 The files are unmodified. `SOURCES.toml` lists each one with its SHA-256. The licence notices of Ibex are in
