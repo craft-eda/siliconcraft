@@ -28,7 +28,7 @@ use super::antenna_repair::{AntennaRepairOut, AntennaRepairParams, run_with};
 use super::check::{RequireParam, check_design, layer_name};
 use super::diodes::{DiodesCmd, DiodesOut, DiodesParams, FillersParam};
 use super::eco::{self, RouteEcoParams, run_held};
-use sc_route::antenna::{Conflicts, HeldHops, Options};
+use sc_route::antenna::{Conflicts, HeldHops, Options, join_held};
 
 pub(super) fn add(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(RepairAntennasCmd));
@@ -157,12 +157,12 @@ impl RepairAntennasOut {
 
     /// Counts a round that was kept: its hops, the hops against other wiring, the holds
     /// released and the diodes.
-    fn add_kept(&mut self, jumpers: &AntennaRepairOut, diodes: u64, released: u64) {
+    fn add_kept(&mut self, work: &Work, released: u64) {
         self.rounds_kept += 1;
-        self.hops += jumpers.hops;
-        self.hops_forced += jumpers.hops_forced;
+        self.hops += work.hops;
+        self.hops_forced += work.hops_forced;
         self.holds_released += released;
-        self.diodes += diodes;
+        self.diodes += work.diodes;
     }
 
     /// The output of no round: the figures at the start are also the figures at the end.
@@ -343,7 +343,7 @@ impl Command<Ctx> for RepairAntennasCmd {
         .with_optional_phases(phases())
         .with_description(
             "Runs the antenna repair until no violation is left. A round is `route.antenna` (jumpers), `route.diodes` for the gates the jumpers leave, and `route.eco` for the nets that got a diode or whose pins moved with a cell; the rerouting can make a new violation, so the next round starts from a new check.\n\n\
-            Where no legal hop is left for a gate, the jumper step of a round makes a hop against the wiring of other nets (never against supply wiring, pins, obstructions or another hop) and the ECO of the round holds the metal of the hop while it moves that wiring away. After an ECO run, a net whose held metal is not whole, has a hop end with no wiring of the net below it, or has a rule violation on it, is released: its hops are no longer held, the ECO runs again, and the net takes no such hop in the rounds after (`RTE0079`), so its gates go to the diodes in a later round. A round that made such a hop and whose ECO refuses the wiring, or that is stalled or rejected, or that ends with a hold that failed, is taken back and runs again with legal hops only, as do the rounds after it (`RTE0080`), which is the step with no hold.\n\n\
+            Where no legal hop is left for a gate, the jumper step of a round makes a hop against the wiring of other nets (never against supply wiring, pins, obstructions or another hop) and the ECO of the round holds the metal of the hop while it moves that wiring away. After an ECO run, a net whose held metal is not whole, has a hop end with no wiring of the net below it, or has a rule violation on it, is released: its hops are no longer held, the ECO runs again, and the net takes no such hop in the rounds after (`RTE0079`), so its gates go to the diodes in a later round. The hops of the rounds kept stay held in the ECO of every round after them, so the rerouting of a neighbour does not take them away. A round that ends with violations that did not fall gets up to two more passes (jumpers, diodes, ECO) on the design it left, because the rerouting of a pass can make a violation on a net it moved, and it is judged after them. A round that made such a hop and whose ECO refuses the wiring, or that is stalled or rejected, or that ends with a hold that failed, is taken back and runs again with legal hops only, as do the rounds after it (`RTE0080`), which is the step with no hold.\n\n\
 The rounds end at the first of: `clean` (the check finds no violation), `no_fix` (a round has no hop and no diode: the gates left cannot be fixed), `stalled` (a round did not lower the number of violations; it is taken back), `rejected` (a round left more rule violations than there were or left a net open; it is taken back) and `rounds` (`max_rounds` rounds were kept). A round that is taken back is undone completely, so the design at the end has no more rule violations than at the start, no open net that the ECO could not close, and no more antenna violations. `require` is `clean` (violations left are an error, `RTE0076`, the design is the legal one above) or `report`. A design with open nets at the start is left as it is when a round needs the ECO: the ECO leaves them open and the round is taken back. A step that fails for any reason, `require = clean` included, takes back every round and changes nothing.\n\n\
             The output lists for each round the violations by layer before and after, the hops, diodes, cells moved, nets routed again, rule violations, open nets, wire length and vias, and in total the change in wire length, vias, cell instances and cell area. The knobs of `route.detailed` apply to the ECO. The rounds run on the commands' own parallel parts, so the result is the same at any thread count.",
         )
@@ -477,13 +477,16 @@ struct EcoRan {
 /// each run. A run that leaves held metal open or in violation releases the hold of those nets
 /// (they leave `hops`) and the next run is without them; at most `RELEASE_PASSES` runs follow a
 /// release, so a round with no hold runs the ECO at most `ECO_PASSES` times. A hold that fails
-/// when no release is left is `unresolved`. `rules` is the count of the rule violations before
-/// the change: one definition with the judgement of the round.
+/// when no release is left and is a net of `fresh` (the nets, ascending, that got a hop in this
+/// round: the hops of the rounds before are held as well, and a hold of theirs that fails is
+/// no cause to take the hops of this round back) is `unresolved`. `rules` is the count of the
+/// rule violations before the change: one definition with the judgement of the round.
 fn eco_passes(
     ctx: &mut Ctx,
     eco: &mut EcoStep<'_>,
     rules: u64,
     hops: &mut Vec<HeldHops>,
+    fresh: &[u32],
 ) -> Result<EcoRan, Diagnostic> {
     let (mut total, mut plain, mut releases) = (0, 0, 0);
     let mut dropped: Vec<u32> = Vec::new();
@@ -511,17 +514,50 @@ fn eco_passes(
             return Ok(EcoRan {
                 figures,
                 released: dropped,
-                unresolved: !failed.is_empty(),
+                unresolved: failed.iter().any(|n| fresh.binary_search(n).is_ok()),
             });
         }
     }
 }
 
+/// What the jumper and diode steps of a round did.
+#[derive(Clone, Debug, Default)]
+struct Work {
+    hops: u64,
+    hops_forced: u64,
+    diodes: u64,
+    cells_moved: u64,
+    gates_left: BTreeMap<String, u64>,
+}
+
+impl Work {
+    fn of(jumpers: &AntennaRepairOut, diodes: &DiodesOut) -> Work {
+        Work {
+            hops: jumpers.hops,
+            hops_forced: jumpers.hops_forced,
+            diodes: diodes.diodes,
+            cells_moved: diodes.cells_moved,
+            gates_left: diodes.gates_left.clone(),
+        }
+    }
+
+    /// The work of a later pass of the round added: the gates left are those of the last pass.
+    fn then(&mut self, later: Work) {
+        self.hops += later.hops;
+        self.hops_forced += later.hops_forced;
+        self.diodes += later.diodes;
+        self.cells_moved += later.cells_moved;
+        self.gates_left = later.gates_left;
+    }
+}
+
 /// What the commands of one round gave and how the round stands.
 struct Attempt {
-    jumpers: AntennaRepairOut,
-    diodes: DiodesOut,
+    work: Work,
     eco: Option<EcoRan>,
+    /// The hops held at the end of the round, those of the rounds before included: the hops of
+    /// the nets whose hold was not released.
+    held: Vec<HeldHops>,
     changed: bool,
     rules_after: u64,
     opens: u64,
@@ -539,24 +575,150 @@ struct Before<'a> {
     left_over: u64,
 }
 
-/// Runs the three commands of a round in order and judges it. The hops that conflict with
-/// other wiring (`conflicts`) are held by the ECO; the nets in `avoid` (their hold was released
-/// in an earlier round) take no such hop.
+/// The most passes that follow the first of a round: a pass that is judged stalled (the
+/// violations did not fall) runs again on the design it left, because the ECO of a pass can
+/// make a new violation with the rerouting of a neighbour, and the gates of such a net are
+/// planned like any other.
+const SETTLE_PASSES: u32 = 2;
+
+/// True when the round stands stalled after a pass and may be the better for another: it changed
+/// the design, left no net open and no more rule violations than the round started with, and
+/// still has violations.
+fn settle_wanted(a: &Attempt) -> bool {
+    a.changed && a.total_after > 0 && a.cause.as_ref().is_some_and(|c| c.0 == "stalled")
+}
+
+impl Attempt {
+    /// The record of the round, not kept yet: `before` violations and the `layers` of the change.
+    fn round_out(&self, round: u32, before: u64, layers: Vec<RoundLayer>) -> RoundOut {
+        let released = self.eco.as_ref().map_or(0, |e| e.released.len());
+        RoundOut {
+            name: round.to_string(),
+            kept: false,
+            violations_before: before,
+            violations_after: self.total_after,
+            layers,
+            hops: self.work.hops,
+            hops_forced: self.work.hops_forced,
+            holds_released: released as u64,
+            diodes: self.work.diodes,
+            cells_moved: self.work.cells_moved,
+            nets_rerouted: self.rerouted,
+            rule_violations: self.rules_after,
+            opens: self.opens,
+            wire_dbu: self.totals.wire_dbu,
+            vias: self.totals.vias,
+            gates_left: self.work.gates_left.clone(),
+        }
+    }
+
+    /// The round after a later pass `n` that was run on the design this one left: the work and
+    /// the nets routed again add up, the figures at the end are those of `n`, and the round is
+    /// judged again against the figures before it.
+    fn then(mut self, n: Attempt, before: &Before<'_>) -> Attempt {
+        self.work.then(n.work);
+        self.eco = match (self.eco, n.eco) {
+            (Some(x), Some(y)) => {
+                let mut released = x.released;
+                released.extend(y.released);
+                released.sort_unstable();
+                released.dedup();
+                Some(EcoRan {
+                    figures: (y.figures.0, y.figures.1, x.figures.2 + y.figures.2),
+                    released,
+                    unresolved: x.unresolved || y.unresolved,
+                })
+            }
+            (x, y) => x.or(y),
+        };
+        self.held = n.held;
+        self.rules_after = n.rules_after;
+        self.opens = n.opens;
+        self.rerouted += n.rerouted;
+        self.after = n.after;
+        self.total_after = n.total_after;
+        self.totals = n.totals;
+        self.cause = judge(
+            true,
+            self.opens,
+            self.rules_after,
+            before.rules,
+            self.total_after,
+            before.left_over,
+        );
+        self
+    }
+}
+
+/// The passes of a round: the first, then at most `SETTLE_PASSES` more while the round stands
+/// stalled. A later pass that changes nothing, is rejected or does not lower the violations is
+/// taken back alone; the round stays as the pass before it left it.
 fn attempt(
     ctx: &mut Ctx,
     p: &RepairAntennasParams,
     eco: &mut EcoStep<'_>,
     before: &Before<'_>,
-    (conflicts, avoid): (Conflicts, &[u32]),
+    (conflicts, avoid, carried): (Conflicts, &[u32], &[HeldHops]),
 ) -> Result<Attempt, Diagnostic> {
-    let (jumpers, mut hops) = run_with(
+    let mut a = pass(ctx, p, eco, before, (conflicts, avoid, carried))?;
+    for _ in 0..SETTLE_PASSES {
+        if !settle_wanted(&a) {
+            break;
+        }
+        let mut avoid_now: Vec<u32> = avoid.to_vec();
+        avoid_now.extend(a.eco.iter().flat_map(|e| e.released.iter().copied()));
+        avoid_now.sort_unstable();
+        avoid_now.dedup();
+        let mark = ctx.db.mark();
+        let next = Before {
+            libs: before.libs,
+            rules: a.rules_after,
+            left_over: a.total_after,
+        };
+        match pass(ctx, p, eco, &next, (conflicts, &avoid_now, &a.held)) {
+            Ok(n) if n.changed && n.cause.is_none() => {
+                ctx.db.release_mark(mark).map_err(Diagnostic::from)?;
+                a = a.then(n, before);
+            }
+            Ok(_) => {
+                ctx.db.back_to(mark).map_err(Diagnostic::from)?;
+                break;
+            }
+            Err(e) if is_eco_refusal(&e) => {
+                ctx.db.back_to(mark).map_err(Diagnostic::from)?;
+                break;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(a)
+}
+
+/// Runs the three commands of one pass in order and judges it against `before`. The hops that
+/// conflict with other wiring (`conflicts`) are held by the ECO together with the hops `carried`
+/// from the rounds and passes before; the nets in `avoid` (their hold was released) take no
+/// such hop.
+fn pass(
+    ctx: &mut Ctx,
+    p: &RepairAntennasParams,
+    eco: &mut EcoStep<'_>,
+    before: &Before<'_>,
+    (conflicts, avoid, carried): (Conflicts, &[u32], &[HeldHops]),
+) -> Result<Attempt, Diagnostic> {
+    let (jumpers, fresh) = run_with(
         ctx,
         &AntennaRepairParams {
             require: RequireParam::Report,
             left_out: None,
         },
-        &Options { conflicts, avoid },
+        &Options {
+            conflicts,
+            avoid,
+            carried,
+        },
     )?;
+    let fresh_nets: Vec<u32> = fresh.iter().map(|h| h.net).collect();
+    let mut hops = join_held(carried, fresh);
     let diodes = DiodesCmd.run(
         ctx,
         DiodesParams {
@@ -568,7 +730,7 @@ fn attempt(
         },
     )?;
     let ran = if diodes.diodes > 0 || diodes.cells_moved > 0 || jumpers.hops_forced > 0 {
-        Some(eco_passes(ctx, eco, before.rules, &mut hops)?)
+        Some(eco_passes(ctx, eco, before.rules, &mut hops, &fresh_nets)?)
     } else {
         None
     };
@@ -593,9 +755,9 @@ fn attempt(
         before.left_over,
     );
     Ok(Attempt {
-        jumpers,
-        diodes,
+        work: Work::of(&jumpers, &diodes),
         eco: ran,
+        held: hops,
         changed,
         rules_after,
         opens,
@@ -625,7 +787,7 @@ fn fallback_reason(a: &Result<Attempt, Diagnostic>) -> Option<String> {
             e.code().as_str()
         )),
         Ok(a) => hop_fallback(
-            a.jumpers.hops_forced,
+            a.work.hops_forced,
             a.cause.as_ref().map(|c| c.1.as_str()),
             a.eco.as_ref().is_some_and(|e| e.unresolved),
         ),
@@ -759,6 +921,8 @@ fn rounds(
     // The nets whose held hops were released in a round kept: they take no hop that conflicts
     // with other wiring in the rounds after it, so their gates go to the diodes.
     let mut avoid: Vec<u32> = Vec::new();
+    // The hops of the rounds kept, by net: every later ECO holds them.
+    let mut carried: Vec<HeldHops> = Vec::new();
     // Hops against other wiring are on until a round that made one cannot stay.
     let mut conflicts = Conflicts::Wiring;
     for round in 1..=p.max_rounds {
@@ -773,7 +937,7 @@ fn rounds(
                 rules,
                 left_over,
             };
-            let a = attempt(ctx, p, eco, &before, (conflicts, &avoid));
+            let a = attempt(ctx, p, eco, &before, (conflicts, &avoid, &carried));
             match fallback_reason(&a).filter(|_| conflicts == Conflicts::Wiring) {
                 Some(why) => {
                     ctx.db.back_to(mark).map_err(Diagnostic::from)?;
@@ -785,24 +949,7 @@ fn rounds(
         };
         let released: &[u32] = a.eco.as_ref().map_or(&[], |e| &e.released);
         note_released(ctx, round, released);
-        let mut ro = RoundOut {
-            name: round.to_string(),
-            kept: false,
-            violations_before: left_over,
-            violations_after: a.total_after,
-            layers: layers_of(&libs, &counts, &a.after),
-            hops: a.jumpers.hops,
-            hops_forced: a.jumpers.hops_forced,
-            holds_released: released.len() as u64,
-            diodes: a.diodes.diodes,
-            cells_moved: a.diodes.cells_moved,
-            nets_rerouted: a.rerouted,
-            rule_violations: a.rules_after,
-            opens: a.opens,
-            wire_dbu: a.totals.wire_dbu,
-            vias: a.totals.vias,
-            gates_left: a.diodes.gates_left.clone(),
-        };
+        let mut ro = a.round_out(round, left_over, layers_of(&libs, &counts, &a.after));
         if !a.changed {
             // Nothing to take back: the round did nothing.
             ctx.db.back_to(mark).map_err(Diagnostic::from)?;
@@ -827,7 +974,8 @@ fn rounds(
         ctx.db.release_mark(mark).map_err(Diagnostic::from)?;
         ro.kept = true;
         out.rounds.push(ro);
-        out.add_kept(&a.jumpers, a.diodes.diodes, released.len() as u64);
+        out.add_kept(&a.work, released.len() as u64);
+        carried = a.held;
         avoid.extend(released);
         avoid.sort_unstable();
         avoid.dedup();
@@ -911,6 +1059,7 @@ mod tests {
             },
             0,
             &mut hops,
+            nets,
         )
         .unwrap();
         (held, ran, hops.iter().map(|h| h.net).collect())

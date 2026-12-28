@@ -302,11 +302,11 @@ fn fallback_after(how: impl Fn(&mut sc_kernel::Ctx, u64) -> Result<EcoFigures, D
     // diode. The scripted ECO does not route the diode, so that round is stalled as the step
     // with no hold ends in the same design (`RTE0075`), and its design is the one at the start.
     assert_eq!(calls[0], 1, "{calls:?} {out:?}");
-    assert_eq!(calls.last(), Some(&0), "{calls:?} {out:?}");
-    assert!(
-        calls[..calls.len() - 1].iter().all(|&n| n == 1),
-        "{calls:?}"
-    );
+    // The run with no hop can have a pass more (the diode, which the scripted ECO does not route,
+    // leaves the round stalled and the pass after it changes nothing more).
+    let held = calls.iter().take_while(|&&n| n == 1).count();
+    assert!(held >= 1 && held < calls.len(), "{calls:?} {out:?}");
+    assert!(calls[held..].iter().all(|&n| n == 0), "{calls:?}");
     assert_eq!(out.hops_forced, 0, "{out:?}");
     assert_eq!(out.rounds.len(), 1, "{out:?}");
     assert_eq!(
@@ -446,4 +446,63 @@ fn the_rounds_with_hops_against_other_wiring_are_the_same_at_one_two_and_eight_t
     let one = at(1);
     assert_eq!(one, at(2));
     assert_eq!(one, at(8));
+}
+
+#[test]
+fn a_round_whose_eco_undoes_a_hop_plans_the_gate_again_on_the_design_it_left() {
+    // The first ECO takes the hop away (as the rerouting of a net can), so the round stands
+    // stalled. The next pass of the round plans the gate again and its ECO is fine: the round is
+    // kept with no fall back to legal hops.
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ready(&blocked(), dir.path(), Kit::Area);
+    let mut calls: Vec<usize> = Vec::new();
+    let out = run_scripted(&mut ctx, 3, &mut |c, allowed, hops| {
+        calls.push(hops.len());
+        if calls.len() == 1 {
+            c.db.undo().unwrap();
+        }
+        fine(allowed)
+    })
+    .unwrap();
+    assert_eq!(calls, [1, 1], "{out:?}");
+    assert_eq!(
+        (out.stop.as_str(), out.rounds.len(), out.rounds_kept),
+        ("clean", 1, 1),
+        "{out:?}"
+    );
+    assert_eq!((out.hops_forced, out.violations_after), (2, 0), "{out:?}");
+    let codes = codes(&mut ctx);
+    assert_eq!(count(&codes, "RTE0080"), 0, "{codes:?}");
+    assert_eq!(count(&codes, "RTE0075"), 0, "{codes:?}");
+}
+
+/// `blocked()` with a wire of 300 microns on `met5` on net `b` as well: no hop goes up from it,
+/// so the gate of `b` needs a diode, which the scripted ECO does not route, and the violation of
+/// `b` stays while the hop of `a` is kept.
+fn blocked_and_top() -> String {
+    let t = blocked().replace(
+        "      NEW met2 ( 4370 22100 ) M2M3_PR\n",
+        "      NEW met2 ( 4370 22100 ) M2M3_PR\n      NEW met3 ( 4370 22100 ) M3M4_PR\n      NEW met4 ( 4370 22100 ) M4M5_PR\n      NEW met5 ( 4370 22100 ) ( 300000 * )\n",
+    );
+    assert_ne!(t, blocked());
+    t
+}
+
+#[test]
+fn the_hops_of_a_round_kept_are_held_by_the_eco_of_the_rounds_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ready(&blocked_and_top(), dir.path(), Kit::Area);
+    let mut calls: Vec<Vec<u32>> = Vec::new();
+    let out = run_scripted(&mut ctx, 3, &mut |_, allowed, hops| {
+        calls.push(hops.iter().map(|h| h.net).collect());
+        fine(allowed)
+    })
+    .unwrap();
+    assert!(out.rounds[0].kept, "{out:?}");
+    assert_eq!(out.rounds[0].hops_forced, 1, "{out:?}");
+    // The first round made the hop of one net and holds it; the second made none and holds it
+    // still, so the router does not take it away with the nets it moves for a diode.
+    assert!(calls.len() >= 2, "{calls:?} {out:?}");
+    assert_eq!(calls[0].len(), 1, "{calls:?}");
+    assert_eq!(calls[1], calls[0], "{calls:?} {out:?}");
 }
