@@ -26,6 +26,9 @@
     reason = "ratchet in xtask/ratchet.toml: make the item pub(crate) or re-export it"
 )]
 
+pub mod annot;
+#[cfg(test)]
+mod annot_tests;
 pub mod boundary;
 pub mod build;
 pub mod checks;
@@ -62,6 +65,7 @@ pub mod types;
 pub mod view;
 pub mod wire;
 
+pub use annot::{ClockSinkKey, Entry, Kind, LATENCY_ANNOTATIONS, LatencyAnnotations, Writer};
 pub use boundary::{
     BlockConstraints, Boundary, BoundarySeeds, ClockSig, Exchange, MAX_ROUNDS, PortTimes, Seeding,
     SinkFanout, Through, block_constraints, block_constraints_within, block_rule_constraints,

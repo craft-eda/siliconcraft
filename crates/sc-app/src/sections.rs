@@ -39,6 +39,7 @@ pub fn section_registry() -> SectionRegistry {
         &sc_synth::LIT_NETS,
         &sc_synth::SEQ_RELATIONS,
         &sc_synth::TOPS,
+        &sc_timing::LATENCY_ANNOTATIONS,
         &sc_word::UNDEF_RECORDS,
     ] {
         reg.register(def)
@@ -73,6 +74,7 @@ mod tests {
                 "equiv_record",
                 "groute",
                 "hier",
+                "latency_annotations",
                 "lit_nets",
                 "pdn",
                 "pin_rules",

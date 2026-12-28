@@ -23,6 +23,7 @@
 //! | `io_latency` with a reference pin | the entry at the pin | forward pass of the input port, check again the output port |
 //! | `value_notes`, fallback counts | the flags, the insertion, `found` | `Timer::mark_nets` makes the notes again |
 //! | `source_latency` | `insertion`, `prop_clock` | stale, `FullCause::ClockInsertion` |
+//! | `checks::network_latency` at a pin, ideal | the latency annotation of the pin | the rule of the table, for the pin (`incr/annot_sync.rs`) |
 //!
 //! The notes of the clock times are made again by `Timer::mark_nets` for every edit of a net of
 //! a propagated clock: the pins of such a net are not marked there, and a fallback of the wire
@@ -332,8 +333,6 @@ impl Timer {
     /// again (the table of the module comment). A read of the timer only; the work is the
     /// changed entries and, for each, its fan-out of cut cell arcs and check arcs.
     pub(crate) fn clock_marks(&self, delta: &ClockDelta) -> ClockMarks {
-        let g = &self.graph;
-        let mut m = ClockMarks::default();
         let reach: BTreeSet<u32> = delta
             .reach
             .iter()
@@ -344,13 +343,29 @@ impl Timer {
             .iter()
             .map(|&i| self.clk.starts[i as usize].0.0)
             .collect();
+        self.marks_of_pins(&reach, &starts, &delta.found)
+    }
+
+    /// What the readers of the clock times at the vertices `reach` (members of the clock
+    /// network) and `starts` (pins where a clock starts as data), and of the findings at
+    /// `found`, must compute again: the rule of the table of the module comment, for the
+    /// vertices instead of for the entries. A change of a latency annotation at a pin marks the
+    /// same readers as a change of the propagated value there.
+    pub(crate) fn marks_of_pins(
+        &self,
+        reach: &BTreeSet<u32>,
+        starts: &BTreeSet<u32>,
+        found: &[u32],
+    ) -> ClockMarks {
+        let g = &self.graph;
+        let mut m = ClockMarks::default();
         if !fault!(ClockNoMember) {
-            m.fwd.extend(reach.iter().chain(&delta.found));
+            m.fwd.extend(reach.iter().chain(found));
         }
         if !fault!(ClockNoStart) {
             m.fwd.extend(starts.iter());
         }
-        for &v in &reach {
+        for &v in reach {
             for &a in g.fanout.row(v as usize) {
                 let ai = a.0 as usize;
                 if g.arcs.disabled[ai] {

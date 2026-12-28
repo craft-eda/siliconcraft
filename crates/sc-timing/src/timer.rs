@@ -233,6 +233,13 @@ pub struct Timer {
     pub(crate) density_made: bool,
     /// The diagnostics of the last build.
     pub(crate) build_notes: Vec<Diagnostic>,
+    /// How many of the last notes of `build_notes` are those of the latency annotations that
+    /// were left out ([`crate::annot`]); they stay at the end, whatever the other notes do.
+    pub(crate) annot_notes: usize,
+    /// The numbers of entries left out, for a pin and for a clock, as the notes say.
+    pub(crate) annot_gone: (usize, usize),
+    /// The table the annotations were resolved from (`incr::annot_sync::table_arc`).
+    pub(crate) annot_table: Option<std::sync::Arc<dyn sc_db::Extension>>,
     /// The notes of `build_notes` that the resolution made: the resolution's own, those of the
     /// trace of the clock network and the through-clock-pin notes ([`resolution_notes`]).
     pub(crate) notes_res: Range<usize>,
@@ -1496,6 +1503,16 @@ impl Timer {
             sv.push(ScenarioState::new(lib_k, loads_k, &graph));
         }
         drop(phase);
+        // The latency annotations of the design, resolved to vertices. Their notes are the last
+        // of the build notes (`annot_notes`).
+        let annot = crate::annot::resolve(&annot_table(&*src), &*src, &graph, &res);
+        res.lat_index.set_annotations(annot.rows.clone());
+        let annot_table = src
+            .as_netlist()
+            .and_then(|nl| crate::incr::table_arc(nl.design()));
+        let annot_notes = annot.notes();
+        let annot_count = annot_notes.len();
+        diags.extend(annot_notes);
         let timer = Timer {
             src,
             scenarios: views.scenarios.clone(),
@@ -1564,6 +1581,9 @@ impl Timer {
             place_at,
             density_made: false,
             build_notes: diags.clone(),
+            annot_notes: annot_count,
+            annot_gone: (annot.pin_gone.len(), annot.clock_gone.len()),
+            annot_table,
             notes_res,
             notes_loose,
             loose_noted,
@@ -2540,33 +2560,7 @@ impl Timer {
     /// [`Timer::port_vertex`], which make no map. Another source is scanned.
     #[must_use]
     pub fn vertex(&self, name: &str) -> Option<VertexId> {
-        let names = self.src.names();
-        if self.src.as_netlist().is_some() {
-            let objects = self.src.objects();
-            let pattern = sc_text::glob::Pattern::parse(&crate::cons::escape(name));
-            let mut best: Option<u32> = None;
-            for k in [QueryKind::Pin, QueryKind::Port] {
-                let mut budget = u64::MAX;
-                for o in objects.find(k, &pattern, &mut budget).ok()? {
-                    let (ObjRef::Pin(p) | ObjRef::Port(p)) = o else {
-                        continue;
-                    };
-                    // The bits of a vector port are also found by the name of the vector;
-                    // a vertex has one name, that of the bit.
-                    if let Some(v) = self.graph.vertex(p)
-                        && names.pin(p) == name
-                    {
-                        best = Some(best.map_or(v, |b| b.min(v)));
-                    }
-                }
-            }
-            return best.map(VertexId);
-        }
-        self.graph
-            .vertex_src
-            .iter()
-            .position(|&p| p != NO_PIN && names.pin(p) == name)
-            .map(|v| VertexId(u32::try_from(v).unwrap_or(NONE)))
+        vertex_by_name(&*self.src, &self.graph, name)
     }
 
     /// The vertex of database pin `pin` of a leaf cell, by its ID: one array read, no name
@@ -3396,3 +3390,53 @@ mod drc_tests;
 #[cfg(test)]
 #[path = "wave_model_tests.rs"]
 pub(crate) mod wave_model_tests;
+
+/// The vertex named `name` in `graph` as `src` names its pins and ports: the lookup of
+/// [`Timer::vertex`], which the resolution of the latency annotations also runs at a build, when
+/// there is no timer yet.
+pub(crate) fn vertex_by_name(
+    src: &dyn crate::source::TimingSource,
+    graph: &Graph,
+    name: &str,
+) -> Option<VertexId> {
+    let names = src.names();
+    if src.as_netlist().is_some() {
+        let objects = src.objects();
+        let pattern = sc_text::glob::Pattern::parse(&crate::cons::escape(name));
+        let mut best: Option<u32> = None;
+        for k in [QueryKind::Pin, QueryKind::Port] {
+            let mut budget = u64::MAX;
+            for o in objects.find(k, &pattern, &mut budget).ok()? {
+                let (ObjRef::Pin(p) | ObjRef::Port(p)) = o else {
+                    continue;
+                };
+                // The bits of a vector port are also found by the name of the vector;
+                // a vertex has one name, that of the bit.
+                if let Some(v) = graph.vertex(p)
+                    && names.pin(p) == name
+                {
+                    best = Some(best.map_or(v, |b| b.min(v)));
+                }
+            }
+        }
+        return best.map(VertexId);
+    }
+    graph
+        .vertex_src
+        .iter()
+        .position(|&p| p != NO_PIN && names.pin(p) == name)
+        .map(|v| VertexId(u32::try_from(v).unwrap_or(NONE)))
+}
+
+/// The latency annotations of the design a netlist source times; none for another source.
+pub(crate) fn annot_table(
+    src: &dyn crate::source::TimingSource,
+) -> crate::annot::LatencyAnnotations {
+    src.as_netlist()
+        .and_then(|nl| {
+            nl.design()
+                .ext::<crate::annot::LatencyAnnotations>(&crate::annot::LATENCY_ANNOTATIONS)
+                .cloned()
+        })
+        .unwrap_or_default()
+}

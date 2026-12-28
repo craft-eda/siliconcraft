@@ -58,6 +58,8 @@ use crate::types::{El, Rf, TagId, VertexId};
 use sc_steiner::Lut;
 use std::sync::Arc;
 
+mod annot_sync;
+pub(crate) use annot_sync::table_arc;
 pub(crate) mod clock_diff;
 pub mod cone;
 #[cfg(test)]
@@ -214,6 +216,11 @@ pub struct IncrStats {
     /// (`incr::clock_diff`): the clock pre-pass ran again, the entries were compared with the
     /// old ones and the readers of the entries that changed were marked.
     pub clock_refreshes: u64,
+    /// Syncs that changed the rows of the latency annotations (`incr::annot_sync`) and marked
+    /// the readers of the pins.
+    pub annot_updates: u64,
+    /// The vertices and endpoints those syncs marked, summed over the scenarios.
+    pub annot_marks: u64,
     /// The vertices and endpoints those refreshes marked, summed over the scenarios.
     pub clock_marks: u64,
     /// Refreshes that found the insertion delay of a generated clock or which clocks are
@@ -547,6 +554,7 @@ impl Timer {
                     self.port_nets.patch(old, &snap.design, &local.ports);
                 }
                 if why.is_none() {
+                    self.sync_annotations_for(&snap.design, &local, job)?;
                     self.refresh_para(placement, para, job)?;
                     // Before any value is read or compared: no reader sees clock times that are
                     // out of date while the values are not stale.
@@ -2527,6 +2535,31 @@ impl Timer {
             if let Some(m) = self.clock_difference(&fresh, s) {
                 return Err(Diagnostic::new(crate::codes::CLOCK_MISMATCH, m));
             }
+        }
+        let held = |t: &Timer| {
+            let mut rows: Vec<(String, String, u8, u8, u64)> = t
+                .res
+                .lat_index
+                .annotations()
+                .iter()
+                .map(|r| {
+                    (
+                        t.name(r.vertex),
+                        t.res.clocks[r.clock.0 as usize].name.clone(),
+                        r.rf as u8,
+                        r.el as u8,
+                        r.value.to_bits(),
+                    )
+                })
+                .collect();
+            rows.sort();
+            rows
+        };
+        if held(self) != held(&fresh) {
+            return Err(Diagnostic::new(
+                CACHE_MISMATCH,
+                "the resolved latency annotations differ from those of a fresh build".to_owned(),
+            ));
         }
         if let Some(nl) = self.src.as_netlist()
             && self.port_nets != crate::incr::dirty::PortIndex::new(nl.design())

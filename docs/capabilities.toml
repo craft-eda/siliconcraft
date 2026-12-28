@@ -1264,6 +1264,16 @@ issues = [121, 775, 746]
 note = "`set_propagated_clock` times a clock through its network with latency and slew, and `timing.clocks` does the same for every clock (by default once the design has a clock tree record), and `timing.clock_latency` and `timing.clock_skew` report them; common path pessimism is not removed."
 
 [[capability]]
+docs = "design/cts/timer-requirements"
+name = "Latency annotations at clock sink pins"
+need = "The clock arrival expected at a clock gate before the clock tree exists, stored in the design and read by the timer without a constraint change"
+reference = "none"
+status = "in-progress"
+issues = [743]
+own = true
+note = "A checkpointed table of absolute network latencies by pin, clock, edge and early or late, with the writer of each entry, is read by the timer after the propagated value and before the latency of the constraints; a change is a local update; entries whose pin or clock is gone are left out with a note. No command writes the table yet."
+
+[[capability]]
 guide = "preparing/timing-constraints#input-and-output-delays"
 name = "Clock latency of I/O delays"
 need = "I/O delays relative to ideal, propagated and virtual clocks, with the latency inclusion flags and a reference pin, and a latency at the ports after clock tree synthesis"

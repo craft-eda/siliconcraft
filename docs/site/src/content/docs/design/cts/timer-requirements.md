@@ -33,7 +33,7 @@ flowchart TD
 | T1 | Time the clock network from each clock source: delay through clock buffers, inverters, gates and clock wires, per clock pin, per edge, early and late, in a clock pre-pass before the data pass (C0-D1). Each clock is `ideal` or `propagated`; `set_propagated_clock` on clocks, ports and pins is supported [@sdc22, p. 23]; the knob `timing.clocks` (`sdc`, `propagated` or `ideal`; default `sdc`) forces the mode (C0-D2) | Done: the clock pre-pass, `set_propagated_clock` on clocks, ports and pins, and the knob |
 | T2 | Propagate slew to clock pins and use it in clock-to-output arcs and in setup and hold tables; support `set_clock_transition` for ideal clocks (C0-D4) | The propagated slew feeds the clock-to-output arcs and the check tables; an ideal clock has the slew of its `set_clock_transition` at its register clock pins (per edge and per `-min` or `-max`), 0 without one; a propagated clock ignores the command |
 | T3 | Replace the network latency of a propagated clock by the propagated delay and keep its source latency [@bc09, section 7.2, p. 189]; take the propagated delay of the master to the generated clock's source pin as the segment that a generated clock's source latency models [@bc09, section 7.3, p. 200] (C0-D3) | Done, with the notes `TIM0286` and `TIM0287` for the latencies the constraints give and the propagated delay replaces |
-| T4 | Keep a latency annotation table with two kinds, `Absolute` and `Offset`, per `ClockSinkKey`, clock, edge and early or late, that commands set without rewriting the constraints (C0-D5) | Only SDC `set_clock_latency` on pins |
+| T4 | Keep a latency annotation table per `ClockSinkKey`, clock, edge and early or late, that commands set without rewriting the constraints (C0-D5) | The table `LatencyAnnotations` (extension `latency_annotations`, kind `Absolute`, the writer of each entry) is in the checkpoint; the timer reads it at a pin after the propagated value and before the SDC latency of the pin; a change is a local update; entries with no pin or no clock are left out with `TIM0289` and `TIM0290`. No command writes it yet |
 | T5 | Take the RC tree of each net from a per-net wire source (`NetWireSource`): Steiner trees on clock nets as on data nets, then the stored embedding of a net listed in `ctree`, then a global route (C0-D6) | `timing.wire = steiner` builds its own tree per net, on the nets of a propagated clock too, and the SPEF writer emits those; there is no per-net source trait and an ideal clock net has no tree |
 | T6 | Report design-rule checks (transition, capacitance, fan-out) over all nets or clock nets only, with the clock-path limits of SDC `set_max_transition -clock_path`; `set_max_transition` and `set_max_capacitance` are supported | Limits are in the compiled library; no check is reported; the SDC commands are ignored with a note |
 | T7 | Patch the clock network on an edit inside it (a buffer or inverter added or removed, a resize, a move) and update arrivals forward from the edit; a rebuild stays the fallback with its counter (C0-D7) | Any change of the clock network rebuilds the timer; nets of the ideal clock network are skipped by the local update, and an edit on a net of a propagated clock makes the values stale (`IncrStats::clock_updates`): a read of a value runs a full update, a read of the clock alone runs the clock pre-pass (`Timer::clock_pin_times_alone`) |
@@ -96,18 +96,24 @@ The reference timer reads the two commands in order instead: a `set_clock_latenc
 
 **What would change it.** The ideal clock slew default of OpenSTA at the pinned commit is not 0.
 
-### C0-D5 Latency annotation kinds
+### C0-D5 Latency annotations
 
-**Decision.** The latency annotation table (`LatencyAnnotations`, a checkpointed extension in the step hash) has two kinds per key `(ClockSinkKey, clock, rf, el)`, and each entry records its writer (`estimate`, `schedule`, `user`):
+**Decision.** The latency annotation table (`LatencyAnnotations`, a checkpointed extension in the step hash, defined in `sc-timing`) holds one entry per key `(ClockSinkKey, clock, rf, el)`. `ClockSinkKey` is the instance path from the top and the pin name, as text, so a key survives `design.uniquify`, compaction and every edit that keeps the names. Each entry records its writer (`estimate`, `schedule`, `user`) and has a kind. The one kind, `Absolute`, is the network latency at the pin in ps. The stored form has a kind column, so a second kind is a new value of it and no new layout.
 
-- `Absolute` is the zero-offset latency: what the sink sees on a tree with no useful skew. `cts.annotate`, macro clock pins and block clock ports write it. When `cts.annotate` stores the estimate of a tree built to offsets, it stores the estimate minus the sink's `Offset`, so a target miss folds into `Absolute` and the offset is never counted twice.
-- `Offset` is the useful-skew target that `cts.schedule` writes.
+The latency of a pin is, in this order:
 
-In ideal mode the latency of a sink is (`Absolute`, else the SDC pin latency, else the SDC clock network latency) plus `Offset`, plus the source latency. In propagated mode it is the propagated value; the `Offset` is then read only by `cts.build` and `cts.refine` as a target and by `timing.clock_latency` as "target and actual". A change of an entry is a local update: the launch cone of the sink and its capture checks.
+1. the propagated value, where the clock is propagated at the pin;
+2. the annotation of the pin for the clock, edge and kind;
+3. the latency of the SDC command on the pin (the last matching command);
+4. the latency of the SDC command on the clock;
 
-**Evidence.** With one absolute value per key, `cts.annotate` and `cts.schedule` overwrite each other. Writing SDC `set_clock_latency` is a constraint change, which rebuilds the timer (see [Incremental timing](/design/timing/incremental-timing/)). Scheduling before the build and offsets as the builder input are the published order [@held03; @tsao02; @ewetz17].
+plus the source latency of the clock. Ports and virtual clocks have no pin, so no annotation reaches them. Every reader of a network latency goes through `checks::network_latency`, so the data pass, the checks, the path walk, the latency and skew queries and the I/O delays with a reference pin agree.
 
-**What would change it.** Schedule targets are wanted as absolute latencies.
+The timer resolves the entries to vertices once, when it is built and when the table, the numbering of the vertices or what a name finds changes, and looks a pin up by binary search. The latency rows of the constraints are indexed by pin the same way (`cons/latency.rs`), so a lookup costs the rows of its pin and not every row of the design. An entry whose pin or clock is gone is left out and counted in a note. A change of an entry is a local update: it marks what a change of the propagated value at the pin marks (the pin, the ends of its cut arcs, the endpoints of its check arcs, the latches it opens, the I/O delays that count from it), with no rebuild.
+
+**Evidence.** Writing SDC `set_clock_latency` is a constraint change, which rebuilds the timer (see [Incremental timing](/design/timing/incremental-timing/)). On sky130 cells (a clock gate whose enable comes from a flop) an annotation at the gate clock pin gives the slacks of `set_clock_latency` on that pin bit for bit, and both equal the reference timer to 0.01 ps for latencies of +0.4, -0.3 and 0 ns at the gate and +0.25 ns at the launching flop (`tests/it/latency_annotations.rs`). Scheduling before the build and offsets as the builder input are the published order [@held03; @tsao02; @ewetz17].
+
+**What would change it.** A second kind of entry (a schedule target) is wanted, or the table is wanted per scenario.
 
 ### C0-D6 Per-net wire source
 

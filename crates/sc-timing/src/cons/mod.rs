@@ -43,6 +43,7 @@ mod drc;
 pub(crate) mod fault;
 mod ideal;
 mod io;
+pub mod latency;
 pub mod log;
 pub mod named;
 pub mod paths;
@@ -59,6 +60,7 @@ use clocks::ClockNet;
 use drc::LimitCmd;
 pub use drc::{DrcClass, DrcLimit, DrcScope};
 pub use ideal::IdealSource;
+pub use latency::{AnnotRow, LatencyIndex};
 pub use log::{QueryLog, SpecCounts};
 pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
 use query::{Obj, Want};
@@ -300,6 +302,9 @@ pub struct Resolved {
     pub uncertainty: Uncertainty,
     /// The clock latencies.
     pub latency: Vec<Latency>,
+    /// The lookup of the network latencies by pin: the rows of `latency` and the latency
+    /// annotations. Not a table of the constraints: no comparison of two resolutions reads it.
+    pub lat_index: LatencyIndex,
     /// The latency of a clock at ports from `Cmd::SetIoLatency`, in ps, by clock, in clock
     /// order; at most one per clock.
     pub io_latency: Vec<(ClockId, f64)>,
@@ -723,6 +728,7 @@ pub fn resolve_logged_in(
     cx.port_defaults();
     cx.take_io(&mut r);
     cx.finish_clocks(&mut r);
+    r.reindex_latency();
     cx.diags.extend(paths::from_clock_ports(&r, src, g));
     let from = paths::unclocked_ports(&r, src, g);
     drop(assemble);

@@ -21,6 +21,7 @@ mod golden;
 mod incremental;
 mod inputs;
 mod io_latency;
+mod latency_annotations;
 mod layer_rc;
 mod output_arcs;
 mod pin_func;

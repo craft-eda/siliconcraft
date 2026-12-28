@@ -409,9 +409,10 @@ pub fn has_own_source_latency(res: &Resolved, clock: ClockId) -> bool {
 }
 
 /// The network latency of `clock` in ps for edge `edge` at `pin` (or, with no pin, at the clock
-/// itself) and analysis kind `el`. A latency set on the pin wins over one set on the clock;
-/// later commands win over earlier ones. Without any the latency is 0, the value of an ideal
-/// clock.
+/// itself) and analysis kind `el`. At a pin the latency annotation of the design wins, then a
+/// latency set on the pin, then one set on the clock; later commands win over earlier ones.
+/// Without any the latency is 0, the value of an ideal clock. The propagated value of a clock
+/// that is propagated at the pin comes before all of these (`ClockView::network`).
 #[must_use]
 pub(crate) fn network_latency(
     res: &Resolved,
@@ -420,22 +421,7 @@ pub(crate) fn network_latency(
     edge: Rf,
     el: El,
 ) -> f64 {
-    let hit = |want: Target| {
-        res.latency
-            .iter()
-            .rev()
-            .find(|l| {
-                !l.source
-                    && l.rf == edge
-                    && l.el == el
-                    && l.clock.is_none_or(|k| k == clock)
-                    && l.target == want
-            })
-            .map(|l| l.value)
-    };
-    pin.and_then(|p| hit(Target::Pin(p)))
-        .or_else(|| hit(Target::Clock(clock)))
-        .unwrap_or(0.0)
+    crate::cons::latency::lookup(res, pin, clock, edge, el)
 }
 
 fn edge_matches(sel: RiseFall, edge: Rf) -> bool {

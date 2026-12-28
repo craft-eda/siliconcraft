@@ -187,7 +187,10 @@ impl Timer {
             &again.res,
             &self.clk,
         );
+        // The annotations are the design's, not the constraints': the new resolution keeps them.
+        let annot = self.res.lat_index.annotations().to_vec();
         self.res = again.res;
+        self.res.lat_index.set_annotations(annot);
         if let Some(t) = kept_touch {
             self.res.dont_touch = t;
         }

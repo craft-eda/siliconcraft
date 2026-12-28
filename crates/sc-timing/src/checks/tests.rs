@@ -218,7 +218,7 @@ fn latency(
 
 #[test]
 fn latency_on_a_pin_wins_over_the_clock_and_the_last_command_wins() {
-    let res = Resolved {
+    let mut res = Resolved {
         clocks: vec![clock("c", 10.0, &[0.0, 5.0])],
         latency: vec![
             latency(
@@ -256,6 +256,7 @@ fn latency_on_a_pin_wins_over_the_clock_and_the_last_command_wins() {
         ],
         ..Resolved::default()
     };
+    res.reindex_latency();
     let c = ClockId(0);
     assert_eq!(
         network_latency(&res, Some(VertexId(4)), c, Rf::Rise, El::Late),

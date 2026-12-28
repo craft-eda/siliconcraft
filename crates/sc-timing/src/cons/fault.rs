@@ -146,6 +146,8 @@ mod imp {
         ClockIgnoresInsertion,
         /// The clock times are refreshed in the first scenario only.
         ClockFirstScenarioOnly,
+        /// A pin whose latency annotation changed is not marked.
+        AnnotNotMarked,
     }
 
     static ON: AtomicU32 = AtomicU32::new(0);

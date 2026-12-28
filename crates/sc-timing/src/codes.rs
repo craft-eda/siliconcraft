@@ -315,6 +315,10 @@ pub const NETWORK_LATENCY_VOID: Code = Code::note("TIM0286");
 pub const GEN_SOURCE_LATENCY_VOID: Code = Code::note("TIM0287");
 /// A propagated clock is defined on a pin that is not a port: slew 0 there.
 pub const PROPAGATED_PIN_SOURCE: Code = Code::note("TIM0288");
+/// Latency annotations name a pin that is not in the design: they are left out.
+pub const ANNOT_PIN_GONE: Code = Code::note("TIM0289");
+/// Latency annotations name a clock that is not defined: they are left out.
+pub const ANNOT_CLOCK_GONE: Code = Code::note("TIM0290");
 /// Endpoints with no capture clock, or registers whose clock pin has no clock, are not timed.
 pub const UNCONSTRAINED: Code = Code::note("TIM0501");
 // `TIM0502` (latches timed without time borrowing) is retired and never reused: the timer
@@ -1753,6 +1757,25 @@ pub const CODES: &[CodeInfo] = &[
                       counted twice. The message names the generated clock. Severity: note.",
     },
     CodeInfo {
+        code: ANNOT_PIN_GONE,
+        summary: "latency annotations on pins that are not in the design left out",
+        explanation: "A latency annotation (the extension `latency_annotations`) names its pin \
+                      by instance path and pin name. When no pin of that name is in the \
+                      timed design, for instance because the cell was removed, the entry has \
+                      no effect. The message gives the count and names the first three pins. \
+                      The entry stays in the table and counts again when the pin comes back. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: ANNOT_CLOCK_GONE,
+        summary: "latency annotations on clocks that are not defined left out",
+        explanation: "A latency annotation names the clock it applies to. When the constraints \
+                      define no clock of that name, the entry has no effect. The message gives \
+                      the count and names the first three entries with their pins. The entry \
+                      stays in the table and counts again when the clock is defined. \
+                      Severity: note.",
+    },
+    CodeInfo {
         code: PROPAGATED_PIN_SOURCE,
         summary: "propagated clock defined on a pin that is not a port",
         explanation: "A propagated clock starts at its source with slew 0 at a pin that is not \
@@ -2452,29 +2475,29 @@ mod tests {
                 "TIM0254", "TIM0255", "TIM0256", "TIM0257", "TIM0258", "TIM0270", "TIM0271",
                 "TIM0272", "TIM0273", "TIM0274", "TIM0275", "TIM0276", "TIM0277", "TIM0278",
                 "TIM0279", "TIM0280", "TIM0281", "TIM0282", "TIM0283", "TIM0284", "TIM0285",
-                "TIM0286", "TIM0287", "TIM0288", "TIM0302", "TIM0304", "TIM0305", "TIM0306",
-                "TIM0307", "TIM0308", "TIM0401", "TIM0403", "TIM0404", "TIM0405", "TIM0406",
-                "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0411", "TIM0413", "TIM0414",
-                "TIM0415", "TIM0416", "TIM0417", "TIM0418", "TIM0419", "TIM0420", "TIM0421",
-                "TIM0422", "TIM0423", "TIM0424", "TIM0425", "TIM0426", "TIM0427", "TIM0428",
-                "TIM0429", "TIM0430", "TIM0431", "TIM0432", "TIM0434", "TIM0435", "TIM0436",
-                "TIM0437", "TIM0438", "TIM0439", "TIM0440", "TIM0441", "TIM0442", "TIM0443",
-                "TIM0444", "TIM0445", "TIM0446", "TIM0447", "TIM0448", "TIM0449", "TIM0450",
-                "TIM0451", "TIM0452", "TIM0453", "TIM0454", "TIM0455", "TIM0501", "TIM0503",
-                "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508", "TIM0509", "TIM0510",
-                "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515", "TIM0516", "TIM0601",
-                "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606", "TIM0607", "TIM0609",
-                "TIM0610", "TIM0611", "TIM0612", "TIM0613", "TIM0614", "TIM0701", "TIM0702",
-                "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707", "TIM0708", "TIM0709",
-                "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714", "TIM0715", "TIM0716",
-                "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723", "TIM0724", "TIM0725",
-                "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801", "TIM0802", "TIM0803",
-                "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808", "TIM0809", "TIM0810",
-                "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815", "TIM0816", "TIM0817",
-                "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822", "TIM0823", "TIM0824",
-                "TIM0825", "TIM0826", "TIM0827", "TIM0828", "TIM0829", "TIM0830", "TIM0832",
-                "TIM0833", "TIM0835", "TIM0836", "TIM0837", "TIM0838", "TIM0839", "TIM0840",
-                "TIM0841", "TIM0843", "TIM0844", "TIM0845"
+                "TIM0286", "TIM0287", "TIM0288", "TIM0289", "TIM0290", "TIM0302", "TIM0304",
+                "TIM0305", "TIM0306", "TIM0307", "TIM0308", "TIM0401", "TIM0403", "TIM0404",
+                "TIM0405", "TIM0406", "TIM0407", "TIM0408", "TIM0409", "TIM0410", "TIM0411",
+                "TIM0413", "TIM0414", "TIM0415", "TIM0416", "TIM0417", "TIM0418", "TIM0419",
+                "TIM0420", "TIM0421", "TIM0422", "TIM0423", "TIM0424", "TIM0425", "TIM0426",
+                "TIM0427", "TIM0428", "TIM0429", "TIM0430", "TIM0431", "TIM0432", "TIM0434",
+                "TIM0435", "TIM0436", "TIM0437", "TIM0438", "TIM0439", "TIM0440", "TIM0441",
+                "TIM0442", "TIM0443", "TIM0444", "TIM0445", "TIM0446", "TIM0447", "TIM0448",
+                "TIM0449", "TIM0450", "TIM0451", "TIM0452", "TIM0453", "TIM0454", "TIM0455",
+                "TIM0501", "TIM0503", "TIM0504", "TIM0505", "TIM0506", "TIM0507", "TIM0508",
+                "TIM0509", "TIM0510", "TIM0511", "TIM0512", "TIM0513", "TIM0514", "TIM0515",
+                "TIM0516", "TIM0601", "TIM0602", "TIM0603", "TIM0604", "TIM0605", "TIM0606",
+                "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612", "TIM0613", "TIM0614",
+                "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707",
+                "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714",
+                "TIM0715", "TIM0716", "TIM0719", "TIM0720", "TIM0721", "TIM0722", "TIM0723",
+                "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729", "TIM0801",
+                "TIM0802", "TIM0803", "TIM0804", "TIM0805", "TIM0806", "TIM0807", "TIM0808",
+                "TIM0809", "TIM0810", "TIM0811", "TIM0812", "TIM0813", "TIM0814", "TIM0815",
+                "TIM0816", "TIM0817", "TIM0818", "TIM0819", "TIM0820", "TIM0821", "TIM0822",
+                "TIM0823", "TIM0824", "TIM0825", "TIM0826", "TIM0827", "TIM0828", "TIM0829",
+                "TIM0830", "TIM0832", "TIM0833", "TIM0835", "TIM0836", "TIM0837", "TIM0838",
+                "TIM0839", "TIM0840", "TIM0841", "TIM0843", "TIM0844", "TIM0845"
             ]
         );
     }

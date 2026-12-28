@@ -320,6 +320,8 @@ impl Timer {
         for l in &mut res.latency {
             target(&mut l.target, new_of);
         }
+        res.reindex_latency();
+        res.lat_index.renumber_annotations(|v| vid(new_of, v));
         for t in &mut res.propagated {
             target(t, new_of);
         }
