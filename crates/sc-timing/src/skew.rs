@@ -148,9 +148,10 @@ impl ClockNetworkTimer {
         })
     }
 
-    /// The notes of the update, in the order of a full update: the wire fallbacks of the nets of the clock network and of the
-    /// queries of the pre-pass, then `TIM0286` and `TIM0287`. A full timer adds the queries and nets of its data pass. Empty
-    /// before [`ClockNetworkTimer::latency`] of the same scenario `sc`.
+    /// The notes of the update, in the order of a full update: the wire fallbacks of the nets of
+    /// the clock network and of the queries of the pre-pass, then `TIM0286` and `TIM0287`. A full
+    /// timer adds the queries and nets of its data pass. There are none until
+    /// [`ClockNetworkTimer::latency`] has run for the same scenario `sc`.
     ///
     /// # Errors
     /// `TIM0001` for [`Scenario::WORST`] or a scenario the timer does not have.

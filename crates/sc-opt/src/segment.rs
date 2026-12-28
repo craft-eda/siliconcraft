@@ -1,9 +1,10 @@
 //! Module segments of a flat net.
 //!
 //! In a hierarchical netlist a net is a set of module-local nets joined at ports and instance
-//! pins. A new net cannot leave its module without a new port, and a port is added only by port punching (see `run.rs`), never
-//! rebound here, so a buffer tree is built per segment: one module-local net, joined to the
-//! next segments at the ports of its module and at the pins of its child instances.
+//! pins. A new net cannot leave its module without a new port, and a port is added only by port
+//! punching (see `run.rs`), never rebound here, so a buffer tree is built per segment: one
+//! module-local net, joined to the next segments at the ports of its module and at the pins of
+//! its child instances.
 //!
 //! The segments of a flat net form a tree rooted at the segment of the driver. Every other
 //! segment is entered through one boundary: a port of its module (the signal comes down from
