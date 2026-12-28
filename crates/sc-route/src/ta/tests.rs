@@ -590,10 +590,20 @@ fn a_spacing_along_the_wires_leaves_the_next_track_to_the_assignment() {
         let b = ir(1, 1, 0, (1000, 3000), 0);
         let mut w = Worker::build(sh, &strips[0], 0, vec![a, b]);
         placed(&mut w, 0, 1100);
-        // The track of the wire stays taken, the next one is free beside it, and past its ends
-        // only the corner distance stays blocked.
+        // The track of the wire stays taken and the next one is free beside it.
         assert!(w.get_cost(1, 1100).1 > 0);
         assert_eq!(w.get_cost(1, 900), (0, 0));
+        // Past its end, at x = 3050, the next track keeps the corner distance: 350 between
+        // shapes 100 apart across, so a gap of 335 along is legal and 300 is not.
+        let past = |from| {
+            let a = ir(0, 0, 0, (1000, 3000), 0);
+            let b = ir(1, 1, 0, (from, 5000), 0);
+            let mut w = Worker::build(sh, &strips[0], 0, vec![a, b]);
+            placed(&mut w, 0, 1100);
+            w.get_cost(1, 900).1
+        };
+        assert!(past(3400) > 0, "a gap of 300");
+        assert_eq!(past(3500), 0, "a gap of 400");
     });
 }
 
@@ -632,6 +642,10 @@ fn a_fixed_shape_is_blocked_by_each_table_in_its_own_direction() {
         // Beside the rail: the gap to the wire on track 900 is 50, on track 700 it is 250.
         assert!(cost((4500, 5500), 900) > 0, "50 below");
         assert_eq!(cost((4500, 5500), 700), 0, "250 below");
+        // Two tracks below, a gap of 250 across: only the corner distance of 1200 is kept,
+        // so 1150 along is too close and 1200 is not.
+        assert!(cost((1000, 2800), 700) > 0, "1150 along, 250 across");
+        assert_eq!(cost((1000, 2700), 700), 0, "1250 along, 250 across");
         // On its track, short of it: 1200 is kept along.
         assert!(cost((1000, 2800), 1100) > 0, "1150 ahead");
         assert_eq!(cost((1000, 2700), 1100), 0, "1250 ahead");
