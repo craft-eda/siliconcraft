@@ -328,7 +328,7 @@ A section is about one step from any state or about a step of the reset phase. I
 
 ## Evidence
 
-Our measurement: the netlist check on netlists of our own synthesis (sky130) with its record, 16 threads, CaDiCaL 3.0.1 and lrat-trim 0.2.1. The host has 20 cores and 28 threads and had a load of 50 to 63 from other jobs, so the wall and CPU times are upper bounds. `ibex.full` ran at a load of 22 to 48, and `cvfpu.full` at a load of 16 to 22. Efficiency is CPU over wall time times threads.
+Our measurement: the netlist check on netlists of our own synthesis (sky130) with its record, 16 threads, CaDiCaL 3.0.1 and lrat-trim 0.2.1. The host has 20 cores and 28 threads and had a load of 50 to 63 from other jobs, so the wall and CPU times are upper bounds. `ibex.full` ran at a load of 22 to 48, and `cvfpu.full` with 6 threads at a load of 5 to 8. Efficiency is CPU over wall time times threads.
 
 | Design | Claims | Open | Outputs proved | Wall | CPU | Peak memory | Efficiency |
 |---|---|---|---|---|---|---|---|
@@ -336,7 +336,7 @@ Our measurement: the netlist check on netlists of our own synthesis (sky130) wit
 | `cv32e40p.default` | 2,644 | 0 | 232 of 232 | 7.6 s | 44 s | 519 MiB | 0.36 |
 | `cva6.default` | 39,470 | 0 | 10,499 of 10,499 | 170 s | 1,470 s | 3,206 MiB | 0.54 |
 | `ibex.full` | 63,937 | 0 | 394 of 394 | 163 s | 1,209 s | 2,659 MiB | 0.46 |
-| `cvfpu.full` | 7,039 | 0 | 73 of 73 | 943 s | 6,289 s | 3,557 MiB | 0.42 |
+| `cvfpu.full` | 7,039 | 0 | 73 of 73 | 601 s | 2,574 s | 2,490 MiB | 0.71 |
 
 The checker alone, at a load of 12 to 23:
 
@@ -349,19 +349,33 @@ The checker alone, at a load of 12 to 23:
 On `cva6.default` the check takes more than half of the CPU time of the run. Nearly all of it is CaDiCaL. 5 % of the calls take about half of the time: 64 steps over 60,000 to 90,000 variables. Smaller lists (16 or 32 steps in a CNF), logic cut near the step, and other options of CaDiCaL made it no faster. On 8 threads the check of `cva6.default` takes 651 s of CPU and 101 s: with 16 the solvers share cores.
 
 - **The base.** The reset phase asks only the claims that read a register for which the map does not hold yet, or that no step proves. On none of the designs here does one of them reach the proof engine, in both commands: folding decides the few that there are, 33 on `cva6.default` and 3 on `ibex.full` against the netlist.
-- **`cvfpu.full`** has multiply-adds and sums of products whose adders are not those of the source. 164 of its claims rest on chosen values: 68 output bits and 96 register bits. The others hold for free values. The certificate has 2,028,066 steps and 214 words with 608,084 adders. What it needs, on the question of all claims with chosen values (8 threads, load 30 to 60):
+- **`cvfpu.full`** has multiply-adds and sums of products whose adders are not those of the source. 164 of its claims rest on chosen values: 68 output bits and 96 register bits. The others hold for free values. The certificate has 2,034,749 steps and 204 words with 607,188 adders. What it needs, on the question of all 164 claims with chosen values (6 threads, 16,384,000 conflicts for repeated calls):
 
-  | Without | Open claims |
-  |---|---|
-  | nothing | 0 (521 s, 1,714 s of CPU) |
-  | the carries inside a word | 163 |
-  | the adders that the difference of two words names | 91 |
-  | a quarter of the conflicts for repeated calls (4,096,000 in place of 16,384,000) | 26 |
-  | chosen values (all undefined bits free, the whole run) | 163 |
+  | Without | Open claims | Work | Time | CPU |
+  |---|---|---|---|---|
+  | nothing | 0 | 12.5 million | 87 s | 307 s |
+  | the carries inside a word | 163 | 31.2 million | 376 s | 1,581 s |
+  | the adders that the difference of two words names | 0 | 12.0 million | 80 s | 299 s |
+  | three quarters of the conflicts for repeated calls | 0 | 12.5 million | 87 s | 306 s |
+  | chosen values (all undefined bits free, the whole run) | 164 | | | |
 
   Asking open pairs over the nearest gates only, on their own logic apart from the rest, or with more conflicts for the ones that others wait for made it no faster, so none of it is there.
+- **The search for the values** takes 10 simulations on `cvfpu.full` for the rounds of its 841 places on three levels, 0.9 s of the run with 6 threads, and no change was undone. The first round changes 63 of the 70 places that want it. The claims hold for other random patterns too: 73 of 73 outputs with `equiv.seed` 1, 2 and 5 and with all variables numbered 2 and 3 higher, 592 s to 650 s, and no place wants another value at the end. When all places of a round change at once, for four rounds, chance decides. The question is then 69 output claims with chosen values, which the solver has 16,384,000 conflicts for:
+
+  | Patterns | A round changes places that do not meet: claims proved | Work | A round changes all: claims proved | Work |
+  |---|---|---|---|---|
+  | seed 1 | 69 | 12.4 million | 69 | 25.3 million |
+  | seed 2 | 69 | 13.1 million | 10 | 32.5 million |
+  | seed 3 | 69 | 13.0 million | 69 | 25.9 million |
+  | seed 4 | 69 | 12.9 million | 69 | 12.9 million |
+  | seed 5 | 69 | 14.9 million | 42 | 34.0 million |
+  | numbers 1 higher | 69 | 13.5 million | 69 | 23.0 million |
+  | numbers 2 higher | 69 | 12.4 million | 18 | 32.6 million |
+  | numbers 4 higher | 69 | 13.3 million | 69 | 22.5 million |
+
+  With 69 claims proved and twice the work one of four products has a wrong bit, and the solver proves what is above it alone. Four other orders of the gates of the graph leave the values as they are but for three places, and all claims are proved with them.
 - **`ibex.full`** (two cores in lockstep, memories in flops, 63,428 flops) has 63,937 claims, and none rests on a chosen value. The hard ones are bits 31 to 33 of the sum of products of the single-cycle multiplier in both cores: the netlist uses that the product never leaves a part of its 34 bits, so carries of the netlist are other bits or products there. The proof has no rule for a range; how the [search for adders](/design/frontend-and-synthesis/equivalence/#the-self-check) gets there is on the page of the engine. All repeated calls use 600,000 of the 64 million conflicts that the claims allow. The search takes 112 s and 793 s of CPU, and the check 28 s and 374 s of CPU: it repeats all 1,983,012 steps, 159,847 of them with 2,718 solver calls, and 10 words with 4,509 adders. The claims and the certificate are the same at 4 and 16 threads.
-- **Undefined bits.** `cva6.default` has 485,292 of them. As free variables they cost nothing. The first three designs have no claim on a chosen value, and the work of the proof engine is the same with and without the code for it (within 1 %).
+- **Undefined bits.** `cva6.default` has 15,355 of them, and `cvfpu.full` 49,770. As free variables they cost nothing. The first three designs have no claim on a chosen value, and the work of the proof engine is the same with and without the code for it (within 1 %).
 - **Without the record** the first three designs are proved too, with entries from the samples (44, 284 and 5,600 bits), and `cvfpu.full` too: 73 of 73 outputs in 1,255 s and 5,720 s of CPU. It has 1,890 open bits, and in the samples 1,777 agree with the flop that the record names and 113 need no entry. When gold runs on its own registers in the samples, some 700 of them find no flop.
 - **Seeded errors.** Netlists with one error each. None is `equivalent`, and every `different` has a replayed trace from reset (12 threads). The steps are those of the shortest trace:
 
@@ -423,14 +437,14 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 
   | Design | Claims | Outputs proved | Work of the proof engine | Steps of the certificate | CPU | Peak memory |
   |---|---|---|---|---|---|---|
-  | `ibex.minimal` | 2,401 | 394 of 394 | 103,960 | 98,602 | 37 s | 418 MiB |
-  | `cv32e40p.default` | 2,648 | 232 of 232 | 155,848 | 113,710 | 25 s | 456 MiB |
-  | `cva6.default` | 39,440 | 10,499 of 10,499 | 3,108,784 | 1,644,439 | 1,291 s | 2,913 MiB |
-  | `ibex.full` | 63,936 | 394 of 394 | 40,176,687 | 1,924,509 | 1,742 s | 2,268 MiB |
-  | `cvfpu.full` | 7,152 | 0 of 73 | stopped at 3,600 s | none | 12,106 s | 2,770 MiB |
+  | `ibex.minimal` | 2,401 | 394 of 394 | 103,960 | 98,602 | 16 s | 401 MiB |
+  | `cv32e40p.default` | 2,648 | 232 of 232 | 155,954 | 113,872 | 22 s | 446 MiB |
+  | `cva6.default` | 39,440 | 10,499 of 10,499 | 3,008,772 | 1,574,018 | 1,053 s | 2,212 MiB |
+  | `ibex.full` | 63,936 | 394 of 394 | 39,791,251 | 1,924,724 | 1,599 s | 2,277 MiB |
+  | `cvfpu.full` | 7,152 | 0 of 73 | stopped at 3,600 s | none | 13,180 s | 2,478 MiB |
 
   No claim rests on a fact. `ibex.full` needs the narrow sums. Gold computes the sum of the single-cycle multiplier in 35 bits, with the product behind an extension and a `case` that gives it its default again, and the Word IR in 34 bits. With one circuit on both sides the pairs of bits that depended on each other, and kept one thread busy, are gone.
-- **`cvfpu.full` against the Word IR is open.** The run of the table stopped at its limit with 558 of 7,152 claims open: 394 of the four dividers, and 164 of the multiply-adds and the outputs. How many are open depends on the time that the run had. The operands of a multiply-add stay open that reads its own result (`i_fpnew_pace_fma_multi`, 96 claims), with the 68 outputs behind it. The gates that differ are small groups between signals that agree, so what is missing is a reason why their inputs exclude each other, not a value.
+- **`cvfpu.full` against the Word IR is open.** The run of the table stopped at its limit with 264 of 7,152 claims open: 100 of the four dividers, and 164 of the multiply-adds and the outputs. How many are open depends on the time that the run had. The operands of a multiply-add stay open that reads its own result (`i_fpnew_pace_fma_multi`, 96 claims), with the 68 outputs behind it. The gates that differ are small groups between signals that agree, so what is missing is a reason why their inputs exclude each other, not a value.
 
 ## Limits
 
