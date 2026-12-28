@@ -157,7 +157,7 @@ So gold takes the value of the implementation: $c_k$ is a signal of it, a functi
 1. the next value of a register, a compared bit or a port of a module with the same instance path and name on both sides (`Step::nets`), or else
 2. equal to a signal of the implementation when all undefined bits and free values are 0, and when all are 1. Several reads of one array can agree there. Then the simulation decides, first for the bits of a word together and then bit by bit.
 
-The undefined bits of all arms below such a gate take the one signal. For this each bit of `{58{1'bx}}` is an undefined bit of its own: wiring that reads constants only is folded before the encoding (`fold_known` in `seq.rs` of `sc-equiv-model`), in a check against the Word IR.
+The undefined bits of all arms below such a gate take the one signal. For this each bit of `{58{1'bx}}` is an undefined bit of its own: wiring that reads constants only is folded before the encoding (`fold_known` in `seq.rs` of `sc-equiv-model`), in a check against the Word IR. The same step makes a choice whose arms are one signal a copy of it, except where the choice reaches a case label and the signal has a constant x: there the x is an unknown value only as long as the choice is one (`c ? 1'bx : 1'bx`, [Semantics](/design/equivalence-check/semantics/)), so both checks read the label in the same way.
 
 Two things that the simulation cannot tell apart are decided by the structure:
 
@@ -499,7 +499,6 @@ On `cva6.default` the check takes more than half of the CPU time of the run. Nea
 - **The list of differences.** The search ends with the first generation of runs that shows a difference, so a run that says `different` can leave a wrong output undecided when only a rarer state shows it.
 - **A value that is not found.** The values of undefined bits come from a simulation of 1,024 patterns. With a wrong one the claim still holds, but two sums behind it are two different sums in a state where gold is undefined. Two sums that are equal only because of what a condition far above excludes are no word for the engine, and the claim stays open. The same holds for a shift by an undefined amount and for a comparison of undefined words, which have the value of the circuit.
 - **Deep states.** The search takes some thousand steps from reset. A difference that needs a long program, such as one that turns on a unit, fills its registers and then reads them, can stay undecided.
-- **A case label that is x in both arms.** In a check against the Word IR a label like `c ? 1'bx : 1'bx` is refused (`EQV0311`), and in a check of a netlist it is read as an unknown value, as [Semantics](/design/equivalence-check/semantics/) says. The first folds the choice to its one arm, and then the label is a constant x.
 - **A stop loses the proofs.** A run that the guard `equiv.time_s` stops before the certificate is checked proves no output. `equiv/points.tsv` and `EQV0033` name the claims that had no answer (`open`) then, and those that failed. A claim that was proved for a step has the status `step`: nothing says yet that what it rests on holds. A claim with two halves ([Several clocks](#several-clocks)) has the status of the one that is not proved. Which claims have an answer depends on the time, unlike every other output of the check.
 
 ## What would change it

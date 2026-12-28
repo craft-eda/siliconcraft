@@ -1983,6 +1983,60 @@ pub fn check_choice_of_one_signal_refuses_a_z(rules: &Rules) -> Res {
     Ok(())
 }
 
+/// An x that a conditional gives a label is an unknown 0 or 1, also when both arms are the same
+/// constant (`c ? 1'bx : 1'bx`), and an x that wiring gives it is refused (`EQV0311`), also when the
+/// arms of the select are one signal. Both hold with and without the folds of what is read.
+pub fn check_label_x_of_a_choice_is_an_unknown_bit(rules: &Rules) -> Res {
+    use sc_equiv_model::ir::SelectForm::{Case, Cond};
+    let build = |wired: bool, one_arm: bool| {
+        let mut b = B::new("top");
+        let (s, c) = (b.input("s", 2), b.input("c", 1));
+        let (d, e) = (b.input("d", 1), b.input("e", 1));
+        let x = b.konst(Bits4::repeat(Bit4::X, 1));
+        let choice = b.node(Op::Mux { form: Cond }, &[c, x, x], 1);
+        let label = b.node(Op::Concat, &[c, if wired { x } else { choice }], 2);
+        let select = Op::Select {
+            form: Case,
+            wild: vec![],
+        };
+        let other = if one_arm { d } else { e };
+        let y = b.node(select, &[s, label, d, other], 1);
+        b.output("y", y);
+        (model(vec![b.0]), y)
+    };
+    let spec = sc_equiv_model::seq::ClockSpec::None;
+    for narrow in [true, false] {
+        let rules = &rules.with_read_bits_only(narrow);
+        let what = format!("with the bits that are read only {narrow}");
+        for one_arm in [false, true] {
+            let r = encode(&build(true, one_arm).0, &spec, Encoding::Dual, rules, &[]);
+            match r {
+                Err(e)
+                    if e.contains("EQV0311")
+                        && e.contains("has a label 0 with an x or z at bit 0") => {}
+                r => return Err(format!("{what}: {:?} for a wired x", r.map(|_| ()))),
+            }
+        }
+        // `{s, c, d, e}`: the label is `{c, x}`. Another high bit takes the default, the same one
+        // may match, so the bit is defined only where `d` and `e` agree.
+        let (m, y) = build(false, false);
+        let rows: Vec<[u64; 4]> = vec![
+            [0, 0, 1, 1],
+            [1, 0, 1, 0],
+            [2, 0, 1, 0],
+            [2, 1, 0, 1],
+            [1, 1, 0, 1],
+        ];
+        let steps: Vec<Vec<bool>> = { rows.iter() }
+            .map(|[s, c, d, e]| cat(&[bits(2, *s), bits(1, *c), bits(1, *d), bits(1, *e)]))
+            .collect();
+        let got = run(&m, &spec, Encoding::Dual, rules, &steps, &[], &[y])?;
+        let want = [Some(1), None, Some(0), None, Some(1)];
+        expect_nums(&what, &got, 0, &want)?;
+    }
+    Ok(())
+}
+
 /// Clause 11.4.11, Table 11-20: a bit merged with itself is itself, so a choice between arms that are
 /// all one signal is this signal, under an x condition too. The sum below the choice is then in the
 /// tree of the sum above it, and the bits of that sum that nothing reads change nothing: the source

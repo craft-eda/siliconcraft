@@ -22,6 +22,7 @@ macro_rules! rule_tests {
 rule_tests! {
     choice_of_one_signal_is_a_copy => seq::check_choice_of_one_signal_is_a_copy,
     choice_of_one_signal_refuses_a_z => seq::check_choice_of_one_signal_refuses_a_z,
+    label_x_of_a_choice_is_an_unknown_bit => seq::check_label_x_of_a_choice_is_an_unknown_bit,
     async_reset_visible_in_active_step => seq::check_async_reset_visible_in_active_step,
     sync_reset_acts_next_step => seq::check_sync_reset_acts_next_step,
     async_reset_x_merges_reset_and_held => seq::check_async_reset_x_merges,

@@ -200,6 +200,10 @@ fn all_checks() -> Vec<Check> {
             seq::check_choice_of_one_signal_refuses_a_z,
         ),
         (
+            "seq::check_label_x_of_a_choice_is_an_unknown_bit",
+            seq::check_label_x_of_a_choice_is_an_unknown_bit,
+        ),
+        (
             "seq::check_clock_none_combinational",
             seq::check_clock_none_combinational,
         ),

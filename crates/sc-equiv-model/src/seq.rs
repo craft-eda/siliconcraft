@@ -2708,7 +2708,9 @@ fn folds_any_arms(_rules: &Rules) -> bool {
 ///   included. A variable that a `case` gives its default again in an arm is one, and the sum below it
 ///   is inside the tree of the sum above only without it (`blast::fuse`). The arms are compared
 ///   through copies (a one-operand concatenation, a whole slice). A signal that may be z is left
-///   alone: under an x condition two z make an x.
+///   alone: under an x condition two z make an x. An x that a conditional or select gives a label is
+///   an unknown 0 or 1, and one that is wired to the label is refused (`EQV0311`), so a choice that
+///   reaches a label stays a choice when its arms have a constant x.
 /// - Wiring that reads constants only, some of them with an x, becomes a constant. `{58{1'bx}}` says
 ///   nothing about any of its bits. As a replication of one constant they would be one unknown bit
 ///   (`blast::fill`), and gold could not take the value of the netlist in each of them.
@@ -2726,6 +2728,7 @@ fn fold_known(sub: &mut Module, input_z: &BTreeMap<SigId, Vec<bool>>, any_arms: 
         }
     }
     let mut ready: Vec<usize> = (0..waits.len()).filter(|i| waits[*i] == 0).collect();
+    let labels = reaches_label(sub, &def);
     // What each signal is a copy of.
     let mut of: HashMap<SigId, SigId> = HashMap::new();
     while let Some(i) = ready.pop() {
@@ -2759,22 +2762,22 @@ fn fold_known(sub: &mut Module, input_z: &BTreeMap<SigId, Vec<bool>>, any_arms: 
         let Some(first) = copied.as_ref().and_then(|c| c.first()).map(source) else {
             continue;
         };
-        // What decides the choice goes with it. The check of the x rules has to see a z in it, and an x
-        // or z in a label.
-        let refused = |s: &SigId| {
-            let label = def.get(s).map(|j| &sub.nodes[*j].op);
-            zs.contains(s) || matches!(label, Some(Op::Const(c)) if !c.is_two_valued())
-        };
-        let arms = copied.iter().flatten();
-        if is_choice
-            && n.args
-                .iter()
-                .any(|a| !arms.clone().any(|s| s == a) && refused(a))
-        {
-            continue;
-        }
         let one = any_arms || copied.iter().flatten().all(|s| source(s) == first);
         if !one || zs.contains(&first) || sub.sigs[first.index()].width != w {
+            continue;
+        }
+        // What decides the choice goes with it. The check of the x rules has to see a z in it, and an x
+        // or z in a label.
+        let refused = |s: &SigId| zs.contains(s) || has_constant_x(sub, &def, *s);
+        let decides = |k: usize| match n.op {
+            Op::Mux { .. } => k == 0,
+            _ => k == 0 || (k % 2 == 1 && k + 1 < n.args.len()),
+        };
+        let mut read = n.args.iter().enumerate().filter(|(k, _)| decides(*k));
+        if is_choice && read.any(|(_, s)| refused(s)) {
+            continue;
+        }
+        if is_choice && labels[i] && has_constant_x(sub, &def, first) {
             continue;
         }
         of.insert(n.out, first);
@@ -2784,6 +2787,54 @@ fn fold_known(sub: &mut Module, input_z: &BTreeMap<SigId, Vec<bool>>, any_arms: 
             n.args = vec![first];
         }
     }
+}
+
+/// The nodes whose bits reach a label of a select through wiring and the values of conditionals and
+/// selects.
+fn reaches_label(m: &Module, def: &HashMap<SigId, usize>) -> Vec<bool> {
+    let mut seen = vec![false; m.nodes.len()];
+    let mut work: Vec<SigId> = Vec::new();
+    for n in &m.nodes {
+        if let Op::Select { .. } = n.op {
+            // The selector, a label and a value for each item, the default.
+            let items = n.args.len().saturating_sub(1);
+            work.extend((1..items).step_by(2).map(|k| n.args[k]));
+        }
+    }
+    while let Some(s) = work.pop() {
+        let Some(&i) = def.get(&s) else { continue };
+        if std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        let n = &m.nodes[i];
+        match n.op {
+            Op::Concat | Op::Repl(_) | Op::Slice { .. } | Op::Ext { .. } => work.extend(&n.args),
+            Op::Mux { .. } => work.extend(n.args.iter().skip(1)),
+            Op::Select { .. } => {
+                work.extend(n.args.iter().skip(2).step_by(2).chain(n.args.last()));
+            }
+            _ => {}
+        }
+    }
+    seen
+}
+
+/// Whether the wiring behind `s` reads a constant with an x or z bit, whatever bits it takes of it.
+fn has_constant_x(m: &Module, def: &HashMap<SigId, usize>, s: SigId) -> bool {
+    let mut seen = HashSet::new();
+    let mut work = vec![s];
+    while let Some(s) = work.pop() {
+        let Some(&i) = def.get(&s).filter(|i| seen.insert(**i)) else {
+            continue;
+        };
+        let n = &m.nodes[i];
+        match &n.op {
+            Op::Const(c) if !c.is_two_valued() => return true,
+            Op::Concat | Op::Repl(_) | Op::Slice { .. } | Op::Ext { .. } => work.extend(&n.args),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The value of wiring node `i` when it reads constants only and has an x bit.

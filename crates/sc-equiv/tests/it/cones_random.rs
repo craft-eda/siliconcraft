@@ -1736,11 +1736,42 @@ fn other_sums(rules: Rules) -> Rules {
     rules.with_read_bits_only(!rules.read_bits_only())
 }
 
+/// The model `m` without the nodes that nothing reads.
+fn only_read(m: &Model) -> Model {
+    let mut m = m.clone();
+    for md in &mut m.modules {
+        loop {
+            let mut read: BTreeSet<SigId> = md.ports.iter().map(|p| p.sig).collect();
+            for n in &md.nodes {
+                read.extend(&n.args);
+                if let Op::Tristate { en, d } = n.op {
+                    read.extend([en, d]);
+                }
+            }
+            for r in &md.regs {
+                read.extend([r.clk, r.d]);
+                read.extend(r.en);
+                read.extend(r.sync_rst.iter().map(|r| r.0));
+                read.extend(r.async_rst.iter().flat_map(|r| [r.0, r.2]));
+            }
+            read.extend(md.latches.iter().flat_map(|l| [l.en, l.d]));
+            read.extend(md.clock_gates.iter().flat_map(|g| [g.clk, g.en, g.te]));
+            read.extend(md.insts.iter().flat_map(|i| &i.conns).map(|c| c.sig));
+            let before = md.nodes.len();
+            md.nodes.retain(|n| read.contains(&n.out));
+            if md.nodes.len() == before {
+                break;
+            }
+        }
+    }
+    m
+}
+
 /// The exact answer with `rules`, as the bits with a reachable difference and those that a run defines. `m` is
 /// the miter of the other setting; `None` when the two are the same logic or the one of `rules` is too large.
 ///
-/// Also `None`, and counted in `refused`, when the sums that are read refuse the label of a case and the full
-/// ones do not: `c ? 1'bx : 1'bx` is folded to its arm there, so the x of the label is a constant one.
+/// Also `None`, and counted in `refused`, when the sums in full width refuse the label of a case that nothing
+/// reads: the other setting leaves such a case out. The RTL reader gives no node that nothing reads.
 fn other_answer(
     (g, imp): (&Model, &Model),
     sp: &MiterSpec,
@@ -1754,7 +1785,8 @@ fn other_answer(
             let is_label = |d: &Diagnostic| {
                 d.code().as_str() == "EQV0311" && d.message.contains("has a label")
             };
-            assert!(rules.read_bits_only() && d.iter().all(is_label), "{d:?}");
+            assert!(!rules.read_bits_only() && d.iter().all(is_label), "{d:?}");
+            starts.miter(&only_read(g), &only_read(imp), sp, rules);
             *refused += 1;
             return None;
         }
