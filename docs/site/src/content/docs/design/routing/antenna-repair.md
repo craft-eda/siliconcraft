@@ -209,7 +209,7 @@ The rounds of `ibex.full` (207612 nets with two terminals or more):
 | 2 | 63 | 7 | 1 | 54 | 13 | 6 | 5 |
 | 3 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
 
-Wire grows by 8007.8 um of 13.26 m (0.06 percent), the vias by 14600 of 1.87 million (0.8 percent) and the cell area by 850.8 square microns (20041.7 with legal hops only). The reference tool agrees: its antenna checker finds no violation (10568650 entries matched, 16 on its side only, 270 ratios and limits differ beyond the printed digit, by 0.4 percent at most for ratios of 100 or more), and its rule checker confirms no violation. The script takes 2110 s wall and 15026 s CPU on 8 threads and 5.2 GiB at its peak; with legal hops only it takes 2340 s wall and 17008 s CPU. Both ran on a shared machine, so the times are indications.
+Wire grows by 8007.8 um of 13.26 m (0.06 percent), the vias by 14600 of 1.87 million (0.8 percent) and the cell area by 850.8 square microns (20041.7 with legal hops only). The reference tool agrees: its antenna checker finds no violation (10568650 entries matched, 16 on its side only, 270 ratios and limits differ beyond the printed digit, by 0.4 percent at most for ratios of 100 or more), and its rule checker confirms no violation. The script takes 817 s wall and 5491 s CPU on 8 threads and 5.9 GB at its peak; with legal hops only it takes 2340 s wall and 17008 s CPU. Both ran on a shared machine, so the times are indications.
 
 Diodes load the net and cost setup slack; hops cost little. Setup slack between registers on `ibex.full`, wires extracted with one rule set:
 

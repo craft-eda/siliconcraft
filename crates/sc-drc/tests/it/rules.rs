@@ -718,3 +718,67 @@ fn a_via_on_wide_metal_under_a_minimum_cut_rule() {
     let fixed = [cut, wire(M2, 1, 0, -100, 100, 300)];
     assert_eq!(check(&t, &fixed), []);
 }
+
+/// The distance from a point to a rectangle (largest of the two axes).
+fn cheb(p: sc_core::geom::Point, r: sc_core::geom::Rect) -> i32 {
+    let dx = (r.lo.x - p.x).max(p.x - r.hi.x).max(0);
+    let dy = (r.lo.y - p.y).max(p.y - r.hi.y).max(0);
+    dx.max(dy)
+}
+
+#[test]
+fn the_reach_of_an_edit_covers_the_shapes_that_make_an_end_of_line_violation() {
+    // `SPACING 40 ENDOFLINE 120 WITHIN 90 PARALLELEDGE 100 WITHIN 90 TWOEDGES`, a line end of
+    // 118: the facing shape is beside the end, the parallel edges are beyond it on both sides,
+    // and the owner of the violation is the corner of its marker.
+    let t = tech(0, |r| {
+        r[0].spacing.push(Spacing {
+            min: 40,
+            rule: SpacingRule::EndOfLine {
+                width: 120,
+                within: 90,
+                parallel: Some(ParallelEdge {
+                    space: 100,
+                    within: 90,
+                    two_edges: true,
+                }),
+            },
+        });
+    });
+    let reach = t.edit_reach(usize::from(M1));
+    let mut worst = 0;
+    let mut found = 0;
+    for facing in [-88, -60, 0, 60, 88] {
+        for pr in (28..=300).step_by(7) {
+            for pl in (-300..=0).step_by(7) {
+                let shapes = [
+                    wire(M1, 1, 0, 0, 118, 1000),
+                    wire(M1, 2, facing - 100, 1030, facing, 1130),
+                    wire(M1, 3, 118 + pr - 28, 1000, 118 + pr + 72, 1100),
+                    wire(M1, 4, pl - 100, 1000, pl, 1100),
+                ];
+                let got = check(&t, &shapes);
+                let Some((_, _, marker)) = got.iter().find(|v| v.0 == Rule::EolSpacing) else {
+                    continue;
+                };
+                found += 1;
+                // The shapes the violation needs: it goes when one of them does.
+                for k in 1..shapes.len() {
+                    let mut without = shapes.to_vec();
+                    without.remove(k);
+                    let still = check(&t, &without)
+                        .iter()
+                        .any(|v| v.0 == Rule::EolSpacing && v.2 == *marker);
+                    if !still {
+                        worst = worst.max(cheb(marker.lo, shapes[k].rect));
+                    }
+                }
+            }
+        }
+    }
+    assert!(found > 0, "no end-of-line violation was made");
+    assert!(
+        worst <= reach,
+        "a shape of the violation is {worst} from its owner, the reach is {reach}"
+    );
+}

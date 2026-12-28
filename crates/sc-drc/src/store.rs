@@ -620,6 +620,13 @@ impl Store {
         2 * i64::from(self.tech.max_halo()) + 2
     }
 
+    /// How far from a shape that is edited the owning point of a violation the edit can create
+    /// or remove lies (`Tech::max_edit_reach`), plus 2.
+    #[must_use]
+    pub fn edit_reach(&self) -> i64 {
+        i64::from(self.tech.max_edit_reach()) + 2
+    }
+
     /// The windows, about `parts` of them, by shape count; they tile the area of the shapes
     /// grown so that every owning point lies inside. The windows depend on the shapes only.
     #[must_use]

@@ -376,3 +376,53 @@ fn windows_over_a_region_tile_it_and_find_a_short_outside_the_shapes() {
     assert_eq!(shorts(&s.windows_over(die, 8)), 1);
     assert_eq!(shorts(&s.windows_of(8)), 1);
 }
+
+/// Long wires of different nets across many tiles, with a corner spacing rule: the far corner
+/// of an edge is no work for a tile it is not near.
+#[test]
+fn a_corner_far_from_a_tile_costs_the_tile_no_second_round_of_shapes() {
+    use sc_db::library::{CornerKind, CornerSpacing, CornerSpacingRow};
+    let t = tech(0, |r| {
+        r[0].corner_spacing.push(CornerSpacing {
+            corner: CornerKind::Convex {
+                same_mask: false,
+                only: None,
+                except_eol: None,
+            },
+            except_same: None,
+            rows: vec![CornerSpacingRow {
+                width: 0,
+                spacing: 30,
+                spacing2: None,
+            }],
+        });
+    });
+    // 40 wires of 100 000 across 20 tiles of 5000; the corners are at the ends.
+    let mut shapes: Vec<Shape> = (0..40_i32)
+        .map(|k| wire(0, k.unsigned_abs(), 0, k * 400, 100_000, k * 400 + 100))
+        .collect();
+    // Metal of other nets lies beside each far corner, so a query there finds shapes to gather.
+    shapes.extend((0..40_i32).map(|k| {
+        wire(
+            0,
+            100 + k.unsigned_abs(),
+            100_020,
+            k * 400,
+            100_120,
+            k * 400 + 100,
+        )
+    }));
+    let s = Store::build(t, shapes, Scope::Routed).unwrap();
+    let mut rounds = 0;
+    let mut built = 0;
+    for k in 2..18 {
+        let w = rect(k * 5000, 0, (k + 1) * 5000, 16_000);
+        let c = s.check_window(w).unwrap();
+        assert_eq!(c.violations, []);
+        rounds += u64::from(c.rounds - 1);
+        built += c.built;
+    }
+    // The gathering of a tile holds the wires across it, once: no tile reaches for an end.
+    assert_eq!(rounds, 0, "second rounds");
+    assert!(built <= 16 * 40 * 2, "shapes built: {built}");
+}

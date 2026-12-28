@@ -960,7 +960,10 @@ impl Tech {
                     .unwrap_or(0)
                     .saturating_mul(2),
             );
+            // The facing shape can lie `beside` along the line end and the parallel edge on the
+            // other side of it, beyond its far end: both distances add to the line end.
             h = h.max(near.saturating_add(par.max(beside)).saturating_add(e.width));
+            h = h.max(par.saturating_add(beside).saturating_add(e.width));
         }
         for e in &t.eol_keepout {
             h = h.max(

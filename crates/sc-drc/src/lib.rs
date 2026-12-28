@@ -24,7 +24,7 @@
 //! A full check ([`check_full`]) runs the windows in parallel and merges the results in a
 //! canonical order, so it is the same at any thread count. An incremental check is
 //! [`Engine::edit`] followed by [`Engine::check_region`] on the changed region grown by
-//! the halo ([`Tech::max_halo`]).
+//! the reach of an edit ([`Tech::max_edit_reach`]).
 
 #![allow(
     clippy::many_single_char_names,

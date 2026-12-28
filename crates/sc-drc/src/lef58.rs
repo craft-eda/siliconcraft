@@ -4,7 +4,7 @@
 //! The meanings come from the LEF/DEF 5.8 reference; the way a violation is measured and drawn
 //! follows the reference checker (`TritonRoute`), so that the two compare rectangle by rectangle.
 //! Each check owns its violations as `check.rs` says: an edge rule and a corner rule by the
-//! lower end of the edge the rule starts from, a cut rule by the rectangle or the cut.
+//! lower left corner of the marker, a cut rule by the rectangle or the cut.
 
 use sc_core::geom::{Dbu, Point, Rect};
 use sc_db::library::LayerKind;
@@ -158,7 +158,17 @@ impl Engine {
     }
 
     /// The edge rules of an edge of a window: end-of-line spacing of both kinds and keep-out.
-    pub(crate) fn edge_rules(&self, layer: u16, at: (u32, u32, u32), out: &mut Vec<Violation>) {
+    ///
+    /// `near` is the region of the window grown by the reach of the edge rules: an edge is as long
+    /// as a wire, and a corner that lies outside `near` cannot have its marker in the window, so
+    /// it is not looked at (its query would reach for shapes beyond the window).
+    pub(crate) fn edge_rules(
+        &self,
+        layer: u16,
+        at: (u32, u32, u32),
+        near: Rect,
+        out: &mut Vec<Violation>,
+    ) {
         let l = layer as usize;
         let e = self.edge_at(at);
         let t = &self.tech.layers[l];
@@ -172,7 +182,7 @@ impl Engine {
             self.keepout(layer, at, e, r, out);
         }
         if !t.corner_spacing.is_empty() {
-            self.corner_rules(layer, at, e, out);
+            self.corner_rules(layer, at, e, near, out);
         }
     }
 
@@ -651,9 +661,21 @@ impl Engine {
 
     /// `LEF58_CORNERSPACING` at the corner where edge `at` ends.
     #[allow(clippy::too_many_lines, reason = "the conditions of the rule in order")]
-    fn corner_rules(&self, layer: u16, at: (u32, u32, u32), e: Edge, out: &mut Vec<Violation>) {
+    fn corner_rules(
+        &self,
+        layer: u16,
+        at: (u32, u32, u32),
+        e: Edge,
+        near: Rect,
+        out: &mut Vec<Violation>,
+    ) {
         // The rules are for convex corners; a left turn is one. The direction it points to:
-        if !e.convex_b {
+        if !e.convex_b
+            || e.b.x < near.lo.x
+            || near.hi.x < e.b.x
+            || e.b.y < near.lo.y
+            || near.hi.y < e.b.y
+        {
             return;
         }
         let (_, next) = self.neighbours(at);

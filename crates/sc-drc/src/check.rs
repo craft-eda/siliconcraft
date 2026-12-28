@@ -3,8 +3,8 @@
 //! The owning point of a violation decides which region reports it, so regions that tile the
 //! layout report each violation once: the lower left corner of the rectangle of a pair rule
 //! (short, spacing, cut spacing), the anchor of a polygon for its shape rules (width, area,
-//! enclosed area, step, grid), the lower end of a line end for end-of-line spacing and the
-//! lower left corner of a cut for its enclosure. A region reads shapes up to the largest rule
+//! enclosed area, step, grid), the lower left corner of the marker for the edge rules (end of line, keep-out, corner
+//! spacing) and the lower left corner of a cut for its enclosure. A region reads shapes up to the largest rule
 //! distance of each layer beyond its edge (its halo).
 //!
 //! The rules follow the LEF/DEF 6.0 reference (see `rules.rs`); the way a violation is
@@ -304,8 +304,9 @@ impl Engine {
             // violations whose marker it owns.
             let reach = i64::from(self.tech.edge_reach(l)) + 1;
             let mut found: Vec<Violation> = Vec::new();
-            self.for_edges(layer, grow(region, reach), |p, li, k| {
-                self.edge_rules(layer, (p, li, k), &mut found);
+            let near = grow(region, reach);
+            self.for_edges(layer, near, |p, li, k| {
+                self.edge_rules(layer, (p, li, k), near, &mut found);
             });
             out.extend(found.into_iter().filter(|v| owns(region, v.rect.lo)));
         }

@@ -923,7 +923,7 @@ impl Planner<'_, '_> {
             .filter(|&i| self.keeps_connected(st, &cuts[i]))
             .collect();
         let bbox = hull(ok.iter().filter_map(|&i| cuts[i].changed()))?;
-        let mh = self.tech.drc.max_halo();
+        let mh = self.tech.drc.max_edit_reach();
         let region = grown(bbox, mh.saturating_add(1));
         let halo = Dbu::try_from(self.store.halo()).unwrap_or(Dbu::MAX);
         let mut q = grown(region, halo);

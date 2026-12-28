@@ -432,7 +432,7 @@ pub fn repair_with<S: Source>(
         held.add(h.shapes());
     }
     let mut pending: Vec<u32> = nets.to_vec();
-    let halo = Dbu::try_from(store.halo()).unwrap_or(Dbu::MAX);
+    let halo = Dbu::try_from(store.halo().max(store.edit_reach())).unwrap_or(Dbu::MAX);
     while !pending.is_empty() {
         job.check()?;
         out.rounds += 1;

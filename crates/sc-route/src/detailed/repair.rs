@@ -2021,7 +2021,7 @@ fn layers_of(tech: &sc_drc::Tech, l: u16) -> Vec<u16> {
 }
 
 /// The parts to check around the shapes `shapes`: per layer an edit of them can change
-/// ([`layers_of`]) the regions of the shapes ([`regions_of`], grown by the halo of that layer),
+/// ([`layers_of`]) the regions of the shapes ([`regions_of`], grown by the reach of an edit on that layer),
 /// cut to `win`, where the violations are counted. A cell is at least `floor` wide, so a layer
 /// with a small halo does not split a route into many cells.
 fn parts_of(
@@ -2038,7 +2038,7 @@ fn parts_of(
     }
     let mut out = Vec::new();
     for (l, rs) in by {
-        let m = tech.halo(usize::from(l)).max(1);
+        let m = tech.edit_reach(usize::from(l)).max(1);
         for r in regions_of(rs.into_iter(), m, (2 * m).max(floor)) {
             let c = Rect {
                 lo: Point {
@@ -9599,6 +9599,62 @@ mod recheck_tests {
         assert_eq!(found, full);
     }
 
+    /// The parallel metal that lands beyond a line end, with the facing shape on the other side:
+    /// the violation is 269 from the edit, and the halo of the layer is less.
+    #[test]
+    fn the_parts_of_an_edit_hold_an_end_of_line_violation_as_far_as_the_reach_of_an_edit() {
+        use sc_db::library::{ParallelEdge, Spacing, SpacingRule};
+        let layers = [Layer {
+            masks: None,
+            name: "m1".to_owned(),
+            kind: LayerKind::Routing,
+            direction: Some(Direction::Horizontal),
+            pitch: Point { x: 200, y: 200 },
+            offset: Point { x: 0, y: 0 },
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        }];
+        let mut rules = vec![LayerRules::default(); 1];
+        rules[0].spacing.push(Spacing {
+            min: 40,
+            rule: SpacingRule::EndOfLine {
+                width: 120,
+                within: 90,
+                parallel: Some(ParallelEdge {
+                    space: 100,
+                    within: 90,
+                    two_edges: true,
+                }),
+            },
+        });
+        let tech = Arc::new(Tech::new(&layers, &rules, 1000, 1).0);
+        // The cells of the regions have a side of twice the reach: the layout moves by every
+        // offset, so a violation beyond the reach is outside whatever the cells are.
+        for dx in (0..800).step_by(10) {
+            let right = rect(181 + dx, 1000, 281 + dx, 1100);
+            let shapes = vec![
+                wire(1, rect(dx, 0, 118 + dx, 1000)),
+                wire(2, rect(-188 + dx, 1030, -88 + dx, 1130)),
+                wire(3, right),
+                wire(4, rect(-281 + dx, 1000, -181 + dx, 1100)),
+            ];
+            let store = Store::build(Arc::clone(&tech), shapes, Scope::Routed).unwrap();
+            let all = rect(-2000, -2000, 4000, 2000);
+            let found = store.check_window(all).unwrap().violations;
+            let v = found
+                .iter()
+                .find(|v| v.rule == sc_drc::Rule::EolSpacing)
+                .expect("the line end is violated");
+            let parts = super::parts_of(&tech, 0, all, std::iter::once((0, right)));
+            assert!(
+                super::in_parts(&parts, v),
+                "dx {dx}: {v:?} not in {parts:?}"
+            );
+        }
+    }
+
     #[test]
     fn metal_that_lands_at_the_far_corner_of_a_long_edge_makes_the_corner_violation_found() {
         let (found, full) = corner_across_the_edge(true);
@@ -9715,7 +9771,7 @@ mod scope_tests {
                 exact_width: false,
                 wrong_dir_space: None,
                 opposite_width: None,
-                within: 80,
+                within: 240,
                 wrong_dir_within: None,
                 same_mask: false,
                 end_prl: None,
