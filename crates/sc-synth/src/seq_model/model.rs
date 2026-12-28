@@ -319,7 +319,7 @@ pub(crate) fn roots_of(m: &Model, r: usize) -> impl Iterator<Item = usize> + '_ 
 }
 
 /// Frame storage interface shared by [`base`](crate::scorr::base) unrolling and
-/// [`induct`](crate::scorr::induct) SAT encoding.
+/// `scorr::induct` SAT encoding.
 pub(crate) trait FrameEnc {
     fn model(&self) -> &Model;
     fn ckt(&mut self) -> &mut Circuit;
