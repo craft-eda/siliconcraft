@@ -749,7 +749,7 @@ fn the_main_stage_ends_at_a_plateau_of_the_least_overflow_once_the_cost_of_a_ben
     let rep = run(1.0);
     assert_eq!(rep.runs(), first + 1, "{rep:?}");
     assert_eq!(rep.main_end, Some(sc_route::MainEnd::Plateau));
-    let why = &rep.diagnostics()[0].message;
+    let why = &rep.diagnostics(&crate::common::units(0))[0].message;
     assert!(why.contains("nthu_plateau"), "{why}");
     assert!(why.contains("nthu_refine_iterations"), "{why}");
 }
@@ -784,11 +784,11 @@ fn the_refinement_stage_ends_after_its_patience_without_a_lower_overflow() {
     let n = it.len();
     assert!(it[n - 1].overflow >= it[n - 2].overflow, "{rep:?}");
     assert!(
-        rep.diagnostics()[0]
+        rep.diagnostics(&crate::common::units(0))[0]
             .message
             .contains("nthu_refine_patience"),
         "{:?}",
-        rep.diagnostics()
+        rep.diagnostics(&crate::common::units(0))
     );
     // When the patience runs out on the last iteration the bound allows, the stage still ended
     // on its patience.

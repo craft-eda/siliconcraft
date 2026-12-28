@@ -459,7 +459,7 @@ fn negotiation_resolves_two_nets_on_one_row() {
     assert_eq!(rep.stop, sc_route::Stop::Clean);
     assert_eq!(rep.runs(), 1);
     assert_eq!(rep.kept().overflowed, 0);
-    assert_eq!(rep.diagnostics().len(), 0);
+    assert_eq!(rep.diagnostics(&crate::common::units(0)).len(), 0);
     // Net 1 runs straight on row 1.
     let (runs, vias) = wires_of(&r, 1);
     assert_eq!(
@@ -500,9 +500,18 @@ fn without_iterations_the_conflict_stays_with_a_warning() {
     r.route(&view, &Job::new(None)).unwrap();
     let rep = r.negotiation().unwrap();
     assert_eq!(rep.stop, sc_route::Stop::Bound);
-    let d = rep.diagnostics();
+    let d = rep.diagnostics(&crate::common::units(0));
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].code().as_str(), "RTE0009");
+    // The overflow is in um, as in the rows: 1000 DBU per um.
+    let dbu = rep.kept().overflow >> sc_grid::capacity::TRACK_FRAC_BITS;
+    assert!(dbu > 0 && dbu < 1000, "{dbu}");
+    assert!(
+        d[0].message
+            .starts_with(&format!("global routing kept 0.{dbu:03} um of overflow")),
+        "{}",
+        d[0].message
+    );
     assert!(
         d[0].message.contains(
             "in 4 edge and layer pairs after 0 iterations (the main stage reached `route.global.iterations`, the refinement stage reached `route.global.refine_iterations`)"
@@ -621,7 +630,7 @@ fn the_main_stage_runs_to_its_bound_and_the_refinement_stage_after_it() {
                 (first, runs.len() - first),
                 (main as usize, refine as usize)
             );
-            let warning = rep.diagnostics();
+            let warning = rep.diagnostics(&crate::common::units(0));
             assert!(
                 warning[0]
                     .message
@@ -668,7 +677,7 @@ fn the_main_stage_ends_when_the_least_overflow_stops_falling() {
     assert_eq!(rep.runs(), 2, "{rep:?}");
     assert_eq!(rep.main_end, Some(sc_route::MainEnd::Stall));
     assert_eq!(rep.stop, sc_route::Stop::Stall);
-    let why = &rep.diagnostics()[0].message;
+    let why = &rep.diagnostics(&crate::common::units(0))[0].message;
     assert!(why.contains("stall rule"), "{why}");
     // A share of 0 never stalls: the fall is never below nothing.
     let mut r = stalling_router(&g, (8, 0.0, 0), (2, 0.0, 0));
@@ -688,9 +697,11 @@ fn the_refinement_stage_ends_after_its_patience_without_a_better_state() {
     // The last iteration is no better than the best state, which came before it.
     assert!(rep.best < rep.runs(), "{rep:?}");
     assert!(
-        rep.diagnostics()[0].message.contains("refine_patience"),
+        rep.diagnostics(&crate::common::units(0))[0]
+            .message
+            .contains("refine_patience"),
         "{:?}",
-        rep.diagnostics()
+        rep.diagnostics(&crate::common::units(0))
     );
 }
 
@@ -792,7 +803,7 @@ fn overflow_on_nets_too_large_for_the_maze_ends_the_run_with_no_net_and_reports_
     assert_eq!(rep.runs(), 1);
     assert_eq!(rep.iterations[1].skipped, 2);
     assert_eq!(rep.iterations[1].rerouted, 0);
-    let d = rep.diagnostics();
+    let d = rep.diagnostics(&crate::common::units(0));
     let codes: Vec<_> = d.iter().map(|x| x.code().as_str()).collect();
     assert_eq!(codes, ["RTE0009", "RTE0010"], "{d:?}");
     assert!(

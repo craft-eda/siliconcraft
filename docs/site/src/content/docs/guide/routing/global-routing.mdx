@@ -92,14 +92,14 @@ note[RTE0045]: wire ratio 0.6073 (HPWL 576237 um), demand ratio 0.7266 (demand 6
 note[RTE0046]: met1 (h): demand 144817 um over usable 216871 um (raw 596830) is 0.6678, GCell use p95 1.000 peak 4.000, overflow 137.5 um in 30 GCells
 note[RTE0046]: met2 (v): demand 235352 um over usable 335435 um (raw 441135) is 0.7016, GCell use p95 1.000 peak 1.222, overflow 47.4 um in 7 GCells
 note[RTE0046]: met3 (h): demand 173075 um over usable 207334 um (raw 298415) is 0.8348, GCell use p95 0.972 peak 1.111, overflow 4.8 um in 1 GCells
-warning[RTE0009]: global routing kept 189723 DBU of overflow in 38 edge and layer pairs after 33 iterations (the refinement stage found no better state in `route.global.refine_patience` iterations); the state of iteration 32 is kept
+warning[RTE0009]: global routing kept 189.723 um of overflow in 38 edge and layer pairs after 33 iterations (the refinement stage found no better state in `route.global.refine_patience` iterations); the state of iteration 32 is kept
 note: 2 more RTE0046 in the run record
 ✓ io.write_guides
 ```
 
 `-min_layer` and `-max_layer` name the routing layers the router may use, and `-tile_um` the side of a GCell. The kit uses 6.9 µm in global placement and in global routing. Read the result in three places:
 
-- The step line gives the overflow before and after, in µm of wire above capacity, and why the router stopped. `no overflow is left` is the goal; this run stops with 10.7 µm left in four places. The table under it lists the overflow, the wire demand (in metres) and the vias at some of the iterations.
+- The step line gives the overflow before and after, in µm of wire above capacity, and why the router stopped. `no overflow is left` is the goal; this run stops with 189.7 µm left in 38 places. The table under it lists the overflow, the wire demand (in metres) and the vias at some of the iterations.
 - The note `RTE0045` compares the routes with the placement. The detour factor is the demand over the half-perimeter wire length of the placement: 1.2 means the routes carry 20 percent more wire than the placement's estimate of the shortest wire. The wire ratio is that wire length over the usable capacity, the share of the tracks the placement needs at the least.
 - The notes `RTE0046` give each layer's demand over its capacity, the 95th percentile and the peak use of its GCells, and its remaining overflow.
 
@@ -128,7 +128,7 @@ note[RTE0045]: wire ratio 0.6073 (HPWL 576237 um), demand ratio 0.7009 (demand 6
 note[RTE0046]: met1 (h): demand 133450 um over usable 216871 um (raw 596830) is 0.6153, GCell use p95 1.000 peak 1.333, overflow 451.9 um in 144 GCells
 note[RTE0046]: met2 (v): demand 229446 um over usable 335435 um (raw 441135) is 0.6840, GCell use p95 1.010 peak 1.259, overflow 1221.5 um in 237 GCells
 note[RTE0046]: met3 (h): demand 167513 um over usable 207334 um (raw 298415) is 0.8079, GCell use p95 1.111 peak 1.270, overflow 1153.5 um in 226 GCells
-warning[RTE0009]: global routing kept 4017848 DBU of overflow in 1013 edge and layer pairs after 3 iterations (the main stage reached `route.global.iterations`, the refinement stage reached `route.global.refine_iterations`); the state of iteration 3 is kept
+warning[RTE0009]: global routing kept 4017.848 um of overflow in 1013 edge and layer pairs after 3 iterations (the main stage reached `route.global.iterations`, the refinement stage reached `route.global.refine_iterations`); the state of iteration 3 is kept
 note: 2 more RTE0046 in the run record
 ```
 
@@ -157,11 +157,11 @@ note[RTE0045]: wire ratio 0.7416 (HPWL 576237 um), demand ratio 0.8952 (demand 6
 note[RTE0046]: met1 (h): demand 85415 um over usable 87211 um (raw 596830) is 0.9794, GCell use p95 1.277 peak 1.571, overflow 7455.3 um in 422 GCells
 note[RTE0046]: met2 (v): demand 275555 um over usable 330370 um (raw 441135) is 0.8341, GCell use p95 1.111 peak 1.249, overflow 6057.9 um in 341 GCells
 note[RTE0046]: met3 (h): demand 174233 um over usable 173078 um (raw 298415) is 1.0067, GCell use p95 1.313 peak 1.444, overflow 12421.1 um in 654 GCells
-warning[RTE0009]: global routing kept 29604266 DBU of overflow in 2379 edge and layer pairs after 10 iterations (the refinement stage found no better state in `route.global.refine_patience` iterations); the state of iteration 6 is kept
+warning[RTE0009]: global routing kept 29604.266 um of overflow in 2379 edge and layer pairs after 10 iterations (the refinement stage found no better state in `route.global.refine_patience` iterations); the state of iteration 6 is kept
 note: 2 more RTE0046 in the run record
 ```
 
-The coarse grid is faster but worse here: 25 651 µm of overflow is left, the router stops with the warning `RTE0009` and the detour factor is 1.24 against 1.18. Keep the tile you used in global placement unless you have a reason; a result on another grid is not comparable.
+The coarse grid is faster but worse here: 29 604 µm of overflow is left, the router stops with the warning `RTE0009` and the detour factor is 1.21 against 1.20. Keep the tile you used in global placement unless you have a reason; a result on another grid is not comparable.
 
 `io.write_guides` writes the routes as route guides, one block per net: its name, then one rectangle `x1 y1 x2 y2 layer` in database units for every GCell the net crosses on a layer and for the layers up to the pin of a port, in parentheses. Detailed routers of other tools read this format:
 
@@ -214,7 +214,7 @@ note[RTE0045]: wire ratio 0.6073 (HPWL 576237 um), demand ratio 0.7189 (demand 6
 note[RTE0046]: met1 (h): demand 142844 um over usable 216871 um (raw 596830) is 0.6587, GCell use p95 1.000 peak 1.302, overflow 147.3 um in 39 GCells
 note[RTE0046]: met2 (v): demand 233903 um over usable 335435 um (raw 441135) is 0.6973, GCell use p95 1.000 peak 1.234, overflow 220.2 um in 32 GCells
 note[RTE0046]: met3 (h): demand 170636 um over usable 207334 um (raw 298415) is 0.8230, GCell use p95 0.972 peak 1.111, overflow 4.8 um in 1 GCells
-warning[RTE0009]: global routing kept 378448 DBU of overflow in 74 edge and layer pairs after 30 iterations (the refinement stage found no better state in `route.global.refine_patience` iterations); the state of iteration 29 is kept
+warning[RTE0009]: global routing kept 378.448 um of overflow in 74 edge and layer pairs after 30 iterations (the refinement stage found no better state in `route.global.refine_patience` iterations); the state of iteration 29 is kept
 note[RTE0010]: 14 nets on overflow span more than `route.maze.max_nodes` nodes and kept their route
 note: 2 more RTE0046 in the run record
 ```

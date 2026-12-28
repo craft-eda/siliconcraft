@@ -304,9 +304,9 @@ impl NegotiationReport {
 
     /// The diagnostics of the run: the warning `RTE0009` when overflow is left, and the note
     /// `RTE0010` when a net was too large for the maze in some iteration (the largest count of
-    /// one iteration).
+    /// one iteration). `units` gives the DBU per um of the overflow.
     #[must_use]
-    pub fn diagnostics(&self) -> Vec<Diagnostic> {
+    pub fn diagnostics(&self, units: &RowUnits) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         let k = self.kept();
         if k.overflowed > 0 {
@@ -358,11 +358,13 @@ impl NegotiationReport {
                     format!("{main}, the refinement stage reached `{refine}`")
                 }
             };
+            #[allow(clippy::cast_precision_loss, reason = "a length for reporting")]
+            let overflow = (k.overflow >> sc_grid::capacity::TRACK_FRAC_BITS) as f64;
             out.push(Diagnostic::new(
                 OVERFLOW_LEFT,
                 format!(
-                    "global routing kept {} DBU of overflow in {} edge and layer pairs after {} iterations ({why}); the state of iteration {} is kept",
-                    k.overflow >> sc_grid::capacity::TRACK_FRAC_BITS,
+                    "global routing kept {:.3} um of overflow in {} edge and layer pairs after {} iterations ({why}); the state of iteration {} is kept",
+                    units.um(overflow),
                     k.overflowed,
                     self.runs(),
                     self.best

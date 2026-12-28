@@ -235,7 +235,8 @@ route.global -tile_um 6.9 -min_layer met1 -max_layer met5 -label route
         };
         let routes = summarize(ctx, "route.global", &prep.parts(), &snap.design, &p)?;
         let dbu = prep.dbu;
-        for d in rep.diagnostics() {
+        let units = &prep.est.router().negotiation_settings().rows;
+        for d in rep.diagnostics(units) {
             ctx.env.emit(d);
         }
         let frac = f64::from(1_u32 << sc_grid::capacity::TRACK_FRAC_BITS);

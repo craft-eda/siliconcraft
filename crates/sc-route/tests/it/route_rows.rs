@@ -325,7 +325,7 @@ fn global_route_rows_name_the_lowest_layers_and_the_command_gives_the_note() {
     }
     // The note comes from the command before the loop, not from the report at its end.
     assert!(
-        rep.diagnostics()
+        rep.diagnostics(&crate::common::units(0))
             .iter()
             .all(|d| d.code().as_str() != "RTE0042")
     );
