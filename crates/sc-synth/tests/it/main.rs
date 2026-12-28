@@ -5,6 +5,7 @@
 )]
 
 mod aig_estimate;
+mod bit_objects;
 mod budget;
 mod canonicalize;
 mod canonicalize_compare;

@@ -26,6 +26,7 @@ pub mod adders;
 pub mod aig_estimate;
 pub mod arch;
 pub mod arith;
+pub mod bit_objects;
 pub mod check;
 pub mod clock_gate_record;
 pub mod clock_gating;

@@ -448,6 +448,8 @@ pub const SYN1017: Code = Code::note("SYN1017");
 pub const SYN1019: Code = Code::error("SYN1019");
 /// The buffers of the hierarchy pins were planned for a module that the copy did not write.
 pub const SYN1020: Code = Code::error("SYN1020");
+/// The object index of the Bit IR cannot name a port bit or a boundary pin cell.
+pub const SYN1021: Code = Code::error("SYN1021");
 /// Register bits replaced by a constant or merged into another register.
 pub const SYN1101: Code = Code::note("SYN1101");
 /// Register correspondence candidates dropped on the conflict budget or the round cap.
@@ -1689,6 +1691,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1020,
         summary: "the buffers of the hierarchy pins were planned for a module the copy did not write",
         explanation: "The search for the pins that the constraints name finds them in the plan of each module whose content the copy writes (the top, and each boundary that has an instance of its own), and the copy puts each buffer into the plan of that module. A module with buffers had no plan to copy: the search and the copy disagree on the boundaries, and the netlist would lack the pin. The message names the module. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1021,
+        summary: "the object index of the Bit IR cannot name a port bit or a boundary pin cell",
+        explanation: "The lookup of the constraints before the mapping reads the ports of the top and the boundary pin cells of the Bit IR and names them as the netlist names them. A port bit has a number that no name can carry, or a boundary pin cell has a scope that the scope tree of the module does not have, or its name is not the name that its scope, port and bit give: the table of the pin cells and the module disagree, and a constraint on the pin would find nothing or another object. The message names the port or the cell. Nothing is changed. Severity: error.",
     },
     CodeInfo {
         code: SYN1101,
