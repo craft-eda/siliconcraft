@@ -6,6 +6,7 @@ description: The DEF reader and writer.
 ## Read and written
 
 - `io.read_def` reads a DEF file. `io.read_placed_def` does the same and fails with `DEF0111` when an instance of the top module is unplaced.
+- A file may be gzip-compressed (`.def.gz`): it is taken as gzip by its first two bytes, not by its name. A damaged stream is `DEF0150`.
 - `io.write_def` writes version 5.8 or 6.0 (`def_version` has no default). It needs a flat design.
 
 A read has two modes, chosen by the design: without a netlist the file builds the design, with a netlist (for example from Verilog) the file is checked against it and adds the physical data. See [DEF import](/design/formats-and-io/def-import/).

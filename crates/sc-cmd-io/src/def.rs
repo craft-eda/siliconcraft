@@ -8,7 +8,9 @@ use sc_dft::ScanRecord;
 use sc_dft::codes::MUX_NOT_LINKED;
 use sc_floorplan::pdn::data::SupplyUse;
 use sc_format::IO0002;
+use sc_io::codes::DEF0150;
 use sc_io::def::{self as def_io, LoadOptions, Mode};
+use sc_io::gzip;
 use sc_kernel::Ctx;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -110,7 +112,7 @@ io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
                 ),
             ]})
             .with_see_also(&["io.read_def", "place.check", "place.legalize"])
-            .with_diagnostics(&["DEF0111", "DEF0001", "DEF0101", "DEF0106", "DEF0107", "DEF0108", "DEF0146", "DEF0147", "DEF0148", "DEF0149", "DEF0113", "DB0228"])
+            .with_diagnostics(&["DEF0111", "DEF0001", "DEF0101", "DEF0106", "DEF0107", "DEF0108", "DEF0146", "DEF0147", "DEF0148", "DEF0149", "DEF0113", "DEF0150", "DB0228"])
             .with_undoable(true)
             .with_facts(
                 &[Fact::Library],
@@ -127,7 +129,7 @@ io.read_placed_def -def crates/sc-io/testdata/def/sky130_flat.def -label place
                 &["def"],
             )
             .with_description(
-                "Reads a DEF file into the design and uses the loaded libraries for the cells. Routing is not read.\n\n\
+                "Reads a DEF file into the design and uses the loaded libraries for the cells. The wiring of `NETS` and `SPECIALNETS` is read into the route tables. A file that is gzip-compressed (found by its first bytes, not its name) is read as the text it holds (`DEF0150` for a damaged stream).\n\n\
                 Without a netlist the file builds the netlist, the die, rows, tracks, I/O pins, blockages, regions, groups and the placement (build mode). With a flat netlist the file is checked against it and adds the same physical data (annotate mode). The result says which mode ran.\n\n\
                 Unplaced instances are allowed. Use `io.read_placed_def` when the flow needs every instance placed. A failed read leaves the design as it was.\n\n\
                 A row that names a site the library set does not have fails the read (`DEF0108`); with `unknown_site = \"skip\"` such rows are not read and one note (`DEF0146`) counts them per site, so the design may end with a die and no row. The skipped rows are not kept: `io.write_def` writes only the rows that were read, and warns when there is none (`DEF0225`).\n\n\
@@ -150,7 +152,7 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
                 ),
             ]})
             .with_see_also(&["io.read_placed_def", "io.write_def", "floorplan.init"])
-            .with_diagnostics(&["DEF0001", "DEF0101", "DEF0102", "DEF0103", "DEF0104", "DEF0144", "DEF0106", "DEF0107", "DEF0108", "DEF0146", "DEF0147", "DEF0148", "DEF0149", "DEF0113", "DEF0121", "DB0228"])
+            .with_diagnostics(&["DEF0001", "DEF0101", "DEF0102", "DEF0103", "DEF0104", "DEF0144", "DEF0106", "DEF0107", "DEF0108", "DEF0146", "DEF0147", "DEF0148", "DEF0149", "DEF0113", "DEF0121", "DEF0150", "DB0228"])
             .with_undoable(true)
             .with_facts(
                 &[Fact::Library],
@@ -162,8 +164,10 @@ io.read_def -def crates/sc-io/testdata/def/sky130_flat.def -label def
 
     fn run(&self, ctx: &mut Ctx, p: ReadDefParams) -> Result<DefRead, Diagnostic> {
         let id = Command::meta(self).id;
-        let bytes = std::fs::read(&p.def)
+        let raw = std::fs::read(&p.def)
             .map_err(|e| Diagnostic::new(IO0002, format!("cannot read {}: {e}", p.def)))?;
+        let bytes = gzip::decoded(raw, gzip::LIMIT_U32)
+            .map_err(|e| Diagnostic::new(DEF0150, format!("cannot decompress {}: {e}", p.def)))?;
         let (model, mut diags) = match def::read(&bytes, &p.def) {
             Ok(r) => r,
             Err(d) => return Err(fail(ctx, d, "reading DEF")),

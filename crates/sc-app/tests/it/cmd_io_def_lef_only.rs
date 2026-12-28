@@ -1,6 +1,7 @@
-//! `io.read_def` with a library built from LEF files alone, on synthetic files.
+//! `io.read_def` with a library built from LEF files alone, on synthetic files: plain and gzip.
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use std::io::Write as _;
 use std::path::Path;
 
 use sc_api::diag::Diagnostic;
@@ -70,4 +71,42 @@ fn a_def_loads_with_a_library_from_lef_alone() {
     assert_eq!(out["components"], 2);
     let snap = ctx.db.snapshot();
     assert_eq!(snap.design.segs.len(), 1);
+}
+
+fn gz(text: &str) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    e.write_all(text.as_bytes()).unwrap();
+    e.finish().unwrap()
+}
+
+#[test]
+fn a_gzip_def_is_read_as_its_text() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut plain = session(&reg, dir.path());
+    let mut packed = session(&reg, dir.path());
+    // The names say nothing: the first bytes do.
+    let (a, b) = (dir.path().join("a.def.gz"), dir.path().join("b.def"));
+    std::fs::write(&a, DEF).unwrap();
+    std::fs::write(&b, gz(DEF)).unwrap();
+    run(&reg, &mut plain, "io.read_def", json!({"def": a})).unwrap();
+    run(&reg, &mut packed, "io.read_def", json!({"def": b})).unwrap();
+    let (p, q) = (plain.db.snapshot(), packed.db.snapshot());
+    assert_eq!(p.design.segs.len(), 1);
+    assert!(p.design.content_eq(&q.design));
+}
+
+#[test]
+fn a_damaged_gzip_def_is_an_error() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let def = dir.path().join("top.def.gz");
+    let mut bytes = gz(DEF);
+    bytes.truncate(bytes.len() - 6);
+    std::fs::write(&def, bytes).unwrap();
+    let e = run(&reg, &mut ctx, "io.read_def", json!({"def": def})).unwrap_err();
+    assert_eq!(e.code().as_str(), "DEF0150");
+    assert!(e.message.contains("top.def.gz"), "{}", e.message);
+    assert_eq!(ctx.db.snapshot().design.insts.len(), 0);
 }

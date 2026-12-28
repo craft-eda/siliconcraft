@@ -99,6 +99,8 @@ pub const DEF0148: Code = Code::note("DEF0148");
 /// A net of the file that ties ports of the top module to a netlist constant is skipped (note,
 /// folded).
 pub const DEF0149: Code = Code::note("DEF0149");
+/// A gzip-compressed DEF file does not decompress.
+pub const DEF0150: Code = Code::error("DEF0150");
 
 /// A DEF `VIAS` entry that the database cannot hold.
 pub const DEF0139: Code = Code::error("DEF0139");
@@ -759,6 +761,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "In annotate mode the netlist has no net of the name of a `NETS` entry, and every connection of the entry is a pin or a port of the top module that the netlist ties to the same constant value, at least one of them a port. No one netlist net has exactly these connections; an entry that one net matches is `DEF0143`. A writer names the constant as one net, often with `USE TIEOFF`, where a Verilog netlist has `1'b0` or `1'b1` on each pin and an `assign` of the constant to each port. The entry is skipped and the netlist keeps its constants. An entry whose connections lie on both constant values, or with a connection that is on no constant, is compared as any other net (`DEF0104`). One note, with a count. Severity: note.",
     },
     CodeInfo {
+        code: DEF0150,
+        summary: "a gzip-compressed DEF file does not decompress",
+        explanation: "The DEF file starts with the gzip magic bytes (1f 8b), so it is read as gzip, and the stream is damaged: a bad header, a failed checksum or length check, bad compressed data, or a file that ends before the end of the stream. The message names the file and what the decoder found. A file is taken as gzip by its first two bytes, never by its name, and all its members are read one after the other. The file is not read as plain text and the design stays as it was. Compress the file again from its source. Severity: error.",
+    },
+    CodeInfo {
         code: DEF0139,
         summary: "DEF via definition that cannot be stored",
         explanation: "A `VIAS` entry has shapes on other than three layers, layers that are not a cut layer between two routing or masterslice layers, a name that is given twice or that a via of the library set has, or a value the database rejects. The message names the via. Severity: error.",
@@ -1305,6 +1312,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 150);
+        assert_eq!(CODES.len(), 151);
     }
 }

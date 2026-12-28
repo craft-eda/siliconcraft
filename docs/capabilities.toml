@@ -229,7 +229,7 @@ need = "Routed shapes exchange"
 reference = "odb defin/defout"
 status = "done"
 issues = [149]
-note = "NETS and SPECIALNETS wiring, VIAS and GCELLGRID are read into the route tables and written back; read, write, read gives an equal design, with special vias as VIA statements or as path points"
+note = "NETS and SPECIALNETS wiring, VIAS and GCELLGRID are read into the route tables and written back; read, write, read gives an equal design, with special vias as VIA statements or as path points. A gzip-compressed DEF is read as it is, found by content"
 
 [[capability]]
 guide = "preparing/reading-the-design#gate-level-verilog"
