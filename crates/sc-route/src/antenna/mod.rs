@@ -224,6 +224,9 @@ pub struct Options<'a> {
     pub conflicts: Conflicts,
     /// The nets (rows, ascending, no repeats) that take no hop that conflicts with other wiring.
     pub avoid: &'a [u32],
+    /// The hops of the rounds before that are still held (see [`join_held`]): a hop against
+    /// other wiring never conflicts with their metal, as with the hops of the run itself.
+    pub carried: &'a [HeldHops],
 }
 
 /// The shapes of the hops taken in a run, by layer and rectangle: a later hop never conflicts
@@ -256,6 +259,45 @@ impl HeldHops {
         }
         v
     }
+}
+
+/// True when the closed rectangles `a` and `b` meet.
+fn touch(a: Rect, b: Rect) -> bool {
+    a.lo.x <= b.hi.x && b.lo.x <= a.hi.x && a.lo.y <= b.hi.y && b.lo.y <= a.hi.y
+}
+
+/// The metal to hold in a round: the hops `carried` from the rounds kept before and the hops
+/// `new` of this round, each by net ascending with one entry per net, joined in net order. A net
+/// with both holds the union (a via that both have is held once), except when a new via has a
+/// shape that touches a held wire of the earlier hops on its layer: the new hop may have cut
+/// that wire, so the earlier hops of the net are not held in this round and the new ones are.
+#[must_use]
+pub fn join_held(carried: &[HeldHops], new: Vec<HeldHops>) -> Vec<HeldHops> {
+    let mut by_net: std::collections::BTreeMap<u32, HeldHops> =
+        carried.iter().map(|h| (h.net, h.clone())).collect();
+    for mut n in new {
+        if let Some(o) = by_net.remove(&n.net) {
+            let cuts = n
+                .vias
+                .iter()
+                .filter(|v| !o.vias.contains(v))
+                .flat_map(|v| v.shapes.iter())
+                .any(|&(l, r)| o.wires.iter().any(|w| w.layer == l && touch(w.rect, r)));
+            if !cuts {
+                let wires: Vec<NewWire> = o
+                    .wires
+                    .into_iter()
+                    .filter(|w| !n.wires.contains(w))
+                    .collect();
+                n.wires.extend(wires);
+                let vias: Vec<NewVia> =
+                    o.vias.into_iter().filter(|v| !n.vias.contains(v)).collect();
+                n.vias.extend(vias);
+            }
+        }
+        by_net.insert(n.net, n);
+    }
+    by_net.into_values().collect()
 }
 
 impl NetResult {
@@ -363,6 +405,9 @@ pub fn repair_with<S: Source>(
 ) -> Result<Outcome, Diagnostic> {
     let mut out = Outcome::default();
     let mut held = HeldSet::new();
+    for h in opts.carried {
+        held.extend(h.shapes().into_iter().map(|(l, q)| held_key(l, q)));
+    }
     let mut pending: Vec<u32> = nets.to_vec();
     let halo = Dbu::try_from(store.halo()).unwrap_or(Dbu::MAX);
     while !pending.is_empty() {

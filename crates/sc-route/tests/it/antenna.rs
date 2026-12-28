@@ -24,7 +24,8 @@ use sc_drc::{Class, Owner, Scope, Shape, Store, Tech};
 use sc_kernel::Job;
 use sc_route::antenna::model::{NetBuf, ViaEl, Wire, path_rect};
 use sc_route::antenna::{
-    Conflicts, HopVia, LayerGeom, Options, Outcome, Reason, RepairTech, Source, repair, repair_with,
+    Conflicts, HeldHops, HopVia, LayerGeom, NewVia, NewWire, Options, Outcome, Reason, RepairTech,
+    Source, join_held, repair, repair_with,
 };
 
 const M1: u16 = 0;
@@ -316,6 +317,7 @@ fn run_with_opts(t: &Tt, nets: Vec<HandNet>, extra: &[Shape], opts: &Options<'_>
 const WIRING: Options<'static> = Options {
     conflicts: Conflicts::Wiring,
     avoid: &[],
+    carried: &[],
 };
 
 /// A wall of `class` and `owner` on `m3` along the whole wire of `column`.
@@ -960,11 +962,95 @@ fn a_net_in_the_avoid_list_takes_no_hop_that_conflicts() {
     let opts = Options {
         conflicts: Conflicts::Wiring,
         avoid: &[5],
+        carried: &[],
     };
     let out = run_with_opts(&t, vec![column(5, 10_000)], &[w], &opts);
     let r = &out.nets[0];
     assert_eq!(r.hops, vec![]);
     assert_eq!(r.left[0].reason, Reason::NoLegalPlace);
+}
+
+/// A held wire of net `net` on `m3` over `r`, as an earlier round leaves it.
+fn held_wire(net: u32, r: Rect) -> HeldHops {
+    HeldHops {
+        net,
+        wires: vec![NewWire {
+            layer: M3,
+            a: pt(r.lo.x, r.lo.y),
+            b: pt(r.hi.x, r.hi.y),
+            width: 100,
+            ext_a: None,
+            ext_b: None,
+            rect: r,
+            hop: true,
+        }],
+        vias: Vec::new(),
+    }
+}
+
+#[test]
+fn a_hop_never_conflicts_with_the_held_hops_of_the_rounds_before() {
+    // The wall of net 99 is a hop of an earlier round, held in this one: the hop of net 5 may
+    // break no rule against it, so the gate has no place. The same wall as plain wiring gets the
+    // hop (`a_hop_against_the_wiring_of_another_net_is_made_when_conflicts_are_allowed_and_is_held`).
+    let t = tt(partial_m2_m3);
+    let w = wall(Owner::Net(99), Class::Routed);
+    let carried = [held_wire(99, w.rect)];
+    let opts = Options {
+        conflicts: Conflicts::Wiring,
+        avoid: &[],
+        carried: &carried,
+    };
+    let out = run_with_opts(&t, vec![column(5, 10_000)], &[w], &opts);
+    let r = &out.nets[0];
+    assert_eq!(r.hops, vec![]);
+    assert_eq!(r.left[0].reason, Reason::NoLegalPlace);
+}
+
+fn via_with_pad(at: Point, layer: u16, r: Rect) -> NewVia {
+    NewVia {
+        lib: 0,
+        at,
+        shapes: vec![(layer, r)],
+    }
+}
+
+#[test]
+fn the_held_hops_of_the_rounds_before_join_those_of_the_round_in_net_order() {
+    let a = held_wire(3, rect(0, 0, 100, 500));
+    let b = held_wire(9, rect(0, 0, 100, 700));
+    let c = held_wire(5, rect(300, 0, 400, 500));
+    let joined = join_held(&[a.clone(), b.clone()], vec![c.clone()]);
+    assert_eq!(joined, [a, c, b]);
+}
+
+#[test]
+fn a_net_with_hops_before_and_now_holds_both() {
+    let mut old = held_wire(5, rect(0, 0, 100, 500));
+    old.vias
+        .push(via_with_pad(pt(50, 0), M3, rect(0, 0, 100, 100)));
+    let mut new = held_wire(5, rect(300, 0, 400, 500));
+    // A via that the net had and the new hop uses: held once.
+    new.vias
+        .push(via_with_pad(pt(50, 0), M3, rect(0, 0, 100, 100)));
+    new.vias
+        .push(via_with_pad(pt(350, 0), M3, rect(300, 0, 400, 100)));
+    let joined = join_held(&[old.clone()], vec![new]);
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].wires.len(), 2);
+    assert_eq!(joined[0].vias.len(), 2);
+    assert!(joined[0].wires.contains(&old.wires[0]));
+}
+
+#[test]
+fn a_new_via_on_a_held_wire_of_the_net_drops_the_earlier_hops_of_the_net() {
+    // The new hop may have cut the earlier wire: its pad lies on it, so only the new hop is held.
+    let old = held_wire(5, rect(0, 0, 100, 500));
+    let mut new = held_wire(5, rect(300, 0, 400, 500));
+    new.vias
+        .push(via_with_pad(pt(50, 250), M3, rect(0, 200, 100, 300)));
+    let joined = join_held(&[old], vec![new.clone()]);
+    assert_eq!(joined, [new]);
 }
 
 #[test]
