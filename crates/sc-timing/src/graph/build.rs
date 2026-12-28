@@ -30,7 +30,7 @@ use super::{ArcKind, ArcTable, Graph, NO_PIN, NONE, NetTable, Rows};
 use crate::build::checkpoint;
 use crate::codes::{BIDIRECT_SPLIT, FLOATING_NET, INVARIANT, PRESET_CLEAR_OFF};
 use crate::delay::{ArcModel, PackedLib};
-use crate::source::{CellModel, GraphInput, Names, SrcPin};
+use crate::source::{CellModel, GraphInput, Names, SrcCell, SrcNet, SrcPin, SrcPinRec};
 use crate::types::{ArcId, NetIdx};
 
 /// The most nets a floating-net note names.
@@ -50,6 +50,33 @@ pub(crate) fn spare_slots(len: usize, spare: f64) -> usize {
     )]
     let k = (len as f64 * spare).ceil() as usize;
     k
+}
+
+/// Whether `net` is a constant, and its value. The one rule of the tie flag: a net tied to 0 or
+/// 1 is one, and so is a net that a tie cell drives (`driver` is the record of the pin that
+/// drives it, `None` for a net with no driver). The graph ([`NetTable::tie`]) and the lookup of
+/// the constraints ([`crate::cons::LookupNets`] over a [`GraphInput`]) both call it.
+pub(crate) fn net_tie(
+    net: &SrcNet,
+    driver: Option<&SrcPinRec>,
+    cells: &[SrcCell],
+    lib: &PackedLib,
+) -> (bool, bool) {
+    let cell_pin = driver.and_then(|rec| match (rec.cell, rec.lib_pin) {
+        (Some(c), Some(k)) => match &cells[c as usize].model {
+            CellModel::Lib(id) => Some((*id, k & !DRIVE_PIN)),
+            CellModel::Arcs(_) => None,
+        },
+        _ => None,
+    });
+    // A constant net, or one a tie cell drives, has no arrival: its arcs are disabled
+    // (the arc enable of scenario 0).
+    let tie = net.constant.is_some() || cell_pin.is_some_and(|(id, k)| lib.pin_tie(id, k));
+    let val = match net.constant {
+        Some(b) => b,
+        None => cell_pin.is_some_and(|(id, k)| lib.pin_tie_value(id, k) == Some(true)),
+    };
+    (tie, val)
 }
 
 fn bad(msg: impl Into<String>) -> Diagnostic {
@@ -348,25 +375,10 @@ impl Graph {
         // What each net is: constant and value, from its driver when it has one.
         let tie_val: Vec<(bool, bool)> = map_range(input.nets.len(), |i| {
             let net = &input.nets[i];
-            let Some(driver) = net.driver else {
-                return (net.constant.is_some(), net.constant == Some(true));
-            };
-            let rec = &input.pins[pos_of[driver.0 as usize] as usize];
-            let cell_pin = match (rec.cell, rec.lib_pin) {
-                (Some(c), Some(k)) => match &input.cells[c as usize].model {
-                    CellModel::Lib(id) => Some((*id, k & !DRIVE_PIN)),
-                    CellModel::Arcs(_) => None,
-                },
-                _ => None,
-            };
-            // A constant net, or one a tie cell drives, has no arrival: its arcs are disabled
-            // (the arc enable of scenario 0).
-            let tie = net.constant.is_some() || cell_pin.is_some_and(|(id, k)| lib.pin_tie(id, k));
-            let val = match net.constant {
-                Some(b) => b,
-                None => cell_pin.is_some_and(|(id, k)| lib.pin_tie_value(id, k) == Some(true)),
-            };
-            (tie, val)
+            let driver = net
+                .driver
+                .map(|d| &input.pins[pos_of[d.0 as usize] as usize]);
+            net_tie(net, driver, &input.cells, lib)
         });
         // A net tied to a constant has a value, so its sinks are not startpoints without one.
         let floating = compact(input.nets.len(), |i| {

@@ -470,7 +470,7 @@ impl Cx<'_> {
         self.src
             .boundary_input_net(out)
             .flatten()
-            .is_some_and(|n| self.g.nets.tie.get(n as usize).copied().unwrap_or(false))
+            .is_some_and(|n| self.nets.tie(n))
     }
 
     /// The object of a hierarchy pin that a lookup found.
@@ -510,18 +510,15 @@ impl Cx<'_> {
     /// # Errors
     /// The reason when the pin is stale: the record lists a sink that is no longer there.
     pub(super) fn far_side(&self, h: &HierPin) -> Result<Vec<SrcPin>, String> {
-        let g = self.g;
-        let n = h.net as usize;
-        if n >= g.nets.sinks.rows() {
+        if !self.nets.has_net(h.net) {
             return Ok(Vec::new());
         }
-        let sinks = g.nets.sinks.row(n);
         let mut out: Vec<SrcPin> = self
             .src
             .hier_far(h)?
             .pins
             .into_iter()
-            .filter(|&p| g.vertex(p).is_some_and(|v| sinks.binary_search(&v).is_ok()))
+            .filter(|&p| self.nets.has_sink(h.net, p))
             .collect();
         out.sort_unstable();
         out.dedup();

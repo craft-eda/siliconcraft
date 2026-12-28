@@ -46,6 +46,7 @@ mod io;
 pub mod latency;
 pub mod log;
 pub mod named;
+mod nets;
 pub mod paths;
 mod query;
 mod rel;
@@ -60,6 +61,7 @@ use clocks::ClockNet;
 use drc::LimitCmd;
 pub use drc::{DrcClass, DrcLimit, DrcScope};
 pub use ideal::IdealSource;
+pub use nets::{InputNets, LookupNets};
 pub use latency::{AnnotRow, LatencyIndex};
 pub use log::{QueryLog, SpecCounts};
 pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
@@ -341,6 +343,8 @@ pub(crate) struct Cx<'a> {
     /// resolution reads the netlist nowhere else.
     src: &'a log::Recording<'a>,
     g: &'a Graph,
+    /// The net facts the lookup reads: the graph's, or those of an input on its own.
+    nets: &'a dyn LookupNets,
     lib: &'a PackedLib,
     libs: Option<&'a LibSet>,
     /// The cells that are registers, found on the first filter that reads it.
@@ -514,6 +518,7 @@ struct Env<'a> {
     /// The source and, for `-of_objects` and `-filter`, its connectivity.
     src: &'a log::Recording<'a>,
     g: &'a Graph,
+    nets: &'a dyn LookupNets,
     lib: &'a PackedLib,
     libs: Option<&'a LibSet>,
 }
@@ -531,6 +536,7 @@ fn make_cx<'a>(
         cons: e.cons,
         src: e.src,
         g: e.g,
+        nets: e.nets,
         lib: e.lib,
         libs: e.libs,
         seq_cells: None,
@@ -619,6 +625,7 @@ pub fn case_analysis(
         cons,
         src: &rec,
         g,
+        nets: g,
         lib,
         libs,
     };
@@ -700,6 +707,7 @@ pub fn resolve_logged_in(
         cons,
         src: &rec,
         g,
+        nets: g,
         lib,
         libs,
     };

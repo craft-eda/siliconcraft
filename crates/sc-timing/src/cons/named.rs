@@ -68,6 +68,7 @@ impl Timer {
             cons,
             src: &rec,
             g: &self.graph,
+            nets: &self.graph,
             lib,
             libs: snap.design.libs.as_deref(),
         };
