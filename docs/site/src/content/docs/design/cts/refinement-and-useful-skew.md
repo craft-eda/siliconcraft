@@ -141,4 +141,4 @@ Both are `opt.*` steps of optimisation, not `cts.*` commands.
 
 - **Built trees keep gates where synthesis and placement put them.** Each gate is a root for its fan-out and a sink with an offset for its parent. The enable check of a gate reports the timing cost of its latency.
 - **Gate moves.** A gate policy clones a gate whose fan-out is spread, merges gates with the same enable, or moves a gate towards its sinks or its driver to trade enable slack for skew, predicting latency with `cts.estimate`. Published bases: gated clock routing [@ohpedram01] and activity-driven clock design [@farrahi01]. Cloning and merging change the netlist structure, so the equivalence gate must prove them.
-- **Synthesis** gets a pre-CTS gate latency from `cts.estimate` through the latency annotation table.
+- **Synthesis** gets a pre-CTS gate latency from `cts.annotate` through the latency annotation table.

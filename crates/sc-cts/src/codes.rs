@@ -68,6 +68,12 @@ pub const CLOCK_CELL_TOO_FAR: Code = Code::error("CTS0029");
 pub const GATES_DRIVE_TREE: Code = Code::note("CTS0030");
 /// The clock buffers of `cts.cells` measure slews between other thresholds.
 pub const SLEW_THRESHOLDS_DIFFER: Code = Code::warning("CTS0031");
+/// The design has a clock tree record, so `cts.annotate` has nothing to estimate.
+pub const ANNOTATE_AFTER_TREE: Code = Code::error("CTS0034");
+/// `cts.annotate` found no clock gate to store a latency for.
+pub const NO_GATES_TO_ANNOTATE: Code = Code::note("CTS0035");
+/// Clock gates whose latency an entry of another writer already fixes.
+pub const ANNOTATION_KEPT: Code = Code::note("CTS0036");
 
 /// A fault of the builder.
 pub const INTERNAL: Code = Code::error("CTS0101");
@@ -223,6 +229,21 @@ pub const CODES: &[CodeInfo] = &[
         code: USER_DATA_UNUSED,
         summary: "the build does not use the skew groups, balance points and exceptions",
         explanation: "The clock tree record holds skew groups (`cts.group`), balance points (`cts.balance_point`) or exceptions (`cts.exclude`). `cts.build` does not read them: the trees are the same with and without them, every sink of a tree is balanced with the others, and no pin gets the latency of its balance point. The data stays in the record. The message names the groups and pins, the first four of each kind. Severity: note.",
+    },
+    CodeInfo {
+        code: ANNOTATE_AFTER_TREE,
+        summary: "the design has a clock tree, so there is no latency to estimate",
+        explanation: "`cts.annotate` estimates the clock arrival at the clock gates before the clock tree exists. The design has a clock tree record, and the timer reads the propagated latency of a tree before any annotation, so the values would have no effect. Remove the tree (`cts.remove`) to estimate again, or leave the arrivals to the timer. Nothing is changed. Severity: error.",
+    },
+    CodeInfo {
+        code: NO_GATES_TO_ANNOTATE,
+        summary: "no clock gate to store a latency for",
+        explanation: "`cts.annotate` stores a latency at the clock pin of each clock gate that a clock of the constraints reaches. The design has no such clock gate: it has no clock, only virtual clocks, or no gate in a clock network. The entries of the writer estimate that an earlier run stored are taken out, and nothing else changes. Severity: note.",
+    },
+    CodeInfo {
+        code: ANNOTATION_KEPT,
+        summary: "clock gates keep the latency another writer gave them",
+        explanation: "The table of latency annotations has an entry of the writer schedule or user for the clock gate pin, clock, edge and kind that `cts.annotate` would store. The entry of the other writer stays, and the estimate for that key is not stored. The message gives the number of gates. Severity: note.",
     },
     CodeInfo {
         code: INTERNAL,

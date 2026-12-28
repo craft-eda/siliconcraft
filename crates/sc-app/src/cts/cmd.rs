@@ -27,7 +27,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::build::{Cells, Setup, setup};
-use super::commit::{Made, build_all, jobs, plan_of, record_nodes};
+use super::commit::{Made, plan_of, record_nodes};
+use super::trial::{Trial, trial};
 
 /// The script of the examples: the clock cells and the slew limit, the notes of the timer that
 /// the small design raises allowed, a placed netlist and its constraints.
@@ -576,6 +577,18 @@ fn unused_user_data(user: &sc_ctree::UserData) -> Option<Diagnostic> {
     })
 }
 
+/// Emits `findings` except the first occurrence of `first`, which the caller returns as its error.
+pub(super) fn emit_but_first(ctx: &mut Ctx, findings: Vec<Diagnostic>, first: Option<&Diagnostic>) {
+    let mut first_seen = false;
+    for f in findings {
+        if !first_seen && first == Some(&f) {
+            first_seen = true;
+            continue;
+        }
+        ctx.env.emit(f);
+    }
+}
+
 pub(super) struct BuildCmd;
 
 impl Command<Ctx> for BuildCmd {
@@ -635,20 +648,13 @@ impl Command<Ctx> for BuildCmd {
             lim,
             adopted,
             sources,
-            mut timer,
+            timer,
             existing,
             kept,
             nothing,
             ..
         } = s;
-        let mut first_seen = false;
-        for f in findings {
-            if !first_seen && first.as_ref() == Some(&f) {
-                first_seen = true;
-                continue;
-            }
-            ctx.env.emit(f);
-        }
+        emit_but_first(ctx, findings, first.as_ref());
         if let Some(e) = first {
             return Err(e);
         }
@@ -671,232 +677,180 @@ impl Command<Ctx> for BuildCmd {
         if let Some(n) = unused_user_data(&super::record_of(ctx).user_arc()) {
             ctx.env.emit(n);
         }
-        let marks = sc_timing::ctx::dont_touch_marks(ctx)?;
-        let roots = super::model::Roots::of_trees(&snap.design, &a);
-        let build_phase = ctx.env.live.phase("build");
-        let (mut todo, depth) = jobs(&snap, ctx.db.id(), &a, &timer);
-        root_slews(&mut timer, &a, &mut todo, &ctx.env.job)?;
-        for j in &mut todo {
-            let t = &a.record.trees()[j.tree];
-            j.root_drive = t.meta().parent_gate.and_then(|g| {
-                let c = super::commit::own_cell(&snap.design, t.root())?;
-                roots.get(PinId::new(g), c)
-            });
-        }
-        // The model of the figures: each built stage as the timer of the knobs times it, on the
-        // clock wire and in the delay mode of the knobs (the timer of the checks has no wires and
-        // reads the tables).
-        let libs = snap.design.libs.clone().ok_or_else(|| {
-            Diagnostic::new(sc_ctree::codes::NO_LIBRARY, "the design has no library set")
-        })?;
-        let tk = sc_timing::TimingKnobs::from_values(&ctx.env.knobs)?;
-        let wk = sc_timing::WireKnobs::from_values(&ctx.env.knobs)?;
-        let wctx = sc_timing::para::wire_ctx(&libs, &tk, &wk)?;
-        let delay_mode =
-            sc_timing::delay::DelayMode::from_knob(&tk.delay_calc).ok_or_else(|| {
-                Diagnostic::new(INTERNAL, format!("unknown delay mode `{}`", tk.delay_calc))
-            })?;
-        let timer = timer;
-        let model = super::model::Timed {
-            base: &cells.model,
-            calc: timer.stage_calc_on(
-                sc_timing::Scenario(0),
-                sc_timing::stage::StageWire::Clock,
-                &wctx,
-                delay_mode,
-            )?,
-            cells: &cells,
-            roots: &roots,
-        };
-        // The free sites of the buffers that gates drive alone. The notes of the placement
-        // model are those of the model of the commit, which emits them.
-        let (mut sites, _) = super::sites::Sites::new(&snap, &a, &cells, &ctx.env.job)?;
-        let made = build_all(
-            &snap,
-            &a,
-            todo,
-            &depth,
-            &cells,
-            &model,
-            &roots,
-            &lim,
-            &marks,
-            &ctx.env.job,
-            k.builder == "level_cluster",
-            &ctx.env.live,
-            Some(&sites),
-        )?;
-        drop(build_phase);
-        let user = super::record_of(ctx).user_arc();
-        let meta_knobs = tree_knobs(&k, &ck);
-        // One edit of the design with the trees `made`, committed; the trees then carry the
-        // places where their buffers landed, and a later commit puts a buffer planned at such a
-        // place on the same site again (`legal`).
-        let commit = |ctx: &mut Ctx, made: &mut [Made]| -> Result<f64, Diagnostic> {
-            let env = &mut ctx.env;
-            let mut t = ctx.db.begin();
-            let edited = edit(
-                env,
-                &mut t,
-                &Edit {
-                    snap: &snap,
-                    a: &a,
-                    made,
-                    cells: &cells,
-                    sources: &sources,
-                    kept: &kept,
-                    user: user.clone(),
-                    knobs: meta_knobs.clone(),
-                    existing,
-                    marks: marks.clone(),
-                    max_move_um: k.max_buffer_move_um,
-                    builder: k.builder.clone(),
-                    skew: k.skew_target_ps,
-                    timer: &timer,
-                    lim,
-                    model: &model,
-                },
-            );
-            match edited {
-                Ok((disp, landed)) => {
-                    let _ = t.commit("cts.build");
-                    super::close::snap(made, &landed, &model, &lim);
-                    Ok(disp)
+        trial(ctx, &snap, &a, &cells, timer, &lim, |ctx, t| {
+            let Trial {
+                mut made,
+                left,
+                parent,
+                planned,
+                timer,
+                model,
+                marks,
+            } = t;
+            let user = super::record_of(ctx).user_arc();
+            let meta_knobs = tree_knobs(&k, &ck);
+            // One edit of the design with the trees `made`, committed; the trees then carry the
+            // places where their buffers landed, and a later commit puts a buffer planned at such a
+            // place on the same site again (`legal`).
+            let commit = |ctx: &mut Ctx, made: &mut [Made]| -> Result<f64, Diagnostic> {
+                let env = &mut ctx.env;
+                let mut t = ctx.db.begin();
+                let edited = edit(
+                    env,
+                    &mut t,
+                    &Edit {
+                        snap: &snap,
+                        a: &a,
+                        made,
+                        cells: &cells,
+                        sources: &sources,
+                        kept: &kept,
+                        user: user.clone(),
+                        knobs: meta_knobs.clone(),
+                        existing,
+                        marks: marks.clone(),
+                        max_move_um: k.max_buffer_move_um,
+                        builder: k.builder.clone(),
+                        skew: k.skew_target_ps,
+                        timer,
+                        lim,
+                        model,
+                    },
+                );
+                match edited {
+                    Ok((disp, landed)) => {
+                        let _ = t.commit("cts.build");
+                        super::close::snap(made, &landed, model, &lim);
+                        Ok(disp)
+                    }
+                    Err(e) => {
+                        drop(t);
+                        Err(e)
+                    }
                 }
-                Err(e) => {
-                    drop(t);
-                    Err(e)
-                }
-            }
-        };
-        // Across gates on the model: a gate input its tree leaves early is made up below it.
-        let (mut made, left) = if k.builder == "level_cluster" {
-            super::close::balance(&a, &made, &model, &lim, Some(&sites), &ctx.env.job)?
-        } else {
-            let n = made.len();
-            (made, vec![super::close::Residual::default(); n])
-        };
-        super::close::take_sites(&mut made, &mut sites, &model, &lim);
-        let parent = super::close::parents(&a, &made);
-        let planned = super::close::local(&made, &model);
-        let disp = commit(ctx, &mut made)?;
-        let legal = super::close::local(&made, &model);
-        let mut out = BuildOut {
-            trees: made.len() as u64,
-            removed: existing,
-            model_latency_min_ps: f64::INFINITY,
-            ..BuildOut::default()
-        };
-        let (mut slew_over, mut cap_over, mut over) = (0u64, 0u64, 0u64);
-        let mut worst_slew: f64 = 0.0;
-        let dbu_per_um = timer.dbu_per_um().unwrap_or(1000.0);
-        let none = vec![0.0; made.len()];
-        let start_planned = super::close::starts(&made, &parent, &planned, &none);
-        let start_legal = super::close::starts(&made, &parent, &legal, &none);
-        let stems =
-            sc_kernel::map_range(made.len(), |k| super::close::root_stage(&made[k], &model));
-        for (k, m) in made.iter().enumerate() {
-            let own: Vec<usize> = (0..m.sinks.len()).filter(|&s| !m.sinks[s].direct).collect();
-            let own = if own.is_empty() {
-                (0..m.sinks.len()).collect()
-            } else {
-                own
             };
-            let shift = |from: f64, to: f64| -> f64 {
-                let moved: Vec<f64> = own
-                    .iter()
-                    .map(|&s| (to + legal[k][s]) - (from + planned[k][s]))
-                    .filter(|d| d.is_finite())
-                    .collect();
-                #[allow(
-                    clippy::cast_precision_loss,
-                    reason = "a mean over the sinks of a tree"
-                )]
-                let mean = if moved.is_empty() {
-                    0.0
+            let disp = commit(ctx, &mut made)?;
+            let legal = super::close::local(&made, model);
+            let mut out = BuildOut {
+                trees: made.len() as u64,
+                removed: existing,
+                model_latency_min_ps: f64::INFINITY,
+                ..BuildOut::default()
+            };
+            let (mut slew_over, mut cap_over, mut over) = (0u64, 0u64, 0u64);
+            let mut worst_slew: f64 = 0.0;
+            let dbu_per_um = timer.dbu_per_um().unwrap_or(1000.0);
+            let none = vec![0.0; made.len()];
+            let start_planned = super::close::starts(&made, &parent, &planned, &none);
+            let start_legal = super::close::starts(&made, &parent, &legal, &none);
+            let stems =
+                sc_kernel::map_range(made.len(), |k| super::close::root_stage(&made[k], model));
+            for (k, m) in made.iter().enumerate() {
+                let own: Vec<usize> = (0..m.sinks.len()).filter(|&s| !m.sinks[s].direct).collect();
+                let own = if own.is_empty() {
+                    (0..m.sinks.len()).collect()
                 } else {
-                    moved.iter().sum::<f64>() / moved.len() as f64
+                    own
                 };
-                mean
-            };
-            let snap_shift_ps = shift(start_planned[k], start_legal[k]);
-            let snap_shift_own_ps = shift(0.0, 0.0);
-            #[allow(clippy::cast_precision_loss, reason = "a length in um")]
-            let stem_um = stems[k].0 as f64 / dbu_per_um;
-            out.per_tree.push(TreeBuilt {
-                root: sc_ctree::netlist::obj_name(&snap.design, a.record.trees()[m.tree].root()),
-                sinks: m.sinks.len() as u64,
-                buffers: u64::from(m.ev.buffers),
-                clusters: u64::from(m.built.clusters),
-                model_latency_min_ps: if m.sinks.is_empty() { 0.0 } else { m.ev.min_ps },
-                model_latency_max_ps: if m.sinks.is_empty() { 0.0 } else { m.ev.max_ps },
-                gated: parent[k].is_some(),
-                need_ps: left[k].need_ps,
-                achieved_ps: left[k].achieved_ps,
-                residual_ps: left[k].residual_ps,
-                resolution_ps: left[k].resolution_ps,
-                in_gap: left[k].in_gap(),
-                snap_shift_ps,
-                snap_shift_own_ps,
-                stem_um,
-                stem_ps: stems[k].1,
-            });
-            out.sinks += m.sinks.len() as u64;
-            out.buffers += u64::from(m.ev.buffers);
-            out.clusters += u64::from(m.built.clusters);
-            out.area_um2 += m.ev.area_um2;
-            out.wire_dbu += m.ev.wire_dbu;
-            out.detour_dbu += m.ev.detour_dbu;
-            if !m.sinks.is_empty() {
-                out.model_latency_max_ps = out.model_latency_max_ps.max(m.ev.max_ps);
-                out.model_latency_min_ps = out.model_latency_min_ps.min(m.ev.min_ps);
-                let lo =
-                    m.ev.latency
+                let shift = |from: f64, to: f64| -> f64 {
+                    let moved: Vec<f64> = own
                         .iter()
-                        .zip(&m.sinks)
-                        .filter(|(l, s)| l.is_finite() && !s.direct)
-                        .map(|(l, _)| *l)
-                        .fold(f64::INFINITY, f64::min);
-                if lo.is_finite() {
-                    out.model_skew_ps = out.model_skew_ps.max(m.ev.max_ps - lo);
+                        .map(|&s| (to + legal[k][s]) - (from + planned[k][s]))
+                        .filter(|d| d.is_finite())
+                        .collect();
+                    #[allow(
+                        clippy::cast_precision_loss,
+                        reason = "a mean over the sinks of a tree"
+                    )]
+                    let mean = if moved.is_empty() {
+                        0.0
+                    } else {
+                        moved.iter().sum::<f64>() / moved.len() as f64
+                    };
+                    mean
+                };
+                let snap_shift_ps = shift(start_planned[k], start_legal[k]);
+                let snap_shift_own_ps = shift(0.0, 0.0);
+                #[allow(clippy::cast_precision_loss, reason = "a length in um")]
+                let stem_um = stems[k].0 as f64 / dbu_per_um;
+                out.per_tree.push(TreeBuilt {
+                    root: sc_ctree::netlist::obj_name(
+                        &snap.design,
+                        a.record.trees()[m.tree].root(),
+                    ),
+                    sinks: m.sinks.len() as u64,
+                    buffers: u64::from(m.ev.buffers),
+                    clusters: u64::from(m.built.clusters),
+                    model_latency_min_ps: if m.sinks.is_empty() { 0.0 } else { m.ev.min_ps },
+                    model_latency_max_ps: if m.sinks.is_empty() { 0.0 } else { m.ev.max_ps },
+                    gated: parent[k].is_some(),
+                    need_ps: left[k].need_ps,
+                    achieved_ps: left[k].achieved_ps,
+                    residual_ps: left[k].residual_ps,
+                    resolution_ps: left[k].resolution_ps,
+                    in_gap: left[k].in_gap(),
+                    snap_shift_ps,
+                    snap_shift_own_ps,
+                    stem_um,
+                    stem_ps: stems[k].1,
+                });
+                out.sinks += m.sinks.len() as u64;
+                out.buffers += u64::from(m.ev.buffers);
+                out.clusters += u64::from(m.built.clusters);
+                out.area_um2 += m.ev.area_um2;
+                out.wire_dbu += m.ev.wire_dbu;
+                out.detour_dbu += m.ev.detour_dbu;
+                if !m.sinks.is_empty() {
+                    out.model_latency_max_ps = out.model_latency_max_ps.max(m.ev.max_ps);
+                    out.model_latency_min_ps = out.model_latency_min_ps.min(m.ev.min_ps);
+                    let lo =
+                        m.ev.latency
+                            .iter()
+                            .zip(&m.sinks)
+                            .filter(|(l, s)| l.is_finite() && !s.direct)
+                            .map(|(l, _)| *l)
+                            .fold(f64::INFINITY, f64::min);
+                    if lo.is_finite() {
+                        out.model_skew_ps = out.model_skew_ps.max(m.ev.max_ps - lo);
+                    }
                 }
+                slew_over += u64::from(m.ev.slew_over);
+                cap_over += u64::from(m.ev.cap_over);
+                over += u64::from(m.built.over_limit);
+                worst_slew = worst_slew.max(m.ev.worst_slew_ps);
             }
-            slew_over += u64::from(m.ev.slew_over);
-            cap_over += u64::from(m.ev.cap_over);
-            over += u64::from(m.built.over_limit);
-            worst_slew = worst_slew.max(m.ev.worst_slew_ps);
-        }
-        if !out.model_latency_min_ps.is_finite() {
-            out.model_latency_min_ps = 0.0;
-        }
-        let met: Vec<f64> = left.iter().map(|f| -f.miss_ps()).collect();
-        out.model_global_skew_balanced_ps =
-            super::close::spread(&super::close::global(&made, &parent, &planned, &none));
-        out.model_global_skew_ps =
-            super::close::spread(&super::close::global(&made, &parent, &legal, &none));
-        out.model_global_skew_needs_met_ps =
-            super::close::spread(&super::close::global(&made, &parent, &legal, &met));
-        if slew_over + cap_over + over > 0 {
-            ctx.env.emit(Diagnostic::new(
-                OVER_LIMIT,
-                format!(
-                    "{slew_over} stage leaves above the slew limit of {} ps (worst {worst_slew:.1} ps), {cap_over} buffers above their capacitance limit, {over} merges or clusters the strongest cell does not drive within the limits",
-                    lim.max_slew_ps
-                ),
-            ));
-        }
-        out.legal_max_disp_dbu = disp;
-        // Serial: `report` takes the trees in parallel; this is one maximum over the trees.
-        let snap = ctx.db.snapshot();
-        if let Some(rec) = ClockTreeRecord::of(&snap.design) {
-            out.buffer_levels = sc_ctree::report::report(&snap.design, rec)?
-                .iter()
-                .map(|r| r.levels)
-                .max()
-                .unwrap_or(0);
-        }
-        build_metrics(ctx, &out);
-        Ok(out)
+            if !out.model_latency_min_ps.is_finite() {
+                out.model_latency_min_ps = 0.0;
+            }
+            let met: Vec<f64> = left.iter().map(|f| -f.miss_ps()).collect();
+            out.model_global_skew_balanced_ps =
+                super::close::spread(&super::close::global(&made, &parent, &planned, &none));
+            out.model_global_skew_ps =
+                super::close::spread(&super::close::global(&made, &parent, &legal, &none));
+            out.model_global_skew_needs_met_ps =
+                super::close::spread(&super::close::global(&made, &parent, &legal, &met));
+            if slew_over + cap_over + over > 0 {
+                ctx.env.emit(Diagnostic::new(
+                    OVER_LIMIT,
+                    format!(
+                        "{slew_over} stage leaves above the slew limit of {} ps (worst {worst_slew:.1} ps), {cap_over} buffers above their capacitance limit, {over} merges or clusters the strongest cell does not drive within the limits",
+                        lim.max_slew_ps
+                    ),
+                ));
+            }
+            out.legal_max_disp_dbu = disp;
+            // Serial: `report` takes the trees in parallel; this is one maximum over the trees.
+            let snap = ctx.db.snapshot();
+            if let Some(rec) = ClockTreeRecord::of(&snap.design) {
+                out.buffer_levels = sc_ctree::report::report(&snap.design, rec)?
+                    .iter()
+                    .map(|r| r.levels)
+                    .max()
+                    .unwrap_or(0);
+            }
+            build_metrics(ctx, &out);
+            Ok(out)
+        })
     }
 }
 
@@ -921,7 +875,7 @@ fn build_metrics(ctx: &mut Ctx, out: &BuildOut) {
 /// The slew at the root pin of each tree that no gate drives (a clock port, the source of a
 /// generated clock), as the timer gives the clock there: the late rising slew, 0 for an ideal
 /// clock. The trees below gates take the slew of the gate's output in `build_all`.
-fn root_slews(
+pub(super) fn root_slews(
     timer: &mut sc_timing::Timer,
     a: &Adopted,
     todo: &mut [super::commit::Job],

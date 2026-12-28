@@ -14,11 +14,11 @@ use serde_json::{Value, json};
 use crate::Registry;
 use sc_cmd_base::BuildId;
 
-fn standard() -> Registry {
+pub(super) fn standard() -> Registry {
     Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap()
 }
 
-fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Value, Diagnostic> {
+pub(super) fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Result<Value, Diagnostic> {
     reg.command(id).unwrap().run_json(ctx, p)
 }
 
@@ -41,7 +41,7 @@ fn session(reg: &Registry, dir: &std::path::Path) -> Ctx {
 }
 
 /// sky130 loaded, the netlist `v` and the constraints `s` read.
-fn session_with(reg: &Registry, dir: &std::path::Path, v: &str, s: &str) -> Ctx {
+pub(super) fn session_with(reg: &Registry, dir: &std::path::Path, v: &str, s: &str) -> Ctx {
     let hd = sc_testdata::sky130_hd();
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
         .unwrap()
@@ -82,7 +82,7 @@ fn session_with(reg: &Registry, dir: &std::path::Path, v: &str, s: &str) -> Ctx 
     ctx
 }
 
-fn codes(ctx: &mut Ctx) -> Vec<String> {
+pub(super) fn codes(ctx: &mut Ctx) -> Vec<String> {
     let (d, _) = ctx.env.events.take_sorted();
     d.into_iter()
         .map(|(_, _, d)| d.code().as_str().to_owned())
@@ -746,7 +746,7 @@ fn clock_latency_takes_a_list_of_pins_and_gives_the_network() {
     assert!(e.message.contains("unknown field `pin`"), "{}", e.message);
 }
 
-fn err_of(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Diagnostic {
+pub(super) fn err_of(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Diagnostic {
     run(reg, id, ctx, p).unwrap_err()
 }
 

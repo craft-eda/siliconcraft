@@ -5,14 +5,14 @@ description: Stages, crates, commands, the flow recipe and the decisions behind 
 
 This group covers the clock tree synthesis (CTS) design: the stages, the crates, the commands, the decisions behind them and the interfaces that keep other published methods possible. The clock tree record with its hooks, `cts.adopt`, `cts.report`, `cts.remove`, the user data commands, `cts.check` and `cts.build` are built; the rest is the design the code follows. The [capability matrix](/overview/capabilities/) holds the status of each part.
 
-CTS builds the clock network of a placed, legal design: buffers and wires from each clock source to every register clock pin, with low skew, short latency and clean slew. It has three jobs. As an estimator it gives pre-CTS timing, placement and synthesis per-sink clock latency in seconds. As a builder it commits a buffered, legal tree and records it. As a tuner it refines a tree, its own or one built elsewhere, against the real timer.
+CTS builds the clock network of a placed, legal design: buffers and wires from each clock source to every register clock pin, with low skew, short latency and clean slew. It has three jobs. As an estimator it gives pre-CTS timing the clock arrival at each clock gate. As a builder it commits a buffered, legal tree and records it. As a tuner it refines a tree, its own or one built elsewhere, against the real timer.
 
 ## Stages
 
 | Stage | Delivers |
 |---|---|
 | C0 Timer readiness and schedule | Propagated clocks in a clock pre-pass with clock slew, latency rules, the latency annotation table with zero-offset and offset kinds, a per-net wire source with Steiner trees on clock nets, clock design-rule checks, incremental clock edits, latency, skew and register-pair queries (the [timer requirements](/design/cts/timer-requirements/)); `cts.schedule` on ideal clocks |
-| C1 Estimate | The clock graph, clock cell characterisation, clustering and DME in memory; `cts.estimate`, `cts.annotate` |
+| C1 Trial tree | The trees of `cts.build` made in memory up to the commit, and the clock arrival at each clock gate stored in the latency annotation table; `cts.annotate` (see [Trial trees](/design/cts/tree-building/#trial-trees)) |
 | C2 Build | `cts.check`, `cts.build`, the `ctree` extension with its transaction hooks, `cts.adopt`, `cts.report`, `cts.remove` |
 | C3 Refine | `cts.refine`: buffer sizing, relocation and repeaters against the timer, each pass kept or undone by it, on built and adopted trees; wire detour and delay buffers |
 | C4 Useful skew and hold | Building and refining to the schedule's targets; hold repair and concurrent clock and data optimisation as `opt.*` steps |
@@ -48,7 +48,6 @@ flowchart TD
 | Command | Kind | Requires | Provides | Invalidates |
 |---|---|---|---|---|
 | `cts.check` | query | library, netlist, constraints, placed | | |
-| `cts.estimate` | query, cancellable | library, netlist, constraints, floorplan, placed | | |
 | `cts.annotate` | mutation | library, netlist, constraints, placed | latency annotations | |
 | `cts.schedule` | mutation, cancellable | library, netlist, constraints, placed | latency annotations (offsets) | |
 | `cts.build` | mutation, cancellable | library, netlist, constraints, floorplan, legal | clock_tree | parasitics |
@@ -61,7 +60,7 @@ flowchart TD
 | `timing.drc` | query | library, netlist | | |
 
 - `cts.check` runs before the build and reports each finding as a coded diagnostic: the clock cell list is set and its cells exist, are buffers and are usable (`CTS0001` to `CTS0004`); slew and capacitance limits present (`CTS0005`, `CTS0006`); register clock pins that no clock tree reaches (`CTS0008`); trees that meet or loop (the trace errors of `cts.adopt`); generated clocks, which get their own trees (`CTS0015`); clocks with no source or on an output port, which have none (`CTR0005`, `CTR0009`); inverters that stay for the clock sense of their sinks (`CTS0019`); a design with no tree to build (`CTS0018`); the build notes of the timer. Fan-out limits and the paths of generated clocks to their masters are not checked. `cts.build` runs the same checks and refuses on the first error.
-- `cts.estimate` is a query: it builds the tree in memory and commits nothing. `cts.annotate` stores its per-sink latencies in the timer's latency annotation table, so pre-CTS timing sees them.
+- `cts.annotate` builds the trees of `cts.build` in memory, as far as its commit, and stores the clock arrival at each clock gate in the timer's latency annotation table, so timing with ideal clocks sees the early clock at the gates. It needs a placement but not a legal one, edits nothing but the table, and refuses a design that has a clock tree record (`CTS0034`), where the propagated latency wins.
 - `cts.schedule` needs only constraints and a placement. It times with ideal clocks, computes target offsets from the setup and hold slacks of register pairs and writes them into the same table as `Offset` entries, next to the zero-offset `Absolute` entries of `cts.annotate`. `cts.build` builds to them and `cts.refine` tunes to them.
 - `cts.adopt` derives the `ctree` record from a tree already in the netlist, for example one built by OpenROAD or read with the netlist. `cts.refine` and `cts.report` run on adopted trees. `cts.report` gives the figures of the record (levels, sinks, repeaters, nets, planned wire); latency and skew come with propagated clocks in the timer. Its work past the timer is split by cost, not by tree: units of at most 1024 record nodes (a node is a pin of one net) for the Steiner wire and the sink pins, which are found by pin ID, sorted in parallel and matched with the sorted latencies of `Timer::clock_latency` by binary search; the global skew of a tree is a fixed-tree reduction. The loop over the trees and their clocks is serial, a few steps per tree, and the repeater areas of a tree are summed in node order, so the figures do not depend on the threads.
 - Skew groups, balance points and exceptions are user data, set by `cts.group`, `cts.balance_point` and `cts.exclude`. They are recorded in the record by pin name, outlive adoption, removal and dropped trees, and enter the step hash. `cts.build` does not use them and says so (`CTS0033`).

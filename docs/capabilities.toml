@@ -1268,10 +1268,10 @@ docs = "design/cts/timer-requirements"
 name = "Latency annotations at clock sink pins"
 need = "The clock arrival expected at a clock gate before the clock tree exists, stored in the design and read by the timer without a constraint change"
 reference = "none"
-status = "in-progress"
-issues = [743]
+status = "done"
+issues = [386]
 own = true
-note = "A checkpointed table of absolute network latencies by pin, clock, edge and early or late, with the writer of each entry, is read by the timer after the propagated value and before the latency of the constraints; a change is a local update; entries whose pin or clock is gone are left out with a note. No command writes the table yet."
+note = "A checkpointed table of absolute network latencies by pin, clock, edge and early or late, with the writer of each entry, is read by the timer after the propagated value and before the latency of the constraints; a change is a local update; entries whose pin or clock is gone are left out with a note. `cts.annotate` writes the entries of the writer estimate for the clock gates."
 
 [[capability]]
 guide = "preparing/timing-constraints#input-and-output-delays"
@@ -1633,9 +1633,9 @@ guide = "clock-tree/building-trees#trial-trees-in-placement"
 name = "Trial CTS during placement"
 need = "Clock-aware placement; build a trial clock tree during placement so optimisation sees propagated clocks"
 reference = "none"
-status = "planned"
-issues = [223]
-note = "Expected impact: medium to high. Own design."
+status = "in-progress"
+issues = [223, 386]
+note = "`cts.annotate` builds the trial tree in memory on a placement that need not be legal and stores the arrival at the clock gates; no flow step runs it yet."
 
 [[capability]]
 guide = "routing/global-routing#choosing-an-estimator"
@@ -2912,10 +2912,10 @@ guide = "synthesis/clock-gating#latency-before-clock-tree-synthesis"
 name = "Pre-CTS clock-gate latency estimation and exception inheritance"
 need = "Estimate clock-gate latency before CTS and carry timing exceptions onto new gates."
 reference = "none"
-status = "planned"
+status = "in-progress"
 issues = [386, 385]
 own = true
-note = "Expected impact: medium. Own design."
+note = "`cts.annotate` estimates the clock arrival at each clock gate from a trial tree of the builder of `cts.build` and stores it in the latency annotation table, so the timer sees it with ideal clocks. Timing exceptions are not carried onto new gates."
 
 [[capability]]
 guide = "synthesis/logic-optimisation#staged-schedule"

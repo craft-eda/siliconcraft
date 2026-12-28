@@ -15,6 +15,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 mod accept;
+mod annotate;
+#[cfg(test)]
+mod annotate_tests;
 mod attr;
 mod build;
 mod close;
@@ -29,11 +32,13 @@ mod sites;
 #[cfg(test)]
 mod tests;
 pub mod tiles;
+mod trial;
 
 /// Adds the clock tree commands to `reg`.
 pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     reg.add(Box::new(cmd::CheckCmd));
     reg.add(Box::new(cmd::BuildCmd));
+    reg.add(Box::new(annotate::AnnotateCmd));
     reg.add(Box::new(refine::RefineCmd));
     reg.add(Box::new(AdoptCmd));
     reg.add(Box::new(ReportCmd));

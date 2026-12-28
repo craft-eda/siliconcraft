@@ -527,6 +527,27 @@ The kit takes `BUFx3`, `BUFx6f` and `BUFx12` with 100 ps. The Liberty `max_trans
 
 **Measured: threads.** The same input at 1 and 8 threads, twice each, back to back, load average 5.4 to 5.6: the same trees (353 buffers, 28 247 um of wire, identical checkpoints in the property test); the run with the tree took 0.83 and 0.84 s wall at 1 thread, 0.62 and 0.92 s at 8, against 0.41 and 0.92 s for reading alone: the build is below the noise of a whole run on this design. Peak memory 126 to 130 MiB at 1 thread, 128 to 164 MiB at 8.
 
+## Trial trees
+
+**Decision.** `cts.annotate` runs the build of `cts.build` in memory up to the commit (one function, `cts/trial.rs`, serves both commands): the sinks and gates, the slews at the clock sources, the model of the figures, the free sites of the buffers that gates drive alone, the builds level by level and the balance across gates. The arrival at a gate input is the start of the tree it sits on (the sum over the trees above it) plus its latency in that tree less its offset; the arrival at a register is the same through its gate. The value stored for a gate is the latency the constraints give its pin plus the arrival at the gate less the median arrival at the registers of the clock ([C0-D5](/design/cts/timer-requirements/#c0-d5-latency-annotations)). The placement need not be legal: the free sites are those of the rows with only fixed objects, blockages and the clock gates as obstacles, and the cells around them make room only at the commit, which the trial never reaches. There is no second estimator and no second tree model, so the figures are those of the build, at the placement the commit would start from. The pass is parallel per tree for the arrivals; its serial merge grows with the gates and registers and is small next to the build.
+
+**Evidence.** Error of the stored value against the finished tree: the same checkpoint, legalised, `cts.build`, propagated clocks, the late rising latency of each clock gate pin less the register median, on sky130 at 8 ns (flow of the checkpoint `rebuffer_final`, before the first setup repair). The "legalised" rows run `place.legalize` on the checkpoint first. Signed error is trial less finished, in ps. With ideal clocks the error is the whole offset: 732 ps (median absolute) on ibex.minimal and 623 ps on cv32e40p.default.
+
+| Design | Gates | Free sites | Placement | Median error | Median absolute error | 90th percentile | Largest |
+|---|---|---|---|---|---|---|---|
+| ibex.minimal | 65 | none | as it is | +92 | 92 | 147 | 259 |
+| ibex.minimal | 65 | none | legalised | +71 | 71 | 114 | 272 |
+| ibex.minimal | 65 | yes | as it is | +17 | 31 | 75 | 183 |
+| ibex.minimal | 65 | yes | legalised | +31 | 31 | 69 | 69 |
+| cv32e40p.default | 67 | none | as it is | +51 | 51 | 76 | 168 |
+| cv32e40p.default | 67 | none | legalised | +49 | 49 | 83 | 169 |
+| cv32e40p.default | 67 | yes | as it is | +26 | 27 | 49 | 140 |
+| cv32e40p.default | 67 | yes | legalised | +21 | 21 | 50 | 54 |
+
+Without the free sites the buffer a gate drives alone is timed where the builder puts it; with them it is timed on the site the commit gives it. That one change takes the 90th percentile on the unlegalised placement from 147 to 75 ps on ibex.minimal and from 76 to 49 ps on cv32e40p.default, so the command uses the free sites and does not legalise a copy: legalising without them still leaves 114 ps on ibex.minimal. With the sites the trial is later than the finished tree by a median of 17 to 31 ps.
+
+**What would change it.** A design whose trial error stays above 100 ps at the 90th percentile with the free sites: the trial then legalises a copy, or the balance of the build is read at the legal places.
+
 ## Determinism and parallelism
 
 - **Integer geometry.** Merging regions are rectangles in `(u, v)` with integer coordinates; distances are exact. Delays are `f64` computed in a fixed order; lengths are whole database units.
@@ -545,7 +566,7 @@ Two reference designs give the sizes: design S (sky130, 5 million instances, 0.5
 | Nearest-neighbour index of a round | at most 64 bytes per active node | 32 MB | 128 MB |
 | `ctree` extension | at most 32 bytes per node plus planned wires | 40 MB | 160 MB |
 
-The trees of a level are built at once, each with arrays sized by its own sinks, so the peak beyond the database and timer is the threads times the largest tree, plus the built trees kept for the commit. At 16 threads the time targets are: `cts.estimate` under 10 s on design S; `cts.build` without legalisation and the first timer update under 60 s on S and 4 min on A.
+The trees of a level are built at once, each with arrays sized by its own sinks, so the peak beyond the database and timer is the threads times the largest tree, plus the built trees kept for the commit. At 16 threads the time targets are: `cts.build` without legalisation and the first timer update under 60 s on S and 4 min on A.
 
 ## Knobs
 
