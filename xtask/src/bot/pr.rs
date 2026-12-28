@@ -49,7 +49,8 @@ fn new_result_files(porcelain: &str) -> Result<Vec<String>> {
 }
 
 /// The numbers of the open pull requests that a new one replaces: head `bench/nightly-*` other
-/// than `new_branch`, opened by the bot. `json` is the answer of `GET pulls?state=open`.
+/// than `new_branch`, opened by the bot. `json` is the answer of `GET pulls?state=open`, all pages
+/// in one list.
 fn replaced(json: &str, new_branch: &str) -> Result<Vec<u64>> {
     let v: serde_json::Value = serde_json::from_str(json).context("pull requests are not JSON")?;
     let items = v.as_array().context("pull requests are not a list")?;
@@ -122,6 +123,7 @@ pub fn run(
         "gh",
         &[
             "api",
+            "--paginate",
             &format!("repos/{repo}/pulls?state=open&per_page=100"),
         ],
     )?;

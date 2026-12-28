@@ -6,14 +6,15 @@ use super::{Cause, ISSUE_LABEL};
 use crate::cmd;
 
 /// The attempt after `attempt` and its provisioning model: attempts 1 and 2 are spot, 3 is
-/// standard, then none. A cause other than a lost VM is not retried.
+/// standard, then none. An attempt 0, which only a run started by hand can have, counts as the
+/// first. A cause other than a lost VM is not retried.
 #[must_use]
 pub fn next(attempt: u32, cause: Cause) -> Option<(u32, &'static str)> {
     if cause == Cause::Other {
         return None;
     }
     match attempt {
-        1 => Some((2, "spot")),
+        0 | 1 => Some((2, "spot")),
         2 => Some((3, "standard")),
         _ => None,
     }
@@ -132,12 +133,13 @@ mod tests {
     #[test]
     fn retry_ladder() {
         for cause in [Cause::Preempted, Cause::Stockout] {
+            assert_eq!(next(0, cause), Some((2, "spot")));
             assert_eq!(next(1, cause), Some((2, "spot")));
             assert_eq!(next(2, cause), Some((3, "standard")));
             assert_eq!(next(3, cause), None);
             assert_eq!(next(4, cause), None);
         }
-        for attempt in 1..=4 {
+        for attempt in 0..=4 {
             assert_eq!(next(attempt, Cause::Other), None);
         }
     }
