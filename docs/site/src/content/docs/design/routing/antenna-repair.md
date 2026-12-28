@@ -82,7 +82,7 @@ Rule of the carry. The hops of a round that is kept stay held in every later rou
 
 Rule of the passes. A round that stands stalled after its ECO (no net open, no more rule violations than at its start, the violations not lower, none of its hops with a hold that failed with no release left) gets at most two more passes (`SETTLE_PASSES`: jumpers, diodes and ECO, with the hops held) on the design it left, before it is judged. The rerouting of a pass can make a violation on a net it moved, and such a gate is planned like any other. A later pass that changes nothing, is rejected, does not lower the violations or whose ECO refuses the wiring is taken back alone and the round stays as the pass before left it. The round is judged against the violations and rule violations at its start, so a kept round has lowered them. The number of passes after the first is in the output of the round and of the step (`settle_passes`).
 
-Evidence for the carry and the passes. On the layout of `ibex.full` that this page measures after three rounds (3 gates left, hops for all 3 planned, none of them legal), the first pass of the round moved 5 nets with the 3 hops held and ended with 3 violations: two gates were fixed, one net kept its hop and was over its limit again because the route below the hop had become longer, and two gates on nets that had a `met5` hop from an earlier round were new violations, because the new route of those nets had no such hop. The round was stalled and went to the fallback (diodes for two gates, 64 nets routed again), which took the `met5` hops of five more neighbours away and ended with 8 violations. With the passes, the second pass planned hops for 3 gates, moved 6 nets and the round ended with 0 violations, 0 diodes and no rule violation. The carry is what keeps the neighbours' hops in a run of several rounds; the layout was read from a file, so that run held no hop of an earlier round.
+Evidence for the carry and the passes. On a layout of `ibex.full` with 3 gates left after three rounds without the carry (hops planned for all 3, none of them legal), the first pass of the round moved 5 nets with the 3 hops held and ended with 3 violations: two gates were fixed, one net kept its hop and was over its limit again because the route below the hop had become longer, and two gates on nets that had a `met5` hop from an earlier round were new violations, because the new route of those nets had no such hop. The round was stalled and went to the fallback (diodes for two gates, 64 nets routed again), which took the `met5` hops of five more neighbours away and ended with 8 violations. With the passes, the second pass planned hops for 3 gates, moved 6 nets and the round ended with 0 violations, 0 diodes and no rule violation. The carry is what keeps the neighbours' hops in a run of several rounds; the layout was read from a file, so that run held no hop of an earlier round.
 
 Cost. The nets with held metal are the nets with a hop of any round kept, so the set grows with the rounds and each ECO run judges all of it. A net finds its held metal by a search on the ascending ids of the input, so a clip, a mark or a net without held metal costs one failed search. The judgement at the end (`settle_holds`) runs in parallel over the held nets, one task per net, with the answers in net order; the cuts of the metal below a bypassed hop are written back serially in net order and are as many as the nets that have one. A net is joined once for each layer that holds a hop of it. The memory beyond the routes is the cut routes of the nets that have one. The time of the judgement on a large carried set is not measured. The result is the same at any thread count: the plans read the store and the shapes of the hops taken before the round, and the held set of the ECO is sorted by net.
 
@@ -181,18 +181,15 @@ Output per round: the antenna violations by layer before and after, the hops mad
 
 ### Measurements
 
-Input: `ibex.minimal` (sky130, `bench corpus pnr`, release build), routed by `route.detailed` with no rule violation and no open net. `route.repair_antennas` with `max_rounds` 5, `reach_um` 10 and `fillers = refuse` stops with `clean` after two rounds, and both are kept (two runs gave the same figures).
+The runs on `ibex.minimal`, `cv32e40p.default` and `ibex.full` (sky130, release build, 8 threads) start from layouts of `route.detailed` with no rule violation and no open net, with `max_rounds` 5, `reach_um` 10 and `fillers = refuse`. All stop with `clean`: no antenna violation, no rule violation and no open net. "Legal hops only" is the step without the second search and without held hops, on the same layout.
 
-| Round | Violations before | after | Hops | Diodes | Nets routed again | Rule violations | Open nets |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 111 | 2 | 86 | 19 | 58 | 0 | 0 |
-| 2 | 2 | 0 | 1 | 1 | 5 | 0 | 0 |
+| Design | Violations before | Rounds | Hops made | against other wiring | Diodes | Diodes, legal hops only | Wire (um) | Wire, legal hops only (um) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ibex.minimal` | 104 | 1 | 95 | 9 | 6 | 14 | +73.3 | +11.9 |
+| `cv32e40p.default` | 220 | 2 | 199 | 42 | 4 | 44 | +267.8 | +47.2 |
+| `ibex.full` | 5063 | 3 | 4700 | 1172 | 340 | 8009 | +8007.8 | +38719.2 |
 
-Round 1 takes met1 from 1 to 0, met2 from 3 to 0, met3 from 97 to 2, met4 from 8 to 0 and met5 from 2 to 0; round 2 takes met3 from 2 to 0. In total the wire grows from 596749550 to 596865310 DBU (0.02 percent), the vias from 106106 to 106371, the cell instances from 13943 to 13963 and the cell area from 110902.6 to 110952.7 square microns. The antenna check after the repair finds no violation. The step takes 30.6 s wall and 236.7 s CPU, 1781 MiB at its peak (the detailed route of the same run: 126.6 s wall).
-
-Timing, with the wires extracted before and after the repair: setup WNS -213.6 ps before and -210.8 ps after, setup TNS -424.7 and -407.6 ps (4 and 2 violating endpoints), hold WNS 121.6 and 121.1 ps. Both are on one extraction rule set. The setup figures of the design before any extraction (+3.7 ps) are those of estimated wires and do not compare.
-
-On `cv32e40p.default` (sky130, same flow) the step takes 255 violations (met1 4, met2 3, met3 217, met4 19, met5 12) to 5 in round 1 (198 hops, 42 diodes, 115 nets routed again) and to 0 in round 2 (5 hops), with 0 rule violations and 0 open nets after each round. Wire grows from 805147005 to 805419780 DBU, vias from 150365 to 150928, cell instances from 20936 to 20978 and cell area from 158259.3 to 158364.4 square microns; setup WNS 394.1 to 396.2 ps, hold WNS 88.9 to 89.7 ps. The step takes 77.3 s wall and 680.5 s CPU, 3063 MiB at its peak (the detailed route of that run: 63.9 s wall, 830 s CPU). Without the repeated ECO run the first round left one net open and one rule violation, so it was taken back and the design kept its 255 violations.
+On the two small designs the repair adds more wire than with legal hops only, on `ibex.full` less.
 
 On `cvfpu.full` (sky130, 157850 nets with two terminals or more, the second saved layout above, which has 20 rule violations: 16 shorts, 3 metal spacings, 1 minimum area) the step runs with `fillers = remove` and stops with `clean` after three rounds:
 
@@ -204,20 +201,26 @@ On `cvfpu.full` (sky130, 157850 nets with two terminals or more, the second save
 
 Wire grows by 9638.6 um of 8.70 m (0.11 percent) and the vias by 11777 of 1.32 million (0.9 percent). The 10 rule violations left are shorts. The reference tool agrees with the result: its antenna checker finds no violation (7120186 entries matched, none on one side only; 1554 ratios differ beyond the printed digit, by 1.7 percent at most), its rule checker confirms the same 10 shorts and no other violation, and the independent connectivity check finds 0 of 157850 nets open. The whole script (load, checks, repair, DEF) takes 19366 s CPU on 12 threads and 14.8 GiB at its peak.
 
-On `ibex.full` (sky130, 207612 nets with two terminals or more, routed with no rule violation and no open net) the step runs with `fillers = refuse` and stops with `clean` after five rounds, which is all that `max_rounds` 5 allows:
+The rounds of `ibex.full` (207612 nets with two terminals or more):
 
-| Round | Violations before | after the hops | after the diodes and the ECO | Hops | Diodes | Nets with a diode |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 | 5051 | 1684 | 144 | 3041 | 7837 | 1242 |
-| 2 | 144 | 82 | 36 | 61 | 1108 | 81 |
-| 3 | 36 | 13 | 4 | 23 | 52 | 12 |
-| 4 | 4 | 3 | 1 | 1 | 3 | 3 |
-| 5 | 1 | 1 | 0 | 0 | 1 | 1 |
+| Round | Violations before | after the hops | after the diodes and the ECO | Hops | Diodes | Nets with a diode | Nets released |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 5063 | 110 | 63 | 4645 | 327 | 74 | 18 |
+| 2 | 63 | 7 | 1 | 54 | 13 | 6 | 5 |
+| 3 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
 
-The result has no rule violation and no open net. Wire grows by 41874.9 um of 13.31 m (0.31 percent), the vias by 24934 of 1.90 million (1.3 percent) and the cell area by 22524.1 square microns. The reference tool agrees: its antenna checker finds no violation (10571374 entries matched, 18 on its side only, all on `mcon` at 9 clock gate pins with a ratio near 0.05 against a limit of 3; 1791 ratios and limits differ beyond the printed digit, by 1.7 percent at most for ratios of 100 or more), and its rule checker confirms no violation. The whole script takes 19916 s CPU on 12 threads and 5.9 GiB at its peak.
+Wire grows by 8007.8 um of 13.26 m (0.06 percent), the vias by 14600 of 1.87 million (0.8 percent) and the cell area by 850.8 square microns (20041.7 with legal hops only). The reference tool agrees: its antenna checker finds no violation (10568650 entries matched, 16 on its side only, 270 ratios and limits differ beyond the printed digit, by 0.4 percent at most for ratios of 100 or more), and its rule checker confirms no violation. The script takes 2110 s wall and 15026 s CPU on 8 threads and 5.2 GiB at its peak; with legal hops only it takes 2340 s wall and 17008 s CPU. Both ran on a shared machine, so the times are indications.
 
-The repair of `ibex.full` costs timing. With the redundant wire of closed loops cut in both layouts (327 nets before, 342 after, at most 3.4 um per net), setup WNS between registers goes from -449.9 to -739.1 ps and setup TNS from -307.2 to -343.1 ns (1090 to 1241 violating endpoints); setup WNS of the design, on a path to an output, goes from -4049.2 to -4055.9 ps and hold WNS from -3497.5 to -3502.6 ps. The cost is the load of the diodes: a wire of 1000 um on met4 that ends at one small gate has a side area ratio near 12700, and the diode term of the sky130 rule then asks for about 59 `diode_2` cells. Of the 14 nets on reported paths with the most load added (63 to 149 fF each), 13 have 43 to 61 diodes; the other has 6 and was routed again.
+Diodes load the net and cost setup slack; hops cost little. Setup slack between registers on `ibex.full`, wires extracted with one rule set:
+
+| Layout | Setup WNS (ps) | Setup TNS (ns) | Violating endpoints |
+| --- | --- | --- | --- |
+| before the repair | -458.6 | -94.5 | 860 |
+| legal hops only (8009 diodes) | -522.5 | -142.7 | 1108 |
+| hops against other wiring (340 diodes) | -478.3 | -93.6 | 868 |
+
+A wire of 1000 um on met4 that ends at one small gate has a side area ratio near 12700, and the diode term of the sky130 rule then asks for about 59 `diode_2` cells; a gate that gets a hop needs none.
 
 The cut does not change the timing. The timer solves a net whose extracted network has a loop as it is (the exact Elmore delays of the whole network, [Timing engine](/design/timing/timing-engine/)), so the layout of the input as routed and with the loops cut read the same: setup WNS between registers -427.70 and -427.71 ps, setup TNS -279.94 and -279.94 ns, 940 violating endpoints in both (one binary, one rule set, `timing.delay_calc = correlate`).
 
-The consumers of the repaired design: `route.extract` extracts the new vias and wires (264322 to 265035 nodes); `io.write_verilog` writes the 20 diodes, each with its `DIODE` pin on the net of the gate; `equiv.netlist` proves 394 of 394 output bits of the RTL against the netlist of the design after `route.repair_antennas` and `finish.fillers`, with its diodes, taps and fillers in the text. These cells change no logic value, so the check [leaves them out](/design/equivalence-check/netlist/#cells-that-are-left-out) and counts them.
+The consumers of the repaired design: `route.extract` extracts the new vias and wires (264322 to 265035 nodes); in a run on `ibex.minimal` with 20 diodes `io.write_verilog` writes them, each with its `DIODE` pin on the net of the gate; `equiv.netlist` proves 394 of 394 output bits of the RTL against the netlist of the design after `route.repair_antennas` and `finish.fillers`, with its diodes, taps and fillers in the text. These cells change no logic value, so the check [leaves them out](/design/equivalence-check/netlist/#cells-that-are-left-out) and counts them.
