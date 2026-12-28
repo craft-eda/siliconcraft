@@ -105,7 +105,7 @@ The tables of the kits and the runs they are fitted on are in the section on the
 
 #### Evidence
 
-Inputs: ibex.minimal and cv32e40p.default on sky130 and ibex.minimal on ASAP7, our flow to the routed design (`bench corpus pnr --stop-after droute`, commit 0aa9c7881 with the change; sky130 at 13 and 14 ns, ASAP7 at 1 ns), extracted by `route.extract` with the OpenRCX rules of each platform. The estimate and the extraction of the same routed design are written as SPEF by `cargo xtask wire-nets` and compared per sink by `cargo xtask wire-sinks`; clock nets and nets with a port are left out, and every sink carries the capacitance of the first input of the two-input NAND of drive 1 of the kit (2.315 fF on sky130, 0.4955 fF on ASAP7). The sky130 extraction is checked against OpenRCX (above); the ASAP7 extraction is not checked against a reference extractor. "Flat rate" is the estimate with the platform resistance per um of signal wires ([@orfs-sky130hd-setrc; @orfs-asap7-setrc], `wire.signal_r_kohm_per_um`) and no via; "per segment" is the estimate with no resistance knob. Both read the capacitance table and the detour factors of the kit, so the wire capacitance is the same in both (0.99 to 1.01 of the extraction in the sum).
+Inputs: ibex.minimal and cv32e40p.default on sky130 and on ASAP7, our flow to the routed design (`bench corpus pnr --stop-after droute`, the checkpoint before any extraction; commit 0aa9c7881 with the change; sky130 at 13 and 14 ns, ASAP7 at 1 ns), extracted by `route.extract` with the OpenRCX rules of each platform. The estimate and the extraction of the same routed design are written as SPEF by `cargo xtask wire-nets` and compared per sink by `cargo xtask wire-sinks`; clock nets and nets with a port are left out, and every sink carries the capacitance of the first input of the two-input NAND of drive 1 of the kit (2.315 fF on sky130, 0.4955 fF on ASAP7). The sky130 extraction is checked against OpenRCX (above); the ASAP7 extraction is not checked against a reference extractor. "Flat rate" is the estimate with the platform resistance per um of signal wires ([@orfs-sky130hd-setrc; @orfs-asap7-setrc], `wire.signal_r_kohm_per_um`) and no via; "per segment" is the estimate with no resistance knob. Both read the capacitance table and the detour factors of the kit, so the wire capacitance is the same in both (0.99 to 1.01 of the extraction in the sum).
 
 Sums over all compared nets, estimate over extraction, and the ratio of the single sinks (10th, 50th and 90th percentile):
 
@@ -117,19 +117,21 @@ Sums over all compared nets, estimate over extraction, and the ratio of the sing
 | | | per segment | 1.047 | 1.007 | 1.125 | 0.71, 0.97, 1.46 | 0.69, 0.97, 1.54 |
 | ASAP7 ibex.minimal | 15 102, 35 190 | flat rate | 0.459 | 0.633 | 0.764 | 0.12, 0.34, 0.87 | 0.12, 0.35, 0.95 |
 | | | per segment | 1.030 | 1.020 | 1.063 | 0.73, 1.01, 1.45 | 0.69, 1.00, 1.52 |
+| ASAP7 cv32e40p.default | 23 189, 53 872 | flat rate | 0.474 | 0.686 | 0.843 | 0.12, 0.36, 0.93 | 0.12, 0.37, 1.04 |
+| | | per segment | 1.041 | 1.069 | 1.155 | 0.75, 1.01, 1.53 | 0.71, 1.01, 1.63 |
 
 Path resistance to a sink by the sink count of the net, sum of the estimate over the sum of the extraction, flat rate then per segment:
 
-| sinks | sky130 ibex.minimal | sky130 cv32e40p.default | ASAP7 ibex.minimal |
-|---|---|---|---|
-| 1 | 0.554, 1.071 | 0.499, 1.115 | 0.324, 1.090 |
-| 2 to 3 | 0.604, 1.014 | 0.609, 1.018 | 0.501, 1.040 |
-| 4 to 8 | 0.923, 1.041 | 0.881, 1.001 | 0.685, 1.070 |
-| 9 to 16 | 0.832, 0.936 | 0.979, 1.032 | 0.707, 1.042 |
-| 17 to 40 | 1.044, 0.980 | 1.032, 0.995 | 0.718, 1.017 |
-| 41 and more | 0.690, 0.705 | 0.787, 0.822 | 0.620, 0.927 |
+| sinks | sky130 ibex.minimal | sky130 cv32e40p.default | ASAP7 ibex.minimal | ASAP7 cv32e40p.default |
+|---|---|---|---|---|
+| 1 | 0.554, 1.071 | 0.499, 1.115 | 0.324, 1.090 | 0.361, 1.125 |
+| 2 to 3 | 0.604, 1.014 | 0.609, 1.018 | 0.501, 1.040 | 0.483, 1.009 |
+| 4 to 8 | 0.923, 1.041 | 0.881, 1.001 | 0.685, 1.070 | 0.757, 1.144 |
+| 9 to 16 | 0.832, 0.936 | 0.979, 1.032 | 0.707, 1.042 | 0.779, 1.102 |
+| 17 to 40 | 1.044, 0.980 | 1.032, 0.995 | 0.718, 1.017 | 0.764, 1.072 |
+| 41 and more | 0.690, 0.705 | 0.787, 0.822 | 0.620, 0.927 | 0.679, 0.990 |
 
-The flat rate carries half of the extracted resistance or less on a typical sink (median 0.34 to 0.48) and is right in the sum of the paths only where a few long nets weigh the sum. Per segment the median sink is at 0.95 to 1.01 and the sums are within 0.94 to 1.12 in every class up to 40 sinks. The nets of 41 sinks and more on sky130 stay low (0.71 and 0.82; 11 and 18 nets). The spread of the single sinks stays: the 10th to the 90th percentile is 0.7 to 1.5, which is the difference between the tree of the estimate and the routed wire of each net.
+The flat rate carries half of the extracted resistance or less on a typical sink (median 0.34 to 0.48) and is right in the sum of the paths only where a few long nets weigh the sum. Per segment the median sink is at 0.95 to 1.01 and the sums are within 0.94 to 1.14 in every class up to 40 sinks. The Elmore delay is high in the sum on ASAP7 cv32e40p.default (1.155; 1.34 in the class of 4 to 8 sinks) with the median sink at 1.01: a few long nets carry it. The nets of 41 sinks and more on sky130 stay low (0.71 and 0.82; 11 and 18 nets). The spread of the single sinks stays: the 10th to the 90th percentile is 0.7 to 1.5, which is the difference between the tree of the estimate and the routed wire of each net.
 
 Timer on the routed designs, the setup slack of every endpoint on the estimate less the same on the extracted networks (propagated clocks; positive: the estimate is optimistic), in ps:
 
@@ -141,21 +143,35 @@ Timer on the routed designs, the setup slack of every endpoint on the estimate l
 | | | per segment | -31.3 | 141.3 | -239.9 to 232.0 | -40.9 | 381.8, 371.8 |
 | ASAP7 ibex.minimal | 2287 | flat rate | -2.2 | 14.0 | -23.6 to 21.5 | 6.9 | -180.1, -193.0 |
 | | | per segment | -8.5 | 15.4 | -31.4 to 18.5 | -0.4 | -187.6, -193.0 |
+| ASAP7 cv32e40p.default | 2306 | flat rate | 1.8 | 13.0 | -19.3 to 22.5 | 8.0 | -80.9, -92.7 |
+| | | per segment | -3.9 | 13.3 | -25.2 to 18.1 | 0.7 | -88.3, -92.7 |
 
-The resistance per sink is right and the slack of the endpoints does not follow it on these designs. On sky130 the slack moves by 3 to 5 ps of a spread of 130 to 140 ps: the wire resistance is small against the drivers of this kit, and the spread is capacitance of single nets (section "Detour factor by sink count"). On ASAP7 the worst slack and the 100 worst endpoints come closer to the extraction (12.9 to 5.4 ps and 6.9 to -0.4 ps), the mean moves from 2 ps optimistic to 9 ps pessimistic and the standard deviation rises from 14.0 to 15.4 ps.
+The resistance per sink is right and the slack of the endpoints does not follow it on these designs. On sky130 the slack moves by 3 to 5 ps of a spread of 130 to 140 ps: the wire resistance is small against the drivers of this kit, and the spread is capacitance of single nets (section "Detour factor by sink count"). On ASAP7 the worst slack and the 100 worst endpoints come closer to the extraction on both designs (worst slack 12.9 to 5.4 ps and 11.8 to 4.4 ps optimistic; the 100 worst 6.9 to -0.4 ps and 8.0 to 0.7 ps), the mean moves by 6 ps to the pessimistic side (-2.2 to -8.5 ps and 1.8 to -3.9 ps) and the standard deviation rises a little (14.0 to 15.4 ps and 13.0 to 13.3 ps).
+
+The placed flow with the flat rate against the resistance per segment (`bench corpus pnr --period-ps P --stop-after legalize_new --cpu-limit 36000`, the second arm with `--set wire.signal_r_kohm_per_um=-1`; 8 threads, both arms of a period side by side on one host; one run per arm at the target period and at 0.5 and 1 percent above and below it). The two arms plan with different estimates, so the end states are compared on the extraction of the routed design (`--stop-after droute`, `route.extract`, propagated clocks) at the target period and at 1 percent above it. Medians; in brackets the minimum to the maximum and the number of runs. The hosts were shared and the load was not recorded, so the CPU ratio is good to tens of percent only.
+
+| design, period | setup WNS routed and extracted, ps: flat rate | per segment | cell area after legalisation, per segment over flat rate | CPU, per segment over flat rate |
+|---|---|---|---|---|
+| ASAP7 ibex.minimal 700 ps | -547.9 (-574.8 to -521.0, 2) | -525.0 (-533.4 to -516.6, 2) | 1.003 (5) | 1.61 (3) |
+| ASAP7 ibex.minimal 1000 ps | -193.0 (1) | -226.3 (-248.4 to -204.3, 2) | 0.996 (5) | 1.04 (5) |
+| ASAP7 ibex.minimal 1600 ps | -21.9 (-38.1 to -5.8, 2) | -12.9 (-16.6 to -9.3, 2) | 1.000 (5) | 1.19 (5) |
+| ASAP7 cv32e40p.default 1000 ps | -117.3 (1) | -104.5 (1) | 1.017 (5) | 1.49 (5) |
+| sky130 ibex.minimal 8000 ps | -664.4 (-902.2 to -426.7, 2) | -653.0 (-667.6 to -638.4, 2) | 1.000 (5) | 1.14 (5) |
+
+The slack on the extraction is higher with the resistance per segment at four points and lower at one (ASAP7 ibex.minimal at 1000 ps, 33 ps, two runs against one); with one or two routed runs per arm no point is outside the range of the other arm where both have a range. The cell area is within 1.7 percent. The flow takes more CPU time at every point, 4 to 61 percent in the median of the pairs: the wires carry about twice the resistance, so more nets fail a limit or a slack and the repair has more to do.
 
 The resistance per segment is the default: it needs no fit, and it puts the resistance where the extraction has it. The corpus flow keeps the platform rate (`flow_wire_signal`), so its results are those of the flat rate.
 
 #### What would change it
 
-- A flow comparison on the open kits, flat rate against per segment at the periods of the corpus, judged on the extraction of the routed end states, that shows a loss of slack or area beyond the run-to-run range: the default then goes back to the knob of the kit.
+- More routed runs per point of the flow comparison above (it has one or two per arm) that show a loss of slack or area with the resistance per segment beyond the run-to-run range, or a CPU time that the slack does not pay for: the default then goes back to the knob of the kit.
 - A layer assignment by net length or by congestion in the estimate (long nets on upper layers): the lowest layer of each direction then stops being the layer of every net. The nets of 41 sinks and more on sky130, which the estimate leaves low, are the place to look first.
 - A kit whose pins are not on the lowest routing layer, or whose cell pins reach up to the layer of the wires: the stack at a pin is then not the one the rule assumes.
 - A reference extraction for ASAP7 (above).
 
 #### When to refit
 
-The table of a run is written by `cargo xtask wire-nets --checkpoint FILE --rules FILE --sc BINARY --work DIR --set KNOB=VALUE ... --out FILE` from the checkpoint of the routed design before its extraction (`cargo xtask bench corpus pnr --stop-after antenna` keeps it). It runs `siliconcraft` twice on the checkpoint. The first run, at the timing knobs of the flow given with `--set`, writes the estimate (`io.write_spef`), the routed DEF (`io.write_def`) and, after `route.extract` with the rules, the extraction (`io.write_spef`). The second run writes the estimate with 1 fF and 1 kOhm per um, no table by length and the detour factor 1 (`wire.signal_detour_by_sinks = ["1:1"]`), so the capacitance of a net is the length of its minimum Steiner tree in um. A net is a row when the estimate gives it a driver, a sink and a wire and the extraction has it: the Steiner length from the second run, the routed length the segments of the net in the routed DEF, the capacitance the sum of the capacitors of the net in the extraction, ground and coupling. `clock` is `USE CLOCK` of the DEF. A net whose extraction was not usable (`TIM0423`) is written with its estimate, so its totals equal the estimate's, and has `fallback` 1. The numbers have six significant digits. With `--estimate`, `--lengths`, `--extracted` and `--routed` in place of `--checkpoint` the command reads the four files and runs nothing.
+The table of a run is written by `cargo xtask wire-nets --checkpoint FILE --rules FILE --sc BINARY --work DIR --set KNOB=VALUE ... --out FILE` from the checkpoint of the routed design before its extraction (`cargo xtask bench corpus pnr --stop-after droute` keeps it). It runs `siliconcraft` twice on the checkpoint. The first run, at the timing knobs of the flow given with `--set`, writes the estimate (`io.write_spef`), the routed DEF (`io.write_def`) and, after `route.extract` with the rules, the extraction (`io.write_spef`). The second run writes the estimate with 1 fF and 1 kOhm per um, no table by length and the detour factor 1 (`wire.signal_detour_by_sinks = ["1:1"]`), so the capacitance of a net is the length of its minimum Steiner tree in um. A net is a row when the estimate gives it a driver, a sink and a wire and the extraction has it: the Steiner length from the second run, the routed length the segments of the net in the routed DEF, the capacitance the sum of the capacitors of the net in the extraction, ground and coupling. `clock` is `USE CLOCK` of the DEF. A net whose extraction was not usable (`TIM0423`) is written with its estimate, so its totals equal the estimate's, and has `fallback` 1. The numbers have six significant digits. With `--estimate`, `--lengths`, `--extracted` and `--routed` in place of `--checkpoint` the command reads the four files and runs nothing.
 
 `cargo xtask wire-fit --run DESIGN:COMMIT:FILE ... --library NAME --extraction TEXT --out FILE` reads one table of nets per routed run (the columns `net`, `clock`, `port`, `sinks`, `steiner_um`, `routed_um`, `c_ext` and, if present, `fallback`), fits the detour factor of each sink class (classes from 1, 2, 4, 9 and 17 sinks by default), bins the data nets by detoured length (edges 10, 30, 100 and 300 um by default), and writes the factors and the rows with the runs they were pooled from. Refit when the table no longer describes the extraction of the routed nets:
 
