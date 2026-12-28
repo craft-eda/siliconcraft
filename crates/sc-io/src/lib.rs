@@ -12,6 +12,7 @@ pub mod bookshelf;
 pub mod codes;
 pub mod def;
 pub mod gds;
+pub mod gzip;
 pub mod sdc;
 pub mod verilog;
 

@@ -20,6 +20,8 @@ sc-gds = { path = "../sc-gds" }
 sc-sdc = { path = "../sc-sdc" }
 sc-text = { path = "../sc-text" }
 sc-verilog = { path = "../sc-verilog" }
+# Gzip-compressed inputs (`gzip.rs`).
+flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]

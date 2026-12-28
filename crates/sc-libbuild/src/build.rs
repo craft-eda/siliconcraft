@@ -682,7 +682,7 @@ fn io_error(path: &Path, what: &str, e: &std::io::Error) -> Diagnostic {
 
 fn source(path: &Path) -> Result<SourceFile, Diagnostic> {
     let raw = std::fs::read(path).map_err(|e| io_error(path, "read", &e))?;
-    let bytes = crate::gzip::decoded(raw).map_err(|e| {
+    let bytes = sc_io::gzip::decoded(raw, sc_io::gzip::LIMIT_U32).map_err(|e| {
         Diagnostic::new(LB0165, format!("cannot decompress {}: {e}", path.display()))
     })?;
     Ok(SourceFile {

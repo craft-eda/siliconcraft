@@ -5926,6 +5926,7 @@ dependencies = [
 name = "sc-io"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "proptest",
  "sc-api",
  "sc-bookshelf",

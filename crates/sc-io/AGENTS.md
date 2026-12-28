@@ -11,6 +11,7 @@ Layer 2, see `xtask/layers.toml`. Owns the database loaders, writers and mappers
 
 ## Invariants
 
+- `gzip.rs` (`decoded`) gives the text of an input file that starts with the gzip magic bytes (`1f 8b`, by content, never by name): all members through `flate2::read::MultiGzDecoder`, the output grown by what the stream yields (the length trailer is not used), cut one byte past the limit the caller gives (`LIMIT_U32` for a reader with `u32` offsets, so `IO0001`, not memory, ends a stream that expands without end). The caller gives a damaged stream its own code (`LB0165` in `sc-libbuild`).
 - A loader runs every check before its first `Txn` call; on error the caller drops the transaction.
 - A writer states its round-trip guarantee and lists the supported constructs it emits (`WRITTEN`); a test checks the list.
 - The Verilog loader connects a bus port of a library cell by its bit pins in the order of `Master::buses`, which `sc-libbuild` takes from the Liberty `type` group (`bit_from` is the most significant bit, Reference Manual p91). A cell without a declared bus (made from LEF alone) takes the pins `name[n]` from the highest number down, like a Verilog port `[hi:lo]`; that order is a convention (see `design/formats-and-io/verilog-netlists.mdx`).
