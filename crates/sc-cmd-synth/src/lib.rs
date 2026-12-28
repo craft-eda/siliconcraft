@@ -7,6 +7,7 @@ mod astli;
 mod check;
 mod clock_gate;
 mod clock_gate_report;
+mod clock_roots;
 pub mod codes;
 mod datapath;
 mod dft;

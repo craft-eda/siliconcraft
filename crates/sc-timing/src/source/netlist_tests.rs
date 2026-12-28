@@ -1597,3 +1597,94 @@ fn the_block_input_pins_are_counted() {
         0
     );
 }
+
+/// A chain of `n` inverters in `top`, the first on the input port `i`, the last on `o`.
+fn chain(n: usize) -> Fixture {
+    let mut fx = Fixture::new();
+    let inv = fx.cell("INV");
+    let top = fx.top;
+    fx.edit(|t| {
+        let nets: Vec<_> = (0..=n)
+            .map(|k| t.add_net(sc_db::ROOT_SCOPE, &format!("n{k}"), top).unwrap())
+            .collect();
+        for (name, dir, net) in [
+            ("i", PortDir::Input, nets[0]),
+            ("o", PortDir::Output, nets[n]),
+        ] {
+            let p = t.add_port(top, name, None, dir).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        for k in 0..n {
+            leaf(
+                t,
+                top,
+                &format!("g{k}"),
+                inv,
+                &[("A", nets[k]), ("Y", nets[k + 1])],
+            );
+        }
+    });
+    fx
+}
+
+#[test]
+fn the_name_index_is_the_same_in_any_number_of_tasks_and_threads() {
+    use std::collections::BTreeMap;
+    let fx = chain(300);
+    let src = NetlistSource::new(&fx.snap()).unwrap();
+    for kind in [
+        QueryKind::Port,
+        QueryKind::Pin,
+        QueryKind::Cell,
+        QueryKind::Net,
+        QueryKind::Register,
+    ] {
+        // The serial reference: the objects in the order `named_objects` makes them.
+        let mut want: BTreeMap<String, Vec<ObjRef>> = BTreeMap::new();
+        for (name, o) in src.named_objects(kind) {
+            want.entry(name).or_default().push(o);
+        }
+        for chunk in [1, 7, 64, usize::MAX] {
+            for threads in [1, 8, 16] {
+                let got = sc_kernel::run_at(threads, || src.build_names(kind, chunk))
+                    .unwrap()
+                    .to_map();
+                assert_eq!(
+                    got, want,
+                    "{kind:?}, tasks of {chunk} rows, {threads} threads"
+                );
+            }
+        }
+    }
+    // A name and a prefix are found in the sorted list.
+    let pins = src.build_names(QueryKind::Pin, 1);
+    assert_eq!(pins.get("g7/A").len(), 1);
+    assert_eq!(pins.get("g7/Z"), []);
+    let with_prefix: Vec<_> = pins
+        .with_prefix("g29/")
+        .map(|(n, _)| n.to_owned())
+        .collect();
+    assert_eq!(with_prefix, ["g29/A", "g29/Y"]);
+}
+
+#[test]
+fn the_name_index_applies_an_edit_to_the_list_as_to_a_map() {
+    use super::name_index::NameIndex;
+    let o = |i| ObjRef::Cell(i);
+    let mut idx = NameIndex::new(vec![
+        ("b".to_owned(), o(2)),
+        ("a".to_owned(), o(1)),
+        ("b".to_owned(), o(3)),
+    ]);
+    assert_eq!(idx.get("b"), [o(2), o(3)], "the stable order");
+    idx.remove("b", o(2));
+    idx.insert("b".to_owned(), o(4));
+    idx.insert("c".to_owned(), o(5));
+    assert_eq!(idx.get("b"), [o(3), o(4)]);
+    idx.remove("c", o(5));
+    assert_eq!(idx.get("c"), []);
+    let names: Vec<_> = idx.with_prefix("").map(|(n, _)| n.to_owned()).collect();
+    assert_eq!(names, ["a", "b", "b"]);
+    idx.remove("a", o(1));
+    assert_eq!(idx.get("a"), []);
+}

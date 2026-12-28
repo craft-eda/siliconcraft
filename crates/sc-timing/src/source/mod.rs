@@ -21,6 +21,7 @@ use crate::delay::{ArcModel, PackedLib};
 
 pub mod build;
 pub mod input_build;
+mod name_index;
 pub mod netlist;
 #[cfg(test)]
 mod netlist_tests;
@@ -39,18 +40,61 @@ pub fn join_pin(inst_flat: &str, pin: &str) -> String {
     }
 }
 
-/// The entries of `map` whose name matches `pattern`, in the order of the names. Every matching
-/// step comes out of `budget`. A literal pattern is one lookup; a pattern with a literal prefix
-/// reads only the range of the names that start with it. This is the one scan of a name table,
-/// for every [`ObjectIndex`].
+/// A table of names with the rows under each name, sorted by name: a [`BTreeMap`] of vectors, or
+/// the [`name_index::NameIndex`] of a netlist source. [`names_matching`] is the one scan of it.
+pub trait NameTable {
+    /// The row under a name.
+    type Row;
+
+    /// The rows under exactly `name`, each with its name.
+    fn rows_named<'a>(&'a self, name: &str) -> Vec<(&'a str, &'a Self::Row)>;
+
+    /// The rows whose name starts with `prefix` (all for the empty prefix), in the order of the
+    /// names; the rows of one name are next to each other.
+    fn rows_with_prefix<'a>(
+        &'a self,
+        prefix: &str,
+    ) -> Box<dyn Iterator<Item = (&'a str, &'a Self::Row)> + 'a>;
+}
+
+impl<T> NameTable for BTreeMap<String, Vec<T>> {
+    type Row = T;
+
+    fn rows_named<'a>(&'a self, name: &str) -> Vec<(&'a str, &'a T)> {
+        self.get_key_value(name)
+            .map(|(k, rows)| rows.iter().map(|r| (k.as_str(), r)).collect())
+            .unwrap_or_default()
+    }
+
+    fn rows_with_prefix<'a>(
+        &'a self,
+        prefix: &str,
+    ) -> Box<dyn Iterator<Item = (&'a str, &'a T)> + 'a> {
+        let prefix = prefix.to_owned();
+        Box::new(
+            self.range::<str, _>((
+                std::ops::Bound::Included(prefix.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(move |(k, _)| k.starts_with(&prefix))
+            .flat_map(|(k, rows)| rows.iter().map(move |r| (k.as_str(), r))),
+        )
+    }
+}
+
+/// The rows of `table` whose name matches `pattern`, in the order of the names. Every matching
+/// step comes out of `budget`: one for a literal pattern, however many names there are, and one
+/// for each distinct name that is matched otherwise. A literal pattern is one lookup; a pattern
+/// with a literal prefix reads only the range of the names that start with it. This is the one
+/// scan of a name table, for every [`ObjectIndex`].
 ///
 /// # Errors
 /// `TIM0107` when the budget runs out.
-pub fn names_matching<'a, T>(
-    map: &'a BTreeMap<String, Vec<T>>,
+pub fn names_matching<'a, N: NameTable + ?Sized>(
+    table: &'a N,
     pattern: &Pattern,
     budget: &mut u64,
-) -> Result<Vec<(&'a str, &'a T)>, Diagnostic> {
+) -> Result<Vec<(&'a str, &'a N::Row)>, Diagnostic> {
     let out_of_steps = || {
         Diagnostic::new(
             crate::codes::LOOKUP_BUDGET,
@@ -60,29 +104,22 @@ pub fn names_matching<'a, T>(
             ),
         )
     };
-    let mut hits = Vec::new();
     if let Some(lit) = pattern.literal() {
-        // One step for the lookup, however many names there are.
         *budget = budget.checked_sub(1).ok_or_else(out_of_steps)?;
-        if let Some((name, rows)) = map.get_key_value(&lit) {
-            hits.extend(rows.iter().map(|r| (name.as_str(), r)));
-        }
-        return Ok(hits);
+        return Ok(table.rows_named(&lit));
     }
     let prefix = pattern.literal_prefix();
-    let names: Box<dyn Iterator<Item = (&String, &Vec<T>)> + '_> = if prefix.is_empty() {
-        Box::new(map.iter())
-    } else {
-        Box::new(
-            map.range(prefix.clone()..)
-                .take_while(|(k, _)| k.starts_with(&prefix)),
-        )
-    };
-    for (name, rows) in names {
-        match pattern.matches(name, budget) {
-            Some(true) => hits.extend(rows.iter().map(|r| (name.as_str(), r))),
-            Some(false) => {}
-            None => return Err(out_of_steps()),
+    let mut hits = Vec::new();
+    // Equal names are next to each other: the pattern is matched once for each name.
+    let mut last: Option<(&str, bool)> = None;
+    for (name, row) in table.rows_with_prefix(&prefix) {
+        let matched = match last {
+            Some((n, m)) if n == name => m,
+            _ => pattern.matches(name, budget).ok_or_else(out_of_steps)?,
+        };
+        last = Some((name, matched));
+        if matched {
+            hits.push((name, row));
         }
     }
     Ok(hits)

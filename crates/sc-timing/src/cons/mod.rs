@@ -70,7 +70,7 @@ use query::{Obj, Want};
 pub use query::{PinPatterns, pin_patterns};
 pub use sources::{
     ClockSourceDef, ClockSourceIssue, ClockSources, HierSource, IssueKind, clock_sources,
-    lookup_budget,
+    clock_sources_are_ports, lookup_budget,
 };
 pub use touch::{Touch, TouchRec};
 

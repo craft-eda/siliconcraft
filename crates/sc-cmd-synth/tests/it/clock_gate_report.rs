@@ -148,8 +148,48 @@ fn icg() -> Master {
     m
 }
 
+/// A buffer `A Y` with its timing arc, so that a clock passes it.
+fn buffer() -> Master {
+    let f = Function::TruthTable {
+        vars: vec![FnVar::Pin(0)],
+        bits: 0b10,
+    };
+    let pins = vec![
+        pin("A", PinDirection::Input, PinUse::Signal, None),
+        pin("Y", PinDirection::Output, PinUse::Signal, Some(f)),
+    ];
+    let mut m = master("buf_1", pins, None);
+    m.arcs.push(sc_db::library::TimingArc {
+        from: 0,
+        to: 1,
+        kind: sc_db::library::ArcKind::Combinational,
+        sense: sc_db::library::Sense::Positive,
+        when: None,
+        tables: Arc::new(sc_db::library::Nldm::default()),
+        fit: None,
+        sdf: None,
+    });
+    m
+}
+
+/// A black box `A Y Z`: two outputs and no arc, so no clock passes it.
+fn black_box() -> Master {
+    let pins = vec![
+        pin("A", PinDirection::Input, PinUse::Signal, None),
+        pin("Y", PinDirection::Output, PinUse::Signal, None),
+        pin("Z", PinDirection::Output, PinUse::Signal, None),
+    ];
+    master("bb_1", pins, None)
+}
+
 fn libset() -> LibSet {
-    let mut masters = vec![flop("dff_1", 0b10), flop("dffn_1", 0b01), icg()];
+    let mut masters = vec![
+        flop("dff_1", 0b10),
+        flop("dffn_1", 0b01),
+        icg(),
+        buffer(),
+        black_box(),
+    ];
     masters.sort_by(|a, b| a.name.cmp(&b.name));
     let members = (0..masters.len())
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))
@@ -622,4 +662,306 @@ fn the_report_of_a_flat_design_is_the_same_at_one_and_eight_threads() {
         "{one}"
     );
     assert_eq!(one, at(8));
+}
+
+// The clock roots of the constraints.
+
+use sc_db::constraints::{Cmd, Constraint, ObjSpec, Query, QueryKind, SrcSpan};
+
+/// A `create_clock` on the objects of `kind` named `names`, as a stored command.
+fn clock_on(name: &str, kind: QueryKind, names: &[&str]) -> Constraint {
+    let at = SrcSpan { start: 0, end: 0 };
+    let q = Query::plain(kind, names.iter().map(|n| (*n).to_owned()).collect(), at);
+    Constraint {
+        file: 0,
+        at,
+        cmd: Cmd::CreateClock {
+            name: Some(name.to_owned()),
+            period: 10.0,
+            waveform: None,
+            sources: vec![ObjSpec::Query(q)],
+            add: false,
+        },
+    }
+}
+
+fn pins_clock(name: &str, pins: &[&str]) -> Constraint {
+    clock_on(name, QueryKind::Pins, pins)
+}
+
+/// Stores `cmds` as a file `file` of `mode`.
+fn constrain(w: &mut World, file: &str, mode: &str, cmds: Vec<Constraint>) {
+    let mut t = w.db.begin();
+    t.add_constraints(file, mode, cmds).unwrap();
+    let _ = t.commit("sdc");
+}
+
+/// `clk` through the gate `g1` and the buffer `b1` to two flops, a black box `bb` on `clk` with
+/// a flop on each of its outputs.
+fn rooted() -> World {
+    let mut w = World::new();
+    for n in ["gclk1", "n1", "ya", "za"] {
+        w.net(n);
+    }
+    w.cell(
+        "g1",
+        "icg_1",
+        &[("CLK", "clk"), ("GATE", "en1"), ("GCLK", "gclk1")],
+    );
+    w.cell("b1", "buf_1", &[("A", "gclk1"), ("Y", "n1")]);
+    w.flops("a", "dff_1", "n1", 2);
+    w.cell("bb", "bb_1", &[("A", "clk"), ("Y", "ya"), ("Z", "za")]);
+    w.flops("y", "dff_1", "ya", 1);
+    w.flops("z", "dff_1", "za", 1);
+    w
+}
+
+fn ok(w: World) -> (Ctx, Value) {
+    let (ctx, out) = run(w, None);
+    (ctx, out.unwrap())
+}
+
+#[test]
+fn a_clock_on_a_pin_buffer_ends_the_trace_there() {
+    // Without a constraint on a pin the trace goes up to the port and counts the gate.
+    let mut w = rooted();
+    constrain(
+        &mut w,
+        "a.sdc",
+        "default",
+        vec![clock_on("c", QueryKind::Ports, &["clk"])],
+    );
+    let (_, out) = ok(w);
+    assert_eq!(out["clock_roots"], 0, "{out}");
+    assert_eq!(out["gated_bits"], 2, "{out}");
+    // With the clock on the output pin of `b1` the gate above it is not on the clock.
+    let mut w = rooted();
+    constrain(&mut w, "a.sdc", "default", vec![pins_clock("c", &["b1/Y"])]);
+    let (_, out) = ok(w);
+    assert_eq!(out["clock_roots"], 1, "{out}");
+    assert_eq!(out["gated_bits"], 0, "{out}");
+    assert_eq!(out["gates"], 0, "{out}");
+}
+
+#[test]
+fn a_clock_on_a_black_box_output_roots_that_pin_only() {
+    let mut w = rooted();
+    constrain(&mut w, "a.sdc", "default", vec![pins_clock("c", &["bb/Y"])]);
+    let (_, out) = ok(w);
+    assert_eq!(out["clock_roots"], 1, "{out}");
+    // The flop on `bb/Y` is traced; the flop on `bb/Z` is not.
+    assert_eq!(out["not_traced_bits"], 1, "{out}");
+    // The other flops still reach `clk` through the gate and the buffer.
+    assert_eq!(out["gated_bits"], 2, "{out}");
+    // Without the constraint neither black box output is a root.
+    let (_, out) = ok(rooted());
+    assert_eq!(out["not_traced_bits"], 2, "{out}");
+}
+
+#[test]
+fn the_clocks_of_two_modes_are_all_roots() {
+    let mut w = rooted();
+    constrain(&mut w, "a.sdc", "m1", vec![pins_clock("c1", &["b1/Y"])]);
+    constrain(&mut w, "b.sdc", "m2", vec![pins_clock("c2", &["bb/Y"])]);
+    let (_, out) = ok(w);
+    assert_eq!(out["clock_roots"], 2, "{out}");
+    assert_eq!(out["gated_bits"], 0, "{out}");
+    assert_eq!(out["not_traced_bits"], 1, "{out}");
+}
+
+/// A block `sub` (`in` -> `ib` -> `m` -> `ob` -> `out`, a flop `fi` on `m`) as the instance `blk`
+/// of `top`, behind the gate `g1`, and a flop `fa` of the top on the output of `blk`.
+fn block() -> World {
+    let mut w = World::new();
+    w.net("gclk1");
+    w.net("bclk");
+    w.cell(
+        "g1",
+        "icg_1",
+        &[("CLK", "clk"), ("GATE", "en1"), ("GCLK", "gclk1")],
+    );
+    w.flops("a", "dff_1", "bclk", 1);
+    let mut t = w.db.begin();
+    let sub = t.add_module("sub");
+    for (n, dir) in [
+        ("in", PortDir::Input),
+        ("out", PortDir::Output),
+        ("d", PortDir::Input),
+    ] {
+        let net = t.add_net(sc_db::ROOT_SCOPE, n, sub).unwrap();
+        let p = t.add_port(sub, n, None, dir).unwrap();
+        t.connect_port(p, Some(net)).unwrap();
+    }
+    let m = t.add_net(sc_db::ROOT_SCOPE, "m", sub).unwrap();
+    let c = t.design().libs.as_deref().unwrap().cell("buf_1").unwrap();
+    for (name, a, y) in [("ib", "in", m), ("ob", "m", net_of(&t, sub, "out"))] {
+        let a = if a == "in" { net_of(&t, sub, "in") } else { m };
+        let i = t
+            .add_inst(sc_db::ROOT_SCOPE, name, sub, MasterRef::LibCell(c))
+            .unwrap();
+        for (p, net) in [("A", a), ("Y", y)] {
+            let pin = t.add_pin(i, p).unwrap();
+            t.connect(pin, Some(net)).unwrap();
+        }
+    }
+    add_flops(&mut t, sub, "fi", "dff_1", "m", 1);
+    let blk = t
+        .add_inst(sc_db::ROOT_SCOPE, "blk", w.top, MasterRef::Module(sub))
+        .unwrap();
+    for (p, n) in [("in", "gclk1"), ("out", "bclk"), ("d", "d")] {
+        let net = net_of(&t, w.top, n);
+        let pin = t.add_pin(blk, p).unwrap();
+        t.connect(pin, Some(net)).unwrap();
+    }
+    let _ = t.commit("block");
+    w
+}
+
+#[test]
+fn a_clock_on_a_block_pin_roots_the_crossing_and_not_the_pins_behind_it() {
+    // No pin constraint: both flops reach `clk` through the gate.
+    let (_, out) = ok(block());
+    assert_eq!(out["flop_bits"], 2, "{out}");
+    assert_eq!(out["gated_bits"], 2, "{out}");
+    // On the input pin of the block: the gate above it is not on either clock.
+    let mut w = block();
+    constrain(
+        &mut w,
+        "a.sdc",
+        "default",
+        vec![pins_clock("c", &["blk/in"])],
+    );
+    let (mut ctx, out) = ok(w);
+    // The input pins behind `blk/in` are not sources of their own: no note names them.
+    assert_eq!(diags_of(&mut ctx, "APP1479"), Vec::<String>::new());
+    assert_eq!(out["clock_roots"], 1, "{out}");
+    assert_eq!(out["gated_bits"], 0, "{out}");
+    assert_eq!(out["not_traced_bits"], 0, "{out}");
+    // On the output pin: the flop outside it is rooted there, the flop inside the block, whose
+    // clock never crosses that pin, still goes up through the gate.
+    let mut w = block();
+    constrain(
+        &mut w,
+        "a.sdc",
+        "default",
+        vec![pins_clock("c", &["blk/out"])],
+    );
+    let (_, out) = ok(w);
+    assert_eq!(out["clock_roots"], 1, "{out}");
+    assert_eq!(out["gated_bits"], 1, "{out}");
+    assert_eq!(out["levels"], json!({"1": 1}), "{out}");
+}
+
+/// The design of `rooted` with two instances of a module, so that no flat netlist source exists.
+fn shared() -> World {
+    let mut w = rooted();
+    let mut t = w.db.begin();
+    let sub = leaf_module(&mut t, "sub", 1);
+    add_module_inst(&mut t, w.top, "u1", sub);
+    add_module_inst(&mut t, w.top, "u2", sub);
+    let _ = t.commit("sub");
+    w
+}
+
+#[test]
+fn a_design_with_only_port_clocks_builds_no_source() {
+    // A module with two instances has no flat netlist source (`DB0225`): the report only
+    // succeeds when it builds none.
+    let mut w = shared();
+    constrain(
+        &mut w,
+        "a.sdc",
+        "default",
+        vec![clock_on("c", QueryKind::Ports, &["clk"])],
+    );
+    let (mut ctx, out) = ok(w);
+    assert_eq!(out["clock_roots"], 0, "{out}");
+    assert_eq!(out["unanalysed_bits"], 1, "{out}");
+    assert_eq!(diags_of(&mut ctx, "APP1476").len(), 1);
+    assert_eq!(diags_of(&mut ctx, "APP1480"), Vec::<String>::new());
+}
+
+#[test]
+fn a_clock_on_a_pin_of_a_design_with_shared_modules_leaves_every_flop_unanalysed() {
+    let mut w = shared();
+    constrain(&mut w, "a.sdc", "default", vec![pins_clock("c", &["b1/Y"])]);
+    let (mut ctx, out) = ok(w);
+    // `rooted` has 4 flops and `sub` one, shared by two instances: 5 flop bits, none traced and
+    // none in the denominator; no fallback to the top ports.
+    assert_eq!(out["flop_bits"], 5, "{out}");
+    assert_eq!(out["unanalysed_bits"], 5, "{out}");
+    assert_eq!(out["gated_bits"], 0, "{out}");
+    assert_eq!(out["gated_share"], 0.0, "{out}");
+    assert_eq!(out["not_traced_bits"], 0, "{out}");
+    assert_eq!(out["clock_roots"], 0, "{out}");
+    let w = diags_of(&mut ctx, "APP1480");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].starts_with("5 flop bits are not traced"), "{w:?}");
+    // The shared-module warning is not raised on top of it.
+    assert_eq!(diags_of(&mut ctx, "APP1476"), Vec::<String>::new());
+}
+
+#[test]
+fn a_source_of_the_wrong_kind_fails_the_report_with_the_error_of_the_timer() {
+    let mut w = rooted();
+    constrain(
+        &mut w,
+        "a.sdc",
+        "default",
+        vec![clock_on("c", QueryKind::Cells, &["b1"])],
+    );
+    let (_, out) = run(w, None);
+    let e = out.unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0216", "{}", e.message);
+}
+
+#[test]
+fn a_typo_in_a_pin_name_fails_the_report_and_never_falls_back_to_ports() {
+    let mut w = rooted();
+    constrain(&mut w, "a.sdc", "m1", vec![pins_clock("c", &["b1/Yy"])]);
+    let (mut ctx, out) = run(w, None);
+    let e = out.unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0201", "{}", e.message);
+    assert!(e.message.contains("b1/Yy"), "{}", e.message);
+    // No note stands in for the error.
+    assert_eq!(diags_of(&mut ctx, "APP1479"), Vec::<String>::new());
+}
+
+#[test]
+fn a_source_on_an_output_port_is_a_note_and_no_root() {
+    let mut w = rooted();
+    {
+        let mut t = w.db.begin();
+        let n = t.add_net(sc_db::ROOT_SCOPE, "qout", w.top).unwrap();
+        let p = t.add_port(w.top, "q", None, PortDir::Output).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+        let _ = t.commit("q");
+    }
+    constrain(
+        &mut w,
+        "a.sdc",
+        "default",
+        vec![
+            pins_clock("c", &["b1/Y"]),
+            clock_on("d", QueryKind::Ports, &["q"]),
+        ],
+    );
+    let (mut ctx, out) = run(w, None);
+    let out = out.unwrap();
+    assert_eq!(out["clock_roots"], 1, "{out}");
+    let notes = diags_of(&mut ctx, "APP1479");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("`q` is not an input port"), "{notes:?}");
+}
+
+#[test]
+fn a_source_on_an_input_pin_is_a_note_and_no_root() {
+    let mut w = rooted();
+    constrain(&mut w, "a.sdc", "default", vec![pins_clock("c", &["b1/A"])]);
+    let (mut ctx, out) = run(w, None);
+    let out = out.unwrap();
+    assert_eq!(out["clock_roots"], 0, "{out}");
+    let notes = diags_of(&mut ctx, "APP1479");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("`b1/A`"), "{notes:?}");
 }

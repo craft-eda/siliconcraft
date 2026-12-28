@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::cons::fault::fault;
 use std::sync::{Arc, OnceLock};
 
+use super::name_index::NameIndex;
+
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Point, centre2, oriented2};
 use sc_core::id::{InstId, LibCellId, NetId, PinId, PortId};
@@ -44,6 +46,9 @@ use crate::delay::PackedLib;
 use crate::para::Placed;
 
 const NONE: u32 = u32::MAX;
+
+/// The objects whose names one task of the literal index makes.
+const NAME_CHUNK: usize = 1 << 14;
 
 /// The kinds of object a netlist answers.
 const KINDS: ObjKinds = ObjKinds::none()
@@ -74,7 +79,7 @@ pub struct NetlistSource {
     /// Hierarchy and numbering built by the common borrowed materializer.
     pub(super) flat: FlatNetlist,
     /// Exact names by kind, built on the first literal lookup.
-    literal: [OnceLock<BTreeMap<String, Vec<ObjRef>>>; 5],
+    literal: [OnceLock<NameIndex>; 5],
     /// The live design nets of each flat net, ascending, built on the first use.
     members: OnceLock<Vec<Vec<u32>>>,
     /// The flat nets of the pins of module instances by name, built on the first lookup of
@@ -791,18 +796,13 @@ impl NetlistSource {
             self.net_aliases = OnceLock::new();
         }
         for (kind, o, name) in gone {
-            if let Some(names) = self.literal[kind as usize].get_mut()
-                && let Some(v) = names.get_mut(&name)
-            {
-                v.retain(|x| *x != o);
-                if v.is_empty() {
-                    names.remove(&name);
-                }
+            if let Some(names) = self.literal[kind as usize].get_mut() {
+                names.remove(&name, o);
             }
         }
         for (kind, o, name) in come {
             if let Some(names) = self.literal[kind as usize].get_mut() {
-                names.entry(name).or_default().push(o);
+                names.insert(name, o);
             }
         }
         edit.names.sort_unstable();
@@ -1068,8 +1068,8 @@ impl NetlistSource {
             }
             let cells = self.literal_names(QueryKind::Cell);
             for cell in self.aliases().keys() {
-                for o in cells.get(cell).into_iter().flatten() {
-                    let ObjRef::Cell(c) = *o else { continue };
+                for o in cells.get(cell) {
+                    let ObjRef::Cell(c) = o else { continue };
                     let inst = InstId::new(self.flat.cell_inst[c as usize]);
                     for p in self.d.pins_of(inst) {
                         if let Some(alias) = self.boundary_alias(SrcPin(p.raw())) {
@@ -1084,14 +1084,88 @@ impl NetlistSource {
     }
 
     /// The exact names of the objects of `kind`, built on first use.
-    fn literal_names(&self, kind: QueryKind) -> &BTreeMap<String, Vec<ObjRef>> {
-        self.literal[kind as usize].get_or_init(|| {
-            let mut m = BTreeMap::new();
-            for (name, o) in self.named_objects(kind) {
-                m.entry(name).or_insert_with(Vec::new).push(o);
+    ///
+    /// The cost is one name for each object of the kind (6.8 million for the pins of a design of
+    /// 870 thousand cells), about 32 bytes and the text of the name each, held once. The names
+    /// are made in parallel in tasks of `NAME_CHUNK` rows of the table of the kind, each task
+    /// filtering its own rows; the lists of the tasks are joined in order (a copy of the list
+    /// and the one serial part, linear and small against the names) and sorted with the stable
+    /// parallel sort, so the index is the same at any thread count.
+    ///
+    /// The index is a `OnceLock` and the tasks run on the pool: a task must never ask for the
+    /// index of its own kind (it would wait for the build that waits for it). The tasks only
+    /// read rows and make names, and the one nested index, the cells that `buffer_outs` reads,
+    /// is asked for outside the tasks, before them.
+    fn literal_names(&self, kind: QueryKind) -> &NameIndex {
+        self.literal[kind as usize].get_or_init(|| self.build_names(kind, NAME_CHUNK))
+    }
+
+    /// [`NetlistSource::literal_names`] with the size of a task, for the tests that compare
+    /// many tasks with one.
+    pub(crate) fn build_names(&self, kind: QueryKind, chunk: usize) -> NameIndex {
+        let items = match kind {
+            QueryKind::Pin => {
+                // Resolve the cells of the buffer aliases first (see the note above).
+                let outs = self.buffer_outs();
+                let mut items = Self::names_in_chunks(self.flat.pin_base as usize, chunk, |p| {
+                    let p = u32::try_from(p).ok()?;
+                    self.leaf_pin(p)?;
+                    let o = ObjRef::Pin(SrcPin(p));
+                    Some((self.name(o), o))
+                });
+                // The output pin of a boundary buffer is also found by the pin of the scope.
+                items.extend(
+                    outs.iter()
+                        .map(|(p, a)| (a.clone(), ObjRef::Pin(SrcPin(*p)))),
+                );
+                items
             }
-            m
-        })
+            QueryKind::Cell | QueryKind::Register => {
+                let reg = kind == QueryKind::Register;
+                Self::names_in_chunks(self.flat.cell_inst.len(), chunk, |c| {
+                    let c = u32::try_from(c).ok()?;
+                    (self.cell_alive(c) && (!reg || self.is_register(c))).then(|| {
+                        let o = ObjRef::Cell(c);
+                        (self.name(o), o)
+                    })
+                })
+            }
+            QueryKind::Net => {
+                let nets = usize::try_from(self.d.nets.len()).unwrap_or(usize::MAX);
+                let mut items = Self::names_in_chunks(nets, chunk, |n| {
+                    let f = self.flat.flat_net[n];
+                    let n = u32::try_from(n).ok()?;
+                    (f != NONE).then(|| (Names::net(self, n), ObjRef::Net(f)))
+                });
+                // A net a flatten joined is also found by the name its scope gave it.
+                items.extend(self.net_aliases().iter().filter_map(|(n, name)| {
+                    let f = self.flat.flat_net[*n as usize];
+                    (f != NONE).then(|| (name.clone(), ObjRef::Net(f)))
+                }));
+                items
+            }
+            QueryKind::Port => self.named_objects(kind).collect(),
+        };
+        NameIndex::new(items)
+    }
+
+    /// `f(row)` for the rows `0..rows`, in tasks of `chunk` rows, joined in row order.
+    fn names_in_chunks(
+        rows: usize,
+        chunk: usize,
+        f: impl Fn(usize) -> Option<(String, ObjRef)> + Sync,
+    ) -> Vec<(String, ObjRef)> {
+        let chunk = chunk.max(1);
+        let parts = sc_kernel::map_range(rows.div_ceil(chunk), |t| {
+            (t * chunk..rows.min((t + 1) * chunk))
+                .filter_map(&f)
+                .collect::<Vec<_>>()
+        });
+        let mut out = Vec::with_capacity(parts.iter().map(Vec::len).sum());
+        for p in parts {
+            out.extend(p);
+        }
+        out
     }
 
     /// The first difference of the numbering of the flat nets from that of `fresh`, a source
@@ -1135,6 +1209,7 @@ impl NetlistSource {
             let Some(mine) = self.literal[kind as usize].get() else {
                 continue;
             };
+            let mine = mine.to_map();
             let sorted = |m: &BTreeMap<String, Vec<ObjRef>>| -> BTreeMap<String, Vec<ObjRef>> {
                 m.iter()
                     .map(|(k, v)| {
@@ -1148,7 +1223,7 @@ impl NetlistSource {
             for (name, o) in fresh.named_objects(kind) {
                 theirs.entry(name).or_default().push(o);
             }
-            if sorted(mine) != sorted(&theirs) {
+            if sorted(&mine) != sorted(&theirs) {
                 return Some(format!("the exact names of kind {kind:?} differ"));
             }
         }
@@ -1507,7 +1582,8 @@ impl NetlistSource {
                 let ports = self.literal_names(QueryKind::Port);
                 let p = ports
                     .get(&text)
-                    .and_then(|v| v.iter().copied().find_map(src_pin))
+                    .into_iter()
+                    .find_map(src_pin)
                     .ok_or_else(|| format!("the sink port `{text}` is gone"))?;
                 found.push(p);
                 continue;
@@ -1586,12 +1662,11 @@ impl NetlistSource {
 
     /// The pin of the netlist that the listed sink `text` (a cell pin, with its bit) is.
     fn sink_leaf(&self, text: &str, bit: Option<i32>) -> Option<SrcPin> {
-        self.literal_names(QueryKind::Pin).get(text).and_then(|v| {
-            v.iter()
-                .copied()
-                .filter_map(src_pin)
-                .find(|p| bit.is_none() || self.d.pins.bit_of(sc_core::id::PinId::new(p.0)) == bit)
-        })
+        self.literal_names(QueryKind::Pin)
+            .get(text)
+            .into_iter()
+            .filter_map(src_pin)
+            .find(|p| bit.is_none() || self.d.pins.bit_of(sc_core::id::PinId::new(p.0)) == bit)
     }
 
     /// The net of a pin of a cell that a pass removed: the row of a removed cell keeps its pins
@@ -1876,7 +1951,10 @@ impl NetlistSource {
     /// The objects of `kind` with every name they are found by. A net has the flat name of each
     /// design net that joined into it, so it appears once per member; a bit of a vector port
     /// has its own name and the name of the vector.
-    fn named_objects(&self, kind: QueryKind) -> Box<dyn Iterator<Item = (String, ObjRef)> + '_> {
+    pub(super) fn named_objects(
+        &self,
+        kind: QueryKind,
+    ) -> Box<dyn Iterator<Item = (String, ObjRef)> + '_> {
         if kind == QueryKind::Net {
             // A net a flatten joined is also found by the name its scope gave it.
             let aliases = self.net_aliases().iter().filter_map(|(n, name)| {

@@ -76,6 +76,12 @@ impl Roots {
         self.pins.contains(&pin)
     }
 
+    /// The number of roots.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.pins.len()
+    }
+
     /// Whether there is no root.
     #[must_use]
     pub fn is_empty(&self) -> bool {

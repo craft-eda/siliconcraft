@@ -34,6 +34,33 @@ pub fn lookup_budget(vertices: usize) -> u64 {
     LOOKUP_STEPS + LOOKUP_STEPS_PER_VERTEX * vertices as u64
 }
 
+/// Whether every clock source of `cons` (the objects of each `create_clock` and the targets of
+/// each `create_generated_clock`, in every mode) is a top port the file names by a port query.
+/// One pass over the stored commands: no lookup, no source, no graph. `false` when any source is
+/// a bare name, a query of another kind, or a port query that reads connectivity (`-of_objects`,
+/// `-filter`, joined objects), since only the lookup tells what such a source is. A design with
+/// no clock definition is `true`.
+#[must_use]
+pub fn clock_sources_are_ports(cons: &Constraints) -> bool {
+    use sc_db::constraints::{Cmd, ObjSpec, QueryKind};
+    let port = |o: &ObjSpec| match o {
+        ObjSpec::Query(q) => {
+            matches!(
+                q.kind,
+                QueryKind::Ports | QueryKind::AllInputs | QueryKind::AllOutputs
+            ) && q.of_objects.is_empty()
+                && q.objects.is_empty()
+                && q.filter.is_none()
+        }
+        ObjSpec::Name { .. } => false,
+    };
+    cons.cmds.iter().all(|k| match &k.cmd {
+        Cmd::CreateClock { sources, .. } => sources.iter().all(port),
+        Cmd::CreateGeneratedClock { targets, .. } => targets.iter().all(port),
+        _ => true,
+    })
+}
+
 /// One clock definition of a mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClockSourceDef {

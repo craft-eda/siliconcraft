@@ -35,6 +35,10 @@ pub const CLOCK_REPORT_SHARED: Code = Code::warning("APP1476");
 pub const CLOCK_REPORT_NO_LIBS: Code = Code::error("APP1477");
 /// `synth.report_clock_gating` could not decide some nets on flop clocks.
 pub const CLOCK_REPORT_UNDECIDED: Code = Code::warning("APP1478");
+/// A clock source of the constraints is no root that the trace can stop at.
+pub const CLOCK_REPORT_SOURCE_NO_ROOT: Code = Code::note("APP1479");
+/// `synth.report_clock_gating` did not trace any flop: the clock sources of the constraints are unknown because the netlist has shared modules.
+pub const CLOCK_REPORT_SOURCES_UNKNOWN: Code = Code::warning("APP1480");
 /// Tie cells were added to a placed design and are unplaced.
 pub const TIE_UNPLACED: Code = Code::note("APP0904");
 
@@ -114,6 +118,16 @@ pub const CODES: &[CodeInfo] = &[
         code: CLOCK_REPORT_UNDECIDED,
         summary: "`synth.report_clock_gating` could not decide some nets on flop clocks",
         explanation: "While it follows a clock, the command asks the solver whether a net is constant, within `sat.inproc_conflicts` conflicts. Some nets were not decided, so a flop behind one may be counted in `not_traced_bits` and not in a gating level. The message gives the number of nets and the output has it as `undecided_nets`. Raise `sat.inproc_conflicts` to decide more of them. Severity: warning.",
+    },
+    CodeInfo {
+        code: CLOCK_REPORT_SOURCES_UNKNOWN,
+        summary: "`synth.report_clock_gating` did not trace any flop: the clock sources of the constraints are unknown",
+        explanation: "Some clock source of the constraints is not a top port, so the command needs the pins that the sources name, and finds them in a flat view of the netlist. A module that several instances share has no flat view (`DB0225`), so the pins are unknown and so is where each clock trace ends. The command does not fall back to the top ports. Every flop bit is counted in `unanalysed_bits`, left out of the denominator of `gated_share`, and the message gives the number. Give each instance its own module (the stage `uniquify`) to trace the flops. Severity: warning.",
+    },
+    CodeInfo {
+        code: CLOCK_REPORT_SOURCE_NO_ROOT,
+        summary: "a clock source of the constraints is no root that the trace can stop at",
+        explanation: "A `create_clock` source or a `create_generated_clock` target was found, but it is neither a top input port, nor an output pin of a cell, nor a pin of a module instance that is still in the netlist: an input pin of a cell, an output or bidirectional port, or a pin of a hierarchy that a flatten removed. The trace stops only at those, so this source is no root. The message gives the mode, the name and the place in the file. Severity: note.",
     },
     CodeInfo {
         code: TIE_UNPLACED,

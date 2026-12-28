@@ -25,14 +25,16 @@ use sc_db::library::{MasterClass, SeqKind};
 use sc_kernel::Ctx;
 use sc_netlist_logic::model::Model;
 use sc_netlist_logic::propagate::propagate;
-use sc_netlist_logic::trace::{Kind, Traced, Tracer, clock_edge};
+use sc_netlist_logic::trace::{Kind, Roots, Traced, Tracer, clock_edge};
 use sc_sat::SatKnobs;
 use sc_synth::{CLOCK_GATING, ClockGateRecord, GateClass};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::clock_roots::ClockRoots;
 use crate::codes::{
-    CLOCK_REPORT_NO_LIBS, CLOCK_REPORT_NO_TOP, CLOCK_REPORT_SHARED, CLOCK_REPORT_UNDECIDED,
+    CLOCK_REPORT_NO_LIBS, CLOCK_REPORT_NO_TOP, CLOCK_REPORT_SHARED, CLOCK_REPORT_SOURCES_UNKNOWN,
+    CLOCK_REPORT_UNDECIDED,
 };
 
 /// The instances of one module that a task reads. Fixed, so the cut of the work and every count
@@ -96,6 +98,10 @@ pub(crate) struct Reported {
     /// The nets the solver did not decide within `sat.inproc_conflicts` while following a clock
     /// (`APP1478`); the flops behind them may be counted as not traced.
     pub undecided_nets: u64,
+    /// The root pins that the constraints define, over every mode: output pins of cells and pins
+    /// of module instances that a clock source names. 0 when every clock source is a top port,
+    /// and then no source is built.
+    pub clock_roots: u64,
     /// Whether the design holds the record of the stage `clock_gating`.
     pub reasons_recorded: bool,
     /// The register bits the stage left without a gate, by class, in class order; classes with
@@ -155,9 +161,11 @@ synth.report_clock_gating -label gating
             ).with_worker(),
         ]})
         .with_see_also(&["synthesize", "synth.check"])
-        .with_diagnostics(&["APP1475", "APP1476", "APP1477", "APP1478"])
+        .with_diagnostics(&[
+            "APP1475", "APP1476", "APP1477", "APP1478", "APP1479", "APP1480",
+        ])
         .with_facts(&[Fact::Library, Fact::Netlist], &[], &[])
-        .with_phases(&["trace"])
+        .with_phases(&["clock_sources", "packed_lib", "source", "input", "lookup", "trace"])
         .with_summary(&[
             "synth.report_clock_gating.gated_share",
             "synth.report_clock_gating.max_level",
@@ -183,6 +191,10 @@ synth.report_clock_gating -label gating
             ));
         };
         let conflicts = u64::try_from(sat.inproc_conflicts).unwrap_or(1);
+        let roots = match crate::clock_roots::constraint_roots(ctx, &snap, libs)? {
+            ClockRoots::Known(r) => Some(r),
+            ClockRoots::SharedModules => None,
+        };
         let m = Model::new(design, libs, top)?;
         let vals = propagate(&m, &[])?;
         // A module is shared when it, or any module above it, has several instances: the clock
@@ -201,7 +213,15 @@ synth.report_clock_gating -label gating
         let parts = sc_kernel::try_map_costed(
             &tasks,
             |&(_, lo, hi)| (hi - lo) as u64 + 1,
-            |_, &(mi, lo, hi)| trace_chunk(&m, &vals, &shared, (mi, lo, hi), conflicts),
+            |_, &(mi, lo, hi)| {
+                trace_chunk(
+                    &m,
+                    &vals,
+                    &shared,
+                    (mi, lo, hi),
+                    (conflicts, roots.as_ref()),
+                )
+            },
         )?;
         // The join, in task order.
         let mut flop_bits = 0u64;
@@ -224,23 +244,7 @@ synth.report_clock_gating -label gating
             gates.extend(p.gates);
             undecided.extend(p.undecided);
         }
-        if unanalysed > 0 {
-            ctx.env.emit(Diagnostic::new(
-                CLOCK_REPORT_SHARED,
-                format!(
-                    "{unanalysed} flop bits are in modules that several instances share, or below one, and are not traced"
-                ),
-            ));
-        }
-        if !undecided.is_empty() {
-            ctx.env.emit(Diagnostic::new(
-                CLOCK_REPORT_UNDECIDED,
-                format!(
-                    "{} nets on flop clocks were not decided within {conflicts} conflicts; their flops may be counted as not traced",
-                    undecided.len()
-                ),
-            ));
-        }
+        emit_counts(ctx, unanalysed, roots.is_none(), undecided.len(), conflicts);
         let gated_bits: u64 = levels.values().sum();
         let mut counts: Vec<u64> = direct.values().copied().collect();
         counts.sort_unstable();
@@ -262,11 +266,39 @@ synth.report_clock_gating -label gating
             not_traced_bits: not_traced,
             unanalysed_bits: unanalysed,
             undecided_nets: undecided.len() as u64,
+            clock_roots: roots.as_ref().map_or(0, Roots::len) as u64,
             reasons_recorded: record.is_some(),
             ungated_reasons,
         };
         metrics(ctx, &out);
         Ok(out)
+    }
+}
+
+/// The notes for the flops of shared modules and for the nets the solver left open.
+fn emit_counts(ctx: &mut Ctx, unanalysed: u64, unknown: bool, undecided: usize, conflicts: u64) {
+    if unknown {
+        ctx.env.emit(Diagnostic::new(
+            CLOCK_REPORT_SOURCES_UNKNOWN,
+            format!(
+                "{unanalysed} flop bits are not traced: the clock sources of the constraints are not top ports, and the netlist has modules that several instances share, so the pins they name are unknown"
+            ),
+        ));
+    } else if unanalysed > 0 {
+        ctx.env.emit(Diagnostic::new(
+            CLOCK_REPORT_SHARED,
+            format!(
+                "{unanalysed} flop bits are in modules that several instances share, or below one, and are not traced"
+            ),
+        ));
+    }
+    if undecided > 0 {
+        ctx.env.emit(Diagnostic::new(
+            CLOCK_REPORT_UNDECIDED,
+            format!(
+                "{undecided} nets on flop clocks were not decided within {conflicts} conflicts; their flops may be counted as not traced"
+            ),
+        ));
     }
 }
 
@@ -291,11 +323,11 @@ fn trace_chunk(
     vals: &sc_netlist_logic::propagate::Values,
     shared: &[bool],
     (mi, lo, hi): (usize, usize, usize),
-    conflicts: u64,
+    (conflicts, roots): (u64, Option<&Roots>),
 ) -> Result<Part, Diagnostic> {
     let md = &m.mods[mi];
     let mut out = Part::default();
-    let mut t = Tracer::new(m, vals, conflicts);
+    let mut t = Tracer::new(m, vals, conflicts).with_roots(roots.cloned().unwrap_or_default());
     for &inst in &md.insts[lo..hi] {
         let Some(master) = m.master(inst) else {
             continue;
@@ -307,7 +339,7 @@ fn trace_chunk(
             continue;
         }
         out.flops += 1;
-        if shared[mi] {
+        if shared[mi] || roots.is_none() {
             out.unanalysed += 1;
             continue;
         }
@@ -323,7 +355,7 @@ fn trace_chunk(
             continue;
         };
         match t.trace(Kind::ClockThroughGates, mi, net)? {
-            // The tracer has no roots here, so `Root` never occurs; it counts like a port.
+            // A root of the constraints counts like a top input: the flop is traced to it.
             Traced::Port { .. } | Traced::Root { .. } => {
                 if let Some(first) = t.gates.first() {
                     let n = u32::try_from(t.gates.len()).unwrap_or(u32::MAX);

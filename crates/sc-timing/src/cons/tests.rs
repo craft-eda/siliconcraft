@@ -4617,6 +4617,28 @@ fn clock_sources_of_ports_and_a_generated_clock_with_invert() {
 }
 
 #[test]
+fn clock_sources_are_ports_only_for_port_queries() {
+    use super::clock_sources_are_ports as ports;
+    let yes = |t: &str| ports(&cons_of(t));
+    assert!(yes(""));
+    assert!(yes("create_clock -name v -period 10\n"));
+    assert!(yes("create_clock -name c -period 10 [get_ports clk]\n"));
+    assert!(yes("create_clock -name c -period 10 [get_ports {a b}]\n"));
+    assert!(yes(
+        "create_clock -name c -period 10 [get_ports clk]\ncreate_generated_clock -name g -source [get_pins u1/g/Y] -divide_by 2 [get_ports o]\n"
+    ));
+    assert!(!yes("create_clock -name c -period 10 [get_pins u1/g/Y]\n"));
+    assert!(!yes("create_clock -name c -period 10 clk\n"));
+    assert!(!yes(
+        "create_clock -name c -period 10 [get_ports clk]\ncreate_clock -name d -period 10 [get_pins u1/g/Y]\n"
+    ));
+    // The `-source` pin of a generated clock is no source; its target is.
+    assert!(!yes(
+        "create_generated_clock -name g -source [get_ports clk] -divide_by 2 [get_pins u1/g/Y]\n"
+    ));
+}
+
+#[test]
 fn clock_sources_of_a_one_bit_vector_port() {
     let mut fx = Fixture::new();
     let top = fx.top;
@@ -4711,6 +4733,61 @@ fn clock_sources_on_a_constant_kept_pin_are_tim0242_and_no_definition() {
     assert_eq!(e.issues.len(), 1, "{:?}", e.issues);
     assert_eq!(e.issues[0].kind, IssueKind::ConstantPin);
     assert_eq!(e.issues[0].diag.code().as_str(), PIN_CONSTANT.as_str());
+}
+
+#[test]
+fn clock_sources_never_read_the_source_or_master_of_a_generated_clock() {
+    // `-source` names nothing and `-master_clock` names no clock: the entry records the target
+    // only and gives no issue (the timer's resolution still checks both).
+    let fx = design();
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let view = InputNets::new(&input, &lib);
+    let cons = cons_of(
+        "create_generated_clock -name g -source [get_pins nothing/Y] -master_clock nope \
+         -divide_by 2 [get_pins u1/g/Y]\n",
+    );
+    let e = clock_sources(
+        &cons,
+        src.objects(),
+        &view,
+        Some(&input),
+        &lib,
+        None,
+        lookup_budget(input.pins.len()),
+    );
+    assert!(e.issues.is_empty(), "{:?}", e.issues);
+    let [d] = e.defs.as_slice() else {
+        panic!("one definition: {:?}", e.defs)
+    };
+    assert!(d.generated);
+    let names: Vec<_> = d
+        .objects
+        .iter()
+        .map(|o| match o {
+            ObjRef::Pin(p) | ObjRef::Port(p) => src.names().pin(*p),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(names, ["u1/g/Y"]);
+    // A target that names nothing is the issue.
+    let cons = cons_of(
+        "create_generated_clock -name g -source [get_ports clk] -divide_by 2 [get_pins nothing/Y]\n",
+    );
+    let e = clock_sources(
+        &cons,
+        src.objects(),
+        &view,
+        Some(&input),
+        &lib,
+        None,
+        lookup_budget(input.pins.len()),
+    );
+    assert_eq!(e.defs, []);
+    assert_eq!(e.issues.len(), 1, "{:?}", e.issues);
+    assert_eq!(e.issues[0].kind, IssueKind::Empty);
 }
 
 #[test]
