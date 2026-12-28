@@ -77,6 +77,7 @@ sudo -u runner -H env \
   PATH="/home/runner/.nix-profile/bin:/usr/local/bin:/usr/bin:/bin" \
   CARGO_HOME=/mnt/cache/cargo-home \
   SCCACHE_DIR=/mnt/cache/sccache \
+  SC_RESULT_CACHE=/mnt/cache/bench-results \
   SCCACHE_CACHE_SIZE=50G \
   CARGO_INCREMENTAL=0 \
   /opt/runner/run.sh --jitconfig "$JIT"
@@ -118,6 +119,7 @@ mod tests {
         for line in [
             "CARGO_HOME=/mnt/cache/cargo-home",
             "SCCACHE_DIR=/mnt/cache/sccache",
+            "SC_RESULT_CACHE=/mnt/cache/bench-results",
             "SCCACHE_CACHE_SIZE=50G",
             "CARGO_INCREMENTAL=0",
         ] {
