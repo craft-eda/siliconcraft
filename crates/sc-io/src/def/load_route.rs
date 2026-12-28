@@ -10,12 +10,12 @@ use std::ops::Range;
 
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::{LayerId, NetId};
-use sc_db::library::{LayerKind, ViaParams};
+use sc_db::library::{LayerKind, Shape, ViaParams};
 use sc_db::{Design, RouteKind, RouteShape, RouteStatus, Seg, SegForm, TrackDir, Txn, Via, ViaRef};
 
 use crate::Span;
 use crate::codes::{
-    DEF0134, DEF0135, DEF0136, DEF0137, DEF0138, DEF0139, DEF0140, DEF0141, DEF0142,
+    DEF0134, DEF0135, DEF0136, DEF0137, DEF0138, DEF0139, DEF0140, DEF0141, DEF0142, DEF0151,
 };
 use crate::def::load::{Bail, Loader, NetKey, Plan, Step, key};
 use crate::def::model::{DefOrient, DefTrackDir, Pt, Wire, WireItem, WireStatus};
@@ -110,6 +110,15 @@ fn shape(s: Option<&str>) -> RouteShape {
         .unwrap_or(RouteShape::None)
 }
 
+/// True when the shapes of a library via are `rects`, in any order.
+pub(super) fn same_shapes(lib: &[Shape], rects: &[(LayerId, Rect)]) -> bool {
+    let mut a: Vec<(LayerId, Rect)> = lib.iter().map(|s| (s.layer, s.rect)).collect();
+    let mut b = rects.to_vec();
+    a.sort_unstable();
+    b.sort_unstable();
+    a == b
+}
+
 /// The point of via `(ix, iy)` of an array from `at` with `step`, or `None` outside 32 bits.
 fn array_at(at: Point, step: (i32, i32), (ix, iy): (u32, u32)) -> Option<Point> {
     let on =
@@ -194,7 +203,7 @@ impl Loader<'_> {
     }
 
     /// Checks `VIAS` and builds the via definitions. Returns the vias by name: those of the
-    /// file, then those of the library set.
+    /// file, then those of the library set with other names.
     #[allow(
         clippy::too_many_lines,
         reason = "one pass over the fixed and generated vias"
@@ -208,15 +217,6 @@ impl Loader<'_> {
             let span = v.name.span;
             if by_name.contains_key(name) {
                 self.err(DEF0139, span, format!("via `{name}` is defined twice"));
-                bad = true;
-                continue;
-            }
-            if self.libs.vias().iter().any(|l| &l.name == name) {
-                self.err(
-                    DEF0139,
-                    span,
-                    format!("via `{name}` has the name of a via of the library set"),
-                );
                 bad = true;
                 continue;
             }
@@ -334,6 +334,21 @@ impl Loader<'_> {
                     bad = true;
                     continue;
                 };
+                // A fixed via has one meaning in all files (LEF/DEF 6.0, Vias). The name of a
+                // generated via is local to its file.
+                if let Some(l) = self.libs.vias().iter().find(|l| &l.name == name)
+                    && !same_shapes(&l.shapes, &rects)
+                {
+                    self.note(
+                        DEF0151,
+                        "VIAS",
+                        "RECT",
+                        span,
+                        &format!(
+                            "via `{name}` has other shapes than the via of that name in the library set; the wiring of the file uses the via of the file"
+                        ),
+                    );
+                }
                 PlanDef {
                     name: name.clone(),
                     layers,
@@ -833,6 +848,12 @@ impl Loader<'_> {
 
 #[cfg(test)]
 mod tests {
+    use sc_core::geom::{Point, Rect};
+    use sc_core::id::{LayerId, ViaDefId};
+    use sc_db::ViaRef;
+    use sc_db::library::Shape;
+
+    use crate::codes::DEF0151;
     use crate::def::load::tests::{body, db_with_libs, opts, parse};
     use crate::def::{load, read};
 
@@ -889,12 +910,6 @@ mod tests {
                 "DEF0139",
                 "via `v` is defined twice",
             ),
-            (
-                "VIAS 1 ;\n - VIA12 + RECT M1 ( 0 0 ) ( 1 1 ) + RECT V12 ( 0 0 ) ( 1 1 ) + RECT M2 ( 0 0 ) ( 1 1 ) ;\nEND VIAS\n"
-                    .to_owned(),
-                "DEF0139",
-                "via `VIA12` has the name of a via of the library set",
-            ),
         ];
         for (rest, code, msg) in cases {
             let got = load_codes(&rest);
@@ -902,6 +917,75 @@ mod tests {
                 got.iter().any(|(c, m)| c == code && m.contains(msg)),
                 "{rest}: {got:?}"
             );
+        }
+    }
+
+    /// A via of the file with the name of a library via is the via of the wiring of the file. A
+    /// fixed one with other shapes gives one warning in all; a generated one has a local name.
+    #[test]
+    fn a_via_of_the_file_hides_the_library_via_of_its_name() {
+        let fixed = |n: &str, c: i32| {
+            format!(
+                " - {n} + RECT M1 ( -9 -9 ) ( 9 9 ) + RECT V12 ( -{c} -{c} ) ( {c} {c} ) + RECT M2 ( -9 -9 ) ( 9 9 ) ;\n"
+            )
+        };
+        let generated = |n: &str| {
+            format!(
+                " - {n} + VIARULE G + CUTSIZE 4 4 + LAYERS M1 V12 M2 + CUTSPACING 2 2 + ENCLOSURE 7 7 7 7 + ROWCOL 1 1 + ORIGIN 0 0 + OFFSET 0 0 0 0 ;\n"
+            )
+        };
+        // The library vias, in library units: twice the units of the file.
+        let mut libs = crate::def::load::tests::libs();
+        let first = &mut std::sync::Arc::make_mut(&mut libs.libs[0].library)
+            .route
+            .vias;
+        let sq = |layer: u32, h: i32| Shape {
+            mask: None,
+            layer: LayerId::new(layer),
+            rect: Rect::new(Point { x: -h, y: -h }, Point { x: h, y: h }),
+        };
+        first[0].shapes = vec![sq(2, 4), sq(0, 18), sq(1, 18)];
+        let other = sc_db::library::ViaDef {
+            name: "VIA12B".to_owned(),
+            ..first[0].clone()
+        };
+        first.push(other);
+        let wiring =
+            "NETS 1 ;\n - n + ROUTED M1 ( 0 0 ) VIA12 + ROUTED M1 ( 0 9 ) VIA12B ;\nEND NETS\n";
+        let design = |i| ViaRef::Design(ViaDefId::new(i));
+        let cases = [
+            // The same shapes, in another order.
+            (fixed("VIA12", 2), 1, [design(0), ViaRef::Lib(1)], 0),
+            (fixed("VIA12", 3), 1, [design(0), ViaRef::Lib(1)], 1),
+            (generated("VIA12"), 1, [design(0), ViaRef::Lib(1)], 0),
+            (
+                fixed("VIA12", 3) + &fixed("VIA12B", 1),
+                2,
+                [design(0), design(1)],
+                2,
+            ),
+        ];
+        for (vias, n, want, differ) in cases {
+            let src = body(&format!("VIAS {n} ;\n{vias}END VIAS\n{wiring}"));
+            let mut db = sc_db::Db::new();
+            let mut txn = db.begin();
+            txn.set_libs(libs.clone()).unwrap();
+            let (_, diags) =
+                load(&parse(&src), opts(), &mut txn).unwrap_or_else(|d| panic!("{d:#?}\n{src}"));
+            let t = &txn.design().vias;
+            let got: Vec<ViaRef> = (0..t.len()).map(|i| *t.via.get(i)).collect();
+            assert_eq!(got, want, "{src}");
+            let warned: Vec<_> = diags.iter().filter(|d| d.code() == DEF0151).collect();
+            assert_eq!(warned.len(), usize::from(differ > 0), "{diags:#?}");
+            for w in warned {
+                assert!(
+                    w.message.contains("via `VIA12` has other shapes"),
+                    "{}",
+                    w.message
+                );
+                assert_eq!(w.payload["count"], differ);
+                assert_eq!(w.severity(), sc_api::diag::Severity::Warning);
+            }
         }
     }
 

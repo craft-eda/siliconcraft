@@ -101,6 +101,8 @@ pub const DEF0148: Code = Code::note("DEF0148");
 pub const DEF0149: Code = Code::note("DEF0149");
 /// A gzip-compressed DEF file does not decompress.
 pub const DEF0150: Code = Code::error("DEF0150");
+/// A fixed via of the file has other shapes than the library via of its name (warning, folded).
+pub const DEF0151: Code = Code::warning("DEF0151");
 
 /// A DEF `VIAS` entry that the database cannot hold.
 pub const DEF0139: Code = Code::error("DEF0139");
@@ -133,6 +135,8 @@ pub const DEF0223: Code = Code::error("DEF0223");
 pub const DEF0224: Code = Code::error("DEF0224");
 /// The DEF writer wrote a design without rows: the file has no `ROW` (warning).
 pub const DEF0225: Code = Code::warning("DEF0225");
+/// The DEF writer cannot write two vias of one name.
+pub const DEF0226: Code = Code::error("DEF0226");
 
 /// A DEF component whose master is not a cell of the library set.
 pub const DEF0101: Code = Code::error("DEF0101");
@@ -766,9 +770,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The DEF file starts with the gzip magic bytes (1f 8b), so it is read as gzip, and the stream is damaged: a bad header, a failed checksum or length check, bad compressed data, or a file that ends before the end of the stream. The message names the file and what the decoder found. A file is taken as gzip by its first two bytes, never by its name, and all its members are read one after the other. The file is not read as plain text and the design stays as it was. Compress the file again from its source. Severity: error.",
     },
     CodeInfo {
+        code: DEF0151,
+        summary: "DEF via with other shapes than the library via of its name",
+        explanation: "A fixed via of `VIAS` has the name of a via of the technology LEF and other shapes. The name of a fixed via must mean the same via in all LEF and DEF files of a design (LEF/DEF 6.0, Vias), so one of the two files is from another version of the technology, or the tool that wrote the DEF changed the via. The file is read: its wiring uses the via of the file, with the shapes that the file gives, and the via of the library set stays as it is for the tools that use it. A library via without known shapes counts as different. A generated via (`+ VIARULE`) has a name that is local to its file, so it does not give this warning. Check that the DEF and the technology LEF belong together. One warning, with a count; the message names the first via. Severity: warning.",
+    },
+    CodeInfo {
         code: DEF0139,
         summary: "DEF via definition that cannot be stored",
-        explanation: "A `VIAS` entry has shapes on other than three layers, layers that are not a cut layer between two routing or masterslice layers, a name that is given twice or that a via of the library set has, or a value the database rejects. The message names the via. Severity: error.",
+        explanation: "A `VIAS` entry has shapes on other than three layers, layers that are not a cut layer between two routing or masterslice layers, a name that is given twice, or a value the database rejects. The message names the via. Severity: error.",
     },
     CodeInfo {
         code: DEF0140,
@@ -880,6 +889,11 @@ pub const CODES: &[CodeInfo] = &[
         code: DEF0225,
         summary: "DEF written without rows",
         explanation: "The design has a die and no row, so the DEF writer writes a file without a `ROW` statement. One way into this state is `io.read_def` or `io.read_placed_def` with `unknown_site = \"skip\"` on a file whose rows all name unknown sites (`DEF0146`): skipped rows are not in the database and are not written. Another is a design whose rows were deleted or never made. A tool that reads the written file gets a die and a placement and no row, and `io.read_def` refuses it (`DEF0107`). The file is written. A design that keeps some rows is written with those rows and without this warning. To write rows, read the DEF with a library set that has the sites of its rows, or make the rows with `floorplan.init`. One warning per file. Severity: warning.",
+    },
+    CodeInfo {
+        code: DEF0226,
+        summary: "two vias of one name for the DEF writer",
+        explanation: "The routing uses a via of the library set, and the design has a via definition with the same name and other shapes. In the file the name would mean the via of `VIAS` everywhere, so the wiring with the library via would change. One way into this state is to read a DEF whose `VIAS` differ from the technology LEF (`DEF0151`) and then to route with the vias of the library. The message names the via. Read the DEF with the technology LEF it was made with, or route again without the via definition. Severity: error.",
     },
     CodeInfo {
         code: DEF0222,
@@ -1312,6 +1326,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 151);
+        assert_eq!(CODES.len(), 153);
     }
 }

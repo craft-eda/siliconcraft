@@ -5,6 +5,7 @@
 //! the same order within a net. A regular path writes `WIDTH` (DEF 6.0) only when its width is
 //! not the default width of its layer, and an extension only when the row has one.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use sc_core::geom::{Orient, Point};
@@ -13,7 +14,8 @@ use sc_core::names::NameLookup;
 use sc_db::{RouteKind, RouteStatus, SegForm, TrackDir, ViaRef};
 
 use super::{Pos, R, SpecialViaForm, Writer, corner, escape, fail, orient, rect_text};
-use crate::codes::{DEF0206, DEF0210, DEF0217, DEF0218, DEF0219};
+use crate::codes::{DEF0206, DEF0210, DEF0217, DEF0218, DEF0219, DEF0226};
+use crate::def::load_route::same_shapes;
 
 /// The rows of each net: segments and vias, each in ID order.
 pub(super) struct NetRows {
@@ -386,9 +388,32 @@ impl Writer<'_> {
     pub(super) fn vias(&self) -> R<Vec<String>> {
         let d = self.d;
         let t = &d.via_defs;
+        let v = &d.vias;
         let mut out = Vec::new();
+        // The library vias that the routing uses, by name.
+        let used: BTreeMap<&str, &sc_db::library::ViaDef> = (0..v.len())
+            .filter(|&i| *v.alive.get(i))
+            .filter_map(|i| match *v.via.get(i) {
+                ViaRef::Lib(l) => self.libs.vias().get(l as usize),
+                ViaRef::Design(_) => None,
+            })
+            .map(|l| (l.name.as_str(), l))
+            .collect();
         for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
             let def = t.row(sc_core::id::ViaDefId::new(i));
+            if let Some(l) = used.get(d.name(def.name)) {
+                let shapes: Vec<_> = t.shapes_of(i).unwrap_or_default();
+                let rects: Vec<_> = shapes.iter().map(|s| (s.layer, s.rect)).collect();
+                if !same_shapes(&l.shapes, &rects) {
+                    return fail(
+                        DEF0226,
+                        format!(
+                            "the routing uses the library via `{}`, and the design has a via definition of that name with other shapes",
+                            l.name
+                        ),
+                    );
+                }
+            }
             let mut line = format!(" - {}", escape(d.name(def.name), "via", Pos::Plain)?);
             match def.params {
                 Some(p) => {

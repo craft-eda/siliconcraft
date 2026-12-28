@@ -2430,6 +2430,19 @@ END SCANCHAINS
             "{}",
             e.message
         );
+        // A name for a library via and for a via definition with other shapes.
+        let mut db = build(RICH);
+        let mut t = db.begin();
+        let [bottom, cut, top] =
+            ["M1", "V12", "M2"].map(|x| t.design().libs.as_ref().unwrap().layer(x).unwrap());
+        let square = sc_core::geom::Rect::new(pt(-5, -5), pt(5, 5));
+        let rects = [bottom, cut, top].map(|x| (x, square)).to_vec();
+        t.add_via_def("VIA12", bottom, cut, top, rects, None)
+            .unwrap();
+        let _ = t.commit("via");
+        let e = error(&db, Version::V6_0);
+        assert_eq!(e.code(), crate::codes::DEF0226);
+        assert!(e.message.contains("library via `VIA12`"), "{}", e.message);
         // A live row on a deleted net is a table that disagrees.
         let mut db = build(RICH);
         let mut t = db.begin();
