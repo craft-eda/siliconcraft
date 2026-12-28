@@ -13,11 +13,11 @@ use astli_sema::{BodyId, Built, Design, Elaboration, FileId, TopError, TopSettin
 use astli_syntax::SyntaxKind;
 use astli_text::{Diagnostic, Origins, Reader, Severity, Span};
 use rayon::prelude::*;
-use sc_frontend::exchange::bundle::CompilationUnit;
+use sc_frontend::exchange::bundle::{CompilationUnit, SLANG_SETTINGS};
 use sc_frontend::rtl::{FileKind, Rtl};
 
 use crate::skip::skip;
-use crate::{Failure, Finding, IGNORED, Options, Place, Top, UNCLOSED};
+use crate::{Failure, Finding, IGNORED, Options, Place, SKIPPED, Top, UNCLOSED};
 
 /// The sources by path, for `` `include ``.
 struct Sources<'a>(BTreeMap<PathBuf, &'a str>);
@@ -80,6 +80,12 @@ pub(crate) fn read(rtl: &Rtl, options: Options) -> Result<Read, Failure> {
     let mut build = Build::new();
     for dir in rtl.include_dirs() {
         build = build.include_dir(dir);
+    }
+    // A define of the sources comes later, so it wins.
+    if options.synthesis_define
+        && let Some((name, value)) = SLANG_SETTINGS.synthesis_macro.split_once('=')
+    {
+        build = build.define(name, value);
     }
     for (name, value) in rtl.defines() {
         // A define without a value is 1, as the slang worker takes it.
@@ -161,7 +167,7 @@ fn without_regions<'a>(
         };
         let regions = skipped.regions.into_iter();
         let message = "the text up to the comment that ends this region is not read";
-        findings.extend(regions.map(|at| finding(at, crate::Severity::Note, IGNORED, message)));
+        findings.extend(regions.map(|at| finding(at, crate::Severity::Note, SKIPPED, message)));
         let message = "no comment ends the region that this one starts";
         let open = skipped.unclosed.into_iter();
         unclosed.extend(open.map(|at| finding(at, crate::Severity::Error, UNCLOSED, message)));
