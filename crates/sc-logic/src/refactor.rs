@@ -136,7 +136,7 @@ thread_local! {
 }
 
 /// The function of the cone of `root` over `leaves` (variable `i` is `leaves[i]`). The tables
-/// of the cone nodes are the rows of one array of words, found through [`ConeMarks`], so a call
+/// of the cone nodes are the rows of one array of words, found through marks that a call clears, so a call
 /// allocates the rows and no table per node. A gate is an AND, or an XOR where the view says so
 /// ([`FaninView::view_is_xor`]); a node with no fanins in the view that is no leaf is the
 /// constant 0.
