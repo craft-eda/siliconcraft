@@ -204,7 +204,7 @@ pub enum ExceptSame {
 /// `WIDTH width SPACING spacing [spacing2]` of a corner spacing rule.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct CornerSpacingRow<L = Dbu> {
-    /// The width from which the row applies.
+    /// The row applies to metal wider than this.
     pub width: L,
     /// The spacing.
     pub spacing: L,

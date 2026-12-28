@@ -735,12 +735,11 @@ impl Engine {
                         continue;
                     }
                     let w = om.rect.width().min(om.rect.height());
-                    let row = r
-                        .rows
-                        .iter()
-                        .rposition(|x| i64::from(x.width) < w)
-                        .unwrap_or(0);
-                    let req = i64::from(r.rows[row].spacing);
+                    // A rectangle not wider than the first `WIDTH` has no row.
+                    let Some(row) = r.rows.iter().rfind(|x| i64::from(x.width) < w) else {
+                        continue;
+                    };
+                    let req = i64::from(row.spacing);
                     let far = if matches!(only, Some(ConvexOnly::CornerToCorner)) {
                         dist2 >= req * req
                     } else {
