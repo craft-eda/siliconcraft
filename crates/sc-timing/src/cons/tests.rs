@@ -10,7 +10,10 @@ use sc_db::constraints::{Cmd, Constraint, Constraints, MinMax, SenseKind, SrcSpa
 use sc_db::{LibSet, MasterRef, PortDir};
 use sc_kernel::Job;
 
-use super::{ClockCx, Resolved, SenseRec, Target, pin_kinds, resolve};
+use super::{
+    ClockCx, ClockSources, InputNets, IssueKind, Resolved, SenseRec, Target, clock_sources,
+    lookup_budget, pin_kinds, resolve,
+};
 use crate::codes::{
     CLOCK_FILTER_DEFINES, CLOCK_NO_WAVEFORM, CLOCK_TWICE, CONNECTIVITY_REQUIRED,
     CONSTRAINT_UNRESOLVED, DECLARED_MISSING_DROPPED, DECLARED_MISSING_DROPPED_NO_TIMING,
@@ -2657,9 +2660,9 @@ fn a_listed_sink_that_is_gone_with_no_sink_in_its_place_is_stale() {
     );
 }
 
-/// A sink that is a pin of a block that stays a module is what is below that pin.
-#[test]
-fn a_sink_that_is_a_pin_of_a_kept_block_reads_the_pins_below_it() {
+/// A block `sub` that stays a module, below `outer` as the instance `u_o` of the top: the pin
+/// `u_o/in` leads to the inverter `u_o/blk/c`.
+fn kept_block() -> Fixture {
     let mut fx = Fixture::new();
     let inv = fx.cell("INV");
     let top = fx.top;
@@ -2706,6 +2709,13 @@ fn a_sink_that_is_a_pin_of_a_kept_block_reads_the_pins_below_it() {
         sc_db::flatten::set_block(t, "sub").unwrap();
         sc_db::flatten::flatten(t).unwrap();
     });
+    fx
+}
+
+/// A sink that is a pin of a block that stays a module is what is below that pin.
+#[test]
+fn a_sink_that_is_a_pin_of_a_kept_block_reads_the_pins_below_it() {
+    let fx = kept_block();
     let (r, _) = ok(run(
         &fx,
         &format!("{U}set_false_path -through [get_pins u_o/in]\n"),
@@ -4457,4 +4467,315 @@ fn a_supply_pin_has_its_library_direction() {
         (of(D::Input), of(D::Output), of(D::Inout)),
         ("in", "out", "inout")
     );
+}
+
+// The clock sources without a graph (`clock_sources`) against the sources of the resolution.
+
+/// A clock definition as the tests compare it: name, generated, the names of its pins sorted.
+type Def = (String, bool, Vec<String>);
+
+/// What the entry finds in `cons`, and what the resolution gives, as [`Def`]s; the two are
+/// asserted equal here, and so is the entry over the graph against the entry over the input.
+fn defs_both(fx: &Fixture, cons: &Constraints) -> (Vec<Def>, ClockSources) {
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let (g, _) = Graph::build(&input, &lib, &Job::new(None), src.names()).unwrap();
+    let kinds = pin_kinds(&input, &g);
+    let libs = snap.design.libs.clone();
+    let view = InputNets::new(&input, &lib);
+    let budget = lookup_budget(g.vertices());
+    let entry = clock_sources(
+        cons,
+        src.objects(),
+        &view,
+        Some(&input),
+        &lib,
+        libs.as_deref(),
+        budget,
+    );
+    let on_graph = clock_sources(
+        cons,
+        src.objects(),
+        &g,
+        Some(&input),
+        &lib,
+        libs.as_deref(),
+        budget,
+    );
+    assert_eq!(
+        entry.defs, on_graph.defs,
+        "the view and the graph give the same objects"
+    );
+    let name_of = |o: &ObjRef| match o {
+        ObjRef::Port(p) | ObjRef::Pin(p) => src.names().pin(*p),
+        other => panic!("a clock source is a port or a pin, not {other:?}"),
+    };
+    let found: Vec<Def> = entry
+        .defs
+        .iter()
+        .map(|d| {
+            let mut names: Vec<String> = d.objects.iter().map(name_of).collect();
+            names.sort();
+            (d.name.clone(), d.generated, names)
+        })
+        .collect();
+    let clk = ClockCx {
+        names: src.names(),
+        kinds: &kinds,
+        topo: Some(&input),
+    };
+    let (r, _) = resolve(cons, src.objects(), &g, &lib, libs.as_deref(), clk)
+        .unwrap_or_else(|d| panic!("resolution failed: {d:#?}"));
+    let resolved: Vec<Def> = r
+        .clocks
+        .iter()
+        .map(|c| {
+            let mut names: Vec<String> = c
+                .sources
+                .iter()
+                .map(|v| src.names().pin(g.vertex_src[v.0 as usize]))
+                .collect();
+            names.sort();
+            (c.name.clone(), c.generated.is_some(), names)
+        })
+        .collect();
+    assert_eq!(found, resolved, "the entry and Resolved::clocks[*].sources");
+    (found, entry)
+}
+
+fn def(name: &str, generated: bool, pins: &[&str]) -> Def {
+    (
+        name.to_owned(),
+        generated,
+        pins.iter().map(|p| (*p).to_owned()).collect(),
+    )
+}
+
+fn cons_of(text: &str) -> Constraints {
+    parse(&[("t.sdc", &format!("{U}{text}"))])
+}
+
+#[test]
+fn clock_sources_of_ports_and_a_generated_clock_with_invert() {
+    let fx = design();
+    let cons = cons_of(&format!(
+        "{CLK}create_generated_clock -name g -source [get_ports clk] -master_clock clk \
+         -divide_by 2 -invert [get_pins u1/g/Y]\n"
+    ));
+    let (defs, e) = defs_both(&fx, &cons);
+    // The target of the generated clock, never its `-source` port `clk`.
+    assert_eq!(
+        defs,
+        [def("clk", false, &["clk"]), def("g", true, &["u1/g/Y"])]
+    );
+    assert!(e.issues.is_empty(), "{:?}", e.issues);
+    assert_ne!(
+        e.defs[0].at, e.defs[1].at,
+        "each definition has its own place"
+    );
+}
+
+#[test]
+fn clock_sources_of_a_one_bit_vector_port() {
+    let mut fx = Fixture::new();
+    let top = fx.top;
+    fx.edit(|t| {
+        let n = t
+            .add_net_bit(sc_db::ROOT_SCOPE, "clk_i", Some(0), top)
+            .unwrap();
+        let p = t.add_port(top, "clk_i", Some(0), PortDir::Input).unwrap();
+        t.connect_port(p, Some(n)).unwrap();
+    });
+    let (defs, e) = defs_both(
+        &fx,
+        &cons_of("create_clock -name c -period 10 [get_ports clk_i]\n"),
+    );
+    assert_eq!(defs, [def("c", false, &["clk_i[0]"])]);
+    assert!(e.issues.is_empty(), "{:?}", e.issues);
+}
+
+#[test]
+fn clock_sources_of_a_boundary_buffer_and_a_hierarchy_pin() {
+    let fx = crossing_buffered(false);
+    let (defs, _) = defs_both(
+        &fx,
+        &cons_of("create_clock -name c -period 10 [get_pins u_x/in]\n"),
+    );
+    assert_eq!(defs, [def("c", false, &["u_x/in$pin/Y"])]);
+    // A hierarchy pin that stays one: the sinks of its net across the border.
+    let fx = crossing_with(true);
+    let (defs, _) = defs_both(
+        &fx,
+        &cons_of("create_clock -name c -period 10 [get_pins u_x/out]\n"),
+    );
+    assert_eq!(defs, [def("c", false, &["o2"])]);
+}
+
+#[test]
+fn clock_sources_of_a_pin_of_a_cell_with_no_arcs() {
+    let mut fx = Fixture::new();
+    let pad = fx.cell("PAD");
+    let top = fx.top;
+    fx.edit(|t| {
+        let (io, y) = (
+            t.add_net(sc_db::ROOT_SCOPE, "io", top).unwrap(),
+            t.add_net(sc_db::ROOT_SCOPE, "y", top).unwrap(),
+        );
+        for (n, d, net) in [("io", PortDir::Inout, io), ("y", PortDir::Output, y)] {
+            let p = t.add_port(top, n, None, d).unwrap();
+            t.connect_port(p, Some(net)).unwrap();
+        }
+        leaf(t, top, "pd", pad, &[("IO", io), ("Y", y)]);
+    });
+    let (defs, _) = defs_both(
+        &fx,
+        &cons_of("create_clock -name c -period 10 [get_pins pd/Y]\n"),
+    );
+    assert_eq!(defs, [def("c", false, &["pd/Y"])]);
+}
+
+#[test]
+fn clock_sources_of_a_pin_of_a_kept_block() {
+    let fx = kept_block();
+    let (defs, _) = defs_both(
+        &fx,
+        &cons_of("create_clock -name c -period 10 [get_pins u_o/in]\n"),
+    );
+    assert_eq!(defs, [def("c", false, &["u_o/blk/c/A"])]);
+}
+
+#[test]
+fn clock_sources_of_two_modes_differ_by_their_files() {
+    let fx = design();
+    let (a, _) = defs_both(
+        &fx,
+        &cons_of("create_clock -name ca -period 10 [get_ports clk]\n"),
+    );
+    let (b, _) = defs_both(
+        &fx,
+        &cons_of("create_clock -name cb -period 5 [get_ports i]\n"),
+    );
+    assert_eq!(a, [def("ca", false, &["clk"])]);
+    assert_eq!(b, [def("cb", false, &["i"])]);
+}
+
+#[test]
+fn clock_sources_on_a_constant_kept_pin_are_tim0242_and_no_definition() {
+    let fx = crossing_buffered(true);
+    let (defs, e) = defs_both(
+        &fx,
+        &cons_of("create_clock -name c -period 10 [get_pins u_x/in]\n"),
+    );
+    assert!(defs.is_empty(), "{defs:?}");
+    assert_eq!(e.issues.len(), 1, "{:?}", e.issues);
+    assert_eq!(e.issues[0].kind, IssueKind::ConstantPin);
+    assert_eq!(e.issues[0].diag.code().as_str(), PIN_CONSTANT.as_str());
+}
+
+#[test]
+fn clock_sources_issues_are_typed() {
+    let fx = design();
+    let snap = fx.snap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let lib = packed();
+    let input = src.input(&lib, &Job::new(None)).unwrap();
+    let view = InputNets::new(&input, &lib);
+    let run = |text: &str, topo: Option<&crate::source::GraphInput>, budget: u64| {
+        clock_sources(
+            &cons_of(text),
+            src.objects(),
+            &view,
+            topo,
+            &lib,
+            None,
+            budget,
+        )
+    };
+    let big = lookup_budget(input.pins.len());
+    let kind = |text: &str, topo, budget| {
+        let e = run(text, topo, budget);
+        assert!(e.defs.is_empty(), "{:?}", e.defs);
+        e.issues.iter().map(|i| i.kind).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        kind(
+            "create_clock -period 10 [get_ports nothing]\n",
+            Some(&input),
+            big
+        ),
+        [IssueKind::Empty]
+    );
+    assert_eq!(
+        kind(
+            "create_clock -period 10 [get_cells u1/g]\n",
+            Some(&input),
+            big
+        ),
+        [IssueKind::WrongKind]
+    );
+    assert_eq!(
+        kind(
+            "create_clock -period 10 [get_pins -of_objects [get_cells u1/g]]\n",
+            None,
+            big
+        ),
+        [IssueKind::NeedsConnectivity]
+    );
+    assert_eq!(
+        kind("create_clock -period 10 [get_ports c*]\n", Some(&input), 0),
+        [IssueKind::Budget]
+    );
+}
+
+#[test]
+fn clock_sources_keep_the_hierarchy_pin_with_its_row_and_sinks() {
+    // An input pin of an instance of a kept block: the sink inside, and the pin itself.
+    let fx = kept_block();
+    let (defs, e) = defs_both(
+        &fx,
+        &cons_of("create_clock -name c -period 10 [get_pins u_o/in]\n"),
+    );
+    assert_eq!(defs, [def("c", false, &["u_o/blk/c/A"])]);
+    let [h] = e.defs[0].hier.as_slice() else {
+        panic!("one hierarchy pin: {:?}", e.defs[0].hier);
+    };
+    assert_eq!(h.pin.name, "u_o/in");
+    assert_eq!(h.pin.dir, crate::source::HierDir::Input);
+    // The flatten of the block removed the pin: the record of the hierarchy has its row.
+    assert_eq!(h.pin.pin, u32::MAX);
+    assert_ne!(
+        h.pin.record,
+        u32::MAX,
+        "the row in the record of the hierarchy"
+    );
+    let objs: Vec<_> = e.defs[0]
+        .objects
+        .iter()
+        .map(|o| match o {
+            ObjRef::Port(p) | ObjRef::Pin(p) => *p,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(h.sinks, objs);
+    // An output pin: the sinks are outside the instance.
+    let fx = crossing_with(true);
+    let (_, e) = defs_both(
+        &fx,
+        &cons_of("create_clock -name c -period 10 [get_pins u_x/out]\n"),
+    );
+    let [h] = e.defs[0].hier.as_slice() else {
+        panic!("one hierarchy pin: {:?}", e.defs[0].hier);
+    };
+    assert_eq!(
+        (h.pin.name.as_str(), h.pin.dir),
+        ("u_x/out", crate::source::HierDir::Output)
+    );
+    assert_eq!(h.sinks.len(), 1);
+    assert_ne!(h.pin.pin, u32::MAX, "the row of the pin of the instance");
+    // A port is no hierarchy pin.
+    let fx = design();
+    let (_, e) = defs_both(&fx, &cons_of(CLK));
+    assert_eq!(e.defs[0].hier, []);
 }

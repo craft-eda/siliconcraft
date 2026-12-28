@@ -589,6 +589,12 @@ impl Cx<'_> {
                 );
                 return None;
             }
+            if self.defs.is_some() {
+                self.hier_seen.push(super::sources::HierSource {
+                    pin: h.clone(),
+                    sinks: pins.clone(),
+                });
+            }
             for p in pins {
                 out.push(Obj::Src(if self.src.port_kind(p).is_some() {
                     ObjRef::Port(p)
@@ -707,7 +713,9 @@ impl Cx<'_> {
         what: &str,
         tiers: &[&[Want]],
     ) -> Option<Vec<Obj>> {
-        let key = if fault!(NoSpecMemo) {
+        // A replay would skip the crossing of a hierarchy pin that the recording of a clock
+        // definition keeps.
+        let key = if fault!(NoSpecMemo) || self.defs.is_some() {
             None
         } else {
             spec_key(spec, tiers, self.hier_use)
@@ -1340,7 +1348,9 @@ impl Cx<'_> {
             let mut reached = Vec::new();
             for pin in self.cell_pins(idx, file, q.at)? {
                 let ObjRef::Pin(p) = pin else { continue };
-                let Some(v) = self.g.vertex(p) else { continue };
+                let Some(v) = self.g().vertex(p) else {
+                    continue;
+                };
                 let v = VertexId(v);
                 let edges = self.trigger_edges(v);
                 for &(_, clock, pol) in net.pins_at(v) {
@@ -1370,11 +1380,11 @@ impl Cx<'_> {
     /// on.
     fn trigger_edges(&self, v: VertexId) -> Vec<Rf> {
         let mut out = Vec::new();
-        for &a in self.g.fanout.row(v.0 as usize) {
-            let ArcKind::Cell(m) = self.g.arcs.kind[a.0 as usize] else {
+        for &a in self.g().fanout.row(v.0 as usize) {
+            let ArcKind::Cell(m) = self.g().arcs.kind[a.0 as usize] else {
                 continue;
             };
-            let e = match lib_kind(self.g, self.lib, m) {
+            let e = match lib_kind(self.g(), self.lib, m) {
                 Some((LibArcKind::RisingEdge, ..)) => Rf::Rise,
                 Some((LibArcKind::FallingEdge, ..)) => Rf::Fall,
                 _ => continue,

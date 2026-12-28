@@ -50,6 +50,7 @@ mod nets;
 pub mod paths;
 mod query;
 mod rel;
+mod sources;
 pub mod topo;
 mod touch;
 pub(crate) use query::escape;
@@ -61,12 +62,16 @@ use clocks::ClockNet;
 use drc::LimitCmd;
 pub use drc::{DrcClass, DrcLimit, DrcScope};
 pub use ideal::IdealSource;
-pub use nets::{InputNets, LookupNets};
 pub use latency::{AnnotRow, LatencyIndex};
 pub use log::{QueryLog, SpecCounts};
+pub use nets::{InputNets, LookupNets};
 pub use paths::{ExcIndex, ExcKind, Exception, PointSet, UNCLOCKED};
 use query::{Obj, Want};
 pub use query::{PinPatterns, pin_patterns};
+pub use sources::{
+    ClockSourceDef, ClockSourceIssue, ClockSources, HierSource, IssueKind, clock_sources,
+    lookup_budget,
+};
 pub use touch::{Touch, TouchRec};
 
 /// Glob steps one resolution may spend in all, besides the allowance per vertex. A step is a few
@@ -342,7 +347,8 @@ pub(crate) struct Cx<'a> {
     /// The source, through the view that writes down what the resolution reads of it: the
     /// resolution reads the netlist nowhere else.
     src: &'a log::Recording<'a>,
-    g: &'a Graph,
+    /// The graph; read only through [`Cx::g`].
+    graph: &'a Graph,
     /// The net facts the lookup reads: the graph's, or those of an input on its own.
     nets: &'a dyn LookupNets,
     lib: &'a PackedLib,
@@ -394,6 +400,24 @@ pub(crate) struct Cx<'a> {
     hier_use: query::HierUse,
     /// The object specifications evaluated so far in this walk, to replay an equal one.
     specs: query::SpecMemo,
+    /// The hierarchy pins the lookup of the definition being recorded crossed, with their
+    /// far-side sinks (`clock_sources`).
+    hier_seen: Vec<sources::HierSource>,
+    /// Set by `clock_sources`: the definitions of clocks are recorded as objects, and no clock
+    /// is made.
+    defs: Option<Vec<sources::ClockSourceDef>>,
+}
+
+impl<'a> Cx<'a> {
+    /// The graph of the resolution. The walk of `clock_sources` has none (an empty one stands
+    /// in), so a read on its path is a bug: it trips here in a debug build.
+    pub(super) fn g(&self) -> &'a Graph {
+        debug_assert!(
+            self.defs.is_none(),
+            "the recording of clock definitions reads no graph"
+        );
+        self.graph
+    }
 }
 
 /// What [`resolve`] needs to trace the clock network when a command reads it.
@@ -535,13 +559,13 @@ fn make_cx<'a>(
     Cx {
         cons: e.cons,
         src: e.src,
-        g: e.g,
+        graph: e.g,
         nets: e.nets,
         lib: e.lib,
         libs: e.libs,
         seq_cells: None,
         budget_over: false,
-        budget: LOOKUP_STEPS + LOOKUP_STEPS_PER_VERTEX * e.g.vertices() as u64,
+        budget: lookup_budget(e.g.vertices()),
         diags,
         clocks: Vec::new(),
         units,
@@ -573,6 +597,8 @@ fn make_cx<'a>(
         hier_ix: std::collections::BTreeMap::new(),
         hier_use: query::HierUse::Net,
         specs: query::SpecMemo::default(),
+        defs: None,
+        hier_seen: Vec::new(),
     }
 }
 
@@ -1234,7 +1260,7 @@ impl Cx<'_> {
         let Obj::Src(ObjRef::Port(p) | ObjRef::Pin(p)) = o else {
             return None;
         };
-        let Some(v) = self.g.vertex(p) else {
+        let Some(v) = self.g().vertex(p) else {
             let name = self.src.name(ObjRef::Pin(p));
             self.diags.push(
                 Diagnostic::new(
@@ -1360,20 +1386,13 @@ impl Cx<'_> {
         sources: &[ObjSpec],
         add: bool,
     ) {
+        if self.defs.is_some() {
+            let objs = self.definition_objects(sources, k.file, "create_clock source list");
+            self.record_definition(k, name, objs, false);
+            return;
+        }
         let period_ps = self.ps(period, k.file, k.at);
-        let objs = if sources.is_empty() {
-            Some(Vec::new())
-        } else {
-            self.hier_use = query::HierUse::Sinks;
-            let objs = self.object_list(
-                sources,
-                k.file,
-                "create_clock source list",
-                &[&[Want::Port, Want::Pin]],
-            );
-            self.hier_use = query::HierUse::Net;
-            objs
-        };
+        let objs = self.definition_objects(sources, k.file, "create_clock source list");
         let (Some(period_ps), Some(objs)) = (period_ps, objs) else {
             return;
         };
@@ -1415,6 +1434,40 @@ impl Cx<'_> {
         });
     }
 
+    /// The objects a clock definition is on: the ports and pins of `specs`, a hierarchy pin as
+    /// the sinks of its net across its border. `None` after a diagnostic; no object for a clock
+    /// that has no source.
+    fn definition_objects(&mut self, specs: &[ObjSpec], file: u32, what: &str) -> Option<Vec<Obj>> {
+        if specs.is_empty() {
+            return Some(Vec::new());
+        }
+        self.hier_use = query::HierUse::Sinks;
+        let objs = self.object_list(specs, file, what, &[&[Want::Port, Want::Pin]]);
+        self.hier_use = query::HierUse::Net;
+        objs
+    }
+
+    /// The name of a clock that has `name`, or the name of its first object. `None` after a
+    /// diagnostic when it has neither.
+    fn clock_name_of(
+        &mut self,
+        k: &Constraint,
+        name: Option<&str>,
+        objs: &[Obj],
+    ) -> Option<String> {
+        match (name, objs.first()) {
+            (Some(n), _) => Some(n.to_owned()),
+            (None, Some(Obj::Src(first))) => Some(self.src.name(*first)),
+            (None, _) => {
+                self.diags.push(
+                    Diagnostic::new(INVARIANT, "a clock has neither a name nor a source")
+                        .at(self.loc_of(k)),
+                );
+                None
+            }
+        }
+    }
+
     /// The name of a new clock on `verts` (the vertices of `objs`): `name`, or the name of the
     /// first object. `TIM0214` when the name is taken or, without `add`, a source has a clock.
     fn new_clock_name(
@@ -1425,17 +1478,7 @@ impl Cx<'_> {
         verts: &[VertexId],
         add: bool,
     ) -> Option<String> {
-        let name = match (name, objs.first()) {
-            (Some(n), _) => n.to_owned(),
-            (None, Some(Obj::Src(first))) => self.src.name(*first),
-            (None, _) => {
-                self.diags.push(
-                    Diagnostic::new(INVARIANT, "a clock has neither a name nor a source")
-                        .at(self.loc_of(k)),
-                );
-                return None;
-            }
-        };
+        let name = self.clock_name_of(k, name, objs)?;
         if let Some(i) = self.clocks.iter().position(|c| c.name == name) {
             self.diags.push(
                 Diagnostic::new(
@@ -1491,6 +1534,13 @@ impl Cx<'_> {
         targets: &[ObjSpec],
         add: bool,
     ) {
+        if self.defs.is_some() {
+            // Only the targets: the pins of `-source` and the master are not clock sources.
+            let objs =
+                self.definition_objects(targets, k.file, "create_generated_clock source list");
+            self.record_definition(k, name, objs, true);
+            return;
+        }
         let src = self.object_list(
             source,
             k.file,
@@ -1515,14 +1565,7 @@ impl Cx<'_> {
                         .collect()
                 }),
         };
-        self.hier_use = query::HierUse::Sinks;
-        let objs = self.object_list(
-            targets,
-            k.file,
-            "create_generated_clock source list",
-            &[&[Want::Port, Want::Pin]],
-        );
-        self.hier_use = query::HierUse::Net;
+        let objs = self.definition_objects(targets, k.file, "create_generated_clock source list");
         let (Some(src), Some(candidates), Some(objs)) = (src, candidates, objs) else {
             return;
         };

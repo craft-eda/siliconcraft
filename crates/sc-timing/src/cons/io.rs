@@ -258,9 +258,9 @@ impl Cx<'_> {
         // The paths that drive a split bidirectional port end at a vertex of their own.
         let found = match (need, kind) {
             (Need::Output, Some(PinKind::InOutPort)) => {
-                self.g.end_vertex(p).or_else(|| self.g.vertex(p))
+                self.g().end_vertex(p).or_else(|| self.g().vertex(p))
             }
-            _ => self.g.vertex(p),
+            _ => self.g().vertex(p),
         };
         let Some(v) = found else {
             self.diags.push(
@@ -621,7 +621,7 @@ impl Cx<'_> {
         let mut no_load = Vec::new();
         for o in ports {
             let ObjRef::Port(p) = o else { continue };
-            let (Some(kind), Some(v)) = (self.src.port_kind(p), self.g.vertex(p)) else {
+            let (Some(kind), Some(v)) = (self.src.port_kind(p), self.g().vertex(p)) else {
                 continue;
             };
             let v = VertexId(v);
@@ -641,7 +641,7 @@ impl Cx<'_> {
                 }
             }
             if matches!(kind, PinKind::OutPort | PinKind::InOutPort) {
-                let at = self.g.end_vertex(p).map_or(v, VertexId);
+                let at = self.g().end_vertex(p).map_or(v, VertexId);
                 let e = self.io.load.entry(at).or_insert(([0.0; 2], [false; 2]));
                 if !(e.1[0] && e.1[1]) {
                     no_load.push(self.src.name(o));

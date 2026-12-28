@@ -598,22 +598,22 @@ impl Cx<'_> {
                     };
                     let mut on: Vec<VertexId> = Vec::new();
                     for p in pins {
-                        on.extend(self.g.vertex(p).map(VertexId));
+                        on.extend(self.g().vertex(p).map(VertexId));
                         // A port that the graph split takes the paths into it at its end.
                         on.extend(
-                            self.g
+                            self.g()
                                 .shadows_of(p)
-                                .filter(|&v| self.g.is_end(v))
+                                .filter(|&v| self.g().is_end(v))
                                 .map(VertexId),
                         );
                     }
                     // A bidirectional pin leads to the added nets of its net as well: the port
                     // end of a split port is reached there.
                     if h.dir == crate::source::HierDir::Inout {
-                        for added in self.g.split_nets_of(h.net) {
+                        for added in self.g().split_nets_of(h.net) {
                             let added = added as usize;
-                            on.push(VertexId(self.g.nets.driver[added]));
-                            on.extend(self.g.nets.sinks.row(added).iter().map(|&s| VertexId(s)));
+                            on.push(VertexId(self.g().nets.driver[added]));
+                            on.extend(self.g().nets.sinks.row(added).iter().map(|&s| VertexId(s)));
                         }
                     }
                     if on.is_empty() {
@@ -647,8 +647,8 @@ impl Cx<'_> {
                     let name = self.src.name(ObjRef::Pin(p));
                     // The paths that drive a split bidirectional port end at a vertex of their own.
                     let found = match role {
-                        Role::To => self.g.end_vertex(p).or_else(|| self.g.vertex(p)),
-                        _ => self.g.vertex(p),
+                        Role::To => self.g().end_vertex(p).or_else(|| self.g().vertex(p)),
+                        _ => self.g().vertex(p),
                     };
                     let Some(v) = found.map(VertexId) else {
                         self.off_graph(k, c, role, &format!("pin `{name}`"));
@@ -663,27 +663,27 @@ impl Cx<'_> {
                         // The driver side of a split bidirectional pin and the end of a split
                         // port are the same pin: a path through it passes them.
                         let mut all = vec![v];
-                        all.extend(self.g.shadows_of(p).map(VertexId));
+                        all.extend(self.g().shadows_of(p).map(VertexId));
                         out.pins.extend(all[1..].iter().copied());
                         out.objects.push((format!("pin `{name}`"), all));
                     }
                 }
                 Obj::Src(ObjRef::Net(n)) => {
                     let n = n as usize;
-                    let d = self.g.nets.driver[n];
+                    let d = self.g().nets.driver[n];
                     let before = out.pins.len();
                     if d != crate::graph::NONE {
                         out.pins.push(VertexId(d));
                     }
                     out.pins
-                        .extend(self.g.nets.sinks.row(n).iter().map(|&s| VertexId(s)));
+                        .extend(self.g().nets.sinks.row(n).iter().map(|&s| VertexId(s)));
                     // The nets a split of the pins on this net added: their drivers are the
                     // driver sides of the pads.
-                    for added in self.g.split_nets_of(u32::try_from(n).unwrap_or(u32::MAX)) {
+                    for added in self.g().split_nets_of(u32::try_from(n).unwrap_or(u32::MAX)) {
                         let added = added as usize;
-                        out.pins.push(VertexId(self.g.nets.driver[added]));
+                        out.pins.push(VertexId(self.g().nets.driver[added]));
                         out.pins
-                            .extend(self.g.nets.sinks.row(added).iter().map(|&s| VertexId(s)));
+                            .extend(self.g().nets.sinks.row(added).iter().map(|&s| VertexId(s)));
                     }
                     let name = self.src.name(ObjRef::Net(u32::try_from(n).unwrap_or(0)));
                     if out.pins.len() == before {
@@ -701,7 +701,7 @@ impl Cx<'_> {
                     let on: Vec<VertexId> = pins
                         .into_iter()
                         .filter_map(|p| match p {
-                            ObjRef::Port(p) | ObjRef::Pin(p) => self.g.vertex(p).map(VertexId),
+                            ObjRef::Port(p) | ObjRef::Pin(p) => self.g().vertex(p).map(VertexId),
                             ObjRef::Cell(_) | ObjRef::Net(_) => None,
                         })
                         .collect();
@@ -718,11 +718,11 @@ impl Cx<'_> {
                     // `-through`. In `-from` they start no path: only the pins that fit do.
                     if role == Role::Through {
                         for &v in &on {
-                            let pin = self.g.vertex_src[v.0 as usize];
+                            let pin = self.g().vertex_src[v.0 as usize];
                             fit.extend(
-                                self.g
+                                self.g()
                                     .shadows_of(pin)
-                                    .filter(|&s| !self.g.is_end(s))
+                                    .filter(|&s| !self.g().is_end(s))
                                     .map(VertexId),
                             );
                         }
@@ -758,7 +758,7 @@ impl Cx<'_> {
 
     /// Whether vertex `v` starts a path (`From`) or ends one (`To`).
     fn fits(&self, v: VertexId, role: Role) -> bool {
-        let g = self.g;
+        let g = self.g();
         let vi = v.0 as usize;
         let port = self.src.port_kind(g.vertex_src[vi]);
         match role {

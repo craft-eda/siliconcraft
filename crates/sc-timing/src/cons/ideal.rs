@@ -65,7 +65,13 @@ impl Cx<'_> {
             match o {
                 Obj::Src(ObjRef::Net(n)) => {
                     let name = self.src.name(ObjRef::Net(n));
-                    let driver = self.g.nets.driver.get(n as usize).copied().unwrap_or(NONE);
+                    let driver = self
+                        .g()
+                        .nets
+                        .driver
+                        .get(n as usize)
+                        .copied()
+                        .unwrap_or(NONE);
                     if driver == NONE {
                         undriven.push(name);
                         continue;
