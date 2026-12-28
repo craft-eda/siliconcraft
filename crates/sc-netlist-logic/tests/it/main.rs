@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 mod function;
+mod roots;
 
 use std::sync::Arc;
 
@@ -144,6 +145,34 @@ fn icg() -> Master {
     m
 }
 
+/// A buffer or an inverter `A Y` with its timing arc, so that a clock passes it.
+fn repeater(name: &str, inverts: bool) -> Master {
+    let f = Function::TruthTable {
+        vars: vec![FnVar::Pin(0)],
+        bits: if inverts { 0b01 } else { 0b10 },
+    };
+    let pins = vec![
+        pin("A", PinDirection::Input, PinUse::Signal, None),
+        pin("Y", PinDirection::Output, PinUse::Signal, Some(f)),
+    ];
+    let mut m = master(name, pins, None);
+    m.arcs.push(sc_db::library::TimingArc {
+        from: 0,
+        to: 1,
+        kind: sc_db::library::ArcKind::Combinational,
+        sense: if inverts {
+            sc_db::library::Sense::Negative
+        } else {
+            sc_db::library::Sense::Positive
+        },
+        when: None,
+        tables: Arc::new(sc_db::library::Nldm::default()),
+        fit: None,
+        sdf: None,
+    });
+    m
+}
+
 /// A cell `A0.. Y` with a valid placeholder function; `libset` replaces it with one the reader
 /// would refuse.
 fn unreadable(name: &str, n: usize) -> Master {
@@ -162,6 +191,8 @@ fn libset() -> LibSet {
     let mut masters = vec![
         flop("dff_1", 0b10),
         icg(),
+        repeater("buf_1", false),
+        repeater("inv_1", true),
         unreadable("aig_bad_1", 1),
         unreadable("tt_wide_1", 7),
     ];

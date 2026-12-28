@@ -1,12 +1,15 @@
 //! The backward trace of a clock or an asynchronous control to a top input, through buffers,
 //! inverters and, for a clock, clock gates and logic that is transparent under the test
-//! constants, across module boundaries.
+//! constants, across module boundaries. It also stops at a given set of root pin crossings
+//! ([`Roots`]).
 //!
 //! One [`Tracer`] belongs to one task (one flop and one mode); it keeps the nets that SAT proved
 //! constant (the overlay) and the nets it could not decide.
 
+use std::collections::BTreeSet;
+
 use sc_api::diag::Diagnostic;
-use sc_core::id::{InstId, NetId, PortId};
+use sc_core::id::{InstId, NetId, PinId, PortId};
 use sc_db::library::{ClockGate, ClockPass, GateTest, Master, MasterClass};
 
 use crate::cone::{Proved, is_comb_driven, prove_const};
@@ -32,8 +35,60 @@ pub enum Kind {
 pub enum Traced {
     /// A top input port, with the parity of the inverters on the way.
     Port { port: PortId, inverted: bool },
+    /// A root pin crossing (see [`Roots`]), with the parity of the inverters from the start to
+    /// it; the gates of [`Tracer::gates`] end there.
+    Root { inverted: bool },
     /// Anything else; the text names the driver or the reason.
     Stop(String),
+}
+
+/// The pin crossings where a trace stops besides the top input ports.
+///
+/// A root is one instance pin, never a flat net, so the other pins of the same flat net are no
+/// roots. The pin means, by its driver:
+/// - a cell output pin: the trace stops at the output of that cell;
+/// - an output pin of a module instance (the child side): the trace stops before it enters the
+///   module;
+/// - an input pin of a module instance (the parent side of a port crossing): the trace stops when
+///   it leaves the module through that port.
+///
+/// A trace that starts inside a module and never crosses the pin does not meet it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Roots {
+    pins: BTreeSet<PinId>,
+}
+
+impl Roots {
+    /// No roots: only the top input ports end a trace.
+    #[must_use]
+    pub fn none() -> Roots {
+        Roots::default()
+    }
+
+    /// Adds the instance pin `pin` as a root.
+    pub fn insert(&mut self, pin: PinId) {
+        self.pins.insert(pin);
+    }
+
+    /// Whether `pin` is a root.
+    #[must_use]
+    pub fn contains(&self, pin: PinId) -> bool {
+        self.pins.contains(&pin)
+    }
+
+    /// Whether there is no root.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.pins.is_empty()
+    }
+}
+
+impl FromIterator<PinId> for Roots {
+    fn from_iter<I: IntoIterator<Item = PinId>>(it: I) -> Roots {
+        Roots {
+            pins: it.into_iter().collect(),
+        }
+    }
 }
 
 /// What a clock gate does in shift.
@@ -53,6 +108,7 @@ pub enum GateState {
 pub struct Tracer<'a, 'm> {
     pub m: &'a Model<'m>,
     vals: &'a Values,
+    roots: Roots,
     conflicts: u64,
     overlay: Vec<(usize, usize, bool)>,
     tried: Vec<(usize, usize)>,
@@ -76,12 +132,20 @@ impl<'a, 'm> Tracer<'a, 'm> {
         Tracer {
             m,
             vals,
+            roots: Roots::none(),
             conflicts,
             overlay: Vec::new(),
             tried: Vec::new(),
             undecided: Vec::new(),
             gates: Vec::new(),
         }
+    }
+
+    /// The tracer that also stops at `roots`; the default is none.
+    #[must_use]
+    pub fn with_roots(mut self, roots: Roots) -> Tracer<'a, 'm> {
+        self.roots = roots;
+        self
     }
 
     /// The value of the net at local index `ix` of module row `mi`, with the nets SAT proved.
@@ -250,8 +314,11 @@ impl<'a, 'm> Tracer<'a, 'm> {
                     None => return Ok(Traced::Port { port: p, inverted }),
                     Some((pm, inst)) => {
                         let key = (d.ports.name.get(p.raw()).raw(), *d.ports.bit.get(p.raw()));
-                        let up = m
-                            .pin_by_key(inst, key)
+                        let up_pin = m.pin_by_key(inst, key);
+                        if up_pin.is_some_and(|pin| self.roots.contains(pin)) {
+                            return Ok(Traced::Root { inverted });
+                        }
+                        let up = up_pin
                             .and_then(|pin| m.pin_net(pin))
                             .and_then(|n| m.mods[pm].net_ix(n));
                         let Some(up) = up else {
@@ -265,6 +332,9 @@ impl<'a, 'm> Tracer<'a, 'm> {
                     }
                 },
                 Drv::Child { pin, inst } => {
+                    if self.roots.contains(pin) {
+                        return Ok(Traced::Root { inverted });
+                    }
                     let inner = m.child_of(inst).and_then(|c| {
                         m.mods[c]
                             .port_by_key(m.pin_key(pin))
@@ -280,7 +350,14 @@ impl<'a, 'm> Tracer<'a, 'm> {
                     mi = c;
                     ix = i;
                 }
-                Drv::Cell { inst, ix: pix, .. } => {
+                Drv::Cell {
+                    pin: out_pin,
+                    inst,
+                    ix: pix,
+                } => {
+                    if self.roots.contains(out_pin) {
+                        return Ok(Traced::Root { inverted });
+                    }
                     let Some(master) = m.master(inst) else {
                         return Ok(Traced::Stop(format!("net `{}`", self.net_name(mi, ix))));
                     };

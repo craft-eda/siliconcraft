@@ -380,7 +380,8 @@ fn check_flop(
         (Traced::Stop(why), _) => {
             out.class = Some((UnscannedClass::UncontrollableClock, why));
         }
-        (Traced::Port { .. }, None) => {}
+        // The tracer has no roots here, so it never ends at one.
+        (Traced::Port { .. }, None) | (Traced::Root { .. }, _) => {}
     }
     out.undecided.append(&mut t.undecided);
     if out.class.is_some() {
@@ -497,6 +498,8 @@ fn check_control(
                 let net = t.m.mods[mi].nets[ix];
                 match t.trace(Kind::Control, mi, net)? {
                     Traced::Port { port, inverted } => ports.push((p, port, inverted)),
+                    // The tracer has no roots here, so it never ends at one.
+                    Traced::Root { .. } => {}
                     Traced::Stop(why) => {
                         out.internal
                             .push(flaw(format!("its {which} is driven by {why}")));

@@ -323,7 +323,8 @@ fn trace_chunk(
             continue;
         };
         match t.trace(Kind::ClockThroughGates, mi, net)? {
-            Traced::Port { .. } => {
+            // The tracer has no roots here, so `Root` never occurs; it counts like a port.
+            Traced::Port { .. } | Traced::Root { .. } => {
                 if let Some(first) = t.gates.first() {
                     let n = u32::try_from(t.gates.len()).unwrap_or(u32::MAX);
                     *out.levels.entry(n).or_insert(0) += 1;
