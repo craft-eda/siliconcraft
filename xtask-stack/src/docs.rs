@@ -2037,6 +2037,10 @@ mod tests {
             ("equiv_record", "The register facts that synthesis applied"),
             ("groute", "The global route of `route.global`"),
             ("hier", "The recorded hierarchy"),
+            (
+                "latency_annotations",
+                "The clock latency expected at clock sink pins",
+            ),
             ("lit_nets", "The literal table of the mapping"),
             ("pdn", "The power grid: supply nets, patterns"),
             ("pin_rules", "The I/O pin geometry and the port rules"),
@@ -2060,7 +2064,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 21);
+        assert_eq!(page.matches("### Extension `").count(), 22);
     }
 
     #[test]
