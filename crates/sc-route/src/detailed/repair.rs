@@ -582,7 +582,19 @@ fn plan_of_with(
     };
     // Points of kept metal on the window boundary: layer and point.
     let mut ends: Vec<(u8, Point)> = Vec::new();
+    let held = input.held.of(input.nets[net as usize].id);
+    let in_r = |q: Point| q.x >= r.lo.x && q.x <= r.hi.x && q.y >= r.lo.y && q.y <= r.hi.y;
     for &(w, id) in &g.wires {
+        if held.is_some_and(|h| h.wire(&w)) {
+            // Held metal stays whole; its ends in the window join what is lost.
+            ends.extend(
+                [w.a, w.b]
+                    .into_iter()
+                    .filter(|&q| in_r(q))
+                    .map(|q| (w.layer, q)),
+            );
+            continue;
+        }
         let horizontal = w.a.y == w.b.y;
         let (a0, a1, across) = if horizontal {
             (w.a.x.min(w.b.x), w.a.x.max(w.b.x), w.a.y)
@@ -639,6 +651,15 @@ fn plan_of_with(
     }
     let inside = |q: Point| q.x >= r.lo.x && q.x <= r.hi.x && q.y >= r.lo.y && q.y <= r.hi.y;
     for &(v, id) in &g.vias {
+        if held.is_some_and(|h| h.via(&v)) {
+            if inside(v.at)
+                && let Some(b) = via_layer(kit, input, &v)
+            {
+                ends.push((b as u8, v.at));
+                ends.push((b as u8 + 1, v.at));
+            }
+            continue;
+        }
         if inside(v.at) {
             p.remove_vias.push(id);
             p.inside_vias.push(v);
@@ -2503,7 +2524,7 @@ fn route_plans_in(
         let Ok(local) = engine.local_engine(marked) else {
             return (none, 0, false, plans.len() as u64, 0, ClipStat::default());
         };
-        mark_engine(&mut graph, kit, &local, marked, Some(&movable));
+        mark_engine(&mut graph, kit, &local, marked, Some(&movable), &input.held);
     } else {
         let Ok((own, _)) = Engine::build_in(
             engine.tech().clone(),
@@ -2513,7 +2534,7 @@ fn route_plans_in(
         ) else {
             return (none, 0, false, plans.len() as u64, 0, ClipStat::default());
         };
-        mark_engine(&mut graph, kit, &own, marked, Some(&movable));
+        mark_engine(&mut graph, kit, &own, marked, Some(&movable), &input.held);
     }
     let nodes = graph.total_nodes();
     let mut search = Search::new(nodes, nl, size);
@@ -4292,6 +4313,7 @@ impl Repair<'_> {
                         let mut rects: Vec<Rect> = Vec::new();
                         for &n in &redo_nets {
                             let g = &store[n as usize];
+                            let held = input.held.of(input.nets[n as usize].id);
                             // The pins start at the points the input has them at.
                             cur_terms[n as usize].clear();
                             let access = |v: &RoutedVia| {
@@ -4304,11 +4326,17 @@ impl Repair<'_> {
                             let mut p = RipPlan {
                                 net: n,
                                 empty: true,
-                                remove_wires: g.wires.iter().map(|w| w.1).collect(),
+                                remove_wires: g
+                                    .wires
+                                    .iter()
+                                    .filter(|w| !held.is_some_and(|h| h.wire(&w.0)))
+                                    .map(|w| w.1)
+                                    .collect(),
                                 remove_vias: g
                                     .vias
                                     .iter()
                                     .filter(|v| !access(&v.0))
+                                    .filter(|v| !held.is_some_and(|h| h.via(&v.0)))
                                     .map(|v| v.1)
                                     .collect(),
                                 ..RipPlan::default()
@@ -5005,7 +5033,16 @@ fn cut_loops(
             Ok(c.iter()
                 .map(|&n| {
                     let t = terminals_now(terms, e.input, n as usize);
-                    (n, look(e.kit, e.input, t, &route_of(&held[n as usize])))
+                    (
+                        n,
+                        look(
+                            e.kit,
+                            e.input,
+                            t,
+                            &route_of(&held[n as usize]),
+                            e.input.held.of(e.input.nets[n as usize].id),
+                        ),
+                    )
                 })
                 .collect())
         })?
@@ -5687,6 +5724,7 @@ mod tests {
             via: None,
         };
         DetailedInput {
+            held: crate::detailed::held::Held::default(),
             pin_layers: Vec::new(),
             vias: vec![AccessVia {
                 name: "v12".to_owned(),
@@ -7626,6 +7664,7 @@ mod queue_tests {
     fn input(nets: Vec<DetailedNet>) -> DetailedInput {
         let p = |layer, r| Piece { layer, rect: r };
         DetailedInput {
+            held: crate::detailed::held::Held::default(),
             pin_layers: Vec::new(),
             vias: vec![AccessVia {
                 name: "v12".to_owned(),
@@ -7866,6 +7905,7 @@ mod queue_tests {
             &engine,
             grown(win.rect, kit.tech.max_halo()),
             Some(&movable[..]),
+            &crate::detailed::held::Held::default(),
         );
         let mut search = Search::new(graph.n_nodes as usize, 2, size);
         let base = graph.marks.clone();
@@ -8431,7 +8471,14 @@ mod queue_tests {
                 })
                 .collect();
             let mut g = WindowGraph::build(&kit, rect(0, 0, 4000, 1200), (0, 0), (2, 1), &uses);
-            mark_engine(&mut g, &kit, &e, rect(0, 0, 4000, 1200), movable);
+            mark_engine(
+                &mut g,
+                &kit,
+                &e,
+                rect(0, 0, 4000, 1200),
+                movable,
+                &crate::detailed::held::Held::default(),
+            );
             g.marks.wire_short.clone()
         };
         let marks = |movable: Option<&[u32]>| marks_of(shapes.clone(), movable);
@@ -8590,7 +8637,14 @@ mod queue_tests {
                 })
                 .collect();
             let mut g = WindowGraph::build(&kit, rect(0, 0, 4000, 1200), (0, 0), (2, 1), &uses);
-            mark_engine(&mut g, &kit, &e, rect(0, 0, 4000, 1200), movable);
+            mark_engine(
+                &mut g,
+                &kit,
+                &e,
+                rect(0, 0, 4000, 1200),
+                movable,
+                &crate::detailed::held::Held::default(),
+            );
             g.marks.wire_short.clone()
         };
         let shapes = vec![

@@ -23,7 +23,9 @@ use sc_drc::shape::rect;
 use sc_drc::{Class, Owner, Scope, Shape, Store, Tech};
 use sc_kernel::Job;
 use sc_route::antenna::model::{NetBuf, ViaEl, Wire, path_rect};
-use sc_route::antenna::{HopVia, LayerGeom, Outcome, Reason, RepairTech, Source, repair};
+use sc_route::antenna::{
+    Conflicts, HopVia, LayerGeom, Options, Outcome, Reason, RepairTech, Source, repair, repair_with,
+};
 
 const M1: u16 = 0;
 const M2: u16 = 2;
@@ -297,6 +299,27 @@ fn run(t: &Tt, nets: Vec<HandNet>, extra: &[Shape]) -> Outcome {
     let ids: Vec<u32> = nets.iter().map(|n| n.id).collect();
     let mut st = store(t, &nets, extra);
     repair(&Hand(nets), &t.tech(), &mut st, &ids, &Job::default()).unwrap()
+}
+
+fn run_with_opts(t: &Tt, nets: Vec<HandNet>, extra: &[Shape], opts: &Options<'_>) -> Outcome {
+    let ids: Vec<u32> = nets.iter().map(|n| n.id).collect();
+    let mut st = store(t, &nets, extra);
+    repair_with(&Hand(nets), &t.tech(), &mut st, &ids, &Job::default(), opts).unwrap()
+}
+
+const WIRING: Options<'static> = Options {
+    conflicts: Conflicts::Wiring,
+    avoid: &[],
+};
+
+/// A wall of `class` and `owner` on `m3` along the whole wire of `column`.
+fn wall(owner: Owner, class: Class) -> Shape {
+    Shape {
+        layer: M3,
+        owner,
+        rect: rect(0, 0, 100, 10_100),
+        class,
+    }
 }
 
 #[test]
@@ -872,4 +895,111 @@ fn a_hop_end_on_a_cut_of_a_pin_of_the_net_is_not_made() {
         }
     }
     assert_ne!(r.hops[0].at[1], pt(50, 4070));
+}
+
+#[test]
+fn a_hop_against_the_wiring_of_another_net_is_made_when_conflicts_are_allowed_and_is_held() {
+    let t = tt(partial_m2_m3);
+    let w = wall(Owner::Net(99), Class::Routed);
+    let out = run_with_opts(&t, vec![column(5, 10_000)], &[w], &WIRING);
+    let r = &out.nets[0];
+    assert!(r.left.is_empty(), "{:?}", r.left);
+    assert_eq!(r.hops.len(), 1);
+    assert!(r.hops[0].forced);
+    assert_eq!(r.after, []);
+    // The held metal is the hop wire on `m3` and the two vias, not the rest of the `m2` wire.
+    let held = out.held();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].net, 5);
+    let wires: Vec<(u16, Point, Point)> =
+        held[0].wires.iter().map(|w| (w.layer, w.a, w.b)).collect();
+    assert_eq!(wires, [(M3, r.hops[0].at[0], r.hops[0].at[1])]);
+    assert_eq!(held[0].vias.len(), 2);
+    let shapes = held[0].shapes();
+    assert!(shapes.contains(&(M3, held[0].wires[0].rect)));
+    assert_eq!(shapes.len(), 1 + 2 * 3);
+}
+
+#[test]
+fn the_search_without_conflicts_comes_first_and_a_legal_hop_is_not_forced() {
+    let t = tt(partial_m2_m3);
+    let out = run_with_opts(&t, vec![column(5, 10_000)], &[], &WIRING);
+    let r = &out.nets[0];
+    assert_eq!(r.hops.len(), 1);
+    assert!(!r.hops[0].forced);
+    // The hop is the one of the plain run.
+    assert_eq!(r.hops[0].at, [pt(50, 3870), pt(50, 4070)]);
+}
+
+#[test]
+fn a_hop_never_conflicts_with_a_pin_supply_wiring_or_an_obstruction() {
+    let t = tt(partial_m2_m3);
+    for (owner, class) in [
+        (Owner::Net(99), Class::Fixed),
+        (Owner::Net(99), Class::Special),
+        (Owner::Obstruction(0), Class::Fixed),
+    ] {
+        let out = run_with_opts(&t, vec![column(5, 10_000)], &[wall(owner, class)], &WIRING);
+        let r = &out.nets[0];
+        assert!(r.hops.is_empty(), "{class:?}");
+        assert_eq!(r.left[0].reason, Reason::NoLegalPlace, "{class:?}");
+        assert_eq!(out.held(), vec![]);
+    }
+}
+
+#[test]
+fn a_net_in_the_avoid_list_takes_no_hop_that_conflicts() {
+    let t = tt(partial_m2_m3);
+    let w = wall(Owner::Net(99), Class::Routed);
+    let opts = Options {
+        conflicts: Conflicts::Wiring,
+        avoid: &[5],
+    };
+    let out = run_with_opts(&t, vec![column(5, 10_000)], &[w], &opts);
+    let r = &out.nets[0];
+    assert_eq!(r.hops, vec![]);
+    assert_eq!(r.left[0].reason, Reason::NoLegalPlace);
+}
+
+#[test]
+fn a_rule_between_the_hop_and_its_own_net_is_never_excused() {
+    // The own wire of the net on `m3` next to the hop at a spacing under the rule: the hop is
+    // in conflict with its own net, which no other net can clear.
+    let t = tt(partial_m2_m3);
+    let w = wall(Owner::Net(5), Class::Routed);
+    let out = run_with_opts(&t, vec![column(5, 10_000)], &[w], &WIRING);
+    let r = &out.nets[0];
+    for h in &r.hops {
+        assert!(!h.forced, "{h:?}");
+    }
+}
+
+#[test]
+fn the_hops_of_one_run_do_not_conflict_with_each_other_and_the_result_is_the_same_at_any_thread_count()
+ {
+    let t = tt(partial_m2_m3);
+    let walls: Vec<Shape> = (0..3)
+        .map(|k| Shape {
+            layer: M3,
+            owner: Owner::Net(99),
+            rect: rect(200 * k, 0, 200 * k + 100, 10_100),
+            class: Class::Routed,
+        })
+        .collect();
+    let at = |threads| {
+        sc_kernel::run_at(threads, || {
+            let nets: Vec<HandNet> = (0..3).map(|k| shifted(k, 200, 10_000)).collect();
+            let out = run_with_opts(&t, nets, &walls, &WIRING);
+            let summary: Vec<_> = out
+                .nets
+                .iter()
+                .map(|r| (r.net, r.hops.clone(), r.left.clone().len(), r.wires.clone()))
+                .collect();
+            (summary, out.held())
+        })
+        .unwrap()
+    };
+    let one = at(1);
+    assert_eq!(one, at(2));
+    assert_eq!(one, at(8));
 }

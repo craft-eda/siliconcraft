@@ -22,7 +22,9 @@ use sc_drc::{Store, Tech};
 use sc_format::IO0002;
 use sc_kernel::{Csr, Ctx, csr_from_pairs};
 use sc_route::antenna::model::{NetBuf, ViaEl, Wire};
-use sc_route::antenna::{HopVia, LayerGeom, Reason, RepairTech, Source, repair};
+use sc_route::antenna::{
+    HeldHops, HopVia, LayerGeom, Options, Reason, RepairTech, Source, repair_with,
+};
 use sc_route::codes::{ANTENNA_LEFT, ANTENNA_NO_WIRING, ANTENNA_REMAINS, ANTENNA_REPAIRED};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -70,6 +72,9 @@ pub struct AntennaRepairOut {
     pub nets_repaired: u64,
     /// The hops made.
     pub hops: u64,
+    /// The hops made against the wiring of other nets (zero for this command: `route.repair_antennas`
+    /// makes them and moves that wiring away).
+    pub hops_forced: u64,
     /// The vias added.
     pub vias_added: u64,
     /// The wire moved to the layer above by the hops, in DBU of centre line. The wire of each
@@ -306,65 +311,76 @@ route.antenna -require report -label antenna
     }
 
     fn run(&self, ctx: &mut Ctx, p: AntennaRepairParams) -> Result<AntennaRepairOut, Diagnostic> {
-        let snap = ctx.db.snapshot();
-        let d = &snap.design;
-        let Some(libs) = d.libs.as_deref() else {
-            return Err(Diagnostic::new(
-                sc_drc::codes::NO_LIBRARY,
-                "the design has no library set",
-            ));
-        };
-        let wired = (0..d.segs.len())
-            .any(|r| *d.segs.alive.get(r) && *d.segs.kind.get(r) == RouteKind::Regular);
-        if !wired {
-            return Err(Diagnostic::new(
-                ANTENNA_NO_WIRING,
-                "the design has no regular wiring; run `route.detailed` or read a routed DEF",
-            ));
-        }
-        let job = ctx.env.job.clone();
-        let g = {
-            let _p = ctx.env.live.phase("gather");
-            antenna::gather(d, libs, &job)?
-        };
-        let c = {
-            let _p = ctx.env.live.phase("check");
-            antenna::check(&g, false, &job)?
-        };
-        for n in &c.notes {
-            ctx.env.emit(n.clone());
-        }
-        let mut nets: Vec<u32> = c.rows.iter().map(|r| r.net).collect();
-        nets.sort_unstable();
-        nets.dedup();
-        let (at, notes) =
-            AntennaTech::new(libs.layers(), libs.layer_rules(), libs.dbu_per_micron());
-        for n in notes {
-            ctx.env.emit(n);
-        }
-        let (tech, notes) = Tech::new(
-            libs.layers(),
-            libs.layer_rules(),
-            libs.dbu_per_micron(),
-            libs.manufacturing_grid(),
-        );
-        for n in notes {
-            ctx.env.emit(n);
-        }
-        let rt = repair_tech(libs, &at, &tech);
-        let mut store = build_store(ctx, d, libs, &tech, &job)?;
-        let src = DesignSource::new(d, libs, &g, &nets)?;
-        let outcome = {
-            let _p = ctx.env.live.phase("repair");
-            repair(&src, &rt, &mut store, &nets, &job)?
-        };
-        drop(store);
-        let (out, left_rows) = tally(d, libs, &rt, &c, &nets, &outcome);
-        if let Some(path) = &p.left_out {
-            write_left(path, libs, &left_rows)?;
-        }
-        record_metrics(&mut ctx.env.events, &out);
-        ctx.env.emit(Diagnostic::new(
+        run_with(ctx, &p, &Options::default()).map(|(out, _)| out)
+    }
+}
+
+/// The step of `route.antenna` with the choices `opts`, and the hops it made as held metal: the
+/// wires, vias and shapes of each net, in net order. `route.repair_antennas` calls it with
+/// [`sc_route::antenna::Conflicts::Wiring`] and hands the held hops to the ECO.
+pub(super) fn run_with(
+    ctx: &mut Ctx,
+    p: &AntennaRepairParams,
+    opts: &Options<'_>,
+) -> Result<(AntennaRepairOut, Vec<HeldHops>), Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let Some(libs) = d.libs.as_deref() else {
+        return Err(Diagnostic::new(
+            sc_drc::codes::NO_LIBRARY,
+            "the design has no library set",
+        ));
+    };
+    let wired = (0..d.segs.len())
+        .any(|r| *d.segs.alive.get(r) && *d.segs.kind.get(r) == RouteKind::Regular);
+    if !wired {
+        return Err(Diagnostic::new(
+            ANTENNA_NO_WIRING,
+            "the design has no regular wiring; run `route.detailed` or read a routed DEF",
+        ));
+    }
+    let job = ctx.env.job.clone();
+    let g = {
+        let _p = ctx.env.live.phase("gather");
+        antenna::gather(d, libs, &job)?
+    };
+    let c = {
+        let _p = ctx.env.live.phase("check");
+        antenna::check(&g, false, &job)?
+    };
+    for n in &c.notes {
+        ctx.env.emit(n.clone());
+    }
+    let mut nets: Vec<u32> = c.rows.iter().map(|r| r.net).collect();
+    nets.sort_unstable();
+    nets.dedup();
+    let (at, notes) = AntennaTech::new(libs.layers(), libs.layer_rules(), libs.dbu_per_micron());
+    for n in notes {
+        ctx.env.emit(n);
+    }
+    let (tech, notes) = Tech::new(
+        libs.layers(),
+        libs.layer_rules(),
+        libs.dbu_per_micron(),
+        libs.manufacturing_grid(),
+    );
+    for n in notes {
+        ctx.env.emit(n);
+    }
+    let rt = repair_tech(libs, &at, &tech);
+    let mut store = build_store(ctx, d, libs, &tech, &job)?;
+    let src = DesignSource::new(d, libs, &g, &nets)?;
+    let outcome = {
+        let _p = ctx.env.live.phase("repair");
+        repair_with(&src, &rt, &mut store, &nets, &job, opts)?
+    };
+    drop(store);
+    let (out, left_rows) = tally(d, libs, &rt, &c, &nets, &outcome);
+    if let Some(path) = &p.left_out {
+        write_left(path, libs, &left_rows)?;
+    }
+    record_metrics(&mut ctx.env.events, &out);
+    ctx.env.emit(Diagnostic::new(
             ANTENNA_REPAIRED,
             format!(
                 "{} of {} nets with a violation got {} hops ({} vias, {} DBU of wire moved to the layer above); violations {} before, {} after; {} rounds of planning",
@@ -378,20 +394,19 @@ route.antenna -require report -label antenna
                 out.rounds
             ),
         ));
-        if !left_rows.is_empty() {
-            let msg = left_message(libs, &out, &left_rows);
-            ctx.env.emit(Diagnostic::new(ANTENNA_LEFT, msg.clone()));
-            if p.require == RequireParam::Clean {
-                return Err(Diagnostic::new(ANTENNA_REMAINS, msg));
-            }
+    if !left_rows.is_empty() {
+        let msg = left_message(libs, &out, &left_rows);
+        ctx.env.emit(Diagnostic::new(ANTENNA_LEFT, msg.clone()));
+        if p.require == RequireParam::Clean {
+            return Err(Diagnostic::new(ANTENNA_REMAINS, msg));
         }
-        // The commit, after every check that can fail: one transaction, nets in order; none
-        // when there is no hop.
-        if out.hops > 0 {
-            commit_hops(ctx, &outcome)?;
-        }
-        Ok(out)
     }
+    // The commit, after every check that can fail: one transaction, nets in order; none
+    // when there is no hop.
+    if out.hops > 0 {
+        commit_hops(ctx, &outcome)?;
+    }
+    Ok((out, outcome.held()))
 }
 
 /// A gate that keeps its violation: net name, layer, oxide model, gate name and reason.
@@ -444,6 +459,7 @@ fn tally(
         nets_with_violations: nets.len() as u64,
         nets_repaired: 0,
         hops: 0,
+        hops_forced: 0,
         vias_added: 0,
         hop_wire_dbu: 0,
         rounds: outcome.rounds,
@@ -466,6 +482,7 @@ fn tally(
             out.nets_repaired += 1;
         }
         out.hops += r.hops.len() as u64;
+        out.hops_forced += r.hops.iter().filter(|h| h.forced).count() as u64;
         out.vias_added += r.vias.len() as u64;
         out.hop_wire_dbu += r.hop_length;
         for l in &r.left {
@@ -527,6 +544,7 @@ fn record_metrics(ev: &mut sc_api::event::EventBuf, out: &AntennaRepairOut) {
         out.violations_after as f64,
     );
     ev.metric(None, "route.antenna.hops", out.hops as f64);
+    ev.metric(None, "route.antenna.hops_forced", out.hops_forced as f64);
     ev.metric(None, "route.antenna.vias_added", out.vias_added as f64);
     ev.metric(None, "route.antenna.hop_wire_dbu", out.hop_wire_dbu as f64);
 }

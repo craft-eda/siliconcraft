@@ -78,6 +78,7 @@ pub(crate) fn input(side: i32, nets: Vec<DetailedNet>) -> DetailedInput {
         tracks: tracks.clone(),
     };
     DetailedInput {
+        held: sc_route::detailed::held::Held::default(),
         xs: bounds.clone(),
         ys: bounds,
         layers: vec![layer(0, true), layer(2, false), layer(4, true)],

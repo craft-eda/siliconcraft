@@ -198,6 +198,13 @@ struct Planner<'a, 'b> {
     buf_cuts: Vec<Vec<(u16, Rect)>>,
     /// The cut shapes of the pins of the net.
     pin_cuts: Vec<(u16, Rect)>,
+    /// Whether a hop may conflict with the wiring of other nets (see [`super::Conflicts`]):
+    /// set for the second search of a hop, and only for a net that is not avoided.
+    force: std::cell::Cell<bool>,
+    /// Whether the net may take the second search at all.
+    may_force: bool,
+    /// The shapes of the hops taken earlier in this repair.
+    held: &'b super::HeldSet,
 }
 
 /// The cut shapes of `shapes` (by library layer), sorted.
@@ -211,8 +218,24 @@ fn sorted_cuts(a: &sc_drc::antenna::AntennaTech, shapes: &[(u16, Rect)]) -> Vec<
     v
 }
 
+/// What a plan reads besides the net and the store.
+pub struct PlanEnv<'a> {
+    /// What a hop may conflict with.
+    pub conflicts: super::Conflicts,
+    /// The nets (rows, ascending) that take no hop that conflicts with other wiring.
+    pub avoid: &'a [u32],
+    /// The shapes of the hops taken so far in this repair.
+    pub held: &'a super::HeldSet,
+}
+
 /// Plans the repair of net `net`.
-pub fn plan_net<S: Source>(src: &S, tech: &RepairTech, store: &Store, net: u32) -> NetPlan {
+pub fn plan_net<S: Source>(
+    src: &S,
+    tech: &RepairTech,
+    store: &Store,
+    net: u32,
+    env: &PlanEnv<'_>,
+) -> NetPlan {
     let mut buf = NetBuf::default();
     src.load(net as usize, &mut buf);
     let buf_cuts = buf
@@ -228,6 +251,10 @@ pub fn plan_net<S: Source>(src: &S, tech: &RepairTech, store: &Store, net: u32) 
         buf,
         buf_cuts,
         pin_cuts,
+        force: std::cell::Cell::new(false),
+        may_force: env.conflicts == super::Conflicts::Wiring
+            && env.avoid.binary_search(&net).is_err(),
+        held: env.held,
     };
     p.run()
 }
@@ -355,6 +382,7 @@ impl Planner<'_, '_> {
                 ext_a: Some(w.ext.0),
                 ext_b: Some(w.ext.1),
                 rect: w.rect,
+                hop: w.hop,
             })
             .collect();
         let hop_length = st
@@ -686,15 +714,22 @@ impl Planner<'_, '_> {
                 movable: true,
                 rect: path_rect(a, b, width, ext)?,
                 alive: true,
+                hop: false,
             })
         };
+        let piece = |layer: u16, a: Point, b: Point, width: Dbu, ext: (Dbu, Dbu)| {
+            mk(layer, a, b, width, ext).map(|x| Wire { hop: w.hop, ..x })
+        };
         if u0 > lo {
-            new_wires.push(mk(w.layer, w.at(lo), w.at(u0), w.width, (elo, half))?);
+            new_wires.push(piece(w.layer, w.at(lo), w.at(u0), w.width, (elo, half))?);
         }
         if hi > u1 {
-            new_wires.push(mk(w.layer, w.at(u1), w.at(hi), w.width, (half, ehi))?);
+            new_wires.push(piece(w.layer, w.at(u1), w.at(hi), w.width, (half, ehi))?);
         }
-        let hop = mk(hv.top, w.at(u0), w.at(u1), top_w, (top_w / 2, top_w / 2))?;
+        let hop = Wire {
+            hop: true,
+            ..mk(hv.top, w.at(u0), w.at(u1), top_w, (top_w / 2, top_w / 2))?
+        };
         let via = |at: Point| NewVia {
             lib: hv.lib,
             at,
@@ -719,6 +754,7 @@ impl Planner<'_, '_> {
                 layer: w.layer,
                 top: hv.top,
                 at: [w.at(u0), w.at(u1)],
+                forced: false,
             },
         })
     }
@@ -822,6 +858,19 @@ impl Planner<'_, '_> {
     /// without a local engine.
     fn blocked(&self, cut: &Cut) -> bool {
         let own = Owner::Net(self.net);
+        if self.force.get() {
+            // Only the routed wiring of other nets may be in the way, and not a hop taken
+            // before: supply wiring, pins and obstructions never.
+            return cut.added().iter().any(|&(l, r)| {
+                let near = grown(r, self.tech.drc.max_spacing(usize::from(l)));
+                self.store.ids_on(l, near).into_iter().any(|i| {
+                    let x = &self.store.shapes()[i as usize];
+                    x.owner != own
+                        && (x.class != Class::Routed
+                            || self.held.contains(&super::held_key(x.layer, x.rect)))
+                })
+            });
+        }
         cut.added().iter().any(|&(l, r)| {
             let Some(t) = self.tech.drc.layers.get(usize::from(l)) else {
                 return false;
@@ -902,10 +951,14 @@ impl Planner<'_, '_> {
                 let add: Vec<Shape> = cut.added().iter().map(|&(l, r)| self.shape(l, r)).collect();
                 e.edit(&ids, &add);
                 let after = keyed(e.check_local(region));
-                if after
-                    .iter()
-                    .all(|(k, n)| before.get(k).is_some_and(|b| b >= n))
-                {
+                // A violation with another net is allowed in the second search: the router
+                // moves that net away. A violation of the net alone never is.
+                let force = self.force.get();
+                let own = Some(Owner::Net(self.net));
+                if after.iter().all(|(k, n)| {
+                    before.get(k).is_some_and(|b| b >= n)
+                        || (force && k.2.iter().any(|o| o.is_some() && *o != own))
+                }) {
                     found = Some(i);
                     break;
                 }
@@ -937,7 +990,10 @@ impl Planner<'_, '_> {
                 st.new_vias.push(via);
             }
         }
-        st.hops.push(cut.rec);
+        st.hops.push(HopRecord {
+            forced: self.force.get(),
+            ..cut.rec
+        });
     }
 
     /// One hop on layer `f` towards fixing `target`: the farthest position at which one cut
@@ -1184,11 +1240,28 @@ impl HopSearch<'_, '_, '_> {
     /// lowers it the most.
     fn run(&mut self, st: &mut State) -> Result<(), Reason> {
         let first = self.probe(st, 0, 0, 0);
-        if Self::good(first) {
-            self.farthest_fix(st)
+        let single = Self::good(first);
+        let modes: &[bool] = if self.planner.may_force {
+            &[false, true]
         } else {
-            self.best_partial(st, first)
+            &[false]
+        };
+        let mut res = Err(Reason::NoLegalPlace);
+        for &force in modes {
+            self.planner.force.set(force);
+            self.tries = 0;
+            self.visits = 0;
+            res = if single {
+                self.farthest_fix(st)
+            } else {
+                self.best_partial(st, first)
+            };
+            if !matches!(res, Err(Reason::NoLegalPlace)) {
+                break;
+            }
         }
+        self.planner.force.set(false);
+        res
     }
 
     /// The farthest candidate whose nearest cut fixes the gate, then the farthest position

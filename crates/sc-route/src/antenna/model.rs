@@ -27,6 +27,8 @@ pub struct Wire {
     pub rect: Rect,
     /// False once a hop replaced it.
     pub alive: bool,
+    /// True for the wire of a hop and for the pieces a later hop left of it.
+    pub hop: bool,
 }
 
 /// The metal of a path: the centre line widened by half the width and lengthened by the
@@ -71,6 +73,7 @@ impl Wire {
             movable: movable && (a.x == b.x) != (a.y == b.y),
             rect,
             alive: true,
+            hop: false,
         }
     }
 
@@ -134,6 +137,8 @@ pub struct NewWire {
     pub ext_b: Option<Dbu>,
     /// The metal.
     pub rect: Rect,
+    /// True for the wire of a hop (and the pieces a later hop left of it): metal the ECO holds.
+    pub hop: bool,
 }
 
 /// A via to write.
@@ -178,6 +183,8 @@ pub struct HopRecord {
     pub top: u16,
     /// The two vias.
     pub at: [Point; 2],
+    /// True when the hop was found in the search that allows conflicts with other nets.
+    pub forced: bool,
 }
 
 /// `r` moved by `p`.

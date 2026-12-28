@@ -29,6 +29,7 @@ pub mod counters;
 pub mod eco;
 pub(crate) mod flows;
 pub(crate) mod graph;
+pub mod held;
 pub(crate) mod incr;
 pub(crate) mod initdr;
 pub(crate) mod loops;
@@ -132,6 +133,8 @@ pub struct DetailedInput {
     pub vias: Vec<AccessVia>,
     /// The nets.
     pub nets: Vec<DetailedNet>,
+    /// The metal the repair keeps (see [`held`]); empty for a route from nothing.
+    pub held: held::Held,
 }
 
 /// The knobs of a pass; see `RouteDetailedKnobs`.
@@ -802,11 +805,38 @@ pub(crate) fn route_inner(
             changed: p.why.clone(),
             rerouted: eco_rerouted(&kit, input, &phases, &chunks, (p, e), &tidy)?,
             fell_back: report.eco_fell_back.clone(),
+            held_open: held_open(&kit, input, &tidy, &final_terms),
         }),
         _ => None,
     };
     drop(routes);
     Ok((result_of(tidy, report, notes, (ta, loops_left)), eco_report))
+}
+
+/// The held nets (as `DetailedNet::id`, ascending) whose held metal is not whole in the result or
+/// has a hop end with no metal of the net on its lower layer ([`held::HeldNet::anchored`]).
+/// Serial: the work is that of the held metal, and one pass over the nets finds their places.
+fn held_open(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    tidy: &[Vec<(RoutedNet, bool)>],
+    terms: &[Vec<Terminal>],
+) -> Vec<u32> {
+    if input.held.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<u32> = Vec::new();
+    for (k, n) in input.nets.iter().enumerate() {
+        let Some(h) = input.held.of(n.id) else {
+            continue;
+        };
+        let route = &tidy[k >> 12][k & 0xfff].0;
+        if !h.anchored(input, kit, repair::terminals_now(terms, input, k), route) {
+            out.push(n.id);
+        }
+    }
+    out.sort_unstable();
+    out
 }
 
 /// The independent cycles of the metal `route` of net `net` of `input`: the wires and vias that
@@ -848,15 +878,17 @@ pub fn without_loops(
     let pairs = choose_vias(input, tech)?;
     let kit = kit_of(input, pairs, tech, options, &mut Vec::new())?;
     let t = &input.nets[net].terminals;
-    Ok(match loops::look(&kit, input, t, route) {
-        loops::Look::Cut(c) => {
-            let mut r = c.route;
-            // The access vias are the pins' own.
-            r.vias.retain(|v| route.vias.binary_search(v).is_ok());
-            r
-        }
-        _ => route.clone(),
-    })
+    Ok(
+        match loops::look(&kit, input, t, route, input.held.of(input.nets[net].id)) {
+            loops::Look::Cut(c) => {
+                let mut r = c.route;
+                // The access vias are the pins' own.
+                r.vias.retain(|v| route.vias.binary_search(v).is_ok());
+                r
+            }
+            _ => route.clone(),
+        },
+    )
 }
 
 /// A shape of a via as the store holds it: layer, owner, rectangle.

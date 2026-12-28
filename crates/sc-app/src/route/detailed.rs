@@ -497,6 +497,7 @@ fn input_of(
             pin_layers,
             vias: built.input.vias.clone(),
             nets,
+            held: sc_route::detailed::held::Held::default(),
         },
         missing,
         unaccessed,

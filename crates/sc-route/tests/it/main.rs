@@ -21,6 +21,7 @@ mod diodes;
 mod eco;
 mod edges;
 mod estimator;
+mod held;
 mod instantgr;
 mod loops;
 mod maze;

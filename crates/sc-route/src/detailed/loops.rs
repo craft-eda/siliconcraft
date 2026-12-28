@@ -402,6 +402,7 @@ pub(super) fn look(
     input: &DetailedInput,
     terminals: &[Terminal],
     r: &RoutedNet,
+    held: Option<&super::held::HeldNet>,
 ) -> Look {
     let c = canonical(kit, input, terminals, r);
     let g = Graph::new(kit, input, terminals, &c);
@@ -441,14 +442,28 @@ pub(super) fn look(
                 .iter()
                 .any(|t| t.via == Some(c.vias[o - n_wires].via) && t.at == c.vias[o - n_wires].at)
     };
+    // Held metal stays: it is never cut, and a cut that would leave a piece of it with no way
+    // to the pins (a stub, whose lone pad breaks the minimum area) is not made.
+    let is_held = |o: usize| {
+        held.is_some_and(|h| {
+            if o < n_wires {
+                h.wire(&c.wires[o])
+            } else {
+                h.via(&c.vias[o - n_wires])
+            }
+        })
+    };
     let gone: Vec<bool> = (0..g.ends.len())
-        .map(|o| !visited[o] && on_cycle[o] && !is_access(o))
+        .map(|o| !visited[o] && on_cycle[o] && !is_access(o) && !is_held(o))
         .collect();
     if !gone.iter().any(|&x| x) {
         return Look::Clean;
     }
     // A branch the loop was its way to the pins is cut off with it.
     let after = g.reached(&|o| !gone[o]);
+    if held.is_some() && (0..g.ends.len()).any(|o| is_held(o) && all[o] && !after[o]) {
+        return Look::Skipped;
+    }
     let drop = |o: usize| gone[o] || (all[o] && !after[o]);
     let kept: Vec<usize> = (0..g.ends.len()).filter(|&o| !drop(o)).collect();
     let route = RoutedNet {
@@ -465,6 +480,16 @@ pub(super) fn look(
     };
     if !connected(kit, input, terminals, &route) {
         return Look::Skipped;
+    }
+    // A cut that takes the metal under an end of a held hop leaves the hop a stub.
+    if let Some(h) = held {
+        let whole = RoutedNet {
+            wires: c.wires.clone(),
+            vias: c.vias.clone(),
+        };
+        if h.anchored(input, kit, terminals, &whole) && !h.anchored(input, kit, terminals, &route) {
+            return Look::Skipped;
+        }
     }
     let cycles_after = g.cycles(&|o| !drop(o));
     Look::Cut(Cut {

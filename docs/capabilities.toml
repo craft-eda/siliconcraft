@@ -1716,7 +1716,7 @@ need = "Fix antenna violations"
 reference = "ant, grt repair_antennas"
 status = "done"
 issues = [1270, 1951, 1953]
-note = "`route.antenna` repairs violations with jumpers: a hop to the layer above near the gate, tested with the antenna ratios and the rule checker, nets planned in parallel. Gates it cannot fix are reported with a reason. `route.diodes` adds antenna diodes at the gates the jumpers leave, on free row sites near the gate (cells around move only where there is none within reach), with the ratio check deciding the count; the wiring to the diodes is routed by `route.eco`. `route.repair_antennas` runs the three in rounds until no violation is left and takes back a round that does not lower the violations or leaves rule violations or open nets; the corpus flow runs it after detailed routing."
+note = "`route.antenna` repairs violations with jumpers: a hop to the layer above near the gate, tested with the antenna ratios and the rule checker, nets planned in parallel. Gates it cannot fix are reported with a reason. `route.diodes` adds antenna diodes at the gates the jumpers leave, on free row sites near the gate (cells around move only where there is none within reach), with the ratio check deciding the count; the wiring to the diodes is routed by `route.eco`. `route.repair_antennas` runs the three in rounds until no violation is left and takes back a round that does not lower the violations or leaves rule violations or open nets; where no legal hop is left it makes hops against the wiring of other nets, holds them while the ECO moves that wiring, and releases a hold that stays open or in violation; the corpus flow runs it after detailed routing."
 
 [[capability]]
 guide = "routing/clock-and-critical-nets#timing-driven-routing"

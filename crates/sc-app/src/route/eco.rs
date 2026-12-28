@@ -19,9 +19,11 @@ use sc_drc::{Class, Scope, Store};
 use sc_format::IO0002;
 use sc_kernel::Ctx;
 use sc_route::RouteDetailedKnobs;
+use sc_route::antenna::HeldHops;
 use sc_route::codes::REPAIR_STOP;
 use sc_route::codes::{ECO_BAD_WIRING, ECO_NO_WIRING, ECO_SUMMARY, NO_GUIDES, OPEN_NETS};
 use sc_route::detailed::eco::{Why, route_eco};
+use sc_route::detailed::held::{Held, HeldNet};
 use sc_route::detailed::repair::RepairStop;
 use sc_route::detailed::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire};
 use sc_route::groute::{GROUTE, Groute};
@@ -83,6 +85,14 @@ pub struct RouteEcoOut {
     pub violations: u64,
     /// The nets whose routes hold a loop (`RTE0078`).
     pub loops: u64,
+    /// The nets with held metal, which the repair kept and the other nets routed around (zero
+    /// for the command alone: only `route.repair_antennas` holds hops).
+    pub held_nets: u64,
+    /// The held nets whose held metal is not whole at the end or has a hop end with no metal
+    /// of the net below it.
+    pub held_open: u64,
+    /// The held nets with a rule violation on their held metal after the pass.
+    pub held_in_violation: u64,
     /// The rule kinds with violations, in code order.
     pub rules: Vec<RuleCount>,
     /// The rule that stopped the repair.
@@ -260,101 +270,195 @@ route.eco -label eco
     }
 
     fn run(&self, ctx: &mut Ctx, p: RouteEcoParams) -> Result<RouteEcoOut, Diagnostic> {
-        let knobs = RouteDetailedKnobs::from_values(&ctx.env.knobs)?;
-        let snap = ctx.db.snapshot();
-        let d = &snap.design;
-        let EcoInputs { g, libs, wiring } = eco_inputs(d)?;
-        let Prepared {
-            input,
-            missing,
-            unaccessed,
-            tech,
-            shapes,
-            ..
-        } = prepare(ctx, d, &libs, g, &|s| s.class != Class::Routed)?;
-        ctx.env.job.charge(shapes.len() as u64)?;
-        let metal = metals_of(d, &libs, &input, &wiring)?;
-        let store = Store::build(tech, shapes, Scope::Routed)?;
-        let effort = effort_of(&ctx.env.knobs)?;
-        let o = detailed_options(&knobs, effort, &ctx.env.knobs);
-        let units = sc_route::RowUnits {
-            dbu_per_um: libs.dbu_per_micron(),
-            layers: g.grid.layers.iter().map(|l| l.name.clone()).collect(),
-        };
-        let events = &mut ctx.env.events;
-        // The wire of each layer after each row: the figures of the design at the end are those of
-        // the state kept (the commit counts only the nets it writes).
-        let mut wire_by_row: Vec<Vec<u64>> = Vec::new();
-        let r = route_eco(
-            &input,
-            store,
-            &metal,
-            p.allowed_violations.unwrap_or(0),
-            &sc_route::detailed::RunEnv {
-                options: &o,
-                job: &ctx.env.job,
-                live: &ctx.env.live,
-                rows: &units,
-            },
-            &mut |it| {
-                emit_iteration(events, it, &units.layers);
-                wire_by_row.push(it.wire_by.to_vec());
-            },
-        )?;
-        let mut end = sc_route::rows::EndGuard::new(&ctx.env.live, r.result.repair.row_end.clone());
-        for n in &r.result.notes {
-            ctx.env.emit(n.clone());
-        }
-        let stop = stop_of(&r.result.repair);
-        if r.result.repair.stop != RepairStop::Clean {
-            ctx.env.emit(stop_note(effort, &stop));
-        }
-        // What was found.
-        let gone = gone_nets(&wiring, &input, &unaccessed);
-        ctx.env.emit(summary_note(d, &input, &r, &gone));
-        let open_count = (r.result.opens.len() + unaccessed.len()) as u64;
-        if open_count > 0 || missing > 0 {
-            ctx.env
-                .emit(open_note(d, &input, &r, &unaccessed, open_count, missing));
-        }
-        if let Some(n) = super::detailed::loops_note(
-            |row| super::detailed::net_row_name(d, row),
-            &input,
-            &r.result.loops_left,
-        ) {
-            ctx.env.emit(n);
-        }
-        let replace = replace_of(&input, &r, &wiring, &gone);
-        let done = commit(ctx, &libs, &input, &r.result, Some(&replace))?;
-        let (_, _, _, violations) = check_design(ctx, Scope::Routed)?;
-        let rules = report_violations(ctx, &libs, p.violations_out.as_deref(), &violations)?;
-        finish_rows(
-            &mut end,
-            &units,
-            &r.result.repair,
-            &violations,
-            &wire_by_row,
-        );
-        let out = RouteEcoOut {
-            nets: input.nets.len() as u64,
-            new_nets: count_of(&r, Why::New),
-            open_pin_nets: count_of(&r, Why::OpenPin),
-            dangling_nets: count_of(&r, Why::Dangling),
-            new_pin_nets: count_of(&r, Why::NewPin),
-            fell_back_nets: r.report.fell_back.len() as u64,
-            removed_nets: gone.len() as u64,
-            rerouted_nets: r.report.rerouted.len() as u64,
-            wires: done.wires,
-            vias: done.vias,
-            opens: open_count,
-            violations: violations.len() as u64,
-            loops: r.result.loops_left.len() as u64,
-            rules,
-            stop,
-        };
-        record_metrics(&mut ctx.env.events, &out, r.report.changed.len() as u64);
-        Ok(out)
+        run_held(ctx, &p, &[]).map(|(out, _)| out)
     }
+}
+
+/// The metal of `hops` as the router holds it: layers and vias of `input`. A net whose hops do
+/// not map (a layer outside the range of the router, a via it does not know, a net that is not
+/// in the input) is not held.
+fn held_of(libs: &LibSet, input: &DetailedInput, hops: &[HeldHops]) -> Held {
+    if hops.is_empty() {
+        return Held::default();
+    }
+    let layer = |lib: u16| input.layers.iter().position(|x| x.lib == lib);
+    let net_ids: std::collections::BTreeSet<u32> = input.nets.iter().map(|n| n.id).collect();
+    let mut nets: Vec<HeldNet> = Vec::new();
+    for h in hops {
+        if !net_ids.contains(&h.net) {
+            continue;
+        }
+        let mut route = RoutedNet::default();
+        let mut ok = true;
+        for w in &h.wires {
+            match layer(w.layer).and_then(|l| u8::try_from(l).ok()) {
+                Some(l) => route.wires.push(RoutedWire {
+                    layer: l,
+                    a: w.a,
+                    b: w.b,
+                }),
+                None => ok = false,
+            }
+        }
+        for v in &h.vias {
+            let name = libs.vias().get(v.lib as usize).map(|x| x.name.as_str());
+            match name.and_then(|n| input.vias.iter().position(|x| x.name == n)) {
+                Some(i) => route.vias.push(RoutedVia {
+                    via: u32::try_from(i).unwrap_or(u32::MAX),
+                    at: v.at,
+                }),
+                None => ok = false,
+            }
+        }
+        if ok {
+            route.wires.sort_unstable();
+            route.vias.sort_unstable();
+            nets.push(HeldNet {
+                net: h.net,
+                route,
+                shapes: h.shapes(),
+            });
+        }
+    }
+    Held::new(nets)
+}
+
+/// The held nets (ascending) with a violation that touches their held metal.
+fn held_violated(held: &Held, violations: &[sc_drc::Violation]) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    for v in violations {
+        for o in v.owners.iter().flatten() {
+            let sc_drc::Owner::Net(n) = *o else { continue };
+            let Some(h) = held.of(n) else { continue };
+            let r = v.rect;
+            let meets = h.shapes.iter().any(|&(l, q)| {
+                l == v.layer
+                    && q.lo.x <= r.hi.x
+                    && r.lo.x <= q.hi.x
+                    && q.lo.y <= r.hi.y
+                    && r.lo.y <= q.hi.y
+            });
+            if meets {
+                out.push(n);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The step of `route.eco` with the hops of the antenna repair held (see
+/// `sc_route::detailed::held`), and the held nets (rows, ascending) whose hold failed: the hold
+/// is open at the end or the held metal has a rule violation on it.
+pub(super) fn run_held(
+    ctx: &mut Ctx,
+    p: &RouteEcoParams,
+    hops: &[HeldHops],
+) -> Result<(RouteEcoOut, Vec<u32>), Diagnostic> {
+    let knobs = RouteDetailedKnobs::from_values(&ctx.env.knobs)?;
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let EcoInputs { g, libs, wiring } = eco_inputs(d)?;
+    let Prepared {
+        mut input,
+        missing,
+        unaccessed,
+        tech,
+        shapes,
+        ..
+    } = prepare(ctx, d, &libs, g, &|s| s.class != Class::Routed)?;
+    ctx.env.job.charge(shapes.len() as u64)?;
+    input.held = held_of(&libs, &input, hops);
+    let metal = metals_of(d, &libs, &input, &wiring)?;
+    let store = Store::build(tech, shapes, Scope::Routed)?;
+    let effort = effort_of(&ctx.env.knobs)?;
+    let o = detailed_options(&knobs, effort, &ctx.env.knobs);
+    let units = sc_route::RowUnits {
+        dbu_per_um: libs.dbu_per_micron(),
+        layers: g.grid.layers.iter().map(|l| l.name.clone()).collect(),
+    };
+    let events = &mut ctx.env.events;
+    // The wire of each layer after each row: the figures of the design at the end are those of
+    // the state kept (the commit counts only the nets it writes).
+    let mut wire_by_row: Vec<Vec<u64>> = Vec::new();
+    let r = route_eco(
+        &input,
+        store,
+        &metal,
+        p.allowed_violations.unwrap_or(0),
+        &sc_route::detailed::RunEnv {
+            options: &o,
+            job: &ctx.env.job,
+            live: &ctx.env.live,
+            rows: &units,
+        },
+        &mut |it| {
+            emit_iteration(events, it, &units.layers);
+            wire_by_row.push(it.wire_by.to_vec());
+        },
+    )?;
+    let mut end = sc_route::rows::EndGuard::new(&ctx.env.live, r.result.repair.row_end.clone());
+    for n in &r.result.notes {
+        ctx.env.emit(n.clone());
+    }
+    let stop = stop_of(&r.result.repair);
+    if r.result.repair.stop != RepairStop::Clean {
+        ctx.env.emit(stop_note(effort, &stop));
+    }
+    // What was found.
+    let gone = gone_nets(&wiring, &input, &unaccessed);
+    ctx.env.emit(summary_note(d, &input, &r, &gone));
+    let open_count = (r.result.opens.len() + unaccessed.len()) as u64;
+    if open_count > 0 || missing > 0 {
+        ctx.env
+            .emit(open_note(d, &input, &r, &unaccessed, open_count, missing));
+    }
+    if let Some(n) = super::detailed::loops_note(
+        |row| super::detailed::net_row_name(d, row),
+        &input,
+        &r.result.loops_left,
+    ) {
+        ctx.env.emit(n);
+    }
+    let replace = replace_of(&input, &r, &wiring, &gone);
+    let done = commit(ctx, &libs, &input, &r.result, Some(&replace))?;
+    let (_, _, _, violations) = check_design(ctx, Scope::Routed)?;
+    let rules = report_violations(ctx, &libs, p.violations_out.as_deref(), &violations)?;
+    let in_violation = held_violated(&input.held, &violations);
+    let mut failed: Vec<u32> = r.report.held_open.clone();
+    failed.extend(&in_violation);
+    failed.sort_unstable();
+    failed.dedup();
+    finish_rows(
+        &mut end,
+        &units,
+        &r.result.repair,
+        &violations,
+        &wire_by_row,
+    );
+    let out = RouteEcoOut {
+        nets: input.nets.len() as u64,
+        new_nets: count_of(&r, Why::New),
+        open_pin_nets: count_of(&r, Why::OpenPin),
+        dangling_nets: count_of(&r, Why::Dangling),
+        new_pin_nets: count_of(&r, Why::NewPin),
+        fell_back_nets: r.report.fell_back.len() as u64,
+        removed_nets: gone.len() as u64,
+        rerouted_nets: r.report.rerouted.len() as u64,
+        wires: done.wires,
+        vias: done.vias,
+        opens: open_count,
+        violations: violations.len() as u64,
+        loops: r.result.loops_left.len() as u64,
+        held_nets: input.held.nets().len() as u64,
+        held_open: r.report.held_open.len() as u64,
+        held_in_violation: in_violation.len() as u64,
+        rules,
+        stop,
+    };
+    record_metrics(&mut ctx.env.events, &out, r.report.changed.len() as u64);
+    Ok((out, failed))
 }
 
 /// The metal of every net of `input` from its wiring; the wiring of other nets is read by
@@ -525,6 +629,9 @@ fn record_metrics(ev: &mut sc_api::event::EventBuf, out: &RouteEcoOut, changed: 
         ("route.eco.opens", out.opens),
         ("route.eco.violations", out.violations),
         ("route.eco.loops", out.loops),
+        ("route.eco.held_nets", out.held_nets),
+        ("route.eco.held_open", out.held_open),
+        ("route.eco.held_in_violation", out.held_in_violation),
     ] {
         ev.metric(None, n, v as f64);
     }
@@ -630,4 +737,78 @@ fn finish_rows(
             wire_by_layer: wire_by_row.get(best).cloned().unwrap_or_default(),
         },
     );
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test code")]
+mod tests {
+    use super::held_violated;
+    use sc_core::geom::{Point, Rect};
+    use sc_drc::{Owner, Rule, Violation};
+    use sc_route::detailed::RoutedNet;
+    use sc_route::detailed::held::{Held, HeldNet};
+
+    fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
+        Rect {
+            lo: Point { x: x0, y: y0 },
+            hi: Point { x: x1, y: y1 },
+        }
+    }
+
+    fn held() -> Held {
+        Held::new(vec![
+            HeldNet {
+                net: 4,
+                route: RoutedNet::default(),
+                shapes: vec![(6, rect(100, 100, 200, 600))],
+            },
+            HeldNet {
+                net: 9,
+                route: RoutedNet::default(),
+                shapes: vec![(6, rect(1000, 0, 1100, 50))],
+            },
+        ])
+    }
+
+    fn violation(layer: u16, r: Rect, owners: [Option<Owner>; 2]) -> Violation {
+        Violation {
+            layer,
+            rect: r,
+            rule: Rule::MetalSpacing,
+            owners,
+            measure: None,
+        }
+    }
+
+    #[test]
+    fn a_violation_that_touches_held_metal_of_its_owner_names_the_net() {
+        let h = held();
+        let v = [
+            // The gap between held metal of net 4 and net 7: touches the held shape.
+            violation(
+                6,
+                rect(200, 300, 260, 400),
+                [Some(Owner::Net(4)), Some(Owner::Net(7))],
+            ),
+            // The same place on another layer.
+            violation(7, rect(200, 300, 260, 400), [Some(Owner::Net(9)), None]),
+            // Net 9 owns it, but it is far from its held shape.
+            violation(6, rect(500, 300, 560, 400), [Some(Owner::Net(9)), None]),
+            // A net with no held metal.
+            violation(6, rect(150, 300, 160, 400), [Some(Owner::Net(7)), None]),
+        ];
+        assert_eq!(held_violated(&h, &v), [4]);
+    }
+
+    #[test]
+    fn a_violation_that_overlaps_the_held_shape_of_the_second_owner_names_that_net() {
+        let h = held();
+        let v = [violation(
+            6,
+            rect(1050, 0, 1060, 20),
+            [Some(Owner::Net(1)), Some(Owner::Net(9))],
+        )];
+        assert_eq!(held_violated(&h, &v), [9]);
+        assert_eq!(held_violated(&Held::default(), &v), Vec::<u32>::new());
+    }
 }

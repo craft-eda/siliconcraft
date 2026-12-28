@@ -78,6 +78,7 @@ pub(crate) fn input() -> DetailedInput {
         pieces: vec![pad(b), cut(c), pad(t)],
     };
     DetailedInput {
+        held: crate::detailed::held::Held::default(),
         xs: vec![0, 2000],
         ys: vec![0, 2000],
         layers: vec![layer(2, true), layer(4, false)],
@@ -284,7 +285,14 @@ fn routed_metal_in_the_engine_marks_a_pin_node_on_the_layers_below_the_range_and
         let k = g.add_pin(&kit, &i, 1, &term(500, 500)).unwrap();
         let (engine, _) =
             Engine::build(std::sync::Arc::clone(&tech), shapes, Scope::Routed).unwrap();
-        super::super::window::mark_engine(&mut g, &kit, &engine, rect(0, 0, 2000, 2000), None);
+        super::super::window::mark_engine(
+            &mut g,
+            &kit,
+            &engine,
+            rect(0, 0, 2000, 2000),
+            None,
+            &crate::detailed::held::Held::default(),
+        );
         let m = g.marks.pin[k as usize];
         (m.short, m.space)
     };

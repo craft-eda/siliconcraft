@@ -32,7 +32,7 @@ pub mod model;
 pub mod plan;
 
 pub use model::{NewVia, NewWire, Wire};
-pub use plan::NetPlan;
+pub use plan::{NetPlan, PlanEnv};
 
 /// Why a gate keeps its violation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -201,6 +201,84 @@ pub struct Outcome {
     pub rounds: u32,
 }
 
+/// What a hop may conflict with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Conflicts {
+    /// A hop adds no violation of any rule: the result is legal as it is.
+    #[default]
+    Refuse,
+    /// When no legal hop is left for a gate, a hop may conflict with the routed wiring of other
+    /// nets (never with supply wiring, pins, obstructions or a hop of this run), and the rules
+    /// between the hop and that wiring may be broken. The result is legal only after the nets
+    /// in the way are moved, which is the job of the ECO route that holds the hops
+    /// ([`Outcome::held`]).
+    Wiring,
+}
+
+/// The choices of a repair.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options<'a> {
+    /// What a hop may conflict with.
+    pub conflicts: Conflicts,
+    /// The nets (rows, ascending, no repeats) that take no hop that conflicts with other wiring.
+    pub avoid: &'a [u32],
+}
+
+/// The shapes of the hops taken in a run, by layer and rectangle: a later hop never conflicts
+/// with them.
+pub(crate) type HeldSet = std::collections::BTreeSet<(u16, i32, i32, i32, i32)>;
+
+/// The key of a shape in a [`HeldSet`].
+pub(crate) fn held_key(layer: u16, r: Rect) -> (u16, i32, i32, i32, i32) {
+    (layer, r.lo.x, r.lo.y, r.hi.x, r.hi.y)
+}
+
+/// The metal of the hops of one net: what the ECO route keeps while it moves the wiring around.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldHops {
+    /// The net row.
+    pub net: u32,
+    /// The wires of the hops (with the pieces a later hop left of them), on the layers above.
+    pub wires: Vec<NewWire>,
+    /// The vias the hops added.
+    pub vias: Vec<NewVia>,
+}
+
+impl HeldHops {
+    /// The shapes of the held metal by library layer: the hop wires and every shape of the vias.
+    #[must_use]
+    pub fn shapes(&self) -> Vec<(u16, Rect)> {
+        let mut v: Vec<(u16, Rect)> = self.wires.iter().map(|w| (w.layer, w.rect)).collect();
+        for via in &self.vias {
+            v.extend(via.shapes.iter().copied());
+        }
+        v
+    }
+}
+
+impl NetResult {
+    /// The metal of the hops of the net, `None` when it has none.
+    #[must_use]
+    pub fn held(&self) -> Option<HeldHops> {
+        if self.hops.is_empty() {
+            return None;
+        }
+        Some(HeldHops {
+            net: self.net,
+            wires: self.wires.iter().filter(|w| w.hop).copied().collect(),
+            vias: self.vias.clone(),
+        })
+    }
+}
+
+impl Outcome {
+    /// The held hops of every net that got one, in net order.
+    #[must_use]
+    pub fn held(&self) -> Vec<HeldHops> {
+        self.nets.iter().filter_map(NetResult::held).collect()
+    }
+}
+
 /// The footprint of a plan in the tree of the taken ones.
 struct Foot(Rect);
 
@@ -266,7 +344,23 @@ pub fn repair<S: Source>(
     nets: &[u32],
     job: &Job,
 ) -> Result<Outcome, Diagnostic> {
+    repair_with(src, tech, store, nets, job, &Options::default())
+}
+
+/// [`repair`] with the choices `opts`.
+///
+/// # Errors
+/// A cancelled job.
+pub fn repair_with<S: Source>(
+    src: &S,
+    tech: &RepairTech,
+    store: &mut Store,
+    nets: &[u32],
+    job: &Job,
+    opts: &Options<'_>,
+) -> Result<Outcome, Diagnostic> {
     let mut out = Outcome::default();
+    let mut held = HeldSet::new();
     let mut pending: Vec<u32> = nets.to_vec();
     let halo = Dbu::try_from(store.halo()).unwrap_or(Dbu::MAX);
     while !pending.is_empty() {
@@ -274,12 +368,17 @@ pub fn repair<S: Source>(
         out.rounds += 1;
         let plans = {
             let st: &Store = store;
+            let env = PlanEnv {
+                conflicts: opts.conflicts,
+                avoid: opts.avoid,
+                held: &held,
+            };
             try_map_costed(
                 &pending,
                 |&n| u64::from(src.cost(n as usize)) + 1,
                 |_, &n| {
                     job.check()?;
-                    Ok(plan::plan_net(src, tech, st, n))
+                    Ok(plan::plan_net(src, tech, st, n, &env))
                 },
             )?
         };
@@ -323,6 +422,9 @@ pub fn repair<S: Source>(
                 ));
             }
             store.edit_rects(&ids, &add);
+            if let Some(h) = result.held() {
+                held.extend(h.shapes().into_iter().map(|(l, q)| held_key(l, q)));
+            }
             for b in boxes {
                 taken.insert(Foot(b));
             }

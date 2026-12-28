@@ -68,6 +68,9 @@ pub struct EcoReport {
     /// The nets of [`Why::NewPin`] whose window failed: they lost all their metal and were routed
     /// again as nets with no metal, by index into the input, ascending.
     pub fell_back: Vec<u32>,
+    /// The held nets (`DetailedNet::id`, ascending) whose held metal is not whole at the end or
+    /// has a hop end with no metal of the net on its lower layer: the hold failed there.
+    pub held_open: Vec<u32>,
 }
 
 /// The result of [`route_eco`].
@@ -316,17 +319,22 @@ fn start_routes(
     for (k, m) in metal.iter().enumerate() {
         let net = &input.nets[k];
         if changed[k] {
-            let vias = net
+            let mut vias: Vec<RoutedVia> = net
                 .terminals
                 .iter()
                 .enumerate()
                 .filter(|&(p, _)| has_set(input, k, p))
                 .filter_map(|(_, t)| t.via.map(|v| RoutedVia { via: v, at: t.at }))
                 .collect();
-            routes.push(RoutedNet {
-                wires: Vec::new(),
-                vias,
-            });
+            // A net that starts again keeps its held metal.
+            let mut wires = Vec::new();
+            if let Some(h) = input.held.of(net.id) {
+                wires.extend(h.route.wires.iter().copied());
+                vias.extend(h.route.vias.iter().copied());
+                vias.sort_unstable();
+                vias.dedup();
+            }
+            routes.push(RoutedNet { wires, vias });
             continue;
         }
         let now: &[Terminal] = if terms[k].is_empty() {

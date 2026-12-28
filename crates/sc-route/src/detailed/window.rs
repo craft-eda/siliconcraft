@@ -915,6 +915,7 @@ pub(super) fn mark_engine(
     engine: &Engine,
     q: Rect,
     movable: Option<&[u32]>,
+    held: &super::held::Held,
 ) {
     // What a polygon is to a net other than its own: supply wiring is blocked (as in the
     // reference), a pin (a fixed shape of a net) is priced as a fixed shape, other metal as the
@@ -934,7 +935,19 @@ pub(super) fn mark_engine(
                     .any(|&s| engine.shapes[s as usize].class == c)
             };
             let member = movable.is_none_or(|m| m.binary_search(&n).is_ok());
-            if class(Class::Special) {
+            // Held metal (a hop of the antenna repair) is a fixed shape of its net: the repair
+            // never rips it, so a net that meets it routes around it.
+            let is_held = !held.is_empty()
+                && held.of(n).is_some_and(|h| {
+                    !poly.shapes.is_empty()
+                        && poly.shapes.iter().all(|&s| {
+                            let sh = &engine.shapes[s as usize];
+                            h.shape(sh.layer, sh.rect)
+                        })
+                });
+            if is_held && !class(Class::Special) {
+                if member { pin_mark(n) } else { FIXED }
+            } else if class(Class::Special) {
                 // A supply segment is blocked for every other net.
                 supply_mark(n)
             } else if class(Class::SpecialVia) || class(Class::Fixed) {
@@ -3438,6 +3451,7 @@ mod tests {
         let tracks: Vec<i32> = (0..10).map(|k| 100 + 200 * k).collect();
         let pad = rect(-50, -50, 50, 50);
         let input = DetailedInput {
+            held: crate::detailed::held::Held::default(),
             xs: fix.xs.clone(),
             ys: fix.xs.clone(),
             pin_layers: Vec::new(),
