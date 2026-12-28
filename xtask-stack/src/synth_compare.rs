@@ -1,15 +1,16 @@
 //! `cargo xtask bench synth-compare`: our synthesis against the Yosys and ABC reference script
 //! (`bench/reference/synth.ys`) on the designs of issue 1205, at the same clock period.
 //!
-//! Ours is the corpus flow (`synth::run`) (full buffering, `--signoff` to keep the written
-//! netlist), the reference is the script filled from `bench/reference/synth.toml` (the same
-//! `read_slang` options as the package, `abc -D <period>`). Each netlist is then judged by the same
-//! measures: the Liberty area of its cells (`synth_area::design_totals`, every module instance
-//! counted) and, from one timer (`OpenSTA`, no wires) with one constraint text, the delay of the
-//! critical setup path. The constraint text is the corpus constraint file of the variant with the
-//! driving cell and the output load of the reference script (`library.sky130_hd.driving_cell` and
-//! `load_ff` of `bench/reference/synth.toml`), the clock periods at `timing::CLOCK_PERIOD` and the
-//! io delays 0, so the delay is the logic delay of the path (as the corpus timing columns).
+//! Ours is the corpus flow (`synth::run`, full buffering by default, with the sign-off files kept
+//! for the written netlist), the reference is the script filled from `bench/reference/synth.toml`
+//! (the same `read_slang` options as the package, `abc -D <period>`). Each netlist is then judged
+//! by the same measures: the Liberty area of its cells (`synth_area::design_totals`, every module
+//! instance counted) and, from one timer (`OpenSTA`, no wires) with one constraint text, the delay
+//! of the critical setup path. The constraint text is the corpus constraint file of the variant
+//! with the driving cell and the output load of the reference script
+//! (`library.sky130_hd.driving_cell` and `load_ff` of `bench/reference/synth.toml`), the clock
+//! periods at `timing::CLOCK_PERIOD` and the io delays 0, so the delay is the logic delay of the
+//! path (as the corpus timing columns).
 //!
 //! A design with memory macros keeps them as black boxes on both sides; the macros of the
 //! reference netlist are renamed to the view cell that our flow instantiates, so both netlists
