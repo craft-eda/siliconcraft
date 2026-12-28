@@ -191,8 +191,8 @@ fn reads_mappings_as_the_reference_checker() {
 /// over earlier variables only: a use before the definition, a cycle and a literal of a
 /// variable that does not exist are each refused, with the reason in the message.
 #[test]
-fn extra_gate_definitions_are_acyclic_and_defined_before_use() {
-    // Input 2, latch 4; gate 6 = 2 & 4 and the extra gate 8 = 6 & !2 are in order.
+fn a_gate_reads_smaller_variables_only() {
+    // Input 2, latch 4; gate 6 = 2 & 4 and gate 8 = 6 & !2 are in order.
     let ok = rd(b"aag 4 1 1 0 2 1\n2\n4 4 0\n8\n6 2 4\n8 6 3\n").unwrap();
     assert_eq!(ok.ands, vec![[2, 4], [6, 3]]);
     let not_smaller = |text: &[u8]| match rd(text) {
