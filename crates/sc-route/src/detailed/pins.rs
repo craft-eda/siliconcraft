@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_core::geom::{Point, Rect};
 
 use super::graph::{
-    EMPTY, Kit, PIN_SHORT, PIN_SPACE, WindowGraph, is_block, is_fixed, pad_gaps, slot,
+    EMPTY, Kit, PIN_SHORT, PIN_SPACE, PadGaps, WindowGraph, is_block, is_fixed, pad_gaps, slot,
 };
 use super::window::via_pad;
 use super::{DetailedInput, Terminal};
@@ -310,10 +310,11 @@ impl WindowGraph {
                     let horizontal = kit.tech.layers[l].horizontal;
                     pad_gaps(kit.tech, l, horizontal, pad.rect, rect)
                 });
-                let (sx, sy) = gaps.map_or((bound, bound), |g| g.most());
+                let (sx, sy) = gaps.as_ref().map_or((bound, bound), PadGaps::most);
                 let gap_x = (rect.lo.x - p.hi.x).max(p.lo.x - rect.hi.x);
                 let gap_y = (rect.lo.y - p.hi.y).max(p.lo.y - rect.hi.y);
-                let near = gap_x < sx && gap_y < sy && gaps.is_none_or(|g| g.holds(gap_x, gap_y));
+                let near =
+                    gap_x < sx && gap_y < sy && gaps.as_ref().is_none_or(|g| g.holds(gap_x, gap_y));
                 if !near {
                     continue;
                 }

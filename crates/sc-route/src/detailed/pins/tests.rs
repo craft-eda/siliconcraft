@@ -473,3 +473,37 @@ fn a_spacing_table_marks_a_pin_node_on_the_axis_it_is_for() {
         assert_eq!(g.marks.pin[k].space, 7, "lib {lib}");
     }
 }
+
+#[test]
+fn a_spacing_table_leaves_a_pin_node_at_an_exact_gap_unmarked() {
+    use sc_db::library::{
+        RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
+    };
+    // 300 across the wires of `m1`, or exactly 200.
+    let table = RoutingSpacingTable {
+        wrong_direction: false,
+        same_mask: false,
+        except_eol: None,
+        kind: RoutingTableKind::DirectionalSpanLength(SpanLengthTable {
+            exact_span_lengths: Vec::new(),
+            prl: vec![0],
+            rows: vec![SpanLengthRow {
+                span_length: 0,
+                allowance: Some(SpanAllowance::Exact(200)),
+                exact_self: None,
+                eol: None,
+                spacing: vec![300],
+            }],
+        }),
+    };
+    let t = tech_with(|r| r[2].routing_spacing_tables = vec![table.clone()]);
+    let i = input();
+    let kit = kit(&t, &i);
+    // The pads are 450..550 about the point; `m1` is horizontal.
+    for (gap, marked) in [(199, true), (200, false), (201, true), (300, false)] {
+        let mut g = graph(&kit);
+        let k = g.add_pin(&kit, &i, 1, &term(500, 500)).unwrap() as usize;
+        g.mark_pins(&kit, 2, rect(450, 550 + gap, 550, 650 + gap), 7, false);
+        assert_eq!(g.marks.pin[k].space == 7, marked, "gap {gap}");
+    }
+}

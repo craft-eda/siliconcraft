@@ -28,9 +28,11 @@
     reason = "the notation of the graph: layers, lines, coordinates, states; indexes below 2^31 inside one window"
 )]
 
+use std::cell::Cell;
+
 use sc_core::geom::{Point, Rect};
 use sc_drc::Tech;
-use sc_drc::rules::{Axis, SpacingPair};
+use sc_drc::rules::{Axis, FacingEdge, SpacingPair};
 
 /// The most nodes of a window: node indexes of a search stay below 2^31, and the arrays
 /// of a window stay small enough to allocate per thread.
@@ -952,8 +954,14 @@ impl WindowGraph {
         let hw = info.width / 2;
         let side = kit.tech.classic_spacing(lib, w, rmin, r_along, true) as i32;
         let end = kit.tech.classic_spacing(lib, w, rmin, 0, true) as i32;
-        // A wire of the grid beside `rect` and in front of it; neither has a known length.
+        // A wire of the grid beside `rect` and in front of it; neither has a known length. The
+        // end of the wire is a line end, its side is not known to be one; each side of `rect`
+        // is read as a whole edge.
         let wire = Beside {
+            edge: [
+                [FacingEdge::Unknown, line_end(r_along)],
+                [line_end(w), line_end(r_across)],
+            ],
             width: [w, rmin],
             across: [Some(w), Some(r_across)],
             along: [None, None],
@@ -1111,6 +1119,10 @@ impl WindowGraph {
             let side = kit.tech.classic_spacing(lib, w, rmin, run, true) as i32;
             // The step can go on over more lines: its length across them is not known.
             let step = Beside {
+                edge: [
+                    [line_end(w), line_end(i64::from(bh - bl))],
+                    [FacingEdge::Unknown, line_end(r_across)],
+                ],
                 width: [w, rmin],
                 across: [None, Some(r_across)],
                 along: [Some(w), None],
@@ -1195,16 +1207,33 @@ pub(crate) struct Beside {
     /// The longest run length the pair can have: at a gap across the wires, and at a gap
     /// along them.
     pub run: [Option<i64>; 2],
+    /// The edge of each shape that faces the other: across a gap across the wires, and across
+    /// a gap along them.
+    pub edge: [[FacingEdge; 2]; 2],
+}
+
+/// A whole edge of a shape, `length` long, between two convex corners.
+pub(crate) fn line_end(length: i64) -> FacingEdge {
+    FacingEdge::LineEnd(length)
 }
 
 /// What the `LEF58_SPACINGTABLE` tables of a layer ask the router to keep free between two
 /// shapes: a region of the gap across the wires and the gap along them. A gap below 1 is an
 /// overlap or a touch along that axis.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct TableGaps {
-    /// The gap across the wires between shapes that are not apart along them.
+#[derive(Clone, Debug)]
+pub(crate) struct TableGaps<'t> {
+    tech: &'t Tech,
+    lib: usize,
+    /// The pair asked about for a gap across the wires, without the gap.
+    side: SpacingPair,
+    /// The same for a gap along them.
+    end: SpacingPair,
+    /// The last answer of [`TableGaps::beside`], by its gap: a long shape asks the same for
+    /// every step beside it.
+    last: Cell<(i32, bool)>,
+    /// The largest gap across the wires that shapes not apart along them may need.
     across: i32,
-    /// The gap along the wires between shapes that are not apart across them.
+    /// The same along the wires.
     along: i32,
     /// The distance between shapes apart along both axes.
     corner: i64,
@@ -1213,13 +1242,44 @@ pub(crate) struct TableGaps {
     windows: [[i32; 2]; 2],
 }
 
-impl TableGaps {
+impl TableGaps<'_> {
+    /// Whether shapes that are not apart along the wires are too close at the gap `across`
+    /// them, above 0. The query is asked about this gap, so a gap that the tables allow
+    /// exactly is legal although a larger one is not.
+    pub fn beside(&self, across: i32) -> bool {
+        if across >= self.across {
+            return false;
+        }
+        let (gap, held) = self.last.get();
+        if gap == across {
+            return held;
+        }
+        let held = self.at_gap(&self.side, across);
+        self.last.set((across, held));
+        held
+    }
+
+    /// Whether shapes that are not apart across the wires are too close at the gap `along`
+    /// them, above 0.
+    pub fn ahead(&self, along: i32) -> bool {
+        along < self.along && self.at_gap(&self.end, along)
+    }
+
+    fn at_gap(&self, q: &SpacingPair, gap: i32) -> bool {
+        let q = SpacingPair {
+            gap: Some(i64::from(gap)),
+            ..*q
+        };
+        let need = self.tech.table_spacing(self.lib, &q);
+        need.is_some_and(|r| i64::from(gap) < r.largest())
+    }
+
     /// Whether the gaps `across` and `along` are too small.
     pub fn holds(&self, across: i32, along: i32) -> bool {
         match (across > 0, along > 0) {
             (false, false) => self.across > 0 || self.along > 0,
-            (true, false) => across < self.across,
-            (false, true) => along < self.along,
+            (true, false) => self.beside(across),
+            (false, true) => self.ahead(along),
             (true, true) => along < self.corner_along(across),
         }
     }
@@ -1260,6 +1320,7 @@ impl TableGaps {
     }
 
     /// The gap across the wires that shapes not apart along them keep.
+    #[cfg(test)]
     pub fn across(&self) -> i32 {
         self.across
     }
@@ -1267,23 +1328,23 @@ impl TableGaps {
 
 /// The spacing of a mark: the rectangle of gaps `[across, along]` of the classic rules, and the
 /// region of the tables of the layer.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Keep {
+#[derive(Clone, Debug)]
+pub(crate) struct Keep<'t> {
     pub classic: [i32; 2],
-    pub tables: Option<TableGaps>,
+    pub tables: Option<TableGaps<'t>>,
 }
 
-impl Keep {
+impl Keep<'_> {
     /// The gaps across and along the wires from which nothing is marked.
     pub fn most(&self) -> [i32; 2] {
-        let t = self.tables.map_or([0, 0], |t| t.most());
+        let t = self.tables.as_ref().map_or([0, 0], TableGaps::most);
         [self.classic[0].max(t[0]), self.classic[1].max(t[1])]
     }
 
     /// Whether gaps inside [`Keep::most`] are too small. Without tables all of them are.
     #[inline]
     pub fn holds(&self, across: i32, along: i32) -> bool {
-        self.tables.is_none_or(|t| {
+        self.tables.as_ref().is_none_or(|t| {
             (across < self.classic[0] && along < self.classic[1]) || t.holds(across, along)
         })
     }
@@ -1293,28 +1354,40 @@ impl Keep {
 /// two shapes of `b`. `None` when the layer has no table. Each gap comes from the table of its
 /// own axis. Shapes apart along both axes have a run length below 0 on both: they keep the
 /// distance that either axis asks for, and the windows of a negative run length.
-pub(crate) fn table_gaps(
-    tech: &Tech,
+pub(crate) fn table_gaps<'t>(
+    tech: &'t Tech,
     lib: usize,
     horizontal: bool,
     b: &Beside,
-) -> Option<TableGaps> {
+) -> Option<TableGaps<'t>> {
     let along = Axis::along(horizontal);
-    let at = |axis: Axis, run: Option<i64>| {
-        let span = if axis == along { b.along } else { b.across };
-        let q = SpacingPair {
+    let pair = |axis: Axis, run: Option<i64>| {
+        let (span, edge) = if axis == along {
+            (b.along, b.edge[1])
+        } else {
+            (b.across, b.edge[0])
+        };
+        SpacingPair {
             span,
             run,
+            edge,
             ..SpacingPair::unknown(axis, b.width[0], b.width[1])
-        };
-        tech.table_spacing(lib, &q)
+        }
     };
+    let side = pair(along.other(), b.run[0]);
+    let end = pair(along, b.run[1]);
+    let at = |axis: Axis, run: Option<i64>| tech.table_spacing(lib, &pair(axis, run));
     let dbu = |g: i64| i32::try_from(g).unwrap_or(i32::MAX);
-    let across_gap = at(along.other(), b.run[0])?.largest();
-    let along_gap = at(along, b.run[1])?.largest();
+    let across_gap = tech.table_spacing(lib, &side)?.largest();
+    let along_gap = tech.table_spacing(lib, &end)?.largest();
     let (cross, run) = (at(along.other(), Some(-1))?, at(along, Some(-1))?);
     let window = tech.maxxy_reach(lib);
     Some(TableGaps {
+        tech,
+        lib,
+        side,
+        end,
+        last: Cell::new((0, false)),
         across: dbu(across_gap),
         along: dbu(along_gap),
         corner: cross.euclid.max(run.euclid),
@@ -1323,13 +1396,12 @@ pub(crate) fn table_gaps(
 }
 
 /// The gaps along x and along y that a via pad keeps free to a shape.
-#[derive(Clone, Copy)]
-pub(crate) struct PadGaps {
-    keep: Keep,
+pub(crate) struct PadGaps<'t> {
+    keep: Keep<'t>,
     horizontal: bool,
 }
 
-impl PadGaps {
+impl PadGaps<'_> {
     /// The gaps along x and along y from which nothing is marked.
     pub fn most(&self) -> (i32, i32) {
         let [across, along] = self.keep.most();
@@ -1359,7 +1431,7 @@ pub(crate) fn pad_gaps(
     horizontal: bool,
     pad: Rect,
     rect: Rect,
-) -> PadGaps {
+) -> PadGaps<'_> {
     let pw = pad.width().min(pad.height());
     let rw = rect.width().min(rect.height());
     let s = tech.classic_spacing(lib, pw, rw, 0, true) as i32;
@@ -1372,6 +1444,10 @@ pub(crate) fn pad_gaps(
     };
     let ((pad_across, _), (across, along)) = (extents(pad), extents(rect));
     let pair = Beside {
+        edge: [
+            [FacingEdge::Unknown, line_end(along)],
+            [line_end(pad_across), line_end(across)],
+        ],
         width: [pw, rw],
         across: [Some(pad_across), Some(across)],
         along: [None, None],
@@ -1806,6 +1882,102 @@ mod tests {
         assert!(step_marked(&t, at(299, 49)));
         assert!(!step_marked(&t, at(299, 50)));
         assert!(!step_marked(&t, at(300, 49)));
+    }
+
+    /// A `DIRECTIONALSPANLENGTH` table of one row above the span length 0: 400 between shapes
+    /// with a parallel run, but for what `set` changes.
+    fn one_row(
+        set: impl FnOnce(&mut sc_db::library::SpanLengthTable),
+    ) -> sc_db::library::RoutingSpacingTable {
+        use sc_db::library::{
+            RoutingSpacingTable, RoutingTableKind, SpanLengthRow, SpanLengthTable,
+        };
+        let mut t = SpanLengthTable {
+            exact_span_lengths: Vec::new(),
+            prl: vec![0],
+            rows: vec![SpanLengthRow {
+                span_length: 0,
+                allowance: None,
+                exact_self: None,
+                eol: None,
+                spacing: vec![400],
+            }],
+        };
+        set(&mut t);
+        RoutingSpacingTable {
+            wrong_direction: false,
+            same_mask: false,
+            except_eol: None,
+            kind: RoutingTableKind::DirectionalSpanLength(t),
+        }
+    }
+
+    /// Asserts for gaps beside the wire step that the marks and the checker take exactly the
+    /// gaps of `legal`, tested at each and one DBU about it, from 101 on.
+    fn holes(table: &sc_db::library::RoutingSpacingTable) {
+        // The step is 450..550 across; a long wire of width 100 beside it, `gap` above.
+        let above = |gap: i32| rect(100, 550 + gap, 1100, 650 + gap);
+        for (gap, legal) in [
+            (149, false),
+            (199, false),
+            (200, true),
+            (201, false),
+            (399, false),
+            (400, true),
+        ] {
+            assert_eq!(step_marked(table, above(gap)), !legal, "gap {gap}");
+            let (layers, mut rules) = tech_layers();
+            rules[0].routing_spacing_tables = vec![table.clone()];
+            let tech = Tech::new(&layers, &rules, 1000, 1).0;
+            let found = spacing_violations(tech, rect(100, 450, 1100, 550), above(gap));
+            assert_eq!(found == 0, legal, "checker at gap {gap}");
+        }
+    }
+
+    #[test]
+    fn an_exact_spacing_of_a_row_is_open_and_the_gaps_about_it_are_not() {
+        use sc_db::library::SpanAllowance;
+        holes(&one_row(|t| {
+            t.rows[0].allowance = Some(SpanAllowance::Exact(200));
+        }));
+    }
+
+    #[test]
+    fn an_exact_spacing_of_a_row_to_itself_is_open() {
+        holes(&one_row(|t| t.rows[0].exact_self = Some(200)));
+    }
+
+    #[test]
+    fn an_exact_spacing_between_two_span_lengths_is_open() {
+        use sc_db::library::ExactSpanLength;
+        holes(&one_row(|t| {
+            t.exact_span_lengths = vec![ExactSpanLength {
+                from: 100,
+                to: 100,
+                prl: None,
+                spacing: vec![200],
+            }];
+        }));
+    }
+
+    #[test]
+    fn a_table_that_excepts_a_narrow_line_end_does_not_hold_it_back() {
+        // 300 along the wires, but not for a line end narrower than `eol`. The end of a wire of
+        // width 100 is one for 101 and not for 100.
+        let ahead = rect(750 + 200, 450, 1400, 550);
+        let with = |eol| {
+            let mut t = one_column(true, 0, 300);
+            t.except_eol = Some(eol);
+            t
+        };
+        assert!(!step_marked(&with(101), ahead));
+        assert!(step_marked(&with(100), ahead));
+        // Beside the step the side of a short shape faces it: 100 long, a line end for 101; a
+        // long one is none.
+        let mut t = one_column(false, 0, 300);
+        t.except_eol = Some(101);
+        assert!(!step_marked(&t, rect(550, 700, 650, 800)));
+        assert!(step_marked(&t, rect(500, 700, 700, 800)));
     }
 
     /// The metal spacing violations between two shapes of two nets on `m1`.

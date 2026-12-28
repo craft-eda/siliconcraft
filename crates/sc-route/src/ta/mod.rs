@@ -57,14 +57,14 @@ mod tests;
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_drc::Store;
-use sc_drc::rules::{Axis, CutRule, SpacingPair};
+use sc_drc::rules::{Axis, CutRule, FacingEdge, SpacingPair};
 use sc_kernel::{Job, try_map};
 
 use self::assign::Worker;
 use self::cost::{Bx, Fixed, Kind};
 use self::iroute::Guides;
 use crate::codes::NO_TRACK_IN_GCELL;
-use crate::detailed::graph::{Beside, Kit, TableGaps, table_gaps};
+use crate::detailed::graph::{Beside, Kit, TableGaps, line_end, table_gaps};
 use crate::detailed::prep::{NetGuide, guide_of};
 use crate::detailed::{DetailedInput, DetailedOptions, choose_vias, kit_of};
 
@@ -309,11 +309,19 @@ impl<'a> Shared<'a> {
         length: Option<i32>,
         width: i32,
         other_across: i32,
-    ) -> Option<TableGaps> {
+    ) -> Option<TableGaps<'a>> {
         let h = self.horizontal[l];
         let (low, high) = b.across(h);
         let (left, right) = b.along(h);
+        // Each side of `b` is read as a whole edge; the side of the other shape is not known.
         let pair = Beside {
+            edge: [
+                [line_end(i64::from(right - left)), FacingEdge::Unknown],
+                [
+                    line_end(i64::from(high - low)),
+                    line_end(i64::from(other_across)),
+                ],
+            ],
             width: [i64::from(b.min_dxdy()), i64::from(width)],
             across: [Some(i64::from(high - low)), Some(i64::from(other_across))],
             along: [length.map(i64::from), None],
@@ -337,7 +345,7 @@ impl<'a> Shared<'a> {
     /// The distance a fixed shape blocks wires of layer `l` from (the reference's
     /// `initFixedObjs_calcBloatDist`): the spacing to a wire of default width, and half a width,
     /// with what the tables of the layer add per direction.
-    pub fn bloat_of(&self, l: usize, kind: Kind, b: Bx, h: bool) -> (i32, Option<TableGaps>) {
+    pub fn bloat_of(&self, l: usize, kind: Kind, b: Bx, h: bool) -> (i32, Option<TableGaps<'a>>) {
         let width = self.kit.layers[l].width;
         let obj_width = if kind == Kind::Block {
             width
@@ -355,7 +363,7 @@ impl<'a> Shared<'a> {
     }
 
     /// [`Shared::bloat_of`] for a supply shape and a via pad `pad` of layer `l`.
-    pub fn obs_via_bloat(&self, l: usize, pad: Bx, b: Bx) -> (i32, Option<TableGaps>) {
+    pub fn obs_via_bloat(&self, l: usize, pad: Bx, b: Bx) -> (i32, Option<TableGaps<'a>>) {
         let via_w = pad.min_dxdy();
         let mut bloat = self.spacing(l, b.min_dxdy(), via_w, via_w);
         let h = self.horizontal[l];

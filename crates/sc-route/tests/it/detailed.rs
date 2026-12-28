@@ -2784,3 +2784,95 @@ fn a_large_spacing_along_the_wires_leaves_neighbouring_tracks_to_two_wires() {
     assert_eq!(rows(&r), [(0, vec![(500, 500)]), (0, vec![(700, 700)])]);
     assert_eq!(rules_of(&t, &i, &r), []);
 }
+
+/// A span length table across the wires: 400 between two wires, or exactly 100, the gap of
+/// neighbouring tracks.
+fn exact_neighbour() -> sc_db::library::RoutingSpacingTable {
+    use sc_db::library::{
+        RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
+    };
+    RoutingSpacingTable {
+        wrong_direction: false,
+        same_mask: false,
+        except_eol: None,
+        kind: RoutingTableKind::DirectionalSpanLength(SpanLengthTable {
+            exact_span_lengths: Vec::new(),
+            prl: vec![0],
+            rows: vec![SpanLengthRow {
+                span_length: 0,
+                allowance: Some(SpanAllowance::Exact(100)),
+                exact_self: None,
+                eol: None,
+                spacing: vec![400],
+            }],
+        }),
+    }
+}
+
+#[test]
+fn an_exact_gap_below_the_largest_spacing_is_used() {
+    let t = with_tables(&[exact_neighbour()]);
+    let i = neighbours();
+    let r = pass(&i, &store_of(t.clone(), Vec::new()), &cheap(5));
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(rows(&r), [(0, vec![(500, 500)]), (0, vec![(700, 700)])]);
+    assert_eq!(rules_of(&t, &i, &r), []);
+}
+
+/// Nets along `m1`, the length of the die, one for each track of `ys`.
+fn bus(ys: &[i32]) -> DetailedInput {
+    let nets = (1..)
+        .zip(ys)
+        .map(|(id, &y)| net(id, vec![term(100, y, 0), term(7900, y, 0)]))
+        .collect();
+    input(4, nets)
+}
+
+#[test]
+fn a_bus_on_neighbouring_tracks_stays_straight_under_both_kinds_of_table() {
+    use sc_db::library::{RoutingSpacingTable, RoutingTableKind};
+    let wrong_way = RoutingSpacingTable {
+        wrong_direction: true,
+        same_mask: false,
+        except_eol: None,
+        kind: RoutingTableKind::ParallelRunLength {
+            lengths: vec![0],
+            widths: vec![0],
+            spacing: vec![350],
+            except_within: vec![None],
+        },
+    };
+    // 24 neighbouring tracks, and 6 pairs of neighbours 800 apart: the exact gap of 100 is
+    // for neighbours only, and every other two wires need 400.
+    let dense: Vec<i32> = (0..24).map(|k| 1100 + 200 * k).collect();
+    let pairs: Vec<i32> = (0..12)
+        .map(|k| 1100 + 800 * (k / 2) + 200 * (k % 2))
+        .collect();
+    let kinds = [
+        ("along", wrong_way, dense),
+        ("exact", exact_neighbour(), pairs),
+    ];
+    let mut all = Vec::new();
+    for (name, table, ys) in kinds {
+        let t = with_tables(&[table]);
+        let i = bus(&ys);
+        let r = pass(&i, &store_of(t.clone(), Vec::new()), &cheap(10));
+        let found = rules_of(&t, &i, &r);
+        let count = |rule| found.iter().filter(|v| v.0 == rule).count();
+        let vias: usize = r.routes.iter().map(|n| n.vias.len()).sum();
+        println!(
+            "{name}: {} spacing, {} shorts, {} violations, {vias} vias, {} opens",
+            count(Rule::MetalSpacing),
+            count(Rule::Short),
+            found.len(),
+            r.opens.len()
+        );
+        let straight: Vec<_> = ys.iter().map(|&y| (0, vec![(y, y)])).collect();
+        all.push((name, r.opens.clone(), found, rows(&r), straight));
+    }
+    for (name, opens, found, rows, straight) in all {
+        assert_eq!(opens, Vec::<u32>::new(), "{name}");
+        assert_eq!(found, [], "{name}");
+        assert_eq!(rows, straight, "{name}");
+    }
+}

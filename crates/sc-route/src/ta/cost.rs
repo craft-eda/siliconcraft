@@ -414,7 +414,7 @@ pub(super) enum Slot {
 /// What the table gaps add on a track `d` across from a shape, as the largest gap along the
 /// track that is not legal: beside and about the shape (`near`, from the overlap out), or only
 /// past its ends (`past`, the corner of the region, from a gap of 1).
-fn table_reach(table: Option<TableGaps>, d: i32) -> (Option<i32>, Option<i32>) {
+fn table_reach(table: Option<&TableGaps<'_>>, d: i32) -> (Option<i32>, Option<i32>) {
     let Some(t) = table else {
         return (None, None);
     };
@@ -424,7 +424,7 @@ fn table_reach(table: Option<TableGaps>, d: i32) -> (Option<i32>, Option<i32>) {
         return (near.then(|| (t.along() - 1).max(0)), None);
     }
     let corner = t.corner_along(d) - 1;
-    if d < t.across() {
+    if t.beside(d) {
         (Some(corner.max(0)), None)
     } else {
         (None, (corner > 0).then_some(corner))
@@ -532,7 +532,7 @@ impl Worker<'_> {
         let (low, high) = b.across(h);
         let (left, right) = b.along(h);
         let table = self.sh.table_gaps(l, b, None, width2, width2);
-        let span = bloat.max(table.map_or(0, |t| t.most()[0]));
+        let span = bloat.max(table.as_ref().map_or(0, |t| t.most()[0]));
         let (i1, i2) = self.track_span(l, low - span - hw2 + 1, high + span + hw2 - 1);
         let mut i = i1;
         while i <= i2 {
@@ -546,7 +546,7 @@ impl Worker<'_> {
                 }
                 x
             });
-            let (near, past) = table_reach(table, dy);
+            let (near, past) = table_reach(table.as_ref(), dy);
             let max_x = classic.max(near);
             let slot = Slot::Planar(l);
             let t = (i - 1) as usize;
@@ -605,7 +605,7 @@ impl Worker<'_> {
         let (blo, bhi) = b.across(h);
         let (vlo, vhi) = vb.across(h);
         let table = self.sh.table_gaps(l, b, None, width2, vhi - vlo);
-        let span = bloat.max(table.map_or(0, |t| t.most()[0]));
+        let span = bloat.max(table.as_ref().map_or(0, |t| t.most()[0]));
         let (i1, i2) = self.track_span(follow, blo - span - vhi + 1, bhi + span - vlo - 1);
         let mut i = i1;
         while i <= i2 {
@@ -653,7 +653,7 @@ impl Worker<'_> {
                 }
                 x
             });
-            let (near, past) = table_reach(table, d);
+            let (near, past) = table_reach(table.as_ref(), d);
             let max_x = classic.max(near);
             let (al, ar) = b.along(h);
             let (vl, vr) = vb.along(h);
@@ -858,7 +858,7 @@ impl Worker<'_> {
     pub fn fixed_block(
         &mut self,
         b: Bx,
-        (bloat, table, half): (i32, Option<TableGaps>, i32),
+        (bloat, table, half): (i32, Option<TableGaps<'_>>, i32),
         l: usize,
         net: u32,
         fat: bool,
@@ -869,7 +869,10 @@ impl Worker<'_> {
         let (left, right) = b.along(h);
         let (low, high) = b.across(h);
         // The tables reach further across than the classic bloat.
-        let more = table.map_or(0, |t| t.most()[0] + half - bloat).max(0);
+        let more = table
+            .as_ref()
+            .map_or(0, |t| t.most()[0] + half - bloat)
+            .max(0);
         let (i1, i2) = self.track_span(l, a0 - more, a1 + more);
         let mut i = i1;
         while i <= i2 {
@@ -878,7 +881,7 @@ impl Worker<'_> {
                 .expect("store of a layer of the strip")
                 .tracks[i as usize];
             let classic = (a0 <= tl && tl <= a1).then_some(bloat - half);
-            let (near, past) = table_reach(table, (low - tl).max(tl - high) - half);
+            let (near, past) = table_reach(table.as_ref(), (low - tl).max(tl - high) - half);
             let max_x = classic.max(near);
             let st = self.stores[l]
                 .as_mut()
