@@ -145,7 +145,7 @@ note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.c
 note[OPT0082]: the remap stopped at `opt.remap_timing.rounds` = 4 with the worst slack -79.228 ps, still improving
 note[SYN0934]: the pass `relax_area` made no change: the worst slack of the trial map is -54.7 ps, below 440.0 ps (10.0 % of the clock period of 4400.0 ps)
 note[SYN1201]: module mac: 28 register bits share 1 new clock gates by their enable (q[0], q[1], q[2], q[3], q[4], ...)
-note[SYN1203]: module mac: 24 register bits have no enable, so no gate stops their clock (ra[0], ra[1], ra[2], ra[3], ra[4], ...)
+note[SYN1220]: module mac: 24 register bits have no hold condition (ra[0], ra[1], ra[2], ra[3], ra[4], ...)
 note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
 note[TIM0110]: 82 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
@@ -564,7 +564,7 @@ note[TIM0509]: 104 pins have minimum pulse width checks, which the timer does no
 note[OPT0081]: the worst setup slack under the step model is 617.413 ps: nothing is remapped
 note[SYN0935]: the pass `relax_area` applied the area forms: the worst slack of the trial map is 617.4 ps (10.29 % of the clock period of 6000.0 ps), 0 adder regions ended, 1463 AND rows before and 1463 after
 note[SYN1201]: module mac: 28 register bits share 1 new clock gates by their enable (q[0], q[1], q[2], q[3], q[4], ...)
-note[SYN1203]: module mac: 24 register bits have no enable, so no gate stops their clock (ra[0], ra[1], ra[2], ra[3], ra[4], ...)
+note[SYN1220]: module mac: 24 register bits have no hold condition (ra[0], ra[1], ra[2], ra[3], ra[4], ...)
 note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
 note[TIM0110]: 82 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
@@ -729,7 +729,7 @@ note[SYN0465]: no measured timer error for the model `m1`: the epsilon of `map.c
 note[OPT0082]: the remap stopped at `opt.remap_timing.rounds` = 4 with the worst slack -371.012 ps, still improving
 note[SYN0934]: the pass `relax_area` made no change: the worst slack of the trial map is -342.2 ps, below 400.0 ps (10.0 % of the clock period of 4000.0 ps)
 note[SYN1201]: module mac: 28 register bits share 1 new clock gates by their enable (q[0], q[1], q[2], q[3], q[4], ...)
-note[SYN1203]: module mac: 24 register bits have no enable, so no gate stops their clock (ra[0], ra[1], ra[2], ra[3], ra[4], ...)
+note[SYN1220]: module mac: 24 register bits have no hold condition (ra[0], ra[1], ra[2], ra[3], ra[4], ...)
 note[TIM0307]: gain mode uses `sky130_fd_sc_hd__buf_1` as the reference buffer: the smallest buffer by area
 note[TIM0110]: 82 asynchronous preset and clear arcs are not timed because `timing.preset_clear_arcs` is false; first: `q_reg[0]/RESET_B` to `q_reg[0]/Q`
 note[TIM0209]: 1 input ports have neither a driving cell nor an input transition for every edge and analysis kind; their slew is 0 (first: clk)
