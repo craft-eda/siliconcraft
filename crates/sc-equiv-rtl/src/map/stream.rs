@@ -354,8 +354,7 @@ fn two_state_constant(
     at: &Node,
 ) -> R<SigId> {
     let Some(value) = ctx.fold(s) else {
-        computed(ctx, s, parts, at)?;
-        return Ok(s);
+        return computed(ctx, s, parts, at);
     };
     if value.is_two_valued() {
         return Ok(s);
@@ -379,18 +378,31 @@ fn two_state_constant(
     ctx.constant(Bits4::new(bits))
 }
 
-/// Notes the conversions of the value `s`, which is no constant, for the parts `parts` as in
+/// The value `s`, which is no constant, with the conversions for the parts `parts` as in
 /// [`two_state_constant`]: a part of a two-state type is one ([`ExprCtx::end_drive`]).
-fn computed(ctx: &mut ExprCtx<'_>, s: SigId, parts: &[(u32, bool)], at: &Node) -> R<()> {
-    let mut hi = ctx.width(s);
+fn computed(ctx: &mut ExprCtx<'_>, s: SigId, parts: &[(u32, bool)], at: &Node) -> R<SigId> {
+    let total = ctx.width(s);
+    let mut hi = total;
+    let mut pieces = Vec::with_capacity(parts.len());
+    let mut is_cut = false;
     for &(width, four_state) in parts {
         hi -= width;
-        if !four_state && !ctx.is_defined(s) {
-            let piece = ctx.emit(Op::Slice { lo: hi, width }, &[s], width)?;
-            ctx.end_drive(piece, at);
+        let mut piece = s;
+        if width != total {
+            piece = ctx.emit(Op::Slice { lo: hi, width }, &[s], width)?;
         }
+        let mut value = piece;
+        if !four_state {
+            value = ctx.end_drive(piece, at)?;
+        }
+        is_cut |= value != piece;
+        pieces.push(value);
     }
-    Ok(())
+    match pieces[..] {
+        _ if !is_cut => Ok(s),
+        [one] => Ok(one),
+        _ => ctx.emit(Op::Concat, &pieces, total),
+    }
 }
 
 /// The seeded fault: the zeros of a wider target are on the left of the stream.

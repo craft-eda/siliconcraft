@@ -2383,6 +2383,30 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
     }
 }
 
+/// The value of the input port `port` of an instance that connects nothing to it. A net floats
+/// (6.5, 6.6.1), and one of a two-state type has no z (6.11.2), so it is x without the missing drive. A
+/// variable has the default initial value of its type (23.3.3.2; Table 6-7).
+fn unconnected(bm: &mut BodyMap<'_>, port: &PortRec) -> R<SigId> {
+    // A member of an interface port has no symbol of its own; it is a net.
+    let ast = bm.ctx.ast;
+    let symbol = ast.node(port.symbol).ok();
+    let four_state = match symbol {
+        Some(n) => bm.ctx.type_of(n)?.four_state,
+        None => true,
+    };
+    if symbol.is_some_and(|n| n.kind == "Variable") {
+        let site = crate::map::expr::ZeroSite::Undriven;
+        let bit = crate::map::expr::start_bit(bm.ctx.rules, four_state, site);
+        return bm.ctx.constant(Bits4::repeat(bit, port.width));
+    }
+    let net = bm.floating(port.width)?;
+    if four_state {
+        return Ok(net);
+    }
+    let zeros = bm.ctx.constant(Bits4::repeat(Bit4::Zero, port.width))?;
+    bm.ctx.emit(Op::Or, &[net, zeros], port.width)
+}
+
 #[allow(clippy::too_many_lines, reason = "one case for each kind of item")]
 fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()> {
     let ast = bm.ctx.ast;
@@ -2533,9 +2557,9 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                             s
                         }
                         ConnWork::In(None) => {
-                            // An unconnected input net floats (6.5, 6.6.1).
-                            info.defined_in[start] = false;
-                            bm.floating(port.width)?
+                            let s = unconnected(bm, port)?;
+                            info.defined_in[start] &= bm.ctx.is_defined(s);
+                            s
                         }
                         ConnWork::Out(connection) => {
                             let (s, full) = if let Some(g) = port.group {
@@ -2809,12 +2833,28 @@ pub(crate) fn map_design(
     opts: MapOptions,
 ) -> R<(Model, Vec<Diagnostic>, Facts)> {
     let locate = |d| crate::ast::locate(&ast.files, d);
-    let mut mapped = map_design_inner(ast, top, cells, rules, opts, false).map_err(locate)?;
-    // A design with three-state drivers is mapped again with a record of its conversions to
-    // two-state types: which nets carry a drive shows only in the whole design.
-    let nodes = |m: &Module| m.nodes.iter().any(|n| matches!(n.op, Op::Tristate { .. }));
+    let mut cuts = BTreeMap::new();
+    let map = |records, cuts: &BTreeMap<_, _>| {
+        map_design_inner(ast, top, cells, rules, opts, (records, cuts)).map_err(locate)
+    };
+    let mut mapped = map(false, &cuts)?;
+    // A design with nets that can be without a drive is mapped again with a record of its
+    // conversions to two-state types: which nets these are shows only in the whole design. The
+    // conversions of a net that nothing drives then end the missing drive, in a mapping of its own.
+    let is_net = |n: &ModelNode| matches!(n.op, Op::Tristate { .. } | Op::Undriven);
+    let nodes = |m: &Module| m.nodes.iter().any(is_net);
     if mapped.converts && mapped.model.modules.iter().any(nodes) {
-        mapped = map_design_inner(ast, top, cells, rules, opts, true).map_err(locate)?;
+        mapped = map(true, &cuts)?;
+        if !mapped.cuts.is_empty() {
+            cuts = std::mem::take(&mut mapped.cuts);
+            mapped = map(true, &cuts)?;
+            if !mapped.cuts.is_empty() {
+                return Err(internal(
+                    "the conversions of nets without a driver are not the same in two mappings"
+                        .to_owned(),
+                ));
+            }
+        }
     }
     Ok((mapped.model, mapped.notes, mapped.facts))
 }
@@ -2826,6 +2866,8 @@ struct Mapped {
     facts: Facts,
     /// Whether a value that may be x was converted to a two-state type.
     converts: bool,
+    /// The bits of the recorded conversions that carry a missing drive, by module.
+    cuts: BTreeMap<u32, crate::map::floats::Cuts>,
 }
 
 fn map_design_inner(
@@ -2834,7 +2876,7 @@ fn map_design_inner(
     cells: Option<&CellLib>,
     rules: Rules,
     opts: MapOptions,
-    three_state: bool,
+    (records, cuts): (bool, &BTreeMap<u32, crate::map::floats::Cuts>),
 ) -> R<Mapped> {
     let (top_body, ifaces) = top_instance(ast, top)?;
     let mut d = Disc {
@@ -2875,23 +2917,25 @@ fn map_design_inner(
         let Some(mut bm) = d.bms[i].take() else {
             continue;
         };
-        bm.ctx.three_state = three_state;
+        let number = u32::try_from(i).unwrap_or(u32::MAX);
+        bm.ctx.records = records;
+        bm.ctx.cuts = cuts.get(&number).cloned().unwrap_or_default();
         map_body(&mut bm, &mut d.infos, i, cells, rules, opts)?;
-        converts |= bm.ctx.converts;
+        converts |= bm.ctx.conversions > 0;
         let converted = std::mem::take(&mut bm.ctx.converted);
         notes.append(&mut bm.ctx.notes);
         let raw = std::mem::take(&mut bm.ctx.facts);
         facts.walk_visits += bm.ctx.fact_walk_visits;
         let wires = crate::map::wires::finish(&mut bm.ctx);
         if !wires.is_empty() {
-            model_wires.insert(u32::try_from(i).unwrap_or(u32::MAX), wires);
+            model_wires.insert(number, wires);
         }
         let mut module = bm.ctx.module;
         facts.modules[i] = crate::map::facts::resolve(&module, raw, &mut counts);
         module.ports = model_ports(&d.infos[i]);
-        if three_state {
+        if records {
             let body = crate::map::floats::Body::new(&module, &converted);
-            bodies.insert(u32::try_from(i).unwrap_or(u32::MAX), body);
+            bodies.insert(number, body);
         }
         crate::map::compact::run(&mut module)?;
         modules[i] = Some(module);
@@ -2909,7 +2953,13 @@ fn map_design_inner(
             "a module body instantiates itself",
         )));
     }
-    crate::map::floats::check(&bodies)?;
+    let cuts = crate::map::floats::check(&bodies)?;
+    #[cfg(feature = "mutation-controls")]
+    let cuts = if rules.mutation() == Some(sc_equiv_model::rules::Mutation::ConversionKeepsDrive) {
+        BTreeMap::new()
+    } else {
+        cuts
+    };
     let model = Model {
         modules: modules.into_iter().flatten().collect(),
         top: ModuleId(0),
@@ -2924,6 +2974,7 @@ fn map_design_inner(
             ..facts
         },
         converts,
+        cuts,
     })
 }
 

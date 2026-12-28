@@ -26,7 +26,14 @@ Each driver is a piece of the bits of its net. On a net the pieces of drivers ma
 
 A plain piece that overlaps a driver is resolved too, so the model raises `EQV0333`. Two plain pieces still overlap with `EQV0112`, and so do two pieces of a variable. The output connections of instances are plain pieces: a bus that several instances drive through their ports is `EQV0112`.
 
-A variable or a net that copies a net keeps the drive: the continuous assignment and the port connection are plain copies, which the model follows.
+A four-state variable or a net that copies a net keeps the drive: the continuous assignment and the port connection are plain copies, which the model follows.
+
+## Two-state types
+
+A conversion to a two-state type gives 0 for a z (IEEE 1800-2023 6.11.2, p. 110), so a two-state variable always drives its value. The conversion itself is the identity of the model, so `map::floats` finds, through the whole hierarchy, which nets without a drive reach one:
+
+- A net of a three-state driver that is converted is `EQV0134`: the value is a 0 where the net is released, and no copy of the net.
+- A bit that nothing drives stays x (it has no value that the identity would get wrong) and goes through an operator that ends the missing drive. An output of a two-state type that reads such a bit is compared by its value only, and the value is x, so a netlist may drive either value there. The design is mapped a second time to find these bits, and a third time with the operators, only when it has such a net and a conversion.
 
 ## Strengths
 

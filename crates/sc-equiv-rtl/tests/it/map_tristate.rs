@@ -15,9 +15,9 @@ use std::collections::BTreeMap;
 
 use sc_equiv_model::aig::{Aig, AigBuilder, Init, Trace, eval};
 use sc_equiv_model::blast::{self, Encoding, XLit};
-use sc_equiv_model::ir::{Dir, Model, Module, Op};
+use sc_equiv_model::ir::{Bit4, Bits4, Dir, Model, Module, Op};
 use sc_equiv_model::miter::{MiterSpec, build};
-use sc_equiv_model::rules::Rules;
+use sc_equiv_model::rules::{Mutation, Rules};
 use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::verify::verify;
 use sc_equiv_rtl::codes::{EQV0134, EQV0138};
@@ -37,6 +37,39 @@ fn bytes(name: &str) -> Vec<u8> {
 fn map(name: &str) -> Result<Model, Vec<Diagnostic>> {
     let (ast, _) = read(&bytes(name)).unwrap();
     sc_equiv_rtl::map::map(&ast, name, None, &Rules::exact())
+}
+
+/// The compared bits that differ between the design `name`, mapped with `rules`, and a netlist that
+/// drives each output bit to 0, in the first step with the inputs 0.
+fn differs_from_driven_zeros(name: &str, rules: &Rules) -> Vec<String> {
+    let (ast, _) = read(&bytes(name)).unwrap();
+    let gold = sc_equiv_rtl::map::map(&ast, name, None, rules).unwrap();
+    verify(&gold).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+    let mut imp = top(&gold).clone();
+    imp.nodes.clear();
+    imp.insts.clear();
+    for p in imp.ports.iter().filter(|p| p.dir == Dir::Out) {
+        imp.nodes.push(sc_equiv_model::ir::Node {
+            op: Op::Const(Bits4::repeat(Bit4::Zero, imp.sigs[p.sig.index()].width)),
+            args: Vec::new(),
+            out: p.sig,
+        });
+    }
+    let used: Vec<_> = { imp.nodes.iter().map(|n| n.out) }
+        .chain(imp.ports.iter().map(|p| p.sig))
+        .collect();
+    for (k, s) in imp.sigs.iter_mut().enumerate() {
+        if !used.iter().any(|u| u.index() == k) {
+            s.name = None;
+        }
+    }
+    let imp = Model {
+        modules: vec![imp],
+        top: sc_equiv_model::ir::ModuleId(0),
+        wires: BTreeMap::new(),
+    };
+    let mm = build(&gold, &imp, &none(), &Rules::exact()).unwrap();
+    fired(&mm.model, &[])
 }
 
 fn ok(name: &str) -> Model {
@@ -482,4 +515,44 @@ fn the_drive_of_a_net_does_not_pass_a_conditional() {
     let m = ok("undriven_partial");
     let mm = build(&m, &m, &none(), &Rules::exact()).unwrap();
     assert!(!bads(&mm.model).iter().any(|b| b.ends_with(".en")));
+}
+
+/// A bit of a net that nothing drives is x in a two-state variable and the variable drives its value
+/// (IEEE 1800-2023 6.11.2): through a block, for some bits of a net, through an unconnected port of an
+/// instance and in a concatenation as a target. The four-state copies keep the missing drive.
+#[test]
+fn a_two_state_variable_has_no_missing_drive() {
+    let exact = Rules::exact();
+    let got = differs_from_driven_zeros("undriven_two_state", &exact);
+    assert_eq!(got, ["y_four.en", "y_copy.en"]);
+    let m = ok("undriven_two_state");
+    let v = crate::map_array::run_flat(&m, &[("a", "1")]);
+    let of = |n: &str| v[n].as_str();
+    assert_eq!(
+        [of("y_var"), of("y_part"), of("y_port")],
+        ["xx", "x1", "xx"]
+    );
+    assert_eq!([of("y_two"), of("y_four"), of("y_copy")], ["x", "x", "x"]);
+}
+
+#[test]
+fn mutation_conversion_keeps_drive_is_caught() {
+    let rules = Rules::mutated(Mutation::ConversionKeepsDrive);
+    let got = differs_from_driven_zeros("undriven_two_state", &rules);
+    assert!(got.contains(&"y_var[0].en".to_owned()), "{got:?}");
+}
+
+/// An input port that nothing is connected to: a variable has the default of its type (IEEE
+/// 1800-2023 23.3.3.2), a net floats, and a net of a two-state type is x with a drive.
+#[test]
+fn an_unconnected_input_port_is_a_net_or_the_default_of_its_type() {
+    let got = differs_from_driven_zeros("undriven_var_port", &Rules::exact());
+    assert_eq!(got, ["yn[0].en", "yn[1].en"]);
+    let m = ok("undriven_var_port");
+    let v = crate::map_array::run_flat(&m, &[]);
+    let of = |n: &str| v[n].as_str();
+    assert_eq!(
+        [of("yb"), of("yv"), of("yl"), of("yn")],
+        ["xx", "00", "xx", "xx"]
+    );
 }

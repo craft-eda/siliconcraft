@@ -364,13 +364,16 @@ pub struct ExprCtx<'a> {
     /// The members of the wires of the body found so far, by wire bit (the node of the port
     /// net and the bit). The body mapping turns them into the wires of the model.
     pub wire_members: BTreeMap<(NodeId, u32), Vec<sc_equiv_model::ir::WireMember>>,
-    /// Whether the design has three-state drivers, so that a conversion to a two-state type must
-    /// not be one of a net that can be z ([`ExprCtx::end_drive`]).
-    pub(crate) three_state: bool,
-    /// Whether a value that may be x was converted to a two-state type.
-    pub(crate) converts: bool,
-    /// These conversions in a design with three-state drivers: the value and the place.
-    pub(crate) converted: Vec<(SigId, String)>,
+    /// Whether the conversions are recorded in `converted`: a design in which a net can be without
+    /// a drive ([`ExprCtx::end_drive`]).
+    pub(crate) records: bool,
+    /// The conversions of a value that may be x to a two-state type found so far, in mapping order.
+    pub(crate) conversions: u32,
+    /// These conversions: the number, the value and the place.
+    pub(crate) converted: Vec<(u32, SigId, String)>,
+    /// The bits of the conversions, by number, that can come from a net nothing drives: ranges
+    /// `[lo, hi)` in increasing order. The conversion ends the missing drive there.
+    pub(crate) cuts: crate::map::floats::Cuts,
 }
 
 impl<'a> ExprCtx<'a> {
@@ -403,9 +406,10 @@ impl<'a> ExprCtx<'a> {
             wire_syms: BTreeMap::new(),
             wire_mode: false,
             wire_members: BTreeMap::new(),
-            three_state: false,
-            converts: false,
+            records: false,
+            conversions: 0,
             converted: Vec::new(),
+            cuts: BTreeMap::new(),
         }
     }
 
@@ -481,18 +485,55 @@ impl<'a> ExprCtx<'a> {
         Ok(out)
     }
 
-    /// Notes that the value `s` is converted to a two-state type at `n`. The conversion is the
-    /// identity on a value with x bits, but a z does not pass it (6.11.2): without the check of
-    /// `crate::map::floats` the variable would carry the drive of a net that can be z.
-    pub(crate) fn end_drive(&mut self, s: SigId, n: &Node) {
+    /// The value `s` converted to a two-state type at `n`. The conversion is the identity on a value
+    /// with x bits, but a z does not pass it (6.11.2): the bits that `crate::map::floats` found to
+    /// come from a net without a driver go through an operator, which keeps the x and ends the
+    /// missing drive. A net that can be z is refused there.
+    pub(crate) fn end_drive(&mut self, s: SigId, n: &Node) -> R<SigId> {
         if self.is_defined(s) {
-            return;
+            return Ok(s);
         }
-        self.converts = true;
-        if self.three_state {
+        let k = self.conversions;
+        self.conversions += 1;
+        let out = match self.cuts.get(&k).cloned() {
+            Some(bits) => self.cut_drive(s, &bits)?,
+            None => s,
+        };
+        if self.records {
             let at = crate::ast::place(&self.ast.files, n);
-            self.converted.push((s, at));
+            self.converted.push((k, out, at));
         }
+        Ok(out)
+    }
+
+    /// The value `s` with an operator on the ranges `cuts` of its bits.
+    fn cut_drive(&mut self, s: SigId, cuts: &[(u32, u32)]) -> R<SigId> {
+        let width = self.width(s);
+        let mut parts = Vec::new();
+        let mut next = 0;
+        for (lo, hi) in cuts.iter().copied().chain([(width, width)]) {
+            for (from, to, is_cut) in [(next, lo, false), (lo, hi, true)] {
+                if from >= to {
+                    continue;
+                }
+                let w = to - from;
+                let mut part = s;
+                if w != width {
+                    part = self.emit(Op::Slice { lo: from, width: w }, &[s], w)?;
+                }
+                if is_cut {
+                    let zeros = self.constant(Bits4::repeat(Bit4::Zero, w))?;
+                    part = self.emit(Op::Or, &[part, zeros], w)?;
+                }
+                parts.push(part);
+            }
+            next = hi;
+        }
+        if let [one] = parts[..] {
+            return Ok(one);
+        }
+        parts.reverse();
+        self.emit(Op::Concat, &parts, width)
     }
 
     fn set_defined(&mut self, s: SigId, defined: bool) {
@@ -2188,9 +2229,11 @@ fn member_access(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         )?
     };
     // A two-state member of a four-state struct or union is converted when it is read (7.2.1).
-    if vt.four_state && !ft.four_state {
-        ctx.end_drive(out, e);
-    }
+    let out = if vt.four_state && !ft.four_state {
+        ctx.end_drive(out, e)?
+    } else {
+        out
+    };
     ctx.expect_width(e, out, ty.width, "the field")
 }
 
@@ -2862,9 +2905,9 @@ fn conversion(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
         None => None,
         Some(_) => return Err(malformed(e, "conversionKind")),
     };
-    let s = map_expr(ctx, operand)?;
+    let mut s = map_expr(ctx, operand)?;
     if from.four_state && !to.four_state {
-        ctx.end_drive(s, e);
+        s = ctx.end_drive(s, e)?;
     }
     let out = if to.width > from.width {
         let signed = if from.signed == to.signed {

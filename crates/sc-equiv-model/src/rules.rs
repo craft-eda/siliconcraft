@@ -132,6 +132,8 @@ pub enum Mutation {
     StreamFillsLeft,
     /// The elements of an array of interfaces are matched with those of the port, or with the instances of an array, from the right. Mapping level.
     IfaceArrayFromRight,
+    /// A two-state variable carries the missing drive of an undriven net that is converted to it. Mapping level.
+    ConversionKeepsDrive,
 }
 
 /// The rule set the blasters apply.
