@@ -13,6 +13,7 @@ mod buffered_reference;
 mod cmd_io_bookshelf;
 mod cmd_io_cell_models;
 mod cmd_io_def;
+mod cmd_io_def_lef_only;
 mod cmd_io_library;
 mod cmd_io_sdc;
 mod cmd_io_verilog;

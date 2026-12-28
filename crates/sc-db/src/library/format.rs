@@ -1447,6 +1447,14 @@ impl Library {
         if let DelayKind::Unit { delay_ps } = self.delay {
             num(delay_ps, format_args!("delay.delay_ps"))?;
         }
+        if self.delay == DelayKind::None
+            && let Some(m) = self.masters.iter().find(|m| !m.arcs.is_empty())
+        {
+            return Err(invalid(format!(
+                "master `{}` has an arc in a library without delay data",
+                m.name
+            )));
+        }
         if let Some(r) = &self.ref_slew {
             num(r.ps, format_args!("ref_slew.ps"))?;
             if r.ps <= 0.0 {
@@ -2374,6 +2382,23 @@ mod tests {
                 field: "delay.delay_ps".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn an_arc_in_a_library_without_delay_data_is_rejected() {
+        let mut l = lib();
+        l.delay = DelayKind::None;
+        let e = encode(&l, [7; 32], &meta()).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("has an arc in a library without delay data"),
+            "{e}"
+        );
+        for m in &mut l.masters {
+            m.arcs.clear();
+        }
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        assert_eq!(decode(&bytes).unwrap().0.delay, DelayKind::None);
     }
 
     #[test]

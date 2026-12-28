@@ -287,6 +287,8 @@ pub enum DelayKind {
         /// The delay of every arc, in ps.
         delay_ps: f64,
     },
+    /// The library has no delay data and its cells have no arc (built from LEF alone).
+    None,
 }
 
 /// The reference slew of a library: the input slew the delay fits are scaled by.

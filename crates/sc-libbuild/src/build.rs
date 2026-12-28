@@ -6,10 +6,13 @@ use std::path::{Path, PathBuf};
 use sc_api::diag::{Diagnostic, Severity};
 use sc_db::library::ArcInterner;
 use sc_db::library::format::{self, Meta};
-use sc_db::library::model::{DelayKind, InputDigest, InputRole, Library};
+use sc_db::library::model::{
+    DelayKind, DesignRules, InputDigest, InputRole, Library, Master, SourceUnits, Thresholds,
+    WireLoads,
+};
 use sc_format::IO0002;
 
-use crate::codes::LB0165;
+use crate::codes::{LB0165, LB0173};
 use crate::ctx::Ctx;
 use crate::fit::{FitKnobs, FitSummary};
 use crate::techrc::TechRc;
@@ -36,6 +39,24 @@ pub struct LibInputs {
     pub cell_lefs: Vec<SourceFile>,
 }
 
+/// The input files of a build: the Liberty files in order (none for a library from LEF alone),
+/// the technology LEF and the cell LEF files.
+struct Files<'a> {
+    liberty: Vec<&'a SourceFile>,
+    tech_lef: &'a SourceFile,
+    cell_lefs: &'a [SourceFile],
+}
+
+impl<'a> Files<'a> {
+    fn of(inputs: &'a LibInputs, more: &'a [SourceFile]) -> Self {
+        Self {
+            liberty: std::iter::once(&inputs.liberty).chain(more).collect(),
+            tech_lef: &inputs.tech_lef,
+            cell_lefs: &inputs.cell_lefs,
+        }
+    }
+}
+
 /// The result of a lib build.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Built {
@@ -58,7 +79,7 @@ pub struct Built {
 
 /// The cell LEF files in hash order: sorted by the blake3 of their bytes, so the order the
 /// files are given in does not matter.
-fn cell_lefs_by_digest(inputs: &LibInputs) -> Vec<(&SourceFile, [u8; 32])> {
+fn cell_lefs_by_digest<'a>(inputs: &Files<'a>) -> Vec<(&'a SourceFile, [u8; 32])> {
     let mut v: Vec<_> = inputs
         .cell_lefs
         .iter()
@@ -71,18 +92,17 @@ fn cell_lefs_by_digest(inputs: &LibInputs) -> Vec<(&SourceFile, [u8; 32])> {
 /// Hashes the inputs in order: the Liberty files in the order given, technology LEF, cell LEFs sorted by digest, then the
 /// fit knob bytes and the tool build id. This is the build cache key.
 fn hash(
-    inputs: &LibInputs,
-    more: &[SourceFile],
+    inputs: &Files<'_>,
     included: &[sc_liberty::OpenedFile],
     knobs: &FitKnobs,
     rc: &TechRc,
     tool_version: &str,
 ) -> [u8; 32] {
-    let mut list: Vec<(InputRole, &[u8])> = vec![(InputRole::Liberty, &inputs.liberty.bytes)];
-    list.extend(
-        more.iter()
-            .map(|f| (InputRole::Liberty, f.bytes.as_slice())),
-    );
+    let mut list: Vec<(InputRole, &[u8])> = inputs
+        .liberty
+        .iter()
+        .map(|f| (InputRole::Liberty, f.bytes.as_slice()))
+        .collect();
     // The files of `include_file` statements, in the order they were opened.
     list.extend(
         included
@@ -269,7 +289,14 @@ pub fn build_multi_vt(
     vt_classes: &[String],
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
-    build_core(inputs, more, knobs, rc, vt_classes, tool_version, None)
+    build_core(
+        &Files::of(inputs, more),
+        knobs,
+        rc,
+        vt_classes,
+        tool_version,
+        None,
+    )
 }
 
 /// [`build_multi_vt`] with a resolver for the `include_file` statements of the Liberty files.
@@ -278,8 +305,7 @@ pub fn build_multi_vt(
 /// files, in the order they were opened.
 #[allow(clippy::too_many_lines, reason = "the steps of one build")]
 fn build_core(
-    inputs: &LibInputs,
-    more: &[SourceFile],
+    inputs: &Files<'_>,
     knobs: &FitKnobs,
     rc: &TechRc,
     vt: &[String],
@@ -291,11 +317,11 @@ fn build_core(
     if !rc.check(&mut ctx) || !knobs_ok {
         return Err(ctx.finish());
     }
-    if !vtclass::check_labels(vt, 1 + more.len(), &mut ctx) {
+    if !vtclass::check_labels(vt, inputs.liberty.len(), &mut ctx) {
         return Err(ctx.finish());
     }
 
-    let lib_files: Vec<&SourceFile> = std::iter::once(&inputs.liberty).chain(more).collect();
+    let lib_files = &inputs.liberty;
     let libertys: Vec<_> = lib_files
         .iter()
         .map(|f| match includes.as_deref_mut() {
@@ -304,7 +330,7 @@ fn build_core(
         })
         .collect();
     let opened: &[sc_liberty::OpenedFile] = includes.as_deref().map_or(&[], |i| i.opened());
-    let input_hash = with_vt(hash(inputs, more, opened, knobs, rc, tool_version), vt);
+    let input_hash = with_vt(hash(inputs, opened, knobs, rc, tool_version), vt);
     let tech = sc_lef::read(&inputs.tech_lef.bytes, &inputs.tech_lef.path);
     let cells: Vec<_> = inputs
         .cell_lefs
@@ -364,7 +390,7 @@ fn build_core(
         &mut ctx,
     )
     .map(|(mut library, summary)| {
-        library.inputs = digests(inputs, more, opened);
+        library.inputs = digests(inputs, opened);
         (library, summary)
     });
     let Some((library, fit_summary)) = library else {
@@ -432,17 +458,16 @@ fn with_vt(base: [u8; 32], vt: &[String]) -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
-fn digests(
-    inputs: &LibInputs,
-    more: &[SourceFile],
-    included: &[sc_liberty::OpenedFile],
-) -> Vec<InputDigest> {
+fn digests(inputs: &Files<'_>, included: &[sc_liberty::OpenedFile]) -> Vec<InputDigest> {
     let one = |role, bytes: &[u8]| InputDigest {
         role,
         blake3: *blake3::hash(bytes).as_bytes(),
     };
-    let mut out = vec![one(InputRole::Liberty, &inputs.liberty.bytes)];
-    out.extend(more.iter().map(|f| one(InputRole::Liberty, &f.bytes)));
+    let mut out: Vec<InputDigest> = inputs
+        .liberty
+        .iter()
+        .map(|f| one(InputRole::Liberty, &f.bytes))
+        .collect();
     out.extend(included.iter().map(|f| one(InputRole::Liberty, &f.bytes)));
     out.push(one(InputRole::TechLef, &inputs.tech_lef.bytes));
     out.extend(
@@ -472,8 +497,14 @@ fn note_cell_lef_vias(lefs: &[(&str, &sc_lef::Lef)], ctx: &mut Ctx) {
     }
 }
 
-/// The `library` names of the files joined by `+`.
+/// The name of a library from LEF files alone, which have no library name.
+const LEF_ONLY_NAME: &str = "lef_only";
+
+/// The `library` names of the files joined by `+`, or [`LEF_ONLY_NAME`] without a file.
 fn joined_name(libs: &[(&str, &sc_liberty::Library)]) -> String {
+    if libs.is_empty() {
+        return LEF_ONLY_NAME.to_owned();
+    }
     let names: Vec<_> = libs.iter().map(|(_, l)| l.name.as_str()).collect();
     names.join("+")
 }
@@ -490,33 +521,40 @@ fn note_file_defaults(lib: &sc_liberty::Library, path: &str, lib_path: &str, ctx
     );
 }
 
-/// Runs the import steps on read files. `None` when a step cannot continue.
-fn import(
+/// What the Liberty files give a library besides the data of its cells.
+struct LibertyData {
+    delay: DelayKind,
+    thresholds: Thresholds,
+    design_rules: DesignRules,
+    wire_loads: WireLoads,
+    nom_voltage_v: Option<f64>,
+    source_units: Option<SourceUnits>,
+}
+
+impl LibertyData {
+    /// The values of a library without a Liberty file.
+    fn none() -> Self {
+        Self {
+            delay: DelayKind::None,
+            thresholds: Thresholds::default(),
+            design_rules: DesignRules::default(),
+            wire_loads: WireLoads::default(),
+            nom_voltage_v: None,
+            source_units: None,
+        }
+    }
+}
+
+/// Applies the cells of the Liberty files `libs` to the masters, each file with its own units
+/// and thresholds, and returns the data of the library. `first` is the first of them.
+fn liberty_data(
+    first: (&str, &sc_liberty::Library),
     libs: &[(&str, &sc_liberty::Library)],
-    tech_lef: &sc_lef::Lef,
-    tech_path: &str,
-    lefs: &[(&str, &sc_lef::Lef)],
-    knobs: &FitKnobs,
-    (rc, vt): (&TechRc, &[String]),
+    vt: &[String],
+    masters: &mut [Master],
     ctx: &mut Ctx,
-) -> Option<(Library, FitSummary)> {
-    let expanded: Vec<_> = libs
-        .iter()
-        .map(|&(path, lib)| (path, crate::bus::expand(lib, path, ctx)))
-        .collect();
-    let libs: Vec<(&str, &sc_liberty::Library)> =
-        expanded.iter().map(|(p, (l, _))| (*p, &**l)).collect();
-    let (lib_path, liberty) = *libs.first()?;
-    let (dbu, grid, mut layers, mut sites) = physical::tech_with(tech_lef, tech_path, rc, ctx)?;
-    rc.apply(&mut layers, ctx);
-    physical::cell_sites(lefs, dbu, &mut sites, ctx);
-    let route = crate::route::route(tech_lef, tech_path, dbu, &layers, ctx);
-    note_cell_lef_vias(lefs, ctx);
-    let mut masters = physical::masters(lefs, dbu, &layers, &sites, ctx);
-    let fixed_mask = crate::masks::fixed_mask(tech_lef, lefs);
-    let mask_shift = crate::masks::library_shifts((tech_path, tech_lef), lefs, &layers, ctx);
-    crate::masks::unmasked(lefs, fixed_mask, &mask_shift, &layers, ctx);
-    merge::check(&libs, lefs, ctx);
+) -> Option<LibertyData> {
+    let (lib_path, liberty) = first;
     let u = units::from_liberty(liberty, lib_path, ctx)?;
     let thresholds = units::thresholds(liberty, lib_path, ctx)?;
     let design_rules = electrical::design_rules(liberty, lib_path, u, &thresholds, ctx);
@@ -537,29 +575,68 @@ fn import(
             }
             (lu, lt)
         };
-        electrical::apply(lib, path, lu, &lt, &mut masters, ctx);
-        vtclass::apply(vt.get(i), lib, &mut masters);
+        electrical::apply(lib, path, lu, &lt, masters, ctx);
+        vtclass::apply(vt.get(i), lib, masters);
         if i > 0 {
-            units::pin_overrides(lib, &lt, &thresholds, &mut masters);
+            units::pin_overrides(lib, &lt, &thresholds, masters);
         }
-        power::file(
-            lib,
-            path,
-            lib_path,
-            lu,
-            &mut nom_voltage_v,
-            &mut masters,
-            ctx,
-        );
-        crate::lowpower::apply(lib, path, &mut masters, ctx);
+        power::file(lib, path, lib_path, lu, &mut nom_voltage_v, masters, ctx);
+        crate::lowpower::apply(lib, path, masters, ctx);
         if i > 0 {
             wire_loads.add(lib, path, lu, ctx);
             let file_rules = electrical::design_rules(lib, path, lu, &lt, ctx);
-            if electrical::file_defaults(lib, &file_rules, &design_rules, &mut masters) {
+            if electrical::file_defaults(lib, &file_rules, &design_rules, masters) {
                 note_file_defaults(lib, path, lib_path, ctx);
             }
         }
     }
+    Some(LibertyData {
+        delay: DelayKind::Liberty,
+        thresholds,
+        design_rules,
+        wire_loads: wire_loads.loads,
+        nom_voltage_v,
+        source_units: Some(units::source_units(u)?),
+    })
+}
+
+/// Runs the import steps on read files. `None` when a step cannot continue.
+fn import(
+    libs: &[(&str, &sc_liberty::Library)],
+    tech_lef: &sc_lef::Lef,
+    tech_path: &str,
+    lefs: &[(&str, &sc_lef::Lef)],
+    knobs: &FitKnobs,
+    (rc, vt): (&TechRc, &[String]),
+    ctx: &mut Ctx,
+) -> Option<(Library, FitSummary)> {
+    let expanded: Vec<_> = libs
+        .iter()
+        .map(|&(path, lib)| (path, crate::bus::expand(lib, path, ctx)))
+        .collect();
+    let libs: Vec<(&str, &sc_liberty::Library)> =
+        expanded.iter().map(|(p, (l, _))| (*p, &**l)).collect();
+    let (dbu, grid, mut layers, mut sites) = physical::tech_with(tech_lef, tech_path, rc, ctx)?;
+    rc.apply(&mut layers, ctx);
+    physical::cell_sites(lefs, dbu, &mut sites, ctx);
+    let route = crate::route::route(tech_lef, tech_path, dbu, &layers, ctx);
+    note_cell_lef_vias(lefs, ctx);
+    let mut masters = physical::masters(lefs, dbu, &layers, &sites, ctx);
+    let fixed_mask = crate::masks::fixed_mask(tech_lef, lefs);
+    let mask_shift = crate::masks::library_shifts((tech_path, tech_lef), lefs, &layers, ctx);
+    crate::masks::unmasked(lefs, fixed_mask, &mask_shift, &layers, ctx);
+    merge::check(&libs, lefs, ctx);
+    let from_liberty = if let Some(&first) = libs.first() {
+        liberty_data(first, &libs, vt, &mut masters, ctx)?
+    } else {
+        ctx.emit(
+            LB0173,
+            "the library is built from LEF alone: its cells have no delay, power, function or capacitance"
+                .to_owned(),
+            None,
+        );
+        LibertyData::none()
+    };
     for (_, (_, orders)) in &expanded {
         crate::bus::attach(orders, &mut masters);
     }
@@ -570,15 +647,15 @@ fn import(
         name: joined_name(&libs),
         dbu_per_micron: dbu.get(),
         manufacturing_grid: grid,
-        delay: DelayKind::Liberty,
+        delay: from_liberty.delay,
         ref_slew: None,
-        thresholds,
-        design_rules,
-        wire_loads: wire_loads.loads,
-        nom_voltage_v,
+        thresholds: from_liberty.thresholds,
+        design_rules: from_liberty.design_rules,
+        wire_loads: from_liberty.wire_loads,
+        nom_voltage_v: from_liberty.nom_voltage_v,
         operating_conditions,
         default_operating_conditions,
-        source_units: Some(units::source_units(u)?),
+        source_units: from_liberty.source_units,
         inputs: Vec::new(),
         layers,
         sites,
@@ -629,8 +706,7 @@ pub fn build_files(
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
     build_files_multi(
-        liberty,
-        &[],
+        &[liberty.to_path_buf()],
         tech_lef,
         cell_lefs,
         out,
@@ -641,7 +717,10 @@ pub fn build_files(
     )
 }
 
-/// [`build_files`] with further Liberty files of the same corner (see [`build_multi`]).
+/// [`build_files`] with any number of Liberty files of one corner, in order (see
+/// [`build_multi`]). With none the library is built from LEF alone: its masters have the size,
+/// site, pins and shapes of the LEF macros and no delay, power or function
+/// ([`DelayKind::None`], note `LB0173`).
 ///
 /// An `include_file` statement of a Liberty file names a file in the folder of the including
 /// file; the file must lie inside the folder of one of the Liberty files given (links are
@@ -656,8 +735,7 @@ pub fn build_files(
     reason = "files, output, the fit knobs, the wire RC and the tool version"
 )]
 pub fn build_files_multi(
-    liberty: &Path,
-    more_liberty: &[PathBuf],
+    liberty: &[PathBuf],
     tech_lef: &Path,
     cell_lefs: &[PathBuf],
     out: &Path,
@@ -666,7 +744,7 @@ pub fn build_files_multi(
     vt_classes: &[String],
     tool_version: &str,
 ) -> Result<Built, Vec<Diagnostic>> {
-    let liberty_path = liberty;
+    let liberty_paths = liberty;
     let mut errors = Vec::new();
     let mut read = |p: &Path| match source(p) {
         Ok(s) => Some(s),
@@ -675,27 +753,23 @@ pub fn build_files_multi(
             None
         }
     };
-    let liberty = read(liberty);
-    let more: Vec<Option<SourceFile>> = more_liberty.iter().map(|p| read(p)).collect();
+    let liberty: Vec<Option<SourceFile>> = liberty.iter().map(|p| read(p)).collect();
     let tech_lef = read(tech_lef);
     let cell_lefs: Vec<Option<SourceFile>> = cell_lefs.iter().map(|p| read(p)).collect();
-    let (Some(liberty), Some(tech_lef), true) = (liberty, tech_lef, errors.is_empty()) else {
+    let (Some(tech_lef), true) = (tech_lef, errors.is_empty()) else {
         return Err(errors);
     };
-    let more: Vec<SourceFile> = more.into_iter().flatten().collect();
-    let inputs = LibInputs {
-        liberty,
-        tech_lef,
-        cell_lefs: cell_lefs.into_iter().flatten().collect(),
+    let cell_lefs: Vec<SourceFile> = cell_lefs.into_iter().flatten().collect();
+    let inputs = Files {
+        liberty: liberty.iter().flatten().collect(),
+        tech_lef: &tech_lef,
+        cell_lefs: &cell_lefs,
     };
-    let mut folders = std::iter::once(liberty_path)
-        .chain(more_liberty.iter().map(PathBuf::as_path))
-        .collect::<Vec<_>>();
+    let mut folders: Vec<&Path> = liberty_paths.iter().map(PathBuf::as_path).collect();
     folders.dedup();
     let mut includes = sc_liberty::FolderIncludes::new(&folders);
     let built = build_core(
         &inputs,
-        &more,
         knobs,
         rc,
         vt_classes,
@@ -733,14 +807,32 @@ mod tests {
     #[test]
     fn knobs_change_input_hash() {
         let i = dummy_inputs();
-        let base = hash(&i, &[], &[], &FitKnobs::default(), &TechRc::default(), "v");
+        let base = hash(
+            &Files::of(&i, &[]),
+            &[],
+            &FitKnobs::default(),
+            &TechRc::default(),
+            "v",
+        );
         assert_eq!(
             base,
-            hash(&i, &[], &[], &FitKnobs::default(), &TechRc::default(), "v")
+            hash(
+                &Files::of(&i, &[]),
+                &[],
+                &FitKnobs::default(),
+                &TechRc::default(),
+                "v"
+            )
         );
         assert_ne!(
             base,
-            hash(&i, &[], &[], &FitKnobs::default(), &TechRc::default(), "w")
+            hash(
+                &Files::of(&i, &[]),
+                &[],
+                &FitKnobs::default(),
+                &TechRc::default(),
+                "w"
+            )
         );
         for k in [
             FitKnobs {
@@ -754,7 +846,7 @@ mod tests {
         ] {
             assert_ne!(
                 base,
-                hash(&i, &[], &[], &k, &TechRc::default(), "v"),
+                hash(&Files::of(&i, &[]), &[], &k, &TechRc::default(), "v"),
                 "{k:?}"
             );
         }
@@ -767,28 +859,35 @@ mod tests {
             path: "y".into(),
             bytes: b"cell two".to_vec(),
         });
-        let base = hash(&i, &[], &[], &FitKnobs::default(), &TechRc::default(), "v");
+        let base = hash(
+            &Files::of(&i, &[]),
+            &[],
+            &FitKnobs::default(),
+            &TechRc::default(),
+            "v",
+        );
         let mut swapped = i.clone();
         swapped.cell_lefs.reverse();
         assert_eq!(
             base,
             hash(
-                &swapped,
-                &[],
+                &Files::of(&swapped, &[]),
                 &[],
                 &FitKnobs::default(),
                 &TechRc::default(),
                 "v"
             )
         );
-        assert_eq!(digests(&i, &[], &[]), digests(&swapped, &[], &[]));
+        assert_eq!(
+            digests(&Files::of(&i, &[]), &[]),
+            digests(&Files::of(&swapped, &[]), &[])
+        );
         let mut other = i.clone();
         other.cell_lefs[1].bytes = b"cell three".to_vec();
         assert_ne!(
             base,
             hash(
-                &other,
-                &[],
+                &Files::of(&other, &[]),
                 &[],
                 &FitKnobs::default(),
                 &TechRc::default(),

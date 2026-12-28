@@ -255,8 +255,7 @@ impl RtlMacroData {
                     std::fs::remove_file(&sclib)?;
                 }
                 sc_libbuild::build_files_multi(
-                    &lib,
-                    &[],
+                    std::slice::from_ref(&lib),
                     &tlef,
                     std::slice::from_ref(&lef),
                     &sclib,
@@ -367,8 +366,7 @@ pub(crate) fn io_library_of(
         std::fs::remove_file(&sclib)?;
     }
     sc_libbuild::build_files_multi(
-        &liberty,
-        &[],
+        std::slice::from_ref(&liberty),
         &tlef,
         &lefs,
         &sclib,

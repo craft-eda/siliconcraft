@@ -80,7 +80,8 @@ pub fn pin_delays_ps(lib: &Library, m: &Master, gain: f64) -> Vec<Option<f64>> {
     for a in m.arcs.iter().filter(|a| a.kind == ArcKind::Combinational) {
         let d = match lib.delay {
             DelayKind::Unit { delay_ps } => delay_ps,
-            DelayKind::Liberty => arc_delay(lib, m, a, gain),
+            // A library without delay data has no arc (`Library::validate`).
+            DelayKind::Liberty | DelayKind::None => arc_delay(lib, m, a, gain),
         };
         if let Some(slot) = out.get_mut(usize::from(a.from)) {
             *slot = Some(slot.map_or(d, |x: f64| x.max(d)));

@@ -296,8 +296,8 @@ and not negative.
 
 # Thresholds and source units
 
-`Library.thresholds` is meaningful only for `DelayKind::Liberty`; a `DelayKind::Unit` library
-stores the published defaults. It holds the Liberty thresholds in percent of the supply swing and the slew
+`Library.thresholds` is meaningful only for `DelayKind::Liberty`; a `DelayKind::Unit` library and a
+`DelayKind::None` library (built from LEF alone: no master has an arc) store the published defaults. It holds the Liberty thresholds in percent of the supply swing and the slew
 derate: input and output thresholds, lower and upper slew thresholds (each for rise and fall) and
 `slew_derate_from_library`. A value the Liberty source does not set holds the default of the
 Liberty RM R-2020.09 (50, 20 and 80 percent, derate 1.0). `MasterPin.thresholds` holds the six

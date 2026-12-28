@@ -815,7 +815,7 @@ impl PackedLib {
             clock_pass: m.clock_pass(arc.from, arc.to),
             unit_ps: match delay {
                 DelayKind::Unit { delay_ps } => Some(*delay_ps),
-                DelayKind::Liberty => None,
+                DelayKind::Liberty | DelayKind::None => None,
             },
         })
     }

@@ -524,6 +524,8 @@ pub const LB0170: Code = Code::error("LB0170");
 pub const LB0171: Code = Code::warning("LB0171");
 /// A fixed via has masks on some of its cuts only.
 pub const LB0172: Code = Code::error("LB0172");
+/// The library is built without a Liberty file.
+pub const LB0173: Code = Code::note("LB0173");
 
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
@@ -1781,6 +1783,11 @@ pub const CODES: &[CodeInfo] = &[
         code: LB0172,
         summary: "fixed via with masks on some cuts only",
         explanation: "A fixed via of the technology LEF gives a `MASK` to some of its cut shapes and none to others. The cuts of a fixed via are all with a mask or all without one (LEF/DEF 6.0 p88). The message names the via. Severity: error.",
+    },
+    CodeInfo {
+        code: LB0173,
+        summary: "library built from LEF alone",
+        explanation: "The build (`lib.build`) is given no Liberty file, so the library holds the layers, vias, sites, and the size, pins and shapes of the cells, and no delay, power, function or pin capacitance. It serves the commands that need the geometry only, such as `io.read_def` and the views. A command that needs timing or cell functions finds none in it. Give the Liberty files in `liberty` to have them. Severity: note.",
     },
 ];
 

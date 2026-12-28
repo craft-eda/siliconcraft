@@ -148,6 +148,8 @@ These lines are an excerpt of the log and are not checked when the docs are buil
 
 The library keeps the routing and cut layers with their direction, pitch, width, spacing, resistance and capacitance. It keeps the vias, the via rules and the sites, and for each cell its size, site, pins with their shapes and its obstructions. A cell in the LEF files that has no Liberty cell, such as a well tap, a filler or a decap cell, becomes a physical-only cell. The floorplan and the filler step can place it, and synthesis never chooses it.
 
+To look at a placed and routed design, the LEF files are enough: leave `-liberty` out, load the library with `lib.load`, and read the design with `io.read_def`. Such a library has no timing, power or cell functions, so build it with the Liberty file for every step that needs them.
+
 The [LEF coverage](/coverage/lef/) lists every construct of the format and what the reader does with it.
 </GuideSection>
 

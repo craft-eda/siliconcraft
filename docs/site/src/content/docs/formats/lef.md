@@ -5,7 +5,7 @@ description: The LEF reader.
 
 ## Read and written
 
-`lib.build` reads one technology LEF and the cell LEFs of the library. Their physical data goes into the compiled library (`.sclib`). Nothing writes LEF. See [sc-libbuild](/crates/sc-libbuild/). The sites are those of the technology LEF, then those of the cell LEF files; a site name defined twice is `LB0073`.
+`lib.build` reads one technology LEF and the cell LEFs of the library. Their physical data goes into the compiled library (`.sclib`), with or without a Liberty file. Nothing writes LEF. See [sc-libbuild](/crates/sc-libbuild/). The sites are those of the technology LEF, then those of the cell LEF files; a site name defined twice is `LB0073`.
 
 ## Keywords
 

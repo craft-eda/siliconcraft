@@ -175,7 +175,7 @@ need = "Read technology and abstract cell geometry"
 reference = "odb lefin"
 status = "done"
 issues = [45]
-note = "sc-io `lef/`, LEF/DEF 6.0 reference, reads versions 5.7 to 6.0 with version checks"
+note = "sc-io `lef/`, LEF/DEF 6.0 reference, reads versions 5.7 to 6.0 with version checks. `lib.build` takes LEF files with or without a Liberty file."
 
 [[capability]]
 guide = "preparing/kits-and-libraries#reading-lef"
