@@ -266,6 +266,11 @@ pub struct RepairReport {
     /// An ECO: the nets that kept their metal for a local join and fell back to losing all of it,
     /// by index into the input, ascending.
     pub eco_fell_back: Vec<u32>,
+    /// The check tiles of the repair.
+    pub tiles: u64,
+    /// The tiles checked again after an edit, over all rows (the first check of every tile is
+    /// not in it).
+    pub rechecked_tiles: u64,
 }
 
 /// A net's routed metal with the shape of each piece in the engine: a wire's shape, a via's
@@ -4966,6 +4971,8 @@ impl Repair<'_> {
             report.stop = RepairStop::Open;
         }
         report.best = best.1;
+        report.tiles = tiles.len() as u64;
+        report.rechecked_tiles = cur.rechecked;
         // The nets that fell back in a row after the state kept were not routed again in it.
         report.eco_fell_back = if best.1 >= 2 { fell_back } else { Vec::new() };
         // The state kept is not that of the last row: one more row of its figures at the
@@ -4995,6 +5002,7 @@ fn recheck(
 ) -> Result<(), Diagnostic> {
     let again: Vec<u32> = tile_index.touched(tiles, dirty, reach);
     dirty.clear();
+    cur.rechecked += again.len() as u64;
     let fresh = phases.map("check", &again, |_, &t| {
         job.check()?;
         Ok(engine.check_window(tiles[t as usize])?.violations)
@@ -5217,6 +5225,8 @@ struct Violations {
     held: Vec<u32>,
     /// The violations per rule, by the index of the rule in `Rule::ALL`.
     per_rule: [u64; Rule::ALL.len()],
+    /// The tiles checked again after the first check.
+    rechecked: u64,
 }
 
 impl Violations {
@@ -5228,6 +5238,7 @@ impl Violations {
             list: Vec::new(),
             held: Vec::new(),
             per_rule: [0; Rule::ALL.len()],
+            rechecked: 0,
         };
         for v in all {
             if out.list.last() == Some(&v) {
@@ -5424,10 +5435,12 @@ fn rip_edit(
     let mut remove: Vec<u32> = Vec::new();
     let mut add: Vec<Shape> = Vec::new();
     for (wi, ps) in plans.iter_mut().enumerate() {
+        let mut edited = false;
         for (k, p) in ps.iter_mut().enumerate() {
             if !go(wi, k, p) {
                 continue;
             }
+            edited |= !p.remove_wires.is_empty() || !p.remove_vias.is_empty() || !p.keep.is_empty();
             changed.push(p.net);
             let g = &store[p.net as usize];
             p.remove_wires.sort_unstable();
@@ -5454,7 +5467,11 @@ fn rip_edit(
                 add.push(wire_shape(kit, w, id));
             }
         }
-        dirty.push(rects[wi]);
+        // A window that edited nothing has no region to check again: the shapes it removed and
+        // added are in the dirty regions the edit gives.
+        if edited {
+            dirty.push(rects[wi]);
+        }
         if per_window {
             let (ids, d) = engine.edit_rects(&remove, &add);
             new_ids.extend(ids);
@@ -9357,6 +9374,110 @@ mod decay_tests {
                 + e.via.iter().filter(|&&v| v > 0).count()
                 + e.across.iter().flatten().filter(|&&v| v > 0).count();
             assert_eq!(e.on.len(), above, "every count above zero is listed");
+        }
+    }
+}
+
+#[cfg(test)]
+mod recheck_tests {
+    use std::sync::Arc;
+
+    use sc_api::live::Live;
+    use sc_core::geom::{Point, Rect};
+    use sc_db::library::{Direction, Layer, LayerKind, LayerRules, Spacing, SpacingRule};
+    use sc_drc::{Class, Owner, Scope, Shape, Store, Tech, Violation};
+    use sc_kernel::Job;
+
+    use super::{TileIndex, Violations, recheck};
+    use crate::access::Phased;
+
+    fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
+        Rect {
+            lo: Point { x: x0, y: y0 },
+            hi: Point { x: x1, y: y1 },
+        }
+    }
+
+    fn tech() -> Arc<Tech> {
+        let layers = [Layer {
+            masks: None,
+            name: "m1".to_owned(),
+            kind: LayerKind::Routing,
+            direction: Some(Direction::Horizontal),
+            pitch: Point { x: 200, y: 200 },
+            offset: Point { x: 0, y: 0 },
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        }];
+        let mut rules = vec![LayerRules::default(); 1];
+        rules[0].spacing.push(Spacing {
+            min: 150,
+            rule: SpacingRule::Plain,
+        });
+        Arc::new(Tech::new(&layers, &rules, 1000, 1).0)
+    }
+
+    fn wire(net: u32, r: Rect) -> Shape {
+        Shape {
+            layer: 0,
+            owner: Owner::Net(net),
+            rect: r,
+            class: Class::Routed,
+        }
+    }
+
+    /// Two tiles side by side. Net 2 has a wire in one of them near their edge and net 1 gets a
+    /// wire in the other, 110 from it across the edge, where the spacing is 150. The regions of
+    /// the edit hold the new wire only, so the violation across the edge is found through the
+    /// reach.
+    fn edit_across_the_edge(new_in_left: bool) -> (Vec<Violation>, Vec<Violation>) {
+        let tech = tech();
+        let tiles = vec![rect(0, 0, 1000, 1000), rect(1000, 0, 2000, 1000)];
+        let (old, new) = if new_in_left {
+            (rect(1100, 400, 1500, 500), rect(850, 400, 990, 500))
+        } else {
+            (rect(500, 400, 900, 500), rect(1010, 400, 1150, 500))
+        };
+        let mut store = Store::build(
+            Arc::clone(&tech),
+            vec![wire(2, old), wire(1, rect(100, 700, 200, 800))],
+            Scope::Routed,
+        )
+        .unwrap();
+        let mut by_tile: Vec<Vec<Violation>> = tiles
+            .iter()
+            .map(|t| store.check_window(*t).unwrap().violations)
+            .collect();
+        let mut cur = Violations::new(&by_tile);
+        assert_eq!(cur.list, Vec::<Violation>::new());
+        let (_, mut dirty) = store.edit_rects(&[], &[wire(1, new)]);
+        let index = TileIndex::new(&tiles);
+        let live = Live::none();
+        let job = Job::default();
+        recheck(
+            (&Phased(&live), &job),
+            &store,
+            (&tiles, &index, tech.max_halo() + 2),
+            &mut dirty,
+            (&mut by_tile, &mut cur),
+        )
+        .unwrap();
+        let mut full: Vec<Violation> = tiles
+            .iter()
+            .flat_map(|t| store.check_window(*t).unwrap().violations)
+            .collect();
+        full.sort_unstable();
+        (cur.list, full)
+    }
+
+    #[test]
+    fn an_edit_next_to_a_tile_edge_finds_the_violation_the_other_tile_owns() {
+        for new_in_left in [true, false] {
+            let (found, full) = edit_across_the_edge(new_in_left);
+            assert_eq!(found.len(), 1, "left {new_in_left}: {found:?}");
+            assert_eq!(found, full, "left {new_in_left}");
         }
     }
 }

@@ -692,3 +692,45 @@ fn a_removal_that_leaves_more_violations_in_the_last_iteration_is_taken_back() {
         "the net is counted"
     );
 }
+
+#[test]
+fn an_eco_checks_again_only_the_tiles_around_the_metal_it_changed() {
+    // A die of 40 by 40 `GCell`s: a clip of the repair is a small part of it.
+    let mut i = rows();
+    let wide = input(40, std::mem::take(&mut i.nets));
+    let i = wide;
+    let r0 = full(&i);
+    let mut j = i.clone();
+    j.nets[3].terminals.push(term(3500, 3900, 0));
+    j.nets[3].wires.push((1, 1, 1, 1));
+    // Obstructions on the top layer, all over the die, give the check many small tiles (a tile
+    // holds a few thousand shapes).
+    let mut fixed = vec![pin_shape(3, 3500, 3900)];
+    for x in (100..79900).step_by(250) {
+        for y in (200..79800).step_by(250) {
+            fixed.push(Shape {
+                layer: 4,
+                owner: Owner::Obstruction(0),
+                rect: rect(x, y, x + 40, y + 40),
+                class: Class::Fixed,
+            });
+        }
+    }
+    let e = eco(&j, fixed.clone(), &r0.routes);
+    let r = &e.result.repair;
+    assert_eq!(e.report.rerouted, [3]);
+    assert!(r.tiles >= 16, "tiles: {}", r.tiles);
+    // Every window of a colour was checked again, changed or not: the whole die each time. Now
+    // the windows that edited metal are, with the regions of the shapes they changed.
+    assert!(r.rechecked_tiles > 0, "an edit checks the tiles it touched");
+    let rows = r.iterations.len() as u64;
+    assert!(
+        r.rechecked_tiles * 4 < r.tiles * rows,
+        "rechecked {} tiles of {} in {} rows",
+        r.rechecked_tiles,
+        r.tiles,
+        rows
+    );
+    // What the narrow check leaves is the answer of a full one.
+    assert_eq!(violations(&j, &e.result, fixed), 0);
+}
