@@ -86,7 +86,7 @@ use crate::port_constants::{FactFault, PortConstants, PropagationRefinement};
 use crate::rewrite::RewriteRefinement;
 use crate::scan_pass::{Scan, ScanPorts};
 use crate::strash::{Strash, StrashFault};
-use crate::techmap::{Techmap, TechmapRefinement};
+use crate::techmap::{Techmap, TechmapFault, TechmapRefinement};
 use crate::uniquify::UniquifyFault;
 use crate::word::{WordRefinement, WordSubject};
 use crate::{
@@ -133,6 +133,8 @@ pub enum Mutation {
     ExpandShiftx(ShiftxFault),
     /// A fault of `predecode`.
     Predecode(PredecodeFault),
+    /// A fault of the exact passes of `techmap`.
+    Techmap(TechmapFault),
     /// A fault of `expand_mul`.
     ExpandMul(MulFault),
     /// A fault of `mark_array_reads`.
@@ -267,6 +269,7 @@ impl Mutation {
             "expand_array_get" => ExpandFault::parse(rest).map(Mutation::ExpandArrayGet),
             "expand_shiftx" => ShiftxFault::parse(rest).map(Mutation::ExpandShiftx),
             "predecode" => PredecodeFault::parse(rest).map(Mutation::Predecode),
+            "techmap" => TechmapFault::parse(rest).map(Mutation::Techmap),
             "expand_mul" => MulFault::parse(rest).map(Mutation::ExpandMul),
             "mark_array_reads" => MarkFault::parse(rest).map(Mutation::MarkArrayReads),
             "refine_undef" => RefineFault::parse(rest).map(Mutation::RefineUndef),
@@ -347,6 +350,7 @@ impl Mutation {
             Mutation::ExpandArrayGet(f) => format!("expand_array_get.{}", f.name()),
             Mutation::ExpandShiftx(f) => format!("expand_shiftx.{}", f.name()),
             Mutation::Predecode(f) => format!("predecode.{}", f.name()),
+            Mutation::Techmap(f) => format!("techmap.{}", f.name()),
             Mutation::ExpandMul(f) => format!("expand_mul.{}", f.name()),
             Mutation::MarkArrayReads(f) => format!("mark_array_reads.{}", f.name()),
             Mutation::RefineUndef(f) => format!("refine_undef.{}", f.name()),
@@ -389,6 +393,7 @@ impl Mutation {
         );
         v.extend(ShiftxFault::ALL.iter().map(|f| Mutation::ExpandShiftx(*f)));
         v.extend(PredecodeFault::ALL.iter().map(|f| Mutation::Predecode(*f)));
+        v.extend(TechmapFault::ALL.iter().map(|f| Mutation::Techmap(*f)));
         v.extend(MulFault::ALL.iter().map(|f| Mutation::ExpandMul(*f)));
         v.extend(MarkFault::ALL.iter().map(|f| Mutation::MarkArrayReads(*f)));
         v.extend(RefineFault::ALL.iter().map(|f| Mutation::RefineUndef(*f)));
@@ -2087,6 +2092,8 @@ pub struct Techmapped {
     pub db: Db,
     /// The notes, in the order the command emits them.
     pub notes: Vec<Diagnostic>,
+    /// The most exact passes that the area cover of a module ran (`Mapped::exact_passes`).
+    pub exact_passes: u32,
 }
 
 fn int_option(
@@ -2110,7 +2117,13 @@ fn int_option(
 
 /// The map options of the options of the pass `techmap` in `spec`, and the `dont_use` patterns.
 fn techmap_options(spec: &PassSpec) -> Result<(MapOpts, Vec<String>), Diagnostic> {
-    let mut opts = MapOpts::default();
+    // The exact passes as the stage `map` runs them: until one gains nothing, at most the
+    // default of `map.exact_passes`.
+    let mut opts = MapOpts {
+        exact_passes: u8::try_from(crate::MapKnobs::default().exact_passes).unwrap_or(u8::MAX),
+        exact_stop: true,
+        ..MapOpts::default()
+    };
     let (mut scan, mut twin, mut exclude, mut dont_use) =
         (false, NoScanTwin::Mux, Vec::new(), Vec::new());
     for (k, v) in &spec.options {
@@ -2120,6 +2133,9 @@ fn techmap_options(spec: &PassSpec) -> Result<(MapOpts, Vec<String>), Diagnostic
                 opts.priority_cuts = u16::try_from(int_option(spec, k, v, 1, 64)?).unwrap_or(8);
             }
             "multi_output" => opts.multi_output = bool_option(spec, k, v)?,
+            "exact_passes" => {
+                opts.exact_passes = u8::try_from(int_option(spec, k, v, 0, 64)?).unwrap_or(8);
+            }
             "scan" => scan = bool_option(spec, k, v)?,
             "no_scan_twin" => match v {
                 KnobValue::Str(s) if s == "mux" => twin = NoScanTwin::Mux,
@@ -2151,7 +2167,7 @@ fn techmap_options(spec: &PassSpec) -> Result<(MapOpts, Vec<String>), Diagnostic
                 return Err(err(
                     SYN1504,
                     format!(
-                        "column {}: `techmap` has no option `{k}`; the options are cut_size, priority_cuts, multi_output, scan, no_scan_twin, exclude and dont_use",
+                        "column {}: `techmap` has no option `{k}`; the options are cut_size, priority_cuts, multi_output, exact_passes, scan, no_scan_twin, exclude and dont_use",
                         spec.column
                     ),
                 ));
@@ -2174,6 +2190,19 @@ pub fn run_techmap(
     text: &BitText,
     pipeline: &str,
     libs: &Arc<LibSet>,
+) -> Result<Techmapped, Diagnostic> {
+    run_techmap_with(text, pipeline, libs, None)
+}
+
+/// As [`run_techmap`], with a fault of the exact passes of the pass (test only).
+///
+/// # Errors
+/// As [`run_techmap`].
+pub fn run_techmap_with(
+    text: &BitText,
+    pipeline: &str,
+    libs: &Arc<LibSet>,
+    fault: Option<TechmapFault>,
 ) -> Result<Techmapped, Diagnostic> {
     let specs = passes(pipeline, IrKind::Bit)?;
     let [spec] = &specs[..] else {
@@ -2206,18 +2235,21 @@ pub fn run_techmap(
     let from = bit_subject(text, Some(libs));
     let refinement = TechmapRefinement::default();
     let mut pass = Techmap::new(&mut db, libs, &lib, &opts);
+    pass.fault = fault;
     let made = run_transition(&mut env, &mut pass, &from, &refinement).map(|_| ());
-    let mut notes = pass
-        .mapped
-        .take()
-        .map(|m| m.notes.clone())
-        .unwrap_or_default();
+    let mapped = pass.mapped.take();
+    let exact_passes = mapped.as_ref().map_or(0, |m| m.exact_passes);
+    let mut notes = mapped.map(|m| m.notes.clone()).unwrap_or_default();
     drop(pass);
     notes.extend(refinement.take_notes());
     made?;
     let (emitted, _) = env.events.take_sorted();
     notes.extend(emitted.into_iter().map(|(_, _, d)| d));
-    Ok(Techmapped { db, notes })
+    Ok(Techmapped {
+        db,
+        notes,
+        exact_passes,
+    })
 }
 
 #[cfg(test)]

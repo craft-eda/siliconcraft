@@ -43,7 +43,7 @@ pub(in crate::map) fn phase(live: Option<&Live>, name: &'static str) -> Option<P
     live.map(|l| l.phase(name))
 }
 
-/// The phase of each exact pass (the area cover runs two); a later pass would share the last.
+/// The phase of the first exact pass and of every exact pass after it.
 pub(in crate::map) const EXACT_PHASES: [&str; 2] = ["exact_1", "exact_2"];
 
 /// The cover of the engine under any objective: the flow pass, the reference counts and the
@@ -85,6 +85,8 @@ pub(in crate::map) struct Run<'a, L: CellSet + ?Sized> {
     pub role_nodes: &'a [u32],
     pub groups: &'a [Group],
     pub exact: u8,
+    /// See [`CoverInput::exact_stop`].
+    pub exact_stop: bool,
     pub flop_qn: &'a [(u32, FlopTwin)],
     pub live: Option<&'a Live>,
     pub chunk_cost: u64,
@@ -102,6 +104,7 @@ impl<'a> CoverInput<'a> {
             role_nodes: self.role_nodes,
             groups: self.groups,
             exact: self.exact,
+            exact_stop: self.exact_stop,
             flop_qn: self.flop_qn,
             live: self.live,
             chunk_cost: self.chunk_cost,
@@ -164,6 +167,7 @@ pub(in crate::map) fn cover_run<L: CellSet + ?Sized, O: Objective<Value = f64, M
         role_nodes,
         groups,
         exact,
+        exact_stop,
         flop_qn,
         live,
         chunk_cost,
@@ -209,6 +213,12 @@ pub(in crate::map) fn cover_run<L: CellSet + ?Sized, O: Objective<Value = f64, M
             }
         }
         passes.push(st.objective(&led));
+        // A pass that did not lower the objective by more than the tolerance of a choice is the
+        // last one: a pass takes a cheaper choice only beyond that tolerance, and a choice
+        // between equals moves the sum by less.
+        if exact_stop && passes[passes.len() - 1] >= passes[passes.len() - 2] - obj.tie() {
+            break;
+        }
     }
     st.release_roles(&mut led, &pinned);
     let (gates, wires, flop_qn) = {

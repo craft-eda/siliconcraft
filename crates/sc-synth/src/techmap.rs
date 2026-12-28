@@ -59,6 +59,45 @@ pub fn techmap_codes() -> SubjectCodes {
     }
 }
 
+/// A test-only fault of the exact passes of [`Techmap`]. Each one changes what the pass asks of
+/// the cover or reports of it, on the thread of the caller, so no worker thread reads a fault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TechmapFault {
+    /// One exact pass runs, whatever the passes after it would gain (`exact_one_pass`).
+    ExactOnePass,
+    /// The exact passes do not end at the first that gains nothing: all `map.exact_passes` run
+    /// (`exact_no_stop`).
+    ExactNoStop,
+    /// The note of the passes that the bound ended while they gained is dropped
+    /// (`exact_no_limit_note`).
+    ExactNoLimitNote,
+}
+
+impl TechmapFault {
+    /// Every fault.
+    pub const ALL: [TechmapFault; 3] = [
+        TechmapFault::ExactOnePass,
+        TechmapFault::ExactNoStop,
+        TechmapFault::ExactNoLimitNote,
+    ];
+
+    /// The name after `techmap.` in a `MUTATE:` line.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            TechmapFault::ExactOnePass => "exact_one_pass",
+            TechmapFault::ExactNoStop => "exact_no_stop",
+            TechmapFault::ExactNoLimitNote => "exact_no_limit_note",
+        }
+    }
+
+    /// The fault of that name.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<TechmapFault> {
+        TechmapFault::ALL.into_iter().find(|f| f.name() == name)
+    }
+}
+
 /// The technology map of the Bit IR.
 pub struct Techmap<'a> {
     /// The database the netlist is written into, borrowed for one run: the run moves it into
@@ -69,6 +108,8 @@ pub struct Techmap<'a> {
     opts: &'a MapOpts,
     /// What the last run mapped: the counts, the notes and the statistics of the cover.
     pub mapped: Option<Arc<Mapped>>,
+    /// A fault for the tests of the pass; `None` in every flow.
+    pub fault: Option<TechmapFault>,
     /// The netlist written by the last run, open until `keep` commits it or `undo` drops it.
     txn: Option<Txn<'a>>,
 }
@@ -87,7 +128,7 @@ impl<'a> Techmap<'a> {
         &[Fact::Netlist],
     )
     .with_knobs(&["map", "synth", "run.self_check", "dft", "check", "sat"])
-    .with_codes(&["SYN0546"])
+    .with_codes(&["SYN0546", "SYN0548"])
     .with_phases(&["map", "check", "commit"])
     .with_facts(
         &[Fact::Bit, Fact::Library, Fact::Constraints],
@@ -109,6 +150,7 @@ impl<'a> Techmap<'a> {
             lib,
             opts,
             mapped: None,
+            fault: None,
             txn: None,
         }
     }
@@ -187,13 +229,27 @@ impl<'a> Transition<BitSubject, NetlistSubject> for Techmap<'a> {
         // The map writes the whole netlist: one counted op, not one logged op for each call.
         t.bulk();
         let progress = |d, n| env.live.progress(d, n);
+        // The faults of the exact passes (test only) change the options of this run.
+        let faulty = self.fault.map(|f| {
+            let mut o = self.opts.clone();
+            match f {
+                TechmapFault::ExactOnePass => o.exact_passes = o.exact_passes.min(1),
+                TechmapFault::ExactNoStop => o.exact_stop = false,
+                TechmapFault::ExactNoLimitNote => {}
+            }
+            o
+        });
+        let opts = faulty.as_ref().unwrap_or(self.opts);
         let result = map_design_live(
-            &from.ir, self.lib, self.libs, self.opts, &mut t, &progress, &env.live,
+            &from.ir, self.lib, self.libs, opts, &mut t, &progress, &env.live,
         );
-        let mapped = match result {
+        let mut mapped = match result {
             Ok(m) => m,
             Err(diags) => return Err(fail_in(env, diags, "mapping")),
         };
+        if self.fault == Some(TechmapFault::ExactNoLimitNote) {
+            mapped.notes.retain(|n| n.code().as_str() != "SYN0548");
+        }
         drop(mapping);
         write_back(&mut t, &from.ir, &mapped.stats)?;
         let view = NetlistSubject::new(Db::from_snapshot(&Snapshot {

@@ -137,7 +137,8 @@ impl RoundStats {
         self.cost_max = self.cost_max.max(o.cost_max);
     }
 
-    /// Adds the counts of the two passes of another cover to those of `total`.
+    /// Adds the counts of the passes of another cover (the first, and those after it together)
+    /// to those of `total`.
     pub fn add_passes(total: &mut [RoundStats; 2], o: &[RoundStats; 2]) {
         for (a, b) in total.iter_mut().zip(o) {
             a.add(b);

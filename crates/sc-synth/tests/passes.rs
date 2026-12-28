@@ -51,7 +51,7 @@ use datatest_stable::Utf8Path;
 use sc_libbuild::netlist_text::NetlistText;
 use sc_lit::{Case, Failure, Outcome, run_case};
 use sc_synth::host::{
-    BitText, IrText, Mutation, WordText, run_netlist, run_techmap, run_text, run_word,
+    BitText, IrText, Mutation, WordText, run_netlist, run_techmap_with, run_text, run_word,
 };
 use sc_synth::legalize_dff::unfolded;
 
@@ -100,15 +100,19 @@ fn word_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
 /// The points of `c` whose key is also a key of `other`.
 /// the mapping as comment lines (`// SYN0421: ...`), so a `CHECK` line can name a note.
 fn techmap_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
-    if name.is_some() {
-        return Err(Failure {
-            code: String::new(),
-            message: "techmap has no fault hook: a case has no `MUTATE:` line".to_owned(),
-            bad_request: true,
-        });
-    }
+    let fault = match mutation(name)? {
+        None => None,
+        Some(Mutation::Techmap(f)) => Some(f),
+        Some(other) => {
+            return Err(Failure {
+                code: String::new(),
+                message: format!("`{}` is no fault of techmap", other.name()),
+                bad_request: true,
+            });
+        }
+    };
     let text = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
-    let made = run_techmap(&text, &case.run, lib_set()).map_err(|d| failure(&d))?;
+    let made = run_techmap_with(&text, &case.run, lib_set(), fault).map_err(|d| failure(&d))?;
     let verilog = sc_io::verilog::write(&made.db.snapshot().design).map_err(|d| failure(&d))?;
     let mut printed = format!("sc.netlist 1\n{verilog}");
     for n in &made.notes {
@@ -119,6 +123,8 @@ fn techmap_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
             n.message.replace('\n', " ")
         );
     }
+    // After the notes, so that a case may name the notes right after its netlist.
+    let _ = writeln!(printed, "// exact passes: {}", made.exact_passes);
     // The function check of a map is the read-back proof of the pass, which runs in every case
     // (`run.self_check`): a netlist that differs from the Bit IR is an error before this point.
     Ok(Outcome {

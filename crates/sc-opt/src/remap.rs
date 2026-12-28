@@ -1681,6 +1681,7 @@ pub(crate) fn cover_opts(map: &MapKnobs) -> MapOpts {
         multi_output: map.multi_output == "on",
         scan: None,
         exact_passes: 2,
+        exact_stop: false,
     }
 }
 

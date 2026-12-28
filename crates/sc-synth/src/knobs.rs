@@ -171,6 +171,12 @@ sc_api::knobs! {
         cut_size: i64 = 6, range(2, 6), proposed, experimental, semantic;
         /// The most cuts kept per node.
         priority_cuts: i64 = 8, range(1, 64), proposed, experimental, semantic;
+        /// The most exact local area passes of the area cover of the stage `map` after its
+        /// area-flow pass. The passes of a module end at the first one that does not lower the
+        /// area of its cover; when this bound ends them while they still gain, the stage gives
+        /// the note `SYN0548`. 0 runs the area-flow pass only. A scoped map and the covers of
+        /// the stage `remap` run two passes, whatever this says.
+        exact_passes: i64 = 8, range(0, 64), measured("ibex.minimal and cv32e40p.default on ASAP7 and on sky130 at met periods, the passes until one gains nothing against two passes, docs/design/frontend-and-synthesis/technology-mapping, section Exact passes until one gains nothing"), experimental, semantic;
         /// Whether the map keeps the small cuts that the ranking drops and finds the
         /// nodes that a cell with several outputs (a full or half adder) computes together:
         /// `on` or `off`. The area cover takes the groups when they save area; the delay cover when

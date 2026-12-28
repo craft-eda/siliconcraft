@@ -50,7 +50,7 @@ use serde::Serialize;
 use self::trial::{Times, site_times};
 use self::truth::{Spec, Truth};
 use crate::codes::ADDER_PROFILE_TOO_WIDE;
-use crate::trial_map::{map_opts, trial};
+use crate::trial_map::{flow_map_opts, map_opts, trial};
 
 /// The output of the stage `datapath`.
 #[derive(Debug, Default, Serialize, JsonSchema)]
@@ -692,7 +692,7 @@ impl Datapath<'_> {
 
         // The ranking: each candidate mapped as the flow maps and timed at the times.
         let rank = env.live.phase("rank");
-        let opts = map_opts(&map, 2);
+        let opts = flow_map_opts(&map);
         let Some(mut truth) = Truth::new(libs, &lib, &opts, &tk, &wk, None) else {
             return Err(Diagnostic::new(
                 SYN1406,

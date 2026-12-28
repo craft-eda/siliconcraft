@@ -72,6 +72,10 @@ pub struct CoverInput<'a> {
     pub groups: &'a [Group],
     /// The exact passes after the area-flow pass.
     pub exact: u8,
+    /// Whether the exact passes of the area cover end at the first one that does not lower the
+    /// objective, so that `exact` is the most passes. Off, `exact` passes run. A delay cover
+    /// does not read it: its passes run under required times that each pass moves.
+    pub exact_stop: bool,
     /// The sources that are flops with a twin cell: the node (raw ID) and the twin, ascending
     /// by node. The complement of such a source is the
     /// second output of the twin and costs that area in place of an inverter. Empty: every

@@ -342,6 +342,7 @@ pub fn lut_cover(
         groups: &[],
         role_nodes: &[],
         exact: opts.exact_passes,
+        exact_stop: false,
         flop_qn: &[],
         live: None,
         chunk_cost: TASK_COST,

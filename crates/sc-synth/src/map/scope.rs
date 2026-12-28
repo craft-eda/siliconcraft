@@ -439,6 +439,7 @@ pub fn cover_region(
         demands: &demands,
         groups: &groups,
         exact: 2,
+        exact_stop: false,
         flop_qn: &[],
         timed: Some(&timed),
         live: None,

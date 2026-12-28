@@ -21,6 +21,20 @@ use crate::remap::UnitRun;
 use crate::units::{Units, falls_back};
 
 /// The map options of the flow from the knobs, with `exact` exact passes.
+/// The options of the area map of the flow (the stage `map`), for a caller that must map as
+/// the flow does: the exact passes until one gains nothing, at most `map.exact_passes`.
+#[allow(
+    clippy::expect_used,
+    reason = "the knob registry keeps map.exact_passes in 0..=64"
+)]
+pub(crate) fn flow_map_opts(map: &MapKnobs) -> MapOpts {
+    MapOpts {
+        exact_passes: u8::try_from(map.exact_passes).expect("map.exact_passes is in 0..=64"),
+        exact_stop: true,
+        ..map_opts(map, 0)
+    }
+}
+
 #[allow(
     clippy::expect_used,
     reason = "the knob registry keeps map.cut_size in 2..=6, map.priority_cuts in 1..=64"
@@ -33,6 +47,7 @@ pub(crate) fn map_opts(map: &MapKnobs, exact: u8) -> MapOpts {
         multi_output: map.multi_output == "on",
         scan: None,
         exact_passes: exact,
+        exact_stop: false,
     }
 }
 

@@ -334,6 +334,8 @@ pub const SYN0916: Code = Code::warning("SYN0916");
 pub const SYN0546: Code = Code::error("SYN0546");
 /// A boundary buffer of the Bit IR names a scope its module does not have.
 pub const SYN0547: Code = Code::error("SYN0547");
+/// The exact passes of the area cover ended at their bound while they still gained.
+pub const SYN0548: Code = Code::note("SYN0548");
 
 /// An arithmetic region lost the roles of outputs that nothing reads.
 pub const SYN0918: Code = Code::note("SYN0918");
@@ -1427,6 +1429,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0547,
         summary: "a boundary buffer names a scope its module does not have",
         explanation: "The stage `map` writes one row of the hierarchy record for each boundary buffer that a constraint named, on the scope of the buffer in the scope tree of its module. A buffer of the Bit IR names a scope number that the tree of the module does not have, so no row can be written and the timer would not find the pin. This is a fault of the Bit IR, not of the design. The message names the buffer, the module and the scope. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0548,
+        summary: "the exact passes of the area cover ended at their bound while they still gained",
+        explanation: "The area cover of the stage `map` runs exact local area passes after its area-flow pass. The passes of a module end at the first one that does not lower the area of its cover, and after at most `map.exact_passes` passes. In the modules that the message counts, the last pass allowed still lowered the area, so the bound ended the passes and one more might gain. The netlist is correct and is the cover after the last pass. Raise `map.exact_passes` to let the passes go on; the cost of a pass is one visit of every node of the module. Severity: note.",
     },
     CodeInfo {
         code: SYN0918,

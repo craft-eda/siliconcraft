@@ -64,9 +64,10 @@ siliconcraft run out/routing/counter-detailed.tcl --run-dir out/routing-detailed
 ```
 
 ```text out
-✓ route.detailed  route.detailed   violations 0 → 0   wire 0.000 → 0.000 m   0 iterations · stopped: no violation is left
-    iter   rerouted   violations   kinds   wire m   vias
-       0         30            0            0.000    138
+✓ route.detailed  route.detailed   violations 2 → 0   wire 0.000 → 0.000 m   1 iteration · stopped: no violation is left
+    iter   rerouted   violations   kinds       wire m   vias
+       0         28            2   spacing 2    0.000    143
+       1         28            0                0.000    144
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
@@ -95,12 +96,14 @@ siliconcraft run out/routing/counter-row0.tcl --run-dir out/routing-row0
 ```
 
 ```text out
-✓ route.detailed  route.detailed   violations 0 → 0   wire 0.000 → 0.000 m   0 iterations · stopped: no violation is left
-    iter   rerouted   violations   kinds   wire m   vias
-       0         30            0            0.000    138
+✓ route.detailed  route.detailed   violations 2 → 2   wire 0.000 → 0.000 m   0 iterations · stopped: iteration limit reached
+    iter   rerouted   violations   kinds       wire m   vias
+       0         28            2   spacing 2    0.000    143
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+note[RTE0041]: the repair stopped at iteration 0 by the rule `iterations` at effort `normal` with 2 violations
+note[DRC0090]: 2 rule violations after detailed routing: 2 metal_spacing
 note: 27 more DRC0101 in the run record
 ```
 
@@ -122,8 +125,8 @@ note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
 note: 12 more DRC0101 in the run record
 {
-  "shapes": 2169,
-  "polygons": 743,
+  "shapes": 2185,
+  "polygons": 754,
   "windows": 8,
   "violations": 0,
   "rules": [],
@@ -156,14 +159,14 @@ note[DRC0101]: layer `met1`: the rule `antenna` is not checked
 note[RTE0018]: 1 master pins have off-track points only; first: pin `Q` of master `sky130_fd_sc_hd__dfrbp_1`
 note: 12 more DRC0101 in the run record
 {
-  "instances": 47,
-  "unique_instances": 20,
-  "access_points": 223,
+  "instances": 44,
+  "unique_instances": 16,
+  "access_points": 178,
   "patterns": 0,
-  "conflict_pairs": 22,
-  "clusters": 29,
-  "pins": 87,
-  "pins_with_net": 76,
+  "conflict_pairs": 16,
+  "clusters": 31,
+  "pins": 80,
+  "pins_with_net": 69,
   "pins_without_access": 0,
   "connected_without_access": 0,
   "conflicts": 0,
@@ -205,24 +208,19 @@ siliconcraft run out/routing/counter-nowrongway.tcl --run-dir out/routing-nowron
 ```
 
 ```text out
-✓ route.detailed  route.detailed   violations 26 → 4   wire 0.000 → 0.000 m   64 iterations · stopped: iteration limit reached
-    iter   rerouted   violations   kinds                  wire m   vias
-       0         30           26   short 3 · spacing 23    0.000    161
-       7          0            4   spacing 4               0.000    161
-      14          0            4   spacing 4               0.000    161
-      21          3            4   spacing 4               0.000    165
-      28          0            4   spacing 4               0.000    166
-      35          2            4   spacing 4               0.000    165
-      42          0            4   spacing 4               0.000    163
-      49         22            4   spacing 4               0.000    163
-      56          0            4   spacing 4               0.000    163
-      64          0            4   spacing 4               0.000    161
-    10 of 65 rows; all of them are in the run record
+✓ route.detailed  route.detailed   violations 8 → 0   wire 0.000 → 0.000 m   7 iterations · stopped: no violation is left
+    iter   rerouted   violations   kinds                 wire m   vias
+       0         28            8   spacing 8              0.000    156
+       1         28            6   spacing 6              0.000    157
+       2         37            7   short 4 · spacing 3    0.000    154
+       3          6            2   spacing 2              0.000    155
+       4          0            2   spacing 2              0.000    155
+       5          3            1   spacing 1              0.000    152
+       6          1            1   spacing 1              0.000    152
+       7          2            0                          0.000    152
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
-note[RTE0041]: the repair stopped at iteration 64 by the rule `iterations` at effort `normal` with 4 violations
-note[DRC0090]: 4 rule violations after detailed routing: 4 metal_spacing
 note: 27 more DRC0101 in the run record
 ```
 
@@ -259,12 +257,14 @@ siliconcraft run out/routing/counter-row0.tcl --run-dir out/routing-row0-t1 --se
 ```
 
 ```text out
-✓ route.detailed  route.detailed   violations 0 → 0   wire 0.000 → 0.000 m   0 iterations · stopped: no violation is left
-    iter   rerouted   violations   kinds   wire m   vias
-       0         30            0            0.000    138
+✓ route.detailed  route.detailed   violations 2 → 2   wire 0.000 → 0.000 m   0 iterations · stopped: iteration limit reached
+    iter   rerouted   violations   kinds       wire m   vias
+       0         28            2   spacing 2    0.000    143
 note[DRC0101]: layer `li1`: the rule `antenna` is not checked
 note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
 note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+note[RTE0041]: the repair stopped at iteration 0 by the rule `iterations` at effort `normal` with 2 violations
+note[DRC0090]: 2 rule violations after detailed routing: 2 metal_spacing
 note: 27 more DRC0101 in the run record
 ```
 

@@ -35,11 +35,11 @@ siliconcraft run out/flows/map.tcl --run-dir out/map --print-output 2>out/map.lo
   ],
   "map": {
     "modules": 1,
-    "cells": 20,
-    "area_um2": 307.7952,
+    "cells": 17,
+    "area_um2": 305.2928,
     "seq_area_um2": 221.4624,
     "flop_complements": 1,
-    "gates": 11,
+    "gates": 8,
     "flops": 8,
     "latches": 0,
     "clock_gates": 1,
@@ -48,38 +48,36 @@ siliconcraft run out/flows/map.tcl --run-dir out/map --print-output 2>out/map.lo
     "instances": 0,
     "aig_levels": 8,
     "by_cell": {
-      "sky130_fd_sc_hd__clkinv_1": 1,
       "sky130_fd_sc_hd__dfrbp_1": 1,
       "sky130_fd_sc_hd__dfrtp_1": 7,
       "sky130_fd_sc_hd__dlclkp_1": 1,
-      "sky130_fd_sc_hd__ha_1": 4,
-      "sky130_fd_sc_hd__nand2_1": 2,
-      "sky130_fd_sc_hd__nor2_1": 2,
+      "sky130_fd_sc_hd__ha_1": 5,
+      "sky130_fd_sc_hd__nand2_1": 1,
       "sky130_fd_sc_hd__xnor2_1": 1,
       "sky130_fd_sc_hd__xor2_1": 1
     },
     "netlist": {
-      "cells": 20,
+      "cells": 17,
       "flops": 8,
       "latches": 0,
       "clock_gates": 1,
-      "area_um2": 307.7952,
-      "instance_pins": 72,
+      "area_um2": 305.2928,
+      "instance_pins": 65,
       "ports": 11,
-      "nets": 28,
-      "logic_depth": 8,
+      "nets": 26,
+      "logic_depth": 7,
       "logic_depth_no_repeaters": 7,
       "largest_fanout": 8,
       "cell_mix": {
-        "inverters": 1,
+        "inverters": 0,
         "buffers": 0,
         "flops": 8,
-        "other": 11
+        "other": 9
       },
       "classes": {
         "inverter": {
-          "cells": 1,
-          "area_um2": 3.7536
+          "cells": 0,
+          "area_um2": 0.0
         },
         "buffer": {
           "cells": 0,
@@ -98,8 +96,8 @@ siliconcraft run out/flows/map.tcl --run-dir out/map --print-output 2>out/map.lo
           "area_um2": 17.5168
         },
         "logic": {
-          "cells": 10,
-          "area_um2": 82.5792
+          "cells": 8,
+          "area_um2": 83.8304
         },
         "other": {
           "cells": 0,
@@ -108,7 +106,7 @@ siliconcraft run out/flows/map.tcl --run-dir out/map --print-output 2>out/map.lo
       },
       "dead_cells": 0,
       "dead_area_um2": 0.0,
-      "flop_area_share": 0.6626016260162602,
+      "flop_area_share": 0.6680327868852459,
       "flop_array_cells": 0,
       "flop_array_area_share": 0.0,
       "array_memories": 0,
@@ -122,8 +120,8 @@ siliconcraft run out/flows/map.tcl --run-dir out/map --print-output 2>out/map.lo
       "groups": 18,
       "chosen3": 0,
       "chosen2": 6,
-      "cells": 4,
-      "cells_pairs": 4
+      "cells": 5,
+      "cells_pairs": 5
     }
   }
 }

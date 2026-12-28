@@ -651,8 +651,12 @@ impl BenchTruth {
             driver: driver.to_owned(),
             libs: libs.clone(),
             lib,
+            // As the stage `map` at its defaults: the exact passes until one gains nothing.
             opts: MapOpts {
                 multi_output: true,
+                exact_passes: u8::try_from(sc_synth::MapKnobs::default().exact_passes)
+                    .unwrap_or(u8::MAX),
+                exact_stop: true,
                 ..MapOpts::default()
             },
         })

@@ -1,0 +1,54 @@
+# RUN: bit(techmap)
+# MUTATE: techmap.exact_one_pass
+sc.bit 1
+module "top" {
+  %1 = input "i" 0
+  %2 = input "i" 1
+  %3 = input "i" 2
+  %4 = input "i" 3
+  %5 = input "i" 4
+  %6 = input "i" 5
+  %7 = and ~%1, ~%6
+  %8 = and ~%4, ~%7
+  %9 = and %3, ~%5
+  %10 = and ~%2, ~%5
+  %11 = and ~%3, %8
+  %12 = and %2, %3
+  %13 = and %6, %8
+  %14 = and %2, ~%8
+  %15 = and %5, ~%8
+  %16 = and %3, %14
+  output "o" 0 %14
+  output "o" 1 %15
+  output "o" 2 %16
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (i, o);
+# CHECK-NEXT:   input [5:0] i;
+# CHECK-NEXT:   output [2:0] o;
+# CHECK-NEXT:   wire n0;
+# CHECK-NEXT:   sky130_fd_sc_hd__o21bai_1 g0 (
+# CHECK-NEXT:     .A1(i[0]),
+# CHECK-NEXT:     .A2(i[5]),
+# CHECK-NEXT:     .B1_N(i[3]),
+# CHECK-NEXT:     .Y(n0)
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_0 g1 (
+# CHECK-NEXT:     .A(i[1]),
+# CHECK-NEXT:     .B(n0),
+# CHECK-NEXT:     .X(o[0])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_0 g2 (
+# CHECK-NEXT:     .A(i[4]),
+# CHECK-NEXT:     .B(n0),
+# CHECK-NEXT:     .X(o[1])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__and3_1 g3 (
+# CHECK-NEXT:     .A(i[1]),
+# CHECK-NEXT:     .B(i[2]),
+# CHECK-NEXT:     .C(n0),
+# CHECK-NEXT:     .X(o[2])
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NOT: SYN0548
+# CHECK: // exact passes: 3

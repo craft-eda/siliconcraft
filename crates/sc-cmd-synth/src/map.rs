@@ -680,7 +680,7 @@ impl Command<Ctx> for MapCmd {
         )
         .with_description(
             "Maps the Bit IR of the design to the cells of the loaded libraries for minimum area and writes the netlist. Each module of the Bit IR becomes a module of the design with the same name, and the module hierarchy is kept.\n\n\
-            Flops, latches and clock gates go to library cells first; the logic a cell lacks (an enable multiplexer, a synchronous set or reset) is added as logic. Then the logic is covered by priority cuts (`map.cut_size`, `map.priority_cuts`): an area-flow pass and two exact-area passes choose a cell, a wire or an inverter for each demanded signal. A constant stays a constant net; the stage `ties` places the tie cells. A cell is usable when its Liberty `dont_use` flag is off, no pattern of `synth.dont_use` matches its name and it has no special purpose. Mapping never chooses another cell.\n\n\
+            Flops, latches and clock gates go to library cells first; the logic a cell lacks (an enable multiplexer, a synchronous set or reset) is added as logic. Then the logic is covered by priority cuts (`map.cut_size`, `map.priority_cuts`): an area-flow pass and exact-area passes choose a cell, a wire or an inverter for each demanded signal. The exact-area passes of a module end at the first one that does not lower the area of its cover, and after at most `map.exact_passes` passes; the note `SYN0548` counts the modules whose passes that bound ended while they still gained. A constant stays a constant net; the stage `ties` places the tie cells. A cell is usable when its Liberty `dont_use` flag is off, no pattern of `synth.dont_use` matches its name and it has no special purpose. Mapping never chooses another cell.\n\n\
             Names in the netlist: a gate is `g<k>` in cover order; a flop, latch or clock gate is the element name with `_reg` put after it with its trailing selectors cut off, so `q` is `q_reg`, `q[5]` is `q_reg[5]` and `g[1].c[3]` is `g[1].c_reg[3]`; a library cell that the RTL instantiates keeps its name and its pins, which are connected by their index in the master; a tri-state port bit is driven by `<port>_tri`. A net is named after its port, or after its element, or `<instance>_<pin>`, or `n<k>` for gate `k`; port names are never taken by another net. A port with one bit that is bit 0 is a scalar port, unless the RTL declares a range for it (`logic [0:0] q`), which stays the vector bit `q[0]`. The module that no other module instantiates is the top; with several such modules the top stays unset and the warning `SYN0513` names them. The self-check below needs a top, so with several such modules the command fails with `SYN0518` while `run.self_check` is on, and succeeds with `SYN0513` and no top when it is off.\n\n\
             With `run.self_check` on (it is off by default, and tests, CI and the benchmarks turn it on), the netlist is read back as a Bit IR, from the Liberty function and sequential data of each cell and from the instance names, and compared with the Bit IR it was written from on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts a call, paired by name (`sc_bit::name_key`). An output that this budget leaves undecided is asked again in rounds, with the budget doubled in each round, within `check.escalation_conflicts` conflicts per module. Before SAT, a node of the netlist is matched to a node of the other side by its truth table over points already proved equal (`check.local_match`). A register is compared by its next-state value. A difference is `CHK0001` naming the stage `map`; the netlist is not committed. A netlist that cannot be read back is `SYN0514` to `SYN0525`, `SYN0540` (a net with `inout` pins that logic reads or drives) or `SYN0541`; a cell kept as it is, an instance or the ports of a module that differ from the Bit IR are `SYN0526` to `SYN0528`. An output that is not decided within these budgets is not a failure: it is a `CHK0002` warning, the netlist is committed, the warning `SYN0542` gives the count and the step reports the outputs proved, unproved and different. This is a check of our own work; sign-off is the external checker.\n\n\
             With `map.scope = critical` or `noncritical` the command remaps part of the netlist in place (read from the netlist as it is now, so it works after `design.flatten`, a resize or a buffer step). It times the netlist with the timer view and takes the slack of each gate at its output. The selector `map.critical` picks the critical gates: `slack` those below `map.critical_slack` ps, `wns_range` (the default) those within an epsilon of the worst slack, none when the worst slack is met, and the epsilon is `map.critical_range` times the magnitude of the worst slack (no timer error is measured; the note is `SYN0461` when the knob is given and `SYN0465` when it is not); `percent_cells` takes the `map.critical_percent` percent of gates with the worst slack. `critical` remaps those gates plus `map.scope_halo` levels of the gates that feed them; `noncritical` remaps the other gates. A gate is a library cell named `g<k>` (after the last `/` of a flattened name) whose Liberty function is a truth table, not a buffer, not a tie cell and not a cell the RTL instantiated; a buffer is a leaf of a region, and a gate that was resized or swapped is read as it is now. A region is a connected set of these gates, cut into parts of at most `map.region_cost` where it is larger; it is the logic those gates compute; it is covered for delay and then for area under the arrival at its inputs and the required time at its outputs from the timer view, and spliced in one transaction: its gates are deleted, the nets read outside keep their IDs (an output the cover makes equal to a leaf, to another output, to the complement of one of them or to a constant is driven by a buffer, the smallest usable buffer by area and then name; a region that needs a buffer when the libraries have no usable one is left as it is, warning `SYN0431`), new gates continue the names `g<k>` of the module, and every other instance keeps its ID and name. A scope with no gate changes nothing, keeps the epoch and says so in the note `SYN0414`. With `run.self_check` each region is read from the netlist again after its splice, before the commit, and compared with the region before it on random patterns (`SYN0429`); no output is proved. The output adds the gates replaced and made and the worst gate slack before and after; the counts of flops, latches, clock gates, fixed and tri-state cells are absent, as the splice does not change them.\n\n\
@@ -694,7 +694,7 @@ impl Command<Ctx> for MapCmd {
             "SYN0002", "SYN0005", "SYN0006", "SYN1602", "SYN0506", "SYN0507", "SYN0508", "SYN0509", "SYN0510", "SYN0511", "SYN0512",
             "SYN0513", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0540", "SYN0541",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
-            "SYN0527", "APP1439", "SYN0528", "SYN0542", "SYN0546", "SYN0547", "SYN1301", "SYN1302", "SYN1303", "SYN1304", "SYN1305", "SYN1306", "SYN1307", "SYN1308", "SYN1309", "CHK0001", "CHK0002", "CHK0101", "CHK0102", "CHK0103", "CHK0104", "BIT0002",
+            "SYN0527", "APP1439", "SYN0528", "SYN0542", "SYN0546", "SYN0547", "SYN0548", "SYN1301", "SYN1302", "SYN1303", "SYN1304", "SYN1305", "SYN1306", "SYN1307", "SYN1308", "SYN1309", "CHK0001", "CHK0002", "CHK0101", "CHK0102", "CHK0103", "CHK0104", "BIT0002",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -756,7 +756,7 @@ impl Command<Ctx> for MapCmd {
         };
         #[allow(
             clippy::expect_used,
-            reason = "the knob registry keeps map.cut_size in 2..=6, map.priority_cuts in 1..=64"
+            reason = "the knob registry keeps map.cut_size in 2..=6, map.priority_cuts in 1..=64, map.exact_passes in 0..=64"
         )]
         let opts = MapOpts {
             cut_size: u8::try_from(map.cut_size).expect("map.cut_size is in 2..=6"),
@@ -765,7 +765,8 @@ impl Command<Ctx> for MapCmd {
             node_limit: MAX_NODES,
             multi_output: map.multi_output == "on",
             scan,
-            exact_passes: 2,
+            exact_passes: u8::try_from(map.exact_passes).expect("map.exact_passes is in 0..=64"),
+            exact_stop: true,
         };
         if map.scope != "all" {
             ctx.env.job.charge(u64::from(bit.node_count()).max(1))?;
@@ -861,7 +862,14 @@ impl Command<Ctx> for MapCmd {
                 mapped.pairs.cover_bytes as f64 / mapped.pairs.cover_nodes as f64,
             );
         }
-        // The exact passes in rounds (a pool of more than one thread): what each did.
+        // The most exact passes that the cover of a module ran before one gained nothing.
+        ctx.env.events.metric(
+            None,
+            "synth.map.exact_passes",
+            f64::from(mapped.exact_passes),
+        );
+        // The exact passes in rounds (a pool of more than one thread): what each did; the
+        // passes after the second are counted with the second.
         for (k, r) in mapped.exact.iter().enumerate() {
             if r.rounds == 0 {
                 continue;

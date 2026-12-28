@@ -4,6 +4,7 @@
 
 use std::sync::Mutex;
 
+use crate::codes::SYN0548;
 use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_bit::{BModuleId, BitIr, MAX_NODES, NodeId};
@@ -90,9 +91,15 @@ pub struct MapOpts {
     pub multi_output: bool,
     /// The test-ready mapping (`scan`): flops map to scan cells. `None` maps as without it.
     pub scan: Option<ScanMap>,
-    /// The exact area passes of the cover after the area-flow pass: 2 for the netlist of the flow,
-    /// 0 for the trial map of the stage `datapath`, which reads only the times of the netlist.
+    /// The exact area passes of the cover after the area-flow pass: the most passes of the
+    /// netlist of the flow (`map.exact_passes`, with `exact_stop`), 0 for the trial map of the
+    /// stage `datapath`, which reads only the times of the netlist.
     pub exact_passes: u8,
+    /// Whether the exact passes of a module end at the first one that does not lower the area
+    /// of its cover, so that `exact_passes` is a bound: on for the netlist of the flow. A
+    /// module whose passes still gained at the bound is counted in [`Mapped::exact_limited`]
+    /// and named by the note `SYN0548`.
+    pub exact_stop: bool,
 }
 
 impl Default for MapOpts {
@@ -104,6 +111,7 @@ impl Default for MapOpts {
             multi_output: true,
             scan: None,
             exact_passes: 2,
+            exact_stop: false,
         }
     }
 }
@@ -121,9 +129,28 @@ pub struct Mapped {
     pub scan: ScanCounts,
     /// The pairs found over all modules, when `MapOpts::multi_output` is on.
     pub pairs: multi::PairStats,
-    /// What the two exact passes of the area covers did when they ran in rounds (a pool of more
-    /// than one thread; all 0 otherwise), summed over the modules.
+    /// What the exact passes of the area covers did when they ran in rounds (a pool of more
+    /// than one thread; all 0 otherwise), summed over the modules: the first pass, and the
+    /// passes after it together.
     pub exact: [RoundStats; 2],
+    /// The most exact passes that the area cover of a module ran.
+    pub exact_passes: u32,
+    /// The modules whose exact passes ended at the bound `MapOpts::exact_passes` while the last
+    /// pass still lowered the area (only with `MapOpts::exact_stop`; note `SYN0548`).
+    pub exact_limited: u32,
+}
+
+/// The exact passes that the cover `c` ran and whether the bound of `opts` ended them while
+/// they still gained (the last pass lowered the area by more than the tolerance of a choice, the
+/// test that ends the passes in the engine): the objective after the area-flow pass and after each exact pass is in
+/// `Cover::objective_passes`.
+fn exact_run(c: &Cover, opts: &MapOpts) -> (u32, bool) {
+    let ran = c.objective_passes.len().saturating_sub(1);
+    let limited = opts.exact_stop
+        && ran > 0
+        && ran == usize::from(opts.exact_passes)
+        && c.objective_passes[ran] < c.objective_passes[ran - 1] - cost::AREA_TIE;
+    (u32::try_from(ran).unwrap_or(u32::MAX), limited)
 }
 
 /// What the cover of one module gives: its cover, its pair statistics and the rounds of its
@@ -283,11 +310,15 @@ pub fn map_design_live(
         return Err(e);
     }
     let (mut pairs, mut exact) = (multi::PairStats::default(), [RoundStats::default(); 2]);
+    let (mut exact_passes, mut exact_limited) = (0u32, 0u32);
     let covers: Vec<(BModuleId, Cover)> = found
         .into_iter()
         .map(|(m, c, s, e)| {
             pairs.add(&s);
             RoundStats::add_passes(&mut exact, &e);
+            let (ran, limited) = exact_run(&c, opts);
+            exact_passes = exact_passes.max(ran);
+            exact_limited += u32::from(limited);
             (m, c)
         })
         .collect();
@@ -321,6 +352,15 @@ pub fn map_design_live(
     };
     let mut notes = merged.notes;
     notes.append(&mut stats.notes);
+    if exact_limited > 0 {
+        notes.push(Diagnostic::new(
+            SYN0548,
+            format!(
+                "the exact passes of the area cover ended at the bound of {} passes in {exact_limited} modules while the last pass still lowered the area: raise `map.exact_passes` to let them go on",
+                opts.exact_passes
+            ),
+        ));
+    }
     Ok(Mapped {
         stats,
         notes,
@@ -328,6 +368,8 @@ pub fn map_design_live(
         scan: merged.scan,
         pairs,
         exact,
+        exact_passes,
+        exact_limited,
     })
 }
 
@@ -362,6 +404,7 @@ fn area_cover(
         role_nodes: roles,
         groups: &groups,
         exact: opts.exact_passes,
+        exact_stop: opts.exact_stop,
         flop_qn,
         timed: None,
         live,

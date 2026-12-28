@@ -195,7 +195,7 @@ pub use specialise::{
 pub use sroa::{Sroa, SroaCfg, SroaCounts, SroaEvidence, SroaFault};
 pub use stored::{LIT_NETS, RelationKind, RelationRow, SEQ_RELATIONS, SeqRelations, StoredLitNets};
 pub use strash::{Strash, StrashFault, StrashReport};
-pub use techmap::{Techmap, TechmapRefinement, techmap_codes};
+pub use techmap::{Techmap, TechmapFault, TechmapRefinement, techmap_codes};
 pub use timing::{
     LitNets, ModuleNets, NetShape, NetWire, NoWire, SpanWire, WireModel, region_times,
 };

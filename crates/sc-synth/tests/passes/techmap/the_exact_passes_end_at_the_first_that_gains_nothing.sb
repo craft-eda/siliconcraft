@@ -1,0 +1,38 @@
+# RUN: bit(techmap)
+# MUTATE: techmap.exact_no_stop
+sc.bit 1
+module "top" {
+  %1 = input "i" 0
+  %2 = input "i" 1
+  %3 = input "i" 2
+  %4 = input "i" 3
+  %5 = and %1, %3
+  %6 = and %1, %5
+  %7 = and %2, ~%3
+  %8 = and ~%1, ~%7
+  output "o" 0 %6
+  output "o" 1 %7
+  output "o" 2 %8
+}
+# CHECK: sc.netlist 1
+# CHECK-NEXT: module top (i, o);
+# CHECK-NEXT:   input [3:0] i;
+# CHECK-NEXT:   output [2:0] o;
+# CHECK-NEXT:   sky130_fd_sc_hd__and2_0 g0 (
+# CHECK-NEXT:     .A(i[0]),
+# CHECK-NEXT:     .B(i[2]),
+# CHECK-NEXT:     .X(o[0])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nor2b_1 g1 (
+# CHECK-NEXT:     .A(i[2]),
+# CHECK-NEXT:     .B_N(i[1]),
+# CHECK-NEXT:     .Y(o[1])
+# CHECK-NEXT:   );
+# CHECK-NEXT:   sky130_fd_sc_hd__nor2_1 g2 (
+# CHECK-NEXT:     .A(i[0]),
+# CHECK-NEXT:     .B(o[1]),
+# CHECK-NEXT:     .Y(o[2])
+# CHECK-NEXT:   );
+# CHECK-NEXT: endmodule
+# CHECK-NOT: SYN0548
+# CHECK: // exact passes: 2

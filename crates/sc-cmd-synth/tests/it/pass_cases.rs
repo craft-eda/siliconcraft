@@ -51,11 +51,10 @@ const GAPS: &[Gap] = &[
     Gap::NoCases("scorr"),
     Gap::NoCases("seq_constprop"),
     // Bit IR passes (slice 3): scorr, seq_constprop.
-    // Netlist passes (slice 4): scan, techmap, and the two hooks of the lowering.
+    // Netlist passes (slice 4): scan, and the two hooks of the lowering.
     Gap::NoHooks("scan"),
     Gap::NoHooks("scorr"),
     Gap::NoHooks("seq_constprop"),
-    Gap::NoHooks("techmap"),
 ];
 
 /// The crates that have case files, and the types of file their harness runs. A file of another
@@ -273,6 +272,13 @@ const FAULT_ENUMS: &[FaultEnum] = &[
         group: "strash",
         prefix: "",
         pass: "strash",
+    },
+    FaultEnum {
+        name: "TechmapFault",
+        file: "crates/sc-synth/src/techmap.rs",
+        group: "techmap",
+        prefix: "",
+        pass: "techmap",
     },
     FaultEnum {
         name: "ExpandXorFault",
