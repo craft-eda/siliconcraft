@@ -194,11 +194,11 @@ siliconcraft run out/flows/pads.tcl --run-dir out/pads 2>&1
 ✗ elaborate  failed
 note[RTL0415]: the macro SYNTHESIS is defined as 1, as read_slang does; defines in effect: SYNTHESIS=1
 note[RTL0414]: text between a start and an end comment is skipped, as read_slang does (--translate-off-format of slang: pragma, synopsys, synthesis or xilinx, then translate_off or synthesis_off): 0 regions skipped, an included file once for each inclusion
-error[RTL0272]: logic reads the inout `pad`; tri-state logic on an inout is not supported
- --> out/rtl/pads.sv:9:16
+note[RTL0279]: port `din` of module `pads` is declared output and is on a pad wire (an `inout` pin); it is lowered as an `inout` port
+ --> out/rtl/pads.sv:5:22
   |
-9 |   assign din = pad;
-  |                ^^^
+5 |   output logic [3:0] din,
+  |                      ^^^
 error[RTL0273]: logic drives the inout `pad`; tri-state logic on an inout is not supported
  --> out/rtl/pads.sv:8:10
   |
@@ -206,7 +206,7 @@ error[RTL0273]: logic drives the inout `pad`; tri-state logic on an inout is not
   |          ^^^
 ```
 
-`RTL0272` names the read and `RTL0273` the driver. Keep the bidirectional logic in the pad cell of the library and connect only its pad pin to the `inout` port.
+`RTL0273` names the driver. `assign din = pad;` is a plain assignment between nets, so `din` becomes an `inout` port too, with the note `RTL0279`. Logic that reads the pad, such as `assign din = ~pad;`, is refused with `RTL0272`. Keep the bidirectional logic in the pad cell of the library and connect only its pad pin to the `inout` port.
 </GuideSection>
 
 ### Tri-state buses
