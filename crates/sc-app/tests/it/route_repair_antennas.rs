@@ -202,3 +202,248 @@ fn the_result_is_the_same_at_one_and_eight_threads() {
     };
     assert_eq!(at(1), at(8));
 }
+
+// The rounds with hops against other wiring, with a scripted ECO: the antenna step and the diodes
+// run on the design, and the ECO of each round is a closure that gives the figures a test needs.
+
+use sc_api::diag::Diagnostic;
+use sc_app::{EcoFigures, RepairAntennasOut, RepairAntennasParams, repair_antennas_with};
+
+/// The wire of net `a` made 300 microns long on `met3`, and a wire of net `b` on `met4` over its
+/// whole length: no hop of `a` to `met4` is legal, and a hop that conflicts with that wire is.
+fn blocked() -> String {
+    let t = long().replace(
+        "+ ROUTED met3 ( 460 22100 0 ) ( 4370 * )\n",
+        "+ ROUTED met3 ( 460 22100 0 ) ( 4370 * )\n      NEW met4 ( 460 19380 ) ( 300000 * )\n",
+    );
+    assert_ne!(t, long());
+    t
+}
+
+fn params(max_rounds: u32) -> RepairAntennasParams {
+    serde_json::from_value(
+        json!({"require": "report", "max_rounds": max_rounds, "reach_um": 100.0, "fillers": "refuse"}),
+    )
+    .unwrap()
+}
+
+fn codes(ctx: &mut sc_kernel::Ctx) -> Vec<String> {
+    let (events, _) = ctx.env.events.take_sorted();
+    events
+        .into_iter()
+        .map(|(_, _, d)| d.code().as_str().to_owned())
+        .collect()
+}
+
+fn run_scripted(
+    ctx: &mut sc_kernel::Ctx,
+    rounds: u32,
+    eco: &mut sc_app::EcoStep<'_>,
+) -> Result<RepairAntennasOut, Diagnostic> {
+    repair_antennas_with(ctx, &params(rounds), eco)
+}
+
+/// The figures of an ECO that did nothing wrong.
+#[allow(clippy::unnecessary_wraps, reason = "the answer of an ECO step")]
+fn fine(allowed: u64) -> Result<EcoFigures, Diagnostic> {
+    Ok(EcoFigures {
+        violations: allowed,
+        ..EcoFigures::default()
+    })
+}
+
+fn count(codes: &[String], code: &str) -> usize {
+    codes.iter().filter(|c| *c == code).count()
+}
+
+#[test]
+fn a_hop_against_other_wiring_is_held_by_the_eco_and_kept_when_the_eco_is_fine() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ready(&blocked(), dir.path(), Kit::Area);
+    let mut seen: Vec<(usize, usize, usize)> = Vec::new();
+    let out = run_scripted(&mut ctx, 3, &mut |_, allowed, hops| {
+        seen.extend(
+            hops.iter()
+                .map(|h| (h.wires.len(), h.vias.len(), h.shapes().len())),
+        );
+        fine(allowed)
+    })
+    .unwrap();
+    // One net, one hop: the wire, its two vias and their shapes (three each) are held.
+    assert_eq!(seen, [(1, 2, 7)]);
+    assert_eq!(
+        (out.stop.as_str(), out.hops, out.hops_forced),
+        ("clean", 1, 1),
+        "{out:?}"
+    );
+    assert_eq!(
+        (out.diodes, out.holds_released, out.violations_after),
+        (0, 0, 0)
+    );
+    assert_eq!(count(&codes(&mut ctx), "RTE0080"), 0);
+}
+
+/// A scripted ECO that fails in `how` when it holds a hop and is fine otherwise: the round with
+/// the hop against other wiring cannot stay, and the same round runs again with legal hops.
+fn fallback_after(how: impl Fn(&mut sc_kernel::Ctx, u64) -> Result<EcoFigures, Diagnostic>) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ready(&blocked(), dir.path(), Kit::Area);
+    let mut calls: Vec<usize> = Vec::new();
+    let out = run_scripted(&mut ctx, 3, &mut |c, allowed, hops| {
+        calls.push(hops.len());
+        if hops.is_empty() {
+            fine(allowed)
+        } else {
+            how(c, allowed)
+        }
+    })
+    .unwrap();
+    // The runs that held the hop, then the round is taken back and runs again with no hop: the
+    // diode. The scripted ECO does not route the diode, so that round is stalled as the step
+    // with no hold ends in the same design (`RTE0075`), and its design is the one at the start.
+    assert_eq!(calls[0], 1, "{calls:?} {out:?}");
+    assert_eq!(calls.last(), Some(&0), "{calls:?} {out:?}");
+    assert!(
+        calls[..calls.len() - 1].iter().all(|&n| n == 1),
+        "{calls:?}"
+    );
+    assert_eq!(out.hops_forced, 0, "{out:?}");
+    assert_eq!(out.rounds.len(), 1, "{out:?}");
+    assert_eq!(
+        (out.rounds[0].hops, out.rounds[0].diodes),
+        (0, 1),
+        "{out:?}"
+    );
+    assert_eq!(out.violations_after, 1, "{out:?}");
+    let codes = codes(&mut ctx);
+    assert_eq!(count(&codes, "RTE0080"), 1, "{codes:?}");
+    assert_eq!(count(&codes, "RTE0075"), 1, "{codes:?}");
+}
+
+#[test]
+fn a_round_whose_eco_refuses_the_wiring_runs_again_with_legal_hops_only() {
+    fallback_after(|_, _| {
+        Err(Diagnostic::new(
+            sc_route::codes::ECO_BAD_WIRING,
+            "the wiring is no metal of the router",
+        ))
+    });
+}
+
+#[test]
+fn a_round_whose_eco_leaves_a_net_open_runs_again_with_legal_hops_only() {
+    fallback_after(|_, allowed| {
+        Ok(EcoFigures {
+            opens: 1,
+            violations: allowed,
+            ..EcoFigures::default()
+        })
+    });
+}
+
+#[test]
+fn a_round_whose_eco_leaves_more_rule_violations_runs_again_with_legal_hops_only() {
+    fallback_after(|_, allowed| {
+        Ok(EcoFigures {
+            violations: allowed + 1,
+            ..EcoFigures::default()
+        })
+    });
+}
+
+#[test]
+fn a_stalled_round_with_a_hop_against_other_wiring_runs_again_with_legal_hops_only() {
+    // The ECO takes the hop away again (the last change is the commit of the hops), so the
+    // violation is still there after the round.
+    fallback_after(|c, allowed| {
+        c.db.undo().unwrap();
+        fine(allowed)
+    });
+}
+
+#[test]
+fn an_error_that_is_no_refusal_of_the_wiring_ends_the_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ready(&blocked(), dir.path(), Kit::Area);
+    let cells = ctx.db.snapshot().design.insts.len();
+    let err = run_scripted(&mut ctx, 3, &mut |_, _, _| {
+        Err(Diagnostic::new(sc_kernel::codes::CANCELLED, "stopped"))
+    })
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), sc_kernel::codes::CANCELLED.as_str());
+    assert_eq!(ctx.db.snapshot().design.insts.len(), cells);
+    assert_eq!(antenna_violations(&mut ctx), 1);
+}
+
+#[test]
+fn a_hold_that_fails_is_released_and_the_eco_runs_again_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ready(&blocked(), dir.path(), Kit::Area);
+    let mut calls: Vec<usize> = Vec::new();
+    let out = run_scripted(&mut ctx, 3, &mut |_, allowed, hops| {
+        calls.push(hops.len());
+        Ok(EcoFigures {
+            violations: allowed,
+            failed: hops.iter().map(|h| h.net).collect(),
+            ..EcoFigures::default()
+        })
+    })
+    .unwrap();
+    assert_eq!(calls, [1, 0], "{out:?}");
+    assert_eq!(
+        (out.holds_released, out.hops_forced, out.stop.as_str()),
+        (1, 1, "clean")
+    );
+    assert_eq!(out.rounds[0].holds_released, 1);
+    assert_eq!(count(&codes(&mut ctx), "RTE0079"), 1);
+}
+
+#[test]
+fn a_released_hop_that_the_router_drops_leaves_the_gate_to_the_diodes() {
+    // The ECO fails the hold and, run again without it, drops the hop (the router takes the
+    // metal away): the gate is over its limit again, the round is stalled and runs again with
+    // legal hops only, which is the diode.
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ready(&blocked(), dir.path(), Kit::Area);
+    let mut calls: Vec<usize> = Vec::new();
+    let out = run_scripted(&mut ctx, 3, &mut |c, allowed, hops| {
+        calls.push(hops.len());
+        if hops.is_empty() && calls.len() == 2 {
+            c.db.undo().unwrap();
+        }
+        Ok(EcoFigures {
+            violations: allowed,
+            failed: hops.iter().map(|h| h.net).collect(),
+            ..EcoFigures::default()
+        })
+    })
+    .unwrap();
+    assert_eq!(calls[..2], [1, 0], "{calls:?} {out:?}");
+    assert_eq!(calls.last(), Some(&0), "{calls:?}");
+    // The round of the hop is taken back and the round with no hop has the diode (which this
+    // scripted ECO does not route, so the step ends as the step with no hold does).
+    assert_eq!((out.hops, out.hops_forced), (0, 0), "{out:?}");
+    assert_eq!(
+        (out.rounds[0].hops, out.rounds[0].diodes),
+        (0, 1),
+        "{out:?}"
+    );
+    let codes = codes(&mut ctx);
+    assert_eq!(count(&codes, "RTE0080"), 1, "{codes:?}");
+}
+
+#[test]
+fn the_rounds_with_hops_against_other_wiring_are_the_same_at_one_two_and_eight_threads() {
+    let at = |threads: usize| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ready(&blocked(), dir.path(), Kit::Area);
+        sc_kernel::run_at(threads, || {
+            let out = run_scripted(&mut ctx, 3, &mut |_, allowed, _| fine(allowed)).unwrap();
+            format!("{out:?}")
+        })
+        .unwrap()
+    };
+    let one = at(1);
+    assert_eq!(one, at(2));
+    assert_eq!(one, at(8));
+}

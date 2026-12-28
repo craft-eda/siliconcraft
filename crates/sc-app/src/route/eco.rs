@@ -274,53 +274,63 @@ route.eco -label eco
     }
 }
 
-/// The metal of `hops` as the router holds it: layers and vias of `input`. A net whose hops do
-/// not map (a layer outside the range of the router, a via it does not know, a net that is not
-/// in the input) is not held.
-fn held_of(libs: &LibSet, input: &DetailedInput, hops: &[HeldHops]) -> Held {
-    if hops.is_empty() {
-        return Held::default();
-    }
-    let layer = |lib: u16| input.layers.iter().position(|x| x.lib == lib);
-    let net_ids: std::collections::BTreeSet<u32> = input.nets.iter().map(|n| n.id).collect();
-    let mut nets: Vec<HeldNet> = Vec::new();
+/// The metal of `hops` as the router holds it: layers and vias of `input`.
+///
+/// # Errors
+/// `RTE0061` for a hop on a net that is not in the input, on a layer outside the range of the
+/// router or with a via the router does not have. The wiring of the design holds every hop and
+/// `metals_of` has read all of it by then, so this cannot happen for hops the antenna repair
+/// made; an error here says the hops and the design differ.
+fn held_of(
+    d: &Design,
+    libs: &LibSet,
+    input: &DetailedInput,
+    hops: &[HeldHops],
+) -> Result<Held, Diagnostic> {
+    let mut nets: Vec<HeldNet> = Vec::with_capacity(hops.len());
     for h in hops {
-        if !net_ids.contains(&h.net) {
-            continue;
+        let bad = |what: &str| {
+            Diagnostic::new(
+                ECO_BAD_WIRING,
+                format!("a held hop on net {} has {what}", net_name(d, h.net)),
+            )
+        };
+        if input.net_index(h.net).is_none() {
+            return Err(bad("a net that is not routed by the ECO"));
         }
         let mut route = RoutedNet::default();
-        let mut ok = true;
         for w in &h.wires {
-            match layer(w.layer).and_then(|l| u8::try_from(l).ok()) {
-                Some(l) => route.wires.push(RoutedWire {
-                    layer: l,
-                    a: w.a,
-                    b: w.b,
-                }),
-                None => ok = false,
-            }
+            let l = input
+                .layers
+                .iter()
+                .position(|x| x.lib == w.layer)
+                .and_then(|l| u8::try_from(l).ok())
+                .ok_or_else(|| bad("a wire on a layer outside the range of the router"))?;
+            route.wires.push(RoutedWire {
+                layer: l,
+                a: w.a,
+                b: w.b,
+            });
         }
         for v in &h.vias {
             let name = libs.vias().get(v.lib as usize).map(|x| x.name.as_str());
-            match name.and_then(|n| input.vias.iter().position(|x| x.name == n)) {
-                Some(i) => route.vias.push(RoutedVia {
-                    via: u32::try_from(i).unwrap_or(u32::MAX),
-                    at: v.at,
-                }),
-                None => ok = false,
-            }
-        }
-        if ok {
-            route.wires.sort_unstable();
-            route.vias.sort_unstable();
-            nets.push(HeldNet {
-                net: h.net,
-                route,
-                shapes: h.shapes(),
+            let i = name
+                .and_then(|n| input.vias.iter().position(|x| x.name == n))
+                .ok_or_else(|| bad("a via the router does not have"))?;
+            route.vias.push(RoutedVia {
+                via: u32::try_from(i).unwrap_or(u32::MAX),
+                at: v.at,
             });
         }
+        route.wires.sort_unstable();
+        route.vias.sort_unstable();
+        nets.push(HeldNet {
+            net: h.net,
+            route,
+            shapes: h.shapes(),
+        });
     }
-    Held::new(nets)
+    Ok(Held::new(nets))
 }
 
 /// The held nets (ascending) with a violation that touches their held metal.
@@ -369,8 +379,8 @@ pub(super) fn run_held(
         ..
     } = prepare(ctx, d, &libs, g, &|s| s.class != Class::Routed)?;
     ctx.env.job.charge(shapes.len() as u64)?;
-    input.held = held_of(&libs, &input, hops);
     let metal = metals_of(d, &libs, &input, &wiring)?;
+    input.held = held_of(d, &libs, &input, hops)?;
     let store = Store::build(tech, shapes, Scope::Routed)?;
     let effort = effort_of(&ctx.env.knobs)?;
     let o = detailed_options(&knobs, effort, &ctx.env.knobs);

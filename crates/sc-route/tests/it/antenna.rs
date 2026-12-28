@@ -88,7 +88,13 @@ struct Tt {
 }
 
 fn tt(f: impl Fn(usize, &mut AntennaRules)) -> Tt {
-    let rules = antenna_rules(f);
+    tt_with(f, |_| {})
+}
+
+/// [`tt`] with `g` editing the rules of the layers (the design rules, such as a minimum area).
+fn tt_with(f: impl Fn(usize, &mut AntennaRules), g: impl Fn(&mut [LayerRules])) -> Tt {
+    let mut rules = antenna_rules(f);
+    g(&mut rules);
     let (antenna, _) = AntennaTech::new(&layers(), &rules, 1000);
     let (drc, _) = Tech::new(&layers(), &rules, 1000, 10);
     let via = |lib, bottom, cut, top| HopVia {
@@ -962,38 +968,85 @@ fn a_net_in_the_avoid_list_takes_no_hop_that_conflicts() {
 }
 
 #[test]
-fn a_rule_between_the_hop_and_its_own_net_is_never_excused() {
-    // The own wire of the net on `m3` next to the hop at a spacing under the rule: the hop is
-    // in conflict with its own net, which no other net can clear.
-    let t = tt(partial_m2_m3);
-    let w = wall(Owner::Net(5), Class::Routed);
+fn a_rule_that_only_the_net_itself_breaks_is_never_excused() {
+    // A minimum area on `m3` that no hop reaches: every hop breaks it, and only against its own
+    // net. The wall of another net on `m3` leaves no legal place, so the second search runs, and
+    // it must refuse the hop all the same. Without the rule the same wall gets a hop
+    // (`a_hop_against_the_wiring_of_another_net_is_made_when_conflicts_are_allowed_and_is_held`).
+    let t = tt_with(partial_m2_m3, |r| r[usize::from(M3)].area_um2 = Some(1.5));
+    let w = wall(Owner::Net(99), Class::Routed);
     let out = run_with_opts(&t, vec![column(5, 10_000)], &[w], &WIRING);
     let r = &out.nets[0];
-    for h in &r.hops {
-        assert!(!h.forced, "{h:?}");
-    }
+    assert_eq!(r.hops, vec![]);
+    assert_eq!(r.left.len(), 1);
+    assert_eq!(r.left[0].reason, Reason::NoLegalPlace);
+    assert_eq!(out.held(), vec![]);
 }
 
-#[test]
-fn the_hops_of_one_run_do_not_conflict_with_each_other_and_the_result_is_the_same_at_any_thread_count()
- {
-    let t = tt(partial_m2_m3);
-    let walls: Vec<Shape> = (0..3)
+/// Columns 150 apart keep the spacing of `m2` (40 here) and break that of `m3` (100) with their
+/// hops.
+fn narrow_m2() -> Tt {
+    tt_with(partial_m2_m3, |r| r[usize::from(M2)].spacing[0].min = 40)
+}
+
+/// The wire of each hop of an outcome: net and rectangle on `m3`.
+fn hop_rects(out: &Outcome) -> Vec<(u32, Rect)> {
+    out.held()
+        .iter()
+        .flat_map(|h| h.wires.iter().map(|w| (h.net, w.rect)))
+        .collect()
+}
+
+/// True when the rectangles of two nets that are closer than the spacing 100 on `m3` meet in
+/// both directions: a rule between two hops.
+fn hops_clash(a: Rect, b: Rect) -> bool {
+    let gap = |lo0: i32, hi0: i32, lo1: i32, hi1: i32| (lo1 - hi0).max(lo0 - hi1).max(0);
+    gap(a.lo.x, a.hi.x, b.lo.x, b.hi.x) < 100 && gap(a.lo.y, a.hi.y, b.lo.y, b.hi.y) < 100
+}
+
+/// Walls of another net along the columns of `shifted` nets 0 to `n`.
+fn walls_at(step: i32, n: i32) -> Vec<Shape> {
+    (0..n)
         .map(|k| Shape {
             layer: M3,
             owner: Owner::Net(99),
-            rect: rect(200 * k, 0, 200 * k + 100, 10_100),
+            rect: rect(step * k, 0, step * k + 100, 10_100),
             class: Class::Routed,
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn a_hop_of_the_run_is_never_in_the_way_of_a_later_hop_that_conflicts() {
+    // Two columns 150 apart, each with a wall of another net on `m3` along it: both need the
+    // second search, and the hops of the columns would sit 50 apart where both want the same
+    // place. The second one is planned against the store with the first one in it and its place
+    // is taken by the hop of the run, so it hops elsewhere along the wire.
+    let t = narrow_m2();
+    let nets = vec![shifted(0, 150, 10_000), shifted(1, 150, 10_000)];
+    let out = run_with_opts(&t, nets, &walls_at(150, 2), &WIRING);
+    let hops = hop_rects(&out);
+    assert_eq!(
+        hops.len(),
+        2,
+        "{:?}",
+        out.nets.iter().map(|r| &r.left).collect::<Vec<_>>()
+    );
+    assert!(out.nets.iter().all(|r| r.hops[0].forced));
+    assert!(!hops_clash(hops[0].1, hops[1].1), "{hops:?}");
+}
+
+#[test]
+fn the_hops_of_one_run_are_the_same_at_any_thread_count_and_never_clash() {
+    let t = narrow_m2();
     let at = |threads| {
         sc_kernel::run_at(threads, || {
-            let nets: Vec<HandNet> = (0..3).map(|k| shifted(k, 200, 10_000)).collect();
-            let out = run_with_opts(&t, nets, &walls, &WIRING);
+            let nets: Vec<HandNet> = (0..3).map(|k| shifted(k, 150, 10_000)).collect();
+            let out = run_with_opts(&t, nets, &walls_at(150, 3), &WIRING);
             let summary: Vec<_> = out
                 .nets
                 .iter()
-                .map(|r| (r.net, r.hops.clone(), r.left.clone().len(), r.wires.clone()))
+                .map(|r| (r.net, r.hops.clone(), r.left.len(), r.wires.clone()))
                 .collect();
             (summary, out.held())
         })
@@ -1002,4 +1055,34 @@ fn the_hops_of_one_run_do_not_conflict_with_each_other_and_the_result_is_the_sam
     let one = at(1);
     assert_eq!(one, at(2));
     assert_eq!(one, at(8));
+    let rects: Vec<Rect> = one
+        .1
+        .iter()
+        .flat_map(|h| h.wires.iter().map(|w| w.rect))
+        .collect();
+    assert_eq!(rects.len(), 3);
+    for (i, a) in rects.iter().enumerate() {
+        for b in &rects[i + 1..] {
+            assert!(!hops_clash(*a, *b), "{rects:?}");
+        }
+    }
+}
+
+#[test]
+fn the_via_a_hop_ends_on_is_held_with_the_hop_whether_the_net_had_it_or_not() {
+    // The net has a `v2` at (50, 4030), where its hop ends: the hop uses it and
+    // adds one via only, and both are held, or the end of the held wire would float when the net
+    // is routed again.
+    let t = tt(partial_m2_m3);
+    let out = run_with_opts(&t, vec![column_with_via_at(5, 4030)], &[], &WIRING);
+    let r = &out.nets[0];
+    assert_eq!(r.hops.len(), 1, "{r:?}");
+    let held = out.held();
+    assert_eq!(held[0].vias.len(), 2, "{:?}", held[0].vias);
+    assert_eq!(r.vias.len(), 1, "{:?}", r.vias);
+    let ends: Vec<Point> = held[0].vias.iter().map(|v| v.at).collect();
+    assert!(
+        ends.contains(&r.hops[0].at[0]) && ends.contains(&r.hops[0].at[1]),
+        "{ends:?}"
+    );
 }

@@ -583,14 +583,14 @@ fn plan_of_with(
     // Points of kept metal on the window boundary: layer and point.
     let mut ends: Vec<(u8, Point)> = Vec::new();
     let held = input.held.of(input.nets[net as usize].id);
-    let in_r = |q: Point| q.x >= r.lo.x && q.x <= r.hi.x && q.y >= r.lo.y && q.y <= r.hi.y;
+    let inside = |q: Point| q.x >= r.lo.x && q.x <= r.hi.x && q.y >= r.lo.y && q.y <= r.hi.y;
     for &(w, id) in &g.wires {
         if held.is_some_and(|h| h.wire(&w)) {
             // Held metal stays whole; its ends in the window join what is lost.
             ends.extend(
                 [w.a, w.b]
                     .into_iter()
-                    .filter(|&q| in_r(q))
+                    .filter(|&q| inside(q))
                     .map(|q| (w.layer, q)),
             );
             continue;
@@ -649,7 +649,6 @@ fn plan_of_with(
         p.keep.extend(outside.iter().copied());
         p.parts.push((id, part, outside));
     }
-    let inside = |q: Point| q.x >= r.lo.x && q.x <= r.hi.x && q.y >= r.lo.y && q.y <= r.hi.y;
     for &(v, id) in &g.vias {
         if held.is_some_and(|h| h.via(&v)) {
             if inside(v.at)
@@ -941,6 +940,35 @@ fn local_plan(
     let mut p = plan_of_with(kit, input, pins, g, net, w.rect, open)?;
     p.empty = true;
     Some(p)
+}
+
+/// The plan that takes the metal of net `net` (`g`) off for a new start: every wire and every via
+/// but the access vias (`access`) and the held metal `held`, which a net keeps whatever happens
+/// to the rest of it.
+fn reset_plan(
+    net: u32,
+    g: &NetGeom,
+    held: Option<&crate::detailed::held::HeldNet>,
+    access: impl Fn(&RoutedVia) -> bool,
+) -> RipPlan {
+    RipPlan {
+        net,
+        empty: true,
+        remove_wires: g
+            .wires
+            .iter()
+            .filter(|w| !held.is_some_and(|h| h.wire(&w.0)))
+            .map(|w| w.1)
+            .collect(),
+        remove_vias: g
+            .vias
+            .iter()
+            .filter(|v| !access(&v.0))
+            .filter(|v| !held.is_some_and(|h| h.via(&v.0)))
+            .map(|v| v.1)
+            .collect(),
+        ..RipPlan::default()
+    }
 }
 
 /// The part of the kept metal of a net each terminal touches: a union of the kept wires (centre
@@ -4323,24 +4351,7 @@ impl Repair<'_> {
                                         && t.at == v.at
                                 })
                             };
-                            let mut p = RipPlan {
-                                net: n,
-                                empty: true,
-                                remove_wires: g
-                                    .wires
-                                    .iter()
-                                    .filter(|w| !held.is_some_and(|h| h.wire(&w.0)))
-                                    .map(|w| w.1)
-                                    .collect(),
-                                remove_vias: g
-                                    .vias
-                                    .iter()
-                                    .filter(|v| !access(&v.0))
-                                    .filter(|v| !held.is_some_and(|h| h.via(&v.0)))
-                                    .map(|v| v.1)
-                                    .collect(),
-                                ..RipPlan::default()
-                            };
+                            let mut p = reset_plan(n, g, held, access);
                             if p.remove_wires.is_empty() && p.remove_vias.is_empty() {
                                 continue;
                             }
@@ -8420,6 +8431,133 @@ mod queue_tests {
         let c = clip_priced(&specs, &fixed, &phase, &[true, false], (256, 10));
         assert_eq!(c.now, 0, "{owner:?}");
         assert!(!meets(&c, 0, wall), "the victim crossed {owner:?}");
+    }
+
+    #[test]
+    fn the_reset_of_a_changed_net_takes_off_all_its_metal_but_the_access_vias_and_the_held_metal() {
+        use crate::detailed::RoutedNet;
+        use crate::detailed::held::HeldNet;
+        use crate::detailed::repair::{NetGeom, reset_plan};
+        let w = |layer, x0, x1| RoutedWire {
+            layer,
+            a: Point { x: x0, y: 500 },
+            b: Point { x: x1, y: 500 },
+        };
+        let v = |at| RoutedVia {
+            via: 0,
+            at: Point { x: at, y: 500 },
+        };
+        let g = NetGeom {
+            wires: vec![
+                (w(0, 0, 400), 10),
+                (w(1, 400, 800), 11),
+                (w(1, 500, 600), 12),
+            ],
+            vias: vec![(v(400), 20), (v(800), 21), (v(0), 22)],
+        };
+        let held = HeldNet {
+            net: 1,
+            route: RoutedNet {
+                wires: vec![w(1, 400, 800)],
+                vias: vec![v(800)],
+            },
+            shapes: Vec::new(),
+        };
+        let access = |x: &RoutedVia| x.at.x == 0;
+        let mut p = reset_plan(1, &g, None, access);
+        p.remove_wires.sort_unstable();
+        assert_eq!(
+            (p.remove_wires, p.remove_vias),
+            (vec![10, 11, 12], vec![20, 21])
+        );
+        // The held wire and the pieces inside it, and the held via, stay.
+        let p = reset_plan(1, &g, Some(&held), access);
+        assert_eq!((p.remove_wires, p.remove_vias), (vec![10], vec![20]));
+    }
+
+    #[test]
+    fn held_metal_is_a_fixed_shape_of_its_net_for_the_others_and_for_itself() {
+        use super::super::graph::{FIXED, HELD};
+        use crate::detailed::held::{Held, HeldNet};
+        let tech = Arc::new(tech());
+        let xs = [0, 2000, 4000];
+        let ys = [0, 1200];
+        let layer = |lib, horizontal| LayerInfo {
+            lib,
+            horizontal,
+            width: 100,
+            tracks: (0..100).map(|k| 100 + 200 * k).collect(),
+            layer_pitch: 200,
+            wrong_way: false,
+        };
+        let kit = Kit {
+            layers: vec![layer(0, true), layer(2, false)],
+            pairs: vec![PairVia {
+                via: 0,
+                cut_lib: 1,
+                bottom: rect(-50, -50, 50, 50),
+                cut: rect(-30, -30, 30, 30),
+                top: rect(-50, -50, 50, 50),
+            }],
+            xs: &xs,
+            ys: &ys,
+            pitch: 200,
+            tech: &tech,
+            extent: 0,
+        };
+        let metal = rect(300, 500, 700, 600);
+        let shapes = vec![
+            Shape {
+                layer: 0,
+                owner: Owner::Net(1),
+                rect: metal,
+                class: Class::Routed,
+            },
+            Shape {
+                layer: 0,
+                owner: Owner::Net(2),
+                rect: rect(2300, 500, 2700, 600),
+                class: Class::Routed,
+            },
+        ];
+        let held = Held::new(vec![HeldNet {
+            net: 1,
+            route: crate::detailed::RoutedNet::default(),
+            shapes: vec![(0, metal)],
+        }]);
+        let marks = |movable: &[u32], held: &Held| {
+            let (e, _) = Engine::build(Arc::clone(&tech), shapes.clone(), Scope::All).unwrap();
+            let uses: Vec<LayerUse> = [true, false]
+                .iter()
+                .map(|_| LayerUse {
+                    forced: Vec::new(),
+                    coords: Vec::new(),
+                })
+                .collect();
+            let mut g = WindowGraph::build(&kit, rect(0, 0, 4000, 1200), (0, 0), (2, 1), &uses);
+            mark_engine(
+                &mut g,
+                &kit,
+                &e,
+                rect(0, 0, 4000, 1200),
+                Some(movable),
+                held,
+            );
+            g.marks.wire_short.clone()
+        };
+        // Net 1 is no member of the clip: its metal is held at the routed price, unless the
+        // hop of the antenna repair makes it a fixed shape.
+        let plain = marks(&[2], &Held::default());
+        assert!(plain.contains(&HELD) && !plain.contains(&FIXED));
+        let fixed = marks(&[2], &held);
+        assert!(
+            fixed.contains(&FIXED) && !fixed.contains(&HELD),
+            "{fixed:?}"
+        );
+        // A member net sees its own held metal as a fixed shape of its own: not as itself.
+        let own = marks(&[1, 2], &held);
+        assert!(!own.contains(&1) && own.contains(&2), "{own:?}");
+        assert!(marks(&[1, 2], &Held::default()).contains(&1));
     }
 
     #[test]

@@ -185,6 +185,8 @@ pub struct NetResult {
     pub wires: Vec<NewWire>,
     /// The vias added.
     pub vias: Vec<NewVia>,
+    /// The vias of the hops, those the net had already included: the ends of the hop wires.
+    pub hop_vias: Vec<NewVia>,
     /// The gates that keep a violation, with the reason.
     pub left: Vec<Left>,
     /// The length of the centre lines of the hop wires, in DBU: the wire moved from the
@@ -240,7 +242,7 @@ pub struct HeldHops {
     pub net: u32,
     /// The wires of the hops (with the pieces a later hop left of them), on the layers above.
     pub wires: Vec<NewWire>,
-    /// The vias the hops added.
+    /// The vias of the hops, the ones the net had before included.
     pub vias: Vec<NewVia>,
 }
 
@@ -266,7 +268,7 @@ impl NetResult {
         Some(HeldHops {
             net: self.net,
             wires: self.wires.iter().filter(|w| w.hop).copied().collect(),
-            vias: self.vias.clone(),
+            vias: self.hop_vias.clone(),
         })
     }
 }

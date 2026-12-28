@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059` and `RTE0079` the antenna repair, `RTE0060` to `RTE0062` ECO routing, `RTE0063` to `RTE0073` the antenna diodes. `RTE0030` is retired and never reused.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059`, `RTE0079` and `RTE0080` the antenna repair, `RTE0060` to `RTE0062` ECO routing, `RTE0063` to `RTE0073` the antenna diodes. `RTE0030` is retired and never reused.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -131,6 +131,8 @@ pub const ANTENNA_ROUNDS_PARAM: Code = Code::error("RTE0077");
 pub const LOOPS_LEFT: Code = Code::warning("RTE0078");
 /// Held hops of nets were released in a round of the antenna repair.
 pub const ANTENNA_HOLD_RELEASED: Code = Code::note("RTE0079");
+/// A round of the antenna repair with hops against other wiring ran again with legal hops only.
+pub const ANTENNA_FALLBACK: Code = Code::note("RTE0080");
 /// `route.eco` on a design with no regular wiring.
 pub const ECO_NO_WIRING: Code = Code::error("RTE0060");
 /// `route.eco` on wiring it cannot read as the metal of a net.
@@ -351,6 +353,11 @@ pub const CODES: &[CodeInfo] = &[
         code: ANTENNA_HOLD_RELEASED,
         summary: "held hops released in an antenna repair round",
         explanation: "A round of `route.repair_antennas` made hops against the wiring of other nets and held them while `route.eco` moved that wiring. After an ECO run the held metal of some nets was not whole, had a hop end with no metal of the net below it, or had a rule violation on it, so the hold of those nets was released and the ECO ran again without it. The message gives the round, the count of nets and the first one. The gates of a released net that its hop no longer serves are left to the diodes in the rounds after. Severity: note.",
+    },
+    CodeInfo {
+        code: ANTENNA_FALLBACK,
+        summary: "antenna repair round runs again with legal hops only",
+        explanation: "A round of `route.repair_antennas` that made hops against the wiring of other nets could not stay: the ECO refused the wiring (`RTE0060`, `RTE0061` or no global route), the round was stalled or rejected, or a hold failed with no release left. The round is taken back and runs again, and so do the rounds after it, with the hops that break no rule only, which is what the step does with no hold. The message gives the round and the cause. Severity: note.",
     },
     CodeInfo {
         code: LOOPS_LEFT,

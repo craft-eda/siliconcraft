@@ -38,6 +38,9 @@ pub(crate) mod route;
 pub use route::ScopeParam;
 pub use route::map as route_map;
 pub use route::served as served_drc;
+pub use route::{
+    EcoFigures, EcoStep, RepairAntennasOut, RepairAntennasParams, repair_antennas_with,
+};
 #[doc(hidden)]
 pub(crate) mod power;
 pub mod run;

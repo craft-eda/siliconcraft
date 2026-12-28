@@ -131,10 +131,19 @@ pub struct DetailedInput {
     pub pin_layers: Vec<DetailedLayer>,
     /// The vias a route may use.
     pub vias: Vec<AccessVia>,
-    /// The nets.
+    /// The nets, ascending by `id`.
     pub nets: Vec<DetailedNet>,
     /// The metal the repair keeps (see [`held`]); empty for a route from nothing.
     pub held: held::Held,
+}
+
+impl DetailedInput {
+    /// The index of the net with `id` in `nets`, which ascend by id (`route.detailed` and
+    /// `route.eco` build them in net row order), found by a search.
+    #[must_use]
+    pub fn net_index(&self, id: u32) -> Option<usize> {
+        self.nets.binary_search_by_key(&id, |n| n.id).ok()
+    }
 }
 
 /// The knobs of a pass; see `RouteDetailedKnobs`.
@@ -798,14 +807,15 @@ pub(crate) fn route_inner(
     // Access vias, and the canonical order, per net.
     let net_ids: Vec<u32> = (0..input.nets.len() as u32).collect();
     let chunks: Vec<&[u32]> = net_ids.chunks(1 << 12).collect();
-    let tidy = tidy_all(&kit, input, &phases, &chunks, &routes, &final_terms)?;
+    let mut tidy = tidy_all(&kit, input, &phases, &chunks, &routes, &final_terms)?;
+    let held_open = settle_holds(&kit, input, &mut tidy, &final_terms);
     let loops_left = nets_with_loops(&kit, input, &phases, &chunks, &tidy, &final_terms)?;
     let eco_report = match (&plan, eco) {
         (Some(p), Some(e)) => Some(eco::EcoReport {
             changed: p.why.clone(),
             rerouted: eco_rerouted(&kit, input, &phases, &chunks, (p, e), &tidy)?,
             fell_back: report.eco_fell_back.clone(),
-            held_open: held_open(&kit, input, &tidy, &final_terms),
+            held_open,
         }),
         _ => None,
     };
@@ -813,30 +823,41 @@ pub(crate) fn route_inner(
     Ok((result_of(tidy, report, notes, (ta, loops_left)), eco_report))
 }
 
-/// The held nets (as `DetailedNet::id`, ascending) whose held metal is not whole in the result or
-/// has a hop end with no metal of the net on its lower layer ([`held::HeldNet::anchored`]).
-/// Serial: the work is that of the held metal, and one pass over the nets finds their places.
-fn held_open(
+/// Settles the holds of an ECO on the tidied routes and gives the held nets (as
+/// `DetailedNet::id`, ascending) whose hold failed: the held metal is not whole, has a hop end
+/// that is a stub, floats, or is bypassed by metal of the net on the layer below that the cut
+/// between the ends cannot take out (`held::HeldNet::state`). A bypass that can be cut is cut:
+/// the metal below the hop is taken out between the ends when the net stays connected and the
+/// hold is whole. Serial: the work is that of the held nets, each found by a search on the
+/// ascending ids of the input.
+fn settle_holds(
     kit: &Kit<'_>,
     input: &DetailedInput,
-    tidy: &[Vec<(RoutedNet, bool)>],
+    tidy: &mut [Vec<(RoutedNet, bool)>],
     terms: &[Vec<Terminal>],
 ) -> Vec<u32> {
-    if input.held.is_empty() {
-        return Vec::new();
-    }
-    let mut out: Vec<u32> = Vec::new();
-    for (k, n) in input.nets.iter().enumerate() {
-        let Some(h) = input.held.of(n.id) else {
+    let mut open: Vec<u32> = Vec::new();
+    for h in input.held.nets() {
+        let Some(k) = input.net_index(h.net) else {
+            open.push(h.net);
             continue;
         };
-        let route = &tidy[k >> 12][k & 0xfff].0;
-        if !h.anchored(input, kit, repair::terminals_now(terms, input, k), route) {
-            out.push(n.id);
+        let slot = &mut tidy[k >> 12][k & 0xfff].0;
+        let t = repair::terminals_now(terms, input, k);
+        let mut state = h.state(input, kit, t, slot);
+        if state == held::Hold::Bypassed
+            && let Some(cut) = h.cut_between_ends(slot)
+            && connected(kit, input, t, &cut)
+            && h.state(input, kit, t, &cut) == held::Hold::Whole
+        {
+            *slot = cut;
+            state = held::Hold::Whole;
+        }
+        if state != held::Hold::Whole {
+            open.push(h.net);
         }
     }
-    out.sort_unstable();
-    out
+    open
 }
 
 /// The independent cycles of the metal `route` of net `net` of `input`: the wires and vias that

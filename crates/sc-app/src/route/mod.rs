@@ -18,6 +18,9 @@ mod pin_access;
 mod read_guides;
 pub mod served;
 
+pub use antenna_rounds::{
+    EcoFigures, EcoStep, RepairAntennasOut, RepairAntennasParams, repair_antennas_with,
+};
 pub use check::ScopeParam;
 pub(crate) use check::layer_name;
 

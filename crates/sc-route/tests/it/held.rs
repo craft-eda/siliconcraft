@@ -17,7 +17,7 @@ use sc_drc::shape::rect;
 use sc_kernel::Job;
 use sc_route::detailed::eco::{EcoResult, Why, route_eco};
 use sc_route::detailed::held::{Held, HeldNet};
-use sc_route::detailed::{DetailedInput, RoutedNet, RoutedVia, RoutedWire};
+use sc_route::detailed::{DetailedInput, RoutedNet, RoutedVia, RoutedWire, independent_cycles};
 
 use crate::detailed::{cheap, input, net, rules_with, store_of, tech, term};
 
@@ -366,4 +366,119 @@ fn a_hop_whose_near_end_is_ripped_with_its_net_is_joined_at_that_end() {
     assert_eq!(e.report.held_open, Vec::<u32>::new(), "{r:?}");
     let v = rules_with(&tech(m2_area), &i, &e.result, Vec::new());
     assert_eq!(v, vec![], "{r:?}");
+}
+
+/// The wires of `r` on `m2` (layer 1) at x = `X` that span part of the open interval between the
+/// ends of the hop: the metal that would join them below the hop.
+fn lower_between_ends(r: &RoutedNet) -> Vec<RoutedWire> {
+    r.wires
+        .iter()
+        .filter(|w| {
+            w.layer == 1
+                && w.a.x == X
+                && w.b.x == X
+                && w.a.y.min(w.b.y) < HIGH
+                && w.a.y.max(w.b.y) > LOW
+        })
+        .copied()
+        .collect()
+}
+
+/// Net 0 with only its hop as metal and two nets that short elsewhere, so the repair goes on
+/// after row 0 and rows 1 and 2 start net 0 again.
+fn changed_with_a_short_elsewhere() -> (DetailedInput, Vec<RoutedNet>) {
+    let mut n0 = net(0, vec![term(X, 500, 1), term(X, 6500, 1)]);
+    n0.wires.push((1, 0, 0, 3));
+    let mut n1 = net(1, vec![term(3100, 500, 1), term(3100, 1500, 1)]);
+    n1.wires.push((1, 1, 0, 0));
+    let mut n2 = net(2, vec![term(3100, 900, 1), term(3100, 1500, 1)]);
+    n2.wires.push((1, 1, 0, 0));
+    let wire_of = |a, b| RoutedNet {
+        wires: vec![wire(1, pt(3100, a), pt(3100, b))],
+        vias: Vec::new(),
+    };
+    (
+        DetailedInput {
+            held: held_net0(),
+            ..input(8, vec![n0, n1, n2])
+        },
+        vec![hop(), wire_of(500, 1500), wire_of(900, 1500)],
+    )
+}
+
+#[test]
+fn a_changed_net_keeps_its_hop_through_rows_1_and_2_and_the_metal_below_it_is_cut_between_its_ends()
+{
+    let (i, m) = changed_with_a_short_elsewhere();
+    let e = run_eco(&i, &m);
+    // The short elsewhere keeps the repair going: row 0 and the rows after it ran.
+    assert!(
+        e.result.repair.iterations.len() > 2,
+        "{}",
+        e.result.repair.iterations.len()
+    );
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    let r = &e.result.routes[0];
+    assert!(holds_hop(r), "{r:?}");
+    assert_eq!(lower_between_ends(r), vec![], "{r:?}");
+    assert_eq!(e.report.held_open, Vec::<u32>::new());
+    assert_eq!(
+        independent_cycles(&i, &tech(|_| {}), &cheap(8), 0, r).unwrap(),
+        0,
+        "{r:?}"
+    );
+}
+
+#[test]
+fn a_hop_the_net_routes_straight_under_is_cut_between_its_ends_at_the_start_too() {
+    let i = with_held(held_net0());
+    let m = [hop(), RoutedNet::default(), RoutedNet::default()];
+    let mut j = i.clone();
+    j.nets.truncate(1);
+    let e = run_eco(&j, &m[..1]);
+    let r = &e.result.routes[0];
+    assert!(holds_hop(r), "{r:?}");
+    assert_eq!(lower_between_ends(r), vec![], "{r:?}");
+    assert_eq!(e.report.held_open, Vec::<u32>::new());
+}
+
+#[test]
+fn a_hop_with_a_pin_on_the_metal_below_it_cannot_be_cut_and_the_hold_fails() {
+    // A pin of the net lies between the ends of the hop: the metal below joins it, and taking
+    // that metal out would open the net. The hop is bypassed and the hold is reported.
+    let mut n0 = net(0, vec![term(X, 500, 1), term(X, 3300, 1), term(X, 6500, 1)]);
+    n0.wires.push((1, 0, 0, 3));
+    let i = DetailedInput {
+        held: held_net0(),
+        ..input(8, vec![n0])
+    };
+    let e = run_eco(&i, &[hop()]);
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    assert_ne!(lower_between_ends(&e.result.routes[0]), vec![]);
+    assert_eq!(e.report.held_open, [0]);
+}
+
+#[test]
+fn a_held_wire_with_no_via_at_an_end_is_reported_even_when_it_is_whole() {
+    // The held metal names the wire of the hop and not its vias, and the net starts again: the
+    // vias go with the old metal and the wire floats over nothing.
+    let held = Held::new(vec![HeldNet {
+        net: 0,
+        route: RoutedNet {
+            wires: hop().wires,
+            vias: Vec::new(),
+        },
+        shapes: hop_shapes(),
+    }]);
+    let i = with_held(held);
+    let mut j = i.clone();
+    j.nets.truncate(1);
+    let e = run_eco(&j, &[hop()]);
+    assert_eq!(e.result.opens, Vec::<u32>::new());
+    assert!(
+        !e.result.routes[0].vias.iter().any(|v| v.via == 1),
+        "{:?}",
+        e.result.routes[0]
+    );
+    assert_eq!(e.report.held_open, [0]);
 }

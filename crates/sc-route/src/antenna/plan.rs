@@ -101,6 +101,8 @@ struct Edit {
 struct State {
     wires: Vec<Wire>,
     new_vias: Vec<NewVia>,
+    /// Every via of a hop, the ones the net had already included.
+    hop_vias: Vec<NewVia>,
     hops: Vec<HopRecord>,
     edits: Vec<Edit>,
     foot: Vec<Rect>,
@@ -314,6 +316,7 @@ impl Planner<'_, '_> {
         let mut st = State {
             wires: self.buf.wires.clone(),
             new_vias: Vec::new(),
+            hop_vias: Vec::new(),
             hops: Vec::new(),
             edits: Vec::new(),
             foot: Vec::new(),
@@ -403,6 +406,7 @@ impl Planner<'_, '_> {
                 removed_shapes: removed.iter().map(|r| r.1).collect(),
                 wires,
                 vias: st.new_vias,
+                hop_vias: st.hop_vias,
                 left,
                 hop_length,
             },
@@ -856,22 +860,15 @@ impl Planner<'_, '_> {
     /// True when a shape of the cut on a routing layer meets, or is closer than the plain
     /// spacing of the layer to, metal of another owner in the store: a violation for sure, found
     /// without a local engine.
+    ///
+    /// In the second search (`force`) the hop wire and the shapes of its vias are tested on the
+    /// whole reach of the rules of their layer, and only the routed wiring of other nets, never
+    /// a hop taken before in the run, may be near them: supply wiring, pins and obstructions
+    /// never. The pieces of the old wire are the metal the net had, and are tested as in the
+    /// first search.
     fn blocked(&self, cut: &Cut) -> bool {
         let own = Owner::Net(self.net);
-        if self.force.get() {
-            // Only the routed wiring of other nets may be in the way, and not a hop taken
-            // before: supply wiring, pins and obstructions never.
-            return cut.added().iter().any(|&(l, r)| {
-                let near = grown(r, self.tech.drc.max_spacing(usize::from(l)));
-                self.store.ids_on(l, near).into_iter().any(|i| {
-                    let x = &self.store.shapes()[i as usize];
-                    x.owner != own
-                        && (x.class != Class::Routed
-                            || self.held.contains(&super::held_key(x.layer, x.rect)))
-                })
-            });
-        }
-        cut.added().iter().any(|&(l, r)| {
+        let plain = |&(l, r): &(u16, Rect)| {
             let Some(t) = self.tech.drc.layers.get(usize::from(l)) else {
                 return false;
             };
@@ -883,7 +880,22 @@ impl Planner<'_, '_> {
                 .ids_on(l, near)
                 .into_iter()
                 .any(|i| self.store.shapes()[i as usize].owner != own)
-        })
+        };
+        if !self.force.get() {
+            return cut.added().iter().any(plain);
+        }
+        let pieces: Vec<(u16, Rect)> = cut.new_wires.iter().map(|w| (w.layer, w.rect)).collect();
+        let others = cut.added().into_iter().skip(pieces.len());
+        pieces.iter().any(plain)
+            || others.into_iter().any(|(l, r)| {
+                let near = grown(r, self.tech.drc.max_spacing(usize::from(l)));
+                self.store.ids_on(l, near).into_iter().any(|i| {
+                    let x = &self.store.shapes()[i as usize];
+                    x.owner != own
+                        && (x.class != Class::Routed
+                            || self.held.contains(&super::held_key(x.layer, x.rect)))
+                })
+            })
     }
 
     /// An engine of the shapes of the store that meet `q`, as they are: a polygon is what the
@@ -986,6 +998,13 @@ impl Planner<'_, '_> {
         st.wires.extend(cut.new_wires);
         st.wires.push(cut.hop);
         for (via, reuse) in cut.vias.into_iter().zip(cut.reuse) {
+            if !st
+                .hop_vias
+                .iter()
+                .any(|v| (v.lib, v.at) == (via.lib, via.at))
+            {
+                st.hop_vias.push(via.clone());
+            }
             if !reuse {
                 st.new_vias.push(via);
             }

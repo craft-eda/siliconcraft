@@ -207,12 +207,281 @@ impl HeldNet {
                 || terminals.iter().any(|t| t.layer == low && at(t.at))
         })
     }
+
+    /// How the hold stands in `route`: whole, open (a piece is missing, a hop end is a stub or
+    /// has nothing at it, or the held metal floats), or bypassed (the metal of the net on the
+    /// layer below the hop joins its two ends, so the hop cuts nothing).
+    pub(crate) fn state(
+        &self,
+        input: &DetailedInput,
+        kit: &super::graph::Kit<'_>,
+        terminals: &[Terminal],
+        route: &RoutedNet,
+    ) -> Hold {
+        if !self.anchored(input, kit, terminals, route)
+            || !self.ends_ok(input, kit, route)
+            || !self.joined(input, kit, terminals, route)
+        {
+            Hold::Open
+        } else if self.bypassed(input, kit, terminals, route) {
+            Hold::Bypassed
+        } else {
+            Hold::Whole
+        }
+    }
+
+    /// True when both ends of every held wire have a via of the net that has the layer of the
+    /// wire, or another wire of the net on that layer.
+    fn ends_ok(
+        &self,
+        input: &DetailedInput,
+        kit: &super::graph::Kit<'_>,
+        route: &RoutedNet,
+    ) -> bool {
+        self.route.wires.iter().all(|h| {
+            let lib = kit.layers[usize::from(h.layer)].lib;
+            [h.a, h.b].into_iter().all(|p| {
+                route.vias.iter().any(|v| {
+                    let x = &input.vias[v.via as usize];
+                    v.at == p && (x.bottom == lib || x.top == lib)
+                }) || route
+                    .wires
+                    .iter()
+                    .any(|w| w.layer == h.layer && !on_wire(h, w) && contains(w, p))
+            })
+        })
+    }
+
+    /// True when every held wire and via is joined to a terminal of the net.
+    fn joined(
+        &self,
+        input: &DetailedInput,
+        kit: &super::graph::Kit<'_>,
+        terminals: &[Terminal],
+        route: &RoutedNet,
+    ) -> bool {
+        if terminals.len() < 2 {
+            return true;
+        }
+        let mut j = super::join(kit, input, terminals, route);
+        let (t0, n) = (j.t0, j.parent.len());
+        let mut roots: Vec<u32> = (t0..n).map(|k| j.parent.find(k as u32)).collect();
+        roots.sort_unstable();
+        let mut reached = |item: u32| roots.binary_search(&j.parent.find(item)).is_ok();
+        let first = via_items(kit, input, route);
+        self.route.wires.iter().all(|h| {
+            route
+                .wires
+                .iter()
+                .enumerate()
+                .any(|(i, w)| overlaps(h, w) && reached(i as u32))
+        }) && self.route.vias.iter().all(|v| {
+            route
+                .vias
+                .iter()
+                .position(|x| x == v)
+                .and_then(|k| first[k])
+                .is_none_or(&mut reached)
+        })
+    }
+
+    /// True when, with the held wire taken out and the layers above the layer below it left
+    /// out, the two ends of a held wire are joined.
+    fn bypassed(
+        &self,
+        input: &DetailedInput,
+        kit: &super::graph::Kit<'_>,
+        terminals: &[Terminal],
+        route: &RoutedNet,
+    ) -> bool {
+        self.route.wires.iter().any(|h| {
+            let Some(low) = h.layer.checked_sub(1) else {
+                return false;
+            };
+            let sub = RoutedNet {
+                wires: route
+                    .wires
+                    .iter()
+                    .filter(|w| w.layer <= low && !on_wire(h, w))
+                    .copied()
+                    .collect(),
+                vias: route
+                    .vias
+                    .iter()
+                    .filter(|v| via_layers(kit, input, v).all(|l| l <= usize::from(low)))
+                    .copied()
+                    .collect(),
+            };
+            let mut ts: Vec<Terminal> = terminals.to_vec();
+            let at = ts.len();
+            for p in [h.a, h.b] {
+                ts.push(Terminal {
+                    at: p,
+                    layer: low,
+                    via: None,
+                });
+            }
+            let mut j = super::join(kit, input, &ts, &sub);
+            let t = j.t0 + at;
+            j.parent.find(t as u32) == j.parent.find(t as u32 + 1)
+        })
+    }
+
+    /// `route` with the metal on the layer below each held wire taken out between its ends, or
+    /// `None` when the metal there is not a straight run that holds both ends. The caller checks
+    /// that the net stays connected and the hold whole.
+    pub(crate) fn cut_between_ends(&self, route: &RoutedNet) -> Option<RoutedNet> {
+        let mut base = route.clone();
+        base.wires.sort_unstable();
+        base.wires.dedup();
+        let mut r = base.clone();
+        for h in &self.route.wires {
+            let low = h.layer.checked_sub(1)?;
+            let horizontal = h.a.y == h.b.y;
+            let (a0, a1) = if horizontal {
+                (h.a.x.min(h.b.x), h.a.x.max(h.b.x))
+            } else {
+                (h.a.y.min(h.b.y), h.a.y.max(h.b.y))
+            };
+            let line = if horizontal { h.a.y } else { h.a.x };
+            let mut out: Vec<RoutedWire> = Vec::with_capacity(r.wires.len() + 1);
+            for w in &r.wires {
+                let on_line = if horizontal {
+                    w.a.y == line && w.b.y == line
+                } else {
+                    w.a.x == line && w.b.x == line
+                };
+                if w.layer == low && on_line {
+                    out.extend(without_span(w, horizontal, a0, a1));
+                } else {
+                    out.push(*w);
+                }
+            }
+            r.wires = out;
+        }
+        r.wires.sort_unstable();
+        r.wires.dedup();
+        (r != base).then_some(r)
+    }
+}
+
+/// How the held metal of a net stands in a route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hold {
+    /// All of it is there, both ends of each hop are anchored and the metal is joined to a pin.
+    Whole,
+    /// A piece is missing or floats, or a hop end is a stub.
+    Open,
+    /// Metal of the net on the layer below the hop joins its ends: the hop cuts nothing.
+    Bypassed,
+}
+
+/// True when the closed centre line of `w` holds `p`.
+fn contains(w: &RoutedWire, p: Point) -> bool {
+    w.a.x.min(w.b.x) <= p.x
+        && p.x <= w.a.x.max(w.b.x)
+        && w.a.y.min(w.b.y) <= p.y
+        && p.y <= w.a.y.max(w.b.y)
+}
+
+/// True when `a` and `b` are on one layer and line and their spans meet.
+fn overlaps(a: &RoutedWire, b: &RoutedWire) -> bool {
+    a.layer == b.layer
+        && if a.a.y == a.b.y {
+            b.a.y == b.b.y
+                && a.a.y == b.a.y
+                && a.a.x.min(a.b.x) <= b.a.x.max(b.b.x)
+                && b.a.x.min(b.b.x) <= a.a.x.max(a.b.x)
+        } else {
+            b.a.x == b.b.x
+                && a.a.x == b.a.x
+                && a.a.y.min(a.b.y) <= b.a.y.max(b.b.y)
+                && b.a.y.min(b.b.y) <= a.a.y.max(a.b.y)
+        }
+}
+
+/// The pieces of `w` that lie outside the open span (`a0`, `a1`) along its axis.
+fn without_span(w: &RoutedWire, horizontal: bool, a0: i32, a1: i32) -> Vec<RoutedWire> {
+    let (lo, hi) = if horizontal {
+        (w.a.x.min(w.b.x), w.a.x.max(w.b.x))
+    } else {
+        (w.a.y.min(w.b.y), w.a.y.max(w.b.y))
+    };
+    if hi <= a0 || lo >= a1 {
+        return vec![*w];
+    }
+    let at = |u: i32| {
+        if horizontal {
+            Point { x: u, y: w.a.y }
+        } else {
+            Point { x: w.a.x, y: u }
+        }
+    };
+    let mut out = Vec::new();
+    if lo < a0 {
+        out.push(RoutedWire {
+            layer: w.layer,
+            a: at(lo),
+            b: at(a0),
+        });
+    }
+    if hi > a1 {
+        out.push(RoutedWire {
+            layer: w.layer,
+            a: at(a1),
+            b: at(hi),
+        });
+    }
+    out
+}
+
+/// The layers of the router (indexes) that a via touches.
+fn via_layers<'k>(
+    kit: &'k super::graph::Kit<'_>,
+    input: &'k DetailedInput,
+    v: &RoutedVia,
+) -> impl Iterator<Item = usize> + 'k {
+    let x = &input.vias[v.via as usize];
+    let (b, t) = (x.bottom, x.top);
+    kit.layers
+        .iter()
+        .enumerate()
+        .filter(move |(_, l)| l.lib == b || l.lib == t)
+        .map(|(i, _)| i)
+}
+
+/// The first item of each via of `route` in the joined shapes of `super::join` (its pads come
+/// after the wires, in the order of the vias), `None` for a via with no pad on a layer of the
+/// router.
+fn via_items(
+    kit: &super::graph::Kit<'_>,
+    input: &DetailedInput,
+    route: &RoutedNet,
+) -> Vec<Option<u32>> {
+    let mut next = route.wires.len() as u32;
+    route
+        .vias
+        .iter()
+        .map(|v| {
+            let x = &input.vias[v.via as usize];
+            let mut first = None;
+            for info in &kit.layers {
+                if (info.lib == x.bottom || info.lib == x.top)
+                    && super::window::via_pad(input, v.via, info.lib, v.at).is_some()
+                {
+                    first.get_or_insert(next);
+                    next += 1;
+                }
+            }
+            first
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::pins::tests::{input, kit, tech};
-    use super::{Held, HeldNet};
+    use super::{Held, HeldNet, Hold};
     use crate::detailed::{RoutedNet, RoutedVia, RoutedWire, Terminal};
     use sc_core::geom::Point;
 
@@ -351,5 +620,87 @@ mod tests {
         assert_eq!(h.of(3).unwrap().route.wires.len(), 2);
         assert!(h.of(2).is_none());
         assert_eq!(h.without(&[3]).nets().len(), 1);
+    }
+
+    fn pin(x: i32) -> Terminal {
+        Terminal {
+            at: pt(x, 500),
+            layer: 0,
+            via: None,
+        }
+    }
+
+    fn state(h: &HeldNet, route: &RoutedNet, terminals: &[Terminal]) -> Hold {
+        let t = tech();
+        let i = input();
+        let k = kit(&t, &i);
+        h.state(&i, &k, terminals, route)
+    }
+
+    /// The hop with the metal below its two ends, which does not join the ends.
+    fn hop_with_both_ends() -> RoutedNet {
+        let mut r = hop();
+        r.wires.push(low(pt(100, 500), pt(500, 500)));
+        r.wires.push(low(pt(900, 500), pt(1500, 500)));
+        r
+    }
+
+    #[test]
+    fn a_hop_with_metal_below_both_ends_joined_to_the_pins_and_cutting_the_metal_is_whole() {
+        assert_eq!(
+            state(&held(), &hop_with_both_ends(), &[pin(100), pin(1500)]),
+            Hold::Whole
+        );
+    }
+
+    #[test]
+    fn metal_below_the_hop_that_joins_its_ends_is_a_bypass() {
+        let mut r = hop_with_both_ends();
+        r.wires.push(low(pt(500, 500), pt(900, 500)));
+        assert_eq!(state(&held(), &r, &[pin(100), pin(1500)]), Hold::Bypassed);
+    }
+
+    #[test]
+    fn held_metal_that_no_pin_reaches_is_open() {
+        // Every piece is there and anchored, and the pins are somewhere else.
+        let far = Terminal {
+            at: pt(1900, 1900),
+            layer: 0,
+            via: None,
+        };
+        assert_eq!(
+            state(&held(), &hop_with_both_ends(), &[far, far]),
+            Hold::Open
+        );
+    }
+
+    #[test]
+    fn a_held_wire_with_no_via_or_metal_at_one_end_is_open() {
+        // The held metal is the wire and the via at its first end only, and the pins are on the
+        // metal below that end: the wire is joined to them and anchored there, and its other end
+        // hangs in the air.
+        let mut h = held();
+        h.route.vias.truncate(1);
+        let mut r = RoutedNet {
+            wires: hop().wires,
+            vias: vec![RoutedVia {
+                via: 1,
+                at: pt(500, 500),
+            }],
+        };
+        r.wires.push(low(pt(100, 500), pt(500, 500)));
+        assert_eq!(state(&h, &r, &[pin(100), pin(500)]), Hold::Open);
+    }
+
+    #[test]
+    fn the_cut_between_the_ends_takes_the_metal_below_out_and_keeps_the_pieces_beside_it() {
+        let mut r = hop_with_both_ends();
+        r.wires.push(low(pt(500, 500), pt(900, 500)));
+        r.wires.sort_unstable();
+        let cut = held().cut_between_ends(&r).unwrap();
+        let mut want = hop_with_both_ends().wires;
+        want.sort_unstable();
+        assert_eq!(cut.wires, want);
+        assert!(held().cut_between_ends(&hop_with_both_ends()).is_none());
     }
 }

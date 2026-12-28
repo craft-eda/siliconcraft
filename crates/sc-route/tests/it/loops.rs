@@ -252,7 +252,7 @@ fn hop_input(t: Vec<Terminal>, held: Option<RoutedNet>) -> DetailedInput {
 }
 
 #[test]
-fn a_loop_that_a_held_hop_closes_is_cut_without_the_hop_in_the_ones_that_may_lose_it() {
+fn a_loop_that_a_held_hop_closes_is_cut_where_it_may_and_the_held_hop_stays_whole() {
     let (t, r) = hop_loop();
     let tech = tech(|_| {});
     let o = options();
@@ -280,6 +280,10 @@ fn a_loop_that_a_held_hop_closes_is_cut_without_the_hop_in_the_ones_that_may_los
     let kept = without_loops(&held, &tech, &o, 0, &r).unwrap();
     assert!(hop.wires.iter().all(|x| kept.wires.contains(x)), "{kept:?}");
     assert!(hop.vias.iter().all(|x| kept.vias.contains(x)), "{kept:?}");
+    // The hop is the only piece of the loop that the cut would take out, so the loop stays:
+    // the route comes back as it was and is not cut anywhere else.
+    assert_eq!(kept, r);
+    assert_eq!(independent_cycles(&held, &tech, &o, 0, &kept).unwrap(), 1);
 }
 
 #[test]
