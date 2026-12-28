@@ -270,8 +270,8 @@ pub const CODES: &[CodeInfo] = &[
                       continuous assignments, two always blocks, or a continuous \
                       assignment and a procedural assignment. Only a three-state net may \
                       have several drivers, and only through the three-state rules. \
-                      Continuous assignments of one defined constant to the same range of a \
-                      variable are merged with the warning EQV0193 instead. The mapping \
+                      Continuous assignments of one defined constant to the same range are \
+                      one driver, with the warning EQV0193 for a variable. The mapping \
                       refuses the design instead of picking a winner. Severity: error.",
     },
     CodeInfo {
@@ -866,8 +866,8 @@ pub const CODES: &[CodeInfo] = &[
                       (RTL0265). Every driver must write the same range with the same \
                       constant: a constant with an x or z bit, another constant, a value \
                       that is not a constant, a range that only overlaps another, a \
-                      procedural driver, an instance output and any driver of a net stay \
-                      EQV0112. The message names the module, the variable, the bits, the \
+                      procedural driver and an instance output stay \
+                      EQV0112. A net may have several drivers (6.6.1), so it has no warning. The message names the module, the variable, the bits, the \
                       constant and every driver with its position and generate scope. \
                       Drive the bits from one assignment. Severity: warning.",
     },

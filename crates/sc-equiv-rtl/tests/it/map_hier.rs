@@ -968,12 +968,23 @@ fn continuous_drivers_of_the_same_constant_merge_with_eqv0193() {
     assert!(leaves > 0);
 }
 
+/// A net may have several drivers, and drivers of one value resolve to it (6.6.1, Table 6-2): no
+/// warning, and the bits have the value.
+#[test]
+fn continuous_drivers_of_a_net_with_one_constant_are_one_driver() {
+    let (m, notes) = noted("hier_same_const_net");
+    assert_eq!(notes, [], "{notes:?}");
+    let v = crate::map_array::run_flat(&m, &[]);
+    assert_eq!((v["y"].as_str(), v["z"].as_str()), ("01", "101"));
+}
+
 #[test]
 fn continuous_drivers_that_are_not_one_constant_stay_eqv0112() {
     for (name, bits) in [
         ("hier_same_const_diff", "bits 1..0 of `y`"),
         ("hier_same_const_x", "bits 1..0 of `y`"),
-        ("hier_same_const_net", "bits 1..0 of `y`"),
+        ("hier_same_const_net_diff", "bits 1..0 of `y`"),
+        ("hier_same_const_net_x", "bits 1..0 of `y`"),
         ("hier_same_const_part", "bits 1..1 of `y`"),
         ("hier_same_const_proc", "bits 1..0 of `y`"),
         ("hier_same_const_sig", "bits 1..0 of `y`"),

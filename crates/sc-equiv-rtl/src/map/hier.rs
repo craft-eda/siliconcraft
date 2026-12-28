@@ -353,7 +353,7 @@ struct Sym {
     /// else the default of Table 6-7.
     init: Option<Bits4>,
     /// The ranges, by their lowest bit, that several continuous assignments of one constant
-    /// drive (`EQV0193`).
+    /// drive (`EQV0193` for a variable).
     merged: BTreeMap<u32, Merged>,
 }
 
@@ -763,7 +763,7 @@ impl<'a> BodyMap<'a> {
                 .map(|(start, other_end)| (lo.max(start), end.min(other_end)))
         };
         if let Some((from, to)) = clash {
-            if !sym.input && !sym.net && self.merge_same_constant(symbol, lo, width, sig, cont) {
+            if !sym.input && self.merge_same_constant(symbol, lo, width, sig, cont) {
                 return Ok(());
             }
             let Some(sym) = self.syms.get(&symbol) else {
@@ -795,12 +795,13 @@ impl<'a> BodyMap<'a> {
         Ok(())
     }
 
-    /// Whether the continuous assignment `cont` that drives `[lo, lo + width)` of the variable
+    /// Whether the continuous assignment `cont` that drives `[lo, lo + width)` of the variable or net
     /// `symbol` with `sig` may share the bits with the piece that drives them already: that
     /// piece is a continuous assignment too, of exactly the same range, and both values fold to
     /// the same constant with no x or z bit. Then the new piece is dropped and its driver
     /// recorded for `EQV0193`. IEEE 1800-2023 6.5 forbids several continuous assignments to a
-    /// variable; the merge is the rule of synthesis (`RTL0265`). The constants are folded only
+    /// variable; the merge is the rule of synthesis (`RTL0265`). A net may have them, and drivers of
+    /// one value resolve to it, whatever their strengths (6.6.1, Table 6-2; 28.12). The constants are folded only
     /// here, on a clash.
     fn merge_same_constant(
         &mut self,
@@ -980,7 +981,8 @@ impl<'a> BodyMap<'a> {
         let init = sym.init.take();
         let merged = std::mem::take(&mut sym.merged);
         let name = sym.name.clone();
-        for (lo, m) in merged {
+        // A net with several drivers is legal and has their value, so there is nothing to say.
+        for (lo, m) in merged.into_iter().filter(|_| !net) {
             let hi = lo + m.bits.width() - 1;
             self.ctx.notes.push(Diagnostic::new(
                 EQV0193,
