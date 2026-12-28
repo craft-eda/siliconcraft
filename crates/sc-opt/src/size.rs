@@ -54,27 +54,27 @@
 //!
 //! - The margin of a pass is the top of the band: `opt.sizing.band_pct` percent of the
 //!   shortest clock period above the worst slack, never above the setup margin
-//!   ([`band_top`]; a band of no width is the note `OPT0274` and no pass). The multipliers, the estimate, the cones and the keep rule read the slack
+//!   (`band_top`; a band of no width is the note `OPT0274` and no pass). The multipliers, the estimate, the cones and the keep rule read the slack
 //!   below that top, so a pass is judged on the slack of the band and an endpoint above it
 //!   offers nothing. The top is read again before each pass: the band moves up with the worst
 //!   slack.
 //! - A cell is offered the nearest `opt.sizing.band_rungs` steps up of its size family
-//!   ([`larger_members`]: the cells the size-up of the search may take, in its Vt class), and
+//!   (`recover::larger_members`: the cells the size-up of the search may take, in its Vt class), and
 //!   the one with the highest estimate is its offer. A size family holds every variant of a
 //!   function, so the next member by area is often no faster.
 //! - A driver and its sink on a worst path are also offered as one move (`Offer::steps`,
 //!   `opt.sizing.band_joint`): the pair of steps up with the highest estimate, kept as an
-//!   offer when it is above the estimate of each cell alone ([`drop_weak_joints`]). Its
-//!   estimate reads the net between the two with both new cells ([`set_gain`]), its cone is the
+//!   offer when it is above the estimate of each cell alone (`drop_weak_joints`). Its
+//!   estimate reads the net between the two with both new cells (`set_gain`), its cone is the
 //!   cone of both resizes, and it is picked, kept and taken back whole. This is the even stage
 //!   effort of logical effort (Sutherland, Sproull and Harris) as a move: a larger sink alone
 //!   loads its driver.
 //! - With `opt.sizing.band_slew` the slew at the input pins of the worst paths is held to a
-//!   bound ([`slew_bound`]: the target slew of the buffers of the library, the one the search
+//!   bound (`slew_bound`: the target slew of the buffers of the library, the one the search
 //!   sizes to): a ps of slew above it counts as a ps of slack in the estimate, the cone test
-//!   and the keep rule ([`Gain`], [`slew_excess`]).
+//!   and the keep rule (`Gain`, `slew_excess`).
 //! - A net of a worst path with at least `opt.sizing.band_isolate` sinks is also offered a
-//!   split ([`split_offer`]): its sinks whose slack is above the band, and stays above it
+//!   split (`split_offer`): its sinks whose slack is above the band, and stays above it
 //!   behind a buffer, go behind one new buffer at the driver, sized for the target slew of the
 //!   buffer list, and the sinks of the band stay on the driver. The estimate reads the stage of
 //!   the driver with the buffer in place of those sinks. A split has no cone; it is picked by
