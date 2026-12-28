@@ -197,6 +197,25 @@ fn an_annotation_is_for_its_clock_edge_and_kind_only() {
 }
 
 #[test]
+fn the_latency_of_the_constraints_leaves_the_annotation_out() {
+    use crate::cons::Target;
+    let res = res_with(
+        vec![row(4, 0, Rf::Rise, El::Late, 11.0)],
+        vec![
+            lat(Target::Clock(ClockId(0)), None, 3.0),
+            lat(Target::Pin(VertexId(5)), None, 7.0),
+        ],
+    );
+    let c = |p: u32| res.constraint_latency(Some(VertexId(p)), ClockId(0), Rf::Rise, El::Late);
+    assert_eq!((c(4), c(5), c(6)), (3.0, 7.0, 3.0));
+    assert_eq!(
+        res.constraint_latency(None, ClockId(0), Rf::Rise, El::Late),
+        3.0
+    );
+    assert_eq!(net_lat(&res, Some(4), Rf::Rise, El::Late), 11.0);
+}
+
+#[test]
 fn an_annotation_is_no_latency_at_ports() {
     let res = res_with(vec![row(4, 0, Rf::Rise, El::Late, 11.0)], vec![]);
     assert_eq!(net_lat(&res, None, Rf::Rise, El::Late), 0.0);

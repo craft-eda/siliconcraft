@@ -160,21 +160,27 @@ impl LatencyIndex {
 /// The network latency of `clock` in ps for edge `rf` at `pin` and kind `el`, by the
 /// precedence of the module comment; without a pin only the rows on the clock count.
 pub(crate) fn lookup(res: &Resolved, pin: Option<VertexId>, clock: ClockId, rf: Rf, el: El) -> f64 {
-    let ix = &res.lat_index;
-    debug_assert_eq!(
-        ix.rows,
-        res.latency.len(),
-        "the latency index is out of date: call `LatencyIndex::reindex` after a change of `latency`"
-    );
-    pin.and_then(|p| {
-        ix.annotation(p, clock, rf, el)
-            .or_else(|| ix.pin_row(&res.latency, p, clock, rf, el))
-    })
-    .or_else(|| ix.clock_row(&res.latency, clock, rf, el))
-    .unwrap_or(0.0)
+    pin.and_then(|p| res.lat_index.annotation(p, clock, rf, el))
+        .unwrap_or_else(|| res.constraint_latency(pin, clock, rf, el))
 }
 
 impl Resolved {
+    /// The network latency of `clock` in ps for edge `rf` at `pin` and kind `el` as the
+    /// constraints give it, with the annotations of the design left out: the last matching
+    /// row on the pin, then the last matching row on the clock, then 0.
+    #[must_use]
+    pub fn constraint_latency(&self, pin: Option<VertexId>, clock: ClockId, rf: Rf, el: El) -> f64 {
+        let ix = &self.lat_index;
+        debug_assert_eq!(
+            ix.rows,
+            self.latency.len(),
+            "the latency index is out of date: call `LatencyIndex::reindex` after a change of `latency`"
+        );
+        pin.and_then(|p| ix.pin_row(&self.latency, p, clock, rf, el))
+            .or_else(|| ix.clock_row(&self.latency, clock, rf, el))
+            .unwrap_or(0.0)
+    }
+
     /// Makes the lookup lists of `latency` again; call it after any change of `latency`.
     pub fn reindex_latency(&mut self) {
         let Resolved {
