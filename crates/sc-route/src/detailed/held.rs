@@ -5,12 +5,12 @@
 //! The rules of a held piece:
 //!
 //! - Every plan that removes metal of its net leaves the piece (`plan_of_with`, the reset of the
-//!   changed nets), and the loop removal never takes it ([`loops`](super::loops)).
+//!   changed nets), and the loop removal never takes it (module `loops`).
 //! - Other nets see it as a fixed shape of its net (`mark_engine`): they route around it and the
 //!   repair never rips it for their sake.
 //! - A changed net that starts again from nothing starts with its held pieces
 //!   (`eco::start_routes`).
-//! - At the end the pieces are checked ([`HeldNet::anchored`]): a hop end whose lower layer has
+//! - At the end the pieces are checked (`HeldNet::anchored`): a hop end whose lower layer has
 //!   no metal of the net is a stub, and the net is reported (`EcoReport::held_open`) so the
 //!   caller can release the hold.
 //!
