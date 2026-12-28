@@ -260,6 +260,10 @@ pub const RTL0279: Code = Code::note("RTL0279");
 pub const RTL0280: Code = Code::error("RTL0280");
 /// A port with a direction is on a pad wire and was not lowered as an `inout` port (a fault of the tool).
 pub const RTL0281: Code = Code::error("RTL0281");
+/// An assignment that joins a pad wire is not a bit by bit connection of pad wires.
+pub const RTL0282: Code = Code::error("RTL0282");
+/// An assignment joins two wires that each have an `inout` pin of an instance.
+pub const RTL0283: Code = Code::error("RTL0283");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -684,7 +688,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0202,
         summary: "bits have more than one driver",
-        explanation: "Two sources write the same bits of a variable or net: two continuous assignments, an assignment and an instance output, an assignment and an input port, or a net declaration assignment (`wire w = x;`, IEEE 1800-2023 10.3.1) and another driver. The message names the variable, the bits and both sources with their locations. Each bit may have one driver; drive disjoint bits, or merge the sources into one. Severity: error.",
+        explanation: "Two sources write the same bits of a variable or net: two continuous assignments, an assignment and an instance output, an assignment and an input port, a net declaration assignment (`wire w = x;`, IEEE 1800-2023 10.3.1) and another driver, or an assignment that joins pad wires and another driver of its left side. The message names the variable, the bits and both sources with their locations (for a connection of pad wires, the bit and the connection). Each bit may have one driver; drive disjoint bits, or merge the sources into one. Severity: error.",
     },
     CodeInfo {
         code: RTL0203,
@@ -1055,6 +1059,16 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0281,
         summary: "port with a direction on a pad wire, not lowered as inout",
         explanation: "A net that the attach list holds is the net of a port that still has a direction. The rule of `RTL0279` and the scan of the `inout` pins find the nets by one function, so this is a fault of the tool, not of the design. The message names the port and the module. Report it with the module. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0282,
+        summary: "assignment to a pad wire is not a connection of pad wires",
+        explanation: "A continuous assignment (or a net declaration assignment) has nets, constant selects of nets or concatenations of them on both sides, and some bit of a side is on a pad wire, a wire of an `inout` pin or port. Such an assignment is a connection, not logic: the bits of both sides are one wire, the first item of a side being its most significant bits, and its left side is the target. It is an error when the two sides have different widths, or when a side has bits on a pad wire and bits that are on none. The message names the left side (`to`) and the right side (`from`). Give both sides the same width and put all bits of each side on pad wires, or none. An assignment with logic on a pad wire is `RTL0272` or `RTL0273`. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0283,
+        summary: "assignment shorts two pad wires",
+        explanation: "A continuous assignment (or a net declaration assignment) with no logic on either side joins two wires that each have an `inout` pin of an instance on them, such as the PAD pins of two pad cells. A connection of pad wires makes the bits of both sides one wire, so the two pads would be shorted. The message names the two sides. Connect each pin to its own port, or to the same net. Severity: error.",
     },
     CodeInfo {
         code: RTL0301,
@@ -1447,6 +1461,8 @@ mod tests {
             (RTL0279, "note"),
             (RTL0280, "error"),
             (RTL0281, "error"),
+            (RTL0282, "error"),
+            (RTL0283, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

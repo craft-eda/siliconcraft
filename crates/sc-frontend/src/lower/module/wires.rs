@@ -14,6 +14,15 @@
 //! wire whole (`RTL0280` otherwise), and logic on it is `RTL0272` or `RTL0273` as for any
 //! `inout`.
 //!
+//! A continuous assignment or net declaration assignment with no logic on either side (nets,
+//! constant selects of them or concatenations of them, the forms of `selects`) and a bit on a
+//! pad wire is a connection: its sides are joined bit by bit, first item most significant. The
+//! joined bits are one wire ([`Wiring`], one union-find, shared by [`pad_ports`] and [`scan`]):
+//! a port with a direction on it is a pad port, the assignment is dropped from the module
+//! ([`Pads::patched`]) and [`build`] writes one entry for the joined bits, with the members at
+//! their own bit ranges. Sides of different widths, or with bits on and off a pad wire, are
+//! `RTL0282`.
+//!
 //! [`scan`] runs before anything is lowered: it finds the nets, checks the connections and
 //! reports the logic that reads or drives one (`RTL0272`, `RTL0273`). [`build`] runs after the
 //! instances are lowered and writes the entries.
@@ -26,13 +35,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::Diagnostic;
 use sc_word::{Member, MemberOf, OpId};
 
+use super::super::expr::packed_width;
 use super::super::expr::support::{expr_kids, expr_span};
 use super::super::lvalue::written;
 use super::super::name::Leaf;
 use super::super::{Cx, location};
 use super::Call;
-use crate::codes::{RTL0272, RTL0273, RTL0274, RTL0280, RTL0281};
-use crate::exchange::model::{Expr, PortDir, Span};
+use crate::codes::{RTL0202, RTL0272, RTL0273, RTL0274, RTL0280, RTL0281, RTL0282, RTL0283};
+use crate::exchange::model::{Expr, Module, PortDir, Span, VarKind};
 
 /// One range of a net that a port or pin covers.
 struct Piece {
@@ -48,6 +58,7 @@ struct Piece {
     off: u32,
 }
 
+#[derive(Clone)]
 enum Cover {
     /// The `inout` port of the module with this index among its `inout` ports.
     Port { port: u32, name: String },
@@ -92,14 +103,21 @@ pub(super) struct Plan {
     /// The bits of each net that a port or a pin covers, as sorted disjoint ranges: the bits
     /// that are on a wire. Built once the ports and pins are known.
     wire: BTreeMap<u32, Vec<(u32, u32)>>,
+    /// The bits of nets that an assignment joins to a bit of another net, each as the bit
+    /// (net, bit) that stands for its wire in the attach list.
+    remap: BTreeMap<(u32, u32), (u32, u32)>,
 }
 
 impl Plan {
-    /// Builds the ranges of `wire` from the ports and pins.
-    fn index_wire(&mut self) {
+    /// Builds the ranges of `wire` from the ports and pins and from the nets that
+    /// assignments join to them.
+    fn index_wire(&mut self, wiring: &Wiring) {
         let mut by: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
         for p in self.pieces.iter().filter(|p| p.of.rank() < 2) {
             by.entry(p.var).or_default().push((p.lo, p.hi));
+        }
+        for (var, bit) in wiring.pad_bits() {
+            by.entry(var).or_default().push((bit, bit + 1));
         }
         for v in by.values_mut() {
             v.sort_unstable();
@@ -201,26 +219,459 @@ fn pad_text(pad: Option<&str>) -> String {
     pad.map_or(String::new(), |d| format!(" (a pad port, declared {d})"))
 }
 
-/// The ports with a direction of the module that an `inout` pin of an instance is connected to,
-/// as the variable of the port and its declared direction (`"input"` or `"output"`): the pad
-/// ports. A pin is `inout` as its callee lowered it, so a callee port that is a pad port makes
-/// the port of its caller one. The nets of a connection are found by `selects`, the rule of
-/// `scan`; a connection that is not a select of nets is reported by `scan`.
-pub(super) fn pad_ports(cx: &Cx<'_>, calls: &[Call]) -> BTreeMap<u32, &'static str> {
-    let mut on_pin: BTreeSet<u32> = BTreeSet::new();
-    for call in calls {
-        for (p, conn) in call.callee.ports.iter().zip(&call.conns) {
-            if let Some(e) = conn.filter(|_| p.inout)
-                && let Some(list) = selects(cx, e)
+/// What a module has on pad wires: the pad ports and the nets that assignments join to them.
+pub(super) struct Pads {
+    /// The ports with a direction that are on a pad wire, as the variable of the port and its
+    /// declared direction (`"input"` or `"output"`).
+    pub ports: BTreeMap<u32, &'static str>,
+    wiring: Wiring,
+}
+
+impl Pads {
+    /// The module with the pad ports declared `inout` and without the assignments that join
+    /// pad wires (connections, no logic: the attach list holds them), or `None` when it
+    /// needs neither.
+    pub(super) fn patched(&self, md: &Module) -> Option<Module> {
+        let joins = !self.wiring.assigns.is_empty() || !self.wiring.inits.is_empty();
+        if self.ports.is_empty() && !joins {
+            return None;
+        }
+        let mut pm = md.clone();
+        for p in &mut pm.ports {
+            if self.ports.contains_key(&p.var) {
+                p.dir = PortDir::InOut;
+                // The `init` of an input port is the value of an open port, no driver
+                // (IEEE 1800-2023 23.2.2.4): it has no meaning on a pad wire either.
+                if let Some(v) = pm.vars.get_mut(p.var as usize)
+                    && self.ports.get(&p.var) == Some(&"input")
+                {
+                    v.init = None;
+                }
+            }
+        }
+        for v in &self.wiring.inits {
+            pm.vars[*v as usize].init = None;
+        }
+        let mut k = 0;
+        pm.assigns.retain(|_| {
+            k += 1;
+            !self.wiring.assigns.contains(&(k - 1))
+        });
+        Some(pm)
+    }
+}
+
+/// Which bits of nets are one wire, and which wires are pad wires.
+///
+/// A pad wire is a wire that an `inout` pin or an `inout` port of the module is on. An
+/// assignment whose two sides are nets, constant selects of nets or concatenations of them (the
+/// forms of `selects`, no logic) joins its sides bit by bit, the first item of a side being its
+/// most significant bits. The joined bits are one wire: one union-find over the bits that the
+/// pins, the ports and these assignments name, so the cost is linear in the module whatever the
+/// order of the assignments and the length of their chains. An assignment that joins no pad
+/// wire is ordinary wiring and is left to the lowering. One rule for [`pad_ports`] and [`scan`]:
+/// both read it from here.
+struct Wiring {
+    ids: BTreeMap<(u32, u32), usize>,
+    parent: Vec<usize>,
+    /// By root: the wire is a pad wire.
+    pad: Vec<bool>,
+    /// By root: the bit that stands for the wire, a bit of a port first, then the first net.
+    rep: Vec<(u8, u32, u32)>,
+    /// The assignments (index in `assigns`) that join a pad wire, and the nets whose
+    /// declaration assignment (`wire w = a;`) does.
+    assigns: BTreeSet<usize>,
+    inits: BTreeSet<u32>,
+    /// The expressions of the two sides of those assignments.
+    roots: Vec<u32>,
+    errs: Vec<Diagnostic>,
+}
+
+/// Bits of nets as (net, bit).
+type Bits = Vec<(u32, u32)>;
+
+/// The two sides of a candidate assignment: bits of nets, first item first.
+struct Side {
+    list: Vec<(u32, u32, u32)>,
+}
+
+impl Side {
+    fn width(&self) -> u32 {
+        self.list.iter().map(|&(_, lo, hi)| hi - lo).sum()
+    }
+
+    /// The bits, most significant first.
+    fn bits(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.list
+            .iter()
+            .flat_map(|&(v, lo, hi)| (lo..hi).rev().map(move |b| (v, b)))
+    }
+}
+
+/// Where a candidate assignment is: `assigns[i]`, or the declaration of net `var`.
+#[derive(Clone, Copy)]
+enum Origin {
+    Assign(usize),
+    Init(u32),
+}
+
+impl Wiring {
+    fn id(&mut self, key: (u32, u32)) -> usize {
+        let next = self.parent.len();
+        let id = *self.ids.entry(key).or_insert(next);
+        if id == next {
+            self.parent.push(next);
+        }
+        id
+    }
+
+    fn find(&mut self, mut i: usize) -> usize {
+        while self.parent[i] != i {
+            self.parent[i] = self.parent[self.parent[i]];
+            i = self.parent[i];
+        }
+        i
+    }
+
+    /// The root of bit `key`, if any assignment, pin or port names it. No path compression:
+    /// a lookup of a finished wiring.
+    fn root(&self, key: (u32, u32)) -> Option<usize> {
+        let mut i = *self.ids.get(&key)?;
+        while self.parent[i] != i {
+            i = self.parent[i];
+        }
+        Some(i)
+    }
+
+    fn is_pad(&self, var: u32, bit: u32) -> bool {
+        self.root((var, bit)).is_some_and(|r| self.pad[r])
+    }
+
+    /// The bits of nets that are on a pad wire.
+    fn pad_bits(&self) -> Vec<(u32, u32)> {
+        self.ids
+            .keys()
+            .copied()
+            .filter(|&(v, b)| self.is_pad(v, b))
+            .collect()
+    }
+
+    /// Each bit on a pad wire that is not the bit that stands for its wire, with that bit.
+    fn remap(&self) -> BTreeMap<(u32, u32), (u32, u32)> {
+        let mut out = BTreeMap::new();
+        for &k in self.ids.keys() {
+            if let Some(r) = self.root(k)
+                && self.pad[r]
             {
-                on_pin.extend(list.iter().map(|&(var, _, _)| var));
+                let (_, v, b) = self.rep[r];
+                if (v, b) != k {
+                    out.insert(k, (v, b));
+                }
+            }
+        }
+        out
+    }
+
+    /// Adds to each bit of `targets` the number of writers of it: assignments, declaration
+    /// assignments, procedural writes, output arguments of calls and output pins of instances.
+    /// A target that has more than one is driven twice.
+    fn count_drivers(cx: &Cx<'_>, calls: &[Call], targets: &mut BTreeMap<(u32, u32), u32>) {
+        let md = cx.md;
+        let mut roots: Vec<u32> = md.assigns.iter().map(|a| a.lhs).collect();
+        for e in &md.exprs {
+            match e {
+                Expr::Assign { lhs, .. } => roots.push(*lhs),
+                Expr::Call { sub, args, .. } => {
+                    if let Some(sd) = md.subs.get(*sub as usize) {
+                        roots.extend(
+                            sd.args
+                                .iter()
+                                .zip(args)
+                                .filter(|(a, _)| a.dir != PortDir::In)
+                                .map(|(_, x)| *x),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        for call in calls {
+            for (p, conn) in call.callee.ports.iter().zip(&call.conns) {
+                if let Some(e) = conn.filter(|_| !p.input && !p.inout) {
+                    roots.push(e);
+                }
+            }
+        }
+        let mut bump = |var: u32, lo: u32, hi: u32| {
+            for b in lo..hi {
+                if let Some(n) = targets.get_mut(&(var, b)) {
+                    *n += 1;
+                }
+            }
+        };
+        for r in roots {
+            if let Ok(list) = written(cx, r) {
+                for x in list {
+                    if let Some((lo, hi)) = x.range {
+                        bump(x.var, lo, hi);
+                    }
+                }
+            }
+        }
+        for (v, var) in md.vars.iter().enumerate() {
+            if var.init.is_none() {
+                continue;
+            }
+            let v = u32::try_from(v).unwrap_or(u32::MAX);
+            if let Ok(l) = cx.layouts.leaves(cx.ex, var.ty, &var.name, &var.span) {
+                let width: u32 = l.iter().map(|x| x.width).sum();
+                bump(v, 0, width);
             }
         }
     }
-    cx.md
+
+    /// The seeds: the bits of the `inout` ports and of the nets on `inout` pins, and the bits
+    /// of the pins alone.
+    fn seeds(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Bits, Bits) {
+        let md = cx.md;
+        let mut seeds: Vec<(u32, u32)> = Vec::new();
+        let mut pins: Vec<(u32, u32)> = Vec::new();
+        for (p, l) in md.ports.iter().zip(leaves) {
+            if let (PortDir::InOut, [leaf]) = (p.dir, l.as_slice()) {
+                seeds.extend((0..leaf.width).map(|b| (p.var, b)));
+            }
+        }
+        for call in calls {
+            for (p, conn) in call.callee.ports.iter().zip(&call.conns) {
+                if let Some(e) = conn.filter(|_| p.inout)
+                    && let Some(list) = selects(cx, e)
+                {
+                    let side = Side { list };
+                    pins.extend(side.bits());
+                }
+            }
+        }
+        (seeds, pins)
+    }
+
+    /// The candidates: assignments of a select of nets to a select of nets.
+    fn candidates(cx: &Cx<'_>, port_dir: &BTreeMap<u32, PortDir>) -> Vec<(Side, Side, Origin)> {
+        let md = cx.md;
+        let mut cands: Vec<(Side, Side, Origin)> = Vec::new();
+        for (i, a) in md.assigns.iter().enumerate() {
+            if let (Some(l), Some(r)) = (whole(cx, a.lhs), whole(cx, a.rhs)) {
+                cands.push((l, r, Origin::Assign(i)));
+            }
+        }
+        for (v, var) in md.vars.iter().enumerate() {
+            let v = u32::try_from(v).unwrap_or(u32::MAX);
+            let is_net = matches!(var.kind, VarKind::Wire | VarKind::Tri | VarKind::Uwire);
+            // The `init` of an input port is the value of an open port, no driver; the `init`
+            // of an `inout` is logic (`RTL0273`).
+            if !is_net || matches!(port_dir.get(&v), Some(PortDir::In | PortDir::InOut)) {
+                continue;
+            }
+            let Some(init) = var.init else { continue };
+            let Some(r) = whole(cx, init) else { continue };
+            if let Ok(l) = cx.layouts.leaves(cx.ex, var.ty, &var.name, &var.span)
+                && let [leaf] = l.as_slice()
+            {
+                cands.push((
+                    Side {
+                        list: vec![(v, 0, leaf.width)],
+                    },
+                    r,
+                    Origin::Init(v),
+                ));
+            }
+        }
+        cands
+    }
+
+    /// Records the assignments that join a pad wire as connections, with the errors of those
+    /// that are none.
+    fn report(
+        &mut self,
+        cx: &Cx<'_>,
+        cands: &[(Side, Side, Origin)],
+        shorted: &BTreeSet<usize>,
+        targets: &BTreeMap<(u32, u32), u32>,
+    ) {
+        let md = cx.md;
+        let w = self;
+        for (c, (l, r, origin)) in cands.iter().enumerate() {
+            let on = |s: &Side| s.bits().filter(|&(v, b)| w.is_pad(v, b)).count();
+            let (nl, nr) = (on(l), on(r));
+            if nl + nr == 0 {
+                continue;
+            }
+            match origin {
+                Origin::Assign(i) => {
+                    w.assigns.insert(*i);
+                    w.roots.extend([md.assigns[*i].lhs, md.assigns[*i].rhs]);
+                }
+                Origin::Init(v) => {
+                    w.inits.insert(*v);
+                    w.roots.extend(md.vars[*v as usize].init);
+                }
+            }
+            let (at, span) = match origin {
+                Origin::Assign(i) => (md.assigns[*i].span, "assignment"),
+                Origin::Init(v) => (md.vars[*v as usize].span, "declaration assignment"),
+            };
+            let name = |s: &Side| {
+                s.list
+                    .first()
+                    .map_or("", |&(v, _, _)| md.vars[v as usize].name.as_str())
+                    .to_owned()
+            };
+            let bits = |n: u32| format!("{n} bit{}", if n == 1 { "" } else { "s" });
+            let to_from = format!("the {span} to `{}` from `{}`", name(l), name(r));
+            let mut err = |code, msg: String| {
+                w.errs
+                    .push(Diagnostic::new(code, msg).at(location(cx.ex, &at)));
+            };
+            if l.width() != r.width() {
+                err(
+                    RTL0282,
+                    format!(
+                        "{to_from} joins {} to {} and some bits are on a pad wire; a connection of pad wires has the same width on both sides",
+                        bits(l.width()),
+                        bits(r.width())
+                    ),
+                );
+                continue;
+            }
+            if nl != l.width() as usize || nr != r.width() as usize {
+                err(
+                    RTL0282,
+                    format!(
+                        "{to_from} joins bits of a pad wire to bits that are on no pad wire; a connection of pad wires is on pad wires only"
+                    ),
+                );
+                continue;
+            }
+            if shorted.contains(&c) {
+                err(
+                    RTL0283,
+                    format!(
+                        "{to_from} joins two wires that each have an `inout` pin of an instance; a connection of pad wires may not short two pads"
+                    ),
+                );
+            }
+            if let Some((v, b)) = l.bits().find(|k| targets.get(k).is_some_and(|&n| n > 1)) {
+                err(
+                    RTL0202,
+                    format!(
+                        "bit {b} of `{}` has more than one driver: {to_from} joins pad wires, and another source drives it",
+                        md.vars[v as usize].name
+                    ),
+                );
+            }
+        }
+    }
+
+    fn new(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> Self {
+        let md = cx.md;
+        let mut w = Wiring {
+            ids: BTreeMap::new(),
+            parent: Vec::new(),
+            pad: Vec::new(),
+            rep: Vec::new(),
+            assigns: BTreeSet::new(),
+            inits: BTreeSet::new(),
+            roots: Vec::new(),
+            errs: Vec::new(),
+        };
+        let (mut seeds, pins) = Self::seeds(cx, calls, leaves);
+        seeds.extend(pins.iter().copied());
+        if seeds.is_empty() {
+            return w;
+        }
+        // One lookup of the ports, for the loops below.
+        let port_dir: BTreeMap<u32, PortDir> = md.ports.iter().map(|p| (p.var, p.dir)).collect();
+        let cands = Self::candidates(cx, &port_dir);
+        for &k in &seeds {
+            w.id(k);
+        }
+        // The roots that hold a pin of an instance: two of them joined are two pads shorted.
+        let mut pinned = vec![false; w.parent.len()];
+        for &k in &pins {
+            let r = w.id(k);
+            pinned[r] = true;
+        }
+        let pinned_vars: BTreeSet<u32> = pins.iter().map(|&(v, _)| v).collect();
+        let mut shorted: BTreeSet<usize> = BTreeSet::new();
+        for (c, (l, r, _)) in cands.iter().enumerate() {
+            if l.width() == r.width() {
+                for (a, b) in l.bits().zip(r.bits()) {
+                    let (x, y) = (w.id(a), w.id(b));
+                    pinned.resize(w.parent.len(), false);
+                    let (x, y) = (w.find(x), w.find(y));
+                    if x != y {
+                        if pinned[x] && pinned[y] {
+                            shorted.insert(c);
+                        }
+                        w.parent[y] = x;
+                        pinned[x] |= pinned[y];
+                    }
+                }
+            }
+        }
+        w.pad = vec![false; w.parent.len()];
+        for &k in &seeds {
+            let r = w.id(k);
+            let r = w.find(r);
+            w.pad[r] = true;
+        }
+        let keys: Vec<((u32, u32), usize)> = w.ids.iter().map(|(&k, &i)| (k, i)).collect();
+        w.rep = vec![(u8::MAX, u32::MAX, u32::MAX); w.parent.len()];
+        for (k, i) in keys {
+            let r = w.find(i);
+            let rank = if port_dir.contains_key(&k.0) {
+                0
+            } else if pinned_vars.contains(&k.0) {
+                1
+            } else {
+                2
+            };
+            w.rep[r] = w.rep[r].min((rank, k.0, k.1));
+        }
+        // The assignments that join a pad wire are connections, or an error.
+        let mut targets: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        for (l, r, _) in &cands {
+            if l.width() == r.width() && l.bits().chain(r.bits()).any(|(v, b)| w.is_pad(v, b)) {
+                targets.extend(l.bits().map(|k| (k, 0)));
+            }
+        }
+        Self::count_drivers(cx, calls, &mut targets);
+        w.report(cx, &cands, &shorted, &targets);
+        w
+    }
+}
+
+/// The nets, constant selects and concatenations of `e` (see `selects`), when no item was
+/// dropped: the bits of the items are all the bits of the declared type of `e`. A select that
+/// is an invalid index is dropped by `written` (it reads x), so such a side is not a connection.
+fn whole(cx: &Cx<'_>, e: u32) -> Option<Side> {
+    let list = selects(cx, e)?;
+    let side = Side { list };
+    (packed_width(cx, e).ok()? == side.width()).then_some(side)
+}
+
+/// The ports with a direction of the module that are on a pad wire: the nets of an `inout`
+/// pin and of an `inout` port, and the nets that assignments join to them (see [`Wiring`]).
+/// A pin is `inout` as its callee lowered it, so a callee port that is a pad port makes the
+/// port of its caller one. The nets of a connection are found by `selects`, the rule of `scan`;
+/// a connection that is not a select of nets is reported by `scan`.
+pub(super) fn pad_ports(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> Pads {
+    let wiring = Wiring::new(cx, calls, leaves);
+    let on: BTreeSet<u32> = wiring.pad_bits().into_iter().map(|(v, _)| v).collect();
+    let ports = cx
+        .md
         .ports
         .iter()
-        .filter(|p| p.dir != PortDir::InOut && on_pin.contains(&p.var))
+        .filter(|p| p.dir != PortDir::InOut && on.contains(&p.var))
         .map(|p| {
             (
                 p.var,
@@ -231,7 +682,8 @@ pub(super) fn pad_ports(cx: &Cx<'_>, calls: &[Call]) -> BTreeMap<u32, &'static s
                 },
             )
         })
-        .collect()
+        .collect();
+    Pads { ports, wiring }
 }
 
 /// Finds the nets on wires and their members, and reports the connections that are not one
@@ -244,11 +696,12 @@ pub(super) fn scan(
     cx: &Cx<'_>,
     calls: &[Call],
     leaves: &[Vec<Leaf>],
-    pads: &BTreeMap<u32, &'static str>,
+    pads: &Pads,
 ) -> (Plan, Vec<Diagnostic>) {
     let md = cx.md;
+    let wiring = &pads.wiring;
     let mut plan = Plan::default();
-    let mut errs = Vec::new();
+    let mut errs = wiring.errs.clone();
     let mut port = 0u32;
     for (p, l) in md.ports.iter().zip(leaves) {
         if let (PortDir::InOut, [leaf]) = (p.dir, l.as_slice()) {
@@ -338,26 +791,13 @@ pub(super) fn scan(
     if plan.vars.is_empty() {
         return (plan, errs);
     }
-    // A pad port is on a pad wire whole: its pins must cover all its bits.
+    // A pad port is on a pad wire whole: all its bits are on one.
     for (p, l) in md.ports.iter().zip(leaves) {
-        let Some(dir) = pads.get(&p.var) else {
+        let Some(dir) = pads.ports.get(&p.var) else {
             continue;
         };
         let width: u32 = l.iter().map(|x| x.width).sum();
-        let mut pins: Vec<(u32, u32)> = plan
-            .pieces
-            .iter()
-            .filter(|q| q.var == p.var && matches!(q.of, Cover::Pin { .. }))
-            .map(|q| (q.lo, q.hi))
-            .collect();
-        pins.sort_unstable();
-        let mut reach = 0;
-        for (lo, hi) in pins {
-            if lo <= reach {
-                reach = reach.max(hi);
-            }
-        }
-        if reach < width {
+        if (0..width).any(|b| !wiring.is_pad(p.var, b)) {
             errs.push(
                 Diagnostic::new(
                     RTL0280,
@@ -370,13 +810,16 @@ pub(super) fn scan(
             );
         }
     }
+    plan.index_wire(wiring);
+    plan.remap = wiring.remap();
+    plan.vars.extend(plan.wire.keys().copied());
     // Every net on a wire is an `inout` port or no port: `pad_ports` and `selects` find the
     // same nets, so a port with a direction here is a fault of the tool.
-    for q in plan.pieces.iter().filter(|q| q.of.rank() < 2) {
+    for var in plan.wire.keys() {
         if let Some(p) = md
             .ports
             .iter()
-            .find(|p| p.var == q.var && p.dir != PortDir::InOut)
+            .find(|p| p.var == *var && p.dir != PortDir::InOut)
         {
             errs.push(error(
                 RTL0281,
@@ -385,11 +828,15 @@ pub(super) fn scan(
                     p.name, md.def
                 ),
                 cx,
-                &md.vars[q.var as usize].span,
+                &md.vars[*var as usize].span,
             ));
         }
     }
-    plan.index_wire();
+    // The assignments that join pad wires are wiring, no logic: their nets are no reads and no
+    // drivers.
+    for r in &wiring.roots {
+        subtree(cx, *r, &mut legit);
+    }
     let name_of = |var: u32| md.vars.get(var as usize).map_or("", |v| v.name.as_str());
     // An output pin on a net is the driver of the wire.
     let mut consumed: BTreeSet<u32> = BTreeSet::new();
@@ -596,6 +1043,31 @@ pub(super) fn scan(
     (plan, errs)
 }
 
+/// The pieces with each bit that is joined to the bit of another net moved to that net, bit
+/// by bit; the other bits of a piece stay one range.
+fn remapped(pieces: &[Piece], remap: &BTreeMap<(u32, u32), (u32, u32)>) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::with_capacity(pieces.len());
+    for p in pieces {
+        // Consecutive bits that land on consecutive bits of one net are one piece, so the
+        // attach list does not depend on how the wire was written.
+        let first = out.len();
+        for b in p.lo..p.hi {
+            let (var, bit) = remap.get(&(p.var, b)).copied().unwrap_or((p.var, b));
+            match out.get_mut(first..).and_then(<[Piece]>::last_mut) {
+                Some(last) if last.var == var && last.hi == bit => last.hi += 1,
+                _ => out.push(Piece {
+                    var,
+                    lo: bit,
+                    hi: bit + 1,
+                    of: p.of.clone(),
+                    off: p.off + b - p.lo,
+                }),
+            }
+        }
+    }
+    out
+}
+
 /// Writes the attach list of the module: one entry for each range of a net that a port or pin
 /// covers, named after the port when it has one and after the net otherwise. Bits of a net
 /// that different pins cover are different entries.
@@ -608,8 +1080,10 @@ pub(super) fn build(
     plan: &Plan,
 ) -> Result<(), Diagnostic> {
     let md = cx.md;
+    // The bits that an assignment joins to a bit of another net are on that bit's wire.
+    let pieces = remapped(&plan.pieces, &plan.remap);
     let mut by_var: BTreeMap<u32, Vec<&Piece>> = BTreeMap::new();
-    for p in &plan.pieces {
+    for p in &pieces {
         by_var.entry(p.var).or_default().push(p);
     }
     for (var, pieces) in by_var {

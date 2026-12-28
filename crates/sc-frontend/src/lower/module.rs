@@ -566,28 +566,16 @@ impl Run<'_> {
                 (self.opts, self.layouts),
             ),
             &calls,
+            &leaves,
         );
         let patched;
         let mut md = declared;
-        if !pads.is_empty() {
-            let mut pm = declared.clone();
-            for p in &mut pm.ports {
-                if pads.contains_key(&p.var) {
-                    p.dir = PortDir::InOut;
-                    // The `init` of an input port is the value of an open port, no driver
-                    // (IEEE 1800-2023 23.2.2.4): it has no meaning on a pad wire either.
-                    if let Some(v) = pm.vars.get_mut(p.var as usize)
-                        && pads.get(&p.var) == Some(&"input")
-                    {
-                        v.init = None;
-                    }
-                }
-            }
+        if let Some(pm) = pads.patched(declared) {
             patched = pm;
             md = &patched;
         }
         for p in &md.ports {
-            if let Some(dir) = pads.get(&p.var) {
+            if let Some(dir) = pads.ports.get(&p.var) {
                 self.diags.push(
                     Diagnostic::new(
                         RTL0279,
@@ -606,6 +594,7 @@ impl Run<'_> {
             let v = &md.vars[p.var as usize];
             if p.dir == PortDir::InOut && l.len() != 1 {
                 let declared_dir = pads
+                    .ports
                     .get(&p.var)
                     .map_or(String::new(), |d| format!(" (declared {d}, on a pad wire)"));
                 errs.push(
@@ -624,7 +613,7 @@ impl Run<'_> {
                 name: p.name.clone(),
                 input: p.dir == PortDir::In,
                 inout: p.dir == PortDir::InOut,
-                pad: pads.get(&p.var).copied(),
+                pad: pads.ports.get(&p.var).copied(),
                 widths: l.iter().map(|x| x.width).collect(),
                 tri: false,
                 en: None,

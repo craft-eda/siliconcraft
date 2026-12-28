@@ -372,7 +372,7 @@ need = "Tri-state and inout handling"
 reference = "Yosys tribuf"
 status = "done"
 issues = [158]
-note = "An inout port that only joins ports and cell pins is a wire; it passes through synthesis, the mapped netlist and the equivalence check. A port declared input or output whose net is on an inout pin, also through the ports of the modules above, is read as an inout port."
+note = "An inout port that only joins ports and cell pins is a wire; it passes through synthesis, the mapped netlist and the equivalence check. A port declared input or output whose net is on an inout pin, also through the ports of the modules above, or that a plain assignment joins to one, is read as an inout port."
 
 [[capability]]
 guide = "synthesis/elaboration#tri-state-buses"
