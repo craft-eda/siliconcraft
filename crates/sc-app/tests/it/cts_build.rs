@@ -1172,6 +1172,12 @@ create_clock -name v -period 2
     let c = codes(&sink);
     assert!(c.contains(&"CTR0004".to_owned()), "{c:?}");
     assert!(!c.contains(&"CTS0018".to_owned()), "{c:?}");
+    // The error of the trace is in the diagnostics of each command that traces the clocks.
+    let reg = crate::synth_check::registry();
+    for name in ["cts.adopt", "cts.check", "cts.build"] {
+        let listed = reg.command(name).unwrap().meta().diagnostics;
+        assert!(listed.contains(&"CTR0004"), "{name}: {listed:?}");
+    }
 }
 
 /// A generated clock on an output port driven by a register: the port is a load, so the clock

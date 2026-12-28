@@ -189,11 +189,11 @@ impl Command<Ctx> for AdoptCmd {
         .with_description(
             "Derives the clock tree record (the extension `ctree`) from the clock network of the netlist, for example a tree that another tool built. Each clock of the constraints that is defined on a pin or port starts a tree at the net it drives. The trace follows the net through buffers and inverters; every other load ends the tree: a register clock pin or any other pin or output port is a sink, and a clock gate or a plain gate is a gate, whose output starts a tree below. A repeater whose output is the source of another clock is a gate too. Each node keeps its role, parent, place (the centre of its pin) and the net it drives; repeaters are marked as owned, so `cts.remove` takes them out.\n\n\
             The design must be flat (`CTR0001`). A clock without a source has no tree (note `CTR0005`), nor has a clock on an output port, a load of its net (note `CTR0009`); without any clock with a source the command fails (`CTR0004`), and it fails when every source is an output port (`CTR0010`). A source that drives no net is `CTR0002`, a trace that reaches a net twice `CTR0003`. Trees of one level are traced in parallel; the record is the same at any thread count. The skew groups, balance points and exceptions of a record before are kept. A failed run changes nothing.\n\n\
-            It provides the fact `clock_tree`. Transactions keep the record up to date: resizes, moves, repeaters added or taken out and sinks that come or go. An edit the record cannot follow drops the trees with the note `CTR0101`; global placement, detailed placement and legalisation of every cell drop them with `CTR0102`. The metrics are `cts.adopt.trees`, `cts.adopt.sinks` and `cts.adopt.repeaters`.",
+            It needs a placed design (the fact `placed`), because a node keeps the place of its pin; right after synthesis it fails with `APP0701`. It provides the fact `clock_tree`. Transactions keep the record up to date: resizes, moves, repeaters added or taken out and sinks that come or go. An edit the record cannot follow drops the trees with the note `CTR0101`; global placement, detailed placement and legalisation of every cell drop them with `CTR0102`. The metrics are `cts.adopt.trees`, `cts.adopt.sinks` and `cts.adopt.repeaters`.",
         )
         .with_examples(const { &[Example::script("Record the clock tree of a placed netlist", placed_flow!())] })
         .with_see_also(&["cts.report", "cts.remove", "cts.group"])
-        .with_diagnostics(&["CTR0001", "CTR0002", "CTR0003", "CTR0004", "CTR0005", "CTR0006", "CTR0009", "CTR0010"])
+        .with_diagnostics(&["CTR0001", "CTR0002", "CTR0003", "CTR0004", "CTR0005", "CTR0006", "CTR0007", "CTR0008", "CTR0009", "CTR0010"])
         .with_undoable(true)
         .with_summary(&["cts.adopt.trees", "cts.adopt.sinks"])
         .with_facts(
@@ -1740,7 +1740,7 @@ impl Command<Ctx> for RemoveCmd {
         )
         .with_description(
             "Takes every owned repeater of the clock tree record out of the netlist, deletes the nets they drove and puts each pin and port behind them on the net of the nearest driver that stays: for an adopted tree, the clock source or the gate output. Gates, sinks and repeaters the record does not own stay. The record keeps its user data and holds no trees afterwards; the fact `clock_tree` is lost.\n\n\
-            A pin behind an odd number of removed inverters would see the inverted clock, so the command refuses (`CTR0202`) and changes nothing. A design without live trees is `CTR0201`. All edits are one transaction, so undo brings the trees back.",
+            A pin behind an odd number of removed inverters would see the inverted clock, so the command refuses (`CTR0202`) and changes nothing. It needs the trees of `cts.build` or `cts.adopt`: a design without live trees is `CTR0201`. All edits are one transaction, so undo brings the trees back.",
         )
         .with_examples(const { &[Example::script("Take an adopted clock tree out", flow_then!("remove", "cts.remove"))] })
         .with_see_also(&["cts.adopt", "cts.report"])

@@ -164,7 +164,8 @@ impl Command<Ctx> for CheckCmd {
             "APP1426", "OPT0091", "OPT0092",
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0008", "CTS0009", "CTS0010", "CTS0012", "CTS0014", "CTS0015", "CTS0018",
-            "CTS0019", "CTS0032", "CTR0005", "CTR0009",
+            "CTS0019", "CTS0032", "CTR0001", "CTR0002", "CTR0003", "CTR0004", "CTR0005", "CTR0006",
+            "CTR0007", "CTR0008", "CTR0009", "CTR0010",
         ])
         .with_summary(&["cts.check.errors", "cts.check.sinks"])
         .with_facts(
@@ -617,7 +618,8 @@ impl Command<Ctx> for BuildCmd {
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0008", "CTS0009", "CTS0010", "CTS0011", "CTS0012", "CTS0013", "CTS0014",
             "CTS0015", "CTS0018", "CTS0019", "CTS0020", "CTS0021", "CTS0022", "CTS0023", "CTS0025",
-            "CTS0028", "CTS0029", "CTS0030", "CTS0032", "CTS0033", "CTS0101", "PLC0605", "PLC0608", "CTR0005", "CTR0009",
+            "CTS0028", "CTS0029", "CTS0030", "CTS0032", "CTS0033", "CTS0101", "PLC0605", "PLC0608", "CTR0001", "CTR0002", "CTR0003",
+            "CTR0004", "CTR0005", "CTR0006", "CTR0007", "CTR0008", "CTR0009", "CTR0010",
         ])
         .with_undoable(true)
         .with_cancellable(true)

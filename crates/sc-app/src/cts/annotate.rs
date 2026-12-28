@@ -317,7 +317,8 @@ impl Command<Ctx> for AnnotateCmd {
             "APP1426",
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0008", "CTS0010", "CTS0012", "CTS0014", "CTS0015", "CTS0018", "CTS0019",
-            "CTS0032", "CTS0034", "CTS0035", "CTS0036", "CTS0101", "CTR0005", "CTR0009",
+            "CTS0032", "CTS0034", "CTS0035", "CTS0036", "CTS0101", "CTR0001", "CTR0002",
+            "CTR0003", "CTR0005", "CTR0006", "CTR0007", "CTR0008", "CTR0009",
         ])
         .with_undoable(true)
         .with_cancellable(true)
