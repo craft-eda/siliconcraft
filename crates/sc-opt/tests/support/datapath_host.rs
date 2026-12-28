@@ -9,7 +9,9 @@ use sc_api::knob::Knobs;
 use sc_bit::BitIr;
 use sc_db::{Db, LibSet};
 use sc_pass::{IrKind, Item, PassSpec, Pipeline, run_transition};
-use sc_synth::codes::{SYN1501, SYN1503, SYN1504, SYN1507, SYN1509, SYN1510};
+use sc_synth::codes::{SYN1501, SYN1503, SYN1504, SYN1507, SYN1510};
+
+use crate::sdc;
 use sc_synth::host::{WordText, host_env};
 use sc_synth::{
     DatapathKnobs, DontUse, Lower, LowerOpts, LowerRefinement, MapKnobs, MatchLib, WordSubject,
@@ -275,15 +277,7 @@ pub(crate) fn lower_into_db(
             sc_db::set_block(&mut t, name).map_err(Diagnostic::from)?;
         }
         if let Some((text, name)) = sdc {
-            let (cmds, _) = sc_io::sdc::read(text.as_bytes(), name).map_err(|ds| {
-                let why = ds.first().map_or_else(String::new, |d| {
-                    format!(": {} {}", d.code().as_str(), d.message)
-                });
-                Diagnostic::new(
-                    SYN1509,
-                    format!("the constraints `{name}` do not read{why}"),
-                )
-            })?;
+            let cmds = sdc::read(text, name)?;
             t.add_constraints(name, "default", cmds)
                 .map_err(Diagnostic::from)?;
         }

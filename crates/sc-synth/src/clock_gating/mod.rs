@@ -106,6 +106,10 @@ const FIRST: usize = 5;
 
 /// The options of the pass.
 #[derive(Clone, Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch for each knob of the pass"
+)]
 pub struct ClockGateOpts {
     /// The fewest register bits of a group that get a gate (`synth.clock_gating.min_width`).
     pub min_width: u32,
@@ -142,6 +146,9 @@ pub struct ClockGateOpts {
     /// The recursion steps of the branch and bound of one bit and constraint
     /// (`synth.clock_gating.hold_cover_steps`).
     pub hold_cover_steps: u32,
+    /// Whether the roots of the constraints are in use (`synth.clock_gating.constraint_roots`):
+    /// the note `SYN1208` then says where each trace stopped.
+    pub constraint_roots: bool,
     /// The settings of the re-proof of the self-check (its conflict budget).
     pub reproof: CheckOpts,
 }
@@ -187,6 +194,7 @@ impl ClockGateOpts {
             hold_cover_vars: u32::try_from(clock_gate.hold_cover_vars).unwrap_or(u32::MAX),
             hold_cover_alphas: u32::try_from(clock_gate.hold_cover_alphas).unwrap_or(u32::MAX),
             hold_cover_steps: u32::try_from(clock_gate.hold_cover_steps).unwrap_or(u32::MAX),
+            constraint_roots: clock_gate.constraint_roots,
             reproof,
         }
     }
@@ -485,6 +493,10 @@ pub enum ClockGateFault {
     HierRootDriverSide,
     /// Only the first mode of the constraints gives roots.
     FirstModeOnly,
+    /// The fixed cells and pin buffers inside kept blocks are no objects of the lookup.
+    BlockCellsDropped,
+    /// The first stop of a trace that ended before a root is always counted as logic.
+    StopAlwaysLogic,
     /// A group that joins the gate of an implied enable drops its own enable, so it loads in
     /// every cycle the gate clocks it.
     ImpliedDropsEnable,
@@ -547,7 +559,9 @@ pub enum ClockGateFault {
 
 impl ClockGateFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [ClockGateFault; 34] = [
+    pub const ALL: [ClockGateFault; 36] = [
+        ClockGateFault::BlockCellsDropped,
+        ClockGateFault::StopAlwaysLogic,
         ClockGateFault::WidthExclusive,
         ClockGateFault::RootsIgnored,
         ClockGateFault::RootAnyOutputPin,
@@ -596,6 +610,8 @@ impl ClockGateFault {
             ClockGateFault::PortBitName => "port_bit_name",
             ClockGateFault::HierRootDriverSide => "hier_root_driver_side",
             ClockGateFault::FirstModeOnly => "first_mode_only",
+            ClockGateFault::BlockCellsDropped => "block_cells_dropped",
+            ClockGateFault::StopAlwaysLogic => "stop_always_logic",
             ClockGateFault::ImpliedDropsEnable => "implied_drops_enable",
             ClockGateFault::TakeUnproved => "take_unproved",
             ClockGateFault::AllowConstant => "allow_constant",
@@ -681,6 +697,12 @@ impl<'a> ClockGating<'a> {
         cells.sort_unstable();
         cells.dedup();
         Some(cells)
+    }
+
+    /// Whether the note `SYN1208` says where each trace stopped (`ClockGateOpts::constraint_roots`).
+    #[must_use]
+    pub fn roots_in_use(&self) -> bool {
+        self.opts.constraint_roots
     }
 
     /// What the last run did, in the order it did it.
@@ -828,6 +850,12 @@ impl<'a> ClockGating<'a> {
                     "{n} register bits are on a falling or inverted clock, and the pass gates rising-edge flops only ({names})"
                 ),
             ),
+            GateClass::ClockNotTraced if !self.opts.constraint_roots => (
+                SYN1208,
+                format!(
+                    "{n} register bits have a clock that is not traced to a module input through clock gates ({names})"
+                ),
+            ),
             GateClass::ClockNotTraced => {
                 let stops = self.report.stops.get(module).copied().unwrap_or_default();
                 let by_stop = Stop::ALL
@@ -865,13 +893,11 @@ impl<'a> ClockGating<'a> {
             // bits of such groups that have a gate.
             GateClass::NoLibraryGate | GateClass::EqualUndecided => return None,
         };
-        Some(
-            Diagnostic::new(code, format!("module {module}: {text}")).with_payload(
-                serde_json::json!({
-                    "module": module, "bits": n, "first": count.first, "first_stop": stop_payload,
-                }),
-            ),
-        )
+        let mut payload = serde_json::json!({"module": module, "bits": n, "first": count.first});
+        if let Some(stops) = stop_payload {
+            payload["first_stop"] = stops;
+        }
+        Some(Diagnostic::new(code, format!("module {module}: {text}")).with_payload(payload))
     }
 
     fn finish_classes(&mut self, ir: &sc_bit::BitIr, counts: Counts, gates: &BTreeMap<u32, u32>) {
@@ -1145,7 +1171,14 @@ fn look_chunk(
         }
         match key::look(ir, libs, roots, &mut cache, n, seq, search) {
             Outcome::Class(c) => out.counts.add(m.raw(), c, n, seq),
-            Outcome::NotTraced(stop) => out.counts.add_stop(m.raw(), n, seq, stop),
+            Outcome::NotTraced(stop) => {
+                let stop = if fault == Some(ClockGateFault::StopAlwaysLogic) {
+                    Stop::Logic
+                } else {
+                    stop
+                };
+                out.counts.add_stop(m.raw(), n, seq, stop);
+            }
             // The fault lets the search see a flop that has an enable.
             Outcome::Key(_) | Outcome::Search
                 if search && fault == Some(ClockGateFault::SkipKeyableFilter) =>

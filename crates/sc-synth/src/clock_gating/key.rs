@@ -53,7 +53,7 @@ impl Stop {
     /// The place of the kind in [`Stop::ALL`].
     #[must_use]
     pub fn index(self) -> usize {
-        Stop::ALL.iter().position(|&s| s == self).unwrap_or(0)
+        self as usize
     }
 }
 

@@ -79,6 +79,7 @@ pub(crate) fn opts(min_width: u32) -> ClockGateOpts {
         hold_cover_vars: 16,
         hold_cover_alphas: 4,
         hold_cover_steps: 4096,
+        constraint_roots: false,
         reproof: reproof(1000),
     }
 }
@@ -355,9 +356,49 @@ fn a_clock_from_logic_is_not_traced() {
     assert_eq!(
         note_of(&pass, "SYN1208"),
         [
+            "module top: 1 register bits have a clock that is not traced to a module input through clock gates (logic)"
+        ]
+    );
+}
+
+#[test]
+fn the_note_says_where_each_trace_stopped_only_with_the_roots_of_the_constraints() {
+    let build = || {
+        let mut d = fx();
+        let (clk, x, e) = (d.clk, d.x, d.e);
+        let derived = d.ir.and(d.m, clk, x, None).unwrap();
+        d.flop("logic", derived, Some(e));
+        d.flop("plain", clk, None);
+        d.ir
+    };
+    let payload = |pass: &ClockGating<'_>, code: &str| {
+        pass.notes()
+            .into_iter()
+            .find(|d| d.code().as_str() == code)
+            .map(|d| d.payload)
+            .unwrap()
+    };
+    // Off: the text and the payload are those of a run without constraints.
+    let (_, off) = run(build(), 1);
+    assert!(payload(&off, "SYN1208").get("first_stop").is_none());
+    // On: the kind of the first stop is in the text and the payload of `SYN1208` only.
+    let mut options = opts(1);
+    options.constraint_roots = true;
+    let (_, on) = run_opts(match_lib(), build(), options);
+    assert_eq!(
+        note_of(&on, "SYN1208"),
+        [
             "module top: 1 register bits have a clock that is not traced to a module input or a clock source of the constraints through clock gates, library gate cells and buffers; the first stop was 1 at logic (logic)"
         ]
     );
+    let stops = payload(&on, "SYN1208")["first_stop"].clone();
+    assert_eq!(
+        stops,
+        serde_json::json!({
+            "register_output": 0, "logic": 1, "cell_passing_no_clock": 0, "instance_output": 0
+        })
+    );
+    assert!(payload(&on, "SYN1203").get("first_stop").is_none());
 }
 
 #[test]
@@ -601,6 +642,55 @@ fn the_result_is_the_same_at_any_thread_count() {
         ]
     );
     for threads in [2, 8] {
+        let again = one(threads);
+        assert!(first.0.content_eq(&again.0), "{threads} threads");
+        assert_eq!(first.1, again.1, "{threads} threads");
+        assert_eq!(first.2, again.2, "{threads} threads");
+    }
+}
+
+#[test]
+fn the_result_with_roots_is_the_same_at_1_8_and_16_threads() {
+    // 200 gates `clk & x<g>` are roots of the constraints, each clocks a group of 20 flops.
+    let build = || {
+        let mut d = fx();
+        let clk = d.clk;
+        let mut roots = Vec::new();
+        for g in 0..200 {
+            let x = d.ir.add_input(d.m, &format!("x{g}"), 0).unwrap();
+            let en = d.ir.add_input(d.m, &format!("en{g}"), 0).unwrap();
+            let c = d.ir.and(d.m, clk, x, None).unwrap();
+            roots.push(c.node());
+            for i in 0..20 {
+                d.flop(&format!("r{g}_{i}"), c, Some(en));
+            }
+        }
+        // A flop clocked by a register output that is no root: counted by its first stop.
+        let q = d.flop("div", clk, None);
+        let q = d.ir.seq_info(q).node;
+        d.flop("late", Lit::new(q, false), None);
+        roots.sort_unstable();
+        (d.ir, roots)
+    };
+    let one = |threads: usize| {
+        let (ir, roots) = build();
+        sc_kernel::pool(threads).unwrap().install(|| {
+            let mut s = subject(ir);
+            let mut options = opts(3);
+            options.constraint_roots = true;
+            let mut pass = ClockGating::new(match_lib(), options);
+            pass.roots = roots;
+            let check = ClockGateRefinement::new(reproof(1000));
+            run_pass(&mut env(), &mut pass, &mut s, &check).unwrap();
+            assert_eq!(check.undecided(), 0);
+            (s.ir, pass.report.clone(), notes(&pass))
+        })
+    };
+    let first = one(1);
+    assert_eq!(first.1.gates, 200, "{:?}", first.1);
+    assert_eq!(first.1.gated_bits, 4000);
+    assert_eq!(first.1.total(GateClass::ClockNotTraced), 1);
+    for threads in [8, 16] {
         let again = one(threads);
         assert!(first.0.content_eq(&again.0), "{threads} threads");
         assert_eq!(first.1, again.1, "{threads} threads");

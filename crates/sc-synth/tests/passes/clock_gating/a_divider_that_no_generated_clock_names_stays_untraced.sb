@@ -1,5 +1,6 @@
 # RUN: bit(clock_gating{min_width=3,constraint_roots=true})
 # SDC: a_divider_that_no_generated_clock_names_stays_untraced.sdc
+# MUTATE: clock_gating.stop_always_logic
 sc.bit 1
 module "top" {
   %1 = input "clk" 0
@@ -21,3 +22,4 @@ module "top" {
 # CHECK-NEXT:   %7 = dff "b[2]" clk %4 d %3 en %2
 # CHECK-NEXT: }
 # CHECK-NEXT: // roots 1
+# CHECK-NEXT: // note SYN1208: module top: 3 register bits have a clock that is not traced to a module input or a clock source of the constraints through clock gates, library gate cells and buffers; the first stop was 3 at register_output (b[0], b[1], b[2])

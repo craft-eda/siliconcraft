@@ -1,5 +1,5 @@
 # RUN: bit(clock_gating{min_width=3,constraint_roots=true})
-# SDC: a_vector_port_of_one_bit_is_a_root.sdc
+# SDC: a_port_of_one_bit_is_found_by_the_name_of_its_bit.sdc
 # MUTATE: clock_gating.port_bit_name
 sc.bit 1
 module "top" {

@@ -22,8 +22,10 @@ use sc_timing::delay::PackedLib;
 use sc_timing::source::{ObjRef, SrcPin};
 
 use super::ClockGateFault;
-use crate::bit_objects::BitObjects;
-use crate::codes::{SYN1232, SYN1233, SYN1234, SYN1235, SYN1236, SYN1237};
+use crate::bit_objects::{BitObjects, IndexTestSwitch};
+use crate::codes::{SYN1232, SYN1233, SYN1234, SYN1235, SYN1236, SYN1237, SYN1238};
+use sc_timing::codes::INVARIANT;
+use sc_timing::source::QueryKind;
 
 /// What [`constraint_roots`] reads.
 pub struct RootsIn<'a> {
@@ -70,11 +72,6 @@ fn at_text(cons: &Constraints, file: u32, start: u32) -> String {
     format!("{name}@{start}")
 }
 
-/// The text between the first pair of backticks of a lookup message.
-fn quoted(message: &str) -> &str {
-    message.split('`').nth(1).unwrap_or(message)
-}
-
 /// The roots of the clock definitions of every mode of `inp.cons`, and the notes of the sources
 /// that give none. `fault` is the test fault of the pass (`clock_gating.*`).
 ///
@@ -94,7 +91,11 @@ pub fn constraint_roots(
         inp.top,
         inp.libs,
         inp.pin_files,
-        fault == Some(ClockGateFault::PortBitName),
+        match fault {
+            Some(ClockGateFault::PortBitName) => Some(IndexTestSwitch::PortBitName),
+            Some(ClockGateFault::BlockCellsDropped) => Some(IndexTestSwitch::NoBlockCells),
+            _ => None,
+        },
     )?;
     let mut modes = inp.cons.modes();
     if fault == Some(ClockGateFault::FirstModeOnly) {
@@ -103,6 +104,7 @@ pub fn constraint_roots(
     let mut roots: Vec<NodeId> = Vec::new();
     for mode in modes {
         let cons = inp.cons.of_mode(mode);
+        ix.use_files(files_of_mode(inp.cons, mode));
         let found = clock_sources(
             &cons,
             &ix,
@@ -112,7 +114,12 @@ pub fn constraint_roots(
             Some(inp.libs),
             inp.budget,
         );
-        if let Some(issue) = found.issues.iter().find(|i| i.kind == IssueKind::Budget) {
+        // A spent budget and a broken invariant of the lookup are errors, never a note.
+        if let Some(issue) = found
+            .issues
+            .iter()
+            .find(|i| i.kind == IssueKind::Budget || i.diag.code() == INVARIANT)
+        {
             return Err(issue.diag.clone());
         }
         roots.extend(nodes_of(&ix, &found, fault));
@@ -122,6 +129,17 @@ pub fn constraint_roots(
     roots.dedup();
     out.roots = roots;
     Ok(out)
+}
+
+/// The indices in the stored constraints of the files of `mode`, in order: the lookup of the mode
+/// counts its own files from 0.
+fn files_of_mode(cons: &Constraints, mode: &str) -> Vec<u32> {
+    cons.file_modes
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.as_str() == mode)
+        .map(|(i, _)| u32::try_from(i).unwrap_or(u32::MAX))
+        .collect()
 }
 
 /// The nodes of the definitions of one mode.
@@ -164,6 +182,7 @@ fn notes_of(
     found: &ClockSources,
 ) {
     let mut by_code: BTreeMap<String, (sc_api::diag::Code, Vec<String>)> = BTreeMap::new();
+    let mut lookup: Vec<serde_json::Value> = Vec::new();
     let mut add = |code: sc_api::diag::Code, text: String| {
         by_code
             .entry(code.as_str().to_owned())
@@ -180,17 +199,38 @@ fn notes_of(
                 Location::Span { file, start, .. } => format!("{file}@{start}"),
                 Location::Object { .. } => String::new(),
             });
-        let name = quoted(&i.diag.message);
+        let name = i.source.as_deref().unwrap_or("a query");
         let text = format!("`{name}` at {at}");
         match i.kind {
-            IssueKind::Empty if ix.names_input_pin_of_fixed_cell(name) => add(SYN1235, text),
+            IssueKind::Empty
+                if i.asked == Some(QueryKind::Pin)
+                    && i.source
+                        .as_deref()
+                        .is_some_and(|t| ix.names_input_pin_of_fixed_cell(t)) =>
+            {
+                add(SYN1235, text);
+            }
             IssueKind::Empty => add(SYN1232, text),
             IssueKind::NeedsConnectivity => add(SYN1233, text),
-            IssueKind::WrongKind => add(SYN1234, text),
-            IssueKind::LateFile => add(SYN1236, text),
-            IssueKind::ConstantPin | IssueKind::Other | IssueKind::Budget => {
-                out.push(i.diag.clone());
+            IssueKind::WrongKind => {
+                let kind = i.asked.map_or_else(String::new, |k| format!("{k:?}"));
+                add(SYN1234, format!("a query for {kind} objects at {at}"));
             }
+            IssueKind::LateFile => add(SYN1236, text),
+            // The lookup could not resolve the source: the timer's code and message say why.
+            IssueKind::ConstantPin | IssueKind::Other => {
+                lookup.push(serde_json::json!({
+                    "code": i.diag.code().as_str(),
+                    "message": i.diag.message,
+                    "at": at,
+                }));
+                add(
+                    SYN1238,
+                    format!("{} at {at}: {}", i.diag.code().as_str(), i.diag.message),
+                );
+            }
+            // Returned as an error before the notes are made.
+            IssueKind::Budget => {}
         }
     }
     for k in &cons.cmds {
@@ -209,6 +249,7 @@ fn notes_of(
             "SYN1236" => {
                 "are in a constraint file stored after the stage `lower`, on a pin of a scope it dissolved"
             }
+            "SYN1238" => "could not be resolved by the lookup of the timer",
             _ => "set the sense of a clock, which the trace does not apply",
         };
         let n = texts.len();
@@ -220,16 +261,18 @@ fn notes_of(
                 "mode `{mode}`: {n} clock sources {what}, so they are no roots of the clock trace: {list}"
             )
         };
-        out.push(
-            Diagnostic::new(code, msg)
-                .with_payload(serde_json::json!({"mode": mode, "count": n, "sources": texts})),
-        );
+        let mut payload = serde_json::json!({"mode": mode, "count": n, "sources": texts});
+        if code.as_str() == "SYN1238" {
+            payload["lookup"] = serde_json::Value::Array(lookup.clone());
+        }
+        out.push(Diagnostic::new(code, msg).with_payload(payload));
     }
 }
 
 /// [`constraint_roots`] for a design: the top is the one root module of the Bit IR, the packed
 /// libraries are built here, and the budget of the lookup is that of a design of as many
-/// vertices as the top has nodes. The stage and the pass test host call this and nothing else,
+/// vertices as the Bit IR has nodes (`BitIr::node_count`, an upper bound: no vector of the nodes
+/// is made). The stage and the pass test host call this and nothing else,
 /// so both resolve the roots the same way. A design whose constraints define no clock gives no
 /// root and builds nothing.
 ///
@@ -248,8 +291,10 @@ pub fn roots_of_design(
         return Ok(ConstraintRoots::default());
     }
     let top = crate::inline::single_top(&ir.roots())?;
+    // The packed libraries cost one pass over the cells of the library set (the work of the
+    // timer's own build of them); the stage keeps none to reuse.
     let (packed, _) = PackedLib::build_with_job(libs, job)?;
-    let budget = sc_timing::cons::lookup_budget(ir.nodes_of(top).len());
+    let budget = sc_timing::cons::lookup_budget(ir.node_count() as usize);
     constraint_roots(
         &RootsIn {
             ir,

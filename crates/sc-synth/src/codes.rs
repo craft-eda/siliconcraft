@@ -511,7 +511,8 @@ pub const SYN1205: Code = Code::note("SYN1205");
 pub const SYN1206: Code = Code::note("SYN1206");
 /// Register bits on a falling or inverted clock.
 pub const SYN1207: Code = Code::note("SYN1207");
-/// Register bits whose clock is not traced to a module input.
+/// Register bits whose clock is not traced to a root (a module input or, with the knob, a clock
+/// source of the constraints).
 pub const SYN1208: Code = Code::note("SYN1208");
 /// Latch bits that the clock gate pass leaves alone.
 pub const SYN1209: Code = Code::note("SYN1209");
@@ -555,12 +556,20 @@ pub const SYN1228: Code = Code::note("SYN1228");
 pub const SYN1230: Code = Code::note("SYN1230");
 /// A cover of a clock gate record is empty, has an empty cube or reads a node of another module.
 pub const SYN1231: Code = Code::error("SYN1231");
+/// Clock sources of the constraints that name no object of the Bit IR.
 pub const SYN1232: Code = Code::note("SYN1232");
+/// Clock sources that need the connectivity of a netlist (`-of_objects`, `-filter`).
 pub const SYN1233: Code = Code::note("SYN1233");
+/// Clock sources that name an object of a kind a clock cannot be defined on.
 pub const SYN1234: Code = Code::note("SYN1234");
+/// Clock sources that name an input pin of a fixed cell.
 pub const SYN1235: Code = Code::note("SYN1235");
+/// Clock sources in a constraint file stored after the stage `lower`, on a dissolved scope.
 pub const SYN1236: Code = Code::note("SYN1236");
+/// `set_sense` and `set_clock_sense` commands that the clock trace does not apply.
 pub const SYN1237: Code = Code::note("SYN1237");
+/// Clock sources that the lookup of the timer could not resolve.
+pub const SYN1238: Code = Code::note("SYN1238");
 /// Flops left as plain flops because a pattern of `dft.exclude` matches their name.
 pub const SYN1301: Code = Code::note("SYN1301");
 /// Flops left as plain flops because no scan cell has their function and `dft.no_scan_twin` is
@@ -1851,12 +1860,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1207,
         summary: "register bits are on a falling or inverted clock",
-        explanation: "Per module, the flops whose clock reaches a root through an odd number of inversions (a complemented literal or an inverter on the path), counted from the flop to the root. A root is a module input or a clock source of the constraints, the first one met. The pass gates rising-edge flops only, with the library gate cell for rising-edge registers. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "Per module, the flops whose clock reaches a root through an odd number of inversions (a complemented literal or an inverter on the path), counted from the flop to the root. A root is a module input or, with `synth.clock_gating.constraint_roots`, a clock source of the constraints, the first one met. The pass gates rising-edge flops only, with the library gate cell for rising-edge registers. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1208,
         summary: "register bits have a clock that is not traced to a module input",
-        explanation: "Per module, the flops whose clock the pass cannot follow to a root through clock gates, library clock-gate cells and buffers. A root is a module input or a clock source of the constraints, the first one met. The trace ends first at logic or a constant, the output of a register, a cell that passes no clock, or the output of an instance. The flops stay as they are. The message names the module, the bits, how many ended at each of those kinds (the payload field `first_stop`) and the first names. Severity: note.",
+        explanation: "Per module, the flops whose clock the pass cannot follow to a root through clock gates, library clock-gate cells and buffers: the clock comes from logic, a flop, an instance, a cell that passes no clock or a constant. A root is a module input or, with `synth.clock_gating.constraint_roots`, a clock source of the constraints, the first one met. The flops stay as they are. The message names the module, the bits and the first names. With `synth.clock_gating.constraint_roots` on it also says how many traces ended first at logic or a constant, the output of a register, a cell that passes no clock, or the output of an instance, and the payload field `first_stop` has the counts. Severity: note.",
     },
     CodeInfo {
         code: SYN1209,
@@ -1972,6 +1981,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1237,
         summary: "set_sense or set_clock_sense commands are not applied to the clock trace",
         explanation: "The trace of the stage `clock_gating` does not apply `set_sense` and `set_clock_sense`: their pins are mostly given by `-of_objects`, which the Bit IR cannot resolve, and they cannot make a gate wrong, since the gate takes the clock literal of the flop it gates. The message names the mode and the commands with their files and the byte where they start. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1238,
+        summary: "clock sources that the lookup of the timer could not resolve",
+        explanation: "The lookup of the timer that finds the clock sources of the constraints for the stage `clock_gating` gave a diagnostic for a source (for example a pin of a scope that synthesis dissolved, an ambiguous bare name, a pin kind a clock cannot take, or a pin that a constant drives). The source is no root of the clock trace. The message names the mode and each source with the timer's code, its message, its file and the byte where its command starts (written `file@byte`); the payload field `lookup` has the code and the message of each. A broken invariant of the lookup is an error, not this note. Severity: note.",
     },
     CodeInfo {
         code: SYN1231,

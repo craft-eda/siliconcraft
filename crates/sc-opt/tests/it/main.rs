@@ -54,6 +54,8 @@ mod repair_setup_stop;
 mod restructure_place;
 mod restructure_repair_rounds;
 mod restructure_threads;
+#[path = "../../../sc-synth/tests/shared/sdc.rs"]
+mod sdc;
 mod segment;
 mod setup;
 mod size_threads;

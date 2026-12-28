@@ -349,3 +349,166 @@ fn the_clock_sources_before_the_mapping_are_those_of_the_timer_after_it() {
     assert_eq!(from_roots, from_timer);
     assert_eq!(from_roots.len(), 4, "{from_roots:?}");
 }
+
+/// `wrap(a, b)` has the black box `u_bb` (`ha_1`) and gives its `SUM`; `top` has one instance
+/// `u_wrap` of it.
+fn design_with_a_black_box_in_a_block() -> (WordIr, WModuleId) {
+    let mut ir = WordIr::new();
+    let cell = ir.add_library_module("sky130_fd_sc_hd__ha_1").unwrap();
+    let port = |ir: &mut WordIr, m, name: &str| {
+        let op = ir
+            .add_op(m, OpSpec::Input { name, width: 1 }, None, None)
+            .unwrap();
+        ValueId::new(ir.op_results(op).start)
+    };
+    let (ca, cb) = (port(&mut ir, cell, "A"), port(&mut ir, cell, "B"));
+    for name in ["COUT", "SUM"] {
+        ir.add_op(
+            cell,
+            OpSpec::LibraryOutput {
+                name,
+                width: 1,
+                deps: &[ca, cb],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    let wrap = ir.add_module("wrap").unwrap();
+    let (in_a, in_b) = (port(&mut ir, wrap, "a"), port(&mut ir, wrap, "b"));
+    let bb = ir
+        .add_op(
+            wrap,
+            OpSpec::Inst {
+                callee: cell,
+                name: "u_bb",
+                args: &[in_a, in_b],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let sum = ValueId::new(ir.op_results(bb).start + 1);
+    ir.add_op(
+        wrap,
+        OpSpec::Output {
+            name: "bb",
+            value: sum,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("top").unwrap();
+    let (px, py) = (port(&mut ir, top, "x"), port(&mut ir, top, "y"));
+    let inst = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: wrap,
+                name: "u_wrap",
+                args: &[px, py],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let out = ValueId::new(ir.op_results(inst).start);
+    ir.add_op(
+        top,
+        OpSpec::Output {
+            name: "o",
+            value: out,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    (ir, top)
+}
+
+#[test]
+fn a_pin_inside_a_kept_block_is_a_root_that_the_timer_finds_after_the_mapping() {
+    use sc_timing::source::{ObjRef, TimingSource as _};
+    let reg = registry();
+    let mut c = ctx_of(&reg, &[], design_with_a_black_box_in_a_block());
+    call(
+        &reg,
+        &mut c,
+        "design.block",
+        serde_json::json!({"module": "wrap"}),
+    )
+    .unwrap();
+    read_sdc(
+        &reg,
+        &mut c,
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name bb -period 10 [get_pins u_wrap/u_bb/SUM]\n",
+    );
+    call(&reg, &mut c, "lower", serde_json::json!({})).unwrap();
+    let snap = c.db.snapshot();
+    let ir: BitIr = snap.design.ext::<BitIr>(&BIT).unwrap().clone();
+    let libs = crate::synth_lower::sky130();
+    let job = sc_kernel::Job::new(None);
+    let cons = snap.design.constraints.clone();
+    let roots = sc_synth::roots_of_design(&ir, &cons, libs, None, &job, None).unwrap();
+    assert!(roots.notes.is_empty(), "{:?}", roots.notes);
+    assert_eq!(roots.roots.len(), 1, "{:?}", roots.roots);
+    let wrap = ir
+        .modules()
+        .into_iter()
+        .find(|&m| ir.module_name(m) == "wrap")
+        .unwrap();
+    drop(snap);
+
+    steps(&reg, &mut c, &["map"]);
+    let snap = c.db.snapshot();
+    let stored = snap
+        .design
+        .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+        .unwrap()
+        .lit_nets();
+    let local = {
+        let net = stored
+            .module(wrap)
+            .unwrap()
+            .net(sc_bit::Lit::new(roots.roots[0], false))
+            .unwrap();
+        snap.design.net_name(net).into_owned()
+    };
+    let (packed, _) = sc_timing::delay::PackedLib::build(libs).unwrap();
+    let src = NetlistSource::new(&snap).unwrap();
+    let input = src.input(&packed, &job).unwrap();
+    let view = sc_timing::cons::InputNets::new(&input, &packed);
+    let after = sc_timing::cons::clock_sources(
+        &cons,
+        src.objects(),
+        &view,
+        Some(&input),
+        &packed,
+        Some(libs),
+        sc_timing::cons::lookup_budget(1000),
+    );
+    assert!(after.issues.is_empty(), "{:?}", after.issues);
+    let [def] = after.defs.as_slice() else {
+        panic!("{:?}", after.defs);
+    };
+    let [ObjRef::Pin(p)] = def.objects.as_slice() else {
+        panic!("{:?}", def.objects);
+    };
+    let at = input
+        .nets
+        .iter()
+        .position(|n| n.driver == Some(*p))
+        .unwrap();
+    // The net of the block is joined with the net of the top that it drives (`o`): the flat net
+    // is found by the name of every member, among them the path of the instance and the local name.
+    let names = src
+        .objects()
+        .all_names(ObjRef::Net(u32::try_from(at).unwrap()));
+    assert!(
+        names.contains(&format!("u_wrap/{local}")),
+        "{local}: {names:?}"
+    );
+}

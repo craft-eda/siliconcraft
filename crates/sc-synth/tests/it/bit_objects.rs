@@ -5,7 +5,7 @@
 
 use sc_bit::{BModuleId, BitIr, Lit, NodeKind};
 use sc_core::id::LibCellId;
-use sc_synth::bit_objects::BitObjects;
+use sc_synth::bit_objects::{BitObjects, IndexTestSwitch};
 use sc_text::glob::Pattern;
 use sc_timing::source::{HierDir, ObjRef, ObjectIndex, PinKind, QueryKind, SrcPin};
 
@@ -520,7 +520,8 @@ fn a_clock_source_the_index_cannot_resolve_is_a_note_with_its_name() {
                  create_clock -name b -period 4 [get_pins u_ha/A]\n\
                  create_clock -name c -period 4 [get_cells u_ha]\n\
                  create_clock -name d -period 4 [get_pins -of_objects [get_cells u_ha]]\n\
-                 set_clock_sense -stop_propagation -clocks clk [get_pins u_ha/SUM]\n"
+                 set_clock_sense -stop_propagation -clocks clk [get_pins u_ha/SUM]\n\
+                 create_clock -name f -period 4 [get_pins u0/early]\n"
             ),
             "create_clock -name e -period 4 [get_pins u0/nope]\n",
         ],
@@ -546,6 +547,15 @@ fn a_clock_source_the_index_cannot_resolve_is_a_note_with_its_name() {
     one("SYN1235", "u_ha/A");
     one("SYN1236", "u0/nope");
     one("SYN1237", "f0.sdc@");
+    // A pin of a dissolved scope in a file that came before the pins were chosen: the timer's
+    // own code and message are in the note and its payload.
+    one("SYN1238", "TIM0241");
+    let lookup = r
+        .notes
+        .iter()
+        .find(|d| d.code().as_str() == "SYN1238")
+        .map(|d| d.payload["lookup"][0]["code"].clone());
+    assert_eq!(lookup, Some(serde_json::json!("TIM0241")));
     // The cell is no clock source of any kind: its own note.
     assert_eq!(by_code("SYN1234").len(), 1, "{:?}", r.notes);
     // Only `clk` gives a root.
@@ -616,4 +626,115 @@ fn a_lookup_over_its_budget_is_the_timer_error() {
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "TIM0107", "{}", e.message);
+}
+
+// ---- the cells inside kept blocks ---------------------------------------------------------------
+
+/// `leaf` has a fixed buffer `u_pad` on its input `x` and an instance `u_deep` of `deep`, which has
+/// a fixed buffer `u_in`; `top` has two instances `u_a` and `u_b` of `leaf`.
+fn blocks() -> (BitIr, BModuleId, Lit, Lit) {
+    let mut ir = BitIr::new();
+    let buf = cell("buf_1");
+    let deep = ir.add_module("deep");
+    let dx = ir.add_input(deep, "x", 0).unwrap();
+    let (_, din) = ir
+        .fixed_cell(
+            deep,
+            buf,
+            "u_in",
+            &[(pin(buf, "A"), dx)],
+            &[pin(buf, "X")],
+            None,
+        )
+        .unwrap();
+    ir.add_output(deep, "y", 0, din[0]).unwrap();
+    let leaf = ir.add_module("leaf");
+    let x = ir.add_input(leaf, "x", 0).unwrap();
+    let (_, pad) = ir
+        .fixed_cell(
+            leaf,
+            buf,
+            "u_pad",
+            &[(pin(buf, "A"), x)],
+            &[pin(buf, "X")],
+            None,
+        )
+        .unwrap();
+    let (_, d) = ir.inst(leaf, deep, "u_deep", &[pad[0]]).unwrap();
+    ir.add_output(leaf, "y", 0, d[0]).unwrap();
+    let top = ir.add_module("top");
+    let clk = ir.add_input(top, "clk", 0).unwrap();
+    let (_, a) = ir.inst(top, leaf, "u_a", &[clk]).unwrap();
+    let (_, b) = ir.inst(top, leaf, "u_b", &[a[0]]).unwrap();
+    ir.add_output(top, "o", 0, b[0]).unwrap();
+    (ir, top, pad[0], din[0])
+}
+
+#[test]
+fn a_cell_inside_a_kept_block_is_an_object_at_every_occurrence() {
+    let (ir, top, pad, deep_in) = blocks();
+    let ix = BitObjects::new(&ir, top, libs(), None).unwrap();
+    let one = |p: &str| {
+        let hits = find(&ix, QueryKind::Pin, p);
+        assert_eq!(hits.len(), 1, "{p}");
+        ix.root(hits[0])
+    };
+    // The node of the definition, whichever occurrence names it.
+    assert_eq!(one("u_a/u_pad/X"), Some(pad));
+    assert_eq!(one("u_b/u_pad/X"), Some(pad));
+    assert_eq!(one("u_a/u_deep/u_in/X"), Some(deep_in));
+    assert_eq!(one("u_b/u_deep/u_in/X"), Some(deep_in));
+    assert_eq!(find(&ix, QueryKind::Cell, "u_a/u_pad").len(), 1);
+    // The input pin of the cell and the pin of a cell that is not there are no objects.
+    assert_eq!(find(&ix, QueryKind::Pin, "u_a/u_pad/A").len(), 0);
+    assert_eq!(find(&ix, QueryKind::Pin, "u_c/u_pad/X").len(), 0);
+    // Without the cells of the blocks (the fault) the pins are not found.
+    let faulty =
+        BitObjects::new_faulty(&ir, top, libs(), None, Some(IndexTestSwitch::NoBlockCells))
+            .unwrap();
+    assert_eq!(find(&faulty, QueryKind::Pin, "u_a/u_pad/X").len(), 0);
+}
+
+#[test]
+fn a_file_of_a_mode_is_late_by_its_index_among_all_stored_files() {
+    use sc_timing::source::ObjectIndex as _;
+    let f = fix();
+    let ix = BitObjects::new(&f.ir, f.top, libs(), Some(2)).unwrap();
+    // Without a file map the index of the file is the stored one.
+    assert!(!ix.pins_chosen_before(1));
+    assert!(ix.pins_chosen_before(2));
+    // The second mode has one file, the stored file 3: late, though its own index is 0.
+    ix.use_files(vec![3]);
+    assert!(ix.pins_chosen_before(0));
+    ix.use_files(vec![0]);
+    assert!(!ix.pins_chosen_before(0));
+}
+
+#[test]
+fn a_file_of_another_mode_is_late_by_its_stored_index() {
+    let f = fix();
+    // Two modes with one file each: the file of `m2` is the stored file 1, late for
+    // `Some(1)`, though it is the first file of its mode.
+    let mut c = cons_of(&[
+        "create_clock -name a -period 4 [get_pins u0/nope]\n",
+        "create_clock -name b -period 4 [get_pins u0/nope]\n",
+    ]);
+    c.file_modes[1] = "m2".to_owned();
+    let r = roots_of_design(&f.ir, &c, libs(), Some(1), &sc_kernel::Job::default(), None).unwrap();
+    let codes: Vec<(String, bool)> = r
+        .notes
+        .iter()
+        .map(|d| {
+            (
+                d.code().as_str().to_owned(),
+                d.message.contains("mode `m2`"),
+            )
+        })
+        .collect();
+    // `default` has the stored file 0, before the pins were chosen: the timer's `TIM0241`;
+    // `m2` has the stored file 1: late, `SYN1236`.
+    assert_eq!(
+        codes,
+        [("SYN1238".to_owned(), false), ("SYN1236".to_owned(), true)]
+    );
 }

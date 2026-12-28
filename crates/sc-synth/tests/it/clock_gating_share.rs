@@ -48,6 +48,7 @@ fn share(
             hold_cover_vars: 16,
             hold_cover_alphas: 4,
             hold_cover_steps: 4096,
+            constraint_roots: false,
             reproof: reproof(1000),
         },
     );

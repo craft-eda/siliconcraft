@@ -57,3 +57,27 @@ pub fn read_modes(
     }
     Ok(out)
 }
+
+/// The constraints of the `SDC:` line of `case` (the file is named relative to the case file) as
+/// (text, name), if the case has one.
+///
+/// # Errors
+/// A bad request when the file does not read.
+pub fn case_sdc(
+    path: &datatest_stable::Utf8Path,
+    case: &sc_lit::Case,
+) -> Result<Option<(String, String)>, sc_lit::Failure> {
+    case.sdc
+        .as_ref()
+        .map(|f| {
+            let file = path.parent().map_or_else(|| f.into(), |p| p.join(f));
+            std::fs::read_to_string(&file)
+                .map(|t| (t, f.clone()))
+                .map_err(|e| sc_lit::Failure {
+                    code: String::new(),
+                    message: format!("`SDC: {f}` does not read: {e}"),
+                    bad_request: true,
+                })
+        })
+        .transpose()
+}

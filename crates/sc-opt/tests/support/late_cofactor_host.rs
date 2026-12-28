@@ -13,8 +13,7 @@ use sc_pass::{IrKind, Item, Pipeline, run_pass};
 use sc_synth::BitSubject;
 use sc_synth::codes::{SYN1501, SYN1503, SYN1507, SYN1510};
 
-#[path = "../../../sc-synth/tests/shared/sdc.rs"]
-mod sdc;
+use crate::sdc;
 use sc_synth::host::BitText;
 
 use sc_opt::hooks::LateCofactorFault;

@@ -1363,7 +1363,17 @@ fn clock_gating_run(
         );
         pass.roots = found.roots;
     }
-    run_pass(env, &mut pass, subject, &refinement).map(|_| ())
+    run_pass(env, &mut pass, subject, &refinement)?;
+    // With the roots of the constraints in use a case also reads where each trace stopped.
+    if pass.roots_in_use() {
+        notes.extend(
+            pass.notes()
+                .iter()
+                .filter(|d| d.code().as_str() == "SYN1208")
+                .map(|d| format!("note {}: {}", d.code().as_str(), d.message)),
+        );
+    }
+    Ok(())
 }
 
 /// The usable flops that the option `flops` of `legalize_dff` lists: each entry is one flop,

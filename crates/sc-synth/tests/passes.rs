@@ -143,14 +143,8 @@ fn bit_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outcome, 
     let mutation = mutation(name)?;
     let before = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
     let mut text = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
-    if let Some(f) = &case.sdc {
-        let file = path.parent().map_or_else(|| f.into(), |p| p.join(f));
-        let body = std::fs::read_to_string(&file).map_err(|e| Failure {
-            code: String::new(),
-            message: format!("`SDC: {f}` does not read: {e}"),
-            bad_request: true,
-        })?;
-        for (file, mode, cmds) in sdc::read_modes(&body, f).map_err(|d| failure(&d))? {
+    if let Some((body, f)) = sdc::case_sdc(path, case)? {
+        for (file, mode, cmds) in sdc::read_modes(&body, &f).map_err(|d| failure(&d))? {
             text.add_constraints(&file, &mode, cmds)
                 .map_err(|d| failure(&d))?;
         }
@@ -179,8 +173,11 @@ fn bit_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outcome, 
     // The function check lays the module out as one body, which refuses a tri-state port: a case
     // with one (it reads a value only through that port) is checked by its `CHECK` lines.
     let tri_state = case.input.contains("\ntri \"") || case.input.contains("\n  tri \"");
+    // The module-wise function check cuts a module with live instances at ports it cannot add:
+    // a gating case with a module instance is checked by its `CHECK` lines.
+    let gated_hierarchy = gating && case.input.contains(" = inst \"");
     Ok(Outcome {
-        function: if tri_state {
+        function: if tri_state || gated_hierarchy {
             Ok(())
         } else if inline && !case.run.contains("blocks=") {
             // The inline makes one module of the tree: it is compared with the plain copy. With

@@ -25,7 +25,7 @@ use crate::codes::{
 };
 use crate::delay::PackedLib;
 use crate::graph::Graph;
-use crate::source::{GraphInput, HierPin, ObjRef, ObjectIndex, SrcPin};
+use crate::source::{GraphInput, HierPin, ObjRef, ObjectIndex, QueryKind, SrcPin};
 
 /// The glob steps a resolution may spend on a design of `vertices` vertices: the one definition
 /// of the budget, for the resolution and for [`clock_sources`].
@@ -114,6 +114,11 @@ pub struct ClockSourceIssue {
     pub kind: IssueKind,
     /// The diagnostic as the resolution gives it, with its location.
     pub diag: Diagnostic,
+    /// The text of the query or name that found nothing (`Empty`), when the lookup has it.
+    pub source: Option<String>,
+    /// The kind of object the query asks for: for `Empty` the kind of the query when it is a
+    /// pin query, for `WrongKind` the kind the query gives.
+    pub asked: Option<QueryKind>,
 }
 
 /// The clock definitions of a mode, in file order, and what the lookup reported.
@@ -188,9 +193,19 @@ pub fn clock_sources(
         issues: cx
             .diags
             .into_iter()
-            .map(|diag| ClockSourceIssue {
-                kind: classify(&diag),
-                diag,
+            .enumerate()
+            .map(|(i, diag)| {
+                let (source, asked) = cx
+                    .issue_src
+                    .iter()
+                    .find(|e| e.0 == i)
+                    .map_or((None, None), |e| (e.1.clone(), e.2));
+                ClockSourceIssue {
+                    kind: classify(&diag),
+                    diag,
+                    source,
+                    asked,
+                }
             })
             .collect(),
     }

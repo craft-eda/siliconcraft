@@ -684,9 +684,19 @@ impl Cx<'_> {
                     ),
                 )
             };
+            self.issue_src.push((
+                self.diags.len(),
+                Some(text.to_owned()),
+                Some(QueryKind::Pin),
+            ));
             self.diags.push(diag.at(loc));
             return false;
         }
+        self.issue_src.push((
+            self.diags.len(),
+            Some(text.to_owned()),
+            pin.then_some(QueryKind::Pin),
+        ));
         self.diags.push(
             Diagnostic::new(
                 QUERY_EMPTY,
@@ -1060,6 +1070,8 @@ impl Cx<'_> {
         };
         if !tiers.iter().any(|t| t.contains(&want)) {
             let loc = self.loc(file, q.at);
+            self.issue_src
+                .push((self.diags.len(), None, want.source_kind()));
             self.diags.push(
                 Diagnostic::new(
                     WRONG_KIND,

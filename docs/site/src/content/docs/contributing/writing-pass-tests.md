@@ -36,7 +36,7 @@ A line that starts with `# ` and an upper-case keyword and a colon is a directiv
 | Directive | Meaning |
 |---|---|
 | `RUN: <pipeline>` | The pipeline, written as in the `pipeline` key of a flow step. Exactly one. The options of a pass are its knobs: `clock_gating{min_width=3, implication=true}` (also `implication_conflicts` and `max_candidates`), `lower{controls=true}` (every register control stays on its flop, whatever the library). |
-| `SDC: <file>` | A constraint file, relative to the case, for a pass that reads the design's constraints (`datapath`). At most one. |
+| `SDC: <file>` | A constraint file, relative to the case, for a pass that reads the design's constraints (`datapath`, `late_cofactor`, `clock_gating` with `constraint_roots`). At most one. A line `#@mode <name>` in it starts another file of the mode `name` (the text before the first such line is the mode `default`, a later file is stored as `<file>@<name>`), so a case can state several modes. A `clock_gating` case with `constraint_roots` prints the lines `// roots <n>` (the clock roots of the constraints), `// note ...` (the notes `SYN1232` to `SYN1238` of the sources it cannot resolve) and the notes `SYN1208` with the kind of the first stop, after the Bit IR. |
 | `EXPECT-DIAG: <code>` | The run must fail with this code. A case with it has no `CHECK` line. |
 | `MUTATE: <name>` | A test-only fault of the pass. The case must fail under it (see below). Any number. |
 | `CHECK: <text>` | The text occurs in a line at or after the end of the last match. |

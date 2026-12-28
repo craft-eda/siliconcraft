@@ -403,6 +403,9 @@ pub(crate) struct Cx<'a> {
     /// The hierarchy pins the lookup of the definition being recorded crossed, with their
     /// far-side sinks (`clock_sources`).
     hier_seen: Vec<sources::HierSource>,
+    /// For `clock_sources`, the diagnostics of `diags` that name a query: (index in `diags`, the
+    /// text of the query, the kind of object it asks for).
+    issue_src: Vec<(usize, Option<String>, Option<crate::source::QueryKind>)>,
     /// Set by `clock_sources`: the definitions of clocks are recorded as objects, and no clock
     /// is made.
     defs: Option<Vec<sources::ClockSourceDef>>,
@@ -599,6 +602,7 @@ fn make_cx<'a>(
         specs: query::SpecMemo::default(),
         defs: None,
         hier_seen: Vec::new(),
+        issue_src: Vec::new(),
     }
 }
 

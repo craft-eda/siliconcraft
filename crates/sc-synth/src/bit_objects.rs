@@ -67,6 +67,75 @@ const CHUNK: usize = 256;
 /// The nodes of a chunk of the scan.
 const NODE_CHUNK: usize = 1 << 16;
 
+/// A test fault of the index (the pass `clock_gating` hosts them as `ClockGateFault`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexTestSwitch {
+    /// Every port is named as a scalar: a port of one bit with a vector mark loses `name[bit]`.
+    PortBitName,
+    /// The fixed cells and pin buffers inside kept blocks are not indexed.
+    NoBlockCells,
+}
+
+/// The occurrences of the kept blocks below the top and their fixed cells.
+#[derive(Default)]
+struct Blocks {
+    /// One entry for each occurrence: its module and its path (`u_blk` or `u_blk/u_inner`).
+    occs: Vec<Occ>,
+    /// The output nodes and the scope tree of each module that has an occurrence and fixed cells.
+    modules: BTreeMap<u32, (Outputs, Option<ScopeTree>)>,
+    /// (occurrence, fixed cell) for every occurrence of a module with fixed cells, in order.
+    cells: Vec<(usize, CellId)>,
+}
+
+struct Occ {
+    module: BModuleId,
+    prefix: String,
+}
+
+impl Blocks {
+    /// The occurrences below `insts` (the instances of the top), depth first in instance order.
+    /// Cost: the occurrences and the fixed cells of each distinct module once for the output
+    /// scan (parallel by chunks of nodes), and one row for each fixed cell of each occurrence.
+    fn of(ir: &BitIr, insts: &[BInstId]) -> Blocks {
+        let mut b = Blocks::default();
+        let mut fixed: BTreeMap<u32, Vec<CellId>> = BTreeMap::new();
+        // The stack holds (instance, path of its parent); children are pushed in reverse so the
+        // order is the instance order.
+        let mut stack: Vec<(BInstId, Option<String>)> =
+            insts.iter().rev().map(|&i| (i, None)).collect();
+        while let Some((i, parent)) = stack.pop() {
+            let name = ir.str(ir.inst_name(i)).to_owned();
+            let prefix = parent.map_or_else(|| name.clone(), |p| hier_name::object(&p, &name));
+            let module = ir.inst_callee(i);
+            let cells = fixed.entry(module.raw()).or_insert_with(|| {
+                ir.cells_of(module)
+                    .into_iter()
+                    .filter(|&c| ir.cell_kind(c) == CellKind::Fixed)
+                    .collect()
+            });
+            if !cells.is_empty() {
+                let occ = b.occs.len();
+                b.cells.extend(cells.iter().map(|&c| (occ, c)));
+            }
+            b.occs.push(Occ {
+                module,
+                prefix: prefix.clone(),
+            });
+            for &j in ir.insts_of(module).iter().rev() {
+                stack.push((j, Some(prefix.clone())));
+            }
+        }
+        for (m, cells) in &fixed {
+            if !cells.is_empty() {
+                let module = BModuleId::new(*m);
+                b.modules
+                    .insert(*m, (scan_outputs(ir, module), ir.scope_table(module)));
+            }
+        }
+        b
+    }
+}
+
 /// What an object is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -135,6 +204,9 @@ pub struct BitObjects {
     /// The flat paths of the dissolved scopes, made on the first lookup of one.
     dissolved: OnceLock<BTreeSet<String>>,
     pin_files: Option<u32>,
+    /// The global index of each file of the constraints a lookup reads now (`use_files`): a
+    /// lookup of one mode counts its files from 0, `pin_files` counts all stored files.
+    files: std::sync::Mutex<Vec<u32>>,
 }
 
 /// The output nodes found by the scan, by (owner row, output index).
@@ -201,12 +273,11 @@ impl BitObjects {
         libs: &LibSet,
         pin_files: Option<u32>,
     ) -> Result<BitObjects, Diagnostic> {
-        Self::build(ir, top, libs, pin_files, false)
+        Self::build(ir, top, libs, pin_files, None)
     }
 
-    /// [`BitObjects::new`] with every port named as a scalar when `all_scalar` is set: the fault
-    /// `port_bit_name` of the pass `clock_gating` (a port of one bit with a vector mark loses its
-    /// `name[bit]` name). Never set in a flow.
+    /// [`BitObjects::new`] with a test fault of the pass `clock_gating` (`IndexTestSwitch`). Never set
+    /// in a flow.
     ///
     /// # Errors
     /// As [`BitObjects::new`].
@@ -215,9 +286,9 @@ impl BitObjects {
         top: BModuleId,
         libs: &LibSet,
         pin_files: Option<u32>,
-        all_scalar: bool,
+        fault: Option<IndexTestSwitch>,
     ) -> Result<BitObjects, Diagnostic> {
-        Self::build(ir, top, libs, pin_files, all_scalar)
+        Self::build(ir, top, libs, pin_files, fault)
     }
 
     fn build(
@@ -225,8 +296,9 @@ impl BitObjects {
         top: BModuleId,
         libs: &LibSet,
         pin_files: Option<u32>,
-        all_scalar: bool,
+        fault: Option<IndexTestSwitch>,
     ) -> Result<BitObjects, Diagnostic> {
+        let all_scalar = fault == Some(IndexTestSwitch::PortBitName);
         let ports: Vec<BPortId> = ir
             .ports_of(top)
             .into_iter()
@@ -250,8 +322,16 @@ impl BitObjects {
             }
         }
         let scopes = ir.scope_table(top);
-        let (np, nc) = (ports.len(), cells.len());
-        let items = np + nc + insts.len();
+        // The fixed cells and pin buffers inside the kept blocks, once for each occurrence of a
+        // block (a block is one definition, so a pin named at one occurrence is the node of the
+        // definition; the names are the paths of the occurrences).
+        let blocks = if fault == Some(IndexTestSwitch::NoBlockCells) {
+            Blocks::default()
+        } else {
+            Blocks::of(ir, &insts)
+        };
+        let (np, nc, ni) = (ports.len(), cells.len(), insts.len());
+        let items = np + nc + ni + blocks.cells.len();
         let drafts: Vec<Result<Vec<Draft>, Diagnostic>> =
             map_range(items.div_ceil(CHUNK), |chunk| {
                 (chunk * CHUNK..items.min((chunk + 1) * CHUNK))
@@ -259,9 +339,14 @@ impl BitObjects {
                         if i < np {
                             port_draft(ir, ports[i], &scalar)
                         } else if i < np + nc {
-                            cell_draft(ir, libs, cells[i - np], &found, scopes.as_ref())
-                        } else {
+                            cell_draft(ir, libs, cells[i - np], &found, scopes.as_ref(), None)
+                        } else if i < np + nc + ni {
                             Ok(inst_draft(ir, insts[i - np - nc], &found))
+                        } else {
+                            let (occ, c) = blocks.cells[i - np - nc - ni];
+                            let o = &blocks.occs[occ];
+                            let m = &blocks.modules[&o.module.raw()];
+                            cell_draft(ir, libs, c, &m.0, m.1.as_ref(), Some(&o.prefix))
                         }
                     })
                     .collect()
@@ -350,6 +435,7 @@ impl BitObjects {
             scopes,
             dissolved: OnceLock::new(),
             pin_files,
+            files: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -364,6 +450,15 @@ impl BitObjects {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.objs.is_empty()
+    }
+
+    /// Sets the global index of each file of the constraints that the next lookups read (the
+    /// files of one mode, in order), so `pins_chosen_before` compares the stored file index with
+    /// the record. A lookup over the whole constraints needs none.
+    pub fn use_files(&self, global: Vec<u32>) {
+        if let Ok(mut f) = self.files.lock() {
+            *f = global;
+        }
     }
 
     /// The signal an object stands for: the literal of its node. `None` for a cell, a net and an
@@ -504,8 +599,10 @@ fn cell_draft(
     c: CellId,
     found: &Outputs,
     scopes: Option<&ScopeTree>,
+    prefix: Option<&str>,
 ) -> Result<Draft, Diagnostic> {
-    let name = ir.str(ir.cell_name(c)).to_owned();
+    let plain = ir.str(ir.cell_name(c)).to_owned();
+    let name = prefix.map_or_else(|| plain.clone(), |p| hier_name::object(p, &plain));
     let lib = ir.cell_libcell(c);
     let master = libs.master(lib);
     let (_, outputs) = ir.cell_master_pins(c);
@@ -523,18 +620,19 @@ fn cell_draft(
                 .map(sc_core::hier_name::HierPath::as_flat)
             else {
                 return Err(invariant(format!(
-                    "the boundary pin cell {name} names scope {}, which the scope tree of the \
+                    "the boundary pin cell {plain} names scope {}, which the scope tree of the \
                      module does not have",
                     pc.scope
                 )));
             };
             let local = hier_name::boundary_pin_local(port, bit);
-            if hier_name::object(scope, &local) != name {
+            if hier_name::object(scope, &local) != plain {
                 return Err(invariant(format!(
-                    "the boundary pin cell {name} is not the cell {local} of scope {scope:?}"
+                    "the boundary pin cell {plain} is not the cell {local} of scope {scope:?}"
                 )));
             }
-            Some(hier_name::port_pin(scope, port, bit))
+            let alias = hier_name::port_pin(scope, port, bit);
+            Some(prefix.map_or_else(|| alias.clone(), |p| hier_name::object(p, &alias)))
         }
     };
     let mut objs = Vec::new();
@@ -689,7 +787,15 @@ impl ObjectIndex for BitObjects {
     }
 
     fn pins_chosen_before(&self, file: u32) -> bool {
-        self.pin_files.is_some_and(|n| file >= n)
+        // The file index of a lookup is the index in the constraints of its mode; the record
+        // counts the stored files of all modes, so it is compared by the global index.
+        let global = self
+            .files
+            .lock()
+            .ok()
+            .and_then(|f| f.get(file as usize).copied())
+            .unwrap_or(file);
+        self.pin_files.is_some_and(|n| global >= n)
     }
 
     fn hier_far(&self, pin: &HierPin) -> Result<Far, String> {

@@ -24,6 +24,9 @@
     reason = "the checks are shared with the case binary of `sc-synth`"
 )]
 
+#[path = "../../sc-synth/tests/shared/sdc.rs"]
+mod sdc;
+
 #[path = "support/datapath_host.rs"]
 mod datapath_host;
 
@@ -88,7 +91,7 @@ fn datapath_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outc
     // The pass reads its faults once, on this thread, before any parallel work.
     let _armed = fault.map(sc_opt::hooks::arm);
     let text = WordText::read(&case.input, path.as_str()).map_err(|d| read_failure(&d))?;
-    let sdc = case_sdc(path, case)?;
+    let sdc = sdc::case_sdc(path, case)?;
     if case.run.contains("relax_area") {
         let made = relax_host::run_relax(
             &text,
@@ -159,27 +162,10 @@ fn late_fault(name: &str) -> Result<LateCofactorFault, Failure> {
     Ok(f)
 }
 
-/// The constraints of the `SDC:` line of `case` (named relative to the case file), if any.
-fn case_sdc(path: &Utf8Path, case: &Case) -> Result<Option<(String, String)>, Failure> {
-    case.sdc
-        .as_ref()
-        .map(|f| {
-            let file = path.parent().map_or_else(|| f.into(), |p| p.join(f));
-            std::fs::read_to_string(&file)
-                .map(|t| (t, f.clone()))
-                .map_err(|e| Failure {
-                    code: String::new(),
-                    message: format!("`SDC: {f}` does not read: {e}"),
-                    bad_request: true,
-                })
-        })
-        .transpose()
-}
-
 fn late_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     let fault = name.map(late_fault).transpose()?;
     let text = BitText::read(&case.input, path.as_str()).map_err(|d| read_failure(&d))?;
-    let sdc = case_sdc(path, case)?;
+    let sdc = sdc::case_sdc(path, case)?;
     let made = run_late(
         &text,
         &case.run,

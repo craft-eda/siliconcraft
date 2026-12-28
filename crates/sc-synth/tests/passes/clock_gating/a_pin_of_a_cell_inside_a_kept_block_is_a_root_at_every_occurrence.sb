@@ -1,0 +1,45 @@
+# RUN: bit(clock_gating{min_width=3,constraint_roots=true})
+# SDC: a_pin_of_a_cell_inside_a_kept_block_is_a_root_at_every_occurrence.sdc
+# MUTATE: clock_gating.block_cells_dropped
+sc.bit 1
+module "blk" {
+  %1 = input "clk" 0
+  %2 = input "e" 0
+  %3 = input "x" 0
+  %4 = fixed lib 202 "u_pad" (0 %1) -> (5)
+  %5 = dff "b[0]" clk %4 d %3 en %2
+  %6 = dff "b[1]" clk %4 d %3 en %2
+  %7 = dff "b[2]" clk %4 d %3 en %2
+  output "y" 0 %5
+}
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "e" 0
+  %3 = input "x" 0
+  %4 = inst "blk" "u1" (%1, %2, %3)
+  %5 = inst "blk" "u2" (%1, %2, %3)
+  output "o1" 0 %4
+  output "o2" 0 %5
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "blk" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "e" 0
+# CHECK-NEXT:   %3 = input "x" 0
+# CHECK-NEXT:   %4 = fixed lib 202 "u_pad" (0 %1) -> (5)
+# CHECK-NEXT:   %5 = dff "b[0]" clk %8 d %3
+# CHECK-NEXT:   %6 = dff "b[1]" clk %8 d %3
+# CHECK-NEXT:   %7 = dff "b[2]" clk %8 d %3
+# CHECK-NEXT:   %8 = clock_gate "clock_gate_0" clk %4 en %2 te %0
+# CHECK-NEXT:   output "y" 0 %5
+# CHECK-NEXT: }
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "e" 0
+# CHECK-NEXT:   %3 = input "x" 0
+# CHECK-NEXT:   %4 = inst "blk" "u1" (%1, %2, %3)
+# CHECK-NEXT:   %5 = inst "blk" "u2" (%1, %2, %3)
+# CHECK-NEXT:   output "o1" 0 %4
+# CHECK-NEXT:   output "o2" 0 %5
+# CHECK-NEXT: }
+# CHECK-NEXT: // roots 1
