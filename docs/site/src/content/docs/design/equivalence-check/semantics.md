@@ -80,6 +80,8 @@ The places in detail:
 | Net with several drivers | The or of the value rails of the drivers that may drive. |
 | Drive of a three-state net | No value rail: its first literal means "driven for sure" and is 0 for an x enable, because the comparison and the resolution read it so. |
 
+The graph of one step ([One check for each cone](/design/equivalence-check/cones/)) has a free input in place of the 0 of a constant x and of a slice outside the value, and one that flips each x bit of an arithmetic result ([Arithmetic on an undefined word](/design/equivalence-check/cones/#arithmetic-on-an-undefined-word)). By (a) and (b) they change no x rail and no defined bit.
+
 The checks give every x bit both values of its value rail and compare both rails of the result with the clauses: every operator on every value of small operands, random graphs of all kinds of operators, a register with every control behind two clock gates, and a net with two drivers.
 
 The price is gates: an x rail tests its operands behind their x rails (`v & !x`) and the value rail does not, so a comparison or a select whose operands may be x has the logic twice.
@@ -162,6 +164,8 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `TwoStateReadsValueRail` | The two-state conversion passes the value rail of an x bit on as a defined bit (the exception to property (b) is left out). | `check_two_state` |
 | `EqMismatchReadsX` | The x rail of `==` reads the value rail of an x bit (against property (a)). | `check_eq` |
 | `EqValueSkipsX` | The value rail of `==` leaves the x bits out: a defined result is right, the value under an x is not the two-valued comparison. | `check_eq` |
+| `FillInsideTheValue` | The free input of the undefined part of a dynamic slice is read inside the value too (against property (b)). | `check_fills` |
+| `FillOnDefinedArith` | The free input of a bit of an arithmetic result flips the bit also where the result is defined (against property (b)). | `check_fills_against_none` |
 | `CondOnXIgnoresArms` | An x condition or an x register control gives a defined bit where the two defined values differ (against property (b)). | `check_registers` |
 | `FuseDropsBorrow` | A fused sum builds a subtracted bit without the borrow in the constant. | `check_fused_sums_values` |
 | `FuseReversesTerms` | A fused sum places its addends in reverse order. | `check_fused_sums_structure_is_pinned` |
