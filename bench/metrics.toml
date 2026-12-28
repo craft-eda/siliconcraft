@@ -780,6 +780,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "clock_gate.roots"
+stage = "synth"
+label = "clock_gate: clock roots of the constraints"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "clock_gate.solver_calls"
 stage = "synth"
 label = "clock_gate: solver calls"

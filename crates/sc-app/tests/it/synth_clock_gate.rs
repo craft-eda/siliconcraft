@@ -654,3 +654,84 @@ fn check_proves_a_register_that_joined_a_gate_by_implication() {
     assert_eq!(checked["registers"], 5, "{checked}");
     assert_proved(&checked, 5);
 }
+
+/// Three flops `b[0..3]` with enable `e` clocked from the `SUM` output of the black box `u_bb` (a
+/// half adder cell, which passes no clock) that reads `clk`.
+fn black_box_clock() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let e = ir.add_input(m, "e", 0).unwrap();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let libs = sky130();
+    let ha = libs.cell("sky130_fd_sc_hd__ha_1").unwrap();
+    let pin = |name: &str| {
+        u16::try_from(
+            libs.master(ha)
+                .pins
+                .iter()
+                .position(|p| p.name == name)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let (_, outs) = ir
+        .fixed_cell(
+            m,
+            ha,
+            "u_bb",
+            &[(pin("A"), clk), (pin("B"), d)],
+            &[pin("SUM")],
+            None,
+        )
+        .unwrap();
+    for i in 0..3 {
+        let spec = DffSpec {
+            clk: outs[0],
+            d,
+            en: Some(e),
+            async_ctrl: None,
+            sync_ctrl: None,
+        };
+        let (_, q) = ir.dff(m, spec, &format!("b[{i}]"), None).unwrap();
+        ir.add_output(m, "q", i, q).unwrap();
+    }
+    ir
+}
+
+fn with_sdc(c: &mut Ctx, text: &str) {
+    let (cmds, _) = sc_io::sdc::read(text.as_bytes(), "roots.sdc").unwrap();
+    let mut t = c.db.begin();
+    t.add_constraints("roots.sdc", "default", cmds).unwrap();
+    let _ = t.commit("sdc");
+}
+
+#[test]
+fn a_clock_source_of_the_constraints_ends_the_trace_with_the_knob_on() {
+    let reg = registry();
+    let sdc =
+        "set_units -time ps -capacitance fF\ncreate_clock -name c -period 10 [get_pins u_bb/SUM]\n";
+    for on in [true, false] {
+        let mut c = ctx(&reg, true, Some(black_box_clock()), true);
+        c.env.knobs.insert(
+            "synth.clock_gating.constraint_roots".into(),
+            KnobValue::Bool(on),
+        );
+        with_sdc(&mut c, sdc);
+        let out = gate(&reg, &mut c).unwrap();
+        let (diags, _) = c.env.events.take_sorted();
+        let diags: Vec<Diagnostic> = diags.into_iter().map(|(_, _, d)| d).collect();
+        if on {
+            assert_eq!(out["roots"], 1, "{out}");
+            assert_eq!(out["gates"], 1, "{out}");
+            assert_eq!(out["gated_bits"], 3, "{out}");
+            assert_eq!(out["classes"]["clock_not_traced"], 0, "{out}");
+            assert!(codes(&diags, "SYN1208").is_empty(), "{diags:?}");
+        } else {
+            assert_eq!(out["roots"], 0, "{out}");
+            assert_eq!(out["gates"], 0, "{out}");
+            assert_eq!(out["classes"]["clock_not_traced"], 3, "{out}");
+            assert_eq!(codes(&diags, "SYN1208").len(), 1, "{diags:?}");
+        }
+    }
+}

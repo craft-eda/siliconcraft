@@ -1,0 +1,23 @@
+# RUN: bit(clock_gating{min_width=3,constraint_roots=true})
+# SDC: a_vector_port_of_one_bit_is_a_root.sdc
+# MUTATE: clock_gating.port_bit_name
+sc.bit 1
+module "top" {
+  %1 = input "clk_i" 0 vector
+  %2 = input "e" 0
+  %3 = input "x" 0
+  %4 = dff "b[0]" clk %1 d %3 en %2
+  %5 = dff "b[1]" clk %1 d %3 en %2
+  %6 = dff "b[2]" clk %1 d %3 en %2
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk_i" 0 vector
+# CHECK-NEXT:   %2 = input "e" 0
+# CHECK-NEXT:   %3 = input "x" 0
+# CHECK-NEXT:   %4 = dff "b[0]" clk %7 d %3
+# CHECK-NEXT:   %5 = dff "b[1]" clk %7 d %3
+# CHECK-NEXT:   %6 = dff "b[2]" clk %7 d %3
+# CHECK-NEXT:   %7 = clock_gate "clock_gate_0" clk %1 en %2 te %0
+# CHECK-NEXT: }
+# CHECK-NEXT: // roots 1

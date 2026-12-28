@@ -342,6 +342,7 @@ fn cons_of(files: &[&str]) -> Constraints {
         let text = format!("set_units -time ps -capacitance fF\n{text}");
         let (cmds, _) = sc_io::sdc::read(text.as_bytes(), &name).unwrap();
         c.files.push(name);
+        c.file_modes.push("default".to_owned());
         for mut k in cmds {
             k.file = u32::try_from(i).unwrap();
             c.cmds.push(k);
@@ -486,4 +487,133 @@ fn a_pin_cell_the_scope_tree_does_not_agree_with_is_syn1021_not_a_dropped_pin() 
         "{}",
         e.message
     );
+}
+
+// ---- the roots of the constraints for the clock gating -----------------------------------------
+
+use sc_synth::{ClockGateFault, roots_of_design};
+
+fn roots_of(
+    f: &Fix,
+    files: &[&str],
+    fault: Option<ClockGateFault>,
+) -> Result<sc_synth::ConstraintRoots, sc_api::diag::Diagnostic> {
+    roots_of_design(
+        &f.ir,
+        &cons_of(files),
+        libs(),
+        Some(1),
+        &sc_kernel::Job::default(),
+        fault,
+    )
+}
+
+#[test]
+fn a_clock_source_the_index_cannot_resolve_is_a_note_with_its_name() {
+    let f = fix();
+    // File 0 is read before the pins were chosen, file 1 after.
+    let r = roots_of(
+        &f,
+        &[
+            &format!(
+                "{CLK}create_clock -name a -period 4 [get_pins nope/Y]\n\
+                 create_clock -name b -period 4 [get_pins u_ha/A]\n\
+                 create_clock -name c -period 4 [get_cells u_ha]\n\
+                 create_clock -name d -period 4 [get_pins -of_objects [get_cells u_ha]]\n\
+                 set_clock_sense -stop_propagation -clocks clk [get_pins u_ha/SUM]\n"
+            ),
+            "create_clock -name e -period 4 [get_pins u0/nope]\n",
+        ],
+        None,
+    )
+    .unwrap();
+    let by_code = |c: &str| -> Vec<String> {
+        r.notes
+            .iter()
+            .filter(|d| d.code().as_str() == c)
+            .map(|d| d.message.clone())
+            .collect()
+    };
+    let one = |c: &str, name: &str| {
+        let m = by_code(c);
+        assert_eq!(m.len(), 1, "{c}: {:?}", r.notes);
+        assert!(m[0].contains(name), "{c}: {}", m[0]);
+        assert!(m[0].contains("mode `default`"), "{c}: {}", m[0]);
+        assert!(m[0].contains("f0.sdc@") || c == "SYN1236", "{c}: {}", m[0]);
+    };
+    one("SYN1232", "nope/Y");
+    one("SYN1233", "-of_objects");
+    one("SYN1235", "u_ha/A");
+    one("SYN1236", "u0/nope");
+    one("SYN1237", "f0.sdc@");
+    // The cell is no clock source of any kind: its own note.
+    assert_eq!(by_code("SYN1234").len(), 1, "{:?}", r.notes);
+    // Only `clk` gives a root.
+    assert_eq!(r.roots, [f.clk.node()]);
+}
+
+#[test]
+fn the_roots_are_the_same_at_one_eight_and_sixteen_threads() {
+    let f = fix();
+    let files = [&format!(
+        "{CLK}create_clock -name s -period 4 [get_pins u_ha/SUM]\n\
+         create_clock -name h -period 5 [get_pins u_leaf/x]\n\
+         create_clock -name z -period 4 [get_pins nope/Y]\n"
+    )[..]];
+    let run = |n: usize| {
+        sc_kernel::run_at(n, || {
+            let r = roots_of(&f, &files, None).unwrap();
+            let notes: Vec<String> = r.notes.iter().map(|d| d.message.clone()).collect();
+            (r.roots, notes)
+        })
+        .unwrap()
+    };
+    let one = run(1);
+    assert!(one.0.len() >= 3, "{:?}", one.0);
+    assert_eq!(one, run(8));
+    assert_eq!(one, run(16));
+}
+
+#[test]
+fn the_faults_of_the_resolution_change_the_roots() {
+    let f = fix();
+    let files = [&format!(
+        "{CLK}create_generated_clock -name g -source [get_ports clk] -divide_by 1 [get_pins u0/y]\n\
+         create_clock -name s -period 4 [get_pins u_ha/SUM]\n\
+         create_clock -name h -period 5 [get_pins u_leaf/x]\n\
+         create_clock -name v -period 5 [get_ports {{v[0]}}]\n"
+    )[..]];
+    let base = roots_of(&f, &files, None).unwrap();
+    assert!(base.notes.is_empty(), "{:?}", base.notes);
+    for fault in [
+        ClockGateFault::GeneratedTargetDropped,
+        ClockGateFault::HierRootDriverSide,
+        ClockGateFault::PortBitName,
+    ] {
+        let r = roots_of(&f, &files, Some(fault)).unwrap();
+        assert_ne!(r.roots, base.roots, "{fault:?}");
+    }
+}
+
+#[test]
+fn a_lookup_over_its_budget_is_the_timer_error() {
+    let f = fix();
+    let cons = cons_of(&[&format!(
+        "{CLK}create_clock -name s -period 4 [get_pins u_*/SUM]\n"
+    )]);
+    let packed = packed();
+    let e = sc_synth::constraint_roots(
+        &sc_synth::RootsIn {
+            ir: &f.ir,
+            top: f.top,
+            libs: libs(),
+            packed,
+            cons: &cons,
+            pin_files: Some(1),
+            budget: 0,
+        },
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0107", "{}", e.message);
 }

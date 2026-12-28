@@ -162,3 +162,190 @@ fn the_names_before_the_mapping_are_the_names_of_the_netlist_source_after_it() {
     assert_eq!(cell(&before), ["u0/y$pin"]);
     assert_eq!(cell(&after), ["u0/y$pin"]);
 }
+
+// ---- the clock sources the stage `clock_gating` reads, against the timer on the netlist ----------
+
+/// A clock definition as the test compares it: name, generated, the names of its objects sorted.
+type Def = (String, bool, Vec<String>);
+
+fn named(ix: &dyn ObjectIndex, found: &sc_timing::cons::ClockSources) -> Vec<Def> {
+    found
+        .defs
+        .iter()
+        .map(|d| {
+            let mut names: Vec<String> = d.objects.iter().map(|&o| ix.name(o)).collect();
+            names.sort();
+            (d.name.clone(), d.generated, names)
+        })
+        .collect()
+}
+
+/// `design()` and a black box: the library cell `ha_1` as `u_bb` with `clk` and the bus bit as
+/// inputs, its `SUM` read by the output `bb`, its `COUT` by `bc`.
+fn design_with_black_box() -> (WordIr, WModuleId) {
+    let (mut ir, top) = design();
+    let cell = ir.add_library_module("sky130_fd_sc_hd__ha_1").unwrap();
+    let port = |ir: &mut WordIr, m, name: &str| {
+        let op = ir
+            .add_op(m, OpSpec::Input { name, width: 1 }, None, None)
+            .unwrap();
+        ValueId::new(ir.op_results(op).start)
+    };
+    let ca = port(&mut ir, cell, "A");
+    let cb = port(&mut ir, cell, "B");
+    for name in ["COUT", "SUM"] {
+        ir.add_op(
+            cell,
+            OpSpec::LibraryOutput {
+                name,
+                width: 1,
+                deps: &[ca, cb],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    let a = port(&mut ir, top, "bb_a");
+    let b = port(&mut ir, top, "bb_b");
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: cell,
+                name: "u_bb",
+                args: &[a, b],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let results = ir.op_results(u);
+    for (k, name) in ["bc", "bb"].into_iter().enumerate() {
+        ir.add_op(
+            top,
+            OpSpec::Output {
+                name,
+                value: ValueId::new(results.start + u32::try_from(k).unwrap()),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    (ir, top)
+}
+
+/// The sorted names of the nets that the sources of `found` drive in the timer's netlist.
+fn driven_nets(
+    src: &NetlistSource,
+    input: &sc_timing::source::GraphInput,
+    found: &sc_timing::cons::ClockSources,
+) -> Vec<String> {
+    use sc_timing::source::{ObjRef, TimingSource as _};
+    let mut out = Vec::new();
+    for d in &found.defs {
+        for &o in &d.objects {
+            let (ObjRef::Port(p) | ObjRef::Pin(p)) = o else {
+                panic!("a source that is no pin: {o:?}");
+            };
+            let net = input
+                .nets
+                .iter()
+                .find(|n| n.driver == Some(p))
+                .unwrap_or_else(|| panic!("no net is driven by {}", src.objects().name(o)));
+            out.push(src.names().net(net.name_id));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[test]
+fn the_clock_sources_before_the_mapping_are_those_of_the_timer_after_it() {
+    use sc_timing::source::TimingSource as _;
+    let reg = registry();
+    let mut c = ctx_of(&reg, &[], design_with_black_box());
+    read_sdc(
+        &reg,
+        &mut c,
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name clk -period 10 [get_ports clk]\n\
+         create_clock -name vv -period 10 [get_ports {v[0]}]\n\
+         create_clock -name bb -period 10 [get_pins u_bb/SUM]\n\
+         create_generated_clock -name g -source [get_ports clk] -divide_by 1 [get_pins u0/y]\n",
+    );
+    call(&reg, &mut c, "lower", serde_json::json!({})).unwrap();
+    let snap = c.db.snapshot();
+    let ir: BitIr = snap.design.ext::<BitIr>(&BIT).unwrap().clone();
+    let libs = crate::synth_lower::sky130();
+    let job = sc_kernel::Job::new(None);
+    let top = ir.roots()[0];
+    let ix = BitObjects::new(&ir, top, libs, None).unwrap();
+    let (packed, _) = sc_timing::delay::PackedLib::build(libs).unwrap();
+    let cons = snap.design.constraints.clone();
+    let before = sc_timing::cons::clock_sources(
+        &cons,
+        &ix,
+        &ix,
+        None,
+        &packed,
+        Some(libs),
+        sc_timing::cons::lookup_budget(1000),
+    );
+    assert!(before.issues.is_empty(), "{:?}", before.issues);
+    // The roots the stage hands to the pass are the nodes of those objects: the clock port, the
+    // vector port bit, the `SUM` pin of the black box (its `COUT` is none) and the pin buffer.
+    let roots = sc_synth::roots_of_design(&ir, &cons, libs, None, &job, None).unwrap();
+    assert!(roots.notes.is_empty(), "{:?}", roots.notes);
+    assert_eq!(roots.roots.len(), 4, "{:?}", roots.roots);
+    drop(snap);
+
+    steps(&reg, &mut c, &["map"]);
+    let snap = c.db.snapshot();
+    let src = NetlistSource::new(&snap).unwrap();
+    let input = src.input(&packed, &job).unwrap();
+    let view = sc_timing::cons::InputNets::new(&input, &packed);
+    let after = sc_timing::cons::clock_sources(
+        &cons,
+        src.objects(),
+        &view,
+        Some(&input),
+        &packed,
+        Some(libs),
+        sc_timing::cons::lookup_budget(1000),
+    );
+    assert!(after.issues.is_empty(), "{:?}", after.issues);
+    assert_eq!(named(&ix, &before), named(src.objects(), &after));
+
+    // The net that each root node becomes after the mapping is the net that the timer's clock
+    // source pin drives.
+    let stored = snap
+        .design
+        .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+        .unwrap()
+        .lit_nets();
+    let nets = stored.module(top).unwrap();
+    let mut from_roots: Vec<String> = roots
+        .roots
+        .iter()
+        .map(|&n| {
+            let net = nets.net(sc_bit::Lit::new(n, false)).unwrap();
+            snap.design.net_name(net).into_owned()
+        })
+        .collect();
+    from_roots.sort();
+    from_roots.dedup();
+    // The net of a one-bit vector port is `v` in the database and `v[0]` in the flat netlist of
+    // the timer (the two readings of a bus bit), the same net.
+    let from_timer: Vec<String> = driven_nets(&src, &input, &after)
+        .into_iter()
+        .map(|n| match n.strip_suffix("[0]") {
+            Some(base) if from_roots.iter().any(|r| r == base) => base.to_owned(),
+            _ => n,
+        })
+        .collect();
+    assert_eq!(from_roots, from_timer);
+    assert_eq!(from_roots.len(), 4, "{from_roots:?}");
+}

@@ -555,6 +555,12 @@ pub const SYN1228: Code = Code::note("SYN1228");
 pub const SYN1230: Code = Code::note("SYN1230");
 /// A cover of a clock gate record is empty, has an empty cube or reads a node of another module.
 pub const SYN1231: Code = Code::error("SYN1231");
+pub const SYN1232: Code = Code::note("SYN1232");
+pub const SYN1233: Code = Code::note("SYN1233");
+pub const SYN1234: Code = Code::note("SYN1234");
+pub const SYN1235: Code = Code::note("SYN1235");
+pub const SYN1236: Code = Code::note("SYN1236");
+pub const SYN1237: Code = Code::note("SYN1237");
 /// Flops left as plain flops because a pattern of `dft.exclude` matches their name.
 pub const SYN1301: Code = Code::note("SYN1301");
 /// Flops left as plain flops because no scan cell has their function and `dft.no_scan_twin` is
@@ -1845,12 +1851,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1207,
         summary: "register bits are on a falling or inverted clock",
-        explanation: "Per module, the flops whose clock reaches a module input through an odd number of inversions (a complemented literal or an inverter anywhere on the path). The pass gates rising-edge flops only, with the library gate cell for rising-edge registers. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "Per module, the flops whose clock reaches a root through an odd number of inversions (a complemented literal or an inverter on the path), counted from the flop to the root. A root is a module input or a clock source of the constraints, the first one met. The pass gates rising-edge flops only, with the library gate cell for rising-edge registers. The message names the module, the bits and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1208,
         summary: "register bits have a clock that is not traced to a module input",
-        explanation: "Per module, the flops whose clock the pass cannot follow to an input of the module through clock gates, library clock-gate cells and buffers: the clock comes from logic, a flop, an instance or a constant. The flops stay as they are. The message names the module, the bits and the first names. Severity: note.",
+        explanation: "Per module, the flops whose clock the pass cannot follow to a root through clock gates, library clock-gate cells and buffers. A root is a module input or a clock source of the constraints, the first one met. The trace ends first at logic or a constant, the output of a register, a cell that passes no clock, or the output of an instance. The flops stay as they are. The message names the module, the bits, how many ended at each of those kinds (the payload field `first_stop`) and the first names. Severity: note.",
     },
     CodeInfo {
         code: SYN1209,
@@ -1936,6 +1942,36 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1228,
         summary: "the hold function over the cut is zero",
         explanation: "The cover search of the stage `clock_gating` (`synth.clock_gating.hold_cover`) builds the function that is 1 where the data of a bit equals its flop output and the synchronous control is off, over the cut of the data cone. For the bits counted here that function is 0: over the cut there is no value of the leaves at which the flop holds, so no cover exists and the bit keeps its class from the hold search. The message names the module, the number of bits and the first names. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1232,
+        summary: "clock sources of the constraints name no object of the Bit IR",
+        explanation: "`create_clock` or `create_generated_clock` of the stage `clock_gating` names a port or pin that the Bit IR has no object for: a name that matches nothing, or a register or latch pin (a flop output is a node but no pin object before the mapping). Each source is named with its mode and with its file and the byte offset where its command starts (written `file@byte`: the stored constraints keep no line table). Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1233,
+        summary: "clock sources need the connectivity of the netlist",
+        explanation: "A clock definition is given by `-of_objects` or `-filter`, which read the nets and cells of a netlist. The Bit IR has no nets, so the stage `clock_gating` cannot resolve them before the mapping. Each source is named with its mode and with its file and the byte offset where its command starts (written `file@byte`: the stored constraints keep no line table). Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1234,
+        summary: "clock sources are objects of a kind that cannot carry a clock",
+        explanation: "A clock definition names a net or a cell, an object of a kind the definition does not take (the same rule as `TIM0216`). Each source is named with its mode and with its file and the byte offset where its command starts (written `file@byte`: the stored constraints keep no line table). Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1235,
+        summary: "clock sources are input pins of fixed cells",
+        explanation: "A clock definition names an input pin of a fixed cell (a black box or a library cell the RTL instantiates). Such a pin has no node in the Bit IR: a clock on it reaches nothing the trace follows. Each source is named with its mode and with its file and the byte offset where its command starts (written `file@byte`: the stored constraints keep no line table). Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1236,
+        summary: "clock sources are in files stored after the stage lower",
+        explanation: "A clock definition names a pin of a scope that the stage `lower` dissolved, in a constraint file that was stored after it, so no buffer keeps the pin (the Bit IR form of `TIM0243`). Each source is named with its mode and with its file and the byte offset where its command starts (written `file@byte`: the stored constraints keep no line table). Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1237,
+        summary: "set_sense or set_clock_sense commands are not applied to the clock trace",
+        explanation: "The trace of the stage `clock_gating` does not apply `set_sense` and `set_clock_sense`: their pins are mostly given by `-of_objects`, which the Bit IR cannot resolve, and they cannot make a gate wrong, since the gate takes the clock literal of the flop it gates. The message names the mode and the commands with their files and the byte where they start. Severity: note.",
     },
     CodeInfo {
         code: SYN1231,

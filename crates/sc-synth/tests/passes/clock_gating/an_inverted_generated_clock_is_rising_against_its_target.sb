@@ -1,0 +1,25 @@
+# RUN: bit(clock_gating{min_width=3,constraint_roots=true})
+# SDC: an_inverted_generated_clock_is_rising_against_its_target.sdc
+# MUTATE: clock_gating.parity_past_root
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "e" 0
+  %3 = input "x" 0
+  %4 = fixed lib 202 "u_inv" (0 %1) -> (5)
+  %5 = dff "b[0]" clk %4 d %3 en %2
+  %6 = dff "b[1]" clk %4 d %3 en %2
+  %7 = dff "b[2]" clk %4 d %3 en %2
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "e" 0
+# CHECK-NEXT:   %3 = input "x" 0
+# CHECK-NEXT:   %4 = fixed lib 202 "u_inv" (0 %1) -> (5)
+# CHECK-NEXT:   %5 = dff "b[0]" clk %8 d %3
+# CHECK-NEXT:   %6 = dff "b[1]" clk %8 d %3
+# CHECK-NEXT:   %7 = dff "b[2]" clk %8 d %3
+# CHECK-NEXT:   %8 = clock_gate "clock_gate_0" clk %4 en %2 te %0
+# CHECK-NEXT: }
+# CHECK-NEXT: // roots 2

@@ -35,7 +35,7 @@
 //!   `legalize_dff` takes `carriers` (which controls a usable flop carries), `gating` and
 //!   `holds` (the rule `holds` for groups of at least that many flops);
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts`,
-//!   `max_candidates`, `hold`, `hold_levels`, `hold_candidates`, `hold_conflicts`, `hold_vars`, `hold_flops`, `hold_cover`, `hold_cover_vars`, `hold_cover_alphas` and `hold_cover_steps` (the knobs `synth.clock_gating.*`); `rewrite` and `refactor` take `zeros`, `resub` takes `k` and `n`, `fraig` takes `conflicts`; `balance`, `dc2` and `dissolve_adders` take none. Another option, or a value of another type, is `SYN1504`.
+//!   `max_candidates`, `hold`, `hold_levels`, `hold_candidates`, `hold_conflicts`, `hold_vars`, `hold_flops`, `hold_cover`, `hold_cover_vars`, `hold_cover_alphas`, `hold_cover_steps` and `constraint_roots` (the knobs `synth.clock_gating.*`); `rewrite` and `refactor` take `zeros`, `resub` takes `k` and `n`, `fraig` takes `conflicts`; `balance`, `dc2` and `dissolve_adders` take none. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
 //!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `expand_xor.<fault>`, `dissolve_adders.<fault>`, `balance.<fault>`, `rewrite.<fault>`, `refactor.<fault>`, `resub.<fault>`, `fraig.<fault>`, `dc2.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `dce.read_at_one_instance`, `dce.register_filter`, `insert_ties.wrong_value`,
 //!   `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held` and `ff_extract.onehot_join_cond`). The pass tests run a case against a mutation and must see
@@ -60,7 +60,9 @@ use sc_word::{
     WordIr,
 };
 
-use crate::clock_gating::{ClockGateFault, ClockGateOpts, ClockGateRefinement, ClockGating};
+use crate::clock_gating::{
+    ClockGateFault, ClockGateOpts, ClockGateRefinement, ClockGating, roots_of_design,
+};
 use crate::codes::{
     SYN0110, SYN1214, SYN1501, SYN1502, SYN1503, SYN1504, SYN1505, SYN1506, SYN1507, SYN1508,
     SYN1510, SYN1511,
@@ -96,6 +98,7 @@ use crate::{
     RefineFault, RefineUndef, ResourceShare, RetypeArrayReg, RetypeFault, RetypeRefinement,
     ShareFault, ShiftxFault, Sroa, SroaFault, SroaRefinement, WidthReduce,
 };
+use sc_db::constraints::Constraints;
 
 /// A test-only fault of a pass, by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -503,6 +506,9 @@ pub struct BitText {
     db: Db,
     /// The Bit IR.
     pub ir: BitIr,
+    /// The lines of the clock roots of the last `clock_gating` run with
+    /// `constraint_roots`: the count, then each note; printed as `// roots` and `// note` lines.
+    pub notes: Vec<String>,
 }
 
 impl BitText {
@@ -515,7 +521,30 @@ impl BitText {
         let mut txn = db.begin();
         let ir = sc_bit::text::parse(text, file, &mut txn)?;
         let _ = txn.commit("pass.bit");
-        Ok(BitText { db, ir })
+        Ok(BitText {
+            db,
+            ir,
+            notes: Vec::new(),
+        })
+    }
+
+    /// Stores the constraints `cmds` of the file `name` in the database of the text, in the mode
+    /// `mode`, for the passes that read the constraints (`clock_gating` with
+    /// `constraint_roots`).
+    ///
+    /// # Errors
+    /// The error of the database when it refuses the file.
+    pub fn add_constraints(
+        &mut self,
+        name: &str,
+        mode: &str,
+        cmds: Vec<sc_db::constraints::Constraint>,
+    ) -> Result<(), Diagnostic> {
+        let mut t = self.db.begin();
+        t.add_constraints(name, mode, cmds)
+            .map_err(Diagnostic::from)?;
+        let _ = t.commit("pass.constraints");
+        Ok(())
     }
 
     /// A Bit IR with the database `db` that holds its regions, for a test that gives the
@@ -523,7 +552,11 @@ impl BitText {
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn from_parts(db: Db, ir: BitIr) -> BitText {
-        BitText { db, ir }
+        BitText {
+            db,
+            ir,
+            notes: Vec::new(),
+        }
     }
 
     /// The canonical text of the IR, then one line for each live region with an arithmetic
@@ -545,6 +578,9 @@ impl BitText {
                 let parent = rec.parent.map_or_else(|| "-".to_owned(), name);
                 let _ = writeln!(out, "// record {} {:?} parent {parent}", name(r), rec.kind);
             }
+        }
+        for line in &self.notes {
+            let _ = writeln!(out, "// {line}");
         }
         out
     }
@@ -1240,11 +1276,12 @@ fn clock_gating_option(
         "hold_cover_vars" => ("synth.clock_gating.hold_cover_vars", true),
         "hold_cover_alphas" => ("synth.clock_gating.hold_cover_alphas", true),
         "hold_cover_steps" => ("synth.clock_gating.hold_cover_steps", true),
+        "constraint_roots" => ("synth.clock_gating.constraint_roots", false),
         _ => {
             return Err(err(
                 SYN1504,
                 format!(
-                    "column {}: `clock_gating` has no option `{key}`; the options are min_width, implication, implication_conflicts, max_candidates, hold, hold_levels, hold_candidates, hold_conflicts, hold_vars, hold_flops, hold_cover, hold_cover_vars, hold_cover_alphas and hold_cover_steps",
+                    "column {}: `clock_gating` has no option `{key}`; the options are min_width, implication, implication_conflicts, max_candidates, hold, hold_levels, hold_candidates, hold_conflicts, hold_vars, hold_flops, hold_cover, hold_cover_vars, hold_cover_alphas, hold_cover_steps and constraint_roots",
                     spec.column
                 ),
             ));
@@ -1267,6 +1304,7 @@ fn clock_gating_option(
 /// `libs` under `synth.dont_use`, the options of `spec` as the knobs `synth.clock_gating.*`.
 fn clock_gating_pass(
     subject: &mut BitSubject,
+    cons: (&Constraints, &mut Vec<String>),
     spec: &PassSpec,
     mutation: Option<Mutation>,
     env: &mut Env,
@@ -1287,12 +1325,15 @@ fn clock_gating_pass(
         Some(Mutation::ClockGating(f)) => Some(f),
         _ => None,
     };
-    with_knobs(env, &set, |env| clock_gating_run(subject, env, libs, fault))
+    with_knobs(env, &set, |env| {
+        clock_gating_run(subject, cons, env, libs, fault)
+    })
 }
 
 /// Runs the pass `clock_gating` on `subject` with the knobs `synth.clock_gating.*` of `env`.
 fn clock_gating_run(
     subject: &mut BitSubject,
+    (cons, notes): (&Constraints, &mut Vec<String>),
     env: &mut Env,
     libs: &Arc<LibSet>,
     fault: Option<ClockGateFault>,
@@ -1310,6 +1351,18 @@ fn clock_gating_run(
     let refinement = ClockGateRefinement::new(opts.reproof);
     let mut pass = ClockGating::new(&lib, opts);
     pass.fault = fault;
+    if ClockGateKnobs::from_values(&env.knobs)?.constraint_roots {
+        let found = roots_of_design(&subject.ir, cons, libs, None, &env.job, fault)?;
+        notes.clear();
+        notes.push(format!("roots {}", found.roots.len()));
+        notes.extend(
+            found
+                .notes
+                .iter()
+                .map(|d| format!("note {}: {}", d.code().as_str(), d.message)),
+        );
+        pass.roots = found.roots;
+    }
     run_pass(env, &mut pass, subject, &refinement).map(|_| ())
 }
 
@@ -1667,6 +1720,8 @@ fn port_constants_pass(
 /// passes lost, as the stage `logic_opt` collects them.
 fn bit_segment(
     subject: &mut BitSubject,
+    cons: &Constraints,
+    notes: &mut Vec<String>,
     specs: &[PassSpec],
     mutation: Option<Mutation>,
     env: &mut Env,
@@ -1694,7 +1749,7 @@ fn bit_segment(
         } else if s.name == PORT_CONSTANTS {
             port_constants_pass(subject, s, mutation, env, libs)?;
         } else if s.name == ClockGating::META.name {
-            clock_gating_pass(subject, s, mutation, env, libs)?;
+            clock_gating_pass(subject, (cons, &mut *notes), s, mutation, env, libs)?;
         } else if s.name == LegalizeDff::META.name {
             legalize_dff_pass(subject, s, mutation, env, libs)?;
         } else if LogicCommand::METAS.iter().any(|m| m.name == s.name) {
@@ -1786,7 +1841,18 @@ pub fn run_bit(
     let specs = passes(pipeline, IrKind::Bit)?;
     let mut subject = bit_subject(text, None);
     let mut env = env("pass.bit");
-    let ended = bit_segment(&mut subject, &specs, mutation, &mut env, None)?;
+    let cons = text.db().snapshot().design.constraints.clone();
+    let mut notes = Vec::new();
+    let ended = bit_segment(
+        &mut subject,
+        &cons,
+        &mut notes,
+        &specs,
+        mutation,
+        &mut env,
+        None,
+    )?;
+    text.notes = notes;
     text.ir = subject.ir;
     end_regions(text, &ended)
 }
@@ -1897,14 +1963,29 @@ pub fn run_text(
                     Some((bit, marked)) => {
                         let mut db = word.db;
                         add_marked(&mut db, marked)?;
-                        IrText::Bit(BitText { db, ir: bit.ir })
+                        IrText::Bit(BitText {
+                            db,
+                            ir: bit.ir,
+                            notes: Vec::new(),
+                        })
                     }
                 }
             }
             IrText::Bit(mut bit) => {
                 let mut subject = bit_subject(&bit, libs);
                 let mut env = env("pass.bit");
-                let ended = bit_segment(&mut subject, &specs, mutation, &mut env, libs)?;
+                let cons = bit.db().snapshot().design.constraints.clone();
+                let mut notes = Vec::new();
+                let ended = bit_segment(
+                    &mut subject,
+                    &cons,
+                    &mut notes,
+                    &specs,
+                    mutation,
+                    &mut env,
+                    libs,
+                )?;
+                bit.notes = notes;
                 bit.ir = subject.ir;
                 end_regions(&mut bit, &ended)?;
                 IrText::Bit(bit)

@@ -1,0 +1,41 @@
+# RUN: bit(clock_gating{min_width=3,constraint_roots=true})
+# SDC: a_pin_of_a_kept_block_is_a_root_on_its_far_side.sdc
+# MUTATE: clock_gating.hier_root_driver_side
+sc.bit 1
+module "leaf" {
+  %1 = input "x" 0
+  output "y" 0 %1
+}
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "e" 0
+  %3 = input "x" 0
+  %4, %5 = fixed lib 199 "u_bb" (0 %1, 1 %3) -> (2, 3)
+  %6 = inst "leaf" "u_leaf" (%5)
+  %7 = dff "b[0]" clk %5 d %3 en %2
+  %8 = dff "b[1]" clk %5 d %3 en %2
+  %9 = dff "b[2]" clk %5 d %3 en %2
+  %10 = dff "c[0]" clk %6 d %3 en %2
+  %11 = dff "c[1]" clk %6 d %3 en %2
+  %12 = dff "c[2]" clk %6 d %3 en %2
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "leaf" {
+# CHECK-NEXT:   %1 = input "x" 0
+# CHECK-NEXT:   output "y" 0 %1
+# CHECK-NEXT: }
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "e" 0
+# CHECK-NEXT:   %3 = input "x" 0
+# CHECK-NEXT:   %4, %5 = fixed lib 199 "u_bb" (0 %1, 1 %3) -> (2, 3)
+# CHECK-NEXT:   %6 = inst "leaf" "u_leaf" (%5)
+# CHECK-NEXT:   %7 = dff "b[0]" clk %5 d %3 en %2
+# CHECK-NEXT:   %8 = dff "b[1]" clk %5 d %3 en %2
+# CHECK-NEXT:   %9 = dff "b[2]" clk %5 d %3 en %2
+# CHECK-NEXT:   %10 = dff "c[0]" clk %13 d %3
+# CHECK-NEXT:   %11 = dff "c[1]" clk %13 d %3
+# CHECK-NEXT:   %12 = dff "c[2]" clk %13 d %3
+# CHECK-NEXT:   %13 = clock_gate "clock_gate_0" clk %6 en %2 te %0
+# CHECK-NEXT: }
+# CHECK-NEXT: // roots 2

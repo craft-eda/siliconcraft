@@ -465,6 +465,13 @@ sc_api::knobs! {
         /// The recursion steps of the branch and bound of one bit and one constraint; at the cap
         /// the best selection so far stands (`SYN1230`).
         hold_cover_steps: i64 = 4096, range(1, 1_000_000_000), proposed, experimental, semantic;
+        /// End the clock trace at the clock sources of the constraints (the objects of
+        /// `create_clock`, the targets of `create_generated_clock`) as well as at module inputs,
+        /// so flops clocked from a pad pin, a black-box pin or a generated clock count as traced.
+        /// Off, only module inputs end it. Off by default until the measurement bound on
+        /// `opentitan.earlgrey` (hold and cover search time per searched bit within 1.5 times
+        /// that of `gemmini.rocket16x16`, stage peak memory within 1.2 times) holds (#2052).
+        constraint_roots: bool = false, any, proposed, experimental, semantic;
     }
 }
 

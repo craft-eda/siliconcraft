@@ -11,7 +11,10 @@ use sc_bit::BitIr;
 use sc_db::{Db, LibSet};
 use sc_pass::{IrKind, Item, Pipeline, run_pass};
 use sc_synth::BitSubject;
-use sc_synth::codes::{SYN1501, SYN1503, SYN1507, SYN1509, SYN1510};
+use sc_synth::codes::{SYN1501, SYN1503, SYN1507, SYN1510};
+
+#[path = "../../../sc-synth/tests/shared/sdc.rs"]
+mod sdc;
 use sc_synth::host::BitText;
 
 use sc_opt::hooks::LateCofactorFault;
@@ -123,15 +126,7 @@ pub(crate) fn run_late(
         t.set_extension(Arc::new(before.clone()))
             .map_err(Diagnostic::from)?;
         if let Some((s, name)) = sdc {
-            let (cmds, _) = sc_io::sdc::read(s.as_bytes(), name).map_err(|ds| {
-                let why = ds.first().map_or_else(String::new, |d| {
-                    format!(": {} {}", d.code().as_str(), d.message)
-                });
-                Diagnostic::new(
-                    SYN1509,
-                    format!("the constraints `{name}` do not read{why}"),
-                )
-            })?;
+            let cmds = sdc::read(s, name)?;
             t.add_constraints(name, "default", cmds)
                 .map_err(Diagnostic::from)?;
         }

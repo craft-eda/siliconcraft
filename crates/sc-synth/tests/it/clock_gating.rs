@@ -355,7 +355,7 @@ fn a_clock_from_logic_is_not_traced() {
     assert_eq!(
         note_of(&pass, "SYN1208"),
         [
-            "module top: 1 register bits have a clock that is not traced to a module input through clock gates (logic)"
+            "module top: 1 register bits have a clock that is not traced to a module input or a clock source of the constraints through clock gates, library gate cells and buffers; the first stop was 1 at logic (logic)"
         ]
     );
 }

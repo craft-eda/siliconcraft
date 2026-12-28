@@ -201,6 +201,32 @@ impl BitObjects {
         libs: &LibSet,
         pin_files: Option<u32>,
     ) -> Result<BitObjects, Diagnostic> {
+        Self::build(ir, top, libs, pin_files, false)
+    }
+
+    /// [`BitObjects::new`] with every port named as a scalar when `all_scalar` is set: the fault
+    /// `port_bit_name` of the pass `clock_gating` (a port of one bit with a vector mark loses its
+    /// `name[bit]` name). Never set in a flow.
+    ///
+    /// # Errors
+    /// As [`BitObjects::new`].
+    pub fn new_faulty(
+        ir: &BitIr,
+        top: BModuleId,
+        libs: &LibSet,
+        pin_files: Option<u32>,
+        all_scalar: bool,
+    ) -> Result<BitObjects, Diagnostic> {
+        Self::build(ir, top, libs, pin_files, all_scalar)
+    }
+
+    fn build(
+        ir: &BitIr,
+        top: BModuleId,
+        libs: &LibSet,
+        pin_files: Option<u32>,
+        all_scalar: bool,
+    ) -> Result<BitObjects, Diagnostic> {
         let ports: Vec<BPortId> = ir
             .ports_of(top)
             .into_iter()
@@ -217,7 +243,12 @@ impl BitObjects {
         } else {
             scan_outputs(ir, top)
         };
-        let scalar = scalar_ports(ir, top);
+        let mut scalar = scalar_ports(ir, top);
+        if all_scalar {
+            for v in scalar.values_mut() {
+                *v = true;
+            }
+        }
         let scopes = ir.scope_table(top);
         let (np, nc) = (ports.len(), cells.len());
         let items = np + nc + insts.len();
@@ -349,6 +380,20 @@ impl BitObjects {
     #[must_use]
     pub fn hier_root(&self, pin: &HierPin) -> Option<Lit> {
         self.objs.get(pin.pin as usize)?.lit
+    }
+
+    /// Whether `text` is `cell/pin` of a fixed cell and `pin` is not one of its output pins: the
+    /// pins the index holds are outputs only, so a clock defined on an input pin of a cell finds
+    /// no object.
+    #[must_use]
+    pub fn names_input_pin_of_fixed_cell(&self, text: &str) -> bool {
+        let (cell, leaf) = hier_name::split_leaf(text);
+        match (cell, leaf) {
+            (Some(cell), leaf) if !leaf.is_empty() => {
+                self.cell_names.contains_key(cell) && !self.pins.contains_key(text)
+            }
+            _ => false,
+        }
     }
 
     /// The nodes of the objects and hierarchy pins, ascending and once each.

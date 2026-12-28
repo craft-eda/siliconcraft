@@ -89,7 +89,11 @@ use crate::dce::BitSubject;
 use crate::map::gates::take_clock_gates_with;
 use crate::map::seq::gate_shape;
 use crate::matchlib::MatchLib;
-use key::{Key, Outcome, Trace};
+pub use key::Stop;
+use key::{Key, Outcome, Roots, Trace};
+
+mod roots;
+pub use roots::{ConstraintRoots, RootsIn, constraint_roots, defines_clocks, roots_of_design};
 use sc_api::fact::Fact;
 use sc_pass::{CheckKind, IrKind, OutputBy, Pass, PassMeta};
 use share::{Fate, ShareOpts, Shared};
@@ -310,6 +314,9 @@ pub struct GateReport {
     pub cover: CoverCounts,
     /// Per module (module order) and kind, the bits a note of the cover search counts.
     pub cover_notes: Vec<CoverNote>,
+    /// Per module name, the bits of the class `clock_not_traced` by the kind of their first stop,
+    /// in the order of [`Stop::ALL`] (modules with none are left out).
+    pub stops: BTreeMap<String, [u64; 4]>,
 }
 
 /// The bits that one note of the cover search counts in one module.
@@ -412,7 +419,11 @@ impl Firsts {
 
 /// The class counts while they are built, by module (its ID) and class.
 #[derive(Default)]
-struct Counts(BTreeMap<(u32, GateClass), (u64, Firsts)>);
+struct Counts(
+    BTreeMap<(u32, GateClass), (u64, Firsts)>,
+    /// By module: the bits of the class `ClockNotTraced` by the kind of their first stop.
+    BTreeMap<u32, [u64; 4]>,
+);
 
 impl Counts {
     fn add(&mut self, module: u32, class: GateClass, node: NodeId, seq: SeqId) {
@@ -431,8 +442,20 @@ impl Counts {
         }
     }
 
+    /// Counts a bit of the class `ClockNotTraced` that stopped at `stop`.
+    fn add_stop(&mut self, module: u32, node: NodeId, seq: SeqId, stop: Stop) {
+        self.add(module, GateClass::ClockNotTraced, node, seq);
+        self.1.entry(module).or_default()[stop.index()] += 1;
+    }
+
     /// Adds the counts of `other`.
     fn merge(&mut self, other: Counts) {
+        for (m, c) in other.1 {
+            let e = self.1.entry(m).or_default();
+            for (a, b) in e.iter_mut().zip(c) {
+                *a += b;
+            }
+        }
         for (k, (bits, firsts)) in other.0 {
             let e = self.0.entry(k).or_default();
             e.0 += bits;
@@ -448,6 +471,20 @@ impl Counts {
 pub enum ClockGateFault {
     /// A group is gated only when it has more bits than `min_width`, not at least that many.
     WidthExclusive,
+    /// The clock sources of the constraints are no roots of the trace.
+    RootsIgnored,
+    /// The trace ends at a fixed cell when any output pin of it is a root, not only that pin.
+    RootAnyOutputPin,
+    /// The trace counts the inversions past a root up to the module input.
+    ParityPastRoot,
+    /// The targets of generated clocks are left out of the roots.
+    GeneratedTargetDropped,
+    /// Every port of one bit is named as a scalar, so `name[0]` finds nothing.
+    PortBitName,
+    /// A pin of a kept block is the root on its near side, not its far side.
+    HierRootDriverSide,
+    /// Only the first mode of the constraints gives roots.
+    FirstModeOnly,
     /// A group that joins the gate of an implied enable drops its own enable, so it loads in
     /// every cycle the gate clocks it.
     ImpliedDropsEnable,
@@ -510,8 +547,15 @@ pub enum ClockGateFault {
 
 impl ClockGateFault {
     /// Every fault, in a fixed order.
-    pub const ALL: [ClockGateFault; 27] = [
+    pub const ALL: [ClockGateFault; 34] = [
         ClockGateFault::WidthExclusive,
+        ClockGateFault::RootsIgnored,
+        ClockGateFault::RootAnyOutputPin,
+        ClockGateFault::ParityPastRoot,
+        ClockGateFault::GeneratedTargetDropped,
+        ClockGateFault::PortBitName,
+        ClockGateFault::HierRootDriverSide,
+        ClockGateFault::FirstModeOnly,
         ClockGateFault::ImpliedDropsEnable,
         ClockGateFault::TakeUnproved,
         ClockGateFault::AllowConstant,
@@ -545,6 +589,13 @@ impl ClockGateFault {
     pub fn name(self) -> &'static str {
         match self {
             ClockGateFault::WidthExclusive => "width_exclusive",
+            ClockGateFault::RootsIgnored => "roots_ignored",
+            ClockGateFault::RootAnyOutputPin => "root_any_output_pin",
+            ClockGateFault::ParityPastRoot => "parity_past_root",
+            ClockGateFault::GeneratedTargetDropped => "generated_target_dropped",
+            ClockGateFault::PortBitName => "port_bit_name",
+            ClockGateFault::HierRootDriverSide => "hier_root_driver_side",
+            ClockGateFault::FirstModeOnly => "first_mode_only",
             ClockGateFault::ImpliedDropsEnable => "implied_drops_enable",
             ClockGateFault::TakeUnproved => "take_unproved",
             ClockGateFault::AllowConstant => "allow_constant",
@@ -587,6 +638,10 @@ pub struct ClockGating<'a> {
     opts: ClockGateOpts,
     /// A fault for the tests of the pass; `None` in every run of the flow.
     pub fault: Option<ClockGateFault>,
+    /// The nodes that end the clock trace besides the module inputs: the clock sources of the
+    /// constraints, ascending and once each (`constraint_roots`). The pass is a pure function of
+    /// the Bit IR, the libraries and these.
+    pub roots: Vec<NodeId>,
     /// The record of the last run, for a caller that reads what it did (the check gets its own
     /// copy of the pointer from the run).
     last: Arc<GateRecord>,
@@ -604,10 +659,28 @@ impl<'a> ClockGating<'a> {
             lib,
             opts,
             fault: None,
+            roots: Vec::new(),
             last: Arc::default(),
             report: GateReport::default(),
             gates_by_module: Vec::new(),
         }
+    }
+
+    /// The cells of the root nodes that are fixed-cell outputs, for the fault
+    /// `root_any_output_pin`; `None` without it.
+    fn root_cells(&self, ir: &sc_bit::BitIr) -> Option<Vec<u32>> {
+        if self.fault != Some(ClockGateFault::RootAnyOutputPin) {
+            return None;
+        }
+        let mut cells: Vec<u32> = self
+            .roots
+            .iter()
+            .filter(|&&n| ir.node_kind(n) == NodeKind::CellOut)
+            .map(|&n| ir.fanins(n)[0].raw())
+            .collect();
+        cells.sort_unstable();
+        cells.dedup();
+        Some(cells)
     }
 
     /// What the last run did, in the order it did it.
@@ -712,6 +785,7 @@ impl<'a> ClockGating<'a> {
         let names = names_text(count);
         let w = self.opts.min_width;
         let c = conflicts_text(&self.opts.prove);
+        let mut stop_payload: Option<serde_json::Value> = None;
         let (code, text) = match class {
             GateClass::Grouped => (
                 SYN1201,
@@ -754,12 +828,28 @@ impl<'a> ClockGating<'a> {
                     "{n} register bits are on a falling or inverted clock, and the pass gates rising-edge flops only ({names})"
                 ),
             ),
-            GateClass::ClockNotTraced => (
-                SYN1208,
-                format!(
-                    "{n} register bits have a clock that is not traced to a module input through clock gates ({names})"
-                ),
-            ),
+            GateClass::ClockNotTraced => {
+                let stops = self.report.stops.get(module).copied().unwrap_or_default();
+                let by_stop = Stop::ALL
+                    .iter()
+                    .zip(stops)
+                    .filter(|&(_, c)| c > 0)
+                    .map(|(s, c)| format!("{c} at {}", s.name()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let payload: serde_json::Map<String, serde_json::Value> = Stop::ALL
+                    .iter()
+                    .zip(stops)
+                    .map(|(s, c)| (s.name().to_owned(), c.into()))
+                    .collect();
+                stop_payload = Some(serde_json::Value::Object(payload));
+                (
+                    SYN1208,
+                    format!(
+                        "{n} register bits have a clock that is not traced to a module input or a clock source of the constraints through clock gates, library gate cells and buffers; the first stop was {by_stop} ({names})"
+                    ),
+                )
+            }
             GateClass::Latch => (
                 SYN1209,
                 format!("{n} latch bits are not gated: the pass gates flops only ({names})"),
@@ -777,13 +867,19 @@ impl<'a> ClockGating<'a> {
         };
         Some(
             Diagnostic::new(code, format!("module {module}: {text}")).with_payload(
-                serde_json::json!({"module": module, "bits": n, "first": count.first}),
+                serde_json::json!({
+                    "module": module, "bits": n, "first": count.first, "first_stop": stop_payload,
+                }),
             ),
         )
     }
 
     fn finish_classes(&mut self, ir: &sc_bit::BitIr, counts: Counts, gates: &BTreeMap<u32, u32>) {
         let mut at: Option<u32> = None;
+        for (m, st) in counts.1 {
+            let name = ir.module_name(BModuleId::new(m)).to_owned();
+            self.report.stops.insert(name, st);
+        }
         for ((m, class), (bits, firsts)) in counts.0 {
             if at != Some(m) {
                 at = Some(m);
@@ -1027,6 +1123,7 @@ fn look_chunk(
     has_cell: bool,
     (lo, hi): (u32, u32),
     (search, fault): (bool, Option<ClockGateFault>),
+    roots: &Roots<'_>,
 ) -> Looked {
     let mut out = Looked::default();
     let mut cache: BTreeMap<sc_bit::Lit, Trace> = BTreeMap::new();
@@ -1046,8 +1143,9 @@ fn look_chunk(
             out.counts.add(m.raw(), GateClass::NoLibraryGate, n, seq);
             continue;
         }
-        match key::look(ir, libs, &mut cache, n, seq, search) {
+        match key::look(ir, libs, roots, &mut cache, n, seq, search) {
             Outcome::Class(c) => out.counts.add(m.raw(), c, n, seq),
+            Outcome::NotTraced(stop) => out.counts.add_stop(m.raw(), n, seq, stop),
             // The fault lets the search see a flop that has an enable.
             Outcome::Key(_) | Outcome::Search
                 if search && fault == Some(ClockGateFault::SkipKeyableFilter) =>
@@ -1407,6 +1505,16 @@ impl ClockGating<'_> {
 
         // The look at the element rows, a chunk per task; the sums in chunk order.
         let total = ir.seq_count();
+        let root_cells = self.root_cells(ir);
+        let roots = Roots {
+            nodes: if self.fault == Some(ClockGateFault::RootsIgnored) {
+                &[]
+            } else {
+                &self.roots
+            },
+            cells: root_cells.as_deref(),
+            past: self.fault == Some(ClockGateFault::ParityPastRoot),
+        };
         let starts: Vec<u32> = (0..total).step_by(CHUNK).collect();
         let looked = try_map(&starts, |_, &lo| {
             let hi = lo
@@ -1418,6 +1526,7 @@ impl ClockGating<'_> {
                 has_cell,
                 (lo, hi),
                 (self.opts.hold, self.fault),
+                &roots,
             ))
         })?;
         let mut counts = Counts::default();

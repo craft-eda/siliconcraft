@@ -1,0 +1,34 @@
+# RUN: bit(clock_gating{min_width=3,constraint_roots=true})
+# SDC: clocks_of_two_modes_are_both_roots.sdc
+# MUTATE: clock_gating.first_mode_only
+sc.bit 1
+module "top" {
+  %1 = input "clk" 0
+  %2 = input "e" 0
+  %3 = input "x" 0
+  %4, %5 = fixed lib 199 "u_a" (0 %1, 1 %3) -> (2, 3)
+  %6, %7 = fixed lib 199 "u_b" (0 %1, 1 %3) -> (2, 3)
+  %8 = dff "a[0]" clk %5 d %3 en %2
+  %9 = dff "a[1]" clk %5 d %3 en %2
+  %10 = dff "a[2]" clk %5 d %3 en %2
+  %11 = dff "b[0]" clk %7 d %3 en %2
+  %12 = dff "b[1]" clk %7 d %3 en %2
+  %13 = dff "b[2]" clk %7 d %3 en %2
+}
+# CHECK: sc.bit 1
+# CHECK-NEXT: module "top" {
+# CHECK-NEXT:   %1 = input "clk" 0
+# CHECK-NEXT:   %2 = input "e" 0
+# CHECK-NEXT:   %3 = input "x" 0
+# CHECK-NEXT:   %4, %5 = fixed lib 199 "u_a" (0 %1, 1 %3) -> (2, 3)
+# CHECK-NEXT:   %6, %7 = fixed lib 199 "u_b" (0 %1, 1 %3) -> (2, 3)
+# CHECK-NEXT:   %8 = dff "a[0]" clk %14 d %3
+# CHECK-NEXT:   %9 = dff "a[1]" clk %14 d %3
+# CHECK-NEXT:   %10 = dff "a[2]" clk %14 d %3
+# CHECK-NEXT:   %11 = dff "b[0]" clk %15 d %3
+# CHECK-NEXT:   %12 = dff "b[1]" clk %15 d %3
+# CHECK-NEXT:   %13 = dff "b[2]" clk %15 d %3
+# CHECK-NEXT:   %14 = clock_gate "clock_gate_0" clk %5 en %2 te %0
+# CHECK-NEXT:   %15 = clock_gate "clock_gate_1" clk %7 en %2 te %0
+# CHECK-NEXT: }
+# CHECK-NEXT: // roots 2

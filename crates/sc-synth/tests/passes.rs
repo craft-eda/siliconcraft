@@ -40,6 +40,8 @@
 
 #[path = "shared/case_checks.rs"]
 mod case_checks;
+#[path = "shared/sdc.rs"]
+mod sdc;
 
 use case_checks::{
     bit_same_function, failure, has_pass, hier_same_function, inline_same_function, lib_set,
@@ -134,13 +136,25 @@ fn techmap_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     })
 }
 
-fn bit_run(case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
+fn bit_run(path: &Utf8Path, case: &Case, name: Option<&str>) -> Result<Outcome, Failure> {
     if has_pass(&case.run, "techmap") {
         return techmap_run(case, name);
     }
     let mutation = mutation(name)?;
     let before = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
-    let text = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
+    let mut text = BitText::read(&case.input, "case").map_err(|d| read_failure(&d))?;
+    if let Some(f) = &case.sdc {
+        let file = path.parent().map_or_else(|| f.into(), |p| p.join(f));
+        let body = std::fs::read_to_string(&file).map_err(|e| Failure {
+            code: String::new(),
+            message: format!("`SDC: {f}` does not read: {e}"),
+            bad_request: true,
+        })?;
+        for (file, mode, cmds) in sdc::read_modes(&body, f).map_err(|d| failure(&d))? {
+            text.add_constraints(&file, &mode, cmds)
+                .map_err(|d| failure(&d))?;
+        }
+    }
     let gating = has_pass(&case.run, "clock_gating");
     let legalize = has_pass(&case.run, "legalize_dff");
     let inline = has_pass(&case.run, "inline");
@@ -256,7 +270,7 @@ fn word_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
     reason = "the signature the datatest harness calls"
 )]
 fn bit_case(path: &Utf8Path, text: String) -> datatest_stable::Result<()> {
-    Ok(run_case(path.as_str(), &text, &bit_run)?)
+    Ok(run_case(path.as_str(), &text, &|c, m| bit_run(path, c, m))?)
 }
 
 #[allow(
