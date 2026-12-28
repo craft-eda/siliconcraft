@@ -49,7 +49,7 @@ pub mod vhdl_constructs;
 
 pub use codes::CODES;
 pub use constructs::{CONSTRUCTS, INVENTORY, VERSIONS, lookup};
-pub use knobs::FrontendKnobs;
+pub use knobs::{FrontendKnobs, SvReader};
 pub use sc_ghdl::GhdlKnobs;
 pub use sc_slang::SlangKnobs;
 pub use vhdl_constructs::{VHDL_CONSTRUCTS, VHDL_INVENTORY, VHDL_VERSIONS, lookup_vhdl};

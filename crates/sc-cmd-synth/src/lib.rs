@@ -3,6 +3,7 @@
 //! `synth.check` and the stage `ties`, the `uniquify` stage of `synthesize` and the design for test commands
 //! (`dft.*`, `io.write_stil`). [`register`] adds them and their knobs to a registry.
 
+mod astli;
 mod check;
 mod clock_gate;
 mod clock_gate_report;

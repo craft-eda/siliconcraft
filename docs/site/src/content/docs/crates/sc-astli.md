@@ -5,14 +5,14 @@ description: The SystemVerilog library astli, linked in-process.
 
 Layer 2. It depends on `sc-frontend` of the same layer, whose bundle of sources it reads, and on `sc-kernel`.
 
-`sc-astli` links the SystemVerilog library `astli` and gives the Word IR of a design. `elaborate` takes the sources as an `Rtl`, the options and the tops with their parameters, each as the text of a literal. The one option is `translate_off`: the text between a comment such as `synthesis translate_off` and the one that ends it is not read, in the six formats of the knob `frontend.translate_off`. `astli` has no such option, so the text is replaced by spaces before `astli` reads it. It returns:
+`sc-astli` links the SystemVerilog library `astli` and gives the Word IR of a design. `elaborate` takes the sources as an `Rtl`, the options and the tops with their parameters, each as the text of a literal. The options are `translate_off` and `synthesis_define`, the knobs of the same names. With `synthesis_define` the macro `SYNTHESIS` is `1`, unless the sources come with a define of that name. With `translate_off` the text between a comment such as `synthesis translate_off` and the one that ends it is not read, in the six formats of the knob. `astli` has no such option, so the text is replaced by spaces before `astli` reads it. It returns:
 
 | Part of `Elaborated` | Meaning |
 | --- | --- |
 | `ir` | The Word IR, not verified yet |
 | `tops` | The Word modules of the tops, in the order of the request |
 | `parameter_sets` | Each module that is not the first of its definition, with the name of that definition |
-| `findings` | The warnings of `astli`, and what the lowering says: `undriven` for bits that nothing drives, `ignored` for what has no effect, each skipped region included |
+| `findings` | The warnings of `astli`, and what the lowering says: `undriven` for bits that nothing drives, `ignored` for what has no effect, `translate-off` for each skipped region |
 
 It returns a `Failure` when there is no result:
 
@@ -23,7 +23,7 @@ It returns a `Failure` when there is no result:
 | `Unsupported` | The design uses constructs that have no form; every use is in it, with its file and byte range. |
 | `Word` | The Word IR refuses an op, for example a word over its size limit. |
 
-No command uses the crate. SystemVerilog designs are read through `sc-slang` and `sc-frontend`. It has no codes.
+The command `elaborate` uses the crate when the knob `frontend.sv_reader` is `astli`; by default SystemVerilog designs are read through `sc-slang` and `sc-frontend`. The crate has no codes: `elaborate` reports a finding as `RTL0438`, `RTL0439` or `RTL0440` by its severity, an unsupported construct as `RTL0441` and a request that does not fit the sources as `RTL0442`.
 
 ## How it maps a design
 

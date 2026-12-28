@@ -5514,6 +5514,7 @@ version = "0.0.0"
 dependencies = [
  "datatest-stable",
  "sc-api",
+ "sc-astli",
  "sc-bit",
  "sc-check",
  "sc-cmd-timing",

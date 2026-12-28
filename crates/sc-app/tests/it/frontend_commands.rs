@@ -212,6 +212,10 @@ fn frontend_knobs_are_registered() {
     let reg = registry();
     let unroll = reg.knob("frontend.unroll_limit").unwrap();
     assert_eq!(unroll.default, KnobValue::Int(65536));
+    // SystemVerilog goes to the slang worker unless the caller asks for astli.
+    let reader = reg.knob("frontend.sv_reader").unwrap();
+    assert_eq!(reader.default, KnobValue::Str("slang".into()));
+    assert!(reader.check(&KnobValue::Str("ghdl".into())).is_err());
     let array = reg.knob("frontend.array_warn_bits").unwrap();
     assert_eq!(array.default, KnobValue::Int(4096));
     // The slang options default to what IEEE 1800-2023 and slang's own defaults say.
@@ -1949,4 +1953,263 @@ fn elaborate_mixed_sv_and_vhdl_through_standin_workers() {
         "{printed2}"
     );
     assert!(printed2.contains("rst async"), "{printed2}");
+}
+
+// ----- the reader astli -----
+
+/// A context with no worker, `frontend.sv_reader` at `astli` and `sources` read as one
+/// compilation unit for each file.
+fn astli_ctx(reg: &Registry, dir: &Path, sources: &[(&str, &str)]) -> Ctx {
+    let mut c = ctx(reg, None);
+    c.env
+        .knobs
+        .insert("frontend.sv_reader".into(), KnobValue::Str("astli".into()));
+    let paths: Vec<PathBuf> = sources
+        .iter()
+        .map(|(name, text)| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        })
+        .collect();
+    let params = json!({
+        "sources": paths,
+        "roots": [format!("R={}", dir.display())],
+        "compilation_unit": "per_file",
+    });
+    call(reg, &mut c, "read", params).unwrap();
+    c
+}
+
+/// The code, the message and the text of the span of each diagnostic, in `text`.
+fn shown<'a>(diags: &'a [Diagnostic], text: &'a str) -> Vec<(&'a str, &'a str, &'a str)> {
+    let at = |d: &Diagnostic| match d.locations.first() {
+        Some(sc_api::diag::Location::Span { file, start, end }) => {
+            assert_eq!(file, "R/t.sv");
+            &text[*start as usize..*end as usize]
+        }
+        _ => "",
+    };
+    diags
+        .iter()
+        .map(|d| (d.code().as_str(), d.message.as_str(), at(d)))
+        .collect()
+}
+
+/// `elaborate` with the reader `astli` needs no worker. It gives the Word IR that the slang
+/// path gives, commits the same extensions, and records the request that `equiv.frontend`
+/// sends to the slang worker.
+#[test]
+fn elaborate_with_astli_needs_no_worker() {
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(sv()).unwrap();
+    let mut c = astli_ctx(&reg, dir.path(), &[("t.sv", &text)]);
+    let out = call(
+        &reg,
+        &mut c,
+        "elaborate",
+        json!({"top": ["ff_async_reset"]}),
+    )
+    .unwrap();
+    assert_eq!(out["modules"], 1);
+    assert_eq!(out["tops"], json!(["ff_async_reset"]));
+    let d = design(&c);
+    let printed = sc_word::print(word_of(&d), &d);
+    // The passes of the command ran: the hold of the register is its enable.
+    assert!(printed.contains(" rst async"), "{printed}");
+    assert!(printed.contains(" en %"), "{printed}");
+    assert!(d.ext::<WordIr>(&WORD_GOLDEN).is_some());
+    let bundle = d
+        .ext::<sc_frontend::elab_bundle::ElabBundle>(&sc_frontend::elab_bundle::ELAB_BUNDLE)
+        .unwrap()
+        .bytes();
+    let bundle = String::from_utf8(bundle.clone()).unwrap();
+    assert!(bundle.contains(r#""top":["ff_async_reset"]"#), "{bundle}");
+    c.db.undo().unwrap();
+    assert!(design(&c).ext::<WordIr>(&WORD).is_none());
+}
+
+/// Each module of a later parameter set is linked to its definition, as with slang.
+#[test]
+fn elaborate_with_astli_links_the_parameter_sets() {
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let text = "module a #(parameter int W = 1) (input logic [W-1:0] x, output logic [W-1:0] y);
+  assign y = ~x;
+endmodule
+module t #(parameter int N = 2) (input logic [N-1:0] x, output logic [N-1:0] y, output logic z);
+  a #(.W(N)) u (.x, .y);
+  a v (.x(x[0]), .y(z));
+endmodule
+";
+    let mut c = astli_ctx(&reg, dir.path(), &[("t.sv", text)]);
+    let params = json!({"top": ["t"], "parameters": ["N=5"]});
+    let out = call(&reg, &mut c, "elaborate", params).unwrap();
+    assert_eq!(out["modules"], 3);
+    let d = design(&c);
+    let printed = sc_word::print(word_of(&d), &d);
+    assert!(printed.contains(r#"input "x" : i5"#), "{printed}");
+    let record = d.ext::<sc_db::HierRecord>(&sc_db::HIER).unwrap();
+    let sets = record.parameter_sets();
+    assert_eq!(sets.len(), 1, "{sets:?}");
+    assert_eq!(sets[0].1, "a");
+}
+
+/// What the result leaves out and what it may get wrong is said once, at its place, and the
+/// settings that change what is read are notes.
+#[test]
+fn the_findings_of_astli_are_diagnostics() {
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let text = "module t (input logic a, output logic y, z);
+  // synthesis translate_off
+  initial $display(\"on\");
+  // synthesis translate_on
+  logic open;
+  (* mark *) logic b;
+  (* mark *) logic c;
+  assign b = a;
+  assign c = ~b;
+  assign y = c & open;
+`ifdef SYNTHESIS
+  assign z = a;
+`endif
+endmodule
+";
+    let mut c = astli_ctx(&reg, dir.path(), &[("t.sv", text)]);
+    call(&reg, &mut c, "elaborate", json!({"top": ["t"]})).unwrap();
+    let all = emitted(&mut c);
+    assert_eq!(
+        shown(&all, text),
+        [
+            (
+                "RTL0415",
+                "the macro SYNTHESIS is defined; defines in effect: SYNTHESIS=1",
+                ""
+            ),
+            (
+                "RTL0414",
+                "text between a start and an end comment is skipped: 1 region skipped",
+                ""
+            ),
+            (
+                "RTL0440",
+                "the attribute `mark` has no effect (2 uses)",
+                "mark"
+            ),
+            (
+                "RTL0439",
+                "nothing drives the bits 0 to 0 of `open`",
+                "open"
+            ),
+        ]
+    );
+    assert_eq!(all[3].payload, json!({"astli": "undriven"}));
+    // With both knobs off nothing is said of them, and the text is read.
+    for knob in ["frontend.translate_off", "frontend.synthesis_define"] {
+        c.env.knobs.insert(knob.into(), KnobValue::Bool(false));
+    }
+    call(&reg, &mut c, "elaborate", json!({"top": ["t"]})).unwrap();
+    let all = emitted(&mut c);
+    let codes: Vec<&str> = all.iter().map(|d| d.code().as_str()).collect();
+    assert!(
+        !codes.contains(&"RTL0414") && !codes.contains(&"RTL0415"),
+        "{codes:?}"
+    );
+    assert!(
+        all.iter().any(|d| d.message.contains("`z`")),
+        "`z` is driven without the define: {all:?}"
+    );
+}
+
+/// Each reason that there is no Word IR has its code, and none of them changes the design.
+#[test]
+fn a_design_that_astli_does_not_read_is_refused() {
+    let reg = registry();
+    let good = "module t (input logic a, output logic y);\n  assign y = a;\nendmodule\n";
+    let run = |text: &str, params: Value| -> (Vec<Diagnostic>, bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = astli_ctx(&reg, dir.path(), &[("t.sv", text)]);
+        let before = c.db.snapshot().epoch;
+        let e = call(&reg, &mut c, "elaborate", params).unwrap_err();
+        let mut all = vec![e];
+        all.extend(emitted(&mut c));
+        (all, c.db.snapshot().epoch == before)
+    };
+    let text = "module t (input logic a, output logic y);\n  assign y = nowhere;\nendmodule\n";
+    let (all, same) = run(text, json!({"top": ["t"]}));
+    assert!(same);
+    let first = shown(&all, text)[0];
+    assert_eq!((first.0, first.2), ("RTL0438", "nowhere"));
+    let text =
+        "module t (inout wire a, inout wire b, output logic y);\n  assign y = a;\nendmodule\n";
+    let (all, same) = run(text, json!({"top": ["t"]}));
+    assert!(same);
+    let uses = shown(&all, text);
+    assert_eq!(uses.len(), 2, "every use is said: {uses:?}");
+    assert!(uses.iter().all(|u| u.0 == "RTL0441"), "{uses:?}");
+    for (params, message) in [
+        (json!({"top": ["u"]}), "no source declares the module `u`"),
+        (
+            json!({"top": ["t"], "parameters": ["N=1"]}),
+            "the parameter `N` of `t` is not declared",
+        ),
+    ] {
+        let (all, same) = run(good, params);
+        assert!(same);
+        assert_eq!(shown(&all, good), [("RTL0442", message, "")]);
+    }
+}
+
+/// A setting that the reader `astli` has no form for stops the run and is named.
+#[test]
+fn a_setting_that_astli_does_not_take_is_refused() {
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let text = "module t (input logic a, output logic y);\n  assign y = a;\nendmodule\n";
+    let refused = |c: &mut Ctx, params: Value| -> String {
+        let e = call(&reg, c, "elaborate", params).unwrap_err();
+        assert_eq!(e.code().as_str(), "RTL0443");
+        e.message
+    };
+    let mut c = astli_ctx(&reg, dir.path(), &[("t.sv", text)]);
+    let boxes = json!({"top": ["t"], "black_boxes": [{"module": "t", "cell": "C"}]});
+    assert!(refused(&mut c, boxes).contains("`black_boxes`"));
+    for (knob, on, off) in [
+        (
+            "frontend.compat",
+            KnobValue::Str("vcs".into()),
+            KnobValue::Str("default".into()),
+        ),
+        (
+            "frontend.allow_use_before_declare",
+            KnobValue::Bool(true),
+            KnobValue::Bool(false),
+        ),
+    ] {
+        c.env.knobs.insert(knob.into(), on);
+        let message = refused(&mut c, json!({"top": ["t"]}));
+        assert!(message.contains(&format!("`{knob}`")), "{message}");
+        c.env.knobs.insert(knob.into(), off);
+    }
+    call(&reg, &mut c, "elaborate", json!({"top": ["t"]})).unwrap();
+    // One unit of several files, and a design with VHDL beside the SystemVerilog.
+    let v = dir.path().join("v.vhd");
+    std::fs::write(&v, "entity v is\nend entity;\n").unwrap();
+    let (t, u) = (dir.path().join("t.sv"), dir.path().join("u.sv"));
+    std::fs::write(&u, "module u; endmodule\n").unwrap();
+    for (second, unit, named) in [
+        (&u, "single", "compilation unit of several files"),
+        (&v, "per_file", "VHDL"),
+    ] {
+        let mut c = ctx(&reg, None);
+        let astli = KnobValue::Str("astli".into());
+        c.env.knobs.insert("frontend.sv_reader".into(), astli);
+        let mut params = read_params(&[&t, second]);
+        params["compilation_unit"] = json!(unit);
+        call(&reg, &mut c, "read", params).unwrap();
+        let message = refused(&mut c, json!({"top": ["t"]}));
+        assert!(message.contains(named), "{message}");
+    }
 }

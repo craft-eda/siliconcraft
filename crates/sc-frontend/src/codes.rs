@@ -348,6 +348,19 @@ pub const SECCOMP_SANDBOX: Code = Code::note("RTL0436");
 /// A worker cannot deny itself file access with any mechanism, or reports none that is known.
 pub const NO_SANDBOX: Code = Code::error("RTL0437");
 
+/// An error that `astli` reports in the sources.
+pub const ASTLI_ERROR: Code = Code::error("RTL0438");
+/// A warning of the `astli` reader.
+pub const ASTLI_WARNING: Code = Code::warning("RTL0439");
+/// A part of the sources that the `astli` reader leaves out.
+pub const ASTLI_NOTE: Code = Code::note("RTL0440");
+/// A construct that the `astli` reader has no form for.
+pub const ASTLI_UNSUPPORTED: Code = Code::error("RTL0441");
+/// A top module or a parameter that `astli` does not find or cannot set.
+pub const ASTLI_TOP: Code = Code::error("RTL0442");
+/// A setting of `elaborate` or `read` that the `astli` reader does not take.
+pub const ASTLI_SETTING: Code = Code::error("RTL0443");
+
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
 pub const CODES: &[CodeInfo] = &[
@@ -1157,7 +1170,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TRANSLATE_OFF_APPLIED,
         summary: "text between translate_off and translate_on is skipped",
-        explanation: "The knob `frontend.translate_off` is on, so slang skips the text between a comment that starts a region (`// pragma translate_off`, `// pragma synthesis_off`, `// synopsys translate_off`, `// synopsys synthesis_off`, `// synthesis translate_off` or `// xilinx translate_off`) and the comment that ends it (the same word with `_on`), as if it had been commented out. The text is not read, so a construct in it raises nothing and drives nothing. These are the formats that `read_slang` of Yosys reads by default. The message lists them and counts the regions skipped, an included file once for each inclusion. A start comment with no end comment is slang's error `UnclosedTranslateOff` (`RTL0401`): the region reaches the end of the file. A start comment inside a region is skipped text, and the region ends at the first end comment. Switch the knob off to read the regions. Severity: note.",
+        explanation: "The knob `frontend.translate_off` is on, so the reader of the sources skips the text between a comment that starts a region (`// pragma translate_off`, `// pragma synthesis_off`, `// synopsys translate_off`, `// synopsys synthesis_off`, `// synthesis translate_off` or `// xilinx translate_off`) and the comment that ends it (the same word with `_on`), as if it had been commented out. The text is not read, so a construct in it raises nothing and drives nothing. These are the formats that `read_slang` of Yosys reads by default. The message lists them and counts the regions skipped; the slang worker counts an included file once for each inclusion, `astli` once. A start comment with no end comment is an error (`UnclosedTranslateOff` of slang, `RTL0401`, or `RTL0438` of `astli`): the region reaches the end of the file. A start comment inside a region is skipped text, and the region ends at the first end comment. Switch the knob off to read the regions. Severity: note.",
     },
     CodeInfo {
         code: SYNTHESIS_DEFINE_APPLIED,
@@ -1313,6 +1326,36 @@ pub const CODES: &[CodeInfo] = &[
         code: NO_SANDBOX,
         summary: "worker cannot deny itself file access",
         explanation: "The slang or GHDL worker denies itself every file access before it reads the sources, so that an include cannot read the host, and it does not run without that. On Linux it uses Landlock, or a seccomp filter where the kernel has no Landlock; on macOS it uses the sandbox of the system (`sandbox_init`). It ended with exit code 4 because none of them could be set up (the end of standard error names the reason, such as a kernel without seccomp filters or an architecture other than x86_64 and aarch64), or it ended with 0 and its report of the sandbox names no mechanism that the runner knows, or not seccomp when the job asked for seccomp (the message quotes the report). Severity: error.",
+    },
+    CodeInfo {
+        code: ASTLI_ERROR,
+        summary: "astli error",
+        explanation: "The knob `frontend.sv_reader` is `astli`, and `astli` reported an error while it read or elaborated the sources, or a comment starts a `translate_off` region that no comment ends (`unclosed-translate-off`). The location is the span in the source file and the payload names the diagnostic of `astli`. Fix the source. Severity: error.",
+    },
+    CodeInfo {
+        code: ASTLI_WARNING,
+        summary: "astli warning",
+        explanation: "The knob `frontend.sv_reader` is `astli`, and `astli` or the lowering of its design reported a warning: the payload names it, and the location is the span in the source file. `undriven` names bits that are read and that nothing drives, which are don't-cares in the Word IR; `ignored` names an attribute `keep`, which this reader does not take over. Severity: warning.",
+    },
+    CodeInfo {
+        code: ASTLI_NOTE,
+        summary: "part of the sources left out by the astli reader",
+        explanation: "The knob `frontend.sv_reader` is `astli`, and a part of the sources has no effect on the logic, such as an attribute, the initial value of a register or what only a simulation runs. There is one note per message, with the number of uses and the first location; the payload names the finding. Severity: note.",
+    },
+    CodeInfo {
+        code: ASTLI_UNSUPPORTED,
+        summary: "construct without a form for the astli reader",
+        explanation: "The knob `frontend.sv_reader` is `astli`, and the design uses a construct that this reader has no form for in the Word IR, such as an `inout` port, a tri-state driver, a library cell or a name that reaches into another module. There is one error per use, with its location, and nothing is left out in silence. The page of the crate `sc-astli` lists the constructs. Rewrite the RTL, or read the design with `slang`. Severity: error.",
+    },
+    CodeInfo {
+        code: ASTLI_TOP,
+        summary: "top module or parameter not found by astli",
+        explanation: "The knob `frontend.sv_reader` is `astli`, and a top module of `elaborate` is not in the sources, or a parameter override does not fit a top module: the module has no such parameter, the parameter is local or a type, or the value is no literal of its type. An override applies to every top module, so each of them needs the parameter. The message names both. Severity: error.",
+    },
+    CodeInfo {
+        code: ASTLI_SETTING,
+        summary: "setting not taken by the astli reader",
+        explanation: "The knob `frontend.sv_reader` is `astli`, and the run asks for something that this reader does not do: `black_boxes`, `frontend.compat` other than `default`, `frontend.allow_use_before_declare`, one compilation unit of several files, or a design that mixes SystemVerilog and VHDL. The run stops, because the result would not be what the setting asks for. The message names the setting. Leave it out, or read the design with `slang`. Severity: error.",
     },
 ];
 
@@ -1506,6 +1549,12 @@ mod tests {
             (MIXED_NO_TOP, "error"),
             (SECCOMP_SANDBOX, "note"),
             (NO_SANDBOX, "error"),
+            (ASTLI_ERROR, "error"),
+            (ASTLI_WARNING, "warning"),
+            (ASTLI_NOTE, "note"),
+            (ASTLI_UNSUPPORTED, "error"),
+            (ASTLI_TOP, "error"),
+            (ASTLI_SETTING, "error"),
         ];
         for (code, sev) in want {
             let info = CODES

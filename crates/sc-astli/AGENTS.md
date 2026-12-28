@@ -2,10 +2,10 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`; same-layer exceptions: `sc-frontend`, for the bundle of sources (`Rtl`), and `sc-kernel`, for the size of the thread pool. Links the SystemVerilog library `astli` in-process. `elaborate()` reads (with `Options`), checks and elaborates an `Rtl` from its tops and returns the Word IR (`Elaborated`), or the reason that there is none (`Failure`). No command and no other crate uses it; SystemVerilog is read through `sc-slang`.
+Layer 2, see `xtask/layers.toml`; same-layer exceptions: `sc-frontend`, for the bundle of sources (`Rtl`), and `sc-kernel`, for the size of the thread pool. Links the SystemVerilog library `astli` in-process. `elaborate()` reads (with `Options`), checks and elaborates an `Rtl` from its tops and returns the Word IR (`Elaborated`), or the reason that there is none (`Failure`). `elaborate` (`sc-cmd-synth`, `astli.rs`) uses it when the knob `frontend.sv_reader` is `astli`; the default reader is `sc-slang`.
 
 - `astli` is a git dependency pinned to a rev in the workspace `Cargo.toml`, six crates of one repository at one rev.
-- Has no codes. A finding carries the code of `astli`, or `UNDRIVEN`, `IGNORED` or `UNCLOSED`; an unsupported use has its construct in words. A Word IR op that is refused is the diagnostic of `sc-word`.
+- Has no codes. A finding carries the code of `astli`, or `UNDRIVEN`, `IGNORED`, `SKIPPED` or `UNCLOSED`; `elaborate` gives it an `RTL` code by its severity; an unsupported use has its construct in words. A Word IR op that is refused is the diagnostic of `sc-word`.
 - Use only the public API of `astli`. A gap in it is work in `astli`, not a copy of its code here.
 - Test: `./dev cargo nextest run -p sc-astli`. `differential.rs` reads the recorded cases of `sc-frontend`; a new case there that is not equal has to be listed in it.
 
