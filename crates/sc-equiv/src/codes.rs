@@ -85,6 +85,8 @@ pub const EQV0040: Code = Code::note("EQV0040");
 pub const EQV0041: Code = Code::note("EQV0041");
 /// Library cells that cannot change a logic value are left out.
 pub const EQV0042: Code = Code::note("EQV0042");
+/// The run directory holds a file of another owner under a name that the run writes.
+pub const EQV0043: Code = Code::error("EQV0043");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -391,6 +393,15 @@ pub const CODES: &[CodeInfo] = &[
                       number of instances for each cell, with its side and kind. The result does \
                       not say that these cells are placed or connected right. Severity: note.",
     },
+    CodeInfo {
+        code: EQV0043,
+        summary: "run directory holds a file of another owner",
+        explanation: "The run directory has a file under a name that the run writes there \
+                      (`bundle.json`, and `word.golden.txt` for the frontend check), and no folder \
+                      `equiv` with the run marker (`.sc-equiv-run`), so no earlier run wrote the \
+                      file. The run deletes nothing and writes nothing. Choose another run \
+                      directory, or move or remove the file. Severity: error.",
+    },
 ];
 
 #[cfg(test)]
@@ -419,7 +430,7 @@ mod tests {
             );
             assert!(!c.explanation.contains('\u{2014}'), "{id}");
         }
-        assert_eq!(seen.len(), 35);
+        assert_eq!(seen.len(), 36);
         let expected = [
             (EQV0001, Severity::Note),
             (EQV0002, Severity::Error),
@@ -456,6 +467,7 @@ mod tests {
             (EQV0040, Severity::Note),
             (EQV0041, Severity::Note),
             (EQV0042, Severity::Note),
+            (EQV0043, Severity::Error),
         ];
         assert_eq!(expected.len(), CODES.len());
         for (code, sev) in expected {

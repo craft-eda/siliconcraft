@@ -57,7 +57,7 @@ use crate::budget::{Budget, Meter};
 use crate::codes::{
     EQV0005, EQV0007, EQV0008, EQV0010, EQV0013, EQV0015, EQV0016, EQV0020, EQV0021, EQV0022,
     EQV0023, EQV0026, EQV0027, EQV0033, EQV0034, EQV0035, EQV0037, EQV0038, EQV0039, EQV0040,
-    EQV0041,
+    EQV0041, EQV0043,
 };
 use crate::cones;
 use crate::cones::cover::Shows;
@@ -774,6 +774,35 @@ enum RootError {
     Foreign(Diagnostic),
     /// The marker cannot be written: a failure of the run, not of its input.
     Write(Diagnostic),
+}
+
+/// Takes `run_dir` for a run before the caller writes its own files `files` there: clears and
+/// marks `equiv/` as the run itself does.
+///
+/// # Errors
+///
+/// Writes and deletes nothing with `EQV0023` when `equiv/` is not a folder a run created, and
+/// with `EQV0043` when no run marked the directory and one of `files` is there. `EQV0013` when
+/// the marker cannot be written.
+pub fn claim_run_dir(run_dir: &Path, files: &[&str]) -> Result<(), Diagnostic> {
+    let layout = Layout::new(run_dir);
+    if !layout.marker().exists() {
+        for name in files {
+            let path = run_dir.join(name);
+            if std::fs::symlink_metadata(&path).is_ok() {
+                return Err(Diagnostic::new(
+                    EQV0043,
+                    format!(
+                        "{} was not written by an earlier run and is left as it is",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+    }
+    prepare_root(&layout).map_err(|e| match e {
+        RootError::Foreign(d) | RootError::Write(d) => d,
+    })
 }
 
 /// Clears the folder `equiv/` when a run created it (it holds the marker) or it is empty, and

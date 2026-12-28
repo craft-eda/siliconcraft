@@ -169,7 +169,7 @@ flowchart TD
   replay --> verdict
 ```
 
-1. **Start.** The run removes its `equiv/` directory when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty, so no file of an earlier run stays next to the new verdict. A folder of another owner is `EQV0023`.
+1. **Start.** The run removes its `equiv/` directory when an earlier run created it (it holds the marker `.sc-equiv-run`) or it is empty, so no file of an earlier run stays next to the new verdict. A folder of another owner is `EQV0023`. The commands do this before they write `bundle.json` and `word.golden.txt` beside `equiv/`, and refuse with `EQV0043` when one of these files is there without the marker.
 2. **Read.** The Liberty files, if any, are read with the `sc-liberty` reader and become one `CellLib` that both mappings get. Gold is mapped from the AST and verified; the implementation is read from the Word IR text and verified. A refusal of any of these is `EQV0005` with its reasons; nothing is searched. The [pad wires](/design/equivalence-check/wires/) of the two models are compared.
 3. **Claims.** The graph of one step and the cover model are built. The register map, the claims, the reset phase and the runs that show that gold defines an output are on the page [One check for each cone](/design/equivalence-check/cones/). `equiv/points.tsv` has a row for each claim. No output bit is `EQV0012`. Claims that are not proved are `EQV0033`.
 4. **Certificate.** When some bit is proved, `step.aig`, `step.claims` and `cones.cert` are written to `equiv/cert/` and the checker reads them from there. Its log is `equiv/cert/checker.log`. A certificate that it does not accept proves nothing and is `EQV0006`, an internal error.
