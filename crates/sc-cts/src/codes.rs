@@ -74,6 +74,8 @@ pub const ANNOTATE_AFTER_TREE: Code = Code::error("CTS0034");
 pub const NO_GATES_TO_ANNOTATE: Code = Code::note("CTS0035");
 /// Clock gates whose latency an entry of another writer already fixes.
 pub const ANNOTATION_KEPT: Code = Code::note("CTS0036");
+/// `cts.annotate` could not legalise the copy of the placement that its trial tree is built on.
+pub const TRIAL_NOT_LEGAL: Code = Code::error("CTS0037");
 
 /// A fault of the builder.
 pub const INTERNAL: Code = Code::error("CTS0101");
@@ -244,6 +246,11 @@ pub const CODES: &[CodeInfo] = &[
         code: ANNOTATION_KEPT,
         summary: "clock gates keep the latency another writer gave them",
         explanation: "The table of latency annotations has an entry of the writer schedule or user for the clock gate pin, clock, edge and kind that `cts.annotate` would store. The entry of the other writer stays, and the estimate for that key is not stored. The message gives the number of gates. Severity: note.",
+    },
+    CodeInfo {
+        code: TRIAL_NOT_LEGAL,
+        summary: "the placement cannot be legalised for the trial tree",
+        explanation: "`cts.annotate` builds its trial tree on a legalised copy of the placement, made as `place.legalize` with scope `all` makes it, and the model of the placement or the legaliser refused it: the design has no row, no row segment fits a cell, a movable object taller than a row is not legal, or the rows overlap. The message gives the code and the text of the legaliser. The design is not changed. Give the design rows with room for its cells (`floorplan.init`), or run `place.legalize` and read its diagnostic. Severity: error.",
     },
     CodeInfo {
         code: INTERNAL,

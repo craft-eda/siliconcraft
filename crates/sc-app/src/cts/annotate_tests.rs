@@ -70,6 +70,11 @@ fn sdc(extra: &str, second: bool) -> String {
 
 /// The session on `v` and `s`, placed and legalised, with the clock cells set.
 fn placed(reg: &Registry, dir: &std::path::Path, v: &str, s: &str) -> Ctx {
+    placed_as(reg, dir, v, s, true)
+}
+
+/// As `placed`; with `legal` false the placement is the output of `place.global`, not legal.
+fn placed_as(reg: &Registry, dir: &std::path::Path, v: &str, s: &str, legal: bool) -> Ctx {
     std::fs::write(dir.join("t.v"), v).unwrap();
     std::fs::write(dir.join("t.sdc"), s).unwrap();
     let mut ctx = session_with(
@@ -111,6 +116,9 @@ fn placed(reg: &Registry, dir: &std::path::Path, v: &str, s: &str) -> Ctx {
         ("place.global", json!({"init": "center"})),
         ("place.legalize", json!({"scope": "all"})),
     ] {
+        if c == "place.legalize" && !legal {
+            continue;
+        }
         run(reg, c, &mut ctx, p).unwrap();
     }
     let _ = codes(&mut ctx);
@@ -478,4 +486,89 @@ fn the_values_are_near_the_gate_arrivals_of_the_finished_tree() {
     }
     assert_eq!(n, 3);
     assert!(worst < 25.0, "{worst}");
+}
+
+/// On a placement that is not legal the trial is built on the placement `place.legalize` gives:
+/// the stored table equals that of `place.legalize` followed by `cts.annotate`, the design is
+/// as it was (positions included), and the table is the same at 1 and 4 threads.
+#[test]
+fn the_trial_is_built_on_a_legalised_copy_and_the_design_stays() {
+    let reg = standard();
+    let (v, c) = (netlist(true, true), sdc("", true));
+    let dir = tempfile::tempdir().unwrap();
+    let mut illegal = placed_as(&reg, dir.path(), &v, &c, false);
+    let check = run(
+        &reg,
+        "place.check",
+        &mut illegal,
+        json!({"require": "report"}),
+    );
+    assert!(check.is_ok());
+    // The design before the command, to which only the table is added below.
+    let mut only_table = illegal.db.fork();
+    let out = annotate(&reg, &mut illegal);
+    let got = table(&illegal);
+    let mut t = only_table.begin();
+    t.set_extension(Arc::new(
+        LatencyAnnotations::from_entries(got.clone()).unwrap(),
+    ))
+    .unwrap();
+    let _ = t.commit("table");
+    assert!(
+        only_table
+            .snapshot()
+            .design
+            .content_eq(&illegal.db.snapshot().design)
+    );
+    // The reference: legalise, then annotate.
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut reference = placed_as(&reg, dir2.path(), &v, &c, false);
+    run(
+        &reg,
+        "place.legalize",
+        &mut reference,
+        json!({"scope": "all"}),
+    )
+    .unwrap();
+    let want_out = annotate(&reg, &mut reference);
+    assert_eq!(out, want_out);
+    assert_eq!(got, table(&reference));
+    assert!(got.len() > 4);
+    // At 4 threads.
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut four = placed_as(&reg, dir3.path(), &v, &c, false);
+    let out4 = sc_kernel::pool::run_at(4, || annotate(&reg, &mut four)).unwrap();
+    assert_eq!(out4, out);
+    assert_eq!(table(&four), got);
+    // A legal placement gives what it gave before the copy: the same as legalising again.
+    let again = annotate(&reg, &mut reference);
+    assert_eq!(again["clocks"], want_out["clocks"]);
+}
+
+/// A placement the legaliser refuses is `CTS0037` with the code and text of the legaliser, and
+/// nothing changes.
+#[test]
+fn a_placement_that_cannot_be_legalised_is_cts0037() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = placed_as(
+        &reg,
+        dir.path(),
+        &netlist(false, true),
+        &sdc("", false),
+        false,
+    );
+    // The rows go: the legaliser has no row to put a cell on.
+    let n = ctx.db.snapshot().design.rows.len();
+    let mut t = ctx.db.begin();
+    for r in 0..n {
+        t.delete_row(sc_core::id::RowId::new(r)).unwrap();
+    }
+    let _ = t.commit("no rows");
+    let before = ctx.db.snapshot();
+    let e = err_of(&reg, "cts.annotate", &mut ctx, json!({}));
+    assert_eq!(e.code().as_str(), "CTS0037", "{}", e.message);
+    assert!(e.message.contains("PLC0001"), "{}", e.message);
+    assert_eq!(before.epoch, ctx.db.snapshot().epoch);
+    assert_eq!(table(&ctx), Vec::<Entry>::new());
 }

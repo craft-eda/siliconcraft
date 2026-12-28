@@ -1,7 +1,8 @@
 //! `cts.annotate`: the clock arrival at the clock gates before the tree exists, stored in the
 //! table of latency annotations of the timer.
 //!
-//! The trial tree is the one `cts.build` makes up to its commit (`trial.rs`): the trees of the
+//! The trial tree is built on a legalised copy of the placement (`legalised`): the design stays
+//! as it is. It is the one `cts.build` makes up to its commit (`trial.rs`): the trees of the
 //! sinks and gates in memory, with the figures of the build's model. The arrival at a gate
 //! input is the start of the tree it sits on (the sum over the trees above, `close::starts`)
 //! plus its latency in that tree less its offset; a register's arrival is the same through its
@@ -23,8 +24,12 @@ use sc_api::fact::Fact;
 use sc_core::id::PinId;
 use sc_core::names::NameLookup;
 use sc_ctree::{ClockTreeRecord, Obj, Role};
-use sc_cts::codes::{ANNOTATE_AFTER_TREE, ANNOTATION_KEPT, INTERNAL, NO_GATES_TO_ANNOTATE};
+use sc_cts::codes::{
+    ANNOTATE_AFTER_TREE, ANNOTATION_KEPT, INTERNAL, NO_GATES_TO_ANNOTATE, TRIAL_NOT_LEGAL,
+};
+use sc_db::{PlaceStatus, Snapshot};
 use sc_kernel::Ctx;
+use sc_place::{ObjSrc, PlaceModel, Scope};
 use sc_timing::{
     ClockId, ClockSinkKey, El, Entry, LATENCY_ANNOTATIONS, LatencyAnnotations, Rf, Writer,
 };
@@ -218,6 +223,54 @@ fn estimate(
     (entries, figures, kept)
 }
 
+/// A copy of the design of `snap` with every movable cell on a legal site, as `place.legalize`
+/// with scope `all` puts it (`sc_place::legalize` on the `PlaceModel` of the snapshot, no timing
+/// weights), and `snap` itself when it has no movable cell.
+///
+/// The copy is a fork of the database (`Db::fork`, the tables shared copy-on-write) with the
+/// legal places committed in it, so it is a scratch view that no other reader sees and the
+/// design stays as it was. The cost is the legaliser's: scope `all` is one serial Abacus pass,
+/// small next to the build of the trees, plus one row written for each movable cell.
+///
+/// # Errors
+/// `CTS0037` with the code and text of the legaliser for a placement it refuses; `KRN0002` and
+/// `KRN0003` of the job as they are.
+fn legalised(ctx: &Ctx, snap: &Snapshot) -> Result<Snapshot, Diagnostic> {
+    // The refusals of the model and the legaliser (`PLC`) become `CTS0037`; a spent budget or a
+    // cancel stays as it is.
+    let refused = |e: Diagnostic| {
+        if e.code().as_str().starts_with("PLC") {
+            Diagnostic::new(
+                TRIAL_NOT_LEGAL,
+                format!(
+                    "the placement cannot be legalised for the trial tree: {} {}",
+                    e.code().as_str(),
+                    e.message
+                ),
+            )
+        } else {
+            e
+        }
+    };
+    let (model, _notes) = PlaceModel::build(snap, &ctx.env.job).map_err(refused)?;
+    if !model.objs.movable.iter().any(|&m| m) {
+        return Ok(snap.clone());
+    }
+    let (pos, orient, _) = {
+        let _p = ctx.env.live.phase("legalize");
+        sc_place::legalize(&model, &model.objs.at, Scope::All, &ctx.env.job).map_err(refused)?
+    };
+    let mut scratch = ctx.db.fork();
+    let mut t = scratch.begin();
+    for (i, src) in model.objs.src.iter().enumerate() {
+        if let (ObjSrc::Inst(inst), true) = (src, model.objs.movable[i]) {
+            t.place(*inst, pos[i], orient[i], PlaceStatus::Placed)?;
+        }
+    }
+    let _ = t.commit("cts.annotate");
+    Ok(scratch.snapshot())
+}
+
 /// The latency annotations of the design, or none.
 fn table_of(snap: &sc_db::Snapshot) -> LatencyAnnotations {
     snap.design
@@ -307,7 +360,7 @@ impl Command<Ctx> for AnnotateCmd {
             &[],
         )
         .with_description(
-            "Builds the clock trees of `cts.build` in memory, as far as its commit, and stores for each clock gate the clock arrival of the trial tree at it, in the table of latency annotations that the timer reads. The design is not edited and the placement need not be legal: the buffer a gate drives alone is planned on the free sites of the placement as it is, as in `cts.build`, on the sites of the rows with only fixed objects, blockages and the clock gates as obstacles, so no cell has to be legal. It runs the checks of `cts.build` first, with the same errors for the clock cells and settings; the note `CTS0009` of a rebuild is not raised, since nothing is taken out.\n\n\
+            "Builds the clock trees of `cts.build` in memory, as far as its commit, and stores for each clock gate the clock arrival of the trial tree at it, in the table of latency annotations that the timer reads. The design is not edited and the placement need not be legal: the trees are built on a legalised copy of the placement, the one `place.legalize` with scope `all` makes (without the weights of `place.lg.timing`), so the cells stand where legalisation puts them; the buffer a gate drives alone is planned on the free sites of that copy, as in `cts.build`, on the sites of the rows with only fixed objects, blockages and the clock gates as obstacles. A placement that is legal already gives the figures it gave before. A placement the legaliser refuses is `CTS0037`, with the code and the text of the legaliser, and nothing changes. It runs the checks of `cts.build` first, with the same errors for the clock cells and settings; the note `CTS0009` of a rebuild is not raised, since nothing is taken out.\n\n\
             The arrival at a gate input is the time from the clock source through the trees above it, from the figures of the build's delay model; the arrival at a register is the same through its gate. The value stored at the clock pin of each gate, for each clock that reaches it, both edges and early and late, is the latency the constraints give that pin (`set_clock_latency`, else 0) plus the arrival at the gate less the median arrival at the registers of that clock. A gate that drives nothing, and every gate of a clock with no register, get no entry. Registers, ports and virtual clocks get no entry: the ideal clock puts every register at the same time, so the difference is what a check at a gate needs, and a latency the user set stays in force. The entries are absolute and have the writer estimate. A run takes out every entry of that writer first and keeps those of other writers; it stores nothing at a key such an entry holds (note `CTS0036`), so a second run gives the same table.\n\n\
             The timer reads the table for ideal clocks only: once the design has a clock tree record the propagated latency wins, so a design with a record is refused (`CTS0034`) and nothing changes. A design with no clock, or none that reaches a clock gate, gets a note (`CTS0035`) and an empty estimate. The output has, for each clock with a gate, the number of gates, the smallest, median and largest value stored (rising edge, late) and the median arrival at the registers in the trial tree. The metrics are `cts.annotate.gates` and `cts.annotate.entries`. The result is the same at any thread count.",
         )
@@ -317,13 +370,13 @@ impl Command<Ctx> for AnnotateCmd {
             "APP1426",
             "CTS0001", "CTS0002", "CTS0003", "CTS0004", "CTS0005", "CTS0006", "CTS0007",
             "CTS0008", "CTS0010", "CTS0012", "CTS0014", "CTS0015", "CTS0018", "CTS0019",
-            "CTS0032", "CTS0034", "CTS0035", "CTS0036", "CTS0101", "CTR0001", "CTR0002",
+            "CTS0032", "CTS0034", "CTS0035", "CTS0036", "CTS0037", "CTS0101", "CTR0001", "CTR0002",
             "CTR0003", "CTR0005", "CTR0006", "CTR0007", "CTR0008", "CTR0009",
         ])
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["check"])
-        .with_optional_phases(&["build", "level"])
+        .with_optional_phases(&["legalize", "build", "level"])
         .with_summary(&["cts.annotate.gates", "cts.annotate.entries"])
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
@@ -351,6 +404,7 @@ impl Command<Ctx> for AnnotateCmd {
             cells,
             lim,
             adopted,
+            sources,
             timer,
             nothing,
             ..
@@ -376,14 +430,26 @@ impl Command<Ctx> for AnnotateCmd {
         if nothing {
             return no_gates(ctx, "the design has no clock tree, so no clock gate");
         }
-        let (Some(cells), Some(a)) = (cells, adopted) else {
+        let (Some(cells), Some(_)) = (cells, adopted) else {
             return Err(Diagnostic::new(
                 INTERNAL,
                 "the checks passed without cells or trees",
             ));
         };
         let others = other_writers(&snap);
-        let (entries, figures, kept) = trial(ctx, &snap, &a, &cells, timer, &lim, |_, t| {
+        // The trees of the record hold the places of the sinks, so they are traced again on the
+        // legal copy; the checks above ran on the placement as it is.
+        let legal = legalised(ctx, &snap)?;
+        let user = super::record_of(ctx).user_arc();
+        let a = sc_ctree::adopt_to_rebuild(&legal.design, &sources, user)
+            .map(|(a, _)| a)
+            .map_err(|e| {
+                Diagnostic::new(
+                    INTERNAL,
+                    format!("the trees on the legal copy: {}", e.message),
+                )
+            })?;
+        let (entries, figures, kept) = trial(ctx, &legal, &a, &cells, timer, &lim, |_, t| {
             Ok(estimate(&snap, &a, &t, &others))
         })?;
         if figures.is_empty() && kept == 0 {

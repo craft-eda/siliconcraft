@@ -274,7 +274,7 @@ A cheap tree for early clock power.
 ### Trial trees in placement
 
 <GuideSection id="trial-trees-in-placement">
-A tree built while the placement still changes, so that timing and repair see the early clock at the clock gates before the real tree exists. `cts.annotate` builds the trees of `cts.build` in memory, stops before the commit, and stores for each clock gate how much earlier or later than the registers the clock reaches it. The design is not edited and the placement need not be legal.
+A tree built while the placement still changes, so that timing and repair see the early clock at the clock gates before the real tree exists. `cts.annotate` builds the trees of `cts.build` in memory, stops before the commit, and stores for each clock gate how much earlier or later than the registers the clock reaches it. The design is not edited and the placement need not be legal: the trees are built on a legalised copy of it.
 
 ```
 cts.annotate -label annotate
