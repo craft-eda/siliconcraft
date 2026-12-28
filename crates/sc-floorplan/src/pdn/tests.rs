@@ -361,7 +361,10 @@ fn apply_build(db: &mut Db, plan: &BuildPlan) {
                 d.bottom,
                 d.cut,
                 d.top,
-                d.rects.clone(),
+                d.rects
+                    .iter()
+                    .map(|&(l, r)| sc_db::library::Shape::unmasked(l, r))
+                    .collect(),
                 d.params.as_ref(),
             )
             .unwrap(),
@@ -376,6 +379,7 @@ fn apply_build(db: &mut Db, plan: &BuildPlan) {
             DefRef::New(i) => ids[i],
         };
         t.add_via(Via {
+            mask: sc_core::mask::ViaMask::NONE,
             net: v.net,
             via: ViaRef::Design(def),
             at: v.at,
@@ -1048,6 +1052,7 @@ fn check_finds_unreached_pins_missing_vias_and_floating_shapes() {
     // A piece of VSS wiring on m3 that touches nothing.
     let vss = super::supply::top_net(&snap.design, top, "VSS").unwrap();
     t.add_seg(sc_db::Seg {
+        mask: None,
         net: vss,
         layer: LayerId::new(4),
         a: p(100, 100),
@@ -2013,11 +2018,11 @@ fn a_via_array_is_a_fixed_via_of_its_numbers() {
     assert_eq!(
         **t.rects.get(id),
         [
-            (m2, r(-135, -25, 135, 25)),
-            (m3, r(-125, -45, 125, 45)),
-            (v2, r(-125, -25, -75, 25)),
-            (v2, r(-25, -25, 25, 25)),
-            (v2, r(75, -25, 125, 25)),
+            Shape::unmasked(m2, r(-135, -25, 135, 25)),
+            Shape::unmasked(m3, r(-125, -45, 125, 45)),
+            Shape::unmasked(v2, r(-125, -25, -75, 25)),
+            Shape::unmasked(v2, r(-25, -25, 25, 25)),
+            Shape::unmasked(v2, r(75, -25, 125, 25)),
         ]
     );
     // Written and read by the shared definition: one row per crossing, one definition.
@@ -2083,6 +2088,7 @@ fn a_via_with_nothing_on_one_layer_is_flp0053() {
     let mut x = db.begin();
     // On the VSS rail at y 0, far from every strap of VSS: the upper metal touches nothing.
     x.add_via(Via {
+        mask: sc_core::mask::ViaMask::NONE,
         net: vss,
         via: ViaRef::Design(def),
         at: p(4000, 0),
@@ -2125,6 +2131,7 @@ fn vias_that_only_touch_each_other_are_flp0053_and_a_regular_via_is_not_checked(
         .map(sc_core::id::ViaDefId::new)
         .unwrap();
     let via = |at: Point, kind: RouteKind| Via {
+        mask: sc_core::mask::ViaMask::NONE,
         net: vss,
         via: ViaRef::Design(def),
         at,
@@ -2171,6 +2178,7 @@ fn vias_join_through_their_metal_not_their_origin() {
     let top = snap.design.top.unwrap();
     let vdd = super::supply::top_net(&snap.design, top, "VDD").unwrap();
     let seg = |layer: u32, a: Point, b: Point| sc_db::Seg {
+        mask: None,
         net: vdd,
         layer: LayerId::new(layer),
         a,
@@ -2187,7 +2195,10 @@ fn vias_join_through_their_metal_not_their_origin() {
         (LayerId::new(2), r(-100, -50, 100, 50)),
         (LayerId::new(4), r(-100, -50, 100, 50)),
         (LayerId::new(3), r(-25, -25, 25, 25)),
-    ];
+    ]
+    .into_iter()
+    .map(|(l, r)| sc_db::library::Shape::unmasked(l, r))
+    .collect();
     let mut t = db.begin();
     let def = t
         .add_via_def(
@@ -2202,6 +2213,7 @@ fn vias_join_through_their_metal_not_their_origin() {
     t.add_seg(seg(2, p(0, 0), p(100, 0))).unwrap();
     t.add_seg(seg(4, p(400, 0), p(800, 0))).unwrap();
     let via = |at: Point| Via {
+        mask: sc_core::mask::ViaMask::NONE,
         net: vdd,
         via: ViaRef::Design(def),
         at,

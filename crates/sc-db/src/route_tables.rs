@@ -8,8 +8,11 @@ use std::sync::Arc;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{GcellGridId, LayerId, NameId, NetId, ViaDefId, ViaId};
 
+use sc_core::mask::{Mask, ViaMask};
+
 use crate::column::Column;
 use crate::error::{DbError, ShapeRule};
+use crate::library::Shape;
 use crate::tables::TrackDir;
 
 /// Whether a route shape is regular wiring (DEF `NETS`) or special wiring (DEF `SPECIALNETS`).
@@ -153,6 +156,9 @@ pub struct Seg {
     pub shape: RouteShape,
     /// What the row describes.
     pub form: SegForm,
+    /// The mask of the shape (DEF `MASK maskNum`); `None` for no mask. A virtual connection has
+    /// none.
+    pub mask: Mask,
 }
 
 impl Seg {
@@ -171,6 +177,7 @@ impl Seg {
             status: RouteStatus::Routed,
             shape: RouteShape::None,
             form: SegForm::Path,
+            mask: None,
         }
     }
 }
@@ -253,6 +260,9 @@ pub struct Via {
     pub status: RouteStatus,
     /// The special wiring shape.
     pub shape: RouteShape,
+    /// The masks of the shapes on the three layers (DEF `MASK viaMaskNum`). They hold for this
+    /// via whatever the masks of its definition are.
+    pub mask: ViaMask,
 }
 
 /// Via instances: one row per via of the routing.
@@ -272,6 +282,8 @@ pub struct ViaTable {
     pub status: Column<RouteStatus>,
     /// The special wiring shape.
     pub shape: Column<RouteShape>,
+    /// The masks on the three layers.
+    pub mask: Column<ViaMask>,
     /// False for deleted rows.
     pub alive: Column<bool>,
 }
@@ -297,6 +309,7 @@ impl ViaTable {
         self.kind.push(v.kind);
         self.status.push(v.status);
         self.shape.push(v.shape);
+        self.mask.push(v.mask);
         self.alive.push(true);
         id
     }
@@ -310,6 +323,7 @@ impl ViaTable {
             kind: RouteKind::Regular,
             status: RouteStatus::Routed,
             shape: RouteShape::None,
+            mask: ViaMask::NONE,
         });
         self.kill(id);
         id
@@ -337,6 +351,7 @@ impl ViaTable {
             kind: *self.kind.get(i),
             status: *self.status.get(i),
             shape: *self.shape.get(i),
+            mask: *self.mask.get(i),
         }
     }
 }
@@ -380,8 +395,8 @@ pub struct ViaDef {
     pub cut: LayerId,
     /// The upper layer.
     pub top: LayerId,
-    /// The rectangles of a fixed via; empty for a generated one.
-    pub rects: Arc<[(LayerId, Rect)]>,
+    /// The rectangles of a fixed via with their masks; empty for a generated one.
+    pub rects: Arc<[Shape]>,
     /// The parameters of a generated via; `None` for a fixed one.
     pub params: Option<ViaDefParams>,
 }
@@ -414,7 +429,7 @@ pub struct ViaDefTable {
     /// The upper layer.
     pub top: Column<LayerId>,
     /// The rectangles of a fixed via, relative to its origin.
-    pub rects: Column<Arc<[(LayerId, Rect)]>>,
+    pub rects: Column<Arc<[Shape]>>,
     /// True for a generated via, whose parameters are in the parameter columns.
     pub generated: Column<bool>,
     /// The parameters; zero values (the canonical `NO_PARAMS`) for a fixed via.
@@ -428,21 +443,12 @@ impl ViaDefTable {
     /// the parameters of a generated via give. `None` for a dead row or a definition without
     /// rectangles (a cut pattern, an odd cut array).
     #[must_use]
-    pub fn shapes_of(&self, i: u32) -> Option<Vec<crate::library::Shape>> {
+    pub fn shapes_of(&self, i: u32) -> Option<Vec<Shape>> {
         if !*self.alive.get(i) {
             return None;
         }
         if !*self.generated.get(i) {
-            let r: Vec<crate::library::Shape> = self
-                .rects
-                .get(i)
-                .iter()
-                .map(|&(layer, rect)| crate::library::Shape {
-                    mask: None,
-                    layer,
-                    rect,
-                })
-                .collect();
+            let r = self.rects.get(i).to_vec();
             return (!r.is_empty()).then_some(r);
         }
         let p = *self.params.get(i);
@@ -679,6 +685,13 @@ pub enum RouteRule {
     /// Regular wiring has a special wiring shape.
     #[error("regular wiring has a special wiring shape")]
     RegularShape,
+    /// A virtual connection has a mask.
+    #[error("virtual connection has a mask")]
+    VirtualMask,
+    /// A rectangle of a via definition has the mask number 0, or some of its cuts have a mask
+    /// and others have none.
+    #[error("via definition has the mask 0, or masks on some of its cuts only")]
+    ViaDefMask,
     /// A gcell grid pattern has no line or a step below 1.
     #[error("gcell grid pattern has a count below 1 or a step below 1")]
     GcellGrid,
@@ -717,6 +730,9 @@ pub(crate) fn check_seg(s: &Seg) -> Result<(), DbError> {
             if s.form == SegForm::Rect && (s.a.x > s.b.x || s.a.y > s.b.y) {
                 return route(RouteRule::InvertedRect);
             }
+            if s.form == SegForm::Virtual && s.mask.is_some() {
+                return route(RouteRule::VirtualMask);
+            }
         }
     }
     Ok(())
@@ -730,12 +746,22 @@ pub(crate) fn check_via(v: &Via) -> Result<(), DbError> {
     Ok(())
 }
 
+/// True when some of the `shapes` of a fixed via on its layer `cut` have a mask and others have
+/// none. The reference has the cuts of a fixed via all with a mask or all without one (LEF/DEF
+/// 6.0, Vias).
+#[must_use]
+pub fn part_masked(cut: LayerId, shapes: &[Shape]) -> bool {
+    let mut cuts = shapes.iter().filter(|s| s.layer == cut);
+    let first = cuts.next().map(|s| s.mask.is_some());
+    cuts.any(|s| Some(s.mask.is_some()) != first)
+}
+
 /// The checks of a via definition row that do not need the other rows.
 pub(crate) fn check_via_def(v: &ViaDef) -> Result<(), DbError> {
     use crate::tables::NO_LAYER;
     let layers = [v.bottom, v.cut, v.top]
         .into_iter()
-        .chain(v.rects.iter().map(|(l, _)| *l));
+        .chain(v.rects.iter().map(|s| s.layer));
     for l in layers {
         if l.raw() == NO_LAYER {
             return Err(DbError::BadShape(ShapeRule::ReservedLayer));
@@ -743,9 +769,12 @@ pub(crate) fn check_via_def(v: &ViaDef) -> Result<(), DbError> {
     }
     if v.rects
         .iter()
-        .any(|(_, r)| r.lo.x > r.hi.x || r.lo.y > r.hi.y)
+        .any(|s| s.rect.lo.x > s.rect.hi.x || s.rect.lo.y > s.rect.hi.y)
     {
         return Err(DbError::BadRoute(RouteRule::InvertedRect));
+    }
+    if v.rects.iter().any(|s| s.mask == Some(0)) || part_masked(v.cut, &v.rects) {
+        return Err(DbError::BadRoute(RouteRule::ViaDefMask));
     }
     match &v.params {
         Some(p) if p.rows == 0 || p.cols == 0 || !v.rects.is_empty() => {
@@ -772,12 +801,16 @@ mod tests {
         Point { x, y }
     }
 
-    fn fixed_rect() -> Vec<(LayerId, Rect)> {
-        vec![(LayerId::new(1), Rect::new(p(-1, -1), p(1, 1)))]
+    fn fixed_rect() -> Vec<Shape> {
+        vec![Shape::unmasked(
+            LayerId::new(1),
+            Rect::new(p(-1, -1), p(1, 1)),
+        )]
     }
 
     fn via(net: NetId, via: ViaRef) -> Via {
         Via {
+            mask: sc_core::mask::ViaMask::NONE,
             net,
             via,
             at: p(5, 5),

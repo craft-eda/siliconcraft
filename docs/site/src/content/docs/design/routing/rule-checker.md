@@ -87,7 +87,7 @@ An owner is a net, the obstructions of an instance, a routing blockage, an uncon
 
 **Decision: stricter where the reference is silent.** Besides the direction rule above, the edge length condition of the two `PARALLELRUNLENGTH` directions [@lefdef58nov24, p. 849] is not implemented: it takes the first column, and spacings do not decrease along a row, so ignoring it asks for no less. The reference checker has no check of these tables to compare with. Revisit when: a library's own checker or a reference result shows a pair that is legal and reported.
 
-A table with `SAMEMASK` or `MASK` is not checked, because shapes have no mask here.
+A table with `SAMEMASK` or `MASK` is not checked, because the checker does not read the masks of shapes.
 
 **Decision: the worst cases of a span length table are computed once, and the facing edges are looked up only for a pair that is too close.** A query with an unknown span length reads them from `Tables`, per `EXCEPTEOL`, column and row of the known shape, and does not go over the rows; the answers are the same (`the_query_reads_the_tables_as_a_naive_reading_does`). The checker first asks with unknown edges, which ask for no less, and then looks up the edge at the point of a side nearest to the other shape, which keeps the query inside the local engine of its window.
 

@@ -754,6 +754,7 @@ fn rail_pins(
 /// A rectangle of special wiring.
 fn rect_seg(net: NetId, layer: u32, r: Rect, shape: RouteShape) -> Seg {
     Seg {
+        mask: None,
         net,
         layer: LayerId::new(layer),
         a: r.lo,
@@ -777,6 +778,7 @@ pub(super) fn path(
     shape: RouteShape,
 ) -> Seg {
     Seg {
+        mask: None,
         net,
         layer: LayerId::new(layer),
         a,
@@ -2171,7 +2173,10 @@ fn resolve_def(
                             && p.offset_top == q.offset_top
                             && p.pattern.is_none()
                     }
-                    (None, None) => *row.rects == *want.rects,
+                    (None, None) => row.rects.iter().copied().eq(want
+                        .rects
+                        .iter()
+                        .map(|&(l, r)| sc_db::library::Shape::unmasked(l, r))),
                     _ => false,
                 };
                 if same_params

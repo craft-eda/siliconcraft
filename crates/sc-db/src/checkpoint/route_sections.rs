@@ -2,10 +2,12 @@
 //! via definitions with their rectangle pool, and the gcell grid.
 
 use std::collections::HashSet;
+use std::num::NonZeroU8;
 use std::sync::Arc;
 
 use sc_core::geom::{Point, Rect};
 use sc_core::id::{LayerId, NameId, NetId, ViaDefId};
+use sc_core::mask::ViaMask;
 use sc_core::names::NameLookup;
 
 use super::{
@@ -17,6 +19,7 @@ use crate::checkpoint::format::ElemKind;
 use crate::checkpoint::reader::Reader;
 use crate::column::Column;
 use crate::design::Design;
+use crate::library::Shape;
 use crate::route_tables::{
     GcellGridTable, ViaDef, ViaDefParams, ViaDefTable, ViaRef, ViaTable, check_gcell, check_seg,
     check_via_def, codes,
@@ -41,7 +44,7 @@ pub(super) fn route_sections(d: &Design) -> Vec<RawSection<'_>> {
         col(name, I32x2, &defs.params, move |c| mapped(c, f))
     };
     // The rectangles of all definitions, in definition order.
-    let pool = |f: fn(&(LayerId, Rect)) -> Vec<u8>| -> Vec<u8> {
+    let pool = |f: fn(&Shape) -> Vec<u8>| -> Vec<u8> {
         (0..defs.len())
             .flat_map(|i| defs.rects.get(i).iter().flat_map(f).collect::<Vec<u8>>())
             .collect()
@@ -54,6 +57,9 @@ pub(super) fn route_sections(d: &Design) -> Vec<RawSection<'_>> {
         }),
         col("segs.kind", U8, &segs.kind, |c| {
             mapped(c, |k| codes::kind(*k))
+        }),
+        col("segs.mask", U8, &segs.mask, |c| {
+            mapped(c, |m| m.map_or(0, NonZeroU8::get))
         }),
         col("segs.shape", U8, &segs.shape, |c| {
             mapped(c, |s| codes::shape(*s))
@@ -75,6 +81,7 @@ pub(super) fn route_sections(d: &Design) -> Vec<RawSection<'_>> {
         col("vias.kind", U8, &vias.kind, |c| {
             mapped(c, |k| codes::kind(*k))
         }),
+        col("vias.mask", U32, &vias.mask, |c| mapped(c, |m| m.bits())),
         col("vias.net", U32, &vias.net, |c| mapped(c, |n| n.raw())),
         col("vias.orient", U8, &vias.orient, |c| {
             mapped(c, |o| orient_code(*o))
@@ -119,13 +126,18 @@ pub(super) fn route_sections(d: &Design) -> Vec<RawSection<'_>> {
         owned(
             "via_def_rects.hi",
             I32x2,
-            pool(|(_, r)| le(&[[r.hi.x, r.hi.y]])),
+            pool(|s| le(&[[s.rect.hi.x, s.rect.hi.y]])),
         ),
-        owned("via_def_rects.layer", U32, pool(|(l, _)| le(&[l.raw()]))),
+        owned("via_def_rects.layer", U32, pool(|s| le(&[s.layer.raw()]))),
         owned(
             "via_def_rects.lo",
             I32x2,
-            pool(|(_, r)| le(&[[r.lo.x, r.lo.y]])),
+            pool(|s| le(&[[s.rect.lo.x, s.rect.lo.y]])),
+        ),
+        owned(
+            "via_def_rects.mask",
+            U32,
+            pool(|s| le(&[s.mask.unwrap_or(0)])),
         ),
         col("gcell_grid.alive", U8, &grid.alive, alive),
         col("gcell_grid.axis", U8, &grid.axis, |c| {
@@ -153,6 +165,7 @@ pub(super) fn load_seg_columns(r: &Reader, segs: &mut SegTable) -> Result<(), Ch
     segs.status = load(r, "segs.status", codes::status_from)?;
     segs.shape = load(r, "segs.shape", codes::shape_from)?;
     segs.form = load(r, "segs.form", codes::form_from)?;
+    segs.mask = load(r, "segs.mask", |v: u8| Some(NonZeroU8::new(v)))?;
     table_len(&[
         ("segs.net", segs.net.len()),
         ("segs.ext_a", segs.ext_a.len()),
@@ -161,6 +174,7 @@ pub(super) fn load_seg_columns(r: &Reader, segs: &mut SegTable) -> Result<(), Ch
         ("segs.status", segs.status.len()),
         ("segs.shape", segs.shape.len()),
         ("segs.form", segs.form.len()),
+        ("segs.mask", segs.mask.len()),
     ])?;
     Ok(())
 }
@@ -192,6 +206,7 @@ pub(super) fn load_route(r: &Reader, names: u32) -> Result<Route, CheckpointErro
         kind: load(r, "vias.kind", codes::kind_from)?,
         status: load(r, "vias.status", codes::status_from)?,
         shape: load(r, "vias.shape", codes::shape_from)?,
+        mask: load(r, "vias.mask", ViaMask::from_bits)?,
         alive: alive("vias.alive")?,
     };
     table_len(&[
@@ -202,6 +217,7 @@ pub(super) fn load_route(r: &Reader, names: u32) -> Result<Route, CheckpointErro
         ("vias.kind", vias.kind.len()),
         ("vias.status", vias.status.len()),
         ("vias.shape", vias.shape.len()),
+        ("vias.mask", vias.mask.len()),
         ("vias.alive", vias.alive.len()),
     ])?;
     let name = |section: &str| load(r, section, |v: u32| (v < names).then_some(NameId::new(v)));
@@ -262,10 +278,14 @@ pub(super) fn load_route(r: &Reader, names: u32) -> Result<Route, CheckpointErro
     let pool_layer = layer("via_def_rects.layer")?;
     let pool_lo = pts("via_def_rects.lo")?;
     let pool_hi = pts("via_def_rects.hi")?;
+    let pool_mask = load(r, "via_def_rects.mask", |v: u32| {
+        Some((v != 0).then_some(v))
+    })?;
     let pool_len = table_len(&[
         ("via_def_rects.layer", pool_layer.len()),
         ("via_def_rects.lo", pool_lo.len()),
         ("via_def_rects.hi", pool_hi.len()),
+        ("via_def_rects.mask", pool_mask.len()),
     ])?;
     let mut rects = Column::new();
     let mut at: u32 = 0;
@@ -274,15 +294,14 @@ pub(super) fn load_route(r: &Reader, names: u32) -> Result<Route, CheckpointErro
             .checked_add(*counts.get(i))
             .filter(|&e| e <= pool_len)
             .ok_or_else(|| bad("via_defs.rect_count", "runs past the rectangle pool"))?;
-        let list: Vec<(LayerId, Rect)> = (at..end)
-            .map(|k| {
-                (
-                    *pool_layer.get(k),
-                    Rect {
-                        lo: *pool_lo.get(k),
-                        hi: *pool_hi.get(k),
-                    },
-                )
+        let list: Vec<Shape> = (at..end)
+            .map(|k| Shape {
+                layer: *pool_layer.get(k),
+                rect: Rect {
+                    lo: *pool_lo.get(k),
+                    hi: *pool_hi.get(k),
+                },
+                mask: *pool_mask.get(k),
             })
             .collect();
         rects.push(Arc::from(list));
@@ -423,7 +442,7 @@ pub(super) fn check_route_lib_refs(
 ) -> Result<(), CheckpointError> {
     let t = &d.via_defs;
     for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
-        let rects = t.rects.get(i).iter().map(|(l, _)| *l);
+        let rects = t.rects.get(i).iter().map(|s| s.layer);
         for l in [*t.bottom.get(i), *t.cut.get(i), *t.top.get(i)]
             .into_iter()
             .chain(rects)

@@ -4,6 +4,8 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use sc_core::mask::{Mask, ViaMask};
+
 use super::{Bad, Class, Cur, Flow, Halt, Reader, bad, dup, group_span, short, split, unescape};
 use crate::codes::{DEF0013, DEF0015, DEF0016};
 use crate::constructs;
@@ -70,6 +72,8 @@ struct Special {
     once: Option<WireStatus>,
     /// The `SHAPE` of the next item.
     shape: Option<&'static str>,
+    /// The number of `+ MASK` for the next `RECT` or `VIA`.
+    mask: Option<Tok>,
     /// True while the last wire is a path that a `+ SHAPE` group or a `NEW` may continue.
     open: bool,
 }
@@ -78,6 +82,53 @@ struct Special {
 fn piece_span(toks: &[Tok], k: Tok) -> Span {
     let (a, b) = (toks.first().unwrap_or(&k), toks.last().unwrap_or(&k));
     Span::from_range(a.start, b.end)
+}
+
+/// The mask of the shape that follows `MASK maskNum`: a positive number.
+fn mask_of(c: &Cur<'_>, given: Option<Tok>) -> Result<Mask, Bad> {
+    given
+        .map(|t| {
+            std::str::from_utf8(c.text(t))
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| {
+                    bad(
+                        format!(
+                            "expected a mask number from 1 to 255, found `{}`",
+                            short(c.text(t))
+                        ),
+                        t.span(),
+                    )
+                })
+        })
+        .transpose()
+}
+
+/// The masks of the via that follows `MASK viaMaskNum`.
+fn via_mask_of(c: &Cur<'_>, given: Option<Tok>) -> Result<ViaMask, Bad> {
+    let Some(t) = given else {
+        return Ok(ViaMask::NONE);
+    };
+    std::str::from_utf8(c.text(t))
+        .ok()
+        .and_then(ViaMask::from_hex)
+        .ok_or_else(|| {
+            bad(
+                format!(
+                    "expected the three hexadecimal mask digits of a via, found `{}`",
+                    short(c.text(t))
+                ),
+                t.span(),
+            )
+        })
+}
+
+/// The error of a `MASK` without a shape after it.
+fn stray_mask(t: Tok) -> Bad {
+    bad(
+        "`MASK` needs a wire, a rectangle or a via after it",
+        t.span(),
+    )
 }
 
 impl Reader<'_> {
@@ -143,8 +194,15 @@ impl Reader<'_> {
             }),
             _ => None,
         };
+        // The number of a `MASK` for the next wire, `RECT` or via.
+        let mut mask: Option<Tok> = None;
         while let Some(t) = c.peek() {
             let w = c.text(t);
+            if let Some(m) = mask
+                && matches!(w, b"NEW" | b"VIRTUAL" | b"MASK")
+            {
+                return Err(stray_mask(m));
+            }
             let item = match w {
                 b"(" => {
                     let (at, ext, span) = Self::wire_point(c, last, true)?;
@@ -171,8 +229,19 @@ impl Reader<'_> {
                             span,
                         });
                     }
+                    if last.is_none()
+                        && let Some(m) = mask
+                    {
+                        return Err(bad("`MASK` needs a point before it", m.span()));
+                    }
                     last = Some(at);
-                    WireItem::Point { at, ext, span }
+                    let mask = mask_of(c, mask.take())?;
+                    WireItem::Point {
+                        at,
+                        ext,
+                        mask,
+                        span,
+                    }
                 }
                 b"NEW" => {
                     c.next();
@@ -200,6 +269,10 @@ impl Reader<'_> {
                     let kw = std::str::from_utf8(w).unwrap_or_default();
                     match self.classify(ctx, kw, t.span()) {
                         Class::Supported => match w {
+                            b"MASK" => {
+                                mask = Some(c.word("a mask number")?);
+                                continue;
+                            }
                             b"WIDTH" => WireItem::Width(c.int("the wire width")?),
                             b"TAPER" => WireItem::Taper(None),
                             b"TAPERRULE" => {
@@ -218,6 +291,7 @@ impl Reader<'_> {
                                 WireItem::Rect(
                                     Pt { x: x1, y: y1 },
                                     Pt { x: x2, y: y2 },
+                                    mask_of(c, mask.take())?,
                                     Span::from_range(open.start, close.end),
                                 )
                             }
@@ -282,12 +356,16 @@ impl Reader<'_> {
                         name,
                         orient,
                         array,
+                        mask: via_mask_of(c, mask.take())?,
                     }
                 }
             };
             if let Some(Wire::Path { items, .. }) = wires.last_mut() {
                 items.push(item);
             }
+        }
+        if let Some(m) = mask {
+            return Err(stray_mask(m));
         }
         fit(wires);
         // A path of one point and nothing else has zero length.
@@ -405,6 +483,7 @@ impl Reader<'_> {
             path_status: WireStatus::Routed,
             once: None,
             shape: None,
+            mask: None,
             open: false,
         };
         // True after an error in a group: its further paths are not read.
@@ -442,6 +521,10 @@ impl Reader<'_> {
             };
             failed |= !ok;
             skip = !ok;
+        }
+        if let Some(m) = st.mask.filter(|_| !failed) {
+            self.report(stray_mask(m));
+            failed = true;
         }
         let Some(name) = name.filter(|_| !failed) else {
             return Ok(());
@@ -529,7 +612,19 @@ impl Reader<'_> {
 
     /// One supported option group of special wiring.
     fn special_group(&mut self, kw: &str, c: &mut Cur<'_>, st: &mut Special) -> Result<(), Bad> {
+        if let Some(m) = st.mask
+            && !matches!(kw, "SHAPE" | "RECT" | "VIA")
+            // A status without a path belongs to the next shape, as the mask does.
+            && (kw == "MASK" || c.peek().is_some())
+        {
+            return Err(stray_mask(m));
+        }
         match kw {
+            "MASK" => {
+                st.mask = Some(c.word("a mask number")?);
+                c.finish()?;
+                st.open = false;
+            }
             "COVER" | "FIXED" | "ROUTED" => {
                 let status = status_of(kw.as_bytes()).unwrap_or(WireStatus::Routed);
                 if c.peek().is_none() {
@@ -574,6 +669,7 @@ impl Reader<'_> {
                     layer,
                     corners: (a, b),
                     shape: st.shape.take(),
+                    mask: mask_of(c, st.mask.take())?,
                 });
                 st.open = false;
             }
@@ -601,6 +697,7 @@ impl Reader<'_> {
                     orient,
                     at,
                     shape: st.shape.take(),
+                    mask: via_mask_of(c, st.mask.take())?,
                 });
                 st.open = false;
             }
@@ -631,9 +728,17 @@ impl Reader<'_> {
             rule: None,
         };
         let mut failed = false;
-        for g in &groups {
+        let mut groups = groups.into_iter().peekable();
+        while let Some(mut g) = groups.next() {
             let kw = self.kw(toks[g.start]);
-            let gspan = group_span(&toks, g);
+            // `RECT layerName + MASK maskNum pt pt` is one option.
+            if kw == "RECT"
+                && let Some(m) = groups.next_if(|m| self.kw(toks[m.start]) == "MASK")
+            {
+                self.classify("VIAS", "MASK", toks[m.start].span());
+                g.end = m.end;
+            }
+            let gspan = group_span(&toks, &g);
             match self.classify("VIAS", &kw, gspan) {
                 Class::Supported => {
                     let mut gc = Cur::new(src, &toks[g.range()], gspan);
@@ -685,11 +790,25 @@ impl Reader<'_> {
         };
         if kw == "RECT" {
             let layer = c.name("a layer name")?;
+            let mask = if c.at("+") {
+                c.next();
+                c.expect("MASK")?;
+                let t = c.word("a mask number")?;
+                mask_of(c, Some(t))?
+            } else {
+                None
+            };
             let a = c.point()?;
             let b = c.point()?;
             c.finish()?;
-            via.rects.push((layer, a, b));
+            via.rects.push((layer, mask, a, b));
             return Ok(());
+        }
+        if kw == "MASK" {
+            return Err(bad(
+                "`MASK` needs `+ RECT layerName` before it",
+                c.end_span(),
+            ));
         }
         if kw == "VIARULE" {
             let rule = c.name("a via rule name")?;

@@ -314,6 +314,7 @@ pub fn node_at(rc: &sc_db::RcNet, layer: LayerId, p: Point) -> usize {
 /// A regular via of the library via (m1 to m2) at `at`.
 pub fn via_at(net: NetId, at: Point) -> sc_db::Via {
     sc_db::Via {
+        mask: sc_core::mask::ViaMask::NONE,
         net,
         via: sc_db::ViaRef::Lib(0),
         at,

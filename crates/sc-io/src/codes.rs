@@ -103,6 +103,10 @@ pub const DEF0149: Code = Code::note("DEF0149");
 pub const DEF0150: Code = Code::error("DEF0150");
 /// A fixed via of the file has other shapes than the library via of its name (warning, folded).
 pub const DEF0151: Code = Code::warning("DEF0151");
+/// A `MASK` of a wire, a rectangle or a via is above the mask count of its layer.
+pub const DEF0152: Code = Code::error("DEF0152");
+/// A fixed via of the file has a mask on some of its cuts only.
+pub const DEF0153: Code = Code::error("DEF0153");
 
 /// A DEF `VIAS` entry that the database cannot hold.
 pub const DEF0139: Code = Code::error("DEF0139");
@@ -772,7 +776,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DEF0151,
         summary: "DEF via with other shapes than the library via of its name",
-        explanation: "A fixed via of `VIAS` has the name of a via of the technology LEF and other shapes. The name of a fixed via must mean the same via in all LEF and DEF files of a design (LEF/DEF 6.0, Vias), so one of the two files is from another version of the technology, or the tool that wrote the DEF changed the via. The file is read: its wiring uses the via of the file, with the shapes that the file gives, and the via of the library set stays as it is for the tools that use it. A library via without known shapes counts as different. A generated via (`+ VIARULE`) has a name that is local to its file, so it does not give this warning. Check that the DEF and the technology LEF belong together. One warning, with a count; the message names the first via. Severity: warning.",
+        explanation: "A fixed via of `VIAS` has the name of a via of the technology LEF and other shapes. The name of a fixed via must mean the same via in all LEF and DEF files of a design (LEF/DEF 6.0, Vias), so one of the two files is from another version of the technology, or the tool that wrote the DEF changed the via. The file is read: its wiring uses the via of the file, with the shapes that the file gives, and the via of the library set stays as it is for the tools that use it. A library via without known shapes counts as different; other masks alone do not. A generated via (`+ VIARULE`) has a name that is local to its file, so it does not give this warning. Check that the DEF and the technology LEF belong together. One warning, with a count; the message names the first via. Severity: warning.",
+    },
+    CodeInfo {
+        code: DEF0152,
+        summary: "DEF mask above the mask count of its layer",
+        explanation: "A wire, a rectangle or a via of the wiring, or a rectangle of a `VIAS` entry, has a `MASK` above the number of masks of its layer. A layer has the number of masks of its `MASK` statement in the technology LEF, and one mask without the statement. The three digits of the `MASK` of a via are for its top, its cut and its bottom layer (LEF/DEF 6.0, Regular Wiring Statement). The message names the mask, the layer and its count. Read the DEF with the technology LEF it was made with. Severity: error.",
+    },
+    CodeInfo {
+        code: DEF0153,
+        summary: "DEF fixed via with masks on some cuts only",
+        explanation: "A fixed via of `VIAS` gives a `MASK` to some of its cut rectangles and none to others. The cuts of a fixed via are all with a mask or all without one (LEF/DEF 6.0, Vias). The message names the via. The same fault in the technology LEF is `LB0172`. Severity: error.",
     },
     CodeInfo {
         code: DEF0139,
@@ -1326,6 +1340,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 153);
+        assert_eq!(CODES.len(), 155);
     }
 }

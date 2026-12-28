@@ -1355,7 +1355,7 @@ pub(in crate::def) mod tests {
     /// (class `CoreWelltap`, a supply pin).
     pub(in crate::def) fn libs() -> LibSet {
         let layer = |n: &str| Layer {
-            masks: None,
+            masks: Some(2),
             name: n.to_owned(),
             kind: LayerKind::Routing,
             direction: Some(Direction::Horizontal),

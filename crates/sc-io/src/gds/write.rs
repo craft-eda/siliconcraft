@@ -883,7 +883,7 @@ fn design_via(d: &Design, i: u32, map: &[Result<LayerType, Diagnostic>]) -> ViaI
             t.rects
                 .get(i)
                 .iter()
-                .map(|&(l, r)| (l.index(), r))
+                .map(|s| (s.layer.index(), s.rect))
                 .collect(),
         )
     };

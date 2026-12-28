@@ -17,6 +17,7 @@ pub mod fuzzy;
 pub mod geom;
 pub mod hier_name;
 pub mod id;
+pub mod mask;
 pub mod names;
 pub mod panic;
 pub mod rc;

@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 
 use sc_core::geom::{Orient, Point};
 use sc_core::id::{NetId, SegId, ViaId};
+use sc_core::mask::{Mask, ViaMask};
 use sc_core::names::NameLookup;
 use sc_db::{RouteKind, RouteStatus, SegForm, TrackDir, ViaRef};
 
@@ -37,6 +38,20 @@ fn point(p: Point, ext: Option<i32>) -> String {
     match ext {
         Some(e) => format!("( {} {} {e} )", p.x, p.y),
         None => corner(p),
+    }
+}
+
+/// `MASK n ` before the shape or point it is for, or nothing.
+fn mask(m: Mask) -> String {
+    m.map_or(String::new(), |m| format!("MASK {m} "))
+}
+
+/// `MASK viaMaskNum ` before the via name, or nothing.
+fn via_mask(m: ViaMask) -> String {
+    if m.is_none() {
+        String::new()
+    } else {
+        format!("MASK {m} ")
     }
 }
 
@@ -160,16 +175,18 @@ impl Writer<'_> {
                     };
                     let _ = write!(
                         out,
-                        "\n   + {st} {layer} {}{width} {}",
+                        "\n   + {st} {layer} {}{width} {}{}",
                         point(r.a, r.ext_a),
+                        mask(r.mask),
                         point(r.b, r.ext_b)
                     );
                 }
                 SegForm::Rect => {
                     let _ = write!(
                         out,
-                        "\n   + {st} {layer} {} RECT ( 0 0 {} {} )",
+                        "\n   + {st} {layer} {} {}RECT ( 0 0 {} {} )",
                         corner(r.a),
+                        mask(r.mask),
                         i64::from(r.b.x) - i64::from(r.a.x),
                         i64::from(r.b.y) - i64::from(r.a.y)
                     );
@@ -199,9 +216,10 @@ impl Writer<'_> {
             let layer = self.layer_name(bottom, "a via", Pos::Wire)?;
             let _ = write!(
                 out,
-                "\n   + {} {layer} {} {name}{}",
+                "\n   + {} {layer} {} {}{name}{}",
                 status(r.status),
                 corner(r.at),
+                via_mask(r.mask),
                 Self::orient_suffix(r.orient)
             );
         }
@@ -232,16 +250,22 @@ impl Writer<'_> {
             };
             let _ = write!(
                 line,
-                "{start} {layer} {width}{shape} {} {name}{}",
+                "{start} {layer} {width}{shape} {} {}{name}{}",
                 corner(r.at),
+                via_mask(r.mask),
                 Self::orient_suffix(r.orient)
             );
             return Ok(Some(r.status));
         }
         let _ = write!(
             line,
-            "\n   + {}{shape} + VIA {name}{} {}",
+            "\n   + {}{shape} + {}VIA {name}{} {}",
             status(r.status),
+            if r.mask.is_none() {
+                String::new()
+            } else {
+                format!("MASK {} + ", r.mask)
+            },
             Self::orient_suffix(r.orient),
             corner(r.at)
         );
@@ -324,16 +348,18 @@ impl Writer<'_> {
                     SegForm::Path => {
                         let _ = write!(
                             line,
-                            "\n   + {st} {layer} {}{shape} {} {}",
+                            "\n   + {st} {layer} {}{shape} {} {}{}",
                             r.width,
                             point(r.a, r.ext_a),
+                            mask(r.mask),
                             point(r.b, r.ext_b)
                         );
                     }
                     _ => {
                         let _ = write!(
                             line,
-                            "\n   + {st}{shape} + RECT {layer} {}",
+                            "\n   + {st}{shape}{} + RECT {layer} {}",
+                            r.mask.map_or(String::new(), |m| format!(" + MASK {m}")),
                             rect_text(sc_core::geom::Rect { lo: r.a, hi: r.b })
                         );
                     }
@@ -401,18 +427,16 @@ impl Writer<'_> {
             .collect();
         for i in (0..t.len()).filter(|&i| *t.alive.get(i)) {
             let def = t.row(sc_core::id::ViaDefId::new(i));
-            if let Some(l) = used.get(d.name(def.name)) {
-                let shapes: Vec<_> = t.shapes_of(i).unwrap_or_default();
-                let rects: Vec<_> = shapes.iter().map(|s| (s.layer, s.rect)).collect();
-                if !same_shapes(&l.shapes, &rects) {
-                    return fail(
-                        DEF0226,
-                        format!(
-                            "the routing uses the library via `{}`, and the design has a via definition of that name with other shapes",
-                            l.name
-                        ),
-                    );
-                }
+            if let Some(l) = used.get(d.name(def.name))
+                && !same_shapes(&l.shapes, &t.shapes_of(i).unwrap_or_default())
+            {
+                return fail(
+                    DEF0226,
+                    format!(
+                        "the routing uses the library via `{}`, and the design has a via definition of that name with other shapes",
+                        l.name
+                    ),
+                );
             }
             let mut line = format!(" - {}", escape(d.name(def.name), "via", Pos::Plain)?);
             match def.params {
@@ -458,9 +482,11 @@ impl Writer<'_> {
                             format!("via `{}` has no rectangle", d.name(def.name)),
                         );
                     }
-                    for (l, r) in def.rects.iter() {
-                        let layer = self.layer_name(l.raw(), "a via definition", Pos::Plain)?;
-                        let _ = write!(line, "\n   + RECT {layer} {}", rect_text(*r));
+                    for s in def.rects.iter() {
+                        let layer =
+                            self.layer_name(s.layer.raw(), "a via definition", Pos::Plain)?;
+                        let mask = s.mask.map_or(String::new(), |m| format!("+ MASK {m} "));
+                        let _ = write!(line, "\n   + RECT {layer} {mask}{}", rect_text(s.rect));
                     }
                 }
             }

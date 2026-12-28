@@ -10,16 +10,19 @@ use std::ops::Range;
 
 use sc_core::geom::{Orient, Point, Rect};
 use sc_core::id::{LayerId, NetId};
+use sc_core::mask::{Mask, ViaMask};
 use sc_db::library::{LayerKind, Shape, ViaParams};
 use sc_db::{Design, RouteKind, RouteShape, RouteStatus, Seg, SegForm, TrackDir, Txn, Via, ViaRef};
 
 use crate::Span;
 use crate::codes::{
     DEF0134, DEF0135, DEF0136, DEF0137, DEF0138, DEF0139, DEF0140, DEF0141, DEF0142, DEF0151,
+    DEF0152, DEF0153,
 };
 use crate::def::load::{Bail, Loader, NetKey, Plan, Step, key};
-use crate::def::model::{DefOrient, DefTrackDir, Pt, Wire, WireItem, WireStatus};
+use crate::def::model::{DefOrient, DefTrackDir, Name, Pt, Wire, WireItem, WireStatus};
 use sc_def::codes::DEF0013;
+use sc_format::Spanned;
 
 /// The vias the wiring of a file may make in all, arrays expanded, per byte of the file.
 const VIAS_PER_BYTE: u64 = 16;
@@ -40,7 +43,7 @@ enum PlanVia {
 struct PlanDef {
     name: String,
     layers: [LayerId; 3],
-    rects: Vec<(LayerId, Rect)>,
+    rects: Vec<Shape>,
     params: Option<ViaParams>,
 }
 
@@ -80,6 +83,7 @@ pub(super) struct RoutePlan {
 struct ViaInfo {
     via: PlanVia,
     bottom: LayerId,
+    cut: LayerId,
     top: LayerId,
 }
 
@@ -110,13 +114,16 @@ fn shape(s: Option<&str>) -> RouteShape {
         .unwrap_or(RouteShape::None)
 }
 
-/// True when the shapes of a library via are `rects`, in any order.
-pub(super) fn same_shapes(lib: &[Shape], rects: &[(LayerId, Rect)]) -> bool {
-    let mut a: Vec<(LayerId, Rect)> = lib.iter().map(|s| (s.layer, s.rect)).collect();
-    let mut b = rects.to_vec();
-    a.sort_unstable();
-    b.sort_unstable();
-    a == b
+/// True when two vias have the same rectangles, in any order. The masks may differ: those of
+/// the metal shapes of a definition have no effect, and a reader may give masks to shapes that
+/// have none (LEF/DEF 6.0, Vias).
+pub(super) fn same_shapes(a: &[Shape], b: &[Shape]) -> bool {
+    let sorted = |s: &[Shape]| {
+        let mut v: Vec<(LayerId, Rect)> = s.iter().map(|s| (s.layer, s.rect)).collect();
+        v.sort_unstable();
+        v
+    };
+    sorted(a) == sorted(b)
 }
 
 /// The point of via `(ix, iy)` of an array from `at` with `step`, or `None` outside 32 bits.
@@ -135,6 +142,8 @@ struct Walk {
     /// The last point in library units and its extension.
     last: Option<(Point, Option<i32>)>,
     width_next: Option<i32>,
+    /// `MASK maskNum` for the next wire.
+    mask_next: Mask,
 }
 
 impl Loader<'_> {
@@ -181,6 +190,42 @@ impl Loader<'_> {
             x: self.route_scale(p.x, span)?,
             y: self.route_scale(p.y, span)?,
         })
+    }
+
+    /// The mask `mask` of a shape on `layer`; `DEF0152` above the mask count of the layer.
+    fn route_mask(&mut self, layer: LayerId, mask: Mask, what: &str, span: Span) -> Step<Mask> {
+        let l = &self.libs.layers()[layer.index()];
+        match mask {
+            Some(m) if u32::from(m.get()) > l.mask_count() => {
+                let msg = format!(
+                    "{what}mask {m} on layer `{}`, which has {} mask(s)",
+                    l.name,
+                    l.mask_count()
+                );
+                self.fail(DEF0152, span, msg)
+            }
+            _ => Ok(mask),
+        }
+    }
+
+    /// The masks `mask` of the via `name`, each checked against its layer.
+    fn route_via_mask(
+        &mut self,
+        info: ViaInfo,
+        mask: ViaMask,
+        name: &Spanned<Name>,
+    ) -> Step<ViaMask> {
+        if !mask.is_none() {
+            let what = format!("via `{}` with MASK {mask}: ", name.value);
+            for (layer, m) in [
+                (info.top, mask.top()),
+                (info.cut, mask.cut()),
+                (info.bottom, mask.bottom()),
+            ] {
+                self.route_mask(layer, m, &what, name.span)?;
+            }
+        }
+        Ok(mask)
     }
 
     /// The bottom, cut and top layer of three layers, or `None`.
@@ -302,7 +347,7 @@ impl Loader<'_> {
             } else {
                 let mut rects = Vec::with_capacity(v.rects.len());
                 let mut ids = Vec::new();
-                for (l, a, b) in &v.rects {
+                for (l, mask, a, b) in &v.rects {
                     let Ok(id) = self.route_layer(&l.value, l.span) else {
                         bad = true;
                         continue;
@@ -315,7 +360,16 @@ impl Loader<'_> {
                     if !ids.contains(&id) {
                         ids.push(id);
                     }
-                    rects.push((id, Rect::new(a, b)));
+                    let what = format!("via `{name}`: ");
+                    let Ok(mask) = self.route_mask(id, *mask, &what, l.span) else {
+                        bad = true;
+                        continue;
+                    };
+                    rects.push(Shape {
+                        layer: id,
+                        rect: Rect::new(a, b),
+                        mask: mask.map(|m| m.get().into()),
+                    });
                 }
                 if bad {
                     continue;
@@ -334,6 +388,15 @@ impl Loader<'_> {
                     bad = true;
                     continue;
                 };
+                if sc_db::route_tables::part_masked(layers[1], &rects) {
+                    self.err(
+                        DEF0153,
+                        span,
+                        format!("via `{name}` has a mask on some of its cuts and none on others"),
+                    );
+                    bad = true;
+                    continue;
+                }
                 // A fixed via has one meaning in all files (LEF/DEF 6.0, Vias). The name of a
                 // generated via is local to its file.
                 if let Some(l) = self.libs.vias().iter().find(|l| &l.name == name)
@@ -361,6 +424,7 @@ impl Loader<'_> {
                 ViaInfo {
                     via: PlanVia::Def(plan.defs.len()),
                     bottom: entry.layers[0],
+                    cut: entry.layers[1],
                     top: entry.layers[2],
                 },
             );
@@ -371,6 +435,7 @@ impl Loader<'_> {
             by_name.entry(v.name.clone()).or_insert(ViaInfo {
                 via: PlanVia::Lib(i),
                 bottom: v.bottom,
+                cut: v.cut,
                 top: v.top,
             });
         }
@@ -533,6 +598,7 @@ impl Loader<'_> {
             status: status(st),
             shape: shape(sh),
             form: SegForm::Path,
+            mask: None,
         };
         let via_row = |st: WireStatus, sh: Option<&str>, at: Point, o: Option<DefOrient>| Via {
             net: NetId::new(0),
@@ -542,6 +608,7 @@ impl Loader<'_> {
             kind,
             status: status(st),
             shape: shape(sh),
+            mask: ViaMask::NONE,
         };
         match w {
             Wire::Rect {
@@ -549,17 +616,20 @@ impl Loader<'_> {
                 layer,
                 corners,
                 shape: sh,
+                mask,
             } => {
                 let l = self.route_layer(&layer.value, layer.span)?;
                 let a = self.route_pt(corners.0, layer.span)?;
                 let b = self.route_pt(corners.1, layer.span)?;
                 let r = Rect::new(a, b);
+                let mask = self.route_mask(l, *mask, "a RECT has the ", layer.span)?;
                 plan.segs.push((
                     Seg {
                         layer: l,
                         a: r.lo,
                         b: r.hi,
                         form: SegForm::Rect,
+                        mask,
                         ..base(*st, *sh)
                     },
                     layer.span,
@@ -571,6 +641,7 @@ impl Loader<'_> {
                 orient: o,
                 at,
                 shape: sh,
+                mask,
             } => {
                 let Some(info) = vias.get(&*name.value).copied() else {
                     return self.fail(
@@ -579,11 +650,15 @@ impl Loader<'_> {
                         format!("via `{}` is not defined", name.value),
                     );
                 };
+                let mask = self.route_via_mask(info, *mask, name)?;
                 for p in at {
                     let p = self.route_pt(*p, name.span)?;
                     plan.vias.push(PlanRow {
                         via: info.via,
-                        row: via_row(*st, *sh, p, *o),
+                        row: Via {
+                            mask,
+                            ..via_row(*st, *sh, p, *o)
+                        },
                         array: (1, 1, 0, 0),
                         span: name.span,
                     });
@@ -606,6 +681,7 @@ impl Loader<'_> {
                     layer: l,
                     last: None,
                     width_next: None,
+                    mask_next: None,
                 };
                 // The rule of the path: the rule of the net, unless `TAPER` or `TAPERRULE` says
                 // otherwise. The keywords come before the first wire of a path.
@@ -617,15 +693,26 @@ impl Loader<'_> {
                 }
                 for item in items {
                     match item {
-                        WireItem::Point { at, ext, span } => {
+                        WireItem::Point {
+                            at,
+                            ext,
+                            mask,
+                            span,
+                        } => {
                             let p = self.route_pt(*at, *span)?;
                             let e = match ext {
                                 Some(e) => Some(self.route_scale(*e, *span)?),
                                 None => None,
                             };
+                            // A point that repeats the one before makes no wire, so its mask
+                            // is that of the wire after it.
+                            walk.mask_next = mask.or(walk.mask_next);
                             if let Some((q, qe)) = walk.last
                                 && q != p
                             {
+                                let mask = walk.mask_next.take();
+                                let mask =
+                                    self.route_mask(walk.layer, mask, "a wire has the ", *span)?;
                                 let width = match walk.width_next.take().or(stmt_width) {
                                     Some(v) => v,
                                     None => match rule {
@@ -641,6 +728,7 @@ impl Loader<'_> {
                                         width,
                                         ext_a: qe,
                                         ext_b: e,
+                                        mask,
                                         ..base(*st, *sh)
                                     },
                                     *span,
@@ -656,6 +744,7 @@ impl Loader<'_> {
                             name,
                             orient: o,
                             array,
+                            mask,
                         } => {
                             let Some(info) = vias.get(&*name.value).copied() else {
                                 return self.fail(
@@ -664,6 +753,7 @@ impl Loader<'_> {
                                     format!("via `{}` is not defined", name.value),
                                 );
                             };
+                            let mask = self.route_via_mask(info, *mask, name)?;
                             walk.layer = if walk.layer == info.bottom {
                                 info.top
                             } else if walk.layer == info.top {
@@ -715,14 +805,17 @@ impl Loader<'_> {
                             }
                             plan.vias.push(PlanRow {
                                 via: info.via,
-                                row: via_row(*st, *sh, at, *o),
+                                row: Via {
+                                    mask,
+                                    ..via_row(*st, *sh, at, *o)
+                                },
                                 array: (nx, ny, sx, sy),
                                 span: name.span,
                             });
                             plan.via_count = total;
                             walk.last = Some((at, None));
                         }
-                        WireItem::Rect(d1, d2, span) => {
+                        WireItem::Rect(d1, d2, mask, span) => {
                             let Some((at, _)) = walk.last else {
                                 return Err(Bail);
                             };
@@ -738,12 +831,15 @@ impl Loader<'_> {
                                 return self.fail(DEF0140, *span, "a RECT does not fit 32 bits");
                             };
                             let r = Rect::new(a, b);
+                            let mask =
+                                self.route_mask(walk.layer, *mask, "a RECT has the ", *span)?;
                             plan.segs.push((
                                 Seg {
                                     layer: walk.layer,
                                     a: r.lo,
                                     b: r.hi,
                                     form: SegForm::Rect,
+                                    mask,
                                     ..base(*st, *sh)
                                 },
                                 *span,
@@ -910,6 +1006,46 @@ mod tests {
                 "DEF0139",
                 "via `v` is defined twice",
             ),
+            // The layers of the test library have two masks.
+            (
+                net("+ ROUTED M1 ( 0 0 ) MASK 3 ( 10 0 )"),
+                "DEF0152",
+                "net `n`: a wire has the mask 3 on layer `M1`, which has 2 mask(s)",
+            ),
+            (
+                net("+ ROUTED M2 ( 0 0 ) MASK 9 RECT ( 0 0 1 1 )"),
+                "DEF0152",
+                "a RECT has the mask 9 on layer `M2`",
+            ),
+            (
+                net("+ ROUTED M1 ( 0 0 ) MASK 131 VIA12"),
+                "DEF0152",
+                "via `VIA12` with MASK 131: mask 3 on layer `V12`",
+            ),
+            (
+                "SPECIALNETS 1 ;\n - n + ROUTED + MASK 3 + RECT M1 ( 0 0 ) ( 1 1 ) ;\nEND SPECIALNETS\n"
+                    .to_owned(),
+                "DEF0152",
+                "mask 3 on layer `M1`",
+            ),
+            (
+                "SPECIALNETS 1 ;\n - n + ROUTED + MASK 400 + VIA VIA12 ( 0 0 ) ;\nEND SPECIALNETS\n"
+                    .to_owned(),
+                "DEF0152",
+                "mask 4 on layer `M2`",
+            ),
+            (
+                "VIAS 1 ;\n - v + RECT M1 ( 0 0 ) ( 1 1 ) + RECT V12 + MASK 7 ( 0 0 ) ( 1 1 ) + RECT M2 ( 0 0 ) ( 1 1 ) ;\nEND VIAS\n"
+                    .to_owned(),
+                "DEF0152",
+                "via `v`: mask 7 on layer `V12`",
+            ),
+            (
+                "VIAS 1 ;\n - v + RECT M1 ( 0 0 ) ( 1 1 ) + RECT V12 + MASK 1 ( 0 0 ) ( 1 1 ) + RECT V12 ( 4 4 ) ( 5 5 ) + RECT M2 ( 0 0 ) ( 1 1 ) ;\nEND VIAS\n"
+                    .to_owned(),
+                "DEF0153",
+                "via `v` has a mask on some of its cuts and none on others",
+            ),
         ];
         for (rest, code, msg) in cases {
             let got = load_codes(&rest);
@@ -954,8 +1090,14 @@ mod tests {
             "NETS 1 ;\n - n + ROUTED M1 ( 0 0 ) VIA12 + ROUTED M1 ( 0 9 ) VIA12B ;\nEND NETS\n";
         let design = |i| ViaRef::Design(ViaDefId::new(i));
         let cases = [
-            // The same shapes, in another order.
+            // The same shapes, in another order, and with a mask.
             (fixed("VIA12", 2), 1, [design(0), ViaRef::Lib(1)], 0),
+            (
+                fixed("VIA12", 2).replace("V12 (", "V12 + MASK 1 ("),
+                1,
+                [design(0), ViaRef::Lib(1)],
+                0,
+            ),
             (fixed("VIA12", 3), 1, [design(0), ViaRef::Lib(1)], 1),
             (generated("VIA12"), 1, [design(0), ViaRef::Lib(1)], 0),
             (
@@ -987,6 +1129,23 @@ mod tests {
                 assert_eq!(w.severity(), sc_api::diag::Severity::Warning);
             }
         }
+    }
+
+    /// A mask is of the next wire: a point that only gives an extension after a via makes no
+    /// wire, so its mask is that of the wire after it.
+    #[test]
+    fn a_mask_before_an_extension_is_of_the_wire_after_it() {
+        let src = body(
+            "NETS 1 ;\n - n + ROUTED M1 ( 0 0 ) VIA12 MASK 2 ( 0 0 10 ) ( 0 50 ) ( 50 50 ) ;\nEND NETS\n",
+        );
+        let mut db = db_with_libs();
+        let mut txn = db.begin();
+        load(&parse(&src), opts(), &mut txn).unwrap();
+        let g = &txn.design().segs;
+        let masks: Vec<_> = (0..g.len())
+            .map(|r| g.mask.get(r).map_or(0, std::num::NonZeroU8::get))
+            .collect();
+        assert_eq!(masks, [2, 0]);
     }
 
     /// The wire widths of a net under a non-default rule: the rule, `TAPER` the default of the

@@ -861,14 +861,19 @@ floorplan.pdn -strategies core_ring -replace true -label again
             }
             let mut ids = Vec::with_capacity(plan.new_defs.len());
             for d in &plan.new_defs {
-                ids.push(t.add_via_def(
-                    &d.name,
-                    d.bottom,
-                    d.cut,
-                    d.top,
-                    d.rects.clone(),
-                    d.params.as_ref(),
-                )?);
+                ids.push(
+                    t.add_via_def(
+                        &d.name,
+                        d.bottom,
+                        d.cut,
+                        d.top,
+                        d.rects
+                            .iter()
+                            .map(|&(l, r)| sc_db::library::Shape::unmasked(l, r))
+                            .collect(),
+                        d.params.as_ref(),
+                    )?,
+                );
             }
             for s in &plan.segs {
                 t.add_seg(*s)?;
@@ -879,6 +884,7 @@ floorplan.pdn -strategies core_ring -replace true -label again
                     DefRef::New(i) => ids[i],
                 };
                 t.add_via(Via {
+                    mask: sc_core::mask::ViaMask::NONE,
                     net: v.net,
                     via: ViaRef::Design(def),
                     at: v.at,

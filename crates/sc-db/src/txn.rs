@@ -2127,8 +2127,8 @@ impl<'a> Txn<'a> {
     /// # Errors
     /// [`DbError::BadShape`] when a layer is the reserved no-layer value.
     /// [`DbError::BadRoute`] when a fixed via has no rectangle, a generated via has no rows or
-    /// columns or has rectangles, a rectangle is not normalised, or a live definition has the
-    /// name. [`DbError::UnknownLayer`] when a library set is loaded and a layer is not one of
+    /// columns or has rectangles, a rectangle is not normalised, some cuts have a mask and others
+    /// none, or a live definition has the name. [`DbError::UnknownLayer`] when a library set is loaded and a layer is not one of
     /// its layers.
     pub fn add_via_def(
         &mut self,
@@ -2136,7 +2136,7 @@ impl<'a> Txn<'a> {
         bottom: LayerId,
         cut: LayerId,
         top: LayerId,
-        rects: Vec<(LayerId, Rect)>,
+        rects: Vec<crate::library::Shape>,
         params: Option<&crate::library::ViaParams>,
     ) -> Result<ViaDefId, DbError> {
         // One pass over the definitions; a design holds few of them.
@@ -2170,7 +2170,7 @@ impl<'a> Txn<'a> {
         crate::route_tables::check_via_def(&def)?;
         for l in [bottom, cut, top]
             .into_iter()
-            .chain(def.rects.iter().map(|(l, _)| *l))
+            .chain(def.rects.iter().map(|s| s.layer))
         {
             self.check_layer(l)?;
         }
@@ -2295,7 +2295,7 @@ impl<'a> Txn<'a> {
         }
         let t = &d.via_defs;
         for i in live(t.len(), &t.alive) {
-            let rects = t.rects.get(i).iter().map(|(l, _)| *l);
+            let rects = t.rects.get(i).iter().map(|s| s.layer);
             for l in [*t.bottom.get(i), *t.cut.get(i), *t.top.get(i)]
                 .into_iter()
                 .chain(rects)
@@ -5458,12 +5458,16 @@ mod tests {
                 l0,
                 l1,
                 l2,
-                vec![(l1, Rect::new(pt(-1, -1), pt(1, 1)))],
+                vec![crate::library::Shape::unmasked(
+                    l1,
+                    Rect::new(pt(-1, -1), pt(1, 1)),
+                )],
                 None,
             )
             .unwrap();
         let via = t
             .add_via(crate::Via {
+                mask: sc_core::mask::ViaMask::NONE,
                 net: b,
                 via: crate::ViaRef::Design(def),
                 at: pt(0, 8),

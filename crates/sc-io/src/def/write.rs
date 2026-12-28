@@ -77,6 +77,7 @@ pub const WRITTEN: &[(&str, &str)] = &[
     ("VIAS", "OFFSET"),
     ("VIAS", "PATTERN"),
     ("VIAS", "RECT"),
+    ("VIAS", "MASK"),
     ("NETS", "ROUTED"),
     ("NETS", "FIXED"),
     ("NETS", "COVER"),
@@ -84,12 +85,14 @@ pub const WRITTEN: &[(&str, &str)] = &[
     ("NETS wiring", "RECT"),
     ("NETS wiring", "VIRTUAL"),
     ("NETS wiring", "WIDTH"),
+    ("NETS wiring", "MASK"),
     ("SPECIALNETS", "ROUTED"),
     ("SPECIALNETS", "FIXED"),
     ("SPECIALNETS", "COVER"),
     ("SPECIALNETS wiring", "SHAPE"),
     ("SPECIALNETS wiring", "RECT"),
     ("SPECIALNETS wiring", "VIA"),
+    ("SPECIALNETS wiring", "MASK"),
     ("SPECIALNETS SHAPE", "STRIPE"),
     ("SPECIALNETS SHAPE", "FOLLOWPIN"),
     ("UNITS", "DISTANCE"),
@@ -1301,7 +1304,7 @@ TRACKS Y 170 DO 20 STEP 340 LAYER M1 M2 ;
 GCELLGRID X 0 DO 4 STEP 10000 ;
 GCELLGRID Y 0 DO 3 STEP 10000 ;
 VIAS 2 ;
- - VFIX + RECT M1 ( -100 -100 ) ( 100 100 ) + RECT V12 ( -50 -50 ) ( 50 50 )
+ - VFIX + RECT M1 ( -100 -100 ) ( 100 100 ) + RECT V12 + MASK 2 ( -50 -50 ) ( 50 50 )
    + RECT M2 ( -100 -100 ) ( 100 100 ) ;
  - VGEN + VIARULE GEN12 + CUTSIZE 100 100 + LAYERS M1 V12 M2 + CUTSPACING 100 100
    + ENCLOSURE 10 20 30 40 + ROWCOL 1 2 + ORIGIN 0 0 + OFFSET 0 0 0 0 + PATTERN 1_C ;
@@ -1331,15 +1334,15 @@ PINS 6 ;
    + PORT + LAYER M1 ( 0 0 ) ( 10 10 ) + PLACED ( 600 600 ) S ;
 END PINS
 SPECIALNETS 1 ;
- - n5 + ROUTED M1 200 + SHAPE STRIPE ( 0 100 ) ( 2000 100 ) VGEN NEW M2 200 ( 2000 100 50 ) ( 2000 900 )
-   + FIXED + SHAPE FOLLOWPIN + RECT M1 ( 0 0 ) ( 100 50 )
-   + COVER + VIA VIA12 FS ( 100 100 ) ( 200 200 )
-   + ROUTED M2 0 ( 3000 3000 ) VFIX DO 2 BY 2 STEP 500 500 ;
+ - n5 + ROUTED M1 200 + SHAPE STRIPE ( 0 100 ) ( 2000 100 ) VGEN NEW M2 200 ( 2000 100 50 ) MASK 1 ( 2000 900 )
+   + FIXED + SHAPE FOLLOWPIN + MASK 2 + RECT M1 ( 0 0 ) ( 100 50 )
+   + COVER + MASK 102 + VIA VIA12 FS ( 100 100 ) ( 200 200 )
+   + ROUTED M2 0 ( 3000 3000 ) MASK 10 VFIX DO 2 BY 2 STEP 500 500 ;
 END SPECIALNETS
 NETS 8 ;
  - n1 ( PIN a ) ( u1 A ) ( u2 A )
-   + ROUTED M1 ( 100 100 ) ( 1000 100 0 ) ( 1000 500 ) VIA12 ( 1000 800 )
-     NEW M1 ( 50 50 ) RECT ( -10 -10 10 10 ) VIRTUAL ( 50 300 )
+   + ROUTED M1 ( 100 100 ) MASK 2 ( 1000 100 0 ) ( 1000 500 ) MASK 121 VIA12 ( 1000 800 )
+     NEW M1 ( 50 50 ) MASK 1 RECT ( -10 -10 10 10 ) VIRTUAL ( 50 300 )
    + FIXED M2 ( 0 0 ) ( 0 900 )
    + COVER M1 ( 5 5 ) ( 5 15 ) ;
  - n2 ( u1 Y ) ( PIN y ) ;
@@ -2338,6 +2341,24 @@ END SCANCHAINS
         assert_eq!(vias[0].via, ViaRef::Lib(0));
         assert_eq!(vias[2].orient, Orient::FS);
         assert_eq!(vias[2].status, RouteStatus::Cover);
+        // The masks are those of the file: of the next wire, rectangle or via only.
+        let seg_masks: Vec<u8> = rows
+            .iter()
+            .map(|r| r.mask.map_or(0, std::num::NonZeroU8::get))
+            .collect();
+        assert_eq!(seg_masks[..5], [2, 0, 0, 1, 0]);
+        let masks = |n| -> Vec<u8> {
+            rows.iter()
+                .filter(|r| r.net == n)
+                .map(|r| r.mask.map_or(0, std::num::NonZeroU8::get))
+                .collect()
+        };
+        assert_eq!(masks(n5), [0, 1, 2]);
+        let via_masks: Vec<u32> = vias.iter().map(|v| v.mask.bits()).collect();
+        assert_eq!(via_masks, [0x121, 0, 0x102, 0x102, 0x10, 0x10, 0x10, 0x10]);
+        let shapes = d.via_defs.shapes_of(0).unwrap();
+        let shape_masks: Vec<_> = shapes.iter().map(|s| s.mask).collect();
+        assert_eq!(shape_masks, [None, Some(2), None]);
         let arr: Vec<_> = vias
             .iter()
             .filter(|v| v.via == ViaRef::Design(sc_core::id::ViaDefId::new(0)))
@@ -2380,18 +2401,21 @@ END SCANCHAINS
             let (h0, s0, t0) = section(&default);
             let (h1, s1, t1) = section(&text);
             assert_eq!((h0, t0), (h1, t1), "outside SPECIALNETS");
-            assert!(s0.contains("+ COVER + VIA VIA12 FS ( 200 200 )"), "{s0}");
+            assert!(
+                s0.contains("+ COVER + MASK 102 + VIA VIA12 FS ( 200 200 )"),
+                "{s0}"
+            );
             assert!(!s1.contains("+ VIA "), "{s1}");
             // The cover via starts its own path; the array vias continue one path.
             assert!(
                 s1.contains(
-                    "\n   + COVER M1 140 ( 200 200 ) VIA12 FS\n     NEW M1 140 ( 400 400 ) VIA12 FS"
+                    "\n   + COVER M1 140 ( 200 200 ) MASK 102 VIA12 FS\n     NEW M1 140 ( 400 400 ) MASK 102 VIA12 FS"
                 ),
                 "{s1}"
             );
             assert!(
                 s1.contains(
-                    "\n   + ROUTED M1 140 ( 6000 6000 ) VFIX\n     NEW M1 140 ( 7000 6000 ) VFIX"
+                    "\n   + ROUTED M1 140 ( 6000 6000 ) MASK 010 VFIX\n     NEW M1 140 ( 7000 6000 ) MASK 010 VFIX"
                 ),
                 "{s1}"
             );
@@ -2436,7 +2460,9 @@ END SCANCHAINS
         let [bottom, cut, top] =
             ["M1", "V12", "M2"].map(|x| t.design().libs.as_ref().unwrap().layer(x).unwrap());
         let square = sc_core::geom::Rect::new(pt(-5, -5), pt(5, 5));
-        let rects = [bottom, cut, top].map(|x| (x, square)).to_vec();
+        let rects = [bottom, cut, top]
+            .map(|x| sc_db::library::Shape::unmasked(x, square))
+            .to_vec();
         t.add_via_def("VIA12", bottom, cut, top, rects, None)
             .unwrap();
         let _ = t.commit("via");

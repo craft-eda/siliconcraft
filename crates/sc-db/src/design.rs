@@ -495,6 +495,7 @@ impl Design {
             && col_eq_live(&asg.status, &bsg.status, &asg.alive)
             && col_eq_live(&asg.shape, &bsg.shape, &asg.alive)
             && col_eq_live(&asg.form, &bsg.form, &asg.alive)
+            && col_eq_live(&asg.mask, &bsg.mask, &asg.alive)
             && col_eq(&av.alive, &bv.alive)
             && col_eq_live(&av.net, &bv.net, &av.alive)
             && col_eq_live(&av.via, &bv.via, &av.alive)
@@ -503,6 +504,7 @@ impl Design {
             && col_eq_live(&av.kind, &bv.kind, &av.alive)
             && col_eq_live(&av.status, &bv.status, &av.alive)
             && col_eq_live(&av.shape, &bv.shape, &av.alive)
+            && col_eq_live(&av.mask, &bv.mask, &av.alive)
             && col_eq(&avd.alive, &bvd.alive)
             && self.names_eq(other, &avd.name, &bvd.name, |i| *avd.alive.get(i))
             && col_eq_live(&avd.bottom, &bvd.bottom, &avd.alive)
@@ -599,6 +601,8 @@ fn col_eq_live<T: Clone + PartialEq>(a: &Column<T>, b: &Column<T>, alive: &Colum
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sc_core::mask::ViaMask;
+
     use crate::route_tables::{
         RouteKind, RouteShape, RouteStatus, Seg, SegForm, Via, ViaDef, ViaDefParams, ViaRef,
     };
@@ -772,7 +776,11 @@ mod tests {
             bottom: LayerId::new(1),
             cut: LayerId::new(2),
             top: LayerId::new(3),
-            rects: Arc::from([(LayerId::new(2), box0)]),
+            rects: Arc::from([crate::library::Shape {
+                layer: LayerId::new(2),
+                rect: box0,
+                mask: None,
+            }]),
             params: None,
         });
         d.via_defs.push(&ViaDef {
@@ -790,6 +798,7 @@ mod tests {
             }),
         });
         d.vias.push(&Via {
+            mask: sc_core::mask::ViaMask::NONE,
             net: NetId::new(0),
             via: ViaRef::Design(fixed),
             at: Point { x: 1, y: 9 },
@@ -1307,6 +1316,10 @@ mod tests {
             ),
             ("segs.form", Box::new(|d| d.segs.form.set(0, SegForm::Rect))),
             (
+                "segs.mask",
+                Box::new(|d| d.segs.mask.set(0, std::num::NonZeroU8::new(1))),
+            ),
+            (
                 "segs.len",
                 Box::new(|d| {
                     d.segs.push(&Seg::wire(
@@ -1342,6 +1355,10 @@ mod tests {
                 Box::new(|d| d.vias.shape.set(0, RouteShape::DrcFill)),
             ),
             (
+                "vias.mask",
+                Box::new(|d| d.vias.mask.set(0, ViaMask::from_bits(0x100).unwrap())),
+            ),
+            (
                 "via_defs.alive",
                 Box::new(|d| d.via_defs.kill(ViaDefId::new(1))),
             ),
@@ -1367,6 +1384,14 @@ mod tests {
             (
                 "via_defs.rects",
                 Box::new(|d| d.via_defs.rects.set(0, Arc::from([]))),
+            ),
+            (
+                "via_defs.rects.mask",
+                Box::new(|d| {
+                    let mut r = d.via_defs.rects.get(0).to_vec();
+                    r[0].mask = Some(1);
+                    d.via_defs.rects.set(0, Arc::from(r));
+                }),
             ),
             (
                 "via_defs.generated",

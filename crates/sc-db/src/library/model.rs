@@ -946,6 +946,18 @@ pub struct Shape {
     pub mask: Option<u32>,
 }
 
+impl Shape {
+    /// A rectangle without a mask.
+    #[must_use]
+    pub const fn unmasked(layer: LayerId, rect: Rect) -> Self {
+        Self {
+            layer,
+            rect,
+            mask: None,
+        }
+    }
+}
+
 /// A logic function.
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub enum Function {

@@ -844,7 +844,12 @@ pub(super) fn commit(
                     let rects = a
                         .pieces
                         .iter()
-                        .map(|p| (LayerId::new(u32::from(p.layer)), p.rect))
+                        .map(|p| {
+                            sc_db::library::Shape::unmasked(
+                                LayerId::new(u32::from(p.layer)),
+                                p.rect,
+                            )
+                        })
                         .collect();
                     ViaRef::Design(
                         t.add_via_def(
@@ -862,6 +867,7 @@ pub(super) fn commit(
                 x
             };
             t.add_via(Via {
+                mask: sc_core::mask::ViaMask::NONE,
                 net,
                 via,
                 at: v.at,

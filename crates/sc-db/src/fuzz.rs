@@ -117,16 +117,22 @@ pub fn rich_db() -> Db {
     t.add_seg(crate::Seg {
         ext_a: Some(0),
         ext_b: Some(3),
+        mask: std::num::NonZeroU8::new(2),
         ..crate::Seg::wire(n1, l2, pt(9, 4), pt(9, 9), 2)
     })
     .unwrap();
+    let shape = |layer, rect, mask| crate::library::Shape { layer, rect, mask };
     let fixed = t
         .add_via_def(
             "via12_fixed",
             l0,
             l1,
             l2,
-            vec![(l1, Rect::new(pt(-1, -1), pt(1, 1)))],
+            // Two cuts with masks.
+            vec![
+                shape(l1, Rect::new(pt(-1, -1), pt(1, 1)), Some(1)),
+                shape(l1, Rect::new(pt(3, -1), pt(5, 1)), Some(2)),
+            ],
             None,
         )
         .unwrap();
@@ -151,7 +157,10 @@ pub fn rich_db() -> Db {
             l0,
             l1,
             l2,
-            vec![(l1, Rect::new(pt(0, 0), pt(1, 1)))],
+            vec![crate::library::Shape::unmasked(
+                l1,
+                Rect::new(pt(0, 0), pt(1, 1)),
+            )],
             None,
         )
         .unwrap();
@@ -164,6 +173,7 @@ pub fn rich_db() -> Db {
         kind: crate::RouteKind::Regular,
         status: crate::RouteStatus::Routed,
         shape: crate::RouteShape::None,
+        mask: sc_core::mask::ViaMask::from_bits(0x210).unwrap(),
     };
     t.add_via(via).unwrap();
     let gone_via = t

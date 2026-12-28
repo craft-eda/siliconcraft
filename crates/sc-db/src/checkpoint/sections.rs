@@ -714,6 +714,11 @@ pub const SECTIONS: &[SectionDoc] = &[
         "The layer of each route segment.",
     ),
     sd(
+        "segs.mask",
+        ElemKind::U8,
+        "The mask of each row (DEF MASK), from 1; 0 for a shape without a mask. A virtual connection has none.",
+    ),
+    sd(
         "segs.net",
         ElemKind::U32,
         "The net each route segment belongs to.",
@@ -777,6 +782,11 @@ pub const SECTIONS: &[SectionDoc] = &[
         "via_def_rects.lo",
         ElemKind::I32x2,
         "The lower left corner of each rectangle of the fixed via definitions.",
+    ),
+    sd(
+        "via_def_rects.mask",
+        ElemKind::U32,
+        "The mask of each rectangle of the fixed via definitions, from 1; 0 for none. The cuts of a definition all have a mask or all have none.",
     ),
     sd(
         "via_defs.alive",
@@ -883,6 +893,11 @@ pub const SECTIONS: &[SectionDoc] = &[
         "vias.kind",
         ElemKind::U8,
         "The wiring of each via: 0 regular, 1 special.",
+    ),
+    sd(
+        "vias.mask",
+        ElemKind::U32,
+        "The masks of each via as three hexadecimal digits, below 0x1000: the mask on the top, the cut and the bottom layer, 0 for none (DEF MASK viaMaskNum).",
     ),
     sd("vias.net", ElemKind::U32, "The net each via belongs to."),
     sd(

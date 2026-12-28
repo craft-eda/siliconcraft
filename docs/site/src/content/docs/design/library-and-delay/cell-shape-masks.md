@@ -29,5 +29,6 @@ A tool of the flow reads masks: a mask-aware pin access, a router that colours, 
 
 | Point | Interface |
 |---|---|
-| Masks of tracks, routed wires and vias | The same mask numbers against `Layer::mask_count` |
+| Masks of routed wires and vias | `Seg::mask` and `Via::mask`, read from the DEF and checked against `Layer::mask_count` ([Route segments](/design/platform/route-segments/)) |
+| Masks of tracks | The same mask numbers against `Layer::mask_count` |
 | Same-mask checks and colouring | `Shape::mask` with `None` as the value to choose; `fixed_mask` and `mask_shift` say what may move |

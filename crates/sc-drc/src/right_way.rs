@@ -186,6 +186,7 @@ impl OnGrid {
                 let width = *g.width.get(r);
                 let half = width / 2;
                 let seg = Seg {
+                    mask: None,
                     net: *g.net.get(r),
                     layer: *g.layer.get(r),
                     a: *g.a.get(r),

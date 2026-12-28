@@ -509,9 +509,9 @@ fn via_def(t: &mut Txn<'_>) -> sc_core::id::ViaDefId {
         LayerId::new(VIA2),
         LayerId::new(MET3),
         vec![
-            (LayerId::new(MET2), rect(-50, -20, 150, 20)),
-            (LayerId::new(VIA2), rect(0, -10, 20, 10)),
-            (LayerId::new(MET3), rect(-20, -50, 20, 150)),
+            sc_db::library::Shape::unmasked(LayerId::new(MET2), rect(-50, -20, 150, 20)),
+            sc_db::library::Shape::unmasked(LayerId::new(VIA2), rect(0, -10, 20, 10)),
+            sc_db::library::Shape::unmasked(LayerId::new(MET3), rect(-20, -50, 20, 150)),
         ],
         None,
     )
@@ -534,6 +534,7 @@ fn vias_expand_per_layer_with_orientation() {
     for (orient, want) in expect {
         let d = design_with(|t, net| {
             t.add_via(Via {
+                mask: sc_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Lib(0),
                 at: Point { x: 5000, y: 6000 },
@@ -576,6 +577,7 @@ fn vias_expand_per_layer_with_orientation() {
     // The cut: (0, 0, 40, 40) turned by W about the origin is (-40, 0, 0, 40).
     let d = design_with(|t, net| {
         t.add_via(Via {
+            mask: sc_core::mask::ViaMask::NONE,
             net,
             via: ViaRef::Lib(0),
             at: Point { x: 5000, y: 6000 },
@@ -604,6 +606,7 @@ fn vias_expand_per_layer_with_orientation() {
     let d = design_with(|t, net| {
         let def = via_def(t);
         t.add_via(Via {
+            mask: sc_core::mask::ViaMask::NONE,
             net,
             via: ViaRef::Design(def),
             at: Point { x: 8000, y: 8000 },
@@ -708,6 +711,7 @@ fn routed() -> Design {
         t.add_seg(s).unwrap();
         for i in 0..10 {
             t.add_via(Via {
+                mask: sc_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Lib(0),
                 at: Point {
@@ -849,6 +853,7 @@ fn every_blob_has_its_own_hash_and_the_content_id_covers_all_of_them() {
         t.add_seg(s).unwrap();
         for i in 0..10 {
             t.add_via(Via {
+                mask: sc_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Lib(0),
                 at: Point {
@@ -1094,6 +1099,7 @@ fn a_via_with_no_definition_is_its_own_note() {
     // The library is gone when the tiles are built: the library via does not exist.
     let mut d = design_with(|t, net| {
         t.add_via(Via {
+            mask: sc_core::mask::ViaMask::NONE,
             net,
             via: ViaRef::Lib(0),
             at: Point { x: 1000, y: 1000 },
@@ -1179,6 +1185,7 @@ fn a_via_definition_without_exact_rectangles_is_the_note_of_vias_without_shapes(
             .unwrap();
         for i in 0..3 {
             t.add_via(Via {
+                mask: sc_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Design(def),
                 at: Point {
@@ -1267,6 +1274,7 @@ fn table_notes_name_the_layer_and_the_fallback() {
 fn via_enclosures_live_in_the_cut_group() {
     let d = design_with(|t, net| {
         t.add_via(Via {
+            mask: sc_core::mask::ViaMask::NONE,
             net,
             via: ViaRef::Lib(0),
             at: Point { x: 5000, y: 6000 },
@@ -1322,9 +1330,9 @@ fn a_via_with_a_distant_enclosure_or_no_cut_is_reported() {
                 LayerId::new(VIA1),
                 LayerId::new(MET3),
                 vec![
-                    (LayerId::new(MET1), rect(-50, -20, 150, 20)),
-                    (LayerId::new(VIA1), rect(0, -10, 20, 10)),
-                    (LayerId::new(MET3), rect(-20, -50, 20, 150)),
+                    sc_db::library::Shape::unmasked(LayerId::new(MET1), rect(-50, -20, 150, 20)),
+                    sc_db::library::Shape::unmasked(LayerId::new(VIA1), rect(0, -10, 20, 10)),
+                    sc_db::library::Shape::unmasked(LayerId::new(MET3), rect(-20, -50, 20, 150)),
                 ],
                 None,
             )
@@ -1336,14 +1344,15 @@ fn a_via_with_a_distant_enclosure_or_no_cut_is_reported() {
                 LayerId::new(MET2),
                 LayerId::new(MET3),
                 vec![
-                    (LayerId::new(MET1), rect(0, 0, 40, 40)),
-                    (LayerId::new(MET2), rect(0, 0, 40, 40)),
+                    sc_db::library::Shape::unmasked(LayerId::new(MET1), rect(0, 0, 40, 40)),
+                    sc_db::library::Shape::unmasked(LayerId::new(MET2), rect(0, 0, 40, 40)),
                 ],
                 None,
             )
             .unwrap();
         for (def, x) in [(far, 8000), (nocut, 9000)] {
             t.add_via(Via {
+                mask: sc_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Design(def),
                 at: Point { x, y: 8000 },
@@ -1390,6 +1399,7 @@ fn special_vias_are_flagged() {
     let d = design_with(|t, net| {
         for (x, kind) in [(5000, RouteKind::Regular), (9000, RouteKind::Special)] {
             t.add_via(Via {
+                mask: sc_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Lib(0),
                 at: Point { x, y: 6000 },

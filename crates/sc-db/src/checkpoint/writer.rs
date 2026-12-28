@@ -735,7 +735,11 @@ mod tests {
             bottom: LayerId::new(0),
             cut: LayerId::new(1),
             top: LayerId::new(2),
-            rects: Arc::from([(LayerId::new(1), r)]),
+            rects: Arc::from([crate::library::Shape {
+                layer: LayerId::new(1),
+                rect: r,
+                mask: Some(2),
+            }]),
             params: None,
         });
         let via = |via, at| crate::Via {
@@ -746,6 +750,7 @@ mod tests {
             kind: crate::RouteKind::Special,
             status: crate::RouteStatus::Fixed,
             shape: crate::RouteShape::Stripe,
+            mask: sc_core::mask::ViaMask::from_bits(0x120).unwrap(),
         };
         design
             .vias
@@ -821,7 +826,7 @@ mod tests {
         }
     }
 
-    const GOLDEN: &str = "8218c4346d3b871b6d5f295d25e66aa6a3d9e66970d501d483331bd56ecc4273";
+    const GOLDEN: &str = "53c1a97222ca0e79548d64c086a5d18ed37b111364f0f4138129717669f4d645";
 
     #[test]
     fn golden_file_bytes() {

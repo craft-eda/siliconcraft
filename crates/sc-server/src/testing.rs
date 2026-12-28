@@ -329,14 +329,15 @@ pub fn wired_db(dir: &Path) -> Db {
             v1,
             m2,
             vec![
-                (m1, rect(-5, -5, 5, 5)),
-                (v1, rect(-3, -3, 3, 3)),
-                (m2, rect(-5, -5, 5, 5)),
+                sc_db::library::Shape::unmasked(m1, rect(-5, -5, 5, 5)),
+                sc_db::library::Shape::unmasked(v1, rect(-3, -3, 3, 3)),
+                sc_db::library::Shape::unmasked(m2, rect(-5, -5, 5, 5)),
             ],
             None,
         )
         .unwrap();
     t.add_via(Via {
+        mask: sc_core::mask::ViaMask::NONE,
         net: nets[1],
         via: ViaRef::Design(def),
         at: p(200, 0),
@@ -872,9 +873,9 @@ pub fn big_net_db(dir: &Path, loads: u32) -> Db {
             v1,
             m2,
             vec![
-                (m1, rect(-5, -5, 5, 5)),
-                (v1, rect(-3, -3, 3, 3)),
-                (m2, rect(-5, -5, 5, 5)),
+                sc_db::library::Shape::unmasked(m1, rect(-5, -5, 5, 5)),
+                sc_db::library::Shape::unmasked(v1, rect(-3, -3, 3, 3)),
+                sc_db::library::Shape::unmasked(m2, rect(-5, -5, 5, 5)),
             ],
             None,
         )
@@ -904,6 +905,7 @@ pub fn big_net_db(dir: &Path, loads: u32) -> Db {
         }
         if i % 5 == 1 {
             t.add_via(Via {
+                mask: sc_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Design(def),
                 at: Point {

@@ -524,6 +524,7 @@ fn segment(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
         0
     };
     let seg = Seg {
+        mask: None,
         net: *g.net.get(row),
         layer: *g.layer.get(row),
         a: *g.a.get(row),

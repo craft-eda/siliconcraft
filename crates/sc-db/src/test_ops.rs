@@ -562,6 +562,8 @@ fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
                 codes::shape_from(shape),
             ) {
                 let r = rect(r);
+                // Every mask, and one that a virtual connection may not have.
+                let status_mask = u8::try_from(layer % 3).unwrap_or(0);
                 let res = txn.add_seg(crate::Seg {
                     net: NetId::new(n),
                     layer: LayerId::new(layer % 4),
@@ -585,6 +587,7 @@ fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
                     status,
                     shape,
                     form,
+                    mask: std::num::NonZeroU8::new(status_mask),
                 });
                 log.push(line(res));
             }
@@ -597,7 +600,18 @@ fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
                     lo: Point { x: -size, y: -size },
                     hi: Point { x: size, y: size },
                 };
-                txn.add_via_def(&name, l(0), l(1), l(2), vec![(l(1), r)], None)
+                txn.add_via_def(
+                    &name,
+                    l(0),
+                    l(1),
+                    l(2),
+                    vec![crate::library::Shape {
+                        layer: l(1),
+                        rect: r,
+                        mask: u32::try_from(size).ok().filter(|m| *m > 0),
+                    }],
+                    None,
+                )
             } else {
                 let p = crate::library::ViaParams {
                     rule: "r".into(),
@@ -639,6 +653,7 @@ fn apply(txn: &mut Txn<'_>, op: &Op, log: &mut Vec<String>) {
                     kind: RouteKind::Special,
                     status: RouteStatus::Cover,
                     shape: RouteShape::Ring,
+                    mask: sc_core::mask::ViaMask::from_bits(lib % 0x1000).unwrap_or_default(),
                 });
                 log.push(line(res));
             }

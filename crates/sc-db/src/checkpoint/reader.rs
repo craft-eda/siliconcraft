@@ -778,10 +778,20 @@ mod tests {
     }
 
     /// Gives `name` `rows` rows of 8 bytes: the first rows of the old chunk, padded with zeros.
-    fn resized<'a>(mut secs: Vec<RawSection<'a>>, name: &str, rows: u64) -> Vec<RawSection<'a>> {
+    fn resized<'a>(secs: Vec<RawSection<'a>>, name: &str, rows: u64) -> Vec<RawSection<'a>> {
+        resized_of(secs, name, rows, 8)
+    }
+
+    /// [`resized`] for a section with rows of `width` bytes.
+    fn resized_of<'a>(
+        mut secs: Vec<RawSection<'a>>,
+        name: &str,
+        rows: u64,
+        width: u64,
+    ) -> Vec<RawSection<'a>> {
         let s = secs.iter_mut().find(|s| s.name == name).unwrap();
         let old = std::mem::replace(&mut s.chunk, Box::new(|_| Vec::new()));
-        let len = usize::try_from(rows * 8).unwrap();
+        let len = usize::try_from(rows * width).unwrap();
         s.rows = rows;
         s.chunk = Box::new(move |i| {
             let mut b = old(i);
@@ -1699,6 +1709,26 @@ mod tests {
                 mutated(base(), "segs.shape", bytes_at(0, vec![13])),
             ),
             (
+                "segs.mask",
+                "has 1 rows",
+                resized_of(base(), "segs.mask", 1, 1),
+            ),
+            (
+                "vias.mask",
+                "has 1 rows",
+                resized_of(base(), "vias.mask", 1, 4),
+            ),
+            (
+                "vias.mask",
+                "has a value that is not allowed",
+                mutated(base(), "vias.mask", word_at(0, 0x1000)),
+            ),
+            (
+                "via_defs",
+                "masks on some of its cuts only",
+                mutated(base(), "via_def_rects.mask", word_at(0, 0)),
+            ),
+            (
                 "vias.net",
                 "is out of range",
                 mutated(base(), "vias.net", word_at(0, 99)),
@@ -1784,7 +1814,7 @@ mod tests {
             (b.vias.len(), b.via_defs.len(), b.gcell_grid.len()),
             (2, 3, 2)
         );
-        assert_eq!(b.via_defs.row(sc_core::id::ViaDefId::new(0)).rects.len(), 1);
+        assert_eq!(b.via_defs.row(sc_core::id::ViaDefId::new(0)).rects.len(), 2);
         let g = b.via_defs.row(sc_core::id::ViaDefId::new(1));
         assert_eq!(g.params.unwrap().cols, 2);
         let pattern = g.params.unwrap().pattern.unwrap();

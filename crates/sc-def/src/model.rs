@@ -1,5 +1,8 @@
 //! The DEF model. Coordinates are in DEF database units, as written in the file; the loader
-//! scales them. Names are unescaped. The model uses format-local types only.
+//! scales them. Names are unescaped. The model uses format-local types only,
+//! apart from the masks.
+
+use sc_core::mask::{Mask, ViaMask};
 
 use crate::Version;
 use crate::{Span, Spanned};
@@ -305,6 +308,8 @@ pub enum Wire {
         corners: (Pt, Pt),
         /// The `SHAPE` keyword.
         shape: Option<&'static str>,
+        /// `MASK maskNum`.
+        mask: Mask,
     },
     /// `+ VIA viaName [orient] pt ...` of special wiring.
     Vias {
@@ -318,6 +323,8 @@ pub enum Wire {
         at: Vec<Pt>,
         /// The `SHAPE` keyword.
         shape: Option<&'static str>,
+        /// `MASK viaMaskNum`.
+        mask: ViaMask,
     },
 }
 
@@ -330,6 +337,8 @@ pub enum WireItem {
         at: Pt,
         /// The extension.
         ext: Option<i32>,
+        /// `MASK maskNum` before the point: the mask of the next wire.
+        mask: Mask,
         /// The text of the point.
         span: Span,
     },
@@ -346,9 +355,11 @@ pub enum WireItem {
         orient: Option<DefOrient>,
         /// `DO numX BY numY STEP stepX stepY`.
         array: Option<(u32, u32, i32, i32)>,
+        /// `MASK viaMaskNum` before the via.
+        mask: ViaMask,
     },
-    /// `RECT ( dx1 dy1 dx2 dy2 )`: a rectangle relative to the last point.
-    Rect(Pt, Pt, Span),
+    /// `[MASK maskNum] RECT ( dx1 dy1 dx2 dy2 )`: a rectangle relative to the last point.
+    Rect(Pt, Pt, Mask, Span),
     /// `VIRTUAL ( x y )` with `*` resolved.
     Virtual(Pt, Span),
 }
@@ -358,8 +369,8 @@ pub enum WireItem {
 pub struct DefVia {
     /// The via name.
     pub name: Spanned<String>,
-    /// The `+ RECT layer pt pt` shapes.
-    pub rects: Vec<(Spanned<String>, Pt, Pt)>,
+    /// The `+ RECT layer [+ MASK maskNum] pt pt` shapes.
+    pub rects: Vec<(Spanned<String>, Mask, Pt, Pt)>,
     /// The `+ VIARULE` parameters.
     pub rule: Option<DefViaRule>,
 }

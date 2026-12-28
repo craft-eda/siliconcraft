@@ -11,6 +11,7 @@ use sc_core::id::{
     BlockageId, BusId, DpRegionId, GroupId, InstId, IoPinId, LayerId, LibCellId, ModuleId, NameId,
     NetId, PinId, PortId, RegionId, RowId, ScopeId, SegId, TrackId,
 };
+use sc_core::mask::Mask;
 use sc_core::scope::ScopeState;
 
 use crate::column::Column;
@@ -1460,6 +1461,8 @@ pub struct SegTable {
     pub shape: Column<RouteShape>,
     /// Path, rectangle or virtual connection.
     pub form: Column<SegForm>,
+    /// The mask of the shape; `None` for no mask.
+    pub mask: Column<Mask>,
     /// False for deleted rows.
     pub alive: Column<bool>,
 }
@@ -1490,6 +1493,7 @@ impl SegTable {
         self.status.push(s.status);
         self.shape.push(s.shape);
         self.form.push(s.form);
+        self.mask.push(s.mask);
         self.alive.push(true);
         id
     }
@@ -1523,6 +1527,7 @@ impl SegTable {
             status: *self.status.get(i),
             shape: *self.shape.get(i),
             form: *self.form.get(i),
+            mask: *self.mask.get(i),
         }
     }
 

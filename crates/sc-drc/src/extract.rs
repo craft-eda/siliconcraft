@@ -15,7 +15,7 @@
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect, place_rect, turn_rect};
-use sc_db::library::{PinUse, Shape as LibShape, ViaParams};
+use sc_db::library::{PinUse, Shape as LibShape};
 use sc_db::{
     BlockageKind, Design, LibSet, MasterRef, PlaceStatus, RouteKind, Seg, SegForm, ViaRef, seg_rect,
 };
@@ -82,41 +82,7 @@ pub fn via_shapes(d: &Design, libs: &LibSet) -> (Vec<ViaShapes>, Vec<ViaShapes>)
         .collect();
     let t = &d.via_defs;
     let design = (0..t.len())
-        .map(|i| {
-            if !*t.alive.get(i) {
-                return None;
-            }
-            if !*t.generated.get(i) {
-                let r: Vec<LibShape> = t
-                    .rects
-                    .get(i)
-                    .iter()
-                    .map(|&(layer, rect)| LibShape {
-                        mask: None,
-                        layer,
-                        rect,
-                    })
-                    .collect();
-                return (!r.is_empty()).then(|| keep(&r));
-            }
-            let p = *t.params.get(i);
-            let params = ViaParams {
-                rule: String::new(),
-                cut_size: p.cut_size,
-                cut_spacing: p.cut_spacing,
-                enc_bottom: p.enc_bottom,
-                enc_top: p.enc_top,
-                rows: p.rows,
-                cols: p.cols,
-                origin: p.origin,
-                offset_bottom: p.offset_bottom,
-                offset_top: p.offset_top,
-                pattern: p.pattern.map(|_| String::new()),
-            };
-            params
-                .shapes(*t.bottom.get(i), *t.cut.get(i), *t.top.get(i))
-                .map(|s| keep(&s))
-        })
+        .map(|i| t.shapes_of(i).map(|s| keep(&s)))
         .collect();
     (lib, design)
 }
@@ -135,6 +101,7 @@ pub fn seg_rect_at(d: &Design, r: u32) -> Option<Rect> {
         0
     };
     let s = Seg {
+        mask: None,
         net: *g.net.get(r),
         layer: *g.layer.get(r),
         a: *g.a.get(r),

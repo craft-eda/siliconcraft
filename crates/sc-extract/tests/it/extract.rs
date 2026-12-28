@@ -109,6 +109,7 @@ fn dangling_stub_is_an_internal_node() {
         t.add_seg(wire(n, M1, pt(2_000, 0), pt(2_000, 1_000), 140))
             .unwrap();
         t.add_via(Via {
+            mask: sc_core::mask::ViaMask::NONE,
             net: n,
             via: ViaRef::Lib(0),
             at: pt(4_000, 0),
@@ -164,6 +165,7 @@ fn via_r_from_the_library() {
         t.add_seg(wire(n, M2, pt(1_000, 0), pt(1_000, 2_000), 140))
             .unwrap();
         t.add_via(Via {
+            mask: sc_core::mask::ViaMask::NONE,
             net: n,
             via: ViaRef::Lib(0),
             at: pt(1_000, 0),
@@ -242,6 +244,7 @@ fn identical_at_1_and_8_threads() {
             t.add_seg(wire(n, M2, pt(x, y), pt(x, y + 5_000), 140))
                 .unwrap();
             t.add_via(Via {
+                mask: sc_core::mask::ViaMask::NONE,
                 net: n,
                 via: ViaRef::Lib(0),
                 at: pt(x, y),
@@ -304,6 +307,7 @@ fn via_route(w: &mut World, name: &str, via: u32, y: i32) -> NetId {
         t.add_seg(wire(n, M2, pt(1_000, y), pt(1_000, y + 2_000), 140))
             .unwrap();
         t.add_via(Via {
+            mask: sc_core::mask::ViaMask::NONE,
             net: n,
             via: ViaRef::Lib(via),
             at: pt(1_000, y),

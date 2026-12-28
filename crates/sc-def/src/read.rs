@@ -2271,7 +2271,9 @@ mod tests {
         DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0011, DEF0012, DEF0013,
     };
     use crate::constructs::CONSTRUCTS;
-    use crate::model::{Wire, WireStatus};
+    use sc_core::mask::Mask;
+
+    use crate::model::{Wire, WireItem, WireStatus};
 
     const HEAD: &str = "VERSION 5.8 ;\nDIVIDERCHAR \"/\" ;\nBUSBITCHARS \"[]\" ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\n";
 
@@ -2950,10 +2952,6 @@ END NETS
                 "GROUPS 1 ;\n - g u + REGION ( 0 0 ) ( 1 1 ) ;\nEND GROUPS\n",
                 "REGION ( 0 0 ) ( 1 1 )",
             ),
-            ("NETS wiring", "MASK") => (
-                "NETS 1 ;\n - n + ROUTED m ( 0 0 ) MASK 1 ( 1 0 ) ;\nEND NETS\n",
-                "MASK",
-            ),
             ("NETS wiring", "STYLE") => (
                 "NETS 1 ;\n - n + ROUTED m STYLE 1 ( 0 0 ) ( 1 0 ) ;\nEND NETS\n",
                 "STYLE",
@@ -2961,10 +2959,6 @@ END NETS
             ("SPECIALNETS", "SHIELD") => (
                 "SPECIALNETS 1 ;\n - v + SHIELD n m 10 ( 0 0 ) ( 1 0 ) ;\nEND SPECIALNETS\n",
                 "SHIELD n m 10 ( 0 0 ) ( 1 0 )",
-            ),
-            ("SPECIALNETS wiring", "MASK") => (
-                "SPECIALNETS 1 ;\n - v + ROUTED + MASK 1 + RECT m ( 0 0 ) ( 1 1 ) ;\nEND SPECIALNETS\n",
-                "MASK 1",
             ),
             ("SPECIALNETS wiring", "POLYGON") => (
                 "SPECIALNETS 1 ;\n - v + POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 ) ;\nEND SPECIALNETS\n",
@@ -2977,10 +2971,6 @@ END NETS
             ("VIAS", "POLYGON") => (
                 "VIAS 1 ;\n - v + POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 ) ;\nEND VIAS\n",
                 "POLYGON m ( 0 0 ) ( 0 1 ) ( 1 1 )",
-            ),
-            ("VIAS", "MASK") => (
-                "VIAS 1 ;\n - v + RECT m ( 0 0 ) ( 1 1 ) + MASK 1 ;\nEND VIAS\n",
-                "MASK 1",
             ),
             _ => return None,
         })
@@ -3048,6 +3038,120 @@ END NETS
                 .map(|d| text(&src, d))
                 .collect();
             assert_eq!(at, want, "{wiring}: {e:#?}");
+        }
+    }
+
+    fn wires(body: &str) -> Vec<Wire> {
+        let d = ok(&def(body)).0;
+        let nets = d.nets.into_iter().flatten().flat_map(|n| n.wiring);
+        nets.chain(d.special_wiring.into_iter().flat_map(|n| n.wiring))
+            .collect()
+    }
+
+    /// The masks of the items of a path, as written: a wire or a rectangle has a number, a via
+    /// its three digits.
+    fn masks(w: &Wire) -> Vec<String> {
+        let num = |m: &Mask| m.map_or("-".to_owned(), |m| m.to_string());
+        match w {
+            Wire::Rect { mask, .. } => vec![num(mask)],
+            Wire::Vias { mask, .. } => vec![mask.to_string()],
+            Wire::Path { items, .. } => items
+                .iter()
+                .filter_map(|i| match i {
+                    WireItem::Point { mask, .. } | WireItem::Rect(_, _, mask, _) => Some(num(mask)),
+                    WireItem::Via { mask, .. } => Some(mask.to_string()),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// `MASK` is of the next wire, rectangle or via only.
+    #[test]
+    fn masks_are_of_the_next_shape() {
+        let regular = wires(
+            "NETS 1 ;\n - n + ROUTED m1 ( 0 0 ) MASK 2 ( 9 0 ) ( 9 9 ) MASK 13 v FS MASK 1 RECT ( 0 0 1 1 ) WIDTH 5 MASK 3 ( 0 9 ) MASK 1 WIDTH 5 ( 0 0 ) NEW m1 ( 0 0 ) ( 5 0 ) ;\nEND NETS\n",
+        );
+        assert_eq!(regular.len(), 2);
+        assert_eq!(masks(&regular[0]), ["-", "2", "-", "013", "1", "3", "1"]);
+        assert_eq!(masks(&regular[1]), ["-", "-"]);
+        let special = wires(
+            "SPECIALNETS 1 ;\n - v + ROUTED m1 10 + SHAPE STRIPE ( 0 0 ) MASK 1 ( 9 0 ) MASK 120 v DO 2 BY 2 STEP 5 5 NEW m1 10 ( 0 0 ) ( 9 0 ) + FIXED + SHAPE RING + MASK 2 + RECT m1 ( 0 0 ) ( 5 5 ) + ROUTED + MASK a01 + VIA v ( 0 0 ) ( 5 5 ) + MASK 1 + ROUTED + RECT m1 ( 0 0 ) ( 5 5 ) + ROUTED + RECT m1 ( 0 0 ) ( 5 5 ) + ROUTED + VIA v ( 0 0 ) ;\nEND SPECIALNETS\n",
+        );
+        let got: Vec<_> = special.iter().map(masks).collect();
+        let want: [&[&str]; 7] = [
+            &["-", "1", "120"],
+            &["-", "-"],
+            &["2"],
+            &["A01"],
+            &["1"],
+            &["-"],
+            &["000"],
+        ];
+        assert_eq!(got, want);
+        let d = ok(&def(
+            "VIAS 1 ;\n - v + RECT m1 + MASK 2 ( 0 0 ) ( 1 1 ) + RECT c ( 0 0 ) ( 1 1 ) + RECT m2 + MASK 1 ( 0 0 ) ( 1 1 ) ;\nEND VIAS\n",
+        ))
+        .0;
+        let got: Vec<_> = d.vias[0]
+            .rects
+            .iter()
+            .map(|(l, m, _, b)| (l.value.as_str(), m.map_or(0, std::num::NonZeroU8::get), b.x))
+            .collect();
+        assert_eq!(got, [("m1", 2, 1), ("c", 0, 1), ("m2", 1, 1)]);
+    }
+
+    #[test]
+    fn a_mask_without_a_number_or_a_shape_is_an_error() {
+        let regular = |w: &str| def(&format!("NETS 1 ;\n - n + ROUTED m1 {w} ;\nEND NETS\n"));
+        let special = |w: &str| def(&format!("SPECIALNETS 1 ;\n - v {w} ;\nEND SPECIALNETS\n"));
+        let via = |w: &str| def(&format!("VIAS 1 ;\n - v {w} ;\nEND VIAS\n"));
+        let number = "a mask number from 1 to 255";
+        let digits = "three hexadecimal mask digits";
+        let stray = "needs a wire, a rectangle or a via after it";
+        for (src, at, why) in [
+            (regular("( 0 0 ) MASK 0 ( 5 0 )"), "0", number),
+            (regular("( 0 0 ) MASK 256 ( 5 0 )"), "256", number),
+            (regular("( 0 0 ) MASK a RECT ( 0 0 1 1 )"), "a", number),
+            (regular("( 0 0 ) MASK 1111 v"), "1111", digits),
+            (regular("( 0 0 ) MASK 1g v"), "1g", digits),
+            (regular("( 0 0 ) ( 5 0 ) MASK 7"), "7", stray),
+            (regular("( 0 0 ) MASK 7 VIRTUAL ( 5 0 )"), "7", stray),
+            (
+                regular("( 0 0 ) ( 5 0 ) MASK 7 NEW m1 ( 0 0 ) v"),
+                "7",
+                stray,
+            ),
+            (regular("( 0 0 ) MASK 7 MASK 1 ( 5 0 )"), "7", stray),
+            (
+                regular("MASK 7 ( 0 0 ) ( 5 0 )"),
+                "7",
+                "needs a point before it",
+            ),
+            (special("+ MASK 7"), "7", stray),
+            (
+                special("+ MASK 7 + ROUTED m1 5 ( 0 0 ) ( 5 0 )"),
+                "7",
+                stray,
+            ),
+            (
+                special("+ MASK 7 + MASK 1 + RECT m1 ( 0 0 ) ( 5 5 )"),
+                "7",
+                stray,
+            ),
+            (special("+ MASK 1000 + VIA v ( 0 0 )"), "1000", digits),
+            (special("+ MASK 0 + RECT m1 ( 0 0 ) ( 5 5 )"), "0", number),
+            (via("+ RECT m1 + MASK 0 ( 0 0 ) ( 1 1 )"), "0", number),
+            (via("+ MASK 1 + RECT m1 ( 0 0 ) ( 1 1 )"), "1", "before it"),
+        ] {
+            let e = err(&src);
+            let hits: Vec<_> = e
+                .iter()
+                .filter(|d| d.severity() == Severity::Error)
+                .collect();
+            assert_eq!(hits.len(), 1, "{src}: {e:#?}");
+            assert_eq!(text(&src, hits[0]), at, "{src}");
+            assert!(hits[0].message.contains(why), "{src}: {}", hits[0].message);
         }
     }
 

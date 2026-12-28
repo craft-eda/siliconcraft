@@ -652,11 +652,19 @@ mod tests {
         let rect = sc_core::geom::Rect::new(pt(-1, -1), pt(1, 1));
         let def = match t.design().via_defs.len() {
             0 => t
-                .add_via_def("v", l0, l0, l1, vec![(l0, rect)], None)
+                .add_via_def(
+                    "v",
+                    l0,
+                    l0,
+                    l1,
+                    vec![crate::library::Shape::unmasked(l0, rect)],
+                    None,
+                )
                 .unwrap(),
             _ => sc_core::id::ViaDefId::new(0),
         };
         t.add_via(crate::Via {
+            mask: sc_core::mask::ViaMask::NONE,
             net,
             via: crate::ViaRef::Design(def),
             at: pt(0, 8),

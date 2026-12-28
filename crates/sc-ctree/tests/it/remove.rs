@@ -391,12 +391,16 @@ fn remove_deletes_the_routing_of_the_nets_that_go_and_keeps_the_rest() {
             l0,
             l1,
             l2,
-            vec![(l1, Rect::new(pt(-1, -1), pt(1, 1)))],
+            vec![sc_db::library::Shape::unmasked(
+                l1,
+                Rect::new(pt(-1, -1), pt(1, 1)),
+            )],
             None,
         )
         .unwrap();
     let via = t
         .add_via(sc_db::Via {
+            mask: sc_core::mask::ViaMask::NONE,
             net: s.n0,
             via: sc_db::ViaRef::Design(def),
             at: pt(0, 8),

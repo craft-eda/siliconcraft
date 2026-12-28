@@ -36,6 +36,7 @@ pub struct Wire {
 #[must_use]
 pub fn path_rect(a: Point, b: Point, width: Dbu, ext: (Dbu, Dbu)) -> Option<Rect> {
     seg_rect(&Seg {
+        mask: None,
         net: NetId::new(0),
         layer: LayerId::new(0),
         a,

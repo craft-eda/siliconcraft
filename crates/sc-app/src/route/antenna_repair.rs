@@ -584,6 +584,7 @@ fn commit_hops(ctx: &mut Ctx, outcome: &sc_route::antenna::Outcome) -> Result<()
         }
         for w in &r.wires {
             t.add_seg(Seg {
+                mask: None,
                 net,
                 layer: LayerId::new(u32::from(w.layer)),
                 a: w.a,
@@ -600,6 +601,7 @@ fn commit_hops(ctx: &mut Ctx, outcome: &sc_route::antenna::Outcome) -> Result<()
         }
         for v in &r.vias {
             t.add_via(Via {
+                mask: sc_core::mask::ViaMask::NONE,
                 net,
                 via: ViaRef::Lib(v.lib),
                 at: v.at,

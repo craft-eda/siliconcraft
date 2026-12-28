@@ -82,8 +82,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("NETS", "a wildcard connection is not supported"; "(* pin)");
     Ignored("NETS PATTERN", "the net routing pattern is lost"; "BALANCED", "STEINER", "TRUNK",
         "WIREDLOGIC");
-    Supported("NETS wiring", ""; "NEW", "RECT", "VIRTUAL", "WIDTH");
-    Error("NETS wiring", "multi-patterning masks are not supported"; "MASK");
+    Supported("NETS wiring", ""; "NEW", "RECT", "VIRTUAL", "WIDTH", "MASK");
     Error("NETS wiring", "non-Manhattan wire styles are not supported"; "STYLE");
     Supported("NETS wiring", "the wire width of the path"; "TAPER", "TAPERRULE");
     Ignored("NETS wiring", "the shield mark of the wiring is lost"; "SHIELD");
@@ -97,8 +96,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("SPECIALNETS", "special net data is lost"; "VOLTAGE",
         "SOURCE", "FIXEDBUMP", "ORIGINAL", "PATTERN", "ESTCAP", "WEIGHT", "PROPERTY",
         "SYNTHESIZED");
-    Supported("SPECIALNETS wiring", ""; "NEW", "SHAPE", "RECT", "VIA", "DO", "BY", "STEP");
-    Error("SPECIALNETS wiring", "multi-patterning masks are not supported"; "MASK");
+    Supported("SPECIALNETS wiring", ""; "NEW", "SHAPE", "RECT", "VIA", "DO", "BY", "STEP", "MASK");
     Error("SPECIALNETS wiring", "polygon special wiring is not supported"; "POLYGON");
     Error("SPECIALNETS wiring", "non-Manhattan wire styles are not supported"; "STYLE");
     Ignored("SPECIALNETS wiring", "route properties are lost"; "PROPERTY");
@@ -123,9 +121,8 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "REGION rect");
     Ignored("GROUPS SOFT", "soft group limits are lost"; "MAXHALFPERIMETER", "MAXX", "MAXY");
     Supported("VIAS", ""; "VIARULE", "CUTSIZE", "LAYERS", "CUTSPACING", "ENCLOSURE", "ROWCOL",
-        "ORIGIN", "OFFSET", "PATTERN", "RECT");
+        "ORIGIN", "OFFSET", "PATTERN", "RECT", "MASK");
     Error("VIAS", "polygon via shapes are not supported"; "POLYGON");
-    Error("VIAS", "multi-patterning masks are not supported"; "MASK");
     Ignored("VIAS", "via properties are lost"; "PROPERTY");
     Ignored("VIAS", "the via pattern name is lost"; "PATTERNNAME");
     Ignored("STYLES", "styles are lost"; "STYLE");
