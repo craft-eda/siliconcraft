@@ -102,6 +102,10 @@ const XTASK_INPUT_PREFIXES: [&str; 3] = ["bench/", "workers/", "fuzz/"];
 /// The recorded benchmark runs, which the docs generation reads.
 const RESULTS_PREFIX: &str = "bench/results/";
 
+/// The address of the store that holds the result files of the recorded runs: the docs
+/// generation fetches them from there, so a new address changes what the docs build reads.
+const RESULT_STORE_CONFIG: &str = "bench/result-store.toml";
+
 /// The config of the prose checks, run by the docs build.
 const VALE_CONFIG: &str = ".vale.ini";
 
@@ -277,7 +281,7 @@ pub fn select(ws: &Workspace, changed: &[String]) -> Selection {
             docs = true;
             mapped = true;
         }
-        if f.starts_with(RESULTS_PREFIX) {
+        if f.starts_with(RESULTS_PREFIX) || f == RESULT_STORE_CONFIG {
             // `docs` writes `benchmarks.json` from the recorded runs.
             docs = true;
         }
@@ -1201,6 +1205,13 @@ mod tests {
         assert!(s.docs && !s.guide && !s.help && !s.is_full());
         // Other files of `bench/` do not.
         assert!(!sel(&ws, &["bench/designs.toml"]).docs);
+    }
+
+    #[test]
+    fn the_address_of_the_result_store_runs_the_docs_build() {
+        let ws = small();
+        let s = sel(&ws, &["bench/result-store.toml"]);
+        assert!(s.docs && !s.guide && !s.help && !s.is_full());
     }
 
     #[test]
