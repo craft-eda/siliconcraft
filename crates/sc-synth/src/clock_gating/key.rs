@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use sc_bit::{BitIr, CellId, Lit, NodeId, NodeKind, SeqId};
 use sc_db::LibSet;
-use sc_db::library::{GateEdge, Repeater};
+use sc_db::library::{ClockPass, GateEdge};
 
 use super::GateClass;
 
@@ -81,22 +81,19 @@ fn through_cell(ir: &BitIr, libs: &LibSet, n: NodeId) -> Option<(Lit, bool)> {
     let (ins, outs) = ir.cell_master_pins(cell);
     let out_pin = *outs.get(k as usize)?;
     let master = libs.master(ir.cell_libcell(cell));
-    let inputs = ir.cell_inputs(cell);
-    let from_pin = |pin: u16| {
-        let at = ins.iter().position(|&p| p == pin)?;
-        inputs.get(at).copied()
-    };
-    if let Some(cg) = master.seq.as_ref().and_then(|s| s.clock_gate) {
-        return (cg.latch_based && cg.edge == GateEdge::Rising && cg.out == out_pin)
-            .then(|| from_pin(cg.clock))
-            .flatten()
-            .map(|l| (l, false));
+    let (from, pass) = ins
+        .iter()
+        .find_map(|&p| master.clock_pass(p, out_pin).map(|c| (p, c)))?;
+    match pass {
+        ClockPass::GateInput => {
+            let cg = master.seq.as_ref().and_then(|s| s.clock_gate)?;
+            (cg.latch_based && cg.edge == GateEdge::Rising).then_some(())?;
+        }
+        ClockPass::Passes | ClockPass::Inverts => {}
     }
-    let rep = master.repeater()?;
-    (rep.output == out_pin)
-        .then(|| from_pin(rep.input))
-        .flatten()
-        .map(|l| (l, rep.kind == Repeater::Inverter))
+    let at = ins.iter().position(|&p| p == from)?;
+    let l = ir.cell_inputs(cell).get(at).copied()?;
+    Some((l, pass == ClockPass::Inverts))
 }
 
 /// What puts two flops in one group: the same module, the same clock literal (which fixes root,
