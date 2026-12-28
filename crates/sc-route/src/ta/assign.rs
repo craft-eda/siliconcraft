@@ -117,24 +117,26 @@ impl<'a> Worker<'a> {
             for s in found {
                 // The shape shrunk by one, as the reference reads the bounds of its query.
                 let shrunk = s.rect.bloat(-1);
-                let bloat = match s.kind {
-                    super::cost::Kind::Pin => (1.5f32 * width as f32) as i32,
+                let (bloat, table) = match s.kind {
+                    super::cost::Kind::Pin => ((1.5f32 * width as f32) as i32, None),
                     _ => sh.bloat_of(l, s.kind, s.rect, h),
                 };
-                self.fixed_block(shrunk, bloat, l, s.net, false);
+                self.fixed_block(shrunk, (bloat, table, width / 2), l, s.net, false);
                 if s.kind == super::cost::Kind::Supply {
                     if l >= 1 {
                         let pad = Bx::from_rect(sh.kit.pairs[l - 1].top);
                         if pad.min_dxdy() > width {
-                            let d = sh.obs_via_bloat(l, pad, s.rect);
-                            self.fixed_block(shrunk, d, l, s.net, true);
+                            let (d, table) = sh.obs_via_bloat(l, pad, s.rect);
+                            let half = pad.min_dxdy() / 2;
+                            self.fixed_block(shrunk, (d, table, half), l, s.net, true);
                         }
                     }
                     if l + 1 < n {
                         let pad = Bx::from_rect(sh.kit.pairs[l].bottom);
                         if pad.min_dxdy() > width {
-                            let d = sh.obs_via_bloat(l, pad, s.rect);
-                            self.fixed_block(shrunk, d, l, s.net, true);
+                            let (d, table) = sh.obs_via_bloat(l, pad, s.rect);
+                            let half = pad.min_dxdy() / 2;
+                            self.fixed_block(shrunk, (d, table, half), l, s.net, true);
                         }
                     }
                 }

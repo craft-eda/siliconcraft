@@ -64,7 +64,7 @@ use self::assign::Worker;
 use self::cost::{Bx, Fixed, Kind};
 use self::iroute::Guides;
 use crate::codes::NO_TRACK_IN_GCELL;
-use crate::detailed::graph::{Beside, Kit, table_gaps};
+use crate::detailed::graph::{Beside, Kit, TableGaps, table_gaps};
 use crate::detailed::prep::{NetGuide, guide_of};
 use crate::detailed::{DetailedInput, DetailedOptions, choose_vias, kit_of};
 
@@ -298,8 +298,8 @@ impl<'a> Shared<'a> {
             .classic_spacing(lib, i64::from(w1), i64::from(w2), i64::from(prl), true) as i32
     }
 
-    /// The gaps across and along the tracks of layer `l` that its `LEF58_SPACINGTABLE` tables
-    /// ask for between a shape `b` in the frame of the layer, of length `length` along the
+    /// What the `LEF58_SPACINGTABLE` tables of layer `l` ask for across and along its tracks
+    /// between a shape `b` in the frame of the layer, of length `length` along the
     /// tracks when known, and another of width `width` with the extent `other_across` across
     /// them; `None` when the layer has no table.
     pub fn table_gaps(
@@ -309,7 +309,7 @@ impl<'a> Shared<'a> {
         length: Option<i32>,
         width: i32,
         other_across: i32,
-    ) -> Option<[i32; 2]> {
+    ) -> Option<TableGaps> {
         let h = self.horizontal[l];
         let (low, high) = b.across(h);
         let (left, right) = b.along(h);
@@ -335,8 +335,9 @@ impl<'a> Shared<'a> {
     }
 
     /// The distance a fixed shape blocks wires of layer `l` from (the reference's
-    /// `initFixedObjs_calcBloatDist`): the spacing to a wire of default width, and half a width.
-    pub fn bloat_of(&self, l: usize, kind: Kind, b: Bx, h: bool) -> i32 {
+    /// `initFixedObjs_calcBloatDist`): the spacing to a wire of default width, and half a width,
+    /// with what the tables of the layer add per direction.
+    pub fn bloat_of(&self, l: usize, kind: Kind, b: Bx, h: bool) -> (i32, Option<TableGaps>) {
         let width = self.kit.layers[l].width;
         let obj_width = if kind == Kind::Block {
             width
@@ -348,16 +349,13 @@ impl<'a> Shared<'a> {
         if self.has_min_spacing(l) {
             bloat = self.spacing(l, obj_width, width, prl);
         }
-        // A fixed shape is bloated by one distance in both directions.
         let length = if h { b.dx() } else { b.dy() };
-        if let Some([across, along]) = self.table_gaps(l, b, Some(length), width, width) {
-            bloat = bloat.max(across).max(along);
-        }
-        bloat + width / 2
+        let table = self.table_gaps(l, b, Some(length), width, width);
+        (bloat + width / 2, table)
     }
 
-    /// The distance a supply shape blocks a via pad `pad` of layer `l` from.
-    pub fn obs_via_bloat(&self, l: usize, pad: Bx, b: Bx) -> i32 {
+    /// [`Shared::bloat_of`] for a supply shape and a via pad `pad` of layer `l`.
+    pub fn obs_via_bloat(&self, l: usize, pad: Bx, b: Bx) -> (i32, Option<TableGaps>) {
         let via_w = pad.min_dxdy();
         let mut bloat = self.spacing(l, b.min_dxdy(), via_w, via_w);
         let h = self.horizontal[l];
@@ -366,14 +364,12 @@ impl<'a> Shared<'a> {
         } else {
             (b.dy(), pad.dx())
         };
-        if let Some([across, along]) = self.table_gaps(l, b, Some(length), via_w, pad_across) {
-            bloat = bloat.max(across).max(along);
-        }
+        let table = self.table_gaps(l, b, Some(length), via_w, pad_across);
         let (eol_w, eol_s) = self.dr_eol[l];
         if via_w < eol_w {
             bloat = bloat.max(eol_s);
         }
-        bloat + via_w / 2
+        (bloat + via_w / 2, table)
     }
 
     /// True when a via at a point on the track `t` of layer `l` would leave the die on both

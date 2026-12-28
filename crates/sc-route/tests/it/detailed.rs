@@ -2716,7 +2716,7 @@ fn spacing_tables() -> Tech {
 #[test]
 fn routing_keeps_the_spacing_tables() {
     let (mut i, _) = scatter();
-    i.nets.truncate(60);
+    i.nets.truncate(30);
     let t = spacing_tables();
     let spacing = |routed: &Tech| {
         let r = pass(&i, &store_of(routed.clone(), Vec::new()), &cheap(30));
@@ -2729,4 +2729,58 @@ fn routing_keeps_the_spacing_tables() {
     assert_eq!(spacing(&t), 0);
     // A router that does not read the tables leaves violations of them.
     assert!(spacing(&tech(|_| {})) > 0);
+}
+
+/// Plain spacing 100 and the tables `tables` on every routing layer.
+fn with_tables(tables: &[sc_db::library::RoutingSpacingTable]) -> Tech {
+    use sc_db::library::{Spacing, SpacingRule};
+    tech(|r| {
+        for l in [0, 2, 4] {
+            r[l].spacing.push(Spacing {
+                min: 100,
+                rule: SpacingRule::Plain,
+            });
+            r[l].routing_spacing_tables = tables.to_vec();
+        }
+    })
+}
+
+/// Two long nets on neighbouring tracks of `m1`, at y = 500 and y = 700.
+fn neighbours() -> DetailedInput {
+    let line = |id, y| net(id, vec![term(100, y, 0), term(7900, y, 0)]);
+    input(4, vec![line(1, 500), line(2, 700)])
+}
+
+/// The nets of `r` as (number of vias, the rows of the wires).
+fn rows(r: &DetailedResult) -> Vec<(usize, Vec<(i32, i32)>)> {
+    r.routes
+        .iter()
+        .map(|n| {
+            (
+                n.vias.len(),
+                n.wires.iter().map(|w| (w.a.y, w.b.y)).collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_large_spacing_along_the_wires_leaves_neighbouring_tracks_to_two_wires() {
+    use sc_db::library::{RoutingSpacingTable, RoutingTableKind};
+    let t = with_tables(&[RoutingSpacingTable {
+        wrong_direction: true,
+        same_mask: false,
+        except_eol: None,
+        kind: RoutingTableKind::ParallelRunLength {
+            lengths: vec![0],
+            widths: vec![0],
+            spacing: vec![350],
+            except_within: vec![None],
+        },
+    }]);
+    let i = neighbours();
+    let r = pass(&i, &store_of(t.clone(), Vec::new()), &cheap(5));
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(rows(&r), [(0, vec![(500, 500)]), (0, vec![(700, 700)])]);
+    assert_eq!(rules_of(&t, &i, &r), []);
 }

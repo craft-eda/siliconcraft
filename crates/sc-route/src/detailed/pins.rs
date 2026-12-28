@@ -305,17 +305,15 @@ impl WindowGraph {
                 {
                     continue;
                 }
-                let (sx, sy) = if cut {
-                    (bound, bound)
-                } else {
+                let gaps = (!cut).then(|| {
                     let l = usize::from(lib);
                     let horizontal = kit.tech.layers[l].horizontal;
                     pad_gaps(kit.tech, l, horizontal, pad.rect, rect)
-                };
-                let near = rect.lo.x - sx < p.hi.x
-                    && p.lo.x < rect.hi.x + sx
-                    && rect.lo.y - sy < p.hi.y
-                    && p.lo.y < rect.hi.y + sy;
+                });
+                let (sx, sy) = gaps.map_or((bound, bound), |g| g.most());
+                let gap_x = (rect.lo.x - p.hi.x).max(p.lo.x - rect.hi.x);
+                let gap_y = (rect.lo.y - p.hi.y).max(p.lo.y - rect.hi.y);
+                let near = gap_x < sx && gap_y < sy && gaps.is_none_or(|g| g.holds(gap_x, gap_y));
                 if !near {
                     continue;
                 }

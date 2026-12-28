@@ -16,6 +16,8 @@ use std::collections::BTreeSet;
 use sc_drc::{Class, Owner, Shape};
 use sc_kernel::sort_by_key;
 
+use crate::detailed::graph::TableGaps;
+
 use super::assign::Worker;
 use super::iroute::Iroute;
 
@@ -409,12 +411,32 @@ pub(super) enum Slot {
     Cut(usize),
 }
 
-/// The largest gap along a track that the table gaps `[across, along]` keep free on a track
-/// `d` across from a shape; `None` when the track is clear of it.
-fn table_reach(table: Option<[i32; 2]>, d: i32) -> Option<i32> {
-    let [across, along] = table?;
-    let near = (across > 0 || along > 0) && (d < across || (d == 0 && along > 0));
-    near.then(|| (along - 1).max(0))
+/// What the table gaps add on a track `d` across from a shape, as the largest gap along the
+/// track that is not legal: beside and about the shape (`near`, from the overlap out), or only
+/// past its ends (`past`, the corner of the region, from a gap of 1).
+fn table_reach(table: Option<TableGaps>, d: i32) -> (Option<i32>, Option<i32>) {
+    let Some(t) = table else {
+        return (None, None);
+    };
+    let [across, _] = t.most();
+    if d <= 0 {
+        let near = across > 0 || t.along() > 0;
+        return (near.then(|| (t.along() - 1).max(0)), None);
+    }
+    let corner = t.corner_along(d) - 1;
+    if d < t.across() {
+        (Some(corner.max(0)), None)
+    } else {
+        (None, (corner > 0).then_some(corner))
+    }
+}
+
+/// The intervals past `near` out to `past` on both sides of an interval that ends at `lo` and
+/// `hi` for a reach of 0.
+fn past_ends(lo: i32, hi: i32, near: i32, past: Option<i32>) -> impl Iterator<Item = (i32, i32)> {
+    past.filter(|&p| p > near)
+        .into_iter()
+        .flat_map(move |p| [(lo - p, lo - near - 1), (hi + near + 1, hi + p)])
 }
 
 impl Worker<'_> {
@@ -510,7 +532,7 @@ impl Worker<'_> {
         let (low, high) = b.across(h);
         let (left, right) = b.along(h);
         let table = self.sh.table_gaps(l, b, None, width2, width2);
-        let span = bloat.max(table.map_or(0, |t| t[0]));
+        let span = bloat.max(table.map_or(0, |t| t.most()[0]));
         let (i1, i2) = self.track_span(l, low - span - hw2 + 1, high + span + hw2 - 1);
         let mut i = i1;
         while i <= i2 {
@@ -524,18 +546,17 @@ impl Worker<'_> {
                 }
                 x
             });
-            let Some(max_x) = classic.max(table_reach(table, dy)) else {
-                continue;
-            };
-            self.put(
-                Slot::Planar(l),
-                (i - 1) as usize,
-                left - max_x - hw2,
-                right + max_x + hw2,
-                fig,
-                add,
-                pins.as_deref_mut(),
-            );
+            let (near, past) = table_reach(table, dy);
+            let max_x = classic.max(near);
+            let slot = Slot::Planar(l);
+            let t = (i - 1) as usize;
+            if let Some(x) = max_x {
+                let (lo, hi) = (left - x - hw2, right + x + hw2);
+                self.put(slot, t, lo, hi, fig, add, pins.as_deref_mut());
+            }
+            for (lo, hi) in past_ends(left - hw2, right + hw2, max_x.unwrap_or(0), past) {
+                self.put(slot, t, lo, hi, fig, add, pins.as_deref_mut());
+            }
         }
     }
 
@@ -584,7 +605,7 @@ impl Worker<'_> {
         let (blo, bhi) = b.across(h);
         let (vlo, vhi) = vb.across(h);
         let table = self.sh.table_gaps(l, b, None, width2, vhi - vlo);
-        let span = bloat.max(table.map_or(0, |t| t[0]));
+        let span = bloat.max(table.map_or(0, |t| t.most()[0]));
         let (i1, i2) = self.track_span(follow, blo - span - vhi + 1, bhi + span - vlo - 1);
         let mut i = i1;
         while i <= i2 {
@@ -632,20 +653,19 @@ impl Worker<'_> {
                 }
                 x
             });
-            let Some(max_x) = classic.max(table_reach(table, d)) else {
-                continue;
-            };
+            let (near, past) = table_reach(table, d);
+            let max_x = classic.max(near);
             let (al, ar) = b.along(h);
             let (vl, vr) = vb.along(h);
-            self.put(
-                Slot::Cut(p),
-                (i - 1) as usize,
-                al - max_x - vr,
-                ar + max_x - vl,
-                fig,
-                add,
-                pins.as_deref_mut(),
-            );
+            let slot = Slot::Cut(p);
+            let t = (i - 1) as usize;
+            if let Some(x) = max_x {
+                let (lo, hi) = (al - x - vr, ar + x - vl);
+                self.put(slot, t, lo, hi, fig, add, pins.as_deref_mut());
+            }
+            for (lo, hi) in past_ends(al - vr, ar - vl, max_x.unwrap_or(0), past) {
+                self.put(slot, t, lo, hi, fig, add, pins.as_deref_mut());
+            }
         }
     }
 
@@ -833,28 +853,50 @@ impl Worker<'_> {
     }
 
     /// The cost of the fixed object `b` bloated by `bloat` on layer `l`: an interval on every
-    /// track of the strip it reaches.
-    pub fn fixed_block(&mut self, b: Bx, bloat: i32, l: usize, net: u32, fat: bool) {
+    /// track of the strip it reaches. `half` is half the width of the wire or via kept away,
+    /// which `bloat` includes; `table` adds what the spacing tables ask per direction.
+    pub fn fixed_block(
+        &mut self,
+        b: Bx,
+        (bloat, table, half): (i32, Option<TableGaps>, i32),
+        l: usize,
+        net: u32,
+        fat: bool,
+    ) {
         let h = self.h;
         let bb = b.bloat(bloat);
         let (a0, a1) = bb.across(h);
-        let (lo, hi) = bb.along(h);
-        let (i1, i2) = self.track_span(l, a0, a1);
-        let st = self.stores[l]
-            .as_mut()
-            .expect("store of a layer of the strip");
+        let (left, right) = b.along(h);
+        let (low, high) = b.across(h);
+        // The tables reach further across than the classic bloat.
+        let more = table.map_or(0, |t| t.most()[0] + half - bloat).max(0);
+        let (i1, i2) = self.track_span(l, a0 - more, a1 + more);
         let mut i = i1;
         while i <= i2 {
-            let e = Entry {
-                lo,
-                hi,
-                pin: NO_PIN,
-                net,
-            };
-            if fat {
-                st.fat[i as usize].push_fixed(e);
-            } else {
-                st.planar[i as usize].push_fixed(e);
+            let tl = self.stores[l]
+                .as_ref()
+                .expect("store of a layer of the strip")
+                .tracks[i as usize];
+            let classic = (a0 <= tl && tl <= a1).then_some(bloat - half);
+            let (near, past) = table_reach(table, (low - tl).max(tl - high) - half);
+            let max_x = classic.max(near);
+            let st = self.stores[l]
+                .as_mut()
+                .expect("store of a layer of the strip");
+            let near = max_x.map(|x| (left - x - half, right + x + half));
+            let past = past_ends(left - half, right + half, max_x.unwrap_or(0), past);
+            for (lo, hi) in near.into_iter().chain(past) {
+                let e = Entry {
+                    lo,
+                    hi,
+                    pin: NO_PIN,
+                    net,
+                };
+                if fat {
+                    st.fat[i as usize].push_fixed(e);
+                } else {
+                    st.planar[i as usize].push_fixed(e);
+                }
             }
             i += 1;
         }

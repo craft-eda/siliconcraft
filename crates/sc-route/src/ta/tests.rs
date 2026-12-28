@@ -552,13 +552,88 @@ fn a_spacing_table_keeps_wires_and_fixed_shapes_further_across_the_tracks() {
             x1: 8000,
             y1: 100,
         };
-        assert_eq!(sh.bloat_of(0, Kind::Supply, rail, true), 400);
+        // The classic part is bloated as without tables; the table keeps a gap of 350 across
+        // the tracks.
+        let (bloat, table) = sh.bloat_of(0, Kind::Supply, rail, true);
+        assert_eq!((bloat, table.map(|t| t.across())), (150, Some(350)));
         let pad = Bx {
             x0: -50,
             y0: -50,
             x1: 50,
             y1: 50,
         };
-        assert_eq!(sh.obs_via_bloat(0, pad, rail), 400);
+        let (bloat, table) = sh.obs_via_bloat(0, pad, rail);
+        assert_eq!((bloat, table.map(|t| t.across())), (50, Some(350)));
+    });
+}
+
+#[test]
+fn a_spacing_along_the_wires_leaves_the_next_track_to_the_assignment() {
+    use sc_db::library::{RoutingSpacingTable, RoutingTableKind};
+    let mut rules = vec![LayerRules::default(); 5];
+    // 350 along the tracks of `m1`, nothing across them.
+    rules[0].routing_spacing_tables = vec![RoutingSpacingTable {
+        wrong_direction: true,
+        same_mask: false,
+        except_eol: None,
+        kind: RoutingTableKind::ParallelRunLength {
+            lengths: vec![0],
+            widths: vec![0],
+            spacing: vec![350],
+            except_within: vec![None],
+        },
+    }];
+    let t = Tech::new(&lib_layers(), &rules, 1000, 1).0;
+    with_shared_of(t, pair(), Vec::new(), &[], |sh, _| {
+        let strips = strips_of(sh, true);
+        let a = ir(0, 0, 0, (1000, 3000), 0);
+        let b = ir(1, 1, 0, (1000, 3000), 0);
+        let mut w = Worker::build(sh, &strips[0], 0, vec![a, b]);
+        placed(&mut w, 0, 1100);
+        // The track of the wire stays taken, the next one is free beside it, and past its ends
+        // only the corner distance stays blocked.
+        assert!(w.get_cost(1, 1100).1 > 0);
+        assert_eq!(w.get_cost(1, 900), (0, 0));
+    });
+}
+
+#[test]
+fn a_fixed_shape_is_blocked_by_each_table_in_its_own_direction() {
+    use sc_db::library::{RoutingSpacingTable, RoutingTableKind};
+    let mut rules = vec![LayerRules::default(); 5];
+    // 150 across the tracks of `m1`, 1200 along them.
+    let table = |wrong_direction, spacing| RoutingSpacingTable {
+        wrong_direction,
+        same_mask: false,
+        except_eol: None,
+        kind: RoutingTableKind::ParallelRunLength {
+            lengths: vec![0],
+            widths: vec![0],
+            spacing: vec![spacing],
+            except_within: vec![None],
+        },
+    };
+    rules[0].routing_spacing_tables = vec![table(false, 150), table(true, 1200)];
+    let t = Tech::new(&lib_layers(), &rules, 1000, 1).0;
+    // A supply rail from x = 4000 to 6000 and y = 1000 to 1100.
+    let rail = fixed(
+        0,
+        Owner::FloatingPower,
+        Class::Special,
+        (4000, 1000, 6000, 1100),
+    );
+    with_shared_of(t, pair(), vec![rail], &[], |sh, _| {
+        let strips = strips_of(sh, true);
+        let cost = |span: (i32, i32), track| {
+            let a = ir(0, 0, 0, span, 0);
+            let w = Worker::build(sh, &strips[0], 0, vec![a]);
+            w.get_cost(0, track).1
+        };
+        // Beside the rail: the gap to the wire on track 900 is 50, on track 700 it is 250.
+        assert!(cost((4500, 5500), 900) > 0, "50 below");
+        assert_eq!(cost((4500, 5500), 700), 0, "250 below");
+        // On its track, short of it: 1200 is kept along.
+        assert!(cost((1000, 2800), 1100) > 0, "1150 ahead");
+        assert_eq!(cost((1000, 2700), 1100), 0, "1250 ahead");
     });
 }
