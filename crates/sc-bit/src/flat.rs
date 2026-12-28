@@ -1335,12 +1335,8 @@ impl<'a> FlatPlan<'a> {
             .src
             .strings
             .get(*self.src.ports.name.get(pick.port.raw()));
-        let local = if pick.scalar {
-            name.to_string()
-        } else {
-            sc_core::names::bus_bit_name(name, *self.src.ports.bit.get(pick.port.raw()))
-        };
-        hier_name::object_parts(&self.path(pick.occ), &local).concat()
+        let bit = (!pick.scalar).then(|| *self.src.ports.bit.get(pick.port.raw()));
+        hier_name::port_pin(&self.path(pick.occ), name, bit)
     }
 
     /// The module of the occurrence of `pick`, whether the port is an output, and its place among

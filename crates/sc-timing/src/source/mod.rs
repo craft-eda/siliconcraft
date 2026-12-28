@@ -7,6 +7,8 @@
 //!
 //! [`netlist::NetlistSource`] is the source for a design in the database.
 
+use std::collections::BTreeMap;
+
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Point;
 use sc_core::hier_name;
@@ -26,7 +28,8 @@ pub(crate) mod rejoin;
 
 /// Joins a flat instance path and a pin name through [`hier_name::pin`]. Falls back to
 /// [`hier_name::object_parts`] only when `pin` itself contains the separator.
-pub(crate) fn join_pin(inst_flat: &str, pin: &str) -> String {
+#[must_use]
+pub fn join_pin(inst_flat: &str, pin: &str) -> String {
     if let Ok(s) = hier_name::seg(pin) {
         let mut out = String::with_capacity(inst_flat.len() + 1 + pin.len());
         hier_name::pin(&mut out, inst_flat, s);
@@ -34,6 +37,55 @@ pub(crate) fn join_pin(inst_flat: &str, pin: &str) -> String {
     } else {
         hier_name::object_parts(inst_flat, pin).concat()
     }
+}
+
+/// The entries of `map` whose name matches `pattern`, in the order of the names. Every matching
+/// step comes out of `budget`. A literal pattern is one lookup; a pattern with a literal prefix
+/// reads only the range of the names that start with it. This is the one scan of a name table,
+/// for every [`ObjectIndex`].
+///
+/// # Errors
+/// `TIM0107` when the budget runs out.
+pub fn names_matching<'a, T>(
+    map: &'a BTreeMap<String, Vec<T>>,
+    pattern: &Pattern,
+    budget: &mut u64,
+) -> Result<Vec<(&'a str, &'a T)>, Diagnostic> {
+    let out_of_steps = || {
+        Diagnostic::new(
+            crate::codes::LOOKUP_BUDGET,
+            format!(
+                "matching the pattern `{}` took more steps than the budget of the lookup allows",
+                pattern.as_str()
+            ),
+        )
+    };
+    let mut hits = Vec::new();
+    if let Some(lit) = pattern.literal() {
+        // One step for the lookup, however many names there are.
+        *budget = budget.checked_sub(1).ok_or_else(out_of_steps)?;
+        if let Some((name, rows)) = map.get_key_value(&lit) {
+            hits.extend(rows.iter().map(|r| (name.as_str(), r)));
+        }
+        return Ok(hits);
+    }
+    let prefix = pattern.literal_prefix();
+    let names: Box<dyn Iterator<Item = (&String, &Vec<T>)> + '_> = if prefix.is_empty() {
+        Box::new(map.iter())
+    } else {
+        Box::new(
+            map.range(prefix.clone()..)
+                .take_while(|(k, _)| k.starts_with(&prefix)),
+        )
+    };
+    for (name, rows) in names {
+        match pattern.matches(name, budget) {
+            Some(true) => hits.extend(rows.iter().map(|r| (name.as_str(), r))),
+            Some(false) => {}
+            None => return Err(out_of_steps()),
+        }
+    }
+    Ok(hits)
 }
 
 /// A pin of a source. The core treats the number as an opaque key; sources number their pins

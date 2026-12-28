@@ -367,3 +367,12 @@ fn the_empty_flat_text_is_the_root_path() {
     assert_eq!(root, HierPath::root());
     assert_eq!(root.as_flat(), "");
 }
+
+#[test]
+fn port_pin_is_the_text_of_a_boundary_pin() {
+    use sc_core::hier_name::port_pin;
+    assert_eq!(port_pin("u/d", "clk_o", None::<i32>), "u/d/clk_o");
+    assert_eq!(port_pin("u/d", "q", Some(3_u32)), "u/d/q[3]");
+    assert_eq!(port_pin("", "q", Some(0_i32)), "q[0]");
+    assert_eq!(port_pin("", "a", None::<i32>), "a");
+}

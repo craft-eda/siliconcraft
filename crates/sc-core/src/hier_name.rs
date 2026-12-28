@@ -382,6 +382,17 @@ pub fn object(scope: &str, local: &str) -> String {
     object_parts(scope, local).concat()
 }
 
+/// The flat text of the port bit `port[bit]` of the scope with the flat path `scope` (`""` is the
+/// top): `scope/port[bit]`, or `scope/port` for a scalar port (`bit` is `None`). This is the one
+/// place that makes the text of a boundary pin.
+#[must_use]
+pub fn port_pin(scope: &str, port: &str, bit: Option<impl Into<i64>>) -> String {
+    match bit {
+        Some(b) => object(scope, &crate::names::bus_bit_name(port, b)),
+        None => object(scope, port),
+    }
+}
+
 /// The local name of the boundary buffer on the port bit `port[bit]` of a scope that a constraint
 /// names (`bit` is `None` for a scalar port): `port[bit]$pin`, or `port$pin`. The flat name of the
 /// cell is [`object_parts`] of the scope path and this name. This is the one place that makes it.

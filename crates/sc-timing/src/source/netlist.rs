@@ -39,7 +39,7 @@ use super::{
     SrcPin, SrcPinRec, TimingSource,
 };
 use crate::build::checkpoint;
-use crate::codes::{INVARIANT, LOOKUP_BUDGET, PIN_NOT_IN_CELL};
+use crate::codes::{INVARIANT, PIN_NOT_IN_CELL};
 use crate::delay::PackedLib;
 use crate::para::Placed;
 
@@ -112,8 +112,6 @@ struct HierRow {
     record: u32,
     dir: HierDir,
 }
-
-type HierEntry<'a> = (&'a String, &'a Vec<HierRow>);
 
 /// The adjacency of the hierarchy: the pins on each net, the ports on each net and the ports by
 /// module, name and bit. One pass over the pins and the ports.
@@ -951,13 +949,12 @@ impl NetlistSource {
                     let Some(path) = sc_db::hierarchy::scope_path(&self.d, b.inst) else {
                         continue;
                     };
-                    let port = match b.bit {
-                        Some(k) => sc_core::names::bus_bit_name(rec.str(b.name), k),
-                        None => rec.str(b.name).to_owned(),
-                    };
                     let owner = self.d.scopes.owner_of(sc_core::id::ScopeId::new(b.inst));
                     if owner.is_none_or(|o| Some(o) == self.d.top) {
-                        m.insert(rec.str(b.cell).to_owned(), super::join_pin(path, &port));
+                        m.insert(
+                            rec.str(b.cell).to_owned(),
+                            sc_core::hier_name::port_pin(path, rec.str(b.name), b.bit),
+                        );
                         continue;
                     }
                     // A scope of a module below the top (a shared content, a block): the buffer
@@ -971,7 +968,11 @@ impl NetlistSource {
                     };
                     m.insert(
                         format!("{prefix}{}", rec.str(b.cell)),
-                        super::join_pin(&format!("{prefix}{path}"), &port),
+                        sc_core::hier_name::port_pin(
+                            &format!("{prefix}{path}"),
+                            rec.str(b.name),
+                            b.bit,
+                        ),
                     );
                 }
             }
@@ -1939,44 +1940,13 @@ impl ObjectIndex for NetlistSource {
         pattern: &Pattern,
         budget: &mut u64,
     ) -> Result<Vec<ObjRef>, Diagnostic> {
-        let out_of_steps = || {
-            Diagnostic::new(
-                LOOKUP_BUDGET,
-                format!(
-                    "matching the pattern `{}` took more steps than the budget of the lookup \
-                     allows",
-                    pattern.as_str()
-                ),
-            )
-        };
         // The exact names, sorted: a literal is a lookup, and the names a pattern can match start
         // with its literal prefix, which is a range of them.
         let map = self.literal_names(kind);
-        if let Some(lit) = pattern.literal() {
-            // One step for the lookup, however many names there are.
-            *budget = budget.checked_sub(1).ok_or_else(out_of_steps)?;
-            let mut hits = map.get(&lit).cloned().unwrap_or_default();
-            hits.sort_unstable();
-            hits.dedup();
-            return Ok(hits);
-        }
-        let prefix = pattern.literal_prefix();
-        let mut hits = Vec::new();
-        let names: Box<dyn Iterator<Item = (&String, &Vec<ObjRef>)> + '_> = if prefix.is_empty() {
-            Box::new(map.iter())
-        } else {
-            Box::new(
-                map.range(prefix.clone()..)
-                    .take_while(|(k, _)| k.starts_with(&prefix)),
-            )
-        };
-        for (name, objs) in names {
-            match pattern.matches(name, budget) {
-                Some(true) => hits.extend(objs.iter().copied()),
-                Some(false) => {}
-                None => return Err(out_of_steps()),
-            }
-        }
+        let mut hits: Vec<ObjRef> = super::names_matching(map, pattern, budget)?
+            .into_iter()
+            .map(|(_, o)| *o)
+            .collect();
         // A net found by several member names is reported once.
         hits.sort_unstable();
         hits.dedup();
@@ -1984,49 +1954,20 @@ impl ObjectIndex for NetlistSource {
     }
 
     fn hier_pins(&self, pattern: &Pattern, budget: &mut u64) -> Result<Vec<HierPin>, Diagnostic> {
-        let out_of_steps = || {
-            Diagnostic::new(
-                LOOKUP_BUDGET,
-                format!(
-                    "matching the pattern `{}` took more steps than the budget of the lookup \
-                     allows",
-                    pattern.as_str()
-                ),
-            )
-        };
         let map = self.hier_rows();
         let mut hits: Vec<HierPin> = Vec::new();
-        let pin = |name: &String, r: HierRow| HierPin {
-            name: name.clone(),
-            net: r.flat,
-            pin: r.pin,
-            record: r.record,
-            dir: r.dir,
-        };
         let mut scan = |map: &BTreeMap<String, Vec<HierRow>>| -> Result<(), Diagnostic> {
-            if let Some(lit) = pattern.literal() {
-                *budget = budget.checked_sub(1).ok_or_else(out_of_steps)?;
-                if let Some((name, nets)) = map.get_key_value(&lit) {
-                    hits.extend(nets.iter().map(|&n| pin(name, n)));
-                }
-            } else {
-                let prefix = pattern.literal_prefix();
-                let names: Box<dyn Iterator<Item = HierEntry<'_>> + '_> = if prefix.is_empty() {
-                    Box::new(map.iter())
-                } else {
-                    Box::new(
-                        map.range(prefix.clone()..)
-                            .take_while(|(k, _)| k.starts_with(&prefix)),
-                    )
-                };
-                for (name, nets) in names {
-                    match pattern.matches(name, budget) {
-                        Some(true) => hits.extend(nets.iter().map(|&n| pin(name, n))),
-                        Some(false) => {}
-                        None => return Err(out_of_steps()),
-                    }
-                }
-            }
+            hits.extend(
+                super::names_matching(map, pattern, budget)?
+                    .into_iter()
+                    .map(|(name, r)| HierPin {
+                        name: name.to_owned(),
+                        net: r.flat,
+                        pin: r.pin,
+                        record: r.record,
+                        dir: r.dir,
+                    }),
+            );
             Ok(())
         };
         scan(map)?;
