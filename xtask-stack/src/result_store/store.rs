@@ -368,21 +368,21 @@ pub(crate) fn readback_args(bucket: &str, name: &str, dst: &Path) -> Vec<String>
     ]
 }
 
-/// Copies the object `name` of the store to `dst`, as the store holds it (an authenticated read
+/// Copies the object `object` of the store to `to`, as the store holds it (an authenticated read
 /// of the bucket, not the public address, which may answer from a cache).
 ///
 /// # Errors
 /// A missing object or a failed copy.
-pub(crate) fn read_back(dest: &Dest, name: &str, dst: &Path) -> Result<()> {
-    match dest {
+pub(crate) fn read_back(store: &Dest, object: &str, to: &Path) -> Result<()> {
+    match store {
         Dest::Dir(d) => {
-            let src = d.join(OBJECTS).join(name);
-            std::fs::copy(&src, dst)
+            let src = d.join(OBJECTS).join(object);
+            std::fs::copy(&src, to)
                 .map(|_| ())
                 .with_context(|| format!("cannot read back {}", src.display()))
         }
         Dest::Bucket { bucket } => {
-            object_io::R2::from_env()?.rclone(&readback_args(bucket, name, dst))
+            object_io::R2::from_env()?.rclone(&readback_args(bucket, object, to))
         }
     }
 }

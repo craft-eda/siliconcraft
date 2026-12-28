@@ -184,14 +184,13 @@ mod tests {
 
     #[test]
     fn a_missing_variable_is_named_and_optional_turns_it_into_a_notice() {
-        for missing in 0..3 {
+        for (missing, (name, _)) in ALL.iter().enumerate() {
             let some: Vec<(&str, &str)> = ALL
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| *i != missing)
                 .map(|(_, p)| *p)
                 .collect();
-            let name = ALL[missing].0;
             let err = R2::or_notice("The rows", false, &vars(&some))
                 .err()
                 .unwrap();

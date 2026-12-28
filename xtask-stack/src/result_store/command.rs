@@ -144,10 +144,8 @@ pub(crate) fn push_files(
         match push_one(file, dest, read) {
             Ok(entry) => {
                 println!("{}: {} ({} bytes)", file.display(), entry.0, entry.1);
-                if remove {
-                    if let Err(e) = std::fs::remove_file(file) {
-                        failed.push(format!("{}: cannot remove it: {e}", file.display()));
-                    }
+                if remove && let Err(e) = std::fs::remove_file(file) {
+                    failed.push(format!("{}: cannot remove it: {e}", file.display()));
                 }
             }
             Err(e) => {
