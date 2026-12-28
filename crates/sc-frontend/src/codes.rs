@@ -246,14 +246,20 @@ pub const RTL0272: Code = Code::error("RTL0272");
 pub const RTL0273: Code = Code::error("RTL0273");
 /// An `inout` pin is connected to something that is not one select of a net.
 pub const RTL0274: Code = Code::error("RTL0274");
-/// A port of the module that is an input or an output is connected to an `inout` pin.
-pub const RTL0275: Code = Code::error("RTL0275");
+// `RTL0275` (an input or output port on an `inout` pin) is retired and never reused: such a
+// port is a pad port, with the note `RTL0279`.
 /// The attribute `keep` is on a signal that no register or latch holds.
 pub const RTL0276: Code = Code::note("RTL0276");
 /// Continuous assignments drive the same bits of a `wire` or `tri` net with the same defined constant.
 pub const RTL0277: Code = Code::note("RTL0277");
 /// An instantiated module has ports and no body and is bound to no cell.
 pub const RTL0278: Code = Code::error("RTL0278");
+/// A port with a direction is connected to an `inout` pin and is lowered as an `inout` port.
+pub const RTL0279: Code = Code::note("RTL0279");
+/// A port with a direction is on a pad wire in only some of its bits.
+pub const RTL0280: Code = Code::error("RTL0280");
+/// A port with a direction is on a pad wire and was not lowered as an `inout` port (a fault of the tool).
+pub const RTL0281: Code = Code::error("RTL0281");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -1021,11 +1027,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An `inout` pin of an instance is connected to something other than a net, a constant select of a net or a concatenation of them, such as an expression or a select whose index is computed, or an `inout` port of a module is an unpacked array or struct that has several leaves, or the connection has another width than the pin. A pad wire is a range of one net, a pin on a concatenation is cut at its items, and the bits of a pin and of its wire are the same. The message names the instance, the pin and what is wrong. Connect the pin to nets or constant selects of nets. Severity: error.",
     },
     CodeInfo {
-        code: RTL0275,
-        summary: "input or output port on an inout pin",
-        explanation: "An `inout` pin of an instance is connected to a net that is an input or an output port of the module. A pad wire passes through `inout` ports only: a port with a direction would let the wire reach the logic of the caller, or the logic drive the wire. The message names the instance, the pin and the port. Declare the port `inout`, or connect the pin to a net that is no port. Severity: error.",
-    },
-    CodeInfo {
         code: RTL0276,
         summary: "keep on a signal that no register holds",
         explanation: "A variable or net is declared with the attribute `keep` (`(* keep *)`, `keep = 1` or `keep = \"true\"`), and no register or latch of the lowered module holds it: it is an input, a combinational signal or a net, so there is no state to keep and the attribute has no effect. Only a register or latch gets the keep flag. The message names the signal and the location is its declaration. Move the attribute to the register, or remove it. Severity: note.",
@@ -1039,6 +1040,21 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0278,
         summary: "instantiated module has no body",
         explanation: "A module that is instantiated has ports and no body: no procedure, continuous assignment, instance or subroutine, and no output that starts from a value, so every output is undriven. It is a library cell or a black box that is bound to no library cell and is not a `black_boxes` entry of `elaborate`. Reading the outputs as undriven bits (`RTL0203`) would make them don't-cares that optimisation folds to constants. The message names the module and the number of instances. Bind the module to a cell of the loaded library set (an `elaborate` `black_boxes` entry) or give it a body. A module with no output is not an error. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0279,
+        summary: "port with a direction on a pad wire",
+        explanation: "A port of the module that is declared `input` or `output` is connected to an `inout` pin of an instance, directly or through a port of a callee that is itself lowered as an `inout` port by this rule. Such a net is a bond-pad net (a generated pad wrapper declares `input pad` and passes it to the `PAD` pin of a pad cell), so the port is lowered as an `inout` port of the Word module, a member of the attach list like any `inout` port, written after the ordinary ports. The message names the module, the port and the declared direction. A port is a pad port whole: all its bits must be on `inout` pins, and a port that is only partly on a pad wire is `RTL0280`. Logic that reads or drives the net is still `RTL0272` or `RTL0273`. Severity: note.",
+    },
+    CodeInfo {
+        code: RTL0280,
+        summary: "port with a direction partly on a pad wire",
+        explanation: "A port of the module that is declared `input` or `output` is connected to `inout` pins in some of its bits, and its other bits are not. A port on a pad wire is lowered as an `inout` port whole (`RTL0279`), so its other bits would lose their direction and reach no logic. The message names the port and its declared direction. Connect all bits of the port to `inout` pins, or split the port. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0281,
+        summary: "port with a direction on a pad wire, not lowered as inout",
+        explanation: "A net that the attach list holds is the net of a port that still has a direction. The rule of `RTL0279` and the scan of the `inout` pins find the nets by one function, so this is a fault of the tool, not of the design. The message names the port and the module. Report it with the module. Severity: error.",
     },
     CodeInfo {
         code: RTL0301,
@@ -1425,10 +1441,12 @@ mod tests {
             (RTL0272, "error"),
             (RTL0273, "error"),
             (RTL0274, "error"),
-            (RTL0275, "error"),
             (RTL0276, "note"),
             (RTL0277, "note"),
             (RTL0278, "error"),
+            (RTL0279, "note"),
+            (RTL0280, "error"),
+            (RTL0281, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

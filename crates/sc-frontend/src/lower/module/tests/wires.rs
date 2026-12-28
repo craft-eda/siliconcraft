@@ -229,7 +229,12 @@ fn inout_logic(f: impl FnOnce(&mut ModBuilder<'_>, u32, u32, u32)) -> Exchange {
 }
 
 fn only(ex: &Exchange) -> Diagnostic {
-    let e = lower_boxes(ex).unwrap_err();
+    // The notes of pad ports (`RTL0279`) come with the errors.
+    let e: Vec<Diagnostic> = lower_boxes(ex)
+        .unwrap_err()
+        .into_iter()
+        .filter(|d| d.code().as_str() != "RTL0279")
+        .collect();
     assert_eq!(e.len(), 1, "{e:#?}");
     e.into_iter().next().unwrap()
 }
@@ -516,10 +521,22 @@ fn a_module_reached_directly_and_behind_a_black_box_is_lowered() {
 
 // ----- review fixes -----
 
-/// A port of the module that an inout pin is connected to is an error: the pad wire would reach
-/// the logic through the port.
+/// The note `RTL0279` of the diagnostics of `l`, one per port, sorted.
+fn pad_notes(l: &Lowered) -> Vec<String> {
+    let mut v: Vec<String> = l
+        .diags
+        .iter()
+        .inspect(|d| assert_eq!(d.code().as_str(), "RTL0279", "{d:#?}"))
+        .map(|d| d.message.clone())
+        .collect();
+    v.sort();
+    v
+}
+
+/// A port with a direction on an inout pin is a pad port: an inout port of the Word module, a
+/// member of the attach list, with one note.
 #[test]
-fn an_input_port_net_on_an_inout_pin_is_an_error() {
+fn an_input_port_net_on_an_inout_pin_is_an_inout_port() {
     let mut b = ExBuilder::new();
     let pc = padc(&mut b);
     let t1 = b.bits(1, false, false);
@@ -529,16 +546,23 @@ fn an_input_port_net_on_an_inout_pin_is_an_error() {
     let (ri, ra) = (m.refv(i), m.refv(a));
     m.inst("u", pc, &[Some(ri), Some(ra)]);
     let top = m.done();
-    let d = only(&b.finish(&[top]));
-    assert_eq!(d.code().as_str(), "RTL0275", "{d:#?}");
+    let l = lower_boxes(&b.finish(&[top])).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_clean(&l);
+    has_line(&l, "inout \"a\" : i1");
+    has_line(&l, "attach \"a\" port \"a\" 0..1, pin \"u\" \"PAD\" 0..1");
     assert_eq!(
-        d.message,
-        "inout pin `PAD` of instance `u` is connected to the input port `a`"
+        pad_notes(&l),
+        vec![
+            "port `a` of module `top` is declared input and is on a pad wire (an `inout` pin); it is lowered as an `inout` port"
+        ]
     );
+    // The port is no input op: only `i` is.
+    let t = text(&l);
+    assert!(!t.contains("input \"a\""), "{t}");
 }
 
 #[test]
-fn an_output_port_net_on_an_inout_pin_is_an_error() {
+fn an_output_port_net_on_an_inout_pin_is_an_inout_port() {
     let mut b = ExBuilder::new();
     let pc = padc(&mut b);
     let t1 = b.bits(1, false, false);
@@ -548,12 +572,292 @@ fn an_output_port_net_on_an_inout_pin_is_an_error() {
     let (ri, ry) = (m.refv(i), m.refv(y));
     m.inst("v", pc, &[Some(ri), Some(ry)]);
     let top = m.done();
-    let d = only(&b.finish(&[top]));
-    assert_eq!(d.code().as_str(), "RTL0275", "{d:#?}");
+    let l = lower_boxes(&b.finish(&[top])).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_clean(&l);
+    has_line(&l, "inout \"y\" : i1");
+    has_line(&l, "attach \"y\" port \"y\" 0..1, pin \"v\" \"PAD\" 0..1");
+    assert_eq!(
+        pad_notes(&l),
+        vec![
+            "port `y` of module `top` is declared output and is on a pad wire (an `inout` pin); it is lowered as an `inout` port"
+        ]
+    );
+    let t = text(&l);
+    assert!(!t.contains("output \"y\""), "{t}");
+}
+
+/// A pad port is still a pad wire: logic that reads it is `RTL0272`, logic that drives it
+/// `RTL0273`.
+#[test]
+fn logic_that_reads_or_drives_a_pad_port_is_an_error() {
+    let build = |read: bool| {
+        let mut b = ExBuilder::new();
+        let pc = padc(&mut b);
+        let t1 = b.bits(1, false, false);
+        let mut m = b.module("top");
+        let a = m.input("a", t1);
+        let i = m.input("i", t1);
+        let y = m.output("y", t1);
+        let (ri, ra) = (m.refv(i), m.refv(a));
+        m.inst("u", pc, &[Some(ri), Some(ra)]);
+        if read {
+            let (ly, ra) = (m.refv(y), m.refv(a));
+            m.assign(ly, ra);
+        } else {
+            let (la, ri) = (m.refv(a), m.refv(i));
+            m.assign(la, ri);
+            let (ly, ri) = (m.refv(y), m.refv(i));
+            m.assign(ly, ri);
+        }
+        let top = m.done();
+        b.finish(&[top])
+    };
+    let d = only(&build(true));
+    assert_eq!(d.code().as_str(), "RTL0272", "{d:#?}");
     assert_eq!(
         d.message,
-        "inout pin `PAD` of instance `v` is connected to the output port `y`"
+        "logic reads the inout `a`; tri-state logic on an inout is not supported"
     );
+    let d = only(&build(false));
+    assert_eq!(d.code().as_str(), "RTL0273", "{d:#?}");
+    assert_eq!(
+        d.message,
+        "logic drives the inout `a`; tri-state logic on an inout is not supported"
+    );
+}
+
+/// The wrapper's `input pad` is on a black-box inout pin; the top's input is on the wrapper's
+/// pad port, which the top sees as an inout pin: both are pad ports.
+#[test]
+fn a_pad_port_makes_the_port_that_it_is_connected_to_a_pad_port() {
+    let mut b = ExBuilder::new();
+    let pc = padc(&mut b);
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("wrap");
+    let pad = m.input("pad", t1);
+    let ie = m.input("ie", t1);
+    let (rie, rpad) = (m.refv(ie), m.refv(pad));
+    m.inst("u_pad", pc, &[Some(rie), Some(rpad)]);
+    let wrap = m.done();
+    let mut m = b.module("top");
+    let tck = m.input("jtag_TCK", t1);
+    let en = m.input("en", t1);
+    let (ren, rtck) = (m.refv(en), m.refv(tck));
+    m.inst("w", wrap, &[Some(rtck), Some(ren)]);
+    let top = m.done();
+    let l = lower_boxes(&b.finish(&[top])).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_clean(&l);
+    has_line(&l, "inout \"pad\" : i1");
+    has_line(
+        &l,
+        "attach \"pad\" port \"pad\" 0..1, pin \"u_pad\" \"PAD\" 0..1",
+    );
+    has_line(&l, "inout \"jtag_TCK\" : i1");
+    has_line(
+        &l,
+        "attach \"jtag_TCK\" port \"jtag_TCK\" 0..1, pin \"w\" \"pad\" 0..1",
+    );
+    assert_eq!(l.ir.inout_ports(l.tops[0]).len(), 1);
+    assert_eq!(
+        pad_notes(&l),
+        vec![
+            "port `jtag_TCK` of module `top` is declared input and is on a pad wire (an `inout` pin); it is lowered as an `inout` port",
+            "port `pad` of module `wrap` is declared input and is on a pad wire (an `inout` pin); it is lowered as an `inout` port",
+        ]
+    );
+}
+
+/// A port of two bits with only one bit on a pad pin is not split: `RTL0280`.
+#[test]
+fn a_port_that_is_on_a_pad_wire_in_some_bits_only_is_an_error() {
+    let mut b = ExBuilder::new();
+    let pc = padc(&mut b);
+    let (t1, t2) = (b.bits(1, false, false), b.bits(2, false, false));
+    let mut m = b.module("top");
+    let a = m.input("a", t2);
+    let i = m.input("i", t1);
+    let (ri, a0) = (m.refv(i), bit(&mut m, a, 2, 0, false));
+    m.inst("u", pc, &[Some(ri), Some(a0)]);
+    let top = m.done();
+    let d = only(&b.finish(&[top]));
+    assert_eq!(d.code().as_str(), "RTL0280", "{d:#?}");
+    assert_eq!(
+        d.message,
+        "the input port `a` is on a pad wire in only some of its bits; a port with a direction is a pad port whole"
+    );
+}
+
+/// The wrapper `wrap` with `input a`, `input pad` (on the `PAD` pin of a pad cell) and
+/// `input b`, in that order.
+fn wrap_between_inputs(b: &mut ExBuilder) -> u32 {
+    let pc = padc(b);
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("wrap");
+    let a = m.input("a", t1);
+    let pad = m.input("pad", t1);
+    let _b = m.input("b", t1);
+    let (ra, rpad) = (m.refv(a), m.refv(pad));
+    m.inst("u_pad", pc, &[Some(ra), Some(rpad)]);
+    m.done()
+}
+
+/// A pad port between two ordinary inputs: operand `i` of the `inst` op stays input port `i`
+/// of the callee that is not an inout, so the operands are `a` and `b`.
+#[test]
+fn a_pad_port_between_two_inputs_leaves_the_operands_of_the_instance_in_port_order() {
+    let mut b = ExBuilder::new();
+    let wrap = wrap_between_inputs(&mut b);
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("top");
+    let x = m.input("x", t1);
+    let pad = m.input("pad", t1);
+    let y = m.input("y", t1);
+    let (rx, rpad, ry) = (m.refv(x), m.refv(pad), m.refv(y));
+    m.inst("w", wrap, &[Some(rx), Some(rpad), Some(ry)]);
+    let top = m.done();
+    let l = lower_boxes(&b.finish(&[top])).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_clean(&l);
+    let t = text(&l);
+    let ins = |n: &str| {
+        t.lines()
+            .find(|l| {
+                l.trim().starts_with(&format!("%{n} = input"))
+                    || l.contains(&format!("input \"{n}\""))
+            })
+            .unwrap_or_else(|| panic!("no input {n}\n{t}"))
+            .trim()
+            .split_once(" =")
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    let (vx, vy) = (ins("x"), ins("y"));
+    let line = t
+        .lines()
+        .find(|l| l.contains("\"w\""))
+        .unwrap_or_else(|| panic!("{t}"));
+    let ops = line
+        .split_once('(')
+        .and_then(|(_, r)| r.split_once(')'))
+        .unwrap()
+        .0;
+    let ops: Vec<&str> = ops.split(',').map(str::trim).collect();
+    assert_eq!(ops, vec![vx.as_str(), vy.as_str()], "{line}\n{t}");
+    has_line(&l, "inout \"pad\" : i1");
+    has_line(
+        &l,
+        "attach \"pad\" port \"pad\" 0..1, pin \"w\" \"pad\" 0..1",
+    );
+}
+
+/// A constant on the pin of a callee's pad port: the error says that the port is a pad port.
+#[test]
+fn a_constant_on_a_pad_port_of_a_callee_says_it_is_a_pad_port() {
+    let mut b = ExBuilder::new();
+    let wrap = wrap_between_inputs(&mut b);
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("top");
+    let x = m.input("x", t1);
+    let k = m.konst(t1, "1");
+    let (rx, ry) = (m.refv(x), m.refv(x));
+    m.inst("w", wrap, &[Some(rx), Some(k), Some(ry)]);
+    let top = m.done();
+    let d = only(&b.finish(&[top]));
+    assert_eq!(d.code().as_str(), "RTL0274", "{d:#?}");
+    assert_eq!(
+        d.message,
+        "inout pin `pad` (a pad port, declared input) of instance `w` is connected to something that is not a net, a constant select or a concatenation of them"
+    );
+}
+
+/// The `init` of an input port is the value of an open port, no driver: it does not make a
+/// pad port driven.
+#[test]
+fn the_default_of_an_input_pad_port_is_no_driver() {
+    let mut b = ExBuilder::new();
+    let pc = padc(&mut b);
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("top");
+    let a = m.input("a", t1);
+    let i = m.input("i", t1);
+    let k = m.konst(t1, "0");
+    m.set_init(a, k);
+    let (ri, ra) = (m.refv(i), m.refv(a));
+    m.inst("u", pc, &[Some(ri), Some(ra)]);
+    let top = m.done();
+    let l = lower_boxes(&b.finish(&[top])).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_clean(&l);
+    has_line(&l, "attach \"a\" port \"a\" 0..1, pin \"u\" \"PAD\" 0..1");
+}
+
+/// A pad port with several leaves names its declared direction.
+#[test]
+fn a_pad_port_of_an_unpacked_type_names_its_declared_direction() {
+    let mut b = ExBuilder::new();
+    let pc = padc(&mut b);
+    let t1 = b.bits(1, false, false);
+    let arr = b.array(t1, 1, 0);
+    let mut m = b.module("top");
+    let a = m.input("a", arr);
+    let i = m.input("i", t1);
+    let (ri, ra) = (m.refv(i), m.refv(a));
+    m.inst("u", pc, &[Some(ri), Some(ra)]);
+    let top = m.done();
+    let e = lower_boxes(&b.finish(&[top])).unwrap_err();
+    let d = e
+        .iter()
+        .find(|d| d.code().as_str() == "RTL0274")
+        .unwrap_or_else(|| panic!("{e:#?}"));
+    assert_eq!(
+        d.message,
+        "the inout port `a` (declared input, on a pad wire) has 2 leaves; an inout port is one packed vector"
+    );
+}
+
+/// The pin is connected by an indexed part select (`pads[0 +: 1]`) or a field (`io.tck`), not
+/// by a bare reference: the port is still a pad port.
+#[test]
+fn a_part_or_a_member_of_a_port_on_a_pin_makes_it_a_pad_port() {
+    for member in [false, true] {
+        let mut b = ExBuilder::new();
+        let pc = padc(&mut b);
+        let t1 = b.bits(1, false, false);
+        let mut m = b.module("top");
+        let a = m.input("a", t1);
+        let i = m.input("i", t1);
+        let base = m.refv(a);
+        let sel = if member {
+            m.expr(Expr::Member {
+                base,
+                lo: 0,
+                width: 1,
+                ty: t1,
+                span: span(),
+            })
+        } else {
+            let start = m.konst(t1, "0");
+            m.expr(Expr::Part {
+                base,
+                start,
+                width: 1,
+                dir: crate::exchange::model::PartDir::Up,
+                left: 0,
+                right: 0,
+                elem: 1,
+                ty: t1,
+                span: span(),
+            })
+        };
+        let ri = m.refv(i);
+        m.inst("u", pc, &[Some(ri), Some(sel)]);
+        let top = m.done();
+        let l =
+            lower_boxes(&b.finish(&[top])).unwrap_or_else(|d| panic!("member {member}: {d:#?}"));
+        assert_clean(&l);
+        has_line(&l, "inout \"a\" : i1");
+        has_line(&l, "attach \"a\" port \"a\" 0..1, pin \"u\" \"PAD\" 0..1");
+        assert_eq!(pad_notes(&l).len(), 1, "member {member}");
+    }
 }
 
 /// `n[0]` is on a pad wire, `n[1]` is not: the input pin that reads `n[1]` is a normal

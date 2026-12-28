@@ -28,7 +28,7 @@ use super::{BlackBox, Cx, LowerOptions, file_path, location};
 use super::{array, tristate};
 use crate::codes::{
     INDEX_FORWARD, RTL0216, RTL0226, RTL0227, RTL0229, RTL0231, RTL0232, RTL0253, RTL0254, RTL0259,
-    RTL0266, RTL0267, RTL0268, RTL0269, RTL0270, RTL0271, RTL0274, RTL0278, WIDTH_RULE,
+    RTL0266, RTL0267, RTL0268, RTL0269, RTL0270, RTL0271, RTL0274, RTL0278, RTL0279, WIDTH_RULE,
 };
 use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span};
 use crate::fold::Fold;
@@ -51,6 +51,9 @@ struct CPort {
     /// The name of the port in the exchange or in the library.
     name: String,
     input: bool,
+    /// The declared direction (`"input"` or `"output"`) of an `inout` port that is a pad port
+    /// by the rule of `RTL0279`.
+    pad: Option<&'static str>,
     /// Whether the port is an `inout`: no op and no value, only the attach list uses it.
     inout: bool,
     /// The width of each Word port that the port makes, in order.
@@ -446,6 +449,33 @@ fn black_box_of<'b>(
     }
 }
 
+/// The context of the lowering of module `md` into the Word module `m`.
+fn new_cx<'a>(
+    ex: &'a Exchange,
+    md: &'a Module,
+    (ir, m): (&'a mut WordIr, WModuleId),
+    fold: &'a mut Fold,
+    diags: &'a mut Vec<Diagnostic>,
+    (opts, layouts): (&'a LowerOptions, &'a Layouts),
+) -> Cx<'a> {
+    Cx {
+        ex,
+        md,
+        ir,
+        m,
+        fold,
+        diags,
+        opts,
+        layouts,
+        known: BTreeMap::new(),
+        known_expr: BTreeMap::new(),
+        roots: BTreeMap::new(),
+        kept: std::collections::BTreeSet::new(),
+        x_reads: 0,
+        array_casts: Vec::new(),
+    }
+}
+
 /// What the lowering of one module uses from the run.
 struct Run<'r> {
     ex: &'r Exchange,
@@ -497,24 +527,92 @@ impl Run<'_> {
         if !errs.is_empty() {
             return Err(errs);
         }
-        // The ports of this module, as its instances see them.
-        let mut callee_ports = Vec::with_capacity(md.ports.len());
+        let mut calls = Vec::with_capacity(md.insts.len());
+        for i in &md.insts {
+            match self.call(i) {
+                Ok(c) => calls.push(c),
+                Err(e) => errs.push(e),
+            }
+        }
+        // The leaves of the ports, from the declared types.
         let mut leaves = Vec::with_capacity(md.ports.len());
         for p in &md.ports {
             let v = &md.vars[p.var as usize];
-            let l = match self.layouts.leaves(ex, v.ty, &p.name, &v.span) {
+            leaves.push(match self.layouts.leaves(ex, v.ty, &p.name, &v.span) {
                 Ok(l) => l,
                 Err(e) => {
                     errs.push(e);
                     Vec::new()
                 }
-            };
+            });
+        }
+        if !errs.is_empty() {
+            return Err(errs);
+        }
+        // The Word module follows the library modules that its instances call, so that the
+        // modules of the IR are callee first.
+        let m = self.ir.add_module(name).map_err(one)?;
+        let declared = md;
+        // A port with a direction on an `inout` pin is a pad port: the module is lowered as if
+        // the port were declared `inout` (`wires::pad_ports`), so its instances see an `inout`
+        // pin and apply the rule to their own ports. The callees are lowered first.
+        let pads = wires::pad_ports(
+            &new_cx(
+                ex,
+                declared,
+                (&mut *self.ir, m),
+                &mut *self.fold,
+                &mut *self.diags,
+                (self.opts, self.layouts),
+            ),
+            &calls,
+        );
+        let patched;
+        let mut md = declared;
+        if !pads.is_empty() {
+            let mut pm = declared.clone();
+            for p in &mut pm.ports {
+                if pads.contains_key(&p.var) {
+                    p.dir = PortDir::InOut;
+                    // The `init` of an input port is the value of an open port, no driver
+                    // (IEEE 1800-2023 23.2.2.4): it has no meaning on a pad wire either.
+                    if let Some(v) = pm.vars.get_mut(p.var as usize)
+                        && pads.get(&p.var) == Some(&"input")
+                    {
+                        v.init = None;
+                    }
+                }
+            }
+            patched = pm;
+            md = &patched;
+        }
+        for p in &md.ports {
+            if let Some(dir) = pads.get(&p.var) {
+                self.diags.push(
+                    Diagnostic::new(
+                        RTL0279,
+                        format!(
+                            "port `{}` of module `{}` is declared {dir} and is on a pad wire (an `inout` pin); it is lowered as an `inout` port",
+                            p.name, md.def
+                        ),
+                    )
+                    .at(location(ex, &md.vars[p.var as usize].span)),
+                );
+            }
+        }
+        // The ports of this module, as its instances see them.
+        let mut callee_ports = Vec::with_capacity(md.ports.len());
+        for (p, l) in md.ports.iter().zip(&leaves) {
+            let v = &md.vars[p.var as usize];
             if p.dir == PortDir::InOut && l.len() != 1 {
+                let declared_dir = pads
+                    .get(&p.var)
+                    .map_or(String::new(), |d| format!(" (declared {d}, on a pad wire)"));
                 errs.push(
                     Diagnostic::new(
                         RTL0274,
                         format!(
-                            "the inout port `{}` has {} leaves; an inout port is one packed vector",
+                            "the inout port `{}`{declared_dir} has {} leaves; an inout port is one packed vector",
                             p.name,
                             l.len()
                         ),
@@ -526,6 +624,7 @@ impl Run<'_> {
                 name: p.name.clone(),
                 input: p.dir == PortDir::In,
                 inout: p.dir == PortDir::InOut,
+                pad: pads.get(&p.var).copied(),
                 widths: l.iter().map(|x| x.width).collect(),
                 tri: false,
                 en: None,
@@ -533,21 +632,10 @@ impl Run<'_> {
                 data: Vec::new(),
                 z: false,
             });
-            leaves.push(l);
-        }
-        let mut calls = Vec::with_capacity(md.insts.len());
-        for i in &md.insts {
-            match self.call(i) {
-                Ok(c) => calls.push(c),
-                Err(e) => errs.push(e),
-            }
         }
         if !errs.is_empty() {
             return Err(errs);
         }
-        // The Word module follows the library modules that its instances call, so that the
-        // modules of the IR are callee first.
-        let m = self.ir.add_module(name).map_err(one)?;
         for (p, l) in md.ports.iter().zip(&leaves) {
             if let (PortDir::InOut, [leaf]) = (p.dir, l.as_slice()) {
                 let index = self.ir.add_inout(m, &p.name, leaf.width).map_err(one)?;
@@ -581,23 +669,15 @@ impl Run<'_> {
                 }
             }
         }
-        let mut cx = Cx {
+        let mut cx = new_cx(
             ex,
             md,
-            ir: &mut *self.ir,
-            m,
-            fold: &mut *self.fold,
-            diags: &mut *self.diags,
-            opts: self.opts,
-            layouts: self.layouts,
-            known: std::collections::BTreeMap::new(),
-            known_expr: std::collections::BTreeMap::new(),
-            roots: std::collections::BTreeMap::new(),
-            kept: std::collections::BTreeSet::new(),
-            x_reads: 0,
-            array_casts: Vec::new(),
-        };
-        let (plan, wire_errs) = wires::scan(&cx, &calls, &leaves);
+            (&mut *self.ir, m),
+            &mut *self.fold,
+            &mut *self.diags,
+            (self.opts, self.layouts),
+        );
+        let (plan, wire_errs) = wires::scan(&cx, &calls, &leaves, &pads);
         if !wire_errs.is_empty() {
             return Err(wire_errs);
         }
@@ -954,6 +1034,7 @@ impl Run<'_> {
                 name: pin.name.clone(),
                 input: pin.direction == PinDirection::Input,
                 inout: false,
+                pad: None,
                 widths: vec![1],
                 tri: false,
                 en: None,
@@ -1193,6 +1274,7 @@ impl Run<'_> {
                     name,
                     input: dir == Dir::In,
                     inout: dir == Dir::InOut,
+                    pad: None,
                     widths: vec![width],
                     tri: false,
                     en: None,

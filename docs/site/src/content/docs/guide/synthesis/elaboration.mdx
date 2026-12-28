@@ -155,6 +155,8 @@ siliconcraft run out/flows/wires.tcl --run-dir out/wires --print-output 2>out/wi
 
 The port stays an `inout` port of the netlist and passes through synthesis as a wire, and `synth.check` proves the netlist against the RTL. The SDC file has only a virtual clock, because the design has no clock.
 
+Generated pad wrappers declare the bond-pad net with a direction, `input pad` or `output pad`, and connect it to the `inout` pin of a pad cell (a black box bound to a library cell). Write them as they are. A port with a direction whose net is on an `inout` pin, also through the ports of the modules above, is read as an `inout` port of its module, with one note per port that names the module, the port and the declared direction. Every bit of such a port must be on `inout` pins. The rule for logic stays: logic that reads or drives the net is refused as for any `inout` port.
+
 Logic that reads or drives the port is refused. This module drives a pad when `oe` is 1 and reads it back:
 
 ```verilog write title="out/rtl/pads.sv"

@@ -7,6 +7,13 @@
 //! `inout` pins of its instances are connected to become entries of the attach list. An
 //! output pin of an instance on such a net is the driver of the wire.
 //!
+//! A port declared `input` or `output` whose net is on an `inout` pin is a bond-pad net, a
+//! pad port ([`pad_ports`]): the module is lowered as if the port were declared `inout`, with
+//! the note `RTL0279`. The kind that an instance sees is the lowered one, so the rule works up
+//! the hierarchy: the callee's pad port is an `inout` pin of its caller. A pad port is on the
+//! wire whole (`RTL0280` otherwise), and logic on it is `RTL0272` or `RTL0273` as for any
+//! `inout`.
+//!
 //! [`scan`] runs before anything is lowered: it finds the nets, checks the connections and
 //! reports the logic that reads or drives one (`RTL0272`, `RTL0273`). [`build`] runs after the
 //! instances are lowered and writes the entries.
@@ -24,7 +31,7 @@ use super::super::lvalue::written;
 use super::super::name::Leaf;
 use super::super::{Cx, location};
 use super::Call;
-use crate::codes::{RTL0272, RTL0273, RTL0274, RTL0275};
+use crate::codes::{RTL0272, RTL0273, RTL0274, RTL0280, RTL0281};
 use crate::exchange::model::{Expr, PortDir, Span};
 
 /// One range of a net that a port or pin covers.
@@ -189,13 +196,56 @@ fn result_of(call: &Call, k: usize) -> u32 {
     u32::try_from(before).unwrap_or(u32::MAX)
 }
 
+/// The words that say a pin is a pad port of its callee.
+fn pad_text(pad: Option<&str>) -> String {
+    pad.map_or(String::new(), |d| format!(" (a pad port, declared {d})"))
+}
+
+/// The ports with a direction of the module that an `inout` pin of an instance is connected to,
+/// as the variable of the port and its declared direction (`"input"` or `"output"`): the pad
+/// ports. A pin is `inout` as its callee lowered it, so a callee port that is a pad port makes
+/// the port of its caller one. The nets of a connection are found by `selects`, the rule of
+/// `scan`; a connection that is not a select of nets is reported by `scan`.
+pub(super) fn pad_ports(cx: &Cx<'_>, calls: &[Call]) -> BTreeMap<u32, &'static str> {
+    let mut on_pin: BTreeSet<u32> = BTreeSet::new();
+    for call in calls {
+        for (p, conn) in call.callee.ports.iter().zip(&call.conns) {
+            if let Some(e) = conn.filter(|_| p.inout)
+                && let Some(list) = selects(cx, e)
+            {
+                on_pin.extend(list.iter().map(|&(var, _, _)| var));
+            }
+        }
+    }
+    cx.md
+        .ports
+        .iter()
+        .filter(|p| p.dir != PortDir::InOut && on_pin.contains(&p.var))
+        .map(|p| {
+            (
+                p.var,
+                if p.dir == PortDir::In {
+                    "input"
+                } else {
+                    "output"
+                },
+            )
+        })
+        .collect()
+}
+
 /// Finds the nets on wires and their members, and reports the connections that are not one
 /// select of a net and the logic that reads or drives such a net.
 #[allow(
     clippy::too_many_lines,
     reason = "the members, the drivers, the writes and the reads of one module in order"
 )]
-pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, Vec<Diagnostic>) {
+pub(super) fn scan(
+    cx: &Cx<'_>,
+    calls: &[Call],
+    leaves: &[Vec<Leaf>],
+    pads: &BTreeMap<u32, &'static str>,
+) -> (Plan, Vec<Diagnostic>) {
     let md = cx.md;
     let mut plan = Plan::default();
     let mut errs = Vec::new();
@@ -218,25 +268,6 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
     }
     // The pins; the connections of the output pins wait until the nets are known.
     let mut legit: BTreeSet<u32> = BTreeSet::new();
-    // The nets of the input and output ports: no pin may be connected to one.
-    let port_nets: BTreeMap<u32, (&str, &str)> = md
-        .ports
-        .iter()
-        .filter(|p| p.dir != PortDir::InOut)
-        .map(|p| {
-            (
-                p.var,
-                (
-                    if p.dir == PortDir::In {
-                        "input"
-                    } else {
-                        "output"
-                    },
-                    p.name.as_str(),
-                ),
-            )
-        })
-        .collect();
     let mut outs: Vec<(usize, usize, u32)> = Vec::new();
     let mut ins: Vec<(usize, usize, u32)> = Vec::new();
     for (i, (inst, call)) in md.insts.iter().zip(calls).enumerate() {
@@ -251,21 +282,7 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
                 let width: u32 = p.widths.iter().sum();
                 let total: u32 =
                     selects(cx, e).map_or(0, |l| l.iter().map(|(_, lo, hi)| hi - lo).sum());
-                let on_port = selects(cx, e)
-                    .and_then(|l| l.iter().find_map(|(v, _, _)| port_nets.get(v).copied()));
                 match selects(cx, e) {
-                    Some(_) if on_port.is_some() => {
-                        let (kind, name) = on_port.unwrap_or(("", ""));
-                        errs.push(error(
-                            RTL0275,
-                            format!(
-                                "inout pin `{}` of instance `{}` is connected to the {kind} port `{name}`",
-                                p.name, inst.name
-                            ),
-                            cx,
-                            &inst.span,
-                        ));
-                    }
                     Some(list) if total == width => {
                         // The first item is the most significant: the pin is cut from the top.
                         let mut top = width;
@@ -287,8 +304,10 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
                     Some(_) => errs.push(error(
                         RTL0274,
                         format!(
-                            "inout pin `{}` of instance `{}` has {width} bits and its connection has {total}",
-                            p.name, inst.name
+                            "inout pin `{}`{} of instance `{}` has {width} bits and its connection has {total}",
+                            p.name,
+                            pad_text(p.pad),
+                            inst.name
                         ),
                         cx,
                         &inst.span,
@@ -296,8 +315,10 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
                     None => errs.push(error(
                         RTL0274,
                         format!(
-                            "inout pin `{}` of instance `{}` is connected to something that is not a net, a constant select or a concatenation of them",
-                            p.name, inst.name
+                            "inout pin `{}`{} of instance `{}` is connected to something that is not a net, a constant select or a concatenation of them",
+                            p.name,
+                            pad_text(p.pad),
+                            inst.name
                         ),
                         cx,
                         &inst.span,
@@ -316,6 +337,57 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
     }
     if plan.vars.is_empty() {
         return (plan, errs);
+    }
+    // A pad port is on a pad wire whole: its pins must cover all its bits.
+    for (p, l) in md.ports.iter().zip(leaves) {
+        let Some(dir) = pads.get(&p.var) else {
+            continue;
+        };
+        let width: u32 = l.iter().map(|x| x.width).sum();
+        let mut pins: Vec<(u32, u32)> = plan
+            .pieces
+            .iter()
+            .filter(|q| q.var == p.var && matches!(q.of, Cover::Pin { .. }))
+            .map(|q| (q.lo, q.hi))
+            .collect();
+        pins.sort_unstable();
+        let mut reach = 0;
+        for (lo, hi) in pins {
+            if lo <= reach {
+                reach = reach.max(hi);
+            }
+        }
+        if reach < width {
+            errs.push(
+                Diagnostic::new(
+                    RTL0280,
+                    format!(
+                        "the {dir} port `{}` is on a pad wire in only some of its bits; a port with a direction is a pad port whole",
+                        p.name
+                    ),
+                )
+                .at(location(cx.ex, &md.vars[p.var as usize].span)),
+            );
+        }
+    }
+    // Every net on a wire is an `inout` port or no port: `pad_ports` and `selects` find the
+    // same nets, so a port with a direction here is a fault of the tool.
+    for q in plan.pieces.iter().filter(|q| q.of.rank() < 2) {
+        if let Some(p) = md
+            .ports
+            .iter()
+            .find(|p| p.var == q.var && p.dir != PortDir::InOut)
+        {
+            errs.push(error(
+                RTL0281,
+                format!(
+                    "the port `{}` of module `{}` has a direction and is on a pad wire, and was not lowered as an inout port",
+                    p.name, md.def
+                ),
+                cx,
+                &md.vars[q.var as usize].span,
+            ));
+        }
     }
     plan.index_wire();
     let name_of = |var: u32| md.vars.get(var as usize).map_or("", |v| v.name.as_str());
