@@ -686,3 +686,53 @@ fn an_exact_gap_of_a_table_opens_that_track_and_not_the_one_beyond() {
         assert!(w.get_cost(1, 700).1 > 0);
     });
 }
+
+#[test]
+fn an_exact_gap_beside_a_fixed_shape_is_read_to_the_unit() {
+    use sc_db::library::{
+        RoutingSpacingTable, RoutingTableKind, SpanAllowance, SpanLengthRow, SpanLengthTable,
+    };
+    // A supply rail from y = 1050: the gap to the wire on track 900 is 100, on track 700 it
+    // is 300.
+    let rail = fixed(
+        0,
+        Owner::FloatingPower,
+        Class::Special,
+        (1000, 1050, 7000, 1150),
+    );
+    // The cost of the two tracks under a table of 600, or exactly `exact`.
+    let costs = |exact| {
+        let mut rules = vec![LayerRules::default(); 5];
+        rules[0].routing_spacing_tables = vec![RoutingSpacingTable {
+            wrong_direction: false,
+            same_mask: false,
+            except_eol: None,
+            kind: RoutingTableKind::DirectionalSpanLength(SpanLengthTable {
+                exact_span_lengths: Vec::new(),
+                prl: vec![0],
+                rows: vec![SpanLengthRow {
+                    span_length: 0,
+                    allowance: Some(SpanAllowance::Exact(exact)),
+                    exact_self: None,
+                    eol: None,
+                    spacing: vec![600],
+                }],
+            }),
+        }];
+        let t = Tech::new(&lib_layers(), &rules, 1000, 1).0;
+        let mut out = [0, 0];
+        with_shared_of(t, pair(), vec![rail], &[], |sh, _| {
+            let strips = strips_of(sh, true);
+            let a = ir(0, 0, 0, (3000, 5000), 0);
+            let w = Worker::build(sh, &strips[0], 0, vec![a]);
+            out = [w.get_cost(0, 900).1, w.get_cost(0, 700).1];
+        });
+        out
+    };
+    let [near, far] = costs(100);
+    assert_eq!(near, 0, "the exact gap");
+    assert!(far > 0, "a gap of 300");
+    for exact in [99, 101] {
+        assert!(costs(exact)[0] > 0, "a gap of 100 with {exact} allowed");
+    }
+}

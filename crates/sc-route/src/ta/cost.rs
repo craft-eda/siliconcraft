@@ -853,8 +853,9 @@ impl Worker<'_> {
     }
 
     /// The cost of the fixed object `b` bloated by `bloat` on layer `l`: an interval on every
-    /// track of the strip it reaches. `half` is half the width of the wire or via kept away,
-    /// which `bloat` includes; `table` adds what the spacing tables ask per direction.
+    /// track of the strip it reaches. `b` is the object shrunk by one. `half` is half the width
+    /// of the wire or via kept away, which `bloat` includes; `table` adds what the spacing
+    /// tables ask per direction.
     pub fn fixed_block(
         &mut self,
         b: Bx,
@@ -881,7 +882,10 @@ impl Worker<'_> {
                 .expect("store of a layer of the strip")
                 .tracks[i as usize];
             let classic = (a0 <= tl && tl <= a1).then_some(bloat - half);
-            let (near, past) = table_reach(table.as_ref(), (low - tl).max(tl - high) - half);
+            // `b` is the shape shrunk by one: a gap to it is one more than the gap to the shape.
+            let gap = (low - tl).max(tl - high) - half - 1;
+            let (near, past) = table_reach(table.as_ref(), gap);
+            let (near, past) = (near.map(|x| x + 1), past.map(|x| x + 1));
             let max_x = classic.max(near);
             let st = self.stores[l]
                 .as_mut()
