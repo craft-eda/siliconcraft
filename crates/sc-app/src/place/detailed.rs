@@ -1,4 +1,5 @@
-//! `place.detailed`: global swap and local re-ordering on a legal placement.
+//! `place.detailed`: independent-set matching, global swap and local re-ordering on a legal
+//! placement.
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
@@ -137,7 +138,7 @@ impl Command<Ctx> for PlaceDetailedCmd {
             &[],
         )
         .with_description(
-            "Improves the wirelength of a legal placement and keeps it legal, by global swap and local re-ordering (Pan, Viswanathan, Chu, ICCAD 2005). Global swap moves a cell to a space, or swaps it with a cell, near the optimal region given by the median of the bounding boxes of its nets. Local re-ordering tries every order of `place.dp.window` consecutive cells of a row segment.\n\n\
+            "Improves the wirelength of a legal placement and keeps it legal, by global swap and local re-ordering (Pan, Viswanathan, Chu, ICCAD 2005) and independent-set matching (Chen et al., NTUplace3, IEEE TCAD 2008; Lin et al., ABCDPlace, IEEE TCAD 2020). Global swap moves a cell to a space, or swaps it with a cell, near the optimal region given by the median of the bounding boxes of its nets; it tries up to `place.dp.candidates` places, nearest first, and takes the best. Independent-set matching (`place.dp.ism`, on by default) takes up to `place.dp.ism_size` cells of one size near each other that share no net and exchanges their places at the least total wirelength. Local re-ordering tries every order of `place.dp.window` consecutive cells of a row segment.\n\n\
             Each pass proposes moves in parallel against the placement at its start and commits those that do not conflict, best gain first. Two committed moves never share a net, so every gain is exact and the result does not depend on the number of threads. No cell moves further from its place at the start of the step than `place.dp.max_displacement_x` and `place.dp.max_displacement_y` row heights (0 is no bound). The run stops after `place.dp.rounds` passes or when a pass gains less than `place.dp.min_gain` of the wirelength.\n\n\
             Macros and other objects taller than a row never move. The placement must be legal (`PLC0701`); run `place.legalize` first. The result is checked before it is committed (`PLC0702`). A failed run changes nothing.\n\n\
             With `place.dp.timing` (on by default) a timer on the legal placement (the Steiner wire model whatever `timing.wire` says; the other `timing.*` and `wire.*` knobs apply) gives every net the weight `1 + c`, `c` the worst slack of its pins over the worst slack (0 for a slack of 0 or more), and a move gains the weighted change of the length; the optimal region of global swap is the weighted median, and a pass that makes the weighted length longer is rolled back. The wirelength may then grow (`gain_dbu` below 0) while the critical nets get shorter. Without constraints the run is unweighted with the note `PLC0809`, with connected ports that have no placed I/O pin with `PLC0810`; a timer that sees no negative slack gives `PLC0811`, one with no constrained endpoint `PLC0813`, and every weight 1.\n\n\
