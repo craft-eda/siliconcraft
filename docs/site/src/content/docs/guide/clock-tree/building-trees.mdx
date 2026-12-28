@@ -280,13 +280,13 @@ A tree built while the placement still changes, so that timing and repair see th
 cts.annotate -label annotate
 ```
 
-Run it after global placement and before the timing repair that judges the paths into clock gates. With ideal clocks, a gate enable is timed against a clock that arrives at the same time as at the registers. The real tree gives the gate an earlier clock, often by hundreds of picoseconds. The repair then works on paths that are not critical, and misses ones that are. The values are stored in the table of latency annotations with the writer `estimate`; registers, ports and virtual clocks get none, and a `set_clock_latency` you wrote stays in force and is added to.
+Run it after global placement and the buffering of the placed nets, and before the first timing repair that judges the paths into clock gates (`optimize` with the phase `setup`). With ideal clocks, a gate enable is timed against a clock that arrives at the same time as at the registers. The real tree gives the gate an earlier clock, often by hundreds of picoseconds. The repair then works on paths that are not critical, and misses ones that are. The values are stored in the table of latency annotations with the writer `estimate`; registers, ports and virtual clocks get none, and a `set_clock_latency` you wrote stays in force and is added to.
 
 The result lists, for each clock with a gate, the number of gates, the smallest, median and largest value stored and the median arrival at the registers in the trial tree. A median close to zero for a design with deep gates means the trial tree is shallow: check `cts.cells` and the slew limit.
 
 - Run it again after the placement changed: a run takes out the entries of the writer `estimate` and stores new ones, so it never adds to an earlier run. An entry of another writer is kept, and nothing is stored at its key.
 - Build the real tree with `cts.build`, which does not read the table. Once the design has a clock tree record the timer reads the propagated latency and `cts.annotate` refuses to run (`CTS0034`); `cts.remove` takes the tree out again.
-- The settings are those of `cts.build`: `cts.cells`, the slew limit and the cluster knobs. There is no knob of its own.
+- The settings are those of `cts.build`: `cts.cells`, the slew limit and the cluster knobs. There is no knob of its own. Give it the same `cts.*`, `timing.delay_calc` and `wire.*` knobs as `cts.build`, so the trial tree is the tree `cts.build` makes.
 
 [Trial trees](/design/cts/tree-building/#trial-trees) gives the figures and the error against the finished tree. `siliconcraft help cts.annotate` lists the codes.
 </GuideSection>

@@ -7459,6 +7459,82 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
+key = "gate_arrivals.clocks"
+ignore = true
+
+[[metric]]
+key = "gate_arrivals.clocks.*.gates"
+stage = "placement"
+label = "gate_arrivals: clock gates with a value"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "gate_arrivals.clocks.*.registers"
+stage = "placement"
+label = "gate_arrivals: register clock pins in the median"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "gate_arrivals.clocks.*.min_ps"
+stage = "placement"
+label = "gate_arrivals: smallest value at a gate"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "gate_arrivals.clocks.*.median_ps"
+stage = "placement"
+label = "gate_arrivals: median value at a gate"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "gate_arrivals.clocks.*.max_ps"
+stage = "placement"
+label = "gate_arrivals: largest value at a gate"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "gate_arrivals.clocks.*.register_median_ps"
+stage = "placement"
+label = "gate_arrivals: median register arrival in the trial tree"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "gate_arrivals.entries"
+stage = "placement"
+label = "gate_arrivals: entries stored"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "gate_arrivals.removed"
+stage = "placement"
+label = "gate_arrivals: entries taken out"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "gate_arrivals.kept"
+stage = "placement"
+label = "gate_arrivals: gates with a key of another writer"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "cts_check.trees"
 stage = "cts"
 label = "cts_check: trees"

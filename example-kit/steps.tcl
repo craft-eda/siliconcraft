@@ -18,8 +18,15 @@ proc floorplan {utilisation} {
     floorplan.pdn_check -require clean -label pdn_check
 }
 
+# The clock buffers of the trees. The trees use the clock buffers of the library: it marks no
+# cell for clock use. The trial tree before the repair and the trees after it take the same.
+proc clock_cells {} {
+    knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
+}
+
 # A tie cell for each of its loads, global placement on the routing grid of route.global, the
-# I/O pins by the placed cells, the design rule and setup repair, and a legal placement.
+# I/O pins by the placed cells, the clock arrival at the clock gates from a trial tree, the
+# design rule and setup repair, and a legal placement.
 proc place {} {
     place.split_ties -label split_ties
     place.global -init center -tile_um 6.9 -min_layer met1 -max_layer met5 -label coarse
@@ -28,15 +35,16 @@ proc place {} {
     floorplan.place_pins -method assign -anchor net -label pins_again
     place.legalize -scope all -label legalize
     place.detailed -label detailed
+    clock_cells
+    cts.annotate -label gate_arrivals
     optimize -legalize_changed true -label repair
     place.legalize -scope illegal -label legalize_new
 }
 
 # The clock trees, the clock latency at the ports, and the repair of design rules, setup and
-# hold with the propagated clocks. The trees use the clock buffers of the library: it marks no
-# cell for clock use.
+# hold with the propagated clocks.
 proc clock_tree {} {
-    knob set cts.cells {sky130_fd_sc_hd__clkbuf_4 sky130_fd_sc_hd__clkbuf_8}
+    clock_cells
     cts.build -label build
     cts.refine -label refine
     timing.set_io_latency -label io_latency

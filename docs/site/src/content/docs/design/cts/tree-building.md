@@ -559,6 +559,33 @@ Without the free sites the buffer a gate drives alone is timed where the builder
 
 The CPU and the peak memory are those of the whole step, which includes reading the checkpoint; with and without the copy they agree within the noise of a loaded host. The copy takes the largest error down on every design and the 90th percentile down on every design; the median grows on ibex.minimal, where the shift of the trial against the finished tree is a near constant of +34 ps. That shift is the difference between the figures of the builder and the timer and the copy does not touch it.
 
+**Measured: the flow.** The corpus flow with and without the step `gate_arrivals`, sky130, extracted wires, routed with 0 rule violations and with hold clean in all twelve runs, three periods per design, 8 threads, commit `1a39a43eb`. Final setup WNS in ps after the detailed route, plain / with the step, and the worst slack right after the clock tree (`timing_cts` start, ps):
+
+| Design | Period | Final WNS | Final TNS (ns) | Worst slack after the tree |
+|---|---|---|---|---|
+| ibex.minimal | 7960 ps | -756 / -242 | -287.0 / -46.7 | -804 / -172 |
+| ibex.minimal | 8000 ps | -531 / -432 | -130.1 / -162.5 | -825 / -361 |
+| ibex.minimal | 8040 ps | -659 / -112 | -284.1 / -7.9 | -842 / -183 |
+| cv32e40p.default | 7960 ps | -310 / -245 | -17.6 / -16.9 | -500 / -282 |
+| cv32e40p.default | 8000 ps | -152 / -253 | -4.4 / -2.6 | -224 / -163 |
+| cv32e40p.default | 8040 ps | -145 / -223 | -4.7 / -6.5 | -284 / -88 |
+
+The median final WNS of ibex.minimal goes from -659 to -242 ps and its median TNS from -284.1 to -46.7 ns, for a median area of +1.7 % (+1.2, +1.7 and +2.3 %). On cv32e40p.default the median final WNS is 92 ps worse with the step (-152 plain, -245 with it), the median TNS goes from -4.7 to -6.5 ns, and the median area is +0.1 % (+0.1, -0.4 and +0.8 %). The worst slack right after the tree is better with the step in all six pairs. Between the repair after the tree and the final report the near-critical endpoints of cv32e40p.default (slack below 300 ps at `timing_cts`) lose about the same in both arms: the median loss is 102 / 100 ps at 7960, 24 / 20 ps at 8000 and 40 / 76 ps at 8040 (plain / with the step). The final figure is set by a few single nets: at 8000 ps the worst endpoint with the step is `instr_addr_o[25]` at -253 ps, 54 ps below the next, and the 100th worst endpoint has +30 ps; at 8040 ps it is the gate input `clock_gate_12_reg/GATE` at -223 ps. The WNS alone therefore does not rank the two arms on cv32e40p.default. The CPU time of `timing_gp` is 77 to 88 s plain and 181 to 243 s with the step on ibex.minimal (2.1 to 2.8 times: the repair has the paths into the gates to work on) and 61 to 84 s against 65 to 86 s on cv32e40p.default; `cts.annotate` itself takes 0.6 to 0.8 s of CPU on both.
+
+On ibex.full (1,324 gates, one period, 20 ns, the same commit) the detailed route is stopped after row 14 of the repair, where the wire length no longer changes, and the wires are extracted with 720 and 943 rule violations left, so the row compares timing only. Plain / with the step:
+
+| ibex.full at 20 ns | Plain | With the step |
+|---|---|---|
+| Worst slack after the tree | -578 ps | -401 ps |
+| TNS after the tree | -441.5 ns | -136.0 ns |
+| WNS on the extracted wires | -1224 ps | -1074 ps |
+| TNS on the extracted wires | -1825.1 ns | -620.2 ns |
+| Failing endpoints on the extracted wires | 8,430 | 4,204 |
+| Cell area | 2,381,066 um2 | 2,378,547 um2 |
+| CPU of `cts.annotate`, `timing_gp` and `timing_legal` | 1,800 s | 1,726 s |
+
+Both arms meet the setup time after the repair that follows the tree; what is left comes from the difference between the planned and the extracted wires, and the worst endpoints of both are read data registers of the memories.
+
 **What would change it.** A design whose trial error stays above 100 ps at the 90th percentile with the copy: the balance of the build is then read at the legal places, or the shift between the builder and the timer is calibrated. A legalisation that grows to a visible share of the step on a design of millions of cells (it is one serial pass): the copy then legalises by regions in parallel.
 
 ## Determinism and parallelism

@@ -396,6 +396,13 @@ const RCX_RULES: &str = "crates/sc-rcx-rules/data/sky130hd-rcx_patterns.rules";
 pub(crate) const TIMING_STEPS: [&str; 4] =
     ["timing_gp", "timing_legal", "timing_cts", "timing_hold"];
 
+/// The step that stores the clock arrival at the clock gates from a trial tree (`cts.annotate`),
+/// once, right before `timing_gp`: the setup repair of the placement, which has ideal clocks,
+/// then sees that the clock reaches a gate before the registers. It takes the knobs of the clock
+/// tree steps and the timer knobs of the timed steps ([`gate_arrivals_knobs`]); the trial tree
+/// has the settings of the build. After `cts` the propagated clocks win over the table.
+const GATE_ARRIVALS: (&str, &str) = ("gate_arrivals", "cts.annotate");
+
 /// The step that sets the latency of the ports after the clock tree.
 const IO_LATENCY: (&str, &str) = ("io_latency", "timing.set_io_latency");
 
@@ -876,6 +883,13 @@ const PDN_STEPS: [(&str, &str); 4] = [
     ("pdn_check", "floorplan.pdn_check"),
 ];
 
+/// Puts [`GATE_ARRIVALS`] right before `timing_gp` in `v`, when the flow has that step.
+fn insert_gate_arrivals(v: &mut Vec<(&'static str, &'static str)>) {
+    if let Some(at) = v.iter().position(|(p, _)| *p == "timing_gp") {
+        v.insert(at, GATE_ARRIVALS);
+    }
+}
+
 /// The floorplan, placement, clock tree, final and routing steps in order; the clock tree steps
 /// only when `cts` (the kit has clock tree data), the routing steps only when `route` (the kit
 /// has routing data), the macro steps of `macros` (the variant has memory macros), the grid
@@ -916,6 +930,11 @@ fn place_steps(
                 v.insert(at + 1, step);
             }
         }
+    }
+    // Right before the repair of the first placement, after `rebuffer_final` where the flow has
+    // it: a kit with clock tree data only, since the trial tree is the one `cts.build` makes.
+    if cts {
+        insert_gate_arrivals(&mut v);
     }
     if matches!(
         macros,
@@ -1067,6 +1086,7 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || step == FRONT_GRT.0
         || step == "timing_gp"
         || step == "timing_legal"
+        || step == GATE_ARRIVALS.0
     {
         Some("placement")
     } else {
@@ -1131,9 +1151,11 @@ pub(crate) fn steps_timed(
         .collect()
 }
 
-/// The placement steps of a front run: those of the flow up to [`FRONT_AFTER`] (no clock tree),
-/// then the DEF of the measuring point and its global route.
+/// The placement steps of a front run: those of the flow up to [`FRONT_AFTER`] (no clock tree
+/// step, but `gate_arrivals` when the kit has clock tree data, `cts`), then the DEF of the
+/// measuring point and its global route.
 fn front_place_steps(
+    cts: bool,
     macros: MacroFlow,
     grid: bool,
     timing: &[&str],
@@ -1141,6 +1163,9 @@ fn front_place_steps(
     scan: bool,
 ) -> Vec<(&'static str, &'static str)> {
     let mut v = place_steps(false, false, macros, grid, timing, order, scan);
+    if cts {
+        insert_gate_arrivals(&mut v);
+    }
     let end = v
         .iter()
         .position(|(p, _)| *p == FRONT_AFTER)
@@ -1153,6 +1178,7 @@ fn front_place_steps(
 
 /// The steps of a front run: the synthesis steps and [`front_place_steps`].
 pub(crate) fn front_steps(
+    cts: bool,
     macros: MacroFlow,
     grid: bool,
     timing: &[&str],
@@ -1164,7 +1190,7 @@ pub(crate) fn front_steps(
         .copied()
         .chain(synth_steps(order, scan).into_iter().map(|(p, _)| p))
         .chain(
-            front_place_steps(macros, grid, timing, order, scan)
+            front_place_steps(cts, macros, grid, timing, order, scan)
                 .into_iter()
                 .map(|(p, _)| p),
         )
@@ -1193,6 +1219,7 @@ fn flow_steps(env: &Env, macros: MacroFlow, chip: bool) -> Vec<&'static str> {
     let scan = super::scan::on(&env.o.extra_sets);
     if env.o.front.measures() {
         return front_steps(
+            env.cts.is_some(),
             macros,
             env.pdn.is_some(),
             &env.o.timing(),
@@ -1681,6 +1708,31 @@ pub(crate) struct CtsRow {
     pub buffer_area_um2: f64,
     /// The Steiner wire of the clock nets of all trees, in database units.
     pub wire_dbu: i64,
+}
+
+/// The knobs of the step `gate_arrivals`: those of `cts` (the clock cells, the limits, the delay
+/// calculation and the wire estimate of the kit, [`cts_knobs`]) and the timer knobs of the timed
+/// steps (`timer_line`, a `knobs = ...` line: the Steiner wire model, the detour factor), the
+/// values of the clock tree steps winning where both set one. The command sets its own wire and
+/// delay mode for the trial tree, as `cts.build` does, so the timer knobs only match the repairs
+/// that read its table.
+///
+/// # Errors
+/// `timer_line` is not a `knobs` table.
+fn gate_arrivals_knobs(k: &CtsKit, timer_line: &str) -> Result<serde_json::Value> {
+    let mut v = serde_json::Map::new();
+    if !timer_line.trim().is_empty() {
+        let t: toml::Table = toml::from_str(timer_line).context("timer knobs")?;
+        if let Some(toml::Value::Table(t)) = t.get("knobs") {
+            for (a, b) in t {
+                v.insert(a.clone(), serde_json::to_value(b)?);
+            }
+        }
+    }
+    if let serde_json::Value::Object(c) = cts_knobs(k, GATE_ARRIVALS.0) {
+        v.extend(c);
+    }
+    Ok(serde_json::Value::Object(v))
 }
 
 /// The knobs of one clock tree step of the kit (`cts_refine` too: `cts.refine` forces propagated
@@ -2596,6 +2648,7 @@ fn back_steps_with(
         chip::steps(fp.macros.is_some())
     } else if fp.front {
         front_place_steps(
+            cts.is_some(),
             fp.macro_flow(),
             fp.pdn.is_some(),
             timing,
@@ -2939,6 +2992,12 @@ fn back_steps_with(
             let knobs = toml::Value::try_from(cts_knobs(k, path))?;
             let _ = writeln!(one, "knobs = {knobs}");
         }
+        if path == GATE_ARRIVALS.0
+            && let Some(k) = cts
+        {
+            let knobs = toml::Value::try_from(gate_arrivals_knobs(k, knobs)?)?;
+            let _ = writeln!(one, "knobs = {knobs}");
+        }
         text += &one;
         text.push('\n');
     }
@@ -3117,11 +3176,13 @@ pub(crate) fn check_arm(o: &Options) -> Result<()> {
     Ok(())
 }
 
-/// Whether `step` runs a timing optimisation: a setup repair step ([`SETUP_STEPS`]), a timing
+/// Whether `step` runs a timing optimisation or feeds one: the trial tree of the clock gates
+/// ([`GATE_ARRIVALS`], which the setup repairs read), a setup repair step ([`SETUP_STEPS`]), a timing
 /// rebuffer of the placed order ([`REBUFFER_STEPS`]) or, with `opt.remap_timing.enabled`, the
 /// stage `remap`.
 fn is_search_step(step: &str, remap_timing: bool) -> bool {
     SETUP_STEPS.contains(&step)
+        || step == GATE_ARRIVALS.0
         || REBUFFER_STEPS.iter().any(|(name, _)| *name == step)
         || (remap_timing && step == "remap")
 }
@@ -5626,6 +5687,10 @@ mod tests {
         assert_eq!(arm_start(true, &placed, false).unwrap(), 3);
         let plain = ["pins", "global", "repair", "timing_gp", "legalize"];
         assert_eq!(arm_start(true, &plain, false).unwrap(), 3);
+        // The trial tree of the clock gates belongs to the search: it comes first.
+        let gated = ["pins", "global", "repair", "gate_arrivals", "timing_gp"];
+        assert_eq!(arm_start(true, &gated, false).unwrap(), 3);
+        assert!(is_search_step("gate_arrivals", false));
         // The stage `remap` only with its knob.
         let synth = ["map", "remap", "ties", "timing_gp"];
         assert_eq!(arm_start(true, &synth, false).unwrap(), 3);
@@ -6066,7 +6131,8 @@ mod tests {
         );
         let without = steps(false, false);
         assert!(!without.iter().any(|s| s.starts_with("cts")), "{without:?}");
-        assert_eq!(without.len() + 7, steps(true, false).len());
+        // The seven steps of the clock tree and the trial tree of the gates.
+        assert_eq!(without.len() + 8, steps(true, false).len());
     }
 
     #[test]
@@ -6409,14 +6475,135 @@ mod tests {
         match s.get("knobs").and_then(toml::Value::as_table) {
             None => true,
             Some(k) => {
-                matches!(s["path"].as_str(), Some("global_first" | "global"))
-                    || (s["command"].as_str() == Some("timing.drc")
-                        && k.len() == 2
-                        && k.get("timing.delay_calc").and_then(toml::Value::as_str)
-                            == Some("correlate")
-                        && k.get("timing.wire").and_then(toml::Value::as_str) == Some("none"))
+                matches!(
+                    s["path"].as_str(),
+                    Some("global_first" | "global" | "gate_arrivals")
+                ) || (s["command"].as_str() == Some("timing.drc")
+                    && k.len() == 2
+                    && k.get("timing.delay_calc").and_then(toml::Value::as_str)
+                        == Some("correlate")
+                    && k.get("timing.wire").and_then(toml::Value::as_str) == Some("none"))
             }
         }
+    }
+
+    /// The steps of the flow without routing, with clock tree data when `cts`, the timing steps
+    /// `timing` and the buffer order `order`.
+    fn plain_steps(cts: bool, timing: &[&str], order: BufferOrder) -> Vec<&'static str> {
+        steps_timed(cts, false, MacroFlow::None, false, timing, order, false)
+    }
+
+    fn index_of(v: &[&str], n: &str) -> Option<usize> {
+        v.iter().position(|p| *p == n)
+    }
+
+    #[test]
+    fn gate_arrivals_runs_once_right_before_the_first_setup_repair() {
+        let v = plain_steps(true, &TIMING_STEPS, BufferOrder::Synthesis);
+        assert_eq!(v.iter().filter(|p| **p == "gate_arrivals").count(), 1);
+        assert_eq!(
+            index_of(&v, "gate_arrivals"),
+            index_of(&v, "repair").map(|k| k + 1)
+        );
+        assert_eq!(
+            index_of(&v, "timing_gp"),
+            index_of(&v, "gate_arrivals").map(|k| k + 1)
+        );
+        // The placed order has the final rebuffer before it.
+        let v = plain_steps(true, &TIMING_STEPS, BufferOrder::Placed);
+        assert_eq!(
+            index_of(&v, "gate_arrivals"),
+            index_of(&v, "rebuffer_final").map(|k| k + 1)
+        );
+        assert_eq!(
+            index_of(&v, "timing_gp"),
+            index_of(&v, "gate_arrivals").map(|k| k + 1)
+        );
+        assert!(index_of(&v, "gate_arrivals") < index_of(&v, "cts_check"));
+        // The front flow, which stops before the clock tree, has it as well.
+        for order in [BufferOrder::Synthesis, BufferOrder::Placed] {
+            let f = front_steps(true, MacroFlow::None, false, &TIMING_STEPS, order, false);
+            assert!(index_of(&f, "gate_arrivals").is_some());
+            assert_eq!(
+                index_of(&f, "timing_gp"),
+                index_of(&f, "gate_arrivals").map(|k| k + 1)
+            );
+            let f = front_steps(false, MacroFlow::None, false, &TIMING_STEPS, order, false);
+            assert!(index_of(&f, "gate_arrivals").is_none());
+        }
+        assert_eq!(stage_of("gate_arrivals"), Some("placement"));
+        assert!(all_step_commands().contains(&("gate_arrivals", "cts.annotate")));
+    }
+
+    #[test]
+    fn gate_arrivals_needs_clock_tree_data_and_the_first_setup_repair() {
+        for order in [BufferOrder::Synthesis, BufferOrder::Placed] {
+            // A kit without clock tree data.
+            let v = plain_steps(false, &TIMING_STEPS, order);
+            assert!(index_of(&v, "timing_gp").is_some());
+            assert!(index_of(&v, "gate_arrivals").is_none());
+            // `--timing-steps` without `timing_gp`, with and without the others.
+            for timing in [&["timing_legal", "timing_cts"][..], &[]] {
+                let v = plain_steps(true, timing, order);
+                assert!(index_of(&v, "cts_check").is_some(), "{v:?}");
+                assert!(index_of(&v, "gate_arrivals").is_none(), "{timing:?} {v:?}");
+            }
+            let v = plain_steps(true, &["timing_gp"], order);
+            assert!(index_of(&v, "gate_arrivals").is_some());
+        }
+    }
+
+    /// The trial tree is the build of `cts`: the step has every knob of `cts` with its value, and
+    /// the timer knobs of the timed steps besides.
+    #[test]
+    fn gate_arrivals_has_the_knobs_of_cts_and_of_the_timed_steps() {
+        let fp = placed_fp();
+        let timer = "knobs = { \"timing.wire\" = \"steiner\", \"wire.signal_detour_by_sinks\" = [\"1:1\"] }\n";
+        let cts = cts_data();
+        let text = back_steps_timed(
+            Path::new("/x/s.sdc"),
+            &fp,
+            &tap(),
+            Some(&cts),
+            None,
+            timer,
+            &TIMING_STEPS,
+        )
+        .unwrap();
+        let t: toml::Value = toml::from_str(&text).unwrap();
+        let by = |p: &str| {
+            t["step"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["path"].as_str() == Some(p))
+                .unwrap_or_else(|| panic!("no step {p}"))
+                .clone()
+        };
+        let g = by("gate_arrivals");
+        assert_eq!(g["command"].as_str(), Some("cts.annotate"));
+        assert!(g["params"].as_table().unwrap().is_empty());
+        let gk = g["knobs"].as_table().unwrap().clone();
+        let ck = by("cts")["knobs"].as_table().unwrap().clone();
+        assert!(ck.contains_key("cts.cells") && ck.contains_key("cts.max_slew_ps"));
+        for (k, v) in &ck {
+            assert_eq!(gk.get(k), Some(v), "the knob {k} of cts");
+        }
+        assert_eq!(gk["timing.wire"].as_str(), Some("steiner"));
+        assert_eq!(
+            gk["wire.signal_detour_by_sinks"].as_array().unwrap().len(),
+            1
+        );
+        // A timed step has the timer knobs and no `cts.*` one.
+        let r = by("timing_gp")["knobs"].as_table().unwrap().clone();
+        assert!(r.keys().all(|k| !k.starts_with("cts.")));
+        // The value of `cts` wins where both set one.
+        let both =
+            gate_arrivals_knobs(&cts, "knobs = { \"timing.delay_calc\" = \"liberty\" }\n").unwrap();
+        assert_eq!(both["timing.delay_calc"].as_str(), Some("correlate"));
+        assert!(gate_arrivals_knobs(&cts, "x = [").is_err());
+        // A flow with no timer knobs has those of `cts` alone.
+        assert_eq!(gate_arrivals_knobs(&cts, "").unwrap(), cts.knobs());
     }
 
     #[test]
@@ -6814,7 +7001,8 @@ mod tests {
         assert_eq!(at("pins"), at("global_first") + 1);
         assert_eq!(at("global"), at("pins") + 1);
         assert_eq!(at("repair"), at("pins_again") + 1);
-        assert_eq!(at("timing_gp"), at("repair") + 1);
+        assert_eq!(at("gate_arrivals"), at("repair") + 1);
+        assert_eq!(at("timing_gp"), at("gate_arrivals") + 1);
         assert_eq!(at("legalize"), at("timing_gp") + 1);
         assert_eq!(at("groute"), at("def") + 1);
         // The flow text and the step list agree.
@@ -7288,7 +7476,8 @@ mod tests {
             "{none:?}"
         );
         assert!(none.contains(&"timing_route"), "{none:?}");
-        assert_eq!(none.len() + 4, steps(true, true).len());
+        // The four timing steps and the trial tree of the gates, which needs `timing_gp`.
+        assert_eq!(none.len() + 5, steps(true, true).len());
         // A kit without clock tree data has the two placement steps only.
         let no_cts = steps_timed(
             false,
@@ -7302,7 +7491,14 @@ mod tests {
         assert!(no_cts.contains(&"timing_gp") && no_cts.contains(&"timing_legal"));
         assert!(!no_cts.contains(&"timing_cts"), "{no_cts:?}");
         let all = steps(true, false);
-        assert_eq!(pos(&all, "timing_gp"), pos(&all, "repair").map(|p| p + 1));
+        assert_eq!(
+            pos(&all, "gate_arrivals"),
+            pos(&all, "repair").map(|p| p + 1)
+        );
+        assert_eq!(
+            pos(&all, "timing_gp"),
+            pos(&all, "gate_arrivals").map(|p| p + 1)
+        );
         assert_eq!(
             pos(&all, "timing_legal"),
             pos(&all, "repair_legal").map(|p| p + 1)
@@ -7544,6 +7740,7 @@ mod tests {
                 "global",
                 "pins_again",
                 "repair",
+                "gate_arrivals",
                 "timing_gp",
                 "legalize",
                 "detailed",
@@ -9054,6 +9251,7 @@ mod tests {
     #[test]
     fn the_front_flow_ends_with_the_measuring_point_def_and_a_global_route() {
         let steps = front_steps(
+            true,
             MacroFlow::None,
             true,
             &TIMING_STEPS,
@@ -10047,13 +10245,21 @@ mod tests {
                     BufferOrder::Placed,
                     false,
                 ),
-                front_steps(macros, true, &TIMING_STEPS, BufferOrder::Placed, false),
+                front_steps(
+                    true,
+                    macros,
+                    true,
+                    &TIMING_STEPS,
+                    BufferOrder::Placed,
+                    false,
+                ),
             ] {
                 let at = |n: &str| v.iter().position(|p| *p == n).unwrap_or(usize::MAX);
                 assert_eq!(at("rebuffer_coarse"), at("trees_verilog") + 1, "{macros:?}");
                 assert_eq!(at("global"), at("rebuffer_coarse") + 1, "{macros:?}");
                 assert_eq!(at("rebuffer_final"), at("repair") + 1, "{macros:?}");
-                assert_eq!(at("timing_gp"), at("rebuffer_final") + 1, "{macros:?}");
+                assert_eq!(at("timing_gp"), at("gate_arrivals") + 1, "{macros:?}");
+                assert_eq!(at("gate_arrivals"), at("rebuffer_final") + 1, "{macros:?}");
             }
         }
         // Without the timing step the final rebuffer still follows the repair.
@@ -10188,7 +10394,14 @@ mod tests {
                     BufferOrder::Placed,
                     false,
                 ),
-                front_steps(macros, true, &TIMING_STEPS, BufferOrder::Placed, false),
+                front_steps(
+                    true,
+                    macros,
+                    true,
+                    &TIMING_STEPS,
+                    BufferOrder::Placed,
+                    false,
+                ),
             ] {
                 let at = |n: &str| v.iter().position(|s| *s == n).unwrap_or(usize::MAX);
                 let pins = at("pins");
@@ -10210,7 +10423,14 @@ mod tests {
                     BufferOrder::Synthesis,
                     false,
                 ),
-                front_steps(macros, true, &TIMING_STEPS, BufferOrder::Synthesis, false),
+                front_steps(
+                    true,
+                    macros,
+                    true,
+                    &TIMING_STEPS,
+                    BufferOrder::Synthesis,
+                    false,
+                ),
             ] {
                 for n in NEW {
                     assert!(!v.contains(&n), "{macros:?} {n}");
@@ -10769,7 +10989,7 @@ mod tests {
                 }
             }
             for order in [BufferOrder::Synthesis, BufferOrder::Placed] {
-                let v = front_steps(macros, true, &TIMING_STEPS, order, scan);
+                let v = front_steps(true, macros, true, &TIMING_STEPS, order, scan);
                 let _ = writeln!(out, "FRONT {macros:?} {order:?}: {}", v.join(" "));
             }
         }

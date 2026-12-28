@@ -794,6 +794,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
 /// is an error and not a run that silently keeps nothing.
 fn checked_keep_steps(steps: &[String]) -> Result<Vec<String>> {
     let known = pnr::front_steps(
+        true,
         pnr::MacroFlow::None,
         false,
         &pnr::TIMING_STEPS,

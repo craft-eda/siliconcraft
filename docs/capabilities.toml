@@ -1633,9 +1633,9 @@ guide = "clock-tree/building-trees#trial-trees-in-placement"
 name = "Trial CTS during placement"
 need = "Clock-aware placement; build a trial clock tree during placement so optimisation sees propagated clocks"
 reference = "none"
-status = "in-progress"
+status = "done"
 issues = [223, 386]
-note = "`cts.annotate` builds the trial tree in memory on a legalised copy of the placement and stores the arrival at the clock gates; no flow step runs it yet."
+note = "`cts.annotate` builds the trial tree in memory on a legalised copy of the placement and stores the arrival at the clock gates; the corpus flow runs it once before the setup repair of the first placement, with the knobs of the clock tree steps and of the timed steps."
 
 [[capability]]
 guide = "routing/global-routing#choosing-an-estimator"
