@@ -425,6 +425,24 @@ fn the_row_of_a_corner_is_the_last_narrower_than_its_rectangle() {
 }
 
 #[test]
+fn a_rectangle_not_wider_than_the_first_width_has_no_corner_row() {
+    let t = corner(None, None, &[(100, 200, None), (400, 300, None)]);
+    // The left wire is `w` wide, the right one is narrower than the first row in both layouts, so
+    // only the corner of the left one can have a row.
+    let pair = |w: i32| {
+        [
+            wire(M1, 1, 0, 0, 500, w),
+            wire(M1, 2, 600, w + 50, 1100, w + 130),
+        ]
+    };
+    assert_eq!(of(&t, &pair(100), Rule::CornerSpacing), []);
+    assert_eq!(
+        of(&t, &pair(101), Rule::CornerSpacing),
+        [rect(500, 101, 600, 151)]
+    );
+}
+
+#[test]
 fn corner_to_corner_measures_the_diagonal() {
     let plain = corner(None, None, &[(0, 200, None)]);
     let diag = corner(Some(ConvexOnly::CornerToCorner), None, &[(0, 200, None)]);

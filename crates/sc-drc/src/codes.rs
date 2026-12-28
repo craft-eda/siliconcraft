@@ -165,7 +165,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: CORNER_SPACING,
         summary: "corner spacing",
-        explanation: "A convex corner of a polygon faces a corner of another maximal rectangle along its diagonal, closer than the `LEF58_CORNERSPACING` row for the width of the rectangle that has the corner; the longer side of the box between them counts, the diagonal with `CORNERTOCORNER`. The rectangle is the box between the corners. Severity: error.",
+        explanation: "A convex corner of a polygon faces a corner of another maximal rectangle along its diagonal, closer than the `LEF58_CORNERSPACING` row for the width of the rectangle that has the corner; the longer side of the box between them counts, the diagonal with `CORNERTOCORNER`. A row is for rectangles wider than its `WIDTH`, so a rectangle not wider than the first `WIDTH` has none. The rectangle is the box between the corners. Severity: error.",
     },
     CodeInfo {
         code: RECT_ONLY,
