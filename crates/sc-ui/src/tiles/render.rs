@@ -2079,6 +2079,90 @@ fn a_served_design_is_drawn_headless_with_an_overlay_over_its_placement() {
     }
 }
 
+/// The views of one design are drawn in one session, each as the picture of its preset, and the
+/// facts say what a page needs: the die in microns and in the pixels where the outline is, the
+/// colours of the layers a view shows, and what the build left out.
+#[test]
+fn the_views_of_a_served_design_are_written_with_their_facts() {
+    use crate::snapshot::{FACTS, Look, Options, Overlay, VIEWS, render as snap, write_views};
+    if device_or_skip().is_none() {
+        eprintln!("no adapter: skipped");
+        return;
+    }
+    let (mut c, _dir, _running) = crate::timing::tests::connected_with(write_routed);
+    let out = tempfile::tempdir().unwrap();
+    let dir = out.path().join("made/on/demand");
+    let o = Options {
+        size: [SIZE, SIZE],
+        look: Look::default(),
+        overlay: Overlay::None,
+    };
+    write_views(&mut c, &o, &VIEWS, &dir).unwrap();
+    let facts: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join(FACTS)).unwrap()).unwrap();
+    let mut pictures = Vec::new();
+    for (view, said) in VIEWS.iter().zip(facts["views"].as_array().unwrap()) {
+        assert_eq!(said["name"], view.name);
+        let picture = read_png(&dir.join(said["file"].as_str().unwrap()));
+        let mut one = o.clone();
+        one.look.preset = Some(view.preset.to_owned());
+        assert_eq!(
+            picture,
+            snap(&mut c, &one).unwrap().rgba,
+            "{} is the picture of its preset",
+            view.name
+        );
+        pictures.push(picture);
+    }
+    assert_ne!(pictures[0], pictures[1]);
+    assert_ne!(pictures[1], pictures[2]);
+    // The die is fitted with the margin of the picture.
+    let die = c.core.meta().die.unwrap();
+    let dbu = f64::from(c.core.meta().dbu_per_micron.unwrap());
+    for i in 0..4 {
+        assert_eq!(facts["die"]["dbu"][i].as_f64().unwrap(), die[i]);
+        assert_eq!(facts["die"]["um"][i].as_f64().unwrap(), die[i] / dbu);
+    }
+    let px: Vec<f64> = (0..4)
+        .map(|i| facts["die"]["px"][i].as_f64().unwrap())
+        .collect();
+    let wide = (px[2] - px[0]).max(px[3] - px[1]);
+    assert!((wide - f64::from(SIZE) * 0.96).abs() < 1e-6, "{px:?}");
+    // The outline is where the facts say: the pixel at the middle of the left side is not the
+    // background, which the corner of the picture is.
+    let row = f64::midpoint(px[1], px[3]) as usize;
+    let at = (row * SIZE as usize + px[0] as usize) * 4;
+    assert_ne!(pictures[2][at..at + 4], pictures[2][..4]);
+    // The placement view shows no technology layer; the routing view names its metals.
+    let layers = |v: usize, group: &str| -> Vec<String> {
+        facts["views"][v]["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| l["group"] == group)
+            .map(|l| {
+                let color = l["color"].as_str().unwrap();
+                assert!(color.len() == 7 && color.starts_with('#'), "{color}");
+                l["name"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    };
+    assert_eq!(layers(0, "technology"), Vec::<String>::new());
+    assert!(layers(0, "placement").contains(&"Instances".to_owned()));
+    assert_eq!(layers(1, "technology"), ["M1", "M2"]);
+    // The design has signal wires only, so the power view has nothing to name.
+    assert_eq!(layers(2, "technology"), Vec::<String>::new());
+    // The notes are the ones of the archive.
+    let notes = &c.core.meta().notes;
+    assert!(
+        !notes.is_empty(),
+        "the fixture has something without geometry"
+    );
+    assert_eq!(facts["notes"].as_array().unwrap().len(), notes.len());
+    assert_eq!(facts["notes"][0]["code"], notes[0].code);
+    assert_eq!(facts["notes"][0]["text"], notes[0].text);
+}
+
 fn snapshot_image_path(brightness: sc_craft_adapter::theme::Brightness) -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("run by cargo"))
         .join("src/tiles/testdata")

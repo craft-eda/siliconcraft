@@ -7,19 +7,53 @@
 //! settings of the window; `--theme dark|medium-dark|medium-light|light`, `--scheme
 //! generated|classic` and `--preset NAME` override either.
 //!
+//! With `--snapshot-dir DIR` there is no window either: each view of `--views
+//! placement,routing,power` (default: all) is drawn into `DIR/<view>.png` at `--size`, in the look
+//! of `--theme`, `--scheme` and `--window-settings`, and `DIR/snapshot.json` has the die, the
+//! layers of each view with their colours, the shape counts and the notes of the build.
+//!
 //! With `--export-web DIR` there is no window either: the design of `--local CHECKPOINT` is
 //! written to `DIR` as the files of a static snapshot (`--title TEXT` names it, `--hier-depth N`,
 //! `--hier-nodes N`, `--colour-depths N` and `--paths N` bound what is saved). The browser build of this binary is `sc_ui::web`.
 
-use sc_ui::snapshot::{Look, Options, Overlay};
+use sc_ui::snapshot::{Look, Options, Overlay, VIEWS, View};
 use sc_ui::{LocalSpec, OpenSpec, RemoteSpec, RemoteStart};
 
 /// What the command line asks for: a server to open and, for a picture, where it goes and what it
 /// shows.
 struct Args {
     spec: Option<OpenSpec>,
-    snapshot: Option<(std::path::PathBuf, Options)>,
+    snapshot: Option<(Output, Options)>,
     export: Option<sc_ui::export::Options>,
+}
+
+/// Where the pictures go: one file, or a folder with a file for each view.
+enum Output {
+    File(std::path::PathBuf),
+    Views(std::path::PathBuf, Vec<View>),
+}
+
+/// The output of `--snapshot` or `--snapshot-dir`. A view is a preset without an overlay, so a
+/// folder of views takes neither.
+fn output_of(
+    file: Option<std::path::PathBuf>,
+    dir: Option<std::path::PathBuf>,
+    views: Option<Vec<View>>,
+    has_preset: bool,
+    has_overlay: bool,
+) -> Result<Option<Output>, String> {
+    match (file, dir) {
+        (Some(_), Some(_)) => Err("use one of --snapshot and --snapshot-dir".into()),
+        (_, Some(_)) if has_preset || has_overlay => Err(
+            "--snapshot-dir takes no --preset and no --overlay: --views names what it draws".into(),
+        ),
+        (_, Some(dir)) => Ok(Some(Output::Views(
+            dir,
+            views.unwrap_or_else(|| VIEWS.to_vec()),
+        ))),
+        (_, None) if views.is_some() => Err("--views needs --snapshot-dir".into()),
+        (file, None) => Ok(file.map(Output::File)),
+    }
 }
 
 /// The overlay named `name`, with the mode and layers of the route map.
@@ -108,6 +142,15 @@ fn size_of(text: &str) -> Result<[u32; 2], String> {
     ])
 }
 
+/// The server of a checkpoint on this machine.
+fn local_spec(checkpoint: &str, live: bool) -> OpenSpec {
+    OpenSpec::Local(LocalSpec {
+        sc: std::env::var_os("SC_BIN").map_or_else(|| "siliconcraft".into(), Into::into),
+        checkpoint: checkpoint.into(),
+        live,
+    })
+}
+
 fn parse() -> Result<Args, String> {
     let mut args = std::env::args().skip(1).peekable();
     let mut spec: Option<OpenSpec> = None;
@@ -117,6 +160,8 @@ fn parse() -> Result<Args, String> {
     let mut remote: Option<(String, String)> = None;
     let mut local: Option<String> = None;
     let mut out: Option<std::path::PathBuf> = None;
+    let mut dir: Option<std::path::PathBuf> = None;
+    let mut views: Option<Vec<View>> = None;
     let mut size = [1024u32, 1024];
     let mut theme: Option<String> = None;
     let mut scheme: Option<String> = None;
@@ -144,6 +189,11 @@ fn parse() -> Result<Args, String> {
             "--start" => start = Some(value("a checkpoint on the host")?),
             "--live-work" => live_work = Some(value("a directory on the host")?),
             "--snapshot" => out = Some(value("a PNG file")?.into()),
+            "--snapshot-dir" => dir = Some(value("a folder")?.into()),
+            "--views" => {
+                let names = value("placement, routing or power")?;
+                views = Some(sc_ui::snapshot::parse_views(&names)?);
+            }
             "--size" => size = size_of(&value("WxH")?)?,
             "--theme" => theme = Some(value("dark, medium-dark, medium-light or light")?),
             "--scheme" => scheme = Some(value("generated or classic")?),
@@ -171,11 +221,7 @@ fn parse() -> Result<Args, String> {
         }
     }
     if let Some(checkpoint) = local {
-        spec = Some(OpenSpec::Local(LocalSpec {
-            sc: std::env::var_os("SC_BIN").map_or_else(|| "siliconcraft".into(), Into::into),
-            checkpoint: checkpoint.into(),
-            live,
-        }));
+        spec = Some(local_spec(&checkpoint, live));
     }
     if let Some((host, run_dir)) = remote {
         spec = Some(OpenSpec::Remote(RemoteSpec {
@@ -190,6 +236,7 @@ fn parse() -> Result<Args, String> {
         }));
     }
     let overlay = overlay_of(&overlay, mode, layers)?;
+    let out = output_of(out, dir, views, preset.is_some(), overlay != Overlay::None)?;
     let look = look_of(window_settings.as_ref(), theme, scheme, preset)?;
     let snapshot = out.map(|p| {
         (
@@ -231,8 +278,13 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some((out, options)) = snapshot {
-        let spec = spec.ok_or("--snapshot needs --local, --socket or --remote")?;
-        sc_ui::snapshot::run(&spec, &options, &out)?;
+        let spec = spec.ok_or("a snapshot needs --local, --socket or --remote")?;
+        match out {
+            Output::File(file) => sc_ui::snapshot::run(&spec, &options, &file)?,
+            Output::Views(dir, views) => {
+                sc_ui::snapshot::run_views(&spec, &options, &views, &dir)?;
+            }
+        }
         return Ok(());
     }
     let options = sc_ui::native_options()?;

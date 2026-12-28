@@ -4,7 +4,11 @@
 //! answers and tiles it needs, fits the die and paints the planned tiles with the paint callback of
 //! the canvas (`canvas::frame_layers`, `canvas::tile_callback`) into a texture on any adapter, a
 //! software one included. There is no second renderer: the picture is the tile layers of the
-//! canvas; what egui draws over them (legends, cards, labels, the scale bar) is not in it.
+//! canvas and the outline of the die; the rest of what egui draws over them (legends, cards,
+//! labels, the scale bar) is not in it.
+//!
+//! `sc-ui --snapshot-dir DIR` draws several views of one design in one session ([`VIEWS`]) and
+//! writes what a page needs to show them without the program ([`FACTS`]).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -23,6 +27,36 @@ use crate::view_style::LayerScheme;
 
 /// The seconds to wait for the answers of the server and its tiles.
 const PATIENCE: Duration = Duration::from_secs(180);
+
+/// A view of `--snapshot-dir`: a name, which is also the name of its file, and the built-in preset
+/// of the Layers tab it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    /// The name: `placement` gives `placement.png`.
+    pub name: &'static str,
+    /// The preset.
+    pub preset: &'static str,
+}
+
+/// The views there are, in the order they are drawn when no view is named.
+pub const VIEWS: [View; 3] = [
+    View {
+        name: "placement",
+        preset: "Placement",
+    },
+    View {
+        name: "routing",
+        preset: "Routing",
+    },
+    View {
+        name: "power",
+        preset: "Power grid",
+    },
+];
+
+/// The file of `--snapshot-dir` that describes the pictures. It is written last, so a folder that
+/// has it is complete.
+pub const FACTS: &str = "snapshot.json";
 
 /// The overlay of a snapshot, over the placement.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,6 +236,25 @@ pub fn parse_scheme(text: &str) -> Result<LayerScheme, String> {
     }
 }
 
+/// The views named in `text`, separated by commas.
+///
+/// # Errors
+/// The names there are, when one of `text` is none of them.
+pub fn parse_views(text: &str) -> Result<Vec<View>, String> {
+    text.split(',')
+        .map(|name| {
+            VIEWS
+                .iter()
+                .find(|v| v.name == name)
+                .copied()
+                .ok_or_else(|| {
+                    let names: Vec<&str> = VIEWS.iter().map(|v| v.name).collect();
+                    format!("no view {name}; there are {}", names.join(", "))
+                })
+        })
+        .collect()
+}
+
 /// The look the window would start with from its saved settings: the file `path`, or the one the
 /// window writes (`app.ron` in the data folder of the application, `eframe::storage_dir`). A
 /// missing file or entry gives the default look and a note. Settings that cannot be read give the
@@ -269,7 +322,11 @@ pub fn context(look: &Look) -> egui::Context {
 /// Why the picture cannot be made: no adapter, an answer that does not come, an overlay or preset
 /// the design does not have.
 pub fn render(c: &mut Connected, o: &Options) -> Result<Image, String> {
-    let ctx = context(&o.look);
+    render_in(c, &context(&o.look), o)
+}
+
+/// [`render`] in the context `ctx` of its look.
+fn render_in(c: &mut Connected, ctx: &egui::Context, o: &Options) -> Result<Image, String> {
     if let Some(name) = &o.look.preset {
         if c.layers.apply_preset(name, &o.look.presets).is_none() {
             let mut names: Vec<&str> = crate::layers::BUILTIN.to_vec();
@@ -295,12 +352,58 @@ pub fn render(c: &mut Connected, o: &Options) -> Result<Image, String> {
             .map_err(|_| "the server holds no hierarchy colours".to_owned())?;
         }
     }
-    frame(c, &ctx, o.size)
+    frame(c, ctx, o.size)
+}
+
+/// The camera that fits the box `die` (DBU) to a picture of `size` pixels with a little margin.
+fn fit(die: [f64; 4], size: [u32; 2]) -> crate::tiles::Camera {
+    let (dw, dh) = ((die[2] - die[0]).max(1.0), (die[3] - die[1]).max(1.0));
+    crate::tiles::Camera {
+        center: [f64::midpoint(die[0], die[2]), f64::midpoint(die[1], die[3])],
+        scale: (f64::from(size[0]) / dw).min(f64::from(size[1]) / dh) * 0.96,
+    }
+}
+
+/// The picture of `size` pixels as the canvas of a window at one pixel per point.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a picture is far below 2^24 pixels wide"
+)]
+fn canvas_of(size: [u32; 2]) -> egui::Rect {
+    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32))
+}
+
+/// Draws the outline of the die into `image`, one pixel wide, in the colour of the window. The
+/// sides are the ones the window draws, and each runs along an axis.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the pixels are clamped to the picture before they are integers"
+)]
+fn outline(image: &mut Image, sides: &[[egui::Pos2; 2]], color: egui::Color32) {
+    let [w, h] = image.size;
+    if w == 0 || h == 0 {
+        return;
+    }
+    let pixel = |v: f32, n: u32| (v.max(0.0) as u32).min(n - 1);
+    let inside = canvas_of(image.size);
+    for side in sides {
+        let line = egui::Rect::from_two_pos(side[0], side[1]);
+        if !inside.intersects(line) {
+            continue;
+        }
+        for y in pixel(line.min.y, h)..=pixel(line.max.y, h) {
+            for x in pixel(line.min.x, w)..=pixel(line.max.x, w) {
+                let at = (y as usize * w as usize + x as usize) * 4;
+                image.rgba[at..at + 4].copy_from_slice(&color.to_opaque().to_array());
+            }
+        }
+    }
 }
 
 /// The frame of the die of `c` in `ctx` at `size` pixels: the die fitted with a little margin, the
 /// tiles of the plan waited for, and the layers of the canvas painted over the canvas colour of the
-/// theme of `ctx` with the paint callback of the window. The one function of the picture, so a
+/// theme of `ctx` with the paint callback of the window, and the outline of the die on top. The one function of the picture, so a
 /// picture in a theme is the frame the window draws in that theme.
 ///
 /// # Errors
@@ -314,13 +417,7 @@ pub fn render(c: &mut Connected, o: &Options) -> Result<Image, String> {
 pub fn frame(c: &mut Connected, ctx: &egui::Context, size: [u32; 2]) -> Result<Image, String> {
     let [w, h] = size;
     let (device, queue) = offscreen::device().ok_or("no graphics adapter")?;
-    // The die fitted to the picture, a little margin around it.
-    let die = c.die();
-    let (dw, dh) = ((die[2] - die[0]).max(1.0), (die[3] - die[1]).max(1.0));
-    let cam = crate::tiles::Camera {
-        center: [f64::midpoint(die[0], die[2]), f64::midpoint(die[1], die[3])],
-        scale: (f64::from(w) / dw).min(f64::from(h) / dh) * 0.96,
-    };
+    let cam = fit(c.die(), size);
     c.cam = cam;
     let view = [f64::from(w), f64::from(h)];
     // The styles of the technology layers of this design, as the window installs them each frame.
@@ -361,10 +458,15 @@ pub fn frame(c: &mut Connected, ctx: &egui::Context, size: [u32; 2]) -> Result<I
         1.0,
         (layers.ctree, drc, layers.hier, route),
     );
-    let back = sc_render::style_for(ctx).background;
+    let look = sc_render::style_for(ctx);
+    let back = look.background;
     let clear = [back.r(), back.g(), back.b(), back.a()].map(|v| f64::from(v) / 255.0);
     let (rgba, _, _) = offscreen::paint(&device, &queue, &cb, 1.0, [w, h], clear)?;
-    Ok(Image { size: [w, h], rgba })
+    let mut image = Image { size: [w, h], rgba };
+    let sides = crate::canvas::die_sides(c.die(), &cam, canvas_of(size));
+    let die = look.object(sc_render::ObjectRole::Die).stroke.color;
+    outline(&mut image, &sides, die);
+    Ok(image)
 }
 
 /// Writes `image` as a PNG.
@@ -385,6 +487,12 @@ pub fn write_png(path: &Path, image: &Image) -> Result<(), String> {
 /// # Errors
 /// Why the server did not open, or why the picture was not made or written.
 pub fn run(spec: &OpenSpec, o: &Options, out: &Path) -> Result<(), String> {
+    let image = render(&mut connect(spec)?, o)?;
+    write_png(out, &image)
+}
+
+/// Opens the server `spec` the way the window does.
+fn connect(spec: &OpenSpec) -> Result<Connected, String> {
     let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     let cancel = AtomicBool::new(false);
     let session = match spec {
@@ -392,9 +500,145 @@ pub fn run(spec: &OpenSpec, o: &Options, out: &Path) -> Result<(), String> {
         OpenSpec::Local(s) => Session::open_local(s, repaint.clone(), &cancel)?,
         OpenSpec::Remote(s) => Session::open_remote(s, repaint.clone(), &cancel)?,
     };
-    let mut c = Connected::new(session, repaint);
-    let image = render(&mut c, o)?;
-    write_png(out, &image)
+    Ok(Connected::new(session, repaint))
+}
+
+/// Opens the server `spec` once, draws each of `views` in the look and size of `o` and writes the
+/// pictures and [`FACTS`] into the folder `dir`, which is made when it does not exist.
+///
+/// # Errors
+/// Why the server did not open, or why a file was not made or written.
+pub fn run_views(spec: &OpenSpec, o: &Options, views: &[View], dir: &Path) -> Result<(), String> {
+    write_views(&mut connect(spec)?, o, views, dir)
+}
+
+/// Draws `views` of `c` into `dir`: see [`run_views`].
+///
+/// # Errors
+/// Why a file was not made or written.
+pub fn write_views(
+    c: &mut Connected,
+    o: &Options,
+    views: &[View],
+    dir: &Path,
+) -> Result<(), String> {
+    let said = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    std::fs::create_dir_all(dir).map_err(|e| said(dir, e))?;
+    let facts_path = dir.join(FACTS);
+    // Facts of an earlier run do not describe the pictures of this one.
+    match std::fs::remove_file(&facts_path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(said(&facts_path, e)),
+        _ => {}
+    }
+    let mut drawn = Vec::with_capacity(views.len());
+    for view in views {
+        let o = Options {
+            look: Look {
+                preset: Some(view.preset.to_owned()),
+                ..o.look.clone()
+            },
+            ..o.clone()
+        };
+        let ctx = context(&o.look);
+        let image = render_in(c, &ctx, &o)?;
+        let file = format!("{}.png", view.name);
+        write_png(&dir.join(&file), &image)?;
+        drawn.push(serde_json::json!({
+            "name": view.name,
+            "file": file,
+            "layers": legend(c, &ctx),
+        }));
+    }
+    let mut text = serde_json::to_string_pretty(&facts(c, o.size, &drawn))
+        .map_err(|e| format!("{}: {e}", facts_path.display()))?;
+    text.push('\n');
+    std::fs::write(&facts_path, text).map_err(|e| said(&facts_path, e))
+}
+
+/// The rows of the Layers tab that have shapes in the picture, with their colour: the placement
+/// kinds, then the technology layers from the lowest to the highest. A layer whose shapes are all of
+/// a kind or class that is off is not in it.
+fn legend(c: &Connected, ctx: &egui::Context) -> Vec<serde_json::Value> {
+    use crate::layers::{Count, What};
+    let style = sc_render::style_for(ctx);
+    let shown = c.visibility();
+    let drawn = |layer: u16| {
+        let counts = &c.core.meta().counts;
+        // A server that sends no counts leaves it open what a layer has.
+        counts.is_empty()
+            || counts
+                .iter()
+                .any(|&(l, kind, n)| l == layer && n > 0 && shown.shows(layer, kind))
+    };
+    let mut out = Vec::new();
+    for item in c.layers.groups.iter().flat_map(|g| &g.items) {
+        let (group, color, has) = match item.what {
+            What::Place(kind) => (
+                "placement",
+                style.object(crate::view_style::placement_role(kind)),
+                item.count != Count::N(0),
+            ),
+            What::Tech(layer) => (
+                "technology",
+                style.technology(u32::from(layer)),
+                drawn(layer),
+            ),
+            _ => continue,
+        };
+        if item.v && has {
+            let [r, g, b, _] = color.stroke.color.to_opaque().to_array();
+            out.push(serde_json::json!({
+                "name": item.name,
+                "group": group,
+                "color": format!("#{r:02x}{g:02x}{b:02x}"),
+            }));
+        }
+    }
+    out
+}
+
+/// The facts of the pictures `views` of `c`: the die in database units, in microns and in pixels
+/// of the pictures, the shapes the design has, and what the build of the tiles left out.
+fn facts(c: &Connected, size: [u32; 2], views: &[serde_json::Value]) -> serde_json::Value {
+    let meta = c.core.meta();
+    let cam = fit(c.die(), size);
+    let die = meta.die.map(|d| {
+        let canvas = canvas_of(size);
+        let low = crate::canvas::screen_point(canvas, &cam, [d[0], d[1]]);
+        let high = crate::canvas::screen_point(canvas, &cam, [d[2], d[3]]);
+        serde_json::json!({
+            "dbu": d,
+            "um": meta.dbu_per_micron.map(|n| d.map(|v| v / f64::from(n))),
+            // Row 0 of a picture is at the top: the left, top, right and bottom side.
+            "px": [low[0], high[1], high[0], low[1]],
+        })
+    });
+    let shapes: Vec<serde_json::Value> = meta
+        .counts
+        .iter()
+        .map(|&(layer, kind, count)| {
+            serde_json::json!({
+                "layer": meta.tech.get(usize::from(layer)),
+                "kind": kind.name(),
+                "count": count,
+            })
+        })
+        .collect();
+    let notes: Vec<serde_json::Value> = meta
+        .notes
+        .iter()
+        .map(|n| serde_json::json!({ "code": n.code, "text": n.text }))
+        .collect();
+    serde_json::json!({
+        "version": 1,
+        "content_id": meta.cid,
+        "size": size,
+        "dbu_per_micron": meta.dbu_per_micron,
+        "die": die,
+        "views": views,
+        "shapes": shapes,
+        "notes": notes,
+    })
 }
 
 #[cfg(test)]
@@ -433,6 +677,57 @@ mod tests {
             parse_scheme("x").unwrap_err(),
             "no scheme x; there are generated and classic"
         );
+    }
+
+    #[test]
+    fn views_are_named_and_an_unknown_one_is_refused_with_the_names_there_are() {
+        assert_eq!(
+            parse_views("power,placement"),
+            Ok(vec![VIEWS[2], VIEWS[0]]),
+            "in the order they are named"
+        );
+        for bad in ["density", "", "placement,"] {
+            let name = bad.trim_start_matches("placement,");
+            assert_eq!(
+                parse_views(bad).unwrap_err(),
+                format!("no view {name}; there are placement, routing, power")
+            );
+        }
+        // Every view shows a preset the Layers tab has.
+        for v in VIEWS {
+            assert!(crate::layers::BUILTIN.contains(&v.preset), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn the_outline_is_one_pixel_wide_and_stays_in_the_picture() {
+        let red = egui::Color32::from_rgb(255, 0, 0);
+        let draw = |die: [f64; 4], cam: &crate::tiles::Camera| {
+            let mut image = Image {
+                size: [20, 10],
+                rgba: vec![0; 20 * 10 * 4],
+            };
+            let sides = crate::canvas::die_sides(die, cam, canvas_of(image.size));
+            outline(&mut image, &sides, red);
+            let hit = |x: usize, y: usize| image.rgba[(y * 20 + x) * 4] == 255;
+            (0..10)
+                .map(|y| (0..20).map(|x| if hit(x, y) { '#' } else { '.' }).collect())
+                .collect::<Vec<String>>()
+        };
+        let cam = crate::tiles::Camera {
+            center: [0.0, 0.0],
+            scale: 1.0,
+        };
+        let got = draw([-5.0, -2.0, 5.0, 3.0], &cam);
+        assert_eq!(got[2], ".....###########....");
+        for row in &got[3..7] {
+            assert_eq!(row, ".....#.........#....");
+        }
+        assert_eq!(got[7], ".....###########....");
+        assert_eq!(got.join("").matches('#').count(), 2 * 11 + 2 * 4);
+        // A die larger than the picture has no side in it.
+        let got = draw([-50.0, -50.0, 50.0, 50.0], &cam);
+        assert_eq!(got.join("").matches('#').count(), 0, "{got:?}");
     }
 
     #[test]

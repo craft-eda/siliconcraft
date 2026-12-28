@@ -165,5 +165,14 @@ The choices:
 - `--overlay` is what to draw over the placement: `none`, `route` (the congestion map of the stored global route), `drc` (the markers of the rule check) or `hier` (the colours of the hierarchy). `--route-mode` takes `use`, `overflow` or `demand`, and `--route-layers` limits the map to some layers.
 - `--theme` (`dark`, `medium-dark`, `medium-light` or `light`), `--scheme` (`generated` or `classic`) and `--preset` set the look. Without them the picture has the look that a new window has; the saved settings of your window are read only with `--window-settings`.
 
-The picture holds the layers of the canvas only, not the panels and the menus, and it is drawn on any graphics adapter. A test can render a served design this way and compare the pixels with a stored picture, a golden image. The design of the snapshot is on the [native workstation](/design/tools-and-ui/native-workstation/) page.
+For a page about a design, `--snapshot-dir` draws several views at once:
+
+```sh
+sc-ui --local out/counter-run/checkpoints/counter.sckpt --snapshot-dir out/counter-views \
+    --size 2048x2048 --views placement,routing,power
+```
+
+The folder gets `placement.png` (the cells, the macros and the pins), `routing.png` (the signal wiring) and `power.png` (the metals of the power grid); without `--views` it gets all three. The file `snapshot.json` in it has the die in microns and in pixels, the layers and colours of each view, the number of shapes of each layer and the notes about data that is not drawn. `--size`, `--theme`, `--scheme` and `--window-settings` work as for one picture.
+
+The picture holds the layers of the canvas and the outline of the die only, not the panels and the menus, and it is drawn on any graphics adapter. A test can render a served design this way and compare the pixels with a stored picture, a golden image. The design of the snapshot is on the [native workstation](/design/tools-and-ui/native-workstation/) page.
 </GuideSection>

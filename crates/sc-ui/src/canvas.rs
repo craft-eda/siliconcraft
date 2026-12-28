@@ -76,6 +76,21 @@ fn clip_segment(a: [f64; 2], b: [f64; 2], rect: Rect) -> Option<[Pos2; 2]> {
     Some([at(t0), at(t1)])
 }
 
+/// The sides of the die box `die` (DBU) on the canvas `rect`, in points: the parts inside the
+/// canvas and its margin. The window and the headless picture draw these.
+pub(crate) fn die_sides(die: [f64; 4], cam: &Camera, rect: Rect) -> Vec<[Pos2; 2]> {
+    let corners = [
+        [die[0], die[1]],
+        [die[2], die[1]],
+        [die[2], die[3]],
+        [die[0], die[3]],
+    ]
+    .map(|p| screen_point(rect, cam, p));
+    (0..4)
+        .filter_map(|i| clip_segment(corners[i], corners[(i + 1) % 4], rect))
+        .collect()
+}
+
 /// The parameters `(t0, t1)` in `[0, 1]` of the part of the segment `a` to `b` inside the canvas
 /// and its margin; `None` when it lies outside.
 #[allow(
@@ -798,20 +813,8 @@ pub fn show(
 
     let painter = ui.painter_at(rect);
     // The die.
-    let die = c.die();
-    let corners: Vec<[f64; 2]> = [
-        [die[0], die[1]],
-        [die[2], die[1]],
-        [die[2], die[3]],
-        [die[0], die[3]],
-    ]
-    .iter()
-    .map(|p| screen_point(rect, &c.cam, *p))
-    .collect();
-    for i in 0..4 {
-        if let Some(seg) = clip_segment(corners[i], corners[(i + 1) % 4], rect) {
-            painter.line_segment(seg, Stroke::new(1.0, role(ObjectRole::Die)));
-        }
+    for side in die_sides(c.die(), &c.cam, rect) {
+        painter.line_segment(side, Stroke::new(1.0, role(ObjectRole::Die)));
     }
     // The selected net: the rest dims, its wiring is drawn on every layer.
     let view = {

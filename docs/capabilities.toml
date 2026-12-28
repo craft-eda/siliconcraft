@@ -2056,7 +2056,7 @@ need = "Scripted layout images"
 reference = "gui save_image"
 status = "in-progress"
 issues = [65]
-note = "`sc-ui --snapshot FILE.png` connects to a served design like the window and writes a PNG of the placement with a chosen overlay (route map, rule check, hierarchy colours), drawn with the tile layers of the canvas on any adapter; a test renders a served design and compares pixels."
+note = "`sc-ui --snapshot FILE.png` connects to a served design like the window and writes a PNG of the placement with a chosen overlay (route map, rule check, hierarchy colours), drawn with the tile layers of the canvas on any adapter. `--snapshot-dir DIR` writes a placement, a routing and a power grid picture and a JSON file with the die, the layer colours, the shape counts and what is not drawn. Tests render a served design and compare pixels."
 
 [[capability]]
 guide = "working/commands-and-flows#watching-a-run"
