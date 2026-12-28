@@ -15,6 +15,7 @@ use super::super::grade;
 use super::super::rtl_bench::{FrontTarget, Period, Variant, front_targets_complete};
 use super::{Env, FrontMode, KEPT_FRONT_DEF, KEPT_SDC, Options, Row, Status, read, work_dir};
 use crate::pulp::kit::Kit;
+use crate::result_store;
 
 /// What the judge of a front run needs.
 pub(super) struct FrontCtx {
@@ -818,10 +819,9 @@ pub(super) fn finish_searches(
 /// with, whichever folder holds it.
 fn newest_across(dirs: &[PathBuf], target: &str) -> Option<PathBuf> {
     dirs.iter()
-        .filter_map(|d| std::fs::read_dir(d.join(target)).ok())
-        .flat_map(|rd| rd.flatten().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .max_by(|a, b| a.file_name().cmp(&b.file_name()))
+        .flat_map(|d| result_store::runs_in(&d.join(target)))
+        .max_by_key(result_store::Run::name)
+        .map(|r| r.path)
 }
 
 /// The front points of the newest sweep of a target.
@@ -842,7 +842,7 @@ fn newest_points(root: &std::path::Path, target: &str) -> Result<Points> {
     let file = newest_across(&dirs, target).with_context(|| {
         format!("no result file of {target}: run `bench corpus pnr --front` first")
     })?;
-    let sweep = super::Sweep::parse(&read(&file)?)
+    let sweep = super::Sweep::parse(&result_store::read_any(&file)?)
         .with_context(|| format!("reading {}", file.display()))?;
     let mut out: std::collections::BTreeMap<String, Vec<(u8, FrontPoint)>> =
         std::collections::BTreeMap::new();
@@ -881,18 +881,12 @@ fn newest_points(root: &std::path::Path, target: &str) -> Result<Points> {
 /// The newest stored front of `design` in `dir`, if there is one that reads.
 fn newest_stored(dir: &std::path::Path, design: &str) -> Option<front::StoredFront> {
     let suffix = format!("-{design}.json");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(&suffix))
-        })
+    let mut files: Vec<result_store::Run> = result_store::runs_in(dir)
+        .into_iter()
+        .filter(|r| r.name().ends_with(&suffix))
         .collect();
-    files.sort();
-    serde_json::from_str(&std::fs::read_to_string(files.pop()?).ok()?).ok()
+    files.sort_by_key(result_store::Run::name);
+    serde_json::from_str(&result_store::read_any(&files.pop()?.path).ok()?).ok()
 }
 
 /// `--front-summary`: per design, the points of both flows from their newest sweeps, the
@@ -1012,22 +1006,17 @@ pub(crate) struct GradeArgs {
 /// The stored grades of `design` in `dirs`, newest first by file name.
 fn stored_grades(dirs: &[PathBuf], design: &str) -> Vec<(PathBuf, grade::FrontGrade)> {
     let suffix = format!("-{design}.json");
-    let mut files: Vec<PathBuf> = dirs
+    let mut files: Vec<result_store::Run> = dirs
         .iter()
-        .filter_map(|d| std::fs::read_dir(d).ok())
-        .flat_map(|rd| rd.flatten().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(&suffix))
-        })
+        .flat_map(|d| result_store::runs_in(d))
+        .filter(|r| r.name().ends_with(&suffix))
         .collect();
-    files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    files.sort_by_key(|r| std::cmp::Reverse(r.name()));
     files
         .into_iter()
-        .filter_map(|p| {
-            let g = serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
-            Some((p, g))
+        .filter_map(|r| {
+            let g = serde_json::from_str(&result_store::read_any(&r.path).ok()?).ok()?;
+            Some((r.path, g))
         })
         .collect()
 }
@@ -1035,12 +1024,8 @@ fn stored_grades(dirs: &[PathBuf], design: &str) -> Vec<(PathBuf, grade::FrontGr
 /// The designs that have a stored grade in `dirs`.
 fn stored_designs(dirs: &[PathBuf]) -> BTreeSet<String> {
     dirs.iter()
-        .filter_map(|d| std::fs::read_dir(d).ok())
-        .flat_map(|rd| rd.flatten().map(|e| e.path()))
-        .filter_map(|p| {
-            let n = p.file_name()?.to_str()?.strip_suffix(".json")?.to_owned();
-            n.get(17..).map(str::to_owned)
-        })
+        .flat_map(|d| result_store::runs_in(d))
+        .filter_map(|r| r.stem.get(17..).map(str::to_owned))
         .collect()
 }
 
@@ -1057,7 +1042,7 @@ fn grade_files_of(
 ) -> Result<Vec<(PathBuf, grade::FrontGrade)>> {
     let path = std::path::Path::new(spec);
     if path.is_file() {
-        let g = serde_json::from_str(&read(path)?)
+        let g = serde_json::from_str(&result_store::read_any(path)?)
             .with_context(|| format!("{spec} is not a stored grade"))?;
         return Ok(vec![(path.canonicalize()?, g)]);
     }
@@ -1082,14 +1067,12 @@ fn grade_files_of(
 /// The result files of `target` below any of `dirs`, newest first by the stamp the file name
 /// starts with.
 fn files_newest_first(dirs: &[PathBuf], target: &str) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = dirs
+    let mut runs: Vec<result_store::Run> = dirs
         .iter()
-        .filter_map(|d| std::fs::read_dir(d.join(target)).ok())
-        .flat_map(|rd| rd.flatten().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .flat_map(|d| result_store::runs_in(&d.join(target)))
         .collect();
-    files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
-    files
+    runs.sort_by_key(|r| std::cmp::Reverse(r.name()));
+    runs.into_iter().map(|r| r.path).collect()
 }
 
 /// The points of `design` in the rows of `sweep` at the listed targets (all the points of the
@@ -1172,7 +1155,7 @@ fn grades_from_sweep(
     let mut errors: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for file in &files {
-        let Ok(sweep) = read(file).and_then(|t| super::Sweep::parse(&t)) else {
+        let Ok(sweep) = result_store::read_any(file).and_then(|t| super::Sweep::parse(&t)) else {
             continue;
         };
         if sweep.siliconcraft_commit != head {
@@ -1308,7 +1291,11 @@ fn sweep_of_commit(
     ];
     files_newest_first(&dirs, target)
         .iter()
-        .filter_map(|f| read(f).and_then(|t| super::Sweep::parse(&t)).ok())
+        .filter_map(|f| {
+            result_store::read_any(f)
+                .and_then(|t| super::Sweep::parse(&t))
+                .ok()
+        })
         .find(|s| s.siliconcraft_commit == commit && s.rows.iter().any(|r| r.design_id == design))
 }
 

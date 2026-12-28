@@ -231,6 +231,13 @@ pub enum Suite {
     /// sweep, so a new machine takes the rows of a lost one) under `ci/nightly/rows/<sha>/`. Needs
     /// `rclone` (`nix develop .#nightly`) and the credentials of `upload`.
     Rows(crate::bench_upload::RowsOptions),
+    /// Result files outside the repository: `push` puts files in the store and writes their
+    /// entries, `fetch` puts the objects of the entries in the cache (page
+    /// `design/platform/scheduled-benchmarks`).
+    Results {
+        #[command(subcommand)]
+        cmd: crate::result_store::command::Cmd,
+    },
     /// Writes a SPEF of a hand-built RC network with `sc_spef`, has `OpenSTA` read it and
     /// requires every capacitance, resistor and connection to come back equal. Needs
     /// `SC_OPENSTA` (run inside `nix develop .#ref`).
@@ -1612,6 +1619,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         Suite::SynthArea { designs } => return crate::synth_area::run(root, designs),
         Suite::Upload(o) => return crate::bench_upload::run(root, o),
         Suite::Rows(o) => return crate::bench_upload::rows(o),
+        Suite::Results { cmd } => return crate::result_store::command::run(root, cmd),
         Suite::SpefRoundtrip => return crate::spef_roundtrip::run(),
         Suite::PlaceEval {
             defs,

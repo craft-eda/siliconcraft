@@ -29,6 +29,7 @@ use serde::Serialize;
 
 use crate::bench_metrics::{Better, Limit, Metric, Registered, Registry, StepCost};
 use crate::pulp::{pnr, results, synth};
+use crate::result_store::{self, Loader};
 use crate::synth_compare;
 
 /// The directory of the recorded runs, relative to the workspace root.
@@ -490,7 +491,7 @@ fn load1(s: &str) -> Option<f64> {
 }
 
 /// `20261028T182304Z` as `2026-10-28T18:23:04Z`; `None` if `stamp` is not a stamp.
-fn stamp_date(stamp: &str) -> Option<String> {
+pub(crate) fn stamp_date(stamp: &str) -> Option<String> {
     let b = stamp.as_bytes();
     let ok = b.len() == 16
         && b[8] == b'T'
@@ -872,9 +873,23 @@ fn parse_file(rel: &Path, text: &str, registry: &Registry) -> Result<Parsed> {
     })
 }
 
-/// The files under `dir` as (path relative to `dir`, text), in path order.
-fn read_dir(dir: &Path) -> Result<Vec<(PathBuf, String)>> {
-    fn walk(base: &Path, dir: &Path, out: &mut Vec<(PathBuf, String)>) -> Result<()> {
+/// The recorded runs under `dir` as (path relative to `dir`, text), in path order. A run is a
+/// result file (`*.json`) or an entry (`*.toml`, read as the file it names, see
+/// `result_store`) and is given with the name of its result file; any other file is given as it
+/// is, so the build can name it.
+fn read_dir(dir: &Path, loader: &Loader) -> Result<Vec<(PathBuf, String)>> {
+    fn walk(
+        base: &Path,
+        dir: &Path,
+        loader: &Loader,
+        out: &mut Vec<(PathBuf, String)>,
+    ) -> Result<()> {
+        let rel = |p: &Path| -> Result<PathBuf> { Ok(p.strip_prefix(base)?.to_path_buf()) };
+        let mut subs = Vec::new();
+        for run in result_store::list(dir)? {
+            let text = loader.text(&run)?;
+            out.push((rel(&dir.join(run.name()))?, text));
+        }
         let mut entries: Vec<_> = std::fs::read_dir(dir)
             .with_context(|| format!("cannot read {}", dir.display()))?
             .collect::<std::io::Result<_>>()?;
@@ -882,18 +897,27 @@ fn read_dir(dir: &Path) -> Result<Vec<(PathBuf, String)>> {
         for e in entries {
             let path = e.path();
             if e.file_type()?.is_dir() {
-                walk(base, &path, out)?;
-            } else {
-                let text = std::fs::read_to_string(&path)
-                    .with_context(|| format!("cannot read {}", path.display()))?;
-                out.push((path.strip_prefix(base)?.to_path_buf(), text));
+                subs.push(path);
+                continue;
             }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(result_store::FILE_SUFFIX)
+                || name.ends_with(result_store::ENTRY_SUFFIX)
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("cannot read {}", path.display()))?;
+            out.push((rel(&path)?, text));
+        }
+        for s in subs {
+            walk(base, &s, loader, out)?;
         }
         Ok(())
     }
     let mut out = Vec::new();
     if dir.is_dir() {
-        walk(dir, dir, &mut out)?;
+        walk(dir, dir, loader, &mut out)?;
     }
     Ok(out)
 }
@@ -1323,9 +1347,16 @@ pub(crate) fn require_recordable(root: &Path) -> Result<()> {
 // ---------------------------------------------------------------------------------------
 // The step of `cargo xtask docs`
 
-/// Reads `bench/results/` under `root` and returns the text of `benchmarks.json`.
+/// Reads `bench/results/` under `root` and returns the text of `benchmarks.json`. A run kept as
+/// an entry is read from the result store (`result_store`).
 pub(crate) fn generate(root: &Path) -> Result<String> {
-    let files: Vec<(PathBuf, String)> = read_dir(&root.join(RESULTS_ROOT))?;
+    generate_from(root, &root.join(RESULTS_ROOT), &Loader::new(root))
+}
+
+/// [`generate`] with the recorded runs read from `results` through `loader`; the rest (git, the
+/// registry, the flow changes) comes from `root`.
+pub(crate) fn generate_from(root: &Path, results: &Path, loader: &Loader) -> Result<String> {
+    let files: Vec<(PathBuf, String)> = read_dir(results, loader)?;
     let changes = parse_flow_changes(&read_flow_change_files(root)?)?;
     let registry = Registry::load(root)?;
     let note = on_main_unavailable(root);
@@ -2060,15 +2091,20 @@ stages = ["routing"]
         let full = tmp.path().join(RESULTS_ROOT).join(&rel);
         std::fs::create_dir_all(full.parent().unwrap()).unwrap();
         std::fs::write(&full, text).unwrap();
-        let files = read_dir(&tmp.path().join(RESULTS_ROOT)).unwrap();
+        let files = read_dir(&tmp.path().join(RESULTS_ROOT), &Loader::new(tmp.path())).unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].0, rel);
         std::fs::write(tmp.path().join(RESULTS_ROOT).join("notes.txt"), "x").unwrap();
-        let files = read_dir(&tmp.path().join(RESULTS_ROOT)).unwrap();
+        let files = read_dir(&tmp.path().join(RESULTS_ROOT), &Loader::new(tmp.path())).unwrap();
         let msg = format!("{:#}", build(&files, &main_commits, None).unwrap_err());
         assert!(msg.contains("notes.txt"), "{msg}");
         // No directory: no runs.
-        assert_eq!(read_dir(&tmp.path().join("none")).unwrap().len(), 0);
+        assert_eq!(
+            read_dir(&tmp.path().join("none"), &Loader::new(tmp.path()))
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     fn run(load: f64, cores: u64, rows: Vec<Row>) -> Run {
@@ -2228,7 +2264,7 @@ stages = ["routing"]
         let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
             .join("..")
             .join(RESULTS_ROOT);
-        let files = read_dir(&dir).unwrap();
+        let files = read_dir(&dir, &Loader::new(&crate::workspace_root())).unwrap();
         assert!(files.len() >= 21, "{}", files.len());
         let a = build(&files, &|_| Some(true), None).unwrap();
         let mut rev = files.clone();
@@ -2778,7 +2814,16 @@ ignore = true
     fn old_pnr_files_draw_without_new_columns() {
         let root = crate::workspace_root();
         let rel = "corpus/sc-pnr-sky130/20261107T010736Z-sc-pnr-sky130.json";
-        let text = std::fs::read_to_string(root.join(RESULTS_ROOT).join(rel)).unwrap();
+        let dir = root
+            .join(RESULTS_ROOT)
+            .join(Path::new(rel).parent().unwrap());
+        let name = Path::new(rel).file_name().unwrap().to_string_lossy();
+        let run = result_store::list(&dir)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name() == name)
+            .unwrap();
+        let text = Loader::new(&root).text(&run).unwrap();
         let reg = Registry::load(&root).unwrap();
         let p = super::parse_file(Path::new(rel), &text, &reg).unwrap();
         assert_eq!(p.kind, "pnr");

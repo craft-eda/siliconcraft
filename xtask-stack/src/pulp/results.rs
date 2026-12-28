@@ -161,19 +161,23 @@ pub(crate) fn carried_issues(
     read: IssueReader,
 ) -> BTreeMap<String, u64> {
     let dir = dir.join(target);
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| super::stale::is_stamped(n) && n != except)
-        .collect();
-    names.sort_unstable_by(|a, b| b.cmp(a));
-    for name in names {
-        let path = dir.join(&name);
-        let prev = std::fs::read_to_string(&path)
-            .map_err(anyhow::Error::from)
-            .and_then(|t| read(&t));
+    let mut runs = match crate::result_store::list(&dir) {
+        Ok(r) => r,
+        Err(e) => {
+            println!("note: {} is skipped for the issues: {e:#}", dir.display());
+            Vec::new()
+        }
+    };
+    runs.retain(|r| super::stale::is_stamped(&r.name()) && r.name() != except);
+    runs.sort_unstable_by_key(|r| std::cmp::Reverse(r.name()));
+    for run in runs {
+        // The map of an entry is the one in force: no object is read for it.
+        let prev = match run.entry() {
+            Some(e) => Ok(e.issues.clone().unwrap_or_default()),
+            None => std::fs::read_to_string(&run.path)
+                .map_err(anyhow::Error::from)
+                .and_then(|t| read(&t)),
+        };
         match prev {
             Ok(issues) => {
                 return issues
@@ -181,7 +185,10 @@ pub(crate) fn carried_issues(
                     .filter(|(k, _)| classes.contains(k))
                     .collect();
             }
-            Err(e) => println!("note: {} is skipped for the issues: {e:#}", path.display()),
+            Err(e) => println!(
+                "note: {} is skipped for the issues: {e:#}",
+                run.path.display()
+            ),
         }
     }
     BTreeMap::new()

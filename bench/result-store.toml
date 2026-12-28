@@ -1,0 +1,7 @@
+# Where the result files of the recorded benchmark runs are kept (page
+# design/platform/scheduled-benchmarks). A run in the repository is a small entry that names
+# the file by its SHA-256; the file is fetched from here by need.
+#
+# `address` is the base of the store: an `https://` address, or a folder. The environment
+# variable SC_RESULT_STORE replaces it. The objects are `<address>/results/<sha256>.json.zst`.
+address = ""

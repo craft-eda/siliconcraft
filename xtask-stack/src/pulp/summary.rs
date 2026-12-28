@@ -10,7 +10,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use super::stale::newest_path;
+use super::stale::newest_run;
+use crate::result_store::Loader;
 
 /// `(design id, status)` of the rows of a sweep.
 pub(crate) type Pairs = Vec<(String, String)>;
@@ -87,15 +88,24 @@ pub(crate) fn write(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let prev = match newest_path(root, target_id, Some(&name))? {
-        Some(p) => {
-            let text = std::fs::read_to_string(&p)
-                .with_context(|| format!("cannot read {}", p.display()))?;
-            Some(read(&text).with_context(|| format!("cannot parse {}", p.display()))?)
-        }
+    let mut notes = notes.to_vec();
+    let prev = match newest_run(root, target_id, Some(&name))? {
+        Some(run) => match Loader::new(root).text(&run) {
+            Ok(text) => {
+                Some(read(&text).with_context(|| format!("cannot parse {}", run.path.display()))?)
+            }
+            // A run kept as an entry needs the store; the sweep is written already, so its
+            // summary goes without the comparison and says so.
+            Err(e) => {
+                let note = format!("No comparison with the previous run: {e:#}");
+                println!("note: {note}");
+                notes.push(note);
+                None
+            }
+        },
         None => None,
     };
-    let text = markdown(target_id, &name, prev.as_deref(), new, notes);
+    let text = markdown(target_id, &name, prev.as_deref(), new, &notes);
     std::fs::write(out, text).with_context(|| format!("cannot write {}", out.display()))?;
     println!("wrote {}", out.display());
     Ok(())

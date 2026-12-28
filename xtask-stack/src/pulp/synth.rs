@@ -4233,20 +4233,18 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let base = crate::xtask_dir().join("../bench/results/corpus");
         let mut n = 0;
         for kit in [Kit::Sky130, Kit::Asap7] {
-            let Ok(dir) = std::fs::read_dir(base.join(crate::pulp::pnr::target(kit))) else {
-                continue;
-            };
-            for e in dir.flatten() {
-                let s = crate::pulp::pnr::Sweep::parse(&std::fs::read_to_string(e.path()).unwrap())
-                    .unwrap();
+            let dir = base.join(crate::pulp::pnr::target(kit));
+            let loader = crate::result_store::Loader::new(&crate::workspace_root());
+            for run in crate::result_store::list(&dir).unwrap() {
+                let s = crate::pulp::pnr::Sweep::parse(&loader.text(&run).unwrap()).unwrap();
                 let classes = s.failure_classes();
                 for (class, issue) in &s.issues {
                     assert!(
                         classes.contains(class),
                         "{} has an issue for {class}, which no row of it failed with",
-                        e.path().display()
+                        run.path.display()
                     );
-                    assert!(*issue > 0, "{}: issue 0 for {class}", e.path().display());
+                    assert!(*issue > 0, "{}: issue 0 for {class}", run.path.display());
                     n += 1;
                 }
             }

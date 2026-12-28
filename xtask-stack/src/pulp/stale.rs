@@ -5,13 +5,14 @@
 //! sweeps changed on the main branch. Result files are read with the types of their writers.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
 use super::kit::Kit;
 use super::pnr;
+use crate::result_store::{self, Run};
 
 /// The paths whose change makes a recorded result out of date.
 pub(crate) const INPUTS: &[&str] = &[
@@ -83,38 +84,36 @@ pub(crate) fn is_stamped(name: &str) -> bool {
         && b[15] == b'Z'
 }
 
-/// The path of the newest stamped result of `target` (the greatest stamped file name) other
-/// than the file called `except`, or `None` when there is none.
-pub(crate) fn newest_path(
-    root: &Path,
-    target: &str,
-    except: Option<&str>,
-) -> Result<Option<PathBuf>> {
+/// The newest stamped result of `target` (the greatest stamped name) other than the one called
+/// `except`, in either form (a file or an entry, see `result_store`), or `None` when there is
+/// none.
+pub(crate) fn newest_run(root: &Path, target: &str, except: Option<&str>) -> Result<Option<Run>> {
     let dir = root.join(super::set::RESULTS_DIR).join(target);
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("cannot read {}", dir.display())),
-    };
-    let mut names = Vec::new();
-    for entry in entries {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        if is_stamped(&name) && Some(name.as_str()) != except {
-            names.push(name);
-        }
-    }
-    Ok(names.iter().max().map(|n| dir.join(n)))
+    Ok(result_store::list(&dir)?
+        .into_iter()
+        .filter(|r| is_stamped(&r.name()) && Some(r.name().as_str()) != except)
+        .max_by_key(Run::name))
 }
 
 /// The commit and dirty flag of the newest result of `target`, or `None` when there is none.
+/// An entry has both, so no object is read.
 fn newest(root: &Path, target: &str) -> Result<Option<Recorded>> {
-    let Some(path) = newest_path(root, target, None)? else {
+    let Some(run) = newest_run(root, target, None)? else {
         return Ok(None);
     };
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("cannot read {}", path.display()))?;
+    if let Some(e) = run.entry() {
+        return match (e.commit.clone(), e.dirty) {
+            (Some(c), Some(d)) => Ok(Some((c, d))),
+            _ => bail!(
+                "cannot parse {}: the entry has no commit or dirty flag",
+                run.path.display()
+            ),
+        };
+    }
+    let text = std::fs::read_to_string(&run.path)
+        .with_context(|| format!("cannot read {}", run.path.display()))?;
     read_pnr(&text)
-        .with_context(|| format!("cannot parse {}", path.display()))
+        .with_context(|| format!("cannot parse {}", run.path.display()))
         .map(Some)
 }
 
@@ -343,6 +342,77 @@ mod tests {
     fn missing_result_is_stale() {
         let r = repo(false, false);
         assert_eq!(reason(&r, false), Some(Reason::NoResult));
+    }
+
+    /// Replaces the result file of `repo` by its entry. No store is configured in the temporary
+    /// repository and the object is nowhere, so a read of the object would fail.
+    fn as_entry(r: &Repo) {
+        let d = r
+            .root
+            .join(crate::pulp::set::RESULTS_DIR)
+            .join("sc-pnr-sky130");
+        let file = d.join("20261101T000000Z-sc-pnr-sky130.json");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let e = crate::result_store::Entry::of(
+            "sc-pnr-sky130",
+            "20261101T000000Z-sc-pnr-sky130",
+            &text,
+        )
+        .unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(
+            d.join("20261101T000000Z-sc-pnr-sky130.toml"),
+            e.text().unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn stale_reads_entries_and_needs_no_network() {
+        let r = repo(false, true);
+        as_entry(&r);
+        assert_eq!(reason(&r, false), None);
+        commit_file(&r.root, "crates/sc-db/src/lib.rs", "y\n");
+        assert_eq!(
+            reason(&r, false),
+            Some(Reason::Changed(vec!["crates/sc-db/src/lib.rs".into()]))
+        );
+        let r = repo(true, true);
+        as_entry(&r);
+        assert_eq!(reason(&r, false), Some(Reason::Dirty));
+        // A newer file next to the entry of an older run is the newest.
+        let d = r
+            .root
+            .join(crate::pulp::set::RESULTS_DIR)
+            .join("sc-pnr-sky130");
+        std::fs::write(
+            d.join("20271231T000000Z-sc-pnr-sky130.json"),
+            pnr_text("20271231T000000Z", &r.base, false),
+        )
+        .unwrap();
+        assert_eq!(reason(&r, false), None);
+    }
+
+    #[test]
+    fn an_entry_without_commit_is_an_error_naming_it() {
+        let r = repo(false, true);
+        as_entry(&r);
+        let p = r
+            .root
+            .join(crate::pulp::set::RESULTS_DIR)
+            .join("sc-pnr-sky130/20261101T000000Z-sc-pnr-sky130.toml");
+        let text = std::fs::read_to_string(&p).unwrap();
+        let cut: String = text
+            .lines()
+            .filter(|l| !l.starts_with("commit"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&p, cut + "\n").unwrap();
+        let e = stale(&r.root, "main", false).unwrap_err();
+        assert!(
+            format!("{e:#}").contains("no commit or dirty flag"),
+            "{e:#}"
+        );
     }
 
     #[test]

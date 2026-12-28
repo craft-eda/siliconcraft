@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use sha2::{Digest, Sha256};
 
 use crate::object_io::{compress, credential, rclone, sha256_file};
 
@@ -531,6 +530,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     fn rows_options(way: Way) -> RowsOptions {
         RowsOptions {

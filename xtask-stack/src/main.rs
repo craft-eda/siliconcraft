@@ -54,6 +54,7 @@ mod ref_designs;
 mod ref_pnr;
 mod ref_synth;
 mod reference;
+mod result_store;
 mod route_detailed;
 mod route_eval;
 mod sat_budget;
