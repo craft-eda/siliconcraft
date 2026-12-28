@@ -105,7 +105,7 @@ The tables of the kits and the runs they are fitted on are in the section on the
 
 #### Evidence
 
-Inputs: ibex.minimal and cv32e40p.default on sky130 and on ASAP7, our flow to the routed design (`bench corpus pnr --stop-after droute`, the checkpoint before any extraction; commit 0aa9c7881 with the change; sky130 at 13 and 14 ns, ASAP7 at 1 ns), extracted by `route.extract` with the OpenRCX rules of each platform. The estimate and the extraction of the same routed design are written as SPEF by `cargo xtask wire-nets` and compared per sink by `cargo xtask wire-sinks`; clock nets and nets with a port are left out, and every sink carries the capacitance of the first input of the two-input NAND of drive 1 of the kit (2.315 fF on sky130, 0.4955 fF on ASAP7). The sky130 extraction is checked against OpenRCX (above); the ASAP7 extraction is not checked against a reference extractor. "Flat rate" is the estimate with the platform resistance per um of signal wires ([@orfs-sky130hd-setrc; @orfs-asap7-setrc], `wire.signal_r_kohm_per_um`) and no via; "per segment" is the estimate with no resistance knob. Both read the capacitance table and the detour factors of the kit, so the wire capacitance is the same in both (0.99 to 1.01 of the extraction in the sum).
+Inputs: ibex.minimal and cv32e40p.default on sky130 and on ASAP7, our flow to the routed design (`bench corpus pnr --stop-after droute`, the checkpoint before any extraction; sky130 at 13 and 14 ns, ASAP7 at 1 ns; the rows of ibex.minimal are of commit 5aed9ccc7 with the change, the rows of cv32e40p.default, the timer table and the flow table of commit 0aa9c7881 with the change, where ibex.minimal gave the same sums to the third digit), extracted by `route.extract` with the OpenRCX rules of each platform. The estimate and the extraction of the same routed design are written as SPEF by `cargo xtask wire-nets` and compared per sink by `cargo xtask wire-sinks`; clock nets and nets with a port are left out, and every sink carries the capacitance of the first input of the two-input NAND of drive 1 of the kit (2.315 fF on sky130, 0.4955 fF on ASAP7). The sky130 extraction is checked against OpenRCX (above); the ASAP7 extraction is not checked against a reference extractor. "Flat rate" is the estimate with the platform resistance per um of signal wires ([@orfs-sky130hd-setrc; @orfs-asap7-setrc], `wire.signal_r_kohm_per_um`) and no via; "per segment" is the estimate with no resistance knob. Both read the capacitance table and the detour factors of the kit, so the wire capacitance is the same in both (0.99 to 1.01 of the extraction in the sum).
 
 Sums over all compared nets, estimate over extraction, and the ratio of the single sinks (10th, 50th and 90th percentile):
 
@@ -115,8 +115,8 @@ Sums over all compared nets, estimate over extraction, and the ratio of the sing
 | | | per segment | 1.026 | 0.977 | 1.015 | 0.69, 0.95, 1.47 | 0.66, 0.94, 1.54 |
 | sky130 cv32e40p.default | 17 271, 41 601 | flat rate | 0.602 | 0.890 | 1.229 | 0.13, 0.48, 1.41 | 0.13, 0.50, 1.55 |
 | | | per segment | 1.047 | 1.007 | 1.125 | 0.71, 0.97, 1.46 | 0.69, 0.97, 1.54 |
-| ASAP7 ibex.minimal | 15 102, 35 190 | flat rate | 0.459 | 0.633 | 0.764 | 0.12, 0.34, 0.87 | 0.12, 0.35, 0.95 |
-| | | per segment | 1.030 | 1.020 | 1.063 | 0.73, 1.01, 1.45 | 0.69, 1.00, 1.52 |
+| ASAP7 ibex.minimal | 15 102, 35 190 | flat rate | 0.459 | 0.632 | 0.764 | 0.12, 0.34, 0.87 | 0.12, 0.35, 0.95 |
+| | | per segment | 1.029 | 1.018 | 1.065 | 0.73, 1.01, 1.45 | 0.69, 1.00, 1.53 |
 | ASAP7 cv32e40p.default | 23 189, 53 872 | flat rate | 0.474 | 0.686 | 0.843 | 0.12, 0.36, 0.93 | 0.12, 0.37, 1.04 |
 | | | per segment | 1.041 | 1.069 | 1.155 | 0.75, 1.01, 1.53 | 0.71, 1.01, 1.63 |
 
@@ -125,11 +125,11 @@ Path resistance to a sink by the sink count of the net, sum of the estimate over
 | sinks | sky130 ibex.minimal | sky130 cv32e40p.default | ASAP7 ibex.minimal | ASAP7 cv32e40p.default |
 |---|---|---|---|---|
 | 1 | 0.554, 1.071 | 0.499, 1.115 | 0.324, 1.090 | 0.361, 1.125 |
-| 2 to 3 | 0.604, 1.014 | 0.609, 1.018 | 0.501, 1.040 | 0.483, 1.009 |
-| 4 to 8 | 0.923, 1.041 | 0.881, 1.001 | 0.685, 1.070 | 0.757, 1.144 |
-| 9 to 16 | 0.832, 0.936 | 0.979, 1.032 | 0.707, 1.042 | 0.779, 1.102 |
-| 17 to 40 | 1.044, 0.980 | 1.032, 0.995 | 0.718, 1.017 | 0.764, 1.072 |
-| 41 and more | 0.690, 0.705 | 0.787, 0.822 | 0.620, 0.927 | 0.679, 0.990 |
+| 2 to 3 | 0.604, 1.014 | 0.609, 1.018 | 0.502, 1.041 | 0.483, 1.009 |
+| 4 to 8 | 0.923, 1.041 | 0.881, 1.001 | 0.683, 1.067 | 0.757, 1.144 |
+| 9 to 16 | 0.832, 0.936 | 0.979, 1.032 | 0.708, 1.043 | 0.779, 1.102 |
+| 17 to 40 | 1.044, 0.980 | 1.032, 0.995 | 0.714, 1.010 | 0.764, 1.072 |
+| 41 and more | 0.690, 0.705 | 0.787, 0.822 | 0.620, 0.928 | 0.679, 0.990 |
 
 The flat rate carries half of the extracted resistance or less on a typical sink (median 0.34 to 0.48) and is right in the sum of the paths only where a few long nets weigh the sum. Per segment the median sink is at 0.95 to 1.01 and the sums are within 0.94 to 1.14 in every class up to 40 sinks. The Elmore delay is high in the sum on ASAP7 cv32e40p.default (1.155; 1.34 in the class of 4 to 8 sinks) with the median sink at 1.01: a few long nets carry it. The nets of 41 sinks and more on sky130 stay low (0.71 and 0.82; 11 and 18 nets). The spread of the single sinks stays: the 10th to the 90th percentile is 0.7 to 1.5, which is the difference between the tree of the estimate and the routed wire of each net.
 
