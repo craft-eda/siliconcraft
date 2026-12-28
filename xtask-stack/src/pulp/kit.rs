@@ -1,4 +1,4 @@
-//! The technology kits of `bench corpus synth`: sky130 HD and ASAP7.
+//! The technology kits of the corpus flows: sky130 HD and ASAP7.
 //!
 //! A kit is the Liberty files, the compiled library built from all of them with the LEF files
 //! of the kit (`siliconcraft lib build`, one library in `out/designs/`), the `dont_use` list of

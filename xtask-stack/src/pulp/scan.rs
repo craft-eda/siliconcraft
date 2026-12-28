@@ -1,4 +1,4 @@
-//! The scan variant of the corpus flows (the switch `--set corpus.scan=true` of `bench corpus synth` and
+//! The scan variant of the corpus flows (the switch `--set corpus.scan=true` of
 //! `bench corpus pnr`).
 //!
 //! With the knob on, the flows add steps; with it off or absent they are what they were. The

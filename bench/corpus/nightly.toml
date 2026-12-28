@@ -15,7 +15,7 @@ routing = [
 ]
 # `synth`: elaboration and synthesis, the netlist after `synth.check`. The variants with a sky130
 # period that do not run place and route, but not the `*_blocks` variants and `cva6.narrow`, which
-# repeat their base (the blocks variants run in `bench corpus synth` only).
+# repeat their base. The nightly runs no blocks variant.
 synth = [
   "ara.default",
   "blackparrot.unicore",

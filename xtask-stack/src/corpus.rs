@@ -635,7 +635,7 @@ impl Runner {
     }
 }
 
-/// The macro libraries and black boxes of a run (`bench corpus elaborate` with views).
+/// The macro libraries and black boxes of a run (the views of `bench corpus pnr`).
 #[derive(Default)]
 pub(crate) struct Macros {
     /// The compiled libraries of the views, for `lib.load`.

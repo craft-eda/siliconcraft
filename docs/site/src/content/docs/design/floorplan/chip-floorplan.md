@@ -22,7 +22,7 @@ A variant of the rtl-bench corpus that has a row in `bench/corpus/rtl-bench-floo
 | `pin_check` | `floorplan.pin_check` | `require = "clean"`: the ring against the rules |
 | `def` | `io.write_def` | The DEF of the floorplan |
 
-The constraints are read and resolved by the synthesis steps as in `bench corpus synth` (the files of the package and the Tcl variables of the overlay); the diagnostics of the timer on them are kept in the row, `outputs.constraint_codes`.
+The constraints are read and resolved by the synthesis steps as in the corpus synthesis flow (the files of the package and the Tcl variables of the overlay); the diagnostics of the timer on them are kept in the row, `outputs.constraint_codes`.
 
 ## Data
 

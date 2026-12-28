@@ -6,7 +6,7 @@
 //! is loaded with the kit library, `elaborate` takes the entries as `black_boxes`, so
 //! each black box is an instance of its view, `floorplan.init` takes the macros as movable
 //! blocks, and `floorplan.place_macros` with the placer of the macro data places and fixes them
-//! right after it (`--macro-placer mixed`: the mixed-size global placement does). Each variant runs the synthesis steps of `bench corpus synth` (full
+//! right after it (`--macro-placer mixed`: the mixed-size global placement does). Each variant runs the synthesis steps of `synth.rs` (full
 //! buffering, one `siliconcraft run --from S --to S` per step, resuming from the run of the step before),
 //! then `design.flatten` (`floorplan.init` refuses a design with a module instance),
 //! `floorplan.init` (`pins = "none"`), `floorplan.tapcells` (the tap cell, distance and end cap of
@@ -203,7 +203,7 @@ const FRONT_AFTER: &str = "legalize_new";
 /// The DEF the measuring point writes, kept beside the placed DEF.
 pub(crate) const KEPT_FRONT_DEF: &str = "front.def";
 
-/// The synthesis steps, as `bench corpus synth` runs them in the buffering mode of `order`
+/// The synthesis steps, as `synth::run` runs them in the buffering mode of `order`
 /// (full for `synthesis`, logical for `placed`): taken from `synth.rs` (`back_steps_of`), so the
 /// two flows cannot differ.
 fn synth_steps(order: BufferOrder, scan: bool) -> Vec<(&'static str, &'static str)> {
@@ -1281,7 +1281,7 @@ pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
         ("load", "lib.load"),
         ("read", "read"),
         ("elaborate", "elaborate"),
-        // The step that times an rtl-bench variant with constraints (`bench corpus synth`).
+        // The step that times an rtl-bench variant with constraints (`synth.rs`).
         (super::synth::TIMING_STEP, "timing.summary"),
     ];
     v.extend(synth_steps(BufferOrder::Synthesis, false));
@@ -2542,7 +2542,7 @@ impl<'a> TimerSteps<'a> {
 
 /// The `[[step]]` texts of `back_steps` with `knobs` (a `knobs = ...` line, or empty) on
 /// the steps of [`TIMED_STEPS`]. `cons` are the constraint files the step `constraints` reads,
-/// as in `bench corpus synth`: the Tcl scripts first, then the SDC files, with the variables.
+/// as in `synth.rs`: the Tcl scripts first, then the SDC files, with the variables.
 #[allow(clippy::too_many_lines, reason = "one arm per step")]
 fn back_steps_with(
     cons: &super::synth::Constraints,
@@ -2947,7 +2947,7 @@ fn back_steps_with(
 
 /// The `--set` arguments of a variant, without the thread count: its frontend knobs,
 /// the `dont_use` list, the buffering knobs of the kit (always full buffering) and the clock and
-/// resets of the variant from the table (`bench corpus synth` passes the same, so
+/// resets of the variant from the table (`synth::run` passes the same, so
 /// `synth.seq_constprop` finds the reset). A variant without an entry gets none.
 pub(super) fn set_args_with(
     id: &str,
@@ -5157,7 +5157,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let exe = std::env::current_exe().context("the xtask binary")?;
     let machine = machine();
     let mem_cap_mib = resolve_mem_cap(machine.mem_total_mib, o.jobs, o.mem_cap_mib)?;
-    // A root without the table (a test folder) has no variant with a clock, as in `corpus synth`.
+    // A root without the table (a test folder) has no variant with a clock, as in `synth::run`.
     let equiv = match root.join(EQUIV_TABLE) {
         t if t.is_file() => equiv_table(&read(&t)?)?,
         _ => BTreeMap::new(),
@@ -5790,7 +5790,7 @@ mod tests {
     }
 
     /// The step `constraints` reads the files in the order given, with the variables, like the
-    /// step of `bench corpus synth`; one file is what the sweep writes.
+    /// step of `synth.rs`; one file is what the sweep writes.
     #[test]
     fn the_constraints_step_reads_the_list_of_files_with_the_variables() {
         let fp = FloorplanRecord::new(
@@ -6252,7 +6252,7 @@ mod tests {
         ] {
             assert!(sets.iter().any(|s| s == want), "{want} in {sets:?}");
         }
-        // A variant without an entry gets neither, as in `bench corpus synth`.
+        // A variant without an entry gets neither, as in `synth::run`.
         let other = set_args(
             &Variant {
                 id: "c.d".into(),

@@ -1,4 +1,5 @@
-//! `bench corpus synth`: the synthesis flow of our platform over the PULP variants.
+//! The synthesis flow of our platform over the corpus variants, the first part of
+//! `bench corpus pnr` and the flow of `bench synth-compare`.
 //!
 //! The flow: `lib.load` (sky130 HD), `read`, `elaborate`, `io.read_sdc` (the SDC of the variant,
 //! read before the stage `lower` so that the pins it names are kept, and which the stage `map`
