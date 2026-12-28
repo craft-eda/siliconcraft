@@ -14,13 +14,13 @@
 //! nothing the build does not already have.
 
 use std::fmt::Write as _;
-use std::io::{BufReader, BufWriter, Read as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use sha2::{Digest, Sha256};
+
+use crate::object_io::{compress, credential, rclone, sha256_file};
 
 /// The bucket.
 const BUCKET: &str = "siliconcraft";
@@ -38,9 +38,6 @@ const CONCURRENCY: &str = "4";
 const TEXT_SUFFIXES: [&str; 2] = [".log", ".json"];
 /// The suffix of a compressed file.
 const ZSTD_SUFFIX: &str = ".zst";
-/// The zstd level: the default of the library, about 3 to 4 times smaller on a log at a speed
-/// far above the disk.
-const ZSTD_LEVEL: i32 = 3;
 
 #[derive(Args)]
 pub struct Options {
@@ -234,26 +231,6 @@ fn is_text(path: &str) -> bool {
     TEXT_SUFFIXES.iter().any(|s| path.ends_with(s))
 }
 
-/// Writes `abs` compressed with zstd to `out`, streamed: memory is the buffers of the codec,
-/// whatever the size of the file.
-fn compress(abs: &Path, out: &Path) -> Result<()> {
-    if let Some(dir) = out.parent() {
-        std::fs::create_dir_all(dir)
-            .with_context(|| format!("cannot make the folder {}", dir.display()))?;
-    }
-    let src = std::fs::File::open(abs).with_context(|| format!("cannot open {}", abs.display()))?;
-    let dst =
-        std::fs::File::create(out).with_context(|| format!("cannot write {}", out.display()))?;
-    let mut w = BufWriter::new(dst);
-    zstd::stream::copy_encode(BufReader::new(src), &mut w, ZSTD_LEVEL)
-        .with_context(|| format!("cannot compress {}", abs.display()))?;
-    w.into_inner()
-        .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", out.display()))?
-        .sync_all()
-        .with_context(|| format!("cannot write {}", out.display()))?;
-    Ok(())
-}
-
 /// The files to upload: a `.log` or `.json` file is compressed into `<dir>/<path>.zst` and goes
 /// as `<path>.zst`, every other file goes as it is. In path order of the uploaded names.
 ///
@@ -310,26 +287,6 @@ pub fn key(stamp: &str, u: &Upload) -> String {
 #[must_use]
 pub fn index_line(path: &str, bytes: u64, sha256: &str, original_bytes: u64) -> String {
     format!("{path}\t{bytes}\t{sha256}\t{original_bytes}\n")
-}
-
-fn sha256_file(path: &Path) -> Result<String> {
-    let mut f =
-        std::fs::File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = f
-            .read(&mut buf)
-            .with_context(|| format!("cannot read {}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.finalize().iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    }))
 }
 
 /// The text of `index.tsv`: path, bytes, SHA-256 and original bytes of every uploaded file,
@@ -404,30 +361,6 @@ pub fn rclone_args(src: &str, dest: &str, endpoint: &str, files_from: Option<&st
         args.push(list.to_owned());
     }
     args
-}
-
-fn rclone(args: &[String], key_id: &str, secret_key: &str, proxy: Option<&str>) -> Result<()> {
-    let mut cmd = Command::new("rclone");
-    cmd.args(args)
-        .env("RCLONE_S3_ACCESS_KEY_ID", key_id)
-        .env("RCLONE_S3_SECRET_ACCESS_KEY", secret_key);
-    if let Some(p) = proxy {
-        cmd.env("HTTP_PROXY", p).env("HTTPS_PROXY", p);
-    }
-    let status = cmd
-        .status()
-        .context("cannot run rclone (it comes from `nix develop .#nightly`)")?;
-    if !status.success() {
-        bail!("rclone failed: {status}");
-    }
-    Ok(())
-}
-
-fn credential(name: &str) -> Result<String> {
-    match std::env::var(name) {
-        Ok(v) if !v.is_empty() => Ok(v),
-        _ => bail!("{name} is not set"),
-    }
 }
 
 /// The plain files of a sweep, as the list `rclone --files-from` reads: paths relative to the

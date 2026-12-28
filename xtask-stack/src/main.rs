@@ -41,6 +41,7 @@ mod ispd08;
 mod ispd24;
 mod lstsq;
 mod mdtext;
+mod object_io;
 mod oracle;
 mod oracle_logic;
 mod oracle_script;
