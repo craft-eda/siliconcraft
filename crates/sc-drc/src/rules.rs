@@ -898,6 +898,90 @@ impl Tech {
         h
     }
 
+    /// The distance from the owning point of a violation of an edge rule (end of line, keep-out,
+    /// corner spacing: the lower left corner of its marker) to the edge the rule is judged at,
+    /// on layer `l`; 0 when the layer has no edge rule. A window looks at the edges that come
+    /// this close to it.
+    #[must_use]
+    pub fn edge_reach(&self, l: usize) -> Dbu {
+        let Some(t) = self.layers.get(l) else {
+            return 0;
+        };
+        let mut h = 0;
+        for e in t.eol.iter().chain(&t.lef58_eol) {
+            let near = e
+                .space
+                .max(e.wrong_dir_space.unwrap_or(0))
+                .max(e.end_prl.map_or(0, |x| x.0))
+                .max(e.end_to_end.map_or(0, |x| x.space));
+            let beside = e.within.max(
+                e.end_to_end
+                    .and_then(|x| x.extension)
+                    .unwrap_or(0)
+                    .saturating_mul(2),
+            );
+            h = h.max(near.max(beside).saturating_add(e.width));
+        }
+        for e in &t.eol_keepout {
+            h = h.max(
+                e.forward
+                    .max(e.backward)
+                    .max(e.side)
+                    .saturating_add(e.eol_width),
+            );
+        }
+        for c in &t.corner_spacing {
+            h = h.max(c.rows.last().map_or(0, |x| x.spacing));
+        }
+        h
+    }
+
+    /// How far from an edited shape on layer `l` the owning point of a violation that the edit
+    /// creates or removes can lie: the halo, and for an end-of-line rule the length of the line
+    /// end (shorter than `width`) on top of the distance to its parallel edge, which lies beyond
+    /// the far end. The incremental check of the repair checks the windows within this distance
+    /// of what an edit changed; `halo` is the distance of a window query and stays as it is.
+    #[must_use]
+    pub fn edit_reach(&self, l: usize) -> Dbu {
+        let Some(t) = self.layers.get(l) else {
+            return 0;
+        };
+        let mut h = self.halo(l);
+        for e in t.eol.iter().chain(&t.lef58_eol) {
+            let par = e.parallel.map_or(0, |(s, w, _)| s.max(w));
+            let near = e
+                .space
+                .max(e.wrong_dir_space.unwrap_or(0))
+                .max(e.end_prl.map_or(0, |x| x.0))
+                .max(e.end_to_end.map_or(0, |x| x.space));
+            let beside = e.within.max(
+                e.end_to_end
+                    .and_then(|x| x.extension)
+                    .unwrap_or(0)
+                    .saturating_mul(2),
+            );
+            h = h.max(near.saturating_add(par.max(beside)).saturating_add(e.width));
+        }
+        for e in &t.eol_keepout {
+            h = h.max(
+                e.forward
+                    .max(e.backward)
+                    .max(e.side)
+                    .saturating_add(e.eol_width),
+            );
+        }
+        h
+    }
+
+    /// The largest [`Tech::edit_reach`] of any layer.
+    #[must_use]
+    pub fn max_edit_reach(&self) -> Dbu {
+        (0..self.layers.len())
+            .map(|l| self.edit_reach(l))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The largest halo of any layer.
     #[must_use]
     pub fn max_halo(&self) -> Dbu {

@@ -4112,7 +4112,7 @@ impl Repair<'_> {
         let mut changed: Vec<u32> = resumed
             .as_ref()
             .map_or_else(Vec::new, |c| c.changed.clone());
-        let halo = kit.tech.max_halo();
+        let halo = kit.tech.max_edit_reach();
         let nx = kit.xs.len() - 1;
         let mut refused_seen: std::collections::BTreeMap<(i32, i32, i32, i32), u64> =
             std::collections::BTreeMap::new();
@@ -4343,7 +4343,6 @@ impl Repair<'_> {
                             on,
                         };
                         let mut plans: Vec<Vec<RipPlan>> = Vec::new();
-                        let mut rects: Vec<Rect> = Vec::new();
                         for &n in &redo_nets {
                             let g = &store[n as usize];
                             let held = input.held.of(input.nets[n as usize].id);
@@ -4362,29 +4361,6 @@ impl Repair<'_> {
                             }
                             p.remove_wires.sort_unstable();
                             p.remove_vias.sort_unstable();
-                            let mut at = g
-                                .wires
-                                .iter()
-                                .flat_map(|w| [w.0.a, w.0.b])
-                                .chain(g.vias.iter().map(|v| v.0.at));
-                            let first = at.next().unwrap_or(Point { x: 0, y: 0 });
-                            let r = at.fold(
-                                Rect {
-                                    lo: first,
-                                    hi: first,
-                                },
-                                |r, q| Rect {
-                                    lo: Point {
-                                        x: r.lo.x.min(q.x),
-                                        y: r.lo.y.min(q.y),
-                                    },
-                                    hi: Point {
-                                        x: r.hi.x.max(q.x),
-                                        y: r.hi.y.max(q.y),
-                                    },
-                                },
-                            );
-                            rects.push(r);
                             plans.push(vec![p]);
                         }
                         rip_edit(
@@ -4395,7 +4371,6 @@ impl Repair<'_> {
                             (&mut wire_dbu, &mut n_vias),
                             (&mut changed, &mut dirty),
                             &mut plans,
-                            &rects,
                             &|_, _, _| true,
                         );
                     });
@@ -4577,7 +4552,6 @@ impl Repair<'_> {
                     };
                     // The rip-up: one edit for the colour, the windows in order. A net that keeps
                     // its metal is not ripped until a route of it is written back.
-                    let rects: Vec<Rect> = mine.iter().map(|&w| wins[w as usize].rect).collect();
                     phases.serial("edit", || {
                         rip_edit(
                             kit,
@@ -4587,7 +4561,6 @@ impl Repair<'_> {
                             (&mut wire_dbu, &mut n_vias),
                             (&mut changed, &mut dirty),
                             &mut plans,
-                            &rects,
                             &|_, _, p| !p.defer,
                         );
                     });
@@ -4676,7 +4649,6 @@ impl Repair<'_> {
                             (&mut wire_dbu, &mut n_vias),
                             (&mut changed, &mut dirty),
                             &mut plans,
-                            &rects,
                             &|wi, k, p| p.defer && outs[wi].0[k].is_some(),
                         );
                     });
@@ -5427,7 +5399,6 @@ fn rip_edit(
     (wire_dbu, n_vias): (&mut WireBy, &mut ViaBy),
     (changed, dirty): (&mut Vec<u32>, &mut Vec<Rect>),
     plans: &mut [Vec<RipPlan>],
-    rects: &[Rect],
     go: &dyn Fn(usize, usize, &RipPlan) -> bool,
 ) {
     let per_window = EDIT_PER_WINDOW.load(Ordering::Relaxed);
@@ -5435,12 +5406,10 @@ fn rip_edit(
     let mut remove: Vec<u32> = Vec::new();
     let mut add: Vec<Shape> = Vec::new();
     for (wi, ps) in plans.iter_mut().enumerate() {
-        let mut edited = false;
         for (k, p) in ps.iter_mut().enumerate() {
             if !go(wi, k, p) {
                 continue;
             }
-            edited |= !p.remove_wires.is_empty() || !p.remove_vias.is_empty() || !p.keep.is_empty();
             changed.push(p.net);
             let g = &store[p.net as usize];
             p.remove_wires.sort_unstable();
@@ -5466,11 +5435,6 @@ fn rip_edit(
             for w in &p.keep {
                 add.push(wire_shape(kit, w, id));
             }
-        }
-        // A window that edited nothing has no region to check again: the shapes it removed and
-        // added are in the dirty regions the edit gives.
-        if edited {
-            dirty.push(rects[wi]);
         }
         if per_window {
             let (ids, d) = engine.edit_rects(&remove, &add);
@@ -9459,7 +9423,156 @@ mod recheck_tests {
         recheck(
             (&Phased(&live), &job),
             &store,
-            (&tiles, &index, tech.max_halo() + 2),
+            (&tiles, &index, tech.max_edit_reach() + 2),
+            &mut dirty,
+            (&mut by_tile, &mut cur),
+        )
+        .unwrap();
+        let mut full: Vec<Violation> = tiles
+            .iter()
+            .flat_map(|t| store.check_window(*t).unwrap().violations)
+            .collect();
+        full.sort_unstable();
+        (cur.list, full)
+    }
+
+    /// A layer with a corner spacing rule of 30 (the rule of the upper layers of a fine
+    /// technology: two convex corners that face each other).
+    fn corner_tech() -> Arc<Tech> {
+        use sc_db::library::{CornerKind, CornerSpacing, CornerSpacingRow};
+        let layers = [Layer {
+            masks: None,
+            name: "m1".to_owned(),
+            kind: LayerKind::Routing,
+            direction: Some(Direction::Horizontal),
+            pitch: Point { x: 200, y: 200 },
+            offset: Point { x: 0, y: 0 },
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        }];
+        let mut rules = vec![LayerRules::default(); 1];
+        rules[0].corner_spacing.push(CornerSpacing {
+            corner: CornerKind::Convex {
+                same_mask: false,
+                only: None,
+                except_eol: None,
+            },
+            except_same: None,
+            rows: vec![CornerSpacingRow {
+                width: 0,
+                spacing: 30,
+                spacing2: None,
+            }],
+        });
+        Arc::new(Tech::new(&layers, &rules, 1000, 1).0)
+    }
+
+    /// A long wire of net 1 across the edge of two tiles, and metal of net 2 that lands at its
+    /// lower right corner, 15 away in both directions: the violation is at that corner, a tile away
+    /// from the start of the edge, and the edit is beside it only.
+    fn corner_across_the_edge(land: bool) -> (Vec<Violation>, Vec<Violation>) {
+        let tech = corner_tech();
+        let tiles = vec![rect(0, -500, 1000, 500), rect(1000, -500, 2000, 500)];
+        let wire_1 = wire(1, rect(500, 0, 1500, 100));
+        let other = wire(2, rect(1515, -215, 1615, -15));
+        let first = if land {
+            vec![wire_1]
+        } else {
+            vec![wire_1, other]
+        };
+        let mut store = Store::build(Arc::clone(&tech), first, Scope::Routed).unwrap();
+        let mut by_tile: Vec<Vec<Violation>> = tiles
+            .iter()
+            .map(|t| store.check_window(*t).unwrap().violations)
+            .collect();
+        let mut cur = Violations::new(&by_tile);
+        assert_eq!(cur.list.is_empty(), land);
+        let (mut dirty, ids) = if land {
+            let (_, d) = store.edit_rects(&[], &[other]);
+            (d, Vec::new())
+        } else {
+            // The other metal leaves: its shape is the second.
+            let (_, d) = store.edit_rects(&[1], &[]);
+            (d, vec![1])
+        };
+        assert!(ids.len() < 2);
+        let index = TileIndex::new(&tiles);
+        let live = Live::none();
+        let job = Job::default();
+        recheck(
+            (&Phased(&live), &job),
+            &store,
+            (&tiles, &index, tech.max_edit_reach() + 2),
+            &mut dirty,
+            (&mut by_tile, &mut cur),
+        )
+        .unwrap();
+        let mut full: Vec<Violation> = tiles
+            .iter()
+            .flat_map(|t| store.check_window(*t).unwrap().violations)
+            .collect();
+        full.sort_unstable();
+        (cur.list, full)
+    }
+
+    /// A layer with a minimum step of 60: the rules of a polygon are owned at its anchor.
+    fn step_tech() -> Arc<Tech> {
+        let layers = [Layer {
+            masks: None,
+            name: "m1".to_owned(),
+            kind: LayerKind::Routing,
+            direction: Some(Direction::Horizontal),
+            pitch: Point { x: 200, y: 200 },
+            offset: Point { x: 0, y: 0 },
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        }];
+        let mut rules = vec![LayerRules::default(); 1];
+        rules[0].min_step.push(sc_db::library::MinStep {
+            length: 60,
+            kind: None,
+            length_sum: None,
+            max_edges: None,
+        });
+        Arc::new(Tech::new(&layers, &rules, 1000, 1).0)
+    }
+
+    /// A wire of 5000 across three tiles; a stub of 40 by 50 at its far end makes steps that are
+    /// too short. The polygon is owned at its anchor, in the first tile, and the edit is in the
+    /// last.
+    fn step_at_the_far_end(land: bool) -> (Vec<Violation>, Vec<Violation>) {
+        let tech = step_tech();
+        let tiles = vec![
+            rect(0, -500, 2000, 500),
+            rect(2000, -500, 4000, 500),
+            rect(4000, -500, 6000, 500),
+        ];
+        let long = wire(1, rect(100, 0, 5000, 100));
+        let stub = wire(1, rect(4960, 100, 5000, 150));
+        let first = if land { vec![long] } else { vec![long, stub] };
+        let mut store = Store::build(Arc::clone(&tech), first, Scope::Routed).unwrap();
+        let mut by_tile: Vec<Vec<Violation>> = tiles
+            .iter()
+            .map(|t| store.check_window(*t).unwrap().violations)
+            .collect();
+        let mut cur = Violations::new(&by_tile);
+        assert_eq!(cur.list.is_empty(), land);
+        let (_, mut dirty) = if land {
+            store.edit_rects(&[], &[stub])
+        } else {
+            store.edit_rects(&[1], &[])
+        };
+        let index = TileIndex::new(&tiles);
+        let live = Live::none();
+        let job = Job::default();
+        recheck(
+            (&Phased(&live), &job),
+            &store,
+            (&tiles, &index, tech.max_edit_reach() + 2),
             &mut dirty,
             (&mut by_tile, &mut cur),
         )
@@ -9473,11 +9586,435 @@ mod recheck_tests {
     }
 
     #[test]
+    fn a_step_made_at_the_far_end_of_a_long_polygon_is_found_in_the_tile_of_its_anchor() {
+        let (found, full) = step_at_the_far_end(true);
+        assert!(!full.is_empty(), "{full:?}");
+        assert_eq!(found, full);
+    }
+
+    #[test]
+    fn a_step_taken_away_at_the_far_end_of_a_long_polygon_leaves_the_tile_of_its_anchor() {
+        let (found, full) = step_at_the_far_end(false);
+        assert_eq!(full, Vec::<Violation>::new());
+        assert_eq!(found, full);
+    }
+
+    #[test]
+    fn metal_that_lands_at_the_far_corner_of_a_long_edge_makes_the_corner_violation_found() {
+        let (found, full) = corner_across_the_edge(true);
+        assert_eq!(full.len(), 1, "{full:?}");
+        assert_eq!(found, full);
+    }
+
+    #[test]
+    fn metal_that_leaves_the_far_corner_of_a_long_edge_takes_the_corner_violation_away() {
+        let (found, full) = corner_across_the_edge(false);
+        assert_eq!(full, Vec::<Violation>::new());
+        assert_eq!(found, full);
+    }
+
+    #[test]
     fn an_edit_next_to_a_tile_edge_finds_the_violation_the_other_tile_owns() {
         for new_in_left in [true, false] {
             let (found, full) = edit_across_the_edge(new_in_left);
             assert_eq!(found.len(), 1, "left {new_in_left}: {found:?}");
             assert_eq!(found, full, "left {new_in_left}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    //! After the edit of a colour and the check again of the tiles it touched, the violations of
+    //! every tile are those of a check of every tile, on a technology with plain spacing,
+    //! end-of-line, keep-out, corner spacing and cut rules and long wires across the tiles.
+
+    use std::sync::Arc;
+
+    use sc_api::live::Live;
+    use sc_core::geom::{Point, Rect};
+    use sc_db::library::{
+        CornerKind, CornerSpacing, CornerSpacingRow, Direction, EolKeepOut, EolParallelEdge,
+        EolSpacing, Layer, LayerKind, LayerRules, Spacing, SpacingRule,
+    };
+    use sc_drc::{Scope, Shape, Store, Tech, Violation};
+    use sc_kernel::Job;
+
+    use super::super::graph::{Kit, LayerInfo, PairVia};
+    use super::super::{DetailedInput, DetailedLayer, DetailedNet, RoutedVia, RoutedWire};
+    use super::{
+        NetGeom, RipPlan, TileIndex, ViaBy, Violations, WireBy, recheck, rip_edit, via_shapes,
+        wire_shape,
+    };
+    use crate::access::{AccessVia, Phased, Piece};
+
+    const NETS: u32 = 8;
+
+    fn lcg(state: &mut u64, n: u64) -> u64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (*state >> 33) % n
+    }
+
+    fn below(st: &mut u64, n: u64) -> i32 {
+        i32::try_from(lcg(st, n)).unwrap_or(0)
+    }
+
+    fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
+        Rect {
+            lo: Point { x: x0, y: y0 },
+            hi: Point { x: x1, y: y1 },
+        }
+    }
+
+    fn at(x: i32, y: i32) -> Point {
+        Point { x, y }
+    }
+
+    fn tech() -> Arc<Tech> {
+        let l = |name: &str, kind, direction| Layer {
+            masks: None,
+            name: name.to_owned(),
+            kind,
+            direction,
+            pitch: at(200, 200),
+            offset: at(0, 0),
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        };
+        let layers = [
+            l("m1", LayerKind::Routing, Some(Direction::Horizontal)),
+            l("v1", LayerKind::Cut, None),
+            l("m2", LayerKind::Routing, Some(Direction::Vertical)),
+        ];
+        let mut rules = vec![LayerRules::default(); 3];
+        for r in [0, 2] {
+            // Rules of the polygon: its anchor, not the feature, owns the violation.
+            rules[r].min_step.push(sc_db::library::MinStep {
+                length: 60,
+                kind: None,
+                length_sum: None,
+                max_edges: None,
+            });
+            rules[r]
+                .min_enclosed_area
+                .push(sc_db::library::MinEnclosedArea {
+                    area_um2: 0.05,
+                    width: None,
+                });
+            rules[r].spacing.push(Spacing {
+                min: 150,
+                rule: SpacingRule::Plain,
+            });
+            rules[r].eol_spacing.push(EolSpacing {
+                space: 220,
+                eol_width: 160,
+                exact_width: false,
+                wrong_dir_space: None,
+                opposite_width: None,
+                within: 80,
+                wrong_dir_within: None,
+                same_mask: false,
+                end_prl: None,
+                end_to_end: None,
+                length: None,
+                parallel_edge: Some(EolParallelEdge {
+                    subtract_eol_width: false,
+                    space: 260,
+                    within: 120,
+                    prl: None,
+                    min_length: None,
+                    two_edges: false,
+                    same_metal: false,
+                    non_eol_corner_only: false,
+                    parallel_same_mask: false,
+                }),
+                enclose_cut: None,
+            });
+            rules[r].eol_keepout.push(EolKeepOut {
+                eol_width: 160,
+                backward: 100,
+                side: 90,
+                forward: 240,
+                except_within: None,
+                corner_only: false,
+                mask: None,
+            });
+            rules[r].corner_spacing.push(CornerSpacing {
+                corner: CornerKind::Convex {
+                    same_mask: false,
+                    only: None,
+                    except_eol: None,
+                },
+                except_same: None,
+                rows: vec![CornerSpacingRow {
+                    width: 0,
+                    spacing: 300,
+                    spacing2: None,
+                }],
+            });
+        }
+        rules[1].spacing.push(Spacing {
+            min: 200,
+            rule: SpacingRule::Plain,
+        });
+        Arc::new(Tech::new(&layers, &rules, 1000, 1).0)
+    }
+
+    fn input() -> DetailedInput {
+        let p = |layer, r| Piece { layer, rect: r };
+        DetailedInput {
+            vias: vec![AccessVia {
+                name: "v12".to_owned(),
+                default: true,
+                bottom: 0,
+                cut: 1,
+                top: 2,
+                pieces: vec![
+                    p(0, rect(-50, -50, 50, 50)),
+                    p(1, rect(-40, -40, 40, 40)),
+                    p(2, rect(-50, -50, 50, 50)),
+                ],
+            }],
+            layers: [(0, true), (2, false)]
+                .iter()
+                .map(|&(lib, horizontal)| DetailedLayer {
+                    lib,
+                    horizontal,
+                    width: 100,
+                    tracks: Vec::new(),
+                })
+                .collect(),
+            nets: (0..NETS)
+                .map(|id| DetailedNet {
+                    id,
+                    ..DetailedNet::default()
+                })
+                .collect(),
+            ..DetailedInput::default()
+        }
+    }
+
+    fn random_wire(st: &mut u64) -> RoutedWire {
+        let layer = u8::try_from(lcg(st, 2)).unwrap_or(0);
+        let c = below(st, 120) * 50 + 100;
+        let a = below(st, 100) * 50 + 100;
+        let b = a + below(st, 60) * 50 + 50;
+        if layer == 0 {
+            RoutedWire {
+                layer,
+                a: at(a, c),
+                b: at(b, c),
+            }
+        } else {
+            RoutedWire {
+                layer,
+                a: at(c, a),
+                b: at(c, b),
+            }
+        }
+    }
+
+    fn random_via(st: &mut u64) -> RoutedVia {
+        RoutedVia {
+            via: 0,
+            at: at(below(st, 120) * 50 + 100, below(st, 120) * 50 + 100),
+        }
+    }
+
+    /// Lands `wires` and `vias` of `net` in the store as the colour does: one edit, the new
+    /// shapes numbered in order, the regions it returns put in `dirty`.
+    fn land(
+        kit: &Kit<'_>,
+        input: &DetailedInput,
+        engine: &mut Store,
+        (store, n_vias): (&mut [NetGeom], &mut ViaBy),
+        (net, wires, vias): (u32, &[RoutedWire], &[RoutedVia]),
+        dirty: &mut Vec<Rect>,
+    ) {
+        let mut add: Vec<Shape> = Vec::new();
+        for w in wires {
+            add.push(wire_shape(kit, w, net));
+        }
+        for v in vias {
+            via_shapes(input, v, net, &mut add);
+        }
+        let (ids, d) = engine.edit_rects(&[], &add);
+        dirty.extend(d);
+        let mut it = ids.into_iter();
+        let g = &mut store[net as usize];
+        for w in wires {
+            if let Some(s) = it.next() {
+                g.wires.push((*w, s));
+            }
+        }
+        for v in vias {
+            let first = it.next();
+            for _ in 1..input.vias[v.via as usize].pieces.len() {
+                it.next();
+            }
+            if let Some(s) = first {
+                n_vias.add(v);
+                g.vias.push((*v, s));
+            }
+        }
+    }
+
+    /// `rounds` colours of edits on a random layout, each followed by the check of the tiles it
+    /// touched; after each the lists of the tiles are those of a check of every tile. `eco`
+    /// edits like the reset of a changed net (all its metal goes, new metal is routed); else
+    /// a net loses part of its metal and keeps part of it.
+    fn run(seed: u64, eco: bool, rounds: u32) {
+        let mut st = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x1234;
+        let tech = tech();
+        let input = input();
+        let xs: Vec<i32> = (0..=3).map(|k| k * 2200).collect();
+        let layer = |lib, horizontal| LayerInfo {
+            lib,
+            horizontal,
+            width: 100,
+            tracks: Vec::new(),
+            layer_pitch: 200,
+            wrong_way: false,
+        };
+        let kit = Kit {
+            layers: vec![layer(0, true), layer(2, false)],
+            pairs: vec![PairVia {
+                via: 0,
+                cut_lib: 1,
+                bottom: rect(-50, -50, 50, 50),
+                cut: rect(-40, -40, 40, 40),
+                top: rect(-50, -50, 50, 50),
+            }],
+            xs: &xs,
+            ys: &xs,
+            pitch: 200,
+            tech: &tech,
+            extent: 0,
+        };
+        let mut n_vias = ViaBy::new(&input);
+        let mut shapes: Vec<Shape> = Vec::new();
+        let mut store: Vec<NetGeom> = (0..NETS).map(|_| NetGeom::default()).collect();
+        for _ in 0..90 {
+            let net = u32::try_from(lcg(&mut st, u64::from(NETS))).unwrap_or(0);
+            let first = u32::try_from(shapes.len()).unwrap_or(0);
+            if lcg(&mut st, 6) == 0 {
+                let v = random_via(&mut st);
+                store[net as usize].vias.push((v, first));
+                n_vias.add(&v);
+                via_shapes(&input, &v, net, &mut shapes);
+            } else {
+                let w = random_wire(&mut st);
+                store[net as usize].wires.push((w, first));
+                shapes.push(wire_shape(&kit, &w, net));
+            }
+        }
+        let mut engine = Store::build(Arc::clone(&tech), shapes, Scope::Routed).unwrap();
+        let mut tiles: Vec<Rect> = Vec::new();
+        for j in 0..3 {
+            for i in 0..3 {
+                tiles.push(rect(
+                    i * 2200 - 300,
+                    j * 2200 - 300,
+                    i * 2200 + 1900,
+                    j * 2200 + 1900,
+                ));
+            }
+        }
+        let mut by_tile: Vec<Vec<Violation>> = tiles
+            .iter()
+            .map(|t| engine.check_window(*t).unwrap().violations)
+            .collect();
+        let mut cur = Violations::new(&by_tile);
+        let index = TileIndex::new(&tiles);
+        let (live, job) = (Live::none(), Job::default());
+        let reach = tech.max_edit_reach() + 2;
+        let mut wire_dbu = WireBy::new(NETS as usize, 2);
+        for round in 0..rounds {
+            let mut changed: Vec<u32> = Vec::new();
+            let mut dirty: Vec<Rect> = Vec::new();
+            let mut plans: Vec<Vec<RipPlan>> = Vec::new();
+            let mut fresh: Vec<(u32, Vec<RoutedWire>, Vec<RoutedVia>)> = Vec::new();
+            let mut nets: Vec<u32> = (0..NETS).collect();
+            for _ in 0..=lcg(&mut st, 3) {
+                let pick = usize::try_from(lcg(&mut st, nets.len() as u64)).unwrap_or(0);
+                let net = nets.remove(pick);
+                let g = &store[net as usize];
+                let mut p = RipPlan {
+                    net,
+                    ..RipPlan::default()
+                };
+                for (w, id) in &g.wires {
+                    if eco || lcg(&mut st, 2) == 0 {
+                        p.remove_wires.push(*id);
+                    } else if lcg(&mut st, 2) == 0 {
+                        p.keep.push(*w);
+                    }
+                }
+                for (_, id) in &g.vias {
+                    if eco || lcg(&mut st, 2) == 0 {
+                        p.remove_vias.push(*id);
+                    }
+                }
+                let w: Vec<RoutedWire> = (0..=lcg(&mut st, 3))
+                    .map(|_| random_wire(&mut st))
+                    .collect();
+                let v: Vec<RoutedVia> = (0..lcg(&mut st, 2)).map(|_| random_via(&mut st)).collect();
+                fresh.push((net, w, v));
+                plans.push(vec![p]);
+            }
+            rip_edit(
+                &kit,
+                &input,
+                &mut engine,
+                &mut store,
+                (&mut wire_dbu, &mut n_vias),
+                (&mut changed, &mut dirty),
+                &mut plans,
+                &|_, _, _| true,
+            );
+            for (net, w, v) in &fresh {
+                land(
+                    &kit,
+                    &input,
+                    &mut engine,
+                    (&mut store[..], &mut n_vias),
+                    (*net, w, v),
+                    &mut dirty,
+                );
+            }
+            recheck(
+                (&Phased(&live), &job),
+                &engine,
+                (&tiles, &index, reach),
+                &mut dirty,
+                (&mut by_tile, &mut cur),
+            )
+            .unwrap();
+            for (t, tile) in tiles.iter().enumerate() {
+                let full = engine.check_window(*tile).unwrap().violations;
+                assert_eq!(
+                    by_tile[t], full,
+                    "seed {seed} eco {eco} round {round} tile {t}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_lists_of_the_tiles_are_those_of_a_full_check_after_the_edits_of_a_route() {
+        for seed in 0..150 {
+            run(seed, false, 5);
+        }
+    }
+
+    #[test]
+    fn the_lists_of_the_tiles_are_those_of_a_full_check_after_the_edits_of_an_eco() {
+        for seed in 1000..1150 {
+            run(seed, true, 5);
         }
     }
 }

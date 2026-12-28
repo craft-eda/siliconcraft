@@ -58,7 +58,27 @@ pub(crate) fn grow(r: Rect, d: i64) -> Rect {
     }
 }
 
-/// True when `p` lies in `region` (half open).
+/// True when `p` lies in `region` (half open): the one place that decides which window owns a
+/// violation.
+///
+/// The owning point of every violation lies within `Tech::edit_reach` of each shape whose change can
+/// create or remove it, or inside the box of a polygon that changed. The incremental check of the
+/// repair (`Store::edit_rects` gives the boxes, the caller grows them by `Tech::edit_reach`) relies on it:
+/// a window it does not check again keeps its list. A new rule picks its owning point by this
+/// rule, and `Tech::edit_reach` or `Tech::edge_reach` grows with its distances. The owning point of
+/// each rule:
+///
+/// - Pairs of metal, cuts and shorts: the lower left corner of the marker, which lies between
+///   the two shapes, so within their spacing of both.
+/// - Rules of one polygon (width, area, enclosed area, step, grid): the anchor of the polygon,
+///   inside its box; a change of the polygon puts the box among the regions.
+/// - Enclosure and minimum cut: the lower left corner of the cut, or of the marker between the
+///   metal and the cut, so within the length of the rule of both; the metal is a polygon.
+/// - End of line, keep-out and corner spacing: the lower left corner of the marker (not an end
+///   of the edge: an edge is as long as a wire). The marker lies within the rule's distances of
+///   the edge and of the other shape. The edge is a line end shorter than the `width` of the
+///   rule, and its parallel edge lies beyond the far end (`Tech::edit_reach` has both); a corner rule
+///   looks from the corner out to the spacing, and the marker lies between the two corners.
 pub(crate) fn owns(region: Rect, p: Point) -> bool {
     region.contains(p)
 }
@@ -278,12 +298,16 @@ impl Engine {
             || !t.eol_keepout.is_empty()
             || !t.corner_spacing.is_empty()
         {
-            self.for_edges(layer, region, |p, li, k| {
-                let e = self.polys[p as usize].geom.loops[li as usize][k as usize];
-                if owns(region, e.ends().0) {
-                    self.edge_rules(layer, (p, li, k), out);
-                }
+            // The owner of an edge violation is its marker, not an end of the edge: the edge can
+            // be long, and the marker is where the other shape of the rule is. The edges within
+            // the reach of the rules of the region are looked at, and a tile keeps the
+            // violations whose marker it owns.
+            let reach = i64::from(self.tech.edge_reach(l)) + 1;
+            let mut found: Vec<Violation> = Vec::new();
+            self.for_edges(layer, grow(region, reach), |p, li, k| {
+                self.edge_rules(layer, (p, li, k), &mut found);
             });
+            out.extend(found.into_iter().filter(|v| owns(region, v.rect.lo)));
         }
         self.minimum_cut(layer, region, out);
     }

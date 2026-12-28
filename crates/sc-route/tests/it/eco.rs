@@ -720,8 +720,8 @@ fn an_eco_checks_again_only_the_tiles_around_the_metal_it_changed() {
     let r = &e.result.repair;
     assert_eq!(e.report.rerouted, [3]);
     assert!(r.tiles >= 16, "tiles: {}", r.tiles);
-    // Every window of a colour was checked again, changed or not: the whole die each time. Now
-    // the windows that edited metal are, with the regions of the shapes they changed.
+    // Only the tiles around the shapes the edits removed and added are checked again, not the
+    // clips of the colour: one net changes, a small part of the die is checked.
     assert!(r.rechecked_tiles > 0, "an edit checks the tiles it touched");
     let rows = r.iterations.len() as u64;
     assert!(
