@@ -220,7 +220,6 @@ fn operations_outside_the_list() {
     let e = run_flat(&mut f, |t, c| {
         let (_, _, sinks, ..) = c.flat.unwrap();
         let inst = sinks[2];
-        let _ = &c.before;
         t.delete_inst(inst).unwrap();
     })
     .unwrap_err();
@@ -228,7 +227,6 @@ fn operations_outside_the_list() {
     let mut f = flat();
     let e = run_flat(&mut f, |t, c| {
         let (_, a, ..) = c.flat.unwrap();
-        let _ = &c.libs;
         t.set_net_constant(a, Some(true)).unwrap();
     })
     .unwrap_err();
@@ -424,7 +422,6 @@ fn a_pin_added_to_an_existing_instance() {
     let mut f = flat();
     let e = run_flat(&mut f, |t, c| {
         let (_, _, _, _, _, bx) = c.flat.unwrap();
-        let _ = &c.libs;
         t.add_pin(bx, "X").unwrap();
     })
     .unwrap_err();
