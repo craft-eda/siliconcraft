@@ -31,6 +31,10 @@ pub struct Options {
     /// it, in the formats [`TRANSLATE_OFF_FORMATS`](sc_frontend::exchange::bundle::TRANSLATE_OFF_FORMATS).
     /// It is the knob `frontend.translate_off` of the slang path, and each region is a finding.
     pub translate_off: bool,
+    /// Define `SYNTHESIS` as the request of the slang worker does
+    /// ([`SLANG_SETTINGS`](sc_frontend::exchange::bundle::SLANG_SETTINGS)), unless the sources
+    /// come with a define of that name. It is the knob `frontend.synthesis_define`.
+    pub synthesis_define: bool,
 }
 
 /// How much a [`Finding`] matters.
@@ -62,7 +66,7 @@ pub struct Finding {
     pub place: Place,
     /// How much it matters.
     pub severity: Severity,
-    /// The code of `astli`, or one of [`UNDRIVEN`], [`IGNORED`] and [`UNCLOSED`].
+    /// The code of `astli`, or one of [`UNDRIVEN`], [`IGNORED`], [`SKIPPED`] and [`UNCLOSED`].
     pub code: &'static str,
     /// The message.
     pub message: String,
@@ -72,6 +76,8 @@ pub struct Finding {
 pub const UNDRIVEN: &str = "undriven";
 /// The code of a finding: a part of the sources that has no effect on the logic.
 pub const IGNORED: &str = "ignored";
+/// The code of a finding: a region of a source that is not read ([`Options::translate_off`]).
+pub const SKIPPED: &str = "translate-off";
 /// The code of a finding: a comment starts a region to skip and none ends it.
 pub const UNCLOSED: &str = "unclosed-translate-off";
 

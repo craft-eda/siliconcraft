@@ -256,6 +256,7 @@ fn is_off(case: &str, name: &str) -> bool {
 fn options(case: &str) -> Options {
     Options {
         translate_off: !is_off(case, "translate_off"),
+        synthesis_define: !is_off(case, "synthesis_define"),
     }
 }
 
@@ -269,16 +270,11 @@ fn sources(case: &str) -> Rtl {
     let mut headers = files(&folder, &["svh"]);
     let inc = files(&folder.join("inc"), &["svh"]).into_iter();
     headers.extend(inc.map(|(name, text)| (format!("inc/{name}"), text)));
-    let defines = if is_off(case, "synthesis_define") {
-        vec![]
-    } else {
-        vec![("SYNTHESIS".to_owned(), None)]
-    };
     Rtl::new(RtlInput {
         sources,
         headers,
         include_dirs: vec!["inc".to_owned()],
-        defines,
+        defines: vec![],
         unit: CompilationUnit::PerFile,
     })
     .unwrap()

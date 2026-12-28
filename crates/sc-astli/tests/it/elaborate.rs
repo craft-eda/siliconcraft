@@ -3,8 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use sc_astli::{
-    Elaborated, Failure, Finding, IGNORED, Options, Place, Severity, Top, UNCLOSED, UNDRIVEN,
-    elaborate,
+    Elaborated, Failure, Finding, IGNORED, Options, Place, SKIPPED, Severity, Top, UNCLOSED,
+    UNDRIVEN, elaborate,
 };
 use sc_frontend::exchange::bundle::CompilationUnit;
 use sc_frontend::rtl::{Rtl, RtlInput};
@@ -13,6 +13,7 @@ use sc_word::{OpKind, WordIr};
 /// The options of a synthesis read.
 pub(crate) const READ: Options = Options {
     translate_off: true,
+    synthesis_define: true,
 };
 
 pub(crate) fn rtl(sources: &[(&str, &str)]) -> Rtl {
@@ -499,7 +500,7 @@ endmodule
 ";
     let read = one(text).unwrap();
     assert_eq!(
-        found(text, &read.findings, IGNORED),
+        found(text, &read.findings, SKIPPED),
         [
             (
                 "// synthesis\ttranslate_off  for the simulator
@@ -561,10 +562,46 @@ fn a_region_of_a_header_is_skipped_only_with_the_option() {
         parameters: &[],
     };
     for (translate_off, width) in [(true, "i2"), (false, "i7")] {
-        let read = elaborate(&rtl, Options { translate_off }, &[top]).unwrap();
+        let read = {
+            let options = Options {
+                translate_off,
+                ..READ
+            };
+            elaborate(&rtl, options, &[top]).unwrap()
+        };
         let text = print(&read.ir);
         assert!(text.contains(&format!(" : {width}")), "{text}");
         let of_header = read.findings.iter().filter(|f| f.place.path == "inc/w.svh");
         assert_eq!(of_header.count(), usize::from(translate_off));
+    }
+}
+
+#[test]
+fn synthesis_is_defined_by_the_option_and_a_define_of_the_sources_wins() {
+    let text = "`ifndef SYNTHESIS\n`define SYNTHESIS 3\n`endif\nmodule t (output logic [`SYNTHESIS:0] y);\n  assign y = '0;\nendmodule\n";
+    let top = Top {
+        name: "t",
+        parameters: &[],
+    };
+    for (synthesis_define, given, width) in [
+        (true, None, "i2"),
+        (false, None, "i4"),
+        (true, Some("6"), "i7"),
+    ] {
+        let define = |value: &str| ("SYNTHESIS".to_owned(), Some(value.to_owned()));
+        let rtl = Rtl::new(RtlInput {
+            sources: vec![("t.sv".to_owned(), text.to_owned())],
+            headers: vec![],
+            include_dirs: vec![],
+            defines: given.map(define).into_iter().collect(),
+            unit: CompilationUnit::PerFile,
+        })
+        .unwrap();
+        let options = Options {
+            synthesis_define,
+            ..READ
+        };
+        let printed = print(&elaborate(&rtl, options, &[top]).unwrap().ir);
+        assert!(printed.contains(&format!(" : {width}")), "{printed}");
     }
 }
