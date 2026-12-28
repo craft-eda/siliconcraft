@@ -162,7 +162,6 @@ pub struct RepairIter {
     /// The clips that gave their old metal back: they held more violations than the row allows
     /// at their end.
     pub refused: u64,
-    /// The nets left out of a clip because another clip of its colour took them.
     /// The most times one net was routed in one clip.
     pub most_tries: u32,
     /// The wire length of the routes, centre lines, in DBU.
