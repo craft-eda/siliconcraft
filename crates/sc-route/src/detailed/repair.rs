@@ -235,6 +235,30 @@ impl RepairStop {
     }
 }
 
+/// The bits of a state rank that hold the open changed nets, the lowest ones.
+struct EcoRank;
+
+impl EcoRank {
+    const OPEN_BITS: u32 = 20;
+    const OPEN_MASK: u64 = (1 << Self::OPEN_BITS) - 1;
+    /// The bit that ranks a state that does not end the ECO after every state that does.
+    const NOT_DONE: u64 = 1 << 62;
+}
+
+/// The rank of a state of an ECO, lower is better: a state that ends the ECO (no changed net
+/// open, no more violations than `allowed`) comes first; then the violations plus the open
+/// changed nets, where an open net counts as one violation; then the fewer open nets. The state
+/// kept is the least rank over the rows. An open net is one defect and a row that leaves
+/// thousands of violations is not better for joining every pin, so the sum can keep a state
+/// with an open net where the state that joins every pin has many more violations; the caller
+/// sees the open net (`EcoReport`, `DetailedResult::opens`) and runs the ECO again.
+fn eco_rank(open: u64, total: u64, allowed: u64) -> u64 {
+    let open = open.min(EcoRank::OPEN_MASK);
+    let done = open == 0 && total <= allowed;
+    let sum = open.saturating_add(total).min((1 << 41) - 1);
+    (if done { 0 } else { EcoRank::NOT_DONE }) | (sum << EcoRank::OPEN_BITS) | open
+}
+
 /// The report of the repair.
 #[derive(Clone, Debug, Default)]
 pub struct RepairReport {
@@ -4102,7 +4126,15 @@ impl Repair<'_> {
                 Ok(e.check_window(*t)?.violations)
             })?;
             let n: u64 = Violations::new(&lists).per_rule.iter().sum();
-            best.0 = n;
+            best.0 = if eco.is_some() {
+                eco_rank(
+                    best.0 & EcoRank::OPEN_MASK,
+                    n,
+                    eco.as_ref().map_or(0, |e| e.allowed),
+                )
+            } else {
+                n
+            };
             if let Some(row) = report.iterations.get_mut(best.1 as usize) {
                 row.violations = n;
             }
@@ -4825,11 +4857,11 @@ impl Repair<'_> {
                 it.loops_cut = stat.loops_cut;
                 it.loops_kept = stat.loops_kept;
                 let total = it.violations;
-                // An ECO ranks a state by its open changed nets first: the state kept joins every
-                // pin it can, whatever its violations.
+                // An ECO ranks a state by `eco_rank`: a state that ends the ECO beats every
+                // other, then the fewest violations plus open changed nets.
                 let rank = if eco.is_some() {
                     eco_open = open_changed(&store, &cur_terms);
-                    ((eco_open.len() as u64) << 40) | total
+                    eco_rank(eco_open.len() as u64, total, allowed)
                 } else {
                     total
                 };
@@ -5644,6 +5676,31 @@ impl TileIndex {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_eco_keeps_the_state_of_few_violations_and_an_open_net_over_a_joined_one_of_thousands() {
+        use super::eco_rank;
+        // Row 2 joins every pin with 11924 violations; a later row has 2 and two open nets.
+        assert!(eco_rank(2, 2, 0) < eco_rank(0, 11924, 0));
+        // An open net counts as one violation: the same violations with an open net rank lower.
+        assert!(eco_rank(0, 5, 0) < eco_rank(1, 5, 0));
+    }
+
+    #[test]
+    fn an_eco_rank_of_equal_sums_goes_to_the_state_with_fewer_open_nets() {
+        use super::eco_rank;
+        assert!(eco_rank(0, 4, 0) < eco_rank(1, 3, 0));
+        assert!(eco_rank(1, 3, 0) < eco_rank(2, 2, 0));
+    }
+
+    #[test]
+    fn an_eco_state_that_ends_the_eco_beats_every_state_that_does_not() {
+        use super::eco_rank;
+        // Joined and within the violations the design had: better than an open net with none.
+        assert!(eco_rank(0, 5, 5) < eco_rank(1, 0, 5));
+        // Joined above the allowance is not an end: the sum decides.
+        assert!(eco_rank(1, 0, 5) < eco_rank(0, 6, 5));
+    }
+
     #[test]
     fn wires_over_one_another_count_their_union_once_per_layer() {
         use super::{RoutedWire, union_by_layer};
