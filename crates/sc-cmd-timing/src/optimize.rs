@@ -484,6 +484,7 @@ impl Command<Ctx> for OptimizeCmd {
             "OPT0160", "OPT0161", "OPT0162", "OPT0163", "OPT0164", "OPT0165", "OPT0166", "OPT0167", "OPT0168", "OPT0169", "OPT0230", "OPT0234", "SYN0416", "SYN0418", "SYN0436", "SYN0437",
             "SYN0429", "SYN0432", "SYN0433",
             "OPT0174", "OPT0175", "OPT0176", "OPT0177", "OPT0178", "OPT0247", "OPT0248", "OPT0249", "OPT0252", "OPT0253", "OPT0254",
+            "OPT0270", "OPT0271", "OPT0272", "OPT0273", "OPT0274", "OPT0275", "OPT0276", "OPT0277", "OPT0278", "OPT0279",
         ])
         .with_phases(&[])
         .with_optional_phases(&[

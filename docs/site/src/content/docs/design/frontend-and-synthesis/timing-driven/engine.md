@@ -50,7 +50,7 @@ The passes end when one keeps no resize, when no endpoint is below the margin, o
 
 6. **The floor of a pass.** The passes end at `opt.sizing.band_passes`, when a pass keeps nothing, or when a pass raises the worst slack by less than `opt.sizing.band_min_gain_pct` percent of the shortest clock period. A pass costs its cones, which one timer computes one at a time, so the passes stop where they stop moving the wall; the search and the next round go on from there.
 
-The dynamic program of `rebuffer` is not used for these nets. Run on the roots of the band at once, its trees end lower on the placed timer than the trees they replace (Evidence), which is also why the stall step of the search takes its rebuffer back.
+The dynamic program of `rebuffer` is not used for these nets: a split moves only the sinks above the band and leaves the path of the band on its driver, where the dynamic program builds the whole tree of a root again.
 
 **Critical Vt swap.** After the last gasp, a library with at least two Vt classes gets one batch (`engine/crit.rs`, `SetupCritVtSwapPolicy.cc`): the cones in front of the 100 worst endpoints below the margin are walked backward, worst slack first, through the vertices below the margin, and each cell with a Vt swap whose worst output slack is below the margin is taken, at most 50 per endpoint and each vertex once. The swaps are made in that order in one transaction, each kept when its larger input pins fit the capacitance limits of the nets in front (the growth of the swaps before it counts). The batch has no check: it stays, whatever the worst slack does.
 

@@ -299,7 +299,7 @@ sc_api::knobs! {
         /// the search is left as it is. With `legalize_changed` the pass places the cells it
         /// resized on free sites and keeps its result only when the placed design keeps the
         /// gain (`OPT0252`), so the second search starts from a legal placement.
-        enabled: bool = false, any, measured("ibex.minimal and cv32e40p.default, ASAP7 and sky130, see the design page of the optimisation engine"), experimental, semantic;
+        enabled: bool = false, any, proposed, experimental, semantic;
         /// The most passes: a cost cap, not a target. The passes end earlier when one keeps
         /// no resize or no endpoint is below the margin.
         max_passes: i64 = 6, range(1, 1000), measured("most of the gain of the worst slack comes in the first six passes, see the design page of the optimisation engine"), experimental, semantic;
