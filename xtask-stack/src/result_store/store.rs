@@ -10,7 +10,8 @@
 //! that fails is removed and fetched again.
 //!
 //! Write side: [`push`] compresses a file and puts it in a folder or, with `rclone`, in a bucket;
-//! an object that exists is not written again.
+//! an object that exists is not written again. [`verify`] reads an object back from the store and
+//! checks it against its entry.
 //!
 //! The size of an entry is a limit for the read of the decompressed text, never a size to
 //! allocate.
@@ -329,9 +330,9 @@ fn read_checked(path: &Path, e: &Entry) -> Result<String> {
 pub(crate) enum Dest {
     /// A folder with a `results/` folder in it.
     Dir(PathBuf),
-    /// A bucket reached with `rclone`; credentials in `R2_ACCESS_KEY_ID` and
-    /// `R2_SECRET_ACCESS_KEY`.
-    Bucket { bucket: String, endpoint: String },
+    /// A bucket reached with `rclone`; the access is `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` and
+    /// `R2_SECRET_ACCESS_KEY` (see [`object_io::R2`]).
+    Bucket { bucket: String },
 }
 
 /// The result of a push.
@@ -343,16 +344,68 @@ pub(crate) struct Pushed {
     pub sent: bool,
 }
 
+/// The remote of an object of a bucket.
+fn remote_object(bucket: &str, name: &str) -> String {
+    format!(":s3:{bucket}/{OBJECTS}/{name}")
+}
+
 /// The `rclone` arguments that copy one object to a bucket and leave one that exists.
-pub(crate) fn rclone_args(src: &Path, bucket: &str, endpoint: &str, name: &str) -> Vec<String> {
+pub(crate) fn rclone_args(src: &Path, bucket: &str, name: &str) -> Vec<String> {
     vec![
         "copyto".to_owned(),
         src.to_string_lossy().into_owned(),
-        format!(
-            ":s3,provider=Cloudflare,endpoint='{endpoint}',no_check_bucket=true:{bucket}/{OBJECTS}/{name}"
-        ),
+        remote_object(bucket, name),
         "--ignore-existing".to_owned(),
     ]
+}
+
+/// The `rclone` arguments that copy one object of a bucket to `dst`.
+pub(crate) fn readback_args(bucket: &str, name: &str, dst: &Path) -> Vec<String> {
+    vec![
+        "copyto".to_owned(),
+        remote_object(bucket, name),
+        dst.to_string_lossy().into_owned(),
+    ]
+}
+
+/// Copies the object `name` of the store to `dst`, as the store holds it (an authenticated read
+/// of the bucket, not the public address, which may answer from a cache).
+///
+/// # Errors
+/// A missing object or a failed copy.
+pub(crate) fn read_back(dest: &Dest, name: &str, dst: &Path) -> Result<()> {
+    match dest {
+        Dest::Dir(d) => {
+            let src = d.join(OBJECTS).join(name);
+            std::fs::copy(&src, dst)
+                .map(|_| ())
+                .with_context(|| format!("cannot read back {}", src.display()))
+        }
+        Dest::Bucket { bucket } => {
+            object_io::R2::from_env()?.rclone(&readback_args(bucket, name, dst))
+        }
+    }
+}
+
+/// Reads the object of `e` back with `read` and checks its size and SHA-256 against the entry:
+/// the proof that the store holds the file, before anything is deleted.
+///
+/// # Errors
+/// An object that cannot be read back, or that is not the text of the entry.
+pub(crate) fn verify(
+    dest: &Dest,
+    e: &Entry,
+    read: &dyn Fn(&Dest, &str, &Path) -> Result<()>,
+) -> Result<()> {
+    let tmp = tempfile::Builder::new()
+        .prefix("readback-")
+        .tempfile()
+        .context("cannot make a temporary file")?;
+    let name = object_name(&e.sha256);
+    read(dest, &name, tmp.path())?;
+    read_checked(tmp.path(), e)
+        .with_context(|| format!("the object {name} read back from the store is not the file"))?;
+    Ok(())
 }
 
 /// Puts the text of `file` in the store as `results/<sha256>.json.zst`. An object that exists is
@@ -388,18 +441,11 @@ pub(crate) fn push(file: &Path, dest: &Dest) -> Result<Pushed> {
                 .map_err(|err| err.error)
                 .with_context(|| format!("cannot write {}", target.display()))?;
         }
-        Dest::Bucket { bucket, endpoint } => {
+        Dest::Bucket { bucket } => {
             let tmp_dir = tempfile::tempdir().context("cannot make a temporary folder")?;
             let tmp = tmp_dir.path().join(&name);
             object_io::compress(file, &tmp)?;
-            let key = object_io::credential("R2_ACCESS_KEY_ID")?;
-            let secret = object_io::credential("R2_SECRET_ACCESS_KEY")?;
-            object_io::rclone(
-                &rclone_args(&tmp, bucket, endpoint, &name),
-                &key,
-                &secret,
-                None,
-            )?;
+            object_io::R2::from_env()?.rclone(&rclone_args(&tmp, bucket, &name))?;
         }
     }
     Ok(Pushed {

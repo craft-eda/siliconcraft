@@ -191,12 +191,28 @@ impl Run {
 /// # Errors
 /// A folder that cannot be read, an entry that does not parse, or a run that is in both forms.
 pub(crate) fn list(dir: &Path) -> Result<Vec<Run>> {
+    let (runs, problems) = scan(dir)?;
+    match problems.into_iter().next() {
+        Some(p) => Err(p),
+        None => Ok(runs),
+    }
+}
+
+/// [`list`] that keeps going: the runs that are fine, and one error for each entry that does not
+/// read and for each run that is in both forms (both of its files are left out).
+///
+/// # Errors
+/// A folder that cannot be read.
+pub(crate) fn scan(dir: &Path) -> Result<(Vec<Run>, Vec<anyhow::Error>)> {
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), Vec::new()));
+        }
         Err(e) => return Err(e).with_context(|| format!("cannot read {}", dir.display())),
     };
     let mut runs: Vec<Run> = Vec::new();
+    let mut problems: Vec<anyhow::Error> = Vec::new();
     for e in rd {
         let e = e.with_context(|| format!("cannot read {}", dir.display()))?;
         if !e.file_type()?.is_file() {
@@ -211,14 +227,22 @@ pub(crate) fn list(dir: &Path) -> Result<Vec<Run>> {
                 body: Body::File,
             }
         } else if let Some(stem) = name.strip_suffix(ENTRY_SUFFIX) {
-            let text = std::fs::read_to_string(&path)
-                .with_context(|| format!("cannot read {}", path.display()))?;
-            let entry = Entry::parse(&text)
-                .with_context(|| format!("the entry {} does not read", path.display()))?;
-            Run {
-                stem: stem.to_owned(),
-                path,
-                body: Body::Entry(entry),
+            let read = std::fs::read_to_string(&path)
+                .with_context(|| format!("cannot read {}", path.display()))
+                .and_then(|text| {
+                    Entry::parse(&text)
+                        .with_context(|| format!("the entry {} does not read", path.display()))
+                });
+            match read {
+                Ok(entry) => Run {
+                    stem: stem.to_owned(),
+                    path,
+                    body: Body::Entry(entry),
+                },
+                Err(err) => {
+                    problems.push(err);
+                    continue;
+                }
             }
         } else {
             continue;
@@ -226,17 +250,21 @@ pub(crate) fn list(dir: &Path) -> Result<Vec<Run>> {
         runs.push(run);
     }
     runs.sort_by(|a, b| (&a.stem, &a.path).cmp(&(&b.stem, &b.path)));
-    for w in runs.windows(2) {
-        if w[0].stem == w[1].stem {
-            bail!(
+    let mut kept: Vec<Run> = Vec::with_capacity(runs.len());
+    for run in runs {
+        if let Some(prev) = kept.last().filter(|p| p.stem == run.stem) {
+            problems.push(anyhow::anyhow!(
                 "the run {} is in both forms: {} and {}; keep one",
-                w[0].stem,
-                w[0].path.display(),
-                w[1].path.display()
-            );
+                run.stem,
+                prev.path.display(),
+                run.path.display()
+            ));
+            kept.pop();
+        } else {
+            kept.push(run);
         }
     }
-    Ok(runs)
+    Ok((kept, problems))
 }
 
 /// Reads the text of runs. The store is opened when the first entry needs it, so a reader of
@@ -307,13 +335,29 @@ fn with_issues(text: &str, issues: &BTreeMap<String, u64>) -> Result<String> {
     Ok(s)
 }
 
-/// [`list`] for a reader that cannot fail: an error is printed as a note and the folder has no
-/// runs.
+/// [`scan`] for a reader that cannot fail: each problem is printed as a note and left out, and
+/// the other runs of the folder stay.
 pub(crate) fn runs_in(dir: &Path) -> Vec<Run> {
-    list(dir).unwrap_or_else(|e| {
-        println!("note: {} is skipped: {e:#}", dir.display());
-        Vec::new()
-    })
+    runs_in_noting(dir, |m| println!("{m}"))
+}
+
+/// [`runs_in`] with the notes given to `note`.
+pub(crate) fn runs_in_noting(dir: &Path, mut note: impl FnMut(&str)) -> Vec<Run> {
+    match scan(dir) {
+        Ok((runs, problems)) => {
+            for p in problems {
+                note(&format!(
+                    "note: {} has a run that is skipped: {p:#}",
+                    dir.display()
+                ));
+            }
+            runs
+        }
+        Err(e) => {
+            note(&format!("note: {} is skipped: {e:#}", dir.display()));
+            Vec::new()
+        }
+    }
 }
 
 /// The text of the result file at `path`, in either form: a `*.json` file as it is, or the

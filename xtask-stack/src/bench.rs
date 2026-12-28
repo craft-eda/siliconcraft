@@ -220,16 +220,17 @@ pub enum Suite {
         designs: Vec<String>,
     },
     /// Upload the run folders of the sweeps (`out/corpus/<sweep>/`, `--target` selects
-    /// by target) to the S3 bucket on
-    /// the NAS under `ci/nightly/<stamp>/`, with an `index.tsv` of path, bytes, SHA-256 and original
+    /// by target) to the private bucket `siliconcraft-ci` of Cloudflare R2 under
+    /// `nightly/<stamp>/`, with an `index.tsv` of path, bytes, SHA-256 and original
     /// bytes. A `.log` or `.json` file goes compressed with zstd as `<name>.zst`. Needs
-    /// `rclone` (`nix develop .#nightly`) and `NAS_S3_ACCESS_KEY_ID` and
-    /// `NAS_S3_SECRET_ACCESS_KEY`; `--dry-run` needs neither.
+    /// `rclone` (`nix develop .#nightly`) and `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` and
+    /// `R2_SECRET_ACCESS_KEY`; `--dry-run` needs neither.
     Upload(crate::bench_upload::Options),
     /// Copy the head and the rows (`sweep-head.json`, `rows.jsonl`) of the run folder of a
-    /// running nightly sweep to the bucket (`up`, after each design) or from it (`down`, before the
-    /// sweep, so a new machine takes the rows of a lost one) under `ci/nightly/rows/<sha>/`. Needs
-    /// `rclone` (`nix develop .#nightly`) and the credentials of `upload`.
+    /// running nightly sweep to the private bucket (`up`, after each design) or from it (`down`,
+    /// before the sweep, so a new machine takes the rows of a lost one) under
+    /// `nightly/rows/<sha>/`. Needs `rclone` (`nix develop .#nightly`) and the variables of
+    /// `upload`.
     Rows(crate::bench_upload::RowsOptions),
     /// Result files outside the repository: `push` puts files in the store and writes their
     /// entries, `fetch` puts the objects of the entries in the cache (page

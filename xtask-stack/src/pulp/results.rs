@@ -161,13 +161,8 @@ pub(crate) fn carried_issues(
     read: IssueReader,
 ) -> BTreeMap<String, u64> {
     let dir = dir.join(target);
-    let mut runs = match crate::result_store::list(&dir) {
-        Ok(r) => r,
-        Err(e) => {
-            println!("note: {} is skipped for the issues: {e:#}", dir.display());
-            Vec::new()
-        }
-    };
+    // An entry that does not read is a note; the other runs of the folder still give their issues.
+    let mut runs = crate::result_store::runs_in(&dir);
     runs.retain(|r| super::stale::is_stamped(&r.name()) && r.name() != except);
     runs.sort_unstable_by_key(|r| std::cmp::Reverse(r.name()));
     for run in runs {
@@ -316,6 +311,25 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         put(tmp.path(), "20261101T000000Z-t.json", r#"{"a/timeout": 1}"#);
         put(tmp.path(), "20261102T000000Z-t.json", "not json");
+        let got = carried_issues(
+            tmp.path(),
+            "t",
+            "20261103T000000Z-t.json",
+            &set(&["a/timeout"]),
+            reader,
+        );
+        assert_eq!(got, map(&[("a/timeout", 1)]));
+    }
+
+    #[test]
+    fn a_bad_entry_does_not_drop_the_issues_of_the_other_runs_of_the_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        put(tmp.path(), "20261101T000000Z-t.json", r#"{"a/timeout": 1}"#);
+        put(
+            tmp.path(),
+            "20261102T000000Z-t.toml",
+            "this is not an entry",
+        );
         let got = carried_issues(
             tmp.path(),
             "t",

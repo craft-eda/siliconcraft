@@ -1,8 +1,8 @@
-//! `cargo xtask bench upload`: copy the run folders of the sweeps to S3 (Garage on the NAS).
+//! `cargo xtask bench upload`: copy the run folders of the sweeps to the private bucket of the benchmarks (Cloudflare R2).
 //!
 //! The folders below `out/corpus/<sweep>/` (all sweeps, the named ones, or the ones of a
 //! `--target`) (logs, `*.output.json`, `phases.json`,
-//! netlists, DEFs, checkpoints) go to `s3://siliconcraft/ci/nightly/<stamp>/<sweep>/...`,
+//! netlists, DEFs, checkpoints) go to `s3://siliconcraft-ci/nightly/<stamp>/<sweep>/...`,
 //! with an `index.tsv` of path, bytes, SHA-256 and original bytes next to them. A `.log` or
 //! `.json` file is compressed with zstd first (streamed into a temporary folder; memory does not
 //! grow with the file) and uploaded as `<name>.zst`; every other file as it is. The copy is done
@@ -19,14 +19,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::Args;
 
-use crate::object_io::{compress, credential, rclone, sha256_file};
+use crate::object_io::{R2, compress, sha256_file};
 
-/// The bucket.
-const BUCKET: &str = "siliconcraft";
-/// The key prefix of the nightly runs; the bucket expires `ci/` after 30 days.
-const ROOT_PREFIX: &str = "ci/nightly/";
-/// The endpoint when `--endpoint` is not given.
-const ENDPOINT: &str = "http://nas:3900";
+/// The private bucket: run folders and rows; it is not served on the public address.
+const BUCKET: &str = "siliconcraft-ci";
+/// The key prefix of the nightly runs.
+const ROOT_PREFIX: &str = "nightly/";
 /// Files copied at the same time.
 const TRANSFERS: &str = "4";
 /// The size of one part of a multipart upload.
@@ -49,21 +47,17 @@ pub struct Options {
     /// Together with `--sweep` a sweep must meet both.
     #[arg(long = "target", value_name = "TARGET")]
     pub target: Vec<String>,
-    /// The name of the run below `ci/nightly/`. Default: the oldest UTC stamp of the selected
+    /// The name of the run below `nightly/`. Default: the oldest UTC stamp of the selected
     /// sweeps.
     #[arg(long, value_name = "STAMP")]
     pub stamp: Option<String>,
-    /// The S3 endpoint (plain HTTP is fine, the upload goes over Tailscale). `rclone` honours
-    /// `HTTP_PROXY`.
-    #[arg(long, default_value = ENDPOINT)]
-    pub endpoint: String,
     /// Print the keys and sizes and upload nothing; no credentials are needed.
     #[arg(long)]
     pub dry_run: bool,
-    /// An HTTP proxy for rclone only (the userspace Tailscale node of the nightly), so that no
-    /// other program of the step goes through it.
-    #[arg(long, value_name = "URL")]
-    pub proxy: Option<String>,
+    /// Without `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` or `R2_SECRET_ACCESS_KEY` (a fork has no
+    /// secrets) print a notice and copy nothing, instead of failing.
+    #[arg(long)]
+    pub optional: bool,
 }
 
 /// One sweep folder.
@@ -327,22 +321,21 @@ pub fn dry_run_text(stamp: &str, uploads: &[Upload]) -> String {
 }
 
 /// The `rclone` remote of the bucket: a connection string, so no config file is needed. The
-/// credentials come in the environment (`RCLONE_S3_*`), never in the arguments.
-fn remote(endpoint: &str) -> String {
-    format!(
-        ":s3,provider=Other,endpoint='{endpoint}',region=garage,force_path_style=true,no_check_bucket=true:{BUCKET}"
-    )
+/// provider, endpoint and credentials come in the environment (`RCLONE_S3_*`, see
+/// [`R2::rclone`]), never in the arguments.
+fn remote() -> String {
+    format!(":s3:{BUCKET}")
 }
 
 /// The arguments of `rclone copy <src> <bucket>/<dest>`; `dest` is a key prefix. With
 /// `files_from` only the files named in that list (one path relative to `src` per line) are
 /// copied.
 #[must_use]
-pub fn rclone_args(src: &str, dest: &str, endpoint: &str, files_from: Option<&str>) -> Vec<String> {
+pub fn rclone_args(src: &str, dest: &str, files_from: Option<&str>) -> Vec<String> {
     let mut args: Vec<String> = [
         "copy",
         src,
-        &format!("{}/{dest}", remote(endpoint)),
+        &format!("{}/{dest}", remote()),
         "--transfers",
         TRANSFERS,
         "--s3-chunk-size",
@@ -406,12 +399,9 @@ pub struct RowsOptions {
     /// The run folder of the sweep.
     #[arg(long, value_name = "DIR")]
     pub dir: PathBuf,
-    /// The S3 endpoint.
-    #[arg(long, default_value = ENDPOINT)]
-    pub endpoint: String,
-    /// An HTTP proxy for rclone only.
-    #[arg(long, value_name = "URL")]
-    pub proxy: Option<String>,
+    /// As `bench upload --optional`.
+    #[arg(long)]
+    pub optional: bool,
 }
 
 /// The arguments of the copy of `bench rows`: the two files of the run folder, without the rest
@@ -419,7 +409,7 @@ pub struct RowsOptions {
 #[must_use]
 pub fn rows_args(o: &RowsOptions) -> Vec<String> {
     let local = o.dir.to_string_lossy().into_owned();
-    let remote = format!("{}/{}", remote(&o.endpoint), rows_prefix(&o.sha));
+    let remote = format!("{}/{}", remote(), rows_prefix(&o.sha));
     let (src, dst) = match o.way {
         Way::Up => (local, remote),
         Way::Down => (remote, local),
@@ -439,12 +429,13 @@ pub fn rows_args(o: &RowsOptions) -> Vec<String> {
 /// # Errors
 /// A missing credential or a failed copy.
 pub fn rows(o: &RowsOptions) -> Result<()> {
-    let key_id = credential("NAS_S3_ACCESS_KEY_ID")?;
-    let secret_key = credential("NAS_S3_SECRET_ACCESS_KEY")?;
+    let Some(r2) = R2::or_notice("bench rows", o.optional, &|n| std::env::var(n).ok())? else {
+        return Ok(());
+    };
     if o.way == Way::Down {
         std::fs::create_dir_all(&o.dir).context("cannot make the run folder")?;
     }
-    match rclone(&rows_args(o), &key_id, &secret_key, o.proxy.as_deref()) {
+    match r2.rclone(&rows_args(o)) {
         // `rclone copy` of a prefix with no object is "directory not found" (exit code 3): the
         // first attempt of a sweep has nothing to take.
         Err(e) if o.way == Way::Down && format!("{e}").contains("exit status: 3") => {
@@ -476,9 +467,9 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         print!("{}", dry_run_text(&stamp, &uploads));
         return Ok(());
     }
-    let key_id = credential("NAS_S3_ACCESS_KEY_ID")?;
-    let secret_key = credential("NAS_S3_SECRET_ACCESS_KEY")?;
-    let proxy = o.proxy.as_deref();
+    let Some(r2) = R2::or_notice("bench upload", o.optional, &|n| std::env::var(n).ok())? else {
+        return Ok(());
+    };
     for s in &sweeps {
         let dest = format!("{}{}", prefix(&stamp), s.id);
         if let Some(list) = plain_list(s, &uploads) {
@@ -488,24 +479,14 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             let list_path = list_file
                 .to_str()
                 .context("a temporary path that is not UTF-8")?;
-            rclone(
-                &rclone_args(src, &dest, &o.endpoint, Some(list_path)),
-                &key_id,
-                &secret_key,
-                proxy,
-            )?;
+            r2.rclone(&rclone_args(src, &dest, Some(list_path)))?;
         }
         let staged = stage_dir.join(&s.id);
         if staged.is_dir() {
             let src = staged
                 .to_str()
                 .context("a temporary path that is not UTF-8")?;
-            rclone(
-                &rclone_args(src, &dest, &o.endpoint, None),
-                &key_id,
-                &secret_key,
-                proxy,
-            )?;
+            r2.rclone(&rclone_args(src, &dest, None))?;
         }
     }
     // The index goes last: a run with an index.tsv was uploaded completely.
@@ -517,12 +498,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         .to_str()
         .context("a temporary path that is not UTF-8")?;
     let dest = prefix(&stamp);
-    rclone(
-        &rclone_args(src, dest.trim_end_matches('/'), &o.endpoint, None),
-        &key_id,
-        &secret_key,
-        proxy,
-    )?;
+    r2.rclone(&rclone_args(src, dest.trim_end_matches('/'), None))?;
     print!("{}", totals(&stamp, &uploads));
     Ok(())
 }
@@ -537,8 +513,7 @@ mod tests {
             way,
             sha: "abc123".to_owned(),
             dir: PathBuf::from("/run/x"),
-            endpoint: "http://nas:3900".to_owned(),
-            proxy: None,
+            optional: false,
         }
     }
 
@@ -548,7 +523,7 @@ mod tests {
         assert_eq!(up[0], "copy");
         assert_eq!(up[1], "/run/x");
         assert!(
-            up[2].ends_with(":siliconcraft/ci/nightly/rows/abc123"),
+            up[2].ends_with(":s3:siliconcraft-ci/nightly/rows/abc123"),
             "{}",
             up[2]
         );
@@ -701,7 +676,7 @@ mod tests {
             .iter()
             .map(|u| (key("20261114T070000Z", u), u.original_bytes, u.compressed))
             .collect();
-        let p = "ci/nightly/20261114T070000Z/20261114T070000Z-sky130";
+        let p = "nightly/20261114T070000Z/20261114T070000Z-sky130";
         assert_eq!(
             got,
             [
@@ -781,14 +756,14 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let u = staged(d.path(), t.path(), "20261114T070000Z-sky130");
         let (phases, step) = (u[1].bytes, u[3].bytes);
-        let base = "ci/nightly/20261114T070000Z/20261114T070000Z-sky130";
+        let base = "nightly/20261114T070000Z/20261114T070000Z-sky130";
         let total = 4 + phases + 11 + step;
         assert_eq!(
             dry_run_text("20261114T070000Z", &u),
             format!(
                 "{base}/rows.jsonl\t4\t4\n{base}/spi_host.default/out/phases.json.zst\t{phases}\t2\n\
                  {base}/spi_host.default/placed.def\t11\t11\n{base}/spi_host.default/step1.log.zst\t{step}\t3\n\
-                 prefix: s3://siliconcraft/ci/nightly/20261114T070000Z/\nfiles: 4\nbytes: {total}\noriginal bytes: 20\n"
+                 prefix: s3://siliconcraft-ci/nightly/20261114T070000Z/\nfiles: 4\nbytes: {total}\noriginal bytes: 20\n"
             )
         );
     }
@@ -822,14 +797,14 @@ mod tests {
     }
 
     #[test]
-    fn rclone_gets_the_endpoint_and_the_bounds() {
-        let a = rclone_args("/x/out", "ci/nightly/S/sw", "http://nas:3900", None);
+    fn rclone_gets_the_private_bucket_and_the_bounds() {
+        let a = rclone_args("/x/out", "nightly/S/sw", None);
         assert_eq!(
             a,
             [
                 "copy",
                 "/x/out",
-                ":s3,provider=Other,endpoint='http://nas:3900',region=garage,force_path_style=true,no_check_bucket=true:siliconcraft/ci/nightly/S/sw",
+                ":s3:siliconcraft-ci/nightly/S/sw",
                 "--transfers",
                 "4",
                 "--s3-chunk-size",
@@ -841,7 +816,7 @@ mod tests {
                 "60s"
             ]
         );
-        let b = rclone_args("/x/out", "p", "http://nas:3900", Some("/t/list"));
+        let b = rclone_args("/x/out", "p", Some("/t/list"));
         assert_eq!(b[b.len() - 2..], ["--files-from", "/t/list"]);
     }
 }

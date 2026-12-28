@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 
-use super::store::{Dest, Store, push};
+use super::store::{Dest, Store, push, read_back, verify};
 use super::{ENTRY_SUFFIX, Entry, FILE_SUFFIX, list};
 
 #[derive(Subcommand)]
@@ -25,19 +25,26 @@ pub enum Cmd {
 #[derive(Args)]
 pub struct PushOptions {
     /// The result files, `bench/results/<suite>/<target>/<stamp>-<name>.json`.
-    #[arg(required = true, value_name = "FILE")]
+    #[arg(required_unless_present = "new", value_name = "FILE")]
     pub files: Vec<PathBuf>,
+    /// Also push every result file under `bench/results` that git does not track (the files a
+    /// sweep has just recorded); none is no error.
+    #[arg(long)]
+    pub new: bool,
+    /// Without `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` or `R2_SECRET_ACCESS_KEY` (a fork has no
+    /// secrets) print a notice and push nothing, so the files stay for the pull request, instead
+    /// of failing. Only for `--bucket`.
+    #[arg(long, requires = "bucket")]
+    pub optional: bool,
     /// A folder as the store (it gets a `results/` folder).
     #[arg(long, value_name = "DIR", conflicts_with = "bucket")]
     pub to: Option<PathBuf>,
-    /// A bucket as the store, reached with `rclone` (`nix develop .#nightly`); the credentials
-    /// are `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
-    #[arg(long, value_name = "NAME", requires = "endpoint")]
+    /// A bucket of Cloudflare R2 as the store, reached with `rclone` (`nix develop .#nightly`);
+    /// the access is `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
+    #[arg(long, value_name = "NAME")]
     pub bucket: Option<String>,
-    /// The S3 endpoint of the bucket.
-    #[arg(long, value_name = "URL", requires = "bucket")]
-    pub endpoint: Option<String>,
-    /// Delete each file once its object and entry are in place.
+    /// Delete each file once its object is read back from the store and its SHA-256 is checked,
+    /// and its entry is in place.
     #[arg(long)]
     pub remove: bool,
 }
@@ -56,15 +63,28 @@ pub struct FetchOptions {
 pub fn run(root: &Path, cmd: &Cmd) -> Result<()> {
     match cmd {
         Cmd::Push(o) => {
-            let dest = match (&o.to, &o.bucket, &o.endpoint) {
-                (Some(d), None, _) => Dest::Dir(d.clone()),
-                (None, Some(b), Some(e)) => Dest::Bucket {
-                    bucket: b.clone(),
-                    endpoint: e.clone(),
-                },
-                _ => bail!("name the store: `--to DIR`, or `--bucket NAME --endpoint URL`"),
+            let dest = match (&o.to, &o.bucket) {
+                (Some(d), None) => Dest::Dir(d.clone()),
+                (None, Some(b)) => Dest::Bucket { bucket: b.clone() },
+                _ => bail!("name the store: `--to DIR`, or `--bucket NAME`"),
             };
-            push_files(&o.files, &dest, o.remove)
+            if o.optional
+                && crate::object_io::R2::or_notice("bench results push", true, &|n| {
+                    std::env::var(n).ok()
+                })?
+                .is_none()
+            {
+                return Ok(());
+            }
+            let mut files = o.files.clone();
+            if o.new {
+                files.extend(untracked_results(root)?);
+            }
+            if files.is_empty() {
+                println!("no new result files");
+                return Ok(());
+            }
+            push_files(&files, &dest, o.remove, &read_back)
         }
         Cmd::Fetch(o) => {
             let paths = if o.paths.is_empty() {
@@ -77,25 +97,82 @@ pub fn run(root: &Path, cmd: &Cmd) -> Result<()> {
     }
 }
 
-/// Pushes the files and writes the entries; prints one line for each.
+/// The result files under `bench/results` that git does not track and ignore rules do not cover.
 ///
 /// # Errors
-/// A file that is not a result file of a target folder, an entry that exists with other content
-/// than the file gives (the `issues` of an existing entry may differ, they are edited), or a
-/// failed copy.
-pub(crate) fn push_files(files: &[PathBuf], dest: &Dest, remove: bool) -> Result<()> {
-    for file in files {
-        let entry = push_one(file, dest).with_context(|| format!("{}", file.display()))?;
-        println!("{}: {} ({} bytes)", file.display(), entry.0, entry.1);
-        if remove {
-            std::fs::remove_file(file)
-                .with_context(|| format!("cannot remove {}", file.display()))?;
-        }
+/// `git` fails.
+pub(crate) fn untracked_results(root: &Path) -> Result<Vec<PathBuf>> {
+    let out = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["ls-files", "--others", "--exclude-standard", "-z", "--"])
+        .arg(crate::benchmarks::RESULTS_ROOT)
+        .output()
+        .context("cannot run git")?;
+    if !out.status.success() {
+        bail!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
-    Ok(())
+    let mut v: Vec<PathBuf> = out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| root.join(String::from_utf8_lossy(p).into_owned()))
+        .filter(|p| p.to_string_lossy().ends_with(FILE_SUFFIX))
+        .collect();
+    v.sort();
+    Ok(v)
 }
 
-fn push_one(file: &Path, dest: &Dest) -> Result<(String, u64)> {
+/// Pushes the files and writes the entries; prints one line for each. Every file is tried, and
+/// the object is read back with `read` and checked before the entry is written and, with
+/// `remove`, before the file is deleted: a file whose object is not proved stays.
+///
+/// # Errors
+/// One error naming each file that is not a result file of a target folder, has an entry with
+/// other content than the file gives (the `issues` of an existing entry may differ, they are
+/// edited), failed to copy or did not read back.
+pub(crate) fn push_files(
+    files: &[PathBuf],
+    dest: &Dest,
+    remove: bool,
+    read: &dyn Fn(&Dest, &str, &Path) -> Result<()>,
+) -> Result<()> {
+    let mut failed = Vec::new();
+    for file in files {
+        match push_one(file, dest, read) {
+            Ok(entry) => {
+                println!("{}: {} ({} bytes)", file.display(), entry.0, entry.1);
+                if remove {
+                    if let Err(e) = std::fs::remove_file(file) {
+                        failed.push(format!("{}: cannot remove it: {e}", file.display()));
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("{}: not pushed, the file stays: {e:#}", file.display());
+                failed.push(format!("{}: {e:#}", file.display()));
+            }
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        bail!(
+            "{} of {} files failed:\n{}",
+            failed.len(),
+            files.len(),
+            failed.join("\n")
+        )
+    }
+}
+
+fn push_one(
+    file: &Path,
+    dest: &Dest,
+    read: &dyn Fn(&Dest, &str, &Path) -> Result<()>,
+) -> Result<(String, u64)> {
     let name = file
         .file_name()
         .and_then(|n| n.to_str())
@@ -129,6 +206,7 @@ fn push_one(file: &Path, dest: &Dest) -> Result<(String, u64)> {
         }
     }
     let pushed = push(file, dest)?;
+    verify(dest, &entry, read)?;
     if !entry_path.exists() {
         std::fs::write(&entry_path, entry.text()?)
             .with_context(|| format!("cannot write {}", entry_path.display()))?;

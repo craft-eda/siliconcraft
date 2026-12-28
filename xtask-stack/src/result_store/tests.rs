@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use super::store::{Address, Dest, Store, object_name, push};
+use super::store::{Address, Dest, Store, object_name, push, read_back};
 use super::{Body, Entry, Loader, list, with_issues};
 
 const TARGET: &str = "sc-pnr-sky130";
@@ -423,7 +423,7 @@ fn the_issues_of_the_entry_are_the_ones_in_force() {
 fn push_files_writes_the_entry_beside_the_file_and_can_remove_the_file() {
     let fx = Fx::new();
     let (f, e) = fx.file(&sample("{}"));
-    super::command::push_files(std::slice::from_ref(&f), &fx.dest(), true).unwrap();
+    super::command::push_files(std::slice::from_ref(&f), &fx.dest(), true, &read_back).unwrap();
     assert!(!f.exists());
     let entry_path = f.with_extension("toml");
     assert_eq!(
@@ -443,30 +443,124 @@ fn push_files_writes_the_entry_beside_the_file_and_can_remove_the_file() {
 fn an_entry_that_names_another_file_is_not_overwritten_by_push() {
     let fx = Fx::new();
     let (f, _) = fx.file(&sample("{}"));
-    super::command::push_files(std::slice::from_ref(&f), &fx.dest(), false).unwrap();
+    super::command::push_files(std::slice::from_ref(&f), &fx.dest(), false, &read_back).unwrap();
     // The file changes; the entry beside it is the old one (both forms: push must refuse).
     std::fs::write(&f, sample("{\"q/q\": 1}")).unwrap();
     let m = msg(super::command::push_files(
         std::slice::from_ref(&f),
         &fx.dest(),
         false,
+        &read_back,
     ));
     assert!(m.contains("names another file"), "{m}");
 }
 
 #[test]
 fn the_rclone_arguments_leave_an_object_that_exists_and_hold_no_secret() {
-    let args = super::store::rclone_args(
-        Path::new("/t/x.json.zst"),
-        "bk",
-        "https://e.example",
-        "x.json.zst",
-    );
+    let args = super::store::rclone_args(Path::new("/t/x.json.zst"), "bk", "x.json.zst");
     assert_eq!(args[0], "copyto");
     assert_eq!(args[1], "/t/x.json.zst");
-    assert!(args[2].ends_with(":bk/results/x.json.zst"), "{}", args[2]);
-    assert!(args[2].contains("endpoint='https://e.example'"));
+    assert_eq!(args[2], ":s3:bk/results/x.json.zst");
     assert!(args.contains(&"--ignore-existing".to_owned()));
+    // The read back is the same object, the other way, with no flag that skips it.
+    let back = super::store::readback_args("bk", "x.json.zst", Path::new("/t/y"));
+    assert_eq!(back, ["copyto", ":s3:bk/results/x.json.zst", "/t/y"]);
+}
+
+/// A store that returns other bytes than were pushed.
+fn lying_store(_: &Dest, _: &str, dst: &Path) -> anyhow::Result<()> {
+    std::fs::write(dst, zst("{\"other\": true}\n")).map_err(Into::into)
+}
+
+#[test]
+fn a_push_that_reads_back_other_bytes_keeps_the_file_and_writes_no_entry() {
+    let fx = Fx::new();
+    let (f, _) = fx.file(&sample("{}"));
+    let m = msg(super::command::push_files(
+        std::slice::from_ref(&f),
+        &fx.dest(),
+        true,
+        &lying_store,
+    ));
+    assert!(
+        m.contains("read back from the store is not the file"),
+        "{m}"
+    );
+    assert!(
+        m.contains("the SHA-256 of the text is") || m.contains("bytes"),
+        "{m}"
+    );
+    assert!(f.exists(), "the file must stay");
+    assert!(
+        !f.with_extension("toml").exists(),
+        "no entry for an unproved object"
+    );
+}
+
+#[test]
+fn a_push_that_cannot_read_back_keeps_the_file() {
+    let fx = Fx::new();
+    let (f, _) = fx.file(&sample("{}"));
+    let missing =
+        |_: &Dest, _: &str, _: &Path| -> anyhow::Result<()> { anyhow::bail!("no object") };
+    let m = msg(super::command::push_files(
+        std::slice::from_ref(&f),
+        &fx.dest(),
+        true,
+        &missing,
+    ));
+    assert!(m.contains("no object"), "{m}");
+    assert!(f.exists());
+}
+
+#[test]
+fn a_failed_file_does_not_stop_the_push_of_the_others() {
+    let fx = Fx::new();
+    let (bad, _) = fx.file(&sample("{}"));
+    let other = bad.with_file_name("20261102T000000Z-sc-pnr-sky130.json");
+    std::fs::write(&other, sample("{\"b/b\": 1}")).unwrap();
+    // Only the object of the first file reads back wrong.
+    let bad_sha = crate::object_io::sha256_file(&bad).unwrap();
+    let read = move |d: &Dest, name: &str, dst: &Path| -> anyhow::Result<()> {
+        if name.starts_with(&bad_sha) {
+            lying_store(d, name, dst)
+        } else {
+            read_back(d, name, dst)
+        }
+    };
+    let m = msg(super::command::push_files(
+        &[bad.clone(), other.clone()],
+        &fx.dest(),
+        true,
+        &read,
+    ));
+    assert!(m.contains("1 of 2 files failed"), "{m}");
+    assert!(bad.exists() && !other.exists());
+    assert!(other.with_extension("toml").exists());
+}
+
+#[test]
+fn one_bad_entry_does_not_hide_the_other_runs_of_the_folder() {
+    let fx = Fx::new();
+    let e = fx.pushed(&sample("{\"a/x\": 5}"));
+    let dir = fx.p("runs").join(TARGET);
+    std::fs::write(dir.join(format!("{STEM}.toml")), e.text().unwrap()).unwrap();
+    std::fs::write(
+        dir.join("20261105T000000Z-sc-pnr-sky130.toml"),
+        "not an entry",
+    )
+    .unwrap();
+    std::fs::remove_file(dir.join(format!("{STEM}.json"))).unwrap();
+    assert!(list(&dir).is_err(), "the strict listing still refuses");
+    let mut notes = Vec::new();
+    let runs = super::runs_in_noting(&dir, |m| notes.push(m.to_owned()));
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].stem, STEM);
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].contains("20261105T000000Z-sc-pnr-sky130.toml"),
+        "{notes:?}"
+    );
 }
 
 /// The recorded runs of the repository, as entries in a temporary copy with the store in a
@@ -512,7 +606,7 @@ fn the_recorded_runs_as_entries_build_the_same_benchmarks_json() {
         files(&results, &mut all);
         assert!(all.len() >= 21, "{}", all.len());
         let moved: Vec<PathBuf> = all.into_iter().step_by(every).collect();
-        super::command::push_files(&moved, &fx.dest(), true).unwrap();
+        super::command::push_files(&moved, &fx.dest(), true, &read_back).unwrap();
         let loader = Loader::with_store(fx.store());
         let got = generate_from(&root, &results, &loader).unwrap();
         assert!(got == want, "benchmarks.json differs (every {every})");
@@ -531,4 +625,32 @@ fn the_recorded_runs_as_entries_build_the_same_benchmarks_json() {
             left.len()
         );
     }
+}
+
+#[test]
+fn new_finds_only_the_untracked_result_files() {
+    let fx = Fx::new();
+    let root = fx.p("repo");
+    let dir = root.join("bench/results/corpus").join(TARGET);
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = |args: &[&str]| {
+        let st = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(st.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    let old = dir.join("20261101T000000Z-sc-pnr-sky130.json");
+    std::fs::write(&old, "{}").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "x"]);
+    let new = dir.join("20261102T000000Z-sc-pnr-sky130.json");
+    std::fs::write(&new, "{}").unwrap();
+    // An entry and a summary are no result files.
+    std::fs::write(dir.join("20261102T000000Z-sc-pnr-sky130.toml"), "x").unwrap();
+    std::fs::write(root.join("bench/results/notes.md"), "x").unwrap();
+    assert_eq!(super::command::untracked_results(&root).unwrap(), [new]);
 }
