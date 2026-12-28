@@ -252,6 +252,8 @@ pub const RTL0275: Code = Code::error("RTL0275");
 pub const RTL0276: Code = Code::note("RTL0276");
 /// Continuous assignments drive the same bits of a `wire` or `tri` net with the same defined constant.
 pub const RTL0277: Code = Code::note("RTL0277");
+/// An instantiated module has ports and no body and is bound to no cell.
+pub const RTL0278: Code = Code::error("RTL0278");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -1034,6 +1036,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Two or more continuous assignments drive the same bits of one `wire` or `tri` net with the same defined constant. Under IEEE 1800-2023 Table 28-8, equal 0 or 1 drivers resolve to that value, so they are merged into one driver of the constant. Every driver must write the same range of the net with the same defined constant: a constant with an x or z bit, another constant, a non-constant value, a partial overlap, or a `uwire` net are `RTL0202`. The message names the net, the bits and every driver with its location. Severity: note.",
     },
     CodeInfo {
+        code: RTL0278,
+        summary: "instantiated module has no body",
+        explanation: "A module that is instantiated has ports and no body: no procedure, continuous assignment, instance or subroutine, and no output that starts from a value, so every output is undriven. It is a library cell or a black box that is bound to no library cell and is not a `black_boxes` entry of `elaborate`. Reading the outputs as undriven bits (`RTL0203`) would make them don't-cares that optimisation folds to constants. The message names the module and the number of instances. Bind the module to a cell of the loaded library set (an `elaborate` `black_boxes` entry) or give it a body. A module with no output is not an error. Severity: error.",
+    },
+    CodeInfo {
         code: RTL0301,
         summary: "construct ignored",
         explanation: "The RTL uses a construct that has no effect on the synthesised logic, such as an `initial` block, a delay or a display task. The construct is skipped. There is one note per construct and context, with the number of uses and the first location. Severity: note.",
@@ -1421,6 +1428,7 @@ mod tests {
             (RTL0275, "error"),
             (RTL0276, "note"),
             (RTL0277, "note"),
+            (RTL0278, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

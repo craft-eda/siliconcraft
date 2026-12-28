@@ -17,7 +17,8 @@ use super::super::eval::{Built, Dc, OPTS, eval};
 use super::super::{BlackBox, Lowered, lower, lower_black_boxes};
 use crate::codes::{
     RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0225, RTL0226, RTL0227, RTL0229, RTL0230,
-    RTL0232, RTL0233, RTL0253, RTL0254, RTL0266, RTL0267, RTL0269, RTL0270, RTL0271, WIDTH_RULE,
+    RTL0232, RTL0233, RTL0253, RTL0254, RTL0266, RTL0267, RTL0269, RTL0270, RTL0271, RTL0278,
+    WIDTH_RULE,
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, Span, UnaryOp, VarKind};
@@ -3105,9 +3106,39 @@ fn a_black_box_is_an_instance_of_its_cell() {
     assert_eq!(text(&l), MEM_TEXT);
     assert_eq!(l.diags, Vec::new());
     assert_clean(&l);
-    // Without the entry the module is lowered as written: its outputs read the default.
-    let plain = lowered(&ex);
-    assert!(text(&plain).contains("module \"mem\""), "{}", text(&plain));
+    // Without the entry the module has no body and is bound to nothing: RTL0278.
+    let d = errors(&ex);
+    let e = of(&d, &RTL0278);
+    // One error per module, each instantiated once; the two have one place and one text.
+    assert_eq!(e.len(), 1, "{d:#?}");
+    assert_eq!(e[0].severity(), Severity::Error);
+    assert_eq!(
+        e[0].message,
+        "module `mem` has ports and no body, so none of its outputs is driven, and it is instantiated 1 time(s); bind it to a library cell or declare it a macro (a `black_boxes` entry of `elaborate`)"
+    );
+}
+
+#[test]
+fn a_bodyless_module_with_no_output_is_not_rtl0278() {
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("leaf");
+    m.input("a", t1);
+    m.done();
+    let mut m = b.module("top");
+    let a = m.input("a", t1);
+    let ra = m.refv(a);
+    m.inst("u", 0, &[Some(ra)]);
+    m.done();
+    let l = lowered(&b.finish(&[1]));
+    assert!(of(&l.diags, &RTL0278).is_empty(), "{:#?}", l.diags);
+}
+
+#[test]
+fn a_bodyless_module_that_nothing_instantiates_is_not_rtl0278() {
+    let ex = simple(&[("a", 1)], &[("o", 1)], &[], |_, _| {});
+    let l = lowered(&ex);
+    assert!(of(&l.diags, &RTL0278).is_empty(), "{:#?}", l.diags);
 }
 
 /// `mem_top` with a construct that no Word IR holds (`ref port`, a record of the table

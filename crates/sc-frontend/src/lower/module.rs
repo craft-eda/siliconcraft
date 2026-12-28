@@ -28,7 +28,7 @@ use super::{BlackBox, Cx, LowerOptions, file_path, location};
 use super::{array, tristate};
 use crate::codes::{
     INDEX_FORWARD, RTL0216, RTL0226, RTL0227, RTL0229, RTL0231, RTL0232, RTL0253, RTL0254, RTL0259,
-    RTL0266, RTL0267, RTL0268, RTL0269, RTL0270, RTL0271, RTL0274, WIDTH_RULE,
+    RTL0266, RTL0267, RTL0268, RTL0269, RTL0270, RTL0271, RTL0274, RTL0278, WIDTH_RULE,
 };
 use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span};
 use crate::fold::Fold;
@@ -170,6 +170,16 @@ pub(crate) fn lower_modules(
         .iter()
         .flat_map(|m| m.insts.iter().filter_map(|i| i.module))
         .collect();
+    let mut instances = vec![0u32; ex.modules.len()];
+    for c in ex
+        .modules
+        .iter()
+        .flat_map(|m| m.insts.iter().filter_map(|i| i.module))
+    {
+        if let Some(n) = instances.get_mut(c as usize) {
+            *n = n.saturating_add(1);
+        }
+    }
     let mut bb_used = vec![false; black_boxes.len()];
     // With black boxes, a module that no top reaches except through a black box is a behavioural
     // model behind it: it is not part of the design, so it is not lowered and gives no error.
@@ -242,6 +252,9 @@ pub(crate) fn lower_modules(
             callees.push(None);
             continue;
         }
+        if let Some(d) = bodyless(ex, md, instances[mi]) {
+            errors.push(d);
+        }
         let name = names.get(mi).map_or("", String::as_str);
         let mut run = Run {
             ex,
@@ -299,6 +312,41 @@ pub(crate) fn lower_modules(
         })
         .collect();
     Ok((ir, tops, sets))
+}
+
+/// The error `RTL0278` for an instantiated module that has ports and no body: no statement,
+/// procedure, continuous assignment, instance or subroutine, and no output that starts from a
+/// value. Such a module is a library cell or a black box that was not bound, and its outputs
+/// would be undriven. `None` for every other module (also one with no output). The lowering
+/// goes on, so the run reports the other errors too.
+fn bodyless(ex: &Exchange, md: &Module, instances: u32) -> Option<Diagnostic> {
+    let empty = md.stmts.is_empty()
+        && md.assigns.is_empty()
+        && md.procs.is_empty()
+        && md.insts.is_empty()
+        && md.subs.is_empty();
+    let driven_output = md.ports.iter().any(|p| {
+        p.dir != PortDir::In
+            && md
+                .vars
+                .get(p.var as usize)
+                .is_some_and(|v| v.init.is_some())
+    });
+    let has_output = md.ports.iter().any(|p| p.dir != PortDir::In);
+    if instances == 0 || !empty || !has_output || driven_output {
+        return None;
+    }
+    Some(
+        Diagnostic::new(
+            RTL0278,
+            format!(
+                "module `{}` has ports and no body, so none of its outputs is driven, and it is instantiated {instances} time(s); bind it to a library cell or declare it a macro (a `black_boxes` entry of `elaborate`)",
+                md.def
+            ),
+        )
+        .at(location(ex, &md.span))
+        .with_payload(serde_json::json!({ "module": md.def, "instances": instances })),
+    )
 }
 
 /// `NAME=VALUE` pairs joined by `, `, or `no parameters`.
