@@ -209,6 +209,7 @@ fn configs(r: &mut Rng) -> (ProveOpts, SharedOpts) {
         conflicts: [0, 1, 5, 20_000][r.below(4)],
         carries: r.flip(),
         refuted: [0, 50, u64::MAX][r.below(3)],
+        copied: r.flip(),
     };
     (opts, shared)
 }

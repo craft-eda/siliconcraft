@@ -89,6 +89,11 @@ pub struct SharedOpts {
     /// gets few calls. `u64::MAX` for no bound. For a caller whose goals are all needed: a refuted one says that
     /// the rest is not worth a long search.
     pub refuted: u64,
+    /// Whether the first side holds a copy of logic of the second, for example as the values of undefined
+    /// bits. Hashing merges the second side into the copy, and the pairs that are left are between nodes of the
+    /// first. So a class of the first side is reduced also when the nodes of the second side in it are merged
+    /// already. Without such a copy these calls mostly cost work that no goal needs.
+    pub copied: bool,
 }
 
 impl Default for SharedOpts {
@@ -98,6 +103,7 @@ impl Default for SharedOpts {
             conflicts: 20_000,
             carries: false,
             refuted: u64::MAX,
+            copied: false,
         }
     }
 }
@@ -1102,13 +1108,14 @@ impl<'a> Run<'a> {
         Ok(rounds)
     }
 
-    /// Per place in `members`, whether a node of the second side that is not merged into the
-    /// first has the digest of the class.
+    /// Per place in `members`, whether a gate of the second side has the digest of the class: one that is
+    /// not merged into the first, or any with [`SharedOpts::copied`].
     fn met(&self, members: &[(u64, u32)]) -> Vec<bool> {
         let split = self.cone.split() as usize;
         let at: Vec<Option<usize>> = map_range(self.cone.len() - split, |k| {
             let n = split + k;
-            if !self.mark[n] || !self.cone.is_gate(node(n)) || self.is_replaced(node(n)) {
+            let done = !self.shared.copied && self.is_replaced(node(n));
+            if !self.mark[n] || !self.cone.is_gate(node(n)) || done {
                 return None;
             }
             let d = self.digest[n];

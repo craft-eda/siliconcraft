@@ -317,6 +317,8 @@ pub(super) struct Effort {
     /// The conflicts for what is hard once a claim fails, in those of a first call ([`REFUTED`]);
     /// `u64::MAX` for no bound.
     pub(super) refuted: u64,
+    /// Whether gold holds a copy of logic of the implementation ([`SharedOpts::copied`]).
+    pub(super) copied: bool,
 }
 
 /// The claims that a question has at least for the allowance of its repeated calls. A question of a
@@ -424,6 +426,7 @@ pub(super) fn ask(
     let shared = SharedOpts {
         carries: effort.carries,
         refuted: effort.refuted.saturating_mul(effort.conflicts),
+        copied: effort.copied,
         ..SharedOpts::default()
     };
     let before = job.progress().done;
@@ -813,6 +816,7 @@ mod tests {
             seed: 1,
             carries: false,
             refuted: REFUTED,
+            copied: false,
         };
         let of = [1, FEW, 2 * FEW, 64_000].map(|n| effort.escalation(n));
         assert_eq!(of, [4_096_000, 4_096_000, 8_192_000, 64_000_000]);
@@ -857,6 +861,7 @@ mod tests {
                 seed: 1,
                 carries: false,
                 refuted,
+                copied: false,
             };
             let (verdicts, _, _) = ask(&c, &goals, &effort, &Job::default()).ok().unwrap();
             assert!(matches!(verdicts[0], Verdict::Refuted(_)));

@@ -23,6 +23,7 @@ const SMALL: SharedOpts = SharedOpts {
     conflicts: 100,
     carries: false,
     refuted: u64::MAX,
+    copied: false,
 };
 
 fn opts(local: bool) -> ProveOpts {
@@ -169,6 +170,7 @@ fn the_outcome_is_the_same_at_any_thread_count() {
         conflicts: 500,
         carries: false,
         refuted: u64::MAX,
+        copied: false,
     };
     let at = |threads: usize| {
         let job = Job::default();
@@ -267,6 +269,70 @@ fn a_hard_pair_gets_more_effort_before_what_is_over_it() {
     assert!(work < 200 * 100, "{work}");
 }
 
+/// Whether at least half of `x` are 1, from a table of the literals so far and how many of them are.
+fn half(c: &mut Cone, x: &[Lit]) -> Lit {
+    let mut least = vec![Lit::FALSE; x.len() / 2 + 1];
+    least[0] = Lit::TRUE;
+    for &l in x {
+        for k in (1..least.len()).rev() {
+            let one = c.and(l, least[k - 1]).unwrap();
+            least[k] = !c.and(!one, !least[k]).unwrap();
+        }
+    }
+    least[x.len() / 2]
+}
+
+/// `stages` calls of [`half`], each over the result of the one before and seven leaves of its own from
+/// leaf 1 on, which it takes backwards with `back`.
+fn halves(c: &mut Cone, x: &[Lit], back: bool) -> Lit {
+    x[1..].chunks(7).fold(x[0], |before, x| {
+        let mut x: Vec<Lit> = std::iter::once(before).chain(x.iter().copied()).collect();
+        if back {
+            x.reverse();
+        }
+        half(c, &x)
+    })
+}
+
+/// A first side that reads the logic of the second: `u ? down : up` against `down`, as when an undefined
+/// bit of one circuit has the value of a signal of the other. Hashing merges all of the second side, so
+/// what is left is the equality of two nodes of the first.
+#[test]
+fn equal_nodes_of_the_first_side_are_merged_when_the_second_side_is_merged_already() {
+    const STAGES: u32 = 16;
+    let n = 2 + 7 * STAGES;
+    let mut c = Cone::new(n, 0);
+    let x: Vec<Lit> = (0..n).map(|i| c.leaf(i).unwrap()).collect();
+    let (u, x) = (x[0], &x[1..]);
+    let up = halves(&mut c, x, false);
+    let down = halves(&mut c, x, true);
+    let (on, off) = (c.and(u, down).unwrap(), c.and(!u, up).unwrap());
+    let a = !c.and(!on, !off).unwrap();
+    c.second_side();
+    let b = halves(&mut c, x, true);
+    // A stage takes fewer conflicts than a call has, and the goal alone more.
+    let o = ProveOpts {
+        budget: Budget::conflicts(200),
+        escalation: 0,
+        ..opts(true)
+    };
+    let goals = [Goal::Equal(a, b)];
+    let ask = |copied: bool| {
+        let shared = SharedOpts {
+            copied,
+            ..SharedOpts::default()
+        };
+        run(&task(&c, &goals, &o), &shared)
+    };
+    assert!(ask(false).verdicts[0].is_open());
+    let out = ask(true);
+    let v = &out.verdicts[0];
+    assert!(matches!(v, Verdict::Proved { .. }), "{v:?}");
+    // The stages one after the other, not the goal in one call.
+    let calls = out.proof.steps.iter().filter(|s| s.by == Rule::Sat);
+    assert!(calls.count() > STAGES as usize);
+}
+
 /// `n` gates `x_k & (r & s)` against `(x_k & r) & s`, with `r` and `s` each 1 only when eight
 /// leaves are: every gate is 0 on nearly every pattern, so all of them are in one class. With
 /// `tree` the second side builds `r` and `s` as trees, which only the solver proves.
@@ -336,6 +402,7 @@ fn a_task_without_conflicts_still_asks_one_pair() {
         conflicts: 0,
         carries: false,
         refuted: u64::MAX,
+        copied: false,
     };
     for hints in [&[][..], &hints] {
         let t = Task {

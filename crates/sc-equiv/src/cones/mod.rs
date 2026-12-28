@@ -1284,6 +1284,8 @@ fn passes_of(effort: &Effort, choices: Option<bool>) -> Vec<(bool, Effort)> {
     // does not end the search for the other claims.
     let chosen = |e: Effort| Effort {
         refuted: u64::MAX,
+        // The value is a signal of the implementation, with its logic.
+        copied: choices == Some(true),
         ..e
     };
     match choices {
@@ -1470,6 +1472,7 @@ fn attempt<'a>(
         seed: cfg.seed,
         carries: false,
         refuted: points::REFUTED,
+        copied: false,
     };
     let phase = live.phase("map");
     let mut map = RegisterMap::empty(step);
@@ -1878,6 +1881,7 @@ mod tests {
             seed: 1,
             carries: false,
             refuted: points::REFUTED,
+            copied: false,
         };
         let of = |choices| -> Vec<(bool, u64, u64)> {
             let passes = passes_of(&effort, choices).into_iter();
@@ -1887,5 +1891,13 @@ mod tests {
         assert_eq!(of(Some(false)), [(false, 1, 8192), (true, 4, NONE)]);
         let named = [(true, 1, NONE), (false, 1, 8192), (true, 4, NONE)];
         assert_eq!(of(Some(true)), named);
+        // Only a value that is a signal of the implementation brings its logic to gold.
+        let copied = |choices| -> Vec<bool> {
+            let passes = passes_of(&effort, choices).into_iter();
+            passes.map(|(_, e)| e.copied).collect()
+        };
+        assert_eq!(copied(None), [false]);
+        assert_eq!(copied(Some(false)), [false, false]);
+        assert_eq!(copied(Some(true)), [true, false, true]);
     }
 }
