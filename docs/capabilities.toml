@@ -1599,7 +1599,7 @@ name = "Clock gate cloning, merging, relocation"
 need = "Clock gate handling in CTS"
 reference = "cts -balance_levels (limited)"
 status = "planned"
-issues = [223]
+issues = [385]
 
 [[capability]]
 guide = "clock-tree/building-trees#clock-and-data-together"
@@ -1616,7 +1616,7 @@ name = "Clock non-default rules and shielding"
 need = "Wider or shielded clock routes"
 reference = "cts/drt NDR"
 status = "planned"
-issues = [223]
+issues = [2032]
 
 [[capability]]
 guide = "clock-tree/building-trees#trial-trees-in-placement"
@@ -2903,7 +2903,7 @@ name = "Pre-CTS clock-gate latency estimation and exception inheritance"
 need = "Estimate clock-gate latency before CTS and carry timing exceptions onto new gates."
 reference = "none"
 status = "planned"
-issues = [308]
+issues = [386, 385]
 own = true
 note = "Expected impact: medium. Own design."
 
@@ -3602,7 +3602,7 @@ name = "LP-based clock latency scheduling with robustness search"
 need = "Schedule clock latencies by linear programming with robustness search and gating awareness."
 reference = "none (gpl `-virtual_cts` models latency only)"
 status = "planned"
-issues = [379]
+issues = [222]
 note = "Expected impact: high. Published source: Fishburn 1990 (matches); Held et al. ICCAD 2003 (variant of)."
 
 [[capability]]
@@ -3611,7 +3611,7 @@ name = "Gradient sweep skew scheduler on the clock graph"
 need = "Schedule clock latencies by local gradient sweeps on the clock graph."
 reference = "none"
 status = "planned"
-issues = [380]
+issues = [222]
 note = "Expected impact: medium. Published source: Roy et al. TCAD 2015; Ewetz thesis (variant of)."
 
 [[capability]]
@@ -3620,7 +3620,7 @@ name = "Skew scheduling with hold and clock-power objectives and undo"
 need = "Include hold and clock power in skew scheduling, with undo."
 reference = "none"
 status = "planned"
-issues = [381]
+issues = [222]
 own = true
 note = "Expected impact: medium. Own design."
 
@@ -3630,7 +3630,7 @@ name = "Electrical-limit-feasible sink clustering with re-cluster repair"
 need = "Cluster clock sinks within slew, capacitance, RC and fanout limits and repair bad clusters."
 reference = "cts (simpler: CKMeans with exponent and unbalance ratio)"
 status = "in-progress"
-issues = [382]
+issues = [1545]
 own = true
 note = "The leaf clusters of `cts.build` are split by bisection until they meet the size, diameter, capacitance and slew limits; no fanout limit and no repair after legalisation."
 
@@ -3640,9 +3640,9 @@ name = "Skew-driven post-construction relocation and resizing"
 need = "Relocate and resize clock buffers after construction to reduce skew."
 reference = "cts (simpler: dummy loads, level balancing, repair_clock_nets)"
 status = "in-progress"
-issues = [383]
+issues = [748, 1791]
 own = true
-note = "`cts.refine` lowers latency under a skew bound with propagated clocks, by sizing, relocation and repeaters, each pass legalised and kept or undone by the timer: kept when it lowers the skew over the sinks of all trees (through the clock gates), then the tracking error. Sizing for area leaves no subtree earlier than the earliest sink and is tried again with half the slack when the timer refuses it, also when it runs alone."
+note = "`cts.refine` lowers latency under a skew bound with propagated clocks, by sizing, relocation and repeaters, each pass legalised and kept or undone by the timer: the worst tracking error decides, then its 95th percentile, then the skew over the sinks of all trees (through the clock gates). Sizing for area leaves no subtree earlier than the earliest sink and is tried again with half the slack when the timer refuses it, also when it runs alone."
 
 [[capability]]
 guide = "clock-tree/multi-source-trees#tap-driven-distribution"
@@ -5015,7 +5015,7 @@ name = "Shield connections to power"
 need = "Tie shields to the supply"
 reference = "none"
 status = "planned"
-issues = [223]
+issues = [2032]
 
 [[capability]]
 guide = "routing/shielding#checking-shields"
@@ -5023,7 +5023,7 @@ name = "Shield coverage report"
 need = "Report the coverage of shields"
 reference = "none"
 status = "planned"
-issues = [223]
+issues = [2032]
 
 [[capability]]
 guide = "synthesis/datapath#word-level-transforms"
