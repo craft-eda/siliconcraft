@@ -269,24 +269,6 @@ impl Reader {
         Ok(self.find(section)?.1.rows)
     }
 
-    /// Lets the resident pages of chunk `i` of `section` go. As [`Reader::release`].
-    pub(super) fn release_chunk(&self, section: &str, i: usize) {
-        let Ok((_, s)) = self.find(section) else {
-            return;
-        };
-        let size = s.kind.size() as u64;
-        let first = (i as u64).saturating_mul(u64::from(CHUNK_ROWS));
-        let rows = s.rows.saturating_sub(first).min(u64::from(CHUNK_ROWS));
-        let start = first
-            .checked_mul(size)
-            .and_then(|n| n.checked_add(s.offset));
-        let end = start.and_then(|a| rows.checked_mul(size).and_then(|n| n.checked_add(a)));
-        if let (Some(Ok(start)), Some(Ok(end))) = (start.map(index), end.map(index)) {
-            // The pages only stay resident when the kernel refuses: nothing else changes.
-            let _ = self.map.release(start..end);
-        }
-    }
-
     /// Elements `start..end` of a section of bytes, with every chunk they touch verified.
     pub(super) fn span(
         &self,
