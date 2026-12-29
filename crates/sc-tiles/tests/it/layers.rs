@@ -17,11 +17,11 @@ use sc_tiles::{
     build, decode, encode, kind,
 };
 
-const MET1: u32 = 0;
+pub(crate) const MET1: u32 = 0;
 const VIA1: u32 = 1;
-const MET2: u32 = 2;
+pub(crate) const MET2: u32 = 2;
 const VIA2: u32 = 3;
-const MET3: u32 = 4;
+pub(crate) const MET3: u32 = 4;
 
 fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
     Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 })
@@ -249,7 +249,7 @@ fn libset_full(dbu: u32, block: bool, io: bool) -> LibSet {
 
 /// A design of one instance at (1000, 2000) with a pin `A`, a die of 20000 DBU and a net `n`;
 /// `f` adds the routing.
-fn design_with(f: impl FnOnce(&mut Txn<'_>, NetId)) -> Design {
+pub(crate) fn design_with(f: impl FnOnce(&mut Txn<'_>, NetId)) -> Design {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libset()).unwrap();
@@ -313,7 +313,7 @@ fn note(report: &sc_tiles::BuildReport, name: &str) -> u64 {
     report.notes.iter().find(|n| n.0 == name).map_or(0, |n| n.1)
 }
 
-fn seg(net: NetId, layer: u32, a: (i32, i32), b: (i32, i32), width: i32) -> Seg {
+pub(crate) fn seg(net: NetId, layer: u32, a: (i32, i32), b: (i32, i32), width: i32) -> Seg {
     Seg::wire(
         net,
         LayerId::new(layer),
@@ -763,7 +763,7 @@ fn dense_wires_deepen_zmax_instead_of_raster() {
     assert_eq!(note(&report, "zmax_deepened_by"), 0);
 }
 
-fn routed() -> Design {
+pub(crate) fn routed() -> Design {
     design_with(|t, net| {
         for i in 0..30 {
             t.add_seg(seg(
@@ -1575,26 +1575,7 @@ fn the_content_id_covers_the_database_units_per_micron() {
 
 #[test]
 fn block_masters_build_as_macros_and_stay_out_of_instances() {
-    let mut db = Db::new();
-    let mut t = db.begin();
-    t.set_libs(libset_with(1000, true)).unwrap();
-    let top = t.add_module("top");
-    t.set_top(Some(top)).unwrap();
-    for (name, cell, x) in [("u0", 0, 1000), ("m0", 1, 8000)] {
-        let inst = t
-            .add_inst(
-                sc_db::ROOT_SCOPE,
-                name,
-                top,
-                MasterRef::LibCell(LibCellId::new(cell)),
-            )
-            .unwrap();
-        t.place(inst, Point { x, y: 2000 }, Orient::N, PlaceStatus::Placed)
-            .unwrap();
-    }
-    t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
-    let _ = t.commit("d");
-    let d = db.snapshot().design;
+    let d = one_macro();
     let (a, report) = build_archive(&d, &BuildOptions::default());
     // The block is a macro, the core cell an instance, each in exactly one layer.
     assert_eq!(rects(&a, Layer::MACROS), [[8000, 2000, 12_000, 5000]]);
@@ -1660,8 +1641,8 @@ fn io_cells_build_as_a_layer_of_their_own() {
     assert_eq!(f[0].1.object >> 56, kind::INSTANCE);
 }
 
-#[test]
-fn macro_labels_exist_above_zmax() {
+/// A die of 20000 DBU with a cell `u0` and a macro `m0`.
+pub(crate) fn one_macro() -> Design {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libset_with(1000, true)).unwrap();
@@ -1681,7 +1662,12 @@ fn macro_labels_exist_above_zmax() {
     }
     t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
     let _ = t.commit("d");
-    let d = db.snapshot().design;
+    db.snapshot().design
+}
+
+#[test]
+fn macro_labels_exist_above_zmax() {
+    let d = one_macro();
     let (a, _) = build_archive(&d, &BuildOptions::default());
     let zmax = a.meta().world.zmax;
     assert!(zmax > 0);
@@ -1799,26 +1785,7 @@ fn special_wiring_has_its_own_raster_at_coarse_levels() {
 fn a_macro_that_spans_tiles_is_named_in_every_tile_it_touches_at_every_level() {
     // A macro of 4000 x 3000 DBU in a die of 20000: at the finest level it spans several tiles,
     // and the one that holds its lower left corner is only one of them.
-    let mut db = Db::new();
-    let mut t = db.begin();
-    t.set_libs(libset_with(1000, true)).unwrap();
-    let top = t.add_module("top");
-    t.set_top(Some(top)).unwrap();
-    for (name, cell, x) in [("u0", 0, 1000), ("m0", 1, 8000)] {
-        let inst = t
-            .add_inst(
-                sc_db::ROOT_SCOPE,
-                name,
-                top,
-                MasterRef::LibCell(LibCellId::new(cell)),
-            )
-            .unwrap();
-        t.place(inst, Point { x, y: 2000 }, Orient::N, PlaceStatus::Placed)
-            .unwrap();
-    }
-    t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
-    let _ = t.commit("d");
-    let d = db.snapshot().design;
+    let d = one_macro();
     let (a, _) = build_archive(&d, &BuildOptions::default());
     let zmax = a.meta().world.zmax;
     let mut multi = 0;

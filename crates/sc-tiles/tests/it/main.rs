@@ -15,6 +15,7 @@ mod fuzz;
 mod grid;
 mod layers;
 mod lazy_group;
+mod on_demand;
 mod raster_area;
 mod report;
 mod roundtrip;

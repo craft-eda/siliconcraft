@@ -15,11 +15,15 @@ mod grid;
 pub mod heat;
 pub mod hier;
 pub mod http;
+#[cfg(feature = "build")]
+mod on_demand;
 mod raster;
 pub mod route;
 #[cfg(feature = "serve")]
 pub mod serve;
 mod stats;
+#[cfg(feature = "build")]
+mod survey;
 
 #[cfg(feature = "build")]
 pub use build::{BuildError, BuildOptions, BuildReport, LevelStats, build};
@@ -29,8 +33,12 @@ pub use encode::{encode, encode_raw};
 #[cfg(feature = "build")]
 pub use geometry::{NetShape, net_shapes, net_shapes_rows, tech_names};
 pub use grid::{TileId, World, cover};
+#[cfg(feature = "build")]
+pub use on_demand::{TileBlobs, build_tiles};
 pub use raster::{RASTER_BYTES, Raster};
 pub use stats::{LayerCount, stats};
+#[cfg(feature = "build")]
+pub use survey::Survey;
 
 /// The version of the builder: it changes whenever the same checkpoint would give other bytes, so a
 /// stored archive of another version is built again.

@@ -39,6 +39,12 @@ impl World {
     pub fn px_per_dbu(&self, z: u8) -> f64 {
         TILE_PX as f64 * 2f64.powi(i32::from(z)) / self.side() as f64
     }
+
+    /// True when `id` is a tile of the grid.
+    #[must_use]
+    pub fn has(&self, id: TileId) -> bool {
+        id.z <= self.zmax && (u64::from(id.x) | u64::from(id.y)) < 1u64 << id.z.min(63)
+    }
 }
 
 /// A tile address.

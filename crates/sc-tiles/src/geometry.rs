@@ -57,7 +57,17 @@ pub(crate) struct Notes {
 }
 
 impl Notes {
-    fn merge(mut self, o: Notes) -> Notes {
+    /// The notes about the design itself, before those of its shapes.
+    pub(crate) fn of(d: &Design) -> Notes {
+        Notes {
+            no_die: u64::from(d.die.is_none()),
+            ..Notes::default()
+        }
+    }
+
+    /// The counts of both. `no_die` is about the design, not a shape, so either has it.
+    pub(crate) fn merge(mut self, o: Notes) -> Notes {
+        self.no_die = self.no_die.max(o.no_die);
         self.unplaced_instances += o.unplaced_instances;
         self.module_instances += o.module_instances;
         self.missing_master += o.missing_master;
@@ -214,48 +224,103 @@ fn context(d: &Design) -> Ctx<'_> {
     }
 }
 
+/// A range of rows of one table of the design.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Job {
+    table: u8,
+    from: u32,
+    to: u32,
+}
+
+/// The rectangles [`Shapes::each`] hands on at once, at least (the rows of one object stay
+/// together, so a slice may be longer).
+const SLICE: usize = 1 << 12;
+
+/// The shapes of a design as jobs of a bounded number of rows, so that a reader sees every
+/// rectangle once and holds only what it keeps.
+pub(crate) struct Shapes<'a> {
+    ctx: Ctx<'a>,
+    /// The jobs, in the order of the tables and their rows.
+    pub(crate) jobs: Vec<Job>,
+}
+
+impl<'a> Shapes<'a> {
+    /// The shapes of `d`.
+    pub(crate) fn of(d: &'a Design) -> Shapes<'a> {
+        let mut jobs = Vec::new();
+        for (table, n) in [
+            (0u8, d.rows.len()),
+            (1, d.insts.len()),
+            (2, d.pins.len()),
+            (3, d.io_pins.len()),
+            (4, d.blockages.len()),
+            (5, d.segs.len()),
+            (6, d.vias.len()),
+        ] {
+            jobs.extend(
+                ranges(n)
+                    .into_iter()
+                    .map(|(from, to)| Job { table, from, to }),
+            );
+        }
+        Shapes {
+            ctx: context(d),
+            jobs,
+        }
+    }
+
+    /// The rectangles of the rows of `job`, in order: `row` is called after each row with all the
+    /// rectangles it has not taken yet.
+    fn rows(&self, job: Job, out: &mut Vec<Leaf>, mut row: impl FnMut(&mut Vec<Leaf>)) -> Notes {
+        let (c, mut notes) = (&self.ctx, Notes::default());
+        for i in job.from..job.to {
+            match job.table {
+                0 => self::row(c, i, out, &mut notes),
+                1 => instance(c, i, out, &mut notes),
+                2 => pin(c, i, out, &mut notes),
+                3 => io_pin(c, i, out, &mut notes),
+                4 => blockage(c.d, i, out, &mut notes),
+                5 => segment(c, i, out, &mut notes),
+                _ => via(c, i, out, &mut notes),
+            }
+            row(out);
+        }
+        notes
+    }
+
+    /// Gives `sink` the rectangles of `job` in slices of about [`SLICE`] and returns the notes.
+    pub(crate) fn each(&self, job: Job, mut sink: impl FnMut(&[Leaf])) -> Notes {
+        let mut held = Vec::with_capacity(SLICE);
+        let notes = self.rows(job, &mut held, |held| {
+            if held.len() >= SLICE {
+                sink(held);
+                held.clear();
+            }
+        });
+        if !held.is_empty() {
+            sink(&held);
+        }
+        notes
+    }
+}
+
 /// Every leaf of the design and the notes. Chunks run in parallel and join in order.
 pub(crate) fn enumerate(d: &Design) -> (Vec<Leaf>, Notes) {
-    let ctx = context(d);
-    let mut jobs: Vec<(u8, u32, u32)> = Vec::new();
-    for (tag, n) in [
-        (0u8, d.rows.len()),
-        (1, d.insts.len()),
-        (2, d.pins.len()),
-        (3, d.io_pins.len()),
-        (4, d.blockages.len()),
-        (5, d.segs.len()),
-        (6, d.vias.len()),
-    ] {
-        jobs.extend(ranges(n).into_iter().map(|(a, b)| (tag, a, b)));
-    }
-    let parts: Vec<(Vec<Leaf>, Notes)> = jobs
+    let shapes = Shapes::of(d);
+    let parts: Vec<(Vec<Leaf>, Notes)> = shapes
+        .jobs
         .par_iter()
-        .map(|&(tag, a, b)| {
+        .map(|&job| {
             let mut out = Vec::new();
-            let mut notes = Notes::default();
-            for i in a..b {
-                match tag {
-                    0 => row(&ctx, i, &mut out, &mut notes),
-                    1 => instance(&ctx, i, &mut out, &mut notes),
-                    2 => pin(&ctx, i, &mut out, &mut notes),
-                    3 => io_pin(&ctx, i, &mut out, &mut notes),
-                    4 => blockage(d, i, &mut out, &mut notes),
-                    5 => segment(&ctx, i, &mut out, &mut notes),
-                    _ => via(&ctx, i, &mut out, &mut notes),
-                }
-            }
+            let notes = shapes.rows(job, &mut out, |_| {});
             (out, notes)
         })
         .collect();
     let mut leaves = Vec::with_capacity(parts.iter().map(|p| p.0.len()).sum());
-    let mut notes = Notes::default();
+    let mut notes = Notes::of(d);
     for (l, n) in parts {
         leaves.extend(l);
         notes = notes.merge(n);
-    }
-    if d.die.is_none() {
-        notes.no_die = 1;
     }
     (leaves, notes)
 }

@@ -36,6 +36,7 @@ use sc_db::Design;
 
 use crate::container::{Entry as DirEntry, Meta, Note, write};
 use crate::geometry::{Leaf, enumerate, tech_table};
+use crate::survey::Stats;
 use crate::{
     Feature, Kind, Layer, MIN_VECTOR_PX, RASTER, RASTER_LEN, TILE_PX, TechLayer, Tile, TileId,
     World, encode,
@@ -61,14 +62,13 @@ impl Clock {
 /// The slot of the instance names in an item; they are not a layer of the archive.
 const LABEL_SLOT: u16 = u16::MAX;
 /// The finest level is at most this deep: the Morton code of a tile has 16 bits per axis.
-const MAX_ZMAX: u8 = 16;
+pub(crate) const MAX_ZMAX: u8 = 16;
 /// The entries of the finest level may be this many per rectangle (labels count as rectangles),
 /// at least [`MIN_ENTRY_BUDGET`]: deepening stops before a level that would need more. An entry
 /// is 48 bytes, so the item array stays below `max(4 x rectangles, 16 Mi) x 48` bytes, and only
 /// one array is alive at a time.
 const ENTRIES_PER_LEAF: u64 = 4;
 const MIN_ENTRY_BUDGET: u64 = 1 << 24;
-const MIN_LOG2_SIDE: u8 = 9;
 /// Levels above this fork their four children in parallel.
 const PAR_LEVELS: u8 = 7;
 
@@ -209,6 +209,17 @@ fn diagnostics(counts: &[(&'static str, u64)], feature_cap: usize) -> Vec<Diagno
         .collect()
 }
 
+/// The counts of a build as the notes of the metadata.
+pub(crate) fn meta_notes(counts: &[(&'static str, u64)], feature_cap: usize) -> Vec<Note> {
+    diagnostics(counts, feature_cap)
+        .iter()
+        .map(|d| Note {
+            code: d.code().as_str().to_owned(),
+            text: d.message.clone(),
+        })
+        .collect()
+}
+
 /// Why a build failed.
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
@@ -244,15 +255,15 @@ fn morton(x: u32, y: u32) -> u64 {
     spread(x) | (spread(y) << 1)
 }
 
-enum Ln {
+pub(crate) enum Ln {
     Empty,
     Vector(Vec<Feature>),
     Raster(Vec<Feature>, Box<[u8; RASTER_LEN]>),
 }
 
-struct Node {
-    layers: Vec<Ln>,
-    labels: Vec<(u64, String)>,
+pub(crate) struct Node {
+    pub(crate) layers: Vec<Ln>,
+    pub(crate) labels: Vec<(u64, String)>,
 }
 
 impl Node {
@@ -327,46 +338,56 @@ thread_local! {
     static SCRATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Coverage of `feats` in the tile `b` (edge `ts`): covered fraction times 255, at least 1 where
-/// anything covers.
-fn rasterize(feats: &[Feature], b: [i64; 4], ts: i64) -> Box<[u8; RASTER_LEN]> {
-    let mut out = crate::zeroed_raster();
+/// Gives `add` every sample that `rect` covers in the tile `b` (edge `ts`), row by row: its index
+/// and the covered fraction of it. The edges of a sample are powers of two, so a fraction is exact.
+fn samples(rect: [i32; 4], b: [i64; 4], ts: i64, mut add: impl FnMut(usize, f64)) {
+    let x0 = i64::from(rect[0]).max(b[0]);
+    let x1 = i64::from(rect[2]).min(b[2]);
+    let y0 = i64::from(rect[1]).max(b[1]);
+    let y1 = i64::from(rect[3]).min(b[3]);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
     let k = RASTER as f64 / ts as f64;
+    let (u0, u1) = ((x0 - b[0]) as f64 * k, (x1 - b[0]) as f64 * k);
+    let (v0, v1) = ((y0 - b[1]) as f64 * k, (y1 - b[1]) as f64 * k);
+    let (i0, i1) = (u0.floor() as usize, (u1.ceil() as usize).min(RASTER));
+    let (j0, j1) = (v0.floor() as usize, (v1.ceil() as usize).min(RASTER));
+    for j in j0..j1 {
+        let cy = v1.min(j as f64 + 1.0) - v0.max(j as f64);
+        for i in i0..i1 {
+            let cx = u1.min(i as f64 + 1.0) - u0.max(i as f64);
+            add(j * RASTER + i, cx * cy);
+        }
+    }
+}
+
+/// Coverage of `rects` in the tile `b` (edge `ts`): covered fraction times 255, at least 1 where
+/// anything covers.
+pub(crate) fn rasterize(
+    rects: impl Iterator<Item = [i32; 4]>,
+    b: [i64; 4],
+    ts: i64,
+) -> Box<[u8; RASTER_LEN]> {
+    let mut out = crate::zeroed_raster();
     SCRATCH.with(|s| {
         let mut acc = s.borrow_mut();
         if acc.len() != RASTER_LEN {
             acc.resize(RASTER_LEN, 0.0);
         }
-        let (mut jmin, mut jmax) = (RASTER, 0usize);
-        for f in feats {
-            let x0 = i64::from(f.rect[0]).max(b[0]);
-            let x1 = i64::from(f.rect[2]).min(b[2]);
-            let y0 = i64::from(f.rect[1]).max(b[1]);
-            let y1 = i64::from(f.rect[3]).min(b[3]);
-            if x1 <= x0 || y1 <= y0 {
-                continue;
-            }
-            let (u0, u1) = ((x0 - b[0]) as f64 * k, (x1 - b[0]) as f64 * k);
-            let (v0, v1) = ((y0 - b[1]) as f64 * k, (y1 - b[1]) as f64 * k);
-            let (i0, i1) = (u0.floor() as usize, (u1.ceil() as usize).min(RASTER));
-            let (j0, j1) = (v0.floor() as usize, (v1.ceil() as usize).min(RASTER));
-            jmin = jmin.min(j0);
-            jmax = jmax.max(j1);
-            for j in j0..j1 {
-                let cy = v1.min(j as f64 + 1.0) - v0.max(j as f64);
-                for i in i0..i1 {
-                    let cx = u1.min(i as f64 + 1.0) - u0.max(i as f64);
-                    acc[j * RASTER + i] += (cx * cy) as f32;
-                }
-            }
+        let (mut first, mut last) = (RASTER_LEN, 0usize);
+        for rect in rects {
+            samples(rect, b, ts, |at, part| {
+                acc[at] += part as f32;
+                first = first.min(at);
+                last = last.max(at + 1);
+            });
         }
-        for j in jmin..jmax {
-            for i in 0..RASTER {
-                let a = &mut acc[j * RASTER + i];
-                if *a > 0.0 {
-                    out[j * RASTER + i] = ((*a * 255.0).round() as u32).clamp(1, 255) as u8;
-                    *a = 0.0;
-                }
+        for at in first..last {
+            let a = &mut acc[at];
+            if *a > 0.0 {
+                out[at] = ((*a * 255.0).round() as u32).clamp(1, 255) as u8;
+                *a = 0.0;
             }
         }
     });
@@ -375,16 +396,16 @@ fn rasterize(feats: &[Feature], b: [i64; 4], ts: i64) -> Box<[u8; RASTER_LEN]> {
 
 /// What stays a vector on top of a raster level, whatever the level: blockages, macros and I/O cells
 /// (an instance more than four rows high; the row height is the median instance height).
-fn keep_overlay(c: &Ctx<'_>, f: &Feature) -> bool {
+pub(crate) fn keep_overlay(macro_h: i64, f: &Feature) -> bool {
     match f.layer.kind {
         Kind::Blockages | Kind::Macros | Kind::IoCells => true,
-        Kind::Instances => i64::from(f.rect[3]) - i64::from(f.rect[1]) > c.macro_h,
+        Kind::Instances => i64::from(f.rect[3]) - i64::from(f.rect[1]) > macro_h,
         _ => false,
     }
 }
 
 fn overlay(c: &Ctx<'_>, mut feats: Vec<Feature>) -> Vec<Feature> {
-    feats.retain(|f| keep_overlay(c, f));
+    feats.retain(|f| keep_overlay(c.macro_h, f));
     if feats.len() > c.cap {
         feats.clear();
     }
@@ -394,8 +415,31 @@ fn overlay(c: &Ctx<'_>, mut feats: Vec<Feature>) -> Vec<Feature> {
 fn child_raster(c: &Ctx<'_>, ln: &Ln, id: TileId) -> Option<Box<[u8; RASTER_LEN]>> {
     match ln {
         Ln::Empty | Ln::Raster(..) => None,
-        Ln::Vector(f) => Some(rasterize(f, id.bounds(&c.world), c.world.tile_side(id.z))),
+        Ln::Vector(f) => Some(rasterize(
+            f.iter().map(|f| f.rect),
+            id.bounds(&c.world),
+            c.world.tile_side(id.z),
+        )),
     }
+}
+
+/// The mean of each two by two samples of `src`, a square of `side` samples, into `out` (rows of
+/// `stride` samples) from the sample `at` on.
+pub(crate) fn halve(src: &[u8], side: usize, out: &mut [u8], at: usize, stride: usize) {
+    for j in 0..side / 2 {
+        let (a, b) = src[2 * j * side..2 * (j + 1) * side].split_at(side);
+        let row = &mut out[at + j * stride..][..side / 2];
+        let pairs = a.as_chunks::<2>().0.iter().zip(b.as_chunks::<2>().0);
+        for (o, (a, b)) in row.iter_mut().zip(pairs) {
+            let s = u32::from(a[0]) + u32::from(a[1]) + u32::from(b[0]) + u32::from(b[1]);
+            *o = ((s + 2) / 4) as u8;
+        }
+    }
+}
+
+/// Where the samples of the child `(cx, cy)` start in the raster of its parent.
+pub(crate) fn quarter(cx: usize, cy: usize) -> usize {
+    (cy * RASTER + cx) * (RASTER / 2)
 }
 
 fn combine_layer(c: &Ctx<'_>, slot: usize, kids: [&Ln; 4], id: TileId, sink: &mut Sink) -> Ln {
@@ -417,7 +461,6 @@ fn combine_layer(c: &Ctx<'_>, slot: usize, kids: [&Ln; 4], id: TileId, sink: &mu
     }
     let t = Clock::start();
     let mut out = crate::zeroed_raster();
-    let half = RASTER / 2;
     for (ci, k) in kids.iter().enumerate() {
         let (cx, cy) = (ci & 1, ci >> 1);
         let cid = TileId {
@@ -436,27 +479,24 @@ fn combine_layer(c: &Ctx<'_>, slot: usize, kids: [&Ln; 4], id: TileId, sink: &mu
                 None => continue,
             },
         };
-        for j in 0..half {
-            for i in 0..half {
-                let at = (2 * j) * RASTER + 2 * i;
-                let s = u32::from(src[at])
-                    + u32::from(src[at + 1])
-                    + u32::from(src[at + RASTER])
-                    + u32::from(src[at + RASTER + 1]);
-                out[(cy * half + j) * RASTER + cx * half + i] = ((s + 2) / 4) as u8;
-            }
-        }
+        halve(&src[..], RASTER, &mut out[..], quarter(cx, cy), RASTER);
     }
     sink.down_ns += t.elapsed().as_nanos() as u64;
     Ln::Raster(overlay(c, union), out)
 }
 
-/// Encodes the node as one blob per group: the placement layers (and the labels), or one
-/// technology layer. The parent still needs the vectors and the rasters at full precision (the
-/// tile holds them at 4 bits), so they go back into the node.
-fn emit(ctx: &Ctx<'_>, id: TileId, node: &mut Node, sink: &mut Sink) {
-    let mut tiles: Vec<(u16, Tile)> = Vec::new();
-    let mut full: Vec<(Layer, Box<[u8; RASTER_LEN]>)> = Vec::new();
+/// The groups of a tile, ascending, each with its content.
+pub(crate) type Groups = Vec<(u16, Tile)>;
+
+/// The raster layers of a tile at full precision.
+pub(crate) type FullRasters = Vec<(Layer, Box<[u8; RASTER_LEN]>)>;
+
+/// Splits the node into one tile per group: the placement layers (and the labels), or one
+/// technology layer. The node is empty after it. The rasters come back at full precision too (a
+/// tile holds them at 4 bits).
+pub(crate) fn groups_of(layers: &[Layer], id: TileId, node: &mut Node) -> (Groups, FullRasters) {
+    let mut tiles: Groups = Vec::new();
+    let mut full: FullRasters = Vec::new();
     let slot_of_group = |tiles: &mut Vec<(u16, Tile)>, g: u16| -> usize {
         if let Some(i) = tiles.iter().position(|t| t.0 == g) {
             return i;
@@ -476,7 +516,7 @@ fn emit(ctx: &Ctx<'_>, id: TileId, node: &mut Node, sink: &mut Sink) {
         let i = slot_of_group(&mut tiles, crate::PLACEMENT);
         tiles[i].1.labels = std::mem::take(&mut node.labels);
     }
-    for (layer, ln) in ctx.layers.iter().zip(node.layers.iter_mut()) {
+    for (layer, ln) in layers.iter().zip(node.layers.iter_mut()) {
         let ln = std::mem::replace(ln, Ln::Empty);
         if matches!(ln, Ln::Empty) {
             continue;
@@ -497,6 +537,13 @@ fn emit(ctx: &Ctx<'_>, id: TileId, node: &mut Node, sink: &mut Sink) {
         }
     }
     tiles.sort_by_key(|t| t.0);
+    (tiles, full)
+}
+
+/// Encodes the node as one blob per group. The parent still needs the vectors and the rasters at
+/// full precision, so they go back into the node.
+fn emit(ctx: &Ctx<'_>, id: TileId, node: &mut Node, sink: &mut Sink) {
+    let (mut tiles, mut full) = groups_of(ctx.layers, id, node);
     for (group, tile) in &tiles {
         let t = Clock::start();
         let blob = encode(tile);
@@ -815,87 +862,14 @@ fn most_in_a_tile(items: &[Item]) -> usize {
     best
 }
 
-fn world_of(d: &Design, leaves: &[Leaf]) -> (World, i64) {
-    let init = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
-    let merge = |a: [i64; 4], b: [i64; 4]| {
-        [
-            a[0].min(b[0]),
-            a[1].min(b[1]),
-            a[2].max(b[2]),
-            a[3].max(b[3]),
-        ]
-    };
-    let mut bbox = sc_kernel::reduce::tree_reduce(
-        leaves,
-        sc_kernel::reduce::GRAIN,
-        |chunk| {
-            chunk
-                .iter()
-                .fold(init, |acc, l| merge(acc, l.rect.map(i64::from)))
-        },
-        merge,
-    )
-    .unwrap_or(init);
-    if let Some(die) = d.die {
-        bbox = merge(
-            bbox,
-            [die.lo.x, die.lo.y, die.hi.x, die.hi.y].map(i64::from),
-        );
-    }
-    if bbox[0] == i64::MAX {
-        return (
-            World {
-                origin: [0, 0],
-                log2_side: MIN_LOG2_SIDE,
-                zmax: 0,
-            },
-            1,
-        );
-    }
-    let extent = (bbox[2] - bbox[0]).max(bbox[3] - bbox[1]).max(1);
-    let mut log2_side = MIN_LOG2_SIDE;
-    while (1i64 << log2_side) < extent {
-        log2_side += 1;
-    }
-    let mut heights: Vec<i32> = leaves
-        .iter()
-        .filter(|l| l.layer == Layer::INSTANCES)
-        .map(|l| l.rect[3] - l.rect[1])
-        .collect();
-    let cap = MAX_ZMAX.min(log2_side);
-    let mut median_h = 1i64;
-    let zmax = if heights.is_empty() {
-        cap.min(6)
-    } else {
-        let mid = heights.len() / 2;
-        let median = i64::from(*heights.select_nth_unstable(mid).1).max(1);
-        median_h = median;
-        let side = 1i64 << log2_side;
-        // smallest z with median * TILE_PX * 2^z / side >= 16
-        let mut z = 0u8;
-        while z < cap && (median * TILE_PX) << z < 16 * side {
-            z += 1;
-        }
-        z
-    };
-    (
-        World {
-            // The box minimum fits i32 because every leaf and the die do.
-            origin: [bbox[0] as i32, bbox[1] as i32],
-            log2_side,
-            zmax,
-        },
-        median_h,
-    )
-}
-
-/// The `zmax` tile span `[tx0, ty0, tx1, ty1]` of a leaf (inclusive).
-fn span(w: &World, leaf: &Leaf) -> [u32; 4] {
-    let ts = w.tile_side(w.zmax);
-    let n = (1i64 << w.zmax) - 1;
-    let tile =
-        |v: i64, axis: usize| ((v - i64::from(w.origin[axis])).div_euclid(ts)).clamp(0, n) as u32;
-    let r = leaf.rect.map(i64::from);
+/// The span `[tx0, ty0, tx1, ty1]` of a rectangle in tiles of level `z` (inclusive). The span at
+/// a level above is this one with every number halved once per level.
+pub(crate) fn span(w: &World, z: u8, rect: [i32; 4]) -> [u32; 4] {
+    // The side of a tile is a power of two, so the shift is the floor of the quotient.
+    let ts = w.tile_side(z).trailing_zeros();
+    let n = (1i64 << z) - 1;
+    let tile = |v: i64, axis: usize| ((v - i64::from(w.origin[axis])) >> ts).clamp(0, n) as u32;
+    let r = rect.map(i64::from);
     [
         tile(r[0], 0),
         tile(r[1], 1),
@@ -906,7 +880,7 @@ fn span(w: &World, leaf: &Leaf) -> [u32; 4] {
 
 /// The number of items `expand` writes for a leaf.
 fn expanded_len(w: &World, leaf: &Leaf) -> usize {
-    let [tx0, ty0, tx1, ty1] = span(w, leaf);
+    let [tx0, ty0, tx1, ty1] = span(w, w.zmax, leaf.rect);
     let tiles = (tx1 - tx0 + 1) as usize * (ty1 - ty0 + 1) as usize;
     if leaf.layer == Layer::MACROS {
         // A macro is named in every tile it touches, so a client that sees only a part of it has
@@ -918,7 +892,7 @@ fn expanded_len(w: &World, leaf: &Leaf) -> usize {
 }
 
 /// True for the layers whose objects carry a name for a label: instances, macros and I/O cells.
-fn is_named(layer: Layer) -> bool {
+pub(crate) fn is_named(layer: Layer) -> bool {
     layer == Layer::INSTANCES || layer == Layer::MACROS || layer == Layer::IO_CELLS
 }
 
@@ -947,7 +921,7 @@ fn slot_of(layers: &[Layer], layer: Layer) -> u16 {
 
 /// Writes the items of a leaf into `out`, which has exactly `expanded_len` slots.
 fn expand(w: &World, leaf: &Leaf, slot: u16, out: &mut [Item]) {
-    let [tx0, ty0, tx1, ty1] = span(w, leaf);
+    let [tx0, ty0, tx1, ty1] = span(w, w.zmax, leaf.rect);
     let mut slots = out.iter_mut();
     let everywhere = leaf.layer == Layer::MACROS;
     for ty in ty0..=ty1 {
@@ -1096,6 +1070,13 @@ fn pass1(p: &Pass1<'_>, z: u8, items: &[Item]) -> Vec<Cn> {
         .collect()
 }
 
+/// The first level at which a rectangle `min_dim` DBU across is at least [`MIN_VECTOR_PX`] pixels.
+pub(crate) fn size_level(world: &World, min_dim: i64) -> u8 {
+    (0..=world.zmax)
+        .find(|z| min_dim.saturating_mul(TILE_PX) >= MIN_VECTOR_PX * world.tile_side(*z))
+        .unwrap_or(world.zmax)
+}
+
 /// Decides, per layer, the first level that is a vector in every tile.
 ///
 /// A level is a vector for a layer only if in every tile of the level all its features are at
@@ -1105,16 +1086,7 @@ fn pass1(p: &Pass1<'_>, z: u8, items: &[Item]) -> Vec<Cn> {
 fn decide(c: &Ctx<'_>, min_dim: &[i64]) -> Vec<u8> {
     let zmax = c.world.zmax;
     let n = c.layers.len();
-    let size_level: Vec<u8> = (0..n)
-        .map(|slot| {
-            if min_dim[slot] == i64::MAX {
-                return 0;
-            }
-            (0..=zmax)
-                .find(|z| min_dim[slot] * TILE_PX >= MIN_VECTOR_PX * c.world.tile_side(*z))
-                .unwrap_or(zmax)
-        })
-        .collect();
+    let size_level: Vec<u8> = min_dim.iter().map(|d| size_level(&c.world, *d)).collect();
     let p = Pass1 {
         c,
         size_level,
@@ -1136,7 +1108,7 @@ fn decide(c: &Ctx<'_>, min_dim: &[i64]) -> Vec<u8> {
 /// The content id: blake3 over the header fields and every blob of the directory, in directory
 /// order, with its address, group, length and hash. Two archives have the same id exactly when
 /// they have the same blobs at the same addresses and the same notes about what is not in them.
-fn content_id(meta: &Meta, entries: &[DirEntry]) -> [u8; 32] {
+pub(crate) fn content_id(meta: &Meta, entries: &[DirEntry]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(b"sctiles-v1");
     for v in meta.world.origin {
@@ -1205,77 +1177,16 @@ pub fn build(
     let enumerate_time = t.elapsed();
 
     let t = Clock::start();
-    // The layers of the archive: the distinct layers of the rectangles, in order.
-    let merge_layers = |mut a: Vec<Layer>, b: Vec<Layer>| {
-        a.extend(b);
-        a.sort_unstable();
-        a.dedup();
-        a
-    };
-    let mut layers: Vec<Layer> = sc_kernel::reduce::tree_reduce(
-        &leaves,
-        sc_kernel::reduce::GRAIN,
-        |chunk| merge_layers(Vec::new(), chunk.iter().map(|l| l.layer).collect()),
-        merge_layers,
-    )
-    .unwrap_or_default();
-    layers.retain(|l| *l != Layer::LABELS);
+    // One pass gives what the layers, the grid and the metadata need.
+    let stats = Stats::of_leaves(&leaves);
+    let layers = stats.layers();
     let slots = layers.len();
-    let counts: [u64; 32] = sc_kernel::reduce::tree_reduce(
-        &leaves,
-        sc_kernel::reduce::GRAIN,
-        |chunk| {
-            let mut n = [0u64; 32];
-            for l in chunk {
-                n[usize::from(l.layer.kind as u8)] += 1;
-            }
-            n
-        },
-        |mut a, b| {
-            for (x, y) in a.iter_mut().zip(b) {
-                *x += y;
-            }
-            a
-        },
-    )
-    .unwrap_or([0; 32]);
-    let rects: Vec<(Kind, u64)> = Kind::ALL
-        .iter()
-        .filter(|k| counts[usize::from(**k as u8)] > 0)
-        .map(|k| (*k, counts[usize::from(*k as u8)]))
-        .collect();
-    let max_tech = layers
-        .iter()
-        .filter(|l| l.kind.has_tech() && l.tech != Layer::NONE)
-        .map(|l| usize::from(l.tech) + 1)
-        .max()
-        .unwrap_or(0);
-    let tech = tech_table(design, max_tech);
-    let (mut world, median_h) = world_of(design, &leaves);
-    let merge_dims = |mut a: Vec<i64>, b: Vec<i64>| {
-        for (x, y) in a.iter_mut().zip(b) {
-            *x = (*x).min(y);
-        }
-        a
-    };
-    let min_dim: Vec<i64> = sc_kernel::reduce::tree_reduce(
-        &leaves,
-        sc_kernel::reduce::GRAIN,
-        |chunk| {
-            let mut a = vec![i64::MAX; slots];
-            for l in chunk {
-                if let Ok(s) = layers.binary_search(&l.layer) {
-                    a[s] = a[s].min(i64::from(
-                        (l.rect[2] - l.rect[0]).min(l.rect[3] - l.rect[1]),
-                    ));
-                }
-            }
-            a
-        },
-        merge_dims,
-    )
-    .unwrap_or_else(|| vec![i64::MAX; slots]);
-    let (layer_sizes, layer_counts) = typical_sizes(&leaves, &layers);
+    let rects = stats.kinds();
+    let tech = tech_table(design, stats.tech_len());
+    let (mut world, median_h) = stats.world(design.die);
+    let min_dim = stats.min_dims();
+    let (layer_sizes, layer_counts) = (stats.sizes(), stats.counts());
+    drop(stats);
     // The finest level starts where the instances are legible. When a tile of it holds more
     // rectangles of a layer than the cap (a dense routed design), it grows to the level that the
     // ratio of the largest tile to the cap asks for, as far as the entry budget allows, and on
@@ -1400,13 +1311,7 @@ pub fn build(
         },
         tech: tech.clone(),
         tile_count: entries.len() as u64,
-        notes: diagnostics(&counts, opts.feature_cap)
-            .iter()
-            .map(|d| Note {
-                code: d.code().as_str().to_owned(),
-                text: d.message.clone(),
-            })
-            .collect(),
+        notes: meta_notes(&counts, opts.feature_cap),
     };
     meta.content_id = content_id(&meta, &entries);
     let total_bytes: u64 = sizes.iter().sum::<u64>()
@@ -1449,129 +1354,4 @@ pub fn build(
         write: write_time,
         total: start.elapsed(),
     })
-}
-
-/// Steps of the size histogram per octave.
-const SIZE_STEPS: usize = 8;
-/// Buckets of the size histogram: 32 octaves of 32-bit sizes.
-const SIZE_BUCKETS: usize = 32 * SIZE_STEPS;
-
-/// The histogram bucket of a size (at least 1).
-fn size_bucket(v: i64) -> usize {
-    let v = v.clamp(1, i64::from(i32::MAX)) as u64;
-    let octave = 63 - v.leading_zeros() as usize;
-    let into = ((v - (1 << octave)) * SIZE_STEPS as u64) >> octave;
-    octave * SIZE_STEPS + into as usize
-}
-
-/// The middle of a bucket, in the size unit.
-fn size_of_bucket(b: usize) -> u32 {
-    let (octave, into) = (b / SIZE_STEPS, (b % SIZE_STEPS) as u64);
-    let base = 1u64 << octave;
-    let step = (base / SIZE_STEPS as u64).max(1);
-    u32::try_from((base + into * base / SIZE_STEPS as u64 + step / 2).min(u64::from(u32::MAX)))
-        .unwrap_or(u32::MAX)
-}
-
-/// The typical width and height of the rectangles of each layer and the number of rectangles of
-/// each layer (the median, from a histogram
-/// with eight steps per octave, so within about 6 percent; width and height are taken apart, so
-/// the pair of a layer with mixed shapes is not the size of one rectangle). The histograms are
-/// integer counts that add, so the result does not depend on the thread count.
-///
-/// Memory: the leaves are cut into at most one slice per worker thread, and each slice builds its
-/// own histograms, one of 4 KiB (two axes of 256 buckets of 8 bytes) for each layer it meets and
-/// none for the others. The peak is at most threads times (layers touched times 4 KiB), plus a
-/// pointer per layer and slice; it does not grow with the number of rectangles.
-fn typical_sizes(leaves: &[crate::geometry::Leaf], layers: &[Layer]) -> (Vec<[u32; 2]>, Vec<u64>) {
-    type Hist = Box<[[u64; SIZE_BUCKETS]; 2]>;
-    type Slice = Vec<Option<Hist>>;
-    let workers = sc_kernel::pool::threads().max(1);
-    let per = leaves.len().div_ceil(workers).max(1);
-    let merged: Slice = sc_kernel::reduce::tree_reduce(
-        leaves,
-        per,
-        |chunk| {
-            let mut h: Slice = vec![None; layers.len()];
-            for l in chunk {
-                if let Ok(s) = layers.binary_search(&l.layer) {
-                    let hist = h[s].get_or_insert_with(|| Box::new([[0; SIZE_BUCKETS]; 2]));
-                    hist[0][size_bucket(i64::from(l.rect[2]) - i64::from(l.rect[0]))] += 1;
-                    hist[1][size_bucket(i64::from(l.rect[3]) - i64::from(l.rect[1]))] += 1;
-                }
-            }
-            h
-        },
-        |mut a: Slice, b: Slice| {
-            for (x, y) in a.iter_mut().zip(b) {
-                match (x.as_mut(), y) {
-                    (Some(x), Some(y)) => {
-                        for axis in 0..2 {
-                            for (p, q) in x[axis].iter_mut().zip(&y[axis]) {
-                                *p += q;
-                            }
-                        }
-                    }
-                    (None, y) => *x = y,
-                    (Some(_), None) => {}
-                }
-            }
-            a
-        },
-    )
-    .unwrap_or_else(|| vec![None; layers.len()]);
-    let empty: Hist = Box::new([[0; SIZE_BUCKETS]; 2]);
-    let hist: Vec<&Hist> = merged
-        .iter()
-        .map(|h| h.as_ref().unwrap_or(&empty))
-        .collect();
-    let counts: Vec<u64> = hist.iter().map(|h| h[0].iter().sum()).collect();
-    let sizes = hist
-        .iter()
-        .map(|h| {
-            let median = |axis: &[u64; SIZE_BUCKETS]| {
-                let total: u64 = axis.iter().sum();
-                let mut seen = 0u64;
-                for (b, n) in axis.iter().enumerate() {
-                    seen += n;
-                    if total > 0 && seen * 2 >= total {
-                        return size_of_bucket(b);
-                    }
-                }
-                0
-            };
-            [median(&h[0]), median(&h[1])]
-        })
-        .collect();
-    (sizes, counts)
-}
-
-#[cfg(test)]
-mod size_tests {
-    use super::*;
-
-    #[test]
-    fn size_buckets_round_trip_within_a_step() {
-        for v in [
-            1i64,
-            2,
-            3,
-            7,
-            8,
-            9,
-            100,
-            460,
-            2720,
-            65_536,
-            1_000_003,
-            i64::from(i32::MAX),
-        ] {
-            let m = i64::from(size_of_bucket(size_bucket(v)));
-            // Within one step of the octave (an eighth) of the value.
-            assert!((m - v).abs() <= (v / 8).max(1), "{v} -> {m}");
-        }
-        // Buckets are ordered like the sizes.
-        assert!(size_bucket(100) < size_bucket(101 + 100 / 8));
-        assert_eq!(size_bucket(0), size_bucket(1));
-    }
 }
