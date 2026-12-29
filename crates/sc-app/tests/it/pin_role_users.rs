@@ -22,7 +22,7 @@ use sc_timing::TimingSource;
 use sc_timing::delay::PackedLib;
 use sc_timing::source::netlist::NetlistSource;
 
-fn pin(name: &str, dir: PinDirection) -> MasterPin {
+pub(crate) fn pin(name: &str, dir: PinDirection) -> MasterPin {
     MasterPin {
         name: name.into(),
         direction: dir,
@@ -49,7 +49,7 @@ fn pin(name: &str, dir: PinDirection) -> MasterPin {
     }
 }
 
-fn master(name: &str, mut pins: Vec<MasterPin>) -> Master {
+pub(crate) fn master(name: &str, mut pins: Vec<MasterPin>) -> Master {
     pins.sort_by(|a, b| a.name.cmp(&b.name));
     Master {
         name: name.into(),
@@ -83,11 +83,15 @@ fn master(name: &str, mut pins: Vec<MasterPin>) -> Master {
 
 fn libs() -> LibSet {
     // `pad` has a bidirectional pin `IO`; `drv` an output `Y`; `snk` an input `A`.
-    let mut masters = vec![
+    lib_set(vec![
         master("pad", vec![pin("IO", PinDirection::Inout)]),
         master("drv", vec![pin("Y", PinDirection::Output)]),
         master("snk", vec![pin("A", PinDirection::Input)]),
-    ];
+    ])
+}
+
+/// A library set of one library with the cells `masters`.
+pub(crate) fn lib_set(mut masters: Vec<Master>) -> LibSet {
     masters.sort_by(|a, b| a.name.cmp(&b.name));
     let members = (0..masters.len())
         .map(|i| LibCellId::new(u32::try_from(i).unwrap()))

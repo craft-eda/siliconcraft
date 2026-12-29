@@ -64,7 +64,7 @@ The slang worker reads SystemVerilog by default. With the knob `frontend.sv_read
 knob set frontend.sv_reader astli
 ```
 
-It does not cover every construct and option yet. A design that uses one of them is refused with the construct and its place, never read in part; read it with `slang` then.
+It does not cover every construct and option yet. A design that uses one of them is refused with the construct and its place, never read in part; read it with `slang` then. It also reads an `extern module` as the library cell of its name ([Macros and black boxes](/guide/preparing/macros-and-black-boxes/#rtl-black-boxes)).
 
 The full options are on the reference pages of [`read`](/reference/commands/read/) and [`elaborate`](/reference/commands/elaborate/). The design of the frontend is on [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/).
 </GuideSection>

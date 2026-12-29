@@ -516,7 +516,7 @@ need = "Keep a memory macro that the RTL writes as an empty module as an instanc
 reference = "Yosys blackbox"
 status = "done"
 issues = [1021]
-note = "`black_boxes` of `elaborate` binds an RTL module to a library cell; `equiv.netlist` and `equiv.frontend` take the same entries."
+note = "`black_boxes` of `elaborate` binds an RTL module to a library cell; `equiv.netlist` and `equiv.frontend` take the same entries. With `frontend.sv_reader` at `astli` an `extern module` is the library cell of its name without an entry."
 
 [[capability]]
 guide = "synthesis/mapping#how-the-mapper-chooses-cells"

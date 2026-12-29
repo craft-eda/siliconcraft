@@ -3,9 +3,9 @@ title: sc-astli
 description: The SystemVerilog library astli, linked in-process.
 ---
 
-Layer 2. It depends on `sc-frontend` of the same layer, whose bundle of sources it reads, and on `sc-kernel`.
+Layer 2. It depends on `sc-frontend` of the same layer, whose bundle of sources and library cells it uses, and on `sc-kernel`.
 
-`sc-astli` links the SystemVerilog library `astli` and gives the Word IR of a design. `elaborate` takes the sources as an `Rtl`, the options and the tops with their parameters, each as the text of a literal. The options are `translate_off` and `synthesis_define`, the knobs of the same names. With `synthesis_define` the macro `SYNTHESIS` is `1`, unless the sources come with a define of that name. With `translate_off` the text between a comment such as `synthesis translate_off` and the one that ends it is not read, in the six formats of the knob. `astli` has no such option, so the text is replaced by spaces before `astli` reads it. It returns:
+`sc-astli` links the SystemVerilog library `astli` and gives the Word IR of a design. `elaborate` takes the sources as an `Rtl`, the options, the tops with their parameters, each as the text of a literal, and the library: the loaded cells and the `black_boxes` of the command. The options are `translate_off` and `synthesis_define`, the knobs of the same names. With `synthesis_define` the macro `SYNTHESIS` is `1`, unless the sources come with a define of that name. With `translate_off` the text between a comment such as `synthesis translate_off` and the one that ends it is not read, in the six formats of the knob. `astli` has no such option, so the text is replaced by spaces before `astli` reads it. It returns:
 
 | Part of `Elaborated` | Meaning |
 | --- | --- |
@@ -13,6 +13,7 @@ Layer 2. It depends on `sc-frontend` of the same layer, whose bundle of sources 
 | `tops` | The Word modules of the tops, in the order of the request |
 | `parameter_sets` | Each module that is not the first of its definition, with the name of that definition |
 | `findings` | The warnings of `astli`, and what the lowering says: `undriven` for bits that nothing drives, `ignored` for what has no effect, `translate-off` for each skipped region |
+| `unused` | A warning for each entry of `black_boxes` that names no module of the design |
 
 It returns a `Failure` when there is no result:
 
@@ -20,10 +21,11 @@ It returns a `Failure` when there is no result:
 | --- | --- |
 | `Request` | A top or a parameter is not there, a source is VHDL, or the sources are one compilation unit of several files. |
 | `Sources` | The sources have errors; every finding of `astli` is in it. A region to skip with no end (`unclosed-translate-off`) comes alone, before `astli` reads anything. |
+| `Cells` | Modules stand for no library cell or do not fit it, or an instantiated module with an output has nothing in it; every such module that the step finds is in it. |
 | `Unsupported` | The design uses constructs that have no form; every use is in it, with its file and byte range. |
 | `Word` | The Word IR refuses an op, for example a word over its size limit. |
 
-The command `elaborate` uses the crate when the knob `frontend.sv_reader` is `astli`; by default SystemVerilog designs are read through `sc-slang` and `sc-frontend`. The crate has no codes: `elaborate` reports a finding as `RTL0438`, `RTL0439` or `RTL0440` by its severity, an unsupported construct as `RTL0441` and a request that does not fit the sources as `RTL0442`.
+The command `elaborate` uses the crate when the knob `frontend.sv_reader` is `astli`; by default SystemVerilog designs are read through `sc-slang` and `sc-frontend`. `Cells` and `unused` are diagnostics with the codes of `sc-frontend`. The rest has no codes: `elaborate` reports a finding as `RTL0438`, `RTL0439` or `RTL0440` by its severity, an unsupported construct as `RTL0441` and a request that does not fit the sources as `RTL0442`.
 
 ## How it maps a design
 
@@ -43,10 +45,28 @@ The command `elaborate` uses the crate when the knob `frontend.sv_reader` is `as
 
 An op whose constant operands decide it is replaced by its value, with the rules that the lowering of the exchange uses.
 
+## Library cells
+
+An instance is an instance of a library cell in three cases:
+
+| Module of the instance | Cell |
+| --- | --- |
+| An entry of `black_boxes` names it, whatever its body is | The cell of the entry that has its parameter values (`RTL0266`, `RTL0268`, `RTL0269`, `RTL0270`) |
+| `extern module` (IEEE 1800-2023, 23.5) with no body anywhere | The cell of its name; it is an error when there is none (`RTL0444`) or when the instance gives it parameters (`RTL0445`), because the cell has none |
+| No source declares it | The cell of its name |
+
+`astli` checks the connections of the third case like those of any other module: it reads one `extern module` for each cell that the sources name and do not declare, which the crate writes from the pins of the library. The pins `p[0]` to `p[n]` are one port `p`. The pins of a library have no order, so a connection by position to such a cell is unsupported.
+
+The rule from ports to pins and the errors of a port that does not fit (`RTL0267`, `RTL0271`) are those of the lowering of the exchange, in `sc_frontend::cells` ([RTL lowering](/design/frontend-and-synthesis/rtl-lowering/)). What is behind a cell is not lowered, and its hardware is not checked: a model of a memory may have what no hardware has. It still has to parse, and its names and types have to be right.
+
+An entry gives parameter values as slang prints them, and the crate writes the values of `astli` in that form to compare them. The value of a type parameter is in the form of `astli`, so name such a parameter in `ignore`.
+
+An instantiated module with an output and nothing in it is an error (`RTL0278`).
+
 ## What is unsupported
 
 - `inout` ports, tri-state drivers and a net with two drivers
-- library cells and black boxes: each module needs its source
+- an instance of a module that is neither declared nor a library cell
 - an asynchronous reset to a value that is no constant
 - names that reach into another module, and streaming concatenations as targets
 - a variable of a block that is read before it is written

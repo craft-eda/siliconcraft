@@ -4,29 +4,31 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::{Diagnostic, Location};
-use sc_astli::{Failure, Finding, Options, Place, SKIPPED, Severity, Top};
+use sc_astli::{Failure, Finding, Library, Options, Place, SKIPPED, Severity, Top};
 use sc_frontend::codes::{
     ASTLI_ERROR, ASTLI_NOTE, ASTLI_SETTING, ASTLI_TOP, ASTLI_UNSUPPORTED, ASTLI_WARNING,
     SYNTHESIS_DEFINE_APPLIED, TRANSLATE_OFF_APPLIED,
 };
 use sc_frontend::exchange::bundle::{Compat, CompilationUnit, SLANG_SETTINGS, SlangOptions};
-use sc_frontend::lower::{BlackBox, Lowered, Peaks};
+use sc_frontend::lower::{Lowered, Peaks};
 use sc_frontend::rtl::{FileKind, Rtl};
 use serde_json::json;
 
-/// The Word IR of `rtl` from its `tops`, each with the overrides `parameters`.
+/// The Word IR of `rtl` from its `tops`, each with the overrides `parameters`, with the cells of
+/// `library`.
 ///
 /// # Errors
 /// `RTL0443` for a setting that `sc-astli` does not take, else every reason that there is no
-/// Word IR (`RTL0438`, `RTL0441`, `RTL0442`), with the warnings and notes.
+/// Word IR (`RTL0438`, `RTL0441`, `RTL0442`, or a code of a module that stands for a library
+/// cell), with the warnings and notes.
 pub(super) fn read(
     rtl: &Rtl,
     tops: &[String],
     parameters: &[(String, String)],
     options: &SlangOptions,
-    black_boxes: &[BlackBox],
+    library: Library<'_>,
 ) -> Result<Lowered, Vec<Diagnostic>> {
-    if let Some(setting) = not_taken(rtl, options, black_boxes) {
+    if let Some(setting) = not_taken(rtl, options) {
         let message = format!("the reader `astli` does not take {setting}");
         return Err(vec![Diagnostic::new(ASTLI_SETTING, message)]);
     }
@@ -35,10 +37,11 @@ pub(super) fn read(
         translate_off: options.translate_off,
         synthesis_define: options.synthesis_define,
     };
-    match sc_astli::elaborate(rtl, read, &tops) {
+    match sc_astli::elaborate(rtl, read, &tops, library) {
         Ok(done) => {
             let mut diags = settings(rtl, options, &done.findings);
             diags.extend(diagnostics(done.findings));
+            diags.extend(done.unused);
             Ok(Lowered {
                 ir: done.ir,
                 tops: done.tops,
@@ -56,20 +59,19 @@ pub(super) fn read(
                 Diagnostic::new(ASTLI_UNSUPPORTED, message).at(location(u.place))
             })
             .collect()),
+        Err(Failure::Cells(d)) => Err(d),
         Err(Failure::Word(d)) => Err(vec![d]),
     }
 }
 
 /// The first setting that `sc-astli` does not take, in words.
-fn not_taken(rtl: &Rtl, options: &SlangOptions, black_boxes: &[BlackBox]) -> Option<&'static str> {
+fn not_taken(rtl: &Rtl, options: &SlangOptions) -> Option<&'static str> {
     let files = rtl.files();
     let sources = files.iter().filter(|(kind, ..)| *kind == FileKind::Source);
     if rtl.has_vhdl() {
         Some("a design with VHDL sources")
     } else if rtl.unit() != CompilationUnit::PerFile && sources.count() > 1 {
         Some("one compilation unit of several files (`compilation_unit` of `read`)")
-    } else if !black_boxes.is_empty() {
-        Some("`black_boxes`")
     } else if options.compat != Compat::Default {
         Some("`frontend.compat`")
     } else if options.allow_use_before_declare {

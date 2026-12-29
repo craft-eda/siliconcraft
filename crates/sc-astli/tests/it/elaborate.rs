@@ -3,8 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use sc_astli::{
-    Elaborated, Failure, Finding, IGNORED, Options, Place, SKIPPED, Severity, Top, UNCLOSED,
-    UNDRIVEN, elaborate,
+    Elaborated, Failure, Finding, IGNORED, Library, Options, Place, SKIPPED, Severity, Top,
+    UNCLOSED, UNDRIVEN, elaborate,
 };
 use sc_frontend::exchange::bundle::CompilationUnit;
 use sc_frontend::rtl::{Rtl, RtlInput};
@@ -37,7 +37,7 @@ pub(crate) fn one(text: &str) -> Result<Elaborated, Failure> {
         name: "t",
         parameters: &[],
     };
-    elaborate(&rtl(&[("t.sv", text)]), READ, &[top])
+    elaborate(&rtl(&[("t.sv", text)]), READ, &[top], Library::default())
 }
 
 pub(crate) fn print(ir: &WordIr) -> String {
@@ -102,7 +102,7 @@ fn a_parameter_of_a_top_is_set_by_name() {
             name: "t",
             parameters: &parameters,
         };
-        elaborate(&rtl, READ, &[top])
+        elaborate(&rtl, READ, &[top], Library::default())
     };
     let text = print(&run("W", "5").unwrap().ir);
     assert!(text.contains("input \"a\" : i5"), "{text}");
@@ -123,7 +123,12 @@ fn a_request_that_does_not_fit_the_sources_is_refused() {
         parameters: &[],
     };
     assert_eq!(
-        request(elaborate(&rtl(&[("t.sv", PAIR)]), READ, &[top("u")])),
+        request(elaborate(
+            &rtl(&[("t.sv", PAIR)]),
+            READ,
+            &[top("u")],
+            Library::default()
+        )),
         "no source declares the module `u`"
     );
     let single = Rtl::new(RtlInput {
@@ -137,7 +142,12 @@ fn a_request_that_does_not_fit_the_sources_is_refused() {
         unit: CompilationUnit::Single,
     });
     assert_eq!(
-        request(elaborate(&single.unwrap(), READ, &[top("t")])),
+        request(elaborate(
+            &single.unwrap(),
+            READ,
+            &[top("t")],
+            Library::default()
+        )),
         "the sources are one compilation unit of several files"
     );
     let entity = (
@@ -147,7 +157,7 @@ fn a_request_that_does_not_fit_the_sources_is_refused() {
     );
     let vhdl = Rtl::new_vhdl(vec![entity]).unwrap();
     assert_eq!(
-        request(elaborate(&vhdl, READ, &[top("e")])),
+        request(elaborate(&vhdl, READ, &[top("e")], Library::default())),
         "the sources hold VHDL"
     );
 }
@@ -268,10 +278,11 @@ endmodule
 
 #[test]
 fn every_unsupported_construct_is_named_at_its_place() {
-    let text = "module leaf (inout wire p, inout wire q);
+    let text = "module leaf (inout wire p, inout wire q, output logic y);
+  assign y = 1'b0;
 endmodule
 module t (inout wire pad);
-  leaf u (.p(pad), .q(pad));
+  leaf u (.p(pad), .q(pad), .y());
 endmodule
 ";
     let Err(Failure::Unsupported(all)) = one(text) else {
@@ -281,7 +292,7 @@ endmodule
         .iter()
         .map(|u| (u.construct.as_str(), at(text, &u.place)))
         .collect();
-    let instance = "leaf u (.p(pad), .q(pad))";
+    let instance = "leaf u (.p(pad), .q(pad), .y())";
     assert_eq!(
         found,
         [
@@ -567,7 +578,7 @@ fn a_region_of_a_header_is_skipped_only_with_the_option() {
                 translate_off,
                 ..READ
             };
-            elaborate(&rtl, options, &[top]).unwrap()
+            elaborate(&rtl, options, &[top], Library::default()).unwrap()
         };
         let text = print(&read.ir);
         assert!(text.contains(&format!(" : {width}")), "{text}");
@@ -601,7 +612,11 @@ fn synthesis_is_defined_by_the_option_and_a_define_of_the_sources_wins() {
             synthesis_define,
             ..READ
         };
-        let printed = print(&elaborate(&rtl, options, &[top]).unwrap().ir);
+        let printed = print(
+            &elaborate(&rtl, options, &[top], Library::default())
+                .unwrap()
+                .ir,
+        );
         assert!(printed.contains(&format!(" : {width}")), "{printed}");
     }
 }

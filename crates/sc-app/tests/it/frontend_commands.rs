@@ -2163,6 +2163,75 @@ fn a_design_that_astli_does_not_read_is_refused() {
     }
 }
 
+/// With the reader `astli` an instance is a library cell by the name of an undeclared module, by
+/// an `extern` module and by an entry of `black_boxes`, and what does not fit has its own code.
+#[test]
+fn elaborate_with_astli_binds_library_cells() {
+    use crate::pin_role_users::{lib_set, master, pin};
+    use sc_db::library::PinDirection::{Input, Output};
+    let reg = registry();
+    let dir = tempfile::tempdir().unwrap();
+    let text = "extern module BUF (input logic A, output logic Y);
+module mem #(parameter int unsigned N = 1) (input logic [1:0] A, output logic Y);
+endmodule
+module t (input logic [1:0] a, output logic [2:0] y);
+  INV u_inv (.A(a[0]), .Y(y[0]));
+  BUF u_buf (.A(a[1]), .Y(y[1]));
+  mem #(.N(4)) u_mem (.A(a), .Y(y[2]));
+endmodule
+";
+    let mut c = astli_ctx(&reg, dir.path(), &[("t.sv", text)]);
+    let entry = |module: &str, cell: &str| {
+        let parameters = json!(["N=32'd4"]);
+        json!({"module": module, "parameters": parameters, "cell": cell})
+    };
+    let with = |boxes: &[Value]| json!({"top": ["t"], "black_boxes": boxes});
+    let e = call(&reg, &mut c, "elaborate", with(&[])).unwrap_err();
+    assert_ne!(e.code().as_str(), "RTL0443", "{e:?}");
+
+    let one = |name| master(name, vec![pin("A", Input), pin("Y", Output)]);
+    let sram = vec![pin("A[0]", Input), pin("A[1]", Input), pin("Y", Output)];
+    let libs = lib_set(vec![
+        one("INV"),
+        one("BUF"),
+        one("HARD"),
+        master("SRAM4", sram),
+    ]);
+    let mut t = c.db.begin();
+    t.set_libs(libs).unwrap();
+    let _ = t.commit("libs");
+    let e = call(&reg, &mut c, "elaborate", with(&[])).unwrap_err();
+    assert_eq!(shown(&[e], text)[0].0, "RTL0278");
+    let e = call(&reg, &mut c, "elaborate", with(&[entry("mem", "HARD")])).unwrap_err();
+    let e = [e];
+    let (code, message, at) = shown(&e, text)[0];
+    assert_eq!((code, at), ("RTL0267", "mem"));
+    assert!(message.contains("the pin `A[0]`"), "{message}");
+    let _ = emitted(&mut c);
+
+    let boxes = with(&[entry("mem", "SRAM4"), entry("gone", "SRAM4")]);
+    let out = call(&reg, &mut c, "elaborate", boxes).unwrap();
+    assert_eq!((&out["modules"], &out["instances"]), (&json!(4), &json!(3)));
+    let all = emitted(&mut c);
+    let unused: Vec<&str> = all
+        .iter()
+        .filter(|d| d.code().as_str() == "RTL0268")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(unused.len(), 1, "{all:?}");
+    assert!(unused[0].contains("`gone`"), "{unused:?}");
+    let d = design(&c);
+    let printed = sc_word::print(word_of(&d), &d);
+    for (cell, instance) in [("INV", "u_inv"), ("BUF", "u_buf"), ("SRAM4", "u_mem")] {
+        let inst = format!("inst \"{cell}\" \"{instance}\"");
+        assert!(printed.contains(&inst), "{printed}");
+        assert!(
+            printed.contains(&format!("library \"{cell}\"")),
+            "{printed}"
+        );
+    }
+}
+
 /// A setting that the reader `astli` has no form for stops the run and is named.
 #[test]
 fn a_setting_that_astli_does_not_take_is_refused() {
@@ -2175,8 +2244,6 @@ fn a_setting_that_astli_does_not_take_is_refused() {
         e.message
     };
     let mut c = astli_ctx(&reg, dir.path(), &[("t.sv", text)]);
-    let boxes = json!({"top": ["t"], "black_boxes": [{"module": "t", "cell": "C"}]});
-    assert!(refused(&mut c, boxes).contains("`black_boxes`"));
     for (knob, on, off) in [
         (
             "frontend.compat",
