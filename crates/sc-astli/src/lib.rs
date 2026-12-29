@@ -85,7 +85,8 @@ pub struct Finding {
     pub place: Place,
     /// How much it matters.
     pub severity: Severity,
-    /// The code of `astli`, or one of [`UNDRIVEN`], [`IGNORED`], [`SKIPPED`] and [`UNCLOSED`].
+    /// The code of `astli`, or one of [`UNDRIVEN`], [`DEFAULT`], [`IGNORED`], [`SKIPPED`] and
+    /// [`UNCLOSED`].
     pub code: &'static str,
     /// The message.
     pub message: String,
@@ -93,6 +94,9 @@ pub struct Finding {
 
 /// The code of a finding: bits that are read and that nothing drives.
 pub const UNDRIVEN: &str = "undriven";
+/// The code of a finding: an input port that nothing is connected to reads the default value of
+/// its type.
+pub const DEFAULT: &str = "default-value";
 /// The code of a finding: a part of the sources that has no effect on the logic.
 pub const IGNORED: &str = "ignored";
 /// The code of a finding: a region of a source that is not read ([`Options::translate_off`]).

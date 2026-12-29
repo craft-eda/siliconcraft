@@ -2063,7 +2063,11 @@ endmodule
 fn the_findings_of_astli_are_diagnostics() {
     let reg = registry();
     let dir = tempfile::tempdir().unwrap();
-    let text = "module t (input logic a, output logic y, z);
+    let text = "module leaf (input var bit v, output bit w);
+  assign w = v;
+endmodule
+module t (input logic a, output logic y, z, output bit w);
+  leaf u (.w);
   // synthesis translate_off
   initial $display(\"on\");
   // synthesis translate_on
@@ -2100,13 +2104,18 @@ endmodule
                 "mark"
             ),
             (
+                "RTL0284",
+                "nothing drives the port `v` of `u`; it reads the default value of its type",
+                "leaf u (.w)"
+            ),
+            (
                 "RTL0439",
                 "nothing drives the bits 0 to 0 of `open`",
                 "open"
             ),
         ]
     );
-    assert_eq!(all[3].payload, json!({"astli": "undriven"}));
+    assert_eq!(all[4].payload, json!({"astli": "undriven"}));
     // With both knobs off nothing is said of them, and the text is read.
     for knob in ["frontend.translate_off", "frontend.synthesis_define"] {
         c.env.knobs.insert(knob.into(), KnobValue::Bool(false));

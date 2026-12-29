@@ -127,12 +127,12 @@ downto = { git = "https://github.com/craft-eda/downto", rev = "01a9c3ee862a413e2
 
 # The SystemVerilog frontend library of `sc-astli` (MIT or Apache-2.0), pinned to a rev. See
 # design/frontend-and-synthesis/rtl-frontend.
-astli-ir = { git = "https://github.com/fischeti/astli", rev = "7a09dc7913d5e09b90a7d73c5d5ebb86e418813c" }
-astli-parse = { git = "https://github.com/fischeti/astli", rev = "7a09dc7913d5e09b90a7d73c5d5ebb86e418813c" }
-astli-preproc = { git = "https://github.com/fischeti/astli", rev = "7a09dc7913d5e09b90a7d73c5d5ebb86e418813c" }
-astli-sema = { git = "https://github.com/fischeti/astli", rev = "7a09dc7913d5e09b90a7d73c5d5ebb86e418813c" }
-astli-syntax = { git = "https://github.com/fischeti/astli", rev = "7a09dc7913d5e09b90a7d73c5d5ebb86e418813c" }
-astli-text = { git = "https://github.com/fischeti/astli", rev = "7a09dc7913d5e09b90a7d73c5d5ebb86e418813c" }
+astli-ir = { git = "https://github.com/fischeti/astli", rev = "4a2bb3d476792a637ead60920fb86f2342704993" }
+astli-parse = { git = "https://github.com/fischeti/astli", rev = "4a2bb3d476792a637ead60920fb86f2342704993" }
+astli-preproc = { git = "https://github.com/fischeti/astli", rev = "4a2bb3d476792a637ead60920fb86f2342704993" }
+astli-sema = { git = "https://github.com/fischeti/astli", rev = "4a2bb3d476792a637ead60920fb86f2342704993" }
+astli-syntax = { git = "https://github.com/fischeti/astli", rev = "4a2bb3d476792a637ead60920fb86f2342704993" }
+astli-text = { git = "https://github.com/fischeti/astli", rev = "4a2bb3d476792a637ead60920fb86f2342704993" }
 
 # Native workstation shares the pinned Craft dependency family.
 egui = { version = "0.37", features = ["default_fonts", "serde"] }
