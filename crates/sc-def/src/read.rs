@@ -756,15 +756,20 @@ impl<'a> Reader<'a> {
 
     // ----- statements -----
 
+    /// Gives the text before `at`, which is read, back to `release` once there is a step of it.
+    fn give_back(&mut self, at: usize) {
+        if let Some(release) = self.release
+            && at >= self.released + self.step
+        {
+            release(self.released..at);
+            self.released = at;
+        }
+    }
+
     /// The tokens of a statement up to `;`.
     fn collect(&mut self, k: Tok) -> Result<(Vec<Tok>, Tok), Halt> {
         // The statements before this one are read: their text may go.
-        if let Some(release) = self.release
-            && k.start >= self.released + self.step
-        {
-            release(self.released..k.start);
-            self.released = k.start;
-        }
+        self.give_back(k.start);
         let mut toks = Vec::new();
         loop {
             let t = self.stmt_tok(k)?;
