@@ -22,6 +22,7 @@ use sc_api::diag::{Diagnostic, Location, Severity};
 use sc_db::LibSet;
 use sc_word::{Anchor, OpKind, ValueId, WModuleId, WordIr};
 
+pub use crate::cells::BlackBox;
 use crate::codes::RTL0303;
 use crate::constructs::lookup;
 use crate::exchange::model::{Exchange, Expr, Module, Span};
@@ -61,25 +62,6 @@ pub struct LowerOptions {
     /// The most loop iterations, and the most subroutine calls, that one procedure unrolls
     /// (`frontend.unroll_limit`).
     pub unroll_limit: u64,
-}
-
-/// A module definition of the RTL that stands for a library cell: each module of definition
-/// `module` whose parameters are exactly `parameters`, apart from those named in `ignore`, is
-/// not lowered, and its instances are instances of the library cell `cell`
-/// (`module::black_box_module` has the port rule).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlackBox {
-    /// The name of the module definition.
-    pub module: String,
-    /// Parameter names and values, as the text that slang gives for the value. A module
-    /// matches when it has each of them with that value and no other parameter outside
-    /// `ignore`.
-    pub parameters: Vec<(String, String)>,
-    /// The parameters that do not change what the cell is (a simulation setting), which a
-    /// module may have with any value.
-    pub ignore: Vec<String>,
-    /// The library cell.
-    pub cell: String,
 }
 
 /// The result of lowering.
@@ -252,7 +234,7 @@ pub(crate) fn needed_error(ex: &Exchange, context: &str, name: &str, loc: Locati
     }
 }
 
-/// Which modules are black boxes (by `entry_matches`, the one rule) and which are reached from
+/// Which modules are black boxes (by [`BlackBox::matches`], the one rule) and which are reached from
 /// a top without passing through a black box body: a black box itself is reached, its
 /// children only when something else reaches them. With no top named, every module that is
 /// not a black box is a root.
@@ -260,7 +242,10 @@ pub(crate) fn reach(ex: &Exchange, black_boxes: &[BlackBox]) -> (Vec<bool>, Vec<
     let bb: Vec<bool> = ex
         .modules
         .iter()
-        .map(|m| black_boxes.iter().any(|b| module::entry_matches(m, b)))
+        .map(|m| {
+            let parameters = module::parameters(m);
+            black_boxes.iter().any(|b| b.matches(&m.def, &parameters))
+        })
         .collect();
     let mut live = vec![false; ex.modules.len()];
     let mut todo: Vec<usize> = ex
@@ -295,7 +280,7 @@ pub(crate) fn reach(ex: &Exchange, black_boxes: &[BlackBox]) -> (Vec<bool>, Vec<
 fn classify(ex: &Exchange, black_boxes: &[BlackBox]) -> Vec<Diagnostic> {
     // The body of a black box is never lowered, and neither is a module that only a black box
     // instantiates: it is not part of the design, so its constructs do not matter. A module is
-    // a black box by the rule of the lowering (`entry_matches`); the modules of the design are
+    // a black box by the rule of the lowering (`BlackBox::matches`); the modules of the design are
     // those that a top reaches through modules that are not black boxes. A record belongs to a
     // module when its span is inside the span of the definition; a definition that has a set
     // in the design keeps its records.
