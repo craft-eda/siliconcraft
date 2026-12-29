@@ -184,7 +184,8 @@ pub(crate) fn say(text: &str, d: &Diagnostic) -> String {
     let at = match d.locations.first() {
         Some(Location::Span { file, start, end }) => {
             assert_eq!(file, "t.sv");
-            &text[*start as usize..*end as usize]
+            let at = |offset: u64| usize::try_from(offset).unwrap();
+            &text[at(*start)..at(*end)]
         }
         _ => "-",
     };
