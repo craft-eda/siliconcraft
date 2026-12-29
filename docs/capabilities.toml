@@ -1936,6 +1936,15 @@ status = "planned"
 issues = [227]
 
 [[capability]]
+guide = "routing/post-route-optimisation#setup-repair-after-routing"
+name = "Post-route setup repair"
+need = "Win back the setup slack that routing loses"
+reference = "rsz repair_timing -setup on the routed design"
+status = "done"
+issues = [227]
+note = "`route.repair_setup` runs on the routed design with extracted wires: rounds of the setup repair of `optimize` at the stage `final` (changed cells placed on free sites), ECO routing of the changed nets and extraction. A round is kept only when the route is legal (no open net, no new rule violation), hold stays at or above 0 (or gets no worse when it starts below 0), and the worst setup slack, then the total negative slack, rise; the best state is returned, also when it is the start. A design that meets setup costs one timing update. The corpus flow runs it after the extraction of the routed design and before the antenna repair. Hold repair after routing is not built."
+
+[[capability]]
 guide = "routing/post-route-optimisation#timing-closure-after-routing"
 name = "Post-route timing optimisation"
 need = "Phased post-route sizing and hold"

@@ -80,7 +80,8 @@ The power grid is a floorplan step; its commands are on the [power grid](/design
 4. [Verification](/design/routing/verification/): the external verdicts, the benchmarks and the determinism tests.
 5. [Antenna check](/design/routing/antenna-check/): `route.antenna_check`, the partial net, the ratios and limits, and the differences from the reference checker.
 6. [Antenna repair](/design/routing/antenna-repair/): `route.antenna`, tree cutting with jumpers, the adaptation to ratio rules, and the measurements.
-7. [Extension points](/design/routing/extension-points/): the interfaces that keep other strategies possible and the experiments that compare them.
+7. [Post-route setup repair](/design/routing/post-route-setup-repair/): `route.repair_setup`, the rounds, the rule that keeps a round and the measurements.
+8. [Extension points](/design/routing/extension-points/): the interfaces that keep other strategies possible and the experiments that compare them.
 
 ## Data model
 

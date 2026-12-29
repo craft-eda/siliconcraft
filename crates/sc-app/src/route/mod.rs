@@ -1,4 +1,4 @@
-//! The routing commands: `route.antenna`, `route.antenna_check`, `route.repair_antennas`, `route.check`, `route.detailed`, `route.diodes`, `route.eco`, `route.estimate`, `route.extract`, `route.global`,
+//! The routing commands: `route.antenna`, `route.antenna_check`, `route.repair_antennas`, `route.repair_setup`, `route.check`, `route.detailed`, `route.diodes`, `route.eco`, `route.estimate`, `route.extract`, `route.global`,
 //! `route.pin_access`, `io.write_guides` and `io.read_guides`, and the `groute` extension.
 
 mod anatomy;
@@ -17,6 +17,7 @@ pub mod map;
 mod pin_access;
 mod read_guides;
 pub mod served;
+mod setup_rounds;
 
 pub use antenna_rounds::{
     EcoFigures, EcoStep, RepairAntennasOut, RepairAntennasParams, repair_antennas_with,
@@ -43,4 +44,5 @@ pub(crate) fn add_all(reg: &mut dyn sc_api::command::Registry<sc_kernel::Ctx>) {
     guides::add(reg);
     pin_access::add(reg);
     read_guides::add(reg);
+    setup_rounds::add(reg);
 }

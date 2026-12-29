@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059`, `RTE0079` and `RTE0080` the antenna repair, `RTE0060` to `RTE0062` ECO routing, `RTE0063` to `RTE0073` the antenna diodes. `RTE0030` is retired and never reused.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0038` wrong-way wiring, `RTE0037` and `RTE0039` are retired and never reused, `RTE0040` a clip too large, `RTE0041` the stop of the repair, `RTE0042` the layers of the row detail, `RTE0043` saved rows of the repair, `RTE0045` and `RTE0046` the wire and demand against the usable capacity, `RTE0047` to `RTE0049` the congestion estimator providers, `RTE0050` the reserve asked for on the layer of the pin accesses, `RTE0051` a repair stopped by a cancel, `RTE0052` a guide that does not join the pins of its net, `RTE0055` to `RTE0059`, `RTE0079` and `RTE0080` the antenna repair, `RTE0081` to `RTE0083` the setup repair on the routed design, `RTE0060` to `RTE0062` ECO routing, `RTE0063` to `RTE0073` the antenna diodes. `RTE0030` is retired and never reused.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -133,6 +133,12 @@ pub const LOOPS_LEFT: Code = Code::warning("RTE0078");
 pub const ANTENNA_HOLD_RELEASED: Code = Code::note("RTE0079");
 /// A round of the antenna repair with hops against other wiring ran again with legal hops only.
 pub const ANTENNA_FALLBACK: Code = Code::note("RTE0080");
+/// The rounds of `route.repair_setup` ended: the stop, the rounds and the figures.
+pub const SETUP_ROUNDS: Code = Code::note("RTE0081");
+/// A round of `route.repair_setup` was taken back, with its cause.
+pub const SETUP_ROUND_BACK: Code = Code::warning("RTE0082");
+/// A bad parameter of `route.repair_setup`.
+pub const SETUP_ROUNDS_PARAM: Code = Code::error("RTE0083");
 /// `route.eco` on a design with no regular wiring.
 pub const ECO_NO_WIRING: Code = Code::error("RTE0060");
 /// `route.eco` on wiring it cannot read as the metal of a net.
@@ -358,6 +364,21 @@ pub const CODES: &[CodeInfo] = &[
         code: ANTENNA_FALLBACK,
         summary: "antenna repair round runs again with legal hops only",
         explanation: "A round of `route.repair_antennas` that made hops against the wiring of other nets could not stay: the ECO refused the wiring (`RTE0060`, `RTE0061` or no global route), the round was stalled or rejected, or a hold of a hop of this round failed with no release left. The round is taken back and runs again, and so do the rounds after it, with the hops that break no rule only; the hops of the rounds kept before stay held. The message gives the round and the cause. Severity: note.",
+    },
+    CodeInfo {
+        code: SETUP_ROUNDS,
+        summary: "the rounds of the setup repair on the routed design ended",
+        explanation: "The rounds of `route.repair_setup` ended. The message gives the stop (`met`: the design meets setup at the start, nothing ran; `no_fix`: a round changed no cell; `stalled`: a round did not raise the worst setup slack and the total negative slack, and is taken back; `rejected`: a round left a net open, more rule violations than the state it started from, or hold below its floor (0 for a start at or above 0, else the start), and is taken back; `rounds`: `max_rounds` rounds were kept) and the worst setup slack, the total negative slack and the worst hold slack at the start and at the end, all read on the extracted wires. Severity: note.",
+    },
+    CodeInfo {
+        code: SETUP_ROUND_BACK,
+        summary: "a round of the setup repair was taken back",
+        explanation: "A round of `route.repair_setup` (setup repair, placement of the changed cells, ECO routing, extraction) was undone completely because it did not give a better state than the one it started from: it left a net open, left more rule violations, left hold below its floor (0 for a start at or above 0, else the start), or did not raise the worst setup slack or the total negative slack. The message gives the round and the cause. The design is the state before the round. Severity: warning.",
+    },
+    CodeInfo {
+        code: SETUP_ROUNDS_PARAM,
+        summary: "bad parameter of the setup repair on the routed design",
+        explanation: "`max_rounds` of `route.repair_setup` is below 1. Severity: error.",
     },
     CodeInfo {
         code: LOOPS_LEFT,

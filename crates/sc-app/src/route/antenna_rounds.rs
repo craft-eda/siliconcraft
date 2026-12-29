@@ -201,14 +201,14 @@ impl RepairAntennasOut {
 struct RepairAntennasCmd;
 
 /// The figures of the design that a round changes.
-struct Totals {
-    wire_dbu: u64,
-    vias: u64,
-    cells: u64,
-    area_um2: f64,
+pub(super) struct Totals {
+    pub wire_dbu: u64,
+    pub vias: u64,
+    pub cells: u64,
+    pub area_um2: f64,
 }
 
-fn totals(d: &Design, libs: &LibSet) -> Totals {
+pub(super) fn totals(d: &Design, libs: &LibSet) -> Totals {
     let s = &d.segs;
     let wire_dbu = (0..s.len())
         .filter(|&r| {
@@ -452,7 +452,7 @@ pub struct EcoFigures {
 pub type EcoStep<'a> = dyn FnMut(&mut Ctx, u64, &[HeldHops]) -> Result<EcoFigures, Diagnostic> + 'a;
 
 /// The ECO of the command: `route.eco` with the hops held.
-fn route_eco_step(
+pub(super) fn route_eco_step(
     ctx: &mut Ctx,
     allowed: u64,
     hops: &[HeldHops],
@@ -821,7 +821,7 @@ fn pass(
 
 /// True for the errors of an ECO that cannot start on this wiring: the design has no global
 /// route, no regular wiring, or wiring that is no metal of the router.
-fn is_eco_refusal(e: &Diagnostic) -> bool {
+pub(super) fn is_eco_refusal(e: &Diagnostic) -> bool {
     [ECO_NO_WIRING, ECO_BAD_WIRING, NO_GUIDES]
         .iter()
         .any(|c| e.code().as_str() == c.as_str())

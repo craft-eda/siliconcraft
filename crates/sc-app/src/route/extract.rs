@@ -141,7 +141,7 @@ fn terms_text(design: &sc_db::Design, terms: &[(sc_core::id::NetId, sc_extract::
     text
 }
 
-struct ExtractCmd;
+pub(super) struct ExtractCmd;
 
 impl Command<Ctx> for ExtractCmd {
     type Params = ExtractParams;

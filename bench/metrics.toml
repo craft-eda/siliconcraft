@@ -19687,3 +19687,85 @@ label = "extract: capacitance to ground in fF"
 unit = ""
 digits = 0
 better = "none"
+
+[[metric]]
+key = "setup_repair.rounds"
+stage = "routing"
+label = "setup repair on the routed design: rounds run"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "setup_repair.rounds_kept"
+stage = "routing"
+label = "setup repair on the routed design: rounds kept"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "setup_repair.area_um2_before"
+stage = "routing"
+label = "setup repair on the routed design: cell area, um2 before"
+unit = ""
+digits = 2
+better = "none"
+
+[[metric]]
+key = "setup_repair.area_um2_after"
+stage = "routing"
+label = "setup repair on the routed design: cell area, um2 after"
+unit = ""
+digits = 2
+better = "none"
+
+[[metric]]
+key = "setup_repair.wns_before"
+stage = "routing"
+label = "setup repair on the routed design: setup wns before, extracted wires"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "setup_repair.wns_after"
+stage = "routing"
+label = "setup repair on the routed design: setup wns after, extracted wires"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "setup_repair.before.*"
+stage = "routing"
+label = "setup repair on the routed design: figures before"
+unit = ""
+digits = 1
+better = "none"
+
+[[metric]]
+key = "setup_repair.after.*"
+stage = "routing"
+label = "setup repair on the routed design: figures after"
+unit = ""
+digits = 1
+better = "none"
+
+[[metric]]
+key = "setup_repair.rounds.*.after.*"
+stage = "routing"
+label = "setup repair on the routed design: figures after a round"
+unit = ""
+digits = 1
+better = "none"
+
+[[metric]]
+key = "setup_repair.rounds.*.*"
+stage = "routing"
+label = "setup repair on the routed design: figures of a round"
+unit = ""
+digits = 1
+better = "none"

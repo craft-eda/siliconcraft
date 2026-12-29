@@ -106,6 +106,7 @@ mod route_map;
 mod route_pin_access;
 mod route_read_guides;
 mod route_repair_antennas;
+mod route_repair_setup;
 mod route_rows;
 mod rtl_library_cell;
 mod runner;

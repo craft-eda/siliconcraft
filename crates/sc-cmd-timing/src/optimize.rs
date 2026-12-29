@@ -427,6 +427,79 @@ optimize -phases hold -label optimize
     ),
 ];
 
+/// The phases `optimize` opens only in some runs, for a command that runs it inside its own
+/// (`route.repair_setup`).
+pub const OPTIONAL_PHASES: &[&str] = &[
+    "unbuffer",
+    "trees",
+    "restructure",
+    "bounds",
+    "grow",
+    "import",
+    "cover",
+    "check",
+    "splice",
+    "rebuffer",
+    "read",
+    "plan",
+    "strip",
+    "remove",
+    "verify",
+    "commit",
+    "classify",
+    "design_rules",
+    "setup",
+    "hold",
+    "repair",
+    "build",
+    "timing",
+    "update",
+    "paths",
+    "stages",
+    "rewrite",
+    "resolve",
+    "edit",
+    "sync",
+    "undo",
+    "legalize",
+    "rules",
+    "clamp",
+    "recovery",
+    "recover",
+    "size_setup",
+    "size_band",
+    "size_read",
+    "size_cones",
+    "candidates",
+    "judge",
+    "order",
+    "cone",
+    "foresee",
+    "around",
+    "place",
+];
+
+/// The setup repair of the last step: `optimize` at the stage `final` with the phase `setup`
+/// and `legalize_changed`, the cells it changes placed on free sites. It runs on the committed
+/// placement and the timer the knobs `timing.*` and `wire.*` give, and is undone as a whole on
+/// an error.
+///
+/// # Errors
+/// Those of `optimize`.
+pub fn run_setup_final(ctx: &mut Ctx) -> Result<(), Diagnostic> {
+    OptimizeCmd
+        .run(
+            ctx,
+            OptimizeParams {
+                stage: Stage::Final,
+                phases: Some(vec![Phase::Setup]),
+                legalize_changed: true,
+                ..OptimizeParams::default()
+            },
+        )
+        .map(|_| ())
+}
+
 struct OptimizeCmd;
 
 impl Command<Ctx> for OptimizeCmd {
@@ -487,11 +560,7 @@ impl Command<Ctx> for OptimizeCmd {
             "OPT0270", "OPT0271", "OPT0272", "OPT0273", "OPT0274", "OPT0275", "OPT0276", "OPT0277", "OPT0278", "OPT0279",
         ])
         .with_phases(&[])
-        .with_optional_phases(&[
-            "unbuffer", "trees", "restructure", "bounds", "grow", "import", "cover", "check", "splice", "rebuffer", "read", "plan", "strip", "remove", "verify", "commit", "classify", "design_rules", "setup", "hold", "repair", "build", "timing", "update", "paths", "stages",
-            "rewrite", "resolve", "edit", "sync", "undo", "legalize", "rules", "clamp",
-            "recovery", "recover", "size_setup", "size_band", "size_read", "size_cones", "candidates", "judge", "order", "cone", "foresee", "around", "place",
-        ])
+        .with_optional_phases(OPTIONAL_PHASES)
         .with_progress(&[("repair", "rounds"), ("trees", "nets")])
         .with_cancellable(true)
         .with_undoable(true)

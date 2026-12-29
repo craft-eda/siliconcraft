@@ -473,7 +473,7 @@ fn setup_phases(step: &str, sets: &[String]) -> Vec<&'static str> {
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires, and so do the timing weights of legalisation and
 /// detailed placement (`place.lg.timing`, `place.dp.timing`).
-const TIMED_STEPS: [&str; 19] = [
+const TIMED_STEPS: [&str; 20] = [
     "legalize",
     "detailed",
     "timing_gp",
@@ -482,6 +482,7 @@ const TIMED_STEPS: [&str; 19] = [
     "timing_hold",
     "io_latency",
     "timing_pre_antenna",
+    "setup_repair",
     "timing_route",
     "timing_shift",
     "power",
@@ -601,11 +602,21 @@ const ROUTE_STEPS: [(&str, &str); 7] = [
 /// `antenna_repair` (`route.repair_antennas`: rounds of jumpers, diodes and ECO routing until no
 /// violation is left, at most [`ANTENNA_ROUNDS`] rounds, a round that is no better taken back).
 /// The antenna check after the routed DEF then reports the repaired layout.
-const ANTENNA_REPAIR_STEPS: [(&str, &str); 3] = [
+///
+/// `setup_repair` (`route.repair_setup`) comes between the two: rounds of setup repair, ECO routing
+/// and extraction on the routed design, at most [`SETUP_ROUNDS`], a round that is no better taken
+/// back. It reads the extraction of `extract_pre_antenna`, and the antenna repair that follows
+/// keeps its gain (the report `timing_route` after it reads the repaired wires).
+const ANTENNA_REPAIR_STEPS: [(&str, &str); 4] = [
     ("extract_pre_antenna", "route.extract"),
     ("timing_pre_antenna", "timing.report"),
+    ("setup_repair", "route.repair_setup"),
     ("antenna_repair", "route.repair_antennas"),
 ];
+
+/// The most rounds of `setup_repair`. A choice of the corpus harness: the measured rounds of
+/// sky130 designs gain in the first two and the third is kept in about half of them.
+const SETUP_ROUNDS: u32 = 3;
 
 /// The most rounds of `antenna_repair`. A choice of the corpus harness, not a published value:
 /// a layout of the corpus is clean after two rounds, the rest is a margin.
@@ -2687,7 +2698,7 @@ fn back_steps_with(
         if FILL_STEPS.iter().any(|(p, _)| *p == path) && tap.fill_masters.is_empty() {
             continue;
         }
-        if command == "route.extract" && fp.rcx_rules.is_none() {
+        if matches!(command, "route.extract" | "route.repair_setup") && fp.rcx_rules.is_none() {
             continue;
         }
         if command == "io.write_gds" && tap.gds_params().is_err() {
@@ -2877,6 +2888,9 @@ fn back_steps_with(
                 })
             }
             "power.report" if is_rtl_power(path) => serde_json::json!({"per_instance": false}),
+            "route.repair_setup" => serde_json::json!({
+                "rules": fp.rcx_rules, "max_rounds": SETUP_ROUNDS
+            }),
             "route.repair_antennas" => serde_json::json!({
                 "require": "report", "max_rounds": ANTENNA_ROUNDS,
                 "reach_um": ANTENNA_REACH_UM, "fillers": "refuse"
@@ -2900,7 +2914,8 @@ fn back_steps_with(
                     "\"timing.clocks\" = \"propagated\", ".to_owned()
                 }
                 // With a clock tree only: without one the clocks are ideal.
-                "timing_pre_antenna" | "timing_route" | "power" | "timing_shift"
+                "timing_pre_antenna" | "setup_repair" | "timing_route" | "power"
+                | "timing_shift"
                     if cts.is_some() =>
                 {
                     "\"timing.clocks\" = \"propagated\", ".to_owned()
@@ -6095,6 +6110,49 @@ mod tests {
         t["step"].as_array().unwrap().clone()
     }
 
+    /// The setup repair of the routed design is a step of the flow when the kit has extraction
+    /// rules, with the rules file of the extraction, and it is left out without them.
+    #[test]
+    fn the_setup_repair_takes_the_extraction_rules_of_the_kit() {
+        let mut fp = FloorplanRecord::new(
+            "unithd",
+            0.6,
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        let g = grid();
+        let run = |fp: &FloorplanRecord| {
+            let text = back_steps(
+                Path::new("/x/s.sdc"),
+                fp,
+                &tap(),
+                Some(&cts_data()),
+                Some(&g),
+            )
+            .unwrap();
+            let t: toml::Value = toml::from_str(&text).unwrap();
+            t["step"].as_array().unwrap().clone()
+        };
+        assert!(
+            run(&fp)
+                .iter()
+                .all(|s| s["path"].as_str() != Some("setup_repair"))
+        );
+        fp.rcx_rules = Some(PathBuf::from("/x/rules.rules"));
+        let steps = run(&fp);
+        let s = steps
+            .iter()
+            .find(|s| s["path"].as_str() == Some("setup_repair"))
+            .unwrap();
+        assert_eq!(s["command"].as_str(), Some("route.repair_setup"));
+        assert_eq!(s["params"]["rules"].as_str(), Some("/x/rules.rules"));
+        assert_eq!(s["params"]["max_rounds"].as_integer(), Some(3));
+    }
+
     /// The checks of the flow carry the routing layers of the kit, so the wire ratio is counted
     /// against the capacity `route.global` works on; a kit without routing data has none.
     #[test]
@@ -6374,7 +6432,7 @@ mod tests {
     #[test]
     fn the_clock_tree_steps_follow_detailed_placement_and_precede_the_final_check() {
         let with = steps(true, true);
-        assert_eq!(with.len(), steps(true, false).len() + 11);
+        assert_eq!(with.len(), steps(true, false).len() + 12);
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
@@ -8033,6 +8091,7 @@ mod tests {
                 "droute",
                 "extract_pre_antenna",
                 "timing_pre_antenna",
+                "setup_repair",
                 "antenna_repair",
                 "fill",
                 "routed_def",
@@ -8087,7 +8146,8 @@ mod tests {
         // of the routed design before it.
         assert_eq!(at("extract_pre_antenna"), at("droute") + 1);
         assert_eq!(at("timing_pre_antenna"), at("extract_pre_antenna") + 1);
-        assert_eq!(at("antenna_repair"), at("timing_pre_antenna") + 1);
+        assert_eq!(at("setup_repair"), at("timing_pre_antenna") + 1);
+        assert_eq!(at("antenna_repair"), at("setup_repair") + 1);
         assert_eq!(at("fill"), at("antenna_repair") + 1);
         assert_eq!(at("routed_def"), at("fill") + 1);
         assert_eq!(at("fill_check"), at("timing_route") + 1);
@@ -8153,6 +8213,7 @@ mod tests {
                 "routed_def",
                 "antenna",
                 "antenna_repair",
+                "setup_repair",
                 "timing_pre_antenna",
             ]
             .contains(&s["path"].as_str().unwrap())

@@ -26,7 +26,7 @@ pub use buffer::{
     BufferCmd, BufferParams, LogicalTreesCmd, LogicalTreesParams, run_buffer_trial,
     run_logical_trees,
 };
-pub use optimize::phase_passes;
+pub use optimize::{OPTIONAL_PHASES as OPTIMIZE_PHASES, phase_passes, run_setup_final};
 pub use remap_timing::{RemapTimingCmd, RemapTimingParams, run_pass_on as run_remap_timing};
 pub use sc_opt::buffering::BufferOut;
 pub use sc_opt::buffering::{
