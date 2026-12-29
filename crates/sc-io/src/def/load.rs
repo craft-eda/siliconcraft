@@ -923,6 +923,8 @@ impl Loader<'_> {
         reason = "one pass over the sections of the file"
     )]
     fn build(&mut self, plan: &Plan, txn: &mut Txn<'_>) -> Step<DefSummary> {
+        // The read makes the whole netlist: its calls are counted, not logged one by one.
+        txn.bulk();
         let def = self.def;
         let libs = self.libs.clone();
         let top = txn.add_module(&def.design.value);
@@ -1530,6 +1532,13 @@ pub(in crate::def) mod tests {
             }
         );
         assert!(diags.iter().all(|d| d.severity() != Severity::Error));
+        // A read that makes the netlist counts its netlist calls: the group marks the whole
+        // netlist changed.
+        let ops = &db.history().last().unwrap().ops;
+        assert!(
+            matches!(ops.last(), Some(sc_db::Op::Bulk(b)) if b.insts == 2 && b.nets == 3),
+            "{ops:?}"
+        );
         let d = db.snapshot().design;
         let top = d.top.unwrap();
         assert_eq!(db.name(*d.modules.name.get(top.raw())), "top");
