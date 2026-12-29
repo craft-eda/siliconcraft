@@ -1060,6 +1060,15 @@ fn the_depth_cap_fits_the_default_test_stack_and_has_its_own_code() {
     assert!(!is(d, &EQV0101));
 }
 
+/// A type without a fixed size has no constant number of bits (20.6.2).
+#[test]
+fn bits_of_a_type_without_a_fixed_size_is_refused() {
+    let h = run_bytes("expr_bits_dyn", &fixture("expr_bits_dyn"));
+    for out in ["o_queue", "o_dyn", "o_str"] {
+        assert!(is(h.err(out), &EQV0111), "{out}: {:?}", h.err(out));
+    }
+}
+
 #[test]
 fn a_broken_sizing_invariant_is_eqv0139() {
     let mut v: J = serde_json::from_slice(&augmented("expr_ops", &Aug::full())).unwrap();

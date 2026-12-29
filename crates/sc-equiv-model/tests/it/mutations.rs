@@ -515,7 +515,8 @@ fn place(m: Mutation) -> Place {
         | Mutation::StreamFillsLeft
         | Mutation::IfaceArrayFromRight
         | Mutation::ConversionKeepsDrive
-        | Mutation::EdgeIgnoresMember => Place::Mapping,
+        | Mutation::EdgeIgnoresMember
+        | Mutation::BitsOfOneElement => Place::Mapping,
     }
 }
 
@@ -703,6 +704,10 @@ const MAPPING_LEVEL: &[(Mutation, &str)] = &[
         Mutation::EdgeIgnoresMember,
         "mutation_edge_ignores_member_is_caught",
     ),
+    (
+        Mutation::BitsOfOneElement,
+        "mutation_bits_of_one_element_is_caught",
+    ),
 ];
 
 /// Requires that the check of the table fails under one mutation.
@@ -854,7 +859,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 54, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 55, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");

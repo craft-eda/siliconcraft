@@ -136,6 +136,8 @@ pub enum Mutation {
     ConversionKeepsDrive,
     /// The reset test of a clocked block and the edge of its event list agree when they name the same variable, whatever member of it. Mapping level.
     EdgeIgnoresMember,
+    /// `$bits` of an array gives the bits of one element. Mapping level.
+    BitsOfOneElement,
 }
 
 /// The rule set the blasters apply.

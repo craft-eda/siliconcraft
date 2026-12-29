@@ -67,7 +67,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("ExpressionKind", "bit select and packed element select, 11.5.1"; "ElementSelect");
     Supported("ExpressionKind", "part select, 11.5.1"; "RangeSelect");
     Supported("ExpressionKind", "member of a packed struct or union"; "MemberAccess");
-    Ignored("ExpressionKind", "a data type as an operand, as in `$bits(type)`, 20.6.2; slang has folded the call to a constant and no rule reads the operand"; "DataType");
+    Ignored("ExpressionKind", "a data type as an operand, as in `$bits(type)`, 20.6.2; only its type is read"; "DataType");
     Supported("ExpressionKind", "$countones, $onehot, $onehot0, $signed, $unsigned"; "Call");
     Supported("ExpressionKind", "assignment pattern of a packed struct, a packed array or an unpacked array, 10.9; a constant pattern by its value"; "SimpleAssignmentPattern", "StructuredAssignmentPattern", "ReplicatedAssignmentPattern");
     Supported("ExpressionKind", "size, sign and state conversion, 11.8.2, 11.8.3, 6.24.1"; "Conversion");
@@ -116,7 +116,7 @@ pub const SUPPORTED: &[Construct] = sc_api::construct_table! {
     Supported("SystemSubroutine", "at most one 1 bit, an x bit gives x"; "$onehot0");
     Supported("SystemSubroutine", "signed view of the same bits, 11.7"; "$signed");
     Supported("SystemSubroutine", "unsigned view of the same bits, 11.7"; "$unsigned");
-    Supported("SystemSubroutine", "bit width of a type or expression; the constant slang evaluated, 20.6.2"; "$bits");
+    Supported("SystemSubroutine", "bit width of a type or expression; the constant slang evaluated, else the width of the type; a type without a fixed size is refused, 20.6.2"; "$bits");
     Supported("SystemSubroutine", "ceiling of the base 2 logarithm of a constant; the constant slang evaluated, 20.8.1"; "$clog2");
     Supported("SystemSubroutine", "array query functions of a fixed type; the constant slang evaluated, 20.7"; "$size", "$high", "$low", "$left", "$right");
     Supported("SymbolKind", "a type: width, sign and state come from it"; "ScalarType", "PredefinedIntegerType", "PackedArrayType", "EnumType", "TypeAlias", "PackedStructType", "PackedUnionType", "UnpackedStructType");
@@ -1039,6 +1039,10 @@ impl<'a> ExprCtx<'a> {
                 // A call that slang evaluated (`$clog2(N)`) is a constant: its arguments are not
                 // read.
                 "Call" if matches!(x.get("constant"), Some(Value::Const(_))) => continue,
+                // `$bits` is a constant of the type of its argument (20.6.2), which is not read.
+                "Call" if matches!(x.get("subroutine"), Some(Value::Str(s)) if s == "$bits") => {
+                    continue;
+                }
                 "HierarchicalValue" | "Call" | "Assignment" => return (false, known),
                 _ => {}
             }
@@ -2370,6 +2374,15 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
                 ctx.constant(bits)
             }
             _ => {
+                // The width follows from the type of the argument alone; a type of no fixed size
+                // has none here (20.6.2).
+                if name == "$bits"
+                    && let [arg] = call_args(ast, e)?.as_slice()
+                {
+                    let of = ctx.type_of(arg)?;
+                    let bits = bits_of(ctx.rules, &of);
+                    return ctx.constant(Bits4::from_u64(ty.width, bits));
+                }
                 // `$clog2` of a function argument that is a constant at the call, or of an
                 // expression of constants that slang leaves to the reader.
                 if name == "$clog2"
@@ -2420,6 +2433,20 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
             "a system function the mapping does not read",
         )),
     }
+}
+
+/// The value of `$bits` of an expression or type (IEEE 1800-2023 20.6.2): the number of bits of the
+/// type, where a 4-state bit counts as one.
+#[cfg_attr(
+    not(feature = "mutation-controls"),
+    allow(unused_variables, reason = "the seeded fault reads the rules")
+)]
+fn bits_of(rules: Rules, ty: &TypeInfo) -> u64 {
+    #[cfg(feature = "mutation-controls")]
+    if rules.mutation() == Some(sc_equiv_model::rules::Mutation::BitsOfOneElement) {
+        return u64::from(ty.dim.elem);
+    }
+    u64::from(ty.width)
 }
 
 /// The value of the argument `arg` of a system function if it is a constant: one that slang wrote,

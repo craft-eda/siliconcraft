@@ -13,7 +13,7 @@
 
 use sc_api::diag::Code;
 use sc_equiv_model::ir::{Dir, Model, Op, SigId};
-use sc_equiv_model::rules::Rules;
+use sc_equiv_model::rules::{Mutation, Rules};
 use sc_equiv_model::verify::{Limits, verify_with};
 use sc_equiv_rtl::codes::{EQV0101, EQV0122, EQV0134, EQV0157};
 
@@ -296,6 +296,23 @@ fn a_default_that_one_value_takes_stays_a_latch() {
 #[test]
 fn clog2_of_an_expression_of_parameters_is_its_constant() {
     assert_eq!(table("expr_clog2_const", &Rules::exact()), Ok(128));
+}
+
+/// `$bits` in the condition of a loop, which slang does not evaluate, is the width of the type
+/// (20.6.2).
+#[test]
+fn bits_that_slang_did_not_evaluate_is_the_width_of_the_type() {
+    assert_eq!(table("comb_bits_loop", &Rules::exact()), Ok(512));
+}
+
+#[test]
+fn mutation_bits_of_one_element_is_caught() {
+    let e = table(
+        "comb_bits_loop",
+        &Rules::mutated(Mutation::BitsOfOneElement),
+    )
+    .unwrap_err();
+    assert!(e.starts_with("y_"), "{e}");
 }
 
 #[test]

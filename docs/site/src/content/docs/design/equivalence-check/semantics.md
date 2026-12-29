@@ -202,3 +202,4 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `ConversionKeepsDrive` (mapping) | A two-state variable carries the missing drive of an undriven net that is converted to it. | mapping-level: `mutation_conversion_keeps_drive_is_caught` in `sc-equiv-rtl` |
 | `IfaceArrayFromRight` (mapping) | The elements of an array of interfaces are matched with those of the port, or with the instances of an array, from the right. | mapping-level: `mutation_iface_array_from_right_is_caught` in `sc-equiv-rtl` |
 | `EdgeIgnoresMember` (mapping) | The reset test and the edge of the event list agree when they name the same variable, whatever member of it. | mapping-level: `mutation_edge_ignores_member_is_caught` in `sc-equiv-rtl` |
+| `BitsOfOneElement` (mapping) | `$bits` of an array gives the bits of one element. | mapping-level: `mutation_bits_of_one_element_is_caught` in `sc-equiv-rtl` |
