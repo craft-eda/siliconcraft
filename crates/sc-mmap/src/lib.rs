@@ -16,7 +16,7 @@
 //!   another file is renamed over the path.
 //! - [`Mapped::written`] maps an unlinked temporary file in a scratch directory that
 //!   this process filled itself, such as the text of a compressed input. As with a
-//!   copy, no other process can reach it.
+//!   copy, no other process can reach it. [`Spill`] is the same file written over time.
 //!
 //! # Caller contract for owned files
 //!
@@ -237,17 +237,9 @@ impl Mapped {
         scratch: &Path,
         fill: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     ) -> io::Result<Mapped> {
-        let mut unlinked = tempfile::tempfile_in(scratch)?;
-        {
-            let mut w = io::BufWriter::with_capacity(1 << 20, &mut unlinked);
-            fill(&mut w)?;
-            w.flush()?;
-        }
-        let map = map(Source::Private(&unlinked))?;
-        Ok(Mapped {
-            map,
-            _copy: Some(unlinked),
-        })
+        let mut spill = Spill::new(scratch)?;
+        fill(&mut spill)?;
+        spill.map()
     }
 
     /// The file bytes. Non-empty data starts on a page boundary.
@@ -285,6 +277,55 @@ impl Mapped {
             return Ok(());
         }
         release(map, range.start, end - range.start)
+    }
+}
+
+/// An unlinked file in a scratch directory that this process writes over time and then maps,
+/// as [`Mapped::written`] does: bytes that need not stay in memory until they are read again.
+#[derive(Debug)]
+pub struct Spill {
+    w: io::BufWriter<File>,
+}
+
+impl Spill {
+    /// Starts an empty file in `scratch`.
+    ///
+    /// # Errors
+    /// Fails when the file cannot be made.
+    pub fn new(scratch: &Path) -> io::Result<Spill> {
+        Ok(Spill {
+            w: io::BufWriter::with_capacity(1 << 20, tempfile::tempfile_in(scratch)?),
+        })
+    }
+
+    /// Maps what was written.
+    ///
+    /// # Errors
+    /// Fails when the bytes cannot be written out or mapped.
+    pub fn map(self) -> io::Result<Mapped> {
+        let file = self
+            .w
+            .into_inner()
+            .map_err(io::IntoInnerError::into_error)?;
+        let map = map(Source::Private(&file))?;
+        Ok(Mapped {
+            map,
+            _copy: Some(file),
+        })
+    }
+}
+
+impl Write for Spill {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.w.write(buf)
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        self.w.write_all(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.w.flush()
     }
 }
 
