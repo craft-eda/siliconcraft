@@ -42,7 +42,9 @@ use sc_synth::adders::pick;
 use sc_synth::codes::{
     SYN1402, SYN1403, SYN1404, SYN1406, SYN1407, SYN1408, SYN1409, SYN1410, SYN1411, SYN1412,
 };
-use sc_synth::datapath::{AdderSite, Pick, Skip, adder_sites, rebuild};
+use sc_synth::datapath::{
+    AdderSite, Pick, RebuildFaults, SiteRules, Skip, Skipped, adder_sites_with, rebuild_with,
+};
 use sc_synth::prefix::{AdderArch, PrefixGraph};
 use sc_synth::{BitSubject, DatapathKnobs, DontUse, FS_INF, Fs, MapKnobs, MatchLib, SynthKnobs};
 use sc_timing::{TimingKnobs, WireKnobs};
@@ -76,6 +78,12 @@ pub struct DatapathOut {
     pub distinct: u64,
     /// The regions left as lowered, by reason.
     pub skipped: BTreeMap<String, u64>,
+    /// The sites with an operand position that has no role, read with a constant 0 there
+    /// (`datapath.pruned_operands`).
+    pub pruned_sites: u64,
+    /// The sites that share gates with other adder regions: their gates read gates of those
+    /// regions, or gates of those regions read theirs (`datapath.shared_gates`).
+    pub shared_sites: u64,
     /// The regions of each architecture family after the step.
     pub by_family: BTreeMap<String, u64>,
     /// The gates the new adders hold.
@@ -149,6 +157,19 @@ pub struct RegionReport {
     pub status: String,
     /// The reason of a skipped region (the reasons of `SYN1402`).
     pub skip: Option<String>,
+    /// What the reader found in a skipped region: the operand positions with a role, or the
+    /// gates that break the boundary.
+    pub skip_detail: Option<String>,
+    /// The gates of the Bit IR that carry the tag of the region before the step (`null` for a
+    /// skipped region whose roles do not read as an adder).
+    pub gates: Option<u64>,
+    /// The operand positions with no role, read as the constant 0.
+    pub pruned_operands: u32,
+    /// The gates of other adder regions that the gates of the region read.
+    pub foreign_gates: u64,
+    /// The gates of the region that gates of other adder regions read, with the gates below
+    /// them.
+    pub lent_gates: u64,
     /// The architecture the region had.
     pub base: Option<String>,
     /// The architecture the region has after the step.
@@ -347,7 +368,7 @@ fn controls(
     knobs: &DatapathKnobs,
     design: &sc_db::Design,
     sites: &[AdderSite],
-    skipped: &[(DpRegionId, Skip)],
+    skipped: &[Skipped],
 ) -> Result<Controls, Diagnostic> {
     let mut c = Controls::default();
     if knobs.force.is_empty() && knobs.exclude.is_empty() {
@@ -360,7 +381,7 @@ fn controls(
         .collect();
     let skip_of: BTreeMap<String, Skip> = skipped
         .iter()
-        .map(|&(r, why)| (region_name(design, r), why))
+        .map(|s| (region_name(design, s.region), s.why))
         .collect();
     let find = |entry: &str, name: &str| -> Result<usize, Diagnostic> {
         if let Some(&k) = site_of.get(name) {
@@ -926,11 +947,21 @@ impl Datapath<'_> {
             Err(diags) => return Err(fail_in(env, diags, "reading the usable library")),
         };
         let is_add = |r: DpRegionId| is_adder(&design.dp_regions, r);
-        let (sites, skipped) = adder_sites(bit, &is_add);
+        let rules = SiteRules {
+            pruned_operands: knobs.pruned_operands,
+            pruned_packed: faults.pruned_packed,
+            shared_gates: knobs.shared_gates,
+        };
+        let (sites, skipped) = adder_sites_with(bit, &is_add, rules);
+        out.pruned_sites = sites.iter().filter(|s| s.pruned > 0).count() as u64;
+        out.shared_sites = sites
+            .iter()
+            .filter(|s| s.lent > 0 || !s.foreign.is_empty())
+            .count() as u64;
         out.regions = (sites.len() + skipped.len()) as u64;
         out.sites = sites.len() as u64;
         for why in Skip::ALL {
-            let n = skipped.iter().filter(|s| s.1 == why).count() as u64;
+            let n = skipped.iter().filter(|s| s.why == why).count() as u64;
             if n > 0 {
                 out.skipped.insert(why.name().to_owned(), n);
             }
@@ -954,14 +985,20 @@ impl Datapath<'_> {
         let rec_width = |r: DpRegionId| design.dp_regions.record(r).map_or(0, |x| x.width);
         let skipped_reports: Vec<(DpRegionId, RegionReport)> = skipped
             .iter()
-            .map(|&(r, why)| {
+            .map(|s| {
+                let r = s.region;
                 (
                     r,
                     RegionReport {
                         region: region_name(design, r),
                         width: rec_width(r),
                         status: "skipped".to_owned(),
-                        skip: Some(why.name().to_owned()),
+                        skip: Some(s.why.name().to_owned()),
+                        skip_detail: Some(s.detail.clone()),
+                        gates: (s.gates > 0 || s.why == Skip::NoGates).then_some(s.gates),
+                        pruned_operands: 0,
+                        foreign_gates: 0,
+                        lent_gates: 0,
                         base: None,
                         chosen: None,
                         candidates: Vec::new(),
@@ -1240,9 +1277,16 @@ impl Datapath<'_> {
                 // The rank of a region alone does not see what the flow does with a slow
                 // chain, so a serial adder that saves little area is not worth its slack.
                 // The area test comes first: a region it refuses is not counted as held.
+                // The adder the region has shares gates with other regions, and its rank is
+                // that of the whole adder: the region gives up its own share of it.
+                let share = if plain[k] == base[k] && !faults.shared_full_area {
+                    sites[k].own_share()
+                } else {
+                    1.0
+                };
                 if !faults.serial_any_gain
                     && rank_at(k, plain[k])
-                        .is_some_and(|o| !serial_saves(rank.1, o.1, knobs.serial_min_gain))
+                        .is_some_and(|o| !serial_saves(rank.1, o.1 * share, knobs.serial_min_gain))
                 {
                     small += 1;
                     if back_cost > 0 {
@@ -1320,7 +1364,11 @@ impl Datapath<'_> {
         if !picks.is_empty() {
             let _rebuild = env.live.phase("rebuild");
             let mut ir = bit.clone();
-            rebuilt = rebuild(&mut ir, &sites, &picks, seed, self_check)?;
+            let rf = RebuildFaults {
+                kill_lent: faults.shared_killed,
+                blind_check: faults.shared_check_blind,
+            };
+            rebuilt = rebuild_with(&mut ir, &sites, &picks, seed, self_check, rf)?;
             result = Some(ir);
         }
         out.chosen = picks.len() as u64;
@@ -1401,6 +1449,11 @@ impl Datapath<'_> {
                     width: rec_width(s.region),
                     status: status.to_owned(),
                     skip: None,
+                    skip_detail: None,
+                    gates: Some(s.gates.len() as u64),
+                    pruned_operands: s.pruned,
+                    foreign_gates: s.foreign.len() as u64,
+                    lent_gates: u64::from(s.lent),
                     base: Some(base[k].name()),
                     chosen: Some(final_arch[k].name()),
                     candidates: archs[k]
@@ -1639,6 +1692,9 @@ mod tests {
             want: vec![Some(0)],
             outs: vec![Lit::new(NodeId::new(40), false)],
             gates: Vec::new(),
+            pruned: 0,
+            foreign: Vec::new(),
+            lent: 0,
         };
         let times = [Times {
             arrive: BTreeMap::new(),
@@ -1785,6 +1841,9 @@ mod tests {
             want: vec![Some(0)],
             outs: vec![out],
             gates: vec![out.node()],
+            pruned: 0,
+            foreign: Vec::new(),
+            lent: 0,
         };
         (
             ir,

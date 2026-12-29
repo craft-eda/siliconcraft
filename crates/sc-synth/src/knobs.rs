@@ -107,6 +107,19 @@ sc_api::knobs! {
         /// of a region must save for the region to take it (0.10 is 10 %). 0 takes it whenever
         /// it is not larger.
         serial_min_gain: f64 = 0.10, range(0.0, 1.0), measured("ibex.minimal on ASAP7 at 2000 ps and on sky130 at 20000 ps, five perturbed periods each, the end area with a serial incrementer that saves 2 to 6 % in the rank, docs/design/frontend-and-synthesis/timing-driven/logic-and-datapath, section Serial adder under slack"), experimental, semantic;
+        /// Whether an adder region that lost operand roles is still read as an adder: an operand
+        /// bit whose signal nothing reads any more (the low bits of an address that are never
+        /// used) has no role, and the region is read with a constant 0 there. Off: such a
+        /// region is left as lowered (`operands` in `SYN1402`).
+        pruned_operands: bool = false, any, measured("ibex.minimal on ASAP7 at 2000 ps and on sky130 at 20000 ps and cv32e40p.default on ASAP7 at 3000 ps, five perturbed periods each, on against off through placement and legalisation, docs/design/frontend-and-synthesis/timing-driven/logic-and-datapath, section Regions that lost operand bits or share gates"), experimental, semantic;
+        /// Whether an adder region that shares gates with another adder region is still read as
+        /// an adder. Two adders with equal operand bits share the gates of those bits, and the
+        /// first one keeps them: its inner gates are read from outside, and the gates of the
+        /// second read outside. On, both are regions the step chooses for: a rebuilt region
+        /// leaves the gates of the other, and keeps its own gates that the other still reads.
+        /// Off: such regions are left as lowered (`read_from_outside` and `reads_outside` in
+        /// `SYN1402`).
+        shared_gates: bool = true, any, measured("cv32e40p.default on ASAP7 at 3000 ps, five perturbed periods, on against off through placement and legalisation, docs/design/frontend-and-synthesis/timing-driven/logic-and-datapath, section Regions that lost operand bits or share gates"), experimental, semantic;
         /// The error of the first timer at the role nets of the arithmetic regions, in ps: how far
         /// the slack that the step model of the flow gives at an operand or result net can be from
         /// the slack of the placed timer. The first choice of the adder architecture treats a

@@ -80,6 +80,17 @@ pub(super) struct Faults {
     /// With no clock period the serial adder is a candidate with the margin 0
     /// (`datapath.serial_without_period`).
     pub(super) serial_without_period: bool,
+    /// The operand bits that have a role are read as the positions from 0
+    /// (`datapath.pruned_operands_packed`).
+    pub(super) pruned_packed: bool,
+    /// The gates a region lends are removed with it (`datapath.shared_gates_killed`).
+    pub(super) shared_killed: bool,
+    /// The check of a rebuilt region reads its foreign gates as free inputs
+    /// (`datapath.shared_check_blind`).
+    pub(super) shared_check_blind: bool,
+    /// The least gain of the serial adder is taken of the area of the whole adder
+    /// (`datapath.shared_full_area`).
+    pub(super) shared_full_area: bool,
 }
 
 impl Faults {
@@ -96,6 +107,10 @@ impl Faults {
             serial_any_gain: armed(DatapathFault::SerialAnyGain),
             serial_judge_no_margin: armed(DatapathFault::SerialJudgeNoMargin),
             serial_without_period: armed(DatapathFault::SerialWithoutPeriod),
+            pruned_packed: armed(DatapathFault::PrunedOperandsPacked),
+            shared_killed: armed(DatapathFault::SharedGatesKilled),
+            shared_check_blind: armed(DatapathFault::SharedCheckBlind),
+            shared_full_area: armed(DatapathFault::SharedFullArea),
         }
     }
 }

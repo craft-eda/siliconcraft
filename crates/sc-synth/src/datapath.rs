@@ -51,6 +51,17 @@ pub struct AdderSite {
     pub outs: Vec<Lit>,
     /// The gates of the region, ascending.
     pub gates: Vec<NodeId>,
+    /// The operand positions with no role, which `a` and `b` hold as the constant 0
+    /// ([`SiteRules::pruned_operands`]).
+    pub pruned: u32,
+    /// The gates of other adder regions that the gates of the region read, with the gates those
+    /// read, down to the operand role nodes, ascending ([`SiteRules::shared_gates`]). They are
+    /// not gates of the region: a rebuild leaves them.
+    pub foreign: Vec<NodeId>,
+    /// The gates of the region that are no output role and that gates of other adder regions
+    /// read, with the gates of the region those read ([`SiteRules::shared_gates`]). A rebuild
+    /// keeps the ones that are still read.
+    pub lent: u32,
 }
 
 impl AdderSite {
@@ -64,6 +75,20 @@ impl AdderSite {
     #[must_use]
     pub fn needs_cout(&self) -> bool {
         self.want.iter().any(Option::is_none)
+    }
+
+    /// The share of the adder that a rebuild of the region removes: its gates less the ones it
+    /// lends, over its gates and the foreign ones it reads. 1 for a region that shares no gate.
+    /// An adder timed alone holds all of these gates, so its area times this share is the area
+    /// that the region gives up.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss, reason = "gate counts far below 2^53")]
+    pub fn own_share(&self) -> f64 {
+        let all = self.gates.len() + self.foreign.len();
+        if all == 0 {
+            return 1.0;
+        }
+        self.gates.len().saturating_sub(self.lent as usize) as f64 / all as f64
     }
 }
 
@@ -109,6 +134,51 @@ impl Skip {
     }
 }
 
+/// How [`adder_sites_with`] reads the operand roles.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SiteRules {
+    /// An operand position with no role is read as the constant 0 (`datapath.pruned_operands`).
+    /// A role is taken off an operand only when its node is dead (`arith::prune_unread_operands`):
+    /// nothing reads the node, so no output of the region depends on it, and the sum of the
+    /// operands with that bit at any constant has the same outputs. Off, such a region is left
+    /// as lowered ([`Skip::Operands`]).
+    pub pruned_operands: bool,
+    /// The fault `datapath.pruned_operands_packed` of the tests: the bits of an operand that have
+    /// a role are read as its positions from 0, in order, and the constants fill the top.
+    pub pruned_packed: bool,
+    /// Two adder regions with equal operand bits share gates (the lowering hashes them, and the
+    /// first region keeps them). With this rule a region whose gates read gates of other adder
+    /// regions is a site when the cones of those gates end at its own operand role nodes
+    /// ([`AdderSite::foreign`]), and a region whose inner gates are read from outside only by
+    /// gates of other adder regions is a site too ([`AdderSite::lent`]). Off, they are left as
+    /// lowered ([`Skip::ReadsOutside`], [`Skip::ReadFromOutside`]).
+    pub shared_gates: bool,
+}
+
+impl Default for SiteRules {
+    fn default() -> Self {
+        SiteRules {
+            pruned_operands: false,
+            pruned_packed: false,
+            shared_gates: true,
+        }
+    }
+}
+
+/// A region left as lowered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skipped {
+    /// The region.
+    pub region: DpRegionId,
+    /// The reason.
+    pub why: Skip,
+    /// The live gates that carry the tag of the region (0 for a region whose roles do not read
+    /// as an adder: its gates are not collected).
+    pub gates: u64,
+    /// What the reader found, for the report of the stage.
+    pub detail: String,
+}
+
 /// The roles of a region read as an adder: operands, carry-in and outputs.
 struct Roles {
     a: Vec<Lit>,
@@ -116,9 +186,35 @@ struct Roles {
     cin: Lit,
     want: Vec<Option<u32>>,
     outs: Vec<Lit>,
+    /// The operand positions with no role, read as a constant.
+    pruned: u32,
 }
 
-fn read_roles(ports: &[(Role, Lit)]) -> Result<Roles, Skip> {
+/// The bits of an operand as runs, for the detail of a skipped region (`0..29` or `2..31`).
+fn runs(keys: &BTreeMap<u32, Lit>) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut run: Option<(u32, u32)> = None;
+    for &k in keys.keys() {
+        run = match run {
+            Some((lo, hi)) if hi + 1 == k => Some((lo, k)),
+            Some((lo, hi)) => {
+                out.push(format!("{lo}..{hi}"));
+                Some((k, k))
+            }
+            None => Some((k, k)),
+        };
+    }
+    if let Some((lo, hi)) = run {
+        out.push(format!("{lo}..{hi}"));
+    }
+    if out.is_empty() {
+        "none".to_owned()
+    } else {
+        out.join(",")
+    }
+}
+
+fn read_roles(ports: &[(Role, Lit)], opt: SiteRules) -> Result<Roles, (Skip, String)> {
     let mut a: BTreeMap<u32, Lit> = BTreeMap::new();
     let mut b: BTreeMap<u32, Lit> = BTreeMap::new();
     let mut cin = Lit::FALSE;
@@ -135,21 +231,50 @@ fn read_roles(ports: &[(Role, Lit)]) -> Result<Roles, Skip> {
             Role::Sum(i) => outs.push((Some(i), l)),
             Role::Cout => outs.push((None, l)),
             Role::FuseA(..) | Role::FuseB(..) => {}
-            Role::Row(..) | Role::RData(_) => return Err(Skip::Operands),
+            Role::Row(..) | Role::RData(_) => {
+                return Err((Skip::Operands, "a role of an array read".to_owned()));
+            }
         }
     }
-    let w = u32::try_from(a.len()).unwrap_or(u32::MAX);
-    if w == 0 || b.len() != a.len() {
-        return Err(Skip::Operands);
-    }
-    if a.keys().copied().ne(0..w) || b.keys().copied().ne(0..w) {
-        return Err(Skip::Operands);
+    // The width: one past the highest operand position that has a role.
+    let top = a.keys().chain(b.keys()).copied().max();
+    let Some(w) = top.and_then(|t| t.checked_add(1)) else {
+        return Err((Skip::Operands, "no operand role".to_owned()));
+    };
+    let full = |m: &BTreeMap<u32, Lit>| m.len() == w as usize;
+    let mut pruned = 0u32;
+    if !full(&a) || !full(&b) {
+        if !opt.pruned_operands {
+            return Err((
+                Skip::Operands,
+                format!(
+                    "operand positions with no role: a has {}, b has {} of {w}",
+                    runs(&a),
+                    runs(&b)
+                ),
+            ));
+        }
+        for m in [&mut a, &mut b] {
+            if opt.pruned_packed {
+                let packed: Vec<Lit> = m.values().copied().collect();
+                *m = (0u32..).zip(packed).collect();
+            }
+            for i in 0..w {
+                m.entry(i).or_insert_with(|| {
+                    pruned += 1;
+                    Lit::FALSE
+                });
+            }
+        }
     }
     if outs.is_empty() {
-        return Err(Skip::Outputs);
+        return Err((Skip::Outputs, "no output role".to_owned()));
     }
-    if outs.iter().any(|(bit, _)| bit.is_some_and(|i| i >= w)) {
-        return Err(Skip::Outputs);
+    if let Some((bit, _)) = outs.iter().find(|(bit, _)| bit.is_some_and(|i| i >= w)) {
+        return Err((
+            Skip::Outputs,
+            format!("sum bit {} above the operand width {w}", bit.unwrap_or(0)),
+        ));
     }
     Ok(Roles {
         a: a.into_values().collect(),
@@ -157,30 +282,141 @@ fn read_roles(ports: &[(Role, Lit)]) -> Result<Roles, Skip> {
         cin,
         want: outs.iter().map(|o| o.0).collect(),
         outs: outs.iter().map(|o| o.1).collect(),
+        pruned,
     })
 }
 
 /// The adder regions of `ir` for which `is_add` holds, with an intact boundary, in (module,
-/// region) order, and the regions left out with their reason.
+/// region) order, and the regions left out with their reason. The rules are the defaults of
+/// [`SiteRules`], which are those of the knobs `datapath.pruned_operands` and
+/// `datapath.shared_gates`.
 #[must_use]
 pub fn adder_sites(
     ir: &BitIr,
     is_add: &dyn Fn(DpRegionId) -> bool,
 ) -> (Vec<AdderSite>, Vec<(DpRegionId, Skip)>) {
-    let mut skipped: Vec<(DpRegionId, Skip)> = Vec::new();
+    let (sites, skipped) = adder_sites_with(ir, is_add, SiteRules::default());
+    (
+        sites,
+        skipped.into_iter().map(|s| (s.region, s.why)).collect(),
+    )
+}
+
+/// The site of the region `at.1` of module `at.0` with the roles `roles`, the gates `gates` and
+/// their readers `rows`, or why it is left as lowered. `shared` is the test for an adder region
+/// when [`SiteRules::shared_gates`] is on.
+fn site_of(
+    ir: &BitIr,
+    is_add: &dyn Fn(DpRegionId) -> bool,
+    shared: Option<&dyn Fn(DpRegionId) -> bool>,
+    at: (BModuleId, DpRegionId),
+    roles: Roles,
+    gates: Vec<NodeId>,
+    rows: &[(Vec<NodeId>, u32)],
+) -> Result<AdderSite, (Skip, String)> {
+    let (m, r) = at;
+    if gates.is_empty() {
+        return Err((Skip::NoGates, "no live gate carries the tag".to_owned()));
+    }
+    let inside: HashSet<u32> = gates.iter().map(|g| g.raw()).collect();
+    // An output role that is no gate of the region (an operand or a constant, as the low sum
+    // bit of an incrementer or a negation, or a gate that an earlier region owns) stays as
+    // it is: the rebuilt adder makes the same signal.
+    let (want, outs): (Vec<Option<u32>>, Vec<Lit>) = roles
+        .want
+        .iter()
+        .copied()
+        .zip(roles.outs.iter().copied())
+        .filter(|(_, l)| inside.contains(&l.node().raw()))
+        .unzip();
+    // A role on a gate that another adder region owns would dangle when that region is
+    // rebuilt. A gate of a region that is no adder (the partial products and counters of a
+    // sum region: the low sum bit of a product is one of them) is never rebuilt, so it
+    // stays.
+    let foreign = roles
+        .outs
+        .iter()
+        .filter(|l| {
+            !inside.contains(&l.node().raw())
+                && ir
+                    .node_dp_region(l.node())
+                    .is_some_and(|t| t != r && is_add(t))
+        })
+        .count();
+    if foreign > 0 {
+        return Err((
+            Skip::Outputs,
+            format!("{foreign} output roles on gates of another adder region"),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    if outs.is_empty() {
+        return Err((
+            Skip::Outputs,
+            "no output role on a gate of the region".to_owned(),
+        ));
+    }
+    if !outs.iter().all(|l| seen.insert(l.node().raw())) {
+        return Err((Skip::Outputs, "two output roles on one gate".to_owned()));
+    }
+    let operands: HashSet<u32> = roles
+        .a
+        .iter()
+        .chain(&roles.b)
+        .chain(std::iter::once(&roles.cin))
+        .map(|l| l.node().raw())
+        .collect();
+    let outputs: HashSet<u32> = outs.iter().map(|l| l.node().raw()).collect();
+    let cut = Cut {
+        r,
+        inside: &inside,
+        operands: &operands,
+        outputs: &outputs,
+    };
+    let share = boundary(ir, &cut, &gates, rows, shared)?;
+    Ok(AdderSite {
+        module: m,
+        region: r,
+        a: roles.a,
+        b: roles.b,
+        cin: roles.cin,
+        want,
+        outs,
+        gates,
+        pruned: roles.pruned,
+        foreign: share.foreign,
+        lent: share.lent,
+    })
+}
+
+/// [`adder_sites`] with the rules `opt`; each region left out comes with its gate count and
+/// what the reader found.
+#[must_use]
+pub fn adder_sites_with(
+    ir: &BitIr,
+    is_add: &dyn Fn(DpRegionId) -> bool,
+    opt: SiteRules,
+) -> (Vec<AdderSite>, Vec<Skipped>) {
+    let mut skipped: Vec<Skipped> = Vec::new();
+    let by_key = |s: &Skipped| (s.region, s.why);
     // The regions with roles that read as an adder, by module.
     let mut cand: Vec<(BModuleId, DpRegionId, Roles)> = Vec::new();
     for (m, r, ports) in ir.arith_regions() {
         if !is_add(r) {
             continue;
         }
-        match read_roles(ports) {
+        match read_roles(ports, opt) {
             Ok(roles) => cand.push((m, r, roles)),
-            Err(why) => skipped.push((r, why)),
+            Err((why, detail)) => skipped.push(Skipped {
+                region: r,
+                why,
+                gates: 0,
+                detail,
+            }),
         }
     }
     if cand.is_empty() {
-        skipped.sort_unstable();
+        skipped.sort_unstable_by_key(by_key);
         return (Vec::new(), skipped);
     }
     // The gates of each region: one pass over the rows of the modules that have candidates.
@@ -212,98 +448,153 @@ pub fn adder_sites(
         let gates = by_region.remove(&r.raw()).unwrap_or_default();
         let rows = &reads[at..at + gates.len()];
         at += gates.len();
-        if gates.is_empty() {
-            skipped.push((r, Skip::NoGates));
-            continue;
+        let n = gates.len() as u64;
+        let shared = opt.shared_gates.then_some(is_add);
+        match site_of(ir, is_add, shared, (m, r), roles, gates, rows) {
+            Ok(site) => sites.push(site),
+            Err((why, detail)) => skipped.push(Skipped {
+                region: r,
+                why,
+                gates: n,
+                detail,
+            }),
         }
-        let inside: HashSet<u32> = gates.iter().map(|g| g.raw()).collect();
-        // An output role that is no gate of the region (an operand or a constant, as the low sum
-        // bit of an incrementer or a negation, or a gate that an earlier region owns) stays as
-        // it is: the rebuilt adder makes the same signal.
-        let (want, outs): (Vec<Option<u32>>, Vec<Lit>) = roles
-            .want
-            .iter()
-            .copied()
-            .zip(roles.outs.iter().copied())
-            .filter(|(_, l)| inside.contains(&l.node().raw()))
-            .unzip();
-        // A role on a gate that another adder region owns would dangle when that region is
-        // rebuilt. A gate of a region that is no adder (the partial products and counters of a
-        // sum region: the low sum bit of a product is one of them) is never rebuilt, so it
-        // stays.
-        if roles.outs.iter().any(|l| {
-            !inside.contains(&l.node().raw())
-                && ir
-                    .node_dp_region(l.node())
-                    .is_some_and(|t| t != r && is_add(t))
-        }) {
-            skipped.push((r, Skip::Outputs));
-            continue;
-        }
-        let mut seen = BTreeSet::new();
-        if outs.is_empty() || !outs.iter().all(|l| seen.insert(l.node().raw())) {
-            skipped.push((r, Skip::Outputs));
-            continue;
-        }
-        let roles = Roles {
-            want,
-            outs,
-            ..roles
-        };
-        let operands: HashSet<u32> = roles
-            .a
-            .iter()
-            .chain(&roles.b)
-            .chain(std::iter::once(&roles.cin))
-            .map(|l| l.node().raw())
-            .collect();
-        let outputs: HashSet<u32> = roles.outs.iter().map(|l| l.node().raw()).collect();
-        if let Some(why) = boundary(ir, r, &gates, rows, &inside, &operands, &outputs) {
-            skipped.push((r, why));
-            continue;
-        }
-        sites.push(AdderSite {
-            module: m,
-            region: r,
-            a: roles.a,
-            b: roles.b,
-            cin: roles.cin,
-            want: roles.want,
-            outs: roles.outs,
-            gates,
-        });
     }
-    skipped.sort_unstable();
+    skipped.sort_unstable_by_key(by_key);
     (sites, skipped)
 }
 
-/// The boundary check of one region: `None` when it holds.
+/// The cut of one region: its gates, its operand role nodes and its output role nodes.
+struct Cut<'a> {
+    r: DpRegionId,
+    inside: &'a HashSet<u32>,
+    operands: &'a HashSet<u32>,
+    outputs: &'a HashSet<u32>,
+}
+
+/// What a region shares with other adder regions.
+#[derive(Default)]
+struct Shared {
+    foreign: Vec<NodeId>,
+    lent: u32,
+}
+
+/// The gates of other adder regions below the nodes `roots` that gates of the region read, down
+/// to the operand role nodes of the region, ascending. `None` when a node on the way is no gate
+/// of an adder region, or reads a gate of the region itself. The walk visits each foreign gate
+/// once, so it costs the gates of the regions that the region shares with.
+fn foreign_cone(
+    ir: &BitIr,
+    cut: &Cut<'_>,
+    roots: &[NodeId],
+    is_add: &dyn Fn(DpRegionId) -> bool,
+) -> Option<Vec<NodeId>> {
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    let mut stack: Vec<NodeId> = roots.to_vec();
+    while let Some(n) = stack.pop() {
+        let raw = n.raw();
+        if raw == 0 || cut.operands.contains(&raw) || seen.contains(&raw) {
+            continue;
+        }
+        let gate = matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor);
+        let adder = ir
+            .node_dp_region(n)
+            .is_some_and(|t| t != cut.r && is_add(t));
+        if cut.inside.contains(&raw) || !gate || !adder {
+            return None;
+        }
+        seen.insert(raw);
+        stack.extend(ir.fanins(n).iter().map(|f| f.node()));
+    }
+    Some(seen.into_iter().map(NodeId::new).collect())
+}
+
+/// The boundary check of one region: what it shares when the boundary holds, else the reason
+/// and the count of the gates that break it. `shared` is the test for an adder region when
+/// [`SiteRules::shared_gates`] is on.
 fn boundary(
     ir: &BitIr,
-    r: DpRegionId,
+    cut: &Cut<'_>,
     gates: &[NodeId],
     reads: &[(Vec<NodeId>, u32)],
-    inside: &HashSet<u32>,
-    operands: &HashSet<u32>,
-    outputs: &HashSet<u32>,
-) -> Option<Skip> {
-    if operands.iter().any(|o| inside.contains(o)) {
-        return Some(Skip::OperandInside);
+    shared: Option<&dyn Fn(DpRegionId) -> bool>,
+) -> Result<Shared, (Skip, String)> {
+    let inner = cut
+        .operands
+        .iter()
+        .filter(|o| cut.inside.contains(o))
+        .count();
+    if inner > 0 {
+        return Err((
+            Skip::OperandInside,
+            format!("{inner} operand roles on gates of the region"),
+        ));
     }
+    // The first reason in gate order decides; the counts are over all gates.
+    let mut first: Option<Skip> = None;
+    let (mut reading, mut read) = (0u64, 0u64);
+    let mut roots: Vec<NodeId> = Vec::new();
+    let mut lent: Vec<NodeId> = Vec::new();
+    let mut plain_reader = false;
     for (g, (readers, others)) in gates.iter().zip(reads) {
+        let mut out = false;
         for f in ir.fanins(*g) {
             let n = f.node().raw();
-            if n != 0 && !inside.contains(&n) && !operands.contains(&n) {
-                return Some(Skip::ReadsOutside);
+            if n != 0 && !cut.inside.contains(&n) && !cut.operands.contains(&n) {
+                out = true;
+                roots.push(f.node());
             }
         }
+        if out {
+            reading += 1;
+            first.get_or_insert(Skip::ReadsOutside);
+        }
         let outside_reader =
-            *others > 0 || readers.iter().any(|x| ir.node_dp_region(*x) != Some(r));
-        if outside_reader && !outputs.contains(&g.raw()) {
-            return Some(Skip::ReadFromOutside);
+            *others > 0 || readers.iter().any(|x| ir.node_dp_region(*x) != Some(cut.r));
+        if outside_reader && !cut.outputs.contains(&g.raw()) {
+            read += 1;
+            first.get_or_insert(Skip::ReadFromOutside);
+            lent.push(*g);
+            // A reader that is no gate of an adder region reads the signal as it is.
+            plain_reader |= *others > 0
+                || readers.iter().any(|x| {
+                    !ir.node_dp_region(*x)
+                        .is_some_and(|t| t == cut.r || shared.is_some_and(|is_add| is_add(t)))
+                });
         }
     }
-    None
+    let Some(why) = first else {
+        return Ok(Shared::default());
+    };
+    let detail = format!(
+        "{reading} gates read a node that is no gate of the region and no operand, {read} gates that are no output role are read from outside"
+    );
+    let Some(is_add) = shared else {
+        return Err((why, detail));
+    };
+    if plain_reader {
+        return Err((
+            Skip::ReadFromOutside,
+            format!("{detail}, not only by gates of adder regions"),
+        ));
+    }
+    let Some(foreign) = foreign_cone(ir, cut, &roots, is_add) else {
+        return Err((
+            Skip::ReadsOutside,
+            format!("{detail}, not only gates of adder regions over its own operands"),
+        ));
+    };
+    // The lent gates and the gates of the region below them.
+    let mut cone: BTreeSet<u32> = BTreeSet::new();
+    while let Some(g) = lent.pop() {
+        if cut.inside.contains(&g.raw()) && cone.insert(g.raw()) {
+            lent.extend(ir.fanins(g).iter().map(|f| f.node()));
+        }
+    }
+    Ok(Shared {
+        foreign,
+        lent: u32::try_from(cone.len()).unwrap_or(u32::MAX),
+    })
 }
 
 /// One region and the architecture it is rebuilt as.
@@ -405,12 +696,16 @@ fn scratch(
     site: &AdderSite,
     new: &[Lit],
     made: &HashSet<u32>,
+    blind: bool,
 ) -> Result<Scratch, Diagnostic> {
     let mut s = BitIr::new();
     let m = s.add_module("region");
+    // The foreign gates are part of the old cone: they are functions of the operands.
+    let foreign: &[NodeId] = if blind { &[] } else { &site.foreign };
     let inside: HashSet<u32> = site
         .gates
         .iter()
+        .chain(foreign)
         .map(|g| g.raw())
         .chain(made.iter().copied())
         .collect();
@@ -555,8 +850,9 @@ fn check_region(
     new: &[Lit],
     made: &HashSet<u32>,
     seed: u64,
+    blind: bool,
 ) -> Result<Result<(), usize>, Diagnostic> {
-    let sc = scratch(ir, site, new, made)?;
+    let sc = scratch(ir, site, new, made, blind)?;
     let lits: Vec<Lit> = sc.old.iter().chain(&sc.new).copied().collect();
     let sim = ConeSim::new(&sc.ir, sc.m, &lits)?;
     let pats = check_patterns(site, &sc, sim.leaves(), seed);
@@ -579,9 +875,10 @@ fn check_rebuilt(
     news: &[Vec<Lit>],
     kept_new: &[HashSet<u32>],
     seed: u64,
+    blind: bool,
 ) -> Result<(), Diagnostic> {
     let checks = sc_kernel::try_map(picks, |k, p| {
-        check_region(ir, &sites[p.site], &news[k], &kept_new[k], seed)
+        check_region(ir, &sites[p.site], &news[k], &kept_new[k], seed, blind)
     })?;
     for (k, c) in checks.iter().enumerate() {
         if let Err(out) = c {
@@ -597,6 +894,38 @@ fn check_rebuilt(
         }
     }
     Ok(())
+}
+
+/// Takes out of `old_gates` (the gates of the regions of `picks`) the gates that a region lends
+/// and that a gate outside the batch still reads, with the gates below them: they stay. Called
+/// after the readers of the old outputs moved. One more scan of the design (`BitIr::reads_of`),
+/// only for a batch with a region that lends gates.
+fn keep_lent(ir: &BitIr, sites: &[AdderSite], picks: &[Pick], old_gates: &mut Vec<NodeId>) {
+    if !picks.iter().any(|p| sites[p.site].lent > 0) {
+        return;
+    }
+    let going: HashSet<u32> = old_gates.iter().map(|g| g.raw()).collect();
+    let lenders: Vec<NodeId> = picks
+        .iter()
+        .filter(|p| sites[p.site].lent > 0)
+        .flat_map(|p| sites[p.site].gates.iter().copied())
+        .collect();
+    let reads = ir.reads_of(&lenders);
+    let mut stack: Vec<NodeId> = lenders
+        .iter()
+        .zip(&reads)
+        .filter(|(_, (readers, others))| {
+            *others > 0 || readers.iter().any(|x| !going.contains(&x.raw()))
+        })
+        .map(|(g, _)| *g)
+        .collect();
+    let mut stay: HashSet<u32> = HashSet::new();
+    while let Some(g) = stack.pop() {
+        if going.contains(&g.raw()) && stay.insert(g.raw()) {
+            stack.extend(ir.fanins(g).iter().map(|f| f.node()));
+        }
+    }
+    old_gates.retain(|g| !stay.contains(&g.raw()));
 }
 
 /// The number of parts the one scan of the design for the use index is cut into.
@@ -617,6 +946,32 @@ pub fn rebuild(
     picks: &[Pick],
     seed: u64,
     check: bool,
+) -> Result<Rebuilt, Diagnostic> {
+    rebuild_with(ir, sites, picks, seed, check, RebuildFaults::default())
+}
+
+/// The faults of [`rebuild_with`], for the tests of the shared gates.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct RebuildFaults {
+    /// The gates a region lends are removed with it although a gate of another region reads
+    /// them (`datapath.shared_gates_killed`).
+    pub kill_lent: bool,
+    /// The check reads the foreign gates of a region as free inputs
+    /// (`datapath.shared_check_blind`).
+    pub blind_check: bool,
+}
+
+/// [`rebuild`] with the faults `faults`.
+///
+/// # Errors
+/// As [`rebuild`].
+pub fn rebuild_with(
+    ir: &mut BitIr,
+    sites: &[AdderSite],
+    picks: &[Pick],
+    seed: u64,
+    check: bool,
+    faults: RebuildFaults,
 ) -> Result<Rebuilt, Diagnostic> {
     // The builds into the shared Bit IR, serial and edit-sized.
     let mut news: Vec<Vec<Lit>> = Vec::with_capacity(picks.len());
@@ -676,7 +1031,7 @@ pub fn rebuild(
         kept_new.push(keep);
     }
     if check {
-        check_rebuilt(ir, sites, picks, &news, &kept_new, seed)?;
+        check_rebuilt(ir, sites, picks, &news, &kept_new, seed, faults.blind_check)?;
     }
     // The batched splice: one index, one replacement, one removal.
     let mut pairs: Vec<(Lit, Lit)> = Vec::new();
@@ -697,6 +1052,9 @@ pub fn rebuild(
         idx.absorb(h);
     }
     ir.replace_uses_many_indexed(&mut idx, &pairs)?;
+    if !faults.kill_lent {
+        keep_lent(ir, sites, picks, &mut old_gates);
+    }
     let killed = old_gates.len() as u64;
     old_gates.extend(extra);
     old_gates.sort_unstable();

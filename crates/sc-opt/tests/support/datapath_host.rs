@@ -67,11 +67,14 @@ pub(crate) fn datapath_env() -> sc_kernel::Env {
 }
 
 /// What a `RUN:` line says besides the pipeline: the `block=<module>` words (each marks a module
-/// as a block, `design.block`) and the `knob=<name>:<value>` words (a knob of the run, of the
-/// type of its default).
+/// as a block, `design.block`), the `knob=<name>:<value>` words (a knob of the run, of the
+/// type of its default) and the word `prune`.
 pub(crate) struct Extras {
     pub(crate) blocks: Vec<String>,
     pub(crate) knobs: Vec<(String, String)>,
+    /// The word `prune`: the nodes that nothing reads are removed after the lowering and the
+    /// roles on them are taken off their regions, as the stage `dce` does.
+    pub(crate) prune: bool,
 }
 
 /// The pipeline text of `run` without its extra words, and the words.
@@ -79,6 +82,7 @@ pub(crate) fn split_extras(run: &str) -> (String, Extras) {
     let mut extras = Extras {
         blocks: Vec::new(),
         knobs: Vec::new(),
+        prune: false,
     };
     let mut rest = Vec::new();
     for w in run.split_whitespace() {
@@ -86,6 +90,8 @@ pub(crate) fn split_extras(run: &str) -> (String, Extras) {
             extras.blocks.push(name.to_owned());
         } else if let Some((k, v)) = w.strip_prefix("knob=").and_then(|x| x.split_once(':')) {
             extras.knobs.push((k.to_owned(), v.to_owned()));
+        } else if w == "prune" {
+            extras.prune = true;
         } else {
             rest.push(w);
         }
@@ -184,6 +190,25 @@ fn report_lines(env: &mut sc_kernel::Env, out: &DatapathOut) -> Vec<String> {
             r.base.as_deref().unwrap_or("-"),
             r.chosen.as_deref().unwrap_or("-"),
         ));
+        if let Some(d) = &r.skip_detail {
+            lines.push(format!(
+                "skipped {}: {} ({d})",
+                r.region,
+                r.skip.as_deref().unwrap_or("-")
+            ));
+        }
+        if r.foreign_gates > 0 || r.lent_gates > 0 {
+            lines.push(format!(
+                "shared gates of {}: reads {} of other adder regions, lends {}",
+                r.region, r.foreign_gates, r.lent_gates
+            ));
+        }
+        if r.pruned_operands > 0 {
+            lines.push(format!(
+                "operands of {}: {} positions with no role",
+                r.region, r.pruned_operands
+            ));
+        }
         if !r.candidates.is_empty() {
             let names: Vec<&str> = r.candidates.iter().map(|c| c.arch.as_str()).collect();
             lines.push(format!("candidates of {}: {}", r.region, names.join(" ")));
@@ -295,6 +320,21 @@ pub(crate) fn lower_into_db(
     Ok((before, db))
 }
 
+/// Removes the nodes of `ir` that nothing reads and takes the roles on them off their regions
+/// (`sc_synth::arith`: the unread outputs, then the operands on dead nodes), as the stage `dce`
+/// does, and stores the result as the Bit IR of `db`. The notes of the prune are not printed.
+fn prune_unread(db: &mut Db, mut ir: BitIr) -> Result<BitIr, Diagnostic> {
+    let dead = ir.unread_nodes()?;
+    ir.kill_nodes(&dead)?;
+    let _ = sc_synth::arith::prune_unread_outputs(&mut ir);
+    let _ = sc_synth::arith::prune_unread_operands(&mut ir);
+    let mut t = db.begin();
+    t.set_extension(Arc::new(ir.clone()))
+        .map_err(Diagnostic::from)?;
+    let _ = t.commit("pass.datapath.prune");
+    Ok(ir)
+}
+
 /// Runs `word(lower),bit(datapath)` (the pass takes the options of the knobs `datapath.*`) on
 /// the Word IR `word`: the lowering marks the adders, the constraints `sdc` (the text and its
 /// name; none if `None`) and the library set `libs` are in the database the pass reads, and the
@@ -327,7 +367,10 @@ pub(crate) fn run_datapath(
         }
         env.knobs.insert(knob, v.clone());
     }
-    let (before, mut db) = lower_into_db(&mut env, word, sdc, libs, &blocks)?;
+    let (mut before, mut db) = lower_into_db(&mut env, word, sdc, libs, &blocks)?;
+    if extras.prune {
+        before = prune_unread(&mut db, before)?;
+    }
     // The body of the stage `datapath`.
     let out = choose_architectures(&mut env, &mut db)?;
     let after = db

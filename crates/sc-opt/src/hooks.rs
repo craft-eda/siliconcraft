@@ -468,6 +468,18 @@ pub enum DatapathFault {
     /// With no clock period the serial adder is a candidate with the margin 0
     /// (`datapath.serial_without_period`).
     SerialWithoutPeriod,
+    /// The operand bits that have a role are read as the positions from 0 of their operand
+    /// (`datapath.pruned_operands_packed`).
+    PrunedOperandsPacked,
+    /// The gates that a rebuilt region lends to another region are removed with it
+    /// (`datapath.shared_gates_killed`).
+    SharedGatesKilled,
+    /// The check of a rebuilt region reads the gates of other regions below its own as free
+    /// inputs (`datapath.shared_check_blind`).
+    SharedCheckBlind,
+    /// The least gain of the serial adder of a region that shares gates is taken of the area of
+    /// the whole adder, not of the share the region gives up (`datapath.shared_full_area`).
+    SharedFullArea,
 }
 
 /// A fault of the cofactoring of the late roots (pass `late_cofactor`).
@@ -1316,6 +1328,10 @@ pub const MUTATION_NAMES: &[&str] = &[
     "datapath.serial_any_gain",
     "datapath.serial_judge_no_margin",
     "datapath.serial_without_period",
+    "datapath.pruned_operands_packed",
+    "datapath.shared_gates_killed",
+    "datapath.shared_check_blind",
+    "datapath.shared_full_area",
     "remap.unit_unseeded",
     "remap.unit_top_keeps_blocks",
     "remap.unit_stale_top_seeds",
@@ -1465,8 +1481,8 @@ impl LateCofactorFault {
 #[cfg(feature = "testing")]
 impl DatapathFault {
     /// The number of variants: the last one plus one. A variant added after
-    /// `SerialWithoutPeriod` changes this line.
-    const COUNT: u8 = DatapathFault::SerialWithoutPeriod as u8 + 1;
+    /// `SharedFullArea` changes this line.
+    const COUNT: u8 = DatapathFault::SharedFullArea as u8 + 1;
 }
 
 #[cfg(feature = "testing")]

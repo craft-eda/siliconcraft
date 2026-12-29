@@ -18396,6 +18396,22 @@ better = "lower"
 change = { abs = 1 }
 
 [[metric]]
+key = "datapath.pruned_sites"
+stage = "synth"
+label = "datapath: adder regions read with a constant at an operand bit that has no role"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.shared_sites"
+stage = "synth"
+label = "datapath: adder regions that share gates with another adder region and are chosen for"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "datapath.skipped.*"
 stage = "synth"
 label = "datapath: adder regions left as lowered, by reason"
