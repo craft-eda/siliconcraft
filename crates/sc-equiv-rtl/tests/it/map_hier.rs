@@ -998,6 +998,21 @@ fn continuous_drivers_that_are_not_one_constant_stay_eqv0112() {
     }
 }
 
+/// The refusal names the file, line and column of the driver that comes second: the value of an
+/// assignment, or a procedural block.
+#[test]
+fn two_drivers_name_the_place_of_the_second() {
+    for (name, place) in [
+        ("hier_two_drivers", " at hier_two_drivers.sv:4:14"),
+        ("hier_overlap", " at hier_overlap.sv:4:19"),
+        ("hier_same_const_proc", " at hier_same_const_proc.sv:4:3"),
+    ] {
+        let d = err(name);
+        assert_eq!(*d[0].code(), EQV0112, "{name}: {d:?}");
+        assert!(d[0].message.ends_with(place), "{name}: {}", d[0].message);
+    }
+}
+
 /// The seeded fault takes the first of two constants that differ.
 #[test]
 fn mutation_merges_any_constant_is_caught() {

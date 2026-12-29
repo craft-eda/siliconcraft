@@ -927,7 +927,8 @@ impl<'a> BodyMap<'a> {
                     p.width,
                 )?
             };
-            self.drive_piece(p.symbol, p.lo, p.width, sig, tri, cont)?;
+            self.drive_piece(p.symbol, p.lo, p.width, sig, tri, cont)
+                .map_err(|d| crate::ast::place_unplaced(at_node, d))?;
         }
         Ok(())
     }
@@ -2444,10 +2445,10 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
                         || k == "AlwaysLatch"
                         || proc_comb::is_star_block(ast, n) =>
                 {
-                    proc_comb::map_block(bm, n)
+                    proc_comb::map_block(bm, n).map_err(|d| crate::ast::place_unplaced(n, d))
                 }
                 Some(Value::Str(k)) if k == "Always" || k == "AlwaysFF" => {
-                    proc_ff::map_block(bm, n)
+                    proc_ff::map_block(bm, n).map_err(|d| crate::ast::place_unplaced(n, d))
                 }
                 _ => Err(malformed(n, "procedureKind")),
             }

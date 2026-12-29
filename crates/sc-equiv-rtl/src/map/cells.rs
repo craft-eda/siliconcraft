@@ -220,7 +220,7 @@ pub fn map_cell_inst(
                 let total: u32 = lv.iter().map(|p| p.width).sum();
                 check_width(lib, def, pin, name, total)?;
                 let sig = bm.ctx.new_sig(total)?;
-                drive_parts(bm, sig, &lv)?;
+                drive_parts(bm, sig, &lv).map_err(|d| crate::ast::place_unplaced(en, d))?;
                 conns.push(Conn {
                     port: pin.to_owned(),
                     dir: Dir::Out,
@@ -500,7 +500,7 @@ pub(crate) fn map_black_box_inst(
             let whole: u32 = lv.iter().map(|p| p.width).sum();
             check_width(lib, &entry.cell, &port.name, name, whole)?;
             let sig = bm.ctx.new_sig(whole)?;
-            drive_parts(bm, sig, &lv)?;
+            drive_parts(bm, sig, &lv).map_err(|d| crate::ast::place_unplaced(left, d))?;
             conns.push(Conn {
                 port: port.name.clone(),
                 dir: Dir::Out,
