@@ -2410,7 +2410,8 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
 
 /// The value of the input port `port` of an instance that connects nothing to it. A net floats
 /// (6.5, 6.6.1), and one of a two-state type has no z (6.11.2), so it is x without the missing drive. A
-/// variable has the default initial value of its type (23.3.3.2; Table 6-7).
+/// variable has the default initial value of its type (23.3.3.2; Table 6-7), which for an
+/// unpacked struct holds the initial values of its members (7.2.2).
 fn unconnected(bm: &mut BodyMap<'_>, port: &PortRec) -> R<SigId> {
     // A member of an interface port has no symbol of its own; it is a net.
     let ast = bm.ctx.ast;
@@ -2419,7 +2420,21 @@ fn unconnected(bm: &mut BodyMap<'_>, port: &PortRec) -> R<SigId> {
         Some(n) => bm.ctx.type_of(n)?.four_state,
         None => true,
     };
-    if symbol.is_some_and(|n| n.kind == "Variable") {
+    if let Some(var) = symbol.filter(|n| n.kind == "Variable") {
+        let ty = bm.ctx.resolved_type(var, "type")?;
+        let kind = &ast.node(ty).map_err(one)?.kind;
+        if matches!(
+            kind.as_str(),
+            "UnpackedStructType" | "FixedSizeUnpackedArrayType"
+        ) {
+            let whole = super::init::type_default(&mut bm.ctx, ty)?;
+            // The port is one leaf of the value.
+            let lo = port.group.map_or(0, |g| g.lo) as usize;
+            let Some(leaf) = whole.bits().get(lo..lo + port.width as usize) else {
+                return Err(invariant(var, "a leaf of the port lies outside its type"));
+            };
+            return bm.ctx.constant(Bits4::new(leaf.to_vec()));
+        }
         let site = crate::map::expr::ZeroSite::Undriven;
         let bit = crate::map::expr::start_bit(bm.ctx.rules, four_state, site);
         return bm.ctx.constant(Bits4::repeat(bit, port.width));
