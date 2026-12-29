@@ -8,18 +8,21 @@
 mod module;
 mod names;
 mod slices;
-mod survey;
+pub(crate) mod survey;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use astli_ir::{Module, ModuleId, Modules};
 use rayon::prelude::*;
 use sc_core::copy_name::fresh_copy_name;
+use sc_db::LibSet;
+use sc_frontend::cells::Cells;
 use sc_word::{OpId, ValueId, WModuleId, WordIr};
 
 use crate::design::{Read, Tops};
 use crate::{Failure, Finding};
 use module::Interface;
+use survey::Survey;
 
 /// The Word IR with what was found on the way.
 pub(crate) struct Lowered {
@@ -42,19 +45,32 @@ struct Build<'a> {
     findings: Vec<Finding>,
 }
 
-/// Lowers what the tops build.
-pub(crate) fn lower(read: &Read, tops: &Tops) -> Result<Lowered, Failure> {
-    let modules = Modules::new(&read.elaboration, &tops.built);
-    let roots: Vec<ModuleId> = tops
-        .bodies
-        .iter()
-        .filter_map(|body| modules.of_body(*body))
-        .collect();
-    if roots.len() != tops.bodies.len() {
-        return Err(Failure::Request("a top is no module".to_owned()));
-    }
-    let surveys = modules.each(|md| survey::Survey::of(read, &md));
-    let order = callees_first(&roots, |id| &surveys[id.index()].callees);
+/// The modules of the tops.
+///
+/// # Errors
+///
+/// [`Failure::Request`] when a top is a package.
+pub(crate) fn roots(modules: &Modules<'_>, tops: &Tops) -> Result<Vec<ModuleId>, Failure> {
+    let bodies = tops.bodies.iter();
+    let roots: Option<Vec<ModuleId>> = bodies.map(|body| modules.of_body(*body)).collect();
+    roots.ok_or_else(|| Failure::Request("a top is no module".to_owned()))
+}
+
+/// Lowers what the tops build. A module that `cells` names is the library module of its cell.
+pub(crate) fn lower(
+    read: &Read,
+    modules: &Modules<'_>,
+    surveys: &[Survey],
+    roots: &[ModuleId],
+    cells: &BTreeMap<ModuleId, String>,
+    libs: Option<&LibSet>,
+) -> Result<Lowered, Failure> {
+    let order = callees_first(roots, |id| match cells.get(&id) {
+        Some(_) => &[],
+        None => &surveys[id.index()].callees,
+    });
+    let (standing, order): (Vec<_>, Vec<_>) =
+        order.into_iter().partition(|id| cells.contains_key(id));
     let mut unsupported: Vec<_> = order
         .iter()
         .flat_map(|id| surveys[id.index()].unsupported.iter().cloned())
@@ -74,7 +90,8 @@ pub(crate) fn lower(read: &Read, tops: &Tops) -> Result<Lowered, Failure> {
             .text
             .to_string()
     };
-    let (names, parameter_sets) = module_names(&order, definition);
+    let is_cell = |name: &str| libs.is_some_and(|libs| libs.cell(name).is_some());
+    let (names, parameter_sets) = module_names(&order, definition, is_cell);
     let mut build = Build {
         read,
         ir: WordIr::new(),
@@ -83,6 +100,20 @@ pub(crate) fn lower(read: &Read, tops: &Tops) -> Result<Lowered, Failure> {
         replaced: BTreeMap::new(),
         findings: Vec::new(),
     };
+    let mut library = Cells::new(libs);
+    let mut errors = Vec::new();
+    for id in standing {
+        let md = modules.lower(id);
+        match module::cell(&mut build, &md, &definition(id), &cells[&id], &mut library) {
+            Ok(interface) => {
+                build.interfaces.insert(id, interface);
+            }
+            Err(d) => errors.push(d),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(Failure::Cells(errors));
+    }
     for some in order.chunks(sc_kernel::pool::threads()) {
         let lowered: Vec<Module> = some.par_iter().map(|id| modules.lower(*id)).collect();
         for md in &lowered {
@@ -114,7 +145,7 @@ pub(crate) fn lower(read: &Read, tops: &Tops) -> Result<Lowered, Failure> {
 /// that instantiates itself without an end.
 fn callees_first<'a>(
     roots: &[ModuleId],
-    callees: impl Fn(ModuleId) -> &'a [ModuleId],
+    callees: impl Fn(ModuleId) -> &'a [(ModuleId, u32)],
 ) -> Vec<ModuleId> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
@@ -125,7 +156,7 @@ fn callees_first<'a>(
             out.push(id);
         } else if seen.insert(id) {
             todo.push((id, true));
-            todo.extend(callees(id).iter().rev().map(|id| (*id, false)));
+            todo.extend(callees(id).iter().rev().map(|(id, _)| (*id, false)));
         }
     }
     out
@@ -133,10 +164,12 @@ fn callees_first<'a>(
 
 /// The Word module name of each module, and `(module, definition)` for those that are not named
 /// like their definition. The first module of a definition in the order of `astli`, from the top
-/// down, has its name; the others are copies of it (`sc_core::copy_name`).
+/// down, has its name; the others are copies of it (`sc_core::copy_name`), none with the name of
+/// a library cell.
 fn module_names(
     modules: &[ModuleId],
     definition: impl Fn(ModuleId) -> String,
+    is_cell: impl Fn(&str) -> bool,
 ) -> (BTreeMap<ModuleId, String>, Vec<(String, String)>) {
     let definitions: BTreeMap<ModuleId, String> =
         modules.iter().map(|id| (*id, definition(*id))).collect();
@@ -152,8 +185,9 @@ fn module_names(
                 definition.clone()
             }
             Some(next) => {
-                let name =
-                    fresh_copy_name(definition, next, |n| taken.contains(n) || given.contains(n));
+                let name = fresh_copy_name(definition, next, |n| {
+                    taken.contains(n) || given.contains(n) || is_cell(n)
+                });
                 links.push((name.clone(), definition.clone()));
                 name
             }

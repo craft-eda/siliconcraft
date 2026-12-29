@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use astli_parse::{Parsed, parse_expanded};
 use astli_preproc::{Build, Session};
-use astli_sema::{BodyId, Built, Design, Elaboration, FileId, TopError, TopSetting};
+use astli_sema::{
+    BodyId, Built, Design, Elaboration, FileId, Hir, SymbolRef, TopError, TopSetting,
+};
 use astli_syntax::SyntaxKind;
 use astli_text::{Diagnostic, Origins, Reader, Severity, Span};
 use rayon::prelude::*;
@@ -17,7 +19,7 @@ use sc_frontend::exchange::bundle::{CompilationUnit, SLANG_SETTINGS};
 use sc_frontend::rtl::{FileKind, Rtl};
 
 use crate::skip::skip;
-use crate::{Failure, Finding, IGNORED, Options, Place, SKIPPED, Top, UNCLOSED};
+use crate::{Failure, Finding, IGNORED, Library, Options, Place, SKIPPED, Top, UNCLOSED, cells};
 
 /// The sources by path, for `` `include ``.
 struct Sources<'a>(BTreeMap<PathBuf, &'a str>);
@@ -44,6 +46,10 @@ pub(crate) struct Read {
     parsed: Vec<Vec<Diagnostic>>,
     /// Per file: its attributes, none of which has an effect.
     attributes: Vec<Vec<(Span, String)>>,
+    /// Per file: where its modules are, when some may stand for a cell and hold a model of it.
+    extents: Vec<Vec<Span>>,
+    /// How many files are sources; the one after them declares library cells.
+    sources: usize,
     /// The regions that were skipped, in the order of the sources and then the headers.
     skipped: Vec<Finding>,
 }
@@ -55,7 +61,7 @@ pub(crate) struct Tops {
 }
 
 /// Reads every source, each as a compilation unit of its own, in parallel.
-pub(crate) fn read(rtl: &Rtl, options: Options) -> Result<Read, Failure> {
+pub(crate) fn read(rtl: &Rtl, options: Options, library: Library<'_>) -> Result<Read, Failure> {
     if rtl.has_vhdl() {
         return Err(Failure::Request("the sources hold VHDL".to_owned()));
     }
@@ -106,22 +112,42 @@ pub(crate) fn read(rtl: &Rtl, options: Options) -> Result<Read, Failure> {
                 d
             }));
             let attributes = attributes(&parsed);
+            let extents = if library.black_boxes.is_empty() {
+                Vec::new()
+            } else {
+                extents(&parsed)
+            };
             found.extend(parsed.diagnostics);
-            (hir, session.into_origins(), found, attributes)
+            (hir, session.into_origins(), found, attributes, extents)
         })
         .collect();
     let mut hirs = Vec::with_capacity(each.len());
     let mut origins = Vec::with_capacity(each.len());
     let mut parsed = Vec::with_capacity(each.len());
     let mut ignored = Vec::with_capacity(each.len());
-    for (hir, origin, found, attributes) in each {
+    let mut extents = Vec::with_capacity(each.len());
+    for (hir, origin, found, attributes, of_modules) in each {
+        extents.push(of_modules);
         hirs.push(hir);
         ignored.push(attributes);
         origins.push(origin);
         parsed.push(found);
     }
+    let count = hirs.len();
+    let files: Vec<&Hir> = hirs.iter().map(|hir| &**hir).collect();
+    let declared = cells::declarations(&files, library);
+    if !declared.is_empty() {
+        let mut session = Session::new();
+        let file = session.add("library cells", declared);
+        let expanded = session.expand(file);
+        let hir = astli_sema::lower(&parse_expanded(&session, &expanded.tokens));
+        hirs.push(Arc::new(hir));
+        origins.push(session.into_origins());
+    }
     Ok(Read {
         elaboration: Elaboration::new(Arc::new(Design::new(hirs))),
+        extents,
+        sources: count,
         origins,
         parsed,
         attributes: ignored,
@@ -180,6 +206,19 @@ fn without_regions<'a>(
     }
 }
 
+/// The text of each module of a file.
+fn extents(parsed: &Parsed) -> Vec<Span> {
+    let modules = parsed.root.children();
+    modules
+        .filter(|node| node.kind() == SyntaxKind::MODULE_DECL)
+        .filter_map(|node| {
+            let first = parsed.span(&node.first_token()?)?;
+            let last = parsed.span(&node.last_token()?)?;
+            first.cover(last)
+        })
+        .collect()
+}
+
 /// The attributes of a file (IEEE 1800-2023, 5.12), which the lowering of `astli` drops.
 fn attributes(parsed: &Parsed) -> Vec<(Span, String)> {
     let specs = parsed.root.descendants();
@@ -221,15 +260,35 @@ impl Read {
         Ok(Tops { built, bodies })
     }
 
-    /// Checks every file and what the tops build. Gives the regions that were skipped, then
-    /// the other findings in the order of the files, each file's by place.
+    /// Whether `file` is the one that declares the library cells, which no source is.
+    pub(crate) fn is_generated(&self, file: FileId) -> bool {
+        file.index() >= self.sources
+    }
+
+    /// The module of a file that `span` is in, with the file.
+    fn module_at(&self, file: FileId, span: Span) -> Option<(FileId, Span)> {
+        let mut extents = self.extents.get(file.index())?.iter();
+        let is_in = |all: &&Span| {
+            all.src_id == span.src_id && all.start <= span.start && span.end <= all.end
+        };
+        extents.find(is_in).map(|all| (file, *all))
+    }
+
+    /// Checks every file and what the tops build, but the hardware of the definitions `behind`,
+    /// which is no part of the design. Gives the regions that were skipped, then the other
+    /// findings in the order of the files, each file's by place.
     ///
     /// # Errors
     ///
     /// [`Failure::Sources`] with every finding when one of them is an error.
-    pub(crate) fn check(&self, tops: &Tops) -> Result<Vec<Finding>, Failure> {
+    pub(crate) fn check(&self, tops: &Tops, behind: &[SymbolRef]) -> Result<Vec<Finding>, Failure> {
         let design = self.elaboration.design();
-        let files: Vec<FileId> = design.files().map(|(file, _)| file).collect();
+        let files = design.files().map(|(file, _)| file);
+        let files: Vec<FileId> = files.filter(|file| !self.is_generated(*file)).collect();
+        let behind: Vec<_> = behind
+            .iter()
+            .filter_map(|at| self.module_at(at.file, design.symbol(*at).name.span))
+            .collect();
         let mut found: Vec<Vec<Diagnostic>> = files
             .par_iter()
             .map(|file| astli_sema::check(&self.elaboration, *file, Some(&tops.built)))
@@ -240,7 +299,10 @@ impl Read {
         let of_built = astli_sema::check_built(&self.elaboration, &tops.built);
         let of_hardware = astli_ir::check(&self.elaboration, &tops.built, &tops.bodies);
         for (file, diagnostic) in of_built.into_iter().chain(of_hardware) {
-            if let Some(all) = found.get_mut(file.index()) {
+            let is_behind = self
+                .module_at(file, diagnostic.at)
+                .is_some_and(|module| behind.contains(&module));
+            if let Some(all) = found.get_mut(file.index()).filter(|_| !is_behind) {
                 all.push(diagnostic);
             }
         }

@@ -23,7 +23,7 @@ pub(super) fn path(name: &str) -> String {
 
 /// The declared dimensions of a packed value, outermost first. The members of a packed struct
 /// or union have none.
-fn dims(packed: &Packed) -> Vec<(i64, i64)> {
+pub(super) fn dims(packed: &Packed) -> Vec<(i64, i64)> {
     let mut out = Vec::new();
     let mut shape = &packed.shape;
     loop {

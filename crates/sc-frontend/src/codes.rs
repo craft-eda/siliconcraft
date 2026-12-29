@@ -360,6 +360,10 @@ pub const ASTLI_UNSUPPORTED: Code = Code::error("RTL0441");
 pub const ASTLI_TOP: Code = Code::error("RTL0442");
 /// A setting of `elaborate` or `read` that the `astli` reader does not take.
 pub const ASTLI_SETTING: Code = Code::error("RTL0443");
+/// An `extern` module has no library cell of its name.
+pub const EXTERN_NO_CELL: Code = Code::error("RTL0444");
+/// An `extern` module is given parameters, which the library cell of its name does not have.
+pub const EXTERN_PARAMETERS: Code = Code::error("RTL0445");
 
 /// Every code of this crate, each with a summary and an explanation that ends with its
 /// severity.
@@ -1006,7 +1010,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0267,
         summary: "black-box port does not fit the cell",
-        explanation: "A module that a `black_boxes` entry of `elaborate` makes an instance of a library cell has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (the type of the port is `RTL0271`). Each pin must exist, be a signal or clock pin and have the direction of the port (an inout port needs signal or analog pins that are inout); every signal input of the cell must be reached by a port; and two modules that name the same cell must have the same ports. The message names the module, the port or pin and the cell. Severity: error.",
+        explanation: "A module that stands for a library cell (by a `black_boxes` entry of `elaborate`, or as an `extern` module) has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (the type of the port is `RTL0271`). Each pin must exist, be a signal or clock pin and have the direction of the port (an inout port needs signal or analog pins that are inout); every signal input of the cell must be reached by a port; and two modules that name the same cell must have the same ports. The message names the module, the port or pin and the cell. Severity: error.",
     },
     CodeInfo {
         code: RTL0268,
@@ -1026,7 +1030,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0271,
         summary: "black-box port type does not bind bit by bit",
-        explanation: "A module that a `black_boxes` entry of `elaborate` makes an instance of a library cell has a port whose type does not bind its bits to the pins by their index. Bit `k` of a port goes to pin `p[k]`, so a port must be a packed vector whose packed ranges all run down to 0 (`[n:0]`, `[m:0][n:0]`) and whose width is a whole number of the elements that the ranges count (an array of a packed struct has the width of its elements in each): a range such as `[0:3]` or `[8:1]` would put a bit on another pin, and an unpacked array or struct, even of one element, has no packed bit order of its own. The message names the module, the port, its declared range or kind of type, and the cell. Severity: error.",
+        explanation: "A module that stands for a library cell (by a `black_boxes` entry of `elaborate`, or as an `extern` module) has a port whose type does not bind its bits to the pins by their index. Bit `k` of a port goes to pin `p[k]`, so a port must be a packed vector whose packed ranges all run down to 0 (`[n:0]`, `[m:0][n:0]`) and whose width is a whole number of the elements that the ranges count (an array of a packed struct has the width of its elements in each): a range such as `[0:3]` or `[8:1]` would put a bit on another pin, and an unpacked array or struct, even of one element, has no packed bit order of its own. The message names the module, the port, its declared range or kind of type, and the cell. Severity: error.",
     },
     CodeInfo {
         code: RTL0272,
@@ -1345,7 +1349,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ASTLI_UNSUPPORTED,
         summary: "construct without a form for the astli reader",
-        explanation: "The knob `frontend.sv_reader` is `astli`, and the design uses a construct that this reader has no form for in the Word IR, such as an `inout` port, a tri-state driver, a library cell or a name that reaches into another module. There is one error per use, with its location, and nothing is left out in silence. The page of the crate `sc-astli` lists the constructs. Rewrite the RTL, or read the design with `slang`. Severity: error.",
+        explanation: "The knob `frontend.sv_reader` is `astli`, and the design uses a construct that this reader has no form for in the Word IR, such as an `inout` port, a tri-state driver, a library cell that is connected by position or a name that reaches into another module. There is one error per use, with its location, and nothing is left out in silence. The page of the crate `sc-astli` lists the constructs. Rewrite the RTL, or read the design with `slang`. Severity: error.",
     },
     CodeInfo {
         code: ASTLI_TOP,
@@ -1355,7 +1359,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ASTLI_SETTING,
         summary: "setting not taken by the astli reader",
-        explanation: "The knob `frontend.sv_reader` is `astli`, and the run asks for something that this reader does not do: `black_boxes`, `frontend.compat` other than `default`, `frontend.allow_use_before_declare`, one compilation unit of several files, or a design that mixes SystemVerilog and VHDL. The run stops, because the result would not be what the setting asks for. The message names the setting. Leave it out, or read the design with `slang`. Severity: error.",
+        explanation: "The knob `frontend.sv_reader` is `astli`, and the run asks for something that this reader does not do: `frontend.compat` other than `default`, `frontend.allow_use_before_declare`, one compilation unit of several files, or a design that mixes SystemVerilog and VHDL. The run stops, because the result would not be what the setting asks for. The message names the setting. Leave it out, or read the design with `slang`. Severity: error.",
+    },
+    CodeInfo {
+        code: EXTERN_NO_CELL,
+        summary: "extern module has no library cell",
+        explanation: "The knob `frontend.sv_reader` is `astli`, and the design instantiates an `extern` module (IEEE 1800-2023, 23.5) that stands for no library cell. An `extern` module declares the ports of a block that has no source, so it is the cell of its name in the loaded library set, unless an entry of the `black_boxes` of `elaborate` names another cell. The message names the module and says whether a library set is loaded. Load the library that has the cell, name the cell in `black_boxes`, or read the source of the module. Severity: error.",
+    },
+    CodeInfo {
+        code: EXTERN_PARAMETERS,
+        summary: "extern module given parameters its cell does not have",
+        explanation: "The knob `frontend.sv_reader` is `astli`, and an instance gives an `extern` module parameter values that are not the defaults it declares. The module stands for the library cell of its name, which has no parameters, so the values would be lost. The message names the module and the values. Declare one `extern` module per cell and choose it in the RTL, or name the cell of these values in the `black_boxes` of `elaborate`. Severity: error.",
     },
 ];
 

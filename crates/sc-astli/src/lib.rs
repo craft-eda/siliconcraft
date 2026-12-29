@@ -7,13 +7,19 @@
 //! the Word IR has: a part at a product is an element of an array, and a concatenation with
 //! copies of the top bit or with zeros is an extension. Nothing else is recovered here.
 
+mod cells;
 mod design;
 mod lower;
 mod skip;
 
+use astli_ir::Modules;
 use sc_api::diag::Diagnostic;
+use sc_db::LibSet;
+use sc_frontend::cells::BlackBox;
 use sc_frontend::rtl::Rtl;
 use sc_word::{WModuleId, WordIr};
+
+use lower::survey::Survey;
 
 /// A top module and the values of its parameters.
 #[derive(Clone, Copy, Debug)]
@@ -35,6 +41,19 @@ pub struct Options {
     /// ([`SLANG_SETTINGS`](sc_frontend::exchange::bundle::SLANG_SETTINGS)), unless the sources
     /// come with a define of that name. It is the knob `frontend.synthesis_define`.
     pub synthesis_define: bool,
+}
+
+/// The cells that modules of the sources can stand for.
+///
+/// An instance of a module that no source declares is the cell of that name, and so is an
+/// instance of an `extern` module (IEEE 1800-2023, 23.5). A module that an entry of the black
+/// boxes names, whether it is `extern`, empty or a model, is the cell of the entry.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Library<'a> {
+    /// The loaded library set.
+    pub libs: Option<&'a LibSet>,
+    /// The `black_boxes` of `elaborate`.
+    pub black_boxes: &'a [BlackBox],
 }
 
 /// How much a [`Finding`] matters.
@@ -101,6 +120,10 @@ pub enum Failure {
     /// The design uses constructs that have no form here: every one, so that nothing is left out
     /// in silence.
     Unsupported(Vec<Unsupported>),
+    /// Modules that stand for a library cell have none or do not fit it, and modules with nothing
+    /// in them stand for none: the errors of [`sc_frontend::cells`], and those of an `extern`
+    /// module.
+    Cells(Vec<Diagnostic>),
     /// The Word IR refuses an op: a word over its size limit, or a fault of this crate.
     Word(Diagnostic),
 }
@@ -117,9 +140,12 @@ pub struct Elaborated {
     pub parameter_sets: Vec<(String, String)>,
     /// The warnings and notes, in the order of the files.
     pub findings: Vec<Finding>,
+    /// A warning for each entry of the black boxes that names no module of the design.
+    pub unused: Vec<Diagnostic>,
 }
 
-/// Elaborates `rtl`, read as `options` say, from `tops` and gives the Word IR of what they build.
+/// Elaborates `rtl`, read as `options` say, from `tops` and gives the Word IR of what they build,
+/// with the cells of `library`.
 ///
 /// Each source is a compilation unit of its own, as `CompilationUnit::PerFile` says. The result
 /// does not depend on the number of threads.
@@ -128,18 +154,39 @@ pub struct Elaborated {
 ///
 /// [`Failure::Request`] when the sources hold VHDL or are one compilation unit of several files,
 /// or when a top or a parameter is not there; [`Failure::Sources`] when `astli` reports an error
-/// or a region to skip has no end; [`Failure::Unsupported`] when a construct has no form in the
-/// Word IR; [`Failure::Word`] when the Word IR refuses an op.
-pub fn elaborate(rtl: &Rtl, options: Options, tops: &[Top<'_>]) -> Result<Elaborated, Failure> {
-    let read = design::read(rtl, options)?;
+/// or a region to skip has no end; [`Failure::Cells`] when a module that stands for a library cell
+/// does not fit it, or one with outputs has nothing in it; [`Failure::Unsupported`] when a
+/// construct has no form in the Word IR; [`Failure::Word`] when the Word IR refuses an op.
+pub fn elaborate(
+    rtl: &Rtl,
+    options: Options,
+    tops: &[Top<'_>],
+    library: Library<'_>,
+) -> Result<Elaborated, Failure> {
+    let read = design::read(rtl, options, library)?;
     let built = read.build(tops)?;
-    let mut findings = read.check(&built)?;
-    let lowered = lower::lower(&read, &built)?;
+    let modules = Modules::new(&read.elaboration, &built.built);
+    let roots = lower::roots(&modules, &built)?;
+    let surveys = modules.each(|md| Survey::of(&read, &modules, &md));
+    let bound = cells::bind(&read, &built, &modules, &surveys, &roots, library)?;
+    let mut findings = read.check(&built, &bound.behind)?;
+    if !bound.errors.is_empty() {
+        return Err(Failure::Cells(bound.errors));
+    }
+    let lowered = lower::lower(
+        &read,
+        &modules,
+        &surveys,
+        &roots,
+        &bound.cells,
+        library.libs,
+    )?;
     findings.extend(lowered.findings);
     Ok(Elaborated {
         ir: lowered.ir,
         tops: lowered.tops,
         parameter_sets: lowered.parameter_sets,
         findings,
+        unused: bound.warnings,
     })
 }

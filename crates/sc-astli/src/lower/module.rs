@@ -7,7 +7,8 @@ use astli_ir::{
     Of, Op, Part, SignalId, Source, ValueId as Value, What,
 };
 use astli_sema::Bit;
-use sc_api::diag::Diagnostic;
+use sc_api::diag::{Diagnostic, Location};
+use sc_frontend::cells::{CellPort, Cells, Dir, Standing};
 use sc_word::fold::{Decided, Operand, decide};
 use sc_word::{
     Bits, OpId, OpKind, OpSpec, Pred, Reset, ResetKind, SrcSpan, Ty, ValueId, WModuleId,
@@ -196,6 +197,73 @@ pub(super) fn build(build: &mut Build<'_>, md: &Module, name: &str) -> Made<Inte
     body.settle()?;
     Ok(Interface {
         module: m,
+        inputs,
+        outputs,
+    })
+}
+
+/// The library module of `cell`, which `md` stands for: a module of definition `name`.
+pub(super) fn cell(
+    build: &mut Build<'_>,
+    md: &Module,
+    name: &str,
+    cell: &str,
+    cells: &mut Cells<'_>,
+) -> Result<Interface, Diagnostic> {
+    let design = build.read.elaboration.design();
+    let declared = build
+        .read
+        .place(md.definition.file, design.symbol(md.definition).name.span);
+    let of = Standing {
+        module: name,
+        cell,
+        at: &Location::Span {
+            file: declared.path,
+            start: declared.start,
+            end: declared.end,
+        },
+    };
+    let mut ports = Vec::with_capacity(md.ports.len());
+    let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
+    for port in &md.ports {
+        let signal = &md[port.signal];
+        let declared = design.symbol(signal.declared);
+        let name = &declared.name.text;
+        if !matches!(declared.kind, astli_sema::SymbolKind::Port(_)) {
+            return Err(of.unpacked(&signal.name, "a signal of an interface"));
+        }
+        let packed = match &signal.ty {
+            astli_sema::Ty::Packed(packed) => packed,
+            astli_sema::Ty::Struct(_) => return Err(of.unpacked(name, "an unpacked struct")),
+            astli_sema::Ty::Array(_) => return Err(of.unpacked(name, "an unpacked array")),
+            other => return Err(of.unpacked(name, &format!("a `{other}`"))),
+        };
+        of.check_ranges(name, &names::dims(packed), u64::from(packed.width))?;
+        let leaf = PortLeaf {
+            port: signal.name.clone(),
+            low: 0,
+            width: packed.width,
+        };
+        let dir = match port.direction {
+            Direction::Input => {
+                inputs.push(leaf);
+                Dir::In
+            }
+            Direction::Output => {
+                outputs.push(leaf);
+                Dir::Out
+            }
+            Direction::Inout | Direction::Ref => Dir::InOut,
+        };
+        ports.push(CellPort {
+            name: name.to_string(),
+            dir,
+            width: packed.width,
+        });
+    }
+    let module = cells.black_box(&mut build.ir, of, ports)?.word;
+    Ok(Interface {
+        module,
         inputs,
         outputs,
     })

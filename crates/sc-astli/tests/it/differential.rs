@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use sc_astli::{Failure, Options, Severity, Top, elaborate};
+use sc_astli::{Failure, Library, Options, Severity, Top, elaborate};
 use sc_frontend::exchange::{self, bundle::CompilationUnit};
 use sc_frontend::lower::{LowerOptions, lower};
 use sc_frontend::rtl::{Rtl, RtlInput};
@@ -305,7 +305,7 @@ fn outcome(case: &str) -> Option<(String, usize)> {
             parameters: &[],
         })
         .collect();
-    let found = match elaborate(&sources(case), options(case), &tops) {
+    let found = match elaborate(&sources(case), options(case), &tops, Library::default()) {
         Ok(found) => found,
         Err(Failure::Sources(all)) => {
             let first = all.iter().find(|f| f.severity == Severity::Error).unwrap();

@@ -18,9 +18,7 @@ astli-text = { workspace = true }
 rayon = "1.12.0"
 sc-api = { path = "../sc-api" }
 sc-core = { path = "../sc-core" }
+sc-db = { path = "../sc-db" }
 sc-frontend = { path = "../sc-frontend" }
 sc-kernel = { path = "../sc-kernel" }
 sc-word = { path = "../sc-word" }
-
-[dev-dependencies]
-sc-db = { path = "../sc-db" }
