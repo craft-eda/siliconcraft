@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::{Diagnostic, Location};
-use sc_astli::{Failure, Finding, Library, Options, Place, SKIPPED, Severity, Top};
+use sc_astli::{DEFAULT, Failure, Finding, Library, Options, Place, SKIPPED, Severity, Top};
 use sc_frontend::codes::{
     ASTLI_ERROR, ASTLI_NO_EFFECT, ASTLI_NOTE, ASTLI_SETTING, ASTLI_TOP, ASTLI_UNSUPPORTED,
-    ASTLI_WARNING, SYNTHESIS_DEFINE_APPLIED, TRANSLATE_OFF_APPLIED,
+    ASTLI_WARNING, RTL0284, SYNTHESIS_DEFINE_APPLIED, TRANSLATE_OFF_APPLIED,
 };
 use sc_frontend::exchange::bundle::{Compat, SLANG_SETTINGS, SlangOptions};
 use sc_frontend::lower::{Lowered, Peaks};
@@ -120,12 +120,18 @@ fn diagnostics(findings: Vec<Finding>) -> Vec<Diagnostic> {
     }
     let mut diags = Vec::new();
     for f in findings.into_iter().filter(|f| f.code != SKIPPED) {
+        // The note of slang's path for the same port.
+        let note = if f.code == DEFAULT {
+            RTL0284
+        } else {
+            ASTLI_NOTE
+        };
         let (code, message) = match f.severity {
             Severity::Error => (ASTLI_ERROR, f.message),
             Severity::Warning => (ASTLI_WARNING, f.message),
             Severity::Note => match uses.remove(&(f.code, f.message.clone())) {
-                Some(1) => (ASTLI_NOTE, f.message),
-                Some(n) => (ASTLI_NOTE, format!("{} ({n} uses)", f.message)),
+                Some(1) => (note, f.message),
+                Some(n) => (note, format!("{} ({n} uses)", f.message)),
                 // A later use of a message that is out.
                 None => continue,
             },

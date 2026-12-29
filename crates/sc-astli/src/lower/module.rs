@@ -6,7 +6,7 @@ use astli_ir::{
     Binary, Bits as PartBits, Connection, Direction, Edge, Instance, Link, Module, Node, NodeKind,
     Of, Op, Part, SignalId, Source, ValueId as Value, What,
 };
-use astli_sema::Bit;
+use astli_sema::{Bit, SymbolKind};
 use sc_api::diag::{Diagnostic, Location};
 use sc_frontend::cells::{CellPort, Cells, Dir, Standing};
 use sc_word::fold::{Decided, Operand, decide};
@@ -19,7 +19,7 @@ use super::Build;
 use super::names::{self, Leaf};
 use super::slices::{self, Form, Needed, Run};
 use super::wires::{Pads, Wires};
-use crate::{Failure, Finding, IGNORED, Severity, UNDRIVEN};
+use crate::{DEFAULT, Failure, Finding, IGNORED, Severity, UNDRIVEN};
 
 /// A port of a built module: a leaf of a signal of `astli`.
 struct PortLeaf {
@@ -269,7 +269,7 @@ pub(super) fn cell(
         let signal = &md[port.signal];
         let declared = design.symbol(signal.declared);
         let name = &declared.name.text;
-        if !matches!(declared.kind, astli_sema::SymbolKind::Port(_)) {
+        if !matches!(declared.kind, SymbolKind::Port(_)) {
             return Err(of.unpacked(&signal.name, "a signal of an interface"));
         }
         let packed = match &signal.ty {
@@ -684,7 +684,9 @@ impl Body<'_, '_> {
                 for part in &node.uses.writes {
                     let name = &self.md[part.signal].name;
                     let message = match node.what {
-                        What::Initial => format!("the initial value of `{name}` has no effect"),
+                        What::Initial => format!(
+                            "the initial value of `{name}` has no effect on the bits that are written"
+                        ),
                         What::Assign => {
                             format!("an assignment repeats the constant that drives `{name}`")
                         }
@@ -1207,6 +1209,7 @@ impl Body<'_, '_> {
         let Of::Module(of) = &instance.of else {
             return Ok(());
         };
+        self.defaults(instance);
         let elements = elements(instance);
         let mut results = Vec::with_capacity(elements.len());
         for (place, suffix) in elements.iter().enumerate() {
@@ -1250,6 +1253,37 @@ impl Body<'_, '_> {
             self.connect(connection, &whole, holes, instance.source)?;
         }
         Ok(())
+    }
+
+    /// Says which inputs of an instance nothing is connected to and read the default value of
+    /// their type. One that declares a value of its own reads that, as its header says.
+    fn defaults(&mut self, instance: &Instance) {
+        let elaboration = &self.build.read.elaboration;
+        let open = elaboration.unconnected(instance.symbol).unwrap_or_default();
+        for (port, _) in open {
+            let port = elaboration.design().symbol(port);
+            if !matches!(&port.kind, SymbolKind::Port(port) if port.default.is_none()) {
+                continue;
+            }
+            let name = &port.name.text;
+            let mut connections = instance.connections.iter();
+            let Some(value) = connections.find_map(|c| match c.link {
+                Link::In(value) if *c.port == **name => Some(value),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let of = &instance.name;
+            if constant(self.md, value).is_some_and(|bits| bits.contains(&None)) {
+                let message =
+                    format!("nothing drives the four-state bits of the port `{name}` of `{of}`");
+                self.find(Severity::Warning, UNDRIVEN, instance.source, message);
+            }
+            let message = format!(
+                "nothing drives the port `{name}` of `{of}`; it reads the default value of its type"
+            );
+            self.find(Severity::Note, DEFAULT, instance.source, message);
+        }
     }
 
     /// The operand for the input `port` of an element of an instance of `of`.

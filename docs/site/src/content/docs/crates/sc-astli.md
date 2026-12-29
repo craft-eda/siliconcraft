@@ -85,8 +85,8 @@ An `inout` port is a pad wire. It goes to the `inout` pins of instances, and no 
 - a variable of a block that is read before it is written
 - VHDL
 
-The initial value of a variable that nothing writes drives it. The initial value of any other variable and attributes, `keep` included, have no effect; each is a finding.
+The initial value of a variable, or of its struct members, drives the bits that nothing writes. It has no effect on the bits that are written, and attributes, `keep` included, have none either; each is a finding.
 
-The initial value of a struct member is not applied, with no finding: a read past the end of an array gives 0 for a two-state member that has one, and the bits of a member that nothing drives are undefined.
+An input port that is a variable (`input var`) and that nothing is connected to reads the default value of its type: 0 for two-state bits, and the initial value of a struct member that has one. It is a finding, which `elaborate` gives as `RTL0284`. Its four-state bits, and an open port that is a net, are undefined, with a warning.
 
 Design page: [RTL frontend](/design/frontend-and-synthesis/rtl-frontend/).

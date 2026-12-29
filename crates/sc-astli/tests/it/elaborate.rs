@@ -3,8 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use sc_astli::{
-    Elaborated, Failure, Finding, IGNORED, Library, Options, Place, SKIPPED, Severity, Top,
-    UNCLOSED, UNDRIVEN, elaborate,
+    DEFAULT, Elaborated, Failure, Finding, IGNORED, Library, Options, Place, SKIPPED, Severity,
+    Top, UNCLOSED, UNDRIVEN, elaborate,
 };
 use sc_frontend::exchange::bundle::CompilationUnit;
 use sc_frontend::rtl::{Rtl, RtlInput};
@@ -198,7 +198,7 @@ endmodule
             (
                 Severity::Note,
                 IGNORED,
-                "the initial value of `q` has no effect",
+                "the initial value of `q` has no effect on the bits that are written",
                 "q"
             ),
             (
@@ -206,6 +206,78 @@ endmodule
                 UNDRIVEN,
                 "nothing drives the bits 2 to 3 of `a`",
                 "a[3:1]"
+            ),
+        ]
+    );
+}
+
+/// `r` keeps its initial value in the bits that nothing writes.
+#[test]
+fn an_initial_value_drives_the_bits_that_nothing_writes() {
+    let text = "module t (input logic clk, d, output logic [3:0] y);
+  logic [3:0] r = 4'hA;
+  always_ff @(posedge clk) r[0] <= d;
+  assign y = r;
+endmodule
+";
+    let done = one(text).unwrap();
+    let printed = print(&done.ir);
+    assert!(printed.contains("const 0x5 : i3"), "{printed}");
+    assert!(!printed.contains("undef"), "{printed}");
+    let found: Vec<_> = done.findings.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(
+        found,
+        ["the initial value of `r` has no effect on the bits that are written"]
+    );
+}
+
+/// `d` declares its own value, and `n` is a net, which floats.
+#[test]
+fn an_open_input_that_is_a_variable_reads_its_default() {
+    let text = "typedef struct { bit [1:0] a = 2'b10; logic b; } s_t;
+module leaf (
+  input var bit [1:0] v, input var s_t s, input var bit d = 1'b1, input bit n,
+  output logic [6:0] y
+);
+  assign y = {v, s.a, s.b, d, n};
+endmodule
+module t (output logic [6:0] y);
+  leaf u (.v(), .y);
+endmodule
+";
+    let done = one(text).unwrap();
+    let found: Vec<_> = done
+        .findings
+        .iter()
+        .map(|f| (f.severity, f.code, f.message.as_str(), at(text, &f.place)))
+        .collect();
+    let u = "leaf u (.v(), .y)";
+    assert_eq!(
+        found,
+        [
+            (
+                Severity::Note,
+                DEFAULT,
+                "nothing drives the port `s` of `u`; it reads the default value of its type",
+                u
+            ),
+            (
+                Severity::Note,
+                DEFAULT,
+                "nothing drives the port `v` of `u`; it reads the default value of its type",
+                u
+            ),
+            (
+                Severity::Warning,
+                UNDRIVEN,
+                "nothing drives the four-state bits of the port `s` of `u`",
+                u
+            ),
+            (
+                Severity::Warning,
+                UNDRIVEN,
+                "nothing drives the port `n` of `u`",
+                u
             ),
         ]
     );
