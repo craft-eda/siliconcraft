@@ -3,8 +3,8 @@
 //! Phases are marked in one way only: `Live::phase` opens a `phase` span inside the `step`
 //! span of the runner. [`PhaseLayer`] is one more layer of the `tracing` registry (see
 //! `trace.rs`). It keeps, for every (step, phase path), the number of calls, the wall time,
-//! the process CPU time and the time with at most one thread busy, and a run writes them to
-//! `phases.json` ([`write_run`]). The file is a measurement: it carries times, is in no hash
+//! the process CPU time, the time with at most one thread busy and the most resident memory that
+//! the sampler saw, and a run writes them to `phases.json` ([`write_run`]). The file is a measurement: it carries times, is in no hash
 //! and no deterministic comparison.
 //!
 //! Bound: one entry per distinct (step path, phase path) of the run. The phase names come from
@@ -93,6 +93,21 @@ pub fn proc_running_tasks() -> Option<usize> {
     }
 }
 
+/// The resident memory of this process in bytes (`/proc/self/status`); `None` without `/proc`.
+fn resident() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let text = std::fs::read_to_string("/proc/self/status").ok()?;
+        let kib = text.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+        let kib: u64 = kib.trim().strip_suffix(" kB")?.trim_end().parse().ok()?;
+        Some(kib << 10)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 /// The user plus system CPU time of this process and of the children it has waited for, in
 /// seconds (0 for a part that cannot be read).
 fn cpu_now() -> f64 {
@@ -134,6 +149,8 @@ struct Entry {
     wall_s: f64,
     cpu_s: f64,
     one_thread_s: Option<f64>,
+    /// The most resident memory that the sampler saw while it was open.
+    peak_rss: Option<u64>,
     /// Open instances; the times are added when this goes back to 0.
     open: u32,
     t0: Instant,
@@ -168,6 +185,7 @@ impl State {
             wall_s: 0.0,
             cpu_s: 0.0,
             one_thread_s: self.sampling.then_some(0.0),
+            peak_rss: None,
             open: 0,
             t0: now(),
             cpu0: 0.0,
@@ -208,6 +226,10 @@ pub struct PhaseRow {
     /// sampler (no `/proc`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub one_thread_s: Option<f64>,
+    /// The most resident memory of the process, in bytes, that the sampler saw while a span of this
+    /// key was open; absent when it saw none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_rss_bytes: Option<u64>,
 }
 
 /// The table of a run.
@@ -355,6 +377,7 @@ impl Recorder {
                         wall_s: e.wall_s + dw,
                         cpu_s: e.cpu_s + dc,
                         one_thread_s: e.one_thread_s,
+                        peak_rss_bytes: e.peak_rss,
                     }
                 })
                 .collect(),
@@ -391,7 +414,7 @@ impl Recorder {
 }
 
 /// The sampler: if a phase is open, adds the time since its last look to every open entry when
-/// at most one task of the process was running. It looks every [`SAMPLE_EVERY`] at the soonest
+/// at most one task of the process was running, and notes the resident memory in them. It looks every [`SAMPLE_EVERY`] at the soonest
 /// and sleeps [`SAMPLE_COST_RATIO`] times as long as a look took when that is longer, so a
 /// process with many threads does not cost it a core. Every [`SNAPSHOT_EVERY`] it writes the
 /// table so far.
@@ -428,6 +451,10 @@ fn sample_loop(weak: &Weak<Recorder>) {
         let Some(n) = rec.source.as_ref().and_then(|s| s()) else {
             continue;
         };
+        let rss = resident();
+        for e in rec.lock().entries.iter_mut().filter(|e| e.open > 0) {
+            e.peak_rss = e.peak_rss.max(rss);
+        }
         if n <= 1 {
             for e in rec.lock().entries.iter_mut().filter(|e| e.open > 0) {
                 // Not more than the entry has been open, so the sum stays within its wall time.

@@ -212,6 +212,43 @@ fn an_injected_source_with_one_running_task_adds_the_interval() {
     assert!(one > 0.0 && one <= a.wall_s, "{one} of {}", a.wall_s);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_phase_has_the_memory_that_was_resident_in_it() {
+    const SIZE: usize = 256 << 20;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let rec = Recorder::new(Some(Box::new(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        Some(4)
+    })));
+    // The sampler notes the memory after it asked the source, so the second call says that it did.
+    let looked = || {
+        let before = calls.load(Ordering::SeqCst);
+        while calls.load(Ordering::SeqCst) < before + 2 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "s1").entered();
+        let small = info_span!("phase", name = "small").entered();
+        looked();
+        drop(small);
+        let _large = info_span!("phase", name = "large").entered();
+        let block = std::hint::black_box(vec![1u8; SIZE]);
+        looked();
+        drop(block);
+    });
+    let of = |name| row(&r, "s1", name).peak_rss_bytes.unwrap();
+    let more = of("large").saturating_sub(of("small"));
+    assert!(
+        more > SIZE as u64 / 2,
+        "{} and {}",
+        of("small"),
+        of("large")
+    );
+}
+
 #[test]
 fn a_serial_phase_counts_every_interval_between_its_samples() {
     // The sampler is a fake that sees one running task and notes when it was called. The loop
@@ -305,6 +342,7 @@ fn the_file_has_the_published_shape() {
     assert_eq!(p["calls"], 1);
     assert!(p["wall_s"].is_f64() && p["cpu_s"].is_f64());
     assert!(p.get("one_thread_s").is_none(), "{p}");
+    assert!(p.get("peak_rss_bytes").is_none(), "{p}");
     assert_eq!(v["phases"].as_array().unwrap().len(), 1);
 }
 
