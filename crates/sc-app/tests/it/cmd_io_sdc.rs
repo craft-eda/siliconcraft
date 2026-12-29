@@ -594,6 +594,7 @@ fn read_sdc_counts_the_ports_of_the_bit_ir_top() {
     bit.add_output(m, "o", 0, x).unwrap();
     bit.add_tri_output(m, "t", 0, x, v0, sc_core::id::LibCellId::new(0))
         .unwrap();
+    bit.add_inout(m, "pad", 0).unwrap();
     // A module that top instantiates is not the top.
     let leaf = bit.add_module("leaf");
     let l = bit.add_input(leaf, "leaf_i", 0).unwrap();
@@ -601,14 +602,15 @@ fn read_sdc_counts_the_ports_of_the_bit_ir_top() {
     bit.inst(m, leaf, "u0", &[x]).unwrap();
     t.set_extension(std::sync::Arc::new(bit)).unwrap();
     let _ = t.commit("setup");
-    // Inputs x, v[0], v[1]; outputs o and the tri-state t. The scalar `x` is `x`, not
-    // `x[0]`; the vector `v` is named by `v` and by each `v[i]`.
-    let cond = "[sizeof_collection [all_inputs]] == 3 && [sizeof_collection [all_outputs]] == 2 \
+    // Inputs x, v[0], v[1]; outputs o and the tri-state t; the inout pad is in both. The scalar
+    // `x` is `x`, not `x[0]`; the vector `v` is named by `v` and by each `v[i]`.
+    let cond = "[sizeof_collection [all_inputs]] == 4 && [sizeof_collection [all_outputs]] == 3 \
                 && [sizeof_collection [get_ports x]] == 1 \
                 && [sizeof_collection [get_ports -quiet {x[0]}]] == 0 \
                 && [sizeof_collection [get_ports v]] == 2 \
                 && [sizeof_collection [get_ports {v[*]}]] == 2 \
                 && [sizeof_collection [get_ports t]] == 1 \
+                && [sizeof_collection [get_ports pad]] == 1 \
                 && [sizeof_collection [get_ports -quiet leaf_i]] == 0";
     assert_eq!(read_gate(&mut ctx, cond), ["yes_i"]);
     // A port that exists makes a size non-zero.
@@ -626,6 +628,71 @@ fn read_sdc_counts_the_ports_of_the_bit_ir_top() {
         ),
         ["no_i"]
     );
+}
+
+/// A session whose design is the Word IR `text`, as after `elaborate`.
+fn word_session(text: &str) -> Ctx {
+    let mut ctx = Ctx::new(Db::new());
+    let mut t = ctx.db.begin();
+    let (ir, _) = sc_word::parse(text, "top.sw", &mut t).unwrap();
+    t.set_extension(std::sync::Arc::new(ir)).unwrap();
+    let _ = t.commit("setup");
+    ctx
+}
+
+/// Before the stage `lower` the ports are those of the Word IR: `x` is a scalar, `one` a vector
+/// of one bit, `v` a vector, and the `inout` port `pad` is an input and an output. The module
+/// that `top` instantiates is not the top.
+#[test]
+fn read_sdc_counts_the_ports_of_the_word_ir_top() {
+    let text = "sc.word 1
+module \"leaf\" {
+  %0 = input \"leaf_i\" : i1
+  output \"leaf_o\" %0
+}
+module \"top\" {
+  %0 = input \"x\" : i1
+  %1 = input \"one\" vector : i1
+  %2 = input \"v\" : i2
+  %3 = inst \"leaf\" \"u0\" (%0) : i1
+  output \"o\" %3
+  output \"w\" %2
+  inout \"pad\" : i1
+  attach \"pad\" port \"pad\" 0..1
+}
+";
+    let cond = "[sizeof_collection [all_inputs]] == 5 && [sizeof_collection [all_outputs]] == 4 \
+                && [sizeof_collection [get_ports x]] == 1 \
+                && [sizeof_collection [get_ports -quiet {x[0]}]] == 0 \
+                && [sizeof_collection [get_ports {one[0]}]] == 1 \
+                && [sizeof_collection [get_ports v]] == 2 \
+                && [sizeof_collection [get_ports {v[1]}]] == 1 \
+                && [sizeof_collection [get_ports w]] == 2 \
+                && [sizeof_collection [get_ports pad]] == 1 \
+                && [sizeof_collection [get_ports -quiet leaf_i]] == 0";
+    assert_eq!(read_gate(&mut word_session(text), cond), ["yes_i"]);
+}
+
+#[test]
+fn read_sdc_two_tops_in_the_word_ir_have_no_port_list() {
+    let text = "sc.word 1
+module \"a\" {
+  %0 = input \"x\" : i1
+  output \"y\" %0
+}
+module \"b\" {
+  %0 = input \"x\" : i1
+  output \"y\" %0
+}
+";
+    let dir = tempfile::tempdir().unwrap();
+    let f = write_file(
+        dir.path(),
+        "g.sdc",
+        &gate("[sizeof_collection [all_inputs]] == 0"),
+    );
+    let e = run(&standard(), &mut word_session(text), json!({"files": [f]})).unwrap_err();
+    assert_eq!(e.code().as_str(), "SDC0018");
 }
 
 #[test]

@@ -1,10 +1,13 @@
 //! `io.read_sdc`: reads SDC files into the constraint model.
 
+use std::collections::BTreeSet;
+
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
 use sc_sdc as sdc;
+use sc_word::{OpKind, StrId, ValueId, WordIr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -103,13 +106,21 @@ pub(crate) struct SdcRead {
 }
 
 /// The port bits of the top module, for `sizeof_collection`: the netlist top when one is set,
-/// else the one module of the Bit IR that no other module instantiates. `None` when the design
-/// has neither (no top is known).
+/// else the one module of the Bit IR, or before the stage `lower` of the Word IR, that no other
+/// module instantiates. `None` when the design has none of them (no top is known). An `inout`
+/// port is an input and an output.
 fn top_ports(d: &sc_db::Design) -> Option<sdc::PortNames> {
     if d.top.is_some() {
         return sc_io::sdc::port_names_from_netlist(d);
     }
-    let ir = d.ext::<sc_bit::BitIr>(&sc_bit::BIT)?;
+    if let Some(ir) = d.ext::<sc_bit::BitIr>(&sc_bit::BIT) {
+        return bit_ports(ir);
+    }
+    word_ports(d.ext::<WordIr>(&sc_word::WORD)?)
+}
+
+/// The port bits of the top of the Bit IR.
+fn bit_ports(ir: &sc_bit::BitIr) -> Option<sdc::PortNames> {
     // The top and the scalar ports are the ones the stage `map` writes the netlist with.
     let tops = sc_synth::uninstantiated(ir);
     let [top] = tops.as_slice() else {
@@ -117,7 +128,7 @@ fn top_ports(d: &sc_db::Design) -> Option<sdc::PortNames> {
     };
     let scalar = sc_synth::scalar_ports(ir, *top);
     let mut out = sdc::PortNames::default();
-    for p in ir.ports_of(*top) {
+    for p in ir.ports_of(*top).into_iter().chain(ir.inouts_of(*top)) {
         let info = ir.port_info(p);
         let name = ir.str(info.name);
         // The stage `map` writes a scalar port as a scalar and any other as a vector.
@@ -127,11 +138,59 @@ fn top_ports(d: &sc_db::Design) -> Option<sdc::PortNames> {
             Some(i32::try_from(info.bit).unwrap_or(i32::MAX))
         };
         let full = sdc::PortName::new(name, bit);
-        if info.dir == sc_bit::BitPortDir::In {
-            out.inputs.push(full);
-        } else {
-            out.outputs.push(full);
+        match info.dir {
+            sc_bit::BitPortDir::In => out.inputs.push(full),
+            sc_bit::BitPortDir::Out | sc_bit::BitPortDir::TriOut => out.outputs.push(full),
+            sc_bit::BitPortDir::Inout => {
+                out.inputs.push(full.clone());
+                out.outputs.push(full);
+            }
         }
+    }
+    Some(out)
+}
+
+/// The port bits of the top of the Word IR, with the names that the stage `lower` gives them in
+/// the Bit IR: a port of one bit that is declared without a range is a scalar, any other is a
+/// vector.
+fn word_ports(ir: &WordIr) -> Option<sdc::PortNames> {
+    let modules = ir.modules();
+    let called: BTreeSet<u32> = modules
+        .iter()
+        .flat_map(|&m| ir.ops_of(m))
+        .filter(|&op| ir.op_kind(op) == OpKind::Inst)
+        .map(|op| ir.op_attr(op)[0])
+        .collect();
+    let mut tops = modules
+        .into_iter()
+        .filter(|&m| !ir.is_library(m) && !called.contains(&m.raw()));
+    let top = tops.next()?;
+    if tops.next().is_some() {
+        return None;
+    }
+    let bits = |name: &str, width: u32, vector: bool| -> Vec<sdc::PortName> {
+        if width == 1 && !vector {
+            return vec![sdc::PortName::new(name, None)];
+        }
+        (0..width)
+            .map(|b| sdc::PortName::new(name, Some(i32::try_from(b).unwrap_or(i32::MAX))))
+            .collect()
+    };
+    let mut out = sdc::PortNames::default();
+    for op in ir.ops_of(top) {
+        let (list, value) = match ir.op_kind(op) {
+            OpKind::Input => (&mut out.inputs, ir.op_results(op).next().map(ValueId::new)),
+            OpKind::Output => (&mut out.outputs, ir.op_args(op).first().copied()),
+            _ => continue,
+        };
+        let name = ir.str(StrId::new(ir.op_attr(op)[0]));
+        let width = ir.value_width(value?);
+        list.extend(bits(name, width, ir.port_is_vector(op)));
+    }
+    for p in ir.inout_ports(top) {
+        let names = bits(p.name, p.width, p.vector);
+        out.inputs.extend(names.iter().cloned());
+        out.outputs.extend(names);
     }
     Some(out)
 }
@@ -215,7 +274,7 @@ impl Command<Ctx> for ReadSdcCmd {
         ])
         .with_keeps_power_intent()
         .with_description(
-            "Reads SDC files into the design as typed constraint commands, in the order given. Object queries such as `get_ports` stay unresolved here, except that `sizeof_collection` of a port query counts the ports of the top module (the netlist top, or the Bit IR). The timing commands resolve them against the netlist later.\n\n\
+            "Reads SDC files into the design as typed constraint commands, in the order given. Object queries such as `get_ports` stay unresolved here, except that `sizeof_collection` of a port query counts the ports of the top module (of the netlist, else of the Bit IR, else of the Word IR). The timing commands resolve them against the netlist later.\n\n\
             `mode` names the mode of the files (default: `default`). The timer resolves the constraints of each mode on their own.\n\n\
             Constructs the reader ignores are notes. A command that the reader skips although that can make timing optimistic is a warning (`SDC0015`).\n\n\
             If any file fails, the design is unchanged. The notes and warnings of the files read before the failure are still reported.",
