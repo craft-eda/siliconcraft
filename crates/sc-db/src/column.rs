@@ -401,6 +401,44 @@ impl<T: Clone, const CHUNK: usize, const FANOUT: usize> Column<T, CHUNK, FANOUT>
         }
     }
 
+    /// The number of leading chunks that came from a [`ChunkSource`], read since or not.
+    #[must_use]
+    pub fn lazy_lead(&self) -> usize {
+        self.top
+            .iter()
+            .flat_map(|n| n.iter())
+            .take_while(|c| c.source.is_some())
+            .count()
+    }
+
+    /// The column of the first `k` chunks of `self`, which are full, followed by the chunks
+    /// of `tail`.
+    ///
+    /// # Panics
+    /// When `self` has fewer than `k` full chunks.
+    #[must_use]
+    pub fn spliced(&self, k: usize, tail: &Column<T, CHUNK, FANOUT>) -> Self {
+        assert!(k * CHUNK <= self.len as usize, "{k} chunks are not full");
+        let chunks = self.top.iter().flat_map(|n| n.iter()).take(k);
+        let rest = tail.top.iter().flat_map(|n| n.iter());
+        let mut top: Vec<Node<T>> = Vec::new();
+        let mut node: Vec<Chunk<T>> = Vec::new();
+        for c in chunks.chain(rest) {
+            if node.len() == FANOUT {
+                top.push(Arc::new(std::mem::take(&mut node)));
+            }
+            node.push(Arc::clone(c));
+        }
+        if !node.is_empty() {
+            top.push(Arc::new(node));
+        }
+        let len = u32::try_from(k * CHUNK).unwrap_or(u32::MAX) + tail.len;
+        Self {
+            top: Arc::new(top),
+            len,
+        }
+    }
+
     /// The rows of chunk `i`. A chunk that is not in memory is read for this call only and
     /// stays as it was, so a pass over a whole column read lazily keeps none of it.
     ///
