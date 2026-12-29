@@ -77,7 +77,7 @@ An `inout` port is a pad wire. It goes to the `inout` pins of instances, and no 
 
 ## What is unsupported
 
-- tri-state drivers, also in a pad cell that has a body, and a net with two drivers
+- tri-state drivers, also in a pad cell that has a body, and a net with two drivers, unless both give it the same constant
 - a signal of an interface port with no modport, and `ref` ports
 - an instance of a module that is neither declared nor a library cell
 - an asynchronous reset to a value that is no constant. An input of the module is one when every instance in the design gives it the same constant.

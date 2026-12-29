@@ -443,6 +443,29 @@ endmodule
     assert_eq!(found, [("two drivers of bit 0 of `y`", "y")]);
 }
 
+/// Two assignments that give a net one constant are one driver; two constants are two.
+#[test]
+fn a_net_that_is_given_a_constant_twice_has_one_driver() {
+    let text = "module t (output wire [3:0] y);
+  assign y = 4'd5;
+  assign y = 4'd5;
+endmodule
+";
+    let done = one(text).unwrap();
+    let found: Vec<_> = done
+        .findings
+        .iter()
+        .map(|f| (f.severity, f.code, f.message.as_str()))
+        .collect();
+    let message = "an assignment repeats the constant that drives `y`";
+    assert_eq!(found, [(Severity::Note, IGNORED, message)]);
+    let y = crate::rows::run(&done.ir, done.tops[0], &[]);
+    assert_eq!(y, 5, "{}", print(&done.ir));
+
+    let other = text.replacen("4'd5", "4'd4", 1);
+    assert!(matches!(one(&other), Err(Failure::Unsupported(_))));
+}
+
 /// Each element of an unpacked port is a port of its own.
 #[test]
 fn the_leaves_of_a_port_are_connected_in_order() {

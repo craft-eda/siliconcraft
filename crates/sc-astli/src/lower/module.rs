@@ -654,6 +654,9 @@ impl Body<'_, '_> {
                     let name = &self.md[part.signal].name;
                     let message = match node.what {
                         What::Initial => format!("the initial value of `{name}` has no effect"),
+                        What::Assign => {
+                            format!("an assignment repeats the constant that drives `{name}`")
+                        }
                         _ => format!("what only a simulation runs writes `{name}`"),
                     };
                     self.find(Severity::Note, IGNORED, node.source, message);
