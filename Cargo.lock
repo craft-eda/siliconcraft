@@ -5931,6 +5931,7 @@ name = "sc-io"
 version = "0.0.0"
 dependencies = [
  "flate2",
+ "hashbrown 0.17.1",
  "proptest",
  "sc-api",
  "sc-bookshelf",

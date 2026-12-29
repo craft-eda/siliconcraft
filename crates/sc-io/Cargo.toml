@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher"] }
 sc-api = { path = "../sc-api" }
 sc-bookshelf = { path = "../sc-bookshelf" }
 sc-core = { path = "../sc-core" }
