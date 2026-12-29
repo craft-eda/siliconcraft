@@ -77,6 +77,33 @@ fn net_in_use(d: &Design, net: NetId, obj: ObjRef, on: String) -> DbError {
     }
 }
 
+/// Rejects a deletion of the nets `gone` holds for while a live route segment or via is on one,
+/// naming the lowest such segment, then via. One pass over both tables.
+///
+/// # Errors
+/// [`DbError::NetRouted`].
+pub(crate) fn check_unrouted(d: &Design, gone: impl Fn(NetId) -> bool) -> Result<(), DbError> {
+    for s in 0..d.segs.len() {
+        let id = SegId::new(s);
+        if d.segs.is_alive(id) && gone(*d.segs.net.get(s)) {
+            return Err(DbError::NetRouted {
+                net: *d.segs.net.get(s),
+                obj: ObjRef::Seg(id),
+            });
+        }
+    }
+    for v in 0..d.vias.len() {
+        let id = ViaId::new(v);
+        if d.vias.is_alive(id) && gone(*d.vias.net.get(v)) {
+            return Err(DbError::NetRouted {
+                net: *d.vias.net.get(v),
+                obj: ObjRef::Via(id),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn check(len: u32, alive: impl FnOnce() -> bool, raw: u32, obj: ObjRef) -> Result<(), DbError> {
     if raw >= len {
         Err(DbError::OutOfRange(obj))
@@ -975,24 +1002,7 @@ impl<'a> Txn<'a> {
                 ));
             }
         }
-        for s in 0..d.segs.len() {
-            let id = SegId::new(s);
-            if d.segs.is_alive(id) && listed(Some(*d.segs.net.get(s))) {
-                return Err(DbError::NetRouted {
-                    net: *d.segs.net.get(s),
-                    obj: ObjRef::Seg(id),
-                });
-            }
-        }
-        for v in 0..d.vias.len() {
-            let id = ViaId::new(v);
-            if d.vias.is_alive(id) && listed(Some(*d.vias.net.get(v))) {
-                return Err(DbError::NetRouted {
-                    net: *d.vias.net.get(v),
-                    obj: ObjRef::Via(id),
-                });
-            }
-        }
+        check_unrouted(d, |n| listed(Some(n)))?;
         // A region that names a deleted net as a boundary signal is dissolved, with a note.
         self.dissolve_boundary_regions(|_, n| nets.binary_search(&n).is_ok());
         for &n in &nets {
@@ -1143,7 +1153,9 @@ impl<'a> Txn<'a> {
     /// # Errors
     /// [`DbError::Dead`] or [`DbError::OutOfRange`] when a module is not live.
     /// [`DbError::ModuleInUse`] when a module is the top module, or a live instance outside
-    /// the deleted modules has one as master. The call has no effect then.
+    /// the deleted modules has one as master. [`DbError::NetRouted`] when a live route segment
+    /// or via is on a net of a deleted module, naming the lowest such segment, then via. The
+    /// call has no effect then.
     pub fn delete_modules(&mut self, modules: &[ModuleId]) -> Result<(), DbError> {
         let mut gone: Vec<ModuleId> = modules.to_vec();
         gone.sort_unstable();
@@ -1174,6 +1186,7 @@ impl<'a> Txn<'a> {
                 });
             }
         }
+        check_unrouted(d, |n| is_gone(*d.nets.parent.get(n.raw())))?;
         // A region with a boundary net in a deleted module is dissolved, with a note.
         self.dissolve_boundary_regions(|d, n| is_gone(*d.nets.parent.get(n.raw())));
         let mut insts = Vec::new();
@@ -5613,5 +5626,41 @@ mod tests {
         let _ = t.commit("del");
         db.compact().unwrap();
         assert_eq!(db.snapshot().design.nets.len(), 0);
+    }
+
+    /// Routing on a net of a deleted module would stay on a dead net, which a checkpoint and
+    /// compaction refuse.
+    #[test]
+    fn delete_modules_refuses_a_module_with_a_routed_net() {
+        use sc_core::geom::Point;
+        use sc_core::id::LayerId;
+        let pt = |x, y| Point { x, y };
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let top = t.add_module("top");
+        let sub = t.add_module("sub");
+        t.set_top(Some(top)).unwrap();
+        let kept = t.add_net(crate::ROOT_SCOPE, "a", top).unwrap();
+        let gone = t.add_net(crate::ROOT_SCOPE, "b", sub).unwrap();
+        let wire = |n| crate::Seg::wire(n, LayerId::new(1), pt(0, 0), pt(0, 8), 2);
+        let on_kept = t.add_seg(wire(kept)).unwrap();
+        let on_gone = t.add_seg(wire(gone)).unwrap();
+        let _ = t.commit("routed");
+        let mut t = db.begin();
+        assert_eq!(
+            t.delete_modules(&[sub]).unwrap_err(),
+            DbError::NetRouted {
+                net: gone,
+                obj: ObjRef::Seg(on_gone)
+            }
+        );
+        assert!(t.design().modules.is_alive(sub) && t.design().nets.is_alive(gone));
+        // Routing on a net that stays does not hold the module, and the design compacts.
+        t.delete_seg(on_gone).unwrap();
+        t.delete_modules(&[sub]).unwrap();
+        assert!(t.design().segs.is_alive(on_kept));
+        let _ = t.commit("del");
+        db.compact().unwrap();
+        assert_eq!(db.snapshot().design.nets.len(), 1);
     }
 }

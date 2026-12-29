@@ -773,7 +773,11 @@ mod tests {
             ),
             (
                 "delete module",
-                Box::new(|t, f, _, _| t.delete_modules(&[f.top]).unwrap()),
+                Box::new(|t, f, s, v| {
+                    t.delete_seg(s).unwrap();
+                    t.delete_via(v).unwrap();
+                    t.delete_modules(&[f.top]).unwrap();
+                }),
                 vec![0, 1, 2],
             ),
         ];

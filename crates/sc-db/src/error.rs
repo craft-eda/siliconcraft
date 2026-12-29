@@ -911,7 +911,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: DB0040,
         summary: "net to delete still has routing",
-        explanation: "`Txn::delete_nets` deletes nets that nothing is on any more. A live route segment or via is still on one of them, and a checkpoint with routing on a deleted net cannot be read. The message names the net and one segment or via. The call had no effect. Delete the routing of the net first. Severity: error.",
+        explanation: "A net goes with `Txn::delete_nets`, or with its module in `Txn::delete_modules` and `flatten`. A live route segment or via is still on one of the nets to delete, and a checkpoint with routing on a deleted net cannot be read. The message names the net and one segment or via. The call had no effect. Delete the routing of the net first. Severity: error.",
     },
     CodeInfo {
         code: DB0041,

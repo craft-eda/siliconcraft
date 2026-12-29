@@ -430,9 +430,9 @@ fn encode_err(e: impl std::fmt::Display) -> DbError {
 /// itself. [`DbError::NameCollision`] when two instances, cells or nets would get one flat
 /// name, or a flat name reads as a path into a scope that does not hold the object (a name
 /// may hold a `/`). [`DbError::ConstantConflict`] when a
-/// boundary joins a net tied to 0 with one tied to 1. [`DbError::HierTooBig`] and
-/// [`DbError::HierInvariant`] for a design beyond the row numbers or a broken record. Every
-/// check runs before the first change.
+/// boundary joins a net tied to 0 with one tied to 1. [`DbError::NetRouted`] when a net of a
+/// module that goes has routing. [`DbError::HierTooBig`] and [`DbError::HierInvariant`] for a
+/// design beyond the row numbers or a broken record. Every check runs before the first change.
 ///
 /// It makes `txn` a bulk transaction ([`Txn::bulk`](crate::Txn::bulk)), whether or not it
 /// finds work.
@@ -973,6 +973,13 @@ pub fn flatten_with(
     }
     let mut doomed: Vec<ModuleId> = expanded.difference(&retained).copied().collect();
     doomed.sort_unstable();
+    // `Txn::delete_modules` refuses routing on a net of a deleted module; it is found here,
+    // before the first change.
+    if !doomed.is_empty() {
+        crate::txn::check_unrouted(&d, |n| {
+            doomed.binary_search(d.nets.parent.get(n.raw())).is_ok()
+        })?;
+    }
 
     // Changes.
     let mut out = Flattened {
@@ -3020,6 +3027,39 @@ mod tests {
         let after = db.snapshot().design;
         assert!(before.content_eq(&after));
         assert!(after.extensions.is_empty());
+    }
+
+    /// Routing on a net inside an expanded module has no place in the flat design.
+    #[test]
+    fn flatten_refuses_routing_in_an_expanded_module_before_any_change() {
+        use sc_core::geom::Point;
+        let mut db = Db::new();
+        let mut t = db.begin();
+        let leaf = t.add_module("leaf");
+        let net = t.add_net(crate::ROOT_SCOPE, "n", leaf).unwrap();
+        let top = t.add_module("top");
+        t.add_inst(crate::ROOT_SCOPE, "u", top, MasterRef::Module(leaf))
+            .unwrap();
+        t.set_top(Some(top)).unwrap();
+        let (from, to) = (Point { x: 0, y: 0 }, Point { x: 0, y: 8 });
+        let layer = sc_core::id::LayerId::new(1);
+        let seg = t
+            .add_seg(crate::Seg::wire(net, layer, from, to, 2))
+            .unwrap();
+        let _ = t.commit("routed");
+        let before = db.snapshot().design;
+        let mut t = db.begin();
+        assert_eq!(
+            flatten(&mut t).unwrap_err(),
+            DbError::NetRouted {
+                net,
+                obj: sc_api::diag::ObjRef::Seg(seg)
+            }
+        );
+        assert!(t.design().content_eq(&before));
+        // Without the routing the module is expanded.
+        t.delete_seg(seg).unwrap();
+        assert_eq!(flatten(&mut t).unwrap().modules, 1);
     }
 
     #[test]
