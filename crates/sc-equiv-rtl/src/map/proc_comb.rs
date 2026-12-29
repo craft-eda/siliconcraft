@@ -127,6 +127,18 @@ fn cover_ignores_extension(_rules: Rules) -> bool {
     false
 }
 
+/// Whether the arguments of the call `n` are no reads: a function of the type of its argument.
+#[cfg(feature = "mutation-controls")]
+fn is_unread(rules: Rules, n: &Node) -> bool {
+    rules.mutation() != Some(sc_equiv_model::rules::Mutation::TypeQueryReadsValue)
+        && crate::map::expr::is_type_query(n)
+}
+
+#[cfg(not(feature = "mutation-controls"))]
+fn is_unread(_rules: Rules, n: &Node) -> bool {
+    crate::map::expr::is_type_query(n)
+}
+
 /// Whether the seeded fault of [`Lower::call_stmt`] is on.
 #[cfg(feature = "mutation-controls")]
 fn call_drops_writes(rules: Rules) -> bool {
@@ -750,15 +762,9 @@ fn named_signals<'a>(ast: &'a Ast, root: &'a Node) -> Names {
                 }
                 continue;
             }
+            "Call" if crate::map::expr::is_type_query(n) => continue,
             "Call" => match n.get("subroutine") {
-                Some(Value::Str(name))
-                    if matches!(
-                        name.as_str(),
-                        "$bits" | "$size" | "$high" | "$low" | "$left" | "$right" | "$clog2"
-                    ) =>
-                {
-                    continue;
-                }
+                Some(Value::Str(name)) if name == "$clog2" => continue,
                 Some(Value::Link(l)) => {
                     if let Ok(id) = ast.target(l)
                         && bodies.insert(id)
@@ -1811,6 +1817,7 @@ impl Lower<'_, '_> {
                         continue;
                     }
                 }
+                "Call" if is_unread(self.ctx.rules, n) => continue,
                 "Call" => {
                     if let Ok(Some(c)) = crate::map::subprog::callee(ast, n) {
                         for r in crate::map::subprog::read_roots(ast, n, &c) {

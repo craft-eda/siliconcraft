@@ -140,6 +140,8 @@ pub enum Mutation {
     BitsOfOneElement,
     /// The operators of a chain of binary operators are applied in reverse order. Mapping level.
     ChainAppliedInReverse,
+    /// The argument of `$bits` and the array query functions is a read of its value. Mapping level.
+    TypeQueryReadsValue,
     /// An item of a `case` covers a value of the selector although a constant bit of the extended selector differs from it. Mapping level.
     CoverIgnoresExtension,
     /// An x or z bit of a select of a parameter is a 0 in a pattern, not a wildcard. Mapping level.

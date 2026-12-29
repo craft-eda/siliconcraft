@@ -205,6 +205,7 @@ Every mutation is in exactly one of two lists. A model-level mutation is a fault
 | `EdgeIgnoresMember` (mapping) | The reset test and the edge of the event list agree when they name the same variable, whatever member of it. | mapping-level: `mutation_edge_ignores_member_is_caught` in `sc-equiv-rtl` |
 | `BitsOfOneElement` (mapping) | `$bits` of an array gives the bits of one element. | mapping-level: `mutation_bits_of_one_element_is_caught` in `sc-equiv-rtl` |
 | `ChainAppliedInReverse` (mapping) | The operators of a chain of binary operators are applied in reverse order. | mapping-level: `mutation_chain_applied_in_reverse_is_caught` in `sc-equiv-rtl` |
+| `TypeQueryReadsValue` (mapping) | The argument of `$bits` and the array query functions is a read of its value. | mapping-level: `mutation_type_query_reads_value_is_caught` in `sc-equiv-rtl` |
 | `CoverIgnoresExtension` (mapping) | An item of a `case` covers a value of the selector although a constant bit of the extended selector differs from it. | mapping-level: `mutation_cover_ignores_extension_is_caught` in `sc-equiv-rtl` |
 | `ParameterXReadsZero` (mapping) | An x or z bit of a select of a parameter is a 0 in a pattern, not a wildcard. | mapping-level: `mutation_parameter_x_reads_zero_is_caught` in `sc-equiv-rtl` |
 | `CallDropsWrites` (mapping) | A call that is a statement leaves the variables of the module as they were. | mapping-level: `mutation_call_drops_writes_is_caught` in `sc-equiv-rtl` |

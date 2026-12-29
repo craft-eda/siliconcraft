@@ -319,6 +319,20 @@ fn bits_that_slang_did_not_evaluate_is_the_width_of_the_type() {
     assert_eq!(table("comb_bits_loop", &Rules::exact()), Ok(512));
 }
 
+/// A function of the type of its argument reads no value (20.6.2, 20.7), so the variable that the block
+/// assigns is not read early.
+#[test]
+fn a_type_query_of_the_assigned_variable_is_no_read() {
+    assert_eq!(table("comb_bits_early", &Rules::exact()), Ok(32));
+}
+
+#[test]
+fn mutation_type_query_reads_value_is_caught() {
+    let rules = Rules::mutated(Mutation::TypeQueryReadsValue);
+    let d = map_with("comb_bits_early", &rules).expect_err("an early read");
+    assert_eq!(d[0].code().as_str(), "EQV0147", "{d:?}");
+}
+
 #[test]
 fn mutation_bits_of_one_element_is_caught() {
     let e = table(

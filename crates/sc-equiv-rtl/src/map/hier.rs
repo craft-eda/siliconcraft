@@ -196,6 +196,9 @@ fn link_of(ast: &Ast, n: &Node, key: &str) -> R<NodeId> {
 pub(crate) fn reads_of(ast: &Ast, root: &Node, out: &mut BTreeSet<NodeId>) {
     let mut nodes = vec![root];
     while let Some(n) = nodes.pop() {
+        if crate::map::expr::is_type_query(n) {
+            continue;
+        }
         let mut values: Vec<(&str, &Value)> = n
             .fields
             .iter()

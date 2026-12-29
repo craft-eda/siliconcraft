@@ -519,6 +519,7 @@ fn place(m: Mutation) -> Place {
         | Mutation::EdgeIgnoresMember
         | Mutation::BitsOfOneElement
         | Mutation::ChainAppliedInReverse
+        | Mutation::TypeQueryReadsValue
         | Mutation::CoverIgnoresExtension
         | Mutation::ParameterXReadsZero
         | Mutation::CallDropsWrites
@@ -723,6 +724,10 @@ const MAPPING_LEVEL: &[(Mutation, &str)] = &[
         "mutation_chain_applied_in_reverse_is_caught",
     ),
     (
+        Mutation::TypeQueryReadsValue,
+        "mutation_type_query_reads_value_is_caught",
+    ),
+    (
         Mutation::CoverIgnoresExtension,
         "mutation_cover_ignores_extension_is_caught",
     ),
@@ -890,7 +895,7 @@ fn every_mutation_is_in_exactly_one_list() {
         .map(|(m, _)| format!("{m:?}"))
         .collect();
     let declared = declared_variants();
-    assert_eq!(declared.len(), 61, "the variants read: {declared:?}");
+    assert_eq!(declared.len(), 62, "the variants read: {declared:?}");
     for v in &declared {
         let n = model.iter().chain(&mapping).filter(|x| *x == v).count();
         assert_eq!(n, 1, "{v} is in {n} lists");

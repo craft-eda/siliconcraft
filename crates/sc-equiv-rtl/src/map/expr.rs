@@ -2502,6 +2502,17 @@ fn call(ctx: &mut ExprCtx<'_>, e: &Node) -> R<SigId> {
     }
 }
 
+/// Whether `n` is a system function of the type of its argument (IEEE 1800-2023 20.6.2, 20.7), which
+/// reads no value of it.
+pub(crate) fn is_type_query(n: &Node) -> bool {
+    n.kind == "Call"
+        && matches!(
+            n.get("subroutine"),
+            Some(Value::Str(s))
+                if matches!(s.as_str(), "$bits" | "$size" | "$high" | "$low" | "$left" | "$right")
+        )
+}
+
 /// The value of `$bits` of an expression or type (IEEE 1800-2023 20.6.2): the number of bits of the
 /// type, where a 4-state bit counts as one.
 #[cfg_attr(
