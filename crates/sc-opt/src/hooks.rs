@@ -948,7 +948,7 @@ impl From<PhaseFault> for Fault {
 /// The bits of the faults. Each enum has its own range, which starts where the one before it
 /// ends: a base is the base before it plus the number of variants of that enum (`COUNT`, the last
 /// variant plus one), so a new enum is added at the end of the table and no number is written by
-/// hand. The ranges together must fit the 256 bits of the armed set (`Set`).
+/// hand. The ranges together must fit the bits of the armed set (`Set`, `SET_BITS`).
 #[cfg(feature = "testing")]
 mod bits {
     use super::{
@@ -957,30 +957,31 @@ mod bits {
         RemoveFault, RestructureFault, SizeFault, TreesFault, TrialFault,
     };
 
-    pub(super) const EDIT: u8 = 0;
-    pub(super) const ENGINE: u8 = EDIT + EditFault::COUNT;
-    pub(super) const DRV: u8 = ENGINE + EngineFault::COUNT;
-    pub(super) const TREES: u8 = DRV + DrvFault::COUNT;
-    pub(super) const REMOVE: u8 = TREES + TreesFault::COUNT;
-    pub(super) const PHASE: u8 = REMOVE + RemoveFault::COUNT;
+    pub(super) const EDIT: u16 = 0;
+    pub(super) const ENGINE: u16 = EDIT + EditFault::COUNT as u16;
+    pub(super) const DRV: u16 = ENGINE + EngineFault::COUNT as u16;
+    pub(super) const TREES: u16 = DRV + DrvFault::COUNT as u16;
+    pub(super) const REMOVE: u16 = TREES + TreesFault::COUNT as u16;
+    pub(super) const PHASE: u16 = REMOVE + RemoveFault::COUNT as u16;
 
-    pub(super) const REBUFFER: u8 = PHASE + PhaseFault::COUNT;
+    pub(super) const REBUFFER: u16 = PHASE + PhaseFault::COUNT as u16;
 
-    pub(super) const HOLD: u8 = REBUFFER + RebufferFault::COUNT;
-    pub(super) const LOGICAL: u8 = HOLD + HoldFault::COUNT;
-    pub(super) const TRIAL: u8 = LOGICAL + LogicalFault::COUNT;
-    pub(super) const DATAPATH: u8 = TRIAL + TrialFault::COUNT;
-    pub(super) const RESTRUCTURE: u8 = DATAPATH + DatapathFault::COUNT;
+    pub(super) const HOLD: u16 = REBUFFER + RebufferFault::COUNT as u16;
+    pub(super) const LOGICAL: u16 = HOLD + HoldFault::COUNT as u16;
+    pub(super) const TRIAL: u16 = LOGICAL + LogicalFault::COUNT as u16;
+    pub(super) const DATAPATH: u16 = TRIAL + TrialFault::COUNT as u16;
+    pub(super) const RESTRUCTURE: u16 = DATAPATH + DatapathFault::COUNT as u16;
     /// One past the last bit in use.
-    pub(super) const RECOVER: u8 = RESTRUCTURE + RestructureFault::COUNT;
-    pub(super) const REMAP_UNIT: u8 = RECOVER + RecoverFault::COUNT;
-    pub(super) const LATE_COFACTOR: u8 = REMAP_UNIT + RemapUnitFault::COUNT;
-    pub(super) const RELAX: u8 = LATE_COFACTOR + LateCofactorFault::COUNT;
-    pub(super) const SIZE: u8 = RELAX + RelaxFault::COUNT;
-    pub(super) const BAND: u8 = SIZE + SizeFault::COUNT;
-    pub(super) const END: u8 = BAND + BandFault::COUNT;
+    pub(super) const RECOVER: u16 = RESTRUCTURE + RestructureFault::COUNT as u16;
+    pub(super) const REMAP_UNIT: u16 = RECOVER + RecoverFault::COUNT as u16;
+    pub(super) const LATE_COFACTOR: u16 = REMAP_UNIT + RemapUnitFault::COUNT as u16;
+    pub(super) const RELAX: u16 = LATE_COFACTOR + LateCofactorFault::COUNT as u16;
+    pub(super) const SIZE: u16 = RELAX + RelaxFault::COUNT as u16;
+    pub(super) const BAND: u16 = SIZE + SizeFault::COUNT as u16;
+    pub(super) const END: u16 = BAND + BandFault::COUNT as u16;
 
-    // `END` is a `u8`, so a table past 255 bits fails to evaluate; the armed set has 256.
+    // A base is a `u16`, so the table has room past the bits of the armed set and this is the
+    // one bound.
     const _: () = assert!(END as usize <= super::SET_BITS, "the faults need more bits");
 }
 
@@ -989,24 +990,24 @@ impl Fault {
     /// The word of the armed set and the mask in it.
     const fn bit(self) -> (usize, u128) {
         let b = match self {
-            Fault::Edit(f) => bits::EDIT + f as u8,
-            Fault::Engine(f) => bits::ENGINE + f as u8,
-            Fault::Drv(f) => bits::DRV + f as u8,
-            Fault::Trees(f) => bits::TREES + f as u8,
-            Fault::Remove(f) => bits::REMOVE + f as u8,
-            Fault::Phase(f) => bits::PHASE + f as u8,
-            Fault::Rebuffer(f) => bits::REBUFFER + f as u8,
-            Fault::Hold(f) => bits::HOLD + f as u8,
-            Fault::Logical(f) => bits::LOGICAL + f as u8,
-            Fault::Trial(f) => bits::TRIAL + f as u8,
-            Fault::Datapath(f) => bits::DATAPATH + f as u8,
-            Fault::Restructure(f) => bits::RESTRUCTURE + f as u8,
-            Fault::Recover(f) => bits::RECOVER + f as u8,
-            Fault::RemapUnit(f) => bits::REMAP_UNIT + f as u8,
-            Fault::LateCofactor(f) => bits::LATE_COFACTOR + f as u8,
-            Fault::Relax(f) => bits::RELAX + f as u8,
-            Fault::Size(f) => bits::SIZE + f as u8,
-            Fault::Band(f) => bits::BAND + f as u8,
+            Fault::Edit(f) => bits::EDIT + f as u16,
+            Fault::Engine(f) => bits::ENGINE + f as u16,
+            Fault::Drv(f) => bits::DRV + f as u16,
+            Fault::Trees(f) => bits::TREES + f as u16,
+            Fault::Remove(f) => bits::REMOVE + f as u16,
+            Fault::Phase(f) => bits::PHASE + f as u16,
+            Fault::Rebuffer(f) => bits::REBUFFER + f as u16,
+            Fault::Hold(f) => bits::HOLD + f as u16,
+            Fault::Logical(f) => bits::LOGICAL + f as u16,
+            Fault::Trial(f) => bits::TRIAL + f as u16,
+            Fault::Datapath(f) => bits::DATAPATH + f as u16,
+            Fault::Restructure(f) => bits::RESTRUCTURE + f as u16,
+            Fault::Recover(f) => bits::RECOVER + f as u16,
+            Fault::RemapUnit(f) => bits::REMAP_UNIT + f as u16,
+            Fault::LateCofactor(f) => bits::LATE_COFACTOR + f as u16,
+            Fault::Relax(f) => bits::RELAX + f as u16,
+            Fault::Size(f) => bits::SIZE + f as u16,
+            Fault::Band(f) => bits::BAND + f as u16,
         };
         ((b / 128) as usize, 1_u128 << (b % 128))
     }
@@ -1014,15 +1015,15 @@ impl Fault {
 
 /// The armed faults of a thread, one bit each.
 #[cfg(feature = "testing")]
-type Set = [u128; 2];
+type Set = [u128; 3];
 
 /// The bits of a [`Set`].
 #[cfg(feature = "testing")]
-const SET_BITS: usize = 256;
+const SET_BITS: usize = 384;
 
 #[cfg(feature = "testing")]
 thread_local! {
-    static FAULTS: Cell<Set> = const { Cell::new([0; 2]) };
+    static FAULTS: Cell<Set> = const { Cell::new([0; 3]) };
 }
 
 /// Whether the fault `f` is armed on this thread.
