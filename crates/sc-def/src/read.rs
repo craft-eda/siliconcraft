@@ -391,8 +391,9 @@ impl Grp {
 #[derive(Default)]
 struct CompIndex {
     table: hashbrown::HashTable<u32>,
-    /// Random keys, so a file cannot choose names that collide; no output depends on them.
-    hasher: std::hash::RandomState,
+    /// Seeded keys of a fast hash, so a file cannot choose names that collide; no output
+    /// depends on them.
+    hasher: hashbrown::DefaultHashBuilder,
 }
 
 impl CompIndex {
