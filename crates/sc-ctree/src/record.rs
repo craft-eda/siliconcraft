@@ -1220,6 +1220,7 @@ impl Extension for ClockTreeRecord {
             col.push(b);
         }
         Ok(vec![RawSection {
+            stored: None,
             name: "ctree.record",
             kind: ElemKind::U8,
             rows: u64::from(col.len()),

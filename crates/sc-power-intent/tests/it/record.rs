@@ -133,6 +133,7 @@ impl Extension for Bad {
             col.push(*b);
         }
         Ok(vec![sc_db::checkpoint::RawSection {
+            stored: None,
             name: "power_intent.record",
             kind: sc_db::checkpoint::ElemKind::U8,
             rows: u64::from(col.len()),

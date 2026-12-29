@@ -11,6 +11,7 @@ use super::format::{
     ALIGN, CHUNK_ROWS, HEADER_LEN, Header, Manifest, SCHEMA_VERSION, SectionEntry,
 };
 use super::hash::{CheckpointHash, Digest};
+use super::reader::Stored;
 use super::sections::{RawSection, all_sections};
 use crate::db::{Db, HighWater};
 
@@ -191,19 +192,50 @@ fn io_error(path: &Path, e: &std::io::Error) -> CheckpointError {
     }
 }
 
+/// What the layout puts at an offset: bytes, or a whole stored section.
+enum Piece<'b> {
+    Bytes(&'b [u8]),
+    Copy(&'b Stored),
+}
+
+/// The stored section a writer can copy for `s`: one with its kind and row count.
+fn copyable<'b>(s: &'b RawSection<'_>) -> Option<&'b Stored> {
+    s.stored
+        .as_ref()
+        .filter(|st| st.entry().kind == s.kind && st.entry().rows == s.rows)
+}
+
 fn layout(
     sections: &[RawSection<'_>],
     hash: CheckpointHash,
     tool_version: &str,
     facts: FactSet,
     hwm: HighWater,
-    mut emit: impl FnMut(u64, &[u8]) -> Result<(), CheckpointError>,
+    mut emit: impl FnMut(u64, Piece<'_>) -> Result<(), CheckpointError>,
 ) -> Result<(Manifest, u64), CheckpointError> {
     let mut pos = HEADER_LEN as u64;
     let mut entries = Vec::with_capacity(sections.len());
     for s in sections {
         let offset = align_up(pos)?;
         pos = offset;
+        if let Some(st) = copyable(s) {
+            emit(pos, Piece::Copy(st))?;
+            let len = s
+                .rows
+                .checked_mul(s.kind.size() as u64)
+                .ok_or_else(|| malformed("section is too large"))?;
+            pos = pos
+                .checked_add(len)
+                .ok_or_else(|| malformed("file is too large"))?;
+            entries.push(SectionEntry {
+                name: s.name.to_owned(),
+                kind: s.kind,
+                rows: s.rows,
+                offset,
+                chunks: st.entry().chunks.clone(),
+            });
+            continue;
+        }
         let count = usize::try_from(s.rows.div_ceil(u64::from(CHUNK_ROWS)))
             .map_err(|_| malformed("section is too large"))?;
         let mut chunks = Vec::new();
@@ -216,7 +248,7 @@ fn layout(
                 )));
             }
             chunks.push(Digest(*blake3::hash(&bytes).as_bytes()));
-            emit(pos, &bytes)?;
+            emit(pos, Piece::Bytes(&bytes))?;
             pos = pos
                 .checked_add(bytes.len() as u64)
                 .ok_or_else(|| malformed("file is too large"))?;
@@ -253,10 +285,20 @@ fn encode_sections(
     pad(&mut w, HEADER_LEN as u64).map_err(io)?;
     let mut pos = HEADER_LEN as u64;
     let (manifest, manifest_offset) =
-        layout(sections, hash, tool_version, facts, hwm, |offset, bytes| {
+        layout(sections, hash, tool_version, facts, hwm, |offset, piece| {
             pad(&mut w, offset - pos).map_err(io)?;
-            w.write_all(bytes).map_err(io)?;
-            pos = offset + bytes.len() as u64;
+            match piece {
+                Piece::Bytes(bytes) => {
+                    w.write_all(bytes).map_err(io)?;
+                    pos = offset + bytes.len() as u64;
+                }
+                Piece::Copy(st) => {
+                    w.flush().map_err(io)?;
+                    st.copy_to(w.get_mut()).map_err(io)?;
+                    let e = st.entry();
+                    pos = offset + e.rows * e.kind.size() as u64;
+                }
+            }
             Ok(())
         })?;
     pad(&mut w, manifest_offset - pos).map_err(io)?;
@@ -439,6 +481,7 @@ mod tests {
             }
             fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
                 Ok(vec![RawSection {
+                    stored: None,
                     name: "broken.word",
                     kind: ElemKind::U32,
                     rows: 1,
@@ -866,6 +909,7 @@ mod tests {
         let tmp = dir();
         let path = tmp.path().join("bad.sccp");
         let bad = RawSection {
+            stored: None,
             name: "x",
             kind: crate::checkpoint::ElemKind::U32,
             rows: 3,

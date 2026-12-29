@@ -18,7 +18,7 @@ use sc_core::scope::ScopeState;
 
 use super::error::CheckpointError;
 use super::format::{CHUNK_ROWS, ElemKind};
-use super::reader::Reader;
+use super::reader::{Reader, Stored};
 use crate::column::{ChunkSource, Column};
 use crate::constraints::Constraints;
 use crate::corners::{Corner, match_cells};
@@ -1121,6 +1121,9 @@ pub struct RawSection<'a> {
     pub rows: u64,
     /// Chunk `i` as little-endian bytes.
     pub chunk: Box<dyn Fn(usize) -> Vec<u8> + 'a>,
+    /// The same section of an open checkpoint, when it holds these bytes: the writer copies
+    /// it and does not call `chunk`.
+    pub stored: Option<Stored>,
 }
 
 impl<'a> RawSection<'a> {
@@ -1192,6 +1195,7 @@ fn col<'a, T: Clone + 'a>(
     enc: impl Fn(&[T]) -> Vec<u8> + 'a,
 ) -> RawSection<'a> {
     RawSection {
+        stored: c.stored(name),
         name,
         kind,
         rows: u64::from(c.len()),
@@ -1218,6 +1222,7 @@ fn master(m: MasterRef) -> [u32; 2] {
 fn owned(name: &'static str, kind: ElemKind, data: Vec<u8>) -> RawSection<'static> {
     let size = kind.size();
     RawSection {
+        stored: None,
         name,
         kind,
         rows: (data.len() / size) as u64,
@@ -1444,6 +1449,7 @@ pub(crate) fn design_sections<'a>(
     let (groups, segs, dp_regions) = (&d.groups, &d.segs, &d.dp_regions);
     let die = d.die;
     let die = RawSection {
+        stored: None,
         name: "design.die",
         kind: I32x2,
         rows: if die.is_some() { 2 } else { 0 },
@@ -1454,6 +1460,7 @@ pub(crate) fn design_sections<'a>(
     };
     let top = d.top.map_or(u32::MAX, ModuleId::raw);
     let top = RawSection {
+        stored: None,
         name: "design.top",
         kind: U32,
         rows: 1,
@@ -1910,6 +1917,7 @@ fn string_sections<'a>(
         }
     }
     let offsets = RawSection {
+        stored: names.stored(offsets_name),
         name: offsets_name,
         kind: ElemKind::U64,
         rows: u64::from(len) + 1,
@@ -1933,6 +1941,7 @@ fn string_sections<'a>(
         }),
     };
     let bytes = RawSection {
+        stored: names.stored(bytes_name),
         name: bytes_name,
         kind: ElemKind::U8,
         rows: total,
@@ -2074,6 +2083,16 @@ where
     Ok(Column::lazy(len, &source))
 }
 
+/// Runs `f` for chunks `0..n` in parallel; the error is the one of the first chunk that
+/// fails.
+pub(crate) fn each_chunk<E: Send>(
+    n: usize,
+    f: impl Fn(usize) -> Result<(), E> + Sync + Send,
+) -> Result<(), E> {
+    let done: Vec<Result<(), E>> = (0..n).into_par_iter().map(f).collect();
+    done.into_iter().collect()
+}
+
 /// Reads a section into memory at once, for columns whose types cannot be shared between
 /// threads.
 pub(crate) fn load_now<P: Pod, T: Clone>(
@@ -2125,6 +2144,16 @@ where
             .collect();
         self.let_go(i);
         rows
+    }
+
+    fn stored(&self, section: &str, len: u32) -> Option<Stored> {
+        let whole = self
+            .r
+            .rows(&self.section)
+            .is_ok_and(|n| n == u64::from(len));
+        (section == self.section && whole)
+            .then(|| self.r.stored(section))
+            .flatten()
     }
 
     fn bytes(&self, i: usize, section: &str) -> Option<Vec<u8>> {
@@ -2208,6 +2237,8 @@ impl Pool {
         let count = u32::try_from(r.chunk_count(offsets_name)?)
             .map_err(|_| bad(offsets_name, "is too long"))?;
         let total = r.rows(bytes_name)?;
+        r.verify(offsets_name)?;
+        r.verify(bytes_name)?;
         let text = r.span(bytes_name, 0, total)?;
         let (mut first, mut last, mut decreases) = (None, None, false);
         for i in 0..count {
@@ -2278,6 +2309,13 @@ impl ChunkSource<Arc<str>> for Pool {
 
     fn bytes(&self, _: usize, _: &str) -> Option<Vec<u8>> {
         None
+    }
+
+    fn stored(&self, section: &str, len: u32) -> Option<Stored> {
+        let ours = section == self.offsets || section == self.bytes;
+        (ours && len == self.len)
+            .then(|| self.r.stored(section))
+            .flatten()
     }
 
     fn peek(&self, i: usize, row: usize) -> Option<&[u8]> {
@@ -2694,7 +2732,7 @@ fn check_scope_refs(d: &Design) -> Result<(), CheckpointError> {
         }
     }
     let n = &d.insts;
-    for k in 0..n.alive.chunk_count() {
+    each_chunk(n.alive.chunk_count(), |k| {
         let (scope, alive, parent) = (
             n.scope.cold_chunk(k),
             n.alive.cold_chunk(k),
@@ -2709,14 +2747,16 @@ fn check_scope_refs(d: &Design) -> Result<(), CheckpointError> {
                 ));
             }
         }
-    }
+        Ok(())
+    })?;
     let n = &d.nets;
-    for k in 0..n.alive.chunk_count() {
+    each_chunk(n.alive.chunk_count(), |k| {
         let (scope, alive) = (n.scope.cold_chunk(k), n.alive.cold_chunk(k));
         for j in (0..alive.len()).filter(|&j| alive[j] && !scope[j].is_root()) {
             check_net_scope(d, Column::<bool>::row_of(k, j))?;
         }
-    }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -2801,12 +2841,13 @@ fn load_insts(r: &Reader, size: Sizes) -> Result<(InstTable, u32), CheckpointErr
 /// `DB0106` for an unplaced instance, live or not, that stores a location or an orientation:
 /// the one stored value is (0, 0) with `N`.
 fn check_unplaced_insts(t: &InstTable) -> Result<(), CheckpointError> {
-    for k in 0..t.status.chunk_count() {
+    each_chunk(t.status.chunk_count(), |k| {
         let status = t.status.cold_chunk(k);
         for j in (0..status.len()).filter(|&j| status[j] == PlaceStatus::Unplaced) {
             check_unplaced_inst(t, Column::<bool>::row_of(k, j))?;
         }
-    }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -3246,33 +3287,7 @@ fn check_blockage_refs(d: &Design) -> Result<(), CheckpointError> {
         }
         check_region_ref(d, "region_rects.region", *t.region.get(i))?;
     }
-    let t = &d.insts;
-    for k in 0..t.alive.chunk_count() {
-        let (alive, group) = (t.alive.cold_chunk(k), t.group.cold_chunk(k));
-        for j in (0..alive.len()).filter(|&j| alive[j]) {
-            if let Some(group) = InstTable::group_from(group[j]) {
-                if group.raw() >= d.groups.len() {
-                    return Err(bad("insts.group", "is out of range"));
-                }
-                if !d.groups.is_alive(group) {
-                    return Err(bad("insts.group", "names a deleted group"));
-                }
-            }
-        }
-    }
-    for k in 0..t.alive.chunk_count() {
-        let (alive, region) = (t.alive.cold_chunk(k), t.dp_region.cold_chunk(k));
-        for j in (0..alive.len()).filter(|&j| alive[j]) {
-            if let Some(r) = region[j] {
-                if r.raw() >= d.dp_regions.len() {
-                    return Err(bad("insts.dp_region", "is out of range"));
-                }
-                if !d.dp_regions.is_alive(r) {
-                    return Err(bad("insts.dp_region", "names a dead region"));
-                }
-            }
-        }
-    }
+    check_inst_refs(d)?;
     d.segs.try_each_live(|_, s| {
         if s.net.raw() >= d.nets.len() {
             return Err(bad("segs.net", "is out of range"));
@@ -3295,12 +3310,46 @@ fn check_blockage_refs(d: &Design) -> Result<(), CheckpointError> {
     route::check_route_refs(d)
 }
 
+/// The groups and datapath regions of the live instances exist and are live.
+fn check_inst_refs(d: &Design) -> Result<(), CheckpointError> {
+    let t = &d.insts;
+    each_chunk(t.alive.chunk_count(), |k| {
+        let (alive, group) = (t.alive.cold_chunk(k), t.group.cold_chunk(k));
+        for j in (0..alive.len()).filter(|&j| alive[j]) {
+            if let Some(group) = InstTable::group_from(group[j]) {
+                if group.raw() >= d.groups.len() {
+                    return Err(bad("insts.group", "is out of range"));
+                }
+                if !d.groups.is_alive(group) {
+                    return Err(bad("insts.group", "names a deleted group"));
+                }
+            }
+        }
+        Ok(())
+    })?;
+    each_chunk(t.alive.chunk_count(), |k| {
+        let (alive, region) = (t.alive.cold_chunk(k), t.dp_region.cold_chunk(k));
+        for j in (0..alive.len()).filter(|&j| alive[j]) {
+            if let Some(r) = region[j] {
+                if r.raw() >= d.dp_regions.len() {
+                    return Err(bad("insts.dp_region", "is out of range"));
+                }
+                if !d.dp_regions.is_alive(r) {
+                    return Err(bad("insts.dp_region", "names a dead region"));
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
 /// Live rows must use cells and layers the library set has. Without a library set there
 /// is no cell, and every layer is allowed. Dead rows are not checked.
 fn check_lib_refs(d: &Design) -> Result<(), CheckpointError> {
     let cells = d.libs.as_ref().map_or(0, |l| l.cell_count());
     let t = &d.insts;
-    for k in 0..t.alive.chunk_count() {
+    each_chunk(t.alive.chunk_count(), |k| {
         let (alive, master) = (t.alive.cold_chunk(k), t.master.cold_chunk(k));
         for j in (0..alive.len()).filter(|&j| alive[j]) {
             if let MasterRef::LibCell(c) = master[j]
@@ -3309,7 +3358,8 @@ fn check_lib_refs(d: &Design) -> Result<(), CheckpointError> {
                 return Err(bad("insts.master", "names a cell outside the library set"));
             }
         }
-    }
+        Ok(())
+    })?;
     let Some(libs) = &d.libs else {
         return Ok(());
     };
@@ -3339,12 +3389,13 @@ fn check_lib_refs(d: &Design) -> Result<(), CheckpointError> {
         }
     }
     let t = &d.segs;
-    for k in 0..t.alive.chunk_count() {
+    each_chunk(t.alive.chunk_count(), |k| {
         let (alive, layer) = (t.alive.cold_chunk(k), t.layer.cold_chunk(k));
         if (0..alive.len()).any(|j| alive[j] && outside(layer[j].raw())) {
             return Err(bad("segs.layer", "names a layer outside the library set"));
         }
-    }
+        Ok(())
+    })?;
     route::check_route_lib_refs(d, outside)
 }
 

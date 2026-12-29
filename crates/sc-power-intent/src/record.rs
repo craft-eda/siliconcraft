@@ -100,6 +100,7 @@ impl Extension for PowerIntent {
             col.push(b);
         }
         Ok(vec![RawSection {
+            stored: None,
             name: "power_intent.record",
             kind: ElemKind::U8,
             rows: u64::from(col.len()),

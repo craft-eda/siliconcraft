@@ -480,6 +480,7 @@ fn section(name: &'static str, bytes: Vec<u8>) -> RawSection<'static> {
         col.push(b);
     }
     RawSection {
+        stored: None,
         name,
         kind: ElemKind::U8,
         rows: u64::from(col.len()),

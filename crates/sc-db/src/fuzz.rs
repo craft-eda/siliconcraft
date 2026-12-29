@@ -366,6 +366,7 @@ pub fn checkpoint(data: &[u8]) {
             let raw: Vec<RawSection<'_>> = secs
                 .iter()
                 .map(|s| RawSection {
+                    stored: None,
                     name: s.name,
                     kind: s.kind,
                     rows: s.rows,
@@ -405,6 +406,7 @@ mod tests {
         let raw: Vec<RawSection<'_>> = secs
             .iter()
             .map(|s| RawSection {
+                stored: None,
                 name: s.name,
                 kind: s.kind,
                 rows: s.rows,

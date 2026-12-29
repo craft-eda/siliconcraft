@@ -113,6 +113,30 @@ fn check_layout(data: &[u8], m: &Manifest, manifest_offset: u64) -> Result<(), C
     check_zero(data, pos, manifest_offset, "padding")
 }
 
+/// A whole section of an open checkpoint, which a writer copies from the file without
+/// reading it into memory.
+#[derive(Clone, Debug)]
+pub struct Stored {
+    r: Reader,
+    at: usize,
+}
+
+impl Stored {
+    /// The manifest entry of the section.
+    pub(crate) fn entry(&self) -> &SectionEntry {
+        &self.r.manifest.sections[self.at]
+    }
+
+    /// Copies the data of the section to the end of `out`.
+    pub(crate) fn copy_to(&self, out: &mut sc_mmap::OwnedWriter) -> std::io::Result<()> {
+        let e = self.entry();
+        let len = e.rows.saturating_mul(e.kind.size() as u64);
+        self.r
+            .map
+            .copy_range(e.offset..e.offset.saturating_add(len), out)
+    }
+}
+
 impl std::ops::Deref for Reader {
     type Target = Opened;
 
@@ -262,6 +286,28 @@ impl Reader {
             .binary_search_by(|s| s.name.as_str().cmp(section))
             .map_err(|_| malformed(format!("section {section} is missing")))?;
         Ok((at, &self.manifest.sections[at]))
+    }
+
+    /// Verifies every chunk of `section`, in parallel; the error is the one of the first bad
+    /// chunk.
+    pub(super) fn verify(&self, section: &str) -> Result<(), CheckpointError> {
+        use rayon::prelude::*;
+        let n =
+            u32::try_from(self.chunk_count(section)?).map_err(|_| malformed("too many chunks"))?;
+        let done: Vec<Result<(), CheckpointError>> = (0..n)
+            .into_par_iter()
+            .map(|i| self.chunk(section, i).map(|_| ()))
+            .collect();
+        done.into_iter().collect()
+    }
+
+    /// The section `section`, to copy whole.
+    pub(crate) fn stored(&self, section: &str) -> Option<Stored> {
+        let (at, _) = self.find(section).ok()?;
+        Some(Stored {
+            r: self.clone(),
+            at,
+        })
     }
 
     /// The number of rows in a section.
@@ -1021,6 +1067,7 @@ mod tests {
         cases.push(("missing", missing, hwm));
         let mut extra = base();
         extra.push(RawSection {
+            stored: None,
             name: "zzz",
             kind: ElemKind::U8,
             rows: 0,

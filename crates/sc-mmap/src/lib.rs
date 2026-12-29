@@ -179,8 +179,9 @@ impl OwnedFile {
 #[derive(Debug)]
 pub struct Mapped {
     map: Option<Mmap>,
-    /// Keeps the unlinked file of a [`Mapped::copy_of`] or [`Mapped::written`] mapping open.
-    _copy: Option<File>,
+    /// The mapped file: the unlinked file of a [`Mapped::copy_of`] or [`Mapped::written`]
+    /// mapping, which this keeps open, or a handle of the owned file.
+    file: Option<File>,
 }
 
 impl Mapped {
@@ -195,7 +196,7 @@ impl Mapped {
     pub fn owned(file: &OwnedFile) -> io::Result<Mapped> {
         Ok(Mapped {
             map: map(Source::Owned(file))?,
-            _copy: None,
+            file: Some(file.file.try_clone()?),
         })
     }
 
@@ -222,7 +223,7 @@ impl Mapped {
         let map = map(Source::Private(&copy))?;
         Ok(Mapped {
             map,
-            _copy: Some(copy),
+            file: Some(copy),
         })
     }
 
@@ -258,6 +259,32 @@ impl Mapped {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.map.is_none()
+    }
+
+    /// Copies the bytes `range` of the file to the end of what `out` has written, through
+    /// the file and not the mapping, so the pages need not be read into this process: on
+    /// Linux the kernel copies them, or shares them where the file system can. Copies are
+    /// not meant to run at the same time on one mapping: they move one file position.
+    ///
+    /// # Errors
+    /// `UnexpectedEof` when the file is shorter than `range`, or the failure to read or
+    /// write.
+    pub fn copy_range(&self, range: std::ops::Range<u64>, out: &mut OwnedWriter) -> io::Result<()> {
+        let len = range.end.saturating_sub(range.start);
+        if len == 0 {
+            return Ok(());
+        }
+        let Some(file) = &self.file else {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        };
+        let mut src = file;
+        src.seek(SeekFrom::Start(range.start))?;
+        let mut dst = out.temp.as_file();
+        if io::copy(&mut src.take(len), &mut dst)? == len {
+            Ok(())
+        } else {
+            Err(io::Error::from(io::ErrorKind::UnexpectedEof))
+        }
     }
 
     /// Lets the kernel take back the resident pages of the bytes `range` (clamped to the
@@ -310,7 +337,7 @@ impl Spill {
         let map = map(Source::Private(&file))?;
         Ok(Mapped {
             map,
-            _copy: Some(file),
+            file: Some(file),
         })
     }
 }
@@ -391,6 +418,24 @@ mod tests {
         (0..1_u32 << 20)
             .map(|i| u8::try_from(i % 251).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn a_range_is_copied_after_what_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = write_owned(&dir.path().join("src"), &pattern());
+        let map = Mapped::owned(&src).unwrap();
+        let mut w = OwnedWriter::create(&dir.path().join("dst")).unwrap();
+        w.write_all(b"head").unwrap();
+        map.copy_range(5..70_005, &mut w).unwrap();
+        w.write_all(b"tail").unwrap();
+        map.copy_range(7..7, &mut w).unwrap();
+        let err = map.copy_range(1 << 20..(1 << 20) + 1, &mut w).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
+        let dst = w.finish().unwrap();
+        let got = std::fs::read(dst.path()).unwrap();
+        let want = [b"head".as_slice(), &pattern()[5..70_005], b"tail"].concat();
+        assert_eq!(got, want);
     }
 
     #[test]
