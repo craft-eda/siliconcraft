@@ -143,6 +143,14 @@ fn default_segments<'a>(ex: &'a Exchange, layouts: &Layouts, ty: u32) -> Vec<Seg
     out
 }
 
+/// Whether the default value of type `ty` ([`default_value`]) has bits that are defined, and
+/// whether it has bits that are not.
+pub(super) fn default_states(cx: &Cx<'_>, ty: u32) -> (bool, bool) {
+    let segs = default_segments(cx.ex, cx.layouts, ty);
+    let free = |seg: &Seg<'_>| matches!(seg, Seg::Run(_, true));
+    (!segs.iter().all(free), segs.iter().any(free))
+}
+
 /// The value of an invalid index for type `ty` (IEEE 1800-2023 7.4.5, Table 7-1): 0 for the
 /// two-state leaves and `word.undef` for the four-state ones, except a struct member with
 /// an initial assignment (7.2.2), which reads that value.

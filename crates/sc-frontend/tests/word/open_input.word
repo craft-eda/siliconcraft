@@ -1,0 +1,60 @@
+sc.word 1
+module "open_input_leaf" {
+  %0 = input "v" : i2 loc "open_input.sv" 547..548
+  %1 = input "n" : i32 loc "open_input.sv" 566..567
+  %2 = input "s" : i3 loc "open_input.sv" 587..588
+  %3 = input "u[0]" : i2 loc "open_input.sv" 612..617
+  %4 = input "u[1]" : i2 loc "open_input.sv" 612..617
+  %5 = input "m.a" : i2 loc "open_input.sv" 639..640
+  %6 = input "m.b" : i2 loc "open_input.sv" 639..640
+  %7 = input "i.a" : i2 loc "open_input.sv" 661..662
+  %8 = input "i.b" : i1 loc "open_input.sv" 661..662
+  %9 = input "x" : i2 loc "open_input.sv" 688..689
+  %10 = input "w" : i2 loc "open_input.sv" 716..717
+  %11 = input "plain" : i2 loc "open_input.sv" 739..744
+  %12 = const 0x0 : i32 loc "open_input.sv" 913..914
+  %13 = icmp eq %1, %12 : i1 loc "open_input.sv" 908..914
+  %14 = concat %4, %3 : i4 loc "open_input.sv" 949..961
+  %15 = concat %5, %6 : i4 loc "open_input.sv" 978..988
+  %16 = concat %7, %8 : i3 loc "open_input.sv" 1005..1015
+  output "y_v" %0 loc "open_input.sv" 767..770
+  output "y_x" %9 loc "open_input.sv" 772..775
+  output "y_w" %10 loc "open_input.sv" 777..780
+  output "y_plain" %11 loc "open_input.sv" 782..789
+  output "y_n" %13 loc "open_input.sv" 806..809
+  output "y_s" %2 loc "open_input.sv" 832..835
+  output "y_i" %16 loc "open_input.sv" 837..840
+  output "y_u" %14 loc "open_input.sv" 863..866
+  output "y_m" %15 loc "open_input.sv" 868..871
+}
+module "open_input" {
+  %0 = const 0x0 : i2 loc "open_input.sv" 1311..1390
+  %1 = const 0x0 : i32 loc "open_input.sv" 1311..1390
+  %2 = const 0x0 : i3 loc "open_input.sv" 1311..1390
+  %3 = const 0x0 : i4 loc "open_input.sv" 1311..1390
+  %4 = extract %3, 0 : i2 loc "open_input.sv" 1311..1390
+  %5 = extract %3, 2 : i2 loc "open_input.sv" 1311..1390
+  %6 = undef : i2 loc "open_input.sv" 1311..1390
+  %7 = const 0x0 : i2 loc "open_input.sv" 1311..1390
+  %8 = concat %6, %7 : i4 loc "open_input.sv" 1311..1390
+  %9 = extract %8, 0 : i2 loc "open_input.sv" 1311..1390
+  %10 = extract %8, 2 : i2 loc "open_input.sv" 1311..1390
+  %11 = const 0x0 : i1 loc "open_input.sv" 1311..1390
+  %12 = const 0x2 : i2 loc "open_input.sv" 1311..1390
+  %13 = concat %11, %12 : i3 loc "open_input.sv" 1311..1390
+  %14 = extract %13, 0 : i2 loc "open_input.sv" 1311..1390
+  %15 = extract %13, 2 : i1 loc "open_input.sv" 1311..1390
+  %16 = undef : i2 loc "open_input.sv" 1311..1390
+  %17 = undef : i2 loc "open_input.sv" 1311..1390
+  %18 = undef : i2 loc "open_input.sv" 1311..1390
+  %19, %20, %21, %22, %23, %24, %25, %26, %27 = inst "open_input_leaf" "u_leaf" (%0, %1, %2, %4, %5, %9, %10, %14, %15, %16, %17, %18) : i2, i2, i2, i2, i1, i3, i3, i4, i4 loc "open_input.sv" 1311..1390
+  output "y_v" %19 loc "open_input.sv" 1131..1134
+  output "y_x" %20 loc "open_input.sv" 1136..1139
+  output "y_w" %21 loc "open_input.sv" 1141..1144
+  output "y_plain" %22 loc "open_input.sv" 1146..1153
+  output "y_n" %23 loc "open_input.sv" 1170..1173
+  output "y_s" %24 loc "open_input.sv" 1196..1199
+  output "y_i" %25 loc "open_input.sv" 1201..1204
+  output "y_u" %26 loc "open_input.sv" 1227..1230
+  output "y_m" %27 loc "open_input.sv" 1232..1235
+}

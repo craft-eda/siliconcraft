@@ -113,6 +113,10 @@ const EXPECTED: &[(&str, &str)] = &[
         "unknown-definition: no module, interface or program is called `BUF_X1`",
     ),
     (
+        "open_input",
+        "looser: 46 bits from open_input: u_leaf takes i.a [0]",
+    ),
+    (
         "opt_enum_conv",
         "incompatible-type: a `logic [1:0]` does not convert to `e_t`",
     ),

@@ -26,10 +26,10 @@ use super::{Cx, LowerOptions, file_path, location};
 use super::{array, tristate};
 use crate::cells::{BlackBox, BlackBoxes, CellModule, CellPort, Cells, Dir, Standing, no_body};
 use crate::codes::{
-    INDEX_FORWARD, RTL0216, RTL0227, RTL0229, RTL0231, RTL0232, RTL0253, RTL0254, RTL0259,
+    INDEX_FORWARD, RTL0216, RTL0227, RTL0229, RTL0231, RTL0232, RTL0253, RTL0254, RTL0259, RTL0284,
     WIDTH_RULE,
 };
-use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span, Type};
+use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span, Type, VarKind};
 use crate::fold::Fold;
 use crate::pads;
 
@@ -50,6 +50,9 @@ struct CPort {
     inout: bool,
     /// The width of each Word port that the port makes, in order.
     widths: Vec<u32>,
+    /// The type of an input that is a variable, which holds the default value of its type when
+    /// nothing is connected to it. `None` for a net and for the pin of a cell.
+    variable: Option<u32>,
     /// Whether an output of the module is driven by a tri-state driver, so that a net which
     /// instances of the module drive is a tri-state net.
     tri: bool,
@@ -465,6 +468,7 @@ impl Run<'_, '_> {
                 inout: p.dir == PortDir::InOut,
                 pad: pads.ports.get(&p.var).copied(),
                 widths: l.iter().map(|x| x.width).collect(),
+                variable: (p.dir == PortDir::In && v.kind == VarKind::Variable).then_some(v.ty),
                 tri: false,
                 en: None,
                 why: None,
@@ -836,6 +840,7 @@ fn cell_callee(cell: &str, module: &CellModule) -> Callee {
         inout: port.dir == Dir::InOut,
         pad: None,
         widths: vec![port.width],
+        variable: None,
         tri: false,
         en: None,
         why: None,
@@ -1341,6 +1346,55 @@ fn drive_parts(
     Ok(())
 }
 
+/// What the input `port` of an instance reads when nothing is connected to it, with the
+/// diagnostics that say so. An input that is a variable holds the default initial value of its
+/// type (IEEE 1800-2023 23.3.3.2 and Table 6-7), which is `None` when no bit of it is defined.
+/// A net floats, which is `None` too.
+fn open_input(
+    cx: &mut Cx<'_>,
+    inst: &Inst,
+    call: &Call,
+    port: &CPort,
+) -> Result<Option<ValueId>, Diagnostic> {
+    let (defined, free) = match port.variable {
+        Some(ty) => array::default_states(cx, ty),
+        None => (false, true),
+    };
+    let mut report = |code, what: &str| {
+        cx.diags.push(
+            Diagnostic::new(
+                code,
+                format!(
+                    "input port `{}` of instance `{}` of `{}` is not connected; {what}",
+                    port.name, inst.name, call.callee.name
+                ),
+            )
+            .at(location(cx.ex, &inst.span))
+            .with_payload(serde_json::json!({
+                "instance": inst.name,
+                "port": port.name,
+            })),
+        );
+    };
+    if free {
+        report(
+            RTL0216,
+            if defined {
+                "its four-state bits are a don't-care"
+            } else {
+                "it is a don't-care"
+            },
+        );
+    }
+    if defined {
+        report(RTL0284, "it reads the default value of its type");
+    }
+    match port.variable {
+        Some(ty) if defined => array::default_value(cx, ty, &inst.span).map(Some),
+        _ => Ok(None),
+    }
+}
+
 /// Lowers one instance: its arguments, the `inst` op and the drivers of its outputs.
 #[allow(
     clippy::too_many_lines,
@@ -1367,57 +1421,46 @@ fn instance(
             }
             continue;
         }
-        if let Some(e) = conn {
-            // A port of an unpacked type is one Word port per leaf, the first leaf in the
-            // lowest bits of the connection.
-            let v = lower_value(cx, d, layouts, *e)?;
-            let have = cx.ir.value_width(v);
-            let total: u32 = port.widths.iter().sum();
-            if have != total {
-                return Err(Diagnostic::new(
-                    WIDTH_RULE,
-                    format!(
-                        "port `{}` of instance `{}` has {total} bits and its connection has {have}",
-                        port.name, inst.name
-                    ),
-                )
-                .at(location(cx.ex, span)));
-            }
-            let mut low = 0;
-            for w in &port.widths {
-                args.push(if *w == total {
-                    v
-                } else {
-                    add(
-                        cx,
-                        OpSpec::Extract {
-                            a: v,
-                            low,
-                            width: *w,
-                        },
-                        span,
-                    )?
-                });
-                low += w;
-            }
-        } else {
-            cx.diags.push(
-                    Diagnostic::new(
-                        RTL0216,
-                        format!(
-                            "input port `{}` of instance `{}` of `{}` is not connected; it is a don't-care",
-                            port.name, inst.name, call.callee.name
-                        ),
-                    )
-                    .at(location(cx.ex, span))
-                    .with_payload(serde_json::json!({
-                        "instance": inst.name,
-                        "port": port.name,
-                    })),
-                );
+        let given = match conn {
+            Some(e) => Some(lower_value(cx, d, layouts, *e)?),
+            None => open_input(cx, inst, call, port)?,
+        };
+        let Some(v) = given else {
             for w in &port.widths {
                 args.push(add(cx, OpSpec::Undef { width: *w }, span)?);
             }
+            continue;
+        };
+        // A port of an unpacked type is one Word port per leaf, the first leaf in the lowest
+        // bits of the connection.
+        let have = cx.ir.value_width(v);
+        let total: u32 = port.widths.iter().sum();
+        if have != total {
+            return Err(Diagnostic::new(
+                WIDTH_RULE,
+                format!(
+                    "port `{}` of instance `{}` has {total} bits and its connection has {have}",
+                    port.name, inst.name
+                ),
+            )
+            .at(location(cx.ex, span)));
+        }
+        let mut low = 0;
+        for w in &port.widths {
+            args.push(if *w == total {
+                v
+            } else {
+                add(
+                    cx,
+                    OpSpec::Extract {
+                        a: v,
+                        low,
+                        width: *w,
+                    },
+                    span,
+                )?
+            });
+            low += w;
         }
     }
     let op = cx.ir.add_op(

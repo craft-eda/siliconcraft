@@ -264,6 +264,8 @@ pub const RTL0281: Code = Code::error("RTL0281");
 pub const RTL0282: Code = Code::error("RTL0282");
 /// An assignment joins two wires that each have an `inout` pin of an instance.
 pub const RTL0283: Code = Code::error("RTL0283");
+/// An input port that is a variable is not connected and reads the default value of its type.
+pub const RTL0284: Code = Code::note("RTL0284");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -772,7 +774,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0216,
         summary: "input port not connected",
-        explanation: "An instance leaves an input port of its module open. The input is a don't-care. The message names the instance, the port and the module. Connect the port to a value. Severity: warning.",
+        explanation: "An instance leaves an input port of its module open. The input is a don't-care: a net floats, and a four-state variable is x. Bits of a variable that have a default value read it (`RTL0284`), and only the others are a don't-care. The message names the instance, the port and the module. Connect the port to a value. Severity: warning.",
     },
     CodeInfo {
         code: RTL0217,
@@ -1088,6 +1090,11 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0283,
         summary: "assignment shorts two pad wires",
         explanation: "A continuous assignment (or a net declaration assignment) with no logic on either side joins two wires that each have an `inout` pin of an instance on them, such as the PAD pins of two pad cells. A connection of pad wires makes the bits of both sides one wire, so the two pads would be shorted. The message names the two sides. Connect each pin to its own port, or to the same net. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0284,
+        summary: "input port not connected, reads its default value",
+        explanation: "An instance leaves an input port of its module open, and the port is a variable (`input var`). Such a port holds the default initial value of its type (IEEE 1800-2023, 23.3.3.2 and Table 6-7): 0 for two-state bits, and the initial value of a struct member that declares one. Four-state bits have no default value and are reported by `RTL0216`. The message names the instance, the port and the module. Connect the port if the default value is not intended. Severity: note.",
     },
     CodeInfo {
         code: RTL0301,
@@ -1527,6 +1534,7 @@ mod tests {
             (RTL0281, "error"),
             (RTL0282, "error"),
             (RTL0283, "error"),
+            (RTL0284, "note"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

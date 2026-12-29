@@ -18,7 +18,7 @@ use super::super::{BlackBox, Lowered, lower, lower_black_boxes};
 use crate::codes::{
     RTL0202, RTL0203, RTL0216, RTL0217, RTL0222, RTL0225, RTL0226, RTL0227, RTL0229, RTL0230,
     RTL0232, RTL0233, RTL0253, RTL0254, RTL0266, RTL0267, RTL0269, RTL0270, RTL0271, RTL0278,
-    WIDTH_RULE,
+    RTL0284, WIDTH_RULE,
 };
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
 use crate::exchange::model::{BinOp, ConvKind, Exchange, Expr, Span, UnaryOp, VarKind};
@@ -836,6 +836,86 @@ fn unconnected_input_is_rtl0216() {
         "sc.word 1\nmodule \"leaf\" {\n  %0 = input \"a\" : i8\n  %1 = input \"b\" : i8\n  \
          output \"y\" %0\n}\nmodule \"top\" {\n  %0 = input \"x\" : i8\n  %1 = undef : i8\n  \
          %2 = inst \"leaf\" \"u0\" (%0, %1) : i8\n  output \"o\" %2\n}\n"
+    );
+    assert_clean(&l);
+}
+
+/// An open input port that is a variable reads the default initial value of its type (IEEE
+/// 1800-2023 23.3.3.2, Table 6-7 and 7.2.2): each port of `leaf` gets the operand and the codes
+/// listed for its type.
+#[test]
+fn unconnected_variable_input_reads_its_default() {
+    let mut b = ExBuilder::new();
+    let two = b.bits(2, false, false);
+    let four = b.bits(2, false, true);
+    let two_array = b.array(two, 0, 1);
+    let mixed = b.struct_type_init(&[("f", four, None), ("t", two, None)]);
+    let initial = b.struct_type_init(&[("i", two, Some(("2", "0", "0"))), ("t", two, None)]);
+    let types = [
+        ("net", two),
+        ("two", two),
+        ("four", four),
+        ("array", two_array),
+        ("mixed", mixed),
+        ("initial", initial),
+    ];
+    let mut leaf = b.module("leaf");
+    for (name, ty) in types {
+        leaf.input(name, ty);
+    }
+    let y = leaf.output("y", two);
+    let one = leaf.konst(two, "1");
+    let ly = leaf.refv(y);
+    leaf.assign(ly, one);
+    let ml = leaf.done();
+    let mut top = b.module("top");
+    let o = top.output("o", two);
+    let ro = top.refv(o);
+    top.inst("u", ml, &[None, None, None, None, None, None, Some(ro)]);
+    top.done();
+    let mut ex = b.finish(&[1]);
+    let ports = ex.modules[0].ports.clone();
+    for port in &ports[1..types.len()] {
+        ex.modules[0].vars[port.var as usize].kind = VarKind::Variable;
+    }
+    let l = lowered(&ex);
+    let found: Vec<(&str, &str)> = l
+        .diags
+        .iter()
+        .filter(|d| [RTL0216, RTL0284].iter().any(|c| c == d.code()))
+        .map(|d| (d.code().as_str(), d.message.as_str()))
+        .collect();
+    let text_of = |port: &str, what: &str| {
+        format!("input port `{port}` of instance `u` of `leaf` is not connected; {what}")
+    };
+    let free = "it is a don't-care";
+    let default = "it reads the default value of its type";
+    let expected = [
+        ("RTL0216", text_of("four", free)),
+        (
+            "RTL0216",
+            text_of("mixed", "its four-state bits are a don't-care"),
+        ),
+        ("RTL0216", text_of("net", free)),
+        ("RTL0284", text_of("array", default)),
+        ("RTL0284", text_of("initial", default)),
+        ("RTL0284", text_of("mixed", default)),
+        ("RTL0284", text_of("two", default)),
+    ];
+    let expected: Vec<(&str, &str)> = expected.iter().map(|(c, m)| (*c, m.as_str())).collect();
+    assert_eq!(found, expected);
+    // Each leaf of a port is one operand: `mixed` is x and 0, `initial` is 2 and 0.
+    let text = text(&l);
+    let top = text.split_once("module \"top\" {\n").unwrap().1;
+    assert_eq!(
+        top,
+        "  %0 = undef : i2\n  %1 = const 0x0 : i2\n  %2 = undef : i2\n  %3 = const 0x0 : i4\n  \
+         %4 = extract %3, 0 : i2\n  %5 = extract %3, 2 : i2\n  %6 = const 0x0 : i2\n  \
+         %7 = undef : i2\n  %8 = concat %6, %7 : i4\n  %9 = extract %8, 0 : i2\n  \
+         %10 = extract %8, 2 : i2\n  %11 = const 0x0 : i2\n  %12 = const 0x2 : i2\n  \
+         %13 = concat %11, %12 : i4\n  %14 = extract %13, 0 : i2\n  \
+         %15 = extract %13, 2 : i2\n  %16 = inst \"leaf\" \"u\" (%0, %1, %2, %4, %5, %9, %10, \
+         %14, %15) : i2\n  output \"o\" %16\n}\n"
     );
     assert_clean(&l);
 }
