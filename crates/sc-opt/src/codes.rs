@@ -8,6 +8,10 @@ pub const ADDER_TRUTH_FAILED: Code = Code::error("APP1450");
 pub const ADDER_PROFILE_NO_MODEL: Code = Code::note("OPT0154");
 /// The stage `datapath` built no graph for the arrival profile of regions above its width bound.
 pub const ADDER_PROFILE_TOO_WIDE: Code = Code::note("OPT0155");
+/// The stage `datapath` built adder regions as serial adders, or held some back for the margin.
+pub const ADDER_SERIAL: Code = Code::note("OPT0289");
+/// The stage `datapath` did not offer the serial adder: the constraints have no clock period.
+pub const ADDER_SERIAL_NO_PERIOD: Code = Code::note("OPT0290");
 /// A buffer tree or repair plan that needed a new port stopped at a block.
 pub const BLOCK_STOP: Code = Code::note("OPT0156");
 /// A repeater cell left out of the buffered-net model.
@@ -1083,6 +1087,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A block is a fixed boundary: no step adds, removes or changes its ports. A buffer tree or a repair plan of the stage `buffer` or of the design-rule and setup repair would have needed a new port on a block module (a punched port, to serve loads on the other side of its boundary), so it stopped at the block: the tree stays on its side of the boundary and the loads behind the ports keep their nets. The message gives the number of nets that stopped and the first block modules. Severity: note.",
     },
     CodeInfo {
+        code: ADDER_SERIAL,
+        summary: "adder regions built as serial adders",
+        explanation: "The stage `datapath` ranks the serial adder (a carry chain, one full adder a bit) with the prefix adders of every adder region (`datapath.serial`). A region takes it when it is the smallest candidate, saves at least `datapath.serial_min_gain` of the area of its choice among the other candidates, and its results keep, with it, at least `datapath.serial_margin` of the longest clock period as slack: in the ranking, by its slack in the trial map less the cost of the move, and after the cost of the regions that move to a slower adder in front of its operands. The message gives the regions that took the serial adder, the least slack one of them keeps in the ranking, the slack asked for with the share and the period, and the regions whose serial adder meets every required time with less slack or saves less area, which keep a prefix adder. Severity: note.",
+    },
+    CodeInfo {
+        code: ADDER_SERIAL_NO_PERIOD,
+        summary: "no serial adder without a clock period",
+        explanation: "The stage `datapath` takes the serial adder of a region only with a margin that is a share of the longest clock period (`datapath.serial_margin`). The constraints have no clock with a period, so there is no margin and no region is offered the serial adder; the prefix adders are ranked as with `datapath.serial` off. Severity: note.",
+    },
+    CodeInfo {
         code: ADDER_PROFILE_TOO_WIDE,
         summary: "no graph of an arrival profile for a wide adder",
         explanation: "The stage `datapath` builds prefix graphs for the arrival profile of an adder region that misses a required time with every candidate of the catalogue (`datapath.profile`). The search for those graphs grows faster than the width of the adder, so a region of more live positions than `datapath.profile_max_width` gets none and keeps the candidates of the catalogue. The message gives the number of such regions, the first of them and its positions. Severity: note.",
@@ -1304,6 +1318,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 170);
+        assert_eq!(CODES.len(), 172);
     }
 }

@@ -1,4 +1,4 @@
-# RUN: word(lower),bit(datapath{profile=true})
+# RUN: word(lower),bit(datapath{profile=true,serial=false})
 # SDC: loose.sdc
 # MUTATE: datapath.profile_for_met
 sc.word 1

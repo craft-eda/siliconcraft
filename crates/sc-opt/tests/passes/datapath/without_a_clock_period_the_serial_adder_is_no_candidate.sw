@@ -1,5 +1,6 @@
 # RUN: word(lower),bit(datapath)
-# SDC: loose.sdc
+# SDC: no_clock.sdc
+# MUTATE: datapath.serial_without_period
 sc.word 1
 module "top" {
   %0 = input "a" : i16
@@ -8,4 +9,5 @@ module "top" {
   output "y" %2
 }
 # CHECK: dp_region #0 "top.add0"
-# CHECK: // region top.add0 width 16 kept: brent_kung -> brent_kung
+# CHECK: // OPT0290: the constraints have no clock period
+# CHECK-NOT: -> ripple

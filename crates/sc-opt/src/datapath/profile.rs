@@ -65,6 +65,21 @@ pub(super) struct Faults {
     /// A region above `datapath.profile_max_width` gets graphs of its profile too
     /// (`datapath.profile_any_width`).
     pub(super) any_width: bool,
+    /// The serial adder is no candidate (`datapath.no_serial`).
+    pub(super) no_serial: bool,
+    /// The margin of the serial adder is read as 0 (`datapath.serial_no_margin`).
+    pub(super) serial_no_margin: bool,
+    /// A serial adder behind regions that move to a slower adder is not charged their cost
+    /// (`datapath.serial_chains_free`).
+    pub(super) serial_chains_free: bool,
+    /// The serial adder is taken whatever area it saves (`datapath.serial_any_gain`).
+    pub(super) serial_any_gain: bool,
+    /// The slack a region keeps with the serial adder is its rank alone
+    /// (`datapath.serial_judge_no_margin`).
+    pub(super) serial_judge_no_margin: bool,
+    /// With no clock period the serial adder is a candidate with the margin 0
+    /// (`datapath.serial_without_period`).
+    pub(super) serial_without_period: bool,
 }
 
 impl Faults {
@@ -75,6 +90,12 @@ impl Faults {
             for_met: armed(DatapathFault::ProfileForMet),
             ignore_arrivals: armed(DatapathFault::ProfileIgnoresArrivals),
             any_width: armed(DatapathFault::ProfileAnyWidth),
+            no_serial: armed(DatapathFault::NoSerial),
+            serial_no_margin: armed(DatapathFault::SerialNoMargin),
+            serial_chains_free: armed(DatapathFault::SerialChainsFree),
+            serial_any_gain: armed(DatapathFault::SerialAnyGain),
+            serial_judge_no_margin: armed(DatapathFault::SerialJudgeNoMargin),
+            serial_without_period: armed(DatapathFault::SerialWithoutPeriod),
         }
     }
 }

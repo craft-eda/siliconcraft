@@ -162,7 +162,16 @@ fn report_lines(env: &mut sc_kernel::Env, out: &DatapathOut) -> Vec<String> {
         .filter(|(_, _, d)| {
             let c = d.code().as_str();
             c.starts_with("SYN14")
-                || matches!(c, "OPT0154" | "OPT0155" | "OPT0235" | "OPT0236" | "OPT0237")
+                || matches!(
+                    c,
+                    "OPT0154"
+                        | "OPT0155"
+                        | "OPT0235"
+                        | "OPT0236"
+                        | "OPT0237"
+                        | "OPT0289"
+                        | "OPT0290"
+                )
         })
         .map(|(_, _, d)| format!("{}: {}", d.code().as_str(), d.message.replace('\n', " ")))
         .collect();

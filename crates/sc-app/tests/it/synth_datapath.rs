@@ -161,9 +161,33 @@ fn arch_of(c: &Ctx) -> u32 {
         .arch
 }
 
+/// A stored serial adder with slack to spare stays: the serial adder is a candidate, and the
+/// region keeps the margin with it.
 #[test]
-fn a_loose_period_rebuilds_a_stored_ripple_adder_to_the_smallest_non_ripple_candidate() {
+fn a_loose_period_keeps_a_stored_serial_adder() {
     let mut c = marked(&sdc(100_000), true);
+    let out = datapath(&mut c, 1);
+    assert_eq!(
+        (out["chosen"].as_u64(), out["kept"].as_u64()),
+        (Some(0), Some(1)),
+        "{out}"
+    );
+    let r = &out["report"][0];
+    assert_eq!(r["base"], "ripple", "{out}");
+    assert_eq!(r["chosen"], "ripple", "{out}");
+    assert_eq!(r["status"], "kept", "{out}");
+    assert_eq!(out["serial_sites"], 1, "{out}");
+    assert_eq!(out["serial_held"], 0, "{out}");
+    assert_eq!(out["serial_margin_ps"], 20_000.0, "{out}");
+    let cands = r["candidates"].as_array().unwrap();
+    assert_eq!(cands.last().unwrap()["arch"], "ripple", "{out}");
+}
+
+#[test]
+fn with_the_serial_adder_off_a_loose_period_rebuilds_a_stored_ripple_adder_to_the_smallest_prefix_adder()
+ {
+    let mut c = marked(&sdc(100_000), true);
+    knob(&mut c, "datapath.serial", KnobValue::Bool(false));
     let out = datapath(&mut c, 1);
     assert_eq!(out["sites"], 1, "{out}");
     assert_eq!(
@@ -355,8 +379,9 @@ fn force_takes_an_architecture_the_ranking_would_not_and_keeps_the_function() {
         "{out}"
     );
     assert!(same_function(&before, &bit(&c)));
-    // The same period with no force takes the smallest candidate, which is not ripple.
+    // The same period with no force and no serial adder takes the smallest prefix adder.
     let mut d = marked(&sdc(100_000), true);
+    knob(&mut d, "datapath.serial", KnobValue::Bool(false));
     let free = datapath(&mut d, 1);
     assert_eq!(free["report"][0]["chosen"], "brent_kung", "{free}");
 }
@@ -531,8 +556,9 @@ fn the_placed_readout_gives_a_region_its_cells_area_and_result_slack() {
 }
 
 #[test]
-fn no_candidate_of_the_ranking_is_the_ripple_adder() {
+fn with_the_serial_adder_off_no_candidate_of_the_ranking_is_the_ripple_adder() {
     let mut c = marked(&sdc(100_000), true);
+    knob(&mut c, "datapath.serial", KnobValue::Bool(false));
     let out = datapath(&mut c, 1);
     let cands = out["report"][0]["candidates"].as_array().unwrap();
     assert!(!cands.is_empty(), "{out}");

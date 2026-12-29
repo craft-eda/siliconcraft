@@ -204,7 +204,8 @@ impl AdderArch {
     /// depends on the arrival times of the operands, which the four costs of a graph do not see.
     pub const DATAPATH_CORNERS: [AdderArch; 2] = [AdderArch::Sklansky, AdderArch::KoggeStone];
 
-    /// The candidates the stage `datapath` ranks: [`AdderArch::pruned`] without the ripple adder
+    /// The prefix candidates the stage `datapath` ranks: [`AdderArch::pruned`] without the ripple
+    /// adder (the stage adds the serial adder itself, under its margin, with `datapath.serial`)
     /// and, with `corners` (the knob `datapath.corners`), the corners
     /// [`AdderArch::DATAPATH_CORNERS`] whose graph the list does not hold yet, in catalogue
     /// order. The list is thinned over the whole catalogue first; the ripple entry is dropped

@@ -15,7 +15,9 @@
 //! Parallel: the candidates of all regions are one list of tasks by cost (`try_map_costed`);
 //! the trial map and the timer build are parallel as they are in the stage `map`; the reads of the
 //! times of the regions are serial (the timer view takes `&mut self`), one call for each region
-//! sized by its own gates; the undo decision is one comparison per region. Memory: threads
+//! sized by its own gates; the undo decision is one comparison per region; the rule for serial
+//! adders in series is one serial walk over the cones in front of the regions that move (see
+//! `serial_chains`). Memory: threads
 //! times the largest candidate module, plus one netlist in a fork of the database while a trial
 //! is timed.
 
@@ -49,8 +51,8 @@ use serde::Serialize;
 
 use self::trial::{Times, site_times};
 use self::truth::{Spec, Truth};
-use crate::codes::ADDER_PROFILE_TOO_WIDE;
-use crate::trial_map::{flow_map_opts, map_opts, trial};
+use crate::codes::{ADDER_PROFILE_TOO_WIDE, ADDER_SERIAL, ADDER_SERIAL_NO_PERIOD};
+use crate::trial_map::{flow_map_opts, map_opts, trial, worst_and_period};
 
 /// The output of the stage `datapath`.
 #[derive(Debug, Default, Serialize, JsonSchema)]
@@ -91,6 +93,23 @@ pub struct DatapathOut {
     /// The regions that miss with every candidate of the catalogue and are too wide for a graph
     /// of their arrival profile (`OPT0155`).
     pub profile_too_wide: u64,
+    /// The regions that hold the serial adder after the step by the ranking (`datapath.serial`;
+    /// a forced or excluded region is not counted).
+    pub serial_sites: u64,
+    /// The regions whose choice with the serial adder among the candidates is the serial
+    /// adder, which saves the area asked for and meets every required time, but keeps less
+    /// than the slack asked for: in the ranking, by its slack in the trial map less the cost of
+    /// the move, or behind the regions that move in front of it. They hold their choice among
+    /// the other candidates.
+    pub serial_held: u64,
+    /// The regions whose choice with the serial adder among the candidates is the serial
+    /// adder, which saves less than `datapath.serial_min_gain` of the area of their choice
+    /// among the others: they hold that choice. The area is tested before the slack, so such
+    /// a region is not counted in `serial_held`.
+    pub serial_small: u64,
+    /// The slack in ps that a region must keep with the serial adder (`datapath.serial_margin`
+    /// of the longest clock period); `null` when the serial adder was not offered.
+    pub serial_margin_ps: Option<f64>,
     /// One entry for each adder region, in region order: what the step read, timed and chose.
     pub report: Vec<RegionReport>,
 }
@@ -140,6 +159,9 @@ pub struct RegionReport {
     pub operand_arrival: Option<Profile>,
     /// The required time of the trial map at the result bits (those that have one).
     pub result_required: Option<Profile>,
+    /// The least slack at the result nets in the trial map, in ps, with the architecture the
+    /// region had (`null` with no constraint or no net).
+    pub slack_ps: Option<f64>,
     /// The graph of the candidate `profile`, for a region that has one.
     pub profile_graph: Option<GraphReport>,
 }
@@ -422,9 +444,10 @@ const RANKS_PER_MAP: usize = 16;
 
 /// The architectures ranked for one region: the catalogue list of its width, the forced
 /// architecture when there is one, else the architecture the region has now, so a region moves
-/// only to an adder that beats the one it has under the same times. The ripple adder is never
-/// added (it is not offered), and neither is the graph of an arrival profile that a region
-/// holds: the record keeps its code and not the graph, so it cannot be built again to be timed.
+/// only to an adder that beats the one it has under the same times. The ripple adder is not
+/// added here (the serial rule adds it, see [`with_serial`]), and neither is the graph of an
+/// arrival profile that a region holds: the record keeps its code and not the graph, so it
+/// cannot be built again to be timed.
 fn candidates_of(
     mut list: Vec<AdderArch>,
     base: AdderArch,
@@ -444,6 +467,283 @@ fn candidates_of(
         }
     }
     list
+}
+
+/// Whether the serial graph of `live` positions is the graph of no candidate of `list` (at a
+/// small width it is the Brent-Kung graph). Asked once for each width, with the candidate list.
+fn serial_is_distinct(list: &[AdderArch], live: usize) -> bool {
+    let serial = AdderArch::Ripple.graph(live).signature();
+    !list
+        .iter()
+        .any(|a| *a != AdderArch::Profile && a.graph(live).signature() == serial)
+}
+
+/// The serial adder after the candidates `list` of a region, unless the list has it. After
+/// them, so a prefix adder of the same area stays.
+fn with_serial(mut list: Vec<AdderArch>) -> Vec<AdderArch> {
+    if !list.contains(&AdderArch::Ripple) {
+        list.push(AdderArch::Ripple);
+    }
+    list
+}
+
+/// The slack a region must keep with the serial adder, in fs: `margin` (a share) of the longest
+/// clock period `period_ps`. `None` with no period.
+fn serial_floor(period_ps: Option<f64>, margin: f64) -> Option<Fs> {
+    let p = period_ps.filter(|p| p.is_finite() && *p > 0.0)?;
+    sc_synth::fs_of_ps(p * margin)
+}
+
+/// One region that moves to another architecture, as the rule for serial adders in series
+/// reads it.
+#[derive(Clone, Copy, Debug)]
+struct Mover {
+    /// The site.
+    site: usize,
+    /// Whether the move is to the serial adder by the choice, so the rule may refuse it. A
+    /// forced region and a region that moves to another candidate only cost.
+    serial: bool,
+    /// The slack the region keeps with the serial adder, in fs ([`serial_keeps`]).
+    keeps: Fs,
+    /// What the move costs, in fs ([`move_cost`]).
+    cost: Fs,
+    /// What the region costs when the rule refuses the serial adder: the cost of its choice
+    /// among the other candidates.
+    back_cost: Fs,
+}
+
+/// The cost of a move that has no rank to take it from, and of a chain through a loop of
+/// gates: more than any slack. A region behind it never takes the serial adder.
+const COST_UNKNOWN: Fs = FS_INF / 4;
+
+/// The sum of two costs; unknown when one is.
+fn add_cost(a: Fs, b: Fs) -> Fs {
+    if a >= COST_UNKNOWN || b >= COST_UNKNOWN {
+        COST_UNKNOWN
+    } else {
+        a + b
+    }
+}
+
+/// What the move of a region from the rank `base` to the rank `to` costs, in fs: the worst
+/// slack of the first minus that of the second, both timed alone at the same boundary times; 0
+/// when the new architecture ranks no worse; [`COST_UNKNOWN`] when one of the two has no rank.
+fn move_cost(base: Option<(Fs, f64)>, to: Option<(Fs, f64)>) -> Fs {
+    match (base, to) {
+        (Some(b), Some(t)) => b.0.saturating_sub(t.0).max(0),
+        _ => COST_UNKNOWN,
+    }
+}
+
+/// The regions whose move to the serial adder is refused because the regions that move in
+/// front of them use their slack. Each region is ranked against times that assume the others
+/// stay as they are, and a path through two regions that get slower pays for both. A region
+/// keeps the serial adder only when what it keeps, less the cost of the costliest chain of
+/// movers in front of its operands, is at least `floor` (a chain is a combinational path in
+/// the module of the region; a register, a cell, an instance or a port ends it). The regions
+/// are decided from the inputs on: a refused region then costs what its other choice costs.
+/// The charge of a mover is the loss of its worst result, which bounds the loss of the result
+/// that feeds the next region only when that result is no earlier than the worst one.
+///
+/// One walk over the cones in front of the operands of the movers, each node once: the memo
+/// is sized by those cones, not by the design. It is serial: the walk is a part of one pass
+/// over the gates, which the trial map of the same step has just made over all of them, and a
+/// chain may run through any gate of a module, so the cones of two regions are not
+/// independent units. `sc_bit::order::post_order` is not used: it orders a whole module with
+/// marks sized by it, and this walk stops at the results of a mover. A loop of gates, or a
+/// region whose results reach its own operands, has an unknown cost where it closes.
+fn serial_chains(bit: &BitIr, sites: &[AdderSite], movers: &[Mover], floor: Fs) -> BTreeSet<usize> {
+    if movers.len() < 2 || !movers.iter().any(|m| m.serial) {
+        return BTreeSet::new();
+    }
+    let mut out_of: BTreeMap<u32, usize> = BTreeMap::new();
+    for (i, p) in movers.iter().enumerate() {
+        for l in &sites[p.site].outs {
+            out_of.insert(l.node().raw(), i);
+        }
+    }
+    let mut walk = ChainWalk {
+        bit,
+        sites,
+        movers,
+        floor,
+        out_of,
+        front: BTreeMap::new(),
+        up: vec![Up::New; movers.len()],
+        back: BTreeSet::new(),
+        stack: Vec::new(),
+    };
+    for start in 0..movers.len() {
+        walk.stack.push(Frame::Mover(start));
+        while let Some(top) = walk.stack.last() {
+            match *top {
+                Frame::Mover(i) => walk.mover(i),
+                Frame::Node(n) => walk.node(n),
+            }
+        }
+    }
+    walk.back
+}
+
+/// One entry of the stack of [`serial_chains`].
+#[derive(Clone, Copy)]
+enum Frame {
+    /// A node whose cost in front is asked for.
+    Node(u32),
+    /// A mover to decide.
+    Mover(usize),
+}
+
+/// What the walk knows of the cost in front of the operands of a mover.
+#[derive(Clone, Copy)]
+enum Up {
+    /// Not reached yet.
+    New,
+    /// The walk is below it.
+    Open,
+    /// Decided.
+    Done(Fs),
+}
+
+/// The state of the walk of [`serial_chains`].
+struct ChainWalk<'a> {
+    bit: &'a BitIr,
+    sites: &'a [AdderSite],
+    movers: &'a [Mover],
+    floor: Fs,
+    /// The mover of each result node.
+    out_of: BTreeMap<u32, usize>,
+    /// The cost in front of a node; `None` while the walk is below it, which a read from
+    /// below takes as unknown (a loop).
+    front: BTreeMap<u32, Option<Fs>>,
+    /// The state of each mover.
+    up: Vec<Up>,
+    /// The sites refused.
+    back: BTreeSet<usize>,
+    stack: Vec<Frame>,
+}
+
+impl ChainWalk<'_> {
+    /// The greatest cost in front of `nodes`, all of them reached: an open one is a loop.
+    fn worst(&self, nodes: &[u32]) -> Fs {
+        nodes
+            .iter()
+            .filter_map(|n| self.front.get(n).map(|c| c.unwrap_or(COST_UNKNOWN)))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Pushes the nodes of `nodes` the walk has not reached; whether there was one.
+    fn ask(&mut self, nodes: &[u32]) -> bool {
+        let before = self.stack.len();
+        self.stack.extend(
+            nodes
+                .iter()
+                .copied()
+                .filter(|n| !self.front.contains_key(n))
+                .map(Frame::Node),
+        );
+        self.stack.len() > before
+    }
+
+    /// The top frame is mover `i`: asks for its operands, or decides it and pops.
+    fn mover(&mut self, i: usize) {
+        if matches!(self.up[i], Up::Done(_)) {
+            self.stack.pop();
+            return;
+        }
+        self.up[i] = Up::Open;
+        let s = &self.sites[self.movers[i].site];
+        let ops: Vec<u32> =
+            s.a.iter()
+                .chain(&s.b)
+                .chain(std::iter::once(&s.cin))
+                .map(|l| l.node().raw())
+                .filter(|n| *n != 0)
+                .collect();
+        if self.ask(&ops) {
+            return;
+        }
+        let u = self.worst(&ops);
+        let m = &self.movers[i];
+        if m.serial && u > 0 && (u >= COST_UNKNOWN || m.keeps.saturating_sub(u) < self.floor) {
+            self.back.insert(m.site);
+        }
+        self.up[i] = Up::Done(u);
+        self.stack.pop();
+    }
+
+    /// The top frame is node `n`: asks for what is in front of it, or sets its cost and pops.
+    fn node(&mut self, n: u32) {
+        if self.front.get(&n).is_some_and(Option::is_some) {
+            self.stack.pop();
+            return;
+        }
+        if let Some(&i) = self.out_of.get(&n) {
+            let cost = match self.up[i] {
+                Up::New => {
+                    self.stack.push(Frame::Mover(i));
+                    return;
+                }
+                // The walk is below this mover: its results reach its operands.
+                Up::Open => COST_UNKNOWN,
+                Up::Done(u) => {
+                    let m = &self.movers[i];
+                    add_cost(
+                        u,
+                        if self.back.contains(&m.site) {
+                            m.back_cost
+                        } else {
+                            m.cost
+                        },
+                    )
+                }
+            };
+            self.front.insert(n, Some(cost));
+            self.stack.pop();
+            return;
+        }
+        let id = sc_bit::NodeId::new(n);
+        if !matches!(
+            self.bit.node_kind(id),
+            sc_bit::NodeKind::And | sc_bit::NodeKind::Xor
+        ) {
+            self.front.insert(n, Some(0));
+            self.stack.pop();
+            return;
+        }
+        let ins: Vec<u32> = self
+            .bit
+            .fanins(id)
+            .iter()
+            .map(|l| l.node().raw())
+            .filter(|m| *m != 0)
+            .collect();
+        self.front.entry(n).or_insert(None);
+        if self.ask(&ins) {
+            return;
+        }
+        let c = self.worst(&ins);
+        self.front.insert(n, Some(c));
+        self.stack.pop();
+    }
+}
+
+/// Whether the serial adder of area `serial` saves at least the share `min_gain` of the area
+/// `other` of the choice among the other candidates.
+fn serial_saves(serial: f64, other: f64, min_gain: f64) -> bool {
+    serial <= other * (1.0 - min_gain)
+}
+
+/// The slack a region keeps with the serial adder, in fs: the lower of its rank `serial` and of
+/// its slack in the estimate `slack_ps` less the cost of the move `cost` (the two quantities of
+/// the judgement, see [`misses`]); the rank alone when the estimate has no slack for the region
+/// or the cost is unknown. `judged` off reads the rank alone (a test fault).
+fn serial_keeps(serial: (Fs, f64), cost: Fs, slack_ps: f64, judged: bool) -> Fs {
+    let after = Some(cost)
+        .filter(|c| judged && *c < COST_UNKNOWN && slack_ps.is_finite())
+        .and_then(|c| sc_synth::fs_of_ps(slack_ps).map(|e| e.saturating_sub(c)));
+    after.map_or(serial.0, |a| a.min(serial.0))
 }
 
 /// Whether a region that moved to a slower adder misses a required time. `slack_ps` is the
@@ -553,7 +853,7 @@ impl<'a> Datapath<'a> {
     .with_codes(&[
         "SYN0001", "SYN1401", "SYN1402", "SYN1403", "SYN1404", "SYN1405", "SYN1406", "SYN1407",
         "SYN1408", "SYN1409", "SYN1410", "SYN1411", "SYN1412", "SYN1413", "APP1450", "OPT0154",
-        "OPT0155", "OPT0235", "OPT0236", "OPT0237", "TIM0828",
+        "OPT0155", "OPT0235", "OPT0236", "OPT0237", "OPT0289", "OPT0290", "TIM0828",
     ])
     .with_phases(&["estimate", "rank", "profile", "judge", "rebuild"])
     .with_facts(
@@ -667,6 +967,7 @@ impl Datapath<'_> {
                         candidates: Vec::new(),
                         operand_arrival: None,
                         result_required: None,
+                        slack_ps: None,
                         profile_graph: None,
                     },
                 )
@@ -684,6 +985,14 @@ impl Datapath<'_> {
         let estimate = env.live.phase("estimate");
         let mut first = trial(env, self.db, an, bit, &lib, libs, &map_opts(&map, 0))?;
         let times = site_times(env, &mut first, &sites)?;
+        // The margin of the serial adder is a share of the longest clock period, read from the
+        // timer of the estimate before it goes. With no period there is no margin, and the
+        // serial adder is not offered.
+        let period_ps = if knobs.serial {
+            worst_and_period(env, &mut first)?.1
+        } else {
+            None
+        };
         // The netlist of the estimate and its timer go before the ranking: nothing reads them
         // again, and the rank (and a rebuilt copy of the Bit IR) need the memory.
         first.discard(an);
@@ -732,13 +1041,33 @@ impl Datapath<'_> {
         widths.sort_unstable();
         widths.dedup();
         let lists = sc_kernel::try_map(&widths, |_, &w| {
-            Ok(AdderArch::datapath_candidates(
-                w,
-                cap,
-                knobs.corners && !faults.no_corners,
-            ))
+            let list = AdderArch::datapath_candidates(w, cap, knobs.corners && !faults.no_corners);
+            // Whether the serial graph of this width is a candidate of its own.
+            let distinct = knobs.serial && serial_is_distinct(&list, w);
+            Ok((list, distinct))
         })?;
-        let by_width: BTreeMap<usize, Vec<AdderArch>> = widths.into_iter().zip(lists).collect();
+        let by_width: BTreeMap<usize, (Vec<AdderArch>, bool)> =
+            widths.into_iter().zip(lists).collect();
+        let serial_floor: Option<Fs> = if !knobs.serial || faults.no_serial {
+            None
+        } else {
+            let floor = serial_floor(
+                period_ps,
+                if faults.serial_no_margin {
+                    0.0
+                } else {
+                    knobs.serial_margin
+                },
+            );
+            if floor.is_none() {
+                env.emit(Diagnostic::new(
+                    ADDER_SERIAL_NO_PERIOD,
+                    "the constraints have no clock period, so the serial adder has no margin and is no candidate of the adder regions",
+                ));
+            }
+            floor.or(faults.serial_without_period.then_some(0))
+        };
+        out.serial_margin_ps = serial_floor.map(ps);
         let archs: Vec<Vec<AdderArch>> = sites
             .iter()
             .enumerate()
@@ -746,11 +1075,14 @@ impl Datapath<'_> {
                 if ctl.exclude.contains(&k) {
                     return Vec::new();
                 }
-                candidates_of(
-                    by_width.get(&s.live()).cloned().unwrap_or_default(),
-                    base[k],
-                    ctl.force.get(&k).copied(),
-                )
+                let force = ctl.force.get(&k).copied();
+                let (list, distinct) = by_width.get(&s.live()).cloned().unwrap_or_default();
+                let list = candidates_of(list, base[k], force);
+                if serial_floor.is_some() && force.is_none() && distinct {
+                    with_serial(list)
+                } else {
+                    list
+                }
             })
             .collect();
         let tasks: Vec<RankTask<'_>> = archs
@@ -840,29 +1172,129 @@ impl Datapath<'_> {
                 }
             }
         }
-        // The choice of each region: the first of the candidates that none beats.
-        let mut chosen: Vec<AdderArch> = Vec::with_capacity(sites.len());
-        for (k, v) in archs.iter().enumerate() {
-            let r = &site_ranks[k];
-            if ctl.exclude.contains(&k) {
-                chosen.push(base[k]);
-                continue;
-            }
-            if let Some(&a) = ctl.force.get(&k) {
-                chosen.push(a);
-                continue;
-            }
-            let live: Vec<(usize, (Fs, f64))> = r
+        // The choice and the judgement are one phase: the conditions of the serial adder read
+        // the quantities of the judgement, and the walk of the chain rule is timed with it.
+        let judge = env.live.phase("judge");
+        // The choice of each region: the first of the candidates that none beats. The serial
+        // adder competes only where the region keeps the slack asked for with it; a region
+        // where it would be the choice with less is held and chooses among the others.
+        let rank_at = |k: usize, a: AdderArch| -> Option<(Fs, f64)> {
+            archs[k]
                 .iter()
-                .enumerate()
-                .filter_map(|(k, x)| x.map(|x| (k, x)))
+                .position(|x| *x == a)
+                .and_then(|at| site_ranks[k][at])
+        };
+        let choose = |k: usize, serial: bool| -> Option<AdderArch> {
+            let live: Vec<(AdderArch, (Fs, f64))> = archs[k]
+                .iter()
+                .zip(&site_ranks[k])
+                .filter(|(a, _)| serial || **a != AdderArch::Ripple)
+                .filter_map(|(a, x)| x.map(|x| (*a, x)))
                 .collect();
             let rs: Vec<(Fs, f64)> = live.iter().map(|x| x.1).collect();
-            chosen.push(match pick(&rs) {
-                Some(w) => v[live[w].0],
-                None => base[k],
-            });
+            pick(&rs).map(|w| live[w].0)
+        };
+        // The architecture of each region with the serial adder not offered: the forced one,
+        // the one it has when excluded, else the choice among the other candidates.
+        let plain: Vec<AdderArch> = (0..sites.len())
+            .map(|k| {
+                if ctl.exclude.contains(&k) {
+                    base[k]
+                } else if let Some(&a) = ctl.force.get(&k) {
+                    a
+                } else {
+                    choose(k, false).unwrap_or(base[k])
+                }
+            })
+            .collect();
+        let cost_to = |k: usize, a: AdderArch| -> Fs {
+            if a == base[k] {
+                0
+            } else {
+                move_cost(rank_at(k, base[k]), rank_at(k, a))
+            }
+        };
+        // The regions that take the serial adder by the choice, and what they keep.
+        let mut movers: Vec<Mover> = Vec::new();
+        let mut held: BTreeSet<usize> = BTreeSet::new();
+        let mut small = 0u64;
+        if let Some(floor) = serial_floor {
+            for k in 0..sites.len() {
+                let free = !ctl.exclude.contains(&k) && !ctl.force.contains_key(&k);
+                let back_cost = cost_to(k, plain[k]);
+                let other = Mover {
+                    site: k,
+                    serial: false,
+                    keeps: 0,
+                    cost: back_cost,
+                    back_cost,
+                };
+                let rank = rank_at(k, AdderArch::Ripple)
+                    .filter(|_| free && choose(k, true) == Some(AdderArch::Ripple));
+                let Some(rank) = rank else {
+                    if back_cost > 0 {
+                        movers.push(other);
+                    }
+                    continue;
+                };
+                // The rank of a region alone does not see what the flow does with a slow
+                // chain, so a serial adder that saves little area is not worth its slack.
+                // The area test comes first: a region it refuses is not counted as held.
+                if !faults.serial_any_gain
+                    && rank_at(k, plain[k])
+                        .is_some_and(|o| !serial_saves(rank.1, o.1, knobs.serial_min_gain))
+                {
+                    small += 1;
+                    if back_cost > 0 {
+                        movers.push(other);
+                    }
+                    continue;
+                }
+                let cost = cost_to(k, AdderArch::Ripple);
+                let keeps = serial_keeps(
+                    rank,
+                    cost,
+                    times[k].slack_ps,
+                    !faults.serial_judge_no_margin,
+                );
+                if keeps >= floor {
+                    movers.push(Mover {
+                        site: k,
+                        serial: true,
+                        keeps,
+                        cost,
+                        back_cost,
+                    });
+                } else {
+                    if rank.0 >= 0 {
+                        held.insert(k);
+                    }
+                    if back_cost > 0 {
+                        movers.push(other);
+                    }
+                }
+            }
+            // Regions in series: each was ranked as if the others stayed, so a region behind
+            // regions that get slower must keep the slack asked for after their cost.
+            if !faults.serial_chains_free {
+                let back = serial_chains(bit, &sites, &movers, floor);
+                movers.retain(|m| !back.contains(&m.site));
+                held.extend(back);
+            }
         }
+        out.serial_held = held.len() as u64;
+        out.serial_small = small;
+        let takes_serial: BTreeSet<usize> =
+            movers.iter().filter(|m| m.serial).map(|m| m.site).collect();
+        let chosen: Vec<AdderArch> = (0..sites.len())
+            .map(|k| {
+                if takes_serial.contains(&k) {
+                    AdderArch::Ripple
+                } else {
+                    plain[k]
+                }
+            })
+            .collect();
         let mut picks: Vec<Pick> = chosen
             .iter()
             .enumerate()
@@ -875,7 +1307,6 @@ impl Datapath<'_> {
             .collect();
         // The judgement: a region that moved to a slower adder goes back when its slack in the
         // estimate, less what the move costs in the ranking, is negative.
-        let judge = env.live.phase("judge");
         let undone_sites =
             judge_picks(&mut picks, &sites, &base, &archs, &site_ranks, &times, &ctl);
         out.undone = undone_sites.len() as u64;
@@ -900,6 +1331,50 @@ impl Datapath<'_> {
         }
         for (s, a) in sites.iter().zip(&final_arch) {
             *out.by_family.entry(a.family(s.live())).or_insert(0) += 1;
+        }
+        if let Some(floor) = serial_floor {
+            // The regions that hold the serial adder by the ranking (taken now, or kept from a
+            // run before), and the least slack one of them keeps in the ranking.
+            let mut least: Option<Fs> = None;
+            for (k, a) in final_arch.iter().enumerate() {
+                if *a != AdderArch::Ripple || ctl.force.contains_key(&k) || ctl.exclude.contains(&k)
+                {
+                    continue;
+                }
+                out.serial_sites += 1;
+                let rank = archs[k]
+                    .iter()
+                    .position(|x| *x == AdderArch::Ripple)
+                    .and_then(|at| site_ranks[k][at]);
+                let constrained = times[k].required.iter().any(|r| *r != FS_INF);
+                if let Some((s, _)) = rank.filter(|_| constrained) {
+                    least = Some(least.map_or(s, |l| l.min(s)));
+                }
+            }
+            if out.serial_sites > 0 || out.serial_held > 0 || out.serial_small > 0 {
+                let kept = match least {
+                    _ if out.serial_sites == 0 => String::new(),
+                    Some(l) => format!(" (the least slack one keeps is {:.1} ps)", ps(l)),
+                    None => " (none of them has a required time)".to_owned(),
+                };
+                let of_period = period_ps.map_or_else(String::new, |p| {
+                    format!(
+                        " ({} of the longest clock period of {p:.1} ps)",
+                        knobs.serial_margin
+                    )
+                });
+                env.emit(Diagnostic::new(
+                    ADDER_SERIAL,
+                    format!(
+                        "{} adder regions are built as serial adders{kept}; the slack asked for is {:.1} ps{of_period}; {} regions whose serial adder meets every required time with less slack keep a prefix adder, and {} whose serial adder saves less than {} of the area",
+                        out.serial_sites,
+                        ps(floor),
+                        out.serial_held,
+                        out.serial_small,
+                        knobs.serial_min_gain
+                    ),
+                ));
+            }
         }
         let mut reports: Vec<(DpRegionId, RegionReport)> = skipped_reports;
         for (k, s) in sites.iter().enumerate() {
@@ -939,6 +1414,7 @@ impl Datapath<'_> {
                         .collect(),
                     operand_arrival: profile(arrive),
                     result_required: profile(t.required.iter().copied().filter(|&r| r != FS_INF)),
+                    slack_ps: Some(t.slack_ps).filter(|s| s.is_finite()),
                     profile_graph: graphs[k].as_ref().map(|g| GraphReport {
                         cells: g.combs.len() as u64,
                         levels: g.depth(),
@@ -1048,8 +1524,9 @@ pub fn is_adder(regions: &sc_db::DpRegionTable, r: DpRegionId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        AdderArch, AdderSite, BTreeMap, Controls, FS_INF, Fs, Pick, Times, candidates_of, is_adder,
-        judge_picks, misses,
+        AdderArch, AdderSite, BTreeMap, COST_UNKNOWN, Controls, FS_INF, Fs, Mover, Pick, Times,
+        add_cost, candidates_of, is_adder, judge_picks, misses, move_cost, serial_chains,
+        serial_floor, serial_is_distinct, serial_keeps, serial_saves, with_serial,
     };
     use sc_db::{ArithKind, ArithRecord, Db};
 
@@ -1215,6 +1692,185 @@ mod tests {
         assert!(!misses(-10.0, Some(rank(50)), Some((FS_INF, 1.0))));
         assert!(!misses(-10.0, None, Some(rank(-500))));
         assert!(!misses(-10.0, Some(rank(50)), None));
+    }
+
+    /// The serial adder joins the candidates last and once, and the serial graph is no candidate
+    /// of its own at a width where it is the Brent-Kung graph. Mutation: a graph that is
+    /// always distinct fails the second assertion.
+    #[test]
+    fn the_serial_adder_is_the_last_candidate_unless_a_candidate_has_its_graph() {
+        assert_eq!(with_serial(vec![BK, KS]), vec![BK, KS, AdderArch::Ripple]);
+        assert!(serial_is_distinct(&[BK, KS], 16));
+        assert!(!serial_is_distinct(&[BK], 2));
+        assert_eq!(
+            with_serial(vec![BK, AdderArch::Ripple]),
+            vec![BK, AdderArch::Ripple]
+        );
+    }
+
+    /// The slack asked of a serial adder is the share of the period in fs, and there is none
+    /// without a period. Mutation: a margin in ps fails the first line, a default period the
+    /// last three.
+    #[test]
+    fn the_slack_asked_of_a_serial_adder_is_a_share_of_the_period() {
+        assert_eq!(serial_floor(Some(2000.0), 0.10), Some(200_000));
+        assert_eq!(serial_floor(Some(2000.0), 0.0), Some(0));
+        assert_eq!(serial_floor(None, 0.10), None);
+        assert_eq!(serial_floor(Some(f64::INFINITY), 0.10), None);
+        assert_eq!(serial_floor(Some(0.0), 0.10), None);
+    }
+
+    /// The serial adder must save the share of the area of the other choice. Mutation: a share
+    /// of its own area fails the second line.
+    #[test]
+    fn the_serial_adder_must_save_a_share_of_the_area_of_the_other_choice() {
+        assert!(serial_saves(90.0, 100.0, 0.10));
+        assert!(!serial_saves(91.0, 100.0, 0.10));
+        assert!(serial_saves(100.0, 100.0, 0.0));
+        assert!(!serial_saves(100.5, 100.0, 0.0));
+    }
+
+    /// A move costs the difference of the two ranks, never less than 0, and an unknown cost
+    /// without one of them. Mutation: the difference the other way round fails the first line.
+    #[test]
+    fn the_cost_of_a_move_is_the_difference_of_the_ranks() {
+        assert_eq!(move_cost(Some(rank(500)), Some(rank(120))), 380_000);
+        assert_eq!(move_cost(Some(rank(100)), Some(rank(120))), 0);
+        assert_eq!(move_cost(None, Some(rank(120))), COST_UNKNOWN);
+        assert_eq!(move_cost(Some(rank(500)), None), COST_UNKNOWN);
+        assert_eq!(add_cost(1, 2), 3);
+        assert_eq!(add_cost(COST_UNKNOWN, 2), COST_UNKNOWN);
+        assert_eq!(add_cost(COST_UNKNOWN, COST_UNKNOWN), COST_UNKNOWN);
+    }
+
+    /// A region keeps the lower of the rank of the serial adder and of its slack in the estimate
+    /// less the cost of the move; the rank alone with no slack in the estimate or no cost.
+    /// Mutations: the higher of the two fails the first two lines, a missing estimate read as 0
+    /// the third.
+    #[test]
+    fn a_region_keeps_the_lower_of_the_rank_and_the_estimate_less_the_cost() {
+        assert_eq!(serial_keeps(rank(120), 380_000, 450.0, true), 70_000);
+        assert_eq!(serial_keeps(rank(120), 380_000, 600.0, true), 120_000);
+        assert_eq!(
+            serial_keeps(rank(120), 380_000, f64::INFINITY, true),
+            120_000
+        );
+        assert_eq!(serial_keeps(rank(120), COST_UNKNOWN, 450.0, true), 120_000);
+        assert_eq!(serial_keeps(rank(120), 380_000, 450.0, false), 120_000);
+    }
+
+    /// Two regions in series in one module, and a third whose result feeds its own operand
+    /// through a gate outside it: `a, b -> [r0] -> g -> [r1]`, and `[r2] -> h -> [r2]`.
+    fn chain_ir() -> (sc_bit::BitIr, Vec<AdderSite>) {
+        use sc_bit::{BitIr, Lit};
+        use sc_core::id::DpRegionId;
+        let mut ir = BitIr::new();
+        let top = ir.add_module("top");
+        let a = ir.add_input(top, "a", 0).unwrap();
+        let b = ir.add_input(top, "b", 0).unwrap();
+        let c = ir.add_input(top, "c", 0).unwrap();
+        let first = ir.and(top, a, b, None).unwrap();
+        let between = ir.and(top, first, c, None).unwrap();
+        let second = ir.and(top, between, c, None).unwrap();
+        // The operand of the third region is a gate that reads its result.
+        let fed = ir.and(top, a, c, None).unwrap();
+        let third = ir.and(top, fed, b, None).unwrap();
+        ir.set_fanin(fed.node(), 0, third).unwrap();
+        let site = |k: u32, x: Lit, y: Lit, out: Lit| AdderSite {
+            module: top,
+            region: DpRegionId::new(k),
+            a: vec![x],
+            b: vec![y],
+            cin: Lit::FALSE,
+            want: vec![Some(0)],
+            outs: vec![out],
+            gates: vec![out.node()],
+        };
+        (
+            ir,
+            vec![
+                site(0, a, b, first),
+                site(1, between, c, second),
+                site(2, fed, b, third),
+            ],
+        )
+    }
+
+    fn mover(site: usize, serial: bool, keeps: i64, cost: i64) -> Mover {
+        Mover {
+            site,
+            serial,
+            keeps: keeps * 1000,
+            cost: cost * 1000,
+            back_cost: 0,
+        }
+    }
+
+    /// A region behind a mover keeps the serial adder only with the slack asked for after the
+    /// cost in front, whether the mover in front is a serial pick or a forced region, and a
+    /// region alone is never refused. Mutations: a cost in front that is not added keeps the
+    /// first and third cases, a floor read as 0 the first.
+    #[test]
+    fn a_region_behind_a_mover_pays_for_the_cost_in_front() {
+        let (ir, sites) = chain_ir();
+        let back = |movers: &[Mover], floor: i64| -> Vec<usize> {
+            serial_chains(&ir, &sites, movers, floor * 1000)
+                .into_iter()
+                .collect()
+        };
+        let front = mover(0, true, 500, 50);
+        assert_eq!(back(&[front, mover(1, true, 100, 30)], 60), vec![1]);
+        assert_eq!(
+            back(&[front, mover(1, true, 100, 30)], 50),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            back(&[mover(0, false, 0, 50), mover(1, true, 100, 30)], 60),
+            vec![1]
+        );
+        assert_eq!(back(&[mover(1, true, 100, 30)], 60), Vec::<usize>::new());
+        // The order of the list does not decide: the region in front is decided first.
+        assert_eq!(back(&[mover(1, true, 100, 30), front], 60), vec![1]);
+    }
+
+    /// A refused region costs the regions behind it what its other choice costs, here nothing:
+    /// a mover in front of the first region leaves it 20 ps where 50 are asked for, and the
+    /// second region then has only the 40 ps of that mover in front. Mutation: a refused region
+    /// that still charges its serial cost refuses the second region too.
+    #[test]
+    fn a_refused_region_costs_what_its_other_choice_costs() {
+        let (ir, mut sites) = chain_ir();
+        // A region whose result is the operand `a` of the first one.
+        let a = sites[0].a[0];
+        let mut front = sites[0].clone();
+        front.a = vec![sites[0].b[0]];
+        front.outs = vec![a];
+        sites.push(front);
+        let movers = [
+            mover(3, false, 0, 40),
+            mover(0, true, 60, 500),
+            mover(1, true, 100, 30),
+        ];
+        let back: Vec<usize> = serial_chains(&ir, &sites, &movers, 50_000)
+            .into_iter()
+            .collect();
+        assert_eq!(back, vec![0]);
+    }
+
+    /// A region whose results reach its own operands has an unknown cost in front: it does not
+    /// take the serial adder. Mutation: a loop read as no cost keeps it.
+    #[test]
+    fn a_region_in_a_loop_does_not_take_the_serial_adder() {
+        let (ir, sites) = chain_ir();
+        let back: Vec<usize> = serial_chains(
+            &ir,
+            &sites,
+            &[mover(0, true, 500, 50), mover(2, true, 500, 50)],
+            0,
+        )
+        .into_iter()
+        .collect();
+        assert_eq!(back, vec![2]);
     }
 
     /// A region of the lowering has Brent-Kung, and no candidate of the catalogue the stage

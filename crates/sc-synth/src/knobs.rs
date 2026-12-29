@@ -91,6 +91,22 @@ sc_api::knobs! {
         /// (`datapath.profile`). The search for them grows faster than the width, so a wider
         /// region keeps the candidates of the catalogue and is counted in the note `OPT0155`.
         profile_max_width: i64 = 64, range(4, 1024), measured("ibex.minimal, ASAP7, one enumeration and its ranks: about 5 CPU seconds at 34 positions and 45 at 64, docs/design/frontend-and-synthesis/timing-driven/logic-and-datapath"), experimental, semantic;
+        /// Whether the serial adder (the ripple adder: a carry chain, one full adder a bit) is
+        /// a candidate of every adder region. A region takes it only when it is the choice of
+        /// the rule (the least area among the candidates that meet), saves `serial_min_gain`
+        /// of the area and its results keep at least `serial_margin` of the longest clock
+        /// period as slack with it. Off: only prefix adders are ranked.
+        serial: bool = true, any, measured("cv32e40p.default on ASAP7 at 3000 ps and ibex.minimal on ASAP7 at 2000 ps and on sky130 at 20000 ps, five perturbed periods each, on against off through placement and legalisation, docs/design/frontend-and-synthesis/timing-driven/logic-and-datapath, section Serial adder under slack"), experimental, semantic;
+        /// The share of the longest clock period that the results of an adder region must keep
+        /// as slack with the serial adder for the region to take it (0.20 is 20 % of the
+        /// period): in the ranking, by its slack in the trial map less the cost of the move,
+        /// and after the cost of the regions that move in front of its operands. 0 takes it at
+        /// any slack that is not negative.
+        serial_margin: f64 = 0.20, range(0.0, 10.0), measured("ibex.minimal on sky130 at 20000 ps, the slack of a serial adder in the rank against the worst slack after placement at five perturbed periods, and the margins 0 to 0.20 on three points, docs/design/frontend-and-synthesis/timing-driven/logic-and-datapath, section Serial adder under slack"), experimental, semantic;
+        /// The share of the area of its choice among the other candidates that the serial adder
+        /// of a region must save for the region to take it (0.10 is 10 %). 0 takes it whenever
+        /// it is not larger.
+        serial_min_gain: f64 = 0.10, range(0.0, 1.0), measured("ibex.minimal on ASAP7 at 2000 ps and on sky130 at 20000 ps, five perturbed periods each, the end area with a serial incrementer that saves 2 to 6 % in the rank, docs/design/frontend-and-synthesis/timing-driven/logic-and-datapath, section Serial adder under slack"), experimental, semantic;
         /// The error of the first timer at the role nets of the arithmetic regions, in ps: how far
         /// the slack that the step model of the flow gives at an operand or result net can be from
         /// the slack of the placed timer. The first choice of the adder architecture treats a

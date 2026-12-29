@@ -1,4 +1,4 @@
-# RUN: word(lower),bit(datapath{corners=true})
+# RUN: word(lower),bit(datapath{corners=true,serial=false})
 # SDC: loose.sdc
 # MUTATE: datapath.no_corners
 sc.word 1

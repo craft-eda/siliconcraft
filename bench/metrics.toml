@@ -18330,6 +18330,38 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "datapath.serial_sites"
+stage = "synth"
+label = "datapath: adder regions that hold the serial adder by the choice"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.serial_held"
+stage = "synth"
+label = "datapath: adder regions whose serial adder keeps less than the slack asked for"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.serial_small"
+stage = "synth"
+label = "datapath: adder regions whose serial adder saves less than the area asked for"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "datapath.serial_margin_ps"
+stage = "synth"
+label = "datapath: slack an adder region must keep with the serial adder"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
 key = "datapath.distinct"
 stage = "synth"
 label = "datapath: distinct candidate adders mapped and timed alone"

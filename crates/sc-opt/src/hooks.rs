@@ -449,6 +449,22 @@ pub enum DatapathFault {
     UnitClockDropped,
     /// A site reads the top unit whatever module it lies in (`datapath.unit_wrong_site_unit`).
     UnitWrongSiteUnit,
+    /// The serial adder is no candidate of a region (`datapath.no_serial`).
+    NoSerial,
+    /// The serial adder is taken at any slack that is not negative: the margin is read as 0
+    /// (`datapath.serial_no_margin`).
+    SerialNoMargin,
+    /// A serial adder behind regions that move to a slower adder is not charged their cost
+    /// (`datapath.serial_chains_free`).
+    SerialChainsFree,
+    /// The serial adder is taken whatever area it saves (`datapath.serial_any_gain`).
+    SerialAnyGain,
+    /// The slack a region keeps with the serial adder is read from its rank alone, not also from
+    /// its slack in the trial map less the cost of the move (`datapath.serial_judge_no_margin`).
+    SerialJudgeNoMargin,
+    /// With no clock period the serial adder is a candidate with the margin 0
+    /// (`datapath.serial_without_period`).
+    SerialWithoutPeriod,
 }
 
 /// A fault of the cofactoring of the late roots (pass `late_cofactor`).
@@ -1277,6 +1293,12 @@ pub const MUTATION_NAMES: &[&str] = &[
     "datapath.unit_top_keeps_blocks",
     "datapath.unit_clock_dropped",
     "datapath.unit_wrong_site_unit",
+    "datapath.no_serial",
+    "datapath.serial_no_margin",
+    "datapath.serial_chains_free",
+    "datapath.serial_any_gain",
+    "datapath.serial_judge_no_margin",
+    "datapath.serial_without_period",
     "remap.unit_unseeded",
     "remap.unit_top_keeps_blocks",
     "remap.unit_stale_top_seeds",
@@ -1425,9 +1447,9 @@ impl LateCofactorFault {
 
 #[cfg(feature = "testing")]
 impl DatapathFault {
-    /// The number of variants: the last one plus one. A variant added after `UnitWrongSiteUnit`
-    /// changes this line.
-    const COUNT: u8 = DatapathFault::UnitWrongSiteUnit as u8 + 1;
+    /// The number of variants: the last one plus one. A variant added after
+    /// `SerialWithoutPeriod` changes this line.
+    const COUNT: u8 = DatapathFault::SerialWithoutPeriod as u8 + 1;
 }
 
 #[cfg(feature = "testing")]
