@@ -7,6 +7,7 @@ pub mod discovery;
 mod hub;
 mod job;
 mod live;
+mod on_demand;
 pub mod pyramid;
 mod query;
 #[cfg(feature = "testing")]
@@ -15,6 +16,7 @@ pub mod testing;
 #[cfg(feature = "testing")]
 pub use job::gate;
 pub use live::{Hooks, LiveOptions};
+pub use on_demand::Limits as OnDemandLimits;
 
 use std::convert::Infallible;
 use std::io;
@@ -28,7 +30,7 @@ use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use sc_api::diag::Diagnostic;
-use sc_app::codes::{SERVE_ACCEPT_RETRY, SERVE_IO, SERVE_STOPPED};
+use sc_app::codes::{SERVE_ACCEPT_RETRY, SERVE_IO, SERVE_START, SERVE_STOPPED};
 use sc_cmd_view::inspect::Limits;
 use sc_db::Snapshot;
 use sc_tiles::Archive;
@@ -65,6 +67,8 @@ pub struct Config {
     pub max_work: u64,
     /// The largest body of a command reply in bytes; a bigger one is a 413.
     pub max_timing_bytes: usize,
+    /// The limits of the tiles that are built on request.
+    pub on_demand: OnDemandLimits,
     /// The knob values of `siliconcraft serve --set`, checked by the caller: on top of the defaults of a
     /// view, for its timer and its commands.
     pub knobs: sc_api::knob::KnobValues,
@@ -87,6 +91,7 @@ impl Default for Config {
             max_scan: 2000,
             max_work: 200_000_000,
             max_timing_bytes: 4 << 20,
+            on_demand: OnDemandLimits::default(),
             knobs: sc_api::knob::KnobValues::new(),
         }
     }
@@ -118,7 +123,11 @@ impl State {
     /// A state that serves `snapshot` and `archive` and runs no commands.
     #[must_use]
     pub fn new(snapshot: Arc<Snapshot>, archive: Arc<Archive>, config: Config) -> Self {
-        let first = hub::View::new(snapshot, archive, 0, None, None, &config.knobs);
+        Self::over(snapshot, hub::Tiles::Pyramid(archive), config)
+    }
+
+    fn over(snapshot: Arc<Snapshot>, tiles: hub::Tiles, config: Config) -> Self {
+        let first = hub::View::new(snapshot, tiles, 0, None, None, &config.knobs);
         Self {
             hub: Arc::new(hub::Hub::new(first, config)),
             live: None,
@@ -281,21 +290,23 @@ pub struct Options {
     pub hermetic: bool,
     /// Threads of the pyramid build; 0 for all cores.
     pub build_threads: usize,
+    /// Build each tile when it is asked for, and no pyramid. Not with `live`.
+    pub on_demand: bool,
     /// The limits.
     pub config: Config,
     /// Run commands on a session (`--live`); without it the server only reads.
     pub live: Option<LiveOptions>,
 }
 
-/// A server that is ready to accept: the checkpoint is loaded, the pyramid exists and the socket
-/// and the record are published.
+/// A server that is ready to accept: the checkpoint is loaded, the pyramid exists (or the survey
+/// for tiles on request) and the socket and the record are published.
 pub struct Ready {
     /// What is served.
     pub state: Arc<State>,
     /// The notes of loading and of the pyramid build.
     pub notes: Vec<Diagnostic>,
-    /// The pyramid file.
-    pub pyramid: PathBuf,
+    /// The pyramid file; `None` when the tiles are built on request.
+    pub pyramid: Option<PathBuf>,
     /// True when the pyramid of this checkpoint and builder version was reused.
     pub reused: bool,
     listener: StdListener,
@@ -378,29 +389,64 @@ fn load(opts: &Options) -> Result<Loaded, Diagnostic> {
     })
 }
 
+/// The tiles of `snapshot` that are built on request: the survey of the design is made here.
+fn tiles_on_demand(
+    opts: &Options,
+    snapshot: &Arc<Snapshot>,
+    source: &[u8],
+) -> Result<on_demand::OnDemand, Diagnostic> {
+    let pool = sc_kernel::pool::pool(opts.build_threads)?;
+    let survey = pool.install(|| {
+        sc_tiles::Survey::of(&snapshot.design, source, &sc_tiles::BuildOptions::default())
+    });
+    Ok(on_demand::OnDemand::new(
+        Arc::clone(snapshot),
+        survey,
+        pool,
+        opts.config.on_demand,
+    ))
+}
+
 /// Takes the run directory, loads the checkpoint, builds or reuses the pyramid and publishes the
-/// socket and `session.json`. With `live` it also starts the session and the pyramid builder.
+/// socket and `session.json`. With `live` it also starts the session and the pyramid builder. With
+/// `on_demand` there is no pyramid.
 ///
 /// # Errors
-/// A diagnostic of the run directory (`APP1401`, `APP1402`, `APP1403`), of the checkpoint reader
-/// and the store, or of the pyramid (`APP1405`, `TIL` codes).
+/// `APP1410` when `live` and `on_demand` are both set. A diagnostic of the run directory
+/// (`APP1401`, `APP1402`, `APP1403`), of the checkpoint reader and the store, or of the pyramid
+/// (`APP1405`, `TIL` codes).
 pub fn prepare(opts: &Options) -> Result<Ready, Diagnostic> {
+    if opts.on_demand && opts.live.is_some() {
+        return Err(Diagnostic::new(
+            SERVE_START,
+            "a live session needs the whole pyramid: it cannot build the tiles on request",
+        ));
+    }
     let mut publication = discovery::Publication::lock(&opts.run)?;
     let loaded = load(opts)?;
     let mut notes = loaded.notes;
-    let pyramid = pyramid::ensure(
-        publication.dir().path(),
-        &loaded.hash.0.0,
-        &loaded.snapshot.design,
-        opts.build_threads,
-    )?;
-    notes.extend(pyramid.notes);
-    let (pyramid_path, reused) = (pyramid.path, pyramid.reused);
-    let mut state = State::new(
-        loaded.snapshot,
-        Arc::new(pyramid.archive),
-        opts.config.clone(),
-    );
+    let (tiles, pyramid_path, reused) = if opts.on_demand {
+        let tiles = tiles_on_demand(opts, &loaded.snapshot, &loaded.hash.0.0)?;
+        notes.extend(
+            tiles
+                .meta()
+                .notes
+                .iter()
+                .filter_map(sc_tiles::Note::diagnostic),
+        );
+        (hub::Tiles::OnDemand(Arc::new(tiles)), None, false)
+    } else {
+        let pyramid = pyramid::ensure(
+            publication.dir().path(),
+            &loaded.hash.0.0,
+            &loaded.snapshot.design,
+            opts.build_threads,
+        )?;
+        notes.extend(pyramid.notes);
+        let tiles = hub::Tiles::Pyramid(Arc::new(pyramid.archive));
+        (tiles, Some(pyramid.path), pyramid.reused)
+    };
+    let mut state = State::over(loaded.snapshot, tiles, opts.config.clone());
     if let (Some((session, cancel, ring)), Some(live_opts)) = (loaded.session, &opts.live) {
         let _ = state.registry.set(Some(Arc::clone(&live_opts.registry)));
         let live = live::Live::start(

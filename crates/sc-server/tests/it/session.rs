@@ -3,7 +3,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use sc_app::codes::{SERVE_BUSY, SERVE_RUN_DIR, SERVE_SESSION_FILE};
 use sc_server::discovery::{Discovery, discover};
 
-use crate::fixture::{options, run_dir, start, write_checkpoint};
+use sc_tiles::http::{Conn, Target};
+
+use crate::fixture::{options, run_dir, start, write_checkpoint, write_wired_checkpoint};
 
 fn mode(p: &std::path::Path) -> u32 {
     std::fs::symlink_metadata(p).unwrap().mode() & 0o777
@@ -180,4 +182,67 @@ fn the_pyramid_is_reused_and_a_damaged_sidecar_is_built_again() {
         ready.notes
     );
     assert_eq!(ready.state.content_id(), cid);
+}
+
+#[test]
+fn tiles_on_request_are_the_tiles_of_the_pyramid_and_leave_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let ck = write_wired_checkpoint(dir.path());
+    let whole = start(&options(&ck, &run_dir(dir.path(), "whole")));
+    let run = run_dir(dir.path(), "lazy");
+    let mut opts = options(&ck, &run);
+    opts.on_demand = true;
+    let lazy = start(&opts);
+    assert!(!run.join("tiles").exists());
+    // The two are not mixed up in a cache: a dense layer may be stored another way.
+    assert_ne!(lazy.cid, whole.cid);
+
+    let connect =
+        |s: &crate::fixture::Running| Conn::connect(&Target::Unix(s.sock.clone())).unwrap();
+    let (mut a, mut b) = (connect(&whole), connect(&lazy));
+    let meta = |c: &mut Conn| -> serde_json::Value {
+        let mut m: serde_json::Value =
+            serde_json::from_slice(&c.get("/v1/meta").unwrap().body).unwrap();
+        m.as_object_mut().unwrap().remove("content_id").unwrap();
+        m
+    };
+    let (mut m, mut n) = (meta(&mut a), meta(&mut b));
+    // What the tiles weigh is not known before they are built.
+    for (key, unknown) in [
+        ("group_bytes", serde_json::json!([])),
+        ("tiles", serde_json::json!(0)),
+    ] {
+        assert_eq!(n.as_object_mut().unwrap().remove(key).unwrap(), unknown);
+        assert_ne!(m.as_object_mut().unwrap().remove(key).unwrap(), unknown);
+    }
+    assert_eq!(m, n);
+
+    let groups: Vec<&str> = m["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g.as_str().unwrap())
+        .collect();
+    let list = groups.join(",");
+    let mut paths = vec![
+        "0/0/0?g=nope".to_string(),
+        "0/0/0".into(),
+        "0/0/zz?g=p".into(),
+    ];
+    // Outside the grid, and a level that no grid has.
+    paths.extend(["p/0/1/0".into(), "p/200/0/0".into(), "nope/0/0/0".into()]);
+    for z in 0..=2 {
+        for (x, y) in (0..1 << z).flat_map(|x| (0..1 << z).map(move |y| (x, y))) {
+            paths.push(format!("{z}/{x}/{y}?g={list}"));
+            paths.extend(groups.iter().map(|g| format!("{g}/{z}/{x}/{y}")));
+        }
+    }
+    let mut full = 0;
+    for p in &paths {
+        let want = a.get(&format!("/v1/t/{}/{p}", whole.cid)).unwrap();
+        let got = b.get(&format!("/v1/t/{}/{p}", lazy.cid)).unwrap();
+        assert_eq!((got.status, &got.body), (want.status, &want.body), "{p}");
+        full += u32::from(got.status == 200);
+    }
+    assert!(full > 20, "{full}");
 }

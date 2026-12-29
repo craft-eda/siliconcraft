@@ -886,3 +886,23 @@ fn an_old_view_that_never_ran_a_timer_does_not_start_one() {
     assert_eq!(timing_state(server, &cid0)["short"], "superseded");
     sc_server::gate::disarm();
 }
+
+#[test]
+fn a_live_session_does_not_build_its_tiles_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let ck = write_checkpoint(dir.path());
+    let run = run_dir(dir.path(), "run");
+    let mut opts = options(&ck, &run);
+    opts.on_demand = true;
+    opts.live = Some(live_options(
+        &dir.path().join("work"),
+        16,
+        &std::sync::Arc::new(sc_server::Hooks::default()),
+    ));
+    let e = sc_server::prepare(&opts).err().expect("refused");
+    assert_eq!(e.code().as_str(), sc_app::codes::SERVE_START.as_str());
+    assert!(e.message.contains("on request"), "{}", e.message);
+    // Refused before anything is made.
+    assert!(!run.join("session.lock").exists());
+    assert!(!dir.path().join("work").exists());
+}

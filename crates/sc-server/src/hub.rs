@@ -10,10 +10,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use sc_db::Snapshot;
-use sc_tiles::{Archive, TileId};
+use sc_tiles::{Archive, Meta, TileId};
 use tokio::sync::watch;
 
 use crate::Config;
+use crate::on_demand::OnDemand;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -37,10 +38,28 @@ impl Clock {
     }
 }
 
-/// One published state: a snapshot, its pyramid and the id of the pyramid.
+/// Where the layout tiles of a view come from.
+#[derive(Clone)]
+pub(crate) enum Tiles {
+    /// The pyramid, built before the view was published.
+    Pyramid(Arc<Archive>),
+    /// Each tile is built when it is asked for.
+    OnDemand(Arc<OnDemand>),
+}
+
+impl Tiles {
+    pub(crate) fn meta(&self) -> &Meta {
+        match self {
+            Tiles::Pyramid(archive) => archive.meta(),
+            Tiles::OnDemand(tiles) => tiles.meta(),
+        }
+    }
+}
+
+/// One published state: a snapshot, its tiles and the content id of the tiles.
 pub(crate) struct View {
     pub(crate) snapshot: Arc<Snapshot>,
-    pub(crate) archive: Arc<Archive>,
+    pub(crate) tiles: Tiles,
     pub(crate) cid: String,
     /// Counts the views published so far; the first is 0.
     pub(crate) epoch: u64,
@@ -69,18 +88,18 @@ pub(crate) struct View {
 impl View {
     pub(crate) fn new(
         snapshot: Arc<Snapshot>,
-        archive: Arc<Archive>,
+        tiles: Tiles,
         epoch: u64,
         changed: Option<Vec<TileId>>,
         file: Option<Arc<OwnedFile>>,
         set: &sc_api::knob::KnobValues,
     ) -> Self {
-        let cid = sc_tiles::hex(&archive.meta().content_id);
-        let world = archive.meta().world;
+        let cid = sc_tiles::hex(&tiles.meta().content_id);
+        let world = tiles.meta().world;
         let knobs = Arc::new(sc_app::served_timing::knobs_for(set));
         Self {
             snapshot,
-            archive,
+            tiles,
             cid,
             epoch,
             changed,
@@ -232,14 +251,13 @@ impl Hub {
             return None;
         }
         let epoch = views.current.epoch + 1;
-        let changed = changed_tiles(
-            &views.current.archive,
-            &archive,
-            self.config.max_changed_tiles,
-        );
+        let changed = match &views.current.tiles {
+            Tiles::Pyramid(old) => changed_tiles(old, &archive, self.config.max_changed_tiles),
+            Tiles::OnDemand(_) => None,
+        };
         let next = Arc::new(View::new(
             snapshot,
-            archive,
+            Tiles::Pyramid(archive),
             epoch,
             changed,
             file,
@@ -277,7 +295,7 @@ mod tests {
         let config = Config::default();
         let (snap, archive) = pyramid(&db, dir.path());
         let hub = Hub::new(
-            View::new(snap, archive, 0, None, None, &config.knobs),
+            View::new(snap, Tiles::Pyramid(archive), 0, None, None, &config.knobs),
             config,
         );
         let old = hub.current();

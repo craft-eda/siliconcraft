@@ -326,7 +326,7 @@ pub const SERVE_STOPPED: Code = Code::error("APP1407");
 pub const SERVE_ACCEPT_RETRY: Code = Code::note("APP1408");
 /// A live rebuild of the tile pyramid failed; the old view stays.
 pub const SERVE_REBUILD: Code = Code::error("APP1409");
-/// The server cannot start a thread or catch signals.
+/// The server cannot start a thread, catch signals or serve with the options it was given.
 pub const SERVE_START: Code = Code::error("APP1410");
 /// The served checkpoint cannot be timed: no constraints, or constraints with no clock.
 pub const SERVED_TIMING_NO_CLOCK: Code = Code::error("APP1411");
@@ -1261,8 +1261,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SERVE_START,
-        summary: "the server cannot start a thread or catch signals",
-        explanation: "`siliconcraft serve` could not start one of its threads (the session worker, the pyramid builder or the signal watcher) or register the handlers for SIGINT and SIGTERM, so it stops before it serves. The message holds the operating system error. Severity: error.",
+        summary: "the server cannot start a thread, catch signals or serve with these options",
+        explanation: "`siliconcraft serve` could not start one of its threads (the session worker, the pyramid builder or the signal watcher) or register the handlers for SIGINT and SIGTERM, so it stops before it serves; the message then holds the operating system error. A program that starts the server for a live session with the tiles built on request gets it too: a live session needs the whole pyramid. Severity: error.",
     },
     CodeInfo {
         code: SERVE_KNOB_UNREAD,

@@ -12,11 +12,60 @@ use hyper::body::Bytes;
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG};
 use hyper::{Response, StatusCode};
 
-use crate::{Archive, TileId};
+use crate::{Archive, Meta, TileId};
 
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
 use crate::hex;
+
+/// The layout tiles that a reply is made from: an archive, or tiles that were built when they were
+/// asked for.
+pub trait Blobs {
+    /// The metadata.
+    fn meta(&self) -> &Meta;
+
+    /// The compressed blob of `group` of tile `id` and the first 16 bytes of its `blake3` hash,
+    /// or `None` when it is empty.
+    fn blob(&self, id: TileId, group: u16) -> Option<(&[u8], [u8; 16])>;
+}
+
+impl Blobs for Archive {
+    fn meta(&self) -> &Meta {
+        self.meta()
+    }
+
+    fn blob(&self, id: TileId, group: u16) -> Option<(&[u8], [u8; 16])> {
+        self.get(id, group).zip(self.hash(id, group))
+    }
+}
+
+/// One tile that was built when it was asked for, with the metadata of its design.
+#[cfg(feature = "build")]
+pub struct OneTile<'a> {
+    /// The metadata.
+    pub meta: &'a Meta,
+    /// The tile; every other tile is empty.
+    pub tile: &'a crate::TileBlobs,
+}
+
+#[cfg(feature = "build")]
+impl Blobs for OneTile<'_> {
+    fn meta(&self) -> &Meta {
+        self.meta
+    }
+
+    fn blob(&self, id: TileId, group: u16) -> Option<(&[u8], [u8; 16])> {
+        let found = self.tile.blobs.iter().find(|b| b.0 == group)?;
+        (self.tile.id == id).then_some((&found.1, found.2))
+    }
+}
+
+/// The tile that an address asks for: the parts after the content id, with the group in front
+/// for a single blob.
+#[must_use]
+pub fn address(rest: &[&str]) -> Option<TileId> {
+    tile_xyz(rest).or_else(|| tile_id(rest).map(|t| t.1))
+}
 
 /// A reply with a fixed text body.
 #[must_use]
@@ -51,8 +100,8 @@ fn tile_xyz(parts: &[&str]) -> Option<TileId> {
 
 /// The reply to `GET /v1/meta`.
 #[must_use]
-pub fn meta_reply(archive: &Archive) -> Response<Full<Bytes>> {
-    let mut r = Response::new(Full::new(Bytes::from(archive.meta().to_json())));
+pub fn meta_reply(meta: &Meta) -> Response<Full<Bytes>> {
+    let mut r = Response::new(Full::new(Bytes::from(meta.to_json())));
     r.headers_mut().insert(
         CONTENT_TYPE,
         hyper::header::HeaderValue::from_static("application/json"),
@@ -79,12 +128,12 @@ pub enum Lazy {
 /// `cid` is the content id of the request and `rest` the four address parts (group, z, x, y). `if_none_match` is the request header, if any.
 #[must_use]
 pub fn tile_reply(
-    archive: &Archive,
+    tiles: &impl Blobs,
     cid: &str,
     rest: &[&str],
     if_none_match: Option<&str>,
 ) -> Response<Full<Bytes>> {
-    tile_reply_with(archive, cid, rest, if_none_match, &|_, _| Lazy::Unknown)
+    tile_reply_with(tiles, cid, rest, if_none_match, &|_, _| Lazy::Unknown)
 }
 
 /// [`tile_reply`] for a pyramid that also has groups built on request: a group that is not `p` or
@@ -94,13 +143,13 @@ pub fn tile_reply(
 /// stands for two contents.
 #[must_use]
 pub fn tile_reply_with(
-    archive: &Archive,
+    tiles: &impl Blobs,
     cid: &str,
     rest: &[&str],
     if_none_match: Option<&str>,
     lazy: &dyn Fn(&str, TileId) -> Lazy,
 ) -> Response<Full<Bytes>> {
-    if !cid.eq_ignore_ascii_case(&hex(&archive.meta().content_id)) {
+    if !cid.eq_ignore_ascii_case(&hex(&tiles.meta().content_id)) {
         return reply(StatusCode::NOT_FOUND, "unknown content id\n");
     }
     if let [g, z, x, y] = rest
@@ -118,7 +167,7 @@ pub fn tile_reply_with(
         };
         // An address outside the pyramid is refused as the archive path does, before a group
         // that is made on request computes the bounds of a tile that is not there.
-        if id.z > archive.meta().world.zmax
+        if id.z > tiles.meta().world.zmax
             || id.x >= 1u32 << id.z.min(31)
             || id.y >= 1u32 << id.z.min(31)
         {
@@ -142,7 +191,7 @@ pub fn tile_reply_with(
     let Some((group, id)) = tile_id(rest) else {
         return reply(StatusCode::NOT_FOUND, "bad tile address\n");
     };
-    let (Some(bytes), Some(hash)) = (archive.get(id, group), archive.hash(id, group)) else {
+    let Some((bytes, hash)) = tiles.blob(id, group) else {
         // An empty tile is an answer of the pyramid (204), not a missing address (404), so a
         // client that asks an id the server no longer has can tell the two apart.
         return empty_reply();
@@ -190,11 +239,11 @@ fn blob_reply(bytes: &[u8], hash: &[u8; 16], if_none_match: Option<&str>) -> Res
 /// The body of a batch reply for `groups` of tile `id` and its `ETag` (quoted): a hash over the
 /// groups and their blob hashes.
 #[must_use]
-pub fn batch_parts(archive: &Archive, id: TileId, groups: &[u16]) -> (Vec<u8>, String) {
+pub fn batch_parts(tiles: &impl Blobs, id: TileId, groups: &[u16]) -> (Vec<u8>, String) {
     let mut tag = blake3::Hasher::new();
     let mut body = Vec::new();
     for &g in groups {
-        let blob = archive.get(id, g).zip(archive.hash(id, g));
+        let blob = tiles.blob(id, g);
         tag.update(&g.to_le_bytes());
         tag.update(&blob.map_or([0; 16], |b| b.1));
         crate::frames::encode_frame(&mut body, g, blob);
@@ -212,13 +261,13 @@ pub fn batch_parts(archive: &Archive, id: TileId, groups: &[u16]) -> (Vec<u8>, S
 /// value of `g`, if the request had one.
 #[must_use]
 pub fn batch_reply(
-    archive: &Archive,
+    tiles: &impl Blobs,
     cid: &str,
     rest: &[&str],
     groups: Option<&str>,
     if_none_match: Option<&str>,
 ) -> Response<Full<Bytes>> {
-    if !cid.eq_ignore_ascii_case(&hex(&archive.meta().content_id)) {
+    if !cid.eq_ignore_ascii_case(&hex(&tiles.meta().content_id)) {
         return reply(StatusCode::NOT_FOUND, "unknown content id\n");
     }
     let Some(id) = tile_xyz(rest) else {
@@ -230,13 +279,13 @@ pub fn batch_reply(
             "a batch request needs g=<groups>\n",
         );
     };
-    let Some(groups) = crate::frames::parse_groups(list, &archive.meta().groups) else {
+    let Some(groups) = crate::frames::parse_groups(list, &tiles.meta().groups) else {
         return reply(
             StatusCode::BAD_REQUEST,
             "g is a list of known groups, ascending, without repeats\n",
         );
     };
-    let (body, etag) = batch_parts(archive, id, &groups);
+    let (body, etag) = batch_parts(tiles, id, &groups);
     let fresh =
         if_none_match.is_some_and(|v| v == "*" || v.split(',').any(|tag| tag.trim() == etag));
     let mut out = if fresh {

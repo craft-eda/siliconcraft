@@ -31,6 +31,7 @@ fn sc_serve_serves_a_checkpoint_and_stops_on_sigterm() {
     let sock = run.join("session.sock");
     assert_eq!(ready["socket"], sock.display().to_string());
     assert_eq!(ready["reused"], false);
+    assert!(ready["pyramid"].as_str().unwrap().ends_with(".sctiles"));
     let cid = ready["content_id"].as_str().unwrap().to_owned();
 
     let mut conn = Conn::connect(&Target::Unix(sock.clone())).unwrap();
@@ -163,8 +164,13 @@ fn sc_serve_live_runs_a_registry_command_and_refuses_an_existing_work_directory(
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("APP0501"), "{err}");
     assert_eq!(out.status.code(), Some(1), "{err}");
-    // `--live` needs `--work` and the other way round (a usage error, exit code 2).
-    for args in [vec!["--live"], vec!["--work", "x"]] {
+    // `--live` needs `--work` and the other way round, and the whole pyramid (a usage error, exit
+    // code 2).
+    for args in [
+        vec!["--live"],
+        vec!["--work", "x"],
+        vec!["--live", "--work", "x", "--on-demand"],
+    ] {
         let out = Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
             .arg("serve")
             .arg("--run")
@@ -181,6 +187,39 @@ fn sc_serve_live_runs_a_registry_command_and_refuses_an_existing_work_directory(
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+#[test]
+fn sc_serve_on_demand_has_no_pyramid_and_serves_tiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let checkpoint = sc_server::testing::write_checkpoint(dir.path());
+    let run = sc_server::testing::run_dir(dir.path(), "run");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_siliconcraft"))
+        .args(["serve", "--on-demand", "--exit-on-stdin-close", "--run"])
+        .arg(&run)
+        .arg(&checkpoint)
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let ready: serde_json::Value =
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"));
+    assert_eq!(ready["pyramid"], serde_json::Value::Null, "{line}");
+    assert_eq!(ready["reused"], false);
+    assert!(!run.join("tiles").exists());
+    let cid = ready["content_id"].as_str().unwrap();
+    let mut conn = Conn::connect(&Target::Unix(run.join("session.sock"))).unwrap();
+    let tile = conn.get(&format!("/v1/t/{cid}/p/0/0/0")).unwrap();
+    assert_eq!(tile.status, 200);
+    assert_eq!(tile.body[..4], [0x28, 0xb5, 0x2f, 0xfd], "a zstd frame");
+    drop(child.stdin.take());
+    assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
 #[test]

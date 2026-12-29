@@ -280,6 +280,13 @@ pub fn command(reg: &Registry, build: &BuildId) -> Command {
                     .help("Threads of the pyramid build; 0 uses all cores"),
             )
             .arg(
+                Arg::new("on_demand")
+                    .long("on-demand")
+                    .action(clap::ArgAction::SetTrue)
+                    .conflicts_with("live")
+                    .help("Build no pyramid: build each tile when a client asks for it and keep the last ones in memory"),
+            )
+            .arg(
                 Arg::new("hermetic")
                     .long("hermetic")
                     .action(clap::ArgAction::SetTrue)

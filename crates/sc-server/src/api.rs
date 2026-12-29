@@ -600,7 +600,7 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
         Err(e) => return error_reply(&e),
     };
     match parts.as_slice() {
-        ["", "v1", "meta"] => sc_tiles::serve::meta_reply(&state.hub.current().archive),
+        ["", "v1", "meta"] => sc_tiles::serve::meta_reply(state.hub.current().tiles.meta()),
         ["", "v1", "status"] => match status_reply(&state, &query).await {
             Ok(v) => json_reply(StatusCode::OK, &v, false),
             Err(e) => error_reply(&e),
@@ -636,39 +636,80 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
                 );
             }
             match state.hub.view_for(cid) {
-                Some(view) if batch => {
-                    sc_tiles::serve::batch_reply(&view.archive, cid, rest, list, inm)
-                }
-                Some(view) if rest.first().is_some_and(|g| lazy_group(g)) => {
-                    let rest: Vec<String> = rest.iter().map(|s| (*s).to_string()).collect();
-                    let inm = inm.map(str::to_string);
-                    let cid = cid.to_string();
-                    // The tile is made from the timer's aggregates: CPU work, off the reactor.
-                    tokio::task::spawn_blocking(move || {
-                        let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
-                        sc_tiles::serve::tile_reply_with(
-                            &view.archive,
-                            &cid,
-                            &rest,
-                            inm.as_deref(),
-                            &|g, id| lazy_tile(&view, g, id),
-                        )
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        sc_tiles::serve::reply(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "the tile could not be made\n",
-                        )
-                    })
-                }
-                Some(view) => sc_tiles::serve::tile_reply(&view.archive, cid, rest, inm),
+                Some(view) => tile_route(view, cid, rest, list, inm).await,
                 None => error_reply(&ApiError::not_found("unknown content id")),
             }
         }
         ["", "v1", cid, "cmd", name] => cmd_run(&state, cid, name, Ok(query_params(&query))).await,
         ["", "v1", cid, "job", rest @ ..] => job_route(&state, cid, rest, &query),
         _ => error_reply(&ApiError::not_found("no such route")),
+    }
+}
+
+/// The reply to a tile request to `view`: `rest` is the address, `list` the groups of a batch.
+async fn tile_route(
+    view: Arc<crate::hub::View>,
+    cid: &str,
+    rest: &[&str],
+    list: Option<&str>,
+    if_none_match: Option<&str>,
+) -> Response<Full<Bytes>> {
+    use crate::hub::Tiles;
+    use sc_tiles::serve::{OneTile, address, batch_reply, reply, tile_reply, tile_reply_with};
+    let batch = rest.len() == 3;
+    if !batch && rest.first().is_some_and(|g| lazy_group(g)) {
+        let rest: Vec<String> = rest.iter().map(|s| (*s).to_string()).collect();
+        let inm = if_none_match.map(str::to_string);
+        let cid = cid.to_string();
+        // The tile is made from the timer's aggregates: CPU work, off the reactor.
+        return tokio::task::spawn_blocking(move || {
+            let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+            // The groups made on request are not layout tiles: only the grid is read.
+            let tiles = OneTile {
+                meta: view.tiles.meta(),
+                tile: &sc_tiles::TileBlobs::empty(sc_tiles::TileId { z: 0, x: 0, y: 0 }),
+            };
+            tile_reply_with(&tiles, &cid, &rest, inm.as_deref(), &|g, id| {
+                lazy_tile(&view, g, id)
+            })
+        })
+        .await
+        .unwrap_or_else(|_| {
+            reply(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the tile could not be made\n",
+            )
+        });
+    }
+    match &view.tiles {
+        Tiles::Pyramid(archive) if batch => batch_reply(&**archive, cid, rest, list, if_none_match),
+        Tiles::Pyramid(archive) => tile_reply(&**archive, cid, rest, if_none_match),
+        Tiles::OnDemand(tiles) => {
+            let meta = tiles.meta();
+            // A bad address or list is refused below without a build.
+            let known = !batch
+                || list.is_some_and(|l| sc_tiles::frames::parse_groups(l, &meta.groups).is_some());
+            let tile = match address(rest).filter(|_| known) {
+                Some(id) => tiles.tile(id).await,
+                None => Some(Arc::new(sc_tiles::TileBlobs::empty(sc_tiles::TileId {
+                    z: 0,
+                    x: 0,
+                    y: 0,
+                }))),
+            };
+            let Some(tile) = tile else {
+                return reply(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the tile could not be made\n",
+                );
+            };
+            let one = OneTile { meta, tile: &tile };
+            if batch {
+                batch_reply(&one, cid, rest, list, if_none_match)
+            } else {
+                tile_reply(&one, cid, rest, if_none_match)
+            }
+        }
     }
 }
 
@@ -752,7 +793,7 @@ fn lazy_tile(view: &crate::hub::View, group: &str, id: sc_tiles::TileId) -> sc_t
     else {
         return Lazy::Unknown;
     };
-    let world = view.archive.meta().world;
+    let world = view.tiles.meta().world;
     let tile = if bins {
         Ok(model.bin_tile(&world, id))
     } else {
@@ -781,7 +822,7 @@ fn route_tile(view: &crate::hub::View, rest: &str, id: sc_tiles::TileId) -> sc_t
     else {
         return Lazy::Unknown;
     };
-    let t = model.tile(&view.archive.meta().world, id);
+    let t = model.tile(&view.tiles.meta().world, id);
     if t.cells.is_empty() {
         Lazy::Empty
     } else {
@@ -804,7 +845,7 @@ fn ctree_tile(view: &crate::hub::View, b: &str, id: sc_tiles::TileId) -> sc_tile
         return Lazy::Unknown;
     };
     let job = sc_kernel::Job::default();
-    match sc_app::ctree_tiles::tile(&view.snapshot, &model, &view.archive.meta().world, id, &job) {
+    match sc_app::ctree_tiles::tile(&view.snapshot, &model, &view.tiles.meta().world, id, &job) {
         Ok(Some(bytes)) => Lazy::Blob(bytes),
         Ok(None) => Lazy::Empty,
         Err(e) if e.code() == sc_cmd_base::codes::SERVED_TIMER_BUSY => Lazy::Busy,
@@ -816,7 +857,7 @@ fn ctree_tile(view: &crate::hub::View, b: &str, id: sc_tiles::TileId) -> sc_tile
 /// that is not the current or a recent state of the view, or a design without a recorded hierarchy.
 fn hier_tile(view: &crate::hub::View, digest: &str, id: sc_tiles::TileId) -> sc_tiles::serve::Lazy {
     use sc_tiles::serve::Lazy;
-    let world = view.archive.meta().world;
+    let world = view.tiles.meta().world;
     match view.hier.tile(&view.snapshot.design, digest, &world, id) {
         Ok(None) => Lazy::Unknown,
         Ok(Some(None)) => Lazy::Empty,

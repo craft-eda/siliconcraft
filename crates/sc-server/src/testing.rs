@@ -509,6 +509,7 @@ pub fn options(checkpoint: &Path, run: &Path) -> Options {
         tool_version: "test".to_owned(),
         hermetic: false,
         build_threads: 2,
+        on_demand: false,
         config: Config::default(),
         live: None,
     }

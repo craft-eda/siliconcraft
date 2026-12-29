@@ -78,6 +78,7 @@ pub(super) fn serve(
         tool_version: sc_app::store::tool_version(build, &workers),
         hermetic,
         build_threads: args.get_one::<usize>("threads").copied().unwrap_or(0),
+        on_demand: args.get_flag("on_demand"),
         config: sc_server::Config {
             knobs,
             ..sc_server::Config::default()
@@ -102,7 +103,7 @@ pub(super) fn serve(
         "mode": if opts.live.is_some() { "live" } else { "read_only" },
         "socket": opts.run.join("session.sock").display().to_string(),
         "content_id": ready.state.content_id(),
-        "pyramid": ready.pyramid.display().to_string(),
+        "pyramid": ready.pyramid.as_ref().map(|p| p.display().to_string()),
         "reused": ready.reused,
     });
     if let Err(code) = io.write_out(format!("{ready_line}\n").as_bytes()) {

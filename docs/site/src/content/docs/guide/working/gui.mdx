@@ -43,6 +43,7 @@ The choices:
 
 - `--set name=value` sets knobs for the commands of the view, for example `--set timing.clocks=propagated` for the timing of a design with clock trees. Without it the timer of the view uses Steiner wires when every cell is placed.
 - `--threads N` limits the threads of the pyramid build.
+- `--on-demand` builds no pyramid: each tile is built when a client asks for it. The server is ready sooner and needs less memory, which suits a picture of a large design; moving around in the window is slower.
 - `--hermetic` refuses a checkpoint written by another release.
 
 `siliconcraft help serve` lists the options. How the server works is on the [view server](/design/tools-and-ui/view-server/) page.
