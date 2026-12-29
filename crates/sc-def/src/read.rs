@@ -432,6 +432,57 @@ impl CompIndex {
     }
 }
 
+/// The rows of the construct tables that a reader looked up, by (context, keyword): a large
+/// file looks the same few keywords up many million times.
+#[derive(Default)]
+struct Classes {
+    table: hashbrown::HashTable<Known>,
+    hasher: hashbrown::DefaultHashBuilder,
+}
+
+/// The versions that define a construct, from the first ([`introduced`]).
+type Versions = Option<(Version, Option<Version>)>;
+
+/// A construct looked up once.
+struct Known {
+    ctx: &'static str,
+    kw: Box<str>,
+    row: Option<&'static crate::coverage::Construct>,
+    introduced: Versions,
+    /// Whether the use of the row is recorded.
+    met: bool,
+}
+
+impl Classes {
+    /// The rows of `kw` in `ctx`, and whether its use was recorded before.
+    fn get(
+        &mut self,
+        ctx: &'static str,
+        kw: &str,
+    ) -> (Option<&'static crate::coverage::Construct>, Versions, bool) {
+        let h = self.hasher.hash_one((ctx, kw));
+        let hasher = &self.hasher;
+        let k = self
+            .table
+            .entry(
+                h,
+                |k| k.ctx == ctx && &*k.kw == kw,
+                |k| hasher.hash_one((k.ctx, &*k.kw)),
+            )
+            .or_insert_with(|| Known {
+                ctx,
+                kw: kw.into(),
+                row: constructs::find(ctx, kw),
+                introduced: introduced(ctx, kw),
+                met: false,
+            })
+            .into_mut();
+        let met = k.met;
+        k.met = true;
+        (k.row, k.introduced, met)
+    }
+}
+
 /// How far behind the reader the text is given back to `release` ([`read_released`]).
 const RELEASE_STEP: usize = 64 << 20;
 
@@ -483,6 +534,8 @@ struct Reader<'a> {
     sections: BTreeSet<&'static str>,
     /// The Supported rows of the construct table that the text used, as (context, name).
     met: BTreeSet<(&'static str, &'static str)>,
+    /// The constructs looked up so far ([`Reader::classify`]).
+    classes: Classes,
     done: bool,
     /// The section another reader reads ([`parallel`]).
     jump: Option<parallel::Jump>,
@@ -578,6 +631,7 @@ impl<'a> Reader<'a> {
             nondefault_rules: Vec::new(),
             sections: BTreeSet::new(),
             met: BTreeSet::new(),
+            classes: Classes::default(),
             done: false,
             jump: None,
             stop: None,
@@ -631,10 +685,15 @@ impl<'a> Reader<'a> {
     // ----- classification -----
 
     fn version_check(&mut self, ctx: &str, kw: &str, span: Span) {
+        self.version_within(ctx, kw, span, introduced(ctx, kw));
+    }
+
+    /// Checks the construct, which the versions `range` define, against the declared version.
+    fn version_within(&mut self, ctx: &str, kw: &str, span: Span, range: Versions) {
         let Some(declared) = self.checked.as_ref().map(|v| v.value) else {
             return;
         };
-        let Some((first, removed)) = introduced(ctx, kw) else {
+        let Some((first, removed)) = range else {
             return;
         };
         if let Some((why, limit)) = crate::lefdef::outside(declared, first, removed) {
@@ -651,15 +710,18 @@ impl<'a> Reader<'a> {
     /// Looks the construct up, checks it against the declared version and records an ignored,
     /// rejected or unknown construct.
     fn classify(&mut self, ctx: &'static str, kw: &str, span: Span) -> Class {
-        self.version_check(ctx, kw, span);
-        let Some(row) = constructs::find(ctx, kw) else {
+        let (row, range, met) = self.classes.get(ctx, kw);
+        self.version_within(ctx, kw, span, range);
+        let Some(row) = row else {
             self.tally
                 .unknown(DEF0004, ctx, &short(kw.as_bytes()), span);
             return Class::Unknown;
         };
         match row.support {
             Support::Supported => {
-                self.met.insert((row.context, row.name));
+                if !met {
+                    self.met.insert((row.context, row.name));
+                }
                 Class::Supported
             }
             Support::Ignored | Support::Warned => {
