@@ -39,6 +39,7 @@ pub mod pin_point;
 pub mod pin_role;
 pub mod route_tables;
 pub mod scenarios;
+pub mod spill;
 pub mod tables;
 mod tag;
 #[cfg(test)]
