@@ -347,6 +347,9 @@ pub struct ExprCtx<'a> {
     /// For each signal, the index in `module.nodes` of the node [`ExprCtx::emit`] made for it
     /// (`u32::MAX`: none), for [`ExprCtx::fold`].
     producer: Vec<u32>,
+    /// The node that joins the drivers of a variable or net, by its signal, for
+    /// [`ExprCtx::fold_driven`].
+    pub(crate) joined: BTreeMap<SigId, usize>,
     /// The notes of the mapping so far: ignored blocks, assertions, delays and system tasks.
     pub notes: Vec<Diagnostic>,
     /// The facts recorded for the search so far, on signals of `module`
@@ -401,6 +404,7 @@ impl<'a> ExprCtx<'a> {
             inlined: 0,
             arg_depth: 0,
             producer: vec![u32::MAX; module_sigs],
+            joined: BTreeMap::new(),
             notes: Vec::new(),
             facts: Vec::new(),
             fact_walk_visits: 0,
@@ -867,7 +871,24 @@ impl<'a> ExprCtx<'a> {
     /// The value of the signal `s` if it is a constant (see [`crate::map::constant::fold`]).
     #[must_use]
     pub fn fold(&self, s: SigId) -> Option<Bits4> {
-        crate::map::constant::fold(&self.module, &self.producer, &self.rules, s)
+        crate::map::constant::fold(&self.module, &|s| self.node_of(s), &self.rules, s)
+    }
+
+    fn node_of(&self, s: SigId) -> Option<usize> {
+        let at = self.producer.get(s.index()).copied();
+        at.filter(|at| *at != u32::MAX).map(|at| at as usize)
+    }
+
+    /// As [`ExprCtx::fold`], also through the variables and nets whose drivers are all mapped: the
+    /// value of a variable that a constant drives. An expression that reads such a variable is no
+    /// constant expression (11.2.1), so this is only for a value that has to be the same at all
+    /// times.
+    pub(crate) fn fold_driven(&self, s: SigId) -> Option<Bits4> {
+        let node_of = |s: SigId| {
+            let joined = || self.joined.get(&s).copied();
+            self.node_of(s).or_else(joined)
+        };
+        crate::map::constant::fold(&self.module, &node_of, &self.rules, s)
     }
 
     /// Where each bit of `s` comes from through the wiring of the expression (constants, slices,
@@ -973,7 +994,7 @@ impl<'a> ExprCtx<'a> {
     /// Whether the condition `s`, built by the nodes from `first` on, is true for no value of what
     /// it reads (see [`crate::map::constant::never_true`]).
     pub(crate) fn never_true(&self, s: SigId, first: usize) -> bool {
-        crate::map::constant::never_true(&self.module, &self.producer, self.rules, s, first)
+        crate::map::constant::never_true(&self.module, &|s| self.node_of(s), self.rules, s, first)
     }
 
     /// Whether `sig` is `want`, or a `Mux` or `Select` whose every value operand is, through

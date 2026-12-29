@@ -865,8 +865,22 @@ fn join(a: Fold, b: Fold) -> Fold {
     }
 }
 
+/// The bits of the signal `s`, which the reset branch only reads. A variable or net that a constant
+/// drives (`assign r = '1;`, 10.3.2) has this value at every edge of the reset, so it is a constant
+/// here; any other signal is a variable.
+fn driven_constant(ctx: &ExprCtx<'_>, s: SigId, width: usize) -> Vec<Fold> {
+    let Some(bits) = ctx.fold_driven(s) else {
+        return vec![Fold::Var; width];
+    };
+    #[cfg(feature = "mutation-controls")]
+    if ctx.rules.mutation() == Some(sc_equiv_model::rules::Mutation::ResetReadsUndriven) {
+        return vec![Fold::Const(Bit4::Zero); width];
+    }
+    bits.bits().iter().map(|b| Fold::Const(*b)).collect()
+}
+
 /// The constant value of the signals of a lowered reset branch, bit by bit. The nodes built
-/// after `first` are the reset branch; any other signal is a variable.
+/// after `first` are the reset branch; any other signal is read by [`driven_constant`].
 struct Folder<'v> {
     by_out: HashMap<SigId, usize>,
     memo: HashMap<SigId, Vec<Fold>>,
@@ -900,7 +914,7 @@ impl<'v> Folder<'v> {
             }
             let Some(&idx) = self.by_out.get(&s) else {
                 let w = ctx.width(s) as usize;
-                self.memo.insert(s, vec![Fold::Var; w]);
+                self.memo.insert(s, driven_constant(ctx, s, w));
                 stack.pop();
                 continue;
             };

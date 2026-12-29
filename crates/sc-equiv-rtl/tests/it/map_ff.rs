@@ -532,6 +532,29 @@ fn async_reset_non_constant_value_is_eqv0126() {
     assert!(d[0].message.contains("`q`") && d[0].message.contains("not a constant"));
 }
 
+/// A variable that a constant drives has one value (10.3.2), so it is a constant reset value.
+#[test]
+fn a_reset_value_that_a_constant_drives_is_a_constant() {
+    let rows = crate::map_stream::table("ff_rst_driven", &Rules::exact());
+    assert_eq!(rows, Ok(24));
+    let m = ok("ff_rst_driven");
+    let t = top(&m);
+    let mut got: Vec<Bits4> = t
+        .regs
+        .iter()
+        .map(|r| const_of(t, r.async_rst.expect("async reset").2))
+        .collect();
+    got.sort_by_key(|b| b.to_string());
+    assert_eq!(got, ["0110", "1111"].map(|v| Bits4::new(bits(v))));
+}
+
+#[test]
+fn mutation_reset_reads_undriven_is_caught() {
+    let rules = Rules::mutated(Mutation::ResetReadsUndriven);
+    let e = crate::map_stream::table("ff_rst_driven", &rules).unwrap_err();
+    assert!(e.contains(" is 0000, not "), "{e}");
+}
+
 #[test]
 fn reset_branch_different_arms_is_eqv0126() {
     let d = err("ff_rst_diff");

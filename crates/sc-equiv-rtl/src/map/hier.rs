@@ -1021,6 +1021,7 @@ impl<'a> BodyMap<'a> {
         }
         let (mut parts, defined) = self.segments(&mut all, width, net, four, init.as_ref())?;
         parts.reverse();
+        self.ctx.joined.insert(sig, self.ctx.module.nodes.len());
         self.ctx.module.nodes.push(ModelNode {
             op: Op::Concat,
             args: parts,

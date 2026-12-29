@@ -281,6 +281,9 @@ pub fn truth(bits: &Bits4) -> Option<bool> {
     }
 }
 
+/// The index in `Module::nodes` of the node that drives a signal, if any.
+pub type NodeOf<'a> = dyn Fn(SigId) -> Option<usize> + 'a;
+
 /// The most nodes the cone of a signal may have for [`fold`] to follow it.
 pub const FOLD_BUDGET: usize = 1 << 14;
 
@@ -288,8 +291,8 @@ pub const FOLD_BUDGET: usize = 1 << 14;
 /// constants and operators, and the cone has no more than [`FOLD_BUDGET`] nodes. The cone is
 /// copied into a module of its own and bit-blasted with the rules the checker uses, then
 /// evaluated, so the value is the one the model defines for the operators and no second copy of
-/// their meaning exists. `producer[sig]` is the index of the node that drives `sig` in
-/// `module.nodes` (`u32::MAX` for none).
+/// their meaning exists. `node_of(sig)` is the index of the node that drives `sig` in
+/// `module.nodes`, if any.
 ///
 /// `None` when a leaf is not a constant (a signal with no node, or an op that makes a z, an
 /// undriven net or a free value), when the cone is over budget, or when the blaster refuses it.
@@ -297,8 +300,8 @@ pub const FOLD_BUDGET: usize = 1 << 14;
 /// Cost: `O(cone)` to copy and `O(AIG size of the cone)` to blast and evaluate; a multiplier
 /// or divider of `w` bits costs `O(w^2)` AIG nodes.
 #[must_use]
-pub fn fold(module: &Module, producer: &[u32], rules: &Rules, s: SigId) -> Option<Bits4> {
-    let (small, target, _) = cone_of(module, producer, s, None)?;
+pub fn fold(module: &Module, node_of: &NodeOf<'_>, rules: &Rules, s: SigId) -> Option<Bits4> {
+    let (small, target, _) = cone_of(module, node_of, s, None)?;
     let mut aig = AigBuilder::new();
     let blasted = blast::comb(
         &small,
@@ -351,12 +354,12 @@ pub fn fold(module: &Module, producer: &[u32], rules: &Rules, s: SigId) -> Optio
 #[must_use]
 pub(crate) fn never_true(
     module: &Module,
-    producer: &[u32],
+    node_of: &NodeOf<'_>,
     rules: Rules,
     s: SigId,
     first: usize,
 ) -> bool {
-    let Some((small, target, leaves)) = cone_of(module, producer, s, Some(first)) else {
+    let Some((small, target, leaves)) = cone_of(module, node_of, s, Some(first)) else {
         return false;
     };
     let mut aig = AigBuilder::new();
@@ -412,16 +415,10 @@ pub(crate) fn never_true(
 /// `None`. `None` too for a cone of more than [`FOLD_BUDGET`] nodes.
 fn cone_of(
     module: &Module,
-    producer: &[u32],
+    node_of: &NodeOf<'_>,
     s: SigId,
     first: Option<usize>,
 ) -> Option<(Module, SigId, Vec<SigId>)> {
-    let node_of = |sig: SigId| -> Option<usize> {
-        match producer.get(sig.index()) {
-            Some(&p) if p != u32::MAX => Some(p as usize),
-            _ => None,
-        }
-    };
     let mut cone: BTreeSet<usize> = BTreeSet::new();
     let mut open: BTreeSet<SigId> = BTreeSet::new();
     let mut stack = vec![s];
