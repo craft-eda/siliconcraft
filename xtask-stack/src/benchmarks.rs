@@ -460,6 +460,11 @@ pub(crate) struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]
     cpu_s: Option<f64>,
     max_rss_mib: u64,
+    /// The most designs that ran at the same time as this one (`--jobs`); absent when it ran
+    /// alone. Sharing the machine raises wall and CPU time, so the times of a row with designs
+    /// beside it are never compared with other runs (`changes`, `phase_changes`).
+    #[serde(skip_serializing_if = "is_zero")]
+    beside: u32,
     /// The numbers of the registry (`bench/metrics.toml`): every numeric leaf of the step outputs
     /// and the cost of every step, by key. Absent for what the run did not measure.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -484,6 +489,15 @@ pub(crate) struct Row {
 
 // ---------------------------------------------------------------------------------------
 // Reading
+
+/// Whether `n` is 0 (the field `beside` is left out then).
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde needs"
+)]
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
 
 /// `-0.0` becomes `0.0`.
 fn norm(f: f64) -> f64 {
@@ -632,6 +646,7 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
         wall_s: norm(last.map_or(0.0, |x| x.wall_s)),
         cpu_s: last.map(|x| norm(x.cpu_s)),
         max_rss_mib: last.map_or(0, |x| x.max_rss_mib),
+        beside: r.beside,
         metrics,
         metric_order,
         phases: last.map_or_else(Vec::new, |x| step_phases(&x.steps, x.threads)),
@@ -1180,7 +1195,10 @@ pub(crate) fn changes(from: &Run, to: &Run, registry: &Registry) -> Vec<Change> 
                 pct: pct(a, b),
             })
         };
-        if cpu_ok {
+        // The times of a design that shared the machine are not those of a lone run: a change of
+        // `--jobs` is no change of the code. Only two lone rows are compared.
+        let lone = p.beside == 0 && r.beside == 0;
+        if cpu_ok && lone {
             out.extend(metric(ChangeKind::Cpu, p.cpu_s, r.cpu_s, CPU_CHANGE_PCT));
         }
         for (key, &was) in &p.metrics {
@@ -1189,7 +1207,7 @@ pub(crate) fn changes(from: &Run, to: &Run, registry: &Registry) -> Vec<Change> 
             else {
                 continue;
             };
-            if (m.host_bound && !cpu_ok) || !worse_beyond(m, was, now) {
+            if (m.host_bound && !(cpu_ok && lone)) || !worse_beyond(m, was, now) {
                 continue;
             }
             out.push(Change {
@@ -1229,6 +1247,11 @@ pub(crate) fn phase_changes(before: &[&Run], to: &Run) -> Vec<Change> {
     let recent = &quiet_before[quiet_before.len().saturating_sub(PHASE_MEDIAN_RUNS)..];
     let mut out = Vec::new();
     for r in &to.rows {
+        // A design that shared the machine is timed against nothing; the earlier lone rows
+        // only count for a lone one.
+        if r.beside > 0 {
+            continue;
+        }
         for p in &r.phases {
             if p.wall_s < PHASE_MIN_WALL_S {
                 continue;
@@ -1236,6 +1259,7 @@ pub(crate) fn phase_changes(before: &[&Run], to: &Run) -> Vec<Change> {
             let was: Vec<f64> = recent
                 .iter()
                 .filter_map(|run| run.rows.iter().find(|x| x.design_id == r.design_id))
+                .filter(|x| x.beside == 0)
                 .filter_map(|x| {
                     x.phases
                         .iter()
@@ -2183,6 +2207,23 @@ stages = ["routing"]
         let mut x = r(0.0, 100.0);
         x.load = None;
         no_changes(&changes(&x, &r(0.0, 150.0)));
+    }
+
+    #[test]
+    fn the_times_of_a_design_that_shared_the_machine_are_never_compared() {
+        let shared = |cpu: f64, beside: u32| {
+            let mut r = row("a", "ok", Some(cpu));
+            r.beside = beside;
+            run(0.1, 16, vec![r])
+        };
+        // 50 percent more CPU time: a change between two lone rows, none when either shared.
+        assert_eq!(
+            kinds(&changes(&shared(100.0, 0), &shared(150.0, 0))),
+            [("a", ChangeKind::Cpu)]
+        );
+        no_changes(&changes(&shared(100.0, 0), &shared(150.0, 2)));
+        no_changes(&changes(&shared(100.0, 2), &shared(150.0, 0)));
+        no_changes(&changes(&shared(100.0, 2), &shared(150.0, 2)));
     }
 
     #[test]

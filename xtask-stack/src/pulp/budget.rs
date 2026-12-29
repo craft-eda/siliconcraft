@@ -275,12 +275,45 @@ pub(crate) fn stage_of(plan: &[Plan], steps: &[&str]) -> Vec<usize> {
 pub(crate) fn over_message(p: &Plan, spent: f64) -> String {
     let from = match p.from {
         "default" | "variant" => format!("{} budget in {BUDGETS}", p.from),
+        f if f.ends_with("(designs run beside it)") => format!("{f}; {BUDGETS}"),
         other => other.to_owned(),
     };
     format!(
         "stage `{}` over its CPU budget of {} s ({spent:.1} s; {from})",
         p.name, p.cpu_s
     )
+}
+
+/// The factor of the budgets of a design that shares the machine (`--jobs` above 1 and a design
+/// that is not alone in the schedule): two hardware threads on one core get about half of it each,
+/// so the same work takes up to twice the CPU seconds. The budget guards against a run that does
+/// not end; it is not a measurement. The class of the design decides, never what happens to run
+/// beside it, so the budget does not depend on timing.
+pub(crate) const SHARED_FACTOR: u64 = 2;
+
+/// Where the budget of a shared design comes from: the file, times [`SHARED_FACTOR`].
+const SHARED_DEFAULT: &str = "default";
+const SHARED_VARIANT: &str = "variant";
+
+/// The `from` text of a scaled budget.
+fn scaled_from(from: &'static str) -> &'static str {
+    match from {
+        SHARED_DEFAULT => "default budget times 2 (designs run beside it)",
+        SHARED_VARIANT => "variant budget times 2 (designs run beside it)",
+        _ => "--cpu-limit times 2 (designs run beside it)",
+    }
+}
+
+/// `plan` for a design that shares the machine: every budget times [`SHARED_FACTOR`]. The row
+/// records the budget that applied.
+pub(crate) fn shared(plan: Vec<Plan>) -> Vec<Plan> {
+    plan.into_iter()
+        .map(|p| Plan {
+            cpu_s: p.cpu_s.saturating_mul(SHARED_FACTOR),
+            from: scaled_from(p.from),
+            ..p
+        })
+        .collect()
 }
 
 /// The one stage of a run with a CPU limit for the whole flow (`--cpu-limit`) instead of the
@@ -511,6 +544,32 @@ margin = 1.2
                 "stage `cts` over its CPU budget of 21 s (21.5 s; default budget in \
                  bench/corpus/pnr-budgets.toml)"
             )
+        );
+    }
+
+    #[test]
+    fn a_shared_design_has_twice_the_budget_and_a_lone_one_keeps_it() {
+        let b = Budgets::parse(TEXT).unwrap();
+        let lone = b
+            .plan("sky130", "ibex.full", &["load", "cts_check"])
+            .unwrap();
+        let shared = shared(lone.clone());
+        for (l, s) in lone.iter().zip(&shared) {
+            assert_eq!(s.cpu_s, l.cpu_s * SHARED_FACTOR);
+            assert_eq!((&s.name, &s.first), (&l.name, &l.first));
+        }
+        // Between one and two times the budget: the shared design passes, the lone one stops.
+        let spent = f64::from(u32::try_from(lone[1].cpu_s).unwrap()) * 1.5;
+        assert!(over(&lone[1], spent).is_some());
+        assert_eq!(over(&shared[1], spent), None);
+        // Over twice: it stops, and the message names the scaled budget.
+        let msg = over(&shared[1], spent * 2.0).unwrap();
+        assert!(msg.contains("of 42 s") && msg.contains("times 2"), "{msg}");
+        // The row shows the budget that applied.
+        let rows = stage_rows(&shared, &["load", "cts_check"], &[("cts_check", 1.0, 1.0)]);
+        assert_eq!(
+            rows.iter().find(|r| r.stage == "cts").unwrap().budget_cpu_s,
+            42
         );
     }
 

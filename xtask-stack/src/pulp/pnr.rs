@@ -65,6 +65,7 @@ mod chip;
 mod front_run;
 mod orfs;
 mod rows;
+mod schedule;
 pub(crate) use orfs::{rtl_files, synth_job};
 
 use front_run::FrontCtx;
@@ -84,7 +85,7 @@ use super::step_output::{OPTIMIZE, checkpoint_bytes, step_output_of, stopped_rou
 use super::summary;
 use super::synth::{
     EQUIV_TABLE, EquivEntry, InputEnv, SdcPolicy, StepRow, WALL_FACTOR, equiv_sets, equiv_table,
-    first_error_of, resolve_mem_cap, variant_inputs, with_period,
+    first_error_of, variant_inputs, with_period,
 };
 use super::timing;
 use crate::place_eval::RouteGrid;
@@ -1953,6 +1954,7 @@ impl Row {
             period_source: None,
             front_index: None,
             setup_margin_ps: None,
+            beside: 0,
             equiv: None,
         }
     }
@@ -2143,6 +2145,21 @@ pub(crate) struct Row {
     /// The verdict of the check of the post-synthesis netlist (`--equiv`); absent: no check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equiv: Option<super::synth::EquivRow>,
+    /// The most designs that ran at the same time as this one (`--jobs`, `schedule`). 0: it ran
+    /// alone, as every design of a sweep with one job. The CPU and wall times of a row with
+    /// designs beside it are not those of a lone run: sharing cores and memory bandwidth raises
+    /// both.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub beside: u32,
+}
+
+/// Whether `n` is 0 (the field `beside` is left out then).
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde needs"
+)]
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// One sweep of the pnr flow over the corpus.
@@ -3489,6 +3506,9 @@ fn failed_step(step: &str, status: Status, why: String) -> (StepRow, Failure) {
 /// Everything a variant needs from the sweep.
 #[derive(Clone, Copy)]
 struct Env<'a> {
+    /// The design runs in a sweep with `--jobs` above 1 and is not alone in its schedule: its
+    /// stage budgets are scaled ([`budget::shared`]).
+    shared: bool,
     /// What the judge of a front run needs; none: the run is not a front run.
     front: Option<&'a FrontCtx>,
     /// The rtl-bench package (`SC_RTL_BENCH`).
@@ -4632,6 +4652,11 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             Some(c) => budget::whole(all[0], c),
             None => env.budgets.plan(kit_name(env.o.kit), &v.id, &all)?,
         };
+        let plan = if env.shared {
+            budget::shared(plan)
+        } else {
+            plan
+        };
         Ok((p, plan))
     });
     let prepared = match prepared {
@@ -4677,6 +4702,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 period_source: period.map(|p| p.source),
                 front_index: None,
                 setup_margin_ps: None,
+                beside: 0,
                 equiv: None,
             };
         }
@@ -4812,6 +4838,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         period_source: period.map(|p| p.source),
         front_index: None,
         setup_margin_ps: None,
+        beside: 0,
         equiv,
     }
 }
@@ -4820,6 +4847,22 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
 pub(crate) fn source_state(git: impl Fn(&[&str]) -> String) -> (String, bool) {
     let dirty = !git(&DIRTY_ARGS).is_empty();
     (git(&["rev-parse", "HEAD"]), dirty)
+}
+
+/// The memory the running designs may use together, in MiB: the explicit `--mem-cap` (at most
+/// the memory of the host), else the memory of the host, less an eighth for the system when
+/// `jobs` is more than 1. The per-step cap of a design comes from it (`schedule`).
+fn resolve_total_cap(total_mib: u64, jobs: usize, explicit: Option<u64>) -> Result<u64> {
+    match explicit {
+        None if jobs <= 1 => Ok(total_mib),
+        None => Ok(total_mib - total_mib / 8),
+        Some(cap) if cap <= total_mib => Ok(cap),
+        Some(cap) => bail!(
+            "--mem-cap {} GiB is above the {} GiB of the host",
+            cap / 1024,
+            total_mib / 1024
+        ),
+    }
 }
 
 /// Runs `f(0)` to `f(count - 1)`, `jobs` at a time, and calls `done` with each result as it
@@ -5217,7 +5260,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     };
     let exe = std::env::current_exe().context("the xtask binary")?;
     let machine = machine();
-    let mem_cap_mib = resolve_mem_cap(machine.mem_total_mib, o.jobs, o.mem_cap_mib)?;
+    let mem_cap_mib = resolve_total_cap(machine.mem_total_mib, o.jobs, o.mem_cap_mib)?;
     // A root without the table (a test folder) has no variant with a clock, as in `synth::run`.
     let equiv = match root.join(EQUIV_TABLE) {
         t if t.is_file() => equiv_table(&read(&t)?)?,
@@ -5227,6 +5270,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         bail!("--rtl-trace replays after `timing_cts`: the kit has no clock tree data");
     }
     let env = Env {
+        shared: false,
         tag: None,
         pkg: &pkg,
         front: front_ctx.as_ref(),
@@ -5304,25 +5348,79 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let sink = std::sync::Mutex::new(());
     let hooks = std::sync::atomic::AtomicUsize::new(0);
     let hooks_failed = std::sync::atomic::AtomicUsize::new(0);
-    let done = run_parallel(
-        todo.len(),
-        o.jobs,
-        |k| front_run::run_item(&env, &items[todo[k]]),
-        |d| {
-            let _g = sink.lock();
-            for row in &d.rows {
-                if let Err(e) = rows::append_row(&logs, row) {
-                    println!("note: the row of {} is not written: {e:#}", row.design_id);
-                }
-                if let Some(cmd) = &o.after_row {
-                    hooks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    if !rows::after_row(cmd, root, &logs) {
-                        hooks_failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    }
+    let on_done = |d: &front_run::Done| {
+        let _g = sink.lock();
+        for row in &d.rows {
+            if let Err(e) = rows::append_row(&logs, row) {
+                println!("note: the row of {} is not written: {e:#}", row.design_id);
+            }
+            if let Some(cmd) = &o.after_row {
+                hooks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if !rows::after_row(cmd, root, &logs) {
+                    hooks_failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }
             }
-        },
-    );
+        }
+    };
+    let plain = todo
+        .iter()
+        .all(|&i| matches!(items[i], front_run::Item::Plain(_)));
+    let done = if plain {
+        // The plan order stays the order of the rows; the schedule only decides the starts.
+        let expected = if o.jobs > 1 {
+            schedule::newest_expectations(root, &sweep.target_id)
+        } else {
+            BTreeMap::new()
+        };
+        let jobs: Vec<schedule::Job> = todo
+            .iter()
+            .map(|&i| {
+                let id = match &items[i] {
+                    front_run::Item::Plain(v) => v.id.as_str(),
+                    _ => "",
+                };
+                let stage = o.stage_of(id);
+                let alone = match stage {
+                    Some(st) => !budgets.before(st, budget::PLACEMENT).unwrap_or(false),
+                    None => true,
+                };
+                schedule::Job {
+                    alone,
+                    expect: expected
+                        .get(&(id.to_owned(), stage.map(str::to_owned)))
+                        .copied(),
+                }
+            })
+            .collect();
+        let order = schedule::order(&jobs);
+        schedule::run(
+            &jobs,
+            &order,
+            mem_cap_mib,
+            o.jobs,
+            |k, g| {
+                let e = Env {
+                    mem_cap_mib: g.cap_mib,
+                    shared: schedule::shares(o.jobs, &jobs[k]),
+                    ..env
+                };
+                front_run::run_item(&e, &items[todo[k]])
+            },
+            |d, beside| {
+                for r in &mut d.rows {
+                    r.beside = beside;
+                }
+            },
+            on_done,
+        )
+    } else {
+        run_parallel(
+            todo.len(),
+            o.jobs,
+            |k| front_run::run_item(&env, &items[todo[k]]),
+            on_done,
+        )
+    };
     let hook_note = rows::hook_note(
         hooks_failed.load(std::sync::atomic::Ordering::SeqCst),
         hooks.load(std::sync::atomic::Ordering::SeqCst),
@@ -5391,6 +5489,38 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
 mod tests {
     use super::super::step_output::step_output;
     use super::*;
+
+    #[test]
+    fn the_memory_cap_is_a_total_for_the_designs_that_run_together() {
+        let gib = 1024;
+        // One job: the memory of the host, as before.
+        assert_eq!(resolve_total_cap(64 * gib, 1, None).unwrap(), 64 * gib);
+        // Several jobs: an eighth stays with the system; an explicit total is taken as given.
+        assert_eq!(resolve_total_cap(64 * gib, 3, None).unwrap(), 56 * gib);
+        assert_eq!(
+            resolve_total_cap(64 * gib, 3, Some(56 * gib)).unwrap(),
+            56 * gib
+        );
+        let e = resolve_total_cap(64 * gib, 3, Some(70 * gib)).unwrap_err();
+        assert!(
+            format!("{e}").contains("--mem-cap 70 GiB is above the 64 GiB"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_row_says_how_many_designs_ran_beside_it_and_a_lone_row_has_no_field() {
+        let mut r = Row::blank("a.b", 1);
+        let lone = serde_json::to_string(&r).unwrap();
+        assert!(!lone.contains("beside"), "{lone}");
+        r.beside = 2;
+        let text = serde_json::to_string(&r).unwrap();
+        assert!(text.contains("\"beside\":2"), "{text}");
+        let back: Row = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.beside, 2);
+        let old: Row = serde_json::from_str(&lone).unwrap();
+        assert_eq!(old.beside, 0);
+    }
 
     #[test]
     fn the_setup_steps_take_the_phases_of_the_preset_knobs() {
@@ -8885,6 +9015,7 @@ mod tests {
         macro_rules! stage {
             ($o:expr) => {
                 Env {
+                    shared: false,
                     tag: None,
                     front: None,
                     pkg: &pkg,
@@ -9022,6 +9153,7 @@ mod tests {
             summary: None,
         };
         let env = Env {
+            shared: false,
             tag: None,
             front: None,
             pkg: &pkg,
@@ -9183,6 +9315,7 @@ mod tests {
             rtl_trace: None,
         };
         let env = Env {
+            shared: false,
             tag: None,
             front: None,
             pkg: &pkg,
@@ -9366,6 +9499,7 @@ mod tests {
                 period_source: Some("v0: test".into()),
                 front_index: None,
                 setup_margin_ps: None,
+                beside: 0,
                 equiv: None,
                 route: Some(route_row(ROUTE_OUT, 4.5, 20.0, 310).unwrap()),
                 detailed: Some(detailed_row(DETAILED_OUT, 4.5, 20.0, 310).unwrap()),

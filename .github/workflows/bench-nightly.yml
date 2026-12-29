@@ -193,14 +193,16 @@ jobs:
       # No limit but the one of the step (the emergency stop less two hours, so the steps after it
       # still run) and the CPU budget of each stage. `--after-row` sends the rows out of the VM
       # when each design ends; a failing hook is a note in the sweep and a count in the job summary.
-      # `--mem-cap` leaves 8 GB of the 64 GB to the runner, so a design that needs more fails alone
-      # and not the machine.
+      # The routed designs run first, one at a time; the designs that stop before placement run
+      # three at a time (`--jobs 3`). `--mem-cap` is the total for the designs that run together
+      # and leaves 8 GB of the 64 GB to the runner, so a design that needs more fails alone and not
+      # the machine.
       - name: Place and route
         timeout-minutes: 1080
         run: |
           hook="nix develop .#nightly -c cargo xtask bench rows up --sha $SHA --dir $RUN_DIR --optional"
           nix develop .#synth -c cargo xtask bench corpus pnr --kit sky130 --nightly --record \
-            --run-dir "$RUN_DIR" --resume --mem-cap 56 --after-row "$hook" --summary "$RUNNER_TEMP/pnr.md"
+            --run-dir "$RUN_DIR" --resume --jobs 3 --mem-cap 56 --after-row "$hook" --summary "$RUNNER_TEMP/pnr.md"
       # After a sweep that was stopped (the step timeout, a crash) the result file is made from
       # the rows on disk; after one that ended it does nothing.
       - name: Record the rows of a stopped sweep

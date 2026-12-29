@@ -100,7 +100,8 @@ pub struct PnrMore {
     #[arg(long, value_name = "SECONDS")]
     cpu_limit: Option<u64>,
     /// The memory cap of one step, in GiB (the sum of the resident sets of the tree).
-    /// Default: the memory of the host divided by `--jobs`.
+    /// Default: the memory of the host divided by `--jobs`. For `pnr` with `--jobs` above 1 it is the
+    /// total for all running designs (the memory of the host less an eighth by default).
     #[arg(long, value_name = "GIB")]
     mem_cap: Option<u64>,
     /// A knob for the steps of the flow, `NAME=VALUE` (a TOML value), after the knobs of
@@ -283,7 +284,8 @@ pub enum Action {
         /// `--run-dir` and run only the designs that have none.
         #[arg(long, requires = "run_dir")]
         resume: bool,
-        /// How many variants run at the same time.
+        /// How many variants run at the same time. Designs that run placement or later run alone
+        /// and first; the others are admitted by their expected memory within `--mem-cap`.
         #[arg(long, value_name = "N", default_value_t = 1)]
         jobs: usize,
         /// Print the summary but write no result file.
