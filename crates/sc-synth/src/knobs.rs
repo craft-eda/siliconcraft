@@ -443,6 +443,14 @@ sc_api::knobs! {
         /// The SAT conflicts the search spends on one candidate (`nConfMax` of `cgt`). A
         /// candidate that is not decided is dropped and counted.
         hold_conflicts: i64 = 10, range(1, 1_000_000_000), literature("ABC, src/opt/cgt/cgtCore.c, Cgt_SetDefaultParams (nConfMax = 10), berkeley-abc/abc as read at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc"), experimental, semantic;
+        /// The variables a solver of the hold search holds before it is dropped for a new one at
+        /// the next flop (`nVarsMin` of `cgt`). A query propagates through every clause that
+        /// reads its literals, so a solver that keeps the cones of a whole task costs more for
+        /// each query.
+        hold_vars: i64 = 1000, range(1, 1_000_000_000), literature("ABC, src/opt/cgt/cgtCore.c, Cgt_SetDefaultParams (nVarsMin = 1000), berkeley-abc/abc as read at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc"), experimental, semantic;
+        /// The flops a solver of the hold search serves before it can be dropped (`nFlopsMin` of
+        /// `cgt`).
+        hold_flops: i64 = 10, range(1, 1_000_000_000), literature("ABC, src/opt/cgt/cgtCore.c, Cgt_SetDefaultParams (nFlopsMin = 10), berkeley-abc/abc as read at commit 6c5104934c90eb3cdef9ea063318f7588908a185 of YosysHQ/abc"), experimental, semantic;
         /// Search a hold condition over a cut of the data cone (an OR of cubes of at most
         /// `hold_cover_vars` nodes) for the bits the hold search left without an enable, as a
         /// function of several nodes (the cover search of the design page "Clock gating"). Found

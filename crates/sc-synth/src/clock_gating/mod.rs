@@ -59,6 +59,7 @@ mod cover;
 mod hold;
 mod key;
 mod prove;
+use prove::Recycle;
 mod record;
 mod rewrite;
 mod share;
@@ -121,6 +122,12 @@ pub struct ClockGateOpts {
     pub hold_candidates: u32,
     /// The conflicts of one query of the hold search (`synth.clock_gating.hold_conflicts`).
     pub hold_conflicts: u32,
+    /// The variables a solver of the hold search holds before it is dropped for a new one
+    /// (`synth.clock_gating.hold_vars`).
+    pub hold_vars: u32,
+    /// The bits a solver of the hold search serves before it is dropped for a new one
+    /// (`synth.clock_gating.hold_flops`).
+    pub hold_flops: u32,
     /// Whether the pass searches covers over a cut of the data cone for the bits the hold
     /// search left without an enable (`synth.clock_gating.hold_cover`).
     pub hold_cover: bool,
@@ -170,6 +177,8 @@ impl ClockGateOpts {
             hold_levels: u32::try_from(clock_gate.hold_levels).unwrap_or(u32::MAX),
             hold_candidates: u32::try_from(clock_gate.hold_candidates).unwrap_or(u32::MAX),
             hold_conflicts: u32::try_from(clock_gate.hold_conflicts).unwrap_or(u32::MAX),
+            hold_vars: u32::try_from(clock_gate.hold_vars).unwrap_or(u32::MAX),
+            hold_flops: u32::try_from(clock_gate.hold_flops).unwrap_or(u32::MAX),
             hold_cover: clock_gate.hold_cover,
             hold_cover_vars: u32::try_from(clock_gate.hold_cover_vars).unwrap_or(u32::MAX),
             hold_cover_alphas: u32::try_from(clock_gate.hold_cover_alphas).unwrap_or(u32::MAX),
@@ -282,6 +291,9 @@ pub struct GateReport {
     pub rtl_gates_taken: u32,
     /// The queries the pass asked of the solver (equalities and implications).
     pub solver_calls: u64,
+    /// The solvers of the hold search that were dropped for a new one at a bit boundary
+    /// (`synth.clock_gating.hold_vars`, `synth.clock_gating.hold_flops`).
+    pub hold_recycles: u64,
     /// Per module (module order) and class; a module without register bits is left out.
     pub classes: Vec<(String, BTreeMap<GateClass, ClassCount>)>,
     /// Per module (module order), the register bits in groups that an equality the budget did
@@ -919,6 +931,8 @@ impl ClockGating<'_> {
         ("hold_levels", "synth.clock_gating.hold_levels"),
         ("hold_candidates", "synth.clock_gating.hold_candidates"),
         ("hold_conflicts", "synth.clock_gating.hold_conflicts"),
+        ("hold_vars", "synth.clock_gating.hold_vars"),
+        ("hold_flops", "synth.clock_gating.hold_flops"),
         ("hold_cover", "synth.clock_gating.hold_cover"),
         ("hold_cover_vars", "synth.clock_gating.hold_cover_vars"),
         ("hold_cover_alphas", "synth.clock_gating.hold_cover_alphas"),
@@ -1130,6 +1144,8 @@ struct Holds {
     no_model: Counts,
     /// The queries asked.
     calls: u64,
+    /// The solvers of the hold search that were dropped for a new one.
+    recycles: u64,
     /// The bits the hold search left without an enable, their class and the class of their
     /// complete walk (counted after the cover search, which may find an enable for them).
     missed: Vec<(hold::Searched, GateClass)>,
@@ -1158,6 +1174,7 @@ impl ClockGating<'_> {
         sort_by(&mut bits, |a, b| (a.m, a.seq).cmp(&(b.m, b.seq)));
         let found = hold::search(ir, &bits, &self.hold_opts(), job)?;
         out.calls = found.calls;
+        out.recycles = found.recycles;
         out.missed = found.missed;
         // A module with no model keeps its bits in the class "no enable".
         for s in found.no_model {
@@ -1183,6 +1200,10 @@ impl ClockGating<'_> {
             prove: CheckOpts {
                 budget: Budget::conflicts(conflicts),
                 ..self.opts.prove
+            },
+            recycle: Recycle {
+                vars: self.opts.hold_vars,
+                bits: self.opts.hold_flops,
             },
             fault: self.fault,
         }
@@ -1466,6 +1487,7 @@ impl ClockGating<'_> {
             job,
         )?;
         self.report.solver_calls = plan.solver_calls + found.calls;
+        self.report.hold_recycles = found.recycles;
         let classed = try_map(&chunk_ranges(groups.len()), |_, &range| {
             Ok(classify(&keyed, &groups, &plan, range))
         })?;

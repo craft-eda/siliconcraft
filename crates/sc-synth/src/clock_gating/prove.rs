@@ -69,6 +69,76 @@ pub(crate) fn cone_cost(ir: &BitIr, rel: &Relation) -> u64 {
     seen.len() as u64
 }
 
+/// When a shared solver is dropped for a new one (`nVarsMin` and `nFlopsMin` of `cgt`).
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Recycle {
+    /// The variables a solver holds before it can be dropped.
+    pub vars: u32,
+    /// The bits a solver serves before it can be dropped.
+    pub bits: u32,
+}
+
+/// One `SatCone` for a run of bits, dropped for a fresh one at a bit boundary once it holds at
+/// least `Recycle::vars` variables and has served at least `Recycle::bits` bits, as `cgt`
+/// builds a new partition and solver (`Cgt_ClockGatingRange`) for each run of flops. A query
+/// forward-propagates its assumptions through every clause of the solver that reads the
+/// literals, and the cones of the bits of a task share their enables and selects, so a solver
+/// that keeps every cone costs more for each query as the task goes on. The size of the solver
+/// is at most `Recycle::vars` plus the cones of the bits since it passed that, whatever the
+/// task. The unsatisfiable answers it learned go with it.
+pub(crate) struct Recycled<'a> {
+    ir: &'a BitIr,
+    m: BModuleId,
+    cone: SatCone<'a>,
+    cap: Recycle,
+    bits: u32,
+    recycles: u64,
+    done: u64,
+}
+
+impl<'a> Recycled<'a> {
+    /// A solver for module `m`.
+    pub(crate) fn new(ir: &'a BitIr, m: BModuleId, cap: Recycle) -> Recycled<'a> {
+        Recycled {
+            ir,
+            m,
+            cone: SatCone::new(ir, m),
+            cap,
+            bits: 0,
+            recycles: 0,
+            done: 0,
+        }
+    }
+
+    /// Starts a bit: the solver is dropped when it is big enough and has served enough bits.
+    pub(crate) fn next_bit(&mut self) {
+        if self.bits >= self.cap.bits && self.cone.vars() >= self.cap.vars {
+            self.done += self.cone.queries();
+            self.cone = SatCone::new(self.ir, self.m);
+            // A drop is a new solver: the test of the caps fails when the solver is kept.
+            debug_assert_eq!(self.cone.queries(), 0);
+            self.recycles += 1;
+            self.bits = 0;
+        }
+        self.bits += 1;
+    }
+
+    /// The solver of the bit.
+    pub(crate) fn cone(&mut self) -> &mut SatCone<'a> {
+        &mut self.cone
+    }
+
+    /// The queries asked, over every solver.
+    pub(crate) fn queries(&self) -> u64 {
+        self.done + self.cone.queries()
+    }
+
+    /// How often a solver was dropped.
+    pub(crate) fn recycles(&self) -> u64 {
+        self.recycles
+    }
+}
+
 /// Incremental Tseitin encoder with structural hashing and constant folding for one module.
 ///
 /// Lookup tables (`id_of`, `and_hash`, `xor_hash`) are never iterated for output order; every
@@ -108,6 +178,11 @@ impl<'a> SatCone<'a> {
     /// Number of SAT queries executed on this solver so far.
     pub(crate) fn queries(&self) -> u64 {
         self.queries
+    }
+
+    /// The variables the solver holds: the encoded nodes of every cone asked about so far.
+    pub(crate) fn vars(&mut self) -> u32 {
+        self.c.solver_mut().num_vars()
     }
 
     fn tru(&self) -> SLit {

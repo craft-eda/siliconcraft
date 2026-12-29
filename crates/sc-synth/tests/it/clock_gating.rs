@@ -73,6 +73,8 @@ pub(crate) fn opts(min_width: u32) -> ClockGateOpts {
         hold_levels: 25,
         hold_candidates: 1000,
         hold_conflicts: 10,
+        hold_vars: 1000,
+        hold_flops: 10,
         hold_cover: false,
         hold_cover_vars: 16,
         hold_cover_alphas: 4,
@@ -87,6 +89,8 @@ fn hold_opts(min_width: u32, candidates: u32, conflicts: u32) -> ClockGateOpts {
         hold: true,
         hold_candidates: candidates,
         hold_conflicts: conflicts,
+        hold_vars: 1000,
+        hold_flops: 10,
         hold_cover: false,
         hold_cover_vars: 16,
         hold_cover_alphas: 4,
@@ -734,6 +738,44 @@ fn toggles(d: &mut Fx, name: &str, width: u32, x: Lit) {
         let q = Lit::new(d.ir.seq_info(seq).node, false);
         let t = d.ir.xor(m, x, q, None).unwrap();
         d.ir.set_seq_data(seq, t).unwrap();
+    }
+}
+
+/// The hold search of 25 toggle bits of one register, with the solver caps `vars` and `flops`.
+fn recycled(vars: u32, flops: u32) -> (BitSubject, ClockGating<'static>) {
+    let mut d = fx();
+    let x = d.x;
+    toggles(&mut d, "t", 25, x);
+    let options = ClockGateOpts {
+        hold_vars: vars,
+        hold_flops: flops,
+        ..hold_opts(3, 1000, 10)
+    };
+    run_opts(match_lib(), d.ir, options)
+}
+
+#[test]
+fn a_solver_of_the_hold_search_is_dropped_after_its_flops_and_variables() {
+    // The default caps (1000 variables, 10 flops): the cones are far below 1000 variables, so
+    // one solver serves the 25 bits.
+    let (kept, pass) = recycled(1000, 10);
+    assert_eq!(pass.report.hold_recycles, 0);
+    assert_eq!(pass.report.gated_bits, 25);
+    // One variable is passed at once, so the solver is dropped before bit 11 and bit 21.
+    let (s, tight) = recycled(1, 10);
+    assert_eq!(tight.report.hold_recycles, 2);
+    // A solver of one flop: dropped before each of the 24 bits after the first.
+    let (every, one) = recycled(1, 1);
+    assert_eq!(one.report.hold_recycles, 24);
+    // Enough flops but too few variables: no drop.
+    let (_, few) = recycled(u32::MAX, 1);
+    assert_eq!(few.report.hold_recycles, 0);
+    // The enables found, the gates and the rewritten data do not depend on the caps.
+    for (other, p) in [(&s, &tight), (&every, &one)] {
+        assert!(kept.ir.content_eq(&other.ir));
+        assert_eq!(p.report.gates, pass.report.gates);
+        assert_eq!(p.report.gated_bits, pass.report.gated_bits);
+        assert_eq!(p.report.rewrites, pass.report.rewrites);
     }
 }
 

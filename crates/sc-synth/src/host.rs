@@ -35,7 +35,7 @@
 //!   `legalize_dff` takes `carriers` (which controls a usable flop carries), `gating` and
 //!   `holds` (the rule `holds` for groups of at least that many flops);
 //!   `clock_gating` takes `min_width`, `implication`, `implication_conflicts`,
-//!   `max_candidates`, `hold`, `hold_levels`, `hold_candidates`, `hold_conflicts`, `hold_cover`, `hold_cover_vars`, `hold_cover_alphas` and `hold_cover_steps` (the knobs `synth.clock_gating.*`); `rewrite` and `refactor` take `zeros`, `resub` takes `k` and `n`, `fraig` takes `conflicts`; `balance`, `dc2` and `dissolve_adders` take none. Another option, or a value of another type, is `SYN1504`.
+//!   `max_candidates`, `hold`, `hold_levels`, `hold_candidates`, `hold_conflicts`, `hold_vars`, `hold_flops`, `hold_cover`, `hold_cover_vars`, `hold_cover_alphas` and `hold_cover_steps` (the knobs `synth.clock_gating.*`); `rewrite` and `refactor` take `zeros`, `resub` takes `k` and `n`, `fraig` takes `conflicts`; `balance`, `dc2` and `dissolve_adders` take none. Another option, or a value of another type, is `SYN1504`.
 //! - Mutations. [`Mutation`] names the test-only fault hooks of the passes (`fold.<name>`,
 //!   `width_reduce.<rule>`, `facts.<rule>`, `gvn.<fault>`, `strash.<fault>`, `expand_xor.<fault>`, `dissolve_adders.<fault>`, `balance.<fault>`, `rewrite.<fault>`, `refactor.<fault>`, `resub.<fault>`, `fraig.<fault>`, `dc2.<fault>`, `resource_share.<fault>`, `dce.read_register`, `dce.ignore_keep`, `dce.read_at_one_instance`, `dce.register_filter`, `insert_ties.wrong_value`,
 //!   `insert_ties.skip_load`, `ff_extract.onehot_unproved`, `ff_extract.onehot_no_assumptions`, `ff_extract.onehot_total`, `ff_extract.onehot_flip_hold`, `ff_extract.onehot_flip_reset`, `ff_extract.onehot_in_place`, `ff_extract.onehot_drop_hold_bit`, `ff_extract.onehot_no_cond_entry`, `ff_extract.onehot_cond_flip`, `ff_extract.onehot_no_window`, `ff_extract.onehot_rest_held` and `ff_extract.onehot_join_cond`). The pass tests run a case against a mutation and must see
@@ -1234,6 +1234,8 @@ fn clock_gating_option(
         "hold_levels" => ("synth.clock_gating.hold_levels", true),
         "hold_candidates" => ("synth.clock_gating.hold_candidates", true),
         "hold_conflicts" => ("synth.clock_gating.hold_conflicts", true),
+        "hold_vars" => ("synth.clock_gating.hold_vars", true),
+        "hold_flops" => ("synth.clock_gating.hold_flops", true),
         "hold_cover" => ("synth.clock_gating.hold_cover", false),
         "hold_cover_vars" => ("synth.clock_gating.hold_cover_vars", true),
         "hold_cover_alphas" => ("synth.clock_gating.hold_cover_alphas", true),
@@ -1242,7 +1244,7 @@ fn clock_gating_option(
             return Err(err(
                 SYN1504,
                 format!(
-                    "column {}: `clock_gating` has no option `{key}`; the options are min_width, implication, implication_conflicts, max_candidates, hold, hold_levels, hold_candidates, hold_conflicts, hold_cover, hold_cover_vars, hold_cover_alphas and hold_cover_steps",
+                    "column {}: `clock_gating` has no option `{key}`; the options are min_width, implication, implication_conflicts, max_candidates, hold, hold_levels, hold_candidates, hold_conflicts, hold_vars, hold_flops, hold_cover, hold_cover_vars, hold_cover_alphas and hold_cover_steps",
                     spec.column
                 ),
             ));

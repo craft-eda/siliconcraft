@@ -50,6 +50,9 @@ pub(crate) struct ClockGateRun {
     pub rtl_gates_taken: u32,
     /// The queries the pass asked of the solver: one per equality or implication it proved.
     pub solver_calls: u64,
+    /// The solvers of the hold search dropped for a new one at a bit boundary
+    /// (`synth.clock_gating.hold_vars` and `synth.clock_gating.hold_flops`).
+    pub hold_recycles: u64,
     /// The relations the pass applied that its self-check did not prove again within
     /// `sat.inproc_conflicts` conflicts (`SYN1212`). Counted only with `run.self_check` on; it
     /// is 0 with the self-check off.
@@ -151,6 +154,7 @@ impl ClockGateRun {
             mean_bits_per_gate: 0.0,
             rtl_gates_taken: 0,
             solver_calls: 0,
+            hold_recycles: 0,
             reproof_undecided: 0,
             equal_open_bits: 0,
             equal_open_gated: 0,
@@ -295,6 +299,7 @@ impl Command<Ctx> for ClockGateCmd {
             mean_bits_per_gate: report.mean_bits_per_gate(),
             rtl_gates_taken: report.rtl_gates_taken,
             solver_calls: report.solver_calls,
+            hold_recycles: report.hold_recycles,
             reproof_undecided: refinement.undecided(),
             equal_open_bits: report.equal_open.iter().map(|o| o.count.bits).sum(),
             equal_open_gated: report.equal_open.iter().map(|o| o.gated).sum(),
@@ -353,6 +358,7 @@ fn metrics(ctx: &mut Ctx, out: &ClockGateRun) {
         ("mean_bits_per_gate".to_owned(), out.mean_bits_per_gate),
         ("rtl_gates_taken".to_owned(), f64::from(out.rtl_gates_taken)),
         ("solver_calls".to_owned(), out.solver_calls as f64),
+        ("hold_recycles".to_owned(), out.hold_recycles as f64),
         (
             "reproof_undecided".to_owned(),
             f64::from(out.reproof_undecided),

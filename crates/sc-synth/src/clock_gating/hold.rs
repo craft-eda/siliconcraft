@@ -21,9 +21,12 @@
 //!    arithmetic region, and the walk stops at one). A bit whose window has more than
 //!    `hold_candidates` candidates is skipped (`HoldSkipped`). Each candidate is tried in
 //!    direct and then in reverse polarity: the simulation filter drops it when a stored pattern
-//!    has `c & !r & (d ^ q)`; the others get one query on one `SatCone` of the task under
+//!    has `c & !r & (d ^ q)`; the others get one query on the solver of the task under
 //!    `hold_conflicts` conflicts (the clause stays on the solver on unsat; an undecided query is
-//!    asked once more on a fresh solver when the solver ran earlier queries). A refuted query
+//!    asked once more on a fresh solver when the solver ran earlier queries). The solver is one
+//!    `SatCone` that is dropped for a new one at the next bit once it holds `hold_vars`
+//!    variables and has served `hold_flops` bits (`Recycled`, `nVarsMin` and `nFlopsMin` of
+//!    `cgt`), so its size and the cost of a query do not grow with the task. A refuted query
 //!    gives a counterexample, which joins the stored patterns in lazy words of 64.
 //! 3. A module with proved conditions is simulated once on `sc-sim` (the whole module as a
 //!    `Seq` through `seq_model`, 32 cycles of 32 patterns from the reset state, random inputs):
@@ -37,7 +40,8 @@
 //! condition of a register, edit-sized). The output does not depend on the thread count: the
 //! tasks are a function of the bits, the patterns are a function of the seed and the nodes, and
 //! results are taken in task order. Memory: a task holds its `ConeSim` (its union cone), one
-//! solver over the cones it asked about, the candidate table (at most `hold_candidates` per
+//! solver over the cones it asked about since its last drop (at least `hold_vars` variables
+//! before a drop, plus the cones of the bits up to `hold_flops`), the candidate table (at most `hold_candidates` per
 //! bit) and the stored pattern words (four plus one for each 64 counterexamples) over that
 //! table. A module simulation holds one `Seq` of the module, a dense copy of it, one module at
 //! a time for each thread.
@@ -50,7 +54,7 @@ use sc_check::{CheckOpts, ConeSim, LocalIndex, Patterns, Values as ConeValues, k
 use sc_kernel::{Job, try_map, try_map_costed};
 use sc_sim::{Init, Values, keyed_word};
 
-use super::prove::{SatCone, Verdict, prove};
+use super::prove::{Recycle, Recycled, Verdict, prove};
 use super::record::{RelKind, Relation};
 use super::{ClockGateFault, GateClass};
 use crate::codes::SYN1222;
@@ -107,6 +111,8 @@ pub(super) struct HoldOpts {
     pub candidates: u32,
     /// The settings of a query (the budget is `hold_conflicts`; the seed seeds the patterns).
     pub prove: CheckOpts,
+    /// When the solver of a task is dropped for a new one.
+    pub recycle: Recycle,
     /// A test-only fault.
     pub fault: Option<ClockGateFault>,
 }
@@ -138,6 +144,8 @@ pub(super) struct HoldOut {
     pub no_model: Vec<Searched>,
     /// The queries asked of the solver.
     pub calls: u64,
+    /// The solvers of the tasks that were dropped for a new one (`Recycle`).
+    pub recycles: u64,
 }
 
 /// One bit of a task with what the search reads of it.
@@ -164,6 +172,7 @@ struct BitOut {
 struct TaskOut {
     bits: Vec<BitOut>,
     calls: u64,
+    recycles: u64,
 }
 
 /// The name of a register: the element name before its last `[`.
@@ -516,10 +525,11 @@ fn run_task(
     for w in 0..RANDOM_WORDS {
         stored.add_word(&vals, w, &ctx);
     }
-    let mut sat = SatCone::new(ir, m);
+    let mut sat = Recycled::new(ir, m, opts.recycle);
     let mut out = TaskOut {
         bits: Vec::with_capacity(ctx.len()),
         calls: 0,
+        recycles: 0,
     };
     let mut asked = Asker {
         ir,
@@ -534,6 +544,7 @@ fn run_task(
         out.bits.push(asked.bit(i, b, w, &ctx)?);
     }
     out.calls = asked.calls + sat.queries();
+    out.recycles = sat.recycles();
     Ok(out)
 }
 
@@ -544,7 +555,7 @@ struct Asker<'a, 'b> {
     opts: &'a HoldOpts,
     job: &'a Job,
     stored: Stored,
-    sat: &'b mut SatCone<'a>,
+    sat: &'b mut Recycled<'a>,
     /// The queries asked on fresh solvers.
     calls: u64,
 }
@@ -574,6 +585,7 @@ impl Asker<'_, '_> {
         if !w.reads_q && self.opts.fault != Some(ClockGateFault::SkipQRead) {
             return Ok(out);
         }
+        self.sat.next_bit();
         let mut cands: Vec<Lit> = Vec::new();
         if self.opts.fault == Some(ClockGateFault::AllowConstant) {
             cands.push(Lit::FALSE);
@@ -617,9 +629,10 @@ impl Asker<'_, '_> {
                 a: ge,
                 b: g,
             };
-            let (v, _) = self
-                .sat
-                .prove_relation(&rel, self.opts.prove.budget, true, self.job)?;
+            let (v, _) =
+                self.sat
+                    .cone()
+                    .prove_relation(&rel, self.opts.prove.budget, true, self.job)?;
             if v == Verdict::Holds {
                 return Ok(true);
             }
@@ -654,8 +667,11 @@ impl Asker<'_, '_> {
         }
         let rel = hold_relation(b, g);
         let budget = self.opts.prove.budget;
-        let (mut v, _) = self.sat.prove_relation(&rel, budget, true, self.job)?;
-        if v == Verdict::Undecided && self.sat.queries() > 1 {
+        let (mut v, _) = self
+            .sat
+            .cone()
+            .prove_relation(&rel, budget, true, self.job)?;
+        if v == Verdict::Undecided && self.sat.cone().queries() > 1 {
             let (fresh, asked) = prove(self.ir, &rel, &self.opts.prove, self.job)?;
             self.calls += asked;
             v = fresh;
@@ -857,6 +873,7 @@ pub(super) fn search(
     let mut hold = HoldOut::default();
     for r in done {
         hold.calls += r.calls;
+        hold.recycles += r.recycles;
         results.extend(r.bits);
     }
     // The ones of the proved conditions, a module at a time.

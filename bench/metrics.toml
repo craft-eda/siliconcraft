@@ -788,6 +788,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "clock_gate.hold_recycles"
+stage = "synth"
+label = "clock_gate: hold search solvers dropped"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "clock_gate.reproof_undecided"
 stage = "synth"
 label = "clock_gate: relations not proved again"
