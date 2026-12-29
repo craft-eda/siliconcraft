@@ -358,18 +358,70 @@ pub const INTRODUCED: &[Introduced] = &[
 /// defines and for a construct that is not in the table.
 #[must_use]
 pub fn introduced(context: &str, name: &str) -> Option<(Version, Option<Version>)> {
-    crate::lefdef::range(INTRODUCED, context, name)
+    static INDEX: std::sync::OnceLock<Vec<(&'static str, &'static str, usize)>> =
+        std::sync::OnceLock::new();
+    let index = INDEX.get_or_init(|| index_of(INTRODUCED.iter().map(|(c, n, _, _)| (*c, *n))));
+    let i = exact(index, context, name)?;
+    INTRODUCED
+        .get(i)
+        .map(|(_, _, first, removed)| (*first, *removed))
 }
 
 /// Finds the row for `name` inside `context`.
 #[must_use]
 pub fn find(context: &str, name: &str) -> Option<&'static Construct> {
-    crate::coverage::lookup(CONSTRUCTS, context, name)
+    static INDEX: std::sync::OnceLock<Vec<(&'static str, &'static str, usize)>> =
+        std::sync::OnceLock::new();
+    let index = INDEX.get_or_init(|| index_of(CONSTRUCTS.iter().map(|c| (c.context, c.name))));
+    match exact(index, context, name) {
+        Some(i) => CONSTRUCTS.get(i),
+        // A prefix row, or none.
+        None => crate::coverage::lookup(CONSTRUCTS, context, name),
+    }
+}
+
+/// The rows of a table sorted by (context, name), each pair once with its first row: a reader
+/// looks a keyword up for each clause of each statement, and a large file has many millions.
+fn index_of(
+    rows: impl Iterator<Item = (&'static str, &'static str)>,
+) -> Vec<(&'static str, &'static str, usize)> {
+    let mut index: Vec<_> = rows.enumerate().map(|(i, (c, n))| (c, n, i)).collect();
+    index.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+    index.dedup_by(|b, a| a.0 == b.0 && a.1 == b.1);
+    index
+}
+
+/// The first row of exactly (context, name).
+fn exact(
+    index: &[(&'static str, &'static str, usize)],
+    context: &str,
+    name: &str,
+) -> Option<usize> {
+    index
+        .binary_search_by(|(c, n, _)| (*c, *n).cmp(&(context, name)))
+        .ok()
+        .and_then(|at| index.get(at))
+        .map(|(_, _, i)| *i)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_index_finds_what_the_tables_do() {
+        for c in CONSTRUCTS {
+            assert_eq!(
+                find(c.context, c.name),
+                crate::coverage::lookup(CONSTRUCTS, c.context, c.name)
+            );
+        }
+        for (c, n, _, _) in INTRODUCED {
+            assert_eq!(introduced(c, n), crate::lefdef::range(INTRODUCED, c, n));
+        }
+        assert_eq!(introduced("top", "NO SUCH"), None);
+        assert!(find("top", "NO SUCH").is_none());
+    }
 
     #[test]
     fn introduced_has_known_entries() {
