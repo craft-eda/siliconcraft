@@ -167,7 +167,10 @@ pub fn elaborate(
     let built = read.build(tops)?;
     let modules = Modules::new(&read.elaboration, &built.built);
     let roots = lower::roots(&modules, &built)?;
-    let surveys = modules.each(|md| Survey::of(&read, &modules, &md));
+    let surveys = modules.each(|mut md| {
+        modules.settle_resets(&mut md);
+        Survey::of(&read, &modules, &md)
+    });
     let bound = cells::bind(&read, &built, &modules, &surveys, &roots, library)?;
     let mut findings = read.check(&built, &bound.behind)?;
     if !bound.errors.is_empty() {

@@ -262,6 +262,50 @@ endmodule
     assert!(text.contains("const 0x2 : i2"), "{text}");
 }
 
+/// A register that resets to an input, in two instances of a module between it and the top.
+fn reset_to_an_input(first: &str, second: &str) -> String {
+    format!(
+        "module leaf (input logic clk, rst_n, input logic [3:0] init, d, output logic [3:0] q);
+  always_ff @(posedge clk or negedge rst_n)
+    if (!rst_n) q <= init;
+    else q <= d;
+endmodule
+module mid (input logic clk, rst_n, input logic [3:0] init, d, output logic [3:0] q);
+  leaf u (.clk, .rst_n, .init(init ^ 4'h1), .d, .q);
+endmodule
+module t (input logic clk, rst_n, input logic [3:0] d, output logic [3:0] a, b);
+  mid u_a (.clk, .rst_n, .init({first}), .d, .q(a));
+  mid u_b (.clk, .rst_n, .init({second}), .d, .q(b));
+endmodule
+"
+    )
+}
+
+#[test]
+fn a_reset_to_an_input_is_constant_when_every_instance_gives_the_same() {
+    let done = one(&reset_to_an_input("4'h8", "4'd8")).unwrap();
+    let text = print(&done.ir);
+    assert!(text.contains("const 0x9 : i4"), "{text}");
+
+    for other in ["4'h7", "d"] {
+        let text = reset_to_an_input("4'h8", other);
+        let Err(Failure::Sources(all)) = one(&text) else {
+            panic!("the instances do not agree");
+        };
+        let found: Vec<_> = all
+            .iter()
+            .filter(|f| f.severity == Severity::Error)
+            .map(|f| (f.message.as_str(), at(&text, &f.place)))
+            .collect();
+        let message =
+            "astli does not lower an asynchronous reset to a value that is no constant to hardware";
+        let register = "if (!rst_n) q <= init;\n    else q <= d;";
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, message);
+        assert!(found[0].1.contains(register), "{found:?}");
+    }
+}
+
 #[test]
 fn every_unsupported_construct_is_named_at_its_place() {
     let text = "module leaf (inout wire p, inout wire q, output logic y);
