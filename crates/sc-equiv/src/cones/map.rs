@@ -13,12 +13,14 @@
 //!
 //! Cost: linear in the names and the entries of the record.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sc_equiv_aig::Lit;
+use sc_equiv_aig::aig::Latch;
 use sc_equiv_model::step::Step;
 use sc_equiv_search::candidate::Candidate;
-use sc_equiv_search::names::name_pairs;
+use sc_equiv_search::names::{dotted, name_pairs};
 use sc_equiv_search::record::{Record, seeds_of};
 use sc_equiv_search::regpair::register_pairs;
 
@@ -290,7 +292,7 @@ impl RegisterMap {
         true
     }
 
-    /// Adds the entries of the names and of the record but those in `without`. Returns what the lines
+    /// Adds the entries of the names of the registers, of the name table and of the record but those in `without`. Returns what the lines
     /// of the record say, without those.
     pub(super) fn add_named(
         &mut self,
@@ -310,6 +312,15 @@ impl RegisterMap {
             })
             .collect::<Vec<_>>();
         let regs = register_pairs(&step.aig, names, &inverted);
+        // The table can name a register of one bit in a module of its own after the net that it drives, for
+        // the flops of a library. In the RTL and the Word IR such a module is a flop of the source, and both have
+        // the register under its declared name.
+        for (g, i) in same_label(step) {
+            let is_out = |k| without.names.contains(&k);
+            if !self.bit(g.var()).is_some_and(is_out) {
+                self.add(step, g, i, Source::Name);
+            }
+        }
         for c in regs.iter().chain(&pairs) {
             let (g, i) = match *c {
                 Candidate::Equal(g, i) => (g, i),
@@ -410,6 +421,40 @@ impl RegisterMap {
         near.sort_unstable();
         near.into_iter().map(|n| n.1).collect()
     }
+}
+
+/// The name of a register of one bit without its range: `q[3:3]` is `q[3]`.
+fn one_bit(name: &str) -> Cow<'_, str> {
+    let range = name.strip_suffix(']').and_then(|n| n.rsplit_once('['));
+    let range = range.and_then(|(stem, r)| Some((stem, r.split_once(':')?)));
+    match range {
+        Some((stem, (high, low))) if high == low => Cow::Owned(format!("{stem}[{low}]")),
+        _ => Cow::Borrowed(name),
+    }
+}
+
+/// The bits of gold and of the implementation whose latches have one name in the graph, a name that no
+/// other bit of either side has. One side can have the instances of the path as modules and the other as a
+/// part of the name, so `/` and `.` read the same. One lookup for each latch.
+fn same_label(step: &Step) -> Vec<(Lit, Lit)> {
+    let mut of_imp: BTreeMap<String, Option<Lit>> = BTreeMap::new();
+    let mut of_gold: BTreeMap<String, u32> = BTreeMap::new();
+    let name = |l: &Latch| dotted(&one_bit(&l.name));
+    for l in step.aig.latches() {
+        if l.var > step.gold_end {
+            let one = Lit::new(l.var, false);
+            let e = of_imp.entry(name(l));
+            e.and_modify(|e| *e = None).or_insert(Some(one));
+        } else {
+            *of_gold.entry(name(l)).or_default() += 1;
+        }
+    }
+    let gold = step.aig.latches().iter().filter(|l| l.var <= step.gold_end);
+    let gold = gold
+        .map(|l| (l.var, name(l)))
+        .filter(|(_, n)| of_gold[n] == 1);
+    gold.filter_map(|(v, n)| Some((Lit::new(v, false), (*of_imp.get(&n)?)?)))
+        .collect()
 }
 
 /// Whether the name of a register bit is the name of the complement of its value.

@@ -8,9 +8,17 @@
 
 use std::collections::HashMap;
 
+use sc_core::hier_name;
 use sc_equiv_aig::{Aig, NameTable, Side};
 
 use crate::candidate::Candidate;
+
+/// The absolute name `name` with `.` between the instances of its path: one side can have them as
+/// modules and the other as a part of a declared name.
+#[must_use]
+pub fn dotted(name: &str) -> String {
+    name.replace(hier_name::SEP, ".")
+}
 
 /// The candidate `Equal(gold, impl)` for each name that has exactly one latch on each side.
 /// The order is the creation order of the gold latches.

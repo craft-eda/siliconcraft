@@ -14,7 +14,10 @@ use crate::cones_random::{B, MUX, model};
 use sc_equiv::cones::Fault;
 use sc_equiv::cones::testing::{Found, check_models, check_with};
 use sc_equiv::model::facts::{Fact, FactKind, Facts, RegLit};
-use sc_equiv::model::ir::{Bit4, Bits4, Edge, Level, Model, Op, SigId};
+use sc_equiv::model::ir::{
+    Bit4, Bits4, Conn, DeclName, Dir, Edge, Inst, InstTarget, Level, Model, ModuleId, Op, SigId,
+    net_inst_name,
+};
 use sc_equiv::model::miter::MiterSpec;
 use sc_equiv::model::rules::{Mutation, Rules};
 use sc_equiv::model::seq::ClockSpec;
@@ -783,6 +786,46 @@ fn a_renamed_register_behind_an_undefined_value_is_found() {
         let f = models(side(Bit4::X, "count"), side(taken, "other"));
         assert_eq!(f.proved, [true], "{taken:?}: {}", f.table);
     }
+}
+
+/// The RTL has a flop as a module of its own, which the name table calls by the net that it drives, as a flop of a
+/// library. The Word IR has it in the top module under its path. The declared name pairs the two, and no sample
+/// has to.
+#[test]
+fn a_flop_of_the_source_pairs_by_its_declared_name() {
+    let mut flop = B::new("dff");
+    let (clk, d, q) = (flop.input("clk", 1), flop.input("d", 1), flop.sig(1));
+    flop.reg("dout[0:0]", clk, d, q);
+    flop.output("q", q);
+    let (mut gold, clk, a) = top();
+    let state = gold.sig(1);
+    gold.0.sigs[state.index()].name = Some(DeclName::parse("state").unwrap());
+    let conn = |port: &str, dir, sig| Conn {
+        port: port.to_owned(),
+        dir,
+        sig,
+    };
+    gold.0.insts.push(Inst {
+        name: net_inst_name("u_ff").unwrap(),
+        target: InstTarget::Module(ModuleId(1)),
+        conns: vec![
+            conn("clk", Dir::In, clk),
+            conn("d", Dir::In, a),
+            conn("q", Dir::Out, state),
+        ],
+    });
+    gold.output("y", state);
+    let (mut imp, clk, a) = top();
+    let state = imp.sig(1);
+    imp.reg("u_ff.dout[0]", clk, a, state);
+    imp.output("y", state);
+    let spec = spec_after(1, ("rst", Level::High));
+    let (g, i) = (model(vec![gold.0, flop.0]), model(vec![imp.0]));
+    let f = check_models(&g, &i, &spec, &Rules::exact(), 1, &[]).unwrap();
+    assert_eq!(f.proved, [true], "{}", f.table);
+    let entry = "register\tgold.state\tholds\t";
+    let row = f.table.lines().find(|l| l.starts_with(entry));
+    assert!(row.is_some_and(|l| l.contains("(name)")), "{}", f.table);
 }
 
 /// `r` starts at 0 and keeps its value, and the netlist reads it wrongly when it is 1: the claim
