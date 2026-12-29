@@ -53,6 +53,20 @@ impl WireNames {
         &self.list
     }
 
+    /// The first `k` names; `None` when there are fewer.
+    pub(crate) fn prefix(&self, k: usize) -> Option<WireNames> {
+        let mut m = WireNames::default();
+        for n in self.list.get(..k)? {
+            m.number(n);
+        }
+        Some(m)
+    }
+
+    /// Gives `name` a number unless it has one.
+    pub(crate) fn add(&mut self, name: &Name) {
+        self.number(name);
+    }
+
     /// The names as one reader numbers them when it reads the first `k` names of these, then
     /// the names of `section`, then the rest of these. `None` when there are fewer than `k`.
     pub(crate) fn merged(&self, k: usize, section: &WireNames) -> Option<WireNames> {

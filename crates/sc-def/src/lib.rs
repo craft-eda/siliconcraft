@@ -28,7 +28,7 @@ pub use model::{
     NameBit, Net, NetConn, NetUse, NonDefaultRule, PathItems, Pin, PinPort, Placement, Pt, Region,
     Row, ScanChains, ScanItem, SpecialNet, SpecialSupply, Tracks, Wire, WireItem, WireStatus,
 };
-pub use read::{read, read_released};
+pub use read::{NetBatch, Streamed, read, read_released, read_streamed};
 pub use wires::{WireIter, WireNames, Wires, WiresBuilder};
 
 /// The inventory of the DEF references: one line per construct (see the file header).

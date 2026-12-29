@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::hash::BuildHasher;
 use std::ops::Range;
 
-use sc_api::diag::{Code, Diagnostic, Severity};
+use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
     DEF0001, DEF0002, DEF0003, DEF0004, DEF0005, DEF0007, DEF0008, DEF0009, DEF0010, DEF0011,
@@ -27,10 +27,14 @@ use crate::model::{
 use crate::scan::{Kind, Scanner, Tok};
 use crate::{ReadResult, Span, Spanned, num};
 
+pub use stream::{NetBatch, Streamed, read_streamed};
+
 #[path = "parallel.rs"]
 mod parallel;
 #[path = "scanchains.rs"]
 mod scanchains;
+#[path = "stream.rs"]
+mod stream;
 #[path = "wiring.rs"]
 mod wiring;
 
@@ -549,8 +553,10 @@ struct Reader<'a> {
     jump: Option<parallel::Jump>,
     /// Set when the reading is not wanted any more.
     stop: Option<&'a std::sync::atomic::AtomicBool>,
-    /// Whether the items of `NETS` are read in parts ([`parallel`]).
-    split_nets: bool,
+    /// Whether the items of `NETS` are left for later ([`stream`]).
+    defer_nets: bool,
+    /// The items of `NETS` left for later, once the reader went past them.
+    later: Option<stream::Later>,
     /// The components of the reader that a reader of a part of `NETS` reads for.
     outer: Option<(&'a [Component], &'a CompIndex)>,
 }
@@ -647,7 +653,8 @@ impl<'a> Reader<'a> {
             done: false,
             jump: None,
             stop: None,
-            split_nets: false,
+            defer_nets: false,
+            later: None,
             outer: None,
         }
     }
@@ -1371,6 +1378,7 @@ impl<'a> Reader<'a> {
             self.scan.get_or_insert_with(Vec::new);
         }
         let mut items = 0_u64;
+        let mut deferred = false;
         loop {
             let Some(t) = self.next()? else {
                 return Err(self.syntax(
@@ -1386,10 +1394,11 @@ impl<'a> Reader<'a> {
                     return Err(Halt);
                 }
                 if items == 0
+                    && !deferred
                     && name == "NETS"
-                    && let Some((n, end)) = self.nets_in_parts(t)
+                    && let Some(end) = self.defer(t, declared, header)
                 {
-                    items = n;
+                    deferred = true;
                     self.sc.seek(end);
                     continue;
                 }
@@ -1413,7 +1422,9 @@ impl<'a> Reader<'a> {
                 ));
             }
         }
-        self.count_check(name, declared, items, header);
+        if !deferred {
+            self.count_check(name, declared, items, header);
+        }
         Ok(())
     }
 
@@ -2385,23 +2396,11 @@ pub fn read_with(src: &[u8], file: &str) -> (ReadResult<Def>, Met) {
     (result, met)
 }
 
+/// Reads `src` with one reader that leaves nothing for later.
+#[cfg(test)]
 fn read_from(mut r: Reader<'_>, file: &str) -> (ReadResult<Def>, Met) {
     let halted = r.run().is_err();
-    finished(r, halted, file)
-}
-
-/// The result of the reader `r`, which stopped at a syntax error if `halted`.
-fn finished(mut r: Reader<'_>, halted: bool, file: &str) -> (ReadResult<Def>, Met) {
-    let mut diags = std::mem::take(&mut r.diags);
-    let def = if halted { None } else { r.finish(&mut diags) };
-    diags.extend(std::mem::take(&mut r.tally).finish(file));
-    diags.extend(std::mem::take(&mut r.folds).finish(file));
-    let met = std::mem::take(&mut r.met);
-    let result = match def {
-        Some(def) if !diags.iter().any(|d| d.severity() == Severity::Error) => Ok((def, diags)),
-        _ => Err(diags),
-    };
-    (result, met)
+    stream::collect(r, halted, file)
 }
 
 impl Reader<'_> {
@@ -2499,7 +2498,7 @@ impl Reader<'_> {
             .map(|(name, bit)| NameBit { name, bit })
             .collect();
         def.special_wiring = std::mem::take(&mut self.special_wiring);
-        def.wire_names = std::mem::take(&mut self.wire_names).into_list();
+        def.wire_names = self.wire_names.list().to_vec();
         def.special_supplies = std::mem::take(&mut self.special_supplies);
         def.vias = std::mem::take(&mut self.vias);
         def.gcell_grid = std::mem::take(&mut self.gcell_grid);
@@ -2721,7 +2720,11 @@ END GROUPS
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(given.len() > 3, "{given:?}");
-        // From the start, in order, without a gap, and each ends where a statement starts.
+        // From the start without a gap, and each ends where a statement starts. The text of
+        // the items of `NETS` is given back once a batch has read it, after the text that
+        // follows them.
+        let mut given = given;
+        given.sort_by_key(|r| r.start);
         let mut at = 0;
         for r in &given {
             assert_eq!(r.start, at);
