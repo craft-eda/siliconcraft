@@ -16,10 +16,10 @@ use sha2::{Digest, Sha256};
 use crate::cmd;
 
 /// The version of the Actions runner.
-pub const VERSION: &str = "2.338.1";
+pub const VERSION: &str = "2.339.1";
 /// The SHA-256 of `actions-runner-linux-x64-{VERSION}.tar.gz`.
 pub const SHA256_LINUX_X64: &str =
-    "08e9ccb3604d2462c24b5e33604dc30810296ca15cc65f23cffd4317eb144c37";
+    "54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f";
 const NAME: &str = "siliconcraft";
 const LABEL: &str = "siliconcraft-nix";
 /// The target folder of the jobs when `install` names none.
