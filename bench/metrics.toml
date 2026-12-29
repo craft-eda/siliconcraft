@@ -884,6 +884,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "clock_report.clock_roots"
+stage = "synth"
+label = "clock_report: root pins of the constraint clock sources (0 when all are top ports)"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "clock_report.max_level"
 stage = "synth"
 label = "clock_report: most clock gates on one flop clock"
@@ -926,7 +934,7 @@ better = "none"
 [[metric]]
 key = "clock_report.not_traced_bits"
 stage = "synth"
-label = "clock_report: flop bits whose clock does not trace to a top input"
+label = "clock_report: flop bits whose clock does not trace to a clock root"
 unit = ""
 digits = 0
 better = "none"
