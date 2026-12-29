@@ -457,6 +457,7 @@ struct Reader<'a> {
     tracks: Vec<Tracks>,
     components: Vec<Component>,
     pins: Vec<Pin>,
+    conns: Vec<NetConn>,
     nets: Option<Vec<Net>>,
     blockages: Vec<Blockage>,
     regions: Vec<Region>,
@@ -552,6 +553,7 @@ impl<'a> Reader<'a> {
             tracks: Vec::new(),
             components: Vec::new(),
             pins: Vec::new(),
+            conns: Vec::new(),
             nets: None,
             blockages: Vec::new(),
             regions: Vec::new(),
@@ -1724,11 +1726,11 @@ impl<'a> Reader<'a> {
         };
         let name = self.entry(name);
         failed |= name.is_none();
-        let mut conns = Vec::new();
+        let first_conn = self.conns.len();
         while c.peek().is_some() {
             let r = self.net_conn(&mut c);
             match self.entry(r) {
-                Some(Some(conn)) => conns.push(conn),
+                Some(Some(conn)) => self.conns.push(conn),
                 Some(None) | None => failed = true,
             }
         }
@@ -1773,16 +1775,16 @@ impl<'a> Reader<'a> {
             }
         }
         if let (false, Some(name), Some(nets)) = (failed, name, self.nets.as_mut()) {
-            // A file can have many million nets: none keeps spare room.
-            conns.shrink_to_fit();
             nets.push(Net {
                 name,
-                conns,
+                conns: first_conn..self.conns.len(),
                 use_,
                 special: false,
                 wiring: wires.finish(),
                 ndr,
             });
+        } else {
+            self.conns.truncate(first_conn);
         }
         Ok(())
     }
@@ -2374,6 +2376,8 @@ impl Reader<'_> {
         def.components = std::mem::take(&mut self.components);
         def.pins = std::mem::take(&mut self.pins);
         def.nets = self.nets.take();
+        self.conns.shrink_to_fit();
+        def.conns = std::mem::take(&mut self.conns);
         for net in def.nets.iter_mut().flatten() {
             net.special = self
                 .special
@@ -2619,7 +2623,7 @@ END GROUPS
             .nets
             .iter()
             .flatten()
-            .flat_map(|n| &n.conns)
+            .flat_map(|n| d.conns_of(n))
             .filter_map(|c| match c {
                 NetConn::Comp { pin, .. } => Some(&pin.value),
                 NetConn::Pin(_) => None,
@@ -2639,9 +2643,9 @@ END GROUPS
         let nets = d.nets.unwrap();
         assert_eq!(nets.len(), 2);
         assert_eq!(nets[0].conns.len(), 2);
-        assert!(matches!(&nets[0].conns[0], NetConn::Pin(p) if p.value.name == "a"));
+        assert!(matches!(&d.conns[nets[0].conns.start], NetConn::Pin(p) if p.value.name == "a"));
         assert!(
-            matches!(&nets[0].conns[1], NetConn::Comp { comp, pin } if &*comp.value == "u1" && &*pin.value == "A")
+            matches!(&d.conns[nets[0].conns.start + 1], NetConn::Comp { comp, pin } if &*comp.value == "u1" && &*pin.value == "A")
         );
         assert_eq!(nets[1].use_, Some(NetUse::Clock));
         let blocks: Vec<_> = d
@@ -2702,7 +2706,7 @@ END GROUPS
             ("a", Some(-1))
         );
         assert!(
-            matches!(&n[0].conns[0], NetConn::Pin(p) if p.value.name == "a" && p.value.bit == Some(-1))
+            matches!(&d.conns[n[0].conns.start], NetConn::Pin(p) if p.value.name == "a" && p.value.bit == Some(-1))
         );
         // A sign without digits, or two signs, is part of the name; so is `-0`.
         assert_eq!(
@@ -2759,7 +2763,7 @@ END GROUPS
             ("a", Some(0))
         );
         assert!(
-            matches!(&n[0].conns[0], NetConn::Pin(p) if p.value.name == "a" && p.value.bit == Some(0))
+            matches!(&d.conns[n[0].conns.start], NetConn::Pin(p) if p.value.name == "a" && p.value.bit == Some(0))
         );
         assert_eq!(
             (n[1].name.value.name.as_str(), n[1].name.value.bit),

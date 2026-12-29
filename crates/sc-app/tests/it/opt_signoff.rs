@@ -205,13 +205,13 @@ fn the_trial_placement_file_holds_every_cell_at_its_trial_place() {
             .unwrap()
             .iter()
             .find(|n| {
-                n.conns.iter().any(|c| {
+                f.conns_of(n).iter().any(|c| {
                     matches!(c, NetConn::Comp { comp, pin } if *comp.value == **name && &*pin.value == "X")
                 })
             })
             .unwrap_or_else(|| panic!("no output net of {name}"));
-        let loads: Vec<(i32, i32)> = net
-            .conns
+        let loads: Vec<(i32, i32)> = f
+            .conns_of(net)
             .iter()
             .filter_map(|c| match c {
                 NetConn::Comp { comp, pin } if &*pin.value != "X" => Some(at(&comp.value)),

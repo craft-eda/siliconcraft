@@ -439,11 +439,14 @@ impl Loader<'_> {
         nl: &Design,
         ann: &Annotation,
         comp_ix: &HashMap<&str, usize>,
+        all_conns: &[NetConn],
     ) -> Step<()> {
         let def = self.def;
         let Some(nets) = &def.nets else {
             return Ok(());
         };
+        let conns_of =
+            |n: &crate::def::model::Net| all_conns.get(n.conns.clone()).unwrap_or_default();
         let pins = nl.net_pins();
         let mut ports_of: HashMap<NetId, Vec<PortId>> = HashMap::new();
         for (p, _) in &ann.ports {
@@ -489,8 +492,7 @@ impl Loader<'_> {
         let mut claimed: HashMap<Conn, usize> = HashMap::new();
         if self.file_nets_win {
             for (i, n) in nets.iter().enumerate() {
-                let resolved: Vec<Conn> = n
-                    .conns
+                let resolved: Vec<Conn> = conns_of(n)
                     .iter()
                     .filter_map(|c| self.resolve(nl, ann, comp_ix, c))
                     .collect();
@@ -523,12 +525,11 @@ impl Loader<'_> {
         let mut changed: Vec<String> = Vec::new();
         let mut seen: HashSet<NetId> = HashSet::new();
         for n in nets {
-            let conns: Vec<Option<Conn>> = n
-                .conns
+            let conns: Vec<Option<Conn>> = conns_of(n)
                 .iter()
                 .map(|c| self.resolve(nl, ann, comp_ix, c))
                 .collect();
-            for c in &n.conns {
+            for c in conns_of(n) {
                 if let NetConn::Pin(p) = c {
                     let k = key(&p.value);
                     if !ann.skipped_pins.contains(&k)
