@@ -148,7 +148,18 @@ fn local_spec(checkpoint: &str, live: bool) -> OpenSpec {
         sc: std::env::var_os("SC_BIN").map_or_else(|| "siliconcraft".into(), Into::into),
         checkpoint: checkpoint.into(),
         live,
+        on_demand: false,
     })
+}
+
+/// The server of a checkpoint on the other machine.
+fn remote_start(checkpoint: String, live_work: Option<String>) -> RemoteStart {
+    RemoteStart {
+        sc: std::env::var("SC_REMOTE_BIN").unwrap_or_else(|_| "siliconcraft".into()),
+        checkpoint,
+        live_work,
+        on_demand: false,
+    }
 }
 
 fn parse() -> Result<Args, String> {
@@ -228,11 +239,7 @@ fn parse() -> Result<Args, String> {
             ssh: "ssh".into(),
             host,
             run_dir,
-            start: start.map(|checkpoint| RemoteStart {
-                sc: std::env::var("SC_REMOTE_BIN").unwrap_or_else(|_| "siliconcraft".into()),
-                checkpoint,
-                live_work,
-            }),
+            start: start.map(|checkpoint| remote_start(checkpoint, live_work)),
         }));
     }
     let overlay = overlay_of(&overlay, mode, layers)?;

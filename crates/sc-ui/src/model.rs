@@ -211,6 +211,16 @@ impl Connected {
     /// Starts to show `session` with the tiles of its server.
     #[must_use]
     pub fn new(session: Session, repaint: Arc<dyn Fn() + Send + Sync>) -> Connected {
+        Connected::with_requests(session, repaint, FETCH_WORKERS)
+    }
+
+    /// [`Connected::new`] with at most `requests` tile requests to the server at once.
+    #[must_use]
+    pub fn with_requests(
+        session: Session,
+        repaint: Arc<dyn Fn() + Send + Sync>,
+        requests: usize,
+    ) -> Connected {
         let shared = session.shared();
         // A session starts with the metadata of its server (`Session::connect` checks it).
         let meta = shared
@@ -225,7 +235,7 @@ impl Connected {
                     disk.prune_in_background(&meta.cid, DISK_CACHE_BYTES);
                     (
                         Arc::new(CachedSource::new(HttpSource::new(target.clone()), disk)),
-                        FETCH_WORKERS,
+                        requests,
                     )
                 }
                 // A snapshot has no threads: the frames fetch and decode (0 workers).
@@ -1052,6 +1062,7 @@ impl OpenForm {
                     sc: PathBuf::from(self.sc.trim()),
                     checkpoint: PathBuf::from(self.checkpoint.trim()),
                     live: self.live,
+                    on_demand: false,
                 }))
             }
             1 => {
@@ -1063,6 +1074,7 @@ impl OpenForm {
                     checkpoint: self.checkpoint.trim().to_owned(),
                     live_work: (self.live && !self.remote_work.trim().is_empty())
                         .then(|| self.remote_work.trim().to_owned()),
+                    on_demand: false,
                 });
                 if self.start_remote && self.checkpoint.trim().is_empty() {
                     return Err("give the checkpoint on the host".into());

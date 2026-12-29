@@ -156,6 +156,7 @@ fn remote_open_can_start_the_server_and_stops_both_processes() {
             sc: "/opt/sc/bin/siliconcraft".into(),
             checkpoint: "/data/it's here.sckpt".into(),
             live_work: Some("/data/work 1".into()),
+            on_demand: false,
         }),
     };
     let session = Session::open_remote(&spec, no_repaint(), &cancel).unwrap();
@@ -198,6 +199,7 @@ fn remote_open_terminates_ssh_options_before_a_dash_host() {
             sc: "/opt/sc/bin/siliconcraft".into(),
             checkpoint: "/data/a.sckpt".into(),
             live_work: None,
+            on_demand: true,
         }),
     };
     let session = Session::open_remote(&spec, no_repaint(), &cancel).unwrap();
@@ -205,6 +207,11 @@ fn remote_open_terminates_ssh_options_before_a_dash_host() {
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(
         lines[0].1.starts_with("-- -oProxyCommand=bad "),
+        "{}",
+        lines[0].1
+    );
+    assert!(
+        lines[0].1.ends_with(" --on-demand --exit-on-stdin-close"),
         "{}",
         lines[0].1
     );
@@ -239,6 +246,7 @@ fn a_failed_forward_leaves_nothing_running() {
             sc: "siliconcraft".into(),
             checkpoint: "c.sckpt".into(),
             live_work: None,
+            on_demand: false,
         }),
     };
     let err = Session::open_remote(&spec, no_repaint(), &cancel)
@@ -285,6 +293,7 @@ fn a_cancelled_open_leaves_nothing_running() {
             sc: "siliconcraft".into(),
             checkpoint: "c".into(),
             live_work: None,
+            on_demand: false,
         }),
     };
     let c2 = Arc::clone(&cancel);
@@ -310,20 +319,24 @@ fn a_local_open_that_fails_reports_what_the_server_said() {
     let script = dir.path().join("siliconcraft");
     std::fs::write(
         &script,
-        "#!/bin/sh\necho 'APP1401 the run directory is wrong' >&2\nexit 1\n",
+        "#!/bin/sh\necho \"APP1401 the run directory is wrong: $*\" >&2\nexit 1\n",
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let spec = LocalSpec {
-        sc: script,
-        checkpoint: "x.sckpt".into(),
-        live: false,
-    };
-    let err = Session::open_local(&spec, no_repaint(), &AtomicBool::new(false))
-        .err()
-        .expect("an error");
-    assert!(err.contains("ended before it was ready"), "{err}");
-    assert!(err.contains("APP1401 the run directory is wrong"), "{err}");
+    for on_demand in [false, true] {
+        let spec = LocalSpec {
+            sc: script.clone(),
+            checkpoint: "x.sckpt".into(),
+            live: false,
+            on_demand,
+        };
+        let err = Session::open_local(&spec, no_repaint(), &AtomicBool::new(false))
+            .err()
+            .expect("an error");
+        assert!(err.contains("ended before it was ready"), "{err}");
+        assert!(err.contains("APP1401 the run directory is wrong"), "{err}");
+        assert_eq!(err.contains(" --on-demand"), on_demand, "{err}");
+    }
 }
 
 fn wait_for<T>(mut f: impl FnMut() -> Option<T>) -> T {
@@ -535,6 +548,7 @@ fn dropping_the_model_during_an_open_stops_the_server() {
             sc,
             checkpoint: dir.path().join("none.sckpt"),
             live: false,
+            on_demand: false,
         }),
         no_repaint(),
     );
@@ -754,6 +768,7 @@ fn closing_the_session_ends_the_input_of_a_remote_server_before_any_signal() {
             sc: "siliconcraft".into(),
             checkpoint: "/data/c.sckpt".into(),
             live_work: None,
+            on_demand: false,
         }),
     };
     let session = Session::open_remote(&spec, no_repaint(), &cancel).unwrap();

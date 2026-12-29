@@ -830,6 +830,9 @@ pub struct LocalSpec {
     pub checkpoint: PathBuf,
     /// Run commands (`--live`).
     pub live: bool,
+    /// Build each tile when it is asked for (`--on-demand`): the start is short and small, and a
+    /// view of a new place waits for a pass over the design. Not with `live`.
+    pub on_demand: bool,
 }
 
 /// A server on another machine, reached through `ssh -L`.
@@ -854,6 +857,8 @@ pub struct RemoteStart {
     pub checkpoint: String,
     /// The session directory on the host for `--live` (it must not exist); `None` is read-only.
     pub live_work: Option<String>,
+    /// Build each tile when it is asked for, as in [`LocalSpec::on_demand`].
+    pub on_demand: bool,
 }
 
 fn quote(s: &str) -> String {
@@ -917,6 +922,9 @@ impl Session {
             let work = run.path().join("session-work");
             cmd.arg("--live").arg("--work").arg(&work);
         }
+        if spec.on_demand {
+            cmd.arg("--on-demand");
+        }
         owned.dirs.push(run);
         let ready = start_server(&mut cmd, &mut owned, cancel)?;
         let label = spec.checkpoint.display().to_string();
@@ -944,6 +952,9 @@ impl Session {
             );
             if let Some(work) = &start.live_work {
                 let _ = write!(line, " --live --work {}", quote(work));
+            }
+            if start.on_demand {
+                line.push_str(" --on-demand");
             }
             line.push_str(" --exit-on-stdin-close");
             let mut cmd = Command::new(&spec.ssh);

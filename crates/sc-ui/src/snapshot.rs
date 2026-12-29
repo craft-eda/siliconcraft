@@ -497,16 +497,37 @@ pub fn run(spec: &OpenSpec, o: &Options, out: &Path) -> Result<(), String> {
     write_png(out, &image)
 }
 
-/// Opens the server `spec` the way the window does.
+/// The tile requests a picture sends at once: the tiles of a large one. A server that builds tiles
+/// on request fills those that arrive together in one pass over the design.
+const REQUESTS: usize = 128;
+
+/// `spec` with a server that builds the tiles on request, when the snapshot starts the server: a
+/// picture needs a few tiles of the pyramid. A live session needs them all.
+fn on_demand(spec: &OpenSpec) -> OpenSpec {
+    let mut spec = spec.clone();
+    match &mut spec {
+        OpenSpec::Local(s) => s.on_demand = !s.live,
+        OpenSpec::Remote(s) => {
+            if let Some(start) = &mut s.start {
+                start.on_demand = start.live_work.is_none();
+            }
+        }
+        OpenSpec::Socket(_) => {}
+    }
+    spec
+}
+
+/// Opens the server `spec` the way the window does, with a server of its own that builds only the
+/// tiles of the pictures.
 fn connect(spec: &OpenSpec) -> Result<Connected, String> {
     let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     let cancel = AtomicBool::new(false);
-    let session = match spec {
+    let session = match &on_demand(spec) {
         OpenSpec::Socket(path) => Session::open_socket(path, repaint.clone())?,
         OpenSpec::Local(s) => Session::open_local(s, repaint.clone(), &cancel)?,
         OpenSpec::Remote(s) => Session::open_remote(s, repaint.clone(), &cancel)?,
     };
-    Ok(Connected::new(session, repaint))
+    Ok(Connected::with_requests(session, repaint, REQUESTS))
 }
 
 /// Opens the server `spec` once, draws each of `views` in the look and size of `o` and writes the
@@ -777,5 +798,42 @@ mod tests {
         // A file that is not RON is an error, not a silent default.
         std::fs::write(dir.path().join("bad.ron"), "(((").unwrap();
         assert!(window_settings(Some(&dir.path().join("bad.ron"))).is_err());
+    }
+    #[test]
+    fn a_snapshot_asks_its_own_server_for_tiles_on_request_unless_it_is_live() {
+        let local = |live| {
+            OpenSpec::Local(crate::session::LocalSpec {
+                sc: "siliconcraft".into(),
+                checkpoint: "c.sckpt".into(),
+                live,
+                on_demand: false,
+            })
+        };
+        let remote = |live_work: Option<&str>| {
+            OpenSpec::Remote(crate::session::RemoteSpec {
+                ssh: "ssh".into(),
+                host: "h".into(),
+                run_dir: "/r".into(),
+                start: Some(crate::session::RemoteStart {
+                    sc: "siliconcraft".into(),
+                    checkpoint: "c.sckpt".into(),
+                    live_work: live_work.map(str::to_owned),
+                    on_demand: false,
+                }),
+            })
+        };
+        for (spec, want) in [
+            (local(false), true),
+            (local(true), false),
+            (remote(None), true),
+            (remote(Some("/w")), false),
+        ] {
+            let got = match on_demand(&spec) {
+                OpenSpec::Local(s) => s.on_demand,
+                OpenSpec::Remote(s) => s.start.unwrap().on_demand,
+                OpenSpec::Socket(_) => unreachable!("the kind does not change"),
+            };
+            assert_eq!(got, want, "{spec:?}");
+        }
     }
 }
