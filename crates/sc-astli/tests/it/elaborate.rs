@@ -8,7 +8,7 @@ use sc_astli::{
 };
 use sc_frontend::exchange::bundle::CompilationUnit;
 use sc_frontend::rtl::{Rtl, RtlInput};
-use sc_word::{OpKind, WordIr};
+use sc_word::{OpKind, StrId, ValueId, WordIr};
 
 /// The options of a synthesis read.
 pub(crate) const READ: Options = Options {
@@ -336,6 +336,58 @@ endmodule
             ("the `ref` port `r`", "r"),
             ("the port `r` of `u`, which is no output", instance),
         ]
+    );
+}
+
+/// Nothing connects the interface port of a top, so it has the signals of its modport, with the
+/// parameters of the interface at their defaults.
+#[test]
+fn an_interface_port_of_a_top_is_the_ports_of_its_modport() {
+    let text = "interface bus #(parameter int W = 4) (input logic clk);
+  logic valid, ready;
+  logic [W-1:0] data;
+  modport src (output valid, data, input ready);
+  modport dst (input valid, data, output ready);
+endinterface
+module pass (bus.dst in, bus.src out);
+  assign out.valid = in.valid;
+  assign out.data = ~in.data;
+  assign in.ready = out.ready;
+endmodule
+module t (bus.dst in[2], bus.src out);
+  pass u (.in(in[1]), .out(out));
+  assign in[0].ready = in[1].valid;
+endmodule
+";
+    let Elaborated { ir, tops, .. } = one(text).unwrap();
+    let ports: Vec<String> = ir
+        .ops_of(tops[0])
+        .iter()
+        .filter_map(|op| {
+            let (dir, value) = match ir.op_kind(*op) {
+                OpKind::Input => ("in", ValueId::new(ir.op_results(*op).start)),
+                OpKind::Output => ("out", ir.op_args(*op)[0]),
+                _ => return None,
+            };
+            let name = ir.str(StrId::new(ir.op_attr(*op)[0]));
+            Some(format!("{dir} {name} {}", ir.value_width(value)))
+        })
+        .collect();
+    assert_eq!(
+        ports,
+        [
+            "in in[0].valid 1",
+            "in in[0].data 4",
+            "in in[1].valid 1",
+            "in in[1].data 4",
+            "in out.ready 1",
+            "out in[0].ready 1",
+            "out in[1].ready 1",
+            "out out.valid 1",
+            "out out.data 4",
+        ],
+        "{}",
+        print(&ir)
     );
 }
 

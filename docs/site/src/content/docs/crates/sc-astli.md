@@ -38,6 +38,7 @@ The command `elaborate` uses the crate when the knob `frontend.sv_reader` is `as
 | `inout` port, and any port on a pad wire | `inout` port with entries of the attach list, no value |
 | Register, latch | `reg`, `latch` with the name of its bits; a clock or reset of the other edge is inverted |
 | Latch that nothing reads, such as a variable that a process reads only after it writes it | Nothing |
+| Interface port of the top | The ports of its modport, `bus.valid`, with the parameters of the interface at their defaults |
 | Asynchronous reset | `reg` with a constant reset value; an undefined bit of it is 0, with a finding |
 | Array of instances | One instance for each element, `name[i]` |
 | Selection with one arm (`if`, `?:`) | `mux` |
