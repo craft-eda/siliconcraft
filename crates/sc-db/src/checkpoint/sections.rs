@@ -1897,6 +1897,20 @@ fn string_sections<'a>(
         what: format!("{offsets_name} and {bytes_name} are too large"),
     };
     let len = names.len();
+    if let (Some(offsets), Some(bytes)) = (names.stored(offsets_name), names.stored(bytes_name)) {
+        // The writer copies both: the chunks are never asked for.
+        let copied = |name, kind, stored: Stored| RawSection {
+            name,
+            kind,
+            rows: stored.entry().rows,
+            chunk: Box::new(|_| Vec::new()),
+            stored: Some(stored),
+        };
+        return Ok((
+            copied(offsets_name, ElemKind::U64, offsets),
+            copied(bytes_name, ElemKind::U8, bytes),
+        ));
+    }
     // Offset value at the first element of each offsets chunk.
     let mut off_starts: Vec<u64> = Vec::new();
     // Name index and byte within it at the start of each bytes chunk.
