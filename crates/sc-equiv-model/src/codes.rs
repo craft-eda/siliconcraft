@@ -531,9 +531,7 @@ pub const CODES: &[CodeInfo] = &[
                       two-stage flip-flop with `clocked_on_also`, a `clocked_on` that is neither a pin \
                       nor the inverse of a pin, a missing `clocked_on` or `next_state`, or a \
                       second state variable read in `next_state`, `clear` or `preset`. The \
-                      message names the cell and the reason. A flip-flop on the falling edge \
-                      builds, and the one-clock encoder refuses it with `EQV0317`. Severity: \
-                      error.",
+                      message names the cell and the reason. Severity: error.",
     },
     CodeInfo {
         code: EQV0338,

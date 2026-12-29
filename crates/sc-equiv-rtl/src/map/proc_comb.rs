@@ -2746,7 +2746,6 @@ impl Lower<'_, '_> {
             .chain(default_branch.iter())
             .flat_map(|b| b.keys().copied())
             .collect();
-        let no_default_check = default_stmt.is_none() && check != Check::None && !full;
         // `unique` and `unique0`, with or without `default`: two matching items violate the
         // construct (owner ruling of the semantics page); the default covers no match only.
         let one_match = matches!(check, Check::Unique | Check::Unique0);
@@ -2760,7 +2759,6 @@ impl Lower<'_, '_> {
         } else {
             None
         };
-        let _ = no_default_check;
         for sym in syms {
             let base = self.base_state(sym)?;
             let width = base.written.len();

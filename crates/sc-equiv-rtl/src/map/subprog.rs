@@ -237,7 +237,7 @@ pub(crate) struct Inlined {
     pub outs: Vec<(usize, SigId)>,
 }
 
-fn clog_fail(why: &str) -> Vec<Diagnostic> {
+fn call_refused(why: &str) -> Vec<Diagnostic> {
     one(Diagnostic::new(EQV0124, why.to_owned()))
 }
 
@@ -381,7 +381,7 @@ fn finish_call(
     for sym in lowered.syms.keys() {
         if *sym != c.id && !own.contains(sym) {
             let name = ctx.ast.node(*sym).map_err(one)?.name.clone();
-            return Err(clog_fail(&format!(
+            return Err(call_refused(&format!(
                 "`{}` writes the variable `{name}`, which is not one of its own: a call with a \
                  side effect",
                 c.sub.name
@@ -392,7 +392,7 @@ fn finish_call(
     for (sym, _, _) in &lowered.early {
         if statics.contains(sym) {
             let name = ctx.ast.node(*sym).map_err(one)?.name.clone();
-            return Err(clog_fail(&format!(
+            return Err(call_refused(&format!(
                 "`{}` reads its static variable `{name}` before it writes it on some path, so \
                  the variable keeps its value between calls",
                 c.sub.name
@@ -417,7 +417,7 @@ fn finish_call(
         let sig = match lowered.syms.get(&id) {
             Some(st) => {
                 if statics.contains(&id) && st.assigned.iter().any(|a| !*a) {
-                    return Err(clog_fail(&format!(
+                    return Err(call_refused(&format!(
                         "`{}` does not assign `{}` on every path, so it keeps its previous \
                          value",
                         c.sub.name, node.name
@@ -427,7 +427,7 @@ fn finish_call(
             }
             None => {
                 if statics.contains(&id) {
-                    return Err(clog_fail(&format!(
+                    return Err(call_refused(&format!(
                         "`{}` does not assign `{}`, so it keeps its previous value",
                         c.sub.name, node.name
                     )));

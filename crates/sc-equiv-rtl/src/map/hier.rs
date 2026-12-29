@@ -693,19 +693,11 @@ impl<'a> BodyMap<'a> {
         self.drive_piece(symbol, lo, width, sig, false, None)
     }
 
-    /// As [`BodyMap::drive`], for a value with a three-state driver in it (`tri`). On a net such a
-    /// piece may overlap other pieces; the overlapping bits are resolved when the symbol is
-    /// joined. On a variable it is an ordinary piece.
-    ///
-    /// # Errors
-    ///
-    /// As [`BodyMap::drive`].
-    pub fn drive_tri(&mut self, symbol: NodeId, lo: u32, width: u32, sig: SigId) -> R<()> {
-        self.drive_piece(symbol, lo, width, sig, true, None)
-    }
-
-    /// `cont` is the continuous assignment that drives the piece (an index into
-    /// [`BodyMap::conts`]), `None` for any other driver.
+    /// The driver of [`BodyMap::drive`]. `tri` says that the value has a three-state driver in it:
+    /// on a net such a piece may overlap other pieces, and the overlapping bits are resolved when
+    /// the symbol is joined; on a variable it is an ordinary piece. `cont` is the
+    /// continuous assignment that drives the piece (an index into [`BodyMap::conts`]), `None` for
+    /// any other driver.
     fn drive_piece(
         &mut self,
         symbol: NodeId,

@@ -832,7 +832,8 @@ impl Imp<'_> {
 
     /// Takes the output ports out of `rows` that the Bit IR lacks and that copy an output port
     /// it has: the net of the port and the net of that port start from the same net through
-    /// buffers only (a port that the stage `buffer` punched; never a port the Bit IR has). Anything else stays, and the comparison of the ports reports it.
+    /// buffers only (a port that the stage `buffer` punched; never a port the Bit IR has).
+    /// Anything else stays, and the comparison of the ports reports it.
     fn take_aliases(&mut self, dm: ModuleId, rows: &mut Vec<(usize, PortRow)>) {
         // Only a module that has an instance: the interface of the top is the design's.
         if self.d.top == Some(dm) {
