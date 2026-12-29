@@ -179,10 +179,8 @@ pub(super) fn load_seg_columns(r: &Reader, segs: &mut SegTable) -> Result<(), Ch
     Ok(())
 }
 
-/// Reads the vias, the via definitions and the gcell grid. References are checked later, by
-/// [`check_route_refs`], because dead rows may hold any reference.
-#[allow(clippy::too_many_lines, reason = "one line per section")]
-pub(super) fn load_route(r: &Reader, names: u32) -> Result<Route, CheckpointError> {
+/// Reads the vias.
+pub(super) fn load_vias(r: &Reader) -> Result<ViaTable, CheckpointError> {
     let alive = |section: &str| load(r, section, flag);
     if r.rows("vias.def_kind")? != r.rows("vias.def")? {
         return Err(bad("vias.def", "has a different row count"));
@@ -218,6 +216,15 @@ pub(super) fn load_route(r: &Reader, names: u32) -> Result<Route, CheckpointErro
         ("vias.mask", vias.mask.len()),
         ("vias.alive", vias.alive.len()),
     ])?;
+    Ok(vias)
+}
+
+/// Reads the vias, the via definitions and the gcell grid. References are checked later, by
+/// [`check_route_refs`], because dead rows may hold any reference.
+#[allow(clippy::too_many_lines, reason = "one line per section")]
+pub(super) fn load_route(r: &Reader, names: u32) -> Result<Route, CheckpointError> {
+    let alive = |section: &str| load(r, section, flag);
+    let vias = load_vias(r)?;
     let name = |section: &str| {
         load(r, section, move |v: u32| {
             (v < names).then_some(NameId::new(v))

@@ -2101,6 +2101,57 @@ where
     Ok(Column::lazy(len, &source))
 }
 
+/// The tables a long read moves out of memory as it goes: the large ones.
+const SPILLED: [&str; 5] = ["insts.", "nets.", "pins.", "segs.", "vias."];
+
+/// Writes the large tables of `design` to a file in `scratch` and reads them back lazily, so
+/// their rows stay on disk until they are used. Chunks already on disk from an earlier spill
+/// are copied, not read. `names` and `hwm` are those of the database, as for a checkpoint.
+/// The derived pin links are kept as they are.
+pub(crate) fn spill(
+    design: &mut Design,
+    names: &Column<Arc<str>>,
+    hwm: crate::HighWater,
+    scratch: &std::path::Path,
+) -> Result<(), CheckpointError> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = scratch.join(format!("spill-{}-{n}.sckpt", std::process::id()));
+    let written = {
+        let mut secs = design_sections(design, names)?;
+        secs.retain(|s| SPILLED.iter().any(|p| s.name.starts_with(p)));
+        super::writer::write_sections(
+            &secs,
+            super::CheckpointHash::root(b"spill"),
+            "",
+            sc_api::fact::FactSet::new(),
+            hwm,
+            &path,
+        )?
+    };
+    let r = Reader::open_owned(&written.file);
+    // The mapping keeps the file; nothing else needs its name.
+    let _ = std::fs::remove_file(&path);
+    let r = r?;
+    let size = Sizes {
+        names: names.len(),
+        modules: design.modules.len(),
+        scopes: design.scopes.len(),
+        insts: design.insts.len(),
+        nets: design.nets.len(),
+    };
+    let (mut insts, _) = load_insts(&r, size)?;
+    insts.last_pin = std::mem::take(&mut design.insts.last_pin);
+    let (mut pins, _) = load_pins(&r, size)?;
+    pins.prev_in_inst = std::mem::take(&mut design.pins.prev_in_inst);
+    design.insts = insts;
+    design.pins = pins;
+    design.nets = load_nets(&r, size)?.0;
+    design.segs = load_segs(&r)?;
+    design.vias = route::load_vias(&r)?;
+    Ok(())
+}
+
 /// Runs `f` for chunks `0..n` in parallel; the error is the one of the first chunk that
 /// fails.
 pub(crate) fn each_chunk<E: Send>(
@@ -3180,6 +3231,31 @@ struct Physical {
 }
 
 /// Reads the blockage, region, group and segment sections. References to other tables are
+/// Reads the segments.
+fn load_segs(r: &Reader) -> Result<SegTable, CheckpointError> {
+    let alive = |section: &str| load(r, section, flag);
+    let segs = SegTable {
+        net: load(r, "segs.net", move |v: u32| Some(NetId::new(v)))?,
+        layer: load(r, "segs.layer", move |v: u32| Some(LayerId::new(v)))?,
+        a: load(r, "segs.a", point)?,
+        b: load(r, "segs.b", point)?,
+        width: load(r, "segs.width", Some::<i32>)?,
+        alive: alive("segs.alive")?,
+        ..SegTable::default()
+    };
+    table_len(&[
+        ("segs.net", segs.net.len()),
+        ("segs.layer", segs.layer.len()),
+        ("segs.a", segs.a.len()),
+        ("segs.b", segs.b.len()),
+        ("segs.width", segs.width.len()),
+        ("segs.alive", segs.alive.len()),
+    ])?;
+    let mut segs = segs;
+    route::load_seg_columns(r, &mut segs)?;
+    Ok(segs)
+}
+
 /// checked later, by [`check_physical_refs`], because dead rows may hold any reference.
 fn load_physical(r: &Reader, names: u32) -> Result<Physical, CheckpointError> {
     let id = |section: &str| load(r, section, move |v: u32| below(v, names).map(NameId::new));
@@ -3242,25 +3318,7 @@ fn load_physical(r: &Reader, names: u32) -> Result<Physical, CheckpointError> {
         ("dp_regions.name", dp_regions.name.len()),
         ("dp_regions.alive", dp_regions.alive.len()),
     ])?;
-    let segs = SegTable {
-        net: load(r, "segs.net", move |v: u32| Some(NetId::new(v)))?,
-        layer: load(r, "segs.layer", move |v: u32| Some(LayerId::new(v)))?,
-        a: load(r, "segs.a", point)?,
-        b: load(r, "segs.b", point)?,
-        width: load(r, "segs.width", Some::<i32>)?,
-        alive: alive("segs.alive")?,
-        ..SegTable::default()
-    };
-    table_len(&[
-        ("segs.net", segs.net.len()),
-        ("segs.layer", segs.layer.len()),
-        ("segs.a", segs.a.len()),
-        ("segs.b", segs.b.len()),
-        ("segs.width", segs.width.len()),
-        ("segs.alive", segs.alive.len()),
-    ])?;
-    let mut segs = segs;
-    route::load_seg_columns(r, &mut segs)?;
+    let segs = load_segs(r)?;
     Ok(Physical {
         blockages,
         regions,
