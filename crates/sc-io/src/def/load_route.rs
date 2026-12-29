@@ -34,6 +34,12 @@ const VIAS_PER_BYTE: u64 = 16;
 /// The vias the wiring of a file may make in all, whatever its size.
 const MIN_VIA_BUDGET: u64 = 1 << 16;
 
+/// The planned rows of a net that go in at once: a net with more is added a part at a time,
+/// so a plan never holds the rows of all the wiring of a supply.
+///
+/// The tests add a few at a time, so they add the wiring of most nets in parts.
+const ROWS_AT_ONCE: usize = if cfg!(test) { 2 } else { 1 << 16 };
+
 /// The via definition a via names, before the design definitions have IDs.
 #[derive(Clone, Copy, Debug)]
 enum PlanVia {
@@ -606,33 +612,44 @@ impl<'a> Loader<'a> {
         ndr: Option<&Spanned<String>>,
         defs: &mut RouteDefs,
     ) -> bool {
-        let names = &self.def.wire_names;
+        let def = self.def;
+        let mut ok = true;
+        for w in wires.iter(&def.wire_names) {
+            ok &= self.plan_one(name, &w, special, ndr, defs);
+        }
+        ok
+    }
+
+    /// Plans the rows of the wire `w` of the entry `name`; false after an error, whose
+    /// messages name the net.
+    fn plan_one(
+        &mut self,
+        name: &Spanned<NameBit>,
+        w: &Wire,
+        special: bool,
+        ndr: Option<&Spanned<String>>,
+        defs: &mut RouteDefs,
+    ) -> bool {
         let kind = if special {
             RouteKind::Special
         } else {
             RouteKind::Regular
         };
-        let mut ok = true;
-        for w in wires.iter(names) {
-            let before = self.diags.len();
-            if self
-                .plan_wire(
-                    kind,
-                    &w,
-                    ndr.map(|r| r.value.as_str()),
-                    &defs.vias,
-                    &mut defs.plan,
-                )
-                .is_err()
-            {
-                ok = false;
-                // The messages of the wiring name its net.
-                for d in &mut self.diags[before..] {
-                    d.message = format!("net `{}`: {}", name.value.name, d.message);
-                }
+        let before = self.diags.len();
+        let r = self.plan_wire(
+            kind,
+            w,
+            ndr.map(|r| r.value.as_str()),
+            &defs.vias,
+            &mut defs.plan,
+        );
+        if r.is_err() {
+            // The messages of the wiring name its net.
+            for d in &mut self.diags[before..] {
+                d.message = format!("net `{}`: {}", name.value.name, d.message);
             }
         }
-        ok
+        r.is_ok()
     }
 
     /// Entry `i` of [`Loader::entries`]: the special entries, `specials` of them, then the
@@ -1085,15 +1102,31 @@ impl<'a> Loader<'a> {
             return self.wiring_failed(start, wiring, has_net, annotating, &defs);
         }
         order.sort_by_key(|&(net, _)| net);
-        let specials = self.def.special_wiring.len();
+        let def = self.def;
+        let specials = def.special_wiring.len();
         for (net, i) in order {
             let Some((name, wires, special, ndr)) = self.entry(wiring, i, specials) else {
                 return Err(Bail);
             };
-            if !self.plan_entry(name, wires, special, ndr, &mut defs) {
+            let mut ok = true;
+            let mut added = Ok(());
+            for w in wires.iter(&def.wire_names) {
+                ok &= self.plan_one(name, &w, special, ndr, &mut defs);
+                // The wiring of a supply can be many million rows: it goes in a part at a time.
+                if ok && defs.plan.segs.len() + defs.plan.vias.len() >= ROWS_AT_ONCE {
+                    added = Self::add_rows(&mut defs.plan, &def_ids, net, txn);
+                    if added.is_err() {
+                        break;
+                    }
+                }
+            }
+            if !ok {
                 return self.wiring_failed(start, wiring, has_net, annotating, &defs);
             }
-            let add_error = match Self::add_rows(&mut defs.plan, &def_ids, net, txn) {
+            if added.is_ok() {
+                added = Self::add_rows(&mut defs.plan, &def_ids, net, txn);
+            }
+            let add_error = match added {
                 Ok(()) => None,
                 Err(None) => return Err(Bail),
                 Err(Some(e)) => Some(e),
@@ -1121,7 +1154,7 @@ impl<'a> Loader<'a> {
         Ok(())
     }
 
-    /// Adds the planned rows of one entry to `net` and empties the plan: `Err` with the span of
+    /// Adds the planned rows of an entry, or of a part of it, to `net` and empties the plan: `Err` with the span of
     /// the first row the database refuses and its error, or `None` for a via of an array
     /// outside 32 bits, which the checks rule out.
     fn add_rows(
