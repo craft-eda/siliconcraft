@@ -2,7 +2,7 @@
 //!
 //! The clock of a run is the root net. A clock is followed bit by bit: a bit of a signal is a clock
 //! net when it is the root, the gated clock of a gate, or the bit of a clock net that wiring or an
-//! inverter hands on ([`Tracer::carried`]): a concatenation, a replication, a part-select with
+//! inverter hands on (`Tracer::carried`): a concatenation, a replication, a part-select with
 //! constant bounds, an extension, `~`, or `!` of one bit. The other bits of the same signal
 //! are no clocks. Two gates are recognised:
 //!
@@ -21,7 +21,7 @@
 //!
 //! The inverse of a clock net rises when the net falls (IEEE 1800-2023 9.4.2, Table 9-2), and the inverse
 //! of the inverse is the net again. So a net has a phase, whether it falls when its root rises
-//! ([`Net::falls`]), and nothing else changes. A register on it is on the edge of the root that the phase
+//! (`Net::falls`), and nothing else changes. A register on it is on the edge of the root that the phase
 //! gives. A gate on an inverted clock is the gate of a clock that happens to be the inverse: its latch
 //! is transparent while the inverse is low, so while the root is high, and it holds the enable from
 //! before the falling edge of the root.
@@ -30,7 +30,7 @@
 //!
 //! The latch holds the enable that it saw while its clock was low, so a rising edge of the gated clock is
 //! there exactly when the enable of the step with that edge is 1. The enable of a net is the and of
-//! the enables on the way from the root. [`Net::gate`] is the edge of the root at which they are read.
+//! the enables on the way from the root. `Net::gate` is the edge of the root at which they are read.
 //! The gated clock goes back with its clock when the enable was 1 at that edge. A step has the
 //! enable of now, and between the two edges an input or another register can change it. So what waits for the
 //! other edge is refused, also in a run with one clock and behind an inverter: a register (`EQV0364`)

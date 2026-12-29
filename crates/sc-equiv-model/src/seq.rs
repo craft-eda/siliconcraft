@@ -42,7 +42,7 @@
 //! (`CellTarget::clock_pins`, a memory view) or an output port. Anything else reads it as data
 //! and is refused (`EQV0316`), a data input of a library cell among them. A clock pin on any other net
 //! is `EQV0344`. At a pin and at a port both sides have to have the same wave: the same clock
-//! ([`Wave`], compared by `crate::miter`) and equal enables, which are a compared bit.
+//! (`Wave`, compared by `crate::miter`) and equal enables, which are a compared bit.
 //!
 //! # Latches
 //!
