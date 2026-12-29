@@ -27,6 +27,8 @@ use crate::model::{
 use crate::scan::{Kind, Scanner, Tok};
 use crate::{ReadResult, Span, Spanned, num};
 
+#[path = "parallel.rs"]
+mod parallel;
 #[path = "scanchains.rs"]
 mod scanchains;
 #[path = "wiring.rs"]
@@ -437,7 +439,7 @@ struct Reader<'a> {
     sc: Scanner<'a>,
     src: &'a [u8],
     /// Takes back the text before a statement ([`read_released`]).
-    release: Option<&'a dyn Fn(std::ops::Range<usize>)>,
+    release: Option<parallel::Release<'a>>,
     /// The text given back so far: `0..released`.
     released: usize,
     /// The least text given back at a time.
@@ -482,6 +484,10 @@ struct Reader<'a> {
     /// The Supported rows of the construct table that the text used, as (context, name).
     met: BTreeSet<(&'static str, &'static str)>,
     done: bool,
+    /// The section another reader reads ([`parallel`]).
+    jump: Option<parallel::Jump>,
+    /// Set when the reading is not wanted any more.
+    stop: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
 /// The parts of a pin while its option groups are read.
@@ -573,6 +579,8 @@ impl<'a> Reader<'a> {
             sections: BTreeSet::new(),
             met: BTreeSet::new(),
             done: false,
+            jump: None,
+            stop: None,
         }
     }
 
@@ -610,7 +618,9 @@ impl<'a> Reader<'a> {
             let Some(k) = self.next()? else {
                 return Err(self.syntax("missing `END DESIGN`", Span::from_range(0, self.sc.len())));
             };
-            self.top(k)?;
+            if !self.jumped(k) {
+                self.top(k)?;
+            }
         }
         if let Some(t) = self.next()? {
             return Err(self.syntax("text after `END DESIGN`", t.span()));
@@ -1288,6 +1298,12 @@ impl<'a> Reader<'a> {
                 ));
             };
             if self.word_is(t, "-") {
+                if self
+                    .stop
+                    .is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed))
+                {
+                    return Err(Halt);
+                }
                 items += 1;
                 item(self, t)?;
             } else if self.word_is(t, "END") {
@@ -2246,10 +2262,11 @@ pub fn read(src: &[u8], file: &str) -> ReadResult<Def> {
 /// The Supported rows of the construct table that a read used, as (context, name).
 pub type Met = BTreeSet<(&'static str, &'static str)>;
 
-/// Like [`read`], and tells `release` which text the reader has gone past (a range from the
-/// start, some megabytes at a time), for a caller that can drop it, such as the pages of a
-/// memory map. The model owns all it keeps, so text after `release` is only read again for the
-/// rare look back of a diagnostic.
+/// Like [`read`], and tells `release` which text the reader has gone past (some megabytes at a
+/// time; from more than one thread for a large file), for a caller that can drop it, such as
+/// the pages of a memory map. The model owns all it keeps, so text after `release` is only
+/// read again for the rare look back of a diagnostic, or when a large file is read again by one
+/// reader.
 ///
 /// # Errors
 ///
@@ -2257,7 +2274,7 @@ pub type Met = BTreeSet<(&'static str, &'static str)>;
 pub fn read_released(
     src: &[u8],
     file: &str,
-    release: &dyn Fn(std::ops::Range<usize>),
+    release: &(dyn Fn(std::ops::Range<usize>) + Sync),
 ) -> ReadResult<Def> {
     read_every(src, file, RELEASE_STEP, release)
 }
@@ -2267,21 +2284,24 @@ fn read_every(
     src: &[u8],
     file: &str,
     step: usize,
-    release: &dyn Fn(std::ops::Range<usize>),
+    release: &(dyn Fn(std::ops::Range<usize>) + Sync),
 ) -> ReadResult<Def> {
-    let mut r = Reader::new(src, file);
-    r.release = Some(release);
-    r.step = step;
-    read_from(r, file).0
+    parallel::read(src, file, step, Some(release), parallel::MIN_LEN).0
 }
 
 /// Like [`read`], and also returns the Supported rows the text used.
 pub fn read_with(src: &[u8], file: &str) -> (ReadResult<Def>, Met) {
-    read_from(Reader::new(src, file), file)
+    let (result, met, _) = parallel::read(src, file, RELEASE_STEP, None, parallel::MIN_LEN);
+    (result, met)
 }
 
 fn read_from(mut r: Reader<'_>, file: &str) -> (ReadResult<Def>, Met) {
     let halted = r.run().is_err();
+    finished(r, halted, file)
+}
+
+/// The result of the reader `r`, which stopped at a syntax error if `halted`.
+fn finished(mut r: Reader<'_>, halted: bool, file: &str) -> (ReadResult<Def>, Met) {
     let mut diags = std::mem::take(&mut r.diags);
     let def = if halted { None } else { r.finish(&mut diags) };
     diags.extend(std::mem::take(&mut r.tally).finish(file));
@@ -2598,10 +2618,18 @@ END GROUPS
     fn the_text_given_back_is_read_already_and_the_model_is_the_same() {
         let text = def(FULL);
         let src = text.as_bytes();
-        let given = std::cell::RefCell::new(Vec::new());
-        let read = read_every(src, "t.def", 1, &|r| given.borrow_mut().push(r)).unwrap();
+        let given = std::sync::Mutex::new(Vec::new());
+        let read = read_every(src, "t.def", 1, &|r| {
+            given
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(r);
+        })
+        .unwrap();
         assert_eq!(read, ok(&text));
-        let given = given.into_inner();
+        let given = given
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(given.len() > 3, "{given:?}");
         // From the start, in order, without a gap, and each ends where a statement starts.
         let mut at = 0;
@@ -2612,9 +2640,12 @@ END GROUPS
             at = r.end;
         }
         // With the step of a large file, a small one gives nothing back.
-        let none = std::cell::Cell::new(0);
-        read_released(src, "t.def", &|_| none.set(none.get() + 1)).unwrap();
-        assert_eq!(none.get(), 0);
+        let none = std::sync::atomic::AtomicUsize::new(0);
+        read_released(src, "t.def", &|_| {
+            none.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        })
+        .unwrap();
+        assert_eq!(none.into_inner(), 0);
     }
 
     #[test]

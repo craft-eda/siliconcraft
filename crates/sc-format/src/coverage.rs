@@ -294,6 +294,39 @@ impl Tally {
         }
     }
 
+    /// Adds the records of `other`, made on other text: counts add up, and the first record
+    /// of a pair is the one with the earlier span. False, with this tally in part changed,
+    /// when either is past [`MAX_DISTINCT`] pairs or both together would be.
+    pub fn absorb(&mut self, other: Tally) -> bool {
+        if self.overflow.is_some() || other.overflow.is_some() {
+            return false;
+        }
+        let new = other
+            .entries
+            .keys()
+            .filter(|k| !self.entries.contains_key(*k))
+            .count();
+        if self.entries.len() + new > MAX_DISTINCT {
+            return false;
+        }
+        for (key, e) in other.entries {
+            match self.entries.entry(key) {
+                std::collections::btree_map::Entry::Vacant(v) => {
+                    v.insert(e);
+                }
+                std::collections::btree_map::Entry::Occupied(mut o) => {
+                    let o = o.get_mut();
+                    let count = o.count + e.count;
+                    if (e.first.start, e.first.end) < (o.first.start, o.first.end) {
+                        *o = e;
+                    }
+                    o.count = count;
+                }
+            }
+        }
+        true
+    }
+
     /// One diagnostic per recorded pair, sorted by first span: a note for an ignored
     /// construct, a warning for an unknown one. The payload is
     /// `{"count", "context", "construct", "note"}` and the location is the first span. Past

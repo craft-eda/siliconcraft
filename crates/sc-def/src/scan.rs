@@ -65,6 +65,17 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    /// Goes on from `pos`, as if the text before it were read.
+    pub(crate) fn seek(&mut self, pos: usize) {
+        self.pos = pos.min(self.src.len());
+        self.peeked = None;
+    }
+
+    /// Where the next token is looked for, when none is looked at already.
+    pub(crate) fn rest(&self) -> Option<usize> {
+        self.peeked.is_none().then_some(self.pos)
+    }
+
     /// The input length.
     #[must_use]
     pub fn len(&self) -> usize {
