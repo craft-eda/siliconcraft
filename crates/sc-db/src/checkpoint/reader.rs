@@ -677,6 +677,50 @@ mod tests {
         assert!(columns_equal(&db.snapshot().design, &d));
     }
 
+    /// Instances, nets and pins made in one transaction, which spills its tables into
+    /// `spill` once the first chunk is full, when given.
+    fn grown_db(spill: Option<&Path>) -> Db {
+        let mut db = Db::new();
+        let mut txn = db.begin();
+        txn.bulk();
+        let top = txn.add_module("top");
+        for i in 0..70_000 {
+            let u = txn
+                .add_inst(
+                    crate::ROOT_SCOPE,
+                    &format!("u{i}"),
+                    top,
+                    MasterRef::Module(top),
+                )
+                .unwrap();
+            let n = txn
+                .add_net(crate::ROOT_SCOPE, &format!("n{i}"), top)
+                .unwrap();
+            let p = txn.add_pin(u, "a").unwrap();
+            txn.connect(p, Some(n)).unwrap();
+            if let (Some(dir), 66_000) = (spill, i) {
+                txn.spill(dir).unwrap();
+            }
+        }
+        let _ = txn.commit("x");
+        db
+    }
+
+    #[test]
+    fn a_transaction_that_spills_its_tables_saves_what_one_in_memory_saves() {
+        let tmp = dir();
+        let (a, b) = (tmp.path().join("a.sccp"), tmp.path().join("b.sccp"));
+        write(&grown_db(None), hash(), "t", FactSet::new(), &a).unwrap();
+        let spilled = grown_db(Some(tmp.path()));
+        let d = spilled.snapshot().design;
+        assert!(d.insts.x.chunks_in_memory() < d.insts.x.chunk_count());
+        assert!(d.pins.net.chunks_in_memory() < d.pins.net.chunk_count());
+        write(&spilled, hash(), "t", FactSet::new(), &b).unwrap();
+        assert_eq!(bytes(&a), bytes(&b));
+        let spills = std::fs::read_dir(tmp.path()).unwrap().count();
+        assert_eq!(spills, 2, "the spill file has no name once it is mapped");
+    }
+
     #[test]
     fn rows_added_to_an_opened_checkpoint_save_as_rows_in_memory_do() {
         let texts: Vec<String> = (0..1000).map(|i| format!("n{i}")).collect();
