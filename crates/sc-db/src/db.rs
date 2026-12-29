@@ -143,9 +143,9 @@ pub struct HighWater {
 /// as many epochs. See the page `design/timing/timing-speed`.
 pub const CHANGE_LOG_LEN: usize = 512;
 
-/// The hash of a name text. Random keys, so a file cannot choose names that collide; no
-/// output depends on it.
-type NameHasher = std::hash::RandomState;
+/// The hash of a name text: a fast hash with seeded keys, so a file cannot choose names that
+/// collide; no output depends on it. A large design interns many million names.
+type NameHasher = hashbrown::DefaultHashBuilder;
 
 /// The IDs of the name store, hashed by their text, which the table reads from the name
 /// column: one `u32` per name and no second copy of the text.
