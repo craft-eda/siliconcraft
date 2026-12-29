@@ -24,6 +24,7 @@ sc-gds = { path = "../sc-gds" }
 sc-io = { path = "../sc-io" }
 sc-kernel = { path = "../sc-kernel" }
 sc-libbuild = { path = "../sc-libbuild" }
+sc-mmap = { path = "../sc-mmap" }
 sc-power = { path = "../sc-power" }
 sc-power-intent = { path = "../sc-power-intent" }
 sc-saif = { path = "../sc-saif" }

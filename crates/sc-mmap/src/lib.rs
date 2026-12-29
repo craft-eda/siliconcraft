@@ -4,7 +4,7 @@
 //!
 //! Mapping a file is unsound if another writer shrinks it while the mapping is alive:
 //! a read of a page past the new end raises `SIGBUS` and kills the process. This
-//! crate has two constructors, and each rules that out.
+//! crate has three constructors, and each rules that out.
 //!
 //! - [`Mapped::copy_of`] copies the file into an unlinked temporary file in a scratch
 //!   directory and maps the copy. No other process can reach the copy, so nothing can
@@ -14,6 +14,9 @@
 //!   never opens the path for writing afterwards. The mapping keeps a reference to
 //!   the inode, so it stays valid after the [`OwnedFile`] is dropped and after
 //!   another file is renamed over the path.
+//! - [`Mapped::written`] maps an unlinked temporary file in a scratch directory that
+//!   this process filled itself, such as the text of a compressed input. As with a
+//!   copy, no other process can reach it.
 //!
 //! # Caller contract for owned files
 //!
@@ -176,7 +179,7 @@ impl OwnedFile {
 #[derive(Debug)]
 pub struct Mapped {
     map: Option<Mmap>,
-    /// Keeps the unlinked copy of a [`Mapped::copy_of`] mapping open.
+    /// Keeps the unlinked file of a [`Mapped::copy_of`] or [`Mapped::written`] mapping open.
     _copy: Option<File>,
 }
 
@@ -220,6 +223,30 @@ impl Mapped {
         Ok(Mapped {
             map,
             _copy: Some(copy),
+        })
+    }
+
+    /// Writes an unlinked file in `scratch` with `fill` and maps it: bytes this process makes,
+    /// such as the text of a compressed input, that a reader goes through once and that need
+    /// not stay in memory (see [`Mapped::release`]). No other process can reach the file, so
+    /// nothing can change it under the mapping.
+    ///
+    /// # Errors
+    /// The error of `fill`, or a failure to make, write or map the file.
+    pub fn written(
+        scratch: &Path,
+        fill: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    ) -> io::Result<Mapped> {
+        let mut unlinked = tempfile::tempfile_in(scratch)?;
+        {
+            let mut w = io::BufWriter::with_capacity(1 << 20, &mut unlinked);
+            fill(&mut w)?;
+            w.flush()?;
+        }
+        let map = map(Source::Private(&unlinked))?;
+        Ok(Mapped {
+            map,
+            _copy: Some(unlinked),
         })
     }
 
@@ -493,6 +520,25 @@ mod tests {
             .unwrap();
         let err = Mapped::copy_of(&fifo, dir.path()).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn written_maps_what_was_written_and_an_error_of_the_fill_comes_back() {
+        let scratch = tempfile::tempdir().unwrap();
+        let bytes = pattern();
+        let m = Mapped::written(scratch.path(), |w| w.write_all(&bytes)).unwrap();
+        assert_eq!(m.bytes(), &bytes[..]);
+        m.release(0..m.len()).unwrap();
+        assert_eq!(m.bytes(), &bytes[..]);
+        assert!(
+            Mapped::written(scratch.path(), |_| Ok(()))
+                .unwrap()
+                .is_empty()
+        );
+        let e = Mapped::written(scratch.path(), |_| Err(io::Error::other("no"))).unwrap_err();
+        assert_eq!(e.to_string(), "no");
+        // Nothing is left in the scratch directory: the file was never linked there.
+        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
     }
 
     #[test]

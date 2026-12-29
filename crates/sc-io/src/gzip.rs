@@ -1,7 +1,7 @@
 //! Gzip-compressed input files: a file that starts with the gzip magic bytes is read as the text
 //! it holds, whatever its name.
 
-use std::io::Read as _;
+use std::io::{Read, Write};
 
 use flate2::read::MultiGzDecoder;
 
@@ -32,9 +32,50 @@ pub fn decoded(raw: Vec<u8>, limit: u64) -> Result<Vec<u8>, std::io::Error> {
     Ok(out)
 }
 
+/// Where [`stream`] failed.
+#[derive(Debug)]
+pub enum StreamError {
+    /// The input could not be read, or the output not written.
+    Io(std::io::Error),
+    /// The gzip stream is damaged (bad header, checksum or length, bad data, or a stream that
+    /// ends early).
+    Damaged(std::io::Error),
+}
+
+/// Writes the text of the input `src` to `out` as [`decoded`] gives it with no limit, a block at
+/// a time, so neither the file nor its text is held in memory: the input itself, or, when it
+/// starts with the gzip magic, all members of the stream decompressed.
+///
+/// # Errors
+///
+/// See [`StreamError`].
+pub fn stream(mut src: impl Read, out: &mut dyn Write) -> Result<(), StreamError> {
+    let mut head = Vec::with_capacity(MAGIC.len());
+    (&mut src)
+        .take(MAGIC.len() as u64)
+        .read_to_end(&mut head)
+        .map_err(StreamError::Io)?;
+    let gz = head == MAGIC;
+    let src = std::io::BufReader::with_capacity(1 << 20, head.as_slice().chain(src));
+    let (mut input, damaged): (Box<dyn Read>, fn(std::io::Error) -> StreamError) = if gz {
+        (Box::new(MultiGzDecoder::new(src)), StreamError::Damaged)
+    } else {
+        (Box::new(src), StreamError::Io)
+    };
+    let mut buf = vec![0_u8; 1 << 20];
+    loop {
+        let n = match input.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(damaged(e)),
+        };
+        out.write_all(&buf[..n]).map_err(StreamError::Io)?;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
 
     use super::*;
 
@@ -68,6 +109,29 @@ mod tests {
         assert_eq!(decoded(big, 4096).unwrap().len(), 4096);
         // A plain file is not cut: its length is checked by the reader of the text.
         assert_eq!(decoded(vec![b'a'; 300], 100).unwrap().len(), 300);
+    }
+
+    #[test]
+    fn a_stream_gives_what_the_whole_decode_gives() {
+        let text: Vec<u8> = (0..300_000_u32).flat_map(u32::to_le_bytes).collect();
+        let mut two = gz(&text);
+        two.extend(gz(b"tail"));
+        for input in [two, text.clone(), vec![0x1f], Vec::new()] {
+            let mut out = Vec::new();
+            stream(input.as_slice(), &mut out).unwrap();
+            assert_eq!(out, decoded(input, u64::MAX).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_damaged_stream_is_told_apart_from_a_failed_write() {
+        let good = gz(b"some text that is long enough to compress, some text that is long enough");
+        let mut out = Vec::new();
+        let cut = stream(&good[..good.len() - 6], &mut out);
+        assert!(matches!(cut, Err(StreamError::Damaged(_))), "{cut:?}");
+        let mut full = [0_u8; 4];
+        let short = stream(good.as_slice(), &mut full.as_mut_slice());
+        assert!(matches!(short, Err(StreamError::Io(_))), "{short:?}");
     }
 
     #[test]
