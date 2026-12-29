@@ -142,13 +142,29 @@ impl<'c> Sim<'c> {
     /// # Errors
     /// [`ProveError::TooLarge`] when the values do not fit in memory addressing.
     pub(crate) fn run(&self, pats: &Patterns) -> Result<Values, ProveError> {
+        self.run_in(pats, None)
+    }
+
+    /// [`Sim::run`] in the memory of `old`, the values of another set of patterns of this graph. Every row
+    /// but that of the constant is written, so nothing of the old values is left.
+    ///
+    /// # Errors
+    /// As [`Sim::run`].
+    pub(crate) fn run_in(
+        &self,
+        pats: &Patterns,
+        old: Option<Values>,
+    ) -> Result<Values, ProveError> {
         debug_assert_eq!(pats.inputs(), self.cone.leaves(), "one row for each leaf");
         let words = pats.words();
-        let rows = sc_sim::Values::new(&self.graph, words as usize).ok_or(ProveError::TooLarge)?;
-        let mut v = Values {
-            words,
-            slots: self.slots.clone(),
-            rows,
+        let mut v = match old.filter(|v| v.words == words) {
+            Some(v) => v,
+            None => Values {
+                words,
+                slots: self.slots.clone(),
+                rows: sc_sim::Values::new(&self.graph, words as usize)
+                    .ok_or(ProveError::TooLarge)?,
+            },
         };
         for (i, &n) in (0..).zip(self.cone.leaf_nodes()) {
             if n != 0 {

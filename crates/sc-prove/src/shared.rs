@@ -66,11 +66,10 @@ use crate::local::{Fanouts, Merges, local_match};
 use crate::patterns::{Patterns, keyed};
 use crate::proof::{Proof, Rule};
 use crate::rolling::WORDS;
-use crate::sim::{LazySim, Sim};
+use crate::sim::{LazySim, Sim, Values};
 use crate::sweep::{HintTable, OverOpen, Pass, first_rung, marks, second_pass_fits, take_second};
 use crate::task::{
-    Assignment, Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Stats, Task,
-    Verdict,
+    Assignment, Cause, Goal, Hint, HintCounts, Outcome, ProveError, ProveOpts, Stats, Task, Verdict,
 };
 use crate::word::{Block, Reading};
 
@@ -258,6 +257,46 @@ struct Found {
 
 /// A word of counterexamples: leaves of the whole cone with their values.
 pub(crate) type Word = Vec<(u32, u64)>;
+
+/// The digests of some nodes, to leave out most of the others with one read: a bit for each, by its low bits.
+/// A round with few nodes in question looks at no class of another one, and the order of the whole first side
+/// and the search in it cost more than its calls.
+struct Digests {
+    bits: Vec<u64>,
+}
+
+impl Digests {
+    /// Some `count` digests.
+    fn new(digests: impl Iterator<Item = u64>, count: usize) -> Digests {
+        // 8 to 16 bits for each: one in eight of the others at most is not left out.
+        let mut bits = vec![0; (count / 8).next_power_of_two()];
+        for d in digests {
+            let (at, bit) = Digests::place(&bits, d);
+            bits[at] |= bit;
+        }
+        Digests { bits }
+    }
+
+    /// Every digest.
+    fn all() -> Digests {
+        let bits = vec![u64::MAX];
+        Digests { bits }
+    }
+
+    fn place(bits: &[u64], d: u64) -> (usize, u64) {
+        let at = usize::try_from(d >> 6).unwrap_or(0) & (bits.len() - 1);
+        (at, 1 << (d & 63))
+    }
+
+    /// Whether `d` can be one of them: always when it is.
+    fn may_have(&self, d: u64) -> bool {
+        let (at, bit) = Digests::place(&self.bits, d);
+        self.bits[at] & bit != 0
+    }
+}
+
+/// The nodes of the first side that one task looks through for the members of classes.
+const BLOCK: usize = 1 << 16;
 
 /// The words of counterexamples of a round. Words of tasks that read no leaf in common are put
 /// into one. It holds [`WORDS`] words at most; what is dropped only leaves a pair that a task
@@ -654,11 +693,13 @@ impl<'a> Run<'a> {
         }
         let all = self.opts.sim_words.max(1);
         let mut at = 0;
+        let mut values = None;
         while at < all {
             let w = BATCH.min(all - at);
-            self.simulate(w, &[])?;
+            self.simulate(w, &[], &mut values)?;
             at += w;
         }
+        drop(values);
         self.settle_goals();
         if self.any_open() {
             let mut live = self.order(false);
@@ -898,8 +939,13 @@ impl<'a> Run<'a> {
 
     /// Simulates `words` more words of patterns on the whole cone: `fixed[w]` gives some leaves of
     /// word `w` a value, and the others are random. Every digest takes the words in, and an open
-    /// goal that they refute is refuted.
-    fn simulate(&mut self, words: u32, fixed: &[Vec<(u32, u64)>]) -> Result<(), ProveError> {
+    /// goal that they refute is refuted. `values` is the memory of the values between two calls.
+    fn simulate(
+        &mut self,
+        words: u32,
+        fixed: &[Vec<(u32, u64)>],
+        values: &mut Option<Values>,
+    ) -> Result<(), ProveError> {
         let leaves = self.cone.leaves();
         let base = self.words;
         self.words += u64::from(words);
@@ -917,7 +963,7 @@ impl<'a> Run<'a> {
         if base == 0 {
             self.first = (0..leaves).map(|i| pats.row(i)[0]).collect();
         }
-        let v = self.sim.run(&pats)?;
+        let v = self.sim.run_in(&pats, values.take())?;
         let n = self.cone.len();
         if base == 0 {
             self.flip = map_range(n, |k| v.node(node(k))[0] & 1 == 1);
@@ -940,6 +986,7 @@ impl<'a> Run<'a> {
                 *d = Verdict::Refuted(shown.entry(p).or_insert_with(of).clone());
             }
         }
+        *values = Some(v);
         Ok(())
     }
 
@@ -950,8 +997,9 @@ impl<'a> Run<'a> {
                 self.shown.push(w.clone());
             }
         }
+        let mut values = None;
         for c in words.words.chunks(BATCH as usize) {
-            self.simulate(u32::try_from(c.len()).unwrap_or(BATCH), c)?;
+            self.simulate(u32::try_from(c.len()).unwrap_or(BATCH), c, &mut values)?;
         }
         Ok(())
     }
@@ -987,13 +1035,18 @@ impl<'a> Run<'a> {
         out
     }
 
-    /// The nodes of the first side that are not replaced, by digest and then in order, after the
-    /// constant: the members of every class.
-    fn members(&self) -> Vec<(u64, u32)> {
-        let mut v: Vec<(u64, u32)> = (0..self.cone.split())
-            .filter(|&n| n == 0 || (self.mark[n as usize] && !self.is_replaced(n)))
-            .map(|n| (self.digest[n as usize], n))
-            .collect();
+    /// The nodes of the first side that are not replaced, by digest and then in order, with the constant: the
+    /// members of the classes of `asked`.
+    fn members(&self, asked: &Digests) -> Vec<(u64, u32)> {
+        let is = |n: u32| self.mark[n as usize] && !self.is_replaced(n);
+        let parts = map_range((self.cone.split() as usize).div_ceil(BLOCK), |b| {
+            let from = node(b * BLOCK);
+            let to = self.cone.split().min(from.saturating_add(node(BLOCK)));
+            let own = (from..to).map(|n| (self.digest[n as usize], n));
+            own.filter(|&(d, n)| n == 0 || asked.may_have(d) && is(n))
+                .collect::<Vec<(u64, u32)>>()
+        });
+        let mut v = parts.concat();
         sort_by_key(&mut v, |e| *e);
         v
     }
@@ -1018,7 +1071,8 @@ impl<'a> Run<'a> {
         // after a round that left more pairs open than it merged.
         let mut hard = ladder.is_some();
         loop {
-            let members = self.members();
+            let digests = Digests::new(live.iter().map(|&n| self.digest[n as usize]), live.len());
+            let members = self.members(&digests);
             // The class of each live node, as the place of its first member.
             let zero = self.digest[0];
             let probe0 = kind == Kind::Sweep && self.const0 < CONST0_MISS_LIMIT;
@@ -1035,7 +1089,7 @@ impl<'a> Run<'a> {
                     (first < n).then(|| node(at))
                 })
             };
-            let met = (kind == Kind::Reduce).then(|| self.met(&members));
+            let met = (kind == Kind::Reduce).then(|| self.met(&members, &digests));
             let asks = |i: usize| class[i].filter(|&c| met.as_ref().is_none_or(|m| m[c as usize]));
             let limit = ladder.as_ref().map(|l| calls(l, effort.budget));
             if limit == Some(0) {
@@ -1114,10 +1168,13 @@ impl<'a> Run<'a> {
 
     /// Per place in `members`, whether a gate of the second side has the digest of the class: one that is
     /// not merged into the first, or any with [`SharedOpts::copied`].
-    fn met(&self, members: &[(u64, u32)]) -> Vec<bool> {
+    fn met(&self, members: &[(u64, u32)], asked: &Digests) -> Vec<bool> {
         let split = self.cone.split() as usize;
         let at: Vec<Option<usize>> = map_range(self.cone.len() - split, |k| {
             let n = split + k;
+            if !asked.may_have(self.digest[n]) {
+                return None;
+            }
             let done = !self.shared.copied && self.is_replaced(node(n));
             if !self.mark[n] || !self.cone.is_gate(node(n)) || done {
                 return None;
@@ -1819,7 +1876,7 @@ impl<'a> Run<'a> {
     /// The open pairs of `live`, and the nodes that wait over one, the closest [`NEAR`], each with
     /// the first [`ALIKE`] nodes of the first side that have its values: where a word can be.
     fn near_open(&self, live: &[u32]) -> Vec<u32> {
-        let members = self.members();
+        let members = self.members(&Digests::all());
         let mut seen = vec![false; self.cone.len()];
         let open = |&n: &u32| self.open[n as usize] && !self.is_replaced(n);
         let mut now: Vec<u32> = live.iter().copied().filter(open).collect();
